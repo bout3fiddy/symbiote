@@ -143,6 +143,21 @@ def prepare(work):
     return True
 
 
+def bun_summary(output):
+    import re
+    output.seek(0)
+    summary = bytearray()
+    while line := output.readline(OUTPUT_BYTES_MAX + 1):
+        keep = line.startswith((b"error: ", b"(fail) ", b"Unhandled "))
+        if keep or re.fullmatch(rb"\s*\d+ (?:pass|fail|expect\(\) calls?)\s*", line):
+            if len(summary) + len(line) > OUTPUT_BYTES_MAX:
+                return b""
+            summary.extend(line)
+        while line and not line.endswith(b"\n"):
+            line = output.readline(OUTPUT_BYTES_MAX + 1)
+    return bytes(summary)
+
+
 def replay():
     with tempfile.TemporaryFile() as output:
         run = subprocess.run(
@@ -152,7 +167,7 @@ def replay():
         output.seek(0)
         data = output.read(OUTPUT_BYTES_MAX + 1)
         if len(data) > OUTPUT_BYTES_MAX:
-            data = b""
+            data = bun_summary(output) if RECIPE["runtime"] == "bun" else b""
         return {"code": run.returncode, "output": data.decode("utf-8", "replace")}
 
 

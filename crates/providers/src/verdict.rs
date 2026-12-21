@@ -42,10 +42,6 @@ impl Probe {
         self.bun_count("expect() calls")
             .or_else(|| self.bun_count("expect() call"))
             .is_some_and(|n| n > 0)
-            && !self
-                .output
-                .lines()
-                .any(|line| line.starts_with("error: ") && !line.starts_with("error: expect("))
             && !self.output.contains("Unhandled error")
             && !self.output.contains("Unhandled rejection")
     }
@@ -62,6 +58,8 @@ impl Probe {
                 if assertion.replace(reason).is_some() {
                     return None;
                 }
+            } else if line.starts_with("error: ") && assertion.is_none() {
+                return None;
             } else if let Some(name) = line.strip_prefix("(fail) ") {
                 let name = name
                     .rsplit_once(" [")

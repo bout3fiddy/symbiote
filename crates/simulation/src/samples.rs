@@ -40,6 +40,7 @@ pub fn sample(runtime: Runtime) -> Sample {
             probe: r#"import { test, expect } from "bun:test"
 import { clampToMaximum } from "./range"
 test("limit", () => {
+    console.log("context ".repeat(2048))
     expect(clampToMaximum(9, 9)).toBe(9)
     expect(clampToMaximum(12, 9)).toBe(9)
     expect(clampToMaximum(6, 9)).toBe(6)
