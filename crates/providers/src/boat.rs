@@ -14,6 +14,9 @@ const TIMEOUT_SECS: u64 = 1200;
 const STARTUP_SECS: u64 = 180;
 pub(crate) const RUN_SECS: u64 = TIMEOUT_SECS + STARTUP_SECS;
 const OUTPUT_BYTES_MAX: usize = 256 * 1024;
+const CHECK_DIAGNOSTIC_BYTES_MAX: usize = 16 * 1024;
+const FAILED_TESTS_MAX: usize = 32;
+const FAILED_TEST_FIELD_BYTES_MAX: usize = 256;
 
 pub trait Sandbox {
     fn run(&mut self, root: &Path) -> Result<Vec<u8>>;
@@ -55,6 +58,10 @@ impl Sandbox for Boat {
 struct ResultSet {
     #[serde(default)]
     failure: Option<[String; 2]>,
+    #[serde(default)]
+    check_diagnostic: Option<String>,
+    #[serde(default)]
+    failed_tests: Vec<[String; 2]>,
     checks: bool,
     probes: Vec<Probe>,
     timings: Vec<symbiote_engine::Check>,
@@ -145,6 +152,25 @@ pub fn check(
     }
     let verdict = results(output?)?;
     ensure!(
+        verdict
+            .check_diagnostic
+            .as_ref()
+            .is_none_or(|s| s.len() <= CHECK_DIAGNOSTIC_BYTES_MAX),
+        "oversized check diagnostic"
+    );
+    ensure!(
+        verdict.failed_tests.len() <= FAILED_TESTS_MAX
+            && verdict.failed_tests.iter().all(|[a, b]| {
+                !a.is_empty()
+                    && !b.is_empty()
+                    && a.len() <= FAILED_TEST_FIELD_BYTES_MAX
+                    && b.len() <= FAILED_TEST_FIELD_BYTES_MAX
+                    && !a.chars().any(char::is_control)
+                    && !b.chars().any(char::is_control)
+            }),
+        "invalid failed test list"
+    );
+    ensure!(
         verdict.timings.len() <= 24
             && verdict.timings.iter().all(|c| matches!(
                 c.phase.as_str(),
@@ -205,7 +231,24 @@ pub fn check(
         }
         return Ok(Reply::Baseline(checks));
     }
-    meter.correction = verdict.probes.first().map(|p| json!(p.diagnostic()));
+    let probe_output = verdict
+        .probes
+        .first()
+        .map(Probe::diagnostic)
+        .filter(|s| !s.is_empty());
+    let failed_guard = broken.map(|claim| claim.title.as_str());
+    if probe_output.is_some()
+        || verdict.check_diagnostic.is_some()
+        || !verdict.failed_tests.is_empty()
+        || failed_guard.is_some()
+    {
+        meter.correction = Some(json!({
+            "probe": probe_output,
+            "check_diagnostic": verdict.check_diagnostic,
+            "failed_tests": verdict.failed_tests,
+            "failed_guard": failed_guard,
+        }));
+    }
     let probes = verdict
         .probes
         .into_iter()

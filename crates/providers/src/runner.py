@@ -35,6 +35,13 @@ ARCHIVES = {
 }
 DOWNLOAD_BYTES_MAX = 128 * 1024 * 1024
 OUTPUT_BYTES_MAX = 12 * 1024
+DIAGNOSTIC_BYTES_MAX = 16 * 1024
+DIAGNOSTIC_HEAD_BYTES = 4 * 1024
+DIAGNOSTIC_SIGNALS_BYTES = 4 * 1024
+DIAGNOSTIC_TAIL_BYTES = 7 * 1024
+SCAN_BYTES_MAX = 4 * 1024 * 1024
+FAILED_TESTS_MAX = 32
+FAILED_FIELD_BYTES_MAX = 256
 SETUP_SECS = 240
 CHECK_SECS = 360
 PROBE_SECS = 120
@@ -50,6 +57,148 @@ def command(args, seconds):
 
 TIMINGS = []
 FAILURES = []
+CHECK_DIAGNOSTIC = []
+FAILED_TESTS = []
+
+
+def clip_bytes(text, limit):
+    raw = text.encode("utf-8", "replace")
+    if len(raw) <= limit:
+        return text
+    return raw[:limit].decode("utf-8", "ignore")
+
+
+def clean_field(value):
+    text = "".join(ch for ch in value.strip() if not (ord(ch) < 32 or ord(ch) == 127))
+    return clip_bytes(text, FAILED_FIELD_BYTES_MAX)
+
+
+def scan_ranges(size):
+    if size <= SCAN_BYTES_MAX:
+        return [(0, size)]
+    half = SCAN_BYTES_MAX // 2
+    return [(0, half), (size - half, size)]
+
+
+def diagnostic_excerpt(log):
+    size = log.seek(0, os.SEEK_END)
+    if size == 0:
+        return None
+    if size <= DIAGNOSTIC_BYTES_MAX:
+        log.seek(0)
+        return clip_bytes(log.read(size).decode("utf-8", "replace"), DIAGNOSTIC_BYTES_MAX)
+    log.seek(0)
+    head = log.read(DIAGNOSTIC_HEAD_BYTES).decode("utf-8", "replace")
+    signals = []
+    signal_bytes = 0
+    last_signal = None
+    for start, end in scan_ranges(size):
+        log.seek(start)
+        if start > 0:
+            log.readline(OUTPUT_BYTES_MAX)
+        while log.tell() < end and signal_bytes < DIAGNOSTIC_SIGNALS_BYTES:
+            raw = log.readline(OUTPUT_BYTES_MAX)
+            if not raw:
+                break
+            if not raw.endswith(b"\n") and len(raw) == OUTPUT_BYTES_MAX:
+                while raw and not raw.endswith(b"\n"):
+                    raw = log.readline(OUTPUT_BYTES_MAX)
+                continue
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            trimmed = line.lstrip()
+            if trimmed in ("Error:", "error:"):
+                continue
+            if (
+                trimmed.startswith(
+                    (
+                        "(fail) ",
+                        "AssertionError:",
+                        "error:",
+                        "Error:",
+                        "FAIL ",
+                        "FAILED ",
+                        "--- FAIL:",
+                        "Expected:",
+                        "Received:",
+                        "actual:",
+                        "expected:",
+                        "not ok ",
+                    )
+                )
+                or "error TS" in line
+                or "error[E" in line
+                or " ... FAILED" in line
+            ):
+                item = clip_bytes(line, 320)
+                if item == last_signal:
+                    continue
+                last_signal = item
+                cost = len(item.encode("utf-8")) + 1
+                if signal_bytes + cost > DIAGNOSTIC_SIGNALS_BYTES:
+                    break
+                signals.append(item)
+                signal_bytes += cost
+    log.seek(max(0, size - DIAGNOSTIC_TAIL_BYTES))
+    tail = log.read(DIAGNOSTIC_TAIL_BYTES).decode("utf-8", "replace")
+    parts = [head]
+    if signals:
+        parts.append("...[failures]...\n" + "\n".join(signals))
+    parts.append("...[tail]...\n" + tail)
+    return clip_bytes("\n".join(parts), DIAGNOSTIC_BYTES_MAX)
+
+
+def extract_failures(log, runtime):
+    found = []
+    seen = set()
+
+    def add(first, second):
+        a = clean_field(first)
+        b = clean_field(second)
+        if a and b and (a, b) not in seen and len(found) < FAILED_TESTS_MAX:
+            seen.add((a, b))
+            found.append([a, b])
+
+    size = log.seek(0, os.SEEK_END)
+    for start, end in scan_ranges(size):
+        log.seek(start)
+        if start > 0:
+            log.readline(OUTPUT_BYTES_MAX)
+        path = None
+        summary = False
+        while log.tell() < end and len(found) < FAILED_TESTS_MAX:
+            raw = log.readline(OUTPUT_BYTES_MAX)
+            if not raw:
+                break
+            if not raw.endswith(b"\n") and len(raw) == OUTPUT_BYTES_MAX:
+                while raw and not raw.endswith(b"\n"):
+                    raw = log.readline(OUTPUT_BYTES_MAX)
+                continue
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if runtime == "bun":
+                if re.fullmatch(r"\d+ tests? (failed|skipped):", line):
+                    summary = True
+                elif re.fullmatch(r"[^:\s]+\.(?:test|spec)\.[cm]?[jt]sx?:", line):
+                    path = line[:-1].removeprefix("./")
+                    summary = False
+                elif not summary and line.startswith("(fail) "):
+                    title = re.sub(r" \[[\d.]+ms\]$", "", line[7:])
+                    add(path or "bun:test", title)
+            elif runtime == "node":
+                if match := re.match(r"^\s*not ok \d+ - (.+)$", line):
+                    add("node:test", match[1])
+            elif runtime == "python":
+                if match := re.match(r"^FAILED ([^\s:]+)::(.+?)(?: - .*)?$", line):
+                    add(match[1], match[2])
+            elif runtime == "rust":
+                if match := re.match(r"^test (\S+) \.\.\. FAILED$", line):
+                    add("cargo", match[1])
+            elif runtime == "go":
+                if match := re.match(r"^--- FAIL: (\S+)", line):
+                    add("go", match[1])
+            elif runtime == "zig":
+                if match := re.match(r"^\d+/\d+ ([^.]+\.[^.]+\.[^.\s]+)\.\.\.FAIL", line):
+                    add("zig", match[1])
+    return found
 
 
 def measured(phase, index, function):
@@ -118,15 +267,36 @@ def bun_case(log, code, wanted=None):
 def group(phase, commands, timeout):
     for index, args in enumerate(commands):
         def run():
-            if phase == "check" and RECIPE["runtime"] == "bun" and args in (["bun","test"], ["bun","run","test"]):
-                with tempfile.TemporaryFile() as log:
-                    code = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=log,
-                                          stderr=subprocess.STDOUT, timeout=timeout).returncode
-                    if code == 1 and (failure := bun_case(log, code)):
+            with tempfile.TemporaryFile() as log:
+                try:
+                    code = subprocess.run(
+                        args,
+                        stdin=subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        timeout=timeout,
+                    ).returncode
+                except subprocess.TimeoutExpired:
+                    code = 124
+                if code != 0:
+                    if (
+                        phase == "check"
+                        and RECIPE["runtime"] == "bun"
+                        and args in (["bun", "test"], ["bun", "run", "test"])
+                        and code == 1
+                        and (failure := bun_case(log, code))
+                    ):
                         FAILURES.append(failure[:2])
-                    return code
-            return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, timeout=timeout).returncode
+                    if not CHECK_DIAGNOSTIC:
+                        note = diagnostic_excerpt(log)
+                        if not note and code == 124:
+                            note = f"{phase}[{index}] timed out after {timeout}s"
+                        if note:
+                            CHECK_DIAGNOSTIC.append(note)
+                    for item in extract_failures(log, RECIPE["runtime"]):
+                        if item not in FAILED_TESTS and len(FAILED_TESTS) < FAILED_TESTS_MAX:
+                            FAILED_TESTS.append(item)
+                return code
         if measured(phase, index, run) != 0:
             return False
     return True
@@ -330,8 +500,20 @@ def main():
         probes = []
         if config["probe"] is not None:
             probes = probe_runs(config["probe"], config["replays"]) if ready else [{"code": 2, "output": ""}] * config["replays"]
-    print("SYMBIOTE_RESULT=" + json.dumps({"checks": checks, "probes": probes, "timings": TIMINGS, "guards": guards,
-                                          "failure": FAILURES[0] if FAILURES else None}))
+    print(
+        "SYMBIOTE_RESULT="
+        + json.dumps(
+            {
+                "checks": checks,
+                "probes": probes,
+                "timings": TIMINGS,
+                "guards": guards,
+                "failure": FAILURES[0] if FAILURES else None,
+                "check_diagnostic": CHECK_DIAGNOSTIC[0] if CHECK_DIAGNOSTIC else None,
+                "failed_tests": FAILED_TESTS[:FAILED_TESTS_MAX],
+            }
+        )
+    )
 
 
 main()

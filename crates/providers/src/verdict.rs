@@ -24,7 +24,8 @@ impl Probe {
     }
 
     pub fn diagnostic(&self) -> String {
-        self.output
+        let matched = self
+            .output
             .lines()
             .filter(|l| {
                 l.contains("error:")
@@ -34,8 +35,20 @@ impl Probe {
             })
             .take(4)
             .map(|l| l.chars().take(240).collect::<String>())
-            .collect::<Vec<_>>()
-            .join("\n")
+            .collect::<Vec<_>>();
+        if !matched.is_empty() || self.code == 0 {
+            return matched.join("\n");
+        }
+        let mut tail = self
+            .output
+            .lines()
+            .rev()
+            .filter(|l| !l.trim().is_empty())
+            .take(4)
+            .map(|l| l.chars().take(240).collect::<String>())
+            .collect::<Vec<_>>();
+        tail.reverse();
+        tail.join("\n")
     }
 
     fn exact(&self, text: &str) -> bool {

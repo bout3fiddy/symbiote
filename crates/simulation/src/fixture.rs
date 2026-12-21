@@ -298,6 +298,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     if runtime == Runtime::Bun {
         failing_suite().context("existing assertion fixture")?;
         revision_replay().context("rewrite fixture")?;
+        diagnostic_replay().context("diagnostic fixture")?;
     }
     let case = sample(runtime);
     let command = match runtime {
@@ -978,5 +979,127 @@ fn revision_replay() -> Result<()> {
         review["files"].as_array().is_some_and(|a| a.len() == 2),
         "missing durable test"
     );
+    Ok(())
+}
+
+fn diagnostic_replay() -> Result<()> {
+    struct CheckRetry {
+        turn: usize,
+        case: Sample,
+        reject_review: bool,
+    }
+    impl Model for CheckRetry {
+        fn complete(&mut self, q: Value) -> Result<Value> {
+            let c = self.case;
+            let turn = self.turn;
+            self.turn += 1;
+            let payload: Value = serde_json::from_str(
+                q["messages"][1]["content"]
+                    .as_str()
+                    .context("missing payload")?,
+            )?;
+            let answer = if !self.reject_review {
+                match turn {
+                    0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
+                    1 | 2 | 5 => json!({"approve":true,"reason":"supported"}),
+                    3 => {
+                        json!({"before":"Math.max(n, limit)","after":"(n > limit ? limit : n === 5 ? 99 : n)"})
+                    }
+                    4 => {
+                        let corr = &payload["correction"];
+                        let diag = corr["check_diagnostic"]
+                            .as_str()
+                            .context("missing check_diagnostic")?;
+                        let failed = corr["failed_tests"]
+                            .as_array()
+                            .context("missing failed_tests")?;
+                        ensure!(
+                            corr["prior"]["replace_patch"]["after"]
+                                .as_str()
+                                .is_some_and(|s| s.contains("99"))
+                                && corr["probe_output"].is_null()
+                                && !diag.is_empty()
+                                && diag.len() <= 16 * 1024
+                                && diag.contains("Expected: 5")
+                                && diag.contains("Received: 99")
+                                && failed
+                                    .contains(&json!(["range.test.ts", "preserves equal five"])),
+                            "missing verify check diagnostic: {corr}"
+                        );
+                        json!({"before":c.before,"after":c.after})
+                    }
+                    _ => bail!("unexpected check diagnostic turn {turn}"),
+                }
+            } else {
+                match turn {
+                    0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
+                    1 | 2 | 6 => json!({"approve":true,"reason":"supported"}),
+                    3 => json!({"before":c.before,"after":c.after}),
+                    4 => json!({"approve":false,"reason":"overfit"}),
+                    5 => {
+                        let corr = &payload["correction"];
+                        ensure!(
+                            corr["prior"]["replace_patch"]["after"] == c.after
+                                && corr["review_rejection"] == "overfit"
+                                && corr["reason"] == "overfit",
+                            "missing review rejection correction: {corr}"
+                        );
+                        json!({"before":c.before,"after":c.after})
+                    }
+                    _ => bail!("unexpected review rejection turn {turn}"),
+                }
+            };
+            Ok(
+                json!({"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}),
+            )
+        }
+    }
+    for reject_review in [false, true] {
+        let case = Sample {
+            metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+            ..sample(Runtime::Bun)
+        };
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        let test = r#"import { test, expect } from "bun:test"
+import { clampToMaximum } from "./range"
+test("preserves equal five", () => {
+    for (let i = 0; i < 400; i++) console.log("noise ".repeat(20))
+    expect(clampToMaximum(5, 5)).toBe(5)
+})
+"#;
+        fs::write(dir.path().join("range.test.ts"), test)?;
+        repo.git(&["add", "range.test.ts"])?;
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "suite"])?;
+        let mut team = Team {
+            model: CheckRetry {
+                turn: 0,
+                case,
+                reject_review,
+            },
+            sandbox: script(case)?.sandbox,
+        };
+        let mut ctl = Controller {
+            repo: &repo,
+            options: Options {
+                github: None,
+                day: 1,
+                rounds_per_day: 10,
+                runtime: None,
+                auto_land: false,
+                agent: None,
+                stop: || false,
+            },
+            emit: &mut |_| {},
+        };
+        let r = ctl.round(&mut team)?.context("missing diagnostic run")?;
+        let expected_turns = if reject_review { 7 } else { 6 };
+        ensure!(
+            r.outcome == Outcome::Ready && team.model.turn == expected_turns,
+            "diagnostic replay failed: {:?} turns={}",
+            r.outcome,
+            team.model.turn
+        );
+    }
     Ok(())
 }
