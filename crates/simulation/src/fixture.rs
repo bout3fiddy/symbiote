@@ -832,15 +832,30 @@ fn revision_replay() -> Result<()> {
             let turn = self.0;
             self.0 += 1;
             let answer = match turn {
-                0 => json!({"read":0}),
-                1 => {
+                0 => json!({"read":999}),
+                1 => json!({"read":0}),
+                2 => json!({"read":0}),
+                3 => {
+                    let messages = q["messages"].as_array().context("missing turns")?;
+                    ensure!(
+                        messages[3]["content"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("invalid context slot"))
+                            && messages[5]["content"]
+                                .as_str()
+                                .is_some_and(|s| s.contains("excerpt"))
+                            && messages[7]["content"]
+                                .as_str()
+                                .is_some_and(|s| s.contains("repeated page")),
+                        "missing read correction"
+                    );
                     json!({"finding":{"title":"upper bound","probe":c.probe.replace("clampToMaximum(", "clampMissing(")}})
                 }
-                2 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                3 | 5 | 8 => json!({"approve":true,"reason":"supported"}),
-                4 => json!({"approve":false,"reason":"ambiguous"}),
-                6 => json!({"before":c.before,"after":"Math.max.bind(null, 30)"}),
-                7 => {
+                4 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
+                5 | 7 | 10 => json!({"approve":true,"reason":"supported"}),
+                6 => json!({"approve":false,"reason":"ambiguous"}),
+                8 => json!({"before":c.before,"after":"Math.max.bind(null, 30)"}),
+                9 => {
                     ensure!(
                         q["model"] == "mimo-v2.6-flash"
                             && q["messages"][1]["content"]
@@ -882,7 +897,7 @@ fn revision_replay() -> Result<()> {
     };
     let r = ctl.round(&mut team)?.context("no repair")?;
     ensure!(
-        r.outcome == Outcome::Ready && team.model.0 == 9,
+        r.outcome == Outcome::Ready && team.model.0 == 11,
         "revision failed {:?}",
         repo.inspect(1, false)?["stages"]
     );
