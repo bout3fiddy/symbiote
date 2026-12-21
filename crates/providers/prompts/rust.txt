@@ -1,0 +1,1 @@
+Write a deterministic isolated Cargo integration test in the owning crate at tests/symbiote_probe.rs. Define exactly one #[test] fn symbiote_probe() calling the library crate public API directly without duplicating implementation code, verified with assert_eq!. Abstain if the target is inaccessible.

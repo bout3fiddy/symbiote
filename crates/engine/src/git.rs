@@ -8,7 +8,7 @@ use tempfile::tempdir;
 const GIT_TIMEOUT_SECS: u64 = 90;
 const TEXT_BYTES_MAX: usize = 2 * 1024 * 1024;
 
-fn command(dir: &Path) -> Command {
+pub(crate) fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(dir)
@@ -43,6 +43,7 @@ pub struct Base {
 pub struct Repo {
     pub root: PathBuf,
     pub state_dir: PathBuf,
+    pub(crate) upstream: Option<String>,
 }
 
 impl Repo {
@@ -52,7 +53,11 @@ impl Repo {
             .context("expected a Git working tree")?
             .into();
         let state_dir = PathBuf::from(read("--absolute-git-dir")?).join("symbiote");
-        Ok(Self { root, state_dir })
+        Ok(Self {
+            root,
+            state_dir,
+            upstream: None,
+        })
     }
 
     pub fn git(&self, args: &[&str]) -> Result<String> {
@@ -137,6 +142,7 @@ impl Repo {
             self.git(&["rev-parse", &format!("{commit}^")])? == base.head,
             "unexpected parent"
         );
+        ensure!(self.upstream_current()?, "remote branch changed");
         ensure!(self.clean()?, "checkout has local changes");
         ensure!(
             self.base()? == *base,

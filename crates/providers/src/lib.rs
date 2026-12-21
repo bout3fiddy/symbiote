@@ -1,5 +1,6 @@
 mod boat;
 mod inference;
+mod verdict;
 
 pub use boat::{Boat, Sandbox};
 pub use inference::{Boundless, Model, check_key};
@@ -14,6 +15,9 @@ pub struct Team<M, S> {
 }
 
 impl<M: Model, S: Sandbox> Workers for Team<M, S> {
+    fn choose(&mut self, options: &[symbiote_engine::Choice]) -> Result<symbiote_engine::Runtime> {
+        inference::choose(&mut self.model, options)
+    }
     fn execute(&mut self, step: &Step, plan: &Plan, snapshot: &Snapshot) -> Result<Reply> {
         match step {
             Step::Baseline | Step::Prove(_) | Step::Verify(_) => {

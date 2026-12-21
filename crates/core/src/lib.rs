@@ -85,6 +85,7 @@ pub enum Reply {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
+    Discover,
     Baseline,
     Hunt,
     Prove,

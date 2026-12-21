@@ -1,3 +1,4 @@
+import ast
 import hashlib
 import io
 import os
@@ -8,29 +9,34 @@ import tempfile
 import urllib.request
 import zipfile
 
-BUN_URL = "https://github.com/oven-sh/bun/releases/download/bun-v1.3.5/bun-linux-x64.zip"
-BUN_SHA256 = "7051d86a924aefea3e0b96213b5fd8f79c0793f9cae6534233e627e5c3db4669"
-DOWNLOAD_BYTES_MAX = 96 * 1024 * 1024
+ARCHIVES = {
+    "bun": (
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.3.5/bun-linux-x64.zip",
+        "7051d86a924aefea3e0b96213b5fd8f79c0793f9cae6534233e627e5c3db4669",
+    ),
+    "go": (
+        "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",
+        "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+    ),
+    "zig": (
+        "https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz",
+        "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239",
+    ),
+    "node": (
+        "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz",
+        "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
+    ),
+    "rust": (
+        "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init",
+        "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13",
+    ),
+}
+DOWNLOAD_BYTES_MAX = 128 * 1024 * 1024
 OUTPUT_BYTES_MAX = 12 * 1024
 SETUP_SECS = 240
 CHECK_SECS = 360
-PROBE_SECS = 45
-
-
-def runtime(work):
-    installed = shutil.which("bun")
-    if installed:
-        return installed
-    with urllib.request.urlopen(BUN_URL, timeout=60) as response:
-        body = response.read(DOWNLOAD_BYTES_MAX)
-    if hashlib.sha256(body).hexdigest() != BUN_SHA256:
-        raise ValueError("unexpected Bun archive")
-    path = Path(work) / "bun"
-    with zipfile.ZipFile(io.BytesIO(body)) as archive:
-        path.write_bytes(archive.read("bun-linux-x64/bun"))
-    path.chmod(0o700)
-    os.environ["PATH"] = work + os.pathsep + os.environ["PATH"]
-    return str(path)
+PROBE_SECS = 120
+RECIPE = config["recipe"]
 
 
 def command(args, seconds):
@@ -40,17 +46,71 @@ def command(args, seconds):
     ).returncode == 0
 
 
-def suite(bun):
-    if config["typecheck"] and not command([bun, "run", "typecheck"], CHECK_SECS):
-        return False
-    args = [bun, "run", "test"] if config["test_script"] else [bun, "test"]
-    return command(args, CHECK_SECS)
+def prepend(directory):
+    os.environ["PATH"] = str(directory) + os.pathsep + os.environ["PATH"]
 
 
-def replay(bun, path):
+def provision(runtime, work):
+    program = {"rust": "cargo"}.get(runtime, runtime)
+    if shutil.which(program):
+        if runtime != "node" or command(["node", "-e",
+                "const [a,b]=process.versions.node.split('.').map(Number);process.exit(+(a<22||a===22&&b<18))"], 10):
+            return
+    if os.environ.get("SYMBIOTE_OFFLINE") == "1":
+        raise RuntimeError(program)
+    url, digest = ARCHIVES[runtime]
+    with urllib.request.urlopen(url, timeout=60) as response:
+        body = response.read(DOWNLOAD_BYTES_MAX)
+    if hashlib.sha256(body).hexdigest() != digest:
+        raise ValueError("unexpected toolchain archive")
+    if runtime == "bun":
+        path = work / "bun"
+        with zipfile.ZipFile(io.BytesIO(body)) as archive:
+            path.write_bytes(archive.read("bun-linux-x64/bun"))
+        path.chmod(0o700)
+        prepend(work)
+    elif runtime == "rust":
+        path = work / "rustup-init"
+        path.write_bytes(body)
+        path.chmod(0o700)
+        if not command([str(path), "-y", "--profile", "minimal", "--no-modify-path"], SETUP_SECS):
+            raise RuntimeError("rustup")
+        prepend(Path.home() / ".cargo/bin")
+    else:
+        path = work / "archive"
+        path.write_bytes(body)
+        if not command(["tar", "-xf", str(path), "--strip-components=1", "-C", str(work)], SETUP_SECS):
+            raise RuntimeError("archive")
+        prepend(work if runtime == "zig" else work / "bin")
+
+
+def prepare(work):
+    runtime = RECIPE["runtime"]
+    if runtime in ARCHIVES:
+        provision(runtime, work)
+    if runtime == "python" and RECIPE["setup"]:
+        if RECIPE["setup"][0][0] == "uv":
+            if not shutil.which("uv"):
+                if not command(["python3", "-m", "pip", "install", "--target", str(work), "uv"], SETUP_SECS):
+                    raise RuntimeError("uv")
+                prepend(work / "bin")
+            prepend(Path.cwd() / ".venv/bin")
+        else:
+            if not command(["python3", "-m", "venv", str(work / "venv")], SETUP_SECS):
+                raise RuntimeError("venv")
+            prepend(work / "venv/bin")
+    for args in RECIPE["setup"]:
+        if not command(args, SETUP_SECS):
+            raise RuntimeError("setup")
+    if runtime == "python":
+        os.environ["PYTHONPATH"] = os.pathsep.join(map(str, [Path.cwd(), Path.cwd() / "src"]))
+        os.environ.pop("PYTHONOPTIMIZE", None)
+
+
+def replay():
     with tempfile.TemporaryFile() as output:
         run = subprocess.run(
-            [bun, "test", "./" + str(path)], stdin=subprocess.DEVNULL,
+            RECIPE["probe_command"], stdin=subprocess.DEVNULL,
             stdout=output, stderr=subprocess.STDOUT, timeout=PROBE_SECS
         )
         output.seek(0)
@@ -58,6 +118,28 @@ def replay(bun, path):
         if len(data) > OUTPUT_BYTES_MAX:
             data = b""
         return {"code": run.returncode, "output": data.decode("utf-8", "replace")}
+
+
+def probe_runs(target, before):
+    path = Path(RECIPE["probe_path"])
+    text = config["probe"]
+    if RECIPE["runtime"] == "python":
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            tree = None
+        if not tree or not tree.body or not isinstance(tree.body[-1], ast.Assert):
+            return [{"code": 2, "output": ""}] * config["replays"]
+        text += '\nprint("SYMBIOTE_PASS")\n'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as file:
+        file.write(text)
+    probes = []
+    for _ in range(config["replays"]):
+        probes.append(replay())
+        if path.read_bytes() != text.encode() or target.read_bytes() != before:
+            raise ValueError("replay changed input")
+    return probes
 
 
 def main():
@@ -68,26 +150,16 @@ def main():
     before = target.read_bytes()
     if hashlib.sha256(before).hexdigest() != config["sha256"]:
         raise ValueError("unexpected source")
-    probes = []
     with tempfile.TemporaryDirectory() as work:
-        bun = runtime(work)
         if not command(["git", "init", "-q"], SETUP_SECS):
             raise RuntimeError("git init")
         if not command(["git", "add", "-f", "."], SETUP_SECS):
             raise RuntimeError("git add")
-        if config["frozen"] and not command([bun, "install", "--frozen-lockfile"], SETUP_SECS):
-            raise RuntimeError("dependency install")
-        checks = not config["suite"] or suite(bun)
-        if config["probe"] is not None:
-            path = Path(config["probe_path"])
-            with path.open("x", encoding="utf-8") as file:
-                file.write(config["probe"])
-            for _ in range(config["replays"]):
-                probes.append(replay(bun, path))
-                if path.read_text(encoding="utf-8") != config["probe"]:
-                    raise ValueError("probe changed")
+        prepare(Path(work))
+        checks = not config["suite"] or all(command(args, CHECK_SECS) for args in RECIPE["checks"])
         if target.read_bytes() != before:
             raise ValueError("source changed")
+        probes = probe_runs(target, before) if config["probe"] is not None else []
     print("SYMBIOTE_RESULT=" + json.dumps({"checks": checks, "probes": probes}))
 
 

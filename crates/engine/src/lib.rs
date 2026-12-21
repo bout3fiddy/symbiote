@@ -1,6 +1,11 @@
 mod git;
+mod remote;
+pub use remote::{Access, Connection, connect};
 pub mod process;
+mod profile;
 mod project;
+pub use profile::{Choice, Recipe, Runtime};
+pub use project::Inventory;
 mod state;
 
 pub use git::{Base, Repo};
@@ -16,6 +21,9 @@ use symbiote_core::{
 };
 
 pub trait Workers {
+    fn choose(&mut self, _: &[Choice]) -> Result<Runtime> {
+        anyhow::bail!("pick a runtime with --runtime")
+    }
     fn execute(&mut self, step: &Step, plan: &Plan, snapshot: &Snapshot) -> Result<Reply>;
 }
 
@@ -23,6 +31,7 @@ pub struct Options<'a> {
     pub day: u64,
     pub rounds_per_day: u32,
     pub auto_land: bool,
+    pub runtime: Option<Runtime>,
     pub agent: Option<&'a Path>,
     pub stop: fn() -> bool,
 }
@@ -84,19 +93,30 @@ impl Controller<'_> {
             }
             Err(Limit::ClockMovedBack) => anyhow::bail!("system day precedes the last reservation"),
         }
-        let plan = self.repo.plan(&state.revision, state.cursor)?;
-        let snapshot = self.repo.snapshot(&plan)?;
+        self.repo.refresh()?;
+        let inventory = self.repo.discover(self.options.runtime)?;
         state.sequence = state.sequence.checked_add(1).context("run id exhausted")?;
-        state.revision.clone_from(&plan.base.head);
-        state.cursor = (plan.cursor + 1) % plan.targets;
         let id = state.sequence;
         let mut ticket = Ticket {
             id,
-            base: plan.base.clone(),
-            target: plan.target.clone(),
+            base: inventory.base.clone(),
+            target: String::new(),
             proposal: None,
         };
-        let mut step = if state.baseline == plan.base.head {
+        let runtime = if let Some(rt) = inventory.selection(&state) {
+            rt
+        } else {
+            self.intent(&mut state, &ticket, Action::Discover)?;
+            workers.choose(&inventory.choices)?
+        };
+        let plan = self
+            .repo
+            .plan(inventory, runtime, &state.revision, state.cursor)?;
+        let snapshot = self.repo.snapshot(&plan)?;
+        state.revision = plan.key();
+        state.cursor = (plan.cursor + 1) % plan.targets;
+        ticket.target.clone_from(&plan.target);
+        let mut step = if state.baseline == plan.key() {
             Step::Hunt
         } else {
             Step::Baseline
@@ -124,7 +144,7 @@ impl Controller<'_> {
                 format!("run {id} interrupted during {action:?}. Inspect symbiote status before restarting")
             })?;
             if matches!(reply, Reply::Baseline(true)) {
-                state.baseline.clone_from(&plan.base.head);
+                state.baseline = plan.key();
             }
             step = step
                 .advance(reply)
@@ -184,7 +204,7 @@ impl Controller<'_> {
         } else {
             None
         };
-        let live = self.repo.base()? == plan.base;
+        let live = self.repo.base()? == plan.base && self.repo.upstream_current()?;
         let clean = self.options.auto_land && !(self.options.stop)() && self.repo.clean()?;
         Ok(match decide(self.options.auto_land, answer, live, clean) {
             Disposition::Branch => Outcome::Ready,

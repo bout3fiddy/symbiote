@@ -1,4 +1,5 @@
 mod fixture;
+mod samples;
 use anyhow::{Result, bail, ensure};
 pub use fixture::replay;
 use serde::Serialize;

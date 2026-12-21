@@ -1,3 +1,4 @@
+use crate::verdict::Probe;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::json;
@@ -5,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use symbiote_core::{Observation, REPLAYS, Reply, Step};
+use symbiote_core::{REPLAYS, Reply, Step};
 use symbiote_engine::{Plan, RUNNER, Snapshot, process};
 
 const RESULT: &str = "SYMBIOTE_RESULT=";
@@ -37,6 +38,7 @@ impl Sandbox for Boat {
                     &TIMEOUT_SECS.to_string(),
                     "--",
                     "python3",
+                    "-I",
                     RUNNER,
                 ]),
             vec![],
@@ -51,35 +53,6 @@ impl Sandbox for Boat {
 struct ResultSet {
     checks: bool,
     probes: Vec<Probe>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Probe {
-    code: i32,
-    output: String,
-}
-
-impl Probe {
-    fn observe(self) -> Observation {
-        let exact = |s| self.output.lines().filter(|line| line.trim() == s).count() == 1;
-        if !exact("1 expect() calls") {
-            return Observation::Other;
-        }
-        if self.code == 0 && exact("1 pass") && exact("0 fail") {
-            return Observation::Pass;
-        }
-        if self.code == 1
-            && exact("0 pass")
-            && exact("1 fail")
-            && let Some((_, body)) = self.output.split_once("error: expect(")
-            && let Some((assertion, _)) = body.split_once("\n(fail)")
-            && assertion.len() < 4096
-        {
-            return Observation::Assertion(format!("expect({}", assertion.trim_end()));
-        }
-        Observation::Other
-    }
 }
 
 fn results(output: Vec<u8>) -> Result<ResultSet> {
@@ -109,7 +82,7 @@ pub fn check(
     let bytes = fs::read(snapshot.path().join(&plan.target))?;
     let config = json!({
         "sha256":format!("{:x}",Sha256::digest(bytes)),
-        "frozen":plan.frozen, "test_script":plan.test_script, "typecheck":plan.typecheck,
+        "recipe":plan.recipe,
         "suite":!matches!(step,Step::Prove(_)), "replays":REPLAYS, "probe":probe,
         "probe_path":snapshot.probe_path, "target":plan.target,
     });
@@ -130,7 +103,7 @@ pub fn check(
     let probes = verdict
         .probes
         .into_iter()
-        .map(Probe::observe)
+        .map(|p| p.observe(plan.recipe.runtime))
         .collect::<Vec<_>>()
         .try_into()
         .map_err(|_| anyhow::anyhow!("wrong replay count"))?;

@@ -138,6 +138,7 @@ impl Repo {
             "base changed, leaving the proposal on its branch"
         );
         ensure!(self.clean()?, "checkout has local changes");
+        ensure!(self.upstream_current()?, "remote branch changed");
         state.begin(self, &ticket, Action::Land)?;
         self.land(&ticket.base, commit)?;
         state.finish(self, ticket, Outcome::Landed)

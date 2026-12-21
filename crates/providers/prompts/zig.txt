@@ -1,0 +1,1 @@
+Write a deterministic isolated Zig file alongside the subject. Use @import with the actual source basename and call the implementation directly without duplicating it. Include only test "symbiote_probe" checking the result with try std.testing.expectEqual(expected, actual).

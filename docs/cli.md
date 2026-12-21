@@ -1,6 +1,12 @@
 # Symbiote CLI
 
-`symbiote` runs verification rounds on local Bun repositories. `--json` writes one JSON object per line to stdout and errors to stderr. Project commands take an optional `PATH` inside a Git checkout (default `.`).
+`symbiote` runs verification rounds on local Git checkouts and remote Git URLs. `--json` writes one JSON object per line to stdout and errors to stderr. Project commands take an optional `TARGET` (default `.`), either a local Git checkout path or a supported URL.
+
+## Targets and URLs
+
+Supported URLs are `https://`, `ssh://`, `git@host:path`, and `file:///absolute/path`. Use standard Git credential helpers or SSH keys, and never embed credentials or tokens.
+
+Local paths use current `HEAD` without fetch. URLs create or reuse a managed clone under `~/.symbiote/repos/` keyed by exact URL (override base with an absolute `SYMBIOTE_HOME`). Before each live round, Symbiote fetches and updates via fast-forward only without discarding local changes or divergence. `status`, `land`, and `acknowledge` accept the same path or URL.
 
 ## login
 
@@ -8,52 +14,57 @@
 symbiote login
 ```
 
-Install the `boat` CLI from [Boat](https://boat.dev/) and set `BOUNDLESS_API_KEY` from [Boundless](https://inference.boundless.network/). `login` checks the key locally and runs `boat login` interactively without contacting Boundless or saving the key. Authenticated Boat users can skip it.
+Install the `boat` CLI from [Boat](https://boat.dev/) and set `BOUNDLESS_API_KEY` from [Boundless](https://inference.boundless.network/). `login` is interactive without `--json`, checks the key locally, and runs `boat login` without contacting Boundless or saving the key. Authenticated Boat users can skip it.
 
 ## attach
 
 ```sh
 symbiote attach . --dry-run
-symbiote attach . --once
+symbiote attach https://github.com/owner/project.git --dry-run
+symbiote attach . --once --runtime rust
 symbiote attach . --rounds-per-day 4 --interval 900
 ```
 
-`attach [PATH]` watches a checkout in the foreground on a named branch with at least one commit. The Git worktree stays untouched by default.
+`attach [TARGET]` watches a checkout in the foreground on a named branch with at least one commit. The Git worktree stays untouched by default.
 
-- `--dry-run` builds a temporary snapshot, prints the plan, and exits without file changes or provider calls.
+- `--dry-run` builds a temporary snapshot, prints the plan (showing runtime choices when ambiguous), and exits without file edits or provider calls. URL dry runs clone the default branch into a temporary directory, contact Git origin only, delete the clone afterward, and perform no remote writes.
 - `--once` runs one round or skips if daily budget is spent.
+- `--runtime NAME` overrides ambiguous detection (`bun`, `node`, `python`, `rust`, `go`, `zig`). Committed `.symbiote.json` must agree.
 - `--interval SECONDS` waits after each round (default `900`, `60` to `86400`).
 - `--rounds-per-day N` sets the UTC daily cap per checkout (default `6`, `1` to `48`). Rounds consume a slot before dispatch with no monetary cap, refund, or automatic replay.
 - `--agent PATH` runs a trusted local executable after review branch creation.
 - `--auto-land` fast-forwards a clean original branch at the base commit. Without `--agent`, the flag alone permits landing. With `--agent`, the agent must also reply `land`.
 
-Otherwise, verified commits stay on `symbiote/<id>-<short-commit>`. Symbiote never pushes or writes to GitHub. `Ctrl-C`, failed baselines, and provider errors stop the loop. Interrupted work locks out new rounds until acknowledged.
+Otherwise, verified commits stay on `symbiote/<id>-<short-commit>`. Proposals and auto-land never push. `Ctrl-C`, failed baselines, and provider errors stop the loop. Interrupted work locks out new rounds until acknowledged.
 
-## Repo rules and verification
+## Runtimes and verification
 
-Bun projects only. Checkouts need a root `package.json` with `bun.lock` or `bun.lockb`, `bunfig.toml`, a Bun `packageManager`, or a `test` script starting with `bun test`. Dependencies require a lockfile.
+Symbiote discovers Bun, Node.js (JavaScript and TypeScript), Python, Rust, Go, and Zig automatically, and reads committed `.symbiote.json` for custom projects. See [verification profiles](profiles.md) for detailed recipes and native probes.
 
 Uploads include committed files only (excluding `.git`, history, staged edits, untracked files) up to 25,000 files and 128 MiB. Symlinks, submodules, `node_modules`, and credential filenames like `.env*` and `*.pem` are rejected. Path filtering cannot detect embedded secrets.
 
-Each round picks one JS or TS file up to 48 KiB, preferring the last commit then `src/`, rotating per `HEAD`, and skipping test and config paths. The snapshot runs in a disposable `boat run --no-env` sandbox with network access. Use trusted code cleared to share. Checks run `bun install --frozen-lockfile` when locked, `typecheck` if present, then `test` or `bun test`, caching passing baselines by `HEAD`.
+Each round picks one source file up to 48 KiB, preferring the last commit then `src/`, rotating per `HEAD`, and skipping test and config paths. Command arrays run on Boat only inside disposable `boat run --no-env` sandboxes with network access using the full tracked snapshot. Passing checks cache by `HEAD` and runtime. Use trusted code cleared to share.
 
-Boundless receives only the target file, an optional neighboring test, and evidence. Rounds use up to 3 Boat runs and 4 Boundless requests, both billable. A patch must fail the same assertion 3 times on original code, pass the probe 3 times on the patch, pass checks, pass independent model judgment of the defect, and pass review by a model other than the author. The probe is excluded from the commit.
+Boundless receives the target file, an optional neighboring test, and evidence. When runtime detection is ambiguous on a live round, Boundless may also receive runtime choices, manifest names, and file counts to pick one runtime, never shell commands. Rounds use up to 3 Boat runs and 5 Boundless requests including discovery, both billable.
+
+A patch must fail the same native probe assertion 3 times on original code, pass the probe 3 times on the patch, pass checks, pass independent model judgment of the defect, and pass review by a model other than the author. The probe is excluded from the commit.
 
 ## status, land, and acknowledge
 
-`status [PATH]` prints `state_dir`, `rounds_today`, `active`, and the 50 latest runs. With `--json`, `attach` emits `reserved`, `dispatch`, `finished` (`run.outcome`), and `budget`. Inspect proposals via `git show <commit>` (`run.proposal.commit`) and `proof-<id>.json` in `state_dir`.
+`status [TARGET]` prints checkout path, `state_dir`, `rounds_today`, `active`, and the 50 latest runs. With `--json`, `attach` emits `reserved`, `dispatch`, `finished` (`run.outcome`), and `budget`. Inspect proposals via `git show <commit>` (`run.proposal.commit`) and `proof-<id>.json` in `state_dir`.
 
 ```sh
 symbiote status .
+symbiote status https://github.com/owner/project.git
 ```
 
-`land ID [PATH]` fast-forwards a ready proposal from the 50 latest runs on a clean original branch at the base commit. It never pushes or writes to GitHub.
+`land ID [TARGET]` fast-forwards a ready proposal from the 50 latest runs on a clean original branch at the base commit. For URLs, it checks the upstream tip again before landing. It never pushes.
 
 ```sh
 symbiote land 7 .
 ```
 
-`acknowledge ID [PATH]` clears an interrupted run so `attach` can resume. Inspect `status`, local branches, and provider history first to distinguish a live run from an interrupted one. It never retries or refunds. Never use it to bypass uncertainty.
+`acknowledge ID [TARGET]` clears an interrupted run so `attach` can resume. Inspect `status`, local branches, and provider history first to distinguish a live run from an interrupted one. It never retries or refunds. Never use it to bypass uncertainty.
 
 ```sh
 symbiote acknowledge 8 .
@@ -117,7 +128,9 @@ Invalid replies mark the run interrupted. Pass the absolute path of [examples/ho
 ## simulate
 
 ```sh
-symbiote simulate --seed 42 --runs 1000 --fixture
+symbiote simulate --seed 42 --runs 1000
+symbiote simulate --fixture
+symbiote simulate --fixture --runtime go
 ```
 
-`simulate` runs offline with no provider calls. Defaults are `--seed 42` and `--runs 1000` (`1` to `1000000`). `--fixture` creates a disposable Git repo using `python3`, local Bun, and scripted replies.
+`simulate` runs offline with no provider calls. Defaults are `--seed 42` and `--runs 1000` (`1` to `1000000`). `--fixture` creates a disposable Git repository using scripted replies and real toolchains, defaulting to Python 3 and Git. Passing `--runtime` uses that profile's local compiler or runtime plus Python 3 and Git, separate from routine live run requirements.

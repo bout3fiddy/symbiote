@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 use symbiote_core::{Claim, Edit, Reply, Step};
-use symbiote_engine::{Plan, Snapshot};
+use symbiote_engine::{Choice, Plan, Runtime, Snapshot};
 
 const CHAT_URL: &str = "https://api.inference.boundless.network/v1/chat/completions";
 const HUNTER: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -80,7 +80,7 @@ struct Vote {
     approve: bool,
 }
 
-fn finding(data: Value) -> Result<Option<Claim>> {
+fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
     ensure!(
         data.as_object()
             .is_some_and(|o| o.len() == 1 && o.contains_key("finding")),
@@ -99,8 +99,8 @@ fn finding(data: Value) -> Result<Option<Claim>> {
     );
     ensure!(
         claim.probe.len() <= PROBE_BYTES_MAX
-            && claim.probe.contains("bun:test")
-            && claim.probe.contains("expect(")
+            && !claim.probe.trim().is_empty()
+            && matches_format(runtime, &claim.probe)
             && !claim.probe.contains('\0'),
         "invalid probe"
     );
@@ -133,8 +133,13 @@ pub fn ask(model: &mut impl Model, step: &Step, plan: &Plan, snapshot: &Snapshot
         ),
         _ => bail!("invalid inference stage"),
     };
+    let system = format!(
+        "{system}\nprobe_format\n{}",
+        format_for(plan.recipe.runtime)
+    );
     let user = json!({"path":plan.target,"probe_path":snapshot.probe_path,"source":snapshot.source,
-        "neighbor":snapshot.neighbor,"evidence":evidence});
+        "runtime":plan.recipe.runtime,"package":snapshot.package,
+        "project_probe_format":plan.recipe.probe_format,"neighbor":snapshot.neighbor,"evidence":evidence});
     let reply = model.complete(json!({
         "model":id,"max_tokens":REPLY_TOKENS_MAX, "stream":false,
         "messages":[{"role":"system","content":system},{"role":"user","content":user.to_string()}]
@@ -146,7 +151,7 @@ pub fn ask(model: &mut impl Model, step: &Step, plan: &Plan, snapshot: &Snapshot
             .approve)
     };
     match step {
-        Step::Hunt => Ok(Reply::Hunt(finding(data)?)),
+        Step::Hunt => Ok(Reply::Hunt(finding(plan.recipe.runtime, data)?)),
         Step::Judge(_) => Ok(Reply::Judge(vote()?)),
         Step::Review(_) => Ok(Reply::Review(vote()?)),
         Step::Repair(_) => {
@@ -156,5 +161,54 @@ pub fn ask(model: &mut impl Model, step: &Step, plan: &Plan, snapshot: &Snapshot
             Ok(Reply::Repair(edit))
         }
         _ => bail!("invalid response stage"),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    runtime: Runtime,
+}
+
+pub fn choose(model: &mut impl Model, options: &[Choice]) -> Result<Runtime> {
+    let reply = model.complete(json!({
+        "model":HUNTER,"max_tokens":2048,"stream":false,
+        "messages":[{"role":"system","content":include_str!("../prompts/discover.txt")},
+        {"role":"user","content":serde_json::to_string(options)?}]
+    }))?;
+    let parsed: Selection = serde_json::from_value(content(&reply)?)
+        .map_err(|_| anyhow::anyhow!("invalid runtime reply"))?;
+    ensure!(
+        options.iter().any(|o| o.runtime == parsed.runtime),
+        "runtime outside discovered choices"
+    );
+    Ok(parsed.runtime)
+}
+
+fn format_for(rt: Runtime) -> &'static str {
+    match rt {
+        Runtime::Bun => include_str!("../prompts/bun.txt"),
+        Runtime::Node => include_str!("../prompts/node.txt"),
+        Runtime::Rust => include_str!("../prompts/rust.txt"),
+        Runtime::Go => include_str!("../prompts/go.txt"),
+        Runtime::Python => include_str!("../prompts/python.txt"),
+        Runtime::Zig => include_str!("../prompts/zig.txt"),
+        Runtime::Custom => include_str!("../prompts/custom.txt"),
+    }
+}
+
+fn matches_format(rt: Runtime, probe: &str) -> bool {
+    match rt {
+        Runtime::Bun => probe.contains("bun:test") && probe.contains("expect("),
+        Runtime::Node => {
+            probe.contains("node:test")
+                && probe.contains("strictEqual")
+                && probe.contains("symbiote_probe")
+        }
+        Runtime::Rust => probe.contains("symbiote_probe") && probe.contains("assert_eq!"),
+        Runtime::Go => probe.contains("TestSymbiote") && probe.contains("symbiote: "),
+        Runtime::Python => probe.lines().any(|line| line.starts_with("assert ")),
+        Runtime::Zig => probe.contains("symbiote_probe") && probe.contains("expectEqual("),
+        Runtime::Custom => true,
     }
 }

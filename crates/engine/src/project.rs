@@ -1,4 +1,5 @@
 use crate::git::{Base, Repo};
+use crate::profile::{Choice, Config, Recipe, Runtime};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeSet;
 use std::fs;
@@ -28,9 +29,7 @@ pub struct Plan {
     pub target: String,
     pub targets: usize,
     pub cursor: usize,
-    pub frozen: bool,
-    pub typecheck: bool,
-    pub test_script: bool,
+    pub recipe: Recipe,
     pub bytes: usize,
     pub mode: String,
     files: Vec<File>,
@@ -40,6 +39,7 @@ pub struct Snapshot {
     dir: TempDir,
     pub source: String,
     pub neighbor: Option<String>,
+    pub package: Option<String>,
     pub probe_path: String,
 }
 
@@ -66,7 +66,7 @@ impl Snapshot {
 }
 
 fn allowed(path: &str) -> bool {
-    if path.chars().any(|c| c.is_control() || c == '\\') || path == RUNNER {
+    if path.eq_ignore_ascii_case(RUNNER) || path.chars().any(|c| c.is_control() || c == '\\') {
         return false;
     }
     Path::new(path).components().all(|part| {
@@ -126,6 +126,10 @@ fn source(file: &File) -> bool {
         "coverage",
         "fixtures",
         "generated",
+        "target",
+        "zig-out",
+        "venv",
+        "__pycache__",
     ];
     (1..=SOURCE_BYTES_MAX).contains(&file.bytes)
         && !path
@@ -142,13 +146,26 @@ fn source(file: &File) -> bool {
         ]
         .iter()
         .any(|s| path.contains(s))
-        && path
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "mts"))
+        && path.contains('.')
+}
+
+pub struct Inventory {
+    pub base: Base,
+    pub choices: Vec<Choice>,
+    pub bytes: usize,
+    package: serde_json::Value,
+    config: Config,
+    files: Vec<File>,
+}
+
+impl Plan {
+    pub fn key(&self) -> String {
+        format!("{}:{:?}", self.base.head, self.recipe.runtime)
+    }
 }
 
 impl Repo {
-    pub fn plan(&self, previous: &str, position: usize) -> Result<Plan> {
+    pub fn discover(&self, selected: Option<Runtime>) -> Result<Inventory> {
         let base = self.base()?;
         let tree = self.bytes(&["ls-tree", "-rlz", &base.head], vec![], TREE_BYTES_MAX)?;
         let files = tree
@@ -169,37 +186,64 @@ impl Repo {
             "snapshot exceeds {SNAPSHOT_BYTES_MAX} bytes"
         );
         let has = |path| files.iter().any(|f| f.path == path);
+        let manifest = |file: &str| {
+            self.bytes(
+                &["show", &format!("{}:{file}", base.head)],
+                vec![],
+                MANIFEST_BYTES_MAX,
+            )
+        };
+        let config: Config = if has(".symbiote.json") {
+            serde_json::from_slice(&manifest(".symbiote.json")?)
+                .context("invalid .symbiote.json")?
+        } else {
+            Config::default()
+        };
+        config.validate()?;
         ensure!(
-            has("package.json"),
-            "expected package.json at the project root"
+            selected.is_none() || config.runtime.is_none() || selected == config.runtime,
+            "--runtime conflicts with .symbiote.json"
         );
-        let package: serde_json::Value = serde_json::from_slice(&self.bytes(
-            &["show", &format!("{}:package.json", base.head)],
-            vec![],
-            MANIFEST_BYTES_MAX,
-        )?)?;
-        let frozen = has("bun.lock") || has("bun.lockb");
-        let scripts = &package["scripts"];
-        let test = scripts["test"].as_str();
+        let package: serde_json::Value = if has("package.json") {
+            serde_json::from_slice(&manifest("package.json")?).context("invalid package.json")?
+        } else {
+            serde_json::Value::Null
+        };
+        let choices = choices(&files, &config, &package, selected.or(config.runtime))?;
+        Ok(Inventory {
+            base,
+            choices,
+            bytes,
+            files,
+            config,
+            package,
+        })
+    }
+
+    pub fn plan(
+        &self,
+        inventory: Inventory,
+        runtime: Runtime,
+        previous: &str,
+        position: usize,
+    ) -> Result<Plan> {
         ensure!(
-            frozen
-                || has("bunfig.toml")
-                || test.is_some_and(|t| t.starts_with("bun test"))
-                || package["packageManager"]
-                    .as_str()
-                    .is_some_and(|m| m.starts_with("bun@")),
-            "expected a Bun project"
+            inventory.choices.iter().any(|c| c.runtime == runtime),
+            "runtime outside discovered choices"
         );
-        if !frozen {
-            ensure!(
-                ["dependencies", "devDependencies", "optionalDependencies"]
-                    .iter()
-                    .all(|key| package[key].as_object().is_none_or(|deps| deps.is_empty())),
-                "commit a Bun lockfile for dependencies"
-            );
-        }
-        let mut targets: Vec<_> = files.iter().filter(|f| source(f)).collect();
-        ensure!(!targets.is_empty(), "no eligible JS or TS source at HEAD");
+        let Inventory {
+            base,
+            bytes,
+            files,
+            config,
+            package,
+            ..
+        } = inventory;
+        let mut targets: Vec<_> = files
+            .iter()
+            .filter(|f| source(f) && config.accepts(runtime, &f.path))
+            .collect();
+        ensure!(!targets.is_empty(), "no eligible sources at HEAD");
         let recent = self.git(&[
             "diff-tree",
             "--root",
@@ -216,21 +260,22 @@ impl Repo {
                 !file.path.starts_with("src/"),
             )
         });
-        let cursor = if base.head == previous {
+        let cursor = if format!("{}:{runtime:?}", base.head) == previous {
             position % targets.len()
         } else {
             0
         };
+        let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
+        let recipe = config.recipe(runtime, &targets[cursor].path, &package, &paths)?;
         Ok(Plan {
             base,
             cursor,
             bytes,
             targets: targets.len(),
-            frozen,
+            recipe,
             target: targets[cursor].path.clone(),
             mode: targets[cursor].mode.clone(),
-            test_script: test.is_some(),
-            typecheck: scripts["typecheck"].is_string(),
+
             files,
         })
     }
@@ -270,24 +315,148 @@ impl Repo {
         let source = fs::read_to_string(dir.path().join(&plan.target))?;
         ensure!(!source.contains('\0'), "binary source");
         let (stem, ext) = plan.target.rsplit_once('.').context("source extension")?;
-        let probe_path = format!("{stem}.symbiote.test.ts");
+        let probe_path = plan.recipe.probe_path.clone();
         ensure!(
             !dir.path().join(&probe_path).exists(),
             "probe path already exists"
         );
-        let neighbor = ["test", "spec"].into_iter().find_map(|kind| {
+        let (parent, name) = stem
+            .rsplit_once('/')
+            .map_or((String::new(), stem), |(p, n)| (format!("{p}/"), n));
+        let neighbor = [
+            format!("{stem}.test.{ext}"),
+            format!("{stem}.spec.{ext}"),
+            format!("{stem}_test.{ext}"),
+            format!("{parent}test_{name}.{ext}"),
+            format!("tests/test_{name}.{ext}"),
+            format!("tests/{name}.{ext}"),
+        ]
+        .into_iter()
+        .find_map(|name| {
             let mut text = String::new();
-            let file = fs::File::open(dir.path().join(format!("{stem}.{kind}.{ext}"))).ok()?;
+            let file = fs::File::open(dir.path().join(name)).ok()?;
             file.take(SOURCE_BYTES_MAX as u64)
                 .read_to_string(&mut text)
                 .ok()?;
             Some(text)
         });
+        let package = plan.recipe.package.as_ref().and_then(|path| {
+            let mut input = String::new();
+            fs::File::open(dir.path().join(path))
+                .ok()?
+                .take(8192)
+                .read_to_string(&mut input)
+                .ok()?;
+            input.lines().map(str::trim).find_map(|line| {
+                let (k, v) = line.split_once('=')?;
+                (k.trim() == "name").then(|| v.trim().trim_matches('"').replace('-', "_"))
+            })
+        });
         Ok(Snapshot {
+            package,
             dir,
             source,
             neighbor,
             probe_path,
         })
+    }
+}
+
+fn choices(
+    files: &[File],
+    config: &Config,
+    package: &serde_json::Value,
+    selected: Option<Runtime>,
+) -> Result<Vec<Choice>> {
+    use Runtime::*;
+    let has = |name: &str| files.iter().any(|f| f.path == name);
+    let bun = has("bun.lock")
+        || has("bun.lockb")
+        || has("bunfig.toml")
+        || package["packageManager"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("bun@"))
+        || package["scripts"]["test"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("bun test"));
+    let profiles: &[(Runtime, &[&str])] = &[
+        (Rust, &["Cargo.toml"]),
+        (Go, &["go.mod"]),
+        (Zig, &["build.zig", "build.zig.zon"]),
+        (
+            Python,
+            &[
+                "pyproject.toml",
+                "requirements.txt",
+                "setup.py",
+                "pytest.ini",
+                "uv.lock",
+                "setup.cfg",
+            ],
+        ),
+        (
+            Bun,
+            &["bun.lock", "bun.lockb", "bunfig.toml", "package.json"],
+        ),
+        (
+            Node,
+            &[
+                "package.json",
+                "package-lock.json",
+                "tsconfig.json",
+                "pnpm-lock.yaml",
+                "yarn.lock",
+            ],
+        ),
+        (Custom, &[".symbiote.json"]),
+    ];
+    let mut found = Vec::new();
+    for &(runtime, names) in profiles {
+        if let Some(rt) = selected {
+            if rt != runtime {
+                continue;
+            }
+        } else if runtime == Custom || runtime == Bun && !bun || runtime == Node && bun {
+            continue;
+        }
+        let manifest = names
+            .iter()
+            .copied()
+            .find(|name| has(name))
+            .unwrap_or_default();
+        if matches!(runtime, Rust | Go) && manifest.is_empty() {
+            continue;
+        }
+        let sources = files
+            .iter()
+            .filter(|f| source(f) && config.accepts(runtime, &f.path))
+            .count();
+        if sources > 0 {
+            found.push(Choice {
+                runtime,
+                manifest: manifest.to_string(),
+                sources,
+            });
+        }
+    }
+    if found.iter().any(|c| !c.manifest.is_empty()) {
+        found.retain(|c| !c.manifest.is_empty());
+    }
+    ensure!(
+        !found.is_empty(),
+        "no eligible source files for a detected runtime, check --runtime or commit .symbiote.json"
+    );
+    Ok(found)
+}
+
+impl Inventory {
+    pub fn selection(&self, state: &crate::State) -> Option<Runtime> {
+        self.choices
+            .iter()
+            .find(|choice| {
+                self.choices.len() == 1
+                    || state.revision == format!("{}:{:?}", self.base.head, choice.runtime)
+            })
+            .map(|choice| choice.runtime)
     }
 }

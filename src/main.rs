@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use symbiote_engine::{Controller, Event, Options, Repo};
+use symbiote_engine::{Access, Controller, Event, Options, Repo, Runtime, connect};
 use symbiote_providers::{Boat, Boundless, Team, check_key};
 use symbiote_simulation::{replay, simulate};
 
@@ -43,6 +43,8 @@ enum Cmd {
         runs: u32,
         #[arg(long,help=help::FIXTURE)]
         fixture: bool,
+        #[arg(long,requires="fixture",help=help::FIXTURE_RUNTIME)]
+        runtime: Option<Runtime>,
     },
 }
 
@@ -62,6 +64,8 @@ struct Run {
 
 #[derive(Args)]
 struct Attach {
+    #[arg(long, help=help::RUNTIME)]
+    runtime: Option<Runtime>,
     #[command(flatten)]
     project: Project,
     #[arg(long,help=help::DRY_RUN)]
@@ -108,22 +112,24 @@ fn describe(event: Event, json: bool) {
     }
 }
 
-fn preview(repo: &Repo, json: bool) -> Result<()> {
+fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
     let state = repo.state()?;
-    let plan = repo.plan(&state.revision, state.cursor)?;
-    let snapshot = repo.snapshot(&plan)?;
-    let suite = if plan.test_script {
-        "bun run test"
-    } else {
-        "bun test"
+    let inventory = repo.discover(runtime)?;
+    let Some(runtime) = inventory.selection(&state) else {
+        report(
+            json!({"base":inventory.base,"choices":inventory.choices,"needs_selection":true,"provider_calls":0}),
+            json,
+        );
+        return Ok(());
     };
+    let plan = repo.plan(inventory, runtime, &state.revision, state.cursor)?;
+    let snapshot = repo.snapshot(&plan)?;
     report(
         json!({
-            "runtime":"bun","base":plan.base,"target":plan.target,"sources":plan.targets,
+            "runtime":runtime,"base":plan.base,"target":plan.target,"sources":plan.targets,
             "snapshot_bytes":plan.bytes,"neighbor":snapshot.neighbor.is_some(),
-            "frozen_install":plan.frozen,"typecheck":plan.typecheck,"suite":suite,
-            "baseline_cached":state.baseline==plan.base.head, "provider_calls":0,
-            "interrupted":state.active,
+            "verification":plan.recipe,"baseline_cached":state.baseline==plan.key(),
+            "provider_calls":0,"interrupted":state.active,
         }),
         json,
     );
@@ -142,9 +148,17 @@ fn boat_login() -> Result<()> {
 }
 
 fn attach(args: Attach, json: bool) -> Result<()> {
-    let repo = Repo::open(&args.project.path)?;
+    let connection = connect(
+        &args.project.path,
+        if args.dry_run {
+            Access::Preview
+        } else {
+            Access::Attach
+        },
+    )?;
+    let repo = &connection.repo;
     if args.dry_run {
-        return preview(&repo, json);
+        return preview(repo, args.runtime, json);
     }
     let agent = args
         .agent
@@ -165,13 +179,14 @@ fn attach(args: Attach, json: bool) -> Result<()> {
     while !STOP.load(Ordering::Relaxed) {
         let options = Options {
             auto_land: args.auto_land,
+            runtime: args.runtime,
             stop: || STOP.load(Ordering::Relaxed),
             agent: agent.as_deref(),
             rounds_per_day: args.rounds_per_day,
             day: day()?,
         };
         let result = Controller {
-            repo: &repo,
+            repo,
             options,
             emit: &mut emit,
         }
@@ -195,7 +210,7 @@ fn attach(args: Attach, json: bool) -> Result<()> {
 }
 
 fn status(path: &Path, json: bool) -> Result<()> {
-    let repo = Repo::open(path)?;
+    let repo = connect(path, Access::Existing)?.repo;
     let state = repo.state()?;
     let today = if state.budget.day == day()? {
         state.budget.rounds
@@ -203,7 +218,7 @@ fn status(path: &Path, json: bool) -> Result<()> {
         0
     };
     report(
-        json!({"state_dir":repo.state_dir,"rounds_today":today,"active":state.active,"recent":state.recent}),
+        json!({"checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,"active":state.active,"recent":state.recent}),
         json,
     );
     Ok(())
@@ -216,21 +231,30 @@ fn main() -> Result<()> {
         Cmd::Attach(args) => attach(args, json)?,
         Cmd::Status(p) => status(&p.path, json)?,
         Cmd::Land(run) => report(
-            json!(Repo::open(&run.project.path)?.land_run(run.id)?),
+            json!(
+                connect(&run.project.path, Access::Existing)?
+                    .repo
+                    .land_run(run.id)?
+            ),
             json,
         ),
         Cmd::Acknowledge(run) => report(
-            json!(Repo::open(&run.project.path)?.acknowledge(run.id)?),
+            json!(
+                connect(&run.project.path, Access::Existing)?
+                    .repo
+                    .acknowledge(run.id)?
+            ),
             json,
         ),
         Cmd::Simulate {
             seed,
             runs,
             fixture,
+            runtime,
         } => {
             let mut value = json!(simulate(seed, runs)?);
             if fixture {
-                value["fixture"] = json!(replay()?);
+                value["fixture"] = json!(replay(runtime.unwrap_or(Runtime::Python))?);
             }
             report(value, json);
         }
