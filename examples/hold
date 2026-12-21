@@ -1,0 +1,8 @@
+#!/usr/bin/env python3
+import json
+import sys
+
+request = json.load(sys.stdin)
+if request["version"] != 1 or request["event"] != "proposal":
+    sys.exit(1)
+print(json.dumps({"id": request["run"]["id"], "decision": "hold"}))

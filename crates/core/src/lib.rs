@@ -1,0 +1,153 @@
+mod policy;
+pub use policy::*;
+
+use serde::{Deserialize, Serialize};
+
+pub const REPLAYS: usize = 3;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Claim {
+    pub title: String,
+    pub probe: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Edit {
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Proof {
+    pub claim: Claim,
+    pub failure: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Candidate {
+    pub proof: Proof,
+    pub edit: Edit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Step {
+    Baseline,
+    Hunt,
+    Prove(Claim),
+    Judge(Proof),
+    Repair(Proof),
+    Verify(Candidate),
+    Review(Candidate),
+    Publish(Candidate),
+    Stop(Outcome),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    BaselineFailed,
+    NoFinding,
+    Unproven,
+    Refuted,
+    NoRepair,
+    Regression,
+    Rejected,
+    Stale,
+    Ready,
+    Landed,
+    Declined,
+    Interrupted,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Observation {
+    Pass,
+    Assertion(String),
+    Other,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Reply {
+    Baseline(bool),
+    Hunt(Option<Claim>),
+    Prove([Observation; REPLAYS]),
+    Judge(bool),
+    Repair(Option<Edit>),
+    Verify {
+        checks: bool,
+        probes: [Observation; REPLAYS],
+    },
+    Review(bool),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Baseline,
+    Hunt,
+    Prove,
+    Judge,
+    Repair,
+    Verify,
+    Review,
+    Publish,
+    Consult,
+    Land,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct WrongPhase;
+
+impl Step {
+    pub fn action(&self) -> Option<Action> {
+        Some(match self {
+            Self::Baseline => Action::Baseline,
+            Self::Hunt => Action::Hunt,
+            Self::Prove(_) => Action::Prove,
+            Self::Judge(_) => Action::Judge,
+            Self::Repair(_) => Action::Repair,
+            Self::Verify(_) => Action::Verify,
+            Self::Review(_) => Action::Review,
+            Self::Publish(_) => Action::Publish,
+            Self::Stop(_) => return None,
+        })
+    }
+
+    pub fn advance(self, reply: Reply) -> Result<Self, WrongPhase> {
+        use Outcome::*;
+        use Step::*;
+        Ok(match (self, reply) {
+            (Baseline, Reply::Baseline(true)) => Hunt,
+            (Baseline, Reply::Baseline(false)) => Stop(BaselineFailed),
+            (Hunt, Reply::Hunt(Some(claim))) => Prove(claim),
+            (Hunt, Reply::Hunt(None)) => Stop(NoFinding),
+            (Prove(claim), Reply::Prove(probes)) => match &probes[0] {
+                Observation::Assertion(failure)
+                    if !failure.is_empty() && probes.iter().all(|p| p == &probes[0]) =>
+                {
+                    Judge(Proof {
+                        claim,
+                        failure: failure.clone(),
+                    })
+                }
+                _ => Stop(Unproven),
+            },
+            (Judge(proof), Reply::Judge(true)) => Repair(proof),
+            (Judge(_), Reply::Judge(false)) => Stop(Refuted),
+            (Repair(proof), Reply::Repair(Some(edit))) => Verify(Candidate { proof, edit }),
+            (Repair(_), Reply::Repair(None)) => Stop(NoRepair),
+            (Verify(candidate), Reply::Verify { checks, probes }) => {
+                if checks && probes.iter().all(|p| p == &Observation::Pass) {
+                    Review(candidate)
+                } else {
+                    Stop(Regression)
+                }
+            }
+            (Review(candidate), Reply::Review(true)) => Publish(candidate),
+            (Review(_), Reply::Review(false)) => Stop(Rejected),
+            _ => return Err(WrongPhase),
+        })
+    }
+}

@@ -1,0 +1,239 @@
+mod help;
+
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Args, Parser, Subcommand};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use symbiote_engine::{Controller, Event, Options, Repo};
+use symbiote_providers::{Boat, Boundless, Team, check_key};
+use symbiote_simulation::{replay, simulate};
+
+static STOP: AtomicBool = AtomicBool::new(false);
+const DAY_SECS: u64 = 86_400;
+
+#[derive(Parser)]
+#[command(version,about=help::ABOUT)]
+struct Cli {
+    #[arg(long, global=true, help=help::JSON)]
+    json: bool,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    #[command(about=help::LOGIN)]
+    Login,
+    #[command(about=help::ATTACH)]
+    Attach(Attach),
+    #[command(about=help::STATUS)]
+    Status(Project),
+    #[command(about=help::LAND)]
+    Land(Run),
+    #[command(about=help::ACKNOWLEDGE)]
+    Acknowledge(Run),
+    #[command(about=help::SIMULATE)]
+    Simulate {
+        #[arg(long,default_value_t=42,help=help::SEED)]
+        seed: u64,
+        #[arg(long,default_value_t=1000,value_parser=clap::value_parser!(u32).range(1..=1_000_000),help=help::RUNS)]
+        runs: u32,
+        #[arg(long,help=help::FIXTURE)]
+        fixture: bool,
+    },
+}
+
+#[derive(Args)]
+struct Project {
+    #[arg(default_value=".",help=help::PATH)]
+    path: PathBuf,
+}
+
+#[derive(Args)]
+struct Run {
+    #[arg(help=help::ID,value_parser=clap::value_parser!(u64).range(1..))]
+    id: u64,
+    #[command(flatten)]
+    project: Project,
+}
+
+#[derive(Args)]
+struct Attach {
+    #[command(flatten)]
+    project: Project,
+    #[arg(long,help=help::DRY_RUN)]
+    dry_run: bool,
+    #[arg(long,help=help::ONCE)]
+    once: bool,
+    #[arg(long,help=help::INTERVAL,default_value_t=900,value_parser=clap::value_parser!(u64).range(60..=86400))]
+    interval: u64,
+    #[arg(long,help=help::ROUNDS_PER_DAY,default_value_t=6,value_parser=clap::value_parser!(u32).range(1..=48))]
+    rounds_per_day: u32,
+    #[arg(long,help=help::AUTO_LAND)]
+    auto_land: bool,
+    #[arg(long,help=help::AGENT)]
+    agent: Option<PathBuf>,
+}
+
+fn day() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / DAY_SECS)
+}
+
+fn report(value: Value, json: bool) {
+    if json {
+        println!("{value}");
+    } else {
+        println!("{value:#}");
+    }
+}
+
+fn describe(event: Event, json: bool) {
+    if json {
+        report(json!(event), true);
+        return;
+    }
+    match event {
+        Event::Reserved { id, path } => println!("#{id}  {path}"),
+        Event::Dispatch { action, .. } => println!("  {action:?}"),
+        Event::Finished { run } => {
+            println!("  {:?}", run.outcome);
+            if let Some(p) = run.ticket.proposal {
+                println!("  {}\n  {}", p.branch, p.title);
+            }
+        }
+        Event::Budget { rounds, .. } => println!("UTC daily limit reached ({rounds} rounds)"),
+    }
+}
+
+fn preview(repo: &Repo, json: bool) -> Result<()> {
+    let state = repo.state()?;
+    let plan = repo.plan(&state.revision, state.cursor)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let suite = if plan.test_script {
+        "bun run test"
+    } else {
+        "bun test"
+    };
+    report(
+        json!({
+            "runtime":"bun","base":plan.base,"target":plan.target,"sources":plan.targets,
+            "snapshot_bytes":plan.bytes,"neighbor":snapshot.neighbor.is_some(),
+            "frozen_install":plan.frozen,"typecheck":plan.typecheck,"suite":suite,
+            "baseline_cached":state.baseline==plan.base.head, "provider_calls":0,
+            "interrupted":state.active,
+        }),
+        json,
+    );
+    Ok(())
+}
+
+fn boat_login() -> Result<()> {
+    check_key()?;
+    let status = Command::new("boat")
+        .arg("login")
+        .env_remove("BOUNDLESS_API_KEY")
+        .status()
+        .context("install the Boat CLI")?;
+    ensure!(status.success(), "Boat login failed");
+    Ok(())
+}
+
+fn attach(args: Attach, json: bool) -> Result<()> {
+    let repo = Repo::open(&args.project.path)?;
+    if args.dry_run {
+        return preview(&repo, json);
+    }
+    let agent = args
+        .agent
+        .map(|p| p.canonicalize())
+        .transpose()
+        .context("cannot find agent")?;
+    if let Some(path) = &agent {
+        ensure!(path.is_file(), "expected an agent executable");
+    }
+    let mut team = Team {
+        model: Boundless::from_env()?,
+        sandbox: Boat,
+    };
+    symbiote_engine::process::run(Command::new("boat").arg("--version"), vec![], 4096, 10)
+        .context("install the Boat CLI and run symbiote login")?;
+    ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
+    let mut emit = |event| describe(event, json);
+    while !STOP.load(Ordering::Relaxed) {
+        let options = Options {
+            auto_land: args.auto_land,
+            stop: || STOP.load(Ordering::Relaxed),
+            agent: agent.as_deref(),
+            rounds_per_day: args.rounds_per_day,
+            day: day()?,
+        };
+        let result = Controller {
+            repo: &repo,
+            options,
+            emit: &mut emit,
+        }
+        .round(&mut team)?;
+        if let Some(record) = result
+            && record.outcome == symbiote_core::Outcome::BaselineFailed
+        {
+            bail!("baseline failed, check the project commands on the committed revision");
+        }
+        if args.once {
+            break;
+        }
+        for _ in 0..args.interval {
+            if STOP.load(Ordering::Relaxed) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    Ok(())
+}
+
+fn status(path: &Path, json: bool) -> Result<()> {
+    let repo = Repo::open(path)?;
+    let state = repo.state()?;
+    let today = if state.budget.day == day()? {
+        state.budget.rounds
+    } else {
+        0
+    };
+    report(
+        json!({"state_dir":repo.state_dir,"rounds_today":today,"active":state.active,"recent":state.recent}),
+        json,
+    );
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let Cli { cmd, json } = Cli::parse();
+    match cmd {
+        Cmd::Login => boat_login()?,
+        Cmd::Attach(args) => attach(args, json)?,
+        Cmd::Status(p) => status(&p.path, json)?,
+        Cmd::Land(run) => report(
+            json!(Repo::open(&run.project.path)?.land_run(run.id)?),
+            json,
+        ),
+        Cmd::Acknowledge(run) => report(
+            json!(Repo::open(&run.project.path)?.acknowledge(run.id)?),
+            json,
+        ),
+        Cmd::Simulate {
+            seed,
+            runs,
+            fixture,
+        } => {
+            let mut value = json!(simulate(seed, runs)?);
+            if fixture {
+                value["fixture"] = json!(replay()?);
+            }
+            report(value, json);
+        }
+    }
+    Ok(())
+}

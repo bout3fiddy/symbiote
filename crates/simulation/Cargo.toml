@@ -1,0 +1,18 @@
+[package]
+name = "symbiote-simulation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+symbiote-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+symbiote-engine.workspace = true
+tempfile.workspace = true
+symbiote-providers.workspace = true
