@@ -185,36 +185,88 @@ impl Controller<'_> {
         let mut plan = self
             .repo
             .plan(inventory, runtime, &state.revision, state.cursor)?;
-        if state.jobs.iter().any(|j| j.ticket.target == plan.target) {
+        let mut red_claim: Option<symbiote_core::Claim> = None;
+        if let Some(entry) = state.baseline_entry(&plan.key()) {
+            for [path, title] in &entry.failures {
+                if !plan.context.iter().any(|p| p == path) {
+                    continue;
+                }
+                let Ok(Some(focused)) = self.repo.for_test(&plan, path) else {
+                    continue;
+                };
+                if state.jobs.iter().any(|j| j.ticket.target == focused.target) {
+                    continue;
+                }
+                let Ok(raw) = self.repo.bytes(
+                    &["cat-file", "blob", &format!("{}:{path}", plan.base.head)],
+                    vec![],
+                    PROBE_BYTES_MAX,
+                ) else {
+                    continue;
+                };
+                let Ok(probe) = String::from_utf8(raw) else {
+                    continue;
+                };
+                if !probe.contains(title.as_str()) {
+                    continue;
+                }
+                let key =
+                    journal::claim_fingerprint(&focused.target, &probe, Some(path.as_str()), title);
+                if focused.blocked.contains_key(&key) {
+                    continue;
+                }
+                plan = focused;
+                red_claim = Some(symbiote_core::Claim {
+                    title: title.clone(),
+                    probe,
+                    existing: Some(path.clone()),
+                });
+                break;
+            }
+        }
+        if red_claim.is_none() && state.jobs.iter().any(|j| j.ticket.target == plan.target) {
             return Ok(None);
         }
         let mut snapshot = self.repo.snapshot(&plan)?;
         state.changes = plan.changes.clone();
         state.changes.retain(|p| p != &plan.target);
-        if plan.reset_visits {
-            state.visited.clear();
+        if red_claim.is_none() {
+            if plan.reset_visits {
+                state.visited.clear();
+            }
+            state.visited.insert(plan.visit);
+            state.revision = plan.key();
+            state.cursor = (plan.cursor + 1) % plan.targets;
         }
-        state.visited.insert(plan.visit);
-        state.revision = plan.key();
-        state.cursor = (plan.cursor + 1) % plan.targets;
         ticket.target.clone_from(&plan.target);
         state.active = Some(state::Intent {
             ticket: ticket.clone(),
             action: Action::Plan,
         });
         self.repo.save(&state)?;
-        self.repo.update_trace(&ticket, |trace| {
-            trace.planned(
-                &ticket,
-                &plan,
-                state.baseline == plan.key() && plan.guards.is_empty(),
-            );
-            Ok(())
-        })?;
-        let mut step = if state.baseline == plan.key() && plan.guards.is_empty() {
-            Step::Hunt
+        let mut step = if let Some(claim) = red_claim {
+            self.repo.update_trace(&ticket, |trace| {
+                trace.planned(&ticket, &plan, true);
+                trace.title = Some(claim.title.clone());
+                trace.fingerprint = Some(journal::claim_fingerprint(
+                    &plan.target,
+                    &claim.probe,
+                    claim.existing.as_deref(),
+                    &claim.title,
+                ));
+                Ok(())
+            })?;
+            Step::Prove(claim)
         } else {
-            Step::Baseline
+            self.repo.update_trace(&ticket, |trace| {
+                trace.planned(&ticket, &plan, plan.guards.is_empty());
+                Ok(())
+            })?;
+            if plan.guards.is_empty() {
+                Step::Hunt
+            } else {
+                Step::Baseline
+            }
         };
         (self.emit)(Event::Reserved {
             id,
@@ -244,9 +296,17 @@ impl Controller<'_> {
                 Step::Review(_) => finder.iter().chain(&author).cloned().collect(),
                 _ => vec![],
             };
+            let baseline_before = match &step {
+                Step::Verify(_) => state
+                    .baseline_entry(&plan.key())
+                    .filter(|entry| !entry.unparsed)
+                    .map(|entry| entry.failures.clone()),
+                _ => None,
+            };
             let mut meter = Meter {
                 correction: correction.take(),
                 exclude_models,
+                baseline_before,
                 ..Default::default()
             };
             let mut result = if parallel {
@@ -284,6 +344,10 @@ impl Controller<'_> {
                     meter.reason = Some("unknown_test_owner".to_owned());
                     result = Ok(Reply::Baseline(false));
                 }
+            }
+            if let Some((failures, unparsed)) = meter.baseline_observed.take() {
+                state.record_baseline(plan.key(), failures, unparsed);
+                self.repo.save(&state)?;
             }
             if matches!(step, Step::Hunt) && matches!(result, Ok(Reply::Hunt(Some(_)))) {
                 finder = meter.model.clone();
@@ -348,6 +412,7 @@ impl Controller<'_> {
                     "failed_guard": failed_guard,
                 }));
             }
+            let diff_pass = meter.differential_pass;
             self.repo
                 .measured(&ticket, meter, result.as_ref().map(Some))?;
             if let Some(next) = revise {
@@ -358,8 +423,16 @@ impl Controller<'_> {
                 break Outcome::Interrupted;
             }
             let reply = result?;
-            if matches!(reply, Reply::Baseline(true)) {
-                state.baseline = plan.key();
+            if let Reply::Verify { checks: true, .. } = &reply
+                && !diff_pass
+                && state.baseline != plan.key()
+            {
+                state.record_baseline(plan.key(), vec![], false);
+                self.repo.save(&state)?;
+            }
+            if matches!(reply, Reply::Baseline(true)) && plan.guards.is_empty() {
+                state.record_baseline(plan.key(), vec![], false);
+                self.repo.save(&state)?;
             }
             step = step
                 .advance(reply)

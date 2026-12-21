@@ -59,6 +59,7 @@ TIMINGS = []
 FAILURES = []
 CHECK_DIAGNOSTIC = []
 FAILED_TESTS = []
+SUITE_ONLY_FAIL = [False]
 
 
 def clip_bytes(text, limit):
@@ -219,7 +220,7 @@ def measured(phase, index, function):
 
 def bun_case(log, code, wanted=None):
     log.seek(0)
-    path = assertion = failure = None
+    path = assertion = failure = wanted_result = None
     summary = False
     counts = {}
     found = 0
@@ -242,25 +243,29 @@ def bun_case(log, code, wanted=None):
             assertion = (assertion + "\n" + line.strip())[:1024]
         elif not summary and line.startswith(("(fail) ", "(pass) ")):
             title = re.sub(r" \[[\d.]+ms\]$", "", line[7:])
-            if line.startswith("(fail) "):
-                if failure or not path or not assertion or not title or len(title) > 160:
-                    return None
-                failure = [path, title, assertion]
-            if wanted == [path, title]:
-                found += 1
+            is_fail = line.startswith("(fail) ")
+            if wanted:
+                if wanted == [path, title]:
+                    found += 1
+                    if is_fail:
+                        wanted_result = [path, title, assertion] if assertion else None
+                    else:
+                        wanted_result = "passed"
+            elif is_fail:
+                if not failure and path and assertion and title and len(title) <= 160:
+                    failure = [path, title, assertion]
             assertion = None
         elif match := re.fullmatch(r"\s*(\d+) (pass|fail|error|errors)", line):
             kind = match[2]
             if kind in counts or kind.startswith("error") and int(match[1]):
                 return None
             counts[kind] = int(match[1])
-    if wanted and found != 1:
-        return None
+    if wanted:
+        return wanted_result if found == 1 else None
     if code == 0 and not failure and counts.get("fail") == 0 and counts.get("pass", 0):
         return "passed"
-    if code == 1 and counts.get("fail") == 1 and failure and "pass" in counts:
-        if not wanted or wanted == failure[:2]:
-            return failure
+    if code == 1 and failure and "pass" in counts:
+        return failure
     return None
 
 
@@ -293,9 +298,17 @@ def group(phase, commands, timeout):
                             note = f"{phase}[{index}] timed out after {timeout}s"
                         if note:
                             CHECK_DIAGNOSTIC.append(note)
-                    for item in extract_failures(log, RECIPE["runtime"]):
+                    extracted = extract_failures(log, RECIPE["runtime"])
+                    for item in extracted:
                         if item not in FAILED_TESTS and len(FAILED_TESTS) < FAILED_TESTS_MAX:
                             FAILED_TESTS.append(item)
+                    if (
+                        phase == "check"
+                        and index + 1 == len(commands)
+                        and code not in (124, 127)
+                        and extracted
+                    ):
+                        SUITE_ONLY_FAIL[0] = True
                 return code
         if measured(phase, index, run) != 0:
             return False
@@ -384,16 +397,84 @@ def bun_summary(output):
     return bytes(summary)
 
 
+def replay_existing(case):
+    runtime = RECIPE["runtime"]
+    path, title = case[0], case[1]
+    if runtime == "bun":
+        with tempfile.TemporaryFile() as log:
+            code = subprocess.run(
+                ["bun", "test", "./" + path],
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                timeout=PROBE_SECS,
+            ).returncode
+            result = bun_case(log, code, case)
+            if result == "passed":
+                return {"code": 0, "output": "passed"}
+            if isinstance(result, list):
+                return {"code": 1, "output": result[2]}
+            return {"code": 2, "output": ""}
+    if runtime == "node":
+        args = ["node", "--test", "--test-reporter=tap", "./" + path]
+    elif runtime == "python":
+        args = ["python3", "-m", "pytest", "-q", "./" + path, "-k", title]
+    elif runtime == "go":
+        pkg = "./" + path.rsplit("/", 1)[0] if "/" in path else "."
+        args = ["go", "test", "-count=1", "-v", "-run", "^" + re.escape(title) + "$", pkg]
+    elif runtime == "rust":
+        args = ["cargo", "test", "--quiet", title, "--", "--exact"]
+    elif runtime == "zig":
+        args = ["zig", "test", "./" + path, "--test-filter", title]
+    else:
+        return {"code": 2, "output": ""}
+    with tempfile.TemporaryFile() as log:
+        code = subprocess.run(
+            args,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            timeout=PROBE_SECS,
+        ).returncode
+        log.seek(0)
+        text = log.read(OUTPUT_BYTES_MAX).decode("utf-8", "replace")
+    lines = text.splitlines()
+    if runtime == "node":
+        if any(re.match(r"^\s*ok \d+ - " + re.escape(title) + r"$", l) for l in lines):
+            return {"code": 0, "output": "passed"}
+        if any(re.match(r"^\s*not ok \d+ - " + re.escape(title) + r"$", l) for l in lines):
+            detail = next((l.strip() for l in lines if "AssertionError" in l or "ERR_ASSERTION" in l), title)
+            return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
+    elif runtime == "python":
+        if code == 0 and re.search(r"\b1 passed\b", text):
+            return {"code": 0, "output": "passed"}
+        if code == 1 and "AssertionError" in text:
+            detail = next((l.strip() for l in lines if "AssertionError" in l), title)
+            return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
+    elif runtime == "go":
+        if code == 0 and any(f"--- PASS: {title} " in l for l in lines):
+            return {"code": 0, "output": "passed"}
+        if code == 1 and any(f"--- FAIL: {title} " in l for l in lines):
+            detail = next((l.strip() for l in lines if "_test.go:" in l), title)
+            return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
+    elif runtime == "rust":
+        if code == 0 and "1 passed; 0 failed" in text:
+            return {"code": 0, "output": "passed"}
+        if code == 101 and "0 passed; 1 failed" in text:
+            detail = next((l.strip() for l in lines if "assertion" in l or "panicked" in l), title)
+            return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
+    elif runtime == "zig":
+        if code == 0 and "All 1 tests passed." in text:
+            return {"code": 0, "output": "passed"}
+        if code == 1 and "1 failed." in text:
+            detail = next((l.strip() for l in lines if "expected" in l or "FAIL" in l), title)
+            return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
+    return {"code": 2, "output": ""}
+
+
 def replay(existing=False):
     if existing:
-        case = config["existing"]
-        with tempfile.TemporaryFile() as log:
-            code = subprocess.run(["bun", "test", "./" + case[0]], stdout=log,
-                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=PROBE_SECS).returncode
-            result = bun_case(log, code, case)
-            if result is None:
-                return {"code": 2, "output": ""}
-            return {"code": code, "output": result if code == 0 else result[2]}
+        return replay_existing(config["existing"])
     with tempfile.TemporaryFile() as output:
         run = subprocess.run(
             RECIPE["probe_command"], stdin=subprocess.DEVNULL,
@@ -491,10 +572,12 @@ def main():
         if not command(["git", "add", "-f", "."], SETUP_SECS):
             raise RuntimeError("git add")
         ready = prepare(Path(work))
-        checks = ready and (not config["suite"] or group("check", RECIPE["checks"], CHECK_SECS))
+        guards_only = bool(config.get("guards_only"))
+        run_suite = bool(config["suite"]) and not guards_only
+        checks = ready and (not run_suite or group("check", RECIPE["checks"], CHECK_SECS))
         unchanged()
         guards = []
-        if checks and config["suite"]:
+        if ready and (guards_only or (run_suite and (checks or SUITE_ONLY_FAIL[0]))):
             for index, text in enumerate(config["guards"]):
                 guards.extend(probe_runs(text, 1, index))
         probes = []
@@ -505,6 +588,7 @@ def main():
         + json.dumps(
             {
                 "checks": checks,
+                "suite_only_fail": SUITE_ONLY_FAIL[0],
                 "probes": probes,
                 "timings": TIMINGS,
                 "guards": guards,

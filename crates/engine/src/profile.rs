@@ -127,6 +127,44 @@ impl Config {
         Ok(())
     }
 
+    pub fn is_test(&self, runtime: Runtime, file: &str) -> bool {
+        let Some((_, ext)) = file.rsplit_once('.') else {
+            return false;
+        };
+        let name = file.rsplit('/').next().unwrap_or(file);
+        match runtime {
+            Runtime::Bun => {
+                matches!(
+                    ext,
+                    "ts" | "tsx" | "js" | "jsx" | "mjs" | "mts" | "cjs" | "cts"
+                ) && (file.contains(".test.") || file.contains(".spec."))
+            }
+            Runtime::Node => {
+                matches!(ext, "ts" | "js" | "mjs" | "mts" | "cjs" | "cts")
+                    && (file.contains(".test.") || file.contains(".spec."))
+            }
+            Runtime::Python => {
+                ext == "py"
+                    && (name.starts_with("test_")
+                        || name.ends_with("_test.py")
+                        || file.starts_with("tests/")
+                        || file.contains("/tests/"))
+            }
+            Runtime::Go => ext == "go" && name.ends_with("_test.go"),
+            Runtime::Rust => {
+                ext == "rs"
+                    && (name == "tests.rs"
+                        || file.starts_with("tests/")
+                        || file.contains("/tests/"))
+            }
+            Runtime::Zig => {
+                ext == "zig"
+                    && (matches!(name, "test.zig" | "tests.zig") || name.ends_with("_test.zig"))
+            }
+            Runtime::Custom => false,
+        }
+    }
+
     pub fn accepts(&self, runtime: Runtime, file: &str) -> bool {
         let Some((_, ext)) = file.rsplit_once('.') else {
             return false;

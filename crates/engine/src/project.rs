@@ -168,6 +168,39 @@ impl Snapshot {
     }
 }
 
+fn test_stem(runtime: Runtime, path: &str) -> Option<String> {
+    let (base, _) = path.rsplit_once('.')?;
+    match runtime {
+        Runtime::Bun | Runtime::Node => base
+            .strip_suffix(".test")
+            .or_else(|| base.strip_suffix(".spec"))
+            .map(str::to_owned),
+        Runtime::Python => {
+            if let Some(s) = base.strip_suffix("_test") {
+                return Some(s.to_owned());
+            }
+            let (dir, name) = base.rsplit_once('/').map_or(("", base), |(d, n)| (d, n));
+            let clean = name.strip_prefix("test_")?;
+            if dir.is_empty() || dir == "tests" {
+                Some(clean.to_owned())
+            } else {
+                Some(format!("{dir}/{clean}"))
+            }
+        }
+        Runtime::Go | Runtime::Zig => base.strip_suffix("_test").map(str::to_owned),
+        Runtime::Rust => Some(base.rsplit('/').next().unwrap_or(base).to_owned()),
+        Runtime::Custom => None,
+    }
+}
+
+fn matches_source_stem(source_path: &str, stem: &str) -> bool {
+    let Some((src_stem, _)) = source_path.rsplit_once('.') else {
+        return false;
+    };
+    src_stem == stem
+        || (!stem.contains('/') && src_stem.rsplit('/').next().is_some_and(|name| name == stem))
+}
+
 fn allowed(path: &str) -> bool {
     if path.eq_ignore_ascii_case(RUNNER) || path.chars().any(|c| c.is_control() || c == '\\') {
         return false;
@@ -496,6 +529,7 @@ impl Repo {
                         && guidance.readable(&f.path)
                         && !f.path.split('/').any(|p| p.starts_with('.'))
                         && (config.accepts(runtime, &f.path)
+                            || config.is_test(runtime, &f.path)
                             || f.path.ends_with(".tla")
                             || f.path.ends_with(".cfg"))
                 })
@@ -519,21 +553,20 @@ impl Repo {
     }
 
     pub(crate) fn for_test(&self, plan: &Plan, path: &str) -> Result<Option<Plan>> {
-        let mut inventory = self.discover(Some(Runtime::Bun))?;
+        let runtime = plan.recipe.runtime;
+        let mut inventory = self.discover(Some(runtime))?;
         ensure!(
             inventory.base == plan.base && plan.context.iter().any(|p| p == path),
             "changed test scope"
         );
-        let stem = path
-            .rsplit_once('.')
-            .and_then(|(v, _)| v.strip_suffix(".test").or_else(|| v.strip_suffix(".spec")));
+        let stem = test_stem(runtime, path);
         let owners = inventory
-            .path_scope(Runtime::Bun)
+            .path_scope(runtime)
             .into_iter()
             .filter(|(p, scope)| {
                 *scope == "eligible"
                     && (inventory.guidance.related(path, p)
-                        || p.rsplit_once('.').map(|(s, _)| s) == stem)
+                        || stem.as_deref().is_some_and(|s| matches_source_stem(p, s)))
             })
             .map(|(p, _)| p.to_owned())
             .collect::<Vec<_>>();
@@ -543,7 +576,7 @@ impl Repo {
         inventory.guidance.include = vec![owner.clone()];
         inventory.guidance.references = plan.context.clone();
         inventory.guidance.max_files = 1;
-        let mut focused = self.plan(inventory, Runtime::Bun, "", 0)?;
+        let mut focused = self.plan(inventory, runtime, "", 0)?;
         focused.retain_regression = false;
         Ok(Some(focused))
     }
@@ -734,6 +767,10 @@ fn choices(
 }
 
 impl Inventory {
+    pub fn is_test_path(&self, runtime: Runtime, path: &str) -> bool {
+        self.config.is_test(runtime, path)
+    }
+
     pub fn path_scope(&self, runtime: Runtime) -> std::collections::BTreeMap<&str, &'static str> {
         self.files
             .iter()

@@ -38,13 +38,23 @@ fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
     let probe = candidate["proof"]["claim"]["probe"]
         .as_str()
         .context("missing probe")?;
+    let title = candidate["proof"]["claim"]["title"]
+        .as_str()
+        .context("missing title")?;
+    let existing = candidate["proof"]["claim"]["existing"].as_str();
     let failure = candidate["proof"]["failure"]
         .as_str()
         .context("missing failure")?;
     ensure!(
         !probe.is_empty()
             && !failure.is_empty()
-            && trace.fingerprint.as_ref() == Some(&journal::fingerprint(&trace.run.target, probe)),
+            && trace.fingerprint.as_ref()
+                == Some(&journal::claim_fingerprint(
+                    &trace.run.target,
+                    probe,
+                    existing,
+                    title
+                )),
         "probe mismatch"
     );
     let end = trace
@@ -137,10 +147,21 @@ fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
             && verify.replays.iter().all(|r| r == "pass"),
         "reproduction mismatch"
     );
+    let suite_index = verify
+        .checks
+        .iter()
+        .filter(|c| c.phase == "check")
+        .map(|c| c.index)
+        .max();
+    let checks_ok = if verify.differential_pass {
+        verify.checks.iter().all(|c| {
+            c.code == 0 || (c.phase == "check" && Some(c.index) == suite_index && c.code != 124)
+        })
+    } else {
+        verify.checks.iter().all(|c| c.code == 0)
+    };
     ensure!(
-        verify.checks.iter().any(|c| c.phase == "check")
-            && verify.checks.iter().all(|c| c.code == 0)
-            && verify.guards.values().all(|r| r == "pass"),
+        suite_index.is_some() && checks_ok && verify.guards.values().all(|r| r == "pass"),
         "project checks incomplete"
     );
     Ok(())
@@ -193,14 +214,16 @@ impl Repo {
         let test = crate::project::regression_name(&ticket.target, probe);
         let existing = info["evidence"]["candidate"]["proof"]["claim"]["existing"].as_str();
         if let Some(file) = existing {
+            let valid_test = inventory.is_test_path(runtime, file);
+            let started_ok = trace.stages.first().is_some_and(|s| {
+                (s.action == Action::Baseline && s.result == "existing_test")
+                    || s.action == Action::Prove
+            });
             ensure!(
-                runtime == crate::Runtime::Bun
+                valid_test
                     && inventory.guidance.readable(file)
-                    && (file.contains(".test.") || file.contains(".spec."))
-                    && paths.len() == 1
-                    && trace.stages.first().is_some_and(
-                        |s| s.action == Action::Baseline && s.result == "existing_test"
-                    )
+                    && paths.len() <= inventory.guidance.max_files
+                    && started_ok
                     && self.bytes(
                         &["cat-file", "blob", &format!("{base}:{file}")],
                         vec![],

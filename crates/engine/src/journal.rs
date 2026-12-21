@@ -22,6 +22,12 @@ pub struct Meter {
     pub correction: Option<Value>,
     #[serde(skip)]
     pub exclude_models: Vec<String>,
+    #[serde(skip)]
+    pub baseline_before: Option<Vec<[String; 2]>>,
+    #[serde(skip)]
+    pub baseline_observed: Option<(Vec<[String; 2]>, bool)>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub differential_pass: bool,
     pub model: Option<String>,
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
@@ -97,6 +103,21 @@ pub(crate) fn fingerprint(target: &str, probe: &str) -> String {
         "{:x}",
         Sha256::digest(format!("{}\0{}", target, probe.trim()))
     )
+}
+
+pub(crate) fn claim_fingerprint(
+    target: &str,
+    probe: &str,
+    existing: Option<&str>,
+    title: &str,
+) -> String {
+    match existing {
+        Some(file) => format!(
+            "{:x}",
+            Sha256::digest(format!("{target}\0{file}\0{title}\0{}", probe.trim()))
+        ),
+        None => fingerprint(target, probe),
+    }
 }
 
 fn observation(v: &Observation) -> String {
@@ -247,7 +268,12 @@ impl Trace {
         match reply {
             Reply::Hunt(Some(c)) | Reply::Recurrence(c) => {
                 self.title = Some(c.title.clone());
-                self.fingerprint = Some(fingerprint(&self.run.target, &c.probe));
+                self.fingerprint = Some(claim_fingerprint(
+                    &self.run.target,
+                    &c.probe,
+                    c.existing.as_deref(),
+                    &c.title,
+                ));
                 if c.existing.is_some() {
                     "existing_test"
                 } else if matches!(reply, Reply::Recurrence(_)) {

@@ -167,15 +167,7 @@ fn batch(
         return Ok(("provider_budget", pace.wait_ms.div_ceil(1000)));
     }
     let ready = repo.work_base()?;
-    let needs_baseline = !repo.cached(&ready)?;
-    if needs_baseline && repo.state()?.delivery.is_some() {
-        return Ok(("baseline_failed", 0));
-    }
-    let width = if args.once || needs_baseline {
-        1
-    } else {
-        pace.width()
-    };
+    let width = if args.once { 1 } else { pace.width() };
     ensure!(width > 0, "empty allowance");
     mark(repo, "working", 0, json)?;
     let records = std::thread::scope(|scope| {
@@ -220,10 +212,6 @@ fn batch(
     }
     if results.contains(&Outcome::Ready) {
         return Ok(("ready", 0));
-    }
-    if needs_baseline && !repo.cached(&ready)? && results.iter().any(|o| *o != Outcome::Interrupted)
-    {
-        return Ok(("baseline_failed", 0));
     }
     if results.is_empty() || results.iter().all(|o| *o == Outcome::Interrupted) {
         return Ok(("interrupted", 1));

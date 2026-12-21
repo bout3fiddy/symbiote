@@ -62,6 +62,8 @@ struct ResultSet {
     check_diagnostic: Option<String>,
     #[serde(default)]
     failed_tests: Vec<[String; 2]>,
+    #[serde(default)]
+    suite_only_fail: bool,
     checks: bool,
     probes: Vec<Probe>,
     timings: Vec<symbiote_engine::Check>,
@@ -73,84 +75,8 @@ fn results(output: Vec<u8>) -> Result<ResultSet> {
     let mut lines = raw.lines().filter_map(|s| s.strip_prefix(RESULT));
     let line = lines.next().context("missing sandbox verdict")?;
     ensure!(lines.next().is_none(), "ambiguous sandbox result");
-    serde_json::from_str(line).map_err(|_| anyhow::anyhow!("invalid sandbox result"))
-}
-
-pub fn check(
-    sandbox: &mut impl Sandbox,
-    step: &Step,
-    plan: &Plan,
-    snapshot: &Snapshot,
-    meter: &mut symbiote_engine::Meter,
-) -> Result<Reply> {
-    let mut paths = vec![plan.target.clone()];
-    let probe = match step {
-        Step::Baseline => None,
-        Step::Prove(claim) => Some(&claim.probe),
-        Step::Verify(candidate) => {
-            let changes = snapshot.changes(plan, candidate).context("invalid edit")?;
-            paths.clear();
-            for patched in changes {
-                fs::write(snapshot.path().join(&patched.path), patched.contents)?;
-                paths.push(patched.path);
-            }
-            Some(&candidate.proof.claim.probe)
-        }
-        _ => bail!("unsupported sandbox action"),
-    };
-    let existing = match step {
-        Step::Prove(claim) => Some(claim),
-        Step::Verify(c) => Some(&c.proof.claim),
-        _ => None,
-    }
-    .and_then(|claim| claim.existing.as_ref().map(|file| (file, claim)));
-    let mut expected = std::collections::BTreeMap::new();
-    if let Some((file, claim)) = existing {
-        ensure!(
-            !plan.retain_regression
-                && plan.context.contains(file)
-                && !paths.contains(file)
-                && fs::read_to_string(snapshot.path().join(file))? == claim.probe,
-            "changed original test"
-        );
-        expected.insert(file.clone(), format!("{:x}", Sha256::digest(&claim.probe)));
-    }
-    for path in &paths {
-        let bytes = fs::read(snapshot.path().join(path))?;
-        expected.insert(path.clone(), format!("{:x}", Sha256::digest(bytes)));
-    }
-    let config = json!({
-        "expected":expected,
-        "existing":existing.map(|(file,claim)| (file,&claim.title)),
-        "guards":plan.guards.iter().map(|(_,c)|&c.probe).collect::<Vec<_>>(),
-        "recipe":plan.recipe,
-        "suite":!matches!(step,Step::Prove(_)), "replays":REPLAYS, "probe":probe,
-        "probe_path":snapshot.probe_path, "target":plan.target,
-    });
-    let quoted = serde_json::to_string(&config.to_string())?;
-    let script = format!(
-        "import json\nconfig = json.loads({quoted})\n{}",
-        include_str!("runner.py")
-    );
-    let file = snapshot.path().join(RUNNER);
-    fs::write(&file, script)?;
-    let output = sandbox.run(snapshot.path());
-    fs::remove_file(file)?;
-    if let Step::Verify(candidate) = step {
-        fs::write(snapshot.path().join(&plan.target), &snapshot.source)?;
-        for peer in &snapshot.companions {
-            fs::write(snapshot.path().join(&peer.path), &peer.source)?;
-        }
-        if plan.retain_regression {
-            let last = paths.last().context("missing regression")?;
-            fs::remove_file(snapshot.path().join(last))?;
-        }
-        ensure!(
-            snapshot.patched(plan, &candidate.edit).is_some(),
-            "invalid edit"
-        );
-    }
-    let verdict = results(output?)?;
+    let verdict: ResultSet =
+        serde_json::from_str(line).map_err(|_| anyhow::anyhow!("invalid sandbox result"))?;
     ensure!(
         verdict
             .check_diagnostic
@@ -178,8 +104,128 @@ pub fn check(
             ) && c.index < 8),
         "invalid sandbox timing"
     );
+    Ok(verdict)
+}
+
+fn run_once(
+    sandbox: &mut impl Sandbox,
+    snapshot: &Snapshot,
+    config: &serde_json::Value,
+) -> Result<ResultSet> {
+    let quoted = serde_json::to_string(&config.to_string())?;
+    let script = format!(
+        "import json\nconfig = json.loads({quoted})\n{}",
+        include_str!("runner.py")
+    );
+    let file = snapshot.path().join(RUNNER);
+    fs::write(&file, script)?;
+    let output = sandbox.run(snapshot.path());
+    fs::remove_file(file)?;
+    results(output?)
+}
+
+fn hashes(
+    snapshot: &Snapshot,
+    paths: &[String],
+) -> Result<std::collections::BTreeMap<String, String>> {
+    let mut expected = std::collections::BTreeMap::new();
+    for path in paths {
+        let bytes = fs::read(snapshot.path().join(path))?;
+        expected.insert(path.clone(), format!("{:x}", Sha256::digest(bytes)));
+    }
+    Ok(expected)
+}
+
+fn apply_candidate(
+    snapshot: &Snapshot,
+    plan: &Plan,
+    candidate: &symbiote_core::Candidate,
+) -> Result<Vec<String>> {
+    let changes = snapshot.changes(plan, candidate).context("invalid edit")?;
+    let mut paths = Vec::with_capacity(changes.len());
+    for patched in changes {
+        fs::write(snapshot.path().join(&patched.path), patched.contents)?;
+        paths.push(patched.path);
+    }
+    Ok(paths)
+}
+
+fn restore_snapshot(
+    snapshot: &Snapshot,
+    plan: &Plan,
+    paths: &[String],
+    candidate: &symbiote_core::Candidate,
+) -> Result<()> {
+    fs::write(snapshot.path().join(&plan.target), &snapshot.source)?;
+    for peer in &snapshot.companions {
+        fs::write(snapshot.path().join(&peer.path), &peer.source)?;
+    }
+    if plan.retain_regression {
+        let last = paths.last().context("missing regression")?;
+        fs::remove_file(snapshot.path().join(last))?;
+    }
+    ensure!(
+        snapshot.patched(plan, &candidate.edit).is_some(),
+        "invalid edit"
+    );
+    Ok(())
+}
+
+pub fn check(
+    sandbox: &mut impl Sandbox,
+    step: &Step,
+    plan: &Plan,
+    snapshot: &Snapshot,
+    meter: &mut symbiote_engine::Meter,
+) -> Result<Reply> {
+    let mut paths = vec![plan.target.clone()];
+    let probe = match step {
+        Step::Baseline => None,
+        Step::Prove(claim) => Some(&claim.probe),
+        Step::Verify(candidate) => {
+            paths = apply_candidate(snapshot, plan, candidate)?;
+            Some(&candidate.proof.claim.probe)
+        }
+        _ => bail!("unsupported sandbox action"),
+    };
+    let existing = match step {
+        Step::Prove(claim) => Some(claim),
+        Step::Verify(c) => Some(&c.proof.claim),
+        _ => None,
+    }
+    .and_then(|claim| claim.existing.as_ref().map(|file| (file, claim)));
+    let mut expected = hashes(snapshot, &paths)?;
+    if let Some((file, claim)) = existing {
+        ensure!(
+            !plan.retain_regression
+                && plan.context.contains(file)
+                && !paths.contains(file)
+                && fs::read_to_string(snapshot.path().join(file))? == claim.probe,
+            "changed original test"
+        );
+        expected.insert(file.clone(), format!("{:x}", Sha256::digest(&claim.probe)));
+    }
+    let guards_only = matches!(step, Step::Baseline) && !plan.guards.is_empty();
+    let config = json!({
+        "expected": expected,
+        "existing": existing.map(|(file, claim)| (file, &claim.title)),
+        "guards": plan.guards.iter().map(|(_, c)| &c.probe).collect::<Vec<_>>(),
+        "guards_only": guards_only,
+        "recipe": plan.recipe,
+        "suite": !matches!(step, Step::Prove(_)) && !guards_only,
+        "replays": REPLAYS,
+        "probe": probe,
+        "probe_path": snapshot.probe_path,
+        "target": plan.target,
+    });
+    let outcome = run_once(sandbox, snapshot, &config);
+    if let Step::Verify(candidate) = step {
+        restore_snapshot(snapshot, plan, &paths, candidate)?;
+    }
+    let verdict = outcome?;
     meter.checks = verdict.timings;
-    let run_guards = verdict.checks && !matches!(step, Step::Prove(_));
+    let run_guards = guards_only
+        || (!matches!(step, Step::Prove(_)) && (verdict.checks || verdict.suite_only_fail));
     ensure!(
         verdict.guards.len() == if run_guards { plan.guards.len() } else { 0 },
         "incomplete guard replay"
@@ -201,33 +247,40 @@ pub fn check(
         };
         meter.guards.insert(*id, label.to_owned());
     }
-    let checks = verdict.checks && valid && broken.is_none();
+    let mut checks = verdict.checks && valid && broken.is_none();
     if matches!(step, Step::Baseline) {
         ensure!(verdict.probes.is_empty(), "unexpected probe");
-        if !checks
-            && plan.recipe.runtime == symbiote_engine::Runtime::Bun
-            && let Some([path, title]) = verdict.failure
-            && plan.context.contains(&path)
-            && (path.contains(".test.") || path.contains(".spec."))
-            && !title.is_empty()
-            && title.len() <= 160
-            && !title.chars().any(char::is_control)
-            && meter
-                .checks
-                .last()
-                .is_some_and(|c| c.phase == "check" && c.code == 1)
-            && let Ok(probe) = fs::read_to_string(snapshot.path().join(&path))
-            && probe.len() <= symbiote_engine::PROBE_BYTES_MAX
-            && probe.contains(&title)
-        {
-            return Ok(Reply::Recurrence(symbiote_core::Claim {
-                title,
-                probe,
-                existing: Some(path),
-            }));
+        if !guards_only {
+            let observed = if verdict.checks {
+                (vec![], false)
+            } else if verdict.suite_only_fail {
+                (verdict.failed_tests.clone(), false)
+            } else {
+                (vec![], true)
+            };
+            meter.baseline_observed = Some(observed);
         }
         if valid && let Some(claim) = broken {
             return Ok(Reply::Recurrence(claim.clone()));
+        }
+        if !checks && !guards_only {
+            let candidates = verdict.failure.into_iter().chain(verdict.failed_tests);
+            for [path, title] in candidates {
+                if plan.context.contains(&path)
+                    && !title.is_empty()
+                    && title.len() <= 160
+                    && !title.chars().any(char::is_control)
+                    && let Ok(probe) = fs::read_to_string(snapshot.path().join(&path))
+                    && probe.len() <= symbiote_engine::PROBE_BYTES_MAX
+                    && probe.contains(&title)
+                {
+                    return Ok(Reply::Recurrence(symbiote_core::Claim {
+                        title,
+                        probe,
+                        existing: Some(path),
+                    }));
+                }
+            }
         }
         return Ok(Reply::Baseline(checks));
     }
@@ -236,20 +289,7 @@ pub fn check(
         .first()
         .map(Probe::diagnostic)
         .filter(|s| !s.is_empty());
-    let failed_guard = broken.map(|claim| claim.title.as_str());
-    if probe_output.is_some()
-        || verdict.check_diagnostic.is_some()
-        || !verdict.failed_tests.is_empty()
-        || failed_guard.is_some()
-    {
-        meter.correction = Some(json!({
-            "probe": probe_output,
-            "check_diagnostic": verdict.check_diagnostic,
-            "failed_tests": verdict.failed_tests,
-            "failed_guard": failed_guard,
-        }));
-    }
-    let probes = verdict
+    let probes: [symbiote_core::Observation; REPLAYS] = verdict
         .probes
         .into_iter()
         .map(|p| match existing {
@@ -260,9 +300,128 @@ pub fn check(
         .try_into()
         .map_err(|_| anyhow::anyhow!("wrong replay count"))?;
     if matches!(step, Step::Prove(_)) {
+        if probe_output.is_some() || verdict.check_diagnostic.is_some() {
+            meter.correction = Some(json!({
+                "probe": probe_output,
+                "check_diagnostic": verdict.check_diagnostic,
+                "failed_tests": verdict.failed_tests,
+                "failed_guard": serde_json::Value::Null,
+            }));
+        }
         ensure!(verdict.checks, "sandbox preparation failed");
-        Ok(Reply::Prove(probes))
-    } else {
-        Ok(Reply::Verify { checks, probes })
+        return Ok(Reply::Prove(probes));
     }
+    let mut effective_failed = verdict.failed_tests.clone();
+    let mut effective_diag = verdict.check_diagnostic.clone();
+    if let Step::Verify(candidate) = step
+        && !checks
+        && verdict.suite_only_fail
+        && valid
+        && broken.is_none()
+        && probes
+            .iter()
+            .all(|p| *p == symbiote_core::Observation::Pass)
+    {
+        let (before_failures, unparsed) = if let Some(cached) = &meter.baseline_before {
+            (cached.clone(), false)
+        } else {
+            let base_expected = hashes(snapshot, std::slice::from_ref(&plan.target))?;
+            let base_cfg = json!({
+                "expected": base_expected,
+                "existing": serde_json::Value::Null,
+                "guards": [],
+                "guards_only": false,
+                "recipe": plan.recipe,
+                "suite": true,
+                "replays": 0,
+                "probe": serde_json::Value::Null,
+                "probe_path": snapshot.probe_path,
+                "target": plan.target,
+            });
+            let unmod = run_once(sandbox, snapshot, &base_cfg)?;
+            let observed = if unmod.checks {
+                (vec![], false)
+            } else if unmod.suite_only_fail {
+                (unmod.failed_tests, false)
+            } else {
+                (vec![], true)
+            };
+            meter.baseline_observed = Some(observed.clone());
+            observed
+        };
+        if !unparsed {
+            let newly_broken: Vec<[String; 2]> = verdict
+                .failed_tests
+                .iter()
+                .filter(|t| !before_failures.contains(t))
+                .cloned()
+                .collect();
+            if newly_broken.is_empty() {
+                checks = true;
+                meter.differential_pass = true;
+                effective_failed.clear();
+                effective_diag = None;
+            } else {
+                let recheck_paths = apply_candidate(snapshot, plan, candidate)?;
+                let recheck_expected = hashes(snapshot, &recheck_paths)?;
+                let recheck_cfg = json!({
+                    "expected": recheck_expected,
+                    "existing": serde_json::Value::Null,
+                    "guards": [],
+                    "guards_only": false,
+                    "recipe": plan.recipe,
+                    "suite": true,
+                    "replays": 0,
+                    "probe": serde_json::Value::Null,
+                    "probe_path": snapshot.probe_path,
+                    "target": plan.target,
+                });
+                let again = run_once(sandbox, snapshot, &recheck_cfg);
+                restore_snapshot(snapshot, plan, &recheck_paths, candidate)?;
+                let again = again?;
+                if again.checks {
+                    checks = true;
+                    meter.differential_pass = true;
+                    effective_failed.clear();
+                    effective_diag = None;
+                } else if again.suite_only_fail {
+                    let persistent: Vec<[String; 2]> = newly_broken
+                        .into_iter()
+                        .filter(|t| again.failed_tests.contains(t))
+                        .collect();
+                    if persistent.is_empty() {
+                        checks = true;
+                        meter.differential_pass = true;
+                        effective_failed.clear();
+                        effective_diag = None;
+                    } else {
+                        effective_failed = persistent;
+                        if again.check_diagnostic.is_some() {
+                            effective_diag = again.check_diagnostic;
+                        }
+                    }
+                } else if again.check_diagnostic.is_some() {
+                    effective_diag = again.check_diagnostic;
+                }
+            }
+        }
+    }
+    let failed_guard = broken.map(|claim| claim.title.as_str());
+    if (!checks
+        || probes
+            .iter()
+            .any(|p| *p != symbiote_core::Observation::Pass))
+        && (probe_output.is_some()
+            || effective_diag.is_some()
+            || !effective_failed.is_empty()
+            || failed_guard.is_some())
+    {
+        meter.correction = Some(json!({
+            "probe": probe_output,
+            "check_diagnostic": effective_diag,
+            "failed_tests": effective_failed,
+            "failed_guard": failed_guard,
+        }));
+    }
+    Ok(Reply::Verify { checks, probes })
 }

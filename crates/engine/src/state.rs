@@ -8,7 +8,21 @@ use symbiote_core::{Action, Budget, Outcome};
 use tempfile::NamedTempFile;
 
 pub(crate) const HISTORY_MAX: usize = 50;
+pub const BASELINE_CACHE_MAX: usize = 20;
+pub const SUITE_FAILURES_MAX: usize = 32;
+pub const SUITE_FIELD_BYTES_MAX: usize = 256;
+const BASELINE_KEY_BYTES_MAX: usize = 128;
 const STATE_BYTES_MAX: u64 = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BaselineCacheEntry {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<[String; 2]>,
+    #[serde(default)]
+    pub unparsed: bool,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Proposal {
@@ -45,6 +59,8 @@ pub struct State {
     pub budget: Budget,
     pub sequence: u64,
     pub baseline: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub baseline_cache: Vec<BaselineCacheEntry>,
     pub revision: String,
     pub cursor: usize,
     #[serde(default)]
@@ -297,6 +313,29 @@ impl State {
                 "invalid worker"
             );
         }
+        ensure!(
+            self.baseline_cache.len() <= BASELINE_CACHE_MAX,
+            "invalid baseline cache size"
+        );
+        let mut cache_keys = std::collections::BTreeSet::new();
+        for entry in &self.baseline_cache {
+            ensure!(
+                !entry.key.is_empty()
+                    && entry.key.len() <= BASELINE_KEY_BYTES_MAX
+                    && !entry.key.chars().any(char::is_control)
+                    && cache_keys.insert(entry.key.as_str())
+                    && entry.failures.len() <= SUITE_FAILURES_MAX
+                    && entry.failures.iter().all(|[a, b]| {
+                        !a.is_empty()
+                            && !b.is_empty()
+                            && a.len() <= SUITE_FIELD_BYTES_MAX
+                            && b.len() <= SUITE_FIELD_BYTES_MAX
+                            && !a.chars().any(char::is_control)
+                            && !b.chars().any(char::is_control)
+                    }),
+                "invalid baseline cache entry"
+            );
+        }
         ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
         ensure!(
             self.visited
@@ -321,6 +360,25 @@ impl State {
             );
         }
         Ok(())
+    }
+
+    pub fn baseline_entry(&self, key: &str) -> Option<&BaselineCacheEntry> {
+        self.baseline_cache.iter().find(|entry| entry.key == key)
+    }
+
+    pub fn record_baseline(&mut self, key: String, failures: Vec<[String; 2]>, unparsed: bool) {
+        if failures.is_empty() && !unparsed {
+            self.baseline = key.clone();
+        }
+        self.baseline_cache.retain(|entry| entry.key != key);
+        self.baseline_cache.push(BaselineCacheEntry {
+            key,
+            failures,
+            unparsed,
+        });
+        while self.baseline_cache.len() > BASELINE_CACHE_MAX {
+            self.baseline_cache.remove(0);
+        }
     }
 
     pub fn idle(&self) -> Result<()> {

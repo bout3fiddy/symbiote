@@ -91,7 +91,7 @@ impl Sandbox for Disposable {
             fs::create_dir_all(fresh.path().join(name).parent().context("path")?)?;
             fs::copy(root.join(name), fresh.path().join(name))?;
         }
-        for name in ["range.test.ts", "other.ts"] {
+        for name in ["range.test.ts", "other.ts", "other.test.ts", "third.ts"] {
             if root.join(name).is_file() {
                 fs::copy(root.join(name), fresh.path().join(name))?;
             }
@@ -253,7 +253,10 @@ fn consultation() -> Result<usize> {
             .context("expected a proposal")?;
         ensure!(record.outcome == expected, "incorrect agent decision");
         ensure!(events.contains(&Action::Consult), "agent skipped");
-        ensure!(events.contains(&Action::Baseline), "baseline cache");
+        ensure!(
+            !events.contains(&Action::Baseline),
+            "unexpected upfront baseline"
+        );
         let commit = record.ticket.proposal.context("missing proposal")?.commit;
         ensure!(
             (repo.base()?.head == commit) == (expected == Outcome::Landed),
@@ -304,6 +307,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         failing_suite().context("existing assertion fixture")?;
         revision_replay().context("rewrite fixture")?;
         diagnostic_replay().context("diagnostic fixture")?;
+        flake_and_lru_replay().context("flake and lru fixture")?;
     }
     let case = sample(runtime);
     let command = match runtime {
@@ -838,67 +842,157 @@ fn queue_replay() -> Result<()> {
 }
 
 fn failing_suite() -> Result<()> {
+    struct MultiRed {
+        step: usize,
+        third_probe: String,
+    }
+    impl Model for MultiRed {
+        fn complete(&mut self, request: Value) -> Result<Value> {
+            let payload: Value = serde_json::from_str(
+                request["messages"][1]["content"]
+                    .as_str()
+                    .context("missing payload")?,
+            )?;
+            let target = payload["path"].as_str().unwrap_or("");
+            let answer = match self.step {
+                0 => {
+                    ensure!(target == "third.ts", "expected third.ts hunt, got {target}");
+                    json!({"finding":{"title":"third clamp","probe":self.third_probe}})
+                }
+                1 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 14 | 15 => {
+                    json!({"approve":true,"reason":"supported"})
+                }
+                3 => json!({"before":"Math.max","after":"Math.min"}),
+                8 | 13 => {
+                    ensure!(
+                        target == "range.ts" || target == "other.ts",
+                        "unexpected red repair target {target}"
+                    );
+                    json!({"before":"Math.max","after":"Math.min"})
+                }
+                _ => bail!("unexpected multi-red step {}", self.step),
+            };
+            self.step += 1;
+            Ok(
+                json!({"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}),
+            )
+        }
+    }
     let case = Sample {
         metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
         ..sample(Runtime::Bun)
     };
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    let test = r#"import { test } from "bun:test"
+    let range_test = r#"import { test } from "bun:test"
 import { strict as assert } from "node:assert"
 import { clampToMaximum } from "./range"
 test("upper bound", () => assert.equal(clampToMaximum(12, 9), 9))
 test("smaller values", () => assert.equal(clampToMaximum(9, 9), 9))
 "#;
-    fs::write(dir.path().join("range.test.ts"), test)?;
-    fs::write(dir.path().join("other.ts"), "export const other = 1\n")?;
-    repo.git(&["add", "range.test.ts", "other.ts"])?;
+    let other_src = "export const otherClamp = (n: number, limit: number) => Math.max(n, limit)\n";
+    let other_test = r#"import { test } from "bun:test"
+import { strict as assert } from "node:assert"
+import { otherClamp } from "./other"
+test("other bound", () => assert.equal(otherClamp(12, 9), 9))
+"#;
+    let third_src = "export const thirdClamp = (n: number, limit: number) => Math.max(n, limit)\n";
+    let third_probe = r#"import { test, expect } from "bun:test"
+import { thirdClamp } from "./third"
+test("third", () => expect(thirdClamp(12, 9)).toBe(9))"#;
+    fs::write(dir.path().join("range.test.ts"), range_test)?;
+    fs::write(dir.path().join("other.ts"), other_src)?;
+    fs::write(dir.path().join("other.test.ts"), other_test)?;
+    repo.git(&["add", "range.test.ts", "other.ts", "other.test.ts"])?;
     repo.git(&[
         "-c",
         "commit.gpgSign=false",
         "commit",
         "-qm",
-        "existing assertion",
+        "two existing assertions",
     ])?;
+    fs::write(dir.path().join("third.ts"), third_src)?;
+    repo.git(&["add", "third.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "third"])?;
     let policy = dir.path().join(".git/policy.json");
-    fs::write(&policy, r#"{"retain_regression":true}"#)?;
+    fs::write(
+        &policy,
+        r#"{"retain_regression":true,"include":["third.ts","range.ts","other.ts"],"references":["range.test.ts","other.test.ts"]}"#,
+    )?;
     repo.policy(Some(&policy))?;
-    let mut team = script(case)?;
-    team.model.calls = 1;
-    let mut actions = Vec::new();
-    let mut ctl = Controller {
-        repo: &repo,
-        options: Options {
-            github: None,
-            day: 1,
-            rounds_per_day: 10,
-            runtime: None,
-            auto_land: false,
-            agent: None,
-            stop: || false,
+    let mut team = Team {
+        model: MultiRed {
+            step: 0,
+            third_probe: third_probe.into(),
         },
-        emit: &mut |event| {
-            if let Event::Dispatch { action, .. } = event {
-                actions.push(action)
-            }
-        },
+        sandbox: script(case)?.sandbox,
     };
-    let run = ctl.round(&mut team)?.context("missing regression run")?;
+    let run_one =
+        |team: &mut Team<MultiRed, Disposable>| -> Result<(symbiote_engine::Record, Vec<Action>)> {
+            let mut actions = Vec::new();
+            let record = Controller {
+                repo: &repo,
+                options: Options {
+                    github: None,
+                    day: 1,
+                    rounds_per_day: 10,
+                    runtime: None,
+                    auto_land: false,
+                    agent: None,
+                    stop: || false,
+                },
+                emit: &mut |event| {
+                    if let Event::Dispatch { action, .. } = event {
+                        actions.push(action)
+                    }
+                },
+            }
+            .round(team)?
+            .context("missing round")?;
+            Ok((record, actions))
+        };
+    let (first, actions) = run_one(&mut team)?;
     ensure!(
-        run.outcome == Outcome::Ready
-            && run.ticket.target == case.path
-            && !actions.contains(&Action::Hunt),
-        "failed suite never reached an approved correction: {:?} {:?}",
-        run.outcome,
+        first.outcome == Outcome::Ready
+            && first.ticket.target == "third.ts"
+            && !actions.contains(&Action::Baseline),
+        "differential pass failed: {:?} {:?}",
+        first.outcome,
         actions
     );
-    let candidate = run.ticket.proposal.context("missing candidate")?.commit;
+    let cached = repo.state()?.baseline_cache;
     ensure!(
-        repo.git(&["diff", "--name-only", "HEAD", &candidate])? == case.path
-            && repo.review(1)?["files"]
-                .as_array()
-                .is_some_and(|f| f.len() == 1),
-        "changed the existing test"
+        cached.len() == 1 && cached[0].failures.len() == 2,
+        "missing 2 cached baseline failures: {cached:?}"
+    );
+    let (second, actions) = run_one(&mut team)?;
+    ensure!(
+        second.outcome == Outcome::Ready
+            && (second.ticket.target == "range.ts" || second.ticket.target == "other.ts")
+            && !actions.contains(&Action::Hunt),
+        "red test #1 failed: {:?} {:?}",
+        second.outcome,
+        actions
+    );
+    let cand2 = second.ticket.proposal.context("missing cand2")?.commit;
+    ensure!(
+        repo.git(&["diff", "--name-only", "HEAD", &cand2])? == second.ticket.target,
+        "changed existing test #1"
+    );
+    let (third, actions) = run_one(&mut team)?;
+    ensure!(
+        third.outcome == Outcome::Ready
+            && (third.ticket.target == "range.ts" || third.ticket.target == "other.ts")
+            && third.ticket.target != second.ticket.target
+            && !actions.contains(&Action::Hunt),
+        "red test #2 failed: {:?} {:?}",
+        third.outcome,
+        actions
+    );
+    let cand3 = third.ticket.proposal.context("missing cand3")?.commit;
+    ensure!(
+        repo.git(&["diff", "--name-only", "HEAD", &cand3])? == third.ticket.target,
+        "changed existing test #2"
     );
     Ok(())
 }
@@ -1162,5 +1256,112 @@ test("preserves equal five", () => {
             team.model.turn
         );
     }
+    Ok(())
+}
+
+fn flake_and_lru_replay() -> Result<()> {
+    let mut state = symbiote_engine::State::default();
+    for i in 0..25 {
+        state.record_baseline(format!("{i:040x}:Bun"), vec![], false);
+    }
+    ensure!(
+        state.baseline_cache.len() == 20
+            && state.baseline_entry(&format!("{:040x}:Bun", 0)).is_none()
+            && state.baseline_entry(&format!("{:040x}:Bun", 5)).is_some()
+            && state.baseline_entry(&format!("{:040x}:Bun", 24)).is_some(),
+        "baseline LRU eviction broken"
+    );
+    struct FlakySandbox {
+        inner: Disposable,
+        suite_calls: usize,
+    }
+    impl Sandbox for FlakySandbox {
+        fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+            let runner = fs::read_to_string(root.join(RUNNER))?;
+            let is_suite = runner.contains(r#"\"suite\":true"#);
+            if is_suite {
+                self.suite_calls += 1;
+                if self.suite_calls == 1 {
+                    let result = json!({
+                        "checks": false,
+                        "suite_only_fail": true,
+                        "probes": [
+                            {"code": 0, "output": "bun test v1.3.5\n(pass) limit\n 1 pass\n 0 fail\n 3 expect() calls\n"},
+                            {"code": 0, "output": "bun test v1.3.5\n(pass) limit\n 1 pass\n 0 fail\n 3 expect() calls\n"},
+                            {"code": 0, "output": "bun test v1.3.5\n(pass) limit\n 1 pass\n 0 fail\n 3 expect() calls\n"}
+                        ],
+                        "timings": [{"phase": "check", "index": 0, "code": 1, "duration_ms": 10}],
+                        "guards": [],
+                        "failure": null,
+                        "check_diagnostic": "(fail) transient flake",
+                        "failed_tests": [["range.test.ts", "transient flake"]],
+                    });
+                    return Ok(format!("SYMBIOTE_RESULT={result}\n").into_bytes());
+                }
+            }
+            self.inner.run(root)
+        }
+    }
+    let case = Sample {
+        metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+        ..sample(Runtime::Bun)
+    };
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let test = r#"import { test, expect } from "bun:test"
+import { clampToMaximum } from "./range"
+test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
+"#;
+    fs::write(dir.path().join("range.test.ts"), test)?;
+    repo.git(&["add", "range.test.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "flake"])?;
+    let mut team = Team {
+        model: Script {
+            case,
+            calls: 0,
+            first: String::new(),
+        },
+        sandbox: FlakySandbox {
+            inner: Disposable {
+                case,
+                cache: tempdir()?,
+            },
+            suite_calls: 0,
+        },
+    };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            runtime: None,
+            auto_land: false,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |_| {},
+    };
+    let run = ctl.round(&mut team)?.context("missing flake run")?;
+    ensure!(
+        run.outcome == Outcome::Ready && team.sandbox.suite_calls == 3,
+        "flake recheck did not rescue transient failure: {:?} calls={}",
+        run.outcome,
+        team.sandbox.suite_calls
+    );
+    let trace = repo.inspect(1, false)?;
+    let verify_stage = trace["stages"]
+        .as_array()
+        .and_then(|a| a.iter().find(|s| s["action"] == "verify"))
+        .context("missing verify stage")?;
+    ensure!(
+        verify_stage["meter"]["differential_pass"] == true,
+        "missing differential_pass flag"
+    );
+    let review = repo.review(1)?;
+    ensure!(
+        review["independent_review"] == true,
+        "differential bundle rejected"
+    );
     Ok(())
 }
