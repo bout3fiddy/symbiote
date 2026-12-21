@@ -364,6 +364,15 @@ impl Repo {
     }
 
     pub fn accept<R: Remote>(&self, id: u64, open: impl FnOnce() -> Result<R>) -> Result<Value> {
+        self.accept_with(id, open, None)
+    }
+
+    pub fn accept_with<R: Remote>(
+        &self,
+        id: u64,
+        open: impl FnOnce() -> Result<R>,
+        workers: Option<&mut dyn crate::Workers>,
+    ) -> Result<Value> {
         let _lock = self.lock()?;
         let mut state = self.state()?;
         let trace = self.trace(id)?.context("unknown run")?;
@@ -407,7 +416,7 @@ impl Repo {
             "delivery paused after failed main checks"
         );
         let policy = job.policy.clone();
-        let write_allowed = || -> Result<Bundle> {
+        let write_allowed = |job: &Delivery| -> Result<Bundle> {
             let bundle = self.bundle(id)?;
             ensure!(
                 bundle.allowed
@@ -418,15 +427,16 @@ impl Repo {
             );
             Ok(bundle)
         };
-        if !matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_)) {
-            write_allowed()?;
-        }
         if state.delivery.is_none() {
+            write_allowed(&job)?;
             self.save_job(&mut state, &job)?;
         }
         let mut remote = open()?;
         let current = remote.current(&policy)?;
         ensure!(sha(&current), "invalid default branch head");
+        if !matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_)) && current == job.base {
+            write_allowed(&job)?;
+        }
         let ancestor = match &job.phase {
             Phase::Merging(head) if current != job.base && current != *head => {
                 remote.contains(&policy, head, &current)?
@@ -455,7 +465,7 @@ impl Repo {
         {
             Next::Publish => {
                 self.verify_project(&policy, &job.tree)?;
-                let bundle = write_allowed()?;
+                let bundle = write_allowed(&job)?;
                 ensure!(
                     remote.current(&policy)? == job.base
                         && remote.branch(&policy, &job.branch)?.is_none(),
@@ -476,7 +486,7 @@ impl Repo {
                     remote.checks(&policy, &policy.branch, &job.base)? == Gate::Passed,
                     "default branch checks changed"
                 );
-                write_allowed()?;
+                write_allowed(&job)?;
                 ensure!(
                     remote.current(&policy)? == job.base
                         && remote.branch(&policy, &job.branch)?.as_ref() == Some(&head),
@@ -499,6 +509,26 @@ impl Repo {
             }
             Next::Learn => return self.end_job(&mut state, &job, run, Outcome::Landed, gate),
             Next::Reject => return self.end_job(&mut state, &job, run, Outcome::Rejected, gate),
+            Next::Rebase => {
+                let Some(workers) = workers else {
+                    return self.end_job(&mut state, &job, run, Outcome::Stale, gate);
+                };
+                ensure!(
+                    self.binding()? == policy && self.clean()?,
+                    "policy or checkout changed"
+                );
+                match self.rebase_delivery(&mut state, &mut job, &current, &policy, workers)? {
+                    RebaseOutcome::Rebased => {
+                        write_allowed(&job)?;
+                    }
+                    RebaseOutcome::Rejected => {
+                        return self.end_job(&mut state, &job, run, Outcome::Rejected, gate);
+                    }
+                    RebaseOutcome::Stale => {
+                        return self.end_job(&mut state, &job, run, Outcome::Stale, gate);
+                    }
+                }
+            }
             Next::Stale => return self.end_job(&mut state, &job, run, Outcome::Stale, gate),
             Next::Uncertain => bail!("uncertain GitHub write, inspect the remote before resuming"),
             Next::Wait => return Ok(pending(&job)),
@@ -506,6 +536,211 @@ impl Repo {
         self.save_job(&mut state, &job)?;
         Ok(pending(&job))
     }
+
+    fn rebase_delivery(
+        &self,
+        state: &mut State,
+        job: &mut Delivery,
+        current: &str,
+        policy: &Policy,
+        workers: &mut dyn crate::Workers,
+    ) -> Result<RebaseOutcome> {
+        if self.base()?.head != current {
+            if self.upstream.is_some() && self.clean()? {
+                self.refresh()?;
+            }
+            if self.base()?.head != current {
+                return Ok(RebaseOutcome::Stale);
+            }
+        }
+        let trace = self.trace(job.id)?.context("missing trace")?;
+        let runtime = trace.runtime.context("missing runtime")?;
+        let info = self.inspect(job.id, true)?;
+        let mut candidate: symbiote_core::Candidate =
+            serde_json::from_value(info["evidence"]["candidate"].clone())
+                .context("missing candidate")?;
+        let full_inv = self.discover(Some(runtime))?;
+        let full_plan = self.plan(full_inv, runtime, "", 0)?;
+        if !full_plan.editable.contains_key(&trace.run.target) {
+            return Ok(RebaseOutcome::Stale);
+        }
+        let mut focused_inv = self.discover(Some(runtime))?;
+        focused_inv.guidance.include = vec![trace.run.target.clone()];
+        let mut plan = self.plan(focused_inv, runtime, "", 0)?;
+        plan.editable = full_plan.editable;
+        plan.context = full_plan.context;
+        plan.max_files = full_plan.max_files;
+        if candidate.proof.claim.existing.is_some() {
+            plan.retain_regression = false;
+        }
+        let snapshot = self.snapshot(&plan)?;
+        let Some(changes) = snapshot.changes(&plan, &candidate) else {
+            return Ok(RebaseOutcome::Stale);
+        };
+        let rebased_paths: Vec<String> = changes.iter().map(|p| p.path.clone()).collect();
+        let mut prove_meter = crate::Meter::default();
+        let prove_reply = workers.execute(
+            &symbiote_core::Step::Prove(candidate.proof.claim.clone()),
+            &plan,
+            &snapshot,
+            &mut prove_meter,
+        )?;
+        let symbiote_core::Reply::Prove(probes) = prove_reply else {
+            return Ok(RebaseOutcome::Stale);
+        };
+        let failure = match &probes[0] {
+            symbiote_core::Observation::Assertion(f)
+                if !f.is_empty() && probes.iter().all(|p| p == &probes[0]) =>
+            {
+                f.clone()
+            }
+            _ => return Ok(RebaseOutcome::Stale),
+        };
+        candidate.proof.failure = failure;
+        let baseline_before = state
+            .baseline_entry(&plan.key())
+            .filter(|entry| !entry.unparsed)
+            .map(|entry| entry.failures.clone());
+        let mut verify_meter = crate::Meter {
+            baseline_before,
+            ..Default::default()
+        };
+        let verify_reply = workers.execute(
+            &symbiote_core::Step::Verify(candidate.clone()),
+            &plan,
+            &snapshot,
+            &mut verify_meter,
+        )?;
+        if let Some((failures, unparsed)) = verify_meter.baseline_observed.take() {
+            state.record_baseline(plan.key(), failures, unparsed);
+        }
+        let symbiote_core::Reply::Verify {
+            checks,
+            probes: verify_probes,
+        } = verify_reply
+        else {
+            return Ok(RebaseOutcome::Stale);
+        };
+        if !checks
+            || verify_probes
+                .iter()
+                .any(|p| *p != symbiote_core::Observation::Pass)
+        {
+            return Ok(RebaseOutcome::Stale);
+        }
+        let diff_out = self.git(&[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &job.base,
+            current,
+        ])?;
+        let moved: std::collections::BTreeSet<&str> = diff_out.split_terminator('\0').collect();
+        let overlaps = rebased_paths.iter().any(|p| moved.contains(p.as_str()))
+            || trace.companions.iter().any(|p| moved.contains(p.as_str()))
+            || moved.contains(trace.run.target.as_str());
+        let mut review_update: Option<crate::Meter> = None;
+        if overlaps {
+            let finder = trace
+                .stages
+                .iter()
+                .rev()
+                .find(|s| s.action == symbiote_core::Action::Hunt)
+                .and_then(|s| s.meter.model.clone());
+            let author = trace
+                .stages
+                .iter()
+                .rev()
+                .find(|s| s.action == symbiote_core::Action::Repair)
+                .and_then(|s| s.meter.model.clone());
+            let mut review_meter = crate::Meter {
+                exclude_models: finder.into_iter().chain(author).collect(),
+                ..Default::default()
+            };
+            let review_reply = workers.execute(
+                &symbiote_core::Step::Review(candidate.clone()),
+                &plan,
+                &snapshot,
+                &mut review_meter,
+            )?;
+            if !matches!(review_reply, symbiote_core::Reply::Review(true)) {
+                return Ok(RebaseOutcome::Rejected);
+            }
+            review_update = Some(review_meter);
+        }
+        let (new_branch, new_commit) = self.publish(&plan.base, changes, job.id)?;
+        let new_tree = self.git(&["rev-parse", &format!("{new_commit}^{{tree}}")])?;
+        self.verify_project(policy, &new_tree)?;
+        let mut new_ticket = trace.run.clone();
+        new_ticket.base = plan.base.clone();
+        new_ticket.proposal = Some(crate::Proposal {
+            title: candidate.proof.claim.title.clone(),
+            branch: new_branch.clone(),
+            commit: new_commit.clone(),
+        });
+        crate::atomic(
+            &self.state_dir,
+            &format!("proof-{}.json", job.id),
+            &serde_json::to_vec_pretty(&json!({"run": new_ticket, "candidate": candidate}))?,
+        )?;
+        self.update_trace(&new_ticket, |t| {
+            let end = t
+                .stages
+                .iter()
+                .position(|s| s.action == symbiote_core::Action::Publish)
+                .context("missing publication")?;
+            t.stages.truncate(end + 1);
+            let proof_idx = t
+                .stages
+                .iter()
+                .rposition(|s| s.action == symbiote_core::Action::Prove)
+                .context("missing prove stage")?;
+            let repair_idx = t
+                .stages
+                .iter()
+                .rposition(|s| s.action == symbiote_core::Action::Repair)
+                .context("missing repair stage")?;
+            t.run = new_ticket.clone();
+            t.changed = rebased_paths.clone();
+            let prove_label = t.reply(&symbiote_core::Reply::Prove(probes), &mut prove_meter);
+            t.stages[proof_idx].result = prove_label.to_owned();
+            t.stages[proof_idx].meter = prove_meter;
+            t.stages[proof_idx].duration_ms = Some(t.stages[proof_idx].duration_ms.unwrap_or(1));
+            let verify_label = t.reply(
+                &symbiote_core::Reply::Verify {
+                    checks: true,
+                    probes: verify_probes,
+                },
+                &mut verify_meter,
+            );
+            t.stages[repair_idx + 1].result = verify_label.to_owned();
+            t.stages[repair_idx + 1].meter = verify_meter;
+            t.stages[repair_idx + 1].duration_ms =
+                Some(t.stages[repair_idx + 1].duration_ms.unwrap_or(1));
+            if let Some(rm) = review_update {
+                t.stages[repair_idx + 2].result = "approved".to_owned();
+                t.stages[repair_idx + 2].meter = rm;
+                t.stages[repair_idx + 2].duration_ms =
+                    Some(t.stages[repair_idx + 2].duration_ms.unwrap_or(1));
+            }
+            t.outcome = Some(Outcome::Ready);
+            t.seal = Some(seal(&new_ticket, &candidate, t)?);
+            Ok(())
+        })?;
+        job.base = current.to_owned();
+        job.commit = new_commit;
+        job.tree = new_tree;
+        job.branch = new_branch;
+        job.phase = Phase::Preparing;
+        Ok(RebaseOutcome::Rebased)
+    }
+}
+
+enum RebaseOutcome {
+    Rebased,
+    Rejected,
+    Stale,
 }
 
 impl State {

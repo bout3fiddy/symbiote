@@ -324,7 +324,7 @@ impl Controller<'_> {
             if (self.options.stop)() {
                 break Outcome::Interrupted;
             }
-            if self.repo.base()? != plan.base {
+            if !parallel && self.repo.base()? != plan.base {
                 break Outcome::Stale;
             }
             let action = step.action().context("terminal step")?;
@@ -595,7 +595,7 @@ impl Controller<'_> {
             trace.seal = Some(acceptance::seal(ticket, candidate, trace)?);
             Ok(())
         })?;
-        if (self.options.stop)() {
+        if (self.options.stop)() || self.options.github.is_some() {
             return Ok(Outcome::Ready);
         }
         let answer = if let Some(exe) = self.options.agent {

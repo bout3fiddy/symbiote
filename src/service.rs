@@ -98,6 +98,27 @@ impl Login {
     }
 }
 
+struct RebaseTeam;
+
+impl symbiote_engine::Workers for RebaseTeam {
+    fn execute(
+        &mut self,
+        step: &symbiote_core::Step,
+        plan: &symbiote_engine::Plan,
+        snapshot: &symbiote_engine::Snapshot,
+        meter: &mut symbiote_engine::Meter,
+    ) -> Result<symbiote_core::Reply> {
+        let pace = budget::Pace::acquire()?;
+        let mut team = Team {
+            model: Boundless::from_env(&pace, stopped)?,
+            sandbox: Boat,
+        };
+        let reply = team.execute(step, plan, snapshot, meter)?;
+        pace.finish()?;
+        Ok(reply)
+    }
+}
+
 fn batch(
     repo: &Repo,
     args: &Attach,
@@ -112,7 +133,8 @@ fn batch(
         let attempt = client.and_then(|client| {
             if let Some(client) = client {
                 mark(repo, "delivery", 0, json)?;
-                repo.accept(delivery.id, || Ok(client))
+                let mut rebaser = RebaseTeam;
+                repo.accept_with(delivery.id, || Ok(client), Some(&mut rebaser))
             } else {
                 Ok(json!({"event": if access.paused {"github_attention"} else {"github_login_pending"},"id":delivery.id}))
             }

@@ -315,6 +315,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         diagnostic_replay().context("diagnostic fixture")?;
         flake_and_lru_replay().context("flake and lru fixture")?;
         search_dynamic_proven_replay().context("search dynamic proven fixture")?;
+        rebase_replay().context("rebase fixture")?;
     }
     let case = sample(runtime);
     let command = match runtime {
@@ -1550,5 +1551,199 @@ fn search_dynamic_proven_replay() -> Result<()> {
         files.iter().any(|f| f == "helper.ts") && !files.iter().any(|f| f == "range.ts"),
         "expected dynamic helper-only edit without slot 0 mutation: {files:?}"
     );
+    Ok(())
+}
+
+fn rebase_replay() -> Result<()> {
+    struct ReviewCounter {
+        reviews: usize,
+    }
+    impl Model for ReviewCounter {
+        fn complete(&mut self, _q: Value) -> Result<Value> {
+            self.reviews += 1;
+            Ok(
+                json!({"choices":[{"finish_reason":"stop","message":{"content":json!({"approve":true,"reason":"supported"}).to_string()}}]}),
+            )
+        }
+    }
+    struct MemHost {
+        main: String,
+        branch: Option<String>,
+        candidate: String,
+        merges: u32,
+    }
+    impl symbiote_engine::acceptance::Remote for &mut MemHost {
+        fn current(&mut self, _: &symbiote_engine::acceptance::Policy) -> Result<String> {
+            Ok(self.main.clone())
+        }
+        fn stage(
+            &mut self,
+            _: &symbiote_engine::acceptance::Policy,
+            bundle: &symbiote_engine::acceptance::Bundle,
+        ) -> Result<String> {
+            ensure!(bundle.ticket.base.head == self.main);
+            let sha = bundle
+                .ticket
+                .proposal
+                .as_ref()
+                .context("missing proposal")?
+                .commit
+                .clone();
+            self.candidate = sha.clone();
+            Ok(sha)
+        }
+        fn publish(
+            &mut self,
+            _: &symbiote_engine::acceptance::Policy,
+            _: &str,
+            head: &str,
+        ) -> Result<()> {
+            self.branch = Some(head.to_owned());
+            Ok(())
+        }
+        fn branch(
+            &mut self,
+            _: &symbiote_engine::acceptance::Policy,
+            _: &str,
+        ) -> Result<Option<String>> {
+            Ok(self.branch.clone())
+        }
+        fn checks(
+            &mut self,
+            _: &symbiote_engine::acceptance::Policy,
+            _: &str,
+            _: &str,
+        ) -> Result<symbiote_core::accept::Gate> {
+            Ok(symbiote_core::accept::Gate::Passed)
+        }
+        fn verify(
+            &mut self,
+            _: &symbiote_engine::acceptance::Policy,
+            head: &str,
+            _: &str,
+            base: &str,
+        ) -> Result<()> {
+            ensure!(self.candidate == head && self.main == base);
+            Ok(())
+        }
+        fn contains(
+            &mut self,
+            _: &symbiote_engine::acceptance::Policy,
+            _: &str,
+            _: &str,
+        ) -> Result<bool> {
+            Ok(self.merges > 0)
+        }
+        fn merge(
+            &mut self,
+            _: &symbiote_engine::acceptance::Policy,
+            head: &str,
+        ) -> Result<symbiote_core::accept::Merge> {
+            self.merges += 1;
+            self.main = head.to_owned();
+            Ok(symbiote_core::accept::Merge::Confirmed)
+        }
+    }
+    let case = sample(Runtime::Bun);
+    for mode in ["disjoint", "overlap", "already_fixed", "conflict"] {
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        let pre = crate::delivery::preflight(&repo)?;
+        let mut ctl = Controller {
+            repo: &repo,
+            options: Options {
+                github: Some(pre),
+                day: 1,
+                rounds_per_day: 10,
+                runtime: None,
+                auto_land: false,
+                agent: None,
+                stop: || false,
+            },
+            emit: &mut |_| {},
+        };
+        let run = ctl
+            .round(&mut script(case)?)?
+            .context("missing candidate")?;
+        ensure!(run.outcome == Outcome::Ready, "candidate not ready");
+        match mode {
+            "disjoint" => {
+                fs::write(dir.path().join("other.ts"), "export const extra = 1\n")?;
+                repo.git(&["add", "other.ts"])?;
+            }
+            "overlap" => {
+                fs::write(
+                    dir.path().join("range.ts"),
+                    format!("export const unrelated = 1\n{}", case.source),
+                )?;
+                repo.git(&["add", "range.ts"])?;
+            }
+            "already_fixed" => {
+                fs::write(
+                    dir.path().join("range.ts"),
+                    case.source.replace(case.before, case.after),
+                )?;
+                repo.git(&["add", "range.ts"])?;
+            }
+            "conflict" => {
+                fs::write(
+                    dir.path().join("range.ts"),
+                    "export const clampToMaximum = (n: number, limit: number) => (n > limit ? n : limit)\n",
+                )?;
+                repo.git(&["add", "range.ts"])?;
+            }
+            _ => bail!("unknown mode"),
+        }
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", mode])?;
+        let moved_head = repo.base()?.head;
+        let mut host = MemHost {
+            main: moved_head.clone(),
+            branch: None,
+            candidate: String::new(),
+            merges: 0,
+        };
+        let mut rebaser = Team {
+            model: ReviewCounter { reviews: 0 },
+            sandbox: Disposable {
+                case,
+                cache: tempdir()?,
+            },
+        };
+        let first = repo.accept_with(run.ticket.id, || Ok(&mut host), Some(&mut rebaser))?;
+        if mode == "already_fixed" || mode == "conflict" {
+            ensure!(
+                first["outcome"] == "stale" && host.merges == 0,
+                "{mode} should close stale: {first}"
+            );
+            continue;
+        }
+        ensure!(
+            first["pending"]["base"] == moved_head && first["pending"]["phase"] == "preparing",
+            "{mode} did not rebase onto moved head: {first}"
+        );
+        if mode == "disjoint" {
+            ensure!(
+                rebaser.model.reviews == 0,
+                "disjoint rebase unexpectedly called review"
+            );
+        } else {
+            ensure!(
+                rebaser.model.reviews == 2,
+                "overlap rebase must re-run 2-of-3 review, got {}",
+                rebaser.model.reviews
+            );
+        }
+        let mut settled = first;
+        for _ in 0..4 {
+            if settled.get("outcome").is_some() {
+                break;
+            }
+            settled = repo.accept_with(run.ticket.id, || Ok(&mut host), Some(&mut rebaser))?;
+        }
+        ensure!(
+            settled["outcome"] == "landed" && host.merges == 1,
+            "{mode} rebase failed to land: {settled}"
+        );
+    }
     Ok(())
 }

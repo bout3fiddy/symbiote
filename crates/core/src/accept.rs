@@ -28,6 +28,7 @@ pub enum Next {
     Learn,
     Wait,
     Reject,
+    Rebase,
     Stale,
     Uncertain,
 }
@@ -73,7 +74,11 @@ impl Phase {
             };
         }
         if current != base {
-            return Stale;
+            return if matches!(self, Self::Preparing | Self::Checking(_)) {
+                Rebase
+            } else {
+                Stale
+            };
         }
         if let Self::Publishing(sha) = self {
             return if Some(sha.as_str()) == branch {

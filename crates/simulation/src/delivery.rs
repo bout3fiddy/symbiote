@@ -13,7 +13,8 @@ use symbiote_engine::{
 pub fn sweep() -> Result<()> {
     for gate in [Gate::Missing, Gate::Running, Gate::Failed, Gate::Passed] {
         let phase = Phase::Checking("patch".into());
-        ensure!(phase.decide("base", "later", Some("patch"), gate, false) == Next::Stale);
+        ensure!(phase.decide("base", "later", Some("patch"), gate, false) == Next::Rebase);
+        ensure!(Phase::Preparing.decide("base", "later", None, gate, false) == Next::Rebase);
         ensure!(phase.decide("base", "base", Some("other"), gate, false) == Next::Stale);
         ensure!(phase.decide("base", "base", None, gate, false) == Next::Stale);
         ensure!(
@@ -62,7 +63,12 @@ impl Remote for &mut Host {
                 && bundle.files.len() == 1
                 && bundle.tree != bundle.base_tree
         );
-        Ok(self.candidate.clone())
+        let mut stage_head = self.candidate.clone();
+        if let Some(proposal) = &bundle.ticket.proposal {
+            stage_head = proposal.commit.clone();
+        }
+        self.candidate = stage_head.clone();
+        Ok(stage_head)
     }
     fn publish(&mut self, _: &Policy, _: &str, head: &str) -> Result<()> {
         ensure!(self.branch.is_none() && head == self.candidate);
