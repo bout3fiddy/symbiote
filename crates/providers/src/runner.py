@@ -201,14 +201,22 @@ def seeds(first, count):
         with tempfile.TemporaryFile() as output:
             result = subprocess.run(["bun", "run", "simulate", str(start), str(size)],
                                     stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    env={**os.environ, "SIM_JOBS":"3" if size > 1 else "1", "STEPS":str(steps)}, timeout=CHECK_SECS)
+                                    env={**os.environ, "SIM_JOBS":str(min(size, 3)), "STEPS":str(steps)}, timeout=CHECK_SECS)
             output.seek(0)
-            text = output.read(128 * 1024).decode("utf-8", "replace")
-            match = re.search(r"seed (\d+) failed", text)
-            if result.returncode == 0 and not match and re.search(rf"\b{size} seeds? passed", text):
+            failed = None
+            passed = False
+            while line := output.readline(OUTPUT_BYTES_MAX):
+                text = line.decode("utf-8", "replace").strip()
+                if failed is None and (match := re.match(r"seed (\d+) failed\b", text)):
+                    failed = int(match[1])
+                if re.fullmatch(rf"all {size} seeds? passed", text):
+                    passed = True
+                while line and not line.endswith(b"\n"):
+                    line = output.readline(OUTPUT_BYTES_MAX)
+            if result.returncode == 0 and failed is None and passed:
                 return None
-            if result.returncode and match and start <= int(match[1]) < start + size:
-                return int(match[1])
+            if result.returncode and failed is not None and start <= failed < start + size:
+                return failed
             raise ValueError("unconfirmed simulator result")
     failed = trial(first, count, 500)
     if failed is None:
