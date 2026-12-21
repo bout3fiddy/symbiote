@@ -212,7 +212,7 @@ fn batch(
         .map(|r| r.outcome)
         .collect::<Vec<_>>();
     if results.contains(&Outcome::BaselineFailed) {
-        return Ok(("baseline_failed", RETRY_MAX_SECS));
+        return Ok(("baseline_failed", 0));
     }
     if results.contains(&Outcome::Ready) {
         return Ok(("ready", 0));
@@ -224,6 +224,7 @@ fn batch(
 }
 
 pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
+    std::fs::create_dir_all(storage_home()?)?;
     let socket_path = socket(repo)?;
     if socket_path.try_exists()? {
         use std::os::unix::fs::FileTypeExt;
@@ -251,6 +252,14 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
         );
     }
     while !stopped() {
+        signal.set_nonblocking(true)?;
+        let mut bytes = [0u8; 4];
+        while let Ok(n) = signal.recv(&mut bytes) {
+            if &bytes[..n] == b"work" {
+                access.paused = false;
+            }
+        }
+        signal.set_nonblocking(false)?;
         let (reason, mut delay) = match batch(repo, args, json, &mut access) {
             Ok(v) => v,
             Err(error) if args.once => return Err(error),
@@ -277,21 +286,14 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
         if args.once || stopped() {
             break;
         }
-        if delay > 0 {
-            signal.set_read_timeout(Some(Duration::from_secs(delay)))?;
+        if delay > 0 || reason == "baseline_failed" {
+            signal.set_read_timeout((delay > 0).then_some(Duration::from_secs(delay)))?;
             let mut bytes = [0u8; 4];
             match signal.recv(&mut bytes) {
                 Ok(n) => {
                     if &bytes[..n] == b"work" {
                         access.paused = false;
                     }
-                    signal.set_nonblocking(true)?;
-                    while let Ok(n) = signal.recv(&mut bytes) {
-                        if &bytes[..n] == b"work" {
-                            access.paused = false;
-                        }
-                    }
-                    signal.set_nonblocking(false)?;
                 }
                 Err(e)
                     if matches!(

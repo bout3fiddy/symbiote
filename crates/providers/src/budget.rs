@@ -144,6 +144,7 @@ pub struct Pace {
     home: PathBuf,
     account: Account,
     month: Month,
+    parallel_starts: usize,
     pub wait_ms: u64,
 }
 
@@ -173,6 +174,15 @@ impl Pace {
             home,
             account,
             month,
+            parallel_starts: limits
+                .starts
+                .minute
+                .remaining
+                .min(limits.starts.hour.remaining / RUNS_PER_ROUND)
+                .min(limits.starts.day.remaining / RUNS_PER_ROUND)
+                .min(limits.subscription_remaining_seconds / (RUN_SECS * RUNS_PER_ROUND))
+                .min((month.left * 3600.0) as u64 / (RUN_SECS * RUNS_PER_ROUND))
+                as usize,
             wait_ms,
         })
     }
@@ -186,7 +196,10 @@ impl Pace {
 
     pub fn width(&self) -> usize {
         const WORKSPACES: usize = 10;
-        self.account.width().min(WORKSPACES)
+        self.account
+            .width()
+            .min(WORKSPACES)
+            .min(self.parallel_starts)
     }
 
     pub(crate) fn change<T>(

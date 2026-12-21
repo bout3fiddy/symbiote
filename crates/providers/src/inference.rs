@@ -167,6 +167,7 @@ impl Model for Boundless<'_> {
 struct Vote {
     approve: bool,
     reason: Option<String>,
+    rule_id: Option<String>,
 }
 
 fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
@@ -373,22 +374,33 @@ pub fn ask(
                 continue;
             };
             if let Some(reason) = &v.reason {
-                ensure!(
-                    if v.approve {
-                        reason == "supported"
-                    } else {
-                        matches!(
-                            reason.as_str(),
-                            "ambiguous"
-                                | "wrong_behavior"
-                                | "overfit"
-                                | "regression"
-                                | "incomplete"
-                                | "duplicate"
-                        )
-                    },
-                    "invalid vote reason"
-                );
+                let valid = if v.approve {
+                    reason == "supported"
+                } else {
+                    matches!(
+                        reason.as_str(),
+                        "ambiguous"
+                            | "wrong_behavior"
+                            | "overfit"
+                            | "regression"
+                            | "incomplete"
+                            | "duplicate"
+                    )
+                };
+                if !valid {
+                    if let Some(call) = meter.calls.last_mut() {
+                        call.reason = Some("invalid_vote".into());
+                    }
+                    continue;
+                }
+            }
+            if matches!(step, Step::Review(_)) && v.approve {
+                meter.rule_id = v.rule_id.filter(|s| {
+                    (3..=49).contains(&s.len())
+                        && s.as_bytes()[0].is_ascii_lowercase()
+                        && s.bytes()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+                });
             }
             if let Some(call) = meter.calls.last_mut() {
                 call.reason = Some(if v.approve { "approved" } else { "rejected" }.into());

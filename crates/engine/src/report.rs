@@ -50,6 +50,62 @@ fn name(item: impl Serialize) -> String {
 }
 
 impl Repo {
+    fn recurrence(&self, runs: &[crate::Trace], partial: bool) -> Result<Value> {
+        const WINDOW: usize = 50;
+        const ALERT: usize = 5;
+        let mut landed = runs
+            .iter()
+            .filter(|t| t.outcome == Some(Outcome::Landed))
+            .collect::<Vec<_>>();
+        landed.sort_by_key(|t| std::cmp::Reverse(t.finished_ms));
+        let mut rows = landed
+            .into_iter()
+            .take(WINDOW)
+            .map(|t| {
+                (
+                    format!("run-{}", t.run.id),
+                    t.rule_id().cloned().unwrap_or_default(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let incomplete = partial && rows.len() < WINDOW;
+        let file = self.state_dir.join("rules.json");
+        if !incomplete && rows.len() < WINDOW && file.try_exists()? {
+            let older: Vec<(u64, String)> =
+                serde_json::from_slice(&crate::learning::bounded(&file, 16 * 1024)?)?;
+            anyhow::ensure!(
+                older.len() <= WINDOW
+                    && older.iter().all(|(_, rule)| rule.len() <= 64
+                        && rule
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')),
+                "invalid historical rule IDs"
+            );
+            rows.extend(
+                older
+                    .into_iter()
+                    .rev()
+                    .take(WINDOW - rows.len())
+                    .map(|(id, name)| (format!("import-{id}"), name)),
+            );
+        }
+        let mut rules = BTreeMap::<String, Vec<String>>::new();
+        for (run, rule) in &rows {
+            if !matches!(rule.as_str(), "" | "one_off" | "unclassified") {
+                rules.entry(rule.clone()).or_default().push(run.clone());
+            }
+        }
+        let repeats = rules.values().map(|ids| ids.len() - 1).sum::<usize>();
+        let due = rules
+            .iter()
+            .filter(|(_, ids)| ids.len() >= ALERT)
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        Ok(
+            json!({"window":rows.len(),"partial":incomplete,"repeats":repeats,"by_rule":rules,"attention":due}),
+        )
+    }
+
     pub fn report(&self, last: u64) -> Result<Value> {
         let runs = self.traces(last)?;
         let now = crate::now_ms()?;
@@ -217,6 +273,13 @@ impl Repo {
         };
         let state = self.state()?;
         let mut attention = std::collections::BTreeSet::new();
+        let recurrence = self.recurrence(&runs, state.sequence > last)?;
+        if recurrence["attention"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+        {
+            attention.insert("recurring_rule");
+        }
         let failed = runs
             .iter()
             .filter(|r| r.outcome.is_some())
@@ -257,13 +320,27 @@ impl Repo {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        if seeds["pending"] == true && !self.running()? {
+            attention.insert("simulation_interrupted");
+        }
         if seeds["failure"].is_object() {
             attention.insert("simulator_failure");
         }
         if seeds["escapes"].as_u64().unwrap_or_default() > 0 {
             attention.insert("simulator_gap");
         }
+        let suggestions=attention.iter().map(|&code| (code, match code {
+            "five_worker_failures"=>"Replay the first failed stage with its recorded input.",
+            "cost_per_confirmation_doubled"=>"Compare model and retry costs for the two reporting periods.",
+            "delivery_paused"=>"Reconcile the merged revision and its failed checks before the next delivery.",
+            "simulator_failure"=>"Repeat the saved seed at its shortest failing step count.",
+            "simulation_interrupted"=>"Reconcile the unfinished seed range and its VM time.",
+            "simulator_gap"=>"Add a check for the surviving mutation and rerun it.",
+            "recurring_rule"=>"Compare the repeated cases and propose one stronger regression check.",
+            _=>"Check the last controller event and outstanding work before restart.",
+        })).collect::<BTreeMap<_,_>>();
         Ok(json!({
+            "recurrence":recurrence,"suggestions":suggestions,
             "partial_history":state.sequence>last && runs.last().is_some_and(|t|now.saturating_sub(t.started_ms)<7*DAY),
             "today_utc":today,"last_7_days":week,"attention":attention,"simulation":seeds,
         "jobs":state.jobs,"delivery":state.delivery,"queue":state.queue,"targets_last_50_landings":locations,

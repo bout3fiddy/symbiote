@@ -141,6 +141,9 @@ impl Repo {
         while let Some(intent) = state.active.take().or_else(|| state.jobs.pop()) {
             let id = intent.ticket.id;
             ensure!(intent.ticket.proposal.is_none(), "unexpected proposal");
+            if !intent.ticket.target.is_empty() && !state.changes.contains(&intent.ticket.target) {
+                state.changes.push(intent.ticket.target.clone());
+            }
             state.finish_inner(self, intent.ticket, Outcome::Interrupted, true)?;
             closed.push(id);
         }
@@ -212,10 +215,24 @@ impl Repo {
                     && run.feedback != Some(symbiote_core::Feedback::FalsePositive),
                 "run is not ready"
             );
+            let regression = inventory.guidance.retain_regression
+                && run.runtime == Some(crate::Runtime::Bun)
+                && run.fingerprint.as_ref().is_some_and(|hash| {
+                    hash.len() >= 12
+                        && hash.is_ascii()
+                        && run.changed.last().is_some_and(|last| {
+                            last == &crate::project::regression_path(&run.run.target, hash)
+                        })
+                });
             ensure!(
-                run.changed.len() <= inventory.guidance.max_files
-                    && run.changed.iter().all(|p| inventory.guidance.permits(p))
-                    && inventory.guidance.permits(&run.run.target),
+                run.changed.len() <= inventory.guidance.max_files + usize::from(regression)
+                    && run.changed.iter().enumerate().all(|(index, p)| inventory
+                        .guidance
+                        .selected(p)
+                        || (regression
+                            && index + 1 == run.changed.len()
+                            && inventory.guidance.permits(p)))
+                    && inventory.guidance.selected(&run.run.target),
                 "repair outside current policy"
             );
             run.run
@@ -227,7 +244,7 @@ impl Repo {
                 .context("unknown run")?;
             ensure!(
                 record.outcome == Outcome::Ready
-                    && inventory.guidance.permits(&record.ticket.target),
+                    && inventory.guidance.selected(&record.ticket.target),
                 "run is not ready"
             );
             record.ticket.clone()

@@ -29,22 +29,61 @@ impl Probe {
         self.output.lines().filter(|s| s.trim() == text).count() == 1
     }
 
+    fn bun_count(&self, label: &str) -> Option<usize> {
+        let mut counts = self.output.lines().filter_map(|line| {
+            let (n, kind) = line.trim().split_once(' ')?;
+            (kind == label).then(|| n.parse().ok()).flatten()
+        });
+        let count = counts.next()?;
+        counts.next().is_none().then_some(count)
+    }
+
+    fn bun_ran(&self) -> bool {
+        self.bun_count("expect() calls")
+            .or_else(|| self.bun_count("expect() call"))
+            .is_some_and(|n| n > 0)
+            && !self
+                .output
+                .lines()
+                .any(|line| line.starts_with("error: ") && !line.starts_with("error: expect("))
+            && !self.output.contains("Unhandled error")
+            && !self.output.contains("Unhandled rejection")
+    }
+
+    fn bun_failure(&self) -> Option<String> {
+        let count = self.bun_count("fail")?;
+        if self.code != 1 || count == 0 || !self.bun_ran() {
+            return None;
+        }
+        let mut reasons = Vec::new();
+        let mut assertion = None;
+        for line in self.output.lines() {
+            if let Some(reason) = line.strip_prefix("error: expect(") {
+                if assertion.replace(reason).is_some() {
+                    return None;
+                }
+            } else if let Some(name) = line.strip_prefix("(fail) ") {
+                let name = name
+                    .rsplit_once(" [")
+                    .filter(|(_, ms)| ms.ends_with("ms]"))
+                    .map_or(name, |v| v.0);
+                if name.is_empty() {
+                    return None;
+                }
+                reasons.push(format!("{name}: expect({}", assertion.take()?));
+            }
+        }
+        if assertion.is_some() || reasons.len() != count {
+            return None;
+        }
+        reasons.sort();
+        Some(reasons.join("\n"))
+    }
+
     fn failure(&self, rt: Runtime) -> Option<String> {
         let out = &self.output;
         match rt {
-            Runtime::Bun
-                if self.code == 1
-                    && self.exact("0 pass")
-                    && self.exact("1 fail")
-                    && self.exact("1 expect() calls") =>
-            {
-                let body = out
-                    .split_once("error: expect(")?
-                    .1
-                    .split_once("\n(fail)")?
-                    .0;
-                Some(format!("expect({}", body.trim_end()))
-            }
+            Runtime::Bun => self.bun_failure(),
             Runtime::Node
                 if self.code == 1
                     && self.exact("not ok 1 - symbiote_probe")
@@ -115,7 +154,11 @@ impl Probe {
         let pass = self.code == 0
             && match rt {
                 Runtime::Bun => {
-                    self.exact("1 expect() calls") && self.exact("1 pass") && self.exact("0 fail")
+                    self.bun_ran()
+                        && self.bun_count("pass").is_some_and(|n| n > 0)
+                        && self.exact("0 fail")
+                        && !self.output.contains("(fail) ")
+                        && !self.output.contains("error: expect(")
                 }
                 Runtime::Node => {
                     self.exact("ok 1 - symbiote_probe")

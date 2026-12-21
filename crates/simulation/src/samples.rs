@@ -39,7 +39,11 @@ pub fn sample(runtime: Runtime) -> Sample {
             source: "export const clampToMaximum = (n: number, limit: number) => Math.max(n, limit)\n",
             probe: r#"import { test, expect } from "bun:test"
 import { clampToMaximum } from "./range"
-test("limit", () => expect(clampToMaximum(12, 9)).toBe(9))"#,
+test("limit", () => {
+    expect(clampToMaximum(9, 9)).toBe(9)
+    expect(clampToMaximum(12, 9)).toBe(9)
+    expect(clampToMaximum(6, 9)).toBe(6)
+})"#,
             before: "Math.max",
             after: "Math.min",
         },

@@ -29,6 +29,8 @@ pub struct Meter {
     pub estimated_nano_usd: Option<u64>,
     pub reported_usd: Option<f64>,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<Meter>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -142,6 +144,16 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
 }
 
 impl Trace {
+    pub(crate) fn rule_id(&self) -> Option<&String> {
+        self.stages
+            .iter()
+            .rev()
+            .find(|s| s.action == Action::Review && s.result == "approved")?
+            .meter
+            .rule_id
+            .as_ref()
+    }
+
     fn validate(&self, id: u64) -> Result<()> {
         ensure!(
             id != 0 && self.run.id == id && self.version == 1,

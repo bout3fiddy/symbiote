@@ -75,11 +75,11 @@ pub struct Snapshot {
 }
 
 pub(crate) fn regression_name(target: &str, probe: &str) -> String {
+    regression_path(target, &crate::journal::fingerprint(target, probe))
+}
+pub(crate) fn regression_path(target: &str, hash: &str) -> String {
     let stem = target.rsplit_once('.').map_or(target, |p| p.0);
-    format!(
-        "{stem}_regression_{}.test.ts",
-        &crate::journal::fingerprint(target, probe)[..12]
-    )
+    format!("{stem}_regression_{}.test.ts", &hash[..12])
 }
 
 impl Snapshot {
@@ -401,6 +401,16 @@ impl Repo {
             .map(|(i, f)| (&f.path, i))
             .collect();
 
+        let interrupted = state
+            .recent
+            .iter()
+            .filter(|r| {
+                r.outcome == symbiote_core::Outcome::Interrupted
+                    && r.ticket.base == base
+                    && state.changes.contains(&r.ticket.target)
+            })
+            .map(|r| r.ticket.target.as_str())
+            .collect::<BTreeSet<_>>();
         let changes = targets
             .iter()
             .filter(|f| changed.contains(f.path.as_str()))
@@ -413,6 +423,7 @@ impl Repo {
         targets.sort_by_cached_key(|file| {
             let advice = advice_for(&file.path);
             (
+                !interrupted.contains(file.path.as_str()),
                 guidance.learning && !reset_visits && state.visited.contains(&index[&file.path]),
                 !advice.changed,
                 std::cmp::Reverse(advice.priority),
@@ -426,7 +437,17 @@ impl Repo {
             0
         };
         let primary = &targets[cursor].path;
-        let advice = advice_for(primary);
+        let mut advice = advice_for(primary);
+        for trace in history.landed.iter().filter(|t| t.run.target == *primary) {
+            if let Some(rule) = trace.rule_id()
+                && !advice.prior_rules.contains(rule)
+            {
+                advice.prior_rules.push(rule.clone());
+                if advice.prior_rules.len() == 8 {
+                    break;
+                }
+            }
+        }
         let mut related = std::collections::BTreeMap::<&str, usize>::new();
         for group in history.groups.iter().filter(|g| g.contains(primary)) {
             for p in group {

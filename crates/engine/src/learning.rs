@@ -128,6 +128,7 @@ impl Guidance {
             changed,
             priority: signal.priority(changed),
             signal,
+            prior_rules: vec![],
             expectations: self
                 .rules
                 .iter()
@@ -152,6 +153,8 @@ pub struct Advice {
     pub priority: i32,
     pub signal: Signals,
     pub expectations: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_rules: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
