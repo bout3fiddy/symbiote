@@ -47,13 +47,13 @@ fn remote(input: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn storage() -> Result<PathBuf> {
+pub fn storage_home() -> Result<PathBuf> {
     let path = std::env::var_os("SYMBIOTE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|dir| Path::new(&dir).join(".symbiote")))
         .context("set SYMBIOTE_HOME")?;
     ensure!(path.is_absolute(), "SYMBIOTE_HOME must be absolute");
-    Ok(path.join("repos"))
+    Ok(path)
 }
 
 fn clone_into(source: &str, root: &Path, dest: &Path) -> Result<()> {
@@ -105,7 +105,7 @@ pub fn connect(source: &Path, access: Access) -> Result<Connection> {
         .transpose()?;
     let root = match &temporary {
         Some(dir) => dir.path().to_owned(),
-        None => storage()?,
+        None => storage_home()?.join("repos"),
     };
     let checkout = root.join(format!("{:x}", Sha256::digest(url.as_bytes())));
     if !checkout.exists() {

@@ -1,4 +1,7 @@
+mod delivery;
+mod device;
 mod fixture;
+mod pace;
 mod samples;
 use anyhow::{Result, bail, ensure};
 pub use fixture::replay;
@@ -124,6 +127,7 @@ pub struct Report {
     pub rejected: u32,
     pub mutations_caught: usize,
     pub budget_blocks: u32,
+    pub provider_month: pace::MonthReport,
     pub policy_cases: usize,
 }
 
@@ -154,6 +158,9 @@ fn policy_sweep() -> Result<usize> {
 }
 
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
+    pace::replay()?;
+    device::replay()?;
+    delivery::sweep()?;
     let mut stream = Stream(seed);
     let mut budget = Budget::default();
     let mut verified = 0;
@@ -209,6 +216,7 @@ pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
         rejected: runs - verified,
         mutations_caught,
         budget_blocks,
+        provider_month: pace::simulate_month(seed)?,
         policy_cases: policy_sweep()?,
     })
 }

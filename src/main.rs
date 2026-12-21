@@ -1,3 +1,4 @@
+mod connect;
 mod help;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -8,7 +9,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use symbiote_engine::{Access, Controller, Event, Options, Repo, Runtime, connect};
-use symbiote_providers::{Boat, Boundless, Team, check_key};
+use symbiote_providers::{Boat, Boundless, Team, budget, check_key, github::Github};
 use symbiote_simulation::{replay, simulate};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -25,12 +26,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    #[command(about = "Connect a provider using local credentials")]
+    Connect {
+        #[command(subcommand)]
+        provider: connect::Provider,
+    },
     #[command(about=help::LOGIN)]
     Login,
     #[command(about=help::ATTACH)]
     Attach(Attach),
+    #[command(about = "Show estimated model allowance and included Boat capacity")]
+    Budget,
     #[command(about=help::STATUS)]
     Status(Project),
+    #[command(about = "Run the local delivery verifier on the committed default branch")]
+    Verify(Project),
     #[command(about=help::COVERAGE)]
     Coverage {
         #[command(flatten)]
@@ -89,6 +99,22 @@ enum Cmd {
         #[arg(long,help=help::FILE)]
         file: PathBuf,
     },
+    #[command(about = "Check a verified repair locally or advance its GitHub delivery by one step")]
+    Review {
+        #[command(flatten)]
+        run: Run,
+        #[arg(
+            long,
+            conflicts_with = "withdraw",
+            help = "Publish or fast-forward under the local GitHub policy"
+        )]
+        apply: bool,
+        #[arg(
+            long,
+            help = "Abandon a pending candidate before merging, keeping its branch"
+        )]
+        withdraw: bool,
+    },
     #[command(about=help::LAND)]
     Land(Run),
     #[command(about=help::ACKNOWLEDGE)]
@@ -134,6 +160,8 @@ struct Attach {
     interval: u64,
     #[arg(long,help=help::ROUNDS_PER_DAY,default_value_t=6,value_parser=clap::value_parser!(u32).range(1..=48))]
     rounds_per_day: u32,
+    #[arg(long, conflicts_with_all=["auto_land","agent"],help="Advance one verified GitHub repair per round under local policy")]
+    github: bool,
     #[arg(long,help=help::AUTO_LAND)]
     auto_land: bool,
     #[arg(long,help=help::AGENT)]
@@ -219,6 +247,11 @@ fn attach(args: Attach, json: bool) -> Result<()> {
     if args.dry_run {
         return preview(repo, args.runtime, json);
     }
+    let delivery = args.github || repo.automatic()?;
+    ensure!(
+        !delivery || !(args.auto_land || args.agent.is_some()),
+        "configured GitHub delivery conflicts with local landing or an external agent"
+    );
     let agent = args
         .agent
         .map(|p| p.canonicalize())
@@ -227,45 +260,109 @@ fn attach(args: Attach, json: bool) -> Result<()> {
     if let Some(path) = &agent {
         ensure!(path.is_file(), "expected an agent executable");
     }
-    let mut team = Team {
-        model: Boundless::from_env()?,
-        sandbox: Boat,
-    };
-    symbiote_engine::process::run(Command::new("boat").arg("--version"), vec![], 4096, 10)
-        .context("install the Boat CLI and run symbiote login")?;
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let mut emit = |event| describe(event, json);
+    let mut access = symbiote_providers::github::Access::default();
     while !STOP.load(Ordering::Relaxed) {
-        let options = Options {
-            auto_land: args.auto_land,
-            runtime: args.runtime,
-            stop: || STOP.load(Ordering::Relaxed),
-            agent: agent.as_deref(),
-            rounds_per_day: args.rounds_per_day,
-            day: day()?,
-        };
-        let result = Controller {
-            repo,
-            options,
-            emit: &mut emit,
-        }
-        .round(&mut team)?;
-        if let Some(record) = result
-            && record.outcome == symbiote_core::Outcome::BaselineFailed
-        {
-            bail!("baseline failed, check the project commands on the committed revision");
+        let state = repo.state()?;
+        if delivery && let Some(delivery) = state.delivery {
+            let result = repo.accept(delivery.id, || access.open())?;
+            let failed = result["delivery"]["gate"] == "failed" && result["outcome"] == "landed";
+            report(result, json);
+            ensure!(
+                !failed,
+                "checks failed after merging, inspect the repair before continuing"
+            );
+        } else {
+            state.idle()?;
+            let today = day()?;
+            if state.budget.day == today && state.budget.rounds >= args.rounds_per_day {
+                emit(Event::Budget {
+                    day: today,
+                    rounds: state.budget.rounds,
+                });
+                if args.once {
+                    break;
+                }
+                wait(DAY_SECS - SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() % DAY_SECS);
+                continue;
+            }
+            let mut pace = budget::Pace::acquire()?;
+            let delay = pace.wait_ms;
+            if delay > 0 {
+                drop(pace);
+                report(json!({"event":"provider_budget","wait_ms":delay}), json);
+                if args.once {
+                    break;
+                }
+                wait(delay.div_ceil(1000));
+                continue;
+            }
+            let preflight = delivery
+                .then(|| repo.github_ready(|| access.open()))
+                .transpose();
+            if !args.once
+                && let Err(error) = &preflight
+                && let Some(hold) = error.downcast_ref::<symbiote_engine::acceptance::GateHold>()
+            {
+                drop(pace);
+                report(
+                    json!({"event":"waiting_for_checks","gate":hold.0,"wait_secs":args.interval}),
+                    json,
+                );
+                wait(args.interval);
+                continue;
+            }
+            let github = preflight?;
+            let mut team = Team {
+                model: Boundless::from_env(&mut pace, || STOP.load(Ordering::Relaxed))?,
+                sandbox: Boat,
+            };
+            let options = Options {
+                github,
+                auto_land: args.auto_land,
+                runtime: args.runtime,
+                stop: || STOP.load(Ordering::Relaxed),
+                agent: agent.as_deref(),
+                rounds_per_day: args.rounds_per_day,
+                day: day()?,
+            };
+            let result = Controller {
+                repo,
+                options,
+                emit: &mut emit,
+            }
+            .round(&mut team)?;
+            pace.finish()?;
+            drop(pace);
+            if let Some(record) = &result
+                && record.outcome == symbiote_core::Outcome::BaselineFailed
+            {
+                bail!("baseline failed, check the project commands on the committed revision");
+            }
+            if delivery
+                && !STOP.load(Ordering::Relaxed)
+                && let Some(record) = result
+                && record.outcome == symbiote_core::Outcome::Ready
+            {
+                report(repo.accept(record.ticket.id, || access.open())?, json);
+            }
         }
         if args.once {
             break;
         }
-        for _ in 0..args.interval {
-            if STOP.load(Ordering::Relaxed) {
-                break;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
+        wait(args.interval);
     }
     Ok(())
+}
+
+fn wait(seconds: u64) {
+    for _ in 0..seconds {
+        if STOP.load(Ordering::Relaxed) {
+            break;
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 fn status(path: &Path, json: bool) -> Result<()> {
@@ -277,7 +374,8 @@ fn status(path: &Path, json: bool) -> Result<()> {
         0
     };
     report(
-        json!({"checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,"active":state.active,"recent":state.recent}),
+        json!({"checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,"active":state.active,
+            "automatic":repo.automatic()?,"delivery":state.delivery,"recent":state.recent}),
         json,
     );
     Ok(())
@@ -286,9 +384,17 @@ fn status(path: &Path, json: bool) -> Result<()> {
 fn main() -> Result<()> {
     let Cli { cmd, json } = Cli::parse();
     match cmd {
+        Cmd::Connect { provider } => connect::run(provider, json)?,
         Cmd::Login => boat_login()?,
         Cmd::Attach(args) => attach(args, json)?,
+        Cmd::Budget => report(budget::status()?, json),
         Cmd::Status(p) => status(&p.path, json)?,
+        Cmd::Verify(p) => report(
+            connect(&p.path, Access::Existing)?
+                .repo
+                .validate_project()?,
+            json,
+        ),
         Cmd::Coverage { project, runtime } => report(
             connect(&project.path, Access::Existing)?
                 .repo
@@ -344,6 +450,22 @@ fn main() -> Result<()> {
                 .learn(&file)?,
             json,
         ),
+        Cmd::Review {
+            run,
+            apply,
+            withdraw,
+        } => {
+            let connection = connect(&run.project.path, Access::Existing)?;
+            let repo = &connection.repo;
+            let response = if withdraw {
+                repo.withdraw(run.id)?
+            } else if apply {
+                repo.accept(run.id, Github::open)?
+            } else {
+                repo.review(run.id)?
+            };
+            report(response, json);
+        }
         Cmd::Land(run) => report(
             json!(
                 connect(&run.project.path, Access::Existing)?

@@ -1,0 +1,56 @@
+use serde_json::Value;
+use symbiote_engine::Meter;
+
+pub const HUNTER: &str = "deepseek/deepseek-v4.1-flash-1214";
+pub const JUDGE: &str = "glm-5.3-flash";
+
+fn price(model: &str) -> Option<[u64; 3]> {
+    match model {
+        HUNTER => Some([98, 2, 290]),
+        JUDGE => Some([65, 13, 217]),
+        _ => None,
+    }
+}
+
+pub fn allowed(request: &Value) -> bool {
+    request["model"].as_str().and_then(price).is_some()
+        && request.get("background").is_none_or(|v| v == false)
+        && request["stream"] == false
+}
+
+fn count(value: &Value) -> Option<u32> {
+    u32::try_from(value.as_u64()?).ok()
+}
+
+pub fn usage(model: &str, reply: &Value, meter: &mut Meter) -> Option<u64> {
+    let usage = reply["response"]
+        .get("usage")
+        .filter(|v| !v.is_null())
+        .unwrap_or(&reply["usage"]);
+    meter.reported_usd = usage["cost_usd"]
+        .as_f64()
+        .filter(|v| (0.0..=1e6).contains(v));
+    meter.input_tokens = count(&usage["input_tokens"]).or_else(|| count(&usage["prompt_tokens"]));
+    meter.output_tokens =
+        count(&usage["output_tokens"]).or_else(|| count(&usage["completion_tokens"]));
+    let input = meter.input_tokens?;
+    let output = meter.output_tokens?;
+    let details = [
+        &usage["input_tokens_details"],
+        &usage["prompt_tokens_details"],
+    ];
+    let cached = match details
+        .iter()
+        .find_map(|v| v.get("cached_tokens").filter(|n| !n.is_null()))
+    {
+        Some(n) => count(n).filter(|v| *v <= input)?,
+        None => 0,
+    };
+    let [uncached_rate, cached_rate, output_rate] = price(model)?;
+    let nano = u64::from(input - cached) * uncached_rate
+        + u64::from(cached) * cached_rate
+        + u64::from(output) * output_rate;
+    meter.cached_tokens = Some(cached);
+    meter.estimated_nano_usd = Some(nano);
+    Some(nano)
+}

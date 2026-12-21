@@ -21,6 +21,10 @@ pub struct Meter {
     pub model: Option<String>,
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_nano_usd: Option<u64>,
     pub reported_usd: Option<f64>,
     pub reason: Option<String>,
     pub checks: Vec<Check>,
@@ -65,9 +69,13 @@ pub struct Trace {
     pub stages: Vec<Stage>,
     pub outcome: Option<Outcome>,
     pub feedback: Option<Feedback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seal: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::acceptance::Receipt>,
 }
 
-fn now() -> Result<u64> {
+pub fn now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)?
         .as_millis()
@@ -93,6 +101,7 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
     let s = format!("{error:#}").to_lowercase();
     for word in [
         "http 429",
+        "provider budget paused",
         "http 401",
         "http 403",
         "http 5",
@@ -147,6 +156,14 @@ impl Trace {
                 s.meter.checks.len() <= 24
                     && s.meter.replays.len() <= 3
                     && s.meter.guards.len() <= 3
+                    && s.meter
+                        .cached_tokens
+                        .is_none_or(|n| s.meter.input_tokens.is_some_and(|input| n <= input))
+                    && s.meter
+                        .estimated_nano_usd
+                        .is_none_or(|n| n <= 2_000_000_000_000
+                            && s.meter.output_tokens.is_some()
+                            && s.meter.input_tokens.is_some())
                     && s.result.len() <= 64
                     && s.meter
                         .reported_usd
@@ -173,6 +190,8 @@ impl Trace {
             stages: vec![],
             outcome: None,
             feedback: None,
+            seal: None,
+            delivery: None,
         })
     }
 

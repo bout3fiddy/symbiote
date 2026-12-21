@@ -1,6 +1,6 @@
 # Symbiote
 
-Symbiote is a private Rust CLI that watches a local Git checkout or Git URL in the foreground and proposes focused repairs on a local branch without pushing or editing its own code. Each round targets one source file plus up to 2 related eligible files, applying one exact replacement per edited file with no redesign, while keeping policy, run traces, private probes, and failure evidence locally under Git's private symbiote directory.
+Symbiote is a private Rust CLI that watches a local Git checkout or Git URL in the foreground and proposes focused repairs on a local branch without editing its own code. Each round targets one source file plus up to 2 related eligible files, applying one exact replacement per edited file with no redesign, while keeping policy, run traces, private probes, and failure evidence locally under Git's private symbiote directory.
 
 It discovers Bun, Node.js (JavaScript and TypeScript), Python, Rust, Go, and Zig automatically, and supports committed `.symbiote.json` for custom projects. See [verification profiles](docs/profiles.md).
 
@@ -11,7 +11,7 @@ Requires Rust 1.90+, a C compiler, CMake, Git, and macOS or Linux.
 ```sh
 git clone https://github.com/bout3fiddy/symbiote.git
 cd symbiote
-cargo install --path . --locked
+./install
 ```
 
 ## Quick start
@@ -48,8 +48,10 @@ Symbiote uploads the full tracked committed snapshot to Boat, and path excludes 
 Install the `boat` CLI from [Boat](https://boat.dev/) and set `BOUNDLESS_API_KEY` from [Boundless](https://inference.boundless.network/). Run `symbiote login` interactively to check the key and invoke `boat login`, or skip it if already authenticated.
 
 ```sh
+symbiote budget --json
 symbiote attach . --once
 symbiote status .
+symbiote report . --json
 symbiote attach https://github.com/owner/project.git
 ```
 

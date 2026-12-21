@@ -1,13 +1,16 @@
+use crate::{
+    budget::Pace,
+    pricing::{HUNTER, JUDGE, allowed, usage},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
+use symbiote_core::pace::{Account, refusal};
 use symbiote_core::{Claim, Edit, Reply, Step};
-use symbiote_engine::{Choice, Meter, Plan, Runtime, Snapshot};
+use symbiote_engine::{BudgetStop, Choice, Meter, Plan, Runtime, Snapshot, now_ms};
 
 const CHAT_URL: &str = "https://api.inference.boundless.network/v1/chat/completions";
-const HUNTER: &str = "deepseek/deepseek-v4.1-flash-1214";
-const JUDGE: &str = "glm-5.3-flash";
 const REPLY_BYTES_MAX: u64 = 512 * 1024;
 const REPLY_TOKENS_MAX: usize = 8192;
 const TITLE_BYTES_MAX: usize = 160;
@@ -18,9 +21,15 @@ pub trait Model {
     fn complete(&mut self, request: Value) -> Result<Value>;
 }
 
-pub struct Boundless {
+const RETRIES_MAX: u64 = 3;
+const WAIT_SECS_MAX: u64 = 150;
+const REFUSAL_BYTES_MAX: u64 = 4096;
+
+pub struct Boundless<'a> {
+    pace: &'a mut Pace,
     agent: ureq::Agent,
     key: String,
+    stop: fn() -> bool,
 }
 
 fn key() -> Result<String> {
@@ -37,40 +46,113 @@ pub fn check_key() -> Result<()> {
     key().map(drop)
 }
 
-impl Boundless {
-    pub fn from_env() -> Result<Self> {
+impl<'a> Boundless<'a> {
+    pub fn from_env(pace: &'a mut Pace, stop: fn() -> bool) -> Result<Self> {
+        ensure!(pace.wait_ms == 0, "provider budget paused");
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
             .max_redirects(0)
+            .http_status_as_error(false)
             .build();
         Ok(Self {
+            pace,
             agent: ureq::Agent::new_with_config(config),
             key: key()?,
+            stop,
         })
+    }
+
+    fn reserve(&mut self) -> Result<Account> {
+        if (self.stop)() {
+            return Err(BudgetStop("cancelled").into());
+        }
+        let now = now_ms()?;
+        self.pace.account.advance(now);
+        let before = self.pace.account;
+        if before.call_wait_ms(now) > 0 {
+            return Err(BudgetStop("inference limit").into());
+        }
+        self.pace.account.debit(None, now);
+        self.pace.save()?;
+        Ok(before)
+    }
+
+    fn refused(
+        &mut self,
+        mut before: Account,
+        response: &mut ureq::http::Response<ureq::Body>,
+    ) -> Result<u64> {
+        let seconds = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or_default();
+        let limited = response
+            .headers()
+            .get("ratelimit")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| !s.trim().is_empty());
+        let message = response
+            .body_mut()
+            .with_config()
+            .limit(REFUSAL_BYTES_MAX)
+            .read_to_string()
+            .unwrap_or_default();
+        let now = now_ms()?;
+        before.advance(now);
+        let kind = refusal(seconds, limited, &message, before.jar.left_usd);
+        before.refused(kind, seconds, now);
+        self.pace.account = before;
+        self.pace.save()?;
+        Ok(seconds.max(1))
     }
 }
 
-impl Model for Boundless {
+impl Model for Boundless<'_> {
     fn complete(&mut self, request: Value) -> Result<Value> {
-        let mut response = self
-            .agent
-            .post(CHAT_URL)
-            .header("Authorization", format!("Bearer {}", self.key))
-            .send_json(request)
-            .map_err(|error| match error {
-                ureq::Error::StatusCode(code) => anyhow::anyhow!("Boundless HTTP {code}"),
-                _ => anyhow::anyhow!("Boundless transport error"),
-            })?;
         ensure!(
-            response.status().is_success(),
-            "unexpected Boundless response"
+            allowed(&request),
+            "unpriced or unsupported inference request"
         );
-        response
-            .body_mut()
-            .with_config()
-            .limit(REPLY_BYTES_MAX)
-            .read_json()
-            .map_err(|_| anyhow::anyhow!("invalid or oversized Boundless response"))
+        let model = request["model"].as_str().context("missing model")?;
+        for attempt in 0..=RETRIES_MAX {
+            let mut before = self.reserve()?;
+            let mut response = self
+                .agent
+                .post(CHAT_URL)
+                .header("Authorization", format!("Bearer {}", self.key))
+                .send_json(&request)
+                .map_err(|_| anyhow::anyhow!("Boundless transport error"))?;
+            let status = response.status();
+            if status.as_u16() == 429 {
+                let seconds = self.refused(before, &mut response)?;
+                if attempt == RETRIES_MAX || seconds > WAIT_SECS_MAX {
+                    return Err(BudgetStop("HTTP 429").into());
+                }
+                for _ in 0..seconds {
+                    if (self.stop)() {
+                        return Err(BudgetStop("cancelled").into());
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                continue;
+            }
+            ensure!(status.is_success(), "Boundless HTTP {}", status.as_u16());
+            let reply = response
+                .body_mut()
+                .with_config()
+                .limit(REPLY_BYTES_MAX)
+                .read_json()
+                .map_err(|_| anyhow::anyhow!("invalid or oversized Boundless response"))?;
+            if let Some(nano) = usage(model, &reply, &mut Meter::default()) {
+                before.debit(Some(nano as f64 / 1e9), now_ms()?);
+                self.pace.account = before;
+                self.pace.save()?;
+            }
+            return Ok(reply);
+        }
+        bail!("Boundless retry limit")
     }
 }
 
@@ -79,19 +161,6 @@ impl Model for Boundless {
 struct Vote {
     approve: bool,
     reason: Option<String>,
-}
-
-fn usage(meter: &mut Meter, reply: &Value) {
-    let count = |key: &str| {
-        reply["usage"][key]
-            .as_u64()
-            .and_then(|v| u32::try_from(v).ok())
-    };
-    meter.input_tokens = count("prompt_tokens");
-    meter.output_tokens = count("completion_tokens");
-    meter.reported_usd = reply["usage"]["cost_usd"]
-        .as_f64()
-        .filter(|v| (0.0..=1e6).contains(v));
 }
 
 fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
@@ -166,7 +235,7 @@ pub fn ask(
         "model":id,"max_tokens":REPLY_TOKENS_MAX, "stream":false,
         "messages":[{"role":"system","content":system},{"role":"user","content":user.to_string()}]
     }))?;
-    usage(meter, &reply);
+    usage(id, &reply, meter);
     let data = content(&reply)?;
     let mut vote = || -> Result<bool> {
         let v = serde_json::from_value::<Vote>(data.clone())
@@ -214,7 +283,7 @@ pub fn choose(model: &mut impl Model, options: &[Choice], meter: &mut Meter) -> 
         "messages":[{"role":"system","content":include_str!("../prompts/discover.txt")},
         {"role":"user","content":serde_json::to_string(options)?}]
     }))?;
-    usage(meter, &reply);
+    usage(HUNTER, &reply, meter);
     let parsed: Selection = serde_json::from_value(content(&reply)?)
         .map_err(|_| anyhow::anyhow!("invalid runtime reply"))?;
     ensure!(

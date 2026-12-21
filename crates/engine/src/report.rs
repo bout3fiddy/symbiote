@@ -25,7 +25,10 @@ struct Usage {
     calls: u64,
     metered_calls: u64,
     input_tokens: u64,
+    cached_tokens: u64,
     output_tokens: u64,
+    estimated_calls: u64,
+    estimated_usd: Option<f64>,
     priced_calls: u64,
     known_usd: Option<f64>,
 }
@@ -156,7 +159,12 @@ impl Repo {
                     if let (Some(input), Some(output)) = (m.input_tokens, m.output_tokens) {
                         cost.metered_calls += 1;
                         cost.input_tokens += u64::from(input);
+                        cost.cached_tokens += u64::from(m.cached_tokens.unwrap_or_default());
                         cost.output_tokens += u64::from(output);
+                    }
+                    if let Some(nano) = m.estimated_nano_usd {
+                        cost.estimated_calls += 1;
+                        *cost.estimated_usd.get_or_insert(0.0) += nano as f64 / 1e9;
                     }
                     if let Some(usd) = m.reported_usd {
                         cost.priced_calls += 1;
@@ -205,11 +213,18 @@ impl Repo {
                 Some(Outcome::BaselineFailed) => "baseline_failed",
                 Some(Outcome::Interrupted) | None => "inspect",
                 Some(Outcome::Landed) if t.feedback == Some(Feedback::Regressed) => "regressed",
+                Some(Outcome::Landed)
+                    if t.delivery
+                        .as_ref()
+                        .is_some_and(|d| d.gate == symbiote_core::accept::Gate::Failed) =>
+                {
+                    "post_merge_failed"
+                }
                 _ => continue,
             };
             items.push(
                 json!({"id":t.run.id,"base":t.run.base,"target":t.run.target,"title":t.title,
-                "changed":t.changed,"reason":reason,"outcome":t.outcome,"proposal":t.run.proposal}),
+                "changed":t.changed,"reason":reason,"outcome":t.outcome,"proposal":t.run.proposal,"delivery":t.delivery}),
             );
         }
         Ok(json!({"current":current,"window":last,"active":self.state()?.active,"items":items}))

@@ -62,9 +62,14 @@ impl Model for Script {
             2 => json!({"before":self.case.before,"after":self.case.after}),
             _ => bail!("duplicate call"),
         };
+        let usage = if self.calls.is_multiple_of(2) {
+            json!({"prompt_tokens":12,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens":9,"cost_usd":0.001})
+        } else {
+            json!({"input_tokens":12,"input_tokens_details":{"cached_tokens":4},"output_tokens":9})
+        };
         self.calls += 1;
         Ok(
-            json!({"usage":{"prompt_tokens":12,"completion_tokens":9,"cost_usd":0.001},"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}),
+            json!({"usage":usage,"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}),
         )
     }
 }
@@ -161,6 +166,7 @@ pub struct Replay {
     stale_blocked: bool,
     remote_refresh: bool,
     learning: Value,
+    github: Value,
     #[cfg(unix)]
     agent_decisions: usize,
     landed: bool,
@@ -212,6 +218,7 @@ fn consultation() -> Result<usize> {
         let mut controller = Controller {
             repo: &repo,
             options: Options {
+                github: None,
                 runtime: None,
                 agent: Some(&agent),
                 day: 7,
@@ -237,10 +244,15 @@ fn consultation() -> Result<usize> {
             "unexpected merge"
         );
         if replies == 0 {
+            ensure!(
+                repo.review(record.ticket.id)?["proposals_only"] == true,
+                "external hold ignored"
+            );
             let mut other = script(case)?;
             let mut duplicate = Controller {
                 repo: &repo,
                 options: Options {
+                    github: None,
                     runtime: None,
                     day: 7,
                     rounds_per_day: 4,
@@ -303,6 +315,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     let mut ctl = Controller {
         repo: &repo,
         options: Options {
+            github: None,
             runtime: None,
             day: 1,
             rounds_per_day: 2,
@@ -347,6 +360,29 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         "stale decision blocked the queue"
     );
     repo.git(&["switch", "-q", "main"])?;
+    let github = crate::delivery::replay(&repo, 2)?;
+    let queued = tempdir()?;
+    let checkout = init(queued.path(), case)?;
+    let mut automatic = Controller {
+        repo: &checkout,
+        options: Options {
+            github: Some(crate::delivery::preflight(&checkout)?),
+            runtime: None,
+            day: 1,
+            rounds_per_day: 1,
+            auto_land: false,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |_| {},
+    };
+    automatic.round(&mut script(case)?)?;
+    let recovered = Repo::open(queued.path())?;
+    ensure!(
+        recovered.state()?.delivery.is_some_and(|d| d.id == 1) && recovered.land_run(1).is_err(),
+        "lost automatic handoff"
+    );
+    recovered.withdraw(1)?;
     let landed = repo.land_run(2)?;
     ensure!(
         landed.outcome == Outcome::Landed && repo.clean()?,
@@ -363,6 +399,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         "lost interruption detail"
     );
     Ok(Replay {
+        github,
         runtime,
         actions,
         interrupted: true,
@@ -402,6 +439,7 @@ fn remote_scenario() -> Result<bool> {
     let mut ctl = Controller {
         repo,
         options: Options {
+            github: None,
             runtime: None,
             day: 1,
             rounds_per_day: 1,
@@ -522,6 +560,7 @@ fn learning_scenario() -> Result<Value> {
     let mut ctl = Controller {
         repo: &repo,
         options: Options {
+            github: None,
             day: 7,
             rounds_per_day: 4,
             auto_land: true,
@@ -582,6 +621,28 @@ fn learning_scenario() -> Result<Value> {
         "repeated fault not proved again"
     );
     let report = repo.report(50)?;
+    let models = report["models"]
+        .as_object()
+        .context("missing model totals")?;
+    for (name, totals) in models {
+        let (nano, reported) = match name.as_str() {
+            "deepseek/deepseek-v4.1-flash-1214" => (3402.0, true),
+            "glm-5.3-flash" => (2525.0, false),
+            _ => bail!("unexpected model"),
+        };
+        let calls = totals["metered_calls"].as_u64().context("missing calls")?;
+        let estimate = totals["estimated_usd"]
+            .as_f64()
+            .context("missing estimate")?;
+        ensure!(
+            calls > 0
+                && totals["cached_tokens"] == calls * 4
+                && totals["estimated_calls"] == calls
+                && totals["known_usd"].is_number() == reported
+                && (estimate * 1e9 - nano * calls as f64).abs() < 1e-6,
+            "incorrect cost or cached input for {name}"
+        );
+    }
     ensure!(
         report["same_probe_after_land"]
             .as_array()

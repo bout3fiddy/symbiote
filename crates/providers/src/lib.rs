@@ -1,5 +1,8 @@
 mod boat;
+pub mod budget;
+pub mod github;
 mod inference;
+mod pricing;
 mod verdict;
 
 pub use boat::{Boat, Sandbox};

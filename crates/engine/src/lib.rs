@@ -1,3 +1,4 @@
+pub mod acceptance;
 mod git;
 mod journal;
 mod learning;
@@ -5,7 +6,7 @@ mod report;
 pub use journal::{Check, Meter, Trace};
 pub use learning::Guidance;
 mod remote;
-pub use remote::{Access, Connection, connect};
+pub use remote::{Access, Connection, connect, storage_home};
 pub mod process;
 mod profile;
 mod project;
@@ -14,8 +15,9 @@ pub use project::Inventory;
 mod state;
 
 pub use git::{Base, Repo};
+pub use journal::now as now_ms;
 pub use project::{Plan, RUNNER, Snapshot};
-pub use state::{Proposal, Record, State, Ticket};
+pub use state::{Proposal, Record, State, Ticket, atomic};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,17 @@ use std::process::Command;
 use symbiote_core::{
     Action, Candidate, Decision, Disposition, Limit, Outcome, Reply, Step, decide,
 };
+
+#[derive(Debug)]
+pub struct BudgetStop(pub &'static str);
+
+impl std::fmt::Display for BudgetStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "provider budget paused ({})", self.0)
+    }
+}
+
+impl std::error::Error for BudgetStop {}
 
 pub trait Workers {
     fn choose(&mut self, _: &[Choice], _: &mut Meter) -> Result<Runtime> {
@@ -39,6 +52,7 @@ pub trait Workers {
 }
 
 pub struct Options<'a> {
+    pub github: Option<acceptance::Preflight>,
     pub day: u64,
     pub rounds_per_day: u32,
     pub auto_land: bool,
@@ -97,6 +111,10 @@ impl Controller<'_> {
         let _lock = self.repo.lock()?;
         let mut state = self.repo.state()?;
         state.idle()?;
+        ensure!(
+            !self.repo.automatic()? || self.options.github.is_some(),
+            "GitHub preflight required"
+        );
         let day = self.options.day;
         match state.budget.reserve(day, self.options.rounds_per_day) {
             Ok(()) => {}
@@ -109,8 +127,21 @@ impl Controller<'_> {
             }
             Err(Limit::ClockMovedBack) => anyhow::bail!("system day precedes the last reservation"),
         }
-        self.repo.refresh()?;
+        if self.options.github.is_none() {
+            self.repo.refresh()?;
+        }
         let inventory = self.repo.discover(self.options.runtime)?;
+        if let Some(ready) = &self.options.github {
+            ensure!(
+                !self.options.auto_land
+                    && self.options.agent.is_none()
+                    && !inventory.guidance.proposals_only
+                    && inventory.base.head == ready.head
+                    && inventory.base.branch == ready.policy.branch
+                    && self.repo.clean()?,
+                "GitHub preflight changed"
+            );
+        }
         ensure!(
             !inventory.is_harness,
             "self-repair of the harness is disabled"
@@ -135,6 +166,11 @@ impl Controller<'_> {
             let result = workers.choose(&inventory.choices, &mut meter);
             self.repo
                 .measured(&ticket, meter, result.as_ref().map(|_| None))?;
+            if result.as_ref().is_err_and(|e| e.is::<BudgetStop>()) {
+                let run = state.finish(self.repo, ticket, Outcome::Interrupted)?;
+                (self.emit)(Event::Finished { run: run.clone() });
+                return Ok(Some(run));
+            }
             result?
         };
         let plan = self
@@ -197,6 +233,9 @@ impl Controller<'_> {
             }
             self.repo
                 .measured(&ticket, meter, result.as_ref().map(Some))?;
+            if result.as_ref().is_err_and(|e| e.is::<BudgetStop>()) {
+                break Outcome::Interrupted;
+            }
             let reply = result.with_context(|| {
                 format!("run {id} interrupted during {action:?}. Inspect symbiote status before restarting")
             })?;
@@ -222,6 +261,15 @@ impl Controller<'_> {
                 )?;
             }
         };
+        if outcome == Outcome::Ready
+            && let Some(ready) = &self.options.github
+        {
+            state.delivery = Some(acceptance::Delivery::prepare(
+                self.repo,
+                &ticket,
+                ready.policy.clone(),
+            )?);
+        }
         let record = state.finish(self.repo, ticket, outcome)?;
         (self.emit)(Event::Finished {
             run: record.clone(),
@@ -258,6 +306,10 @@ impl Controller<'_> {
             branch,
             commit: commit.clone(),
         });
+        self.repo.update_trace(ticket, |trace| {
+            trace.seal = Some(acceptance::seal(ticket, candidate, trace)?);
+            Ok(())
+        })?;
         if (self.options.stop)() {
             return Ok(Outcome::Ready);
         }

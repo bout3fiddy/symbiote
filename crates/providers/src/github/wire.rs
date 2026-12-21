@@ -1,0 +1,182 @@
+use super::{CLIENT_ID, RECONNECT, failure, now};
+use anyhow::{Result, anyhow, bail, ensure};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::time::{Duration, Instant};
+use symbiote_core::device::{Failure, Grant, Waiting};
+
+const START: &str = "https://github.com/login/device/code";
+const VERIFY: &str = "https://github.com/login/device";
+const EXCHANGE: &str = "https://github.com/login/oauth/access_token";
+const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
+const TIMEOUT_SECS: u64 = 20;
+const RESPONSE_BYTES_MAX: u64 = 2 * 1024 * 1024;
+const DEVICE_BYTES_MAX: usize = 512;
+const CODE_BYTES: usize = 9;
+const ATTEMPTS_MAX: usize = 900;
+
+#[derive(Deserialize)]
+struct Device {
+    device_code: String,
+    user_code: String,
+    verification_uri: String,
+    expires_in: u64,
+    interval: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Reply<T> {
+    Error { error: String },
+    Ok(T),
+}
+
+#[derive(Deserialize)]
+struct User {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct Installations {
+    total_count: u64,
+}
+
+#[derive(Serialize)]
+pub struct Identity {
+    pub login: String,
+    pub installations: u64,
+}
+
+#[derive(Clone)]
+pub(super) struct Api(pub(super) ureq::Agent);
+
+pub(super) fn read<T: DeserializeOwned>(
+    response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<T> {
+    let mut response = response.map_err(|error| match error {
+        ureq::Error::StatusCode(401) => anyhow!("GitHub authorization revoked, {RECONNECT}"),
+        ureq::Error::StatusCode(code) => anyhow!("GitHub HTTP {code}"),
+        _ => anyhow!("GitHub transport failed"),
+    })?;
+    ensure!(response.status().is_success(), "unexpected GitHub response");
+    response
+        .body_mut()
+        .with_config()
+        .limit(RESPONSE_BYTES_MAX)
+        .read_json()
+        .map_err(|_| anyhow!("malformed or oversized GitHub response"))
+}
+
+impl Api {
+    pub fn new() -> Self {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
+            .max_redirects(0)
+            .user_agent("Symbiote CLI")
+            .build();
+        Self(ureq::Agent::new_with_config(config))
+    }
+
+    fn post<T: DeserializeOwned>(&self, url: &str, form: &[(&str, &str)]) -> Result<Reply<T>> {
+        read(
+            self.0
+                .post(url)
+                .header("Accept", "application/json")
+                .send_form(form.iter().copied()),
+        )
+    }
+
+    pub fn authorize(&self, prompt: impl FnOnce(&str, &str)) -> Result<(u64, Grant)> {
+        let start = Instant::now();
+        let device = match self.post::<Device>(
+            START,
+            &[("client_id", CLIENT_ID), ("scope", "offline_access")],
+        )? {
+            Reply::Ok(device) => device,
+            Reply::Error { error } if error == "device_flow_disabled" => {
+                return Err(failure(Failure::Disabled));
+            }
+            Reply::Error { .. } => bail!("GitHub refused device sign-in"),
+        };
+        ensure!(
+            device.verification_uri == VERIFY
+                && (1..=DEVICE_BYTES_MAX).contains(&device.device_code.len())
+                && device.user_code.len() == CODE_BYTES
+                && device
+                    .user_code
+                    .bytes()
+                    .enumerate()
+                    .all(|(i, b)| if i == 4 {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_uppercase() || b.is_ascii_digit()
+                    }),
+            "invalid GitHub verification prompt"
+        );
+        let mut waiting = Waiting::new(device.expires_in, device.interval).map_err(failure)?;
+        prompt(VERIFY, &device.user_code);
+        for _ in 0..ATTEMPTS_MAX {
+            let wait = waiting.delay(start.elapsed().as_secs()).map_err(failure)?;
+            std::thread::sleep(Duration::from_secs(wait));
+            ensure!(
+                start.elapsed().as_secs() < device.expires_in,
+                "GitHub device code expired"
+            );
+            let issued = now()?;
+            match self.post(
+                EXCHANGE,
+                &[
+                    ("client_id", CLIENT_ID),
+                    ("grant_type", DEVICE_GRANT),
+                    ("device_code", &device.device_code),
+                ],
+            )? {
+                Reply::Ok(grant) => return Ok((issued, grant)),
+                Reply::Error { error } => waiting.advance(&error).map_err(failure)?,
+            }
+        }
+        bail!("GitHub device attempt limit reached")
+    }
+
+    pub fn refresh(&self, token: &str) -> Result<Grant> {
+        match self.post(
+            EXCHANGE,
+            &[
+                ("client_id", CLIENT_ID),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", token),
+            ],
+        )? {
+            Reply::Ok(grant) => Ok(grant),
+            Reply::Error { .. } => Err(failure(Failure::Reauthorize)),
+        }
+    }
+
+    pub fn identity(&self, token: &str) -> Result<Identity> {
+        let get = |url: &str| {
+            self.0
+                .get(url)
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Accept", "application/vnd.github+json")
+                .call()
+        };
+        let user: User = read(get("https://api.github.com/user"))?;
+        let apps: Installations =
+            read(get("https://api.github.com/user/installations?per_page=1"))?;
+        ensure!(
+            !user.login.is_empty()
+                && user
+                    .login
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')),
+            "invalid GitHub account name"
+        );
+        ensure!(
+            apps.total_count > 0,
+            "sign-in succeeded, install the GitHub App to grant repository access"
+        );
+        Ok(Identity {
+            login: user.login,
+            installations: apps.total_count,
+        })
+    }
+}

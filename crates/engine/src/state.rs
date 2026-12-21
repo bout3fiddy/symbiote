@@ -50,6 +50,8 @@ pub struct State {
     #[serde(default)]
     pub(crate) visited: std::collections::BTreeSet<usize>,
     pub active: Option<Intent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<crate::acceptance::Delivery>,
     pub recent: Vec<Record>,
 }
 
@@ -134,6 +136,10 @@ impl Repo {
 
     pub fn land_run(&self, id: u64) -> Result<Record> {
         let _lock = self.lock()?;
+        ensure!(
+            !self.automatic()?,
+            "automatic GitHub delivery requires the configured checks"
+        );
         let mut state = self.state()?;
         state.idle()?;
         let inventory = self.discover(None)?;
@@ -184,6 +190,13 @@ impl Repo {
 
 impl State {
     fn validate(&self) -> Result<()> {
+        if let Some(job) = &self.delivery {
+            ensure!(
+                self.active.is_none() && job.id <= self.sequence,
+                "conflicting operations"
+            );
+            job.validate()?;
+        }
         ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
         ensure!(
             self.visited
@@ -211,6 +224,12 @@ impl State {
     }
 
     pub fn idle(&self) -> Result<()> {
+        if let Some(job) = &self.delivery {
+            anyhow::bail!(
+                "GitHub review {} pending, resume it with review --apply",
+                job.id
+            )
+        }
         if let Some(work) = &self.active {
             anyhow::bail!(
                 "run {} interrupted at {:?}. Inspect status, then use symbiote acknowledge {}",

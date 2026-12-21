@@ -12,6 +12,7 @@ use symbiote_engine::{Plan, RUNNER, Snapshot, process};
 const RESULT: &str = "SYMBIOTE_RESULT=";
 const TIMEOUT_SECS: u64 = 1200;
 const STARTUP_SECS: u64 = 180;
+pub(crate) const RUN_SECS: u64 = TIMEOUT_SECS + STARTUP_SECS;
 const OUTPUT_BYTES_MAX: usize = 256 * 1024;
 
 pub trait Sandbox {
@@ -22,6 +23,7 @@ pub struct Boat;
 
 impl Sandbox for Boat {
     fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+        crate::budget::check_start()?;
         process::run(
             Command::new("boat")
                 .args([

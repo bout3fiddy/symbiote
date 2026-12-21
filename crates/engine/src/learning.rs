@@ -311,6 +311,17 @@ impl Repo {
                     history.blocked.entry(key.clone()).or_insert(trace.run.id);
                 }
                 let signal = history.signals.entry(trace.run.target.clone()).or_default();
+                if trace.delivery.as_ref().is_some_and(|d| {
+                    d.gate == symbiote_core::accept::Gate::Failed && d.merged.is_some()
+                }) && trace.feedback.is_none()
+                {
+                    signal.record(
+                        trace.run.base == base,
+                        symbiote_core::Outcome::Rejected,
+                        None,
+                    );
+                    continue;
+                }
                 signal.record(trace.run.base == base, outcome, trace.feedback);
                 if outcome == symbiote_core::Outcome::Landed
                     && trace.feedback != Some(symbiote_core::Feedback::FalsePositive)
@@ -343,12 +354,20 @@ impl Repo {
             let Some(proposal) = &t.run.proposal else {
                 continue;
             };
-            let sha = &proposal.commit;
+            let sha = t
+                .delivery
+                .as_ref()
+                .and_then(|d| d.merged.as_ref())
+                .unwrap_or(&proposal.commit);
             ensure!(
                 sha.len() == base.head.len() && sha.bytes().all(|b| b.is_ascii_hexdigit()),
                 "invalid repair commit"
             );
-            if self.git(&["merge-base", sha, &base.head])? != *sha {
+            if self
+                .git(&["merge-base", sha, &base.head])
+                .context("sync the checkout with the merged revision before replaying repairs")?
+                != *sha
+            {
                 continue;
             }
             let key = t

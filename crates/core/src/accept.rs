@@ -1,0 +1,97 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gate {
+    Missing,
+    Running,
+    Failed,
+    Passed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Preparing,
+    Publishing(String),
+    Checking(String),
+    Merging(String),
+    Monitoring(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    Publish,
+    Check,
+    Merge,
+    Monitor,
+    Learn,
+    Wait,
+    Reject,
+    Stale,
+    Uncertain,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum Merge {
+    Confirmed,
+    Refused,
+}
+
+impl Phase {
+    pub fn sha(&self) -> Option<&str> {
+        match self {
+            Self::Preparing => None,
+            Self::Publishing(s) | Self::Checking(s) | Self::Merging(s) | Self::Monitoring(s) => {
+                Some(s)
+            }
+        }
+    }
+
+    pub fn decide(
+        &self,
+        base: &str,
+        current: &str,
+        branch: Option<&str>,
+        gate: Gate,
+        ancestor: bool,
+    ) -> Next {
+        use Next::*;
+        if let Self::Monitoring(_) = self {
+            return match gate {
+                Gate::Passed | Gate::Failed => Learn,
+                _ => Wait,
+            };
+        }
+        if let Self::Merging(sha) = self {
+            return if current == sha || ancestor {
+                Monitor
+            } else if current != base {
+                Stale
+            } else {
+                Uncertain
+            };
+        }
+        if current != base {
+            return Stale;
+        }
+        if let Self::Publishing(sha) = self {
+            return if Some(sha.as_str()) == branch {
+                Check
+            } else {
+                Uncertain
+            };
+        }
+        if let Self::Checking(sha) = self
+            && Some(sha.as_str()) != branch
+        {
+            return Stale;
+        }
+        match gate {
+            Gate::Passed if matches!(self, Self::Preparing) => Publish,
+            Gate::Passed => Merge,
+            Gate::Failed if matches!(self, Self::Checking(_)) => Reject,
+            _ => Wait,
+        }
+    }
+}

@@ -1,0 +1,244 @@
+use serde::{Deserialize, Serialize};
+
+pub const HOUR_MS: u64 = 3_600_000;
+pub const DAY_MS: u64 = 24 * HOUR_MS;
+pub const USD_HOUR: f64 = 3.0;
+pub const USD_DAY: f64 = USD_HOUR * 24.0;
+pub const HUNT_USD: f64 = 0.25;
+const CAP_MAX: f64 = USD_HOUR * 4.0;
+const FALLBACK_MS: u64 = 58 * 60_000;
+const OVER_PACE: f64 = 1.25;
+const STARTUP_MS: u64 = 120_000;
+const MAX_PERIOD_MS: u64 = 31 * DAY_MS;
+const RETRY_SECS_MAX: u64 = DAY_MS / 1000;
+const MAX_DEBIT_USD: f64 = 2_000.0;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Refusal {
+    Concurrency,
+    Allowance,
+    Other,
+}
+
+pub fn refusal(seconds: u64, limited: bool, message: &str, left: f64) -> Refusal {
+    let said = message.to_ascii_lowercase();
+    if limited
+        || ["concurren", "in-flight", "in flight", "burst"]
+            .iter()
+            .any(|w| said.contains(w))
+        || (seconds == 1 && left > 0.5)
+    {
+        Refusal::Concurrency
+    } else if seconds > 0 {
+        Refusal::Allowance
+    } else {
+        Refusal::Other
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jar {
+    pub at_ms: u64,
+    pub left_usd: f64,
+    pub cap_usd: f64,
+}
+
+impl Jar {
+    pub fn new(now: u64, cap: f64) -> Self {
+        let cap_usd = cap.clamp(USD_HOUR, CAP_MAX);
+        Self {
+            at_ms: now,
+            cap_usd,
+            left_usd: cap_usd,
+        }
+    }
+
+    pub fn refill(&mut self, now: u64) {
+        let elapsed = now.saturating_sub(self.at_ms);
+        self.left_usd = self
+            .cap_usd
+            .min(self.left_usd + elapsed as f64 * USD_HOUR / HOUR_MS as f64);
+        self.at_ms += elapsed;
+    }
+
+    pub fn spend(&mut self, usd: f64, now: u64, sent_left: f64) {
+        self.refill(now);
+        if sent_left < 0.0 && self.left_usd < 0.0 {
+            self.cap_usd = CAP_MAX.min(self.cap_usd - self.left_usd.max(sent_left));
+            self.left_usd = -usd;
+        } else {
+            self.left_usd -= usd;
+        }
+    }
+
+    pub fn refused(&mut self, seconds: u64, now: u64) {
+        self.refill(now);
+        self.cap_usd = USD_HOUR.max(self.cap_usd - self.left_usd.max(0.0));
+        self.left_usd = -(seconds as f64) * USD_HOUR / 3600.0;
+    }
+
+    pub fn refill_ms(&self, fraction: f64) -> u64 {
+        ((self.cap_usd * fraction - self.left_usd).max(0.0) * HOUR_MS as f64 / USD_HOUR).ceil()
+            as u64
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Month {
+    pub hours: f64,
+    pub left: f64,
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+impl Month {
+    pub fn spare(&self, now: u64) -> f64 {
+        self.left
+            - self.hours * self.end_ms.saturating_sub(now) as f64
+                / (self.end_ms - self.start_ms) as f64
+    }
+
+    pub fn nap_ms(&self, now: u64, refill_ms: u64) -> Option<u64> {
+        let remaining = self.end_ms.saturating_sub(now);
+        if self.left <= 0.0 {
+            return Some(remaining);
+        }
+        let elapsed = now.saturating_sub(self.start_ms);
+        let used = self.hours - self.left;
+        if elapsed == 0 || remaining == 0 || used <= 0.0 {
+            return None;
+        }
+        let ratio = (used / elapsed as f64) * remaining as f64 / self.left;
+        if ratio < 1.0 {
+            return None;
+        }
+        let base = if refill_ms == 0 {
+            FALLBACK_MS
+        } else {
+            refill_ms
+        };
+        let nap = if ratio > OVER_PACE {
+            (base as f64 * ratio).round() as u64
+        } else {
+            base
+        };
+        Some(remaining.min(nap))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Daily {
+    pub estimated_usd: f64,
+    pub unconfirmed_calls: u32,
+    pub metered_calls: u32,
+    pub refusals: u32,
+}
+
+impl Daily {
+    pub fn reserved_usd(&self) -> f64 {
+        f64::from(self.unconfirmed_calls) * HUNT_USD
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Account {
+    pub jar: Jar,
+    pub today: Daily,
+    pub resting: bool,
+    pub retry_ms: u64,
+    pub boat_resume_ms: u64,
+    pub last_refusal: Option<Refusal>,
+}
+
+impl Account {
+    pub fn new(now: u64) -> Self {
+        Self {
+            jar: Jar::new(now, USD_HOUR),
+            today: Daily::default(),
+            resting: false,
+            retry_ms: 0,
+            boat_resume_ms: 0,
+            last_refusal: None,
+        }
+    }
+
+    pub fn valid(&self) -> bool {
+        (USD_HOUR..=CAP_MAX).contains(&self.jar.cap_usd)
+            && (-MAX_DEBIT_USD..=self.jar.cap_usd).contains(&self.jar.left_usd)
+            && (0.0..=MAX_DEBIT_USD).contains(&self.today.estimated_usd)
+            && self.today.reserved_usd() <= USD_DAY
+            && self.retry_ms <= self.jar.at_ms.saturating_add(DAY_MS)
+            && self.boat_resume_ms <= self.jar.at_ms.saturating_add(MAX_PERIOD_MS)
+    }
+
+    pub fn advance(&mut self, now: u64) {
+        if now / DAY_MS > self.jar.at_ms / DAY_MS {
+            self.today = Daily::default();
+        }
+        self.jar.refill(now);
+        let threshold = if self.resting {
+            self.jar.cap_usd * 4.0 / 5.0
+        } else {
+            HUNT_USD
+        };
+        self.resting = self.jar.left_usd < threshold;
+    }
+
+    pub fn call_wait_ms(&self, now: u64) -> u64 {
+        let mut until = self.retry_ms.max(self.jar.at_ms);
+        if self.today.estimated_usd + self.today.reserved_usd() + HUNT_USD > USD_DAY {
+            until = until.max(self.jar.at_ms.saturating_add(DAY_MS) / DAY_MS * DAY_MS);
+        }
+        until.saturating_sub(now)
+    }
+
+    pub fn hunt_wait_ms(&self, now: u64) -> u64 {
+        let rest = if self.resting {
+            self.jar.refill_ms(0.8)
+        } else {
+            0
+        };
+        self.call_wait_ms(now)
+            .max(rest)
+            .max(self.boat_resume_ms.saturating_sub(now))
+    }
+
+    pub fn debit(&mut self, estimate: Option<f64>, now: u64) {
+        let sent = self.jar.left_usd;
+        self.advance(now);
+        if let Some(usd) = estimate {
+            self.today.estimated_usd += usd;
+            self.today.metered_calls = self.today.metered_calls.saturating_add(1);
+        } else {
+            self.today.unconfirmed_calls += 1;
+        }
+        self.jar.spend(
+            estimate.unwrap_or(HUNT_USD),
+            now,
+            if estimate.is_some() { sent } else { 0.0 },
+        );
+        self.advance(now);
+    }
+
+    pub fn refused(&mut self, kind: Refusal, seconds: u64, now: u64) {
+        let seconds = seconds.min(RETRY_SECS_MAX);
+        self.advance(now);
+        self.last_refusal = Some(kind);
+        self.today.refusals = self.today.refusals.saturating_add(1);
+        if kind == Refusal::Allowance {
+            self.jar.refused(seconds, now);
+        }
+        self.retry_ms = self.jar.at_ms.saturating_add(seconds.max(1) * 1000);
+        self.advance(now);
+    }
+
+    pub fn finish(&mut self, month: Month, now: u64) {
+        self.advance(now);
+        let refill = self.jar.refill_ms(1.0).saturating_sub(STARTUP_MS);
+        self.boat_resume_ms = now.saturating_add(month.nap_ms(now, refill).unwrap_or_default());
+    }
+}

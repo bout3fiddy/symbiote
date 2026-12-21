@@ -1,0 +1,52 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+if [ "$(uname -s)" != Darwin ]; then
+    exec cargo install --path . --locked --force
+fi
+
+umask 077
+bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+mkdir -p "$bin"
+stage=$(mktemp -d "$bin/.symbiote.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+label="Symbiote Local Code Signing"
+identifier="io.symbiote.cli"
+keychain="$HOME/Library/Keychains/login.keychain-db"
+
+identity() {
+    /usr/bin/security find-identity -p codesigning "$keychain" |
+        awk -F '"' -v name="$label" '$2 == name {split($1,f," "); print f[2]}' | sort -u
+}
+
+signer=$(identity)
+if [ -z "$signer" ]; then
+    if /usr/bin/security find-certificate -c "$label" "$keychain" >/dev/null 2>&1; then
+        echo "The existing signing certificate has no available private key." >&2
+        exit 1
+    fi
+    printf '%s\n' '[req]' 'distinguished_name=subject' '[subject]' > "$stage/config"
+    /usr/bin/openssl req -config "$stage/config" -newkey rsa:3072 -nodes -x509 -days 3650 -sha256 -batch \
+        -subj "/CN=$label" -keyout "$stage/local.key" -out "$stage/local.crt" \
+        -addext "basicConstraints=critical,CA:FALSE" \
+        -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+    /usr/bin/openssl rsa -in "$stage/local.key" -outform DER -out "$stage/local.der"
+    /usr/bin/security import "$stage/local.der" -k "$keychain" -t priv -f openssl -x -T /usr/bin/codesign
+    rm "$stage/local.key" "$stage/local.der"
+    /usr/bin/security import "$stage/local.crt" -k "$keychain" -t cert
+    signer=$(identity)
+fi
+case "$signer" in
+    *[!0-9a-fA-F]*|'') echo "Expected exactly one local signing identity." >&2; exit 1 ;;
+esac
+test "${#signer}" -eq 40
+requirement="identifier \"$identifier\" and certificate leaf = H\"$signer\""
+export CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked --release --bin symbiote
+cp "$CARGO_TARGET_DIR/release/symbiote" "$stage/symbiote"
+chmod 700 "$stage/symbiote"
+/usr/bin/codesign --force --timestamp=none --options runtime --sign "$signer" \
+    --identifier "$identifier" --requirements "=designated => $requirement" "$stage/symbiote"
+/usr/bin/codesign --verify --strict -R="$requirement" "$stage/symbiote"
+mv -f "$stage/symbiote" "$bin/symbiote"
