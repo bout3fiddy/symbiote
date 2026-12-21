@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.request
 import zipfile
 
@@ -44,6 +45,41 @@ def command(args, seconds):
         args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL, timeout=seconds
     ).returncode == 0
+
+
+TIMINGS = []
+
+
+def measured(phase, index, function):
+    start = time.monotonic_ns()
+    try:
+        result = function()
+        code = result["code"] if isinstance(result, dict) else result
+    except subprocess.TimeoutExpired:
+        code = 124
+        result = {"code": code, "output": ""} if phase == "probe" else code
+    except OSError:
+        code = 127
+        result = {"code": code, "output": ""} if phase == "probe" else code
+    TIMINGS.append({"phase": phase, "index": index, "code": code,
+                    "duration_ms": (time.monotonic_ns() - start) // 1_000_000})
+    return result
+
+
+def group(phase, commands, timeout):
+    for index, args in enumerate(commands):
+        def run():
+            return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=timeout).returncode
+        if measured(phase, index, run) != 0:
+            return False
+    return True
+
+
+def unchanged():
+    for path, digest in config["expected"].items():
+        if hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest:
+            raise ValueError("unexpected source")
 
 
 def prepend(directory):
@@ -99,12 +135,12 @@ def prepare(work):
             if not command(["python3", "-m", "venv", str(work / "venv")], SETUP_SECS):
                 raise RuntimeError("venv")
             prepend(work / "venv/bin")
-    for args in RECIPE["setup"]:
-        if not command(args, SETUP_SECS):
-            raise RuntimeError("setup")
+    if not group("setup", RECIPE["setup"], SETUP_SECS):
+        return False
     if runtime == "python":
         os.environ["PYTHONPATH"] = os.pathsep.join(map(str, [Path.cwd(), Path.cwd() / "src"]))
         os.environ.pop("PYTHONOPTIMIZE", None)
+    return True
 
 
 def replay():
@@ -120,25 +156,27 @@ def replay():
         return {"code": run.returncode, "output": data.decode("utf-8", "replace")}
 
 
-def probe_runs(target, before):
+def probe_runs(text, count, guard=None):
     path = Path(RECIPE["probe_path"])
-    text = config["probe"]
     if RECIPE["runtime"] == "python":
         try:
             tree = ast.parse(text)
         except SyntaxError:
             tree = None
         if not tree or not tree.body or not isinstance(tree.body[-1], ast.Assert):
-            return [{"code": 2, "output": ""}] * config["replays"]
+            return [{"code": 2, "output": ""}] * count
         text += '\nprint("SYMBIOTE_PASS")\n'
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as file:
         file.write(text)
     probes = []
-    for _ in range(config["replays"]):
-        probes.append(replay())
-        if path.read_bytes() != text.encode() or target.read_bytes() != before:
+    for index in range(count):
+        probes.append(measured("probe" if guard is None else "guard",
+                               index if guard is None else guard, replay))
+        unchanged()
+        if path.read_bytes() != text.encode():
             raise ValueError("replay changed input")
+    path.unlink()
     return probes
 
 
@@ -146,21 +184,23 @@ def main():
     Path(__file__).unlink()
     os.environ["NO_COLOR"] = "1"
     os.environ.pop("FORCE_COLOR", None)
-    target = Path(config["target"])
-    before = target.read_bytes()
-    if hashlib.sha256(before).hexdigest() != config["sha256"]:
-        raise ValueError("unexpected source")
+    unchanged()
     with tempfile.TemporaryDirectory() as work:
         if not command(["git", "init", "-q"], SETUP_SECS):
             raise RuntimeError("git init")
         if not command(["git", "add", "-f", "."], SETUP_SECS):
             raise RuntimeError("git add")
-        prepare(Path(work))
-        checks = not config["suite"] or all(command(args, CHECK_SECS) for args in RECIPE["checks"])
-        if target.read_bytes() != before:
-            raise ValueError("source changed")
-        probes = probe_runs(target, before) if config["probe"] is not None else []
-    print("SYMBIOTE_RESULT=" + json.dumps({"checks": checks, "probes": probes}))
+        ready = prepare(Path(work))
+        checks = ready and (not config["suite"] or group("check", RECIPE["checks"], CHECK_SECS))
+        unchanged()
+        guards = []
+        if checks and config["suite"]:
+            for index, text in enumerate(config["guards"]):
+                guards.extend(probe_runs(text, 1, index))
+        probes = []
+        if config["probe"] is not None:
+            probes = probe_runs(config["probe"], config["replays"]) if ready else [{"code": 2, "output": ""}] * config["replays"]
+    print("SYMBIOTE_RESULT=" + json.dumps({"checks": checks, "probes": probes, "timings": TIMINGS, "guards": guards}))
 
 
 main()

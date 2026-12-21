@@ -8,6 +8,10 @@ Supported URLs are `https://`, `ssh://`, `git@host:path`, and `file:///absolute/
 
 Local paths use current `HEAD` without fetch. URLs create or reuse a managed clone under `~/.symbiote/repos/` keyed by exact URL (override base with an absolute `SYMBIOTE_HOME`). Before each live round, Symbiote fetches and updates via fast-forward only without discarding local changes or divergence. `status`, `land`, and `acknowledge` accept the same path or URL.
 
+## [Learning from repairs](learning.md)
+
+`prepare` · `policy` · `learn` · `coverage` · `inbox` · `inspect` · `feedback` · `report`
+
 ## login
 
 ```sh
@@ -43,9 +47,9 @@ Symbiote discovers Bun, Node.js (JavaScript and TypeScript), Python, Rust, Go, a
 
 Uploads include committed files only (excluding `.git`, history, staged edits, untracked files) up to 25,000 files and 128 MiB. Symlinks, submodules, `node_modules`, and credential filenames like `.env*` and `*.pem` are rejected. Path filtering cannot detect embedded secrets.
 
-Each round picks one source file up to 48 KiB, preferring the last commit then `src/`, rotating per `HEAD`, and skipping test and config paths. Command arrays run on Boat only inside disposable `boat run --no-env` sandboxes with network access using the full tracked snapshot. Passing checks cache by `HEAD` and runtime. Use trusted code cleared to share.
+Symbiote prioritizes files unvisited at the current revision first, guided by recent changes, Git repair history, feedback, and outcomes. Each selection takes one main file up to 48 KiB and at most two companion files up to 48 KiB each. Command arrays run on Boat only inside disposable `boat run --no-env` sandboxes with network access using the full tracked snapshot. Passing baseline checks are cached by HEAD and runtime, except when replaying past repairs for the current target. Use trusted code cleared to share.
 
-Boundless receives the target file, an optional neighboring test, and evidence. When runtime detection is ambiguous on a live round, Boundless may also receive runtime choices, manifest names, and file counts to pick one runtime, never shell commands. Rounds use up to 3 Boat runs and 5 Boundless requests including discovery, both billable.
+Symbiote uploads the full tracked committed snapshot to Boat, and path excludes do not redact that snapshot. Boundless receives the target file, an optional test file, up to 2 related source files, relevant rule text, outcome counts, and evidence. When runtime detection is ambiguous on a live round, Boundless may also receive runtime choices, manifest names, and file counts to pick one runtime, never shell commands. Rounds use up to 3 Boat runs and 5 Boundless requests including discovery, both billable.
 
 A patch must fail the same native probe assertion 3 times on original code, pass the probe 3 times on the patch, pass checks, pass independent model judgment of the defect, and pass review by a model other than the author. The probe is excluded from the commit.
 
@@ -58,7 +62,7 @@ symbiote status .
 symbiote status https://github.com/owner/project.git
 ```
 
-`land ID [TARGET]` fast-forwards a ready proposal from the 50 latest runs on a clean original branch at the base commit. For URLs, it checks the upstream tip again before landing. It never pushes.
+`land ID [TARGET]` fast-forwards a ready proposal permitted by current policy on a clean original branch at the base commit. For URLs, it checks the upstream tip again before landing. It never pushes.
 
 ```sh
 symbiote land 7 .
@@ -76,7 +80,7 @@ symbiote acknowledge 8 .
 symbiote attach . --once --agent /absolute/path/to/examples/hold
 ```
 
-Symbiote runs the trusted executable in the project root after creating the review branch, writing one JSON object to stdin before closing it. Read stdin to EOF.
+Symbiote runs the trusted executable in the project root after creating the review branch, writing one JSON object to stdin before closing it. Read stdin to EOF. The agent hook receives the run details, candidate, ordered companion path array, and guidance. One-based slots reference entries in that ordered companion path array.
 
 Example input (shortened IDs).
 

@@ -22,3 +22,15 @@ pub const FIXTURE: &str =
     "Run an offline disposable replay using the selected runtime, Git, and Python 3";
 pub const RUNTIME: &str = "Select a verification runtime for ambiguous projects";
 pub const FIXTURE_RUNTIME: &str = "Select the fixture runtime (default python)";
+pub const REPORT: &str = "Measure repair outcomes and timing";
+pub const INSPECT: &str = "Show a private trace by run id";
+pub const FEEDBACK: &str = "Record feedback as useful, false-positive, or regressed";
+pub const POLICY: &str = "Show or import private rules from JSON";
+pub const LEARN: &str = "Seed from an accepted repair commits file with one SHA per line";
+pub const EVIDENCE: &str = "Include the local proof payload";
+pub const LAST: &str = "Limit to a recent run window";
+pub const FILE: &str = "Read a local file";
+pub const PREPARE: &str = "Create or refresh a managed clone or plan a local attachment";
+pub const INBOX: &str =
+    "List private proposals, interrupted attempts, and confirmed defects needing attention";
+pub const COVERAGE: &str = "Compare accepted historical changed paths with the current eligible repair scope without calling a provider.";

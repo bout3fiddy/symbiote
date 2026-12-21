@@ -54,11 +54,18 @@ impl Model for Script {
                 json!({"finding":{"title":"clampToMaximum returns the larger input","probe":self.case.probe}})
             }
             1 | 3 => json!({"approve":true}),
+            2 if payload["companions"][0]["path"] == "limit.py" => json!({
+                "before":self.case.before,"after":self.case.after,"companions":[
+                    {"slot":1,"before":"max(","after":"min("}
+                ]
+            }),
             2 => json!({"before":self.case.before,"after":self.case.after}),
             _ => bail!("duplicate call"),
         };
         self.calls += 1;
-        Ok(json!({"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}))
+        Ok(
+            json!({"usage":{"prompt_tokens":12,"completion_tokens":9,"cost_usd":0.001},"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}),
+        )
     }
 }
 
@@ -73,6 +80,9 @@ impl Sandbox for Disposable {
         for name in [self.case.path, self.case.manifest, RUNNER] {
             fs::create_dir_all(fresh.path().join(name).parent().context("path")?)?;
             fs::copy(root.join(name), fresh.path().join(name))?;
+        }
+        if root.join("limit.py").is_file() {
+            fs::copy(root.join("limit.py"), fresh.path().join("limit.py"))?;
         }
         let path = std::env::var_os("PATH").context("PATH missing")?;
         let rustup = std::env::var_os("RUSTUP_HOME")
@@ -105,7 +115,13 @@ impl Sandbox for Disposable {
 
 struct Cut;
 impl Workers for Cut {
-    fn execute(&mut self, _: &Step, _: &Plan, _: &Snapshot) -> Result<Reply> {
+    fn execute(
+        &mut self,
+        _: &Step,
+        _: &Plan,
+        _: &Snapshot,
+        _: &mut symbiote_engine::Meter,
+    ) -> Result<Reply> {
         bail!("interrupted")
     }
 }
@@ -144,6 +160,7 @@ pub struct Replay {
     interrupted: bool,
     stale_blocked: bool,
     remote_refresh: bool,
+    learning: Value,
     #[cfg(unix)]
     agent_decisions: usize,
     landed: bool,
@@ -178,6 +195,16 @@ fn consultation() -> Result<usize> {
         ("decline", Outcome::Declined),
         ("land", Outcome::Landed),
     ] {
+        if replies > 0 {
+            repo.git(&[
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "next revision",
+            ])?;
+        }
         let adapter = template.replace("\"hold\"", &format!("\"{decision}\""));
         fs::write(&agent, adapter)?;
         fs::set_permissions(&agent, fs::Permissions::from_mode(0o700))?;
@@ -188,7 +215,7 @@ fn consultation() -> Result<usize> {
                 runtime: None,
                 agent: Some(&agent),
                 day: 7,
-                rounds_per_day: 3,
+                rounds_per_day: 4,
                 auto_land: true,
                 stop: || false,
             },
@@ -203,15 +230,40 @@ fn consultation() -> Result<usize> {
             .context("expected a proposal")?;
         ensure!(record.outcome == expected, "incorrect agent decision");
         ensure!(events.contains(&Action::Consult), "agent skipped");
-        ensure!(
-            events.contains(&Action::Baseline) == (replies == 0),
-            "baseline cache"
-        );
+        ensure!(events.contains(&Action::Baseline), "baseline cache");
         let commit = record.ticket.proposal.context("missing proposal")?.commit;
         ensure!(
             (repo.base()?.head == commit) == (expected == Outcome::Landed),
             "unexpected merge"
         );
+        if replies == 0 {
+            let mut other = script(case)?;
+            let mut duplicate = Controller {
+                repo: &repo,
+                options: Options {
+                    runtime: None,
+                    day: 7,
+                    rounds_per_day: 4,
+                    auto_land: true,
+                    agent: None,
+                    stop: || false,
+                },
+                emit: &mut |_| {},
+            };
+            let replay = duplicate.round(&mut other)?.context("missing duplicate")?;
+            ensure!(
+                replay.outcome == Outcome::Duplicate
+                    && other.model.calls == 1
+                    && repo.base()?.head != commit,
+                "duplicate proposal bypassed hold"
+            );
+            ensure!(
+                repo.inbox(8)?["items"]
+                    .as_array()
+                    .is_some_and(|v| v.len() == 1),
+                "lost held proposal"
+            );
+        }
         replies += 1;
     }
     Ok(replies)
@@ -305,12 +357,18 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         "bad patch"
     );
     ensure!(repo.land_run(2).is_err(), "duplicate landing");
+    ensure!(
+        repo.inspect(1, false)?["stages"][0]["result"] == "error"
+            && repo.report(2)?["worker_errors"] == 1,
+        "lost interruption detail"
+    );
     Ok(Replay {
         runtime,
         actions,
         interrupted: true,
         stale_blocked: true,
         remote_refresh: remote_scenario()?,
+        learning: learning_scenario()?,
         #[cfg(unix)]
         agent_decisions: consultation()?,
         landed: true,
@@ -335,7 +393,9 @@ fn remote_scenario() -> Result<bool> {
     );
     let mut invalid = script(sample(Runtime::Go))?;
     ensure!(
-        invalid.choose(&inventory.choices).is_err(),
+        invalid
+            .choose(&inventory.choices, &mut Default::default())
+            .is_err(),
         "unexpected runtime accepted"
     );
     let mut events = vec![];
@@ -397,4 +457,154 @@ fn remote_scenario() -> Result<bool> {
     drop(connected);
     ensure!(!checkout.exists(), "temporary clone retained");
     Ok(true)
+}
+
+fn learning_scenario() -> Result<Value> {
+    use symbiote_core::{CompanionEdit, Edit, Feedback};
+    let dir = tempdir()?;
+    let root = dir.path();
+    let mut case = sample(Runtime::Python);
+    case.probe = "from clamp import clamp\nfrom limit import clamp as limit\nactual = (clamp(12, 9), limit(10, 7))\nassert actual == (9, 7), f'{actual} != (9, 7)'";
+    let repo = init(root, case)?;
+    fs::write(root.join("limit.py"), case.source)?;
+    fs::write(root.join(case.path), format!("{}\n", case.source))?;
+    repo.git(&["add", case.path, "limit.py"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "pair"])?;
+    let base = repo.base()?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"max_files":3,"commands":["forbidden"]}"#)?;
+    ensure!(
+        repo.policy(Some(&policy)).is_err(),
+        "unexpected policy field"
+    );
+    fs::write(
+        &policy,
+        r#"{"max_files":2,"rules":[{"path":"clamp.py","expectation":"Respect both limits"}]}"#,
+    )?;
+    repo.policy(Some(&policy))?;
+    let seeds = dir.path().join(".git/fixes");
+    fs::write(&seeds, &base.head)?;
+    repo.learn(&seeds)?;
+    ensure!(
+        repo.coverage(None)?["summary"]["all_paths_fit"] == 1,
+        "missing coverage"
+    );
+    let choose = || repo.plan(repo.discover(None)?, Runtime::Python, "", 0);
+    let plan = choose()?;
+    ensure!(
+        plan.advice.signal.prior_fixes == 1
+            && plan.advice.expectations.len() == 1
+            && plan.companions.len() == 1,
+        "historical pair not learned"
+    );
+    let snapshot = repo.snapshot(&plan)?;
+    let mut edit = Edit {
+        before: "max(".into(),
+        after: "min(".into(),
+        companions: vec![],
+    };
+    for slot in [0, 2, usize::MAX, 1] {
+        let change = CompanionEdit {
+            slot,
+            before: edit.before.clone(),
+            after: edit.after.clone(),
+        };
+        edit.companions = if slot == 1 {
+            vec![change.clone(), change]
+        } else {
+            vec![change]
+        };
+        ensure!(
+            snapshot.patched(&plan, &edit).is_none(),
+            "accepted invalid companion"
+        );
+    }
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            day: 7,
+            rounds_per_day: 4,
+            auto_land: true,
+            runtime: None,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |_| {},
+    };
+    fs::write(&policy, r#"{"proposals_only":true,"max_files":2}"#)?;
+    repo.policy(Some(&policy))?;
+    let mut initial = script(case)?;
+    ensure!(
+        ctl.round(&mut initial).is_err() && repo.state()?.sequence == 0 && initial.model.calls == 0,
+        "policy allowed auto land"
+    );
+    fs::write(&policy, r#"{"max_files":2}"#)?;
+    repo.policy(Some(&policy))?;
+    let first = ctl.round(&mut initial)?.context("missing initial repair")?;
+    ensure!(
+        first.outcome == Outcome::Landed && repo.clean()?,
+        "repair failed"
+    );
+    for path in [case.path, "limit.py"] {
+        ensure!(
+            fs::read_to_string(root.join(path))?.contains("min("),
+            "incomplete landing"
+        );
+    }
+    let detail = repo.inspect(1, true)?;
+    ensure!(
+        detail["changed"].as_array().is_some_and(|v| v.len() == 2)
+            && detail["evidence"]["candidate"]["proof"]["claim"]["probe"] == case.probe,
+        "missing evidence"
+    );
+    repo.feedback(1, Feedback::Regressed)?;
+    fs::write(root.join(case.path), case.source)?;
+    fs::write(root.join("limit.py"), case.source)?;
+    repo.git(&["add", case.path, "limit.py"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "reintroduce"])?;
+    let repeated = choose()?;
+    ensure!(
+        repeated.guards.len() == 1 && repeated.advice.signal.regressions == 1,
+        "lost feedback"
+    );
+    let mut retry = script(case)?;
+    retry.model.calls = 1;
+    retry.model.first = initial.model.first;
+    let second = ctl.round(&mut retry)?.context("missing recurrence")?;
+    ensure!(second.outcome == Outcome::Landed, "missed recurrence");
+    let trace = repo.inspect(2, false)?;
+    ensure!(
+        trace["stages"][0]["result"] == "recurrence"
+            && trace["stages"][1]["action"] == "prove"
+            && trace["stages"][1]["meter"]["replays"]
+                .as_array()
+                .is_some_and(|v| v.len() == 3),
+        "repeated fault not proved again"
+    );
+    let report = repo.report(50)?;
+    ensure!(
+        report["same_probe_after_land"]
+            .as_array()
+            .is_some_and(|v| v.len() == 1)
+            && report["outcomes"]["landed"] == 2
+            && report["reproduced"] == 2
+            && report["models"].as_object().is_some_and(|m| m
+                .values()
+                .map(|u| u["metered_calls"].as_u64().unwrap_or_default())
+                .sum::<u64>()
+                == 7),
+        "wrong history totals"
+    );
+    fs::write(&policy, r#"{"learning":false,"exclude":["clamp.py"]}"#)?;
+    repo.policy(Some(&policy))?;
+    let excluded = choose()?;
+    ensure!(
+        excluded.target == "limit.py"
+            && excluded.companions.is_empty()
+            && excluded.advice.signal.prior_fixes == 0,
+        "exclusion or learning override failed"
+    );
+    Ok(
+        json!({"files_per_patch":2,"invalid_slots_blocked":4,"historical_pairs":1,"repeated_probe":true,"reported_model_calls":7}),
+    )
 }

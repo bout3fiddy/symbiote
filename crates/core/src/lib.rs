@@ -1,4 +1,6 @@
+mod learning;
 mod policy;
+pub use learning::*;
 pub use policy::*;
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +17,16 @@ pub struct Claim {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
+    pub before: String,
+    pub after: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub companions: Vec<CompanionEdit>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CompanionEdit {
+    pub slot: usize,
     pub before: String,
     pub after: String,
 }
@@ -49,6 +61,7 @@ pub enum Step {
 pub enum Outcome {
     BaselineFailed,
     NoFinding,
+    Duplicate,
     Unproven,
     Refuted,
     NoRepair,
@@ -71,7 +84,9 @@ pub enum Observation {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Reply {
     Baseline(bool),
+    Recurrence(Claim),
     Hunt(Option<Claim>),
+    KnownFinding,
     Prove([Observation; REPLAYS]),
     Judge(bool),
     Repair(Option<Edit>),
@@ -85,6 +100,7 @@ pub enum Reply {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
+    Plan,
     Discover,
     Baseline,
     Hunt,
@@ -121,9 +137,11 @@ impl Step {
         use Step::*;
         Ok(match (self, reply) {
             (Baseline, Reply::Baseline(true)) => Hunt,
+            (Baseline, Reply::Recurrence(claim)) => Prove(claim),
             (Baseline, Reply::Baseline(false)) => Stop(BaselineFailed),
             (Hunt, Reply::Hunt(Some(claim))) => Prove(claim),
             (Hunt, Reply::Hunt(None)) => Stop(NoFinding),
+            (Hunt, Reply::KnownFinding) => Stop(Duplicate),
             (Prove(claim), Reply::Prove(probes)) => match &probes[0] {
                 Observation::Assertion(failure)
                     if !failure.is_empty() && probes.iter().all(|p| p == &probes[0]) =>

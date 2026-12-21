@@ -92,9 +92,7 @@ impl Repo {
     pub fn publish(
         &self,
         base: &Base,
-        path: &str,
-        mode: &str,
-        bytes: Vec<u8>,
+        changes: Vec<crate::project::Patch>,
         id: u64,
     ) -> Result<(String, String)> {
         let dir = tempdir()?;
@@ -105,12 +103,21 @@ impl Repo {
                 vec![],
             )
         };
-        let blob = text(
-            command(&self.root).args(["hash-object", "-w", "--stdin"]),
-            bytes,
-        )?;
+        let path = changes.first().context("missing edit")?.path.clone();
         stage(&["read-tree", &base.head])?;
-        stage(&["update-index", "--cacheinfo", mode, &blob, path])?;
+        for change in changes {
+            let blob = text(
+                command(&self.root).args(["hash-object", "-w", "--stdin"]),
+                change.contents.into_bytes(),
+            )?;
+            stage(&[
+                "update-index",
+                "--cacheinfo",
+                &change.mode,
+                &blob,
+                &change.path,
+            ])?;
+        }
         let tree = stage(&["write-tree"])?;
         let commit = text(
             command(&self.root)

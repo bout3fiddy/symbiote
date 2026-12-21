@@ -1,0 +1,419 @@
+use super::{Repo, state::atomic};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::{Component, Path};
+use symbiote_core::Signals;
+
+const POLICY_BYTES_MAX: usize = 64 * 1024;
+const SEED_BYTES_MAX: usize = 2 * 1024 * 1024;
+const FIXES_MAX: usize = 512;
+const PATHS_MAX: usize = 64;
+const PATH_BYTES_MAX: usize = 512;
+const ANCESTORS_MAX: usize = 100_000;
+const TRAINING_RUNS: u64 = 256;
+const FILES_PER_REPAIR: usize = 3;
+const RULE_BYTES_MAX: usize = 320;
+const RULES_MAX: usize = 64;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub path: String,
+    pub expectation: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Guidance {
+    pub learning: bool,
+    pub proposals_only: bool,
+    pub max_files: usize,
+    pub exclude: Vec<String>,
+    pub rules: Vec<Rule>,
+    pub groups: Vec<Vec<String>>,
+}
+
+impl Default for Guidance {
+    fn default() -> Self {
+        Self {
+            learning: true,
+            proposals_only: false,
+            max_files: 1,
+            exclude: vec![],
+            rules: vec![],
+            groups: vec![],
+        }
+    }
+}
+
+fn valid(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= PATH_BYTES_MAX
+        && !path.contains(['\\', '*'])
+        && !path.chars().any(char::is_control)
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+        && !path.contains("//")
+        && !path.contains("/./")
+}
+
+fn matches(path: &str, rule: &str) -> bool {
+    let name = rule.trim_end_matches('/');
+    path == name
+        || path
+            .strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+impl Guidance {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=FILES_PER_REPAIR).contains(&self.max_files),
+            "max_files must be 1 to 3"
+        );
+        ensure!(
+            self.exclude.len() <= RULES_MAX && self.exclude.iter().all(|p| valid(p)),
+            "invalid exclusions"
+        );
+        ensure!(
+            self.rules.len() <= RULES_MAX
+                && self.rules.iter().all(|r| valid(&r.path)
+                    && !r.expectation.trim().is_empty()
+                    && r.expectation.len() <= RULE_BYTES_MAX
+                    && !r.expectation.chars().any(char::is_control)),
+            "invalid behavior rule"
+        );
+        ensure!(
+            self.groups.len() <= RULES_MAX
+                && self
+                    .groups
+                    .iter()
+                    .all(|g| (2..=FILES_PER_REPAIR).contains(&g.len())
+                        && g.iter().all(|p| valid(p) && !p.ends_with('/'))
+                        && g.iter().collect::<BTreeSet<_>>().len() == g.len()),
+            "invalid file groups"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn permits(&self, path: &str) -> bool {
+        !self.exclude.iter().any(|e| matches(path, e))
+    }
+
+    pub(crate) fn explain(&self, path: &str, signal: Signals, changed: bool) -> Advice {
+        Advice {
+            learning: self.learning,
+            changed,
+            priority: signal.priority(changed),
+            signal,
+            expectations: self
+                .rules
+                .iter()
+                .filter(|r| matches(path, &r.path))
+                .take(8)
+                .map(|r| r.expectation.clone())
+                .collect(),
+        }
+    }
+
+    pub(crate) fn related(&self, first: &str, other: &str) -> bool {
+        self.groups
+            .iter()
+            .any(|g| g.iter().any(|p| p == first) && g.iter().any(|p| p == other))
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Advice {
+    pub learning: bool,
+    pub changed: bool,
+    pub priority: i32,
+    pub signal: Signals,
+    pub expectations: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct Seed {
+    commits: BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Default)]
+pub(crate) struct History {
+    pub blocked: BTreeMap<String, u64>,
+    pub landed: Vec<crate::Trace>,
+    pub signals: BTreeMap<String, Signals>,
+    pub groups: Vec<Vec<String>>,
+}
+
+pub(crate) fn bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let file = std::fs::File::open(path)?;
+    ensure!(file.metadata()?.is_file(), "expected a file");
+    let mut bytes = Vec::new();
+    file.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, "file exceeds {limit} bytes");
+    Ok(bytes)
+}
+
+impl Repo {
+    pub(crate) fn guidance(&self, committed: Option<&Guidance>) -> Result<Guidance> {
+        let path = self.state_dir.join("policy.json");
+        if !path.try_exists()? {
+            return Ok(committed.cloned().unwrap_or_default());
+        }
+        let mut policy: Guidance = serde_json::from_slice(&bounded(&path, POLICY_BYTES_MAX)?)?;
+        policy.validate()?;
+        if let Some(base) = committed {
+            policy.exclude.extend(base.exclude.clone());
+            policy.rules.extend(base.rules.clone());
+            policy.learning &= base.learning;
+            policy.proposals_only |= base.proposals_only;
+        }
+        Ok(policy)
+    }
+
+    pub fn policy(&self, source: Option<&Path>) -> Result<Guidance> {
+        if let Some(path) = source {
+            let _guard = self.lock()?;
+            self.state()?.idle()?;
+            let policy: Guidance = serde_json::from_slice(&bounded(path, POLICY_BYTES_MAX)?)?;
+            policy.validate()?;
+            let data = serde_json::to_vec(&policy)?;
+            ensure!(data.len() <= POLICY_BYTES_MAX, "policy too large");
+            atomic(&self.state_dir, "policy.json", &data)?;
+        }
+        Ok(self.discover(None)?.guidance)
+    }
+
+    pub fn learn(&self, file: &Path) -> Result<serde_json::Value> {
+        let _guard = self.lock()?;
+        self.state()?.idle()?;
+        let data = String::from_utf8(bounded(file, POLICY_BYTES_MAX)?)?;
+        let hashes: BTreeSet<_> = data
+            .lines()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        ensure!(
+            hashes.len() <= FIXES_MAX
+                && hashes.iter().all(
+                    |h| (8..=64).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit())
+                ),
+            "expected up to {FIXES_MAX} repair commit hashes"
+        );
+        let base = self.base()?;
+        let refs = String::from_utf8(self.bytes(
+            &[
+                "rev-list",
+                "--no-merges",
+                &format!("--max-count={ANCESTORS_MAX}"),
+                &base.head,
+            ],
+            vec![],
+            ANCESTORS_MAX * 65,
+        )?)?;
+        let mut seed = Seed::default();
+        for h in hashes {
+            let mut candidates = refs.lines().filter(|v| v.starts_with(h));
+            let full = candidates
+                .next()
+                .with_context(|| format!("{h} is not a recent non-merge ancestor"))?;
+            ensure!(candidates.next().is_none(), "ambiguous commit {h}");
+            let changes = self.git(&[
+                "diff-tree",
+                "--root",
+                "--no-commit-id",
+                "-r",
+                "--no-renames",
+                "--name-only",
+                "-z",
+                full,
+            ])?;
+            let paths: Vec<_> = changes.split_terminator('\0').map(String::from).collect();
+            ensure!(
+                paths.len() <= PATHS_MAX && paths.iter().all(|p| valid(p)),
+                "unsupported paths in {h}"
+            );
+            seed.commits.insert(full.to_string(), paths);
+        }
+        let bytes = serde_json::to_vec(&seed)?;
+        ensure!(bytes.len() <= SEED_BYTES_MAX, "seed too large");
+        ensure!(self.base()? == base, "base changed");
+        atomic(&self.state_dir, "seed.json", &bytes)?;
+        Ok(
+            serde_json::json!({"base":base,"repairs":seed.commits.len(),"distinct_paths":seed.commits.values().flatten().collect::<BTreeSet<_>>().len()}),
+        )
+    }
+
+    fn seed(&self) -> Result<Seed> {
+        let path = self.state_dir.join("seed.json");
+        if !path.try_exists()? {
+            return Ok(Seed::default());
+        }
+        let seed: Seed = serde_json::from_slice(&bounded(&path, SEED_BYTES_MAX)?)?;
+        ensure!(
+            seed.commits.len() <= FIXES_MAX
+                && seed
+                    .commits
+                    .iter()
+                    .all(|(id, paths)| matches!(id.len(), 40 | 64)
+                        && id.bytes().all(|b| b.is_ascii_hexdigit())
+                        && paths.len() <= PATHS_MAX
+                        && paths.iter().all(|p| valid(p))),
+            "invalid seed"
+        );
+        Ok(seed)
+    }
+
+    pub(crate) fn seed_overview(&self) -> Result<serde_json::Value> {
+        let seed = self.seed()?;
+        let mut files = BTreeMap::<&str, usize>::new();
+        for path in seed.commits.values().flatten() {
+            *files.entry(path.as_str()).or_default() += 1;
+        }
+        let mut entries: Vec<_> = files.into_iter().collect();
+        entries.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let paths = entries.len();
+        entries.truncate(20);
+        Ok(
+            serde_json::json!({"commits":seed.commits.len(),"distinct_paths":paths,"most_changed":entries}),
+        )
+    }
+
+    pub(crate) fn history(&self, policy: &Guidance) -> Result<History> {
+        let mut history = History::default();
+        if !policy.learning {
+            return Ok(history);
+        }
+        for paths in self.seed()?.commits.into_values() {
+            for p in &paths {
+                history.signals.entry(p.clone()).or_default().prior_fixes += 1;
+            }
+            history.groups.push(paths);
+        }
+        let base = self.base()?;
+        for trace in self.traces(TRAINING_RUNS)? {
+            if let Some(outcome) = trace.outcome {
+                if trace.run.base.branch != base.branch {
+                    continue;
+                }
+                if trace.run.base == base
+                    && (trace.feedback == Some(symbiote_core::Feedback::FalsePositive)
+                        || matches!(
+                            outcome,
+                            symbiote_core::Outcome::Ready | symbiote_core::Outcome::Declined
+                        ))
+                    && let Some(key) = &trace.fingerprint
+                {
+                    history.blocked.entry(key.clone()).or_insert(trace.run.id);
+                }
+                let signal = history.signals.entry(trace.run.target.clone()).or_default();
+                signal.record(trace.run.base == base, outcome, trace.feedback);
+                if outcome == symbiote_core::Outcome::Landed
+                    && trace.feedback != Some(symbiote_core::Feedback::FalsePositive)
+                {
+                    history.groups.push(trace.changed.clone());
+                    history.landed.push(trace);
+                }
+            }
+        }
+        Ok(history)
+    }
+}
+
+impl Repo {
+    pub(crate) fn guards(
+        &self,
+        history: &History,
+        target: &str,
+        runtime: crate::Runtime,
+        base: &crate::Base,
+    ) -> Result<Vec<(u64, symbiote_core::Claim)>> {
+        const GUARDS_MAX: usize = 3;
+        let mut guards = vec![];
+        let mut seen = BTreeSet::new();
+        for t in history
+            .landed
+            .iter()
+            .filter(|t| t.run.target == target && t.runtime == Some(runtime))
+        {
+            let Some(proposal) = &t.run.proposal else {
+                continue;
+            };
+            let sha = &proposal.commit;
+            ensure!(
+                sha.len() == base.head.len() && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid repair commit"
+            );
+            if self.git(&["merge-base", sha, &base.head])? != *sha {
+                continue;
+            }
+            let key = t
+                .fingerprint
+                .as_ref()
+                .context("missing probe fingerprint")?;
+            if !seen.insert(key) {
+                continue;
+            }
+            let info = self.inspect(t.run.id, true)?;
+            let claim: symbiote_core::Claim =
+                serde_json::from_value(info["evidence"]["candidate"]["proof"]["claim"].clone())?;
+            ensure!(
+                claim.probe.len() <= 4096
+                    && *key == crate::journal::fingerprint(target, &claim.probe),
+                "changed regression evidence"
+            );
+            guards.push((t.run.id, claim));
+            if guards.len() == GUARDS_MAX {
+                break;
+            }
+        }
+        Ok(guards)
+    }
+}
+
+impl Repo {
+    pub fn coverage(&self, runtime: Option<crate::Runtime>) -> Result<serde_json::Value> {
+        use serde_json::json;
+        let inventory = self.discover(runtime)?;
+        let current = inventory
+            .selection(&self.state()?)
+            .context("select a runtime with --runtime")?;
+        let scope = inventory.path_scope(current);
+        let seed = self.seed()?;
+        let mut files = BTreeMap::new();
+        let mut commits = vec![];
+        let mut any = 0;
+        let mut all = 0;
+        let mut above = 0;
+        let max = inventory.guidance.max_files;
+        for (sha, paths) in seed.commits {
+            let mut eligible = 0;
+            for path in &paths {
+                let reason = scope.get(path.as_str()).copied().unwrap_or("missing");
+                let (_, count) = files.entry(path.clone()).or_insert((reason, 0usize));
+                *count += 1;
+                eligible += usize::from(reason == "eligible");
+            }
+            let fits = eligible > 0 && eligible == paths.len() && eligible <= max;
+            all += usize::from(fits);
+            any += usize::from(eligible > 0);
+            above += usize::from(eligible > max);
+            commits.push(json!({"commit":sha,"eligible":eligible,"above_limit":eligible>max,"all_paths_fit":fits,"paths":paths}));
+        }
+        let paths = files
+            .into_iter()
+            .map(|(path, (reason, repairs))| (path, json!({"scope":reason,"repairs":repairs})))
+            .collect::<BTreeMap<_, _>>();
+        Ok(
+            json!({"base":inventory.base,"runtime":current,"max_files":max,
+             "proposals_only":inventory.guidance.proposals_only,"provider_calls":0,
+             "summary":{"commits":commits.len(),"any_eligible":any,"above_limit":above,"all_paths_fit":all,
+             "eligible_sources":scope.values().filter(|v|**v=="eligible").count()},
+             "paths":paths,"repairs":commits}),
+        )
+    }
+}

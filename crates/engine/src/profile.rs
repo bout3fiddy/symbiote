@@ -33,6 +33,7 @@ pub struct Choice {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
+    pub guidance: Option<crate::Guidance>,
     pub runtime: Option<Runtime>,
     setup: Option<Vec<Vec<String>>>,
     checks: Option<Vec<Vec<String>>>,
@@ -66,6 +67,9 @@ fn valid_arglist(args: &[String]) -> bool {
 
 impl Config {
     pub fn validate(&self) -> Result<()> {
+        if let Some(policy) = &self.guidance {
+            policy.validate()?;
+        }
         if let Some(setup) = &self.setup {
             ensure!(
                 setup.len() <= 6 && setup.iter().all(|a| valid_arglist(a)),

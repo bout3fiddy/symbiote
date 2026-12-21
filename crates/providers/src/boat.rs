@@ -53,6 +53,8 @@ impl Sandbox for Boat {
 struct ResultSet {
     checks: bool,
     probes: Vec<Probe>,
+    timings: Vec<symbiote_engine::Check>,
+    guards: Vec<Probe>,
 }
 
 fn results(output: Vec<u8>) -> Result<ResultSet> {
@@ -68,20 +70,33 @@ pub fn check(
     step: &Step,
     plan: &Plan,
     snapshot: &Snapshot,
+    meter: &mut symbiote_engine::Meter,
 ) -> Result<Reply> {
+    let mut paths = vec![plan.target.clone()];
     let probe = match step {
         Step::Baseline => None,
         Step::Prove(claim) => Some(&claim.probe),
         Step::Verify(candidate) => {
-            let patched = snapshot.patched(&candidate.edit).context("invalid edit")?;
-            fs::write(snapshot.path().join(&plan.target), patched)?;
+            let changes = snapshot
+                .patched(plan, &candidate.edit)
+                .context("invalid edit")?;
+            paths.clear();
+            for patched in changes {
+                fs::write(snapshot.path().join(&patched.path), patched.contents)?;
+                paths.push(patched.path);
+            }
             Some(&candidate.proof.claim.probe)
         }
         _ => bail!("unsupported sandbox action"),
     };
-    let bytes = fs::read(snapshot.path().join(&plan.target))?;
+    let mut expected = std::collections::BTreeMap::new();
+    for path in paths {
+        let bytes = fs::read(snapshot.path().join(&path))?;
+        expected.insert(path, format!("{:x}", Sha256::digest(bytes)));
+    }
     let config = json!({
-        "sha256":format!("{:x}",Sha256::digest(bytes)),
+        "expected":expected,
+        "guards":plan.guards.iter().map(|(_,c)|&c.probe).collect::<Vec<_>>(),
         "recipe":plan.recipe,
         "suite":!matches!(step,Step::Prove(_)), "replays":REPLAYS, "probe":probe,
         "probe_path":snapshot.probe_path, "target":plan.target,
@@ -96,9 +111,44 @@ pub fn check(
     let output = sandbox.run(snapshot.path())?;
     fs::remove_file(file)?;
     let verdict = results(output)?;
+    ensure!(
+        verdict.timings.len() <= 24
+            && verdict.timings.iter().all(|c| matches!(
+                c.phase.as_str(),
+                "setup" | "check" | "probe" | "guard"
+            ) && c.index < 8),
+        "invalid sandbox timing"
+    );
+    meter.checks = verdict.timings;
+    let run_guards = verdict.checks && !matches!(step, Step::Prove(_));
+    ensure!(
+        verdict.guards.len() == if run_guards { plan.guards.len() } else { 0 },
+        "incomplete guard replay"
+    );
+    let mut broken = None;
+    let mut valid = true;
+    for ((id, claim), probe) in plan.guards.iter().zip(verdict.guards) {
+        use symbiote_core::Observation;
+        let label = match probe.observe(plan.recipe.runtime) {
+            Observation::Pass => "pass",
+            Observation::Assertion(_) => {
+                broken.get_or_insert(claim);
+                "failed"
+            }
+            Observation::Other => {
+                valid = false;
+                "invalid"
+            }
+        };
+        meter.guards.insert(*id, label.to_owned());
+    }
+    let checks = verdict.checks && valid && broken.is_none();
     if matches!(step, Step::Baseline) {
         ensure!(verdict.probes.is_empty(), "unexpected probe");
-        return Ok(Reply::Baseline(verdict.checks));
+        if valid && let Some(claim) = broken {
+            return Ok(Reply::Recurrence(claim.clone()));
+        }
+        return Ok(Reply::Baseline(checks));
     }
     let probes = verdict
         .probes
@@ -111,9 +161,6 @@ pub fn check(
         ensure!(verdict.checks, "sandbox preparation failed");
         Ok(Reply::Prove(probes))
     } else {
-        Ok(Reply::Verify {
-            checks: verdict.checks,
-            probes,
-        })
+        Ok(Reply::Verify { checks, probes })
     }
 }

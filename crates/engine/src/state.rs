@@ -47,6 +47,8 @@ pub struct State {
     pub baseline: String,
     pub revision: String,
     pub cursor: usize,
+    #[serde(default)]
+    pub(crate) visited: std::collections::BTreeSet<usize>,
     pub active: Option<Intent>,
     pub recent: Vec<Record>,
 }
@@ -64,6 +66,15 @@ pub fn atomic(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
 impl Repo {
     pub fn lock(&self) -> Result<File> {
         fs::create_dir_all(&self.state_dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            ensure!(
+                !self.state_dir.symlink_metadata()?.is_symlink(),
+                "invalid state directory"
+            );
+            fs::set_permissions(&self.state_dir, fs::Permissions::from_mode(0o700))?;
+        }
         let file = File::options()
             .create(true)
             .truncate(false)
@@ -118,20 +129,44 @@ impl Repo {
             Some(_) => Outcome::Ready,
             None => Outcome::Interrupted,
         };
-        state.finish(self, ticket, outcome)
+        state.finish_inner(self, ticket, outcome, true)
     }
 
     pub fn land_run(&self, id: u64) -> Result<Record> {
         let _lock = self.lock()?;
         let mut state = self.state()?;
         state.idle()?;
-        let run = state
-            .recent
-            .iter()
-            .find(|r| r.ticket.id == id)
-            .context("unknown recent run")?;
-        ensure!(run.outcome == Outcome::Ready, "run is not ready");
-        let ticket = run.ticket.clone();
+        let inventory = self.discover(None)?;
+        ensure!(
+            !inventory.is_harness && !inventory.guidance.proposals_only,
+            "policy requires proposals only"
+        );
+        let ticket = if let Some(run) = self.trace(id)? {
+            ensure!(
+                run.outcome == Some(Outcome::Ready)
+                    && run.feedback != Some(symbiote_core::Feedback::FalsePositive),
+                "run is not ready"
+            );
+            ensure!(
+                run.changed.len() <= inventory.guidance.max_files
+                    && run.changed.iter().all(|p| inventory.guidance.permits(p))
+                    && inventory.guidance.permits(&run.run.target),
+                "repair outside current policy"
+            );
+            run.run
+        } else {
+            let record = state
+                .recent
+                .iter()
+                .find(|r| r.ticket.id == id)
+                .context("unknown run")?;
+            ensure!(
+                record.outcome == Outcome::Ready
+                    && inventory.guidance.permits(&record.ticket.target),
+                "run is not ready"
+            );
+            record.ticket.clone()
+        };
         let commit = &ticket.proposal.as_ref().context("missing proposal")?.commit;
         ensure!(
             self.base()? == ticket.base,
@@ -140,7 +175,9 @@ impl Repo {
         ensure!(self.clean()?, "checkout has local changes");
         ensure!(self.upstream_current()?, "remote branch changed");
         state.begin(self, &ticket, Action::Land)?;
-        self.land(&ticket.base, commit)?;
+        let result = self.land(&ticket.base, commit);
+        self.measured(&ticket, Default::default(), result.as_ref().map(|_| None))?;
+        result?;
         state.finish(self, ticket, Outcome::Landed)
     }
 }
@@ -148,6 +185,12 @@ impl Repo {
 impl State {
     fn validate(&self) -> Result<()> {
         ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
+        ensure!(
+            self.visited
+                .last()
+                .is_none_or(|i| *i < crate::project::FILES_MAX),
+            "invalid visit index"
+        );
         for ticket in self
             .recent
             .iter()
@@ -184,7 +227,8 @@ impl State {
             ticket: ticket.clone(),
             action,
         });
-        repo.save(self)
+        repo.save(self)?;
+        repo.dispatch(ticket, action)
     }
 
     pub(crate) fn finish(
@@ -193,6 +237,17 @@ impl State {
         ticket: Ticket,
         outcome: Outcome,
     ) -> Result<Record> {
+        self.finish_inner(repo, ticket, outcome, false)
+    }
+
+    fn finish_inner(
+        &mut self,
+        repo: &Repo,
+        ticket: Ticket,
+        outcome: Outcome,
+        reconciled: bool,
+    ) -> Result<Record> {
+        repo.complete(&ticket, outcome, reconciled)?;
         self.active = None;
         let record = Record { ticket, outcome };
         self.recent.retain(|r| r.ticket.id != record.ticket.id);

@@ -31,7 +31,7 @@ Setup, checks, and probes run only in fresh remote Boat sandboxes with network a
 
 ## Configuring .symbiote.json
 
-Commit an optional `.symbiote.json` at the repository root. Never put secrets in config. No other fields are supported beyond those below.
+Commit an optional `.symbiote.json` at the repository root. Never put secrets in config. See [Learning from repairs](learning.md) for the optional `guidance` object.
 
 For built-in profiles, `setup` and `checks` replace defaults as argv vectors without shell expansion. `setup` is optional with up to 6 commands. `checks` takes 1 to 8 commands.
 

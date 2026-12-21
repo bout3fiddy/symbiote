@@ -31,6 +31,64 @@ enum Cmd {
     Attach(Attach),
     #[command(about=help::STATUS)]
     Status(Project),
+    #[command(about=help::COVERAGE)]
+    Coverage {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long,help=help::RUNTIME)]
+        runtime: Option<Runtime>,
+    },
+    #[command(about=help::PREPARE)]
+    Prepare {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long,help=help::RUNTIME)]
+        runtime: Option<Runtime>,
+    },
+    #[command(about=help::INBOX)]
+    Inbox {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long,default_value_t=256,value_parser=clap::value_parser!(u64).range(1..=4096),help=help::LAST)]
+        last: u64,
+    },
+    #[command(about=help::REPORT)]
+    Report {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u64).range(1..=4096),help=help::LAST)]
+        last: u64,
+    },
+    #[command(about=help::INSPECT)]
+    Inspect {
+        #[command(flatten)]
+        run: Run,
+        #[arg(long,help=help::EVIDENCE)]
+        evidence: bool,
+    },
+    #[command(about=help::FEEDBACK)]
+    Feedback {
+        #[arg(value_parser=clap::value_parser!(u64).range(1..),help=help::ID)]
+        id: u64,
+        #[arg(value_parser=["useful","false-positive","regressed"])]
+        decision: String,
+        #[command(flatten)]
+        project: Project,
+    },
+    #[command(about=help::POLICY)]
+    Policy {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long,help=help::FILE)]
+        file: Option<PathBuf>,
+    },
+    #[command(about=help::LEARN)]
+    Learn {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long,help=help::FILE)]
+        file: PathBuf,
+    },
     #[command(about=help::LAND)]
     Land(Run),
     #[command(about=help::ACKNOWLEDGE)]
@@ -126,9 +184,10 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
     let snapshot = repo.snapshot(&plan)?;
     report(
         json!({
-            "runtime":runtime,"base":plan.base,"target":plan.target,"sources":plan.targets,
+            "checkout":repo.root,"runtime":runtime,"base":plan.base,"target":plan.target,"sources":plan.targets,
             "snapshot_bytes":plan.bytes,"neighbor":snapshot.neighbor.is_some(),
-            "verification":plan.recipe,"baseline_cached":state.baseline==plan.key(),
+            "proposals_only":plan.proposals_only,"advice":plan.advice,"companions":snapshot.companions.iter().map(|c|&c.path).collect::<Vec<_>>(),
+            "verification":plan.recipe,"guard_runs":plan.guards.iter().map(|g|g.0).collect::<Vec<_>>(),"baseline_cached":state.baseline==plan.key() && plan.guards.is_empty(),
             "provider_calls":0,"interrupted":state.active,
         }),
         json,
@@ -230,6 +289,61 @@ fn main() -> Result<()> {
         Cmd::Login => boat_login()?,
         Cmd::Attach(args) => attach(args, json)?,
         Cmd::Status(p) => status(&p.path, json)?,
+        Cmd::Coverage { project, runtime } => report(
+            connect(&project.path, Access::Existing)?
+                .repo
+                .coverage(runtime)?,
+            json,
+        ),
+        Cmd::Prepare { project, runtime } => {
+            let connection = connect(&project.path, Access::Attach)?;
+            let repo = &connection.repo;
+            let _guard = repo.lock()?;
+            repo.state()?.idle()?;
+            repo.refresh()?;
+            preview(repo, runtime, json)?;
+        }
+        Cmd::Inbox { project, last } => report(
+            connect(&project.path, Access::Existing)?.repo.inbox(last)?,
+            json,
+        ),
+        Cmd::Report { project, last } => report(
+            connect(&project.path, Access::Existing)?
+                .repo
+                .report(last)?,
+            json,
+        ),
+        Cmd::Inspect { run, evidence } => report(
+            connect(&run.project.path, Access::Existing)?
+                .repo
+                .inspect(run.id, evidence)?,
+            json,
+        ),
+        Cmd::Feedback {
+            project,
+            id,
+            decision,
+        } => {
+            let value = serde_json::from_value(json!(decision))?;
+            let trace = connect(&project.path, Access::Existing)?
+                .repo
+                .feedback(id, value)?;
+            report(json!({"id":id,"feedback":trace.feedback}), json)
+        }
+        Cmd::Policy { project, file } => report(
+            json!(
+                connect(&project.path, Access::Existing)?
+                    .repo
+                    .policy(file.as_deref())?
+            ),
+            json,
+        ),
+        Cmd::Learn { project, file } => report(
+            connect(&project.path, Access::Existing)?
+                .repo
+                .learn(&file)?,
+            json,
+        ),
         Cmd::Land(run) => report(
             json!(
                 connect(&run.project.path, Access::Existing)?

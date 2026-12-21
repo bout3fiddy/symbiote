@@ -1,6 +1,8 @@
 use crate::git::{Base, Repo};
+use crate::learning::{Advice, Guidance};
 use crate::profile::{Choice, Config, Recipe, Runtime};
 use anyhow::{Context, Result, ensure};
+use serde::Serialize;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{BufRead, Read};
@@ -9,7 +11,7 @@ use symbiote_core::Edit;
 use tempfile::{TempDir, tempdir};
 
 const TREE_BYTES_MAX: usize = 8 * 1024 * 1024;
-const FILES_MAX: usize = 25_000;
+pub(crate) const FILES_MAX: usize = 25_000;
 const SNAPSHOT_BYTES_MAX: usize = 128 * 1024 * 1024;
 const SOURCE_BYTES_MAX: usize = 48 * 1024;
 const EDIT_BYTES_MAX: usize = 8192;
@@ -24,18 +26,44 @@ struct File {
     mode: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct Source {
+    pub path: String,
+    pub mode: String,
+}
+
 pub struct Plan {
+    pub(crate) blocked: std::collections::BTreeMap<String, u64>,
+    pub advice: Advice,
+    pub proposals_only: bool,
+    pub guards: Vec<(u64, symbiote_core::Claim)>,
+    pub companions: Vec<Source>,
     pub base: Base,
     pub target: String,
     pub targets: usize,
     pub cursor: usize,
+    pub(crate) visit: usize,
+    pub(crate) reset_visits: bool,
     pub recipe: Recipe,
     pub bytes: usize,
     pub mode: String,
     files: Vec<File>,
 }
 
+#[derive(Serialize)]
+pub struct Companion {
+    pub slot: usize,
+    pub path: String,
+    pub source: String,
+}
+pub struct Patch {
+    pub path: String,
+    pub mode: String,
+    pub contents: String,
+}
+
 pub struct Snapshot {
+    pub companions: Vec<Companion>,
     dir: TempDir,
     pub source: String,
     pub neighbor: Option<String>,
@@ -48,20 +76,45 @@ impl Snapshot {
         self.dir.path()
     }
 
-    pub fn patched(&self, edit: &Edit) -> Option<String> {
-        if edit.before.trim().is_empty()
-            || edit.before == edit.after
-            || edit.before.len().max(edit.after.len()) > EDIT_BYTES_MAX
-            || edit.after.contains('\0')
-        {
+    pub fn patched(&self, plan: &Plan, edit: &Edit) -> Option<Vec<Patch>> {
+        fn replace(source: &str, before: &str, after: &str) -> Option<String> {
+            if before.trim().is_empty()
+                || before == after
+                || before.len().max(after.len()) > EDIT_BYTES_MAX
+                || after.contains('\0')
+                || source.find(before)? != source.rfind(before)?
+            {
+                return None;
+            }
+            let out = source.replacen(before, after, 1);
+            (!out.trim().is_empty() && out.len() <= SOURCE_BYTES_MAX).then_some(out)
+        }
+        if edit.companions.len() > self.companions.len() {
             return None;
         }
-        let (start, _) = self.source.match_indices(&edit.before).next()?;
-        if self.source.rfind(&edit.before)? != start {
-            return None;
+        let mut files = vec![Patch {
+            path: plan.target.clone(),
+            mode: plan.mode.clone(),
+            contents: replace(&self.source, &edit.before, &edit.after)?,
+        }];
+        let mut seen = BTreeSet::new();
+        for change in &edit.companions {
+            if !seen.insert(change.slot) {
+                return None;
+            }
+            let i = change.slot.checked_sub(1)?;
+            let companion = self.companions.get(i)?;
+            let original = plan.companions.get(i)?;
+            if companion.path != original.path {
+                return None;
+            }
+            files.push(Patch {
+                path: original.path.clone(),
+                mode: original.mode.clone(),
+                contents: replace(&companion.source, &change.before, &change.after)?,
+            });
         }
-        let patched = self.source.replacen(&edit.before, &edit.after, 1);
-        (!patched.trim().is_empty()).then_some(patched)
+        Some(files)
     }
 }
 
@@ -150,6 +203,8 @@ fn source(file: &File) -> bool {
 }
 
 pub struct Inventory {
+    pub(crate) guidance: Guidance,
+    pub(crate) is_harness: bool,
     pub base: Base,
     pub choices: Vec<Choice>,
     pub bytes: usize,
@@ -193,6 +248,10 @@ impl Repo {
                 MANIFEST_BYTES_MAX,
             )
         };
+        let is_harness = has("crates/engine/Cargo.toml")
+            && has("crates/providers/Cargo.toml")
+            && has("Cargo.toml")
+            && String::from_utf8_lossy(&manifest("Cargo.toml")?).contains("symbiote-engine");
         let config: Config = if has(".symbiote.json") {
             serde_json::from_slice(&manifest(".symbiote.json")?)
                 .context("invalid .symbiote.json")?
@@ -209,13 +268,22 @@ impl Repo {
         } else {
             serde_json::Value::Null
         };
-        let choices = choices(&files, &config, &package, selected.or(config.runtime))?;
+        let guidance = self.guidance(config.guidance.as_ref())?;
+        let choices = choices(
+            &files,
+            &config,
+            &package,
+            selected.or(config.runtime),
+            &guidance,
+        )?;
         Ok(Inventory {
+            is_harness,
             base,
             choices,
             bytes,
             files,
             config,
+            guidance,
             package,
         })
     }
@@ -236,12 +304,13 @@ impl Repo {
             bytes,
             files,
             config,
+            guidance,
             package,
             ..
         } = inventory;
         let mut targets: Vec<_> = files
             .iter()
-            .filter(|f| source(f) && config.accepts(runtime, &f.path))
+            .filter(|f| source(f) && config.accepts(runtime, &f.path) && guidance.permits(&f.path))
             .collect();
         ensure!(!targets.is_empty(), "no eligible sources at HEAD");
         let recent = self.git(&[
@@ -254,20 +323,79 @@ impl Repo {
             &base.head,
         ])?;
         let changed: BTreeSet<_> = recent.split('\0').collect();
-        targets.sort_by_key(|file| {
+        let history = self.history(&guidance)?;
+        let advice_for = |p: &str| {
+            guidance.explain(
+                p,
+                history.signals.get(p).cloned().unwrap_or_default(),
+                changed.contains(p),
+            )
+        };
+        let index: std::collections::BTreeMap<_, _> = files
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (&f.path, i))
+            .collect();
+        let state = self.state()?;
+        let current = format!("{}:{runtime:?}", base.head);
+        let reset_visits = state.revision != current
+            || targets
+                .iter()
+                .all(|f| state.visited.contains(&index[&f.path]));
+        targets.sort_by_cached_key(|file| {
+            let advice = advice_for(&file.path);
             (
-                !changed.contains(file.path.as_str()),
+                guidance.learning && !reset_visits && state.visited.contains(&index[&file.path]),
+                std::cmp::Reverse(advice.priority),
                 !file.path.starts_with("src/"),
             )
         });
-        let cursor = if format!("{}:{runtime:?}", base.head) == previous {
+        let cursor = if !guidance.learning && current == previous {
             position % targets.len()
         } else {
             0
         };
+        let primary = &targets[cursor].path;
+        let advice = advice_for(primary);
+        let mut related = std::collections::BTreeMap::<&str, usize>::new();
+        for group in history.groups.iter().filter(|g| g.contains(primary)) {
+            for p in group {
+                *related.entry(p).or_default() += 1;
+            }
+        }
+        let mut peers = Vec::new();
+        if guidance.max_files > 1 {
+            for file in &targets {
+                if file.path == *primary {
+                    continue;
+                }
+                let explicit = guidance.related(primary, &file.path);
+                let count = related.get(file.path.as_str()).copied().unwrap_or_default();
+                if explicit || count > 0 {
+                    peers.push((!explicit, std::cmp::Reverse(count), *file));
+                }
+            }
+        }
+        peers.sort_by_key(|(auto, count, _)| (*auto, *count));
+        let companions = peers
+            .into_iter()
+            .take(guidance.max_files - 1)
+            .map(|(_, _, f)| Source {
+                path: f.path.clone(),
+                mode: f.mode.clone(),
+            })
+            .collect();
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         let recipe = config.recipe(runtime, &targets[cursor].path, &package, &paths)?;
+        let guards = self.guards(&history, primary, runtime, &base)?;
         Ok(Plan {
+            visit: index[primary],
+            reset_visits,
+            blocked: history.blocked,
+            proposals_only: guidance.proposals_only,
+            guards,
+            advice,
+            companions,
             base,
             cursor,
             bytes,
@@ -352,7 +480,22 @@ impl Repo {
                 (k.trim() == "name").then(|| v.trim().trim_matches('"').replace('-', "_"))
             })
         });
+        let companions = plan
+            .companions
+            .iter()
+            .enumerate()
+            .map(|(i, f)| -> Result<Companion> {
+                let source = fs::read_to_string(dir.path().join(&f.path))?;
+                ensure!(!source.contains('\0'), "binary companion");
+                Ok(Companion {
+                    slot: i + 1,
+                    path: f.path.clone(),
+                    source,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         Ok(Snapshot {
+            companions,
             package,
             dir,
             source,
@@ -367,6 +510,7 @@ fn choices(
     config: &Config,
     package: &serde_json::Value,
     selected: Option<Runtime>,
+    guidance: &Guidance,
 ) -> Result<Vec<Choice>> {
     use Runtime::*;
     let has = |name: &str| files.iter().any(|f| f.path == name);
@@ -429,7 +573,7 @@ fn choices(
         }
         let sources = files
             .iter()
-            .filter(|f| source(f) && config.accepts(runtime, &f.path))
+            .filter(|f| source(f) && config.accepts(runtime, &f.path) && guidance.permits(&f.path))
             .count();
         if sources > 0 {
             found.push(Choice {
@@ -450,6 +594,26 @@ fn choices(
 }
 
 impl Inventory {
+    pub(crate) fn path_scope(
+        &self,
+        runtime: Runtime,
+    ) -> std::collections::BTreeMap<&str, &'static str> {
+        self.files
+            .iter()
+            .map(|f| {
+                let reason = if !self.guidance.permits(&f.path) {
+                    "excluded"
+                } else if !source(f) {
+                    "not_source"
+                } else if !self.config.accepts(runtime, &f.path) {
+                    "runtime"
+                } else {
+                    "eligible"
+                };
+                (f.path.as_str(), reason)
+            })
+            .collect()
+    }
     pub fn selection(&self, state: &crate::State) -> Option<Runtime> {
         self.choices
             .iter()

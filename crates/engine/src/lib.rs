@@ -1,4 +1,9 @@
 mod git;
+mod journal;
+mod learning;
+mod report;
+pub use journal::{Check, Meter, Trace};
+pub use learning::Guidance;
 mod remote;
 pub use remote::{Access, Connection, connect};
 pub mod process;
@@ -21,10 +26,16 @@ use symbiote_core::{
 };
 
 pub trait Workers {
-    fn choose(&mut self, _: &[Choice]) -> Result<Runtime> {
+    fn choose(&mut self, _: &[Choice], _: &mut Meter) -> Result<Runtime> {
         anyhow::bail!("pick a runtime with --runtime")
     }
-    fn execute(&mut self, step: &Step, plan: &Plan, snapshot: &Snapshot) -> Result<Reply>;
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        meter: &mut Meter,
+    ) -> Result<Reply>;
 }
 
 pub struct Options<'a> {
@@ -52,9 +63,14 @@ struct Answer {
     decision: Decision,
 }
 
-fn consult(root: &Path, exe: &Path, ticket: &Ticket, candidate: &Candidate) -> Result<Decision> {
-    let payload =
-        serde_json::json!({"version":1,"event":"proposal","run":ticket,"candidate":candidate});
+fn consult(
+    root: &Path,
+    exe: &Path,
+    ticket: &Ticket,
+    candidate: &Candidate,
+    plan: &Plan,
+) -> Result<Decision> {
+    let payload = serde_json::json!({"version":1,"event":"proposal","run":ticket,"candidate":candidate,"companions":plan.companions.iter().map(|f|&f.path).collect::<Vec<_>>(),"guidance":plan.advice});
     let bytes = process::run(
         Command::new(exe)
             .current_dir(root)
@@ -95,6 +111,14 @@ impl Controller<'_> {
         }
         self.repo.refresh()?;
         let inventory = self.repo.discover(self.options.runtime)?;
+        ensure!(
+            !inventory.is_harness,
+            "self-repair of the harness is disabled"
+        );
+        ensure!(
+            !(self.options.auto_land && inventory.guidance.proposals_only),
+            "policy requires proposals only"
+        );
         state.sequence = state.sequence.checked_add(1).context("run id exhausted")?;
         let id = state.sequence;
         let mut ticket = Ticket {
@@ -107,16 +131,37 @@ impl Controller<'_> {
             rt
         } else {
             self.intent(&mut state, &ticket, Action::Discover)?;
-            workers.choose(&inventory.choices)?
+            let mut meter = Meter::default();
+            let result = workers.choose(&inventory.choices, &mut meter);
+            self.repo
+                .measured(&ticket, meter, result.as_ref().map(|_| None))?;
+            result?
         };
         let plan = self
             .repo
             .plan(inventory, runtime, &state.revision, state.cursor)?;
         let snapshot = self.repo.snapshot(&plan)?;
+        if plan.reset_visits {
+            state.visited.clear();
+        }
+        state.visited.insert(plan.visit);
         state.revision = plan.key();
         state.cursor = (plan.cursor + 1) % plan.targets;
         ticket.target.clone_from(&plan.target);
-        let mut step = if state.baseline == plan.key() {
+        state.active = Some(state::Intent {
+            ticket: ticket.clone(),
+            action: Action::Plan,
+        });
+        self.repo.save(&state)?;
+        self.repo.update_trace(&ticket, |trace| {
+            trace.planned(
+                &ticket,
+                &plan,
+                state.baseline == plan.key() && plan.guards.is_empty(),
+            );
+            Ok(())
+        })?;
+        let mut step = if state.baseline == plan.key() && plan.guards.is_empty() {
             Step::Hunt
         } else {
             Step::Baseline
@@ -140,7 +185,19 @@ impl Controller<'_> {
             if let Step::Publish(candidate) = step {
                 break self.publish(&mut state, &mut ticket, &plan, &snapshot, &candidate)?;
             }
-            let reply = workers.execute(&step, &plan, &snapshot).with_context(|| {
+            let mut meter = Meter::default();
+            let mut result = workers.execute(&step, &plan, &snapshot, &mut meter);
+            if let Ok(Reply::Hunt(Some(claim))) = &result
+                && let Some(other) = plan
+                    .blocked
+                    .get(&journal::fingerprint(&plan.target, &claim.probe))
+            {
+                meter.reason = Some(format!("same_as_{other}"));
+                result = Ok(Reply::KnownFinding);
+            }
+            self.repo
+                .measured(&ticket, meter, result.as_ref().map(Some))?;
+            let reply = result.with_context(|| {
                 format!("run {id} interrupted during {action:?}. Inspect symbiote status before restarting")
             })?;
             if matches!(reply, Reply::Baseline(true)) {
@@ -149,6 +206,21 @@ impl Controller<'_> {
             step = step
                 .advance(reply)
                 .map_err(|_| anyhow::anyhow!("reply belongs to another stage"))?;
+            let evidence = match &step {
+                Step::Prove(claim) => Some(serde_json::json!({"run":ticket,"claim":claim})),
+                Step::Judge(proof) => Some(serde_json::json!({"run":ticket,"proof":proof})),
+                Step::Verify(candidate) => {
+                    Some(serde_json::json!({"run":ticket,"candidate":candidate}))
+                }
+                _ => None,
+            };
+            if let Some(value) = evidence {
+                state::atomic(
+                    &self.repo.state_dir,
+                    &format!("proof-{id}.json"),
+                    &serde_json::to_vec_pretty(&value)?,
+                )?;
+            }
         };
         let record = state.finish(self.repo, ticket, outcome)?;
         (self.emit)(Event::Finished {
@@ -174,22 +246,13 @@ impl Controller<'_> {
         snapshot: &Snapshot,
         candidate: &Candidate,
     ) -> Result<Outcome> {
-        let source = snapshot
-            .patched(&candidate.edit)
+        let changes = snapshot
+            .patched(plan, &candidate.edit)
             .context("edit no longer matches")?;
-        let evidence = serde_json::json!({"run":ticket,"candidate":candidate});
-        state::atomic(
-            &self.repo.state_dir,
-            &format!("proof-{}.json", ticket.id),
-            &serde_json::to_vec_pretty(&evidence)?,
-        )?;
-        let (branch, commit) = self.repo.publish(
-            &plan.base,
-            &plan.target,
-            &plan.mode,
-            source.into_bytes(),
-            ticket.id,
-        )?;
+        let result = self.repo.publish(&plan.base, changes, ticket.id);
+        self.repo
+            .measured(ticket, Meter::default(), result.as_ref().map(|_| None))?;
+        let (branch, commit) = result?;
         ticket.proposal = Some(Proposal {
             title: candidate.proof.claim.title.clone(),
             branch,
@@ -200,7 +263,17 @@ impl Controller<'_> {
         }
         let answer = if let Some(exe) = self.options.agent {
             self.intent(state, ticket, Action::Consult)?;
-            Some(consult(&self.repo.root, exe, ticket, candidate)?)
+            let answer = consult(&self.repo.root, exe, ticket, candidate, plan);
+            let meter = Meter {
+                reason: answer
+                    .as_ref()
+                    .ok()
+                    .map(|d| format!("{d:?}").to_lowercase()),
+                ..Default::default()
+            };
+            self.repo
+                .measured(ticket, meter, answer.as_ref().map(|_| None))?;
+            Some(answer?)
         } else {
             None
         };
@@ -212,7 +285,10 @@ impl Controller<'_> {
             Disposition::Stale => Outcome::Stale,
             Disposition::FastForward => {
                 self.intent(state, ticket, Action::Land)?;
-                self.repo.land(&plan.base, &commit)?;
+                let result = self.repo.land(&plan.base, &commit);
+                self.repo
+                    .measured(ticket, Meter::default(), result.as_ref().map(|_| None))?;
+                result?;
                 Outcome::Landed
             }
         })

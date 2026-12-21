@@ -3,7 +3,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 use symbiote_core::{Claim, Edit, Reply, Step};
-use symbiote_engine::{Choice, Plan, Runtime, Snapshot};
+use symbiote_engine::{Choice, Meter, Plan, Runtime, Snapshot};
 
 const CHAT_URL: &str = "https://api.inference.boundless.network/v1/chat/completions";
 const HUNTER: &str = "deepseek/deepseek-v4.1-flash-1214";
@@ -78,6 +78,20 @@ impl Model for Boundless {
 #[serde(deny_unknown_fields)]
 struct Vote {
     approve: bool,
+    reason: Option<String>,
+}
+
+fn usage(meter: &mut Meter, reply: &Value) {
+    let count = |key: &str| {
+        reply["usage"][key]
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+    };
+    meter.input_tokens = count("prompt_tokens");
+    meter.output_tokens = count("completion_tokens");
+    meter.reported_usd = reply["usage"]["cost_usd"]
+        .as_f64()
+        .filter(|v| (0.0..=1e6).contains(v));
 }
 
 fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
@@ -121,7 +135,13 @@ fn content(value: &Value) -> Result<Value> {
     serde_json::from_str(text).map_err(|_| anyhow::anyhow!("expected JSON from model"))
 }
 
-pub fn ask(model: &mut impl Model, step: &Step, plan: &Plan, snapshot: &Snapshot) -> Result<Reply> {
+pub fn ask(
+    model: &mut impl Model,
+    step: &Step,
+    plan: &Plan,
+    snapshot: &Snapshot,
+    meter: &mut Meter,
+) -> Result<Reply> {
     let (id, system, evidence) = match step {
         Step::Hunt => (HUNTER, include_str!("../prompts/hunt.txt"), Value::Null),
         Step::Judge(proof) => (JUDGE, include_str!("../prompts/judge.txt"), json!(proof)),
@@ -138,17 +158,34 @@ pub fn ask(model: &mut impl Model, step: &Step, plan: &Plan, snapshot: &Snapshot
         format_for(plan.recipe.runtime)
     );
     let user = json!({"path":plan.target,"probe_path":snapshot.probe_path,"source":snapshot.source,
+        "guidance":plan.advice,"companions":snapshot.companions,
         "runtime":plan.recipe.runtime,"package":snapshot.package,
         "project_probe_format":plan.recipe.probe_format,"neighbor":snapshot.neighbor,"evidence":evidence});
+    meter.model = Some(id.into());
     let reply = model.complete(json!({
         "model":id,"max_tokens":REPLY_TOKENS_MAX, "stream":false,
         "messages":[{"role":"system","content":system},{"role":"user","content":user.to_string()}]
     }))?;
+    usage(meter, &reply);
     let data = content(&reply)?;
-    let vote = || -> Result<bool> {
-        Ok(serde_json::from_value::<Vote>(data.clone())
-            .map_err(|_| anyhow::anyhow!("invalid vote"))?
-            .approve)
+    let mut vote = || -> Result<bool> {
+        let v = serde_json::from_value::<Vote>(data.clone())
+            .map_err(|_| anyhow::anyhow!("invalid vote"))?;
+        if let Some(reason) = v.reason {
+            ensure!(
+                if v.approve {
+                    reason == "supported"
+                } else {
+                    matches!(
+                        reason.as_str(),
+                        "ambiguous" | "wrong_behavior" | "overfit" | "regression" | "incomplete"
+                    )
+                },
+                "invalid vote reason"
+            );
+            meter.reason = Some(reason);
+        }
+        Ok(v.approve)
     };
     match step {
         Step::Hunt => Ok(Reply::Hunt(finding(plan.recipe.runtime, data)?)),
@@ -157,7 +194,7 @@ pub fn ask(model: &mut impl Model, step: &Step, plan: &Plan, snapshot: &Snapshot
         Step::Repair(_) => {
             let edit = serde_json::from_value::<Edit>(data)
                 .ok()
-                .filter(|e| snapshot.patched(e).is_some());
+                .filter(|e| snapshot.patched(plan, e).is_some());
             Ok(Reply::Repair(edit))
         }
         _ => bail!("invalid response stage"),
@@ -170,12 +207,14 @@ struct Selection {
     runtime: Runtime,
 }
 
-pub fn choose(model: &mut impl Model, options: &[Choice]) -> Result<Runtime> {
+pub fn choose(model: &mut impl Model, options: &[Choice], meter: &mut Meter) -> Result<Runtime> {
+    meter.model = Some(HUNTER.into());
     let reply = model.complete(json!({
         "model":HUNTER,"max_tokens":2048,"stream":false,
         "messages":[{"role":"system","content":include_str!("../prompts/discover.txt")},
         {"role":"user","content":serde_json::to_string(options)?}]
     }))?;
+    usage(meter, &reply);
     let parsed: Selection = serde_json::from_value(content(&reply)?)
         .map_err(|_| anyhow::anyhow!("invalid runtime reply"))?;
     ensure!(

@@ -1,6 +1,6 @@
 # Symbiote
 
-Symbiote is a standalone Rust CLI that watches a local Git working tree or remote Git URL, hunts for a defect in one committed source file per round, and verifies a single-file fix in an isolated sandbox. Verified repairs land on `symbiote/<id>-<short-commit>`, leaving the worktree untouched by default. It runs in the foreground, never pushes, and installs no background service.
+Symbiote is a private Rust CLI that watches a local Git checkout or Git URL in the foreground and proposes focused repairs on a local branch without pushing or editing its own code. Each round targets one source file plus up to 2 related eligible files, applying one exact replacement per edited file with no redesign, while keeping policy, run traces, private probes, and failure evidence locally under Git's private symbiote directory.
 
 It discovers Bun, Node.js (JavaScript and TypeScript), Python, Rust, Go, and Zig automatically, and supports committed `.symbiote.json` for custom projects. See [verification profiles](docs/profiles.md).
 
@@ -35,9 +35,15 @@ symbiote simulate --fixture --runtime go
 
 Default fixture mode uses Python 3 and Git in a disposable folder. Passing `--runtime` adds that profile's local compiler or runtime plus Python 3 and Git, separate from routine live run requirements.
 
+## Private repair history
+
+Symbiote stores repair history under Git's private symbiote directory, typically `.git/symbiote`, with no external issue tracker. It keeps the latest 50 runs in `state.json`, per-run traces in `runs/<id>.json`, and `proof-<id>.json` when evidence is present. Keep this data private because evidence includes code and failure details. Run outcomes, feedback, and imported fix commits guide priorities, related file choices, and up to 3 private probes per eligible landed file. Review runs with `symbiote inbox .`, `symbiote report . --last 100 --json`, and `symbiote inspect 7 . --evidence`.
+
+[Learning from repairs](docs/learning.md)
+
 ## Live runs
 
-Live rounds upload a full tracked snapshot to fresh Boat sandboxes and send the target file, an optional matching test, and evidence to Boundless. Both services can incur charges. Use only trusted code approved for sharing.
+Symbiote uploads the full tracked committed snapshot to Boat, and path excludes do not redact that snapshot. Boundless receives the target file, an optional test file, up to 2 related source files, relevant rule text, outcome counts, and evidence. Both services can incur charges. Use only trusted code approved for sharing.
 
 Install the `boat` CLI from [Boat](https://boat.dev/) and set `BOUNDLESS_API_KEY` from [Boundless](https://inference.boundless.network/). Run `symbiote login` interactively to check the key and invoke `boat login`, or skip it if already authenticated.
 
@@ -53,9 +59,9 @@ The watcher waits 15 minutes after each round, caps starts at 6 per UTC day per 
 
 ## Round lifecycle
 
-At each `HEAD`, Symbiote checks the baseline (cached by `HEAD` and runtime), scans one file up to 48 KiB, and reproduces a native probe failure 3 times on original code. When runtimes are ambiguous, a live round may ask Boundless to choose among detected runtimes using manifest names and file counts, never shell commands.
+Symbiote prioritizes files unvisited at the current revision first, guided by recent changes, Git repair history, feedback, and outcomes. Each selection takes one main file up to 48 KiB and at most two companion files up to 48 KiB each. Passing baseline checks are cached by HEAD and runtime, except when replaying past repairs for the current target. Symbiote reproduces a native probe failure 3 times on original code. When runtimes are ambiguous, a live round may ask Boundless to choose among detected runtimes using manifest names and file counts, never shell commands.
 
-An independent model judges the original defect. Symbiote applies one exact replacement, runs checks in Boat, passes the probe 3 times on the patch, and reviews it with a different model than the author.
+An independent model judges the original defect. Symbiote applies one exact replacement per edited file, runs checks in Boat, passes the probe 3 times on the patch, and reviews it with a different model than the author.
 
 Pass `--agent` to delegate landing, or `--auto-land` to fast-forward a clean original branch at the base commit (with `--agent`, the agent must also reply `land`). Local proposals and auto-land never push, even when attached to a URL.
 
