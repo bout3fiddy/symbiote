@@ -13,7 +13,7 @@ const PATHS_MAX: usize = 64;
 const PATH_BYTES_MAX: usize = 512;
 const ANCESTORS_MAX: usize = 100_000;
 const TRAINING_RUNS: u64 = 256;
-const FILES_PER_REPAIR: usize = 3;
+pub(crate) const FILES_PER_REPAIR: usize = PATHS_MAX;
 const RULE_BYTES_MAX: usize = 320;
 const RULES_MAX: usize = 64;
 
@@ -30,6 +30,9 @@ pub struct Guidance {
     pub learning: bool,
     pub proposals_only: bool,
     pub max_files: usize,
+    pub retain_regression: bool,
+    pub include: Vec<String>,
+    pub references: Vec<String>,
     pub exclude: Vec<String>,
     pub rules: Vec<Rule>,
     pub groups: Vec<Vec<String>>,
@@ -41,6 +44,9 @@ impl Default for Guidance {
             learning: true,
             proposals_only: false,
             max_files: 1,
+            retain_regression: false,
+            include: vec![],
+            references: vec![],
             exclude: vec![],
             rules: vec![],
             groups: vec![],
@@ -72,8 +78,14 @@ impl Guidance {
     pub fn validate(&self) -> Result<()> {
         ensure!(
             (1..=FILES_PER_REPAIR).contains(&self.max_files),
-            "max_files must be 1 to 3"
+            "max_files outside the repair history format"
         );
+        for group in [&self.include, &self.references] {
+            ensure!(
+                group.len() <= crate::project::FILES_MAX && group.iter().all(|p| valid(p)),
+                "invalid scope"
+            );
+        }
         ensure!(
             self.exclude.len() <= RULES_MAX && self.exclude.iter().all(|p| valid(p)),
             "invalid exclusions"
@@ -99,6 +111,13 @@ impl Guidance {
         Ok(())
     }
 
+    pub(crate) fn selected(&self, path: &str) -> bool {
+        self.permits(path)
+            && (self.include.is_empty() || self.include.iter().any(|e| matches(path, e)))
+    }
+    pub(crate) fn readable(&self, path: &str) -> bool {
+        self.selected(path) || self.references.iter().any(|e| matches(path, e))
+    }
     pub(crate) fn permits(&self, path: &str) -> bool {
         !self.exclude.iter().any(|e| matches(path, e))
     }
@@ -381,7 +400,7 @@ impl Repo {
             let claim: symbiote_core::Claim =
                 serde_json::from_value(info["evidence"]["candidate"]["proof"]["claim"].clone())?;
             ensure!(
-                claim.probe.len() <= 4096
+                claim.probe.len() <= crate::PROBE_BYTES_MAX
                     && *key == crate::journal::fingerprint(target, &claim.probe),
                 "changed regression evidence"
             );

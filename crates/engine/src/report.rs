@@ -18,6 +18,7 @@ struct StageReport {
     duration_ms: u64,
     outcomes: Counts,
     reasons: Counts,
+    models: BTreeMap<String, Counts>,
 }
 
 #[derive(Default, Serialize)]
@@ -51,6 +52,12 @@ fn name(item: impl Serialize) -> String {
 impl Repo {
     pub fn report(&self, last: u64) -> Result<Value> {
         let runs = self.traces(last)?;
+        let now = crate::now_ms()?;
+        let mut today = Period::default();
+        let mut week = Period::default();
+        let mut recent = Period::default();
+        let mut previous = Period::default();
+        let mut locations = Counts::new();
         let mut outcomes = Counts::new();
         let mut stages = BTreeMap::<String, StageReport>::new();
         let mut models = BTreeMap::<String, Usage>::new();
@@ -73,6 +80,19 @@ impl Repo {
         let mut failures = 0;
         for t in runs.iter().rev() {
             let id = t.run.id;
+            let age = now.saturating_sub(t.started_ms);
+            if t.started_ms / DAY == now / DAY {
+                today.add(t)
+            }
+            if age < 7 * DAY {
+                week.add(t)
+            }
+            if age < DAY {
+                recent.add(t)
+            } else if age < 4 * DAY {
+                previous.add(t)
+            }
+
             let file = files.entry(t.run.target.clone()).or_default();
             file.last_run = id;
             file.rounds += 1;
@@ -153,22 +173,38 @@ impl Repo {
                         );
                     }
                 }
-                if let Some(model) = &m.model {
-                    let cost = models.entry(model.clone()).or_default();
-                    cost.calls += 1;
-                    if let (Some(input), Some(output)) = (m.input_tokens, m.output_tokens) {
-                        cost.metered_calls += 1;
-                        cost.input_tokens += u64::from(input);
-                        cost.cached_tokens += u64::from(m.cached_tokens.unwrap_or_default());
-                        cost.output_tokens += u64::from(output);
-                    }
-                    if let Some(nano) = m.estimated_nano_usd {
-                        cost.estimated_calls += 1;
-                        *cost.estimated_usd.get_or_insert(0.0) += nano as f64 / 1e9;
-                    }
-                    if let Some(usd) = m.reported_usd {
-                        cost.priced_calls += 1;
-                        *cost.known_usd.get_or_insert(0.0) += usd;
+                let calls = if m.calls.is_empty() {
+                    std::slice::from_ref(m)
+                } else {
+                    m.calls.as_slice()
+                };
+                for m in calls {
+                    if let Some(model) = &m.model {
+                        let performance = part.models.entry(model.clone()).or_default();
+                        add(performance, "calls");
+                        add(performance, m.reason.as_deref().unwrap_or(&step.result));
+                        if let Some(reason) = &m.finish_reason {
+                            add(performance, &format!("finish_{reason}"));
+                        }
+                        if let Some(nano) = m.estimated_nano_usd {
+                            *performance.entry("estimated_nano_usd".into()).or_default() += nano;
+                        }
+                        let cost = models.entry(model.clone()).or_default();
+                        cost.calls += 1;
+                        if let (Some(input), Some(output)) = (m.input_tokens, m.output_tokens) {
+                            cost.metered_calls += 1;
+                            cost.input_tokens += u64::from(input);
+                            cost.cached_tokens += u64::from(m.cached_tokens.unwrap_or_default());
+                            cost.output_tokens += u64::from(output);
+                        }
+                        if let Some(nano) = m.estimated_nano_usd {
+                            cost.estimated_calls += 1;
+                            *cost.estimated_usd.get_or_insert(0.0) += nano as f64 / 1e9;
+                        }
+                        if let Some(usd) = m.reported_usd {
+                            cost.priced_calls += 1;
+                            *cost.known_usd.get_or_insert(0.0) += usd;
+                        }
                     }
                 }
             }
@@ -180,7 +216,57 @@ impl Repo {
                 .copied()
         };
         let state = self.state()?;
+        let mut attention = std::collections::BTreeSet::new();
+        let failed = runs
+            .iter()
+            .filter(|r| r.outcome.is_some())
+            .take(10)
+            .filter(|r| {
+                matches!(
+                    r.outcome,
+                    Some(Outcome::Interrupted | Outcome::BaselineFailed)
+                )
+            })
+            .count();
+        if failed >= 5 {
+            attention.insert("five_worker_failures");
+        }
+        if recent.estimated_nano_usd >= 10_000_000_000
+            && previous.confirmed >= 10
+            && recent.estimated_nano_usd as u128 * previous.confirmed as u128
+                >= 2 * previous.estimated_nano_usd as u128 * recent.confirmed.max(1) as u128
+        {
+            attention.insert("cost_per_confirmation_doubled");
+        }
+        if state.suspended.is_some() {
+            attention.insert("delivery_paused");
+        }
+        if !self.running()?
+            && (!state.jobs.is_empty() || state.active.is_some() || self.automatic()?)
+        {
+            attention.insert("worker_stopped");
+        }
+        for r in runs
+            .iter()
+            .filter(|r| r.outcome == Some(Outcome::Landed))
+            .take(50)
+        {
+            add(&mut locations, &r.run.target);
+        }
+        let seeds: Value = std::fs::read(self.state_dir.join("simulation.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if seeds["failure"].is_object() {
+            attention.insert("simulator_failure");
+        }
+        if seeds["escapes"].as_u64().unwrap_or_default() > 0 {
+            attention.insert("simulator_gap");
+        }
         Ok(json!({
+            "partial_history":state.sequence>last && runs.last().is_some_and(|t|now.saturating_sub(t.started_ms)<7*DAY),
+            "today_utc":today,"last_7_days":week,"attention":attention,"simulation":seeds,
+        "jobs":state.jobs,"delivery":state.delivery,"queue":state.queue,"targets_last_50_landings":locations,
             "imported":self.seed_overview()?, "window":{"requested":last,"traced":runs.len(),"untraced":state.sequence.min(last).saturating_sub(runs.len() as u64),
                 "first_ms":runs.last().map(|t|t.started_ms),"latest_ms":runs.first().map(|t|t.started_ms)},
             "active":state.active,"pending":pending,"ready":ready,"outcomes":outcomes,"feedback":feedback,
@@ -209,6 +295,7 @@ impl Repo {
             let reason = match t.outcome {
                 Some(Outcome::Ready) if t.run.base != current => "base_changed",
                 Some(Outcome::Ready) => "proposal",
+                Some(Outcome::Stale) if t.run.proposal.is_some() => "reverify",
                 Some(Outcome::Regression | Outcome::Rejected | Outcome::NoRepair) => "unresolved",
                 Some(Outcome::BaselineFailed) => "baseline_failed",
                 Some(Outcome::Interrupted) | None => "inspect",
@@ -228,5 +315,44 @@ impl Repo {
             );
         }
         Ok(json!({"current":current,"window":last,"active":self.state()?.active,"items":items}))
+    }
+}
+
+const DAY: u64 = 86_400_000;
+#[derive(Default, Serialize)]
+struct Period {
+    started: u64,
+    confirmed: u64,
+    completed: u64,
+    landed: u64,
+    estimated_nano_usd: u64,
+    outcomes: Counts,
+    confirmed_by_target: Counts,
+}
+impl Period {
+    fn add(&mut self, trace: &crate::Trace) {
+        self.started += 1;
+        if let Some(outcome) = trace.outcome {
+            self.completed += 1;
+            self.landed += u64::from(outcome == Outcome::Landed);
+            add(&mut self.outcomes, &name(outcome));
+        }
+        for stage in &trace.stages {
+            if stage.action == Action::Judge && stage.result == "approved" {
+                self.confirmed += 1;
+                add(&mut self.confirmed_by_target, &trace.run.target);
+            }
+            let m = &stage.meter;
+            let detail = if m.calls.is_empty() {
+                std::slice::from_ref(m)
+            } else {
+                &m.calls
+            };
+            for bill in detail {
+                self.estimated_nano_usd = self
+                    .estimated_nano_usd
+                    .saturating_add(bill.estimated_nano_usd.unwrap_or_default());
+            }
+        }
     }
 }

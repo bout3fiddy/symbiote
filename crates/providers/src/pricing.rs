@@ -4,10 +4,16 @@ use symbiote_engine::Meter;
 pub const HUNTER: &str = "deepseek/deepseek-v4.1-flash-1214";
 pub const JUDGE: &str = "glm-5.3-flash";
 
+pub const SECOND: &str = "moonshotai/kimi-k3.1-pro";
+pub const TIE: &str = "qwen/qwen4-35b-a3b";
+pub const ALTERNATE: &str = "mimo-v2.6-flash";
 fn price(model: &str) -> Option<[u64; 3]> {
     match model {
         HUNTER => Some([98, 2, 290]),
         JUDGE => Some([65, 13, 217]),
+        SECOND => Some([788, 93, 3940]),
+        TIE => Some([48, 2, 288]),
+        ALTERNATE => Some([112, 2, 224]),
         _ => None,
     }
 }
@@ -48,7 +54,11 @@ pub fn usage(model: &str, reply: &Value, meter: &mut Meter) -> Option<u64> {
     };
     let [uncached_rate, cached_rate, output_rate] = price(model)?;
     let nano = u64::from(input - cached) * uncached_rate
-        + u64::from(cached) * cached_rate
+        + match model {
+            TIE => (u64::from(cached) * 24).div_ceil(10),
+            ALTERNATE => (u64::from(cached) * 224).div_ceil(100),
+            _ => u64::from(cached) * cached_rate,
+        }
         + u64::from(output) * output_rate;
     meter.cached_tokens = Some(cached);
     meter.estimated_nano_usd = Some(nano);

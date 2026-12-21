@@ -74,6 +74,26 @@ pub fn replay() -> Result<()> {
         "missed debt"
     );
 
+    let mut concurrent = Account::new(0);
+    let initial = concurrent;
+    let mut requests = vec![];
+    for _ in 0..initial.width() {
+        requests.push(concurrent);
+        concurrent.debit(None, 0);
+    }
+    for sent in requests.into_iter().rev() {
+        concurrent.release(&sent, 0);
+        concurrent.debit(Some(0.125), 0);
+    }
+    concurrent.ramp(initial, 0);
+    ensure!(
+        concurrent.today.unconfirmed_calls == 0
+            && concurrent.flights == 6
+            && close(concurrent.jar.left_usd, 2.375),
+        "double charge"
+    );
+    concurrent.refused(Refusal::Concurrency, 1, 1);
+    ensure!(concurrent.width() == 3, "burst did not reduce parallelism");
     let mut held = Account::new(DAY_MS);
     held.debit(None, DAY_MS);
     let mut held: Account = serde_json::from_slice(&serde_json::to_vec(&held)?)?;

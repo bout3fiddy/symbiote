@@ -12,6 +12,7 @@ mod profile;
 mod project;
 pub use profile::{Choice, Recipe, Runtime};
 pub use project::Inventory;
+pub const PROBE_BYTES_MAX: usize = 32 * 1024;
 mod state;
 
 pub use git::{Base, Repo};
@@ -108,9 +109,17 @@ pub struct Controller<'a> {
 
 impl Controller<'_> {
     pub fn round(&mut self, workers: &mut impl Workers) -> Result<Option<Record>> {
-        let _lock = self.repo.lock()?;
+        let parallel = self.options.github.is_some();
+        let mut lock = self.repo.transaction(parallel)?;
         let mut state = self.repo.state()?;
-        state.idle()?;
+        if parallel {
+            ensure!(state.active.is_none(), "unfinished operation");
+            if state.queue.len() + state.jobs.len() >= state::HISTORY_MAX {
+                return Ok(None);
+            }
+        } else {
+            state.idle()?;
+        }
         ensure!(
             !self.repo.automatic()? || self.options.github.is_some(),
             "GitHub preflight required"
@@ -166,7 +175,7 @@ impl Controller<'_> {
             let result = workers.choose(&inventory.choices, &mut meter);
             self.repo
                 .measured(&ticket, meter, result.as_ref().map(|_| None))?;
-            if result.as_ref().is_err_and(|e| e.is::<BudgetStop>()) {
+            if result.is_err() {
                 let run = state.finish(self.repo, ticket, Outcome::Interrupted)?;
                 (self.emit)(Event::Finished { run: run.clone() });
                 return Ok(Some(run));
@@ -176,7 +185,12 @@ impl Controller<'_> {
         let plan = self
             .repo
             .plan(inventory, runtime, &state.revision, state.cursor)?;
+        if state.jobs.iter().any(|j| j.ticket.target == plan.target) {
+            return Ok(None);
+        }
         let snapshot = self.repo.snapshot(&plan)?;
+        state.changes = plan.changes.clone();
+        state.changes.retain(|p| p != &plan.target);
         if plan.reset_visits {
             state.visited.clear();
         }
@@ -206,6 +220,8 @@ impl Controller<'_> {
             id,
             path: plan.target.clone(),
         });
+        let mut retries = symbiote_core::Retries::default();
+        let mut correction = None;
         let outcome = loop {
             if let Step::Stop(outcome) = step {
                 break outcome;
@@ -221,8 +237,30 @@ impl Controller<'_> {
             if let Step::Publish(candidate) = step {
                 break self.publish(&mut state, &mut ticket, &plan, &snapshot, &candidate)?;
             }
-            let mut meter = Meter::default();
-            let mut result = workers.execute(&step, &plan, &snapshot, &mut meter);
+            let mut meter = Meter {
+                correction: correction.take(),
+                ..Default::default()
+            };
+            let mut result = if parallel {
+                state
+                    .jobs
+                    .push(state.active.take().context("missing worker intent")?);
+                self.repo.save(&state)?;
+                drop(lock);
+                let result = workers.execute(&step, &plan, &snapshot, &mut meter);
+                lock = self.repo.transaction(true)?;
+                state = self.repo.state()?;
+                ensure!(state.active.is_none(), "unexpected pending operation");
+                let index = state
+                    .jobs
+                    .iter()
+                    .position(|j| j.ticket.id == id && j.action == action)
+                    .context("lost job")?;
+                state.active = Some(state.jobs.remove(index));
+                result
+            } else {
+                workers.execute(&step, &plan, &snapshot, &mut meter)
+            };
             if let Ok(Reply::Hunt(Some(claim))) = &result
                 && let Some(other) = plan
                     .blocked
@@ -231,14 +269,32 @@ impl Controller<'_> {
                 meter.reason = Some(format!("same_as_{other}"));
                 result = Ok(Reply::KnownFinding);
             }
+            let revise = result
+                .as_ref()
+                .ok()
+                .and_then(|r| retries.correction(&step, r));
+            if revise.is_some() {
+                let prior = match &step {
+                    Step::Prove(claim) => serde_json::json!({"repair_probe":claim}),
+                    Step::Review(candidate) | Step::Verify(candidate) => {
+                        serde_json::json!({"replace_patch":candidate.edit})
+                    }
+                    _ => serde_json::json!({"invalid_edit":true}),
+                };
+                correction = Some(
+                    serde_json::json!({"prior":prior,"reason":meter.reason,"checks":meter.checks,"diagnostic":meter.correction}),
+                );
+            }
             self.repo
                 .measured(&ticket, meter, result.as_ref().map(Some))?;
-            if result.as_ref().is_err_and(|e| e.is::<BudgetStop>()) {
+            if let Some(next) = revise {
+                step = next;
+                continue;
+            }
+            if result.is_err() {
                 break Outcome::Interrupted;
             }
-            let reply = result.with_context(|| {
-                format!("run {id} interrupted during {action:?}. Inspect symbiote status before restarting")
-            })?;
+            let reply = result?;
             if matches!(reply, Reply::Baseline(true)) {
                 state.baseline = plan.key();
             }
@@ -264,11 +320,12 @@ impl Controller<'_> {
         if outcome == Outcome::Ready
             && let Some(ready) = &self.options.github
         {
-            state.delivery = Some(acceptance::Delivery::prepare(
-                self.repo,
-                &ticket,
-                ready.policy.clone(),
-            )?);
+            let job = acceptance::Delivery::prepare(self.repo, &ticket, ready.policy.clone())?;
+            if state.delivery.is_none() {
+                state.delivery = Some(job);
+            } else {
+                state.queue.push(job);
+            }
         }
         let record = state.finish(self.repo, ticket, outcome)?;
         (self.emit)(Event::Finished {
@@ -295,8 +352,9 @@ impl Controller<'_> {
         candidate: &Candidate,
     ) -> Result<Outcome> {
         let changes = snapshot
-            .patched(plan, &candidate.edit)
+            .changes(plan, candidate)
             .context("edit no longer matches")?;
+        let paths = changes.iter().map(|p| p.path.clone()).collect();
         let result = self.repo.publish(&plan.base, changes, ticket.id);
         self.repo
             .measured(ticket, Meter::default(), result.as_ref().map(|_| None))?;
@@ -307,6 +365,7 @@ impl Controller<'_> {
             commit: commit.clone(),
         });
         self.repo.update_trace(ticket, |trace| {
+            trace.changed = paths;
             trace.seal = Some(acceptance::seal(ticket, candidate, trace)?);
             Ok(())
         })?;

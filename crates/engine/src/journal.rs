@@ -11,13 +11,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use symbiote_core::{Action, Feedback, Observation, Outcome, Reply};
 
 const STAGES_MAX: usize = 24;
-const TRACE_BYTES_MAX: usize = 128 * 1024;
-const PROOF_BYTES_MAX: usize = 512 * 1024;
+const TRACE_BYTES_MAX: usize = 512 * 1024;
+const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
 pub const WINDOW_MAX: u64 = 4096;
 
 #[derive(Default, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Meter {
+    #[serde(skip)]
+    pub correction: Option<Value>,
     pub model: Option<String>,
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,
@@ -27,6 +29,10 @@ pub struct Meter {
     pub estimated_nano_usd: Option<u64>,
     pub reported_usd: Option<f64>,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calls: Vec<Meter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_reason: Option<String>,
     pub checks: Vec<Check>,
     pub replays: Vec<String>,
     #[serde(default)]
@@ -110,6 +116,11 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
         "transport",
         "incomplete inference",
         "invalid vote",
+        "missing model output",
+        "invalid finding",
+        "invalid title",
+        "unresolved panel",
+        "missing probe",
         "invalid probe",
         "invalid claim",
         "invalid sandbox",
@@ -138,8 +149,8 @@ impl Trace {
         );
         ensure!(
             self.stages.len() <= STAGES_MAX
-                && self.changed.len() <= 3
-                && self.companions.len() <= 2,
+                && self.changed.len() <= crate::learning::FILES_PER_REPAIR + 1
+                && self.companions.len() < crate::learning::FILES_PER_REPAIR,
             "bad run limits"
         );
         ensure!(
@@ -153,7 +164,9 @@ impl Trace {
         );
         for s in &self.stages {
             ensure!(
-                s.meter.checks.len() <= 24
+                s.meter.calls.len() <= 256
+                    && s.meter.calls.iter().all(|m| m.calls.is_empty())
+                    && s.meter.checks.len() <= 24
                     && s.meter.replays.len() <= 3
                     && s.meter.guards.len() <= 3
                     && s.meter

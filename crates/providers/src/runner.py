@@ -180,10 +180,46 @@ def probe_runs(text, count, guard=None):
     return probes
 
 
+def seeds(first, count):
+    import re
+    def trial(start, size, steps):
+        with tempfile.TemporaryFile() as output:
+            result = subprocess.run(["bun", "run", "simulate", str(start), str(size)],
+                                    stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                    env={**os.environ, "SIM_JOBS":"3" if size > 1 else "1", "STEPS":str(steps)}, timeout=CHECK_SECS)
+            output.seek(0)
+            text = output.read(128 * 1024).decode("utf-8", "replace")
+            match = re.search(r"seed (\d+) failed", text)
+            if result.returncode == 0 and not match and re.search(rf"\b{size} seeds? passed", text):
+                return None
+            if result.returncode and match and start <= int(match[1]) < start + size:
+                return int(match[1])
+            raise ValueError("unconfirmed simulator result")
+    failed = trial(first, count, 500)
+    if failed is None:
+        return {"passed":count}
+    lo, hi = 1, 500
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if trial(failed, 1, mid) == failed:
+            hi = mid
+        else:
+            lo = mid + 1
+    if trial(failed, 1, lo) != failed:
+        raise ValueError("unrepeatable simulator failure")
+    return {"failed": failed, "steps": lo}
+
+
 def main():
     Path(__file__).unlink()
     os.environ["NO_COLOR"] = "1"
     os.environ.pop("FORCE_COLOR", None)
+    if "seeds" in config:
+        with tempfile.TemporaryDirectory() as work:
+            if not prepare(Path(work)):
+                raise ValueError("simulator setup failed")
+            print("SEEDS=" + json.dumps(seeds(*config["seeds"])))
+        return
     unchanged()
     with tempfile.TemporaryDirectory() as work:
         if not command(["git", "init", "-q"], SETUP_SECS):

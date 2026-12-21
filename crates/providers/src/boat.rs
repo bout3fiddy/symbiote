@@ -79,9 +79,7 @@ pub fn check(
         Step::Baseline => None,
         Step::Prove(claim) => Some(&claim.probe),
         Step::Verify(candidate) => {
-            let changes = snapshot
-                .patched(plan, &candidate.edit)
-                .context("invalid edit")?;
+            let changes = snapshot.changes(plan, candidate).context("invalid edit")?;
             paths.clear();
             for patched in changes {
                 fs::write(snapshot.path().join(&patched.path), patched.contents)?;
@@ -92,9 +90,9 @@ pub fn check(
         _ => bail!("unsupported sandbox action"),
     };
     let mut expected = std::collections::BTreeMap::new();
-    for path in paths {
-        let bytes = fs::read(snapshot.path().join(&path))?;
-        expected.insert(path, format!("{:x}", Sha256::digest(bytes)));
+    for path in &paths {
+        let bytes = fs::read(snapshot.path().join(path))?;
+        expected.insert(path.clone(), format!("{:x}", Sha256::digest(bytes)));
     }
     let config = json!({
         "expected":expected,
@@ -110,9 +108,23 @@ pub fn check(
     );
     let file = snapshot.path().join(RUNNER);
     fs::write(&file, script)?;
-    let output = sandbox.run(snapshot.path())?;
+    let output = sandbox.run(snapshot.path());
     fs::remove_file(file)?;
-    let verdict = results(output)?;
+    if let Step::Verify(candidate) = step {
+        fs::write(snapshot.path().join(&plan.target), &snapshot.source)?;
+        for peer in &snapshot.companions {
+            fs::write(snapshot.path().join(&peer.path), &peer.source)?;
+        }
+        if plan.retain_regression {
+            let last = paths.last().context("missing regression")?;
+            fs::remove_file(snapshot.path().join(last))?;
+        }
+        ensure!(
+            snapshot.patched(plan, &candidate.edit).is_some(),
+            "invalid edit"
+        );
+    }
+    let verdict = results(output?)?;
     ensure!(
         verdict.timings.len() <= 24
             && verdict.timings.iter().all(|c| matches!(
@@ -152,6 +164,7 @@ pub fn check(
         }
         return Ok(Reply::Baseline(checks));
     }
+    meter.correction = verdict.probes.first().map(|p| json!(p.diagnostic()));
     let probes = verdict
         .probes
         .into_iter()

@@ -25,7 +25,7 @@ impl Model for Script {
             self.first = model.into();
         }
         ensure!(
-            (model == self.first) == self.calls.is_multiple_of(2),
+            (model == self.first) == matches!(self.calls, 0 | 3),
             "missing independent review"
         );
         let payload: Value = serde_json::from_str(
@@ -53,16 +53,16 @@ impl Model for Script {
             0 => {
                 json!({"finding":{"title":"clampToMaximum returns the larger input","probe":self.case.probe}})
             }
-            1 | 3 => json!({"approve":true}),
-            2 if payload["companions"][0]["path"] == "limit.py" => json!({
+            1 | 2 | 4 => json!({"approve":true}),
+            3 if payload["companions"][0]["path"] == "limit.py" => json!({
                 "before":self.case.before,"after":self.case.after,"companions":[
                     {"slot":1,"before":"max(","after":"min("}
                 ]
             }),
-            2 => json!({"before":self.case.before,"after":self.case.after}),
+            3 => json!({"before":self.case.before,"after":self.case.after}),
             _ => bail!("duplicate call"),
         };
-        let usage = if self.calls.is_multiple_of(2) {
+        let usage = if model == self.first {
             json!({"prompt_tokens":12,"prompt_tokens_details":{"cached_tokens":4},"completion_tokens":9,"cost_usd":0.001})
         } else {
             json!({"input_tokens":12,"input_tokens_details":{"cached_tokens":4},"output_tokens":9})
@@ -85,6 +85,12 @@ impl Sandbox for Disposable {
         for name in [self.case.path, self.case.manifest, RUNNER] {
             fs::create_dir_all(fresh.path().join(name).parent().context("path")?)?;
             fs::copy(root.join(name), fresh.path().join(name))?;
+        }
+        for entry in fs::read_dir(root)? {
+            let item = entry?;
+            if item.file_name().to_string_lossy().contains("_regression_") {
+                fs::copy(item.path(), fresh.path().join(item.file_name()))?;
+            }
         }
         if root.join("limit.py").is_file() {
             fs::copy(root.join("limit.py"), fresh.path().join("limit.py"))?;
@@ -282,6 +288,11 @@ fn consultation() -> Result<usize> {
 }
 
 pub fn replay(runtime: Runtime) -> Result<Replay> {
+    recovery()?;
+    queue_replay().context("concurrent fixture")?;
+    if runtime == Runtime::Bun {
+        revision_replay().context("rewrite fixture")?;
+    }
     let case = sample(runtime);
     let command = match runtime {
         Runtime::Python | Runtime::Custom => "python3",
@@ -325,17 +336,12 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         },
         emit: &mut emit,
     };
-    ensure!(ctl.round(&mut Cut).is_err(), "missed interruption");
-    let interrupted = repo.state()?.active.context("missing interruption")?;
+    let cut = ctl.round(&mut Cut)?.context("missing interrupted record")?;
     ensure!(
-        interrupted.action == Action::Baseline && interrupted.ticket.id == 1,
-        "lost intent"
+        cut.outcome == Outcome::Interrupted && repo.state()?.active.is_none(),
+        "worker failure stranded intent"
     );
-    ensure!(
-        ctl.round(&mut Cut).is_err() && repo.state()?.sequence == 1,
-        "duplicated work"
-    );
-    repo.acknowledge(1)?;
+    ensure!(repo.acknowledge(1).is_err(), "repeated acknowledgement");
     fs::write(root.join(".env"), "fixture")?;
     let mut workers = script(case)?;
     let record = ctl.round(&mut workers)?.context("missing round")?;
@@ -346,7 +352,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     );
     ensure!(ctl.round(&mut workers)?.is_none(), "budget overflow");
     ensure!(
-        repo.base()? == base && workers.model.calls == 4,
+        repo.base()? == base && workers.model.calls == 5,
         "dirty checkout modified"
     );
     fs::remove_file(root.join(".env"))?;
@@ -540,6 +546,7 @@ fn learning_scenario() -> Result<Value> {
         before: "max(".into(),
         after: "min(".into(),
         companions: vec![],
+        additional: vec![],
     };
     for slot in [0, 2, usize::MAX, 1] {
         let change = CompanionEdit {
@@ -628,6 +635,7 @@ fn learning_scenario() -> Result<Value> {
         let (nano, reported) = match name.as_str() {
             "deepseek/deepseek-v4.1-flash-1214" => (3402.0, true),
             "glm-5.3-flash" => (2525.0, false),
+            "moonshotai/kimi-k3.1-pro" => (42136.0, false),
             _ => bail!("unexpected model"),
         };
         let calls = totals["metered_calls"].as_u64().context("missing calls")?;
@@ -653,7 +661,7 @@ fn learning_scenario() -> Result<Value> {
                 .values()
                 .map(|u| u["metered_calls"].as_u64().unwrap_or_default())
                 .sum::<u64>()
-                == 7),
+                == 9),
         "wrong history totals"
     );
     fs::write(&policy, r#"{"learning":false,"exclude":["clamp.py"]}"#)?;
@@ -666,6 +674,222 @@ fn learning_scenario() -> Result<Value> {
         "exclusion or learning override failed"
     );
     Ok(
-        json!({"files_per_patch":2,"invalid_slots_blocked":4,"historical_pairs":1,"repeated_probe":true,"reported_model_calls":7}),
+        json!({"files_per_patch":2,"invalid_slots_blocked":4,"historical_pairs":1,"repeated_probe":true,"reported_model_calls":9}),
     )
+}
+
+fn recovery() -> Result<()> {
+    struct Fault(&'static str);
+    impl Model for Fault {
+        fn complete(&mut self, _: Value) -> Result<Value> {
+            if self.0 == "transport" || self.0 == "timeout" {
+                bail!("{}", self.0);
+            }
+            Ok(
+                json!({"choices":[{"finish_reason":self.0,"message":{"content":"{"}}],"usage":{"prompt_tokens":16899,"completion_tokens":8192}}),
+            )
+        }
+    }
+    let dir = tempdir()?;
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            auto_land: false,
+            runtime: Some(Runtime::Python),
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |_| {},
+    };
+    for kind in ["length", "stop", "transport", "timeout"] {
+        let mut team = Team {
+            model: Fault(kind),
+            sandbox: script(case)?.sandbox,
+        };
+        let run = ctl.round(&mut team)?.context("missing error")?;
+        ensure!(
+            run.outcome == Outcome::Interrupted && repo.state()?.active.is_none(),
+            "stuck after {kind}"
+        );
+        let data = repo.inspect(run.ticket.id, false)?;
+        let stage = data["stages"]
+            .as_array()
+            .and_then(|a| a.last())
+            .context("no stage")?;
+        ensure!(
+            stage["result"] == "error" && stage["action"] == "hunt",
+            "wrong failure"
+        );
+        if kind == "length" {
+            ensure!(
+                stage["meter"]["calls"][0]["finish_reason"] == "length"
+                    && stage["meter"]["calls"][0]["output_tokens"] == 8192,
+                "billing lost"
+            );
+        }
+    }
+    let next = ctl.round(&mut script(case)?)?.context("no next job")?;
+    ensure!(next.outcome == Outcome::Ready, "next job stalled");
+    Ok(())
+}
+
+fn queue_replay() -> Result<()> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    struct Wait(mpsc::Sender<String>, mpsc::Receiver<()>);
+    impl Workers for Wait {
+        fn execute(
+            &mut self,
+            step: &Step,
+            plan: &Plan,
+            _: &Snapshot,
+            _: &mut symbiote_engine::Meter,
+        ) -> Result<Reply> {
+            match step {
+                Step::Baseline => Ok(Reply::Baseline(true)),
+                Step::Hunt => {
+                    self.0.send(plan.target.clone())?;
+                    self.1.recv_timeout(Duration::from_secs(10))?;
+                    Ok(Reply::Hunt(None))
+                }
+                _ => bail!("unexpected step"),
+            }
+        }
+    }
+    let dir = tempdir()?;
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    fs::write(dir.path().join("second.py"), case.source)?;
+    repo.git(&["add", "second.py"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "fixture"])?;
+    let base = crate::delivery::preflight(&repo)?;
+    let lease = repo.lease()?;
+    ensure!(repo.running()? && repo.lease().is_err(), "two owners");
+    let (tx, rx) = mpsc::channel();
+    let mut releases = vec![];
+    std::thread::scope(|scope| -> Result<()> {
+        let mut jobs = vec![];
+        for _ in 0..2 {
+            let (release, gate) = mpsc::channel();
+            let mut worker = Wait(tx.clone(), gate);
+            releases.push(release);
+            let github = Some(base.clone());
+            let project = &repo;
+            jobs.push(scope.spawn(move || {
+                Controller {
+                    repo: project,
+                    options: Options {
+                        github,
+                        day: 1,
+                        rounds_per_day: 10,
+                        runtime: None,
+                        auto_land: false,
+                        agent: None,
+                        stop: || false,
+                    },
+                    emit: &mut |_| {},
+                }
+                .round(&mut worker)
+            }));
+        }
+        let first = rx.recv_timeout(Duration::from_secs(10))?;
+        let second = rx.recv_timeout(Duration::from_secs(10))?;
+        ensure!(
+            first != second && repo.state()?.jobs.len() == 2,
+            "duplicate or stalled assignment"
+        );
+        for go in releases {
+            go.send(())?;
+        }
+        for job in jobs {
+            ensure!(
+                job.join()
+                    .map_err(|_| anyhow::anyhow!("join"))??
+                    .is_some_and(|r| r.outcome == Outcome::NoFinding),
+                "failed completion"
+            );
+        }
+        Ok(())
+    })?;
+    drop(lease);
+    ensure!(
+        !repo.running()? && repo.state()?.jobs.is_empty() && repo.state()?.recent.len() == 2,
+        "leaked jobs"
+    );
+    Ok(())
+}
+
+fn revision_replay() -> Result<()> {
+    struct Repair(usize, Sample);
+    impl Model for Repair {
+        fn complete(&mut self, q: Value) -> Result<Value> {
+            let c = self.1;
+            let turn = self.0;
+            self.0 += 1;
+            let answer = match turn {
+                0 => json!({"read":0}),
+                1 => {
+                    json!({"finding":{"title":"upper bound","probe":c.probe.replace("clampToMaximum(", "clampMissing(")}})
+                }
+                2 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
+                3 | 5 | 8 => json!({"approve":true,"reason":"supported"}),
+                4 => json!({"approve":false,"reason":"ambiguous"}),
+                6 => json!({"before":c.before,"after":"Math.max.bind(null, 30)"}),
+                7 => {
+                    ensure!(
+                        q["model"] == "mimo-v2.6-flash"
+                            && q["messages"][1]["content"]
+                                .as_str()
+                                .is_some_and(|m| m.contains("replace_patch")),
+                        "missing independent rewrite"
+                    );
+                    json!({"before":c.before,"after":c.after})
+                }
+                _ => bail!("unexpected extra turn"),
+            };
+            Ok(
+                json!({"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}),
+            )
+        }
+    }
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"retain_regression":true,"max_files":8}"#)?;
+    repo.policy(Some(&policy))?;
+    let mut team = Team {
+        model: Repair(0, case),
+        sandbox: script(case)?.sandbox,
+    };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            runtime: None,
+            auto_land: false,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |_| {},
+    };
+    let r = ctl.round(&mut team)?.context("no repair")?;
+    ensure!(
+        r.outcome == Outcome::Ready && team.model.0 == 9,
+        "revision failed {:?}",
+        repo.inspect(1, false)?["stages"]
+    );
+    let review = repo.review(1)?;
+    ensure!(
+        review["files"].as_array().is_some_and(|a| a.len() == 2),
+        "missing durable test"
+    );
+    Ok(())
 }

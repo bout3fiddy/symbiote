@@ -24,6 +24,8 @@ pub struct Edit {
     pub after: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub companions: Vec<CompanionEdit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional: Vec<CompanionEdit>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -171,5 +173,37 @@ impl Step {
             (Review(_), Reply::Review(false)) => Stop(Rejected),
             _ => return Err(WrongPhase),
         })
+    }
+}
+
+#[derive(Default)]
+pub struct Retries {
+    mended: bool,
+    replaced: bool,
+}
+
+impl Retries {
+    pub fn correction(&mut self, step: &Step, reply: &Reply) -> Option<Step> {
+        let proof = match (step, reply) {
+            (Step::Prove(_), Reply::Prove(values))
+                if !self.mended && values.iter().all(|v| matches!(v, Observation::Other)) =>
+            {
+                self.mended = true;
+                return Some(Step::Hunt);
+            }
+            (Step::Repair(p), Reply::Repair(None)) => p,
+            (Step::Verify(c), Reply::Verify { checks, probes })
+                if !checks || probes.iter().any(|o| !matches!(o, Observation::Pass)) =>
+            {
+                &c.proof
+            }
+            (Step::Review(c), Reply::Review(false)) => &c.proof,
+            _ => return None,
+        };
+        if self.replaced {
+            return None;
+        }
+        self.replaced = true;
+        Some(Step::Repair(proof.clone()))
     }
 }

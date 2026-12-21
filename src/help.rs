@@ -10,8 +10,8 @@ pub const PATH: &str = "Local directory path or remote Git URL";
 pub const ID: &str = "Specify a positive run number from status";
 pub const ONCE: &str = "Stop after one round";
 pub const DRY_RUN: &str = "Preview without calling providers, using a temporary clone for Git URLs";
-pub const INTERVAL: &str = "Set seconds between rounds with a minimum of 60";
-pub const ROUNDS_PER_DAY: &str = "Cap starts in this checkout per UTC day from 1 to 48";
+pub const INTERVAL: &str = "Optional idle seconds between batches, default 0";
+pub const ROUNDS_PER_DAY: &str = "Optional daily start limit, otherwise use provider allowance";
 pub const AGENT: &str =
     "Specify an executable that reads verified proposals over JSON stdin and returns a decision";
 pub const JSON: &str = "Emit machine-readable JSON with one object per event";

@@ -7,7 +7,7 @@ use std::path::Path;
 use symbiote_core::{Action, Budget, Outcome};
 use tempfile::NamedTempFile;
 
-const HISTORY_MAX: usize = 50;
+pub(crate) const HISTORY_MAX: usize = 50;
 const STATE_BYTES_MAX: u64 = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -50,6 +50,14 @@ pub struct State {
     #[serde(default)]
     pub(crate) visited: std::collections::BTreeSet<usize>,
     pub active: Option<Intent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<Intent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queue: Vec<crate::acceptance::Delivery>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
+    #[serde(default)]
+    pub suspended: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<crate::acceptance::Delivery>,
     pub recent: Vec<Record>,
@@ -67,6 +75,9 @@ pub fn atomic(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
 
 impl Repo {
     pub fn lock(&self) -> Result<File> {
+        self.transaction(false)
+    }
+    pub(crate) fn transaction(&self, wait: bool) -> Result<File> {
         fs::create_dir_all(&self.state_dir)?;
         #[cfg(unix)]
         {
@@ -82,11 +93,59 @@ impl Repo {
             .truncate(false)
             .write(true)
             .open(self.state_dir.join("lock"))?;
+        if wait {
+            file.lock()?;
+            return Ok(file);
+        }
         file.try_lock()
             .context("another controller owns this checkout")?;
         Ok(file)
     }
 
+    pub fn running(&self) -> Result<bool> {
+        let path = self.state_dir.join("controller.lock");
+        if !path.try_exists()? {
+            return Ok(false);
+        }
+        let file = File::options().write(true).open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(false),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(err) => Err(err.into()),
+        }
+    }
+    pub fn lease(&self) -> Result<File> {
+        fs::create_dir_all(&self.state_dir)?;
+        let file = File::options()
+            .write(true)
+            .truncate(false)
+            .create(true)
+            .open(self.state_dir.join("controller.lock"))?;
+        file.try_lock().context("a controller is running")?;
+        Ok(file)
+    }
+
+    pub fn recover_workers(&self) -> Result<Vec<u64>> {
+        let _lock = self.lock()?;
+        let mut state = self.state()?;
+        let mut closed = Vec::new();
+        if let Some(intent) = &state.active {
+            ensure!(
+                !matches!(
+                    intent.action,
+                    Action::Publish | Action::Consult | Action::Land
+                ),
+                "reconcile uncertain write before restart"
+            );
+        }
+        while let Some(intent) = state.active.take().or_else(|| state.jobs.pop()) {
+            let id = intent.ticket.id;
+            ensure!(intent.ticket.proposal.is_none(), "unexpected proposal");
+            state.finish_inner(self, intent.ticket, Outcome::Interrupted, true)?;
+            closed.push(id);
+        }
+        Ok(closed)
+    }
     pub fn state(&self) -> Result<State> {
         let path = self.state_dir.join("state.json");
         match File::open(path) {
@@ -192,10 +251,34 @@ impl State {
     fn validate(&self) -> Result<()> {
         if let Some(job) = &self.delivery {
             ensure!(
-                self.active.is_none() && job.id <= self.sequence,
+                self.active.as_ref().is_none_or(|a| a.ticket.id != job.id)
+                    && job.id <= self.sequence,
                 "conflicting operations"
             );
             job.validate()?;
+        }
+        let mut ids = std::collections::BTreeSet::new();
+        ensure!(
+            self.jobs.len() <= 16
+                && self.queue.len() <= HISTORY_MAX
+                && self.changes.len() <= crate::project::FILES_MAX,
+            "invalid queue size"
+        );
+        for job in self.delivery.iter().chain(&self.queue) {
+            job.validate()?;
+            ensure!(
+                job.id <= self.sequence && ids.insert(job.id),
+                "duplicate delivery"
+            );
+        }
+        for task in &self.jobs {
+            ensure!(
+                !matches!(
+                    task.action,
+                    Action::Publish | Action::Consult | Action::Land
+                ) && ids.insert(task.ticket.id),
+                "invalid worker"
+            );
         }
         ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
         ensure!(
@@ -208,7 +291,7 @@ impl State {
             .recent
             .iter()
             .map(|r| &r.ticket)
-            .chain(self.active.iter().map(|r| &r.ticket))
+            .chain(self.active.iter().chain(&self.jobs).map(|r| &r.ticket))
         {
             ensure!(
                 ticket.id > 0 && ticket.id <= self.sequence,
@@ -224,6 +307,10 @@ impl State {
     }
 
     pub fn idle(&self) -> Result<()> {
+        ensure!(
+            self.jobs.is_empty() && self.queue.is_empty(),
+            "work pending"
+        );
         if let Some(job) = &self.delivery {
             anyhow::bail!(
                 "GitHub review {} pending, resume it with review --apply",

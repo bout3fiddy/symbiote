@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use symbiote_core::{Action, Feedback, Outcome, REPLAYS};
 
-const FILE_BYTES_MAX: usize = 48 * 1024;
+const FILE_BYTES_MAX: usize = crate::project::SOURCE_BYTES_MAX;
 
 pub(crate) fn seal(ticket: &Ticket, candidate: &impl Serialize, trace: &Trace) -> Result<String> {
     let publish = trace
@@ -47,17 +47,26 @@ fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
             && trace.fingerprint.as_ref() == Some(&journal::fingerprint(&trace.run.target, probe)),
         "probe mismatch"
     );
-    let mut stages = trace.stages.iter().filter(|s| {
-        matches!(
-            s.action,
-            Action::Prove
-                | Action::Judge
-                | Action::Repair
-                | Action::Verify
-                | Action::Review
-                | Action::Publish
-        )
-    });
+    let end = trace
+        .stages
+        .iter()
+        .position(|s| s.action == Action::Publish)
+        .context("missing publication")?;
+    let stages = &trace.stages[..=end];
+    let last = |action| {
+        stages
+            .iter()
+            .rposition(|s| s.action == action)
+            .context("missing evidence stage")
+    };
+    let proof = last(Action::Prove)?;
+    let judge = last(Action::Judge)?;
+    let edit = last(Action::Repair)?;
+    ensure!(
+        proof + 1 == judge && judge < edit && edit + 4 == stages.len(),
+        "incomplete verification sequence"
+    );
+    let mut stages = stages[proof..=judge].iter().chain(&stages[edit..]);
     let mut check = |action, label: &str| {
         stages
             .next()
@@ -83,6 +92,26 @@ fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
                 .is_some_and(|id| !id.is_empty() && id != author)),
         "independent review missing"
     );
+    if !judge.calls.is_empty() {
+        let approvals = judge
+            .calls
+            .iter()
+            .filter(|call| call.reason.as_deref() == Some("approved"))
+            .filter_map(|m| m.model.as_deref())
+            .collect::<std::collections::BTreeSet<_>>();
+        let finder = trace
+            .stages
+            .iter()
+            .rev()
+            .find(|s| s.action == Action::Hunt)
+            .and_then(|s| s.meter.model.as_deref());
+        ensure!(
+            approvals.len() >= 2
+                && !approvals.contains(author)
+                && finder.is_none_or(|f| !approvals.contains(f)),
+            "panel incomplete"
+        );
+    }
     let expected = format!("assertion:{:x}", Sha256::digest(failure));
     ensure!(
         prove.replays.len() == REPLAYS
@@ -141,12 +170,19 @@ impl Repo {
         );
         let scope = inventory.path_scope(runtime);
         let mut paths = trace.changed;
+        let probe = info["evidence"]["candidate"]["proof"]["claim"]["probe"]
+            .as_str()
+            .context("missing proof")?;
+        let test = crate::project::regression_name(&ticket.target, probe);
+        let retain = inventory.guidance.retain_regression && runtime == crate::Runtime::Bun;
         ensure!(
-            (1..=inventory.guidance.max_files).contains(&paths.len())
+            (1..=inventory.guidance.max_files + usize::from(retain)).contains(&paths.len())
                 && paths.first() == Some(&ticket.target)
+                && (!retain || paths.last() == Some(&test))
                 && paths
                     .iter()
-                    .all(|p| scope.get(p.as_str()) == Some(&"eligible")),
+                    .all(|p| scope.get(p.as_str()) == Some(&"eligible")
+                        || (retain && p == &test && inventory.guidance.permits(p))),
             "repair outside policy"
         );
         paths.sort();
@@ -167,7 +203,11 @@ impl Repo {
                 self.git(&["--literal-pathspecs", "ls-tree", "-z", base, "--", &path])?;
             ensure!(
                 matches!(mode.as_str(), "100644" | "100755")
-                    && original.starts_with(&format!("{mode} ")),
+                    && if retain && path == test {
+                        original.is_empty() && mode == "100644"
+                    } else {
+                        original.starts_with(&format!("{mode} "))
+                    },
                 "mode changed"
             );
             let contents = String::from_utf8(self.bytes(
@@ -175,6 +215,9 @@ impl Repo {
                 vec![],
                 FILE_BYTES_MAX,
             )?)?;
+            if retain && path == test {
+                ensure!(contents == probe, "changed regression");
+            }
             files.push(crate::project::Patch {
                 path,
                 mode,

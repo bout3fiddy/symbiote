@@ -94,6 +94,7 @@ pub struct Delivery {
     pub phase: Phase,
 }
 
+#[derive(Clone)]
 pub struct Preflight {
     pub(crate) head: String,
     pub(crate) policy: Policy,
@@ -235,6 +236,35 @@ impl Repo {
         Ok(p)
     }
 
+    pub fn work_base(&self) -> Result<Preflight> {
+        let _lock = self.lock()?;
+        let state = self.state()?;
+        ensure!(
+            state.active.is_none() && state.jobs.is_empty(),
+            "outstanding work"
+        );
+        let policy = self.binding()?;
+        ensure!(
+            policy.automatic && self.clean()?,
+            "automatic policy or clean checkout required"
+        );
+        if state.delivery.is_none() {
+            self.refresh()?;
+        }
+        let base = self.base()?;
+        ensure!(base.branch == policy.branch, "wrong branch");
+        Ok(Preflight {
+            policy,
+            head: base.head,
+        })
+    }
+    pub fn cached(&self, ready: &Preflight) -> Result<bool> {
+        Ok(self
+            .state()?
+            .baseline
+            .split_once(':')
+            .is_some_and(|(head, _)| head == ready.head))
+    }
     pub fn github_ready<R: Remote>(&self, open: impl FnOnce() -> Result<R>) -> Result<Preflight> {
         let _lock = self.lock()?;
         self.state()?.idle()?;
@@ -328,7 +358,7 @@ impl Repo {
             t.delivery = Some(receipt.clone());
             Ok(())
         })?;
-        state.delivery = None;
+        state.receipt(job.id, outcome, gate);
         state.finish(self, run, outcome)?;
         Ok(json!({"id":job.id,"outcome":outcome,"delivery":receipt}))
     }
@@ -353,7 +383,7 @@ impl Repo {
                                 .filter(|_| receipt.outcome == Outcome::Landed),
                     "mismatched delivery receipt"
                 );
-                state.delivery = None;
+                state.receipt(job.id, receipt.outcome, receipt.gate);
                 state.finish(self, run, receipt.outcome)?;
             }
             return Ok(json!({"id":id,"delivery":receipt,"outcome":receipt.outcome}));
@@ -372,6 +402,10 @@ impl Repo {
         } else {
             Delivery::prepare(self, &run, self.binding()?)?
         };
+        ensure!(
+            state.suspended.is_none(),
+            "delivery paused after failed main checks"
+        );
         let policy = job.policy.clone();
         let write_allowed = || -> Result<Bundle> {
             let bundle = self.bundle(id)?;
@@ -471,5 +505,18 @@ impl Repo {
         }
         self.save_job(&mut state, &job)?;
         Ok(pending(&job))
+    }
+}
+
+impl State {
+    fn receipt(&mut self, id: u64, outcome: Outcome, gate: Gate) {
+        if outcome == Outcome::Landed && gate == Gate::Failed {
+            self.suspended = Some(id);
+        }
+        self.delivery = if self.queue.is_empty() {
+            None
+        } else {
+            Some(self.queue.remove(0))
+        };
     }
 }

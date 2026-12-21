@@ -142,7 +142,7 @@ fn read(home: &Path, now: u64) -> Result<Account> {
 pub struct Pace {
     _lock: File,
     home: PathBuf,
-    pub(crate) account: Account,
+    account: Account,
     month: Month,
     pub wait_ms: u64,
 }
@@ -177,19 +177,53 @@ impl Pace {
         })
     }
 
-    pub(crate) fn save(&self) -> Result<()> {
-        ensure!(self.account.valid(), "invalid budget state");
-        let data = serde_json::to_vec(&self.account)?;
-        ensure!(data.len() as u64 <= LEDGER_BYTES, "oversized budget");
-        atomic(&self.home, LEDGER, &data)
+    pub fn resting(&self) -> bool {
+        self.account.resting
+    }
+    pub fn spare(&self, now: u64) -> bool {
+        self.month.spare(now) > RUN_SECS as f64 / 3600.0 && self.account.boat_resume_ms <= now
     }
 
-    pub fn finish(&mut self) -> Result<()> {
+    pub fn width(&self) -> usize {
+        const WORKSPACES: usize = 10;
+        self.account.width().min(WORKSPACES)
+    }
+
+    pub(crate) fn change<T>(
+        &self,
+        action: impl FnOnce(&mut Account, u64) -> Result<T>,
+    ) -> Result<T> {
+        let guard = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.home.join("reservations.lock"))?;
+        guard.lock()?;
+        let now = now_ms()?;
+        let mut current = read(&self.home, now)?;
+        let result = action(&mut current, now)?;
+        ensure!(current.valid(), "invalid budget state");
+        let data = serde_json::to_vec(&current)?;
+        ensure!(data.len() as u64 <= LEDGER_BYTES, "oversized budget");
+        atomic(&self.home, LEDGER, &data)?;
+        Ok(result)
+    }
+    pub fn finish(&self) -> Result<()> {
         let current = Limits::read()
             .and_then(|v| v.month(now_ms()?))
             .unwrap_or(self.month);
-        self.account.finish(current, now_ms()?);
-        self.save()
+        self.change(|account, now| {
+            account.ramp(self.account, now);
+            if account.resting || current.left <= 0.0 {
+                account.finish(current, now);
+            } else if current.left < self.month.left {
+                let elapsed = now.saturating_sub(self.account.jar.at_ms);
+                let used_ms = ((self.month.left - current.left) * 3_600_000.0).ceil() as u64;
+                let paced = current.nap_ms(now, used_ms.max(1)).unwrap_or_default();
+                account.boat_resume_ms = now.saturating_add(paced.saturating_sub(elapsed));
+            }
+            Ok(())
+        })
     }
 }
 
@@ -204,7 +238,7 @@ pub fn status() -> Result<Value> {
         "provider_budget_ready":blocked.is_none() && wait == 0,
         "wait_ms": wait,
         "boundless":{
-            "source":"local_rate_card","estimated_left_usd":account.jar.left_usd,"cap_usd":account.jar.cap_usd,
+            "flights":account.flights,"admissible":account.width(),"source":"local_rate_card","estimated_left_usd":account.jar.left_usd,"cap_usd":account.jar.cap_usd,
             "refill_usd_per_hour":USD_HOUR,"daily_limit_usd":USD_DAY,
             "full_in_ms":account.jar.refill_ms(1.0),"hunt_usd":HUNT_USD,
             "resting":account.resting,"retry_in_ms":account.retry_ms.saturating_sub(now),

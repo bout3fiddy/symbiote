@@ -13,8 +13,8 @@ use tempfile::{TempDir, tempdir};
 const TREE_BYTES_MAX: usize = 8 * 1024 * 1024;
 pub(crate) const FILES_MAX: usize = 25_000;
 const SNAPSHOT_BYTES_MAX: usize = 128 * 1024 * 1024;
-const SOURCE_BYTES_MAX: usize = 48 * 1024;
-const EDIT_BYTES_MAX: usize = 8192;
+pub(crate) const SOURCE_BYTES_MAX: usize = 512 * 1024;
+const EDIT_BYTES_MAX: usize = SOURCE_BYTES_MAX;
 const MANIFEST_BYTES_MAX: usize = 1024 * 1024;
 pub const RUNNER: &str = ".symbiote-run.py";
 
@@ -38,6 +38,9 @@ pub struct Plan {
     pub proposals_only: bool,
     pub guards: Vec<(u64, symbiote_core::Claim)>,
     pub companions: Vec<Source>,
+    pub context: Vec<String>,
+    pub retain_regression: bool,
+    pub(crate) changes: Vec<String>,
     pub base: Base,
     pub target: String,
     pub targets: usize,
@@ -71,7 +74,32 @@ pub struct Snapshot {
     pub probe_path: String,
 }
 
+pub(crate) fn regression_name(target: &str, probe: &str) -> String {
+    let stem = target.rsplit_once('.').map_or(target, |p| p.0);
+    format!(
+        "{stem}_regression_{}.test.ts",
+        &crate::journal::fingerprint(target, probe)[..12]
+    )
+}
+
 impl Snapshot {
+    pub fn changes(&self, plan: &Plan, candidate: &symbiote_core::Candidate) -> Option<Vec<Patch>> {
+        let mut files = self.patched(plan, &candidate.edit)?;
+        if plan.retain_regression {
+            let probe = &candidate.proof.claim.probe;
+            let path = regression_name(&plan.target, probe);
+            if self.dir.path().join(&path).try_exists().ok()? {
+                return None;
+            }
+            files.push(Patch {
+                path,
+                mode: "100644".into(),
+                contents: probe.clone(),
+            });
+        }
+        Some(files)
+    }
+
     pub fn path(&self) -> &Path {
         self.dir.path()
     }
@@ -113,6 +141,28 @@ impl Snapshot {
                 mode: original.mode.clone(),
                 contents: replace(&companion.source, &change.before, &change.after)?,
             });
+        }
+        for change in &edit.additional {
+            let path = if change.slot == 0 {
+                &plan.target
+            } else {
+                &plan.companions.get(change.slot - 1)?.path
+            };
+            let file = files.iter_mut().find(|f| f.path == *path)?;
+            file.contents = replace(&file.contents, &change.before, &change.after)?;
+        }
+        if files.iter().any(|f| {
+            let original = if f.path == plan.target {
+                &self.source
+            } else {
+                let Some(peer) = self.companions.iter().find(|c| c.path == f.path) else {
+                    return true;
+                };
+                &peer.source
+            };
+            original == &f.contents
+        }) {
+            return None;
         }
         Some(files)
     }
@@ -310,7 +360,7 @@ impl Repo {
         } = inventory;
         let mut targets: Vec<_> = files
             .iter()
-            .filter(|f| source(f) && config.accepts(runtime, &f.path) && guidance.permits(&f.path))
+            .filter(|f| source(f) && config.accepts(runtime, &f.path) && guidance.selected(&f.path))
             .collect();
         ensure!(!targets.is_empty(), "no eligible sources at HEAD");
         let recent = self.git(&[
@@ -322,7 +372,21 @@ impl Repo {
             "-z",
             &base.head,
         ])?;
-        let changed: BTreeSet<_> = recent.split('\0').collect();
+        let state = self.state()?;
+        let current = format!("{}:{runtime:?}", base.head);
+        let mut changed: BTreeSet<_> = state.changes.iter().map(String::as_str).collect();
+        let range;
+        if current != previous {
+            if let Some((head, _)) = previous
+                .split_once(':')
+                .filter(|(h, _)| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                range = self.git(&["diff", "--name-only", "-z", head, &base.head])?;
+                changed.extend(range.split_terminator('\0'));
+            } else {
+                changed.extend(recent.split_terminator('\0'));
+            }
+        }
         let history = self.history(&guidance)?;
         let advice_for = |p: &str| {
             guidance.explain(
@@ -336,8 +400,12 @@ impl Repo {
             .enumerate()
             .map(|(i, f)| (&f.path, i))
             .collect();
-        let state = self.state()?;
-        let current = format!("{}:{runtime:?}", base.head);
+
+        let changes = targets
+            .iter()
+            .filter(|f| changed.contains(f.path.as_str()))
+            .map(|f| f.path.clone())
+            .collect();
         let reset_visits = state.revision != current
             || targets
                 .iter()
@@ -346,7 +414,9 @@ impl Repo {
             let advice = advice_for(&file.path);
             (
                 guidance.learning && !reset_visits && state.visited.contains(&index[&file.path]),
+                !advice.changed,
                 std::cmp::Reverse(advice.priority),
+                advice.signal.visits,
                 !file.path.starts_with("src/"),
             )
         });
@@ -364,6 +434,8 @@ impl Repo {
             }
         }
         let mut peers = Vec::new();
+        let same_area = |file: &File| Path::new(&file.path).parent() == Path::new(primary).parent();
+
         if guidance.max_files > 1 {
             for file in &targets {
                 if file.path == *primary {
@@ -371,7 +443,10 @@ impl Repo {
                 }
                 let explicit = guidance.related(primary, &file.path);
                 let count = related.get(file.path.as_str()).copied().unwrap_or_default();
-                if explicit || count > 0 {
+                if explicit
+                    || count > 0
+                    || (same_area(file) && advice.changed && changed.contains(file.path.as_str()))
+                {
                     peers.push((!explicit, std::cmp::Reverse(count), *file));
                 }
             }
@@ -391,6 +466,20 @@ impl Repo {
         Ok(Plan {
             visit: index[primary],
             reset_visits,
+            changes,
+            retain_regression: guidance.retain_regression && runtime == Runtime::Bun,
+            context: files
+                .iter()
+                .filter(|f| {
+                    f.bytes <= SOURCE_BYTES_MAX
+                        && guidance.readable(&f.path)
+                        && !f.path.split('/').any(|p| p.starts_with('.'))
+                        && (config.accepts(runtime, &f.path)
+                            || f.path.ends_with(".tla")
+                            || f.path.ends_with(".cfg"))
+                })
+                .map(|f| f.path.clone())
+                .collect(),
             blocked: history.blocked,
             proposals_only: guidance.proposals_only,
             guards,
@@ -594,14 +683,11 @@ fn choices(
 }
 
 impl Inventory {
-    pub(crate) fn path_scope(
-        &self,
-        runtime: Runtime,
-    ) -> std::collections::BTreeMap<&str, &'static str> {
+    pub fn path_scope(&self, runtime: Runtime) -> std::collections::BTreeMap<&str, &'static str> {
         self.files
             .iter()
             .map(|f| {
-                let reason = if !self.guidance.permits(&f.path) {
+                let reason = if !self.guidance.selected(&f.path) {
                     "excluded"
                 } else if !source(f) {
                     "not_source"

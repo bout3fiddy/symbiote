@@ -62,6 +62,7 @@ impl Repo {
 
     pub fn git(&self, args: &[&str]) -> Result<String> {
         text(command(&self.root).args(args), vec![])
+            .with_context(|| format!("git {}", args.first().unwrap_or(&"operation")))
     }
 
     pub fn bytes(&self, args: &[&str], input: Vec<u8>, limit: usize) -> Result<Vec<u8>> {
@@ -112,6 +113,7 @@ impl Repo {
             )?;
             stage(&[
                 "update-index",
+                "--add",
                 "--cacheinfo",
                 &change.mode,
                 &blob,

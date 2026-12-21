@@ -1,5 +1,6 @@
 mod connect;
 mod help;
+mod service;
 
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -35,6 +36,8 @@ enum Cmd {
     Login,
     #[command(about=help::ATTACH)]
     Attach(Attach),
+    #[command(about = "Notify the running controller after a push or check event")]
+    Notify(Project),
     #[command(about = "Show estimated model allowance and included Boat capacity")]
     Budget,
     #[command(about=help::STATUS)]
@@ -156,9 +159,9 @@ struct Attach {
     dry_run: bool,
     #[arg(long,help=help::ONCE)]
     once: bool,
-    #[arg(long,help=help::INTERVAL,default_value_t=900,value_parser=clap::value_parser!(u64).range(60..=86400))]
+    #[arg(long,help=help::INTERVAL,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=86400))]
     interval: u64,
-    #[arg(long,help=help::ROUNDS_PER_DAY,default_value_t=6,value_parser=clap::value_parser!(u32).range(1..=48))]
+    #[arg(long,help=help::ROUNDS_PER_DAY,default_value_t=u32::MAX,value_parser=clap::value_parser!(u32).range(1..))]
     rounds_per_day: u32,
     #[arg(long, conflicts_with_all=["auto_land","agent"],help="Advance one verified GitHub repair per round under local policy")]
     github: bool,
@@ -252,6 +255,10 @@ fn attach(args: Attach, json: bool) -> Result<()> {
         !delivery || !(args.auto_land || args.agent.is_some()),
         "configured GitHub delivery conflicts with local landing or an external agent"
     );
+    let _lease = repo.lease()?;
+    if repo.automatic()? {
+        return service::run(repo, &args, json);
+    }
     let agent = args
         .agent
         .map(|p| p.canonicalize())
@@ -287,7 +294,7 @@ fn attach(args: Attach, json: bool) -> Result<()> {
                 wait(DAY_SECS - SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() % DAY_SECS);
                 continue;
             }
-            let mut pace = budget::Pace::acquire()?;
+            let pace = budget::Pace::acquire()?;
             let delay = pace.wait_ms;
             if delay > 0 {
                 drop(pace);
@@ -315,7 +322,7 @@ fn attach(args: Attach, json: bool) -> Result<()> {
             }
             let github = preflight?;
             let mut team = Team {
-                model: Boundless::from_env(&mut pace, || STOP.load(Ordering::Relaxed))?,
+                model: Boundless::from_env(&pace, || STOP.load(Ordering::Relaxed))?,
                 sandbox: Boat,
             };
             let options = Options {
@@ -374,7 +381,7 @@ fn status(path: &Path, json: bool) -> Result<()> {
         0
     };
     report(
-        json!({"checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,"active":state.active,
+        json!({"checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,"active":state.active,"running":repo.running()?,"jobs":state.jobs,"queue":state.queue,"changes":state.changes,"delivery_paused":state.suspended,"controller":service::status(&repo),
             "automatic":repo.automatic()?,"delivery":state.delivery,"recent":state.recent}),
         json,
     );
@@ -387,6 +394,7 @@ fn main() -> Result<()> {
         Cmd::Connect { provider } => connect::run(provider, json)?,
         Cmd::Login => boat_login()?,
         Cmd::Attach(args) => attach(args, json)?,
+        Cmd::Notify(p) => service::notify(&connect(&p.path, Access::Existing)?.repo)?,
         Cmd::Budget => report(budget::status()?, json),
         Cmd::Status(p) => status(&p.path, json)?,
         Cmd::Verify(p) => report(

@@ -10,6 +10,21 @@ pub struct Probe {
 }
 
 impl Probe {
+    pub fn diagnostic(&self) -> String {
+        self.output
+            .lines()
+            .filter(|l| {
+                l.contains("error:")
+                    || l.contains("Expected:")
+                    || l.contains("Received:")
+                    || l.contains("Error:")
+            })
+            .take(4)
+            .map(|l| l.chars().take(240).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn exact(&self, text: &str) -> bool {
         self.output.lines().filter(|s| s.trim() == text).count() == 1
     }

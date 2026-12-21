@@ -146,6 +146,10 @@ impl Daily {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Account {
+    #[serde(default = "initial_flights")]
+    pub flights: u32,
+    #[serde(default)]
+    pub cooldown_ms: u64,
     pub jar: Jar,
     pub today: Daily,
     pub resting: bool,
@@ -154,9 +158,56 @@ pub struct Account {
     pub last_refusal: Option<Refusal>,
 }
 
+const FLIGHTS_START: u32 = 5;
+const FLIGHTS_MAX: u32 = 16;
+const COOLDOWN_MS: u64 = 60_000;
+fn initial_flights() -> u32 {
+    FLIGHTS_START
+}
+
 impl Account {
+    pub fn width(&self) -> usize {
+        if self.resting {
+            return 0;
+        }
+        (self.flights as usize).min((self.jar.left_usd / HUNT_USD) as usize)
+    }
+
+    pub fn release(&mut self, reservation: &Self, now: u64) {
+        self.advance(now);
+        if reservation.jar.at_ms / DAY_MS == self.jar.at_ms / DAY_MS
+            && self.today.unconfirmed_calls > 0
+        {
+            self.today.unconfirmed_calls -= 1;
+            if self.today.refusals != reservation.today.refusals
+                && self.last_refusal == Some(Refusal::Allowance)
+            {
+                return;
+            }
+            self.jar.left_usd = (self.jar.left_usd + HUNT_USD).min(self.jar.cap_usd);
+            if !reservation.resting && self.jar.left_usd >= HUNT_USD && self.retry_ms <= now {
+                self.resting = false;
+            }
+        }
+    }
+
+    pub fn ramp(&mut self, before: Self, now: u64) {
+        if now >= self.cooldown_ms
+            && self.today.refusals == before.today.refusals
+            && self
+                .today
+                .metered_calls
+                .saturating_sub(before.today.metered_calls)
+                >= self.flights
+        {
+            self.flights = (self.flights + 1).min(FLIGHTS_MAX);
+        }
+    }
+
     pub fn new(now: u64) -> Self {
         Self {
+            flights: initial_flights(),
+            cooldown_ms: 0,
             jar: Jar::new(now, USD_HOUR),
             today: Daily::default(),
             resting: false,
@@ -167,7 +218,8 @@ impl Account {
     }
 
     pub fn valid(&self) -> bool {
-        (USD_HOUR..=CAP_MAX).contains(&self.jar.cap_usd)
+        (1..=FLIGHTS_MAX).contains(&self.flights)
+            && (USD_HOUR..=CAP_MAX).contains(&self.jar.cap_usd)
             && (-MAX_DEBIT_USD..=self.jar.cap_usd).contains(&self.jar.left_usd)
             && (0.0..=MAX_DEBIT_USD).contains(&self.today.estimated_usd)
             && self.today.reserved_usd() <= USD_DAY
@@ -229,6 +281,10 @@ impl Account {
         self.advance(now);
         self.last_refusal = Some(kind);
         self.today.refusals = self.today.refusals.saturating_add(1);
+        if kind == Refusal::Concurrency {
+            self.flights = (self.flights / 2).max(1);
+            self.cooldown_ms = now.saturating_add(COOLDOWN_MS);
+        }
         if kind == Refusal::Allowance {
             self.jar.refused(seconds, now);
         }
