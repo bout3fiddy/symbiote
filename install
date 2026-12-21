@@ -11,6 +11,15 @@ mkdir -p "$bin"
 stage=$(mktemp -d "$bin/.symbiote.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 trap 'exit 1' HUP INT TERM
+export CARGO_TARGET_DIR="$PWD/target"
+cargo build --locked --release --bin symbiote
+cp "$CARGO_TARGET_DIR/release/symbiote" "$stage/symbiote"
+chmod 700 "$stage/symbiote"
+if [ "${1-}" = --local ]; then
+    mv -f "$stage/symbiote" "$bin/symbiote"
+    exit 0
+fi
+
 label="Symbiote Local Code Signing"
 identifier="io.symbiote.cli"
 keychain="$HOME/Library/Keychains/login.keychain-db"
@@ -42,10 +51,6 @@ case "$signer" in
 esac
 test "${#signer}" -eq 40
 requirement="identifier \"$identifier\" and certificate leaf = H\"$signer\""
-export CARGO_TARGET_DIR="$PWD/target"
-cargo build --locked --release --bin symbiote
-cp "$CARGO_TARGET_DIR/release/symbiote" "$stage/symbiote"
-chmod 700 "$stage/symbiote"
 /usr/bin/codesign --force --timestamp=none --options runtime --sign "$signer" \
     --identifier "$identifier" --requirements "=designated => $requirement" "$stage/symbiote"
 /usr/bin/codesign --verify --strict -R="$requirement" "$stage/symbiote"
