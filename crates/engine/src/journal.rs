@@ -246,7 +246,9 @@ impl Trace {
             Reply::Hunt(Some(c)) | Reply::Recurrence(c) => {
                 self.title = Some(c.title.clone());
                 self.fingerprint = Some(fingerprint(&self.run.target, &c.probe));
-                if matches!(reply, Reply::Recurrence(_)) {
+                if c.existing.is_some() {
+                    "existing_test"
+                } else if matches!(reply, Reply::Recurrence(_)) {
                     "recurrence"
                 } else {
                     "found"

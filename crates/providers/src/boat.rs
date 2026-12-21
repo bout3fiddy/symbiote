@@ -53,6 +53,8 @@ impl Sandbox for Boat {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResultSet {
+    #[serde(default)]
+    failure: Option<[String; 2]>,
     checks: bool,
     probes: Vec<Probe>,
     timings: Vec<symbiote_engine::Check>,
@@ -89,13 +91,30 @@ pub fn check(
         }
         _ => bail!("unsupported sandbox action"),
     };
+    let existing = match step {
+        Step::Prove(claim) => Some(claim),
+        Step::Verify(c) => Some(&c.proof.claim),
+        _ => None,
+    }
+    .and_then(|claim| claim.existing.as_ref().map(|file| (file, claim)));
     let mut expected = std::collections::BTreeMap::new();
+    if let Some((file, claim)) = existing {
+        ensure!(
+            !plan.retain_regression
+                && plan.context.contains(file)
+                && !paths.contains(file)
+                && fs::read_to_string(snapshot.path().join(file))? == claim.probe,
+            "changed original test"
+        );
+        expected.insert(file.clone(), format!("{:x}", Sha256::digest(&claim.probe)));
+    }
     for path in &paths {
         let bytes = fs::read(snapshot.path().join(path))?;
         expected.insert(path.clone(), format!("{:x}", Sha256::digest(bytes)));
     }
     let config = json!({
         "expected":expected,
+        "existing":existing.map(|(file,claim)| (file,&claim.title)),
         "guards":plan.guards.iter().map(|(_,c)|&c.probe).collect::<Vec<_>>(),
         "recipe":plan.recipe,
         "suite":!matches!(step,Step::Prove(_)), "replays":REPLAYS, "probe":probe,
@@ -159,6 +178,28 @@ pub fn check(
     let checks = verdict.checks && valid && broken.is_none();
     if matches!(step, Step::Baseline) {
         ensure!(verdict.probes.is_empty(), "unexpected probe");
+        if !checks
+            && plan.recipe.runtime == symbiote_engine::Runtime::Bun
+            && let Some([path, title]) = verdict.failure
+            && plan.context.contains(&path)
+            && (path.contains(".test.") || path.contains(".spec."))
+            && !title.is_empty()
+            && title.len() <= 160
+            && !title.chars().any(char::is_control)
+            && meter
+                .checks
+                .last()
+                .is_some_and(|c| c.phase == "check" && c.code == 1)
+            && let Ok(probe) = fs::read_to_string(snapshot.path().join(&path))
+            && probe.len() <= symbiote_engine::PROBE_BYTES_MAX
+            && probe.contains(&title)
+        {
+            return Ok(Reply::Recurrence(symbiote_core::Claim {
+                title,
+                probe,
+                existing: Some(path),
+            }));
+        }
         if valid && let Some(claim) = broken {
             return Ok(Reply::Recurrence(claim.clone()));
         }
@@ -168,7 +209,10 @@ pub fn check(
     let probes = verdict
         .probes
         .into_iter()
-        .map(|p| p.observe(plan.recipe.runtime))
+        .map(|p| match existing {
+            Some((_, claim)) => p.existing(&claim.title),
+            None => p.observe(plan.recipe.runtime),
+        })
         .collect::<Vec<_>>()
         .try_into()
         .map_err(|_| anyhow::anyhow!("wrong replay count"))?;

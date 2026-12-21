@@ -407,7 +407,9 @@ impl Repo {
                     && *key == crate::journal::fingerprint(target, &claim.probe),
                 "changed regression evidence"
             );
-            guards.push((t.run.id, claim));
+            if claim.existing.is_none() {
+                guards.push((t.run.id, claim));
+            }
             if guards.len() == GUARDS_MAX {
                 break;
             }

@@ -3,6 +3,7 @@ import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -48,6 +49,7 @@ def command(args, seconds):
 
 
 TIMINGS = []
+FAILURES = []
 
 
 def measured(phase, index, function):
@@ -66,9 +68,63 @@ def measured(phase, index, function):
     return result
 
 
+def bun_case(log, code, wanted=None):
+    log.seek(0)
+    path = assertion = failure = None
+    summary = False
+    counts = {}
+    found = 0
+    while raw := log.readline(OUTPUT_BYTES_MAX):
+        if not raw.endswith(b"\n") and len(raw) == OUTPUT_BYTES_MAX:
+            while raw and not raw.endswith(b"\n"):
+                raw = log.readline(OUTPUT_BYTES_MAX)
+            continue
+        line = raw.decode("utf-8", "replace").rstrip()
+        if line.startswith(("Unhandled error", "Unhandled rejection")):
+            return None
+        if re.fullmatch(r"\d+ tests? (failed|skipped):", line):
+            summary = True
+        elif re.fullmatch(r"[^:\s]+\.(?:test|spec)\.[cm]?[jt]sx?:", line):
+            path, assertion = line[:-1].removeprefix("./"), None
+            summary = False
+        elif line.startswith(("AssertionError:", "error: expect(")):
+            assertion = line[:240]
+        elif assertion and line.strip().startswith(("Expected:", "Received:", "actual:", "expected:", "operator:")):
+            assertion = (assertion + "\n" + line.strip())[:1024]
+        elif not summary and line.startswith(("(fail) ", "(pass) ")):
+            title = re.sub(r" \[[\d.]+ms\]$", "", line[7:])
+            if line.startswith("(fail) "):
+                if failure or not path or not assertion or not title or len(title) > 160:
+                    return None
+                failure = [path, title, assertion]
+            if wanted == [path, title]:
+                found += 1
+            assertion = None
+        elif match := re.fullmatch(r"\s*(\d+) (pass|fail|error|errors)", line):
+            kind = match[2]
+            if kind in counts or kind.startswith("error") and int(match[1]):
+                return None
+            counts[kind] = int(match[1])
+    if wanted and found != 1:
+        return None
+    if code == 0 and not failure and counts.get("fail") == 0 and counts.get("pass", 0):
+        return "passed"
+    if code == 1 and counts.get("fail") == 1 and failure and "pass" in counts:
+        if not wanted or wanted == failure[:2]:
+            return failure
+    return None
+
+
 def group(phase, commands, timeout):
     for index, args in enumerate(commands):
         def run():
+            if phase == "check" and RECIPE["runtime"] == "bun" and args in (["bun","test"], ["bun","run","test"]):
+                with tempfile.TemporaryFile() as log:
+                    code = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=log,
+                                          stderr=subprocess.STDOUT, timeout=timeout).returncode
+                    if code == 1 and (failure := bun_case(log, code)):
+                        FAILURES.append(failure[:2])
+                    return code
             return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, timeout=timeout).returncode
         if measured(phase, index, run) != 0:
@@ -158,7 +214,16 @@ def bun_summary(output):
     return bytes(summary)
 
 
-def replay():
+def replay(existing=False):
+    if existing:
+        case = config["existing"]
+        with tempfile.TemporaryFile() as log:
+            code = subprocess.run(["bun", "test", "./" + case[0]], stdout=log,
+                                  stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=PROBE_SECS).returncode
+            result = bun_case(log, code, case)
+            if result is None:
+                return {"code": 2, "output": ""}
+            return {"code": code, "output": result if code == 0 else result[2]}
     with tempfile.TemporaryFile() as output:
         run = subprocess.run(
             RECIPE["probe_command"], stdin=subprocess.DEVNULL,
@@ -172,6 +237,12 @@ def replay():
 
 
 def probe_runs(text, count, guard=None):
+    if guard is None and config.get("existing"):
+        probes = []
+        for index in range(count):
+            probes.append(measured("probe", index, lambda: replay(True)))
+            unchanged()
+        return probes
     path = Path(RECIPE["probe_path"])
     if RECIPE["runtime"] == "python":
         try:
@@ -259,7 +330,8 @@ def main():
         probes = []
         if config["probe"] is not None:
             probes = probe_runs(config["probe"], config["replays"]) if ready else [{"code": 2, "output": ""}] * config["replays"]
-    print("SYMBIOTE_RESULT=" + json.dumps({"checks": checks, "probes": probes, "timings": TIMINGS, "guards": guards}))
+    print("SYMBIOTE_RESULT=" + json.dumps({"checks": checks, "probes": probes, "timings": TIMINGS, "guards": guards,
+                                          "failure": FAILURES[0] if FAILURES else None}))
 
 
 main()

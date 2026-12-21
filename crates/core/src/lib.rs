@@ -15,6 +15,8 @@ pub const REPLAYS: usize = 3;
 pub struct Claim {
     pub title: String,
     pub probe: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -185,8 +187,10 @@ pub struct Retries {
 impl Retries {
     pub fn correction(&mut self, step: &Step, reply: &Reply) -> Option<Step> {
         let proof = match (step, reply) {
-            (Step::Prove(_), Reply::Prove(values))
-                if !self.mended && values.iter().all(|v| matches!(v, Observation::Other)) =>
+            (Step::Prove(claim), Reply::Prove(values))
+                if claim.existing.is_none()
+                    && !self.mended
+                    && values.iter().all(|v| matches!(v, Observation::Other)) =>
             {
                 self.mended = true;
                 return Some(Step::Hunt);

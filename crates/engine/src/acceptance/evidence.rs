@@ -174,7 +174,27 @@ impl Repo {
             .as_str()
             .context("missing proof")?;
         let test = crate::project::regression_name(&ticket.target, probe);
-        let retain = inventory.guidance.retain_regression && runtime == crate::Runtime::Bun;
+        let existing = info["evidence"]["candidate"]["proof"]["claim"]["existing"].as_str();
+        if let Some(file) = existing {
+            ensure!(
+                runtime == crate::Runtime::Bun
+                    && inventory.guidance.readable(file)
+                    && (file.contains(".test.") || file.contains(".spec."))
+                    && paths.len() == 1
+                    && trace.stages.first().is_some_and(
+                        |s| s.action == Action::Baseline && s.result == "existing_test"
+                    )
+                    && self.bytes(
+                        &["cat-file", "blob", &format!("{base}:{file}")],
+                        vec![],
+                        crate::PROBE_BYTES_MAX
+                    )? == probe.as_bytes(),
+                "existing test evidence mismatch"
+            );
+        }
+        let retain = existing.is_none()
+            && inventory.guidance.retain_regression
+            && runtime == crate::Runtime::Bun;
         ensure!(
             (1..=inventory.guidance.max_files + usize::from(retain)).contains(&paths.len())
                 && paths.first() == Some(&ticket.target)

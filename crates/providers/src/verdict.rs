@@ -10,6 +10,19 @@ pub struct Probe {
 }
 
 impl Probe {
+    pub fn existing(self, name: &str) -> Observation {
+        match self.code {
+            0 if self.output == "passed" => Observation::Pass,
+            1 if self.output.len() <= 1024
+                && (self.output.starts_with("AssertionError:")
+                    || self.output.starts_with("error: expect(")) =>
+            {
+                Observation::Assertion(format!("{name}: {}", self.output))
+            }
+            _ => Observation::Other,
+        }
+    }
+
     pub fn diagnostic(&self) -> String {
         self.output
             .lines()

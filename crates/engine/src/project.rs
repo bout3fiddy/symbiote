@@ -518,6 +518,36 @@ impl Repo {
         })
     }
 
+    pub(crate) fn for_test(&self, plan: &Plan, path: &str) -> Result<Option<Plan>> {
+        let mut inventory = self.discover(Some(Runtime::Bun))?;
+        ensure!(
+            inventory.base == plan.base && plan.context.iter().any(|p| p == path),
+            "changed test scope"
+        );
+        let stem = path
+            .rsplit_once('.')
+            .and_then(|(v, _)| v.strip_suffix(".test").or_else(|| v.strip_suffix(".spec")));
+        let owners = inventory
+            .path_scope(Runtime::Bun)
+            .into_iter()
+            .filter(|(p, scope)| {
+                *scope == "eligible"
+                    && (inventory.guidance.related(path, p)
+                        || p.rsplit_once('.').map(|(s, _)| s) == stem)
+            })
+            .map(|(p, _)| p.to_owned())
+            .collect::<Vec<_>>();
+        let [owner] = owners.as_slice() else {
+            return Ok(None);
+        };
+        inventory.guidance.include = vec![owner.clone()];
+        inventory.guidance.references = plan.context.clone();
+        inventory.guidance.max_files = 1;
+        let mut focused = self.plan(inventory, Runtime::Bun, "", 0)?;
+        focused.retain_regression = false;
+        Ok(Some(focused))
+    }
+
     pub fn snapshot(&self, plan: &Plan) -> Result<Snapshot> {
         let dir = tempdir()?;
         let input: String = plan.files.iter().map(|f| format!("{}\n", f.oid)).collect();

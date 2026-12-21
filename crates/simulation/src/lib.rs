@@ -70,6 +70,7 @@ fn trace(fault: Fault, index: usize) -> Result<Outcome> {
     let claim = Claim {
         title: "range".into(),
         probe: "limit".into(),
+        existing: None,
     };
     let edit = Edit {
         before: "max".into(),

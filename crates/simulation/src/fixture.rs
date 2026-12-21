@@ -21,7 +21,7 @@ struct Script {
 impl Model for Script {
     fn complete(&mut self, request: Value) -> Result<Value> {
         let model = request["model"].as_str().context("missing model")?;
-        if self.calls == 0 {
+        if self.calls == 0 || (self.first.is_empty() && self.calls == 3) {
             self.first = model.into();
         }
         ensure!(
@@ -85,6 +85,11 @@ impl Sandbox for Disposable {
         for name in [self.case.path, self.case.manifest, RUNNER] {
             fs::create_dir_all(fresh.path().join(name).parent().context("path")?)?;
             fs::copy(root.join(name), fresh.path().join(name))?;
+        }
+        for name in ["range.test.ts", "other.ts"] {
+            if root.join(name).is_file() {
+                fs::copy(root.join(name), fresh.path().join(name))?;
+            }
         }
         for entry in fs::read_dir(root)? {
             let item = entry?;
@@ -291,6 +296,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     recovery()?;
     queue_replay().context("concurrent fixture")?;
     if runtime == Runtime::Bun {
+        failing_suite().context("existing assertion fixture")?;
         revision_replay().context("rewrite fixture")?;
     }
     let case = sample(runtime);
@@ -820,6 +826,72 @@ fn queue_replay() -> Result<()> {
     ensure!(
         !repo.running()? && repo.state()?.jobs.is_empty() && repo.state()?.recent.len() == 2,
         "leaked jobs"
+    );
+    Ok(())
+}
+
+fn failing_suite() -> Result<()> {
+    let case = Sample {
+        metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+        ..sample(Runtime::Bun)
+    };
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let test = r#"import { test } from "bun:test"
+import { strict as assert } from "node:assert"
+import { clampToMaximum } from "./range"
+test("upper bound", () => assert.equal(clampToMaximum(12, 9), 9))
+test("smaller values", () => assert.equal(clampToMaximum(9, 9), 9))
+"#;
+    fs::write(dir.path().join("range.test.ts"), test)?;
+    fs::write(dir.path().join("other.ts"), "export const other = 1\n")?;
+    repo.git(&["add", "range.test.ts", "other.ts"])?;
+    repo.git(&[
+        "-c",
+        "commit.gpgSign=false",
+        "commit",
+        "-qm",
+        "existing assertion",
+    ])?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"retain_regression":true}"#)?;
+    repo.policy(Some(&policy))?;
+    let mut team = script(case)?;
+    team.model.calls = 1;
+    let mut actions = Vec::new();
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            runtime: None,
+            auto_land: false,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |event| {
+            if let Event::Dispatch { action, .. } = event {
+                actions.push(action)
+            }
+        },
+    };
+    let run = ctl.round(&mut team)?.context("missing regression run")?;
+    ensure!(
+        run.outcome == Outcome::Ready
+            && run.ticket.target == case.path
+            && !actions.contains(&Action::Hunt),
+        "failed suite never reached an approved correction: {:?} {:?}",
+        run.outcome,
+        actions
+    );
+    let candidate = run.ticket.proposal.context("missing candidate")?.commit;
+    ensure!(
+        repo.git(&["diff", "--name-only", "HEAD", &candidate])? == case.path
+            && repo.review(1)?["files"]
+                .as_array()
+                .is_some_and(|f| f.len() == 1),
+        "changed the existing test"
     );
     Ok(())
 }

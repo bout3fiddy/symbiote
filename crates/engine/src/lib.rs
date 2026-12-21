@@ -182,13 +182,13 @@ impl Controller<'_> {
             }
             result?
         };
-        let plan = self
+        let mut plan = self
             .repo
             .plan(inventory, runtime, &state.revision, state.cursor)?;
         if state.jobs.iter().any(|j| j.ticket.target == plan.target) {
             return Ok(None);
         }
-        let snapshot = self.repo.snapshot(&plan)?;
+        let mut snapshot = self.repo.snapshot(&plan)?;
         state.changes = plan.changes.clone();
         state.changes.retain(|p| p != &plan.target);
         if plan.reset_visits {
@@ -261,6 +261,22 @@ impl Controller<'_> {
             } else {
                 workers.execute(&step, &plan, &snapshot, &mut meter)
             };
+            if let Ok(Reply::Recurrence(claim)) = &result
+                && let Some(path) = &claim.existing
+            {
+                if let Some(focused) = self.repo.for_test(&plan, path)? {
+                    plan = focused;
+                    snapshot = self.repo.snapshot(&plan)?;
+                    ticket.target.clone_from(&plan.target);
+                    self.repo.update_trace(&ticket, |trace| {
+                        trace.planned(&ticket, &plan, false);
+                        Ok(())
+                    })?;
+                } else {
+                    meter.reason = Some("unknown_test_owner".to_owned());
+                    result = Ok(Reply::Baseline(false));
+                }
+            }
             if let Ok(Reply::Hunt(Some(claim))) = &result
                 && let Some(other) = plan
                     .blocked
