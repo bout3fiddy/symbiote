@@ -1,6 +1,6 @@
 use crate::{
     budget::Pace,
-    pricing::{ALTERNATE, HUNTER, JUDGE, SECOND, TIE, allowed, usage},
+    pricing::{FIXER, HUNTER, SECOND, allowed, panel, usage},
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -16,6 +16,7 @@ const STAGE_TURNS: usize = 60;
 const CONTEXT_BYTES: usize = 256 * 1024;
 const PAGE_BYTES: usize = 32 * 1024;
 const TITLE_BYTES_MAX: usize = 160;
+const SUMMARY_CHARS_MAX: usize = 600;
 use symbiote_engine::PROBE_BYTES_MAX;
 const TIMEOUT_SECS: u64 = 20 * 60;
 
@@ -168,6 +169,17 @@ struct Vote {
     approve: bool,
     reason: Option<String>,
     rule_id: Option<String>,
+    summary: Option<String>,
+}
+
+fn clean_summary(text: Option<String>) -> Option<String> {
+    let trimmed = text?.trim().to_owned();
+    let clean: String = trimmed
+        .chars()
+        .filter(|c| !c.is_control() || *c == ' ')
+        .take(SUMMARY_CHARS_MAX)
+        .collect();
+    (!clean.is_empty()).then_some(clean)
 }
 
 fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
@@ -361,21 +373,17 @@ pub fn ask(
 ) -> Result<Reply> {
     let (id, system, evidence) = match step {
         Step::Hunt => (HUNTER, include_str!("../prompts/hunt.txt"), Value::Null),
-        Step::Judge(proof) => (JUDGE, include_str!("../prompts/judge.txt"), json!(proof)),
+        Step::Judge(proof) => ("", include_str!("../prompts/judge.txt"), json!(proof)),
         Step::Repair(proof) => (
             if meter.correction.is_some() {
-                ALTERNATE
+                SECOND
             } else {
-                HUNTER
+                FIXER
             },
             include_str!("../prompts/repair.txt"),
             json!(proof),
         ),
-        Step::Review(candidate) => (
-            JUDGE,
-            include_str!("../prompts/review.txt"),
-            json!(candidate),
-        ),
+        Step::Review(candidate) => ("", include_str!("../prompts/review.txt"), json!(candidate)),
         _ => bail!("invalid inference stage"),
     };
     let existing = match step {
@@ -400,15 +408,38 @@ pub fn ask(
         "guidance":plan.advice,"companions":companions,"catalog":plan.context.iter().enumerate().collect::<Vec<_>>(),
         "runtime":plan.recipe.runtime,"package":snapshot.package,"correction":meter.correction.take(),
         "project_probe_format":plan.recipe.probe_format,"neighbor":snapshot.neighbor.as_deref().map(|s|page(s,0)).transpose()?,"evidence":evidence});
-    meter.model = Some(id.into());
-    let mut request = |model_id: &str, m: &mut Meter| {
-        exchange(model, model_id, &system, &user, plan, snapshot, m)
-    };
     if matches!(step, Step::Judge(_) | Step::Review(_)) {
+        let voters = panel(&meter.exclude_models);
+        ensure!(voters.len() == 3, "insufficient independent panel");
+        meter.model = Some(voters[0].into());
         let mut votes = [0usize; 2];
-        let mut last = None;
-        for voter in [JUDGE, SECOND, TIE] {
-            let vote = request(voter, meter)?;
+        let mut recorded: Vec<(bool, Option<String>, Option<String>)> = Vec::with_capacity(3);
+        for (index, &voter) in voters.iter().enumerate() {
+            let mut payload = user.clone();
+            if index == 2
+                && votes[0] == 1
+                && votes[1] == 1
+                && recorded.len() == 2
+                && let Some(obj) = payload.as_object_mut()
+            {
+                obj.insert(
+                    "dispute".into(),
+                    json!({
+                        "instruction": "Two earlier reviewers disagreed. Verify every file and line independently before deciding.",
+                        "position_a": {
+                            "approve": recorded[0].0,
+                            "reason": recorded[0].1,
+                            "summary": recorded[0].2,
+                        },
+                        "position_b": {
+                            "approve": recorded[1].0,
+                            "reason": recorded[1].1,
+                            "summary": recorded[1].2,
+                        },
+                    }),
+                );
+            }
+            let vote = exchange(model, voter, &system, &payload, plan, snapshot, meter)?;
             let Ok(v) = serde_json::from_value::<Vote>(vote) else {
                 continue;
             };
@@ -433,7 +464,7 @@ pub fn ask(
                     continue;
                 }
             }
-            if matches!(step, Step::Review(_)) && v.approve {
+            if matches!(step, Step::Review(_)) && v.approve && meter.rule_id.is_none() {
                 meter.rule_id = v.rule_id.filter(|s| {
                     (3..=49).contains(&s.len())
                         && s.as_bytes()[0].is_ascii_lowercase()
@@ -444,30 +475,38 @@ pub fn ask(
             if let Some(call) = meter.calls.last_mut() {
                 call.reason = Some(if v.approve { "approved" } else { "rejected" }.into());
             }
-            last = v.reason;
+            let summary = clean_summary(v.summary);
+            recorded.push((v.approve, v.reason, summary));
             votes[usize::from(v.approve)] += 1;
-            if matches!(step, Step::Review(_)) || votes[usize::from(v.approve)] == 2 {
+            if votes[usize::from(v.approve)] == 2 {
                 break;
             }
         }
         let approved = votes[1] > votes[0];
-        meter.reason = last;
-        ensure!(
-            votes[usize::from(approved)]
-                >= if matches!(step, Step::Review(_)) {
-                    1
-                } else {
-                    2
-                },
-            "unresolved panel"
-        );
+        meter.reason = recorded
+            .iter()
+            .rev()
+            .find(|(ok, _, _)| *ok == approved)
+            .and_then(|(_, reason, _)| reason.clone());
+        ensure!(votes[usize::from(approved)] >= 2, "unresolved panel");
+        if matches!(step, Step::Review(_)) && !approved {
+            let summaries: Vec<&str> = recorded
+                .iter()
+                .filter(|(ok, _, _)| !ok)
+                .filter_map(|(_, _, s)| s.as_deref())
+                .collect();
+            if !summaries.is_empty() {
+                meter.correction = Some(json!({"review_summary": summaries}));
+            }
+        }
         return Ok(if matches!(step, Step::Review(_)) {
             Reply::Review(approved)
         } else {
             Reply::Judge(approved)
         });
     }
-    let data = request(id, meter)?;
+    meter.model = Some(id.into());
+    let data = exchange(model, id, &system, &user, plan, snapshot, meter)?;
     match step {
         Step::Hunt => Ok(Reply::Hunt(finding(plan.recipe.runtime, data)?)),
         Step::Repair(_) => Ok(Reply::Repair(

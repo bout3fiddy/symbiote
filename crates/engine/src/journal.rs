@@ -20,6 +20,8 @@ pub const WINDOW_MAX: u64 = 4096;
 pub struct Meter {
     #[serde(skip)]
     pub correction: Option<Value>,
+    #[serde(skip)]
+    pub exclude_models: Vec<String>,
     pub model: Option<String>,
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,

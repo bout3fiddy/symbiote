@@ -84,34 +84,51 @@ fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
     let verify = check(Action::Verify, "passed")?;
     let reviewer = check(Action::Review, "approved")?;
     check(Action::Publish, "completed")?;
+    let finder = trace
+        .stages
+        .iter()
+        .rev()
+        .find(|s| s.action == Action::Hunt)
+        .and_then(|s| s.meter.model.as_deref());
+    let author_family = symbiote_core::model_family(author);
+    let finder_family = finder.map(symbiote_core::model_family);
     ensure!(
         stages.next().is_none()
-            && [judge, reviewer].iter().all(|m| m
-                .model
-                .as_deref()
-                .is_some_and(|id| !id.is_empty() && id != author)),
+            && judge.model.as_deref().is_some_and(|id| {
+                !id.is_empty() && finder_family != Some(symbiote_core::model_family(id))
+            })
+            && reviewer.model.as_deref().is_some_and(|id| {
+                !id.is_empty()
+                    && symbiote_core::model_family(id) != author_family
+                    && finder_family != Some(symbiote_core::model_family(id))
+            }),
         "independent review missing"
     );
-    if !judge.calls.is_empty() {
-        let approvals = judge
+    let distinct_approvals = |stage: &crate::Meter, forbid_author: bool| -> Result<usize> {
+        let mut families = std::collections::BTreeSet::new();
+        for call in stage
             .calls
             .iter()
             .filter(|call| call.reason.as_deref() == Some("approved"))
-            .filter_map(|m| m.model.as_deref())
-            .collect::<std::collections::BTreeSet<_>>();
-        let finder = trace
-            .stages
-            .iter()
-            .rev()
-            .find(|s| s.action == Action::Hunt)
-            .and_then(|s| s.meter.model.as_deref());
-        ensure!(
-            approvals.len() >= 2
-                && !approvals.contains(author)
-                && finder.is_none_or(|f| !approvals.contains(f)),
-            "panel incomplete"
-        );
-    }
+        {
+            let id = call
+                .model
+                .as_deref()
+                .filter(|m| !m.is_empty())
+                .context("missing voter")?;
+            let family = symbiote_core::model_family(id);
+            ensure!(
+                finder_family != Some(family) && (!forbid_author || family != author_family),
+                "panel lacked family independence"
+            );
+            families.insert(family);
+        }
+        Ok(families.len())
+    };
+    ensure!(
+        distinct_approvals(judge, false)? >= 2 && distinct_approvals(reviewer, true)? >= 2,
+        "panel incomplete"
+    );
     let expected = format!("assertion:{:x}", Sha256::digest(failure));
     ensure!(
         prove.replays.len() == REPLAYS

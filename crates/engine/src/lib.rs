@@ -222,6 +222,8 @@ impl Controller<'_> {
         });
         let mut retries = symbiote_core::Retries::default();
         let mut correction = None;
+        let mut finder: Option<String> = None;
+        let mut author: Option<String> = None;
         let outcome = loop {
             if let Step::Stop(outcome) = step {
                 break outcome;
@@ -237,8 +239,14 @@ impl Controller<'_> {
             if let Step::Publish(candidate) = step {
                 break self.publish(&mut state, &mut ticket, &plan, &snapshot, &candidate)?;
             }
+            let exclude_models = match &step {
+                Step::Judge(_) => finder.iter().cloned().collect(),
+                Step::Review(_) => finder.iter().chain(&author).cloned().collect(),
+                _ => vec![],
+            };
             let mut meter = Meter {
                 correction: correction.take(),
+                exclude_models,
                 ..Default::default()
             };
             let mut result = if parallel {
@@ -277,6 +285,12 @@ impl Controller<'_> {
                     result = Ok(Reply::Baseline(false));
                 }
             }
+            if matches!(step, Step::Hunt) && matches!(result, Ok(Reply::Hunt(Some(_)))) {
+                finder = meter.model.clone();
+            }
+            if matches!(step, Step::Repair(_)) && matches!(result, Ok(Reply::Repair(Some(_)))) {
+                author = meter.model.clone();
+            }
             if let Ok(Reply::Hunt(Some(claim))) = &result
                 && let Some(other) = plan
                     .blocked
@@ -297,7 +311,7 @@ impl Controller<'_> {
                     }
                     _ => serde_json::json!({"invalid_edit":true}),
                 };
-                let (probe_output, check_diagnostic, failed_tests, failed_guard) =
+                let (probe_output, check_diagnostic, failed_tests, failed_guard, review_summary) =
                     match &meter.correction {
                         Some(serde_json::Value::Object(map)) => (
                             map.get("probe").cloned().unwrap_or(serde_json::Value::Null),
@@ -310,11 +324,15 @@ impl Controller<'_> {
                             map.get("failed_guard")
                                 .cloned()
                                 .unwrap_or(serde_json::Value::Null),
+                            map.get("review_summary")
+                                .cloned()
+                                .unwrap_or(serde_json::Value::Null),
                         ),
                         other => (
                             other.clone().unwrap_or(serde_json::Value::Null),
                             serde_json::Value::Null,
                             serde_json::json!([]),
+                            serde_json::Value::Null,
                             serde_json::Value::Null,
                         ),
                     };
@@ -322,6 +340,7 @@ impl Controller<'_> {
                     "prior": prior,
                     "reason": meter.reason,
                     "review_rejection": matches!(step, Step::Review(_)).then_some(&meter.reason),
+                    "review_summary": review_summary,
                     "checks": meter.checks,
                     "probe_output": probe_output,
                     "check_diagnostic": check_diagnostic,

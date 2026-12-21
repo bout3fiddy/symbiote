@@ -194,6 +194,33 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
         fs::write(&trace, serde_json::to_vec(&bad)?)?;
         ensure!(repo.review(id).is_err(), "bad {stage} accepted");
     }
+    {
+        let mut single: Value = serde_json::from_slice(&raw)?;
+        let review = single["stages"]
+            .as_array_mut()
+            .context("missing stages")?
+            .iter_mut()
+            .find(|s| s["action"] == "review")
+            .context("missing review")?;
+        review["meter"]["calls"]
+            .as_array_mut()
+            .context("missing review calls")?
+            .truncate(1);
+        fs::write(&trace, serde_json::to_vec(&single)?)?;
+        ensure!(repo.review(id).is_err(), "single review vote accepted");
+    }
+    {
+        let mut same_family: Value = serde_json::from_slice(&raw)?;
+        let review = same_family["stages"]
+            .as_array_mut()
+            .context("missing stages")?
+            .iter_mut()
+            .find(|s| s["action"] == "review")
+            .context("missing review")?;
+        review["meter"]["calls"][1]["model"] = json!("glm-5.3-flash");
+        fs::write(&trace, serde_json::to_vec(&same_family)?)?;
+        ensure!(repo.review(id).is_err(), "same-family review vote accepted");
+    }
     fs::write(&trace, &raw)?;
     let config = dir.join("github.json");
     ensure!(

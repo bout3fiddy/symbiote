@@ -160,6 +160,16 @@ fn policy_sweep() -> Result<usize> {
 }
 
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
+    ensure!(
+        symbiote_core::model_family("glm-5.3") == "glm"
+            && symbiote_core::model_family("glm-5.3-flash") == "glm"
+            && symbiote_core::model_family("amazon/ergo") == "ergo"
+            && symbiote_core::model_family("deepseek/deepseek-v4.1-flash-1214") == "deepseek"
+            && symbiote_core::model_family("moonshotai/kimi-k3.1-pro") == "kimi"
+            && symbiote_core::model_family("qwen/qwen4-35b-a3b") == "qwen"
+            && symbiote_core::model_family("mimo-v2.6-flash") == "mimo",
+        "model family mismatch"
+    );
     pace::replay()?;
     device::replay()?;
     delivery::sweep()?;

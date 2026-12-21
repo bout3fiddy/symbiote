@@ -21,13 +21,9 @@ struct Script {
 impl Model for Script {
     fn complete(&mut self, request: Value) -> Result<Value> {
         let model = request["model"].as_str().context("missing model")?;
-        if self.calls == 0 || (self.first.is_empty() && self.calls == 3) {
+        if self.calls == 0 {
             self.first = model.into();
         }
-        ensure!(
-            (model == self.first) == matches!(self.calls, 0 | 3),
-            "missing independent review"
-        );
         let payload: Value = serde_json::from_str(
             request["messages"][1]["content"]
                 .as_str()
@@ -49,11 +45,20 @@ impl Model for Script {
             payload["runtime"] == json!(self.case.runtime) && payload["path"] == self.case.path,
             "wrong discovery"
         );
+        match self.calls {
+            0 => ensure!(model == "deepseek/deepseek-v4.1-flash-1214", "wrong hunter"),
+            1 => ensure!(model == "amazon/ergo", "wrong first judge"),
+            2 => ensure!(model == "glm-5.3", "wrong second judge"),
+            3 => ensure!(model == "glm-5.3", "wrong fixer"),
+            4 => ensure!(model == "amazon/ergo", "wrong first reviewer"),
+            5 => ensure!(model == "moonshotai/kimi-k3.1-pro", "wrong second reviewer"),
+            _ => bail!("duplicate call"),
+        }
         let answer = match self.calls {
             0 => {
                 json!({"finding":{"title":"clampToMaximum returns the larger input","probe":self.case.probe}})
             }
-            1 | 2 | 4 => json!({"approve":true}),
+            1 | 2 | 4 | 5 => json!({"approve":true}),
             3 if payload["companions"][0]["path"] == "limit.py" => json!({
                 "before":self.case.before,"after":self.case.after,"companions":[
                     {"slot":1,"before":"max(","after":"min("}
@@ -359,7 +364,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     );
     ensure!(ctl.round(&mut workers)?.is_none(), "budget overflow");
     ensure!(
-        repo.base()? == base && workers.model.calls == 5,
+        repo.base()? == base && workers.model.calls == 6,
         "dirty checkout modified"
     );
     fs::remove_file(root.join(".env"))?;
@@ -641,9 +646,10 @@ fn learning_scenario() -> Result<Value> {
     for (name, totals) in models {
         let (nano, reported) = match name.as_str() {
             "deepseek/deepseek-v4.1-flash-1214" => (3402.0, true),
-            "glm-5.3-flash" => (2525.0, false),
+            "amazon/ergo" => (26877.0, false),
+            "glm-5.3" => (14560.0, false),
             "moonshotai/kimi-k3.1-pro" => (42136.0, false),
-            _ => bail!("unexpected model"),
+            _ => bail!("unexpected model {name}"),
         };
         let calls = totals["metered_calls"].as_u64().context("missing calls")?;
         let estimate = totals["estimated_usd"]
@@ -668,7 +674,7 @@ fn learning_scenario() -> Result<Value> {
                 .values()
                 .map(|u| u["metered_calls"].as_u64().unwrap_or_default())
                 .sum::<u64>()
-                == 9),
+                == 11),
         "wrong history totals"
     );
     fs::write(&policy, r#"{"learning":false,"exclude":["clamp.py"]}"#)?;
@@ -681,7 +687,7 @@ fn learning_scenario() -> Result<Value> {
         "exclusion or learning override failed"
     );
     Ok(
-        json!({"files_per_patch":2,"invalid_slots_blocked":4,"historical_pairs":1,"repeated_probe":true,"reported_model_calls":9}),
+        json!({"files_per_patch":2,"invalid_slots_blocked":4,"historical_pairs":1,"repeated_probe":true,"reported_model_calls":11}),
     )
 }
 
@@ -925,18 +931,63 @@ fn revision_replay() -> Result<()> {
                     json!({"finding":{"title":"upper bound","probe":c.probe.replace("clampToMaximum(", "clampMissing(")}})
                 }
                 4 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                5 | 7 | 10 => json!({"approve":true,"reason":"supported"}),
-                6 => json!({"approve":false,"reason":"ambiguous"}),
-                8 => json!({"before":c.before,"after":"Math.max.bind(null, 30)"}),
+                5 => {
+                    ensure!(
+                        q["model"] == "amazon/ergo"
+                            && q["messages"][1]["content"]
+                                .as_str()
+                                .is_some_and(|m| !m.contains("\"dispute\"")),
+                        "unexpected first judge"
+                    );
+                    json!({"approve":true,"reason":"supported","summary":"line 1 uses Math.max instead of Math.min"})
+                }
+                6 => {
+                    ensure!(
+                        q["model"] == "glm-5.3"
+                            && q["messages"][1]["content"]
+                                .as_str()
+                                .is_some_and(|m| !m.contains("\"dispute\"")),
+                        "unexpected second judge"
+                    );
+                    json!({"approve":false,"reason":"ambiguous","summary":"verify upper bound contract"})
+                }
+                7 => {
+                    let body = q["messages"][1]["content"]
+                        .as_str()
+                        .context("missing dispute body")?;
+                    let payload: Value = serde_json::from_str(body)?;
+                    let dispute = payload["dispute"].to_string();
+                    ensure!(
+                        q["model"] == "moonshotai/kimi-k3.1-pro"
+                            && dispute.contains("line 1 uses Math.max instead of Math.min")
+                            && dispute.contains("verify upper bound contract")
+                            && !dispute.contains("amazon/ergo")
+                            && !dispute.contains("glm-5.3"),
+                        "missing anonymized dispute brief: {dispute}"
+                    );
+                    json!({"approve":true,"reason":"supported"})
+                }
+                8 => {
+                    ensure!(q["model"] == "glm-5.3", "first repair must use glm-5.3");
+                    json!({"before":c.before,"after":"Math.max.bind(null, 30)"})
+                }
                 9 => {
                     ensure!(
-                        q["model"] == "mimo-v2.6-flash"
+                        q["model"] == "moonshotai/kimi-k3.1-pro"
                             && q["messages"][1]["content"]
                                 .as_str()
                                 .is_some_and(|m| m.contains("replace_patch")),
                         "missing independent rewrite"
                     );
                     json!({"before":c.before,"after":c.after})
+                }
+                10 => {
+                    ensure!(q["model"] == "amazon/ergo", "wrong first reviewer");
+                    json!({"approve":true,"reason":"supported"})
+                }
+                11 => {
+                    ensure!(q["model"] == "glm-5.3", "wrong second reviewer");
+                    json!({"approve":true,"reason":"supported"})
                 }
                 _ => bail!("unexpected extra turn"),
             };
@@ -970,7 +1021,7 @@ fn revision_replay() -> Result<()> {
     };
     let r = ctl.round(&mut team)?.context("no repair")?;
     ensure!(
-        r.outcome == Outcome::Ready && team.model.0 == 11,
+        r.outcome == Outcome::Ready && team.model.0 == 12,
         "revision failed {:?}",
         repo.inspect(1, false)?["stages"]
     );
@@ -1001,7 +1052,7 @@ fn diagnostic_replay() -> Result<()> {
             let answer = if !self.reject_review {
                 match turn {
                     0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                    1 | 2 | 5 => json!({"approve":true,"reason":"supported"}),
+                    1 | 2 | 5 | 6 => json!({"approve":true,"reason":"supported"}),
                     3 => {
                         json!({"before":"Math.max(n, limit)","after":"(n > limit ? limit : n === 5 ? 99 : n)"})
                     }
@@ -1014,9 +1065,10 @@ fn diagnostic_replay() -> Result<()> {
                             .as_array()
                             .context("missing failed_tests")?;
                         ensure!(
-                            corr["prior"]["replace_patch"]["after"]
-                                .as_str()
-                                .is_some_and(|s| s.contains("99"))
+                            q["model"] == "moonshotai/kimi-k3.1-pro"
+                                && corr["prior"]["replace_patch"]["after"]
+                                    .as_str()
+                                    .is_some_and(|s| s.contains("99"))
                                 && corr["probe_output"].is_null()
                                 && !diag.is_empty()
                                 && diag.len() <= 16 * 1024
@@ -1033,15 +1085,24 @@ fn diagnostic_replay() -> Result<()> {
             } else {
                 match turn {
                     0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                    1 | 2 | 6 => json!({"approve":true,"reason":"supported"}),
+                    1 | 2 | 7 | 8 => json!({"approve":true,"reason":"supported"}),
                     3 => json!({"before":c.before,"after":c.after}),
-                    4 => json!({"approve":false,"reason":"overfit"}),
+                    4 => {
+                        json!({"approve":false,"reason":"overfit","summary":"special-cased inputs"})
+                    }
                     5 => {
+                        json!({"approve":false,"reason":"overfit","summary":"missing general fix"})
+                    }
+                    6 => {
                         let corr = &payload["correction"];
                         ensure!(
-                            corr["prior"]["replace_patch"]["after"] == c.after
+                            q["model"] == "moonshotai/kimi-k3.1-pro"
+                                && corr["prior"]["replace_patch"]["after"] == c.after
                                 && corr["review_rejection"] == "overfit"
-                                && corr["reason"] == "overfit",
+                                && corr["reason"] == "overfit"
+                                && corr["review_summary"]
+                                    .to_string()
+                                    .contains("special-cased inputs"),
                             "missing review rejection correction: {corr}"
                         );
                         json!({"before":c.before,"after":c.after})
@@ -1093,7 +1154,7 @@ test("preserves equal five", () => {
             emit: &mut |_| {},
         };
         let r = ctl.round(&mut team)?.context("missing diagnostic run")?;
-        let expected_turns = if reject_review { 7 } else { 6 };
+        let expected_turns = if reject_review { 9 } else { 7 };
         ensure!(
             r.outcome == Outcome::Ready && team.model.turn == expected_turns,
             "diagnostic replay failed: {:?} turns={}",

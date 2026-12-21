@@ -10,6 +10,13 @@ use serde::{Deserialize, Serialize};
 
 pub const REPLAYS: usize = 3;
 
+pub fn model_family(model: &str) -> &str {
+    let tail = model.rsplit('/').next().unwrap_or(model);
+    let base = tail.split(['-', '_']).next().unwrap_or(tail);
+    let trimmed = base.trim_end_matches(|c: char| c.is_ascii_digit());
+    if trimmed.is_empty() { base } else { trimmed }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Claim {

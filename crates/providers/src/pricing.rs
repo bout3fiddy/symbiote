@@ -1,21 +1,63 @@
 use serde_json::Value;
+use std::collections::BTreeSet;
+use symbiote_core::model_family;
 use symbiote_engine::Meter;
 
 pub const HUNTER: &str = "deepseek/deepseek-v4.1-flash-1214";
-pub const JUDGE: &str = "glm-5.3-flash";
-
+pub const FIXER: &str = "glm-5.3";
+pub const ERGO: &str = "amazon/ergo";
+pub const JUDGE_FLASH: &str = "glm-5.3-flash";
 pub const SECOND: &str = "moonshotai/kimi-k3.1-pro";
 pub const TIE: &str = "qwen/qwen4-35b-a3b";
 pub const ALTERNATE: &str = "mimo-v2.6-flash";
+
+const PANEL: &[&str] = &[ERGO, FIXER, SECOND, HUNTER, TIE, ALTERNATE];
+
 fn price(model: &str) -> Option<[u64; 3]> {
     match model {
         HUNTER => Some([98, 2, 290]),
-        JUDGE => Some([65, 13, 217]),
+        FIXER => Some([393, 73, 1236]),
+        ERGO => Some([765, 25, 2295]),
+        JUDGE_FLASH => Some([65, 13, 217]),
         SECOND => Some([788, 93, 3940]),
         TIE => Some([48, 2, 288]),
         ALTERNATE => Some([112, 2, 224]),
         _ => None,
     }
+}
+
+pub fn family(model: &str) -> Option<&'static str> {
+    match model {
+        HUNTER => Some("deepseek"),
+        FIXER | JUDGE_FLASH => Some("glm"),
+        ERGO => Some("ergo"),
+        SECOND => Some("kimi"),
+        TIE => Some("qwen"),
+        ALTERNATE => Some("mimo"),
+        _ => None,
+    }
+}
+
+pub fn panel(excluded_models: &[String]) -> Vec<&'static str> {
+    let excluded: BTreeSet<&str> = excluded_models
+        .iter()
+        .map(|m| family(m).unwrap_or_else(|| model_family(m)))
+        .collect();
+    let mut chosen = Vec::with_capacity(3);
+    let mut used = BTreeSet::new();
+    for &candidate in PANEL {
+        let Some(fam) = family(candidate) else {
+            continue;
+        };
+        if excluded.contains(fam) || !used.insert(fam) {
+            continue;
+        }
+        chosen.push(candidate);
+        if chosen.len() == 3 {
+            break;
+        }
+    }
+    chosen
 }
 
 pub fn allowed(request: &Value) -> bool {
@@ -55,6 +97,7 @@ pub fn usage(model: &str, reply: &Value, meter: &mut Meter) -> Option<u64> {
     let [uncached_rate, cached_rate, output_rate] = price(model)?;
     let nano = u64::from(input - cached) * uncached_rate
         + match model {
+            ERGO => (u64::from(cached) * 255).div_ceil(10),
             TIE => (u64::from(cached) * 24).div_ceil(10),
             ALTERNATE => (u64::from(cached) * 224).div_ceil(100),
             _ => u64::from(cached) * cached_rate,
