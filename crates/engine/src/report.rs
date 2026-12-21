@@ -343,7 +343,7 @@ impl Repo {
             "recurrence":recurrence,"suggestions":suggestions,
             "partial_history":state.sequence>last && runs.last().is_some_and(|t|now.saturating_sub(t.started_ms)<7*DAY),
             "today_utc":today,"last_7_days":week,"attention":attention,"simulation":seeds,
-        "jobs":state.jobs,"delivery":state.delivery,"queue":state.queue,"targets_last_50_landings":locations,
+        "jobs":state.jobs,"delivery":state.delivery,"queue":state.queue,"proven":state.proven,"targets_last_50_landings":locations,
             "imported":self.seed_overview()?, "window":{"requested":last,"traced":runs.len(),"untraced":state.sequence.min(last).saturating_sub(runs.len() as u64),
                 "first_ms":runs.last().map(|t|t.started_ms),"latest_ms":runs.first().map(|t|t.started_ms)},
             "active":state.active,"pending":pending,"ready":ready,"outcomes":outcomes,"feedback":feedback,
@@ -391,7 +391,10 @@ impl Repo {
                 "changed":t.changed,"reason":reason,"outcome":t.outcome,"proposal":t.run.proposal,"delivery":t.delivery}),
             );
         }
-        Ok(json!({"current":current,"window":last,"active":self.state()?.active,"items":items}))
+        let state = self.state()?;
+        Ok(
+            json!({"current":current,"window":last,"active":state.active,"proven":state.proven,"items":items}),
+        )
     }
 }
 

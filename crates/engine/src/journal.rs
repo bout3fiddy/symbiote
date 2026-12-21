@@ -290,9 +290,14 @@ impl Trace {
             Reply::Judge(false) | Reply::Review(false) => "rejected",
             Reply::Repair(None) => "no_valid_edit",
             Reply::Repair(Some(edit)) => {
-                self.changed = vec![self.run.target.clone()];
+                self.changed.clear();
+                if !edit.before.is_empty() || !edit.after.is_empty() {
+                    self.changed.push(self.run.target.clone());
+                }
                 for e in &edit.companions {
-                    if let Some(p) = self.companions.get(e.slot.wrapping_sub(1)) {
+                    if let Some(p) = self.companions.get(e.slot.wrapping_sub(1))
+                        && !self.changed.contains(p)
+                    {
                         self.changed.push(p.clone());
                     }
                 }

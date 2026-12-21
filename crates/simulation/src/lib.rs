@@ -77,6 +77,7 @@ fn trace(fault: Fault, index: usize) -> Result<Outcome> {
         after: "min".into(),
         companions: vec![],
         additional: vec![],
+        files: vec![],
     };
     let assertion = || Observation::Assertion("limit".into());
     let mut before = std::array::from_fn(|_| assertion());

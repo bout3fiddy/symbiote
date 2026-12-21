@@ -17,8 +17,8 @@ mod state;
 
 pub use git::{Base, Repo};
 pub use journal::now as now_ms;
-pub use project::{Plan, RUNNER, Snapshot};
-pub use state::{Proposal, Record, State, Ticket, atomic};
+pub use project::{Patch, Plan, RUNNER, Snapshot, probe_isolates_suite};
+pub use state::{Proposal, ProvenBug, Record, State, Ticket, atomic};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -186,6 +186,7 @@ impl Controller<'_> {
             .repo
             .plan(inventory, runtime, &state.revision, state.cursor)?;
         let mut red_claim: Option<symbiote_core::Claim> = None;
+        let mut resumed_proven: Option<String> = None;
         if let Some(entry) = state.baseline_entry(&plan.key()) {
             for [path, title] in &entry.failures {
                 if !plan.context.iter().any(|p| p == path) {
@@ -222,6 +223,45 @@ impl Controller<'_> {
                     existing: Some(path.clone()),
                 });
                 break;
+            }
+        }
+        if red_claim.is_none() {
+            for saved in &state.proven {
+                if saved.runtime != runtime
+                    || saved.base.branch != plan.base.branch
+                    || saved.attempts >= state::PROVEN_ATTEMPTS_MAX
+                    || state.jobs.iter().any(|j| j.ticket.target == saved.target)
+                    || plan.blocked.contains_key(&saved.fingerprint)
+                    || !plan.editable.contains_key(&saved.target)
+                {
+                    continue;
+                }
+                let Ok(info) = self.repo.inspect(saved.id, true) else {
+                    continue;
+                };
+                let claim_val = info["evidence"]["candidate"]["proof"]["claim"]
+                    .as_object()
+                    .or_else(|| info["evidence"]["proof"]["claim"].as_object());
+                let Some(obj) = claim_val else {
+                    continue;
+                };
+                let Ok(claim) = serde_json::from_value::<symbiote_core::Claim>(
+                    serde_json::Value::Object(obj.clone()),
+                ) else {
+                    continue;
+                };
+                if let Ok(mut inv) = self.repo.discover(Some(runtime)) {
+                    inv.guidance.include = vec![saved.target.clone()];
+                    if let Ok(mut focused) = self.repo.plan(inv, runtime, "", 0) {
+                        focused.editable = plan.editable.clone();
+                        focused.context = plan.context.clone();
+                        focused.max_files = plan.max_files;
+                        plan = focused;
+                        resumed_proven = Some(saved.fingerprint.clone());
+                        red_claim = Some(claim);
+                        break;
+                    }
+                }
             }
         }
         if red_claim.is_none() && state.jobs.iter().any(|j| j.ticket.target == plan.target) {
@@ -276,6 +316,7 @@ impl Controller<'_> {
         let mut correction = None;
         let mut finder: Option<String> = None;
         let mut author: Option<String> = None;
+        let mut approved_proof: Option<symbiote_core::Proof> = None;
         let outcome = loop {
             if let Step::Stop(outcome) = step {
                 break outcome;
@@ -352,8 +393,20 @@ impl Controller<'_> {
             if matches!(step, Step::Hunt) && matches!(result, Ok(Reply::Hunt(Some(_)))) {
                 finder = meter.model.clone();
             }
-            if matches!(step, Step::Repair(_)) && matches!(result, Ok(Reply::Repair(Some(_)))) {
+            let repaired_paths = if matches!(step, Step::Repair(_))
+                && let Ok(Reply::Repair(Some(edit))) = &result
+                && let Some(patches) = snapshot.patched(&plan, edit)
+            {
                 author = meter.model.clone();
+                Some(patches.into_iter().map(|p| p.path).collect::<Vec<_>>())
+            } else {
+                None
+            };
+            if matches!(step, Step::Judge(_))
+                && matches!(result, Ok(Reply::Judge(true)))
+                && let Step::Judge(proof) = &step
+            {
+                approved_proof = Some(proof.clone());
             }
             if let Ok(Reply::Hunt(Some(claim))) = &result
                 && let Some(other) = plan
@@ -415,6 +468,12 @@ impl Controller<'_> {
             let diff_pass = meter.differential_pass;
             self.repo
                 .measured(&ticket, meter, result.as_ref().map(Some))?;
+            if let Some(paths) = repaired_paths {
+                self.repo.update_trace(&ticket, |trace| {
+                    trace.changed = paths;
+                    Ok(())
+                })?;
+            }
             if let Some(next) = revise {
                 step = next;
                 continue;
@@ -453,6 +512,37 @@ impl Controller<'_> {
                 )?;
             }
         };
+        if let Some(proof) = approved_proof {
+            let fp = journal::claim_fingerprint(
+                &plan.target,
+                &proof.claim.probe,
+                proof.claim.existing.as_deref(),
+                &proof.claim.title,
+            );
+            if matches!(
+                outcome,
+                Outcome::NoRepair | Outcome::Regression | Outcome::Rejected
+            ) {
+                state.record_proven(state::ProvenBug {
+                    id: ticket.id,
+                    base: plan.base.clone(),
+                    runtime,
+                    target: plan.target.clone(),
+                    title: proof.claim.title,
+                    fingerprint: fp,
+                    attempts: 1,
+                });
+            } else if matches!(
+                outcome,
+                Outcome::Ready | Outcome::Landed | Outcome::Unproven | Outcome::Refuted
+            ) {
+                state.clear_proven(&fp);
+            }
+        } else if let Some(fp) = resumed_proven
+            && matches!(outcome, Outcome::Unproven | Outcome::Refuted)
+        {
+            state.clear_proven(&fp);
+        }
         if outcome == Outcome::Ready
             && let Some(ready) = &self.options.github
         {

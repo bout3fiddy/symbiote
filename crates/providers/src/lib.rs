@@ -37,7 +37,20 @@ impl<M: Model, S: Sandbox> Workers for Team<M, S> {
             Step::Baseline | Step::Prove(_) | Step::Verify(_) => {
                 boat::check(&mut self.sandbox, step, plan, snapshot, meter)
             }
-            Step::Hunt | Step::Judge(_) | Step::Repair(_) | Step::Review(_) => {
+            Step::Repair(proof) => {
+                let first = inference::ask(&mut self.model, step, plan, snapshot, meter)?;
+                let Reply::Repair(Some(edit)) = first else {
+                    return Ok(first);
+                };
+                if let Some(diag) =
+                    boat::quick_check(&mut self.sandbox, plan, snapshot, proof, &edit)?
+                {
+                    meter.correction = Some(diag);
+                    return inference::ask(&mut self.model, step, plan, snapshot, meter);
+                }
+                Ok(Reply::Repair(Some(edit)))
+            }
+            Step::Hunt | Step::Judge(_) | Step::Review(_) => {
                 inference::ask(&mut self.model, step, plan, snapshot, meter)
             }
             _ => bail!("no worker for terminal step"),

@@ -136,39 +136,136 @@ fn hashes(
     Ok(expected)
 }
 
+type Backup = Vec<(String, Option<String>)>;
+
+fn apply_patches(
+    snapshot: &Snapshot,
+    changes: Vec<symbiote_engine::Patch>,
+) -> Result<(Vec<String>, Backup)> {
+    let mut paths = Vec::with_capacity(changes.len());
+    let mut originals = Vec::with_capacity(changes.len());
+    for patched in changes {
+        let full = snapshot.path().join(&patched.path);
+        let before = if full.try_exists()? {
+            Some(fs::read_to_string(&full)?)
+        } else {
+            None
+        };
+        fs::write(&full, patched.contents)?;
+        paths.push(patched.path.clone());
+        originals.push((patched.path, before));
+    }
+    Ok((paths, originals))
+}
+
 fn apply_candidate(
     snapshot: &Snapshot,
     plan: &Plan,
     candidate: &symbiote_core::Candidate,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, Backup)> {
     let changes = snapshot.changes(plan, candidate).context("invalid edit")?;
-    let mut paths = Vec::with_capacity(changes.len());
-    for patched in changes {
-        fs::write(snapshot.path().join(&patched.path), patched.contents)?;
-        paths.push(patched.path);
+    apply_patches(snapshot, changes)
+}
+
+fn restore_files(snapshot: &Snapshot, originals: Backup) -> Result<()> {
+    for (path, before) in originals.into_iter().rev() {
+        let full = snapshot.path().join(&path);
+        match before {
+            Some(text) => fs::write(full, text)?,
+            None => {
+                if full.try_exists()? {
+                    fs::remove_file(full)?;
+                }
+            }
+        }
     }
-    Ok(paths)
+    Ok(())
 }
 
 fn restore_snapshot(
     snapshot: &Snapshot,
     plan: &Plan,
-    paths: &[String],
+    originals: Backup,
     candidate: &symbiote_core::Candidate,
 ) -> Result<()> {
-    fs::write(snapshot.path().join(&plan.target), &snapshot.source)?;
-    for peer in &snapshot.companions {
-        fs::write(snapshot.path().join(&peer.path), &peer.source)?;
-    }
-    if plan.retain_regression {
-        let last = paths.last().context("missing regression")?;
-        fs::remove_file(snapshot.path().join(last))?;
-    }
+    restore_files(snapshot, originals)?;
     ensure!(
         snapshot.patched(plan, &candidate.edit).is_some(),
         "invalid edit"
     );
     Ok(())
+}
+
+pub fn quick_check(
+    sandbox: &mut impl Sandbox,
+    plan: &Plan,
+    snapshot: &Snapshot,
+    proof: &symbiote_core::Proof,
+    edit: &symbiote_core::Edit,
+) -> Result<Option<serde_json::Value>> {
+    let changes = snapshot.patched(plan, edit).context("invalid edit")?;
+    let (paths, originals) = apply_patches(snapshot, changes)?;
+    let existing = proof
+        .claim
+        .existing
+        .as_ref()
+        .map(|file| (file, &proof.claim));
+    let mut expected = hashes(snapshot, &paths)?;
+    if let Some((file, claim)) = existing {
+        expected.insert(file.clone(), format!("{:x}", Sha256::digest(&claim.probe)));
+    }
+    let neighbor_path = if existing.is_some() {
+        None
+    } else {
+        snapshot.neighbor_path.as_deref()
+    };
+    let config = json!({
+        "expected": expected,
+        "existing": existing.map(|(file, claim)| (file, &claim.title)),
+        "guards": [],
+        "guards_only": false,
+        "quick_check": true,
+        "neighbor_path": neighbor_path,
+        "recipe": plan.recipe,
+        "suite": false,
+        "replays": REPLAYS,
+        "probe": &proof.claim.probe,
+        "probe_path": snapshot.probe_path,
+        "target": plan.target,
+    });
+    let outcome = run_once(sandbox, snapshot, &config);
+    restore_files(snapshot, originals)?;
+    let verdict = outcome?;
+    let probe_output = verdict
+        .probes
+        .first()
+        .map(Probe::diagnostic)
+        .filter(|s| !s.is_empty());
+    let probes: [symbiote_core::Observation; REPLAYS] = verdict
+        .probes
+        .into_iter()
+        .map(|p| match existing {
+            Some((_, claim)) => p.existing(&claim.title),
+            None => p.observe(plan.recipe.runtime),
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("wrong replay count"))?;
+    let passed = verdict.checks
+        && probes
+            .iter()
+            .all(|p| *p == symbiote_core::Observation::Pass);
+    if passed {
+        return Ok(None);
+    }
+    Ok(Some(json!({
+        "prior": {"replace_patch": edit},
+        "quick_check": true,
+        "checks": verdict.timings,
+        "probe_output": probe_output,
+        "check_diagnostic": verdict.check_diagnostic,
+        "failed_tests": verdict.failed_tests,
+    })))
 }
 
 pub fn check(
@@ -179,11 +276,14 @@ pub fn check(
     meter: &mut symbiote_engine::Meter,
 ) -> Result<Reply> {
     let mut paths = vec![plan.target.clone()];
+    let mut originals = vec![];
     let probe = match step {
         Step::Baseline => None,
         Step::Prove(claim) => Some(&claim.probe),
         Step::Verify(candidate) => {
-            paths = apply_candidate(snapshot, plan, candidate)?;
+            let (applied, saved) = apply_candidate(snapshot, plan, candidate)?;
+            paths = applied;
+            originals = saved;
             Some(&candidate.proof.claim.probe)
         }
         _ => bail!("unsupported sandbox action"),
@@ -220,7 +320,7 @@ pub fn check(
     });
     let outcome = run_once(sandbox, snapshot, &config);
     if let Step::Verify(candidate) = step {
-        restore_snapshot(snapshot, plan, &paths, candidate)?;
+        restore_snapshot(snapshot, plan, originals, candidate)?;
     }
     let verdict = outcome?;
     meter.checks = verdict.timings;
@@ -362,7 +462,8 @@ pub fn check(
                 effective_failed.clear();
                 effective_diag = None;
             } else {
-                let recheck_paths = apply_candidate(snapshot, plan, candidate)?;
+                let (recheck_paths, recheck_originals) =
+                    apply_candidate(snapshot, plan, candidate)?;
                 let recheck_expected = hashes(snapshot, &recheck_paths)?;
                 let recheck_cfg = json!({
                     "expected": recheck_expected,
@@ -377,7 +478,7 @@ pub fn check(
                     "target": plan.target,
                 });
                 let again = run_once(sandbox, snapshot, &recheck_cfg);
-                restore_snapshot(snapshot, plan, &recheck_paths, candidate)?;
+                restore_snapshot(snapshot, plan, recheck_originals, candidate)?;
                 let again = again?;
                 if again.checks {
                     checks = true;

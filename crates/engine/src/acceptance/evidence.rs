@@ -234,10 +234,10 @@ impl Repo {
         }
         let retain = existing.is_none()
             && inventory.guidance.retain_regression
-            && runtime == crate::Runtime::Bun;
+            && runtime == crate::Runtime::Bun
+            && crate::project::probe_isolates_suite(runtime, probe);
         ensure!(
             (1..=inventory.guidance.max_files + usize::from(retain)).contains(&paths.len())
-                && paths.first() == Some(&ticket.target)
                 && (!retain || paths.last() == Some(&test))
                 && paths
                     .iter()

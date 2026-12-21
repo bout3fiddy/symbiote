@@ -555,6 +555,26 @@ def seeds(first, count):
     return {"failed": failed, "steps": lo}
 
 
+def run_neighbor(path):
+    runtime = RECIPE["runtime"]
+    if not path or not Path(path).is_file():
+        return True
+    if runtime == "bun":
+        args = ["bun", "test", "./" + path]
+    elif runtime == "node":
+        args = ["node", "--test", "./" + path]
+    elif runtime == "python":
+        args = ["python3", "-m", "pytest", "-q", "./" + path]
+    elif runtime == "go":
+        pkg = "./" + path.rsplit("/", 1)[0] if "/" in path else "."
+        args = ["go", "test", "-count=1", pkg]
+    elif runtime == "zig":
+        args = ["zig", "test", "./" + path]
+    else:
+        return True
+    return group("check", [args], PROBE_SECS)
+
+
 def main():
     Path(__file__).unlink()
     os.environ["NO_COLOR"] = "1"
@@ -573,8 +593,15 @@ def main():
             raise RuntimeError("git add")
         ready = prepare(Path(work))
         guards_only = bool(config.get("guards_only"))
-        run_suite = bool(config["suite"]) and not guards_only
-        checks = ready and (not run_suite or group("check", RECIPE["checks"], CHECK_SECS))
+        quick = bool(config.get("quick_check"))
+        run_suite = bool(config["suite"]) and not guards_only and not quick
+        if quick:
+            fast_cmds = RECIPE["checks"][:1] if len(RECIPE["checks"]) > 1 else []
+            checks = ready and (not fast_cmds or group("check", fast_cmds, PROBE_SECS))
+            if checks and config.get("neighbor_path"):
+                checks = run_neighbor(config["neighbor_path"])
+        else:
+            checks = ready and (not run_suite or group("check", RECIPE["checks"], CHECK_SECS))
         unchanged()
         guards = []
         if ready and (guards_only or (run_suite and (checks or SUITE_ONLY_FAIL[0]))):

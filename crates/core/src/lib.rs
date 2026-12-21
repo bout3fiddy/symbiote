@@ -29,18 +29,30 @@ pub struct Claim {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
+    #[serde(default)]
     pub before: String,
+    #[serde(default)]
     pub after: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub companions: Vec<CompanionEdit>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional: Vec<CompanionEdit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileEdit>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CompanionEdit {
     pub slot: usize,
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FileEdit {
+    pub catalog_slot: usize,
     pub before: String,
     pub after: String,
 }

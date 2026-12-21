@@ -91,7 +91,13 @@ impl Sandbox for Disposable {
             fs::create_dir_all(fresh.path().join(name).parent().context("path")?)?;
             fs::copy(root.join(name), fresh.path().join(name))?;
         }
-        for name in ["range.test.ts", "other.ts", "other.test.ts", "third.ts"] {
+        for name in [
+            "range.test.ts",
+            "other.ts",
+            "other.test.ts",
+            "third.ts",
+            "helper.ts",
+        ] {
             if root.join(name).is_file() {
                 fs::copy(root.join(name), fresh.path().join(name))?;
             }
@@ -308,6 +314,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         revision_replay().context("rewrite fixture")?;
         diagnostic_replay().context("diagnostic fixture")?;
         flake_and_lru_replay().context("flake and lru fixture")?;
+        search_dynamic_proven_replay().context("search dynamic proven fixture")?;
     }
     let case = sample(runtime);
     let command = match runtime {
@@ -563,6 +570,7 @@ fn learning_scenario() -> Result<Value> {
         after: "min(".into(),
         companions: vec![],
         additional: vec![],
+        files: vec![],
     };
     for slot in [0, 2, usize::MAX, 1] {
         let change = CompanionEdit {
@@ -1067,6 +1075,16 @@ fn revision_replay() -> Result<()> {
                 }
                 9 => {
                     ensure!(
+                        q["model"] == "glm-5.3"
+                            && q["messages"][1]["content"]
+                                .as_str()
+                                .is_some_and(|m| m.contains("\"quick_check\":true")),
+                        "missing inner quick_check mend turn"
+                    );
+                    json!({"before":c.before,"after":"Math.max.bind(null, 30)"})
+                }
+                10 => {
+                    ensure!(
                         q["model"] == "moonshotai/kimi-k3.1-pro"
                             && q["messages"][1]["content"]
                                 .as_str()
@@ -1075,11 +1093,11 @@ fn revision_replay() -> Result<()> {
                     );
                     json!({"before":c.before,"after":c.after})
                 }
-                10 => {
+                11 => {
                     ensure!(q["model"] == "amazon/ergo", "wrong first reviewer");
                     json!({"approve":true,"reason":"supported"})
                 }
-                11 => {
+                12 => {
                     ensure!(q["model"] == "glm-5.3", "wrong second reviewer");
                     json!({"approve":true,"reason":"supported"})
                 }
@@ -1115,7 +1133,7 @@ fn revision_replay() -> Result<()> {
     };
     let r = ctl.round(&mut team)?.context("no repair")?;
     ensure!(
-        r.outcome == Outcome::Ready && team.model.0 == 12,
+        r.outcome == Outcome::Ready && team.model.0 == 13,
         "revision failed {:?}",
         repo.inspect(1, false)?["stages"]
     );
@@ -1169,7 +1187,7 @@ fn diagnostic_replay() -> Result<()> {
                                 && diag.contains("Expected: 5")
                                 && diag.contains("Received: 99")
                                 && failed
-                                    .contains(&json!(["range.test.ts", "preserves equal five"])),
+                                    .contains(&json!(["other.test.ts", "preserves equal five"])),
                             "missing verify check diagnostic: {corr}"
                         );
                         json!({"before":c.before,"after":c.after})
@@ -1223,8 +1241,8 @@ test("preserves equal five", () => {
     expect(clampToMaximum(5, 5)).toBe(5)
 })
 "#;
-        fs::write(dir.path().join("range.test.ts"), test)?;
-        repo.git(&["add", "range.test.ts"])?;
+        fs::write(dir.path().join("other.test.ts"), test)?;
+        repo.git(&["add", "other.test.ts"])?;
         repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "suite"])?;
         let mut team = Team {
             model: CheckRetry {
@@ -1362,6 +1380,175 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
     ensure!(
         review["independent_review"] == true,
         "differential bundle rejected"
+    );
+    Ok(())
+}
+
+fn search_dynamic_proven_replay() -> Result<()> {
+    ensure!(
+        !symbiote_engine::probe_isolates_suite(Runtime::Bun, "mock.module('react', () => ({}))")
+            && symbiote_engine::probe_isolates_suite(Runtime::Bun, "expect(1).toBe(1)"),
+        "probe isolation check broken"
+    );
+    struct DynamicModel {
+        turn: usize,
+        probe: String,
+        fail_first_round: bool,
+    }
+    impl Model for DynamicModel {
+        fn complete(&mut self, q: Value) -> Result<Value> {
+            let messages = q["messages"].as_array().context("missing messages")?;
+            let payload: Value =
+                serde_json::from_str(messages[1]["content"].as_str().context("missing payload")?)?;
+            let catalog = payload["catalog"].as_array().context("missing catalog")?;
+            let helper_slot = catalog
+                .iter()
+                .find(|entry| entry[1] == "helper.ts")
+                .and_then(|entry| entry[0].as_u64())
+                .context("missing helper.ts in catalog")?;
+            let turn = self.turn;
+            self.turn += 1;
+            let answer = if self.fail_first_round {
+                match turn {
+                    0 => json!({"search":"Math.max"}),
+                    1 => {
+                        let hits = messages[3]["content"]
+                            .as_str()
+                            .context("missing search response")?;
+                        ensure!(
+                            hits.contains("helper.ts") && hits.contains("Math.max"),
+                            "search missed helper.ts: {hits}"
+                        );
+                        json!({"search":"Math.max"})
+                    }
+                    2 => {
+                        let err = messages[5]["content"]
+                            .as_str()
+                            .context("missing repeated search error")?;
+                        ensure!(
+                            err.contains("repeated search"),
+                            "expected repeated search error: {err}"
+                        );
+                        json!({"finding":{"title":"helper uses max","probe":self.probe}})
+                    }
+                    3 | 4 => json!({"approve":true,"reason":"supported"}),
+                    5 | 6 => json!({"files":[{"catalog_slot":999,"before":"x","after":"y"}]}),
+                    _ => bail!("unexpected fail-round turn {turn}"),
+                }
+            } else {
+                match turn {
+                    0 | 1 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
+                    2 => {
+                        ensure!(q["model"] == "glm-5.3", "expected glm-5.3");
+                        json!({"files":[{"catalog_slot":helper_slot,"before":"Math.max","after":"Math.max.bind(null, 50)"}]})
+                    }
+                    3 => {
+                        ensure!(
+                            q["model"] == "glm-5.3" && payload["correction"]["quick_check"] == true,
+                            "expected same-writer fast quick_check mend"
+                        );
+                        json!({"files":[{"catalog_slot":helper_slot,"before":"Math.max","after":"Math.min"}]})
+                    }
+                    _ => bail!("unexpected resume-round turn {turn}"),
+                }
+            };
+            Ok(
+                json!({"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}),
+            )
+        }
+    }
+    let case = Sample {
+        metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+        source: "import { helperClamp } from './helper'\nexport const clampToMaximum = (n: number, limit: number) => helperClamp(n, limit)\n",
+        ..sample(Runtime::Bun)
+    };
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    fs::write(
+        dir.path().join("helper.ts"),
+        "export const helperClamp = (n: number, limit: number) => Math.max(n, limit)\n",
+    )?;
+    repo.git(&["add", "helper.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "helper"])?;
+    fs::write(
+        dir.path().join("range.ts"),
+        "import { helperClamp } from './helper'\nexport const clampToMaximum = (n: number, limit: number) => {\n    return helperClamp(n, limit)\n}\n",
+    )?;
+    repo.git(&["add", "range.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "target"])?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"max_files":6,"retain_regression":true}"#)?;
+    repo.policy(Some(&policy))?;
+    let mut team1 = Team {
+        model: DynamicModel {
+            turn: 0,
+            probe: case.probe.into(),
+            fail_first_round: true,
+        },
+        sandbox: script(case)?.sandbox,
+    };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            runtime: None,
+            auto_land: false,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |_| {},
+    };
+    let failed = ctl.round(&mut team1)?.context("missing proven-fail run")?;
+    ensure!(
+        failed.outcome == Outcome::NoRepair && repo.state()?.proven.len() == 1,
+        "proven bug not retained: {:?} {:?}",
+        failed.outcome,
+        repo.state()?.proven
+    );
+    let mut actions = Vec::new();
+    let mut team2 = Team {
+        model: DynamicModel {
+            turn: 0,
+            probe: case.probe.into(),
+            fail_first_round: false,
+        },
+        sandbox: script(case)?.sandbox,
+    };
+    let resumed = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            runtime: None,
+            auto_land: false,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |event| {
+            if let Event::Dispatch { action, .. } = event {
+                actions.push(action)
+            }
+        },
+    }
+    .round(&mut team2)?
+    .context("missing resumed run")?;
+    ensure!(
+        resumed.outcome == Outcome::Ready
+            && !actions.contains(&Action::Hunt)
+            && repo.state()?.proven.is_empty(),
+        "proven resume failed: {:?} {:?} {:?}",
+        resumed.outcome,
+        actions,
+        repo.state()?.proven
+    );
+    let review = repo.review(resumed.ticket.id)?;
+    let files = review["files"].as_array().context("missing review files")?;
+    ensure!(
+        files.iter().any(|f| f == "helper.ts") && !files.iter().any(|f| f == "range.ts"),
+        "expected dynamic helper-only edit without slot 0 mutation: {files:?}"
     );
     Ok(())
 }

@@ -11,8 +11,23 @@ pub(crate) const HISTORY_MAX: usize = 50;
 pub const BASELINE_CACHE_MAX: usize = 20;
 pub const SUITE_FAILURES_MAX: usize = 32;
 pub const SUITE_FIELD_BYTES_MAX: usize = 256;
+pub const PROVEN_MAX: usize = 32;
+pub const PROVEN_ATTEMPTS_MAX: u32 = 3;
 const BASELINE_KEY_BYTES_MAX: usize = 128;
+const PROVEN_TITLE_BYTES_MAX: usize = 160;
 const STATE_BYTES_MAX: u64 = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProvenBug {
+    pub id: u64,
+    pub base: Base,
+    pub runtime: crate::Runtime,
+    pub target: String,
+    pub title: String,
+    pub fingerprint: String,
+    pub attempts: u32,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -72,6 +87,8 @@ pub struct State {
     pub queue: Vec<crate::acceptance::Delivery>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proven: Vec<ProvenBug>,
     #[serde(default)]
     pub suspended: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -241,14 +258,14 @@ impl Repo {
                         })
                 });
             ensure!(
-                run.changed.len() <= inventory.guidance.max_files + usize::from(regression)
+                !run.changed.is_empty()
+                    && run.changed.len() <= inventory.guidance.max_files + usize::from(regression)
                     && run.changed.iter().enumerate().all(|(index, p)| inventory
                         .guidance
                         .selected(p)
                         || (regression
                             && index + 1 == run.changed.len()
-                            && inventory.guidance.permits(p)))
-                    && inventory.guidance.selected(&run.run.target),
+                            && inventory.guidance.permits(p))),
                 "repair outside current policy"
             );
             run.run
@@ -336,6 +353,30 @@ impl State {
                 "invalid baseline cache entry"
             );
         }
+        ensure!(
+            self.proven.len() <= PROVEN_MAX,
+            "invalid proven backlog size"
+        );
+        let mut proven_keys = std::collections::BTreeSet::new();
+        for item in &self.proven {
+            ensure!(
+                item.id > 0
+                    && item.id <= self.sequence
+                    && matches!(item.base.head.len(), 40 | 64)
+                    && item.base.head.bytes().all(|b| b.is_ascii_hexdigit())
+                    && !item.target.is_empty()
+                    && item.target.len() <= 512
+                    && !item.title.is_empty()
+                    && item.title.len() <= PROVEN_TITLE_BYTES_MAX
+                    && !item.title.chars().any(char::is_control)
+                    && item.fingerprint.len() == 64
+                    && item.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+                    && proven_keys.insert(item.fingerprint.as_str())
+                    && item.attempts > 0
+                    && item.attempts <= 16,
+                "invalid proven backlog entry"
+            );
+        }
         ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
         ensure!(
             self.visited
@@ -379,6 +420,25 @@ impl State {
         while self.baseline_cache.len() > BASELINE_CACHE_MAX {
             self.baseline_cache.remove(0);
         }
+    }
+
+    pub fn record_proven(&mut self, mut bug: ProvenBug) {
+        if let Some(pos) = self
+            .proven
+            .iter()
+            .position(|existing| existing.fingerprint == bug.fingerprint)
+        {
+            let prior = self.proven.remove(pos);
+            bug.attempts = prior.attempts.saturating_add(1).min(16);
+        }
+        self.proven.push(bug);
+        while self.proven.len() > PROVEN_MAX {
+            self.proven.remove(0);
+        }
+    }
+
+    pub fn clear_proven(&mut self, fingerprint: &str) {
+        self.proven.retain(|item| item.fingerprint != fingerprint);
     }
 
     pub fn idle(&self) -> Result<()> {

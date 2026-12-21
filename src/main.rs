@@ -381,7 +381,7 @@ fn status(path: &Path, json: bool) -> Result<()> {
         0
     };
     report(
-        json!({"checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,"active":state.active,"running":repo.running()?,"jobs":state.jobs,"queue":state.queue,"changes":state.changes,"delivery_paused":state.suspended,"controller":service::status(&repo),
+        json!({"checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,"active":state.active,"running":repo.running()?,"jobs":state.jobs,"queue":state.queue,"changes":state.changes,"proven":state.proven,"delivery_paused":state.suspended,"controller":service::status(&repo),
             "automatic":repo.automatic()?,"delivery":state.delivery,"recent":state.recent}),
         json,
     );

@@ -39,6 +39,8 @@ pub struct Plan {
     pub guards: Vec<(u64, symbiote_core::Claim)>,
     pub companions: Vec<Source>,
     pub context: Vec<String>,
+    pub editable: std::collections::BTreeMap<String, String>,
+    pub max_files: usize,
     pub retain_regression: bool,
     pub(crate) changes: Vec<String>,
     pub base: Base,
@@ -70,8 +72,13 @@ pub struct Snapshot {
     dir: TempDir,
     pub source: String,
     pub neighbor: Option<String>,
+    pub neighbor_path: Option<String>,
     pub package: Option<String>,
     pub probe_path: String,
+}
+
+pub fn probe_isolates_suite(runtime: Runtime, probe: &str) -> bool {
+    !(runtime == Runtime::Bun && probe.contains("mock.module("))
 }
 
 pub(crate) fn regression_name(target: &str, probe: &str) -> String {
@@ -85,7 +92,9 @@ pub(crate) fn regression_path(target: &str, hash: &str) -> String {
 impl Snapshot {
     pub fn changes(&self, plan: &Plan, candidate: &symbiote_core::Candidate) -> Option<Vec<Patch>> {
         let mut files = self.patched(plan, &candidate.edit)?;
-        if plan.retain_regression {
+        if plan.retain_regression
+            && probe_isolates_suite(plan.recipe.runtime, &candidate.proof.claim.probe)
+        {
             let probe = &candidate.proof.claim.probe;
             let path = regression_name(&plan.target, probe);
             if self.dir.path().join(&path).try_exists().ok()? {
@@ -120,11 +129,17 @@ impl Snapshot {
         if edit.companions.len() > self.companions.len() {
             return None;
         }
-        let mut files = vec![Patch {
-            path: plan.target.clone(),
-            mode: plan.mode.clone(),
-            contents: replace(&self.source, &edit.before, &edit.after)?,
-        }];
+        let mut originals: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        let mut files: Vec<Patch> = Vec::new();
+        if !edit.before.is_empty() || !edit.after.is_empty() {
+            originals.insert(plan.target.clone(), self.source.clone());
+            files.push(Patch {
+                path: plan.target.clone(),
+                mode: plan.mode.clone(),
+                contents: replace(&self.source, &edit.before, &edit.after)?,
+            });
+        }
         let mut seen = BTreeSet::new();
         for change in &edit.companions {
             if !seen.insert(change.slot) {
@@ -136,11 +151,31 @@ impl Snapshot {
             if companion.path != original.path {
                 return None;
             }
+            originals.insert(original.path.clone(), companion.source.clone());
             files.push(Patch {
                 path: original.path.clone(),
                 mode: original.mode.clone(),
                 contents: replace(&companion.source, &change.before, &change.after)?,
             });
+        }
+        for change in &edit.files {
+            let path = plan.context.get(change.catalog_slot)?;
+            let mode = plan.editable.get(path)?;
+            if let Some(existing) = files.iter_mut().find(|f| f.path == *path) {
+                existing.contents = replace(&existing.contents, &change.before, &change.after)?;
+            } else {
+                let raw = fs::read_to_string(self.dir.path().join(path)).ok()?;
+                if raw.contains('\0') || raw.len() > SOURCE_BYTES_MAX {
+                    return None;
+                }
+                let updated = replace(&raw, &change.before, &change.after)?;
+                originals.insert(path.clone(), raw);
+                files.push(Patch {
+                    path: path.clone(),
+                    mode: mode.clone(),
+                    contents: updated,
+                });
+            }
         }
         for change in &edit.additional {
             let path = if change.slot == 0 {
@@ -151,16 +186,13 @@ impl Snapshot {
             let file = files.iter_mut().find(|f| f.path == *path)?;
             file.contents = replace(&file.contents, &change.before, &change.after)?;
         }
+        if files.is_empty() || files.len() > plan.max_files {
+            return None;
+        }
         if files.iter().any(|f| {
-            let original = if f.path == plan.target {
-                &self.source
-            } else {
-                let Some(peer) = self.companions.iter().find(|c| c.path == f.path) else {
-                    return true;
-                };
-                &peer.source
-            };
-            original == &f.contents
+            originals
+                .get(&f.path)
+                .is_none_or(|orig| orig == &f.contents)
         }) {
             return None;
         }
@@ -517,11 +549,18 @@ impl Repo {
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         let recipe = config.recipe(runtime, &targets[cursor].path, &package, &paths)?;
         let guards = self.guards(&history, primary, runtime, &base)?;
+        let editable = targets
+            .iter()
+            .map(|f| (f.path.clone(), f.mode.clone()))
+            .collect();
+        let max_files = guidance.max_files;
         Ok(Plan {
             visit: index[primary],
             reset_visits,
             changes,
             retain_regression: guidance.retain_regression && runtime == Runtime::Bun,
+            editable,
+            max_files,
             context: files
                 .iter()
                 .filter(|f| {
@@ -624,7 +663,7 @@ impl Repo {
         let (parent, name) = stem
             .rsplit_once('/')
             .map_or((String::new(), stem), |(p, n)| (format!("{p}/"), n));
-        let neighbor = [
+        let (neighbor_path, neighbor) = [
             format!("{stem}.test.{ext}"),
             format!("{stem}.spec.{ext}"),
             format!("{stem}_test.{ext}"),
@@ -635,12 +674,13 @@ impl Repo {
         .into_iter()
         .find_map(|name| {
             let mut text = String::new();
-            let file = fs::File::open(dir.path().join(name)).ok()?;
+            let file = fs::File::open(dir.path().join(&name)).ok()?;
             file.take(SOURCE_BYTES_MAX as u64)
                 .read_to_string(&mut text)
                 .ok()?;
-            Some(text)
-        });
+            Some((Some(name), Some(text)))
+        })
+        .unwrap_or((None, None));
         let package = plan.recipe.package.as_ref().and_then(|path| {
             let mut input = String::new();
             fs::File::open(dir.path().join(path))
@@ -673,6 +713,7 @@ impl Repo {
             dir,
             source,
             neighbor,
+            neighbor_path,
             probe_path,
         })
     }
