@@ -17,6 +17,22 @@ pub fn model_family(model: &str) -> &str {
     if trimmed.is_empty() { base } else { trimmed }
 }
 
+pub fn is_strictly_additive(before: &str, after: &str) -> bool {
+    let before_lines: Vec<&str> = before.lines().filter(|l| !l.trim().is_empty()).collect();
+    let after_lines: Vec<&str> = after.lines().filter(|l| !l.trim().is_empty()).collect();
+    if after_lines.len() <= before_lines.len() {
+        return false;
+    }
+    let mut cursor = 0usize;
+    for line in &before_lines {
+        let Some(pos) = after_lines[cursor..].iter().position(|l| l == line) else {
+            return false;
+        };
+        cursor += pos + 1;
+    }
+    true
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Claim {

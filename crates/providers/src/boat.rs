@@ -151,6 +151,9 @@ fn apply_patches(
         } else {
             None
         };
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent)?;
+        }
         fs::write(&full, patched.contents)?;
         paths.push(patched.path.clone());
         originals.push((patched.path, before));
@@ -268,6 +271,79 @@ pub fn quick_check(
     })))
 }
 
+fn hardening_commands(plan: &Plan, paths: &[&str]) -> Vec<Vec<String>> {
+    let mut cmds = Vec::new();
+    let mut needs_mutation = false;
+    for &path in paths {
+        let is_test = path.contains(".test.")
+            || path.contains(".spec.")
+            || path.ends_with("_test.go")
+            || path.ends_with("_test.py")
+            || path.ends_with("_test.zig")
+            || path
+                .rsplit('/')
+                .next()
+                .is_some_and(|n| n.starts_with("test_") && n.ends_with(".py"))
+            || path.starts_with("tests/")
+            || path.contains("/tests/");
+        if is_test {
+            let cmd = match plan.recipe.runtime {
+                symbiote_engine::Runtime::Bun => {
+                    vec!["bun".into(), "test".into(), format!("./{path}")]
+                }
+                symbiote_engine::Runtime::Node => {
+                    vec!["node".into(), "--test".into(), format!("./{path}")]
+                }
+                symbiote_engine::Runtime::Python => vec![
+                    "python3".into(),
+                    "-m".into(),
+                    "pytest".into(),
+                    "-q".into(),
+                    format!("./{path}"),
+                ],
+                symbiote_engine::Runtime::Go => {
+                    let pkg = path
+                        .rsplit_once('/')
+                        .map_or_else(|| ".".into(), |(d, _)| format!("./{d}"));
+                    vec!["go".into(), "test".into(), "-count=1".into(), pkg]
+                }
+                symbiote_engine::Runtime::Zig => {
+                    vec!["zig".into(), "test".into(), format!("./{path}")]
+                }
+                symbiote_engine::Runtime::Rust => plan
+                    .recipe
+                    .checks
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| vec!["cargo".into(), "test".into(), "--quiet".into()]),
+                symbiote_engine::Runtime::Custom => {
+                    needs_mutation = true;
+                    continue;
+                }
+            };
+            if !cmds.contains(&cmd) {
+                cmds.push(cmd);
+            }
+        } else {
+            needs_mutation = true;
+        }
+    }
+    if needs_mutation
+        && let Some(cmd) = &plan.mutation_verify
+        && !cmds.contains(cmd)
+    {
+        cmds.push(cmd.clone());
+    }
+    if cmds.is_empty() {
+        if let Some(cmd) = &plan.mutation_verify {
+            cmds.push(cmd.clone());
+        } else {
+            cmds.extend(plan.recipe.checks.clone());
+        }
+    }
+    cmds
+}
+
 pub fn check(
     sandbox: &mut impl Sandbox,
     step: &Step,
@@ -306,12 +382,28 @@ pub fn check(
         expected.insert(file.clone(), format!("{:x}", Sha256::digest(&claim.probe)));
     }
     let guards_only = matches!(step, Step::Baseline) && !plan.guards.is_empty();
+    let mut verify_recipe = plan.recipe.clone();
+    let hardening_patches = match step {
+        Step::Verify(candidate) => snapshot
+            .patched(plan, &candidate.edit)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| plan.hardening.contains_key(&p.path))
+            .collect::<Vec<_>>(),
+        _ => vec![],
+    };
+    if !hardening_patches.is_empty()
+        && let Some(cmd) = &plan.mutation_verify
+        && !verify_recipe.checks.contains(cmd)
+    {
+        verify_recipe.checks.push(cmd.clone());
+    }
     let config = json!({
         "expected": expected,
         "existing": existing.map(|(file, claim)| (file, &claim.title)),
         "guards": plan.guards.iter().map(|(_, c)| &c.probe).collect::<Vec<_>>(),
         "guards_only": guards_only,
-        "recipe": plan.recipe,
+        "recipe": verify_recipe,
         "suite": !matches!(step, Step::Prove(_)) && !guards_only,
         "replays": REPLAYS,
         "probe": probe,
@@ -505,6 +597,38 @@ pub fn check(
                     effective_diag = again.check_diagnostic;
                 }
             }
+        }
+    }
+    if checks
+        && probes
+            .iter()
+            .all(|p| *p == symbiote_core::Observation::Pass)
+        && !hardening_patches.is_empty()
+    {
+        let h_refs: Vec<&str> = hardening_patches.iter().map(|p| p.path.as_str()).collect();
+        let mut mutant_recipe = plan.recipe.clone();
+        mutant_recipe.checks = hardening_commands(plan, &h_refs);
+        let (h_paths, h_originals) = apply_patches(snapshot, hardening_patches)?;
+        let h_expected = hashes(snapshot, &h_paths)?;
+        let mutant_cfg = json!({
+            "expected": h_expected,
+            "existing": serde_json::Value::Null,
+            "guards": [],
+            "guards_only": false,
+            "recipe": mutant_recipe,
+            "suite": true,
+            "replays": 0,
+            "probe": serde_json::Value::Null,
+            "probe_path": snapshot.probe_path,
+            "target": plan.target,
+        });
+        let mutant = run_once(sandbox, snapshot, &mutant_cfg);
+        restore_files(snapshot, h_originals)?;
+        let mutant = mutant?;
+        if mutant.checks {
+            checks = false;
+            effective_diag =
+                Some("hardening edit did not fail when production edit was reverted".into());
         }
     }
     let failed_guard = broken.map(|claim| claim.title.as_str());

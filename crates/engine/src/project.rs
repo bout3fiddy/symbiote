@@ -40,6 +40,8 @@ pub struct Plan {
     pub companions: Vec<Source>,
     pub context: Vec<String>,
     pub editable: std::collections::BTreeMap<String, String>,
+    pub hardening: std::collections::BTreeMap<String, String>,
+    pub mutation_verify: Option<Vec<String>>,
     pub max_files: usize,
     pub retain_regression: bool,
     pub(crate) changes: Vec<String>,
@@ -81,12 +83,67 @@ pub fn probe_isolates_suite(runtime: Runtime, probe: &str) -> bool {
     !(runtime == Runtime::Bun && probe.contains("mock.module("))
 }
 
-pub(crate) fn regression_name(target: &str, probe: &str) -> String {
-    regression_path(target, &crate::journal::fingerprint(target, probe))
+pub(crate) fn regression_name(
+    runtime: Runtime,
+    target: &str,
+    probe: &str,
+    package: Option<&str>,
+) -> Option<String> {
+    regression_path(
+        runtime,
+        target,
+        &crate::journal::fingerprint(target, probe),
+        package,
+    )
 }
-pub(crate) fn regression_path(target: &str, hash: &str) -> String {
-    let stem = target.rsplit_once('.').map_or(target, |p| p.0);
-    format!("{stem}_regression_{}.test.ts", &hash[..12])
+
+pub(crate) fn regression_path(
+    runtime: Runtime,
+    target: &str,
+    hash: &str,
+    package: Option<&str>,
+) -> Option<String> {
+    if hash.len() < 12 || !hash.is_ascii() {
+        return None;
+    }
+    let short = &hash[..12];
+    let (stem, ext) = target.rsplit_once('.').unwrap_or((target, ""));
+    let (parent, name) = stem
+        .rsplit_once('/')
+        .map_or((String::new(), stem), |(p, n)| (format!("{p}/"), n));
+    Some(match runtime {
+        Runtime::Bun => format!("{stem}_regression_{short}.test.ts"),
+        Runtime::Node => {
+            let suffix = if matches!(ext, "ts" | "mts" | "cts") {
+                "mts"
+            } else {
+                "mjs"
+            };
+            format!("{stem}_regression_{short}.test.{suffix}")
+        }
+        Runtime::Python => format!("{parent}test_{name}_regression_{short}.py"),
+        Runtime::Go => format!("{stem}_regression_{short}_test.go"),
+        Runtime::Rust => {
+            let crate_dir = package
+                .and_then(|p| Path::new(p).parent())
+                .and_then(|p| p.to_str())
+                .unwrap_or("");
+            if crate_dir.is_empty() {
+                format!("tests/symbiote_regression_{short}.rs")
+            } else {
+                format!("{crate_dir}/tests/symbiote_regression_{short}.rs")
+            }
+        }
+        Runtime::Zig => format!("{stem}_regression_{short}_test.zig"),
+        Runtime::Custom => return None,
+    })
+}
+
+pub(crate) fn regression_contents(runtime: Runtime, hash: &str, probe: &str) -> String {
+    if runtime == Runtime::Go && hash.len() >= 12 {
+        return probe.replace("TestSymbiote", &format!("TestSymbiote_{}", &hash[..12]));
+    }
+    probe.to_owned()
 }
 
 impl Snapshot {
@@ -94,16 +151,22 @@ impl Snapshot {
         let mut files = self.patched(plan, &candidate.edit)?;
         if plan.retain_regression
             && probe_isolates_suite(plan.recipe.runtime, &candidate.proof.claim.probe)
+            && let Some(path) = regression_name(
+                plan.recipe.runtime,
+                &plan.target,
+                &candidate.proof.claim.probe,
+                plan.recipe.package.as_deref(),
+            )
         {
             let probe = &candidate.proof.claim.probe;
-            let path = regression_name(&plan.target, probe);
             if self.dir.path().join(&path).try_exists().ok()? {
                 return None;
             }
+            let hash = crate::journal::fingerprint(&plan.target, probe);
             files.push(Patch {
                 path,
                 mode: "100644".into(),
-                contents: probe.clone(),
+                contents: regression_contents(plan.recipe.runtime, &hash, probe),
             });
         }
         Some(files)
@@ -160,15 +223,36 @@ impl Snapshot {
         }
         for change in &edit.files {
             let path = plan.context.get(change.catalog_slot)?;
-            let mode = plan.editable.get(path)?;
+            let (mode, additive_only) = if let Some(m) = plan.editable.get(path) {
+                (m, false)
+            } else if let Some(m) = plan.hardening.get(path) {
+                (m, true)
+            } else {
+                return None;
+            };
+            if additive_only && !symbiote_core::is_strictly_additive(&change.before, &change.after)
+            {
+                return None;
+            }
             if let Some(existing) = files.iter_mut().find(|f| f.path == *path) {
-                existing.contents = replace(&existing.contents, &change.before, &change.after)?;
+                let updated = replace(&existing.contents, &change.before, &change.after)?;
+                if additive_only
+                    && originals
+                        .get(path)
+                        .is_none_or(|orig| !symbiote_core::is_strictly_additive(orig, &updated))
+                {
+                    return None;
+                }
+                existing.contents = updated;
             } else {
                 let raw = fs::read_to_string(self.dir.path().join(path)).ok()?;
                 if raw.contains('\0') || raw.len() > SOURCE_BYTES_MAX {
                     return None;
                 }
                 let updated = replace(&raw, &change.before, &change.after)?;
+                if additive_only && !symbiote_core::is_strictly_additive(&raw, &updated) {
+                    return None;
+                }
                 originals.insert(path.clone(), raw);
                 files.push(Patch {
                     path: path.clone(),
@@ -186,7 +270,10 @@ impl Snapshot {
             let file = files.iter_mut().find(|f| f.path == *path)?;
             file.contents = replace(&file.contents, &change.before, &change.after)?;
         }
-        if files.is_empty() || files.len() > plan.max_files {
+        if files.is_empty()
+            || files.len() > plan.max_files
+            || !files.iter().any(|f| plan.editable.contains_key(&f.path))
+        {
             return None;
         }
         if files.iter().any(|f| {
@@ -549,17 +636,33 @@ impl Repo {
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         let recipe = config.recipe(runtime, &targets[cursor].path, &package, &paths)?;
         let guards = self.guards(&history, primary, runtime, &base)?;
-        let editable = targets
+        let editable: std::collections::BTreeMap<String, String> = targets
             .iter()
             .map(|f| (f.path.clone(), f.mode.clone()))
             .collect();
+        let hardening: std::collections::BTreeMap<String, String> = files
+            .iter()
+            .filter(|f| {
+                f.bytes <= SOURCE_BYTES_MAX
+                    && !f.path.split('/').any(|p| p.starts_with('.'))
+                    && !editable.contains_key(&f.path)
+                    && (guidance.is_hardening(&f.path)
+                        || (!guidance.hardening_paths.is_empty()
+                            && config.is_test(runtime, &f.path)
+                            && guidance.readable(&f.path)))
+            })
+            .map(|f| (f.path.clone(), f.mode.clone()))
+            .collect();
+        let mutation_verify = guidance.mutation_verify.clone();
         let max_files = guidance.max_files;
         Ok(Plan {
             visit: index[primary],
             reset_visits,
             changes,
-            retain_regression: guidance.retain_regression && runtime == Runtime::Bun,
+            retain_regression: guidance.retain_regression && runtime != Runtime::Custom,
             editable,
+            hardening,
+            mutation_verify,
             max_files,
             context: files
                 .iter()
@@ -569,6 +672,7 @@ impl Repo {
                         && !f.path.split('/').any(|p| p.starts_with('.'))
                         && (config.accepts(runtime, &f.path)
                             || config.is_test(runtime, &f.path)
+                            || guidance.is_hardening(&f.path)
                             || f.path.ends_with(".tla")
                             || f.path.ends_with(".cfg"))
                 })
@@ -810,6 +914,23 @@ fn choices(
 impl Inventory {
     pub fn is_test_path(&self, runtime: Runtime, path: &str) -> bool {
         self.config.is_test(runtime, path)
+    }
+
+    pub fn package_for(&self, target: &str) -> Option<&str> {
+        let has = |file: &str| self.files.iter().any(|f| f.path == file);
+        Path::new(target)
+            .ancestors()
+            .skip(1)
+            .map(|d| d.join("Cargo.toml"))
+            .find_map(|p| {
+                let s = p.to_str()?;
+                has(s).then(|| {
+                    self.files
+                        .iter()
+                        .find(|f| f.path == s)
+                        .map(|f| f.path.as_str())
+                })?
+            })
     }
 
     pub fn path_scope(&self, runtime: Runtime) -> std::collections::BTreeMap<&str, &'static str> {

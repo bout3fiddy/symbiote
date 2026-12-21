@@ -34,6 +34,8 @@ pub struct Guidance {
     pub include: Vec<String>,
     pub references: Vec<String>,
     pub exclude: Vec<String>,
+    pub hardening_paths: Vec<String>,
+    pub mutation_verify: Option<Vec<String>>,
     pub rules: Vec<Rule>,
     pub groups: Vec<Vec<String>>,
 }
@@ -48,6 +50,8 @@ impl Default for Guidance {
             include: vec![],
             references: vec![],
             exclude: vec![],
+            hardening_paths: vec![],
+            mutation_verify: None,
             rules: vec![],
             groups: vec![],
         }
@@ -91,6 +95,20 @@ impl Guidance {
             "invalid exclusions"
         );
         ensure!(
+            self.hardening_paths.len() <= RULES_MAX
+                && self.hardening_paths.iter().all(|p| valid(p)),
+            "invalid hardening paths"
+        );
+        if let Some(cmd) = &self.mutation_verify {
+            ensure!(
+                (1..=64).contains(&cmd.len())
+                    && cmd.iter().all(|a| !a.is_empty()
+                        && a.len() <= 1024
+                        && !a.chars().any(char::is_control)),
+                "invalid mutation verify command"
+            );
+        }
+        ensure!(
             self.rules.len() <= RULES_MAX
                 && self.rules.iter().all(|r| valid(&r.path)
                     && !r.expectation.trim().is_empty()
@@ -115,8 +133,13 @@ impl Guidance {
         self.permits(path)
             && (self.include.is_empty() || self.include.iter().any(|e| matches(path, e)))
     }
+    pub(crate) fn is_hardening(&self, path: &str) -> bool {
+        self.hardening_paths.iter().any(|e| matches(path, e))
+    }
     pub(crate) fn readable(&self, path: &str) -> bool {
-        self.selected(path) || self.references.iter().any(|e| matches(path, e))
+        self.selected(path)
+            || self.is_hardening(path)
+            || self.references.iter().any(|e| matches(path, e))
     }
     pub(crate) fn permits(&self, path: &str) -> bool {
         !self.exclude.iter().any(|e| matches(path, e))
@@ -435,17 +458,29 @@ impl Repo {
         let max = inventory.guidance.max_files;
         for (sha, paths) in seed.commits {
             let mut eligible = 0;
+            let mut hardening = 0;
             for path in &paths {
-                let reason = scope.get(path.as_str()).copied().unwrap_or("missing");
+                let is_harden = inventory.guidance.is_hardening(path)
+                    || (!inventory.guidance.hardening_paths.is_empty()
+                        && inventory.is_test_path(current, path)
+                        && inventory.guidance.readable(path));
+                let raw_reason = scope.get(path.as_str()).copied().unwrap_or("missing");
+                let reason = if raw_reason != "eligible" && is_harden {
+                    "hardening"
+                } else {
+                    raw_reason
+                };
                 let (_, count) = files.entry(path.clone()).or_insert((reason, 0usize));
                 *count += 1;
                 eligible += usize::from(reason == "eligible");
+                hardening += usize::from(reason == "hardening");
             }
-            let fits = eligible > 0 && eligible == paths.len() && eligible <= max;
+            let covered = eligible + hardening;
+            let fits = eligible > 0 && covered == paths.len() && covered <= max;
             all += usize::from(fits);
             any += usize::from(eligible > 0);
-            above += usize::from(eligible > max);
-            commits.push(json!({"commit":sha,"eligible":eligible,"above_limit":eligible>max,"all_paths_fit":fits,"paths":paths}));
+            above += usize::from(covered > max);
+            commits.push(json!({"commit":sha,"eligible":eligible,"hardening":hardening,"above_limit":covered>max,"all_paths_fit":fits,"paths":paths}));
         }
         let paths = files
             .into_iter()

@@ -254,6 +254,8 @@ impl Controller<'_> {
                     inv.guidance.include = vec![saved.target.clone()];
                     if let Ok(mut focused) = self.repo.plan(inv, runtime, "", 0) {
                         focused.editable = plan.editable.clone();
+                        focused.hardening = plan.hardening.clone();
+                        focused.mutation_verify = plan.mutation_verify.clone();
                         focused.context = plan.context.clone();
                         focused.max_files = plan.max_files;
                         plan = focused;

@@ -568,6 +568,8 @@ impl Repo {
         focused_inv.guidance.include = vec![trace.run.target.clone()];
         let mut plan = self.plan(focused_inv, runtime, "", 0)?;
         plan.editable = full_plan.editable;
+        plan.hardening = full_plan.hardening;
+        plan.mutation_verify = full_plan.mutation_verify;
         plan.context = full_plan.context;
         plan.max_files = full_plan.max_files;
         if candidate.proof.claim.existing.is_some() {

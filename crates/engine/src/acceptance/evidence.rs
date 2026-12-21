@@ -211,7 +211,13 @@ impl Repo {
         let probe = info["evidence"]["candidate"]["proof"]["claim"]["probe"]
             .as_str()
             .context("missing proof")?;
-        let test = crate::project::regression_name(&ticket.target, probe);
+        let pkg = if runtime == crate::Runtime::Rust {
+            inventory.package_for(&ticket.target)
+        } else {
+            None
+        };
+        let hash = crate::journal::fingerprint(&ticket.target, probe);
+        let test = crate::project::regression_path(runtime, &ticket.target, &hash, pkg);
         let existing = info["evidence"]["candidate"]["proof"]["claim"]["existing"].as_str();
         if let Some(file) = existing {
             let valid_test = inventory.is_test_path(runtime, file);
@@ -234,15 +240,25 @@ impl Repo {
         }
         let retain = existing.is_none()
             && inventory.guidance.retain_regression
-            && runtime == crate::Runtime::Bun
+            && test.is_some()
             && crate::project::probe_isolates_suite(runtime, probe);
+        let is_hardening = |p: &str| {
+            inventory.guidance.is_hardening(p)
+                || (!inventory.guidance.hardening_paths.is_empty()
+                    && inventory.is_test_path(runtime, p)
+                    && inventory.guidance.readable(p))
+        };
         ensure!(
             (1..=inventory.guidance.max_files + usize::from(retain)).contains(&paths.len())
-                && (!retain || paths.last() == Some(&test))
+                && (!retain || paths.last() == test.as_ref())
+                && paths
+                    .iter()
+                    .any(|p| scope.get(p.as_str()) == Some(&"eligible"))
                 && paths
                     .iter()
                     .all(|p| scope.get(p.as_str()) == Some(&"eligible")
-                        || (retain && p == &test && inventory.guidance.permits(p))),
+                        || is_hardening(p)
+                        || (retain && Some(p) == test.as_ref() && inventory.guidance.permits(p))),
             "repair outside policy"
         );
         paths.sort();
@@ -252,6 +268,7 @@ impl Repo {
             "changed file set"
         );
         let mut files = vec![];
+        let expected_regression = crate::project::regression_contents(runtime, &hash, probe);
         for path in paths {
             let entry = self.git(&["--literal-pathspecs", "ls-tree", "-z", commit, "--", &path])?;
             let mode = entry
@@ -261,9 +278,10 @@ impl Repo {
                 .to_owned();
             let original =
                 self.git(&["--literal-pathspecs", "ls-tree", "-z", base, "--", &path])?;
+            let is_reg = retain && test.as_deref() == Some(path.as_str());
             ensure!(
                 matches!(mode.as_str(), "100644" | "100755")
-                    && if retain && path == test {
+                    && if is_reg {
                         original.is_empty() && mode == "100644"
                     } else {
                         original.starts_with(&format!("{mode} "))
@@ -275,8 +293,18 @@ impl Repo {
                 vec![],
                 FILE_BYTES_MAX,
             )?)?;
-            if retain && path == test {
-                ensure!(contents == probe, "changed regression");
+            if is_reg {
+                ensure!(contents == expected_regression, "changed regression");
+            } else if scope.get(path.as_str()) != Some(&"eligible") && is_hardening(&path) {
+                let before = String::from_utf8(self.bytes(
+                    &["cat-file", "blob", &format!("{base}:{path}")],
+                    vec![],
+                    FILE_BYTES_MAX,
+                )?)?;
+                ensure!(
+                    symbiote_core::is_strictly_additive(&before, &contents),
+                    "hardening edit weakened existing assertions"
+                );
             }
             files.push(crate::project::Patch {
                 path,

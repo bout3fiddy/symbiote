@@ -43,7 +43,7 @@ pub(crate) struct Config {
     probe_format: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Recipe {
     pub runtime: Runtime,
     pub setup: Vec<Vec<String>>,

@@ -97,15 +97,33 @@ impl Sandbox for Disposable {
             "other.test.ts",
             "third.ts",
             "helper.ts",
+            "spec/invariant.txt",
+            "check_spec.py",
         ] {
             if root.join(name).is_file() {
+                fs::create_dir_all(fresh.path().join(name).parent().context("path")?)?;
                 fs::copy(root.join(name), fresh.path().join(name))?;
             }
         }
-        for entry in fs::read_dir(root)? {
-            let item = entry?;
-            if item.file_name().to_string_lossy().contains("_regression_") {
-                fs::copy(item.path(), fresh.path().join(item.file_name()))?;
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            for entry in fs::read_dir(&dir)? {
+                let item = entry?;
+                let path = item.path();
+                let name = item.file_name();
+                let name = name.to_string_lossy();
+                if name == ".git" || name == "node_modules" || name == "target" {
+                    continue;
+                }
+                if path.is_dir() {
+                    stack.push(path);
+                } else if name.contains("_regression_") {
+                    let rel = path.strip_prefix(root)?;
+                    if let Some(parent) = fresh.path().join(rel).parent() {
+                        fs::create_dir_all(parent)?;
+                    }
+                    fs::copy(&path, fresh.path().join(rel))?;
+                }
             }
         }
         if root.join("limit.py").is_file() {
@@ -316,6 +334,10 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         flake_and_lru_replay().context("flake and lru fixture")?;
         search_dynamic_proven_replay().context("search dynamic proven fixture")?;
         rebase_replay().context("rebase fixture")?;
+        hardening_replay().context("hardening fixture")?;
+    }
+    if runtime != Runtime::Custom {
+        retain_regression_replay(runtime).context("retain regression fixture")?;
     }
     let case = sample(runtime);
     let command = match runtime {
@@ -1745,5 +1767,203 @@ fn rebase_replay() -> Result<()> {
             "{mode} rebase failed to land: {settled}"
         );
     }
+    Ok(())
+}
+
+fn retain_regression_replay(runtime: Runtime) -> Result<()> {
+    let case = sample(runtime);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"retain_regression":true}"#)?;
+    repo.policy(Some(&policy))?;
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            runtime: Some(runtime),
+            auto_land: false,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |_| {},
+    };
+    let run = ctl
+        .round(&mut script(case)?)?
+        .context("missing retained run")?;
+    ensure!(
+        run.outcome == Outcome::Ready,
+        "retain_regression failed on {runtime:?}: {:?}",
+        run.outcome
+    );
+    let review = repo.review(run.ticket.id)?;
+    let files = review["files"].as_array().context("missing files")?;
+    ensure!(
+        files.len() == 2
+            && files
+                .iter()
+                .any(|f| f.as_str().is_some_and(|s| s.contains("_regression_"))),
+        "missing retained regression test on {runtime:?}: {files:?}"
+    );
+    Ok(())
+}
+
+fn hardening_replay() -> Result<()> {
+    struct HardenModel {
+        turn: usize,
+        probe: String,
+    }
+    impl Model for HardenModel {
+        fn complete(&mut self, q: Value) -> Result<Value> {
+            let messages = q["messages"].as_array().context("missing messages")?;
+            let payload: Value =
+                serde_json::from_str(messages[1]["content"].as_str().context("missing payload")?)?;
+            let catalog = payload["catalog"].as_array().context("missing catalog")?;
+            let slot_of = |name: &str| {
+                catalog
+                    .iter()
+                    .find(|e| e[1] == name)
+                    .and_then(|e| e[0].as_u64())
+            };
+            let test_slot = slot_of("range.test.ts").context("missing test slot")?;
+            let spec_slot = slot_of("spec/invariant.txt").context("missing spec slot")?;
+            let turn = self.turn;
+            self.turn += 1;
+            let answer = match turn {
+                0 => json!({"finding":{"title":"upper bound","probe":self.probe}}),
+                1 | 2 | 5 | 6 => json!({"approve":true,"reason":"supported"}),
+                3 => json!({
+                    "before": "Math.max",
+                    "after": "Math.min",
+                    "files": [
+                        {
+                            "catalog_slot": test_slot,
+                            "before": "expect(clampToMaximum(5, 5)).toBe(5)",
+                            "after": "expect(clampToMaximum(5, 5)).toBe(5)\n  expect(1).toBe(1)"
+                        }
+                    ]
+                }),
+                4 => {
+                    let diag = payload["correction"]["check_diagnostic"]
+                        .as_str()
+                        .unwrap_or("");
+                    ensure!(
+                        q["model"] == "moonshotai/kimi-k3.1-pro" && diag.contains("reverted"),
+                        "missing mutant-kill rejection diagnostic: {}",
+                        payload["correction"]
+                    );
+                    json!({
+                        "before": "Math.max",
+                        "after": "Math.min",
+                        "files": [
+                            {
+                                "catalog_slot": test_slot,
+                                "before": "expect(clampToMaximum(5, 5)).toBe(5)",
+                                "after": "expect(clampToMaximum(5, 5)).toBe(5)\n  expect(clampToMaximum(20, 10)).toBe(10)"
+                            },
+                            {
+                                "catalog_slot": spec_slot,
+                                "before": "INVARIANT: base",
+                                "after": "INVARIANT: base\nINVARIANT: clamp_min"
+                            }
+                        ]
+                    })
+                }
+                _ => bail!("unexpected hardening turn {turn}"),
+            };
+            Ok(
+                json!({"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}),
+            )
+        }
+    }
+    let case = Sample {
+        metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+        ..sample(Runtime::Bun)
+    };
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    fs::write(
+        dir.path().join("range.test.ts"),
+        "import { test, expect } from 'bun:test'\nimport { clampToMaximum } from './range'\ntest('equal', () => {\n  expect(clampToMaximum(5, 5)).toBe(5)\n})\n",
+    )?;
+    fs::create_dir_all(dir.path().join("spec"))?;
+    fs::write(dir.path().join("spec/invariant.txt"), "INVARIANT: base\n")?;
+    fs::write(
+        dir.path().join("check_spec.py"),
+        "from pathlib import Path\nspec = Path('spec/invariant.txt').read_text()\nsrc = Path('range.ts').read_text()\nif 'INVARIANT: clamp_min' in spec and 'Math.min' not in src:\n    raise SystemExit(1)\n",
+    )?;
+    repo.git(&[
+        "add",
+        "range.test.ts",
+        "spec/invariant.txt",
+        "check_spec.py",
+    ])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "hardening"])?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(
+        &policy,
+        r#"{"max_files":4,"exclude":["check_spec.py"],"hardening_paths":["spec/"],"mutation_verify":["python3","check_spec.py"]}"#,
+    )?;
+    repo.policy(Some(&policy))?;
+    let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let test_slot = plan
+        .context
+        .iter()
+        .position(|p| p == "range.test.ts")
+        .context("missing test slot")?;
+    let weakened = symbiote_core::Edit {
+        before: "Math.max".into(),
+        after: "Math.min".into(),
+        companions: vec![],
+        additional: vec![],
+        files: vec![symbiote_core::FileEdit {
+            catalog_slot: test_slot,
+            before: "expect(clampToMaximum(5, 5)).toBe(5)".into(),
+            after: "expect(clampToMaximum(5, 5)).toBeDefined()".into(),
+        }],
+    };
+    ensure!(
+        snapshot.patched(&plan, &weakened).is_none(),
+        "weakening hardening edit was accepted"
+    );
+    let mut team = Team {
+        model: HardenModel {
+            turn: 0,
+            probe: case.probe.into(),
+        },
+        sandbox: script(case)?.sandbox,
+    };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            runtime: None,
+            auto_land: false,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |_| {},
+    };
+    let run = ctl.round(&mut team)?.context("missing hardening run")?;
+    ensure!(
+        run.outcome == Outcome::Ready && team.model.turn == 7,
+        "hardening replay failed: {:?} turns={}",
+        run.outcome,
+        team.model.turn
+    );
+    let review = repo.review(run.ticket.id)?;
+    let files = review["files"].as_array().context("missing files")?;
+    ensure!(
+        files.len() == 3
+            && files.iter().any(|f| f == "range.ts")
+            && files.iter().any(|f| f == "range.test.ts")
+            && files.iter().any(|f| f == "spec/invariant.txt"),
+        "hardening files missing from review bundle: {files:?}"
+    );
     Ok(())
 }

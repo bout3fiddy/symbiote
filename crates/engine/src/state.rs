@@ -248,14 +248,19 @@ impl Repo {
                     && run.feedback != Some(symbiote_core::Feedback::FalsePositive),
                 "run is not ready"
             );
+            let rt = run.runtime.unwrap_or(crate::Runtime::Custom);
+            let pkg = if rt == crate::Runtime::Rust {
+                inventory
+                    .package_for(&run.run.target)
+                    .map(std::borrow::ToOwned::to_owned)
+            } else {
+                None
+            };
             let regression = inventory.guidance.retain_regression
-                && run.runtime == Some(crate::Runtime::Bun)
+                && rt != crate::Runtime::Custom
                 && run.fingerprint.as_ref().is_some_and(|hash| {
-                    hash.len() >= 12
-                        && hash.is_ascii()
-                        && run.changed.last().is_some_and(|last| {
-                            last == &crate::project::regression_path(&run.run.target, hash)
-                        })
+                    crate::project::regression_path(rt, &run.run.target, hash, pkg.as_deref())
+                        .is_some_and(|expected| run.changed.last() == Some(&expected))
                 });
             ensure!(
                 !run.changed.is_empty()
@@ -263,6 +268,10 @@ impl Repo {
                     && run.changed.iter().enumerate().all(|(index, p)| inventory
                         .guidance
                         .selected(p)
+                        || inventory.guidance.is_hardening(p)
+                        || (!inventory.guidance.hardening_paths.is_empty()
+                            && inventory.is_test_path(rt, p)
+                            && inventory.guidance.readable(p))
                         || (regression
                             && index + 1 == run.changed.len()
                             && inventory.guidance.permits(p))),

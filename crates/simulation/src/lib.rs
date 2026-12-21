@@ -171,6 +171,14 @@ pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
             && symbiote_core::model_family("mimo-v2.6-flash") == "mimo",
         "model family mismatch"
     );
+    ensure!(
+        symbiote_core::is_strictly_additive("a\nb\n", "a\nb\nc\n")
+            && symbiote_core::is_strictly_additive("a\nb\n", "a\nx\nb\n")
+            && !symbiote_core::is_strictly_additive("a\nb\n", "a\nb\n")
+            && !symbiote_core::is_strictly_additive("a\nb\n", "a\nc\n")
+            && !symbiote_core::is_strictly_additive("a\nb\n", "a\n"),
+        "additive hardening check mismatch"
+    );
     pace::replay()?;
     device::replay()?;
     delivery::sweep()?;

@@ -503,9 +503,16 @@ pub fn ask(
         .filter(|(_, p)| plan.editable.contains_key(p.as_str()))
         .map(|(i, _)| i)
         .collect();
+    let hardening_slots: Vec<usize> = plan
+        .context
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| plan.hardening.contains_key(p.as_str()))
+        .map(|(i, _)| i)
+        .collect();
     let user = json!({"path":plan.target,"probe_path":snapshot.probe_path,"source":page(&snapshot.source,0)?,
         "guidance":plan.advice,"companions":companions,"catalog":plan.context.iter().enumerate().collect::<Vec<_>>(),
-        "max_files":plan.max_files,"editable_slots":editable_slots,
+        "max_files":plan.max_files,"editable_slots":editable_slots,"hardening_slots":hardening_slots,
         "runtime":plan.recipe.runtime,"package":snapshot.package,"correction":meter.correction.take(),
         "project_probe_format":plan.recipe.probe_format,"neighbor":snapshot.neighbor.as_deref().map(|s|page(s,0)).transpose()?,"evidence":evidence});
     if matches!(step, Step::Judge(_) | Step::Review(_)) {
