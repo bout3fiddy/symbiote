@@ -183,22 +183,7 @@ impl<'a> Boundless<'a> {
 
     fn send(&mut self, mut payload: Value, follow_up: bool) -> Result<Value> {
         self.reconciled_usd = None;
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert("stream".into(), Value::Bool(true));
-            obj.insert("stream_options".into(), json!({"include_usage": true}));
-        }
-        ensure!(
-            allowed(&payload),
-            "unpriced or unsupported inference request"
-        );
-        let model = payload["model"]
-            .as_str()
-            .context("missing model")?
-            .to_owned();
-        ensure!(
-            serde_json::to_vec(&payload)?.len() <= REQUEST_BYTES_MAX,
-            "inference request too large"
-        );
+        let model = prepare_stream(&mut payload)?;
         let mut attempts = Attempts::default();
         for _ in 0..ATTEMPTS_MAX {
             assert_eq!(payload["model"], model);
@@ -214,23 +199,29 @@ impl<'a> Boundless<'a> {
                 Err(_) => (Fault::Unknown, anyhow::anyhow!("Boundless transport error")),
                 Ok(response) if response.status().is_success() => {
                     let identifier = inference_id(&response);
-                    self.observe_limits(&response)?;
+                    self.observe_limits(&response)
+                        .map_err(|_| BudgetStop::unknown())?;
                     match self.read_reply(response) {
                         Ok(reply) => {
-                            self.settle_usage(&model, &reply, before, identifier)?;
+                            self.settle_usage(&model, &reply, before, identifier)
+                                .map_err(|_| BudgetStop::unknown())?;
                             return Ok(reply);
                         }
-                        Err(error) => (self.reconcile(before, identifier)?, error),
+                        Err(error) => (
+                            self.reconcile(before, identifier)
+                                .map_err(|_| BudgetStop::unknown())?,
+                            error,
+                        ),
                     }
                 }
-                Ok(response) => self.reject(before, response)?,
+                Ok(response) => self
+                    .reject(before, response)
+                    .map_err(|_| BudgetStop::unknown())?,
             };
             match attempts.decide(fault) {
                 Decision::Hold => {
                     assert_eq!(fault, Fault::Unknown);
-                    return Err(
-                        BudgetStop("inference outcome unknown, reservation retained").into(),
-                    );
+                    return Err(BudgetStop::unknown());
                 }
                 Decision::Stop => return Err(error),
                 Decision::RemoveHistory => {
@@ -400,7 +391,7 @@ impl<'a> Boundless<'a> {
             return self.settle(before, Some(cost));
         }
         if self.reconcile(before, identifier)? == Fault::Unknown {
-            return Err(BudgetStop("inference charge unknown, reservation retained").into());
+            return Err(BudgetStop::unknown());
         }
         Ok(())
     }
@@ -421,6 +412,26 @@ impl<'a> Boundless<'a> {
             Ok(())
         })
     }
+}
+
+fn prepare_stream(payload: &mut Value) -> Result<String> {
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("stream".into(), Value::Bool(true));
+        obj.insert("stream_options".into(), json!({"include_usage": true}));
+    }
+    ensure!(
+        allowed(payload),
+        "unpriced or unsupported inference request"
+    );
+    let model = payload["model"]
+        .as_str()
+        .context("missing model")?
+        .to_owned();
+    ensure!(
+        serde_json::to_vec(payload)?.len() <= REQUEST_BYTES_MAX,
+        "inference request too large"
+    );
+    Ok(model)
 }
 
 fn inference_id(response: &Response) -> Option<String> {

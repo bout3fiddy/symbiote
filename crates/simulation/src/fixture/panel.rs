@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_engine::BudgetStop;
 
 pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     let dir = tempdir()?;
@@ -112,7 +113,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         model: ParallelPanelModel {
             parallel_used: par_count.clone(),
             repair_model: glm_repair.clone(),
-            stop_first: false,
+            faults: Faults::None,
         },
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
@@ -165,32 +166,46 @@ fn interrupted_panel(
     snap: &Snapshot,
     proof: &symbiote_core::Proof,
 ) -> Result<()> {
-    model.stop_first = true;
-    let mut team = Team {
-        model,
-        sandbox: Disposable::new(sample(Runtime::Bun))?,
-    };
-    let mut meter = symbiote_engine::Meter::default();
-    let fault = team
-        .execute(&Step::Judge(proof.clone()), plan, snap, &mut meter)
-        .err()
-        .context("lost budget stop during parallel vote")?;
-    assert!(fault.is::<symbiote_engine::BudgetStop>());
-    assert_eq!(meter.calls.len(), 2);
-    let stopped = &meter.calls[0];
-    assert_eq!(stopped.model.as_deref(), Some("amazon/ergo"));
-    assert_eq!(stopped.reason.as_deref(), Some("provider_failure"));
-    let completed = &meter.calls[1];
-    assert_eq!(completed.model.as_deref(), Some("glm-5.3"));
-    assert_eq!(completed.input_tokens, Some(100));
-    assert_eq!(completed.output_tokens, Some(20));
-    assert!(completed.estimated_nano_usd.is_some());
+    for faults in [Faults::FirstUnknown, Faults::BudgetThenUnknown] {
+        model.faults = faults;
+        let mut team = Team {
+            model: model.clone(),
+            sandbox: Disposable::new(sample(Runtime::Bun))?,
+        };
+        let mut meter = symbiote_engine::Meter::default();
+        let fault = team
+            .execute(&Step::Judge(proof.clone()), plan, snap, &mut meter)
+            .expect_err("lost budget stop during parallel vote");
+        assert!(fault.is::<BudgetStop>());
+        assert!(BudgetStop::is_unknown(&fault));
+        assert_eq!(meter.calls.len(), 2);
+        let stopped = &meter.calls[0];
+        assert_eq!(stopped.model.as_deref(), Some("amazon/ergo"));
+        assert_eq!(stopped.reason.as_deref(), Some("provider_failure"));
+        let sibling = &meter.calls[1];
+        assert_eq!(sibling.model.as_deref(), Some("glm-5.3"));
+        if matches!(faults, Faults::FirstUnknown) {
+            assert_eq!(sibling.input_tokens, Some(100));
+            assert_eq!(sibling.output_tokens, Some(20));
+            assert!(sibling.estimated_nano_usd.is_some());
+        } else {
+            assert_eq!(sibling.reason.as_deref(), Some("provider_failure"));
+            assert!(sibling.estimated_nano_usd.is_none());
+        }
+    }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Faults {
+    None,
+    FirstUnknown,
+    BudgetThenUnknown,
 }
 
 #[derive(Clone)]
 struct ParallelPanelModel {
-    stop_first: bool,
+    faults: Faults,
     parallel_used: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     repair_model: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -198,8 +213,14 @@ struct ParallelPanelModel {
 impl Model for ParallelPanelModel {
     fn complete(&mut self, request: Value) -> Result<Value> {
         let model = request["model"].as_str().unwrap_or("");
-        if self.stop_first && model == "amazon/ergo" {
-            return Err(symbiote_engine::BudgetStop("inference outcome unknown").into());
+        match (self.faults, model) {
+            (Faults::FirstUnknown, "amazon/ergo") | (Faults::BudgetThenUnknown, "glm-5.3") => {
+                return Err(BudgetStop::unknown());
+            }
+            (Faults::BudgetThenUnknown, "amazon/ergo") => {
+                return Err(BudgetStop("inference limit").into());
+            }
+            _ => {}
         }
         let stage_txt = request["messages"][2]["content"].as_str().unwrap_or("");
         let stage_val: Value = serde_json::from_str(stage_txt).unwrap_or(Value::Null);

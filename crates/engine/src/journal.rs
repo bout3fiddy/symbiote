@@ -258,6 +258,35 @@ impl Meter {
 }
 
 impl Trace {
+    pub(crate) fn rebase_resolved(&self) -> Result<()> {
+        ensure!(
+            self.prior_attempts
+                .last()
+                .is_none_or(|s| s.duration_ms.is_some()
+                    && !matches!(s.result.as_str(), "unknown" | "pending")),
+            "interrupted rebase needs reconciliation"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn begin_rebase_stage(&mut self, action: Action, started_ms: u64) -> Result<()> {
+        self.rebase_resolved()?;
+        ensure!(
+            self.prior_attempts.len() < STAGES_MAX,
+            "rebase history full"
+        );
+        assert!(matches!(
+            action,
+            Action::Prove | Action::Verify | Action::Review
+        ));
+        let stage = Stage::pending(action, started_ms);
+        assert!(stage.duration_ms.is_none());
+        assert_eq!(stage.result, "pending");
+        self.prior_attempts.push(stage);
+        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        Ok(())
+    }
+
     pub(crate) fn final_verification(&self) -> Option<&Stage> {
         let through_publication = self
             .stages

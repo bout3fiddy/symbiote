@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    Meter, Patch, Plan, Snapshot, Trace, Workers,
-    journal::{STAGES_MAX, Stage},
-};
+use crate::{BudgetStop, Meter, Patch, Plan, Snapshot, Trace, Workers, journal::STAGES_MAX};
 use symbiote_core::{Action, Candidate, Reply, Step, reproduced};
 
 struct Rebase {
@@ -118,6 +115,7 @@ impl Repo {
         }
         let trace = self.trace(job.id)?.context("missing trace")?;
         ensure!(job.matches_run(&trace.run), "stale queue identity");
+        trace.rebase_resolved()?;
         if !trace.clean_suite() {
             return Ok(RebaseOutcome::Stale);
         }
@@ -235,23 +233,7 @@ impl Rebase {
         assert!(meter.baseline_before.is_none() || action == Action::Verify);
         assert_eq!(ticket.target, self.plan.target);
         let started_ms = crate::now_ms()?;
-        repo.update_trace(ticket, |trace| {
-            ensure!(
-                trace.prior_attempts.len() < STAGES_MAX,
-                "rebase history full"
-            );
-            ensure!(
-                trace
-                    .prior_attempts
-                    .last()
-                    .is_none_or(|s| s.duration_ms.is_some()),
-                "interrupted rebase needs reconciliation"
-            );
-            trace
-                .prior_attempts
-                .push(Stage::pending(action, started_ms));
-            Ok(())
-        })?;
+        repo.update_trace(ticket, |trace| trace.begin_rebase_stage(action, started_ms))?;
         let reply = workers.execute(step, &self.plan, &self.snapshot, &mut meter);
         let baseline = meter.baseline_observed.take();
         let clean_suite = meter.clean_suite();
@@ -263,6 +245,7 @@ impl Rebase {
                     trace.reply(value, &mut meter)
                 }
                 Ok(_) => "unexpected_reply",
+                Err(error) if BudgetStop::is_unknown(error) => "unknown",
                 Err(_) => "error",
             };
             let last = trace

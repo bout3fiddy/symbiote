@@ -9,7 +9,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         main: repo.base()?.head,
         ..Default::default()
     };
-    let mut probe = RebaseProbe::new(case, false)?;
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
     assert!(repo.pre_rebase_next(&mut probe)?.is_none());
     assert_eq!(probe.verify_calls, 0);
     repo.accept_with(active, || Ok(&mut host), Some(&mut probe))?;

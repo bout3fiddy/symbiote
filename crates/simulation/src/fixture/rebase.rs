@@ -1,5 +1,6 @@
 use super::*;
 
+mod interrupted;
 mod queued;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16,6 +17,7 @@ enum Change {
 pub(super) fn replay() -> Result<()> {
     const SETTLE_STEPS_MAX: usize = 4;
     let case = sample(Runtime::Bun);
+    interrupted::replay(case)?;
     for mode in [
         Change::Disjoint,
         Change::CatalogShift,
@@ -27,7 +29,6 @@ pub(super) fn replay() -> Result<()> {
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
-
         let id = proposal(&repo, case, mode)?.ticket.id;
         let original = repo.inspect(id, false)?;
         advance(&repo, case, mode)?;
@@ -36,7 +37,7 @@ pub(super) fn replay() -> Result<()> {
             main: moved_head.clone(),
             ..Default::default()
         };
-        let mut rebaser = RebaseProbe::new(case, mode == Change::RejectedReview)?;
+        let mut rebaser = RebaseProbe::new(case, mode.verdict())?;
         let first = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
         if matches!(mode, Change::AlreadyFixed | Change::Conflict) {
             assert!(first["outcome"] == "stale");
@@ -216,19 +217,39 @@ fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
     Ok(())
 }
 
+enum Verdict {
+    Approve,
+    Reject,
+    Interrupted,
+}
+
+impl Change {
+    fn verdict(self) -> Verdict {
+        match self {
+            Change::RejectedReview => Verdict::Reject,
+            _ => Verdict::Approve,
+        }
+    }
+}
+
 struct RebaseProbe {
+    dispatches: u32,
     inner: Team<ReviewCounter, Disposable>,
     verify_fast: Option<bool>,
     verify_calls: u32,
 }
 
 impl RebaseProbe {
-    fn new(case: Sample, reject: bool) -> Result<Self> {
+    fn new(case: Sample, verdict: Verdict) -> Result<Self> {
         Ok(Self {
             inner: Team {
-                model: ReviewCounter { reviews: 0, reject },
+                model: ReviewCounter {
+                    reviews: 0,
+                    verdict,
+                },
                 sandbox: Disposable::new(case)?,
             },
+            dispatches: 0,
             verify_calls: 0,
             verify_fast: None,
         })
@@ -243,6 +264,7 @@ impl Workers for RebaseProbe {
         snapshot: &Snapshot,
         meter: &mut symbiote_engine::Meter,
     ) -> Result<Reply> {
+        self.dispatches += 1;
         if matches!(step, Step::Verify(_)) {
             self.verify_fast = Some(meter.fast_rebase);
             self.verify_calls += 1;
@@ -275,19 +297,25 @@ fn verifier_calls(repo: &Repo) -> Result<usize> {
 
 struct ReviewCounter {
     reviews: usize,
-    reject: bool,
+    verdict: Verdict,
 }
 
 impl Model for ReviewCounter {
     fn complete(&mut self, _q: Value) -> Result<Value> {
         self.reviews += 1;
         assert!(self.reviews <= 2);
-        if self.reject {
-            return Ok(response(
+        let yes = json!({"approve":true,"reason":"supported"});
+        match self.verdict {
+            Verdict::Reject => Ok(response(
                 json!({"approve":false,"reason":"overfit","summary":"too narrow"}),
-            ));
+            )),
+            Verdict::Approve => Ok(response(yes)),
+            Verdict::Interrupted if self.reviews == 1 => Ok(metered_response(
+                yes,
+                json!({"input_tokens":100, "output_tokens":20, "cost_usd":interrupted::USD}),
+            )),
+            Verdict::Interrupted => Err(symbiote_engine::BudgetStop::unknown()),
         }
-        Ok(response(json!({"approve":true,"reason":"supported"})))
     }
 }
 
