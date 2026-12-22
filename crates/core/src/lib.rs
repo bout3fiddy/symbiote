@@ -250,7 +250,11 @@ impl Retries {
             (Step::Prove(claim), Reply::Prove(values))
                 if claim.existing.is_none()
                     && !self.mended
-                    && values.iter().all(|v| matches!(v, Observation::Other)) =>
+                    && !matches!(
+                        &values[0],
+                        Observation::Assertion(failure)
+                            if !failure.is_empty() && values.iter().all(|v| v == &values[0])
+                    ) =>
             {
                 self.mended = true;
                 return Some(Step::Hunt);

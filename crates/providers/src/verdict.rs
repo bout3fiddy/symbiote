@@ -2,6 +2,8 @@ use serde::Deserialize;
 use symbiote_core::Observation;
 use symbiote_engine::Runtime;
 
+const DIAGNOSTIC_BYTES_MAX: usize = 2500;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Probe {
@@ -10,6 +12,9 @@ pub struct Probe {
 }
 
 impl Probe {
+    pub fn from_parts(code: i32, output: String) -> Self {
+        Self { code, output }
+    }
     pub fn existing(self, name: &str) -> Observation {
         match self.code {
             0 if self.output == "passed" => Observation::Pass,
@@ -24,31 +29,32 @@ impl Probe {
     }
 
     pub fn diagnostic(&self) -> String {
-        let matched = self
-            .output
-            .lines()
-            .filter(|l| {
-                l.contains("error:")
-                    || l.contains("Expected:")
-                    || l.contains("Received:")
-                    || l.contains("Error:")
-            })
-            .take(4)
-            .map(|l| l.chars().take(240).collect::<String>())
-            .collect::<Vec<_>>();
-        if !matched.is_empty() || self.code == 0 {
+        let trimmed = self.output.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        if self.code == 0 {
+            let matched = trimmed
+                .lines()
+                .filter(|l| {
+                    l.contains("error:")
+                        || l.contains("Expected:")
+                        || l.contains("Received:")
+                        || l.contains("Error:")
+                })
+                .take(8)
+                .map(|l| l.chars().take(240).collect::<String>())
+                .collect::<Vec<_>>();
             return matched.join("\n");
         }
-        let mut tail = self
-            .output
-            .lines()
-            .rev()
-            .filter(|l| !l.trim().is_empty())
-            .take(4)
-            .map(|l| l.chars().take(240).collect::<String>())
-            .collect::<Vec<_>>();
-        tail.reverse();
-        tail.join("\n")
+        if trimmed.len() <= DIAGNOSTIC_BYTES_MAX {
+            return trimmed.to_owned();
+        }
+        let mut start = trimmed.len().saturating_sub(DIAGNOSTIC_BYTES_MAX);
+        while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+            start += 1;
+        }
+        trimmed[start..].to_owned()
     }
 
     fn exact(&self, text: &str) -> bool {
@@ -79,13 +85,31 @@ impl Probe {
         }
         let mut reasons = Vec::new();
         let mut assertion = None;
+        let mut in_summary = false;
         for line in self.output.lines() {
+            let trimmed = line.trim();
+            if let Some((n, rest)) = trimmed.split_once(' ')
+                && n.chars().all(|c| c.is_ascii_digit())
+                && matches!(
+                    rest,
+                    "test failed:" | "tests failed:" | "test skipped:" | "tests skipped:"
+                )
+            {
+                in_summary = true;
+                continue;
+            }
+            if trimmed.ends_with(':')
+                && !trimmed.contains(' ')
+                && (trimmed.contains(".test.") || trimmed.contains(".spec."))
+            {
+                in_summary = false;
+                continue;
+            }
+            if in_summary {
+                continue;
+            }
             if let Some(reason) = line.strip_prefix("error: expect(") {
-                if assertion.replace(reason).is_some() {
-                    return None;
-                }
-            } else if line.starts_with("error: ") && assertion.is_none() {
-                return None;
+                assertion = Some(reason);
             } else if let Some(name) = line.strip_prefix("(fail) ") {
                 let name = name
                     .rsplit_once(" [")
@@ -97,7 +121,7 @@ impl Probe {
                 reasons.push(format!("{name}: expect({}", assertion.take()?));
             }
         }
-        if assertion.is_some() || reasons.len() != count {
+        if reasons.len() != count {
             return None;
         }
         reasons.sort();

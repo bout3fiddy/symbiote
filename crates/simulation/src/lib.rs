@@ -467,8 +467,51 @@ fn triage_sweep() -> Result<()> {
     Ok(())
 }
 
+fn parser_sweep() -> Result<()> {
+    use serde_json::json;
+    let prose = "Note {ignored} text\n{\"finding\":{\"title\":\"ok\",\"probe\":\"const x = '}'\"}}";
+    let parsed = symbiote_providers::extract_json(prose).context("prose json failed")?;
+    ensure!(
+        parsed["finding"]["title"] == "ok" && parsed["finding"]["probe"] == "const x = '}'",
+        "reverse string-aware json extraction failed: {parsed}"
+    );
+    let multi_fence = "```json\n{\"approve\":false}\n```\ntext\n```json\n{\"approve\":true,\"reason\":\"supported\"}\n```";
+    let last = symbiote_providers::extract_json(multi_fence).context("multi fence failed")?;
+    ensure!(
+        last["approve"] == true,
+        "multi fence did not pick last json: {last}"
+    );
+    let trunc1 = symbiote_providers::extract_json("finding\":null}").context("trunc1 failed")?;
+    let trunc2 = symbiote_providers::extract_json("\"approve\":true}").context("trunc2 failed")?;
+    ensure!(
+        trunc1 == json!({"finding": null}) && trunc2 == json!({"approve": true}),
+        "truncated prefix recovery failed: {trunc1} / {trunc2}"
+    );
+    let bun_out = concat!(
+        "error: non-fatal stderr noise\n",
+        "range.symbiote.test.ts:\n",
+        "error: expect(received).toBe(expected)\n",
+        "(fail) upper bound [1.00ms]\n",
+        "1 test failed:\n",
+        "(fail) upper bound [1.00ms]\n",
+        " 0 pass\n",
+        " 1 fail\n",
+        " 1 expect() calls\n"
+    );
+    let probe = symbiote_providers::Probe::from_parts(1, bun_out.into());
+    ensure!(
+        matches!(
+            probe.observe(symbiote_engine::Runtime::Bun),
+            symbiote_core::Observation::Assertion(ref s) if s.contains("upper bound")
+        ),
+        "bun summary/stderr parser rejected valid failure"
+    );
+    Ok(())
+}
+
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     gateway_sweep()?;
+    parser_sweep()?;
     triage_sweep()?;
     ensure!(
         symbiote_core::model_family("glm-5.3") == "glm"

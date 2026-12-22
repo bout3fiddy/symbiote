@@ -480,36 +480,47 @@ impl Controller<'_> {
                     }
                     _ => serde_json::json!({"invalid_edit":true}),
                 };
-                let (probe_output, check_diagnostic, failed_tests, failed_guard, review_summary) =
-                    match &meter.correction {
-                        Some(serde_json::Value::Object(map)) => (
-                            map.get("probe").cloned().unwrap_or(serde_json::Value::Null),
-                            map.get("check_diagnostic")
-                                .cloned()
-                                .unwrap_or(serde_json::Value::Null),
-                            map.get("failed_tests")
-                                .cloned()
-                                .unwrap_or_else(|| serde_json::json!([])),
-                            map.get("failed_guard")
-                                .cloned()
-                                .unwrap_or(serde_json::Value::Null),
-                            map.get("review_summary")
-                                .cloned()
-                                .unwrap_or(serde_json::Value::Null),
-                        ),
-                        other => (
-                            other.clone().unwrap_or(serde_json::Value::Null),
-                            serde_json::Value::Null,
-                            serde_json::json!([]),
-                            serde_json::Value::Null,
-                            serde_json::Value::Null,
-                        ),
-                    };
+                let (
+                    probe_output,
+                    check_diagnostic,
+                    failed_tests,
+                    failed_guard,
+                    review_summary,
+                    patch_error,
+                ) = match &meter.correction {
+                    Some(serde_json::Value::Object(map)) => (
+                        map.get("probe").cloned().unwrap_or(serde_json::Value::Null),
+                        map.get("check_diagnostic")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null),
+                        map.get("failed_tests")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!([])),
+                        map.get("failed_guard")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null),
+                        map.get("review_summary")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null),
+                        map.get("patch_error")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null),
+                    ),
+                    other => (
+                        other.clone().unwrap_or(serde_json::Value::Null),
+                        serde_json::Value::Null,
+                        serde_json::json!([]),
+                        serde_json::Value::Null,
+                        serde_json::Value::Null,
+                        serde_json::Value::Null,
+                    ),
+                };
                 correction = Some(serde_json::json!({
                     "prior": prior,
                     "reason": meter.reason,
                     "review_rejection": matches!(step, Step::Review(_)).then_some(&meter.reason),
                     "review_summary": review_summary,
+                    "patch_error": patch_error,
                     "checks": meter.checks,
                     "probe_output": probe_output,
                     "check_diagnostic": check_diagnostic,

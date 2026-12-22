@@ -487,12 +487,21 @@ def replay(existing=False):
         return {"code": run.returncode, "output": data.decode("utf-8", "replace")}
 
 
-def probe_runs(text, count, guard=None):
+def probe_runs(text, count, guard=None, expect_probe=None):
     if guard is None and config.get("existing"):
         probes = []
         for index in range(count):
-            probes.append(measured("probe", index, lambda: replay(True)))
+            res = measured("probe", index, lambda: replay(True))
+            probes.append(res)
             unchanged()
+            if (
+                res["code"] == 124
+                or (expect_probe == "pass" and res["code"] != 0)
+                or (expect_probe == "fail" and res["code"] == 0)
+            ):
+                while len(probes) < count:
+                    probes.append(dict(res))
+                break
         return probes
     path = Path(RECIPE["probe_path"])
     if RECIPE["runtime"] == "python":
@@ -508,11 +517,20 @@ def probe_runs(text, count, guard=None):
         file.write(text)
     probes = []
     for index in range(count):
-        probes.append(measured("probe" if guard is None else "guard",
-                               index if guard is None else guard, replay))
+        res = measured("probe" if guard is None else "guard",
+                       index if guard is None else guard, replay)
+        probes.append(res)
         unchanged()
         if path.read_bytes() != text.encode():
             raise ValueError("replay changed input")
+        if guard is None and (
+            res["code"] == 124
+            or (expect_probe == "pass" and res["code"] != 0)
+            or (expect_probe == "fail" and res["code"] == 0)
+        ):
+            while len(probes) < count:
+                probes.append(dict(res))
+            break
     path.unlink()
     return probes
 
@@ -606,11 +624,23 @@ def main():
         guards_only = bool(config.get("guards_only"))
         quick = bool(config.get("quick_check"))
         run_suite = bool(config["suite"]) and not guards_only and not quick
+        expect_probe = config.get("expect_probe")
+        probes = []
+        probe_passed = True
+        if config["probe"] is not None:
+            probes = (
+                probe_runs(config["probe"], config["replays"], None, expect_probe)
+                if ready
+                else [{"code": 2, "output": ""}] * config["replays"]
+            )
+            probe_passed = all(p["code"] == 0 for p in probes)
         if quick:
             fast_cmds = RECIPE["checks"][:1] if len(RECIPE["checks"]) > 1 else []
-            checks = ready and (not fast_cmds or group("check", fast_cmds, PROBE_SECS))
+            checks = ready and probe_passed and (not fast_cmds or group("check", fast_cmds, PROBE_SECS))
             if checks and config.get("neighbor_path"):
                 checks = run_neighbor(config["neighbor_path"])
+        elif run_suite and config["probe"] is not None and not probe_passed:
+            checks = False
         else:
             checks = ready and (not run_suite or group("check", RECIPE["checks"], CHECK_SECS))
         unchanged()
@@ -618,9 +648,6 @@ def main():
         if ready and (guards_only or (run_suite and (checks or SUITE_ONLY_FAIL[0]))):
             for index, text in enumerate(config["guards"]):
                 guards.extend(probe_runs(text, 1, index))
-        probes = []
-        if config["probe"] is not None:
-            probes = probe_runs(config["probe"], config["replays"]) if ready else [{"code": 2, "output": ""}] * config["replays"]
     print(
         "SYMBIOTE_RESULT="
         + json.dumps(

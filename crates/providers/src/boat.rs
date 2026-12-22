@@ -232,6 +232,7 @@ pub fn quick_check(
         "recipe": plan.recipe,
         "suite": false,
         "replays": REPLAYS,
+        "expect_probe": "pass",
         "probe": &proof.claim.probe,
         "probe_path": snapshot.probe_path,
         "target": plan.target,
@@ -398,6 +399,11 @@ pub fn check(
     {
         verify_recipe.checks.push(cmd.clone());
     }
+    let expect_probe = match step {
+        Step::Prove(_) => Some("fail"),
+        Step::Verify(_) => Some("pass"),
+        _ => None,
+    };
     let config = json!({
         "expected": expected,
         "existing": existing.map(|(file, claim)| (file, &claim.title)),
@@ -406,6 +412,7 @@ pub fn check(
         "recipe": verify_recipe,
         "suite": !matches!(step, Step::Prove(_)) && !guards_only,
         "replays": REPLAYS,
+        "expect_probe": expect_probe,
         "probe": probe,
         "probe_path": snapshot.probe_path,
         "target": plan.target,

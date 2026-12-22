@@ -407,6 +407,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         secret_redaction_replay().context("secret redaction fixture")?;
         triage_replay().context("triage fixture")?;
         bandit_and_rollover_replay().context("bandit and rollover fixture")?;
+        mend_turns_and_patch_error_replay().context("mend turns and patch error fixture")?;
     }
     if runtime != Runtime::Custom {
         retain_regression_replay(runtime).context("retain regression fixture")?;
@@ -2640,6 +2641,160 @@ fn bandit_and_rollover_replay() -> Result<()> {
         "bandit cost inversion: winner range.ts lost to loser other.ts: target={} lens={:?}",
         plan.target,
         plan.lens
+    );
+    Ok(())
+}
+
+fn mend_turns_and_patch_error_replay() -> Result<()> {
+    struct MendTurnsModel {
+        stage_calls: usize,
+        saw_mend: bool,
+        saw_near: bool,
+        saw_forced: bool,
+        saw_patch_error: bool,
+        saw_skip: bool,
+        judge_turns: usize,
+        case: Sample,
+    }
+    impl Model for MendTurnsModel {
+        fn complete(&mut self, q: Value) -> Result<Value> {
+            let payload = merge_payload(&q)?;
+            let msgs = q["messages"].as_array().context("missing messages")?;
+            let inst = payload["instructions"].as_str().unwrap_or("");
+            if inst.contains("did not produce a deterministic assertion failure") {
+                self.saw_mend = true;
+                ensure!(
+                    payload["correction"]["prior"]["repair_probe"].is_object(),
+                    "missing repair_probe in mend turn"
+                );
+                return Ok(json!({
+                    "choices":[{"finish_reason":"stop","message":{"content":json!({"finding":{"title":"upper bound","probe":self.case.probe}}).to_string()}}]
+                }));
+            }
+            if inst.contains("SKEPTICAL REFUTATION") {
+                if self.judge_turns < 18 {
+                    let t = self.judge_turns;
+                    self.judge_turns += 1;
+                    if msgs.iter().any(|m| {
+                        m["content"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("nearly out of turns"))
+                    }) {
+                        self.saw_near = true;
+                    }
+                    if t == 1 {
+                        if let Some(last) = msgs.last().and_then(|m| m["content"].as_str())
+                            && last.contains("next_skip")
+                        {
+                            self.saw_skip = true;
+                        }
+                        return Ok(json!({
+                            "choices":[{"finish_reason":"stop","message":{"content":json!({"search":"line_","prefix":"other.ts","skip":24}).to_string()}}]
+                        }));
+                    }
+                    if t == 0 {
+                        return Ok(json!({
+                            "choices":[{"finish_reason":"stop","message":{"content":json!({"search":"line_","prefix":"other.ts"}).to_string()}}]
+                        }));
+                    }
+                    return Ok(json!({
+                        "choices":[{"finish_reason":"stop","message":{"content":json!({"search":format!("probe_sym_{t}")}).to_string()}}]
+                    }));
+                }
+                if msgs.iter().any(|m| {
+                    m["content"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("out of turns or context"))
+                }) {
+                    self.saw_forced = true;
+                }
+                return Ok(json!({
+                    "choices":[{"finish_reason":"stop","message":{"content":json!({"approve":true,"reason":"supported","summary":"line 1 uses Math.max"}).to_string()}}]
+                }));
+            }
+            if inst.contains("Fix ONLY the single proven") {
+                if payload["correction"]["patch_error"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("before substring not found"))
+                {
+                    self.saw_patch_error = true;
+                    return Ok(json!({
+                        "choices":[{"finish_reason":"stop","message":{"content":json!({"before":self.case.before,"after":self.case.after}).to_string()}}]
+                    }));
+                }
+                return Ok(json!({
+                    "choices":[{"finish_reason":"stop","message":{"content":json!({"before":"NONEXISTENT_TOKEN","after":"Math.min"}).to_string()}}]
+                }));
+            }
+            if inst.contains("Audit the RAW PROPOSED") {
+                return Ok(json!({
+                    "choices":[{"finish_reason":"stop","message":{"content":json!({"approve":true,"reason":"supported","summary":"clean fix"}).to_string()}}]
+                }));
+            }
+            self.stage_calls += 1;
+            let passing_probe = "import { test, expect } from 'bun:test'\nimport { clampToMaximum } from './range'\ntest('passes unmodified', () => expect(clampToMaximum(5, 5)).toBe(5))";
+            Ok(json!({
+                "choices":[{"finish_reason":"stop","message":{"content":json!({"finding":{"title":"upper bound","probe":passing_probe}}).to_string()}}]
+            }))
+        }
+    }
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let many_lines: String = (0..30)
+        .map(|i| format!("export const line_{i} = {i}\n"))
+        .collect();
+    fs::write(dir.path().join("other.ts"), many_lines)?;
+    repo.git(&["add", "other.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(
+        &policy,
+        r#"{"include":["range.ts"],"references":["other.ts"]}"#,
+    )?;
+    repo.policy(Some(&policy))?;
+    let mut team = Team {
+        model: MendTurnsModel {
+            stage_calls: 0,
+            saw_mend: false,
+            saw_near: false,
+            saw_forced: false,
+            saw_patch_error: false,
+            saw_skip: false,
+            judge_turns: 0,
+            case,
+        },
+        sandbox: script(case)?.sandbox,
+    };
+    let run = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            runtime: Some(Runtime::Bun),
+            auto_land: false,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |_| {},
+    }
+    .round(&mut team)?
+    .context("missing mend/turns run")?;
+    ensure!(
+        run.outcome == Outcome::Ready
+            && team.model.saw_mend
+            && team.model.saw_near
+            && team.model.saw_forced
+            && team.model.saw_patch_error
+            && team.model.saw_skip,
+        "mend/turns/patch_error replay failed: outcome={:?} mend={} near={} forced={} patch_err={} skip={}",
+        run.outcome,
+        team.model.saw_mend,
+        team.model.saw_near,
+        team.model.saw_forced,
+        team.model.saw_patch_error,
+        team.model.saw_skip
     );
     Ok(())
 }

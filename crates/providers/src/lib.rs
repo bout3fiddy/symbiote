@@ -8,9 +8,10 @@ pub mod triage;
 mod verdict;
 
 pub use boat::{Boat, Sandbox, check as check_sandbox};
-pub use inference::{Boundless, Model, check_key, parse_sse};
+pub use inference::{Boundless, Model, check_key, extract_json, parse_sse};
 pub use pricing::allowed as request_allowed;
 pub use triage::{Laya, NoTriage, Triage};
+pub use verdict::Probe;
 
 use anyhow::{Result, bail};
 use serde_json::json;

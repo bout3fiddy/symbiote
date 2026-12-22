@@ -179,20 +179,36 @@ impl Snapshot {
     }
 
     pub fn patched(&self, plan: &Plan, edit: &Edit) -> Option<Vec<Patch>> {
-        fn replace(source: &str, before: &str, after: &str) -> Option<String> {
-            if before.trim().is_empty()
-                || before == after
-                || before.len().max(after.len()) > EDIT_BYTES_MAX
-                || after.contains('\0')
-                || source.find(before)? != source.rfind(before)?
-            {
-                return None;
+        self.try_patched(plan, edit).ok()
+    }
+
+    pub fn try_patched(&self, plan: &Plan, edit: &Edit) -> Result<Vec<Patch>, String> {
+        fn replace(path: &str, source: &str, before: &str, after: &str) -> Result<String, String> {
+            if before.trim().is_empty() {
+                return Err(format!("empty before substring for {path}"));
+            }
+            if before == after {
+                return Err(format!("before and after are identical for {path}"));
+            }
+            if before.len().max(after.len()) > EDIT_BYTES_MAX || after.contains('\0') {
+                return Err(format!(
+                    "edit exceeds size limit or contains NUL for {path}"
+                ));
+            }
+            let Some(first) = source.find(before) else {
+                return Err(format!("before substring not found in {path}"));
+            };
+            if source.rfind(before) != Some(first) {
+                return Err(format!("before substring matched multiple times in {path}"));
             }
             let out = source.replacen(before, after, 1);
-            (!out.trim().is_empty() && out.len() <= SOURCE_BYTES_MAX).then_some(out)
+            if out.trim().is_empty() || out.len() > SOURCE_BYTES_MAX {
+                return Err(format!("resulting source empty or oversized for {path}"));
+            }
+            Ok(out)
         }
         if edit.companions.len() > self.companions.len() {
-            return None;
+            return Err("too many companion edits".into());
         }
         let mut originals: std::collections::BTreeMap<String, String> =
             std::collections::BTreeMap::new();
@@ -202,58 +218,85 @@ impl Snapshot {
             files.push(Patch {
                 path: plan.target.clone(),
                 mode: plan.mode.clone(),
-                contents: replace(&self.source, &edit.before, &edit.after)?,
+                contents: replace(&plan.target, &self.source, &edit.before, &edit.after)?,
             });
         }
         let mut seen = BTreeSet::new();
         for change in &edit.companions {
             if !seen.insert(change.slot) {
-                return None;
+                return Err(format!("duplicate companion slot {}", change.slot));
             }
-            let i = change.slot.checked_sub(1)?;
-            let companion = self.companions.get(i)?;
-            let original = plan.companions.get(i)?;
+            let i = change
+                .slot
+                .checked_sub(1)
+                .ok_or_else(|| "companion slot must be >= 1".to_owned())?;
+            let companion = self
+                .companions
+                .get(i)
+                .ok_or_else(|| format!("invalid companion slot {}", change.slot))?;
+            let original = plan
+                .companions
+                .get(i)
+                .ok_or_else(|| format!("invalid companion slot {}", change.slot))?;
             if companion.path != original.path {
-                return None;
+                return Err(format!("mismatched companion slot {}", change.slot));
             }
             originals.insert(original.path.clone(), companion.source.clone());
             files.push(Patch {
                 path: original.path.clone(),
                 mode: original.mode.clone(),
-                contents: replace(&companion.source, &change.before, &change.after)?,
+                contents: replace(
+                    &original.path,
+                    &companion.source,
+                    &change.before,
+                    &change.after,
+                )?,
             });
         }
         for change in &edit.files {
-            let path = plan.context.get(change.catalog_slot)?;
+            let path = plan
+                .context
+                .get(change.catalog_slot)
+                .ok_or_else(|| format!("catalog_slot {} out of range", change.catalog_slot))?;
             let (mode, additive_only) = if let Some(m) = plan.editable.get(path) {
                 (m, false)
             } else if let Some(m) = plan.hardening.get(path) {
                 (m, true)
             } else {
-                return None;
+                return Err(format!(
+                    "catalog_slot {} ({path}) is not editable or hardening",
+                    change.catalog_slot
+                ));
             };
             if additive_only && !symbiote_core::is_strictly_additive(&change.before, &change.after)
             {
-                return None;
+                return Err(format!(
+                    "hardening edit in {path} must be strictly additive"
+                ));
             }
             if let Some(existing) = files.iter_mut().find(|f| f.path == *path) {
-                let updated = replace(&existing.contents, &change.before, &change.after)?;
+                let updated = replace(path, &existing.contents, &change.before, &change.after)?;
                 if additive_only
                     && originals
                         .get(path)
                         .is_none_or(|orig| !symbiote_core::is_strictly_additive(orig, &updated))
                 {
-                    return None;
+                    return Err(format!(
+                        "hardening edit in {path} must be strictly additive"
+                    ));
                 }
                 existing.contents = updated;
             } else {
-                let raw = fs::read_to_string(self.dir.path().join(path)).ok()?;
+                let raw = fs::read_to_string(self.dir.path().join(path))
+                    .map_err(|_| format!("unreadable catalog file {path}"))?;
                 if raw.contains('\0') || raw.len() > SOURCE_BYTES_MAX {
-                    return None;
+                    return Err(format!("catalog file {path} binary or oversized"));
                 }
-                let updated = replace(&raw, &change.before, &change.after)?;
+                let updated = replace(path, &raw, &change.before, &change.after)?;
                 if additive_only && !symbiote_core::is_strictly_additive(&raw, &updated) {
-                    return None;
+                    return Err(format!(
+                        "hardening edit in {path} must be strictly additive"
+                    ));
                 }
                 originals.insert(path.clone(), raw);
                 files.push(Patch {
@@ -267,25 +310,39 @@ impl Snapshot {
             let path = if change.slot == 0 {
                 &plan.target
             } else {
-                &plan.companions.get(change.slot - 1)?.path
+                &plan
+                    .companions
+                    .get(change.slot - 1)
+                    .ok_or_else(|| format!("invalid additional slot {}", change.slot))?
+                    .path
             };
-            let file = files.iter_mut().find(|f| f.path == *path)?;
-            file.contents = replace(&file.contents, &change.before, &change.after)?;
+            let file = files
+                .iter_mut()
+                .find(|f| f.path == *path)
+                .ok_or_else(|| format!("additional edit targets untouched file {path}"))?;
+            file.contents = replace(path, &file.contents, &change.before, &change.after)?;
         }
-        if files.is_empty()
-            || files.len() > plan.max_files
-            || !files.iter().any(|f| plan.editable.contains_key(&f.path))
-        {
-            return None;
+        if files.is_empty() {
+            return Err("edit changed no files".into());
+        }
+        if files.len() > plan.max_files {
+            return Err(format!(
+                "edit touches {} files, exceeding max_files {}",
+                files.len(),
+                plan.max_files
+            ));
+        }
+        if !files.iter().any(|f| plan.editable.contains_key(&f.path)) {
+            return Err("edit must modify at least one eligible production file".into());
         }
         if files.iter().any(|f| {
             originals
                 .get(&f.path)
                 .is_none_or(|orig| orig == &f.contents)
         }) {
-            return None;
+            return Err("edit produced no net change".into());
         }
-        Some(files)
+        Ok(files)
     }
 }
 
