@@ -1,12 +1,13 @@
 use super::*;
-use crate::{BudgetStop, Meter, Patch, Plan, Snapshot, Trace, Workers, journal::STAGES_MAX};
+use crate::{BudgetStop, Meter, Plan, Snapshot, Trace, Workers, journal::STAGES_MAX};
 use symbiote_core::{Action, Candidate, Reply, Step, reproduced};
 
 struct Rebase {
     plan: Plan,
     snapshot: Snapshot,
     candidate: Candidate,
-    changes: Vec<Patch>,
+    paths: Vec<String>,
+    tree: String,
 }
 
 impl Repo {
@@ -127,6 +128,7 @@ impl Repo {
         if trace.prior_attempts.len() + attempts > STAGES_MAX {
             return Ok(RebaseOutcome::Stale);
         }
+        self.verify_project(policy, &pending.tree)?;
         let ticket = &trace.run;
         let mut step = Step::Prove(pending.candidate.proof.claim.clone());
         let reply = pending.attempt(self, ticket, workers, &step, Meter::default())?;
@@ -200,11 +202,14 @@ impl Repo {
         };
         assert!(!changes.is_empty());
         assert!(changes.len() <= plan.max_files + usize::from(plan.retain_regression));
+        let paths = changes.iter().map(|patch| patch.path.clone()).collect();
+        let tree = self.stage_tree(&plan.base, changes)?;
         Ok(Some(Rebase {
             plan,
             snapshot,
             candidate,
-            changes,
+            paths,
+            tree,
         }))
     }
 }
@@ -309,7 +314,7 @@ impl Rebase {
             current,
         ])?;
         let moved: std::collections::BTreeSet<&str> = diff.split_terminator('\0').collect();
-        Ok(self.changes.iter().any(|p| moved.contains(p.path.as_str()))
+        Ok(self.paths.iter().any(|path| moved.contains(path.as_str()))
             || trace.companions.iter().any(|p| moved.contains(p.as_str()))
             || moved.contains(trace.run.target.as_str()))
     }
@@ -326,20 +331,21 @@ impl Rebase {
         let Self {
             plan,
             candidate,
-            changes,
+            paths,
+            tree,
             ..
         } = self;
         assert_eq!(job.id, trace.run.id);
         assert_eq!(trace.run.target, plan.target);
         assert_ne!(job.base, current);
-        let rebased_paths = changes.iter().map(|p| p.path.clone()).collect();
         ensure!(
             plan.base.head == current && repo.base()? == plan.base,
             "base changed during rebase"
         );
-        let (new_branch, new_commit) = repo.publish(&plan.base, changes, job.id)?;
+        ensure!(repo.binding()? == *policy, "policy changed during rebase");
+        let (new_branch, new_commit) = repo.publish_tree(&plan.base, &tree, &paths[0], job.id)?;
         let new_tree = repo.git(&["rev-parse", &format!("{new_commit}^{{tree}}")])?;
-        repo.verify_project(policy, &new_tree)?;
+        assert_eq!(new_tree, tree);
         ensure!(
             repo.base()? == plan.base && repo.binding()? == *policy,
             "base or policy changed"
@@ -358,7 +364,7 @@ impl Rebase {
         )?;
         repo.update_trace(&new_ticket, |t| {
             t.run = new_ticket.clone();
-            t.changed = rebased_paths;
+            t.changed = paths;
             t.companions = plan.companions.iter().map(|c| c.path.clone()).collect();
             replace_evidence(t, trace.prior_attempts.len(), overlaps)?;
             t.outcome = Some(Outcome::Ready);

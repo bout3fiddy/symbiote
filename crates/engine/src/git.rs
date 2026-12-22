@@ -136,6 +136,17 @@ impl Repo {
         changes: Vec<crate::project::Patch>,
         id: u64,
     ) -> Result<(String, String)> {
+        let path = changes.first().context("missing edit")?.path.clone();
+        let tree = self.stage_tree(base, changes)?;
+        self.publish_tree(base, &tree, &path, id)
+    }
+
+    pub(crate) fn stage_tree(
+        &self,
+        base: &Base,
+        changes: Vec<crate::project::Patch>,
+    ) -> Result<String> {
+        assert!(!changes.is_empty());
         let dir = tempdir()?;
         let index = dir.path().join("index");
         assert_eq!(index.parent(), Some(dir.path()));
@@ -152,7 +163,6 @@ impl Repo {
             }));
             text(&mut cmd, vec![])
         };
-        let path = changes.first().context("missing edit")?.path.clone();
         stage(&["read-tree", &base.head])?;
         for change in changes {
             let blob = text(
@@ -169,6 +179,22 @@ impl Repo {
             ])?;
         }
         let tree = stage(&["write-tree"])?;
+        ensure!(
+            tree.len() == base.head.len() && tree.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "invalid write-tree response"
+        );
+        Ok(tree)
+    }
+
+    pub(crate) fn publish_tree(
+        &self,
+        base: &Base,
+        tree: &str,
+        path: &str,
+        id: u64,
+    ) -> Result<(String, String)> {
+        assert_eq!(tree.len(), base.head.len());
+        assert!(tree.bytes().all(|byte| byte.is_ascii_hexdigit()));
         let commit = text(
             command(&self.root)
                 .env("GIT_AUTHOR_NAME", "Symbiote")
@@ -179,7 +205,7 @@ impl Repo {
                     "-c",
                     "commit.gpgSign=false",
                     "commit-tree",
-                    &tree,
+                    tree,
                     "-p",
                     &base.head,
                 ]),

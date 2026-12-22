@@ -80,7 +80,43 @@ pub(super) fn replay() -> Result<()> {
             "{mode:?} rebase failed to land or clean temp branch: {settled}"
         );
     }
+    failing_verifier_skips_sandbox(case)?;
     queued::replay(case)
+}
+
+fn failing_verifier_skips_sandbox(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    let branches_before = repo.git(&["branch", "--list", "symbiote/*"])?;
+    advance(&repo, case, Change::Disjoint)?;
+    fs::write(repo.state_dir.join("fail-verify"), "1")?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    let mut rebaser = RebaseProbe::new(case, Verdict::Approve)?;
+    let error = repo
+        .accept_with(id, || Ok(&mut host), Some(&mut rebaser))
+        .expect_err("failing project verifier");
+    assert!(error.to_string().contains("project verification failed"));
+    assert_eq!(verifier_calls(&repo)?, 1);
+    assert_eq!(rebaser.dispatches, 0);
+    assert!(host.branch.is_none());
+    assert!(repo.inspect(id, false)?.get("prior_attempts").is_none());
+    assert_eq!(
+        repo.git(&["branch", "--list", "symbiote/*"])?,
+        branches_before
+    );
+    fs::remove_file(repo.state_dir.join("fail-verify"))?;
+    let retry = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+    assert_eq!(retry["pending"]["phase"], "preparing");
+    assert_eq!(rebaser.dispatches, 2);
+    let trees = fixture_text(repo.state_dir.join("verify-count"))?;
+    let job = repo.state()?.delivery.context("missing retry")?;
+    let tree = job.verified_tree().context("unverified retry")?;
+    assert_eq!(trees.lines().collect::<Vec<_>>(), [tree; 2]);
+    Ok(())
 }
 
 fn check_history(
@@ -274,8 +310,11 @@ impl Workers for RebaseProbe {
 }
 
 fn counted_preflight(repo: &Repo) -> Result<symbiote_engine::acceptance::Preflight> {
-    const SCRIPT: &str = "cat >/dev/null\necho x >> verify-count\nprintf 'verified\\n'\n";
-    const DIGEST: &str = "c8f8cf6c5b16c205a0b57b5fc26c52a4630fd7526e6b495f87eb2ceff1bf669f";
+    const SCRIPT: &str = "cat >/dev/null\n\
+        echo \"$1\" >> verify-count\n\
+        test ! -f fail-verify || exit 1\n\
+        printf \"verified\\n\"\n";
+    const DIGEST: &str = "49ac67f3d4c32186ceaff10b560de831f24477e8b94f2ac464ea999e51c7ac65";
     crate::delivery::preflight(repo)?;
     fs::write(repo.state_dir.join("verify"), SCRIPT)?;
     let policy = repo.state_dir.join("github.json");
