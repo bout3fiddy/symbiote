@@ -511,9 +511,82 @@ fn parser_sweep() -> Result<()> {
     Ok(())
 }
 
+fn advisory_sweep() -> Result<()> {
+    use symbiote_core::Severity;
+    use symbiote_core::advisory::{
+        OsvVulnInput, classify_osv, dedup_advisories, parse_bun_lock, parse_cargo_lock,
+        parse_go_sum, parse_uv_lock,
+    };
+    let bun = parse_bun_lock(
+        "  \"@scope/pkg\": [\"@scope/pkg@1.2.3\", \"\", {}, \"sha512-x\"],\n  \"foo\": [\"foo@0.9.1\", \"\", {}, \"sha512-y\"],\n",
+    );
+    ensure!(
+        bun.len() == 2
+            && bun[0].ecosystem == "npm"
+            && bun[0].name == "@scope/pkg"
+            && bun[0].version == "1.2.3",
+        "bun.lock parse mismatch: {bun:?}"
+    );
+    let cargo = parse_cargo_lock("[[package]]\nname = \"serde\"\nversion = \"1.0.210\"\n");
+    ensure!(
+        cargo.len() == 1 && cargo[0].ecosystem == "crates.io" && cargo[0].name == "serde",
+        "Cargo.lock parse mismatch: {cargo:?}"
+    );
+    let go =
+        parse_go_sum("golang.org/x/net v0.29.0 h1:abc\ngolang.org/x/net v0.29.0/go.mod h1:def\n");
+    ensure!(
+        go.len() == 1 && go[0].ecosystem == "Go" && go[0].version == "0.29.0",
+        "go.sum parse mismatch: {go:?}"
+    );
+    let uv = parse_uv_lock("[[package]]\nname = \"urllib3\"\nversion = \"2.2.2\"\n");
+    ensure!(
+        uv.len() == 1 && uv[0].ecosystem == "PyPI" && uv[0].name == "urllib3",
+        "uv.lock parse mismatch: {uv:?}"
+    );
+    let pkg = &bun[0];
+    let base_entry = |id: &str| OsvVulnInput {
+        id: id.into(),
+        aliases: vec!["CVE-2026-0001".into()],
+        summary: "bad input".into(),
+        details: String::new(),
+        withdrawn: false,
+        informational: None,
+        severity: Some("moderate".into()),
+        fixed: Some("1.2.4".into()),
+    };
+    let mut withdrawn = base_entry("GHSA-1");
+    withdrawn.withdrawn = true;
+    ensure!(
+        classify_osv(pkg, &withdrawn).is_none(),
+        "withdrawn accepted"
+    );
+    let mut unmaint = base_entry("GHSA-2");
+    unmaint.informational = Some("unmaintained".into());
+    ensure!(
+        classify_osv(pkg, &unmaint).is_none(),
+        "unmaintained informational accepted"
+    );
+    let mut unsound = base_entry("GHSA-3");
+    unsound.informational = Some("unsound".into());
+    let rec1 = classify_osv(pkg, &unsound).context("unsound rejected")?;
+    ensure!(
+        rec1.severity == Severity::Medium,
+        "moderate severity mismatch"
+    );
+    let mal = classify_osv(pkg, &base_entry("MAL-2026-99")).context("MAL rejected")?;
+    ensure!(
+        mal.severity == Severity::Critical,
+        "MAL severity not critical"
+    );
+    let deduped = dedup_advisories(vec![rec1, mal]);
+    ensure!(deduped.len() == 1, "alias dedup failed: {deduped:?}");
+    Ok(())
+}
+
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     gateway_sweep()?;
     parser_sweep()?;
+    advisory_sweep()?;
     triage_sweep()?;
     ensure!(
         symbiote_core::model_family("glm-5.3") == "glm"

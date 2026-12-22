@@ -50,8 +50,18 @@ pub fn status(repo: &Repo) -> Value {
 }
 
 fn mark(repo: &Repo, event: &str, delay: u64, json: bool) -> Result<()> {
-    let value =
-        json!({"event":event,"since_ms":now_ms()?,"pid":std::process::id(),"wait_secs":delay});
+    let attention = repo
+        .report(50)
+        .ok()
+        .and_then(|r| r.get("attention").cloned())
+        .unwrap_or_else(|| json!([]));
+    let value = json!({
+        "event": event,
+        "since_ms": now_ms()?,
+        "pid": std::process::id(),
+        "wait_secs": delay,
+        "attention": attention,
+    });
     atomic(
         &repo.state_dir,
         "service.json",

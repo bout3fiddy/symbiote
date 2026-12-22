@@ -134,6 +134,13 @@ impl Repo {
         let mut proposals = 0;
         let mut confirmed = 0;
         let mut failures = 0;
+        let mut explicit_no_finding = 0u64;
+        let mut no_call_errors = 0u64;
+        let mut timeout_errors = 0u64;
+        let mut silent_stream_errors = 0u64;
+        let mut no_answer_errors = 0u64;
+        let mut failed_duration_ms = 0u64;
+        let mut failed_by_model = BTreeMap::<String, u64>::new();
         for t in runs.iter().rev() {
             let id = t.run.id;
             let age = now.saturating_sub(t.started_ms);
@@ -187,6 +194,39 @@ impl Repo {
                 }
                 if step.result == "error" {
                     failures += 1;
+                    failed_duration_ms =
+                        failed_duration_ms.saturating_add(step.duration_ms.unwrap_or_default());
+                    let completed_calls = if step.meter.calls.is_empty() {
+                        usize::from(step.meter.input_tokens.is_some())
+                    } else {
+                        step.meter
+                            .calls
+                            .iter()
+                            .filter(|c| c.input_tokens.is_some())
+                            .count()
+                    };
+                    if completed_calls == 0 {
+                        no_call_errors += 1;
+                    }
+                    match step.meter.reason.as_deref() {
+                        Some("timeout" | "timed_out") => timeout_errors += 1,
+                        Some("silent_stream") => silent_stream_errors += 1,
+                        Some("expected_json" | "incomplete_inference" | "missing_model_output") => {
+                            no_answer_errors += 1;
+                        }
+                        _ => {}
+                    }
+                    if let Some(m) = step
+                        .meter
+                        .model
+                        .as_deref()
+                        .or_else(|| step.meter.calls.last().and_then(|c| c.model.as_deref()))
+                    {
+                        *failed_by_model.entry(m.to_owned()).or_default() += 1;
+                    }
+                }
+                if step.action == Action::Hunt && step.result == "no_finding" {
+                    explicit_no_finding += 1;
                 }
                 if step.action == Action::Prove && step.result == "reproduced" {
                     proven += 1;
@@ -326,11 +366,29 @@ impl Repo {
         if seeds["failure"].is_object() {
             attention.insert("simulator_failure");
         }
-        if seeds["escapes"].as_u64().unwrap_or_default() > 0 {
+        if seeds["escapes"].as_u64().unwrap_or_default()
+            > seeds["escapes_seen"].as_u64().unwrap_or_default()
+        {
             attention.insert("simulator_gap");
         }
         if !state.removed_checks.is_empty() {
             attention.insert("spec_or_test_removed");
+        }
+        let advisories: Value = std::fs::read(self.state_dir.join("advisories.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let reachable_advisories = advisories["items"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| item["reachable"].as_bool() != Some(false))
+                    .count()
+            })
+            .unwrap_or_default();
+        if reachable_advisories > 0 {
+            attention.insert("reachable_advisory");
         }
         let suggestions=attention.iter().map(|&code| (code, match code {
             "five_worker_failures"=>"Replay the first failed stage with its recorded input.",
@@ -341,10 +399,21 @@ impl Repo {
             "simulator_gap"=>"Add a check for the surviving mutation and rerun it.",
             "recurring_rule"=>"Compare the repeated cases and propose one stronger regression check.",
             "spec_or_test_removed"=>"Inspect recently removed test or specification lines before accepting changes.",
+            "reachable_advisory"=>"Upgrade locked dependencies with reachable or unverified published advisories.",
             _=>"Check the last controller event and outstanding work before restart.",
         })).collect::<BTreeMap<_,_>>();
+        let health = json!({
+            "explicit_no_finding": explicit_no_finding,
+            "no_call": no_call_errors,
+            "timeout": timeout_errors,
+            "silent_stream": silent_stream_errors,
+            "no_answer": no_answer_errors,
+            "failed_duration_ms": failed_duration_ms,
+            "failed_by_model": failed_by_model,
+        });
         Ok(json!({
             "recurrence":recurrence,"suggestions":suggestions,"removed_checks":state.removed_checks,
+            "health":health,"advisories":{"count":advisories["items"].as_array().map_or(0, Vec::len),"reachable":reachable_advisories},
             "partial_history":state.sequence>last && runs.last().is_some_and(|t|now.saturating_sub(t.started_ms)<7*DAY),
             "today_utc":today,"last_7_days":week,"attention":attention,"simulation":seeds,"sim_claims":state.sim_claims.len(),
         "jobs":state.jobs,"delivery":state.delivery,"queue":state.queue,"proven":state.proven,"targets_last_50_landings":locations,
@@ -406,12 +475,17 @@ impl Repo {
             "failure": seeds.get("failure").cloned().unwrap_or(Value::Null),
             "queued_claims": state.sim_claims.len(),
         });
+        let advisories: Value = std::fs::read(self.state_dir.join("advisories.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
         Ok(json!({
             "current": current,
             "window": last,
             "active": state.active,
             "proven": state.proven,
             "simulator": simulator,
+            "advisories": advisories.get("items").cloned().unwrap_or_else(|| json!([])),
             "items": items
         }))
     }

@@ -494,6 +494,10 @@ impl Plan {
 impl Repo {
     pub fn discover(&self, selected: Option<Runtime>) -> Result<Inventory> {
         let base = self.base()?;
+        self.discover_base(base, selected)
+    }
+
+    pub fn discover_base(&self, base: Base, selected: Option<Runtime>) -> Result<Inventory> {
         let tree = self.bytes(&["ls-tree", "-rlz", &base.head], vec![], TREE_BYTES_MAX)?;
         let files = tree
             .split(|&b| b == 0)
@@ -569,6 +573,44 @@ impl Repo {
     ) -> Result<Plan> {
         let now = crate::now_ms()?;
         self.plan_with_hunters(inventory, runtime, previous, position, &[], &[], now)
+    }
+
+    pub fn plan_at(
+        &self,
+        commit: &str,
+        target: &str,
+        lens: symbiote_core::Lens,
+        model: &str,
+        runtime: Option<Runtime>,
+    ) -> Result<Plan> {
+        ensure!(
+            !commit.is_empty()
+                && commit.len() <= 64
+                && commit.bytes().all(|b| b.is_ascii_alphanumeric()
+                    || matches!(b, b'-' | b'_' | b'.' | b'/' | b'^' | b'~')),
+            "invalid commit reference"
+        );
+        let head = self
+            .git(&["rev-parse", "--verify", &format!("{commit}^{{commit}}")])
+            .context("unknown replay commit")?;
+        let mut inv = self.discover_base(
+            Base {
+                branch: "replay".into(),
+                head,
+            },
+            runtime,
+        )?;
+        let selected = runtime
+            .or_else(|| inv.choices.first().map(|c| c.runtime))
+            .context("select a runtime with --runtime")?;
+        inv.guidance.include = vec![target.to_owned()];
+        inv.guidance.learning = false;
+        let mut plan = self.plan(inv, selected, "", 0)?;
+        plan.lens = lens;
+        if !model.is_empty() {
+            plan.hunter_model = Some(model.to_owned());
+        }
+        Ok(plan)
     }
 
     #[allow(clippy::too_many_arguments)]

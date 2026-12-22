@@ -535,7 +535,7 @@ def probe_runs(text, count, guard=None, expect_probe=None):
     return probes
 
 
-def seeds(first, count, cmd_template=None):
+def seeds(first, count, cmd_template=None, mutant=False):
     import re
     template = cmd_template or ["bun", "run", "simulate", "{start}", "{count}"]
 
@@ -568,8 +568,12 @@ def seeds(first, count, cmd_template=None):
                 return None
             if result.returncode and failed is not None and start <= failed < start + size:
                 return failed
+            if mutant and result.returncode != 0 and failed is None:
+                return "skipped"
             raise ValueError("unconfirmed simulator result")
     failed = trial(first, count, 500)
+    if failed == "skipped":
+        return {"skipped": True}
     if failed is None:
         return {"passed":count}
     lo, hi = 1, 500
@@ -612,7 +616,16 @@ def main():
         with tempfile.TemporaryDirectory() as work:
             if not prepare(Path(work)):
                 raise ValueError("simulator setup failed")
-            print("SEEDS=" + json.dumps(seeds(*config["seeds"], config.get("seeds_command"))))
+            print(
+                "SEEDS="
+                + json.dumps(
+                    seeds(
+                        *config["seeds"],
+                        config.get("seeds_command"),
+                        bool(config.get("seeds_mutant")),
+                    )
+                )
+            )
         return
     unchanged()
     with tempfile.TemporaryDirectory() as work:

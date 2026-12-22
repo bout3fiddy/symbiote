@@ -2054,10 +2054,14 @@ fn simulator_seeds_replay() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     fs::write(
+        dir.path().join("clamp.py"),
+        format!("{}\n\n\n\ndef keep():\n    return 1\n", case.source),
+    )?;
+    fs::write(
         dir.path().join("sim_runner.py"),
         "import os, sys\nfrom clamp import clamp\nstart, count = int(sys.argv[1]), int(sys.argv[2])\nsteps = int(os.environ.get('STEPS', '500'))\nfor seed in range(start, start + count):\n    if seed == 1005 and steps >= 17 and clamp(12, 9) != 9:\n        print(f'seed {seed} failed')\n        raise SystemExit(1)\nprint(f'all {count} seeds passed')\n",
     )?;
-    repo.git(&["add", "sim_runner.py"])?;
+    repo.git(&["add", "clamp.py", "sim_runner.py"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "sim"])?;
     let policy = dir.path().join(".git/policy.json");
     fs::write(&policy, r#"{"exclude":["sim_runner.py"]}"#)?;
@@ -2125,6 +2129,13 @@ fn simulator_seeds_replay() -> Result<()> {
             .is_some_and(|m| m.iter().any(|v| v == &head)),
         "landed commit not appended to simulation.json#mutants: {ledger}"
     );
+    let clamp_after = fs::read_to_string(dir.path().join("clamp.py"))?;
+    fs::write(
+        dir.path().join("clamp.py"),
+        format!("{clamp_after}\ndef unrelated_helper(x):\n    return x + 1\n"),
+    )?;
+    repo.git(&["add", "clamp.py"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "unrelated"])?;
     ledger["slices"] = json!(4);
     ledger["next"] = json!(1010);
     ledger["failure"] = Value::Null;
@@ -2133,7 +2144,7 @@ fn simulator_seeds_replay() -> Result<()> {
         serde_json::to_vec(&ledger)?,
     )?;
     let mut_ran = symbiote_providers::seeds::slice_on(&repo, &mut vm, true)?;
-    ensure!(mut_ran, "mutation slice did not run");
+    ensure!(mut_ran, "contextual mutation slice did not run");
     let inbox = repo.inbox(16)?;
     let report = repo.report(16)?;
     ensure!(
@@ -2143,8 +2154,89 @@ fn simulator_seeds_replay() -> Result<()> {
                 .is_some_and(|a| a.iter().any(|v| v == &head))
             && report["attention"]
                 .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == "simulator_gap")),
-        "surviving mutant escape not surfaced: inbox={inbox}"
+                .is_some_and(|a| a.iter().any(|v| v == "simulator_gap"))
+            && report["health"].is_object(),
+        "surviving contextual mutant escape not surfaced: inbox={inbox}"
+    );
+    fs::write(
+        dir.path().join("clamp.py"),
+        format!(
+            "{}\ndef exported_for_sim():\n    return 1\n",
+            fs::read_to_string(dir.path().join("clamp.py"))?
+        ),
+    )?;
+    fs::write(
+        dir.path().join("sim_runner.py"),
+        "import sys\nfrom clamp import clamp, exported_for_sim\nassert exported_for_sim() == 1\nstart, count = int(sys.argv[1]), int(sys.argv[2])\nprint(f'all {count} seeds passed')\n",
+    )?;
+    repo.git(&["add", "clamp.py", "sim_runner.py"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "export"])?;
+    let broken_sha = repo.base()?.head;
+    let mut ledger2: Value =
+        serde_json::from_slice(&fs::read(repo.state_dir.join("simulation.json"))?)?;
+    ledger2["mutants"] = json!([broken_sha]);
+    ledger2["cursor"] = json!(0);
+    ledger2["slices"] = json!(4);
+    ledger2["failure"] = Value::Null;
+    fs::write(
+        repo.state_dir.join("simulation.json"),
+        serde_json::to_vec(&ledger2)?,
+    )?;
+    let skip_ran = symbiote_providers::seeds::slice_on(&repo, &mut vm, true)?;
+    ensure!(skip_ran, "broken-load mutant slice failed to run cleanly");
+    let after_skip: Value =
+        serde_json::from_slice(&fs::read(repo.state_dir.join("simulation.json"))?)?;
+    ensure!(
+        after_skip["skipped"].as_u64().unwrap_or_default() >= 1 && after_skip["failure"].is_null(),
+        "broken-load mutant should skip without setting failure: {after_skip}"
+    );
+    let replay_plan = repo.plan_at(
+        &head,
+        "clamp.py",
+        symbiote_core::Lens::Break,
+        "amazon/ergo",
+        Some(Runtime::Python),
+    )?;
+    ensure!(
+        replay_plan.base.head == head
+            && replay_plan.target == "clamp.py"
+            && replay_plan.lens == symbiote_core::Lens::Break
+            && replay_plan.hunter_model.as_deref() == Some("amazon/ergo")
+            && repo.base()?.head == broken_sha,
+        "plan_at mutated checkout or missed commit"
+    );
+    fs::write(
+        repo.state_dir.join("advisories.json"),
+        serde_json::to_vec(&json!({
+            "head": broken_sha,
+            "lock_hash": "abc",
+            "scanned_ms": 1,
+            "packages_scanned": 1,
+            "items": [{
+                "id": "GHSA-test-1",
+                "aliases": [],
+                "ecosystem": "PyPI",
+                "package": "urllib3",
+                "version": "2.2.2",
+                "severity": "high",
+                "summary": "test advisory",
+                "fixed": "2.2.3",
+                "reachable": true,
+                "reason": "called by client"
+            }]
+        }))?,
+    )?;
+    let adv_report = repo.report(16)?;
+    let adv_inbox = repo.inbox(16)?;
+    ensure!(
+        adv_report["advisories"]["reachable"] == 1
+            && adv_report["attention"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "reachable_advisory"))
+            && adv_inbox["advisories"]
+                .as_array()
+                .is_some_and(|a| a.len() == 1),
+        "advisory surfacing failed: report={adv_report}"
     );
     Ok(())
 }

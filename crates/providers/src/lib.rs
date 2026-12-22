@@ -1,3 +1,4 @@
+pub mod advisory;
 mod boat;
 pub mod budget;
 pub mod github;

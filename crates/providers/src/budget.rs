@@ -190,6 +190,9 @@ impl Pace {
     pub fn resting(&self) -> bool {
         self.account.resting
     }
+    pub fn sim_buffer_ready(&self) -> bool {
+        !self.account.resting || self.account.jar.left_usd + 0.40 < self.account.jar.cap_usd * 0.8
+    }
     pub fn spare(&self, now: u64) -> bool {
         self.month.spare(now) > RUN_SECS as f64 / 3600.0 && self.account.boat_resume_ms <= now
     }

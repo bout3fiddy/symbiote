@@ -3,15 +3,19 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
+use std::process::Command;
 use symbiote_core::Claim;
-use symbiote_engine::{PROBE_BYTES_MAX, RUNNER, Repo, Runtime, SimClaim, atomic, now_ms};
+use symbiote_engine::{PROBE_BYTES_MAX, RUNNER, Repo, Runtime, SimClaim, atomic, now_ms, process};
 const FILE: &str = "simulation.json";
 const COUNT: u64 = 500;
 const FIRST: u64 = 1000;
+const MUTANT_FIRST: u64 = 0;
+const MUTANT_COUNT: u64 = 200;
 const MUTATION_PERIOD: u64 = 5;
 const MAX_INPUT_BYTES: u64 = 65536;
 const ESCAPE_SHAS_MAX: usize = 64;
 const TEMPLATE_BYTES_MAX: usize = 16 * 1024;
+const MUTANT_DIFF_BYTES_MAX: usize = 1024 * 1024;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -21,6 +25,7 @@ struct Progress {
     slices: u64,
     seeds: u64,
     escapes: u64,
+    escapes_seen: u64,
     kills: u64,
     skipped: u64,
     head: String,
@@ -52,7 +57,7 @@ fn save(repo: &Repo, p: &Progress) -> Result<()> {
 
 pub fn slice(repo: &Repo, pace: &Pace, vm: &mut impl Sandbox) -> Result<bool> {
     let file = repo.state_dir.join(FILE);
-    if !file.try_exists()? || !pace.spare(now_ms()?) {
+    if !file.try_exists()? || !pace.spare(now_ms()?) || !pace.sim_buffer_ready() {
         return Ok(false);
     }
     slice_on(repo, vm, pace.resting())
@@ -96,6 +101,15 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
     }
     let runtime = p.runtime.unwrap_or(Runtime::Bun);
     let inv = repo.discover(Some(runtime))?;
+    if let Some(failed_seed) = p.failure.as_ref().and_then(|v| v["failed"].as_u64())
+        && !state
+            .sim_claims
+            .iter()
+            .any(|c| c.seed == failed_seed && c.runtime == runtime)
+        && p.next > failed_seed
+    {
+        p.failure = None;
+    }
     if p.head == inv.base.head && (p.failure.is_some() || !resting) {
         return Ok(false);
     }
@@ -127,7 +141,8 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
             &format!("{sha}^"),
             sha,
         ])?;
-        let mut edits = vec![];
+        let mut eligible_paths: Vec<String> = Vec::new();
+        let mut valid_scope = true;
         for name in files.split_terminator('\0') {
             if name.contains(".test.")
                 || name.contains("_test.")
@@ -142,54 +157,59 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
                 continue;
             }
             if !inv_scope.contains(name) {
-                edits.clear();
+                valid_scope = false;
                 break;
             }
-            let Ok(current) = fs::read(root.join(name)) else {
-                edits.clear();
-                break;
-            };
-            if repo
-                .bytes(
-                    &["cat-file", "blob", &format!("{sha}:{name}")],
-                    vec![],
-                    1024 * 1024,
-                )
-                .ok()
-                != Some(current)
-            {
-                edits.clear();
-                break;
-            }
-            let Ok(before) = repo.bytes(
-                &["cat-file", "blob", &format!("{sha}^:{name}")],
-                vec![],
-                1024 * 1024,
-            ) else {
-                edits.clear();
-                break;
-            };
-            edits.push((name, before));
+            eligible_paths.push(name.to_owned());
         }
-        if edits.is_empty() {
+        let applied = if valid_scope && !eligible_paths.is_empty() {
+            let mut diff_args: Vec<&str> = vec!["diff", "--no-renames", "--binary"];
+            let parent = format!("{sha}^");
+            diff_args.push(&parent);
+            diff_args.push(sha);
+            diff_args.push("--");
+            for path in &eligible_paths {
+                diff_args.push(path);
+            }
+            repo.bytes(&diff_args, vec![], MUTANT_DIFF_BYTES_MAX)
+                .ok()
+                .filter(|patch| !patch.is_empty())
+                .is_some_and(|patch| {
+                    process::run(
+                        Command::new("git")
+                            .current_dir(root)
+                            .env_remove("GIT_DIR")
+                            .env_remove("GIT_WORK_TREE")
+                            .args(["apply", "--reverse", "--whitespace=nowarn", "-"]),
+                        patch,
+                        64 * 1024,
+                        30,
+                    )
+                    .is_ok()
+                })
+        } else {
+            false
+        };
+        if !applied {
             p.skipped += 1;
             None
         } else {
-            for (name, before) in edits {
-                fs::write(root.join(name), before)?;
-            }
             Some(sha.clone())
         }
     } else {
         None
     };
-    let first = FIRST.max(p.next);
-    let count = if mutation.is_some() { 200 } else { COUNT };
+    let (first, count) = if mutation.is_some() {
+        (MUTANT_FIRST, MUTANT_COUNT)
+    } else {
+        (FIRST.max(p.next), COUNT)
+    };
     ensure!(first <= u32::MAX as u64 - count, "seed space exhausted");
     let cfg = json!({
         "recipe": plan.recipe,
         "seeds": [first, count],
         "seeds_command": p.command,
+        "seeds_mutant": mutation.is_some(),
     });
     let arg = serde_json::to_string(&cfg.to_string())?;
     fs::write(
@@ -207,40 +227,52 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
         let line = lines.next().context("invalid simulation output")?;
         ensure!(lines.next().is_none(), "multiple simulation outputs");
         let v: Value = serde_json::from_str(line)?;
+        if v["skipped"] == true {
+            return Ok(SeedResult::Skipped);
+        }
         if let Some(n) = v["failed"].as_u64() {
             ensure!(
                 (first..first + count).contains(&n)
                     && v["steps"].as_u64().is_some_and(|s| (1..=500).contains(&s)),
                 "invalid simulator failure"
             );
-            Ok(Some(v))
+            Ok(SeedResult::Failed(v))
         } else {
             ensure!(v["passed"] == count, "incomplete simulation");
-            Ok(None)
+            Ok(SeedResult::Passed)
         }
     });
     p.pending = false;
     p.head = plan.base.head;
     match (result, mutation) {
-        (Err(e), _) => {
+        (Err(_), Some(_)) | (Ok(SeedResult::Skipped), Some(_)) => {
+            p.skipped += 1;
+        }
+        (Err(e), None) => {
             p.failure = Some(json!({"error":"unconfirmed_simulation","first":first}));
             save(repo, &p)?;
             return Err(e);
         }
-        (Ok(failure), Some(sha)) => {
-            if failure.is_none() {
-                p.escapes += 1;
-                if !p.escape_shas.contains(&sha) {
-                    p.escape_shas.push(sha);
-                    while p.escape_shas.len() > ESCAPE_SHAS_MAX {
-                        p.escape_shas.remove(0);
-                    }
+        (Ok(SeedResult::Skipped), None) => {
+            p.skipped += 1;
+        }
+        (Ok(SeedResult::Passed), Some(sha)) => {
+            p.escapes += 1;
+            if !p.escape_shas.contains(&sha) {
+                p.escape_shas.push(sha);
+                while p.escape_shas.len() > ESCAPE_SHAS_MAX {
+                    p.escape_shas.remove(0);
                 }
-            } else {
-                p.kills += 1;
             }
         }
-        (Ok(failure), None) => {
+        (Ok(SeedResult::Failed(_)), Some(_)) => {
+            p.kills += 1;
+        }
+        (Ok(outcome), None) => {
+            let failure = match outcome {
+                SeedResult::Failed(v) => Some(v),
+                _ => None,
+            };
             let next = failure
                 .as_ref()
                 .and_then(|v| v["failed"].as_u64())
@@ -287,4 +319,10 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
     p.slices += 1;
     save(repo, &p)?;
     Ok(true)
+}
+
+enum SeedResult {
+    Passed,
+    Failed(Value),
+    Skipped,
 }

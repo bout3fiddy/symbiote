@@ -133,6 +133,32 @@ enum Cmd {
         #[arg(long,requires="fixture",help=help::FIXTURE_RUNTIME)]
         runtime: Option<Runtime>,
     },
+    #[command(about=help::ADVISORIES)]
+    Advisories {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long,help=help::RUNTIME)]
+        runtime: Option<Runtime>,
+        #[arg(long, help = "Check whether production code calls affected APIs")]
+        check_reachability: bool,
+        #[arg(long, help = "Bypass lockfile hash cache and re-query OSV")]
+        force: bool,
+    },
+    #[command(about=help::REPLAY)]
+    Replay {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long, help = "Commit SHA or ref to inspect read-only")]
+        commit: String,
+        #[arg(long, help = "Target source path to audit")]
+        target: String,
+        #[arg(long, default_value = "guards", value_parser = ["guards", "break"])]
+        lens: String,
+        #[arg(long, default_value = "")]
+        model: String,
+        #[arg(long,help=help::RUNTIME)]
+        runtime: Option<Runtime>,
+    },
 }
 
 #[derive(Args)]
@@ -501,6 +527,115 @@ fn main() -> Result<()> {
                 value["fixture"] = json!(replay(runtime.unwrap_or(Runtime::Python))?);
             }
             report(value, json);
+        }
+        Cmd::Advisories {
+            project,
+            runtime,
+            check_reachability,
+            force,
+        } => {
+            let repo = connect(&project.path, Access::Existing)?.repo;
+            let ledger = if check_reachability {
+                let pace = budget::Pace::acquire()?;
+                let mut client = Boundless::for_follow_up(&pace, || STOP.load(Ordering::Relaxed))?;
+                let mut caller = |req: Value| {
+                    use symbiote_providers::Model;
+                    client.complete_follow_up(req)
+                };
+                let res = symbiote_providers::advisory::scan_repo(
+                    &repo,
+                    Some(&mut caller),
+                    runtime,
+                    force,
+                )?;
+                pace.finish()?;
+                res
+            } else {
+                symbiote_providers::advisory::scan_repo(&repo, None, runtime, force)?
+            };
+            report(json!(ledger), json);
+        }
+        Cmd::Replay {
+            project,
+            commit,
+            target,
+            lens,
+            model,
+            runtime,
+        } => {
+            use symbiote_engine::Workers;
+            let repo = connect(&project.path, Access::Preview)?.repo;
+            let chosen_lens = if lens == "break" {
+                symbiote_core::Lens::Break
+            } else {
+                symbiote_core::Lens::Guards
+            };
+            let plan = repo.plan_at(&commit, &target, chosen_lens, &model, runtime)?;
+            let snapshot = repo.snapshot(&plan)?;
+            let pace = budget::Pace::acquire()?;
+            let mut team = Team {
+                model: Boundless::for_follow_up(&pace, || STOP.load(Ordering::Relaxed))?,
+                sandbox: Boat,
+            };
+            let started = symbiote_engine::now_ms()?;
+            let mut hunt_meter = symbiote_engine::Meter::default();
+            let hunt = team.execute(
+                &symbiote_core::Step::Hunt,
+                &plan,
+                &snapshot,
+                &mut hunt_meter,
+            )?;
+            let (found, verdict, title) = match hunt {
+                symbiote_core::Reply::Hunt(Some(claim)) => {
+                    let mut prove_meter = symbiote_engine::Meter::default();
+                    let proved = team.execute(
+                        &symbiote_core::Step::Prove(claim.clone()),
+                        &plan,
+                        &snapshot,
+                        &mut prove_meter,
+                    )?;
+                    let v = match proved {
+                        symbiote_core::Reply::Prove(obs) if matches!(&obs[0], symbiote_core::Observation::Assertion(f) if !f.is_empty() && obs.iter().all(|o| o == &obs[0])) => {
+                            "reproduced"
+                        }
+                        symbiote_core::Reply::Prove(obs)
+                            if obs
+                                .iter()
+                                .all(|o| matches!(o, symbiote_core::Observation::Pass)) =>
+                        {
+                            "did_not_fail"
+                        }
+                        _ => "unproven",
+                    };
+                    (true, v, Some(claim.title))
+                }
+                _ => (false, "no_finding", None),
+            };
+            let usd: f64 = hunt_meter
+                .calls
+                .iter()
+                .map(|c| {
+                    c.reported_usd
+                        .or_else(|| c.estimated_nano_usd.map(|n| n as f64 / 1e9))
+                        .unwrap_or(0.0)
+                })
+                .sum();
+            pace.finish()?;
+            report(
+                json!({
+                    "commit": plan.base.head,
+                    "target": plan.target,
+                    "lens": plan.lens,
+                    "model": hunt_meter.model,
+                    "found": found,
+                    "verdict": verdict,
+                    "title": title,
+                    "covered": hunt_meter.covered,
+                    "usd": usd,
+                    "duration_ms": symbiote_engine::now_ms()?.saturating_sub(started),
+                }),
+                json,
+            );
         }
     }
     Ok(())

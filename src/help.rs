@@ -34,3 +34,7 @@ pub const PREPARE: &str = "Create or refresh a managed clone or plan a local att
 pub const INBOX: &str =
     "List private proposals, interrupted attempts, and confirmed defects needing attention";
 pub const COVERAGE: &str = "Compare accepted historical changed paths with the current eligible repair scope without calling a provider.";
+pub const ADVISORIES: &str =
+    "Scan locked dependencies against OSV advisories (cached by lockfile hash)";
+pub const REPLAY: &str =
+    "Run an isolated read-only single-target Hunt and Prove benchmark at a historical commit";

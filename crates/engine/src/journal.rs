@@ -142,6 +142,9 @@ fn observation(v: &Observation) -> String {
 
 pub(crate) fn category(error: &anyhow::Error) -> String {
     let s = format!("{error:#}").to_lowercase();
+    if s.contains("incomplete boundless stream") || s.contains("boundless stream error") {
+        return "silent_stream".to_string();
+    }
     for word in [
         "http 429",
         "provider budget paused",

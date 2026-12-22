@@ -1459,6 +1459,59 @@ pub fn choose(model: &mut impl Model, options: &[Choice], meter: &mut Meter) -> 
     Ok(parsed.runtime)
 }
 
+#[derive(Deserialize)]
+struct ReachVerdict {
+    reachable: bool,
+    reason: Option<String>,
+}
+
+pub fn check_reachability(
+    model: &mut impl Model,
+    advisory: &symbiote_core::advisory::AdvisoryRecord,
+    plan: &Plan,
+    snapshot: &Snapshot,
+    meter: &mut Meter,
+) -> Result<(bool, Option<String>)> {
+    let prefix = json!({
+        "runtime": plan.recipe.runtime,
+        "catalog": plan.context.iter().enumerate().collect::<Vec<_>>(),
+    })
+    .to_string();
+    let advisory_text = format!(
+        "<advisory>\nID: {}\nAliases: {}\nPackage: {} {} ({})\nSeverity: {:?}\nFixed: {}\nSummary: {}\n</advisory>",
+        advisory.id,
+        advisory.aliases.join(", "),
+        advisory.package,
+        advisory.version,
+        advisory.ecosystem,
+        advisory.severity,
+        advisory.fixed,
+        advisory.summary
+    );
+    let stage = json!({
+        "instructions": include_str!("../prompts/reach.txt"),
+        "model_discipline": discipline(FIXER),
+        "advisory": advisory_text,
+    });
+    meter.model = Some(FIXER.into());
+    let data = exchange(
+        model,
+        FIXER,
+        &prefix,
+        &stage,
+        false,
+        true,
+        JUDGE_TURNS_MAX,
+        plan,
+        snapshot,
+        meter,
+    )?;
+    match serde_json::from_value::<ReachVerdict>(data) {
+        Ok(verdict) => Ok((verdict.reachable, clean_summary(verdict.reason))),
+        Err(_) => Ok((true, Some("reachability verdict inconclusive".into()))),
+    }
+}
+
 fn format_for(rt: Runtime) -> &'static str {
     match rt {
         Runtime::Bun => include_str!("../prompts/bun.txt"),
