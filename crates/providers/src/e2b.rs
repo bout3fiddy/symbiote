@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use symbiote_core::schedule::WORKERS_MAX;
@@ -16,6 +17,7 @@ use symbiote_engine::{RUNNER, bounded, now_ms, process};
 const DEFAULT_TEMPLATE: &str = "base";
 const TEMPLATE_BYTES_MAX: usize = 64;
 const SANDBOX_ID_BYTES_MAX: usize = 128;
+const HOST_TAG_BYTES_MAX: usize = 128;
 const ENVD_PORT: u16 = 49983;
 const LOGIN_SECS_MAX: u64 = 600;
 const LOGIN_POLL_MS: u64 = 200;
@@ -28,8 +30,14 @@ const ARCHIVE_OUTPUT_MAX: usize = 64 * 1024;
 const API_TIMEOUT_SECS: u64 = 30;
 const UPLOAD_TIMEOUT_SECS: u64 = 180;
 const KILL_TIMEOUT_SECS: u64 = 15;
+const PROBE_TIMEOUT_SECS: u64 = 5;
 const API_REPLY_BYTES_MAX: u64 = 256 * 1024;
 const BUSY_RETRY_MS: u64 = 30_000;
+const PREPARE_ATTEMPTS_MAX: usize = 2;
+const PREPARE_RETRY_MS: u64 = 1000;
+const REAP_ORPHANS_MAX: usize = 16;
+const HOST_META_KEY: &str = "symbiote_host";
+const PID_META_KEY: &str = "symbiote_pid";
 const UNAVAILABLE: Unavailable = Unavailable("e2b_unavailable");
 
 const _: () = {
@@ -38,13 +46,18 @@ const _: () = {
     assert!(STARTUP_SECS < TIMEOUT_SECS);
     assert!(API_TIMEOUT_SECS < UPLOAD_TIMEOUT_SECS);
     assert!(KILL_TIMEOUT_SECS < API_TIMEOUT_SECS);
+    assert!(PROBE_TIMEOUT_SECS < KILL_TIMEOUT_SECS);
     assert!(LOGIN_POLL_MS > 0);
     assert!(LOGIN_POLL_MS < LOGIN_SECS_MAX * 1000);
     assert!(BUSY_RETRY_MS > 0);
+    assert!(PREPARE_ATTEMPTS_MAX > 1);
+    assert!(PREPARE_RETRY_MS > 0);
+    assert!(REAP_ORPHANS_MAX > 0);
     assert!(WORKERS_MAX > 0);
 };
 
 static ARCHIVE_COUNTER: AtomicU64 = AtomicU64::new(0);
+static HOST_TAG: OnceLock<String> = OnceLock::new();
 
 #[derive(Clone)]
 pub struct E2b {
@@ -85,10 +98,7 @@ impl ActiveSandbox {
         self.killed = true;
         assert!(!self.id.is_empty());
         assert!(!self.creds.domain.is_empty());
-        let agent = http_agent(KILL_TIMEOUT_SECS);
-        let url = format!("https://api.{}/sandboxes/{}", self.creds.domain, self.id);
-        let req = with_auth(agent.delete(&url), &self.creds.auth);
-        let _ = req.call();
+        delete_sandbox(&self.creds, &self.id);
     }
 }
 
@@ -154,8 +164,7 @@ impl E2b {
         let creds = auth::load()?;
         let archive = pack_snapshot(root)?;
         let bytes = bounded(&archive.0, ARCHIVE_BYTES_MAX).context("oversized snapshot archive")?;
-        let mut sandbox = create_sandbox(&creds, &self.template)?;
-        upload_archive(&sandbox, &bytes)?;
+        let mut sandbox = prepare_sandbox(&creds, &self.template, &bytes)?;
         let remote = format!(
             "mkdir -p /tmp/symbiote-work \
              && tar -xzf /tmp/symbiote.tar.gz -C /tmp/symbiote-work \
@@ -191,7 +200,7 @@ impl Capacity for E2b {
 
     fn available(&self) -> Result<Availability> {
         let creds = auth::load()?;
-        let running = running_sandboxes(&creds)?;
+        let (running, reaped) = running_sandboxes(&creds)?;
         let available = self
             .concurrency_max
             .saturating_sub(running)
@@ -212,6 +221,7 @@ impl Capacity for E2b {
             details: json!({
                 "template": self.template,
                 "running_sandboxes": running,
+                "reaped_orphans": reaped,
                 "concurrency_max": self.concurrency_max,
                 "available_slots": available,
             }),
@@ -275,6 +285,25 @@ fn pack_snapshot(root: &Path) -> Result<TempArchive> {
     Ok(archive)
 }
 
+fn prepare_sandbox(creds: &Credentials, template: &str, bytes: &[u8]) -> Result<ActiveSandbox> {
+    assert!(!template.is_empty());
+    assert!(!bytes.is_empty());
+    let mut last_error = None;
+    for attempt in 0..PREPARE_ATTEMPTS_MAX {
+        match create_sandbox(creds, template) {
+            Ok(sandbox) => match upload_archive(&sandbox, bytes) {
+                Ok(()) => return Ok(sandbox),
+                Err(error) => last_error = Some(error),
+            },
+            Err(error) => last_error = Some(error),
+        }
+        if attempt + 1 < PREPARE_ATTEMPTS_MAX {
+            std::thread::sleep(Duration::from_millis(PREPARE_RETRY_MS));
+        }
+    }
+    Err(last_error.unwrap_or_else(|| anyhow!("E2B sandbox preparation failed")))
+}
+
 fn create_sandbox(creds: &Credentials, template: &str) -> Result<ActiveSandbox> {
     assert!(!template.is_empty());
     let agent = http_agent(API_TIMEOUT_SECS);
@@ -282,6 +311,10 @@ fn create_sandbox(creds: &Credentials, template: &str) -> Result<ActiveSandbox> 
     let payload = json!({
         "templateID": template,
         "timeout": TIMEOUT_SECS,
+        "metadata": {
+            HOST_META_KEY: host_tag(),
+            PID_META_KEY: std::process::id().to_string(),
+        },
     });
     let mut response = with_auth(agent.post(&url), &creds.auth)
         .send_json(&payload)
@@ -340,7 +373,7 @@ fn upload_archive(sandbox: &ActiveSandbox, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn running_sandboxes(creds: &Credentials) -> Result<usize> {
+fn running_sandboxes(creds: &Credentials) -> Result<(usize, usize)> {
     let agent = http_agent(API_TIMEOUT_SECS);
     let url = format!("https://api.{}/v2/sandboxes?state=running", creds.domain);
     let mut response = with_auth(agent.get(&url), &creds.auth)
@@ -356,6 +389,93 @@ fn running_sandboxes(creds: &Credentials) -> Result<usize> {
         .limit(API_REPLY_BYTES_MAX)
         .read_json()
         .context("malformed E2B sandbox list")?;
-    assert!(entries.len() <= API_REPLY_BYTES_MAX as usize);
-    Ok(entries.len())
+    let host = host_tag();
+    let mut reaped = 0usize;
+    for entry in &entries {
+        if reaped >= REAP_ORPHANS_MAX {
+            break;
+        }
+        if let Some(id) = orphan_id(entry, host) {
+            delete_sandbox(creds, id);
+            reaped += 1;
+        }
+    }
+    assert!(reaped <= entries.len());
+    assert!(reaped <= REAP_ORPHANS_MAX);
+    Ok((entries.len() - reaped, reaped))
+}
+
+fn orphan_id<'a>(entry: &'a Value, host: &str) -> Option<&'a str> {
+    assert!(!host.is_empty());
+    let id = entry.get("sandboxID").and_then(Value::as_str)?;
+    if id.is_empty()
+        || id.len() > SANDBOX_ID_BYTES_MAX
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    let meta = entry.get("metadata")?;
+    if meta.get(HOST_META_KEY).and_then(Value::as_str) != Some(host) {
+        return None;
+    }
+    let pid: u32 = meta
+        .get(PID_META_KEY)
+        .and_then(Value::as_str)?
+        .parse()
+        .ok()?;
+    if pid == 0 || pid == std::process::id() || pid_alive(pid) {
+        return None;
+    }
+    assert_ne!(pid, std::process::id());
+    Some(id)
+}
+
+fn delete_sandbox(creds: &Credentials, id: &str) {
+    assert!(!id.is_empty());
+    assert!(!creds.domain.is_empty());
+    let agent = http_agent(KILL_TIMEOUT_SECS);
+    let url = format!("https://api.{}/sandboxes/{id}", creds.domain);
+    let req = with_auth(agent.delete(&url), &creds.auth);
+    let _ = req.call();
+}
+
+fn host_tag() -> &'static str {
+    HOST_TAG.get_or_init(|| {
+        let raw = process::run(
+            &mut Command::new("hostname"),
+            vec![],
+            HOST_TAG_BYTES_MAX,
+            PROBE_TIMEOUT_SECS,
+        )
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+        let clean: String = raw
+            .trim()
+            .bytes()
+            .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            .take(HOST_TAG_BYTES_MAX)
+            .map(char::from)
+            .collect();
+        if clean.is_empty() {
+            "local".to_owned()
+        } else {
+            assert!(clean.len() <= HOST_TAG_BYTES_MAX);
+            clean
+        }
+    })
+}
+
+fn pid_alive(pid: u32) -> bool {
+    assert!(pid > 0);
+    assert_ne!(pid, std::process::id());
+    process::run(
+        Command::new("/bin/kill").args(["-0", &pid.to_string()]),
+        vec![],
+        64,
+        PROBE_TIMEOUT_SECS,
+    )
+    .is_ok()
 }
