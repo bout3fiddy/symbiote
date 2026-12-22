@@ -1,10 +1,24 @@
 import ast
 import io
+import signal
 import subprocess
 import sys
 import tokenize
 import tomllib
 from pathlib import Path
+
+
+SOURCE_BYTES_MAX = 2 * 1024 * 1024
+CHECK_SECS_MAX = 60
+SHELL_SECS_MAX = 10
+
+
+def source_text(path):
+    with path.open("rb") as source:
+        data = source.read(SOURCE_BYTES_MAX + 1)
+    if len(data) > SOURCE_BYTES_MAX:
+        raise ValueError(f"{path} exceeds the source limit")
+    return data.decode("utf-8")
 
 
 def violations(source, shell=False):
@@ -67,18 +81,19 @@ def manifest_errors(path, manifest):
 
 
 def check(path):
-    source = path.read_text(encoding="utf-8")
+    source = source_text(path)
     if path.name == "Cargo.toml":
         for issue in manifest_errors(path, tomllib.loads(source)):
             yield 1, issue
         return
     shell = path.suffix == ".sh" or source.startswith("#!/bin/sh")
     if shell:
-        subprocess.run(["sh", "-n", str(path)], check=True, timeout=10)
+        subprocess.run(["sh", "-n", str(path)], check=True, timeout=SHELL_SECS_MAX)
     yield from violations(source, shell)
 
 
 def main():
+    signal.alarm(CHECK_SECS_MAX)
     assert not list(violations("def f():" + "\n" * 69 + "    return '#'"))
     assert list(violations("def f():" + "\n" * 70 + "    return 0"))
     assert list(violations("def f():\n    return f()"))
@@ -88,7 +103,7 @@ def main():
     assert not list(violations("x" * 100, shell=True))
     assert list(violations("x" * 101, shell=True))
     core = Path("crates/core/Cargo.toml")
-    manifest = tomllib.loads(core.read_text(encoding="utf-8"))
+    manifest = tomllib.loads(source_text(core))
     manifest["dependencies"]["alias"] = {"package": "symbiote-engine"}
     assert list(manifest_errors(core, manifest))
     failed = False
