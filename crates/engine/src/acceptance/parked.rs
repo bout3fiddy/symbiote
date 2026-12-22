@@ -55,13 +55,6 @@ impl Repo {
         Ok(None)
     }
 
-    pub(super) fn park(&self, state: &mut State, id: u64) -> Result<Value> {
-        state.advance(id);
-        assert!(state.parked().any(|record| record.ticket.id == id));
-        self.save(state)?;
-        Ok(json!({"id":id,"parked":true}))
-    }
-
     pub(crate) fn reopen(&self, state: &mut State, run: &Ticket, outcome: Outcome) -> Result<()> {
         let reason = match outcome {
             Outcome::Stale => Some("The earlier patch no longer verifies on this revision."),

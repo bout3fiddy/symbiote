@@ -21,7 +21,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         .expect_err("review with unknown cost was accepted");
     assert!(BudgetStop::is_unknown(&error));
     assert_eq!(probe.dispatches, 3);
-    assert_eq!(probe.verify_fast, Some(false));
+    assert_eq!(probe.verify_fast, Some(true));
     assert_eq!(probe.inner.model.reviews, 2);
     let stopped = repo.inspect(id, false)?;
     assert_eq!(stopped["stages"], original["stages"]);

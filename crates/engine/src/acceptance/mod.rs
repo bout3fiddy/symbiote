@@ -467,7 +467,6 @@ enum RebaseOutcome {
     Rebased,
     Rejected,
     Stale,
-    Parked,
 }
 
 impl State {

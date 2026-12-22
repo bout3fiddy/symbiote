@@ -5,19 +5,20 @@ mod parked;
 mod queued;
 mod unlocked;
 
+const SETTLE_STEPS_MAX: usize = 5;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Change {
     Disjoint,
     CatalogShift,
     Overlap,
     RejectedReview,
-    Differential,
+    RedMain,
     AlreadyFixed,
     Conflict,
 }
 
 pub(super) fn replay() -> Result<()> {
-    const SETTLE_STEPS_MAX: usize = 4;
     let case = sample(Runtime::Bun);
     interrupted::replay(case)?;
     for mode in [
@@ -25,7 +26,7 @@ pub(super) fn replay() -> Result<()> {
         Change::CatalogShift,
         Change::Overlap,
         Change::RejectedReview,
-        Change::Differential,
+        Change::RedMain,
         Change::AlreadyFixed,
         Change::Conflict,
     ] {
@@ -34,6 +35,10 @@ pub(super) fn replay() -> Result<()> {
         let id = proposal(&repo, case, mode)?.ticket.id;
         let original = repo.inspect(id, false)?;
         advance(&repo, case, mode)?;
+        if mode == Change::RedMain {
+            parked::red_main(&repo, id, case)?;
+            continue;
+        }
         let moved_head = repo.base()?.head;
         let mut host = MemHost {
             main: moved_head.clone(),
@@ -48,13 +53,13 @@ pub(super) fn replay() -> Result<()> {
             continue;
         }
         assert_eq!(rebaser.verify_calls, 1);
-        let fast = matches!(mode, Change::CatalogShift | Change::Disjoint);
-        assert_eq!(rebaser.verify_fast, Some(fast));
+        assert_eq!(rebaser.verify_fast, Some(true));
         check_history(&repo, id, mode, &original, rebaser.inner.model.reviews)?;
-        if matches!(mode, Change::RejectedReview | Change::Differential) {
+        if mode == Change::RejectedReview {
             assert_eq!(host.merges, 0);
             assert!(host.branch.is_none());
-            parked::check_held(&repo, case, &first, &mut host)?;
+            assert_eq!(first["outcome"], "rejected");
+            parked::check_reopened(&repo, id)?;
             continue;
         }
         assert_eq!(first["pending"]["base"], moved_head);
@@ -142,10 +147,7 @@ fn check_history(
             Some(reviews)
         );
     }
-    if mode == Change::Differential {
-        assert_eq!(history[1]["meter"]["differential_pass"], true);
-        assert_eq!(trace["stages"], original["stages"]);
-    } else if mode == Change::RejectedReview {
+    if mode == Change::RejectedReview {
         assert_eq!(history[2]["result"], "rejected");
         assert_eq!(trace["stages"], original["stages"]);
     } else {
@@ -210,7 +212,7 @@ fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
             )?;
             repo.git(&["add", "range.ts"])?;
         }
-        Change::Differential => {
+        Change::RedMain => {
             fs::write(
                 repo.root.join("package.json"),
                 r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
@@ -365,6 +367,7 @@ struct MemHost {
     main: String,
     branch: Option<String>,
     candidate: String,
+    red: bool,
     merges: u32,
     deletes: u32,
 }
@@ -411,7 +414,11 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         _: &str,
         _: &str,
     ) -> Result<symbiote_core::accept::Gate> {
-        Ok(symbiote_core::accept::Gate::Passed)
+        Ok(if self.red {
+            symbiote_core::accept::Gate::Failed
+        } else {
+            symbiote_core::accept::Gate::Passed
+        })
     }
     fn verify(
         &mut self,

@@ -14,8 +14,11 @@ use symbiote_engine::{
 pub fn sweep() -> Result<()> {
     for gate in [Gate::Missing, Gate::Running, Gate::Failed, Gate::Passed] {
         let phase = Phase::Checking("patch".into());
-        assert!(phase.decide("base", "later", Some("patch"), gate, false) == Next::Rebase);
-        assert!(Phase::Preparing.decide("base", "later", None, gate, false) == Next::Rebase);
+        for phase in [&phase, &Phase::Preparing] {
+            let next = phase.decide("base", "later", phase.sha(), gate, false);
+            assert_eq!(next == Next::Rebase, gate != Gate::Failed);
+            assert_eq!(next == Next::Wait, gate == Gate::Failed);
+        }
         assert!(phase.decide("base", "base", Some("other"), gate, false) == Next::Stale);
         assert!(phase.decide("base", "base", None, gate, false) == Next::Stale);
         assert!(

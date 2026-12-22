@@ -1,7 +1,5 @@
 use super::*;
 
-const SETTLE_STEPS_MAX: usize = 5;
-
 pub(super) fn same_revision(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let tools = tempdir()?;
@@ -48,23 +46,18 @@ pub(super) fn same_revision(case: Sample) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn check_held(
-    repo: &Repo,
-    case: Sample,
-    reply: &Value,
-    host: &mut MemHost,
-) -> Result<()> {
-    let id = reply["id"].as_u64().context("missing run")?;
-    if reply["parked"] == true {
-        return moved(repo, id, case, host);
-    }
-    assert_eq!(reply["outcome"], "rejected");
-    check_reopened(repo, id)
-}
-
-fn moved(repo: &Repo, id: u64, case: Sample, host: &mut MemHost) -> Result<()> {
-    check_parked(repo, id)?;
-    assert!(repo.unpark()?.is_none(), "retried on a failing baseline");
+pub(super) fn red_main(repo: &Repo, id: u64, case: Sample) -> Result<()> {
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        red: true,
+        ..Default::default()
+    };
+    let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
+    let held = repo.accept_with(id, || Ok(&mut host), Some(&mut idle))?;
+    assert_eq!(held["gate"], "failed");
+    assert_ne!(held["pending"]["base"], host.main);
+    assert_eq!(idle.dispatches, 0, "rebuilt on a broken main");
+    assert!(host.branch.is_none());
     fs::write(
         repo.root.join("other.test.ts"),
         "import { test, expect } from 'bun:test'\n\
@@ -73,7 +66,8 @@ fn moved(repo: &Repo, id: u64, case: Sample, host: &mut MemHost) -> Result<()> {
     repo.git(&["add", "other.test.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "clean suite"])?;
     host.main = repo.base()?.head;
-    let probe = land(repo, id, case, host)?;
+    host.red = false;
+    let probe = settle(repo, id, case, &mut host)?;
     assert_eq!(probe.inner.model.reviews, 2);
     Ok(())
 }
@@ -81,12 +75,16 @@ fn moved(repo: &Repo, id: u64, case: Sample, host: &mut MemHost) -> Result<()> {
 fn land(repo: &Repo, id: u64, case: Sample, host: &mut MemHost) -> Result<RebaseProbe> {
     assert_eq!(repo.unpark()?, Some(id));
     assert!(repo.unpark()?.is_none(), "queued twice");
+    settle(repo, id, case, host)
+}
+
+fn settle(repo: &Repo, id: u64, case: Sample, host: &mut MemHost) -> Result<RebaseProbe> {
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
     for _ in 0..SETTLE_STEPS_MAX {
         let step = repo.accept_with(id, || Ok(&mut *host), Some(&mut probe))?;
         if step["outcome"] == "landed" {
             assert_eq!(probe.verify_calls, 1);
-            assert_eq!(probe.verify_fast, Some(false));
+            assert_eq!(probe.verify_fast, Some(true));
             assert_eq!(host.merges, 1);
             assert!(repo.state()?.delivery.is_none());
             return Ok(probe);

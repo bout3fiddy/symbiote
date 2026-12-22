@@ -8,7 +8,6 @@ struct Rebase {
     candidate: Candidate,
     paths: Vec<String>,
     tree: String,
-    baseline: Option<(Vec<[String; 2]>, bool)>,
 }
 
 impl Repo {
@@ -67,11 +66,6 @@ impl Repo {
             }
             RebaseOutcome::Rejected => self.close_queued(&mut state, next, Outcome::Rejected),
             RebaseOutcome::Stale => self.close_queued(&mut state, next, Outcome::Stale),
-            RebaseOutcome::Parked => {
-                state.queue.remove(0);
-                self.save(&state)?;
-                Ok(Some(json!({"id": id, "parked": true})))
-            }
         }
     }
 
@@ -127,8 +121,7 @@ impl Repo {
         let trace = self.trace(job.id)?.context("missing trace")?;
         ensure!(job.matches_run(&trace.run), "stale queue identity");
         trace.rebase_resolved()?;
-        let clean_suite = trace.clean_suite();
-        assert!(!clean_suite || job.base != current);
+        assert!(!trace.clean_suite() || job.base != current);
         let Some(mut pending) = self.prepare_rebase(&trace)? else {
             return Ok(RebaseOutcome::Stale);
         };
@@ -137,22 +130,10 @@ impl Repo {
         if trace.prior_attempts.len() + attempts > STAGES_MAX {
             return Ok(RebaseOutcome::Stale);
         }
-        let baseline_before = state
-            .baseline_entry(&pending.plan.key())
-            .filter(|entry| !entry.unparsed)
-            .map(|entry| entry.failures.clone());
-        let meter = Meter {
-            baseline_before,
-            fast_rebase: clean_suite && !overlaps && !policy.checks.is_empty(),
-            ..Default::default()
-        };
         let held = self.unlocked(lock, state, job, || {
             self.verify_project(policy, &pending.tree)?;
-            pending.recheck(self, &trace, workers, meter, overlaps)
+            pending.recheck(self, &trace, workers, overlaps)
         })?;
-        if let Some((failures, unparsed)) = pending.baseline.take() {
-            state.record_baseline(pending.plan.key(), failures, unparsed);
-        }
         if let Some(held) = held {
             return Ok(held);
         }
@@ -205,14 +186,12 @@ impl Repo {
             candidate,
             paths,
             tree,
-            baseline: None,
         }))
     }
 }
 
 struct Observation {
     reply: Reply,
-    baseline: Option<(Vec<[String; 2]>, bool)>,
     timed_out: bool,
     clean_suite: bool,
 }
@@ -222,7 +201,6 @@ impl Rebase {
         repo: &Repo,
         trace: &Trace,
         workers: &mut dyn Workers,
-        meter: Meter,
         overlaps: bool,
     ) -> Result<Option<RebaseOutcome>> {
         assert!(sha(&self.tree));
@@ -238,7 +216,7 @@ impl Rebase {
         };
         self.candidate.proof.failure = failure.to_owned();
         step = Step::Verify(self.candidate.clone());
-        let held = self.check(repo, ticket, workers, &step, meter)?;
+        let held = self.check(repo, ticket, workers, &step)?;
         if held.is_some() || !overlaps {
             return Ok(held);
         }
@@ -261,14 +239,14 @@ impl Rebase {
             Action::Prove | Action::Verify | Action::Review
         ));
         assert!(!meter.fast_rebase || action == Action::Verify);
-        assert!(meter.baseline_before.is_none() || action == Action::Verify);
+        assert!(meter.baseline_before.is_none());
         assert_eq!(ticket.target, self.plan.target);
         let started_ms = crate::now_ms()?;
         let lock = repo.transaction(true)?;
         repo.update_trace(ticket, |trace| trace.begin_rebase_stage(action, started_ms))?;
         drop(lock);
         let reply = workers.execute(step, &self.plan, &self.snapshot, &mut meter);
-        let baseline = meter.baseline_observed.take();
+        assert!(meter.baseline_observed.is_none());
         let clean_suite = meter.clean_suite();
         let timed_out = meter.checks.iter().any(|c| c.code == 124);
         let duration_ms = crate::now_ms()?.saturating_sub(started_ms);
@@ -300,32 +278,30 @@ impl Rebase {
         })?;
         Ok(Observation {
             reply: reply?,
-            baseline,
             timed_out,
             clean_suite,
         })
     }
 
     fn check(
-        &mut self,
+        &self,
         repo: &Repo,
         ticket: &Ticket,
         workers: &mut dyn Workers,
         step: &Step,
-        meter: Meter,
     ) -> Result<Option<RebaseOutcome>> {
         assert!(matches!(step, Step::Verify(_)));
+        let meter = Meter {
+            fast_rebase: true,
+            ..Default::default()
+        };
         let observed = self.attempt(repo, ticket, workers, step, meter)?;
         assert!(!observed.timed_out || !observed.clean_suite);
-        self.baseline = observed.baseline;
-        if !matches!(observed.reply, Reply::Verify { .. }) {
-            return Ok(Some(RebaseOutcome::Stale));
-        }
-        if observed.reply.repair_failed() {
-            ensure!(!observed.timed_out, "rebase verification timed out");
-            return Ok(Some(RebaseOutcome::Stale));
-        }
-        Ok((!observed.clean_suite).then_some(RebaseOutcome::Parked))
+        ensure!(!observed.timed_out, "rebase verification timed out");
+        let passed = matches!(observed.reply, Reply::Verify { .. })
+            && !observed.reply.repair_failed()
+            && observed.clean_suite;
+        Ok((!passed).then_some(RebaseOutcome::Stale))
     }
 
     fn overlaps(&self, repo: &Repo, trace: &Trace, current: &str) -> Result<bool> {

@@ -105,7 +105,6 @@ impl Repo {
                     self.save_job(state, &job)?;
                     return Ok(json!({"pending":job,"gate":gate}));
                 }
-                RebaseOutcome::Parked => return self.park(state, run.id),
                 RebaseOutcome::Rejected => Outcome::Rejected,
                 RebaseOutcome::Stale => Outcome::Stale,
             };
@@ -168,11 +167,11 @@ impl Repo {
             None
         };
         let gate = match &job.phase {
-            Phase::Preparing if current == job.base => {
-                remote.checks(policy, &policy.branch, &job.base)?
-            }
             Phase::Checking(head) if current == job.base && branch.as_ref() == Some(head) => {
                 remote.checks(policy, &job.branch, head)?
+            }
+            Phase::Preparing | Phase::Checking(_) => {
+                remote.checks(policy, &policy.branch, &current)?
             }
             Phase::Monitoring(head) => remote.checks(policy, &policy.branch, head)?,
             _ => Gate::Missing,

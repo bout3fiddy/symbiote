@@ -76,6 +76,7 @@ impl Phase {
             }
             Rebase => {
                 assert_ne!(base, current);
+                assert_ne!(gate, Gate::Failed);
                 assert!(!matches!(self, Self::Merging(_) | Self::Monitoring(_)));
             }
             Monitor => {
@@ -121,10 +122,10 @@ impl Phase {
             };
         }
         if current != base {
-            return if matches!(self, Self::Preparing | Self::Checking(_)) {
-                Rebase
-            } else {
-                Stale
+            return match self {
+                Self::Preparing | Self::Checking(_) if gate == Gate::Failed => Wait,
+                Self::Preparing | Self::Checking(_) => Rebase,
+                _ => Stale,
             };
         }
         if let Self::Publishing(sha) = self {
