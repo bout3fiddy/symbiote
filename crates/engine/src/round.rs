@@ -123,7 +123,7 @@ impl Controller<'_> {
                 !self.options.auto_land
                     && self.options.agent.is_none()
                     && !inventory.guidance.proposals_only
-                    && inventory.base.head == ready.head
+                    && (ready.policy.automatic || inventory.base.head == ready.head)
                     && inventory.base.branch == ready.policy.branch
                     && self.repo.clean()?,
                 "GitHub preflight changed"

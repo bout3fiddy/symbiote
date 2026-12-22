@@ -8,13 +8,14 @@ struct Rebase {
     candidate: Candidate,
     paths: Vec<String>,
     tree: String,
+    baseline: Option<(Vec<[String; 2]>, bool)>,
 }
 
 impl Repo {
     pub fn pre_rebase_next(&self, workers: &mut dyn Workers) -> Result<Option<Value>> {
-        let _lock = self.lock()?;
+        let lock = self.transaction(true)?;
         let mut state = self.state()?;
-        if state.suspended.is_some() || !state.jobs.is_empty() || state.active.is_some() {
+        if state.suspended.is_some() || state.active.is_some() {
             return Ok(None);
         }
         let Some(active) = state.delivery.clone() else {
@@ -49,9 +50,12 @@ impl Repo {
             return Ok(None);
         }
         let id = next.id;
-        let result = self.rebase_delivery(&mut state, &mut next, &head, &policy, workers)?;
-        assert_eq!(state.delivery.as_ref().map(|j| j.id), Some(active.id));
-        assert_eq!(state.queue[0].id, id);
+        let result = self.rebase_delivery(&lock, &mut state, &mut next, &head, &policy, workers)?;
+        ensure!(
+            state.queue.first().is_some_and(|j| j.id == id),
+            "waiting delivery moved"
+        );
+        assert!(state.delivery.as_ref().is_none_or(|j| j.id != id));
         match result {
             RebaseOutcome::Rebased => {
                 assert_eq!(next.base, head);
@@ -103,6 +107,7 @@ impl Repo {
 
     pub(super) fn rebase_delivery(
         &self,
+        lock: &File,
         state: &mut State,
         job: &mut Delivery,
         current: &str,
@@ -132,18 +137,6 @@ impl Repo {
         if trace.prior_attempts.len() + attempts > STAGES_MAX {
             return Ok(RebaseOutcome::Stale);
         }
-        self.verify_project(policy, &pending.tree)?;
-        let ticket = &trace.run;
-        let mut step = Step::Prove(pending.candidate.proof.claim.clone());
-        let reply = pending.attempt(self, ticket, workers, &step, Meter::default())?;
-        let Reply::Prove(probes) = reply.reply else {
-            return Ok(RebaseOutcome::Stale);
-        };
-        let Some(failure) = reproduced(&probes) else {
-            return Ok(RebaseOutcome::Stale);
-        };
-        pending.candidate.proof.failure = failure.to_owned();
-        step = Step::Verify(pending.candidate.clone());
         let baseline_before = state
             .baseline_entry(&pending.plan.key())
             .filter(|entry| !entry.unparsed)
@@ -153,16 +146,15 @@ impl Repo {
             fast_rebase: clean_suite && !overlaps && !policy.checks.is_empty(),
             ..Default::default()
         };
-        if let Some(held) = pending.check(self, ticket, state, workers, &step, meter)? {
-            return Ok(held);
+        let held = self.unlocked(lock, state, job, || {
+            self.verify_project(policy, &pending.tree)?;
+            pending.recheck(self, &trace, workers, meter, overlaps)
+        })?;
+        if let Some((failures, unparsed)) = pending.baseline.take() {
+            state.record_baseline(pending.plan.key(), failures, unparsed);
         }
-        if overlaps {
-            let meter = review_meter(&trace);
-            step = Step::Review(pending.candidate.clone());
-            let reply = pending.attempt(self, ticket, workers, &step, meter)?;
-            if !matches!(reply.reply, Reply::Review(true)) {
-                return Ok(RebaseOutcome::Rejected);
-            }
+        if let Some(held) = held {
+            return Ok(held);
         }
         pending.publish(self, job, current, policy, trace, overlaps)
     }
@@ -213,6 +205,7 @@ impl Repo {
             candidate,
             paths,
             tree,
+            baseline: None,
         }))
     }
 }
@@ -224,6 +217,36 @@ struct Observation {
     clean_suite: bool,
 }
 impl Rebase {
+    fn recheck(
+        &mut self,
+        repo: &Repo,
+        trace: &Trace,
+        workers: &mut dyn Workers,
+        meter: Meter,
+        overlaps: bool,
+    ) -> Result<Option<RebaseOutcome>> {
+        assert!(sha(&self.tree));
+        assert!(!self.paths.is_empty());
+        let ticket = &trace.run;
+        let mut step = Step::Prove(self.candidate.proof.claim.clone());
+        let reply = self.attempt(repo, ticket, workers, &step, Meter::default())?;
+        let Reply::Prove(probes) = reply.reply else {
+            return Ok(Some(RebaseOutcome::Stale));
+        };
+        let Some(failure) = reproduced(&probes) else {
+            return Ok(Some(RebaseOutcome::Stale));
+        };
+        self.candidate.proof.failure = failure.to_owned();
+        step = Step::Verify(self.candidate.clone());
+        let held = self.check(repo, ticket, workers, &step, meter)?;
+        if held.is_some() || !overlaps {
+            return Ok(held);
+        }
+        step = Step::Review(self.candidate.clone());
+        let reply = self.attempt(repo, ticket, workers, &step, review_meter(trace))?;
+        Ok((!matches!(reply.reply, Reply::Review(true))).then_some(RebaseOutcome::Rejected))
+    }
+
     fn attempt(
         &self,
         repo: &Repo,
@@ -241,12 +264,15 @@ impl Rebase {
         assert!(meter.baseline_before.is_none() || action == Action::Verify);
         assert_eq!(ticket.target, self.plan.target);
         let started_ms = crate::now_ms()?;
+        let lock = repo.transaction(true)?;
         repo.update_trace(ticket, |trace| trace.begin_rebase_stage(action, started_ms))?;
+        drop(lock);
         let reply = workers.execute(step, &self.plan, &self.snapshot, &mut meter);
         let baseline = meter.baseline_observed.take();
         let clean_suite = meter.clean_suite();
         let timed_out = meter.checks.iter().any(|c| c.code == 124);
         let duration_ms = crate::now_ms()?.saturating_sub(started_ms);
+        let _lock = repo.transaction(true)?;
         repo.update_trace(ticket, |trace| {
             let label = match &reply {
                 Ok(value @ (Reply::Prove(_) | Reply::Verify { .. } | Reply::Review(_))) => {
@@ -281,10 +307,9 @@ impl Rebase {
     }
 
     fn check(
-        &self,
+        &mut self,
         repo: &Repo,
         ticket: &Ticket,
-        state: &mut State,
         workers: &mut dyn Workers,
         step: &Step,
         meter: Meter,
@@ -292,9 +317,7 @@ impl Rebase {
         assert!(matches!(step, Step::Verify(_)));
         let observed = self.attempt(repo, ticket, workers, step, meter)?;
         assert!(!observed.timed_out || !observed.clean_suite);
-        if let Some((failures, unparsed)) = observed.baseline {
-            state.record_baseline(self.plan.key(), failures, unparsed);
-        }
+        self.baseline = observed.baseline;
         if !matches!(observed.reply, Reply::Verify { .. }) {
             return Ok(Some(RebaseOutcome::Stale));
         }

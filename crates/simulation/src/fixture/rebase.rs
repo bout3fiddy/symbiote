@@ -3,6 +3,7 @@ use super::*;
 mod interrupted;
 mod parked;
 mod queued;
+mod unlocked;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Change {
@@ -79,7 +80,8 @@ pub(super) fn replay() -> Result<()> {
     }
     failing_verifier_skips_sandbox(case)?;
     parked::same_revision(case)?;
-    queued::replay(case)
+    queued::replay(case)?;
+    unlocked::replay(case)
 }
 
 fn failing_verifier_skips_sandbox(case: Sample) -> Result<()> {

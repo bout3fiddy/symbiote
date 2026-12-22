@@ -30,7 +30,7 @@ impl Repo {
         open: impl FnOnce() -> Result<R>,
         workers: Option<&mut dyn crate::Workers>,
     ) -> Result<Value> {
-        let _lock = self.lock()?;
+        let lock = self.transaction(true)?;
         let mut state = self.state()?;
         let trace = self.trace(id)?.context("unknown run")?;
         ensure!(
@@ -71,7 +71,45 @@ impl Repo {
             assert!(clean_suite || recheck);
             assert!(state.suspended.is_none());
         }
-        self.advance_delivery(&mut state, run, job, &mut remote, observed, workers)
+        if observed.next == Next::Rebase
+            && let Some(workers) = workers
+        {
+            return self.advance_rebase(&lock, &mut state, run, job, observed, workers);
+        }
+        self.advance_delivery(&lock, &mut state, run, job, &mut remote, observed)
+    }
+
+    fn advance_rebase(
+        &self,
+        lock: &File,
+        state: &mut State,
+        run: Ticket,
+        mut job: Delivery,
+        observed: Observation,
+        workers: &mut dyn crate::Workers,
+    ) -> Result<Value> {
+        let Observation { current, gate, .. } = observed;
+        assert_eq!(job.id, run.id);
+        assert_eq!(job.base, run.base.head);
+        let policy = job.policy.clone();
+        ensure!(
+            self.binding()? == policy && self.clean()?,
+            "policy or checkout changed"
+        );
+        let outcome =
+            match self.rebase_delivery(lock, state, &mut job, &current, &policy, workers)? {
+                RebaseOutcome::Rebased => {
+                    assert_eq!(job.base, current);
+                    assert_eq!(job.phase, Phase::Preparing);
+                    self.write_allowed(&job)?;
+                    self.save_job(state, &job)?;
+                    return Ok(json!({"pending":job,"gate":gate}));
+                }
+                RebaseOutcome::Parked => return self.park(state, run.id),
+                RebaseOutcome::Rejected => Outcome::Rejected,
+                RebaseOutcome::Stale => Outcome::Stale,
+            };
+        self.end_job(state, &job, run, outcome, gate)
     }
 
     fn delivery_job(&self, state: &mut State, run: &Ticket) -> Result<Delivery> {
@@ -162,25 +200,22 @@ impl Repo {
 
     fn advance_delivery(
         &self,
+        lock: &File,
         state: &mut State,
         run: Ticket,
         mut job: Delivery,
         remote: &mut impl Remote,
         observed: Observation,
-        workers: Option<&mut dyn crate::Workers>,
     ) -> Result<Value> {
         let policy = job.policy.clone();
         let Observation {
-            current,
-            branch,
-            gate,
-            next,
+            branch, gate, next, ..
         } = observed;
         assert_eq!(job.id, run.id);
         assert_eq!(job.base, run.base.head);
         let pending = |job: &Delivery| json!({"pending":job,"gate":gate});
         match next {
-            Next::Publish => self.publish_candidate(state, &mut job, remote)?,
+            Next::Publish => self.publish_candidate(lock, state, &mut job, remote)?,
             Next::Check => job.phase = Phase::Checking(branch.context("missing branch")?),
             Next::Merge => {
                 let head = branch.context("missing candidate")?;
@@ -197,30 +232,9 @@ impl Repo {
                 return self.end_job(state, &job, run, Outcome::Landed, gate);
             }
             Next::Reject => return self.end_job(state, &job, run, Outcome::Rejected, gate),
-            Next::Rebase => {
-                let Some(workers) = workers else {
-                    return self.end_job(state, &job, run, Outcome::Stale, gate);
-                };
-                ensure!(
-                    self.binding()? == policy && self.clean()?,
-                    "policy or checkout changed"
-                );
-                match self.rebase_delivery(state, &mut job, &current, &policy, workers)? {
-                    RebaseOutcome::Rebased => {
-                        assert_eq!(job.base, current);
-                        assert_eq!(job.phase, Phase::Preparing);
-                        self.write_allowed(&job)?;
-                    }
-                    RebaseOutcome::Rejected => {
-                        return self.end_job(state, &job, run, Outcome::Rejected, gate);
-                    }
-                    RebaseOutcome::Stale => {
-                        return self.end_job(state, &job, run, Outcome::Stale, gate);
-                    }
-                    RebaseOutcome::Parked => return self.park(state, run.id),
-                }
+            Next::Rebase | Next::Stale => {
+                return self.end_job(state, &job, run, Outcome::Stale, gate);
             }
-            Next::Stale => return self.end_job(state, &job, run, Outcome::Stale, gate),
             Next::Uncertain => bail!("uncertain GitHub write, inspect the remote before resuming"),
             Next::Wait => return Ok(pending(&job)),
         }
@@ -230,6 +244,7 @@ impl Repo {
 
     fn publish_candidate(
         &self,
+        lock: &File,
         state: &mut State,
         job: &mut Delivery,
         remote: &mut impl Remote,
@@ -237,7 +252,7 @@ impl Repo {
         assert!(matches!(job.phase, Phase::Preparing));
         let policy = job.policy.clone();
         if job.verified_tree() != Some(job.tree.as_str()) {
-            self.verify_project(&policy, &job.tree)?;
+            self.unlocked(lock, state, job, || self.verify_project(&policy, &job.tree))?;
             job.verified_tree = Some(job.tree.clone());
             self.save_job(state, job)?;
         }

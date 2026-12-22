@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::fs::File;
 use std::process::Command;
 use symbiote_core::{
     Outcome,
@@ -91,7 +92,7 @@ impl Policy {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Delivery {
     pub id: u64,
     policy: Policy,
@@ -375,6 +376,35 @@ impl Repo {
             "proposals_only":!bundle.allowed,"github_configured":self.binding().is_ok(),
             "published":false
         }))
+    }
+
+    fn unlocked<T>(
+        &self,
+        lock: &File,
+        state: &mut State,
+        job: &Delivery,
+        work: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let base = self.base()?;
+        assert!(state.active.is_none());
+        assert!(state.suspended.is_none());
+        assert!(state.delivery.iter().chain(&state.queue).any(|j| j == job));
+        lock.unlock()?;
+        let result = work();
+        lock.lock()?;
+        *state = self.state()?;
+        let value = result?;
+        ensure!(
+            state.suspended.is_none()
+                && state.active.is_none()
+                && state.delivery.iter().chain(&state.queue).any(|j| j == job)
+                && self.binding()? == job.policy
+                && self.base()? == base
+                && self.clean()?,
+            "delivery changed during checks"
+        );
+        assert!(state.sequence >= job.id);
+        Ok(value)
     }
 
     fn save_job(&self, state: &mut State, job: &Delivery) -> Result<()> {

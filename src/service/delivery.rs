@@ -160,8 +160,7 @@ pub(super) fn poll_delivery(
             && let Some((check, at)) = *last_delivery_check
             && check.defer(job.id, at.elapsed().as_secs())
         {
-            had_error = matches!(check, DeliveryCheck::Failed(_));
-            break;
+            return Ok((true, matches!(check, DeliveryCheck::Failed(_))));
         }
         assert!(job.id > 0);
         assert!(job.id <= state.sequence);
@@ -201,8 +200,8 @@ pub(super) fn poll_delivery(
         assert!(next.id != job.id || preparing);
         assert!(next.id != job.id || next.base() != job.base());
     }
-    if !had_error && !args.once && !stopped() && shared_pace.is_none() {
-        pre_rebase(repo, json, last_delivery_check)?;
+    if !had_error && !args.once && !stopped() {
+        pre_rebase(repo, json, last_delivery_check, shared_pace)?;
     }
     Ok((repo.state()?.delivery.is_some(), had_error))
 }
@@ -211,12 +210,13 @@ fn pre_rebase(
     repo: &Repo,
     json: bool,
     checked: &mut Option<(DeliveryCheck, Instant)>,
+    shared_pace: Option<&budget::Pace>,
 ) -> Result<()> {
     let state = repo.state()?;
     let Some(active) = &state.delivery else {
         return Ok(());
     };
-    if state.suspended.is_some() || !state.jobs.is_empty() || state.queue.is_empty() {
+    if state.suspended.is_some() || state.queue.is_empty() {
         return Ok(());
     }
     if matches!(active.phase, Phase::Monitoring(_)) {
@@ -225,7 +225,7 @@ fn pre_rebase(
             state.queue[0].phase == Phase::Preparing,
             "invalid waiting delivery"
         );
-        if let Some(result) = repo.pre_rebase_next(&mut RebaseTeam(None))? {
+        if let Some(result) = repo.pre_rebase_next(&mut RebaseTeam(shared_pace))? {
             report(result, json);
             *checked = None;
         }

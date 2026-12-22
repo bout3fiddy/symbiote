@@ -200,7 +200,6 @@ impl Flight {
                 &mut watch.access,
                 &mut watch.branch_etag,
             )?;
-            self.ready = pool.repo.work_base()?;
             self.last_sync = Instant::now();
         }
         if batch.draining() {

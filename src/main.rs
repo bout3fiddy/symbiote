@@ -4,7 +4,7 @@ mod help;
 mod replay;
 mod service;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -125,6 +125,7 @@ fn review(run: &Run, withdraw: bool, apply: bool, json: bool) -> Result<()> {
     let response = if withdraw {
         repo.withdraw(run.id)?
     } else if apply {
+        ensure!(!repo.running()?, "the controller is already delivering");
         repo.accept(run.id, Github::open)?
     } else {
         repo.review(run.id)?
