@@ -199,6 +199,9 @@ pub trait Remote {
     fn verify(&mut self, policy: &Policy, head: &str, tree: &str, base: &str) -> Result<()>;
     fn contains(&mut self, policy: &Policy, head: &str, tip: &str) -> Result<bool>;
     fn merge(&mut self, policy: &Policy, head: &str) -> Result<Merge>;
+    fn rerun(&mut self, _policy: &Policy, _branch: &str, _head: &str) -> Result<bool> {
+        Ok(false)
+    }
     fn delete_branch(&mut self, _policy: &Policy, _branch: &str) -> Result<()> {
         Ok(())
     }

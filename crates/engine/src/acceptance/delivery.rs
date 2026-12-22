@@ -223,6 +223,14 @@ impl Repo {
         assert_eq!(job.id, run.id);
         assert_eq!(job.base, run.base.head);
         let pending = |job: &Delivery| json!({"pending":job,"gate":gate});
+        if gate == Gate::Failed && matches!(next, Next::Reject | Next::Learn) {
+            let merged = next == Next::Learn;
+            let name = if merged { &policy.branch } else { &job.branch };
+            let head = job.phase.sha().context("missing checked revision")?;
+            if remote.rerun(&policy, name, head)? {
+                return Ok(json!({"pending":job,"gate":Gate::Running,"rerun":true}));
+            }
+        }
         match next {
             Next::Publish => {
                 if let Some(reason) = self.publish_candidate(lock, state, &mut job, remote)? {

@@ -406,6 +406,8 @@ struct MemHost {
     candidate: String,
     red: bool,
     main_running: bool,
+    failures: u32,
+    reruns: u32,
     merges: u32,
     deletes: u32,
 }
@@ -456,6 +458,8 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
             symbiote_core::accept::Gate::Failed
         } else if self.main_running && branch == policy.branch {
             symbiote_core::accept::Gate::Running
+        } else if self.failures > 0 && (branch == policy.branch) == (self.merges > 0) {
+            symbiote_core::accept::Gate::Failed
         } else {
             symbiote_core::accept::Gate::Passed
         })
@@ -486,6 +490,11 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         self.merges += 1;
         self.main = head.to_owned();
         Ok(symbiote_core::accept::Merge::Confirmed)
+    }
+    fn rerun(&mut self, _: &symbiote_engine::acceptance::Policy, _: &str, _: &str) -> Result<bool> {
+        self.reruns += 1;
+        self.failures = self.failures.saturating_sub(1);
+        Ok(self.reruns == 1)
     }
     fn delete_branch(&mut self, _: &symbiote_engine::acceptance::Policy, _: &str) -> Result<()> {
         self.branch = None;

@@ -10,6 +10,7 @@ use symbiote_engine::acceptance::{Bundle, Policy, Remote};
 
 const SUITES_MAX: usize = 8;
 const PAGE_MAX: usize = 100;
+const ATTEMPTS_MAX: u64 = 2;
 const ETAG_BYTES_MAX: usize = 256;
 const SHA_BYTES: usize = 40;
 const BRANCH_SUFFIX_BYTES: usize = 12;
@@ -388,6 +389,44 @@ impl Remote for Github {
             "unconfirmed fast-forward"
         );
         Ok(Merge::Confirmed)
+    }
+
+    fn rerun(&mut self, p: &Policy, branch: &str, head: &str) -> Result<bool> {
+        revision(head)?;
+        assert!(branch == p.branch || candidate_ref(p, branch).is_ok());
+        let query = format!("actions/runs?head_sha={head}&branch={branch}&per_page={SUITES_MAX}");
+        let data = self.get(p, &query)?;
+        let runs = data["workflow_runs"].as_array().context("missing runs")?;
+        assert!(runs.len() <= PAGE_MAX);
+        for run in runs {
+            ensure!(run["head_sha"] == head, "unexpected workflow run");
+            if run["status"] != "completed" {
+                return Ok(true);
+            }
+            if matches!(run["conclusion"].as_str(), Some("success" | "skipped")) {
+                continue;
+            }
+            if run["run_attempt"]
+                .as_u64()
+                .is_none_or(|n| n >= ATTEMPTS_MAX)
+            {
+                return Ok(false);
+            }
+            let id = run["id"].as_u64().context("missing run id")?;
+            let url = endpoint(p, &format!("actions/runs/{id}/rerun-failed-jobs"))?;
+            let sent = self
+                .api
+                .0
+                .post(url)
+                .header("Authorization", format!("Bearer {}", self.token))
+                .send_empty();
+            if let Err(error) = sent {
+                eprintln!("Could not rerun failed GitHub jobs: {error}");
+                return Ok(false);
+            }
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     fn delete_branch(&mut self, p: &Policy, branch: &str) -> Result<()> {
