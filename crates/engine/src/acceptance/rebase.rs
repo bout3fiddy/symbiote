@@ -66,6 +66,11 @@ impl Repo {
             }
             RebaseOutcome::Rejected => self.close_queued(&mut state, next, Outcome::Rejected),
             RebaseOutcome::Stale => self.close_queued(&mut state, next, Outcome::Stale),
+            RebaseOutcome::Refused(reason) => {
+                let closed = self.close_queued(&mut state, next, Outcome::Stale)?;
+                self.explain(&mut state, id, &reason)?;
+                Ok(closed)
+            }
         }
     }
 
@@ -131,7 +136,9 @@ impl Repo {
             return Ok(RebaseOutcome::Stale);
         }
         let held = self.unlocked(lock, state, job, || {
-            self.verify_project(policy, &pending.tree)?;
+            if let Some(reason) = self.verify_project(policy, &pending.tree)? {
+                return Ok(Some(RebaseOutcome::Refused(reason)));
+            }
             pending.recheck(self, &trace, workers, overlaps)
         })?;
         if let Some(held) = held {

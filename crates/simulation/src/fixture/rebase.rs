@@ -90,6 +90,8 @@ pub(super) fn replay() -> Result<()> {
 }
 
 fn failing_verifier_skips_sandbox(case: Sample) -> Result<()> {
+    refused(case, false)?;
+    refused(case, true)?;
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
@@ -121,6 +123,33 @@ fn failing_verifier_skips_sandbox(case: Sample) -> Result<()> {
     let job = repo.state()?.delivery.context("missing retry")?;
     let tree = job.verified_tree().context("unverified retry")?;
     assert_eq!(trees.lines().collect::<Vec<_>>(), [tree; 2]);
+    Ok(())
+}
+
+fn refused(case: Sample, moved: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    if moved {
+        advance(&repo, case, Change::Disjoint)?;
+    }
+    fs::write(repo.state_dir.join("reject-verify"), "1")?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    let mut rebaser = RebaseProbe::new(case, Verdict::Approve)?;
+    let closed = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+    assert_eq!(closed["outcome"], "stale");
+    assert_eq!(rebaser.dispatches, 0);
+    assert_eq!(host.merges, 0);
+    assert!(host.branch.is_none());
+    parked::check_reopened(&repo, id)?;
+    let state = repo.state()?;
+    assert_eq!(
+        state.proven[0].last_failure.as_deref(),
+        Some("1.99 of 2 assertions")
+    );
     Ok(())
 }
 
@@ -315,8 +344,9 @@ fn counted_preflight(repo: &Repo) -> Result<symbiote_engine::acceptance::Preflig
     const SCRIPT: &str = "cat >/dev/null\n\
         echo \"$1\" >> verify-count\n\
         test ! -f fail-verify || exit 1\n\
+        test ! -f reject-verify || exec echo \"rejected\n1.99 of 2 assertions\"\n\
         printf \"verified\\n\"\n";
-    const DIGEST: &str = "49ac67f3d4c32186ceaff10b560de831f24477e8b94f2ac464ea999e51c7ac65";
+    const DIGEST: &str = "ddf91217883493fed0645256e22d1302aa652d0817bf27494a1be619f8f90584";
     crate::delivery::preflight(repo)?;
     fs::write(repo.state_dir.join("verify"), SCRIPT)?;
     let policy = repo.state_dir.join("github.json");

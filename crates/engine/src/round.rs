@@ -3,6 +3,7 @@ mod selection;
 
 use super::*;
 use attempts::Attempts;
+pub(crate) use attempts::clipped;
 use selection::Selection;
 use std::fs::File;
 use symbiote_core::Claim;

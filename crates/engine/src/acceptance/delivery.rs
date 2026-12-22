@@ -107,6 +107,9 @@ impl Repo {
                 }
                 RebaseOutcome::Rejected => Outcome::Rejected,
                 RebaseOutcome::Stale => Outcome::Stale,
+                RebaseOutcome::Refused(reason) => {
+                    return self.refuse(state, &job, run, gate, &reason);
+                }
             };
         self.end_job(state, &job, run, outcome, gate)
     }
@@ -214,7 +217,11 @@ impl Repo {
         assert_eq!(job.base, run.base.head);
         let pending = |job: &Delivery| json!({"pending":job,"gate":gate});
         match next {
-            Next::Publish => self.publish_candidate(lock, state, &mut job, remote)?,
+            Next::Publish => {
+                if let Some(reason) = self.publish_candidate(lock, state, &mut job, remote)? {
+                    return self.refuse(state, &job, run, gate, &reason);
+                }
+            }
             Next::Check => job.phase = Phase::Checking(branch.context("missing branch")?),
             Next::Merge => {
                 let head = branch.context("missing candidate")?;
@@ -247,11 +254,15 @@ impl Repo {
         state: &mut State,
         job: &mut Delivery,
         remote: &mut impl Remote,
-    ) -> Result<()> {
+    ) -> Result<Option<String>> {
         assert!(matches!(job.phase, Phase::Preparing));
         let policy = job.policy.clone();
         if job.verified_tree() != Some(job.tree.as_str()) {
-            self.unlocked(lock, state, job, || self.verify_project(&policy, &job.tree))?;
+            let refused =
+                self.unlocked(lock, state, job, || self.verify_project(&policy, &job.tree))?;
+            if refused.is_some() {
+                return Ok(refused);
+            }
             job.verified_tree = Some(job.tree.clone());
             self.save_job(state, job)?;
         }
@@ -269,7 +280,7 @@ impl Repo {
         assert_eq!(job.phase.sha(), Some(head.as_str()));
         remote.publish(&policy, &job.branch, &head)?;
         job.phase = Phase::Checking(head);
-        Ok(())
+        Ok(None)
     }
 
     fn merge_candidate(

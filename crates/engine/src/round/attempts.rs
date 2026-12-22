@@ -23,7 +23,7 @@ pub(super) struct Attempts {
     pub(super) resumed_failure: Option<String>,
 }
 
-fn clipped(text: &str, bytes_max: usize) -> String {
+pub(crate) fn clipped(text: &str, bytes_max: usize) -> String {
     let mut end = text.len().min(bytes_max);
     while !text.is_char_boundary(end) {
         end -= 1;

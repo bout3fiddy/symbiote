@@ -213,9 +213,9 @@ impl Repo {
         Ok(self.binding()?.automatic)
     }
 
-    fn verify_project(&self, policy: &Policy, tree: &str) -> Result<()> {
+    fn verify_project(&self, policy: &Policy, tree: &str) -> Result<Option<String>> {
         let Some(expected) = &policy.verifier_sha256 else {
-            return Ok(());
+            return Ok(None);
         };
         let path = self.state_dir.join("verify");
         ensure!(
@@ -246,8 +246,14 @@ impl Repo {
             VERIFY_SECS_MAX,
         )
         .context("project verification failed")?;
-        ensure!(reply == b"verified\n", "incomplete project verification");
-        Ok(())
+        let reply = String::from_utf8_lossy(&reply);
+        if reply == "verified\n" {
+            return Ok(None);
+        }
+        let reason = reply.strip_prefix("rejected\n").map(str::trim);
+        let reason = reason.context("incomplete project verification")?;
+        ensure!(!reason.is_empty(), "project verification gave no reason");
+        Ok(Some(reason.to_owned()))
     }
 
     pub fn validate_project(&self) -> Result<Value> {
@@ -260,7 +266,9 @@ impl Repo {
             "expected configured verifier and clean default branch"
         );
         let tree = self.git(&["rev-parse", &format!("{}^{{tree}}", base.head)])?;
-        self.verify_project(&policy, &tree)?;
+        if let Some(reason) = self.verify_project(&policy, &tree)? {
+            bail!("project verification failed: {reason}");
+        }
         ensure!(base == self.base()?, "base moved");
         Ok(json!({"base":base,"tree":tree,"verified":true,"published":false}))
     }
@@ -467,6 +475,7 @@ enum RebaseOutcome {
     Rebased,
     Rejected,
     Stale,
+    Refused(String),
 }
 
 impl State {

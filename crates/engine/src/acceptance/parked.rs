@@ -1,6 +1,6 @@
 use super::*;
 use crate::journal::STAGES_MAX;
-use crate::state::{HISTORY_MAX, PROVEN_ATTEMPTS_MAX, ProvenBug, Record};
+use crate::state::{HISTORY_MAX, PROVEN_ATTEMPTS_MAX, PROVEN_FAILURE_BYTES_MAX, ProvenBug, Record};
 use symbiote_core::Feedback;
 
 const RECHECK_STAGES_MAX: usize = 3;
@@ -53,6 +53,29 @@ impl Repo {
             return Ok(Some(id));
         }
         Ok(None)
+    }
+
+    pub(super) fn refuse(
+        &self,
+        state: &mut State,
+        job: &Delivery,
+        run: Ticket,
+        gate: Gate,
+        reason: &str,
+    ) -> Result<Value> {
+        assert_eq!(job.phase, Phase::Preparing);
+        let closed = self.end_job(state, job, run, Outcome::Stale, gate)?;
+        self.explain(state, job.id, reason)?;
+        Ok(closed)
+    }
+
+    pub(super) fn explain(&self, state: &mut State, id: u64, reason: &str) -> Result<()> {
+        assert!(!reason.is_empty());
+        assert!(state.delivery.as_ref().is_none_or(|job| job.id != id));
+        if let Some(bug) = state.proven.iter_mut().find(|bug| bug.id == id) {
+            bug.last_failure = Some(crate::round::clipped(reason, PROVEN_FAILURE_BYTES_MAX));
+        }
+        self.save(state)
     }
 
     pub(crate) fn reopen(&self, state: &mut State, run: &Ticket, outcome: Outcome) -> Result<()> {
