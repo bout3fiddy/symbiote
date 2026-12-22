@@ -13,9 +13,22 @@ pub const SUITE_FAILURES_MAX: usize = 32;
 pub const SUITE_FIELD_BYTES_MAX: usize = 256;
 pub const PROVEN_MAX: usize = 32;
 pub const PROVEN_ATTEMPTS_MAX: u32 = 3;
+pub const SIM_CLAIMS_MAX: usize = 16;
 const BASELINE_KEY_BYTES_MAX: usize = 128;
 const PROVEN_TITLE_BYTES_MAX: usize = 160;
+const MUTANTS_MAX: usize = 128;
+const SIM_LEDGER_BYTES_MAX: usize = 65536;
 const STATE_BYTES_MAX: u64 = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SimClaim {
+    pub seed: u64,
+    pub steps: u64,
+    pub runtime: crate::Runtime,
+    pub target: String,
+    pub claim: symbiote_core::Claim,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -89,6 +102,8 @@ pub struct State {
     pub changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proven: Vec<ProvenBug>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sim_claims: Vec<SimClaim>,
     #[serde(default)]
     pub suspended: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -302,7 +317,41 @@ impl Repo {
         let result = self.land(&ticket.base, commit);
         self.measured(&ticket, Default::default(), result.as_ref().map(|_| None))?;
         result?;
+        let _ = self.record_simulation_mutant(commit);
         state.finish(self, ticket, Outcome::Landed)
+    }
+
+    pub fn record_simulation_mutant(&self, sha: &str) -> Result<()> {
+        if !(sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Ok(());
+        }
+        let path = self.state_dir.join("simulation.json");
+        if !path.try_exists()? || !path.symlink_metadata()?.is_file() {
+            return Ok(());
+        }
+        let raw = crate::learning::bounded(&path, SIM_LEDGER_BYTES_MAX)?;
+        let mut doc: serde_json::Value = serde_json::from_slice(&raw)?;
+        let Some(obj) = doc.as_object_mut() else {
+            return Ok(());
+        };
+        let entry = obj
+            .entry("mutants".to_owned())
+            .or_insert_with(|| serde_json::json!([]));
+        let Some(list) = entry.as_array_mut() else {
+            return Ok(());
+        };
+        if list.iter().any(|v| v.as_str() == Some(sha)) {
+            return Ok(());
+        }
+        list.push(serde_json::Value::String(sha.to_owned()));
+        while list.len() > MUTANTS_MAX {
+            list.remove(0);
+        }
+        let bytes = serde_json::to_vec(&doc)?;
+        if bytes.len() <= SIM_LEDGER_BYTES_MAX {
+            atomic(&self.state_dir, "simulation.json", &bytes)?;
+        }
+        Ok(())
     }
 }
 
@@ -386,6 +435,24 @@ impl State {
                 "invalid proven backlog entry"
             );
         }
+        ensure!(
+            self.sim_claims.len() <= SIM_CLAIMS_MAX,
+            "invalid simulator claim queue size"
+        );
+        for item in &self.sim_claims {
+            ensure!(
+                (1..=500).contains(&item.steps)
+                    && !item.target.is_empty()
+                    && item.target.len() <= 512
+                    && item.claim.existing.is_none()
+                    && !item.claim.title.trim().is_empty()
+                    && item.claim.title.len() <= PROVEN_TITLE_BYTES_MAX
+                    && !item.claim.title.chars().any(char::is_control)
+                    && !item.claim.probe.trim().is_empty()
+                    && item.claim.probe.len() <= crate::PROBE_BYTES_MAX,
+                "invalid simulator claim entry"
+            );
+        }
         ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
         ensure!(
             self.visited
@@ -448,6 +515,19 @@ impl State {
 
     pub fn clear_proven(&mut self, fingerprint: &str) {
         self.proven.retain(|item| item.fingerprint != fingerprint);
+    }
+
+    pub fn push_sim_claim(&mut self, item: SimClaim) {
+        self.sim_claims
+            .retain(|existing| !(existing.seed == item.seed && existing.runtime == item.runtime));
+        self.sim_claims.push(item);
+        while self.sim_claims.len() > SIM_CLAIMS_MAX {
+            self.sim_claims.remove(0);
+        }
+    }
+
+    pub fn clear_sim_claim(&mut self, seed: u64) {
+        self.sim_claims.retain(|item| item.seed != seed);
     }
 
     pub fn idle(&self) -> Result<()> {

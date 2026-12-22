@@ -3,12 +3,15 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
-use symbiote_engine::{RUNNER, Repo, Runtime, atomic, now_ms};
+use symbiote_core::Claim;
+use symbiote_engine::{PROBE_BYTES_MAX, RUNNER, Repo, Runtime, SimClaim, atomic, now_ms};
 const FILE: &str = "simulation.json";
 const COUNT: u64 = 500;
 const FIRST: u64 = 1000;
 const MUTATION_PERIOD: u64 = 5;
 const MAX_INPUT_BYTES: u64 = 65536;
+const ESCAPE_SHAS_MAX: usize = 64;
+const TEMPLATE_BYTES_MAX: usize = 16 * 1024;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -26,6 +29,16 @@ struct Progress {
     mutants: Vec<String>,
     support_roots: Vec<String>,
     cursor: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    runtime: Option<Runtime>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    command: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    probe_template: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    escape_shas: Vec<String>,
 }
 
 fn save(repo: &Repo, p: &Progress) -> Result<()> {
@@ -42,13 +55,36 @@ pub fn slice(repo: &Repo, pace: &Pace, vm: &mut impl Sandbox) -> Result<bool> {
     if !file.try_exists()? || !pace.spare(now_ms()?) {
         return Ok(false);
     }
+    slice_on(repo, vm, pace.resting())
+}
+
+pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<bool> {
+    let file = repo.state_dir.join(FILE);
+    if !file.try_exists()? {
+        return Ok(false);
+    }
     let _guard = repo.lock()?;
     ensure!(
         file.symlink_metadata()?.is_file() && file.metadata()?.len() <= MAX_INPUT_BYTES,
         "invalid seed ledger"
     );
     let mut p: Progress = serde_json::from_slice(&fs::read(file)?)?;
-    let state = repo.state()?;
+    if let Some(cmd) = &p.command {
+        ensure!(
+            (1..=32).contains(&cmd.len())
+                && cmd
+                    .iter()
+                    .all(|a| !a.is_empty() && a.len() <= 1024 && !a.chars().any(char::is_control)),
+            "invalid simulator command"
+        );
+    }
+    if let Some(tpl) = &p.probe_template {
+        ensure!(
+            !tpl.trim().is_empty() && tpl.len() <= TEMPLATE_BYTES_MAX && !tpl.contains('\0'),
+            "invalid simulator probe template"
+        );
+    }
+    let mut state = repo.state()?;
     if !p.enabled
         || p.pending
         || state.suspended.is_some()
@@ -58,24 +94,24 @@ pub fn slice(repo: &Repo, pace: &Pace, vm: &mut impl Sandbox) -> Result<bool> {
     {
         return Ok(false);
     }
-    let rt = Some(Runtime::Bun);
-    let inv = repo.discover(rt)?;
-    if (p.head == inv.base.head && (p.failure.is_some() || !pace.resting()))
-        || !state.baseline.starts_with(&inv.base.head)
-    {
+    let runtime = p.runtime.unwrap_or(Runtime::Bun);
+    let inv = repo.discover(Some(runtime))?;
+    if p.head == inv.base.head && (p.failure.is_some() || !resting) {
         return Ok(false);
     }
     let inv_scope: std::collections::BTreeSet<_> = inv
-        .path_scope(Runtime::Bun)
+        .path_scope(runtime)
         .into_iter()
         .filter(|(_, s)| *s == "eligible")
         .map(|(path, _)| path.to_string())
         .collect();
-    let plan = repo.plan(inv, Runtime::Bun, &state.revision, state.cursor)?;
+    let plan = repo.plan(inv, runtime, &state.revision, state.cursor)?;
     let snapshot = repo.snapshot(&plan)?;
     let root = snapshot.path();
-    let pkg: Value = serde_json::from_slice(&fs::read(root.join("package.json"))?)?;
-    ensure!(pkg["scripts"]["simulate"].is_string(), "missing simulation");
+    if runtime == Runtime::Bun && p.command.is_none() {
+        let pkg: Value = serde_json::from_slice(&fs::read(root.join("package.json"))?)?;
+        ensure!(pkg["scripts"]["simulate"].is_string(), "missing simulation");
+    }
     let mutation = if !p.mutants.is_empty() && (p.slices + 1).is_multiple_of(MUTATION_PERIOD) {
         let sha = &p.mutants[p.cursor % p.mutants.len()];
         ensure!(
@@ -94,13 +130,18 @@ pub fn slice(repo: &Repo, pace: &Pace, vm: &mut impl Sandbox) -> Result<bool> {
         let mut edits = vec![];
         for name in files.split_terminator('\0') {
             if name.contains(".test.")
+                || name.contains("_test.")
+                || name
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|n| n.starts_with("test_"))
                 || p.support_roots
                     .iter()
                     .any(|root| !root.is_empty() && root.ends_with('/') && name.starts_with(root))
             {
                 continue;
             }
-            if !inv_scope.contains(name) || !name.ends_with(".ts") {
+            if !inv_scope.contains(name) {
                 edits.clear();
                 break;
             }
@@ -145,7 +186,11 @@ pub fn slice(repo: &Repo, pace: &Pace, vm: &mut impl Sandbox) -> Result<bool> {
     let first = FIRST.max(p.next);
     let count = if mutation.is_some() { 200 } else { COUNT };
     ensure!(first <= u32::MAX as u64 - count, "seed space exhausted");
-    let cfg = json!({"recipe":plan.recipe,"seeds":[first,count]});
+    let cfg = json!({
+        "recipe": plan.recipe,
+        "seeds": [first, count],
+        "seeds_command": p.command,
+    });
     let arg = serde_json::to_string(&cfg.to_string())?;
     fs::write(
         root.join(RUNNER),
@@ -176,26 +221,60 @@ pub fn slice(repo: &Repo, pace: &Pace, vm: &mut impl Sandbox) -> Result<bool> {
     });
     p.pending = false;
     p.head = plan.base.head;
-    match result {
-        Err(e) => {
+    match (result, mutation) {
+        (Err(e), _) => {
             p.failure = Some(json!({"error":"unconfirmed_simulation","first":first}));
             save(repo, &p)?;
             return Err(e);
         }
-        Ok(failure) if mutation.is_some() => {
+        (Ok(failure), Some(sha)) => {
             if failure.is_none() {
-                p.escapes += 1
+                p.escapes += 1;
+                if !p.escape_shas.contains(&sha) {
+                    p.escape_shas.push(sha);
+                    while p.escape_shas.len() > ESCAPE_SHAS_MAX {
+                        p.escape_shas.remove(0);
+                    }
+                }
             } else {
-                p.kills += 1
+                p.kills += 1;
             }
         }
-        Ok(failure) => {
+        (Ok(failure), None) => {
             let next = failure
                 .as_ref()
                 .and_then(|v| v["failed"].as_u64())
                 .map_or(first + count, |n| n + 1);
             p.seeds += next - first;
             p.next = next;
+            if let Some(v) = &failure
+                && let (Some(seed), Some(steps)) = (v["failed"].as_u64(), v["steps"].as_u64())
+                && let Some(template) = &p.probe_template
+            {
+                let probe = template
+                    .replace("{seed}", &seed.to_string())
+                    .replace("{steps}", &steps.to_string());
+                let target = p
+                    .target
+                    .as_deref()
+                    .filter(|t| plan.editable.contains_key(*t))
+                    .unwrap_or(&plan.target)
+                    .to_owned();
+                if probe.len() <= PROBE_BYTES_MAX {
+                    state.push_sim_claim(SimClaim {
+                        seed,
+                        steps,
+                        runtime,
+                        target,
+                        claim: Claim {
+                            title: format!("Simulator seed {seed} fails within {steps} steps"),
+                            probe,
+                            existing: None,
+                        },
+                    });
+                    repo.save(&state)?;
+                }
+            }
             p.failure = failure;
         }
     }

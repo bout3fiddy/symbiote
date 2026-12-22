@@ -517,13 +517,24 @@ def probe_runs(text, count, guard=None):
     return probes
 
 
-def seeds(first, count):
+def seeds(first, count, cmd_template=None):
     import re
+    template = cmd_template or ["bun", "run", "simulate", "{start}", "{count}"]
+
     def trial(start, size, steps):
+        args = [
+            part.replace("{start}", str(start)).replace("{count}", str(size))
+            for part in template
+        ]
         with tempfile.TemporaryFile() as output:
-            result = subprocess.run(["bun", "run", "simulate", str(start), str(size)],
-                                    stdout=output, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    env={**os.environ, "SIM_JOBS":str(min(size, 3)), "STEPS":str(steps)}, timeout=CHECK_SECS)
+            result = subprocess.run(
+                args,
+                stdout=output,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                env={**os.environ, "SIM_JOBS": str(min(size, 3)), "STEPS": str(steps)},
+                timeout=CHECK_SECS,
+            )
             output.seek(0)
             failed = None
             passed = False
@@ -583,7 +594,7 @@ def main():
         with tempfile.TemporaryDirectory() as work:
             if not prepare(Path(work)):
                 raise ValueError("simulator setup failed")
-            print("SEEDS=" + json.dumps(seeds(*config["seeds"])))
+            print("SEEDS=" + json.dumps(seeds(*config["seeds"], config.get("seeds_command"))))
         return
     unchanged()
     with tempfile.TemporaryDirectory() as work:

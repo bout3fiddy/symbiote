@@ -359,6 +359,12 @@ impl Repo {
             Ok(())
         })?;
         state.receipt(job.id, outcome, gate);
+        if outcome == Outcome::Landed
+            && gate == Gate::Passed
+            && let Some(merged) = &receipt.merged
+        {
+            let _ = self.record_simulation_mutant(merged);
+        }
         state.finish(self, run, outcome)?;
         Ok(json!({"id":job.id,"outcome":outcome,"delivery":receipt}))
     }

@@ -18,7 +18,7 @@ mod state;
 pub use git::{Base, Repo};
 pub use journal::now as now_ms;
 pub use project::{Patch, Plan, RUNNER, Snapshot, probe_isolates_suite};
-pub use state::{Proposal, ProvenBug, Record, State, Ticket, atomic};
+pub use state::{Proposal, ProvenBug, Record, SimClaim, State, Ticket, atomic};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -187,6 +187,7 @@ impl Controller<'_> {
             .plan(inventory, runtime, &state.revision, state.cursor)?;
         let mut red_claim: Option<symbiote_core::Claim> = None;
         let mut resumed_proven: Option<String> = None;
+        let mut consumed_seed: Option<u64> = None;
         if let Some(entry) = state.baseline_entry(&plan.key()) {
             for [path, title] in &entry.failures {
                 if !plan.context.iter().any(|p| p == path) {
@@ -223,6 +224,39 @@ impl Controller<'_> {
                     existing: Some(path.clone()),
                 });
                 break;
+            }
+        }
+        if red_claim.is_none() {
+            for sim in &state.sim_claims {
+                if sim.runtime != runtime
+                    || state.jobs.iter().any(|j| j.ticket.target == sim.target)
+                    || !plan.editable.contains_key(&sim.target)
+                {
+                    continue;
+                }
+                let fp = journal::claim_fingerprint(
+                    &sim.target,
+                    &sim.claim.probe,
+                    None,
+                    &sim.claim.title,
+                );
+                if plan.blocked.contains_key(&fp) {
+                    continue;
+                }
+                if let Ok(mut inv) = self.repo.discover(Some(runtime)) {
+                    inv.guidance.include = vec![sim.target.clone()];
+                    if let Ok(mut focused) = self.repo.plan(inv, runtime, "", 0) {
+                        focused.editable = plan.editable.clone();
+                        focused.hardening = plan.hardening.clone();
+                        focused.mutation_verify = plan.mutation_verify.clone();
+                        focused.context = plan.context.clone();
+                        focused.max_files = plan.max_files;
+                        plan = focused;
+                        consumed_seed = Some(sim.seed);
+                        red_claim = Some(sim.claim.clone());
+                        break;
+                    }
+                }
             }
         }
         if red_claim.is_none() {
@@ -514,6 +548,11 @@ impl Controller<'_> {
                 )?;
             }
         };
+        if let Some(seed) = consumed_seed
+            && outcome != Outcome::Interrupted
+        {
+            state.clear_sim_claim(seed);
+        }
         if let Some(proof) = approved_proof {
             let fp = journal::claim_fingerprint(
                 &plan.target,
@@ -628,6 +667,7 @@ impl Controller<'_> {
                 self.repo
                     .measured(ticket, Meter::default(), result.as_ref().map(|_| None))?;
                 result?;
+                let _ = self.repo.record_simulation_mutant(&commit);
                 Outcome::Landed
             }
         })

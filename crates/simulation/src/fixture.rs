@@ -99,6 +99,7 @@ impl Sandbox for Disposable {
             "helper.ts",
             "spec/invariant.txt",
             "check_spec.py",
+            "sim_runner.py",
         ] {
             if root.join(name).is_file() {
                 fs::create_dir_all(fresh.path().join(name).parent().context("path")?)?;
@@ -335,6 +336,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         search_dynamic_proven_replay().context("search dynamic proven fixture")?;
         rebase_replay().context("rebase fixture")?;
         hardening_replay().context("hardening fixture")?;
+        simulator_seeds_replay().context("simulator seeds fixture")?;
     }
     if runtime != Runtime::Custom {
         retain_regression_replay(runtime).context("retain regression fixture")?;
@@ -1964,6 +1966,106 @@ fn hardening_replay() -> Result<()> {
             && files.iter().any(|f| f == "range.test.ts")
             && files.iter().any(|f| f == "spec/invariant.txt"),
         "hardening files missing from review bundle: {files:?}"
+    );
+    Ok(())
+}
+
+fn simulator_seeds_replay() -> Result<()> {
+    let case = sample(Runtime::Python);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    fs::write(
+        dir.path().join("sim_runner.py"),
+        "import os, sys\nfrom clamp import clamp\nstart, count = int(sys.argv[1]), int(sys.argv[2])\nsteps = int(os.environ.get('STEPS', '500'))\nfor seed in range(start, start + count):\n    if seed == 1005 and steps >= 17 and clamp(12, 9) != 9:\n        print(f'seed {seed} failed')\n        raise SystemExit(1)\nprint(f'all {count} seeds passed')\n",
+    )?;
+    repo.git(&["add", "sim_runner.py"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "sim"])?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"exclude":["sim_runner.py"]}"#)?;
+    repo.policy(Some(&policy))?;
+    let sim_cfg = json!({
+        "enabled": true,
+        "next": 1000,
+        "runtime": "python",
+        "command": ["python3", "sim_runner.py", "{start}", "{count}"],
+        "target": "clamp.py",
+        "probe_template": "from clamp import clamp\nactual = clamp(12, 9)\nassert actual == 9, f'seed={seed} steps={steps} actual={actual}'"
+    });
+    fs::write(
+        repo.state_dir.join("simulation.json"),
+        serde_json::to_vec(&sim_cfg)?,
+    )?;
+    let mut vm = Disposable {
+        case,
+        cache: tempdir()?,
+    };
+    let ran = symbiote_providers::seeds::slice_on(&repo, &mut vm, true)?;
+    ensure!(ran, "simulator slice did not run");
+    let st = repo.state()?;
+    ensure!(
+        st.sim_claims.len() == 1 && st.sim_claims[0].seed == 1005 && st.sim_claims[0].steps == 17,
+        "shrunk seed claim not queued: {:?}",
+        st.sim_claims
+    );
+    let mut team = script(case)?;
+    team.model.calls = 1;
+    let mut actions = Vec::new();
+    let landed = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            runtime: Some(Runtime::Python),
+            auto_land: true,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |event| {
+            if let Event::Dispatch { action, .. } = event {
+                actions.push(action)
+            }
+        },
+    }
+    .round(&mut team)?
+    .context("missing simulator repair")?;
+    ensure!(
+        landed.outcome == Outcome::Landed
+            && !actions.contains(&Action::Hunt)
+            && repo.state()?.sim_claims.is_empty(),
+        "simulator claim did not land cleanly: {:?} {:?}",
+        landed.outcome,
+        actions
+    );
+    let head = repo.base()?.head;
+    let mut ledger: Value =
+        serde_json::from_slice(&fs::read(repo.state_dir.join("simulation.json"))?)?;
+    ensure!(
+        ledger["mutants"]
+            .as_array()
+            .is_some_and(|m| m.iter().any(|v| v == &head)),
+        "landed commit not appended to simulation.json#mutants: {ledger}"
+    );
+    ledger["slices"] = json!(4);
+    ledger["next"] = json!(1010);
+    ledger["failure"] = Value::Null;
+    fs::write(
+        repo.state_dir.join("simulation.json"),
+        serde_json::to_vec(&ledger)?,
+    )?;
+    let mut_ran = symbiote_providers::seeds::slice_on(&repo, &mut vm, true)?;
+    ensure!(mut_ran, "mutation slice did not run");
+    let inbox = repo.inbox(16)?;
+    let report = repo.report(16)?;
+    ensure!(
+        inbox["simulator"]["escapes"] == 1
+            && inbox["simulator"]["escape_shas"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == &head))
+            && report["attention"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "simulator_gap")),
+        "surviving mutant escape not surfaced: inbox={inbox}"
     );
     Ok(())
 }

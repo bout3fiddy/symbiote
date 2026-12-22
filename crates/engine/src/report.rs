@@ -342,7 +342,7 @@ impl Repo {
         Ok(json!({
             "recurrence":recurrence,"suggestions":suggestions,
             "partial_history":state.sequence>last && runs.last().is_some_and(|t|now.saturating_sub(t.started_ms)<7*DAY),
-            "today_utc":today,"last_7_days":week,"attention":attention,"simulation":seeds,
+            "today_utc":today,"last_7_days":week,"attention":attention,"simulation":seeds,"sim_claims":state.sim_claims.len(),
         "jobs":state.jobs,"delivery":state.delivery,"queue":state.queue,"proven":state.proven,"targets_last_50_landings":locations,
             "imported":self.seed_overview()?, "window":{"requested":last,"traced":runs.len(),"untraced":state.sequence.min(last).saturating_sub(runs.len() as u64),
                 "first_ms":runs.last().map(|t|t.started_ms),"latest_ms":runs.first().map(|t|t.started_ms)},
@@ -392,9 +392,24 @@ impl Repo {
             );
         }
         let state = self.state()?;
-        Ok(
-            json!({"current":current,"window":last,"active":state.active,"proven":state.proven,"items":items}),
-        )
+        let seeds: Value = std::fs::read(self.state_dir.join("simulation.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let simulator = json!({
+            "escapes": seeds["escapes"].as_u64().unwrap_or_default(),
+            "escape_shas": seeds.get("escape_shas").cloned().unwrap_or_else(|| json!([])),
+            "failure": seeds.get("failure").cloned().unwrap_or(Value::Null),
+            "queued_claims": state.sim_claims.len(),
+        });
+        Ok(json!({
+            "current": current,
+            "window": last,
+            "active": state.active,
+            "proven": state.proven,
+            "simulator": simulator,
+            "items": items
+        }))
     }
 }
 
