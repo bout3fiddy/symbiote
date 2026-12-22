@@ -81,6 +81,7 @@ struct Login {
     session: Option<Access>,
     client: Option<Github>,
     paused: bool,
+    paused_revision: Option<u64>,
 }
 
 impl Login {
@@ -90,7 +91,14 @@ impl Login {
 
     fn open(&mut self, repo: &Repo, once: bool) -> Result<Option<Github>> {
         if self.paused {
-            return Ok(None);
+            let rev = symbiote_providers::github::revision().ok();
+            if rev.is_some() && rev != self.paused_revision {
+                self.paused = false;
+                self.paused_revision = None;
+                self.client = None;
+            } else {
+                return Ok(None);
+            }
         }
         if let Some(client) = &self.client {
             return Ok(Some(client.clone()));
@@ -126,6 +134,10 @@ impl Login {
             .map_err(|_| anyhow::anyhow!("GitHub login stopped"))?;
         self.session = Some(session);
         self.paused = result.is_err();
+        self.paused_revision = self
+            .paused
+            .then(|| symbiote_providers::github::revision().ok())
+            .flatten();
         if let Ok(ref gh) = result {
             self.client = Some(gh.clone());
         }

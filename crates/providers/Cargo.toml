@@ -16,5 +16,4 @@ serde_json.workspace = true
 ureq = { version = "3.3", default-features = false, features = ["rustls", "json"] }
 symbiote-engine.workspace = true
 sha2.workspace = true
-keyring = { version = "3.6.3", features = ["apple-native", "linux-native"] }
 time = { version = "0.3", features = ["parsing"] }

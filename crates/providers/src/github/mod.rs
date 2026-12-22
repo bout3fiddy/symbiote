@@ -3,16 +3,18 @@ mod wire;
 pub use delivery::Github;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use keyring::Entry;
-use std::fs::{self, File};
-use std::io::{Read, Seek, Write};
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Seek, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use symbiote_core::device::{AccessWindow, Action, Failure, Session};
 
 const CLIENT_ID: &str = "Iv23liCXMeNL1mQ90X8I";
 const VAULT_BYTES_MAX: usize = 4096;
 const RECONNECT: &str = "run symbiote connect github --reauthorize";
+const SESSION_FILE: &str = "github-session.json";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -37,17 +39,45 @@ fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 
-fn lock(change: bool) -> Result<(File, u64)> {
+fn symbiote_dir() -> Result<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME").context("missing HOME")?);
     ensure!(home.is_absolute(), "expected an absolute home directory");
     let dir = home.join(".symbiote");
-    fs::create_dir_all(&dir)?;
-    let mut file = File::options()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .open(dir.join("github.lock"))?;
+    ensure_dir(&dir)?;
+    Ok(dir)
+}
+
+fn ensure_dir(dir: &Path) -> Result<()> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            ensure!(
+                !meta.file_type().is_symlink() && meta.is_dir(),
+                "invalid GitHub credential directory"
+            );
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            #[cfg(unix)]
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)?;
+            #[cfg(not(unix))]
+            fs::create_dir_all(dir)?;
+        }
+        Err(err) => return Err(err.into()),
+    }
+    #[cfg(unix)]
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+fn lock(change: bool) -> Result<(File, u64)> {
+    let dir = symbiote_dir()?;
+    let mut opts = OpenOptions::new();
+    opts.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.open(dir.join("github.lock"))?;
     file.try_lock()
         .context("another GitHub sign-in is in progress")?;
     let mut bytes = [0; 8];
@@ -68,30 +98,144 @@ fn lock(change: bool) -> Result<(File, u64)> {
     Ok((file, revision))
 }
 
-fn load(vault: &Entry) -> Result<Option<Session>> {
-    match vault.get_secret() {
-        Ok(data) => {
-            ensure!(data.len() <= VAULT_BYTES_MAX, "oversized GitHub credential");
-            serde_json::from_slice(&data)
-                .map(Some)
-                .map_err(|_| anyhow!("invalid GitHub credential, {RECONNECT}"))
+pub fn revision() -> Result<u64> {
+    let path = symbiote_dir()?.join("github.lock");
+    match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(0),
+        Ok(meta) => ensure!(
+            !meta.file_type().is_symlink() && meta.is_file(),
+            "invalid GitHub sign-in revision"
+        ),
+        Err(err) => return Err(err.into()),
+    }
+    let mut file = File::open(&path)?;
+    let mut bytes = [0; 8];
+    match file.metadata()?.len() {
+        0 => Ok(0),
+        8 => {
+            file.read_exact(&mut bytes)?;
+            Ok(u64::from_be_bytes(bytes))
         }
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(_) => bail!("cannot read the OS credential store"),
+        _ => bail!("invalid GitHub sign-in revision"),
     }
 }
 
-fn save(vault: &Entry, session: &Session) -> Result<()> {
-    let data = serde_json::to_vec(session)?;
-    ensure!(data.len() <= VAULT_BYTES_MAX, "oversized GitHub credential");
-    vault
-        .set_secret(&data)
-        .map_err(|_| anyhow!("cannot save GitHub credential"))?;
+pub fn store_load(path: &Path) -> Result<Option<Vec<u8>>> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
+    };
     ensure!(
-        vault.get_secret().is_ok_and(|stored| stored == data),
+        !meta.file_type().is_symlink() && meta.is_file(),
+        "invalid GitHub credential path"
+    );
+    #[cfg(unix)]
+    ensure!(
+        meta.permissions().mode() & 0o077 == 0,
+        "invalid GitHub credential permissions"
+    );
+    ensure!(
+        meta.len() <= VAULT_BYTES_MAX as u64,
+        "oversized GitHub credential"
+    );
+    let file = File::open(path)?;
+    let opened = file.metadata()?;
+    ensure!(opened.is_file(), "invalid GitHub credential path");
+    #[cfg(unix)]
+    ensure!(
+        opened.permissions().mode() & 0o077 == 0,
+        "invalid GitHub credential permissions"
+    );
+    let mut data = Vec::new();
+    file.take(VAULT_BYTES_MAX as u64 + 1)
+        .read_to_end(&mut data)?;
+    ensure!(data.len() <= VAULT_BYTES_MAX, "oversized GitHub credential");
+    Ok(Some(data))
+}
+
+pub fn store_save(path: &Path, data: &[u8]) -> Result<()> {
+    ensure!(data.len() <= VAULT_BYTES_MAX, "oversized GitHub credential");
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .context("invalid GitHub credential path")?;
+    ensure_dir(parent)?;
+    match fs::symlink_metadata(path) {
+        Ok(meta) => ensure!(
+            !meta.file_type().is_symlink() && meta.is_file(),
+            "invalid GitHub credential path"
+        ),
+        Err(err) if err.kind() == ErrorKind::NotFound => (),
+        Err(err) => return Err(err.into()),
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(
+        ".github-session.{}.{nanos}.tmp",
+        std::process::id()
+    ));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut file = opts.open(&tmp)?;
+    let write_res = (|| -> Result<()> {
+        file.write_all(data)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    #[cfg(unix)]
+    if let Err(err) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    ensure!(
+        store_load(path)?.is_some_and(|stored| stored == data),
         "GitHub credential not saved"
     );
     Ok(())
+}
+
+pub fn store_forget(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => ensure!(
+            !meta.file_type().is_symlink() && meta.is_file(),
+            "invalid GitHub credential path"
+        ),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn load(path: &Path) -> Result<Option<Session>> {
+    let Some(data) = store_load(path)? else {
+        return Ok(None);
+    };
+    serde_json::from_slice(&data)
+        .map(Some)
+        .map_err(|_| anyhow!("invalid GitHub credential, {RECONNECT}"))
+}
+
+fn save(path: &Path, session: &Session) -> Result<()> {
+    let data = serde_json::to_vec(session)?;
+    store_save(path, &data)
 }
 
 pub fn connect(mode: Mode, prompt: impl FnOnce(&str, &str)) -> Result<Option<wire::Identity>> {
@@ -125,17 +269,10 @@ fn session(
     prompt: impl FnOnce(&str, &str),
     revision: u64,
 ) -> Result<Option<(wire::Identity, Github, AccessWindow)>> {
-    ensure!(
-        cfg!(any(target_os = "macos", target_os = "linux")),
-        "no native credential store"
-    );
-    let vault = Entry::new("symbiote.github.com", CLIENT_ID)
-        .map_err(|_| anyhow!("cannot open the OS credential store"))?;
+    let vault = symbiote_dir()?.join(SESSION_FILE);
     if mode == Mode::Forget {
-        match vault.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => return Ok(None),
-            Err(_) => bail!("cannot remove local GitHub credential"),
-        }
+        store_forget(&vault)?;
+        return Ok(None);
     }
     let previous = if mode == Mode::Reauthorize {
         None

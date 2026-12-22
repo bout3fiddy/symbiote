@@ -652,12 +652,57 @@ fn mutant_sweep() -> Result<()> {
     Ok(())
 }
 
+fn credential_store_sweep() -> Result<()> {
+    use symbiote_providers::github::{store_forget, store_load, store_save};
+    let dir = tempfile::tempdir()?;
+    let store_dir = dir.path().join("vault");
+    let file = store_dir.join("github-session.json");
+    ensure!(store_load(&file)?.is_none(), "missing store not None");
+    let payload = br#"{"Active":{"issued":100,"grant":{"access_token":"ghu_abc","refresh_token":"ghr_xyz","expires_in":3600,"refresh_token_expires_in":86400,"token_type":"bearer"}}}"#;
+    store_save(&file, payload)?;
+    ensure!(
+        store_load(&file)?.as_deref() == Some(payload.as_slice()),
+        "store round-trip mismatch"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let fmode = std::fs::symlink_metadata(&file)?.permissions().mode() & 0o777;
+        let dmode = std::fs::symlink_metadata(&store_dir)?.permissions().mode() & 0o777;
+        ensure!(
+            fmode == 0o600 && dmode == 0o700,
+            "wrong modes {fmode:o}/{dmode:o}"
+        );
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
+        ensure!(store_load(&file).is_err(), "loose permissions accepted");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+        let link = store_dir.join("link-session.json");
+        std::os::unix::fs::symlink(&file, &link)?;
+        ensure!(
+            store_load(&link).is_err()
+                && store_save(&link, payload).is_err()
+                && store_forget(&link).is_err(),
+            "symlink path accepted"
+        );
+    }
+    let big = vec![b'x'; 5000];
+    ensure!(
+        store_save(&file, &big).is_err(),
+        "oversized credential accepted"
+    );
+    store_forget(&file)?;
+    ensure!(store_load(&file)?.is_none(), "store_forget left file");
+    store_forget(&file)?;
+    Ok(())
+}
+
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     gateway_sweep()?;
     parser_sweep()?;
     advisory_sweep()?;
     mutant_sweep()?;
     triage_sweep()?;
+    credential_store_sweep()?;
     ensure!(
         symbiote_core::model_family("glm-5.3") == "glm"
             && symbiote_core::model_family("glm-5.3-flash") == "glm"
