@@ -317,6 +317,12 @@ impl Controller<'_> {
                 }
             }
         }
+        if let Some(claim) = &red_claim {
+            let prefix = format!("{} (", claim.title);
+            plan.advice
+                .open_findings
+                .retain(|e| e != &claim.title && !e.starts_with(&prefix));
+        }
         if red_claim.is_none() && state.jobs.iter().any(|j| j.ticket.target == plan.target) {
             return Ok(None);
         }

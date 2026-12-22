@@ -1546,7 +1546,17 @@ fn search_dynamic_proven_replay() -> Result<()> {
                 }
             } else {
                 match turn {
-                    0 | 1 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
+                    0 | 1 => {
+                        ensure!(
+                            !payload["guidance"]["open_findings"]
+                                .to_string()
+                                .contains("helper uses max"),
+                            "resumed proven bug poisoned open_findings with itself: {}",
+                            payload["guidance"]["open_findings"]
+                        );
+                        json!({"approve":true,"reason":"supported"})
+                    }
+                    4 | 5 => json!({"approve":true,"reason":"supported"}),
                     2 => {
                         ensure!(
                             q["model"] == "moonshotai/kimi-k3.1-pro",

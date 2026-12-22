@@ -111,7 +111,7 @@ impl Probe {
             }
             if let Some(reason) = line.strip_prefix("error: expect(") {
                 assertion = Some(format!(
-                    "expect({})",
+                    "expect({}",
                     reason.chars().take(240).collect::<String>()
                 ));
                 detail_lines = 0;
@@ -120,7 +120,9 @@ impl Probe {
                 && (trimmed.starts_with("Expected:")
                     || trimmed.starts_with("Received:")
                     || trimmed.starts_with("expected:")
-                    || trimmed.starts_with("actual:"))
+                    || trimmed.starts_with("actual:")
+                    || trimmed.starts_with("- Expected")
+                    || trimmed.starts_with("+ Received"))
             {
                 let piece: String = trimmed.chars().take(160).collect();
                 if current.len() + piece.len() + 3 <= 512 {

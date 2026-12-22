@@ -416,7 +416,7 @@ impl Repo {
             "health":health,"advisories":{"count":advisories["items"].as_array().map_or(0, Vec::len),"reachable":reachable_advisories},
             "partial_history":state.sequence>last && runs.last().is_some_and(|t|now.saturating_sub(t.started_ms)<7*DAY),
             "today_utc":today,"last_7_days":week,"attention":attention,"simulation":seeds,"sim_claims":state.sim_claims.len(),
-        "jobs":state.jobs,"delivery":state.delivery,"queue":state.queue,"proven":state.proven,"targets_last_50_landings":locations,
+        "jobs":state.jobs,"delivery":state.delivery,"queue":state.queue,"proven":state.proven,"sibling_seeds":state.sibling_seeds,"targets_last_50_landings":locations,
             "imported":self.seed_overview()?, "window":{"requested":last,"traced":runs.len(),"untraced":state.sequence.min(last).saturating_sub(runs.len() as u64),
                 "first_ms":runs.last().map(|t|t.started_ms),"latest_ms":runs.first().map(|t|t.started_ms)},
             "active":state.active,"pending":pending,"ready":ready,"outcomes":outcomes,"feedback":feedback,
