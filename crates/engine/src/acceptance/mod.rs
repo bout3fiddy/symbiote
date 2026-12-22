@@ -583,6 +583,17 @@ impl Repo {
         if candidate.proof.claim.existing.is_some() {
             plan.retain_regression = false;
         }
+        if !candidate.edit.files.is_empty()
+            || !candidate.edit.companions.is_empty()
+            || !candidate.edit.additional.is_empty()
+        {
+            let Ok(old_context) = self.catalog_at(trace.run.base.clone(), runtime) else {
+                return Ok(RebaseOutcome::Stale);
+            };
+            if !remap_edit(&mut candidate.edit, &old_context, &trace.companions, &plan) {
+                return Ok(RebaseOutcome::Stale);
+            }
+        }
         let snapshot = self.snapshot(&plan)?;
         let Some(changes) = snapshot.changes(&plan, &candidate) else {
             return Ok(RebaseOutcome::Stale);
@@ -749,6 +760,87 @@ impl Repo {
         job.phase = Phase::Preparing;
         Ok(RebaseOutcome::Rebased)
     }
+}
+
+fn remap_edit(
+    edit: &mut symbiote_core::Edit,
+    old_context: &[String],
+    old_companions: &[String],
+    plan: &crate::Plan,
+) -> bool {
+    for change in &mut edit.files {
+        let Some(path) = old_context.get(change.catalog_slot) else {
+            return false;
+        };
+        let Some(slot) = plan.context.iter().position(|p| p == path) else {
+            return false;
+        };
+        change.catalog_slot = slot;
+    }
+    let mut slot_map = std::collections::BTreeMap::new();
+    let mut promoted = std::collections::BTreeMap::new();
+    let mut kept_companions = Vec::with_capacity(edit.companions.len());
+    let mut promoted_companions = Vec::new();
+    for change in std::mem::take(&mut edit.companions) {
+        let Some(path) = change
+            .slot
+            .checked_sub(1)
+            .and_then(|i| old_companions.get(i))
+        else {
+            return false;
+        };
+        if let Some(i) = plan.companions.iter().position(|c| &c.path == path) {
+            let new_slot = i + 1;
+            slot_map.insert(change.slot, new_slot);
+            kept_companions.push(symbiote_core::CompanionEdit {
+                slot: new_slot,
+                before: change.before,
+                after: change.after,
+            });
+        } else if let Some(cat) = plan.context.iter().position(|p| p == path) {
+            promoted.insert(change.slot, cat);
+            promoted_companions.push(symbiote_core::FileEdit {
+                catalog_slot: cat,
+                before: change.before,
+                after: change.after,
+            });
+        } else {
+            return false;
+        }
+    }
+    let mut kept_additional = Vec::with_capacity(edit.additional.len());
+    let mut promoted_additional = Vec::new();
+    for change in std::mem::take(&mut edit.additional) {
+        if change.slot == 0 {
+            kept_additional.push(change);
+        } else if let Some(&new_slot) = slot_map.get(&change.slot) {
+            kept_additional.push(symbiote_core::CompanionEdit {
+                slot: new_slot,
+                before: change.before,
+                after: change.after,
+            });
+        } else if let Some(&cat) = promoted.get(&change.slot) {
+            promoted_additional.push(symbiote_core::FileEdit {
+                catalog_slot: cat,
+                before: change.before,
+                after: change.after,
+            });
+        } else {
+            return false;
+        }
+    }
+    if !promoted_companions.is_empty() || !promoted_additional.is_empty() {
+        let mut combined = Vec::with_capacity(
+            promoted_companions.len() + edit.files.len() + promoted_additional.len(),
+        );
+        combined.extend(promoted_companions);
+        combined.extend(std::mem::take(&mut edit.files));
+        combined.extend(promoted_additional);
+        edit.files = combined;
+    }
+    edit.companions = kept_companions;
+    edit.additional = kept_additional;
+    true
 }
 
 enum RebaseOutcome {

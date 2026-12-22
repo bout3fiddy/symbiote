@@ -92,6 +92,51 @@ pub struct Snapshot {
     pub probe_path: String,
 }
 
+fn context_paths(
+    files: &[File],
+    guidance: &Guidance,
+    config: &Config,
+    runtime: Runtime,
+) -> Vec<String> {
+    let is_doc_or_manifest = |p: &str| {
+        matches!(
+            p,
+            "AGENTS.md"
+                | "TIGER_STYLE.md"
+                | "README.md"
+                | "CLAUDE.md"
+                | "package.json"
+                | "Cargo.toml"
+                | "go.mod"
+                | "pyproject.toml"
+        )
+    };
+    let is_explicit_ref = |p: &str| {
+        guidance.references.iter().any(|r| {
+            let name = r.trim_end_matches('/');
+            p == name
+                || p.strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    files
+        .iter()
+        .filter(|f| {
+            f.bytes <= SOURCE_BYTES_MAX
+                && !f.path.split('/').any(|p| p.starts_with('.'))
+                && ((guidance.readable(&f.path)
+                    && (config.accepts(runtime, &f.path)
+                        || config.is_test(runtime, &f.path)
+                        || guidance.is_hardening(&f.path)
+                        || f.path.ends_with(".tla")
+                        || f.path.ends_with(".cfg")))
+                    || is_explicit_ref(&f.path)
+                    || (guidance.permits(&f.path) && is_doc_or_manifest(&f.path)))
+        })
+        .map(|f| f.path.clone())
+        .collect()
+}
+
 pub fn neighbor_candidates(path: &str) -> Vec<String> {
     let Some((stem, ext)) = path.rsplit_once('.') else {
         return vec![];
@@ -860,6 +905,16 @@ impl Repo {
         )
     }
 
+    pub(crate) fn catalog_at(&self, base: Base, runtime: Runtime) -> Result<Vec<String>> {
+        let inv = self.discover_base(base, Some(runtime))?;
+        Ok(context_paths(
+            &inv.files,
+            &inv.guidance,
+            &inv.config,
+            runtime,
+        ))
+    }
+
     pub fn plan_for_target(
         &self,
         inventory: Inventory,
@@ -1379,27 +1434,7 @@ impl Repo {
             .collect();
         let mutation_verify = guidance.mutation_verify.clone();
         let max_files = guidance.max_files;
-        let is_doc_or_manifest = |p: &str| {
-            matches!(
-                p,
-                "AGENTS.md"
-                    | "TIGER_STYLE.md"
-                    | "README.md"
-                    | "CLAUDE.md"
-                    | "package.json"
-                    | "Cargo.toml"
-                    | "go.mod"
-                    | "pyproject.toml"
-            )
-        };
-        let is_explicit_ref = |p: &str| {
-            guidance.references.iter().any(|r| {
-                let name = r.trim_end_matches('/');
-                p == name
-                    || p.strip_prefix(name)
-                        .is_some_and(|rest| rest.starts_with('/'))
-            })
-        };
+        let context = context_paths(&files, &guidance, &config, runtime);
         Ok(Plan {
             visit: index[primary],
             reset_visits,
@@ -1413,22 +1448,7 @@ impl Repo {
             hardening,
             mutation_verify,
             max_files,
-            context: files
-                .iter()
-                .filter(|f| {
-                    f.bytes <= SOURCE_BYTES_MAX
-                        && !f.path.split('/').any(|p| p.starts_with('.'))
-                        && ((guidance.readable(&f.path)
-                            && (config.accepts(runtime, &f.path)
-                                || config.is_test(runtime, &f.path)
-                                || guidance.is_hardening(&f.path)
-                                || f.path.ends_with(".tla")
-                                || f.path.ends_with(".cfg")))
-                            || is_explicit_ref(&f.path)
-                            || (guidance.permits(&f.path) && is_doc_or_manifest(&f.path)))
-                })
-                .map(|f| f.path.clone())
-                .collect(),
+            context,
             blocked: history.blocked,
             proposals_only: guidance.proposals_only,
             guards,

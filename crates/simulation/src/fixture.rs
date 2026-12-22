@@ -1865,8 +1865,44 @@ fn rebase_replay() -> Result<()> {
             Ok(())
         }
     }
+    struct CatalogShiftModel {
+        case: Sample,
+        calls: usize,
+    }
+    impl Model for CatalogShiftModel {
+        fn complete(&mut self, q: Value) -> Result<Value> {
+            let payload = merge_payload(&q)?;
+            let call = self.calls;
+            self.calls += 1;
+            let answer = match call {
+                0 => {
+                    json!({"finding":{"title":"clampToMaximum returns the larger input","kind":"security","severity":"high","claim":"exceeds upper bound","evidence":"range line 1","probe":self.case.probe}})
+                }
+                1 | 2 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
+                3 => {
+                    let catalog = payload["catalog"].as_array().context("missing catalog")?;
+                    let slot = catalog
+                        .iter()
+                        .find(|entry| entry[1] == self.case.path)
+                        .and_then(|entry| entry[0].as_u64())
+                        .context("missing target in catalog")?;
+                    json!({"files":[{"catalog_slot":slot,"before":self.case.before,"after":self.case.after}]})
+                }
+                _ => bail!("unexpected call {call}"),
+            };
+            Ok(
+                json!({"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}),
+            )
+        }
+    }
     let case = sample(Runtime::Bun);
-    for mode in ["disjoint", "overlap", "already_fixed", "conflict"] {
+    for mode in [
+        "disjoint",
+        "catalog_shift",
+        "overlap",
+        "already_fixed",
+        "conflict",
+    ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         let pre = crate::delivery::preflight(&repo)?;
@@ -1883,12 +1919,22 @@ fn rebase_replay() -> Result<()> {
             },
             emit: &mut |_| {},
         };
-        let run = ctl
-            .round(&mut script(case)?)?
-            .context("missing candidate")?;
+        let run = if mode == "catalog_shift" {
+            let mut team = Team {
+                model: CatalogShiftModel { case, calls: 0 },
+                sandbox: Disposable {
+                    case,
+                    cache: tempdir()?,
+                },
+            };
+            ctl.round(&mut team)?.context("missing candidate")?
+        } else {
+            ctl.round(&mut script(case)?)?
+                .context("missing candidate")?
+        };
         ensure!(run.outcome == Outcome::Ready, "candidate not ready");
         match mode {
-            "disjoint" => {
+            "disjoint" | "catalog_shift" => {
                 fs::write(dir.path().join("other.ts"), "export const extra = 1\n")?;
                 repo.git(&["add", "other.ts"])?;
             }
@@ -1943,10 +1989,10 @@ fn rebase_replay() -> Result<()> {
             first["pending"]["base"] == moved_head && first["pending"]["phase"] == "preparing",
             "{mode} did not rebase onto moved head: {first}"
         );
-        if mode == "disjoint" {
+        if mode == "disjoint" || mode == "catalog_shift" {
             ensure!(
                 rebaser.model.reviews == 0,
-                "disjoint rebase unexpectedly called review"
+                "{mode} rebase unexpectedly called review"
             );
         } else {
             ensure!(
