@@ -11,6 +11,8 @@ use symbiote_engine::{Controller, Options, Repo, atomic, now_ms, storage_home};
 use symbiote_providers::github::Github;
 use symbiote_providers::{Boat, Boundless, Team, budget, github::Access};
 const RETRY_MAX_SECS: u64 = 600;
+const DELIVERY_WAIT_SECS: u64 = 60;
+const REMOTE_WAKE_SECS: u64 = 300;
 
 fn stopped() -> bool {
     STOP.load(Ordering::Relaxed)
@@ -119,11 +121,26 @@ impl symbiote_engine::Workers for RebaseTeam {
     }
 }
 
+fn sync_remote_head(repo: &Repo, args: &Attach, access: &mut Login, etag: &mut Option<String>) {
+    let Ok(policy) = repo.github_policy() else {
+        return;
+    };
+    let Ok(Some(client)) = access.open(repo, args.once) else {
+        return;
+    };
+    if let Ok(Some(head)) = client.branch_changed(&policy, etag)
+        && repo.base().ok().is_some_and(|b| b.head != head)
+    {
+        let _ = repo.refresh();
+    }
+}
+
 fn batch(
     repo: &Repo,
     args: &Attach,
     json: bool,
     access: &mut Login,
+    etag: &mut Option<String>,
 ) -> Result<(&'static str, u64)> {
     let state = repo.state()?;
     if state.suspended.is_none()
@@ -166,7 +183,11 @@ fn batch(
         if args.once || stopped() {
             return Ok(("delivery", 0));
         }
+        if repo.state()?.delivery.is_some() {
+            return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
+        }
     }
+    sync_remote_head(repo, args, access, etag);
     let state = repo.state()?;
     if state.budget.day == day()? && state.budget.rounds >= args.rounds_per_day {
         return Ok((
@@ -186,7 +207,11 @@ fn batch(
         }
     }
     if pace.wait_ms > 0 {
-        return Ok(("provider_budget", pace.wait_ms.div_ceil(1000)));
+        let mut wait = pace.wait_ms.div_ceil(1000);
+        if repo.state()?.delivery.is_some() {
+            wait = wait.min(DELIVERY_WAIT_SECS);
+        }
+        return Ok(("provider_budget", wait));
     }
     let ready = repo.work_base()?;
     let width = if args.once { 1 } else { pace.width() };
@@ -236,7 +261,7 @@ fn batch(
         .map(|r| r.outcome)
         .collect::<Vec<_>>();
     if results.contains(&Outcome::BaselineFailed) {
-        return Ok(("baseline_failed", 0));
+        return Ok(("baseline_failed", REMOTE_WAKE_SECS));
     }
     if results.contains(&Outcome::Ready) {
         return Ok(("ready", 0));
@@ -267,6 +292,7 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
         }
     })?;
     let mut access = Login::default();
+    let mut branch_etag: Option<String> = None;
     let mut backoff = 1;
     let closed = repo.recover_workers()?;
     if !closed.is_empty() {
@@ -284,7 +310,7 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
             }
         }
         signal.set_nonblocking(false)?;
-        let (reason, mut delay) = match batch(repo, args, json, &mut access) {
+        let (reason, mut delay) = match batch(repo, args, json, &mut access, &mut branch_etag) {
             Ok(v) => v,
             Err(error) if args.once => return Err(error),
             Err(error) => {

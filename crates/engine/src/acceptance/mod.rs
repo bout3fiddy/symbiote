@@ -258,6 +258,9 @@ impl Repo {
             head: base.head,
         })
     }
+    pub fn github_policy(&self) -> Result<Policy> {
+        self.binding()
+    }
     pub fn cached(&self, ready: &Preflight) -> Result<bool> {
         Ok(self
             .state()?

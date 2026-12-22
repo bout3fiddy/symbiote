@@ -322,7 +322,7 @@ fn matches_source_stem(source_path: &str, stem: &str) -> bool {
         || (!stem.contains('/') && src_stem.rsplit('/').next().is_some_and(|name| name == stem))
 }
 
-fn allowed(path: &str) -> bool {
+fn safe_path(path: &str) -> bool {
     if path.eq_ignore_ascii_case(RUNNER) || path.chars().any(|c| c.is_control() || c == '\\') {
         return false;
     }
@@ -331,24 +331,27 @@ fn allowed(path: &str) -> bool {
             return false;
         };
         let name = name.to_string_lossy().to_lowercase();
-        !matches!(
+        !matches!(name.as_str(), ".git" | "node_modules")
+    })
+}
+
+fn secret_path(path: &str) -> bool {
+    Path::new(path).components().any(|part| {
+        let Component::Normal(name) = part else {
+            return false;
+        };
+        let name = name.to_string_lossy().to_lowercase();
+        matches!(
             name.as_str(),
-            ".git"
-                | ".ssh"
-                | ".netrc"
-                | ".npmrc"
-                | "id_rsa"
-                | "id_ed25519"
-                | "credentials.json"
-                | "node_modules"
-        ) && !name.starts_with(".env")
-            && ![".pem", ".key", ".p12", ".pfx"]
+            ".ssh" | ".netrc" | ".npmrc" | "id_rsa" | "id_ed25519" | "credentials.json"
+        ) || name.starts_with(".env")
+            || [".pem", ".key", ".p12", ".pfx"]
                 .iter()
                 .any(|s| name.ends_with(s))
     })
 }
 
-fn entry(line: &[u8]) -> Result<File> {
+fn entry(line: &[u8]) -> Result<Option<File>> {
     let (meta, path) = std::str::from_utf8(line)?
         .split_once('\t')
         .context("invalid tree")?;
@@ -359,15 +362,18 @@ fn entry(line: &[u8]) -> Result<File> {
         "unsupported Git entry {path:?} (link or submodule)"
     );
     ensure!(
-        allowed(path),
-        "snapshot refused a sensitive or reserved path {path:?}"
+        safe_path(path),
+        "snapshot refused a reserved or invalid path {path:?}"
     );
-    Ok(File {
+    if secret_path(path) {
+        return Ok(None);
+    }
+    Ok(Some(File {
         mode: mode.to_owned(),
         oid: fields.next().context("missing blob")?.to_owned(),
         bytes: fields.next().context("missing size")?.parse()?,
         path: path.to_owned(),
-    })
+    }))
 }
 
 fn source(file: &File) -> bool {
@@ -430,7 +436,7 @@ impl Repo {
         let files = tree
             .split(|&b| b == 0)
             .filter(|s| !s.is_empty())
-            .map(entry)
+            .filter_map(|line| entry(line).transpose())
             .collect::<Result<Vec<_>>>()?;
         ensure!(
             files.len() <= FILES_MAX,

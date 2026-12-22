@@ -16,7 +16,79 @@ cargo build --locked --release --bin symbiote
 cp "$CARGO_TARGET_DIR/release/symbiote" "$stage/symbiote"
 chmod 700 "$stage/symbiote"
 if [ "${1-}" = --local ]; then
+    old_sha=""
+    if [ -f "$bin/symbiote" ]; then
+        old_sha=$(/usr/bin/shasum -a 256 "$bin/symbiote" | awk '{print $1}')
+    fi
+    new_sha=$(/usr/bin/shasum -a 256 "$stage/symbiote" | awk '{print $1}')
+    if [ "${2-}" != --upgrade ] || [ -z "$old_sha" ] || [ "$old_sha" = "$new_sha" ]; then
+        mv -f "$stage/symbiote" "$bin/symbiote"
+        exit 0
+    fi
+    uid=$(id -u)
+    gui="gui/$uid"
+    loaded=""
+    matched=""
+    for plist in "$HOME/Library/LaunchAgents"/io.symbiote.*.plist "$HOME/.symbiote"/io.symbiote.*.plist; do
+        [ -f "$plist" ] || continue
+        [ ! -L "$plist" ] || continue
+        if /usr/bin/grep -q "$old_sha" "$plist"; then
+            matched="$matched
+$plist"
+            case "$plist" in
+                "$HOME/Library/LaunchAgents"/*.plist)
+                    lbl=$(basename "$plist" .plist)
+                    if /bin/launchctl print "$gui/$lbl" >/dev/null 2>&1; then
+                        loaded="$loaded
+$plist"
+                    fi
+                    ;;
+            esac
+        fi
+    done
+    cp "$bin/symbiote" "$stage/prev"
+    chmod 700 "$stage/prev"
+    idx=0
+    printf '%s\n' "$loaded" | while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        lbl=$(basename "$p" .plist)
+        /bin/launchctl bootout "$gui/$lbl" >/dev/null 2>&1 || true
+        tries=0
+        while [ "$tries" -lt 10 ] && /bin/launchctl print "$gui/$lbl" >/dev/null 2>&1; do
+            sleep 1
+            tries=$((tries + 1))
+        done
+    done
     mv -f "$stage/symbiote" "$bin/symbiote"
+    ok=1
+    printf '%s\n' "$matched" | while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        idx=$((idx + 1))
+        cp "$p" "$stage/bak.$idx"
+        /usr/bin/python3 -c '
+import os, pathlib, sys, tempfile
+path = pathlib.Path(sys.argv[1])
+old, new = sys.argv[2], sys.argv[3]
+data = path.read_text()
+assert old in data
+updated = data.replace(old, new)
+with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w") as tmp:
+    tmp.write(updated)
+    tmp.flush()
+    os.fsync(tmp.fileno())
+os.replace(tmp.name, path)
+' "$p" "$old_sha" "$new_sha"
+        /usr/bin/plutil -lint "$p" >/dev/null
+    done
+    printf '%s\n' "$loaded" | while IFS= read -r p; do
+        [ -n "$p" ] || continue
+        lbl=$(basename "$p" .plist)
+        if ! /bin/launchctl bootstrap "$gui" "$p" >/dev/null 2>&1; then
+            sleep 2
+            /bin/launchctl bootstrap "$gui" "$p"
+        fi
+    done
+    printf 'upgraded %s -> %s\n' "${old_sha%"${old_sha#????????????}"}" "${new_sha%"${new_sha#????????????}"}"
     exit 0
 fi
 

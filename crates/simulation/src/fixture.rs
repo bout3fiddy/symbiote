@@ -375,6 +375,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         hardening_replay().context("hardening fixture")?;
         simulator_seeds_replay().context("simulator seeds fixture")?;
         ucb_memory_guards_replay().context("ucb memory guards fixture")?;
+        secret_redaction_replay().context("secret redaction fixture")?;
     }
     if runtime != Runtime::Custom {
         retain_regression_replay(runtime).context("retain regression fixture")?;
@@ -2297,6 +2298,39 @@ fn ucb_memory_guards_replay() -> Result<()> {
         "episodic memory or >3 guards cap failed: guards={} advice={:?}",
         plan.guards.len(),
         plan.advice
+    );
+    Ok(())
+}
+
+fn secret_redaction_replay() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    fs::write(dir.path().join(".env.example"), "API_KEY=example\n")?;
+    fs::create_dir_all(dir.path().join("fixtures"))?;
+    fs::write(dir.path().join("fixtures/cert.pem"), "CERTDATA\n")?;
+    fs::create_dir_all(dir.path().join("secrets"))?;
+    fs::write(dir.path().join("secrets/private.key"), "KEYDATA\n")?;
+    repo.git(&[
+        "add",
+        "-f",
+        ".env.example",
+        "fixtures/cert.pem",
+        "secrets/private.key",
+    ])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "secrets"])?;
+    let inv = repo.discover(Some(Runtime::Bun))?;
+    let plan = repo.plan(inv, Runtime::Bun, "", 0)?;
+    let snap = repo.snapshot(&plan)?;
+    for secret in [".env.example", "fixtures/cert.pem", "secrets/private.key"] {
+        ensure!(
+            !plan.context.iter().any(|p| p == secret) && !snap.path().join(secret).exists(),
+            "secret path leaked into snapshot or context: {secret}"
+        );
+    }
+    ensure!(
+        snap.path().join(case.path).is_file(),
+        "normal source missing after redaction"
     );
     Ok(())
 }
