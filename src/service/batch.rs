@@ -118,7 +118,8 @@ impl Watch {
         assert_eq!(batch.active() + 1, active);
         assert!(outcome.is_some() || batch.draining());
         if outcome == Some(Outcome::Ready) {
-            self.last_delivery_check = None;
+            self.last_delivery_check
+                .take_if(|(check, _)| matches!(check, DeliveryCheck::Checked(_)));
         }
         Ok(())
     }
@@ -141,10 +142,7 @@ impl Watch {
                 self.failed_baseline_head = Some(head);
                 ("baseline_failed", self.delay(REMOTE_WAKE_SECS, active))
             }
-            Some(Completion::Ready) => {
-                self.last_delivery_check = None;
-                ("ready", 0)
-            }
+            Some(Completion::Ready) => ("ready", 0),
             Some(Completion::Complete) => ("complete", self.delay(interval, active)),
             None | Some(Completion::Interrupted) => ("interrupted", 1),
         }

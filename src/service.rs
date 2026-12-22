@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use symbiote_core::Outcome;
-use symbiote_core::schedule::{Backoff, DELIVERY_WAIT_SECS, REMOTE_WAKE_SECS};
+use symbiote_core::schedule::{Backoff, DELIVERY_WAIT_SECS, DeliveryCheck, REMOTE_WAKE_SECS};
 use symbiote_engine::{Controller, Options, Repo, atomic, now_ms, storage_home};
 use symbiote_providers::github::Github;
 use symbiote_providers::{budget, factory, github::Access, sandbox};
@@ -37,7 +37,7 @@ struct Watch {
     access: Login,
     branch_etag: Option<String>,
     failed_baseline_head: Option<String>,
-    last_delivery_check: Option<(u64, Instant)>,
+    last_delivery_check: Option<(DeliveryCheck, Instant)>,
 }
 
 fn stopped() -> bool {

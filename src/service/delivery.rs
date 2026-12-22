@@ -142,7 +142,7 @@ pub(super) fn poll_delivery(
     args: &Attach,
     json: bool,
     access: &mut Login,
-    last_delivery_check: &mut Option<(u64, Instant)>,
+    last_delivery_check: &mut Option<(DeliveryCheck, Instant)>,
     shared_pace: Option<&budget::Pace>,
 ) -> Result<(bool, bool)> {
     let mut had_error = false;
@@ -154,20 +154,19 @@ pub(super) fn poll_delivery(
         };
         if index == 0
             && !args.once
-            && last_delivery_check.is_some_and(|(id, at)| {
-                id == job.id && at.elapsed() < Duration::from_secs(DELIVERY_WAIT_SECS)
-            })
+            && let Some((check, at)) = *last_delivery_check
+            && check.defer(job.id, at.elapsed().as_secs())
         {
+            had_error = matches!(check, DeliveryCheck::Failed(_));
             break;
         }
         assert!(job.id > 0);
         assert!(job.id <= state.sequence);
         assert!(!args.once || index == 0);
-        match attempt(repo, job.id, args.once, json, access, shared_pace) {
-            Ok(answer) => {
-                *last_delivery_check = Some((job.id, Instant::now()));
-                report(answer, json);
-            }
+        let result = attempt(repo, job.id, args.once, json, access, shared_pace);
+        *last_delivery_check = Some((DeliveryCheck::record(job.id, &result), Instant::now()));
+        match result {
+            Ok(answer) => report(answer, json),
             Err(error) => {
                 access.invalidate();
                 let reason = if format!("{error:#}").contains("GitHub") {
@@ -204,7 +203,11 @@ pub(super) fn poll_delivery(
     Ok((repo.state()?.delivery.is_some(), had_error))
 }
 
-fn pre_rebase(repo: &Repo, json: bool, checked: &mut Option<(u64, Instant)>) -> Result<()> {
+fn pre_rebase(
+    repo: &Repo,
+    json: bool,
+    checked: &mut Option<(DeliveryCheck, Instant)>,
+) -> Result<()> {
     let state = repo.state()?;
     let Some(active) = &state.delivery else {
         return Ok(());

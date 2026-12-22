@@ -3,6 +3,7 @@ use symbiote_core::schedule::{Backoff, Batch, Completion, READY_QUEUE_MAX, WORKE
 
 pub(super) fn replay() {
     delivery();
+    delivery_retry();
     let mut batch = Batch::default();
     assert!(!batch.start(0));
     assert!(!batch.start(WORKERS_MAX + 1));
@@ -70,4 +71,20 @@ pub(super) fn delivery() {
             );
         }
     }
+}
+
+fn delivery_retry() {
+    use symbiote_core::schedule::{DELIVERY_WAIT_SECS, DeliveryCheck};
+    let failed = DeliveryCheck::record(1, &Err::<(), _>("unavailable"));
+    assert_eq!(failed, DeliveryCheck::Failed(1));
+    for elapsed in 0..DELIVERY_WAIT_SECS {
+        assert!(failed.defer(1, elapsed));
+        assert!(!failed.defer(2, elapsed));
+    }
+    assert!(!failed.defer(1, DELIVERY_WAIT_SECS));
+    let recovered = DeliveryCheck::record(1, &Ok::<_, ()>(()));
+    assert_eq!(recovered, DeliveryCheck::Checked(1));
+    assert!(recovered.defer(1, 0));
+    assert!(!recovered.defer(2, 0));
+    assert!(!recovered.defer(1, DELIVERY_WAIT_SECS));
 }

@@ -125,6 +125,29 @@ const _: () = {
     assert!(REMOTE_WAKE_SECS <= RETRY_SECS_MAX);
 };
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DeliveryCheck {
+    Checked(u64),
+    Failed(u64),
+}
+
+impl DeliveryCheck {
+    pub fn record<T, E>(id: u64, result: &Result<T, E>) -> Self {
+        assert!(id > 0);
+        match result {
+            Ok(_) => Self::Checked(id),
+            Err(_) => Self::Failed(id),
+        }
+    }
+
+    pub fn defer(self, id: u64, elapsed_secs: u64) -> bool {
+        let (Self::Checked(previous) | Self::Failed(previous)) = self;
+        assert!(previous > 0);
+        assert!(id > 0);
+        previous == id && elapsed_secs < DELIVERY_WAIT_SECS
+    }
+}
+
 pub fn delay(seconds: u64, delivery: bool, immediate: bool) -> u64 {
     match (delivery, immediate) {
         (false, _) => seconds,
