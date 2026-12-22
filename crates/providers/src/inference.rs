@@ -731,7 +731,17 @@ fn read_page(
     read: &mut std::collections::BTreeSet<(usize, usize)>,
 ) -> Result<Value, &'static str> {
     let number = |n: &Value| n.as_u64().and_then(|v| usize::try_from(v).ok());
-    let slot = number(&request["read"]).ok_or("invalid context slot")?;
+    let slot = if let Some(s) = number(&request["read"]) {
+        s
+    } else if let Some(p) = request["read"].as_str() {
+        let clean = p.trim().trim_start_matches("./");
+        plan.context
+            .iter()
+            .position(|entry| entry == clean)
+            .ok_or("invalid context slot")?
+    } else {
+        return Err("invalid context slot");
+    };
     let path = plan.context.get(slot).ok_or("invalid context slot")?;
     let offset = match request.get("offset") {
         None => 0,
