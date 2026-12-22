@@ -172,6 +172,7 @@ pub(super) fn poll_delivery(
             Ok(answer) => report(answer, json),
             Err(error) => {
                 access.invalidate();
+                eprintln!("Could not deliver run {}: {error:#}", job.id);
                 let reason = if format!("{error:#}").contains("GitHub") {
                     "github_attention"
                 } else {
