@@ -23,7 +23,7 @@ pub struct LockedPackage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OsvVulnInput {
+pub struct AdvisoryInput {
     pub id: String,
     pub aliases: Vec<String>,
     pub summary: String,
@@ -64,7 +64,7 @@ fn clip(text: &str, max: usize) -> String {
     clipped
 }
 
-pub fn classify_osv(pkg: &LockedPackage, entry: &OsvVulnInput) -> Option<AdvisoryRecord> {
+pub fn classify(pkg: &LockedPackage, entry: &AdvisoryInput) -> Option<AdvisoryRecord> {
     if entry.withdrawn {
         return None;
     }

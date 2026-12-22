@@ -1,5 +1,5 @@
-use super::{Exchange, Model, SUMMARY_CHARS_MAX, clean_summary};
-use crate::pricing::{discipline, panel};
+use super::{Exchange, ModelProvider, SUMMARY_CHARS_MAX, clean_summary};
+use crate::catalog::{panel, resolve};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ struct Vote {
 }
 
 pub(super) fn evaluate(
-    model: &mut impl Model,
+    model: &mut impl ModelProvider,
     step: &Step,
     task: Exchange<'_>,
     stage: &Value,
@@ -74,7 +74,7 @@ pub(super) fn evaluate(
 }
 
 fn vote(
-    model: &mut impl Model,
+    model: &mut impl ModelProvider,
     task: Exchange<'_>,
     voter: &str,
     stage: &Value,
@@ -84,7 +84,11 @@ fn vote(
     assert!(!voter.is_empty());
     assert!(local.calls.is_empty());
     let mut payload = stage.clone();
-    payload["model_discipline"] = json!(discipline(voter));
+    payload["model_discipline"] = json!(
+        resolve(voter)
+            .expect("registered panel member")
+            .discipline()
+    );
     let outcome = Exchange { id: voter, ..task }.run(model, &payload, local);
     assert!(
         local

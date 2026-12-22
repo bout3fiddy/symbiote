@@ -216,33 +216,35 @@ struct MultiRed {
 }
 
 impl Model for MultiRed {
-    fn complete(&mut self, request: Value) -> Result<Value> {
-        let payload: Value = serde_json::from_str(
-            request["messages"][1]["content"]
-                .as_str()
-                .context("missing payload")?,
-        )?;
-        let target = payload["path"].as_str().unwrap_or("");
-        let answer = match self.step {
-            0 => {
-                assert!(target == "third.ts", "expected third.ts hunt, got {target}");
-                json!({"finding":{"title":"third clamp","probe":self.third_probe}})
-            }
-            1 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 14 | 15 => {
-                json!({"approve":true,"reason":"supported"})
-            }
-            3 => json!({"before":"Math.max","after":"Math.min"}),
-            8 | 13 => {
-                assert!(
-                    target == "range.ts" || target == "other.ts",
-                    "unexpected red repair target {target}"
-                );
-                json!({"before":"Math.max","after":"Math.min"})
-            }
-            _ => bail!("unexpected multi-red step {}", self.step),
-        };
-        self.step += 1;
-        Ok(response(answer))
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let payload: Value = serde_json::from_str(
+                request["messages"][1]["content"]
+                    .as_str()
+                    .context("missing payload")?,
+            )?;
+            let target = payload["path"].as_str().unwrap_or("");
+            let answer = match self.step {
+                0 => {
+                    assert!(target == "third.ts", "expected third.ts hunt, got {target}");
+                    json!({"finding":{"title":"third clamp","probe":self.third_probe}})
+                }
+                1 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 14 | 15 => {
+                    json!({"approve":true,"reason":"supported"})
+                }
+                3 => json!({"before":"Math.max","after":"Math.min"}),
+                8 | 13 => {
+                    assert!(
+                        target == "range.ts" || target == "other.ts",
+                        "unexpected red repair target {target}"
+                    );
+                    json!({"before":"Math.max","after":"Math.min"})
+                }
+                _ => bail!("unexpected multi-red step {}", self.step),
+            };
+            self.step += 1;
+            Ok(response(answer))
+        })
     }
 }
 

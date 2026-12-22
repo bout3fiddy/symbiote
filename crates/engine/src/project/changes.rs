@@ -88,7 +88,6 @@ impl Changes {
         runtime: Runtime,
         removed: &mut Vec<String>,
     ) {
-        let config = &inventory.config;
         let guidance = &inventory.guidance;
         if let Ok(diff) = repo.git(&[
             "diff-tree",
@@ -120,9 +119,7 @@ impl Changes {
                     .unwrap_or(0);
                 if let Some(p) = parts.next()
                     && deleted > 0
-                    && (config.is_test(runtime, p)
-                        || guidance.is_hardening(p)
-                        || p.ends_with(".tla"))
+                    && (runtime.is_test(p) || guidance.is_hardening(p) || p.ends_with(".tla"))
                     && !removed.iter().any(|r| r == p)
                     && removed.len() < crate::state::REMOVED_CHECKS_MAX
                 {

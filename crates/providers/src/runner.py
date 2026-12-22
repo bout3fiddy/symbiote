@@ -37,7 +37,6 @@ DOWNLOAD_BYTES_MAX = 128 * 1024 * 1024
 EXECUTABLE_BYTES_MAX = 256 * 1024 * 1024
 PATCHED_SOURCE_BYTES_MAX = 1024 * 1024
 DOWNLOAD_TIMEOUT_SECS = 60
-NEIGHBORS_MAX = 6
 MUTANTS_MAX = 3
 OUTPUT_BYTES_MAX = 12 * 1024
 DIAGNOSTIC_BYTES_MAX = 16 * 1024
@@ -293,8 +292,7 @@ def group(phase, commands, timeout):
                 if code != 0:
                     if (
                         phase == "check"
-                        and RECIPE["runtime"] == "bun"
-                        and args in (["bun", "test"], ["bun", "run", "test"])
+                        and index in config.get("named_failure_checks", [])
                         and code == 1
                         and (failure := bun_case(log, code))
                     ):
@@ -426,43 +424,22 @@ def bun_summary(output):
 
 def replay_existing(case):
     runtime = RECIPE["runtime"]
-    path, title = case[0], case[1]
-    if runtime == "bun":
-        with tempfile.TemporaryFile() as log:
-            code = subprocess.run(
-                ["bun", "test", "./" + path],
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                timeout=PROBE_SECS,
-            ).returncode
-            result = bun_case(log, code, case)
-            if result == "passed":
-                return {"code": 0, "output": "passed"}
-            if isinstance(result, list):
-                return {"code": 1, "output": result[2]}
-            return {"code": 2, "output": ""}
-    if runtime == "node":
-        args = ["node", "--test", "--test-reporter=tap", "./" + path]
-    elif runtime == "python":
-        args = ["python3", "-m", "pytest", "-q", "./" + path, "-k", title]
-    elif runtime == "go":
-        pkg = "./" + path.rsplit("/", 1)[0] if "/" in path else "."
-        args = ["go", "test", "-count=1", "-v", "-run", "^" + re.escape(title) + "$", pkg]
-    elif runtime == "rust":
-        args = ["cargo", "test", "--quiet", title, "--", "--exact"]
-    elif runtime == "zig":
-        args = ["zig", "test", "./" + path, "--test-filter", title]
-    else:
-        return {"code": 2, "output": ""}
+    title = case["title"]
     with tempfile.TemporaryFile() as log:
         code = subprocess.run(
-            args,
+            case["command"],
             stdout=log,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
             timeout=PROBE_SECS,
         ).returncode
+        if runtime == "bun":
+            result = bun_case(log, code, [case["path"], title])
+            if result == "passed":
+                return {"code": 0, "output": "passed"}
+            if isinstance(result, list):
+                return {"code": 1, "output": result[2]}
+            return {"code": 2, "output": ""}
         log.seek(0)
         text = log.read(OUTPUT_BYTES_MAX).decode("utf-8", "replace")
     return existing_verdict(runtime, title, code, text)
@@ -522,6 +499,18 @@ def replay(existing=False):
         return {"code": run.returncode, "output": data.decode("utf-8", "replace")}
 
 
+def probe_source(text):
+    if RECIPE["runtime"] == "python":
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            tree = None
+        if not tree or not tree.body or not isinstance(tree.body[-1], ast.Assert):
+            return None
+        text += '\nprint("SYMBIOTE_PASS")\n'
+    return text
+
+
 def probe_runs(text, count, guard=None):
     if guard is None and config.get("existing"):
         probes = []
@@ -531,14 +520,9 @@ def probe_runs(text, count, guard=None):
             unchanged()
         return probes
     path = Path(RECIPE["probe_path"])
-    if RECIPE["runtime"] == "python":
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            tree = None
-        if not tree or not tree.body or not isinstance(tree.body[-1], ast.Assert):
-            return [{"code": 2, "output": ""}] * count
-        text += '\nprint("SYMBIOTE_PASS")\n'
+    text = probe_source(text)
+    if text is None:
+        return [{"code": 2, "output": ""}] * count
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as file:
         file.write(text)
@@ -554,9 +538,8 @@ def probe_runs(text, count, guard=None):
     return probes
 
 
-def seeds(first, count, cmd_template=None, mutant=False):
+def seeds(first, count, template, mutant=False):
     import re
-    template = cmd_template or ["bun", "run", "simulate", "{start}", "{count}"]
 
     def trial(start, size, steps):
         args = [
@@ -611,8 +594,9 @@ def run_mutant_probe(text):
     if config.get("existing"):
         return replay(True)
     path = Path(RECIPE["probe_path"])
-    if RECIPE["runtime"] == "python":
-        text = text + '\nprint("SYMBIOTE_PASS")\n'
+    text = probe_source(text)
+    if text is None:
+        return {"code": 2, "output": ""}
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as file:
         file.write(text)
@@ -620,26 +604,6 @@ def run_mutant_probe(text):
         return replay(False)
     finally:
         path.unlink(missing_ok=True)
-
-
-def run_neighbor(path):
-    runtime = RECIPE["runtime"]
-    if not path or not Path(path).is_file():
-        return True
-    if runtime == "bun":
-        args = ["bun", "test", "./" + path]
-    elif runtime == "node":
-        args = ["node", "--test", "./" + path]
-    elif runtime == "python":
-        args = ["python3", "-m", "pytest", "-q", "./" + path]
-    elif runtime == "go":
-        pkg = "./" + path.rsplit("/", 1)[0] if "/" in path else "."
-        args = ["go", "test", "-count=1", pkg]
-    elif runtime == "zig":
-        args = ["zig", "test", "./" + path]
-    else:
-        return True
-    return group("check", [args], PROBE_SECS)
 
 
 def run_mutations():
@@ -695,7 +659,7 @@ def main():
                 + json.dumps(
                     seeds(
                         *config["seeds"],
-                        config.get("seeds_command"),
+                        config["seeds_command"],
                         bool(config.get("seeds_mutant")),
                     )
                 )
@@ -721,18 +685,7 @@ def main():
             )
             probe_passed = all(p["code"] == 0 for p in probes)
         if quick:
-            fast_cmds = RECIPE["checks"][:1] if len(RECIPE["checks"]) > 1 else []
-            checks = ready and probe_passed and (
-                not fast_cmds or group("check", fast_cmds, PROBE_SECS)
-            )
-            if checks:
-                neighbors = config.get("neighbor_paths") or (
-                    [config["neighbor_path"]] if config.get("neighbor_path") else []
-                )
-                for npath in neighbors[:NEIGHBORS_MAX]:
-                    if not run_neighbor(npath):
-                        checks = False
-                        break
+            checks = ready and probe_passed and group("check", RECIPE["checks"], PROBE_SECS)
         elif run_suite and config["probe"] is not None and not probe_passed:
             checks = False
         else:

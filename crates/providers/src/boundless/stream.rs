@@ -1,16 +1,17 @@
-use super::{REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, TOOL_CALLS_MAX};
-use anyhow::{Result, bail, ensure};
+use crate::model::{
+    REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, TOOL_ARGS_BYTES_MAX, TOOL_CALLS_MAX,
+    TOOL_NAME_BYTES_MAX,
+};
+use anyhow::{Result, anyhow, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
-use symbiote_engine::BudgetStop;
+use symbiote_engine::{BudgetStop, StreamFailure};
 
 const SSE_BYTES_MAX: usize = 4 * 1024 * 1024;
 const SSE_LINE_MAX: usize = 256 * 1024;
 const REASONING_BYTES_MAX: usize = 256 * 1024;
-const TOOL_ARGS_BYTES_MAX: usize = 64 * 1024;
 
-const TOOL_NAME_BYTES_MAX: usize = 128;
 const _: () = {
     assert!(SSE_LINE_MAX < SSE_BYTES_MAX);
     assert!(REASONING_ECHO_BYTES_MAX <= REASONING_BYTES_MAX);
@@ -68,7 +69,7 @@ pub fn parse_sse(mut reader: impl BufRead, stop: fn() -> bool) -> Result<Value> 
         let chunk: Value =
             serde_json::from_str(data).map_err(|_| anyhow::anyhow!("malformed SSE chunk"))?;
         if chunk.get("error").is_some_and(|e| !e.is_null()) {
-            bail!("Boundless stream error");
+            return Err(anyhow!("Boundless stream error").context(StreamFailure));
         }
         if let Some(u) = chunk.get("usage").filter(|v| v.is_object()) {
             response.usage_val = u.clone();
@@ -79,10 +80,9 @@ pub fn parse_sse(mut reader: impl BufRead, stop: fn() -> bool) -> Result<Value> 
             break;
         }
     }
-    ensure!(
-        saw_done || response.finish_reason.is_some(),
-        "incomplete Boundless stream"
-    );
+    if !saw_done && response.finish_reason.is_none() {
+        return Err(anyhow!("incomplete Boundless stream").context(StreamFailure));
+    }
     assert!(total_bytes <= SSE_BYTES_MAX);
     Ok(response.build())
 }

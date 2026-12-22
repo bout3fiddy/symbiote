@@ -155,43 +155,45 @@ struct TriageModel {
 }
 
 impl Model for TriageModel {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let payload = merge_payload(&q)?;
-        let turn = self.turn;
-        self.turn += 1;
-        let answer = match turn {
-            0 => {
-                assert!(q["reasoning_effort"] == "low");
-                assert!(
-                    payload["companions"][0]["path"] == "other.ts",
-                    "companion rank or low first-turn effort missed"
-                );
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            let turn = self.turn;
+            self.turn += 1;
+            let answer = match turn {
+                0 => {
+                    assert!(q["reasoning_effort"] == "low");
+                    assert!(
+                        payload["companions"][0]["path"] == "other.ts",
+                        "companion rank or low first-turn effort missed"
+                    );
 
-                let probe = "import { test, expect } from 'bun:test'\n\
+                    let probe = "import { test, expect } from 'bun:test'\n\
 test('BAD_MOCK', () => expect(1).toBe(2))";
-                json!({"finding":{"title":"bad mock","probe":probe}})
-            }
-            1 => {
-                assert!(q["reasoning_effort"] == "high");
-                assert!(
-                    payload["correction"]["triage_veto"] == "mocks_target",
-                    "probe veto mend missing: {}",
-                    payload["correction"]
-                );
-                json!({"finding":{"title":"upper bound","probe":self.case.probe}})
-            }
-            2 | 3 | 6 | 7 => json!({"approve":true,"reason":"supported"}),
-            4 => json!({"before":self.case.before,"after":"Math.max.bind(null, 999)"}),
-            5 => {
-                assert!(
-                    payload["correction"]["triage_veto"] == "ux_or_cli_drift",
-                    "patch veto mend missing: {}",
-                    payload["correction"]
-                );
-                json!({"before":self.case.before,"after":self.case.after})
-            }
-            _ => bail!("unexpected triage turn {turn}"),
-        };
-        Ok(response(answer))
+                    json!({"finding":{"title":"bad mock","probe":probe}})
+                }
+                1 => {
+                    assert!(q["reasoning_effort"] == "high");
+                    assert!(
+                        payload["correction"]["triage_veto"] == "mocks_target",
+                        "probe veto mend missing: {}",
+                        payload["correction"]
+                    );
+                    json!({"finding":{"title":"upper bound","probe":self.case.probe}})
+                }
+                2 | 3 | 6 | 7 => json!({"approve":true,"reason":"supported"}),
+                4 => json!({"before":self.case.before,"after":"Math.max.bind(null, 999)"}),
+                5 => {
+                    assert!(
+                        payload["correction"]["triage_veto"] == "ux_or_cli_drift",
+                        "patch veto mend missing: {}",
+                        payload["correction"]
+                    );
+                    json!({"before":self.case.before,"after":self.case.after})
+                }
+                _ => bail!("unexpected triage turn {turn}"),
+            };
+            Ok(response(answer))
+        })
     }
 }

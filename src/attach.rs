@@ -1,12 +1,11 @@
 use super::{
-    Access, Attach, DAY_SECS, Event, Repo, STOP, budget, connect, day, describe, preview, report,
-    service,
+    Access, Attach, DAY_SECS, Event, Repo, STOP, connect, day, describe, preview, report, service,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use symbiote_engine::{Controller, Options, State};
-use symbiote_providers::{Boat, Boundless, Team, github};
+use symbiote_providers::{budget, factory, github};
 
 pub(super) fn run(mut args: Attach, json: bool) -> Result<()> {
     let connection = connect(
@@ -86,7 +85,7 @@ fn round(
         );
         return Ok(DAY_SECS - SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() % DAY_SECS);
     }
-    let pace = budget::Pace::acquire()?;
+    let pace = factory::pace()?;
     if pace.wait_ms > 0 {
         report(
             serde_json::json!({"event":"provider_budget","wait_ms":pace.wait_ms}),
@@ -155,10 +154,9 @@ fn dispatch(
     assert_eq!(pace.wait_ms, 0);
     let mut emit = |event| describe(event, json);
 
-    let mut team = Team {
-        model: Boundless::from_env(pace, || STOP.load(Ordering::Relaxed))?,
-        sandbox: Boat,
-    };
+    let mut team = factory::workers(pace, factory::Purpose::Round, || {
+        STOP.load(Ordering::Relaxed)
+    })?;
     let options = Options {
         github,
         auto_land: args.auto_land,

@@ -102,27 +102,29 @@ struct LengthWrapModel {
 }
 
 impl Model for LengthWrapModel {
-    fn complete(&mut self, request: Value) -> Result<Value> {
-        self.calls += 1;
-        let usage = json!({"input_tokens": 100, "output_tokens": 20});
-        if self.calls == 1 {
-            if request["reasoning_effort"] == "medium" {
-                self.saw_medium_first = true;
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            self.calls += 1;
+            let usage = json!({"input_tokens": 100, "output_tokens": 20});
+            if self.calls == 1 {
+                if request["reasoning_effort"] == "medium" {
+                    self.saw_medium_first = true;
+                }
+                return Ok(json!({
+                    "usage": usage,
+                    "choices": [{"finish_reason": "length", "message": {"content": ""}}]
+                }));
             }
-            return Ok(json!({
-                "usage": usage,
-                "choices": [{"finish_reason": "length", "message": {"content": ""}}]
-            }));
-        }
-        if request["reasoning_effort"] == "none"
-            && request["max_tokens"].as_u64().unwrap_or(0) >= 16_384
-        {
-            self.saw_none_recovery = true;
-        }
-        Ok(metered_response(
-            json!({"finding": null, "covered": "ok"}),
-            usage,
-        ))
+            if request["reasoning_effort"] == "none"
+                && request["max_tokens"].as_u64().unwrap_or(0) >= 16_384
+            {
+                self.saw_none_recovery = true;
+            }
+            Ok(metered_response(
+                json!({"finding": null, "covered": "ok"}),
+                usage,
+            ))
+        })
     }
 }
 
@@ -134,16 +136,18 @@ struct ParallelToolsModel {
 }
 
 impl Model for ParallelToolsModel {
-    fn complete(&mut self, request: Value) -> Result<Value> {
-        let usage = json!({"input_tokens": 100, "output_tokens": 25});
-        let turn = self.turn;
-        self.turn += 1;
-        match turn {
-            0 => self.start(request, usage),
-            1 => self.history(request, usage),
-            2 => self.wrap(request, usage),
-            _ => bail!("unexpected parallel tools turn {turn}"),
-        }
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let usage = json!({"input_tokens": 100, "output_tokens": 25});
+            let turn = self.turn;
+            self.turn += 1;
+            match turn {
+                0 => self.start(request, usage),
+                1 => self.history(request, usage),
+                2 => self.wrap(request, usage),
+                _ => bail!("unexpected parallel tools turn {turn}"),
+            }
+        })
     }
 }
 
@@ -252,24 +256,26 @@ struct ErgoToolsModel {
 }
 
 impl Model for ErgoToolsModel {
-    fn complete(&mut self, request: Value) -> Result<Value> {
-        assert!(request["model"] == "amazon/ergo");
-        assert!(request["tools"].as_array().is_some_and(|t| t.len() == 2));
-        assert!(
-            request.get("tool_choice").is_none(),
-            "amazon/ergo should receive native tools: {request}"
-        );
-        self.saw_tools = true;
-        Ok(metered_response(
-            json!({
-                "finding": null,
-                "covered": "ok"
-            }),
-            json!({
-                "input_tokens": 100,
-                "output_tokens": 20
-            }),
-        ))
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            assert!(request["model"] == "amazon/ergo");
+            assert!(request["tools"].as_array().is_some_and(|t| t.len() == 2));
+            assert!(
+                request.get("tool_choice").is_none(),
+                "amazon/ergo should receive native tools: {request}"
+            );
+            self.saw_tools = true;
+            Ok(metered_response(
+                json!({
+                    "finding": null,
+                    "covered": "ok"
+                }),
+                json!({
+                    "input_tokens": 100,
+                    "output_tokens": 20
+                }),
+            ))
+        })
     }
 }
 
@@ -278,23 +284,25 @@ struct DirectTieModel {
 }
 
 impl Model for DirectTieModel {
-    fn complete(&mut self, request: Value) -> Result<Value> {
-        assert!(request["model"] == "qwen/qwen4-35b-a3b");
-        assert!(request.get("tools").is_none());
-        assert!(
-            request.get("tool_choice").is_none(),
-            "tie model must stay in direct mode without tools: {request}"
-        );
-        self.saw_no_tools = true;
-        Ok(metered_response(
-            json!({
-                "finding": null,
-                "covered": "ok"
-            }),
-            json!({
-                "input_tokens": 100,
-                "output_tokens": 20
-            }),
-        ))
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            assert!(request["model"] == "qwen/qwen4-35b-a3b");
+            assert!(request.get("tools").is_none());
+            assert!(
+                request.get("tool_choice").is_none(),
+                "tie model must stay in direct mode without tools: {request}"
+            );
+            self.saw_no_tools = true;
+            Ok(metered_response(
+                json!({
+                    "finding": null,
+                    "covered": "ok"
+                }),
+                json!({
+                    "input_tokens": 100,
+                    "output_tokens": 20
+                }),
+            ))
+        })
     }
 }

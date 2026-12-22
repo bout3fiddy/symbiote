@@ -28,7 +28,7 @@ pub(super) fn replay() -> Result<()> {
     Ok(())
 }
 fn advisory_sweep() -> Result<()> {
-    use symbiote_providers::lockfiles::{
+    use symbiote_engine::lockfiles::{
         parse_bun_lock, parse_cargo_lock, parse_go_sum, parse_uv_lock,
     };
     let bun = parse_bun_lock(
@@ -60,15 +60,15 @@ fn advisory_sweep() -> Result<()> {
     assert!(uv[0].ecosystem == "PyPI");
     assert!(uv[0].name == "urllib3", "uv.lock parse mismatch: {uv:?}");
 
-    classify(&bun[0])
+    classification(&bun[0])
 }
 
-fn classify(pkg: &symbiote_core::advisory::LockedPackage) -> Result<()> {
+fn classification(pkg: &symbiote_core::advisory::LockedPackage) -> Result<()> {
     use symbiote_core::{
         Severity,
-        advisory::{OsvVulnInput, classify_osv, dedup_advisories},
+        advisory::{AdvisoryInput, classify, dedup_advisories},
     };
-    let base_entry = |id: &str| OsvVulnInput {
+    let base_entry = |id: &str| AdvisoryInput {
         id: id.into(),
         aliases: vec!["CVE-2026-0001".into()],
         summary: "bad input".into(),
@@ -80,24 +80,21 @@ fn classify(pkg: &symbiote_core::advisory::LockedPackage) -> Result<()> {
     };
     let mut withdrawn = base_entry("GHSA-1");
     withdrawn.withdrawn = true;
-    assert!(
-        classify_osv(pkg, &withdrawn).is_none(),
-        "withdrawn accepted"
-    );
+    assert!(classify(pkg, &withdrawn).is_none(), "withdrawn accepted");
     let mut unmaint = base_entry("GHSA-2");
     unmaint.informational = Some("unmaintained".into());
     assert!(
-        classify_osv(pkg, &unmaint).is_none(),
+        classify(pkg, &unmaint).is_none(),
         "unmaintained informational accepted"
     );
     let mut unsound = base_entry("GHSA-3");
     unsound.informational = Some("unsound".into());
-    let rec1 = classify_osv(pkg, &unsound).context("unsound rejected")?;
+    let rec1 = classify(pkg, &unsound).context("unsound rejected")?;
     assert!(
         rec1.severity == Severity::Medium,
         "moderate severity mismatch"
     );
-    let mal = classify_osv(pkg, &base_entry("MAL-2026-99")).context("MAL rejected")?;
+    let mal = classify(pkg, &base_entry("MAL-2026-99")).context("MAL rejected")?;
     assert!(
         mal.severity == Severity::Critical,
         "MAL severity not critical"

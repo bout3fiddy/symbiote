@@ -142,60 +142,62 @@ struct HandoffModel {
 }
 
 impl Model for HandoffModel {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let payload = merge_payload(&q)?;
-        let inst = payload["instructions"].as_str().unwrap_or("");
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            let inst = payload["instructions"].as_str().unwrap_or("");
 
-        self.observe_context(&payload);
-        if self.phase == 0 {
-            return Ok(response(
-                json!({"finding":null,"covered":"checked clamp negative paths"}),
-            ));
-        }
-        if self.phase == 1 {
-            if inst.contains("SKEPTICAL REFUTATION") {
+            self.observe_context(&payload);
+            if self.phase == 0 {
                 return Ok(response(
-                    json!({"approve":false,"reason":"duplicate","summary":"already tracked"}),
+                    json!({"finding":null,"covered":"checked clamp negative paths"}),
                 ));
             }
-            return Ok(response(
-                json!({"finding":{"title":"dup bug","probe":self.case.probe}}),
-            ));
-        }
-        if payload["guidance"]["covered_notes"]
-            .as_array()
-            .is_some_and(|a| a.iter().any(|v| v == "checked clamp negative paths"))
-        {
-            self.saw_covered_note = true;
-        }
-        if inst.contains("SKEPTICAL REFUTATION") {
-            return Ok(response(json!({
-                "approve": true,
-                "reason": "supported",
-                "summary": "range.ts line 1 uses Math.max instead of Math.min"
-            })));
-        }
-        if inst.contains("Fix ONLY the single proven") {
-            if payload["judge_reasons"].as_array().is_some_and(|a| {
-                a.iter().any(|v| {
-                    v.as_str()
-                        .is_some_and(|s| s.contains("Math.max instead of Math.min"))
-                })
-            }) {
-                self.saw_judge_reasons = true;
+            if self.phase == 1 {
+                if inst.contains("SKEPTICAL REFUTATION") {
+                    return Ok(response(
+                        json!({"approve":false,"reason":"duplicate","summary":"already tracked"}),
+                    ));
+                }
+                return Ok(response(
+                    json!({"finding":{"title":"dup bug","probe":self.case.probe}}),
+                ));
             }
-            return Ok(response(
-                json!({"before":self.case.before,"after":self.case.after}),
-            ));
-        }
-        if inst.contains("Audit the RAW PROPOSED") {
-            return Ok(response(
-                json!({"approve":true,"reason":"supported","summary":"ok"}),
-            ));
-        }
-        Ok(response(
-            json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
-        ))
+            if payload["guidance"]["covered_notes"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "checked clamp negative paths"))
+            {
+                self.saw_covered_note = true;
+            }
+            if inst.contains("SKEPTICAL REFUTATION") {
+                return Ok(response(json!({
+                    "approve": true,
+                    "reason": "supported",
+                    "summary": "range.ts line 1 uses Math.max instead of Math.min"
+                })));
+            }
+            if inst.contains("Fix ONLY the single proven") {
+                if payload["judge_reasons"].as_array().is_some_and(|a| {
+                    a.iter().any(|v| {
+                        v.as_str()
+                            .is_some_and(|s| s.contains("Math.max instead of Math.min"))
+                    })
+                }) {
+                    self.saw_judge_reasons = true;
+                }
+                return Ok(response(
+                    json!({"before":self.case.before,"after":self.case.after}),
+                ));
+            }
+            if inst.contains("Audit the RAW PROPOSED") {
+                return Ok(response(
+                    json!({"approve":true,"reason":"supported","summary":"ok"}),
+                ));
+            }
+            Ok(response(
+                json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
+            ))
+        })
     }
 }
 

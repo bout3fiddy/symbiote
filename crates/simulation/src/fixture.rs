@@ -6,12 +6,13 @@ use std::path::Path;
 use std::process::Command;
 use symbiote_core::{Action, Outcome, Reply, Step};
 use symbiote_engine::{Controller, Event, Options, Plan, RUNNER, Repo, Snapshot, Workers, process};
-use symbiote_providers::{Model, Sandbox, Team, Triage, TriagedTeam};
+use symbiote_providers::{Model, Request, Response, Sandbox, Team, Triage, TriagedTeam};
 use tempfile::tempdir;
 
 use crate::samples::{Sample, sample};
 use symbiote_engine::{Access, Runtime, connect};
 
+mod advisory;
 mod bandit;
 mod checks;
 mod diagnostic;
@@ -21,6 +22,7 @@ mod handoff;
 mod hardening;
 mod learning;
 mod memory;
+mod model;
 mod panel;
 mod pipeline;
 mod rebase;
@@ -98,7 +100,7 @@ fn empty_repo(root: &Path) -> Result<Repo> {
     Ok(repo)
 }
 
-fn init(root: &Path, case: Sample) -> Result<Repo> {
+pub(super) fn init(root: &Path, case: Sample) -> Result<Repo> {
     let repo = empty_repo(root)?;
     fs::create_dir_all(root.join(case.path).parent().context("source")?)?;
     fs::write(root.join(case.manifest), case.metadata)?;
@@ -123,6 +125,9 @@ pub struct Replay {
 }
 
 pub fn replay(runtime: Runtime) -> Result<Replay> {
+    crate::verification::replay().context("runtime profiles")?;
+    crate::pace::replay_capacity().context("capacity ledger")?;
+    advisory::replay().context("advisory cache fixture")?;
     recovery::recovery()?;
     recovery::queue_replay().context("concurrent fixture")?;
     if runtime == Runtime::Bun {
@@ -155,6 +160,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     check_runtime(runtime)?;
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    crate::pace::substitute_sandbox(&repo, case)?;
     let actions = first_run::propose_dirty(&repo, case)?;
     let github = crate::delivery::replay(&repo, 2)?;
     first_run::check_handoff(case)?;

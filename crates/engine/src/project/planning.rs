@@ -204,7 +204,7 @@ impl Planning<'_> {
             removed_checks: self.changes.removed_checks,
             change_diff,
             area_focus: guidance.area_focus(primary),
-            retain_regression: guidance.retain_regression && runtime != Runtime::Custom,
+            retain_regression: guidance.retain_regression && runtime.supports_regression(),
             editable,
             hardening,
             mutation_verify: guidance.mutation_verify.clone(),
@@ -230,10 +230,7 @@ impl Planning<'_> {
 
     fn hardening(&self, editable: &BTreeMap<String, String>) -> BTreeMap<String, String> {
         let Inventory {
-            files,
-            guidance,
-            config,
-            ..
+            files, guidance, ..
         } = self.inventory;
         let runtime = self.request.runtime;
         files
@@ -244,7 +241,7 @@ impl Planning<'_> {
                     && !editable.contains_key(&f.path)
                     && (guidance.is_hardening(&f.path)
                         || (!guidance.hardening_paths.is_empty()
-                            && config.is_test(runtime, &f.path)
+                            && runtime.is_test(&f.path)
                             && guidance.readable(&f.path)))
             })
             .map(|f| (f.path.clone(), f.mode.clone()))

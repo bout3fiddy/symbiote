@@ -211,43 +211,47 @@ struct ParallelPanelModel {
 }
 
 impl Model for ParallelPanelModel {
-    fn complete(&mut self, request: Value) -> Result<Value> {
-        let model = request["model"].as_str().unwrap_or("");
-        match (self.faults, model) {
-            (Faults::FirstUnknown, "amazon/ergo") | (Faults::BudgetThenUnknown, "glm-5.3") => {
-                return Err(BudgetStop::unknown());
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let model = request["model"].as_str().unwrap_or("");
+            match (self.faults, model) {
+                (Faults::FirstUnknown, "amazon/ergo") | (Faults::BudgetThenUnknown, "glm-5.3") => {
+                    return Err(BudgetStop::unknown());
+                }
+                (Faults::BudgetThenUnknown, "amazon/ergo") => {
+                    return Err(BudgetStop("inference limit").into());
+                }
+                _ => {}
             }
-            (Faults::BudgetThenUnknown, "amazon/ergo") => {
-                return Err(BudgetStop("inference limit").into());
+            let stage_txt = request["messages"][2]["content"].as_str().unwrap_or("");
+            let stage_val: Value = serde_json::from_str(stage_txt).unwrap_or(Value::Null);
+            let instr = stage_val["instructions"].as_str().unwrap_or("");
+            let usage = json!({"input_tokens": 100, "output_tokens": 20});
+            if instr.contains("before") && instr.contains("after") {
+                if model == "glm-5.3" {
+                    self.repair_model
+                        .store(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                return Ok(metered_response(
+                    json!({"before": "b(n) + c(n)", "after": "b(n) + c(n)"}),
+                    usage,
+                ));
             }
-            _ => {}
-        }
-        let stage_txt = request["messages"][2]["content"].as_str().unwrap_or("");
-        let stage_val: Value = serde_json::from_str(stage_txt).unwrap_or(Value::Null);
-        let instr = stage_val["instructions"].as_str().unwrap_or("");
-        let usage = json!({"input_tokens": 100, "output_tokens": 20});
-        if instr.contains("before") && instr.contains("after") {
-            if model == "glm-5.3" {
-                self.repair_model
-                    .store(1, std::sync::atomic::Ordering::SeqCst);
-            }
-            return Ok(metered_response(
-                json!({"before": "b(n) + c(n)", "after": "b(n) + c(n)"}),
-                usage,
-            ));
-        }
-        let reply = if model == "amazon/ergo" {
-            json!({"approve": true, "reason": "supported", "summary": "verified race"})
-        } else if model == "glm-5.3" {
-            json!({"approve": false, "reason": "ambiguous", "summary": "unclear"})
-        } else {
-            assert!(
-                stage_val.get("dispute").is_some(),
-                "tie-breaker missing dispute after parallel split"
-            );
-            json!({"approve": true, "reason": "supported", "summary": "confirmed after dispute"})
-        };
-        Ok(metered_response(reply, usage))
+            let reply = if model == "amazon/ergo" {
+                json!({"approve": true, "reason": "supported", "summary": "verified race"})
+            } else if model == "glm-5.3" {
+                json!({"approve": false, "reason": "ambiguous", "summary": "unclear"})
+            } else {
+                assert!(
+                    stage_val.get("dispute").is_some(),
+                    "tie-breaker missing dispute after parallel split"
+                );
+                json!({
+                    "approve": true, "reason": "supported", "summary": "confirmed after dispute"
+                })
+            };
+            Ok(metered_response(reply, usage))
+        })
     }
 
     fn run_parallel<T: Send>(

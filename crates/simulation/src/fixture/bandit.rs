@@ -75,50 +75,52 @@ struct RolloverModel {
 }
 
 impl Model for RolloverModel {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let turn = self.turn;
-        self.turn += 1;
-        let probe = "import { test, expect } from 'bun:test'\n\
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let turn = self.turn;
+            self.turn += 1;
+            let probe = "import { test, expect } from 'bun:test'\n\
             import { clampToMaximum } from './range'\n\
             test('r', () => expect(clampToMaximum(12, 9)).toBe(9))";
-        if self.phase == 0 {
-            if turn == 1 {
-                bail!("Boundless HTTP 502");
+            if self.phase == 0 {
+                if turn == 1 {
+                    bail!("Boundless HTTP 502");
+                }
+                let (answer, cost) = match turn {
+                    0 => (
+                        json!({"finding":{"title":"upper bound","probe":probe}}),
+                        0.05,
+                    ),
+                    2 => {
+                        assert!(
+                            q["model"] == "moonshotai/kimi-k3.1-pro",
+                            "judge did not roll over past 502 voter"
+                        );
+                        self.rolled_over = true;
+                        (json!({"approve":true,"reason":"supported"}), 1.5)
+                    }
+                    3 => (json!({"approve":true,"reason":"supported"}), 1.5),
+                    4 => (json!({"before":"Math.max","after":"Math.min"}), 5.0),
+                    5 | 6 => (json!({"approve":true,"reason":"supported"}), 1.5),
+                    _ => bail!("unexpected phase 0 turn {turn}"),
+                };
+                return Ok(json!({
+                    "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":cost},
+                    "choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]
+                }));
             }
-            let (answer, cost) = match turn {
-                0 => (
-                    json!({"finding":{"title":"upper bound","probe":probe}}),
-                    0.05,
-                ),
-                2 => {
-                    assert!(
-                        q["model"] == "moonshotai/kimi-k3.1-pro",
-                        "judge did not roll over past 502 voter"
-                    );
-                    self.rolled_over = true;
-                    (json!({"approve":true,"reason":"supported"}), 1.5)
-                }
-                3 => (json!({"approve":true,"reason":"supported"}), 1.5),
-                4 => (json!({"before":"Math.max","after":"Math.min"}), 5.0),
-                5 | 6 => (json!({"approve":true,"reason":"supported"}), 1.5),
-                _ => bail!("unexpected phase 0 turn {turn}"),
-            };
-            return Ok(json!({
-                "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":cost},
-                "choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]
-            }));
-        }
-        Ok(json!({
-            "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":0.05},
-            "choices": [{
-                "finish_reason": "stop",
-                "message":{
-                    "content": json!({
-                        "finding": null
-                    }).to_string()
-                }
-            }]
-        }))
+            Ok(json!({
+                "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":0.05},
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message":{
+                        "content": json!({
+                            "finding": null
+                        }).to_string()
+                    }
+                }]
+            }))
+        })
     }
 }
 
@@ -191,50 +193,52 @@ struct MendTurnsModel {
 }
 
 impl Model for MendTurnsModel {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let payload = merge_payload(&q)?;
-        let msgs = q["messages"].as_array().context("missing messages")?;
-        let inst = payload["instructions"].as_str().unwrap_or("");
-        if inst.contains("did not produce a deterministic assertion failure") {
-            self.saw_mend = true;
-            assert!(
-                payload["correction"]["prior"]["repair_probe"].is_object(),
-                "missing repair_probe in mend turn"
-            );
-            return Ok(response(
-                json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
-            ));
-        }
-        if inst.contains("SKEPTICAL REFUTATION") {
-            return self.judge(msgs);
-        }
-        if inst.contains("Fix ONLY the single proven") {
-            if payload["correction"]["patch_error"]
-                .as_str()
-                .is_some_and(|s| s.contains("before substring not found"))
-            {
-                self.saw_patch_error = true;
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            let msgs = q["messages"].as_array().context("missing messages")?;
+            let inst = payload["instructions"].as_str().unwrap_or("");
+            if inst.contains("did not produce a deterministic assertion failure") {
+                self.saw_mend = true;
+                assert!(
+                    payload["correction"]["prior"]["repair_probe"].is_object(),
+                    "missing repair_probe in mend turn"
+                );
                 return Ok(response(
-                    json!({"before":self.case.before,"after":self.case.after}),
+                    json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
                 ));
             }
-            return Ok(response(
-                json!({"before":"NONEXISTENT_TOKEN","after":"Math.min"}),
-            ));
-        }
-        if inst.contains("Audit the RAW PROPOSED") {
-            return Ok(response(
-                json!({"approve":true,"reason":"supported","summary":"clean fix"}),
-            ));
-        }
-        self.stage_calls += 1;
-        let passing_probe = "import { test, expect } from 'bun:test'\n\
+            if inst.contains("SKEPTICAL REFUTATION") {
+                return self.judge(msgs);
+            }
+            if inst.contains("Fix ONLY the single proven") {
+                if payload["correction"]["patch_error"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("before substring not found"))
+                {
+                    self.saw_patch_error = true;
+                    return Ok(response(
+                        json!({"before":self.case.before,"after":self.case.after}),
+                    ));
+                }
+                return Ok(response(
+                    json!({"before":"NONEXISTENT_TOKEN","after":"Math.min"}),
+                ));
+            }
+            if inst.contains("Audit the RAW PROPOSED") {
+                return Ok(response(
+                    json!({"approve":true,"reason":"supported","summary":"clean fix"}),
+                ));
+            }
+            self.stage_calls += 1;
+            let passing_probe = "import { test, expect } from 'bun:test'\n\
             import { clampToMaximum } from './range'\n\
             test('passes unmodified', () => expect(clampToMaximum(5, \
             5)).toBe(5))";
-        Ok(response(
-            json!({"finding":{"title":"upper bound","probe":passing_probe}}),
-        ))
+            Ok(response(
+                json!({"finding":{"title":"upper bound","probe":passing_probe}}),
+            ))
+        })
     }
 }
 

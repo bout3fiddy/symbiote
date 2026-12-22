@@ -1,7 +1,10 @@
+mod capacity;
+
+pub(crate) use capacity::{replay as replay_capacity, substitute_sandbox};
+
 use anyhow::Result;
-use symbiote_core::pace::{
-    Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY, parse_ratelimit, refusal,
-};
+use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY};
+use symbiote_providers::boundless::{parse_ratelimit, refusal};
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9

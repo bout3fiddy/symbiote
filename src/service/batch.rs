@@ -60,9 +60,9 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
             watch.delay(DAY_SECS - now % DAY_SECS, active),
         ));
     }
-    let pace = budget::Pace::acquire()?;
+    let pace = factory::pace()?;
     if !args.once && (pace.wait_ms == 0 || pace.resting()) {
-        match symbiote_providers::seeds::slice(repo, &pace, &mut Boat) {
+        match symbiote_providers::seeds::slice(repo, &pace, &mut factory::sandbox()) {
             Ok(true) => {
                 pace.finish()?;
                 return Ok(("simulation", 0));
@@ -325,10 +325,7 @@ impl Pool<'_> {
         if stopped() {
             return Ok(None);
         }
-        let mut team = Team {
-            model: Boundless::from_env(self.pace, stopped)?,
-            sandbox: Boat,
-        };
+        let mut team = factory::workers(self.pace, factory::Purpose::Round, stopped)?;
         let mut controller = Controller {
             repo: self.repo,
             options: Options {

@@ -1,25 +1,24 @@
 mod context;
 mod exchange;
 mod panel;
-mod stream;
 mod tools;
-mod transport;
 
 use crate::{
-    pricing::{FIXER, HUNTER, SECOND, discipline, reasoning_effort, usage},
+    catalog::{FIXER, HUNTER, SECOND, resolve},
+    model::{
+        Finish, Message, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request,
+        Response, Tools,
+    },
     triage::Triage,
 };
 use anyhow::{Context, Result, bail, ensure};
 use exchange::Exchange;
 use serde::Deserialize;
 use serde_json::{Value, json};
-pub use stream::parse_sse;
 use symbiote_core::triage::veto_probe;
 use symbiote_core::{Claim, Edit, Reply, Step};
-use symbiote_engine::{BudgetStop, Choice, Meter, PROBE_BYTES_MAX, Plan, Runtime, Snapshot};
-pub use transport::{Boundless, check_key};
+use symbiote_engine::{Choice, Meter, PROBE_BYTES_MAX, Plan, Runtime, Snapshot};
 
-const REPLY_BYTES_MAX: u64 = 512 * 1024;
 const HUNT_TURNS_MAX: usize = 60;
 const MEND_TURNS_MAX: usize = 15;
 const JUDGE_TURNS_MAX: usize = 18;
@@ -28,12 +27,10 @@ const REVIEW_TURNS_MAX: usize = 18;
 const TITLE_BYTES_MAX: usize = 160;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
-const MAX_TOKENS_HUNT_REPAIR: u32 = 24_576;
+const MAX_TOKENS_HUNT_REPAIR: u32 = crate::catalog::TOKENS_MAX;
 const MAX_TOKENS_MEND: u32 = 16_384;
 const MAX_TOKENS_PANEL: u32 = 12_288;
 const MAX_TOKENS_DISCOVER: u32 = 1024;
-const REASONING_ECHO_BYTES_MAX: usize = 64 * 1024;
-const TOOL_CALLS_MAX: usize = 16;
 const DRAFT_PROJECTION_CHARS_MAX: usize = 4096;
 const JSON_OBJECT_TRIES_MAX: usize = 64;
 const JSON_TEXT_BYTES_MAX: usize = 2 * REPLY_BYTES_MAX as usize;
@@ -46,41 +43,11 @@ const _: () = {
     assert!(JUDGE_TURNS_MAX <= HUNT_TURNS_MAX);
     assert!(REVIEW_TURNS_MAX <= HUNT_TURNS_MAX);
     assert!(REPAIR_TURNS_MAX <= HUNT_TURNS_MAX);
-    assert!(REASONING_ECHO_BYTES_MAX < REPLY_BYTES_MAX as usize);
     assert!(DRAFT_PROJECTION_CHARS_MAX * 4 <= REASONING_ECHO_BYTES_MAX);
 };
 
-pub trait Model {
-    fn complete(&mut self, request: Value) -> Result<Value>;
-    fn complete_follow_up(&mut self, request: Value) -> Result<Value> {
-        self.complete(request)
-    }
-
-    fn take_reconciled_usd(&mut self) -> Option<f64> {
-        None
-    }
-
-    fn run_parallel<T: Send>(
-        &mut self,
-        first: impl FnOnce(&mut Self) -> Result<T> + Send,
-        second: impl FnOnce(&mut Self) -> Result<T> + Send,
-    ) -> (Result<T>, Option<Result<T>>)
-    where
-        Self: Sized,
-    {
-        let r1 = first(self);
-        if r1
-            .as_ref()
-            .is_err_and(|e| e.downcast_ref::<BudgetStop>().is_some())
-        {
-            return (r1, None);
-        }
-        (r1, Some(second(self)))
-    }
-}
-
 pub fn ask_with_triage(
-    model: &mut impl Model,
+    model: &mut impl ModelProvider,
     triage: &mut impl Triage,
     step: &Step,
     plan: &Plan,
@@ -125,8 +92,9 @@ pub fn ask_with_triage(
         meter.model = Some(id.into());
         id.to_owned()
     };
+    let profile = resolve(&model_id).context("unregistered model")?;
     if let Some(obj) = message.as_object_mut() {
-        obj.insert("model_discipline".into(), json!(discipline(&model_id)));
+        obj.insert("model_discipline".into(), json!(profile.discipline()));
     }
 
     let task = Exchange {
@@ -145,7 +113,7 @@ pub fn ask_with_triage(
 }
 
 fn hunt(
-    model: &mut impl Model,
+    model: &mut impl ModelProvider,
     triage: &mut impl Triage,
     task: Exchange<'_>,
     stage: &Value,
@@ -301,7 +269,7 @@ fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
     ensure!(
         claim.probe.len() <= PROBE_BYTES_MAX
             && !claim.probe.trim().is_empty()
-            && matches_format(runtime, &claim.probe)
+            && runtime.matches_probe(&claim.probe)
             && !claim.probe.contains('\0'),
         "invalid probe"
     );
@@ -430,13 +398,38 @@ pub fn extract_json(raw: &str) -> Option<Value> {
     None
 }
 
-fn content(value: &Value) -> Result<Value> {
-    let choice = &value["choices"][0];
-    ensure!(choice["finish_reason"] == "stop", "incomplete inference");
-    let text = choice["message"]["content"]
-        .as_str()
-        .context("missing model output")?;
+fn content(text: &str, finish: &Finish) -> Result<Value> {
+    ensure!(finish == &Finish::Stop, "incomplete inference");
     extract_json(text).context("expected JSON from model")
+}
+
+fn complete(
+    model: &mut impl ModelProvider,
+    request: Request<'_>,
+    meter: &mut Meter,
+) -> Result<Response> {
+    assert_eq!(meter.model.as_deref(), Some(request.profile.id));
+    assert!(request.profile.allows(request.effort));
+    assert!((1..=request.profile.tokens_max).contains(&request.max_tokens));
+    let answer = model.complete(request);
+    let usage = match &answer {
+        Ok(value) => Some(value.usage),
+        Err(_) => model.take_failure_usage(),
+    };
+    if let Some(usage) = usage {
+        usage
+            .apply(meter)
+            .inspect_err(|_| meter.reason = Some("provider_failure".into()))?;
+    }
+    let reply = answer.and_then(|value| {
+        value.validate()?;
+        meter.finish_reason = value.finish.label().map(str::to_owned);
+        Ok(value)
+    });
+    if reply.is_err() {
+        meter.reason = Some("provider_failure".into());
+    }
+    reply
 }
 
 #[derive(Deserialize)]
@@ -445,29 +438,28 @@ struct Selection {
     runtime: Runtime,
 }
 
-pub fn choose(model: &mut impl Model, options: &[Choice], meter: &mut Meter) -> Result<Runtime> {
+pub fn choose(
+    model: &mut impl ModelProvider,
+    options: &[Choice],
+    meter: &mut Meter,
+) -> Result<Runtime> {
     ensure!(!options.is_empty(), "no runtime choices");
     meter.model = Some(HUNTER.into());
-    let reply = model.complete_follow_up(json!({
-        "model": HUNTER,
-        "stream": false,
-        "reasoning_effort": reasoning_effort(HUNTER, true),
-        "max_tokens": MAX_TOKENS_DISCOVER,
-        "messages": [
-            {"role": "system", "content": include_str!("../prompts/discover.txt")},
-            {"role": "user", "content": serde_json::to_string(options)?}
-        ]
-    }));
-    if let Ok(value) = &reply {
-        usage(HUNTER, value, meter);
-    } else {
-        meter.reason = Some("provider_failure".into());
-    }
-    if let Some(cost) = model.take_reconciled_usd() {
-        meter.reported_usd = Some(cost);
-    }
-    let reply = reply?;
-    let parsed: Selection = serde_json::from_value(content(&reply)?)
+    let profile = resolve(HUNTER).expect("registered discovery model");
+    let messages = [
+        Message::System(include_str!("../prompts/discover.txt").into()),
+        Message::User(serde_json::to_string(options)?),
+    ];
+    let request = Request {
+        profile,
+        effort: profile.effort(true, false),
+        max_tokens: MAX_TOKENS_DISCOVER,
+        messages: &messages,
+        tools: Tools::Unavailable,
+        follow_up: true,
+    };
+    let reply = complete(model, request, meter)?;
+    let parsed: Selection = serde_json::from_value(content(&reply.text, &reply.finish)?)
         .map_err(|_| anyhow::anyhow!("invalid runtime reply"))?;
     ensure!(
         options.iter().any(|o| o.runtime == parsed.runtime),
@@ -483,7 +475,7 @@ struct ReachVerdict {
 }
 
 pub fn check_reachability(
-    model: &mut impl Model,
+    model: &mut impl ModelProvider,
     advisory: &symbiote_core::advisory::AdvisoryRecord,
     plan: &Plan,
     snapshot: &Snapshot,
@@ -508,7 +500,7 @@ pub fn check_reachability(
     );
     let stage = json!({
         "instructions": include_str!("../prompts/reach.txt"),
-        "model_discipline": discipline(FIXER),
+        "model_discipline": resolve(FIXER).expect("registered reviewer").discipline(),
         "advisory": advisory_text,
     });
     meter.model = Some(FIXER.into());
@@ -527,33 +519,5 @@ pub fn check_reachability(
     match serde_json::from_value::<ReachVerdict>(data) {
         Ok(verdict) => Ok((verdict.reachable, clean_summary(verdict.reason))),
         Err(_) => Ok((true, Some("reachability verdict inconclusive".into()))),
-    }
-}
-
-fn format_for(rt: Runtime) -> &'static str {
-    match rt {
-        Runtime::Bun => include_str!("../prompts/bun.txt"),
-        Runtime::Node => include_str!("../prompts/node.txt"),
-        Runtime::Rust => include_str!("../prompts/rust.txt"),
-        Runtime::Go => include_str!("../prompts/go.txt"),
-        Runtime::Python => include_str!("../prompts/python.txt"),
-        Runtime::Zig => include_str!("../prompts/zig.txt"),
-        Runtime::Custom => include_str!("../prompts/custom.txt"),
-    }
-}
-
-fn matches_format(rt: Runtime, probe: &str) -> bool {
-    match rt {
-        Runtime::Bun => probe.contains("bun:test") && probe.contains("expect("),
-        Runtime::Node => {
-            probe.contains("node:test")
-                && probe.contains("strictEqual")
-                && probe.contains("symbiote_probe")
-        }
-        Runtime::Rust => probe.contains("symbiote_probe") && probe.contains("assert_eq!"),
-        Runtime::Go => probe.contains("TestSymbiote") && probe.contains("symbiote: "),
-        Runtime::Python => probe.lines().any(|line| line.starts_with("assert ")),
-        Runtime::Zig => probe.contains("symbiote_probe") && probe.contains("expectEqual("),
-        Runtime::Custom => true,
     }
 }

@@ -301,21 +301,23 @@ struct ReviewCounter {
 }
 
 impl Model for ReviewCounter {
-    fn complete(&mut self, _q: Value) -> Result<Value> {
-        self.reviews += 1;
-        assert!(self.reviews <= 2);
-        let yes = json!({"approve":true,"reason":"supported"});
-        match self.verdict {
-            Verdict::Reject => Ok(response(
-                json!({"approve":false,"reason":"overfit","summary":"too narrow"}),
-            )),
-            Verdict::Approve => Ok(response(yes)),
-            Verdict::Interrupted if self.reviews == 1 => Ok(metered_response(
-                yes,
-                json!({"input_tokens":100, "output_tokens":20, "cost_usd":interrupted::USD}),
-            )),
-            Verdict::Interrupted => Err(symbiote_engine::BudgetStop::unknown()),
-        }
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |_q| {
+            self.reviews += 1;
+            assert!(self.reviews <= 2);
+            let yes = json!({"approve":true,"reason":"supported"});
+            match self.verdict {
+                Verdict::Reject => Ok(response(
+                    json!({"approve":false,"reason":"overfit","summary":"too narrow"}),
+                )),
+                Verdict::Approve => Ok(response(yes)),
+                Verdict::Interrupted if self.reviews == 1 => Ok(metered_response(
+                    yes,
+                    json!({"input_tokens":100, "output_tokens":20, "cost_usd":interrupted::USD}),
+                )),
+                Verdict::Interrupted => Err(symbiote_engine::BudgetStop::unknown()),
+            }
+        })
     }
 }
 
@@ -412,41 +414,43 @@ struct CatalogShiftModel {
 }
 
 impl Model for CatalogShiftModel {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let payload = merge_payload(&q)?;
-        let call = self.calls;
-        self.calls += 1;
-        let answer = match call {
-            0 => {
-                json!({
-                    "finding":{
-                        "title": "clampToMaximum returns the larger input",
-                        "kind": "security",
-                        "severity": "high",
-                        "claim": "exceeds upper bound",
-                        "evidence": "range line 1",
-                        "probe": self.case.probe
-                    }
-                })
-            }
-            1 | 2 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
-            3 => {
-                let catalog = payload["catalog"].as_array().context("missing catalog")?;
-                let slot = catalog
-                    .iter()
-                    .find(|entry| entry[1] == self.case.path)
-                    .and_then(|entry| entry[0].as_u64())
-                    .context("missing target in catalog")?;
-                json!({
-                    "files": [{
-                        "catalog_slot": slot,
-                        "before": self.case.before,
-                        "after": self.case.after
-                    }]
-                })
-            }
-            _ => bail!("unexpected call {call}"),
-        };
-        Ok(response(answer))
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            let call = self.calls;
+            self.calls += 1;
+            let answer = match call {
+                0 => {
+                    json!({
+                        "finding":{
+                            "title": "clampToMaximum returns the larger input",
+                            "kind": "security",
+                            "severity": "high",
+                            "claim": "exceeds upper bound",
+                            "evidence": "range line 1",
+                            "probe": self.case.probe
+                        }
+                    })
+                }
+                1 | 2 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
+                3 => {
+                    let catalog = payload["catalog"].as_array().context("missing catalog")?;
+                    let slot = catalog
+                        .iter()
+                        .find(|entry| entry[1] == self.case.path)
+                        .and_then(|entry| entry[0].as_u64())
+                        .context("missing target in catalog")?;
+                    json!({
+                        "files": [{
+                            "catalog_slot": slot,
+                            "before": self.case.before,
+                            "after": self.case.after
+                        }]
+                    })
+                }
+                _ => bail!("unexpected call {call}"),
+            };
+            Ok(response(answer))
+        })
     }
 }

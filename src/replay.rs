@@ -1,9 +1,9 @@
-use super::{Access, Boundless, Ordering, Project, Runtime, STOP, budget, connect, help, report};
+use super::{Access, Ordering, Project, Runtime, STOP, connect, help, report};
 use anyhow::Result;
 use serde_json::json;
 use symbiote_core::{Observation, Reply, Step, reproduced};
 use symbiote_engine::{Meter, Plan, Snapshot, Workers};
-use symbiote_providers::{Boat, Team};
+use symbiote_providers::factory;
 
 #[derive(clap::Args)]
 pub(super) struct Args {
@@ -46,11 +46,10 @@ pub(super) fn run(args: Args, json: bool) -> Result<()> {
         assert_eq!(plan.hunter_model.as_deref(), Some(model.as_str()));
     }
     let snapshot = repo.snapshot(&plan)?;
-    let pace = budget::Pace::acquire()?;
-    let mut team = Team {
-        model: Boundless::for_follow_up(&pace, || STOP.load(Ordering::Relaxed))?,
-        sandbox: Boat,
-    };
+    let pace = factory::pace()?;
+    let mut team = factory::workers(&pace, factory::Purpose::FollowUp, || {
+        STOP.load(Ordering::Relaxed)
+    })?;
     let started = symbiote_engine::now_ms()?;
     let mut hunt_meter = symbiote_engine::Meter::default();
     let hunt = team.execute(

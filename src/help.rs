@@ -1,5 +1,4 @@
 pub const ABOUT: &str = "Symbiote CLI for finding and repairing functional bugs in Git projects";
-pub const LOGIN: &str = "Check that BOUNDLESS_API_KEY is set and run boat login";
 pub const ATTACH: &str =
     "Watch a local working tree or remote Git repository and propose verified local repairs";
 pub const STATUS: &str = "Show recent runs, interrupted work, and reserved rounds for today";
@@ -36,7 +35,5 @@ pub const INBOX: &str =
     "List private proposals, interrupted attempts, and confirmed defects needing attention";
 pub const COVERAGE: &str = "Compare accepted historical changed paths with the \
     current eligible repair scope without calling a provider.";
-pub const ADVISORIES: &str =
-    "Scan locked dependencies against OSV advisories (cached by lockfile hash)";
 pub const REPLAY: &str =
     "Run an isolated read-only single-target Hunt and Prove benchmark at a historical commit";

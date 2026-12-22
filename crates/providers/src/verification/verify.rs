@@ -2,7 +2,7 @@ use super::{
     NEIGHBORS_MAX, ResultSet, Sandbox, TIMINGS_MAX, apply_candidate, hardening_commands, hashes,
     quick, restore_snapshot, run_once,
 };
-use crate::verdict::Probe;
+use crate::Probe;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -119,7 +119,7 @@ impl Checks {
             let neighbors = if existing {
                 Vec::new()
             } else {
-                quick::neighbors(snapshot, paths)
+                quick::neighbors(plan, snapshot, paths)
             };
             assert!(neighbors.len() <= NEIGHBORS_MAX);
             assert!(!existing || neighbors.is_empty());
@@ -166,22 +166,17 @@ fn configuration(
     assert_eq!(probe.is_none(), matches!(step, Step::Baseline));
     assert!(!options.hardening || matches!(step, Step::Verify(_)));
     assert!(!options.fast_rebase || matches!(step, Step::Verify(_)));
-    let existing = match step {
+    let claim = match step {
         Step::Prove(claim) => Some(claim),
         Step::Verify(c) => Some(&c.proof.claim),
         _ => None,
-    }
-    .and_then(|claim| claim.existing.as_ref().map(|file| (file, claim)));
+    };
+    let existing = super::existing_test(plan, snapshot, claim)?;
     let mut expected = hashes(snapshot, paths)?;
-    if let Some((file, claim)) = existing {
-        ensure!(
-            !plan.retain_regression
-                && plan.context.contains(file)
-                && !paths.contains(file)
-                && bounded(&snapshot.path().join(file), PROBE_BYTES_MAX)? == claim.probe.as_bytes(),
-            "changed original test"
-        );
-        expected.insert(file.clone(), format!("{:x}", Sha256::digest(&claim.probe)));
+    if let Some(test) = &existing {
+        ensure!(!expected.contains_key(test.path), "changed original test");
+        let probe = probe.context("missing existing probe")?;
+        expected.insert(test.path.to_owned(), format!("{:x}", Sha256::digest(probe)));
     }
     let guards_only = matches!(step, Step::Baseline) && !plan.guards.is_empty();
     let verify_recipe = options.recipe(plan, snapshot, paths, existing.is_some());
@@ -191,9 +186,10 @@ fn configuration(
     );
     let config = json!({
         "expected": expected,
-        "existing": existing.map(|(file, claim)| (file, &claim.title)),
+        "existing": existing,
         "guards": plan.guards.iter().map(|(_, c)| &c.probe).collect::<Vec<_>>(),
         "guards_only": guards_only,
+        "named_failure_checks": verify_recipe.named_failure_checks(),
         "recipe": verify_recipe,
         "suite": !matches!(step, Step::Prove(_)) && !guards_only,
         "replays": REPLAYS,
@@ -271,9 +267,7 @@ fn baseline(
         let candidates = verdict.failure.into_iter().chain(verdict.failed_tests);
         for [path, title] in candidates {
             if plan.context.contains(&path)
-                && !title.is_empty()
-                && title.len() <= 160
-                && !title.chars().any(char::is_control)
+                && plan.recipe.test_command(&path, Some(&title)).is_some()
                 && let Ok(bytes) = bounded(&snapshot.path().join(&path), PROBE_BYTES_MAX)
                 && let Ok(probe) = String::from_utf8(bytes)
                 && probe.contains(&title)

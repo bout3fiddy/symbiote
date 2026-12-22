@@ -18,7 +18,6 @@ const MUTANT_FIRST: u64 = 0;
 const MUTANT_COUNT: u64 = 200;
 const MUTATION_PERIOD: u64 = 5;
 const MAX_INPUT_BYTES: u64 = 65536;
-const MANIFEST_BYTES_MAX: usize = 1024 * 1024;
 const ESCAPE_SHAS_MAX: usize = 64;
 const TEMPLATE_BYTES_MAX: usize = 16 * 1024;
 const MUTANT_DIFF_BYTES_MAX: usize = 1024 * 1024;
@@ -103,7 +102,7 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
     {
         return Ok(false);
     }
-    let runtime = p.runtime.unwrap_or(Runtime::Bun);
+    let runtime = p.runtime.unwrap_or(Runtime::DEFAULT_SIMULATOR);
     let inv = repo.discover(Some(runtime))?;
     clear_resolved(&mut p, &state, runtime);
     if p.head == inv.base.head && (p.failure.is_some() || !resting) {
@@ -118,14 +117,7 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
     let plan = repo.plan(inv, runtime, &state.revision, state.cursor)?;
     let snapshot = repo.snapshot(&plan)?;
     let root = snapshot.path();
-    if runtime == Runtime::Bun && p.command.is_none() {
-        let pkg: Value = serde_json::from_slice(&symbiote_engine::bounded(
-            &root.join("package.json"),
-            MANIFEST_BYTES_MAX,
-        )?)?;
-        ensure!(pkg["scripts"]["simulate"].is_string(), "missing simulation");
-    }
-
+    let command = runtime.seed_command(root, p.command.as_deref())?;
     let mutation = mutation(repo, root, &inv_scope, &mut p)?;
     let (first, count) = if mutation.is_some() {
         (MUTANT_FIRST, MUTANT_COUNT)
@@ -137,7 +129,7 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
     assert!(!p.pending);
     p.pending = true;
     save(repo, &p)?;
-    let result = dispatch(vm, root, &plan, &p, first, count, mutation.is_some());
+    let result = dispatch(vm, root, &plan, &command, first, count, mutation.is_some());
     p.pending = false;
     p.head = plan.base.head.clone();
     let slice = Slice {
@@ -285,18 +277,19 @@ fn dispatch(
     vm: &mut impl Sandbox,
     root: &Path,
     plan: &Plan,
-    p: &Progress,
+    command: &[String],
     first: u64,
     count: u64,
     mutation: bool,
 ) -> Result<SeedResult> {
-    assert!(p.pending);
+    assert!(!command.is_empty());
+    assert!(command.len() <= COMMAND_ARGUMENTS_MAX);
     assert_eq!(mutation, first == MUTANT_FIRST);
     assert_eq!(count, if mutation { MUTANT_COUNT } else { COUNT });
     let cfg = json!({
         "recipe": plan.recipe,
         "seeds": [first, count],
-        "seeds_command": p.command,
+        "seeds_command": command,
         "seeds_mutant": mutation,
     });
     let arg = serde_json::to_string(&cfg.to_string())?;

@@ -194,27 +194,29 @@ struct SchemaFixModel {
 }
 
 impl Model for SchemaFixModel {
-    fn complete(&mut self, request: Value) -> Result<Value> {
-        self.calls += 1;
-        let usage = json!({"input_tokens": 100, "output_tokens": 20});
-        let reply = if self.calls == 1 {
-            json!({"title": "bad probe", "probe": "console.log(1)", "extra": true})
-        } else {
-            let stage_txt = request["messages"][2]["content"].as_str().unwrap_or("");
-            if stage_txt.contains("schema_error") {
-                self.saw_schema_error = true;
-            }
-            json!({
-                "finding": {
-                    "title": "off by one",
-                    "probe": "import { test, expect } from 'bun:test'\n\
-                        test('t', () => expect(1).toBe(2))\n"
-                },
-                "covered": "checked a.ts",
-                "notes": "benign extra key"
-            })
-        };
-        Ok(metered_response(reply, usage))
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            self.calls += 1;
+            let usage = json!({"input_tokens": 100, "output_tokens": 20});
+            let reply = if self.calls == 1 {
+                json!({"title": "bad probe", "probe": "console.log(1)", "extra": true})
+            } else {
+                let stage_txt = request["messages"][2]["content"].as_str().unwrap_or("");
+                if stage_txt.contains("schema_error") {
+                    self.saw_schema_error = true;
+                }
+                json!({
+                    "finding": {
+                        "title": "off by one",
+                        "probe": "import { test, expect } from 'bun:test'\n\
+                            test('t', () => expect(1).toBe(2))\n"
+                    },
+                    "covered": "checked a.ts",
+                    "notes": "benign extra key"
+                })
+            };
+            Ok(metered_response(reply, usage))
+        })
     }
 }
 

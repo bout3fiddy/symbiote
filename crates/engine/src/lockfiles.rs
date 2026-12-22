@@ -143,3 +143,24 @@ pub fn parse_go_sum(text: &str) -> Vec<LockedPackage> {
     assert!(out.iter().all(|package| package.ecosystem == "Go"));
     out
 }
+
+pub(crate) fn parse_package_lock(text: &str) -> anyhow::Result<Vec<LockedPackage>> {
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    if let Some(packages) = value["packages"].as_object() {
+        for (path, meta) in packages {
+            if out.len() == LOCKED_PACKAGES_MAX {
+                break;
+            }
+            if let Some((_, name)) = path.rsplit_once("node_modules/")
+                && let Some(version) = meta["version"].as_str()
+            {
+                push_package(&mut out, &mut seen, "npm", name, version);
+            }
+        }
+    }
+    assert_eq!(out.len(), seen.len());
+    assert!(out.len() <= LOCKED_PACKAGES_MAX);
+    Ok(out)
+}

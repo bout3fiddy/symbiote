@@ -1,0 +1,112 @@
+use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::fmt;
+use std::path::Path;
+use symbiote_core::pace::{Account, DAY_MS, MAX_PERIOD_MS, Month};
+use symbiote_core::schedule::WORKERS_MAX;
+
+pub(crate) const OUTPUT_BYTES_MAX: usize = 256 * 1024;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Unavailable(pub &'static str);
+
+impl Unavailable {
+    pub fn event(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+pub trait Sandbox {
+    fn run(&mut self, root: &Path) -> Result<Vec<u8>>;
+}
+
+pub trait Capacity: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn available(&self) -> Result<Availability>;
+    fn unavailable(&self) -> Unavailable {
+        Unavailable("sandbox_unavailable")
+    }
+}
+
+pub struct Availability {
+    pub parallel_starts: usize,
+    pub blocked: Option<&'static str>,
+    pub retry_at_ms: u64,
+    pub monthly: Option<Monthly>,
+    pub details: Value,
+}
+
+#[derive(Clone, Copy)]
+pub struct Monthly {
+    pub period: Month,
+    pub run_secs: u64,
+}
+
+impl Availability {
+    pub(crate) fn observe(capacity: &dyn Capacity) -> Result<Self> {
+        let report = capacity.available().context(capacity.unavailable())?;
+        let now = symbiote_engine::now_ms()?;
+        report.validate(now).context(capacity.unavailable())?;
+        if report.blocked.is_none() && report.retry_at_ms <= now {
+            assert!(report.parallel_starts > 0);
+            assert!(report.parallel_starts <= WORKERS_MAX);
+        }
+        Ok(report)
+    }
+
+    pub(crate) fn wait_ms(&self, account: Account, now: u64) -> u64 {
+        let wait = account
+            .hunt_wait_ms(now)
+            .max(self.retry_at_ms.saturating_sub(now));
+        assert!(wait >= account.call_wait_ms(now));
+        assert!(now.saturating_add(wait) >= account.sandbox_resume_ms);
+        assert!(now.saturating_add(wait) >= self.retry_at_ms);
+        wait
+    }
+
+    fn validate(&self, now: u64) -> Result<()> {
+        ensure!(self.details.is_object(), "invalid capacity metadata");
+        ensure!(
+            self.retry_at_ms <= now.saturating_add(MAX_PERIOD_MS),
+            "invalid sandbox retry time"
+        );
+        ensure!(
+            self.parallel_starts <= WORKERS_MAX,
+            "excessive parallel starts"
+        );
+        ensure!(
+            self.parallel_starts > 0 || self.blocked.is_some() || self.retry_at_ms > now,
+            "no sandbox capacity"
+        );
+        if let Some(Monthly { period, run_secs }) = self.monthly {
+            ensure!(
+                run_secs > 0 && run_secs <= DAY_MS / 1000,
+                "invalid sandbox run duration"
+            );
+            ensure!(
+                (period.start_ms..period.end_ms).contains(&now)
+                    && period.end_ms - period.start_ms <= MAX_PERIOD_MS,
+                "invalid sandbox billing period"
+            );
+            ensure!(
+                period.hours.is_finite()
+                    && period.hours > 0.0
+                    && (0.0..=period.hours).contains(&period.left),
+                "invalid sandbox hours"
+            );
+            ensure!(
+                period.left * 3600.0 >= run_secs as f64 * self.parallel_starts as f64,
+                "sandbox capacity exceeds remaining hours"
+            );
+        }
+        Ok(())
+    }
+}

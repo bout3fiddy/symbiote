@@ -1,7 +1,11 @@
-use super::{Model, REPLY_BYTES_MAX, parse_sse};
+use super::{
+    billing::usage,
+    encode, parse_ratelimit, parse_sse, refusal, request_allowed,
+    wire::{context_bytes, decode_measured},
+};
 use crate::{
     budget::Pace,
-    pricing::{allowed, usage},
+    model::{Message, ModelProvider, REPLY_BYTES_MAX, Request, Response, Usage},
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -10,11 +14,12 @@ use std::time::Duration;
 use symbiote_core::dispatch::{
     ATTEMPTS_MAX, Attempts, CONCURRENCY_RETRIES_MAX, Decision, Fault, WAIT_SECS_MAX,
 };
-use symbiote_core::pace::{Account, Refusal, parse_ratelimit, refusal};
-use symbiote_engine::{BudgetStop, Meter};
+use symbiote_core::pace::{Account, Refusal};
+use symbiote_engine::BudgetStop;
 
-type Response = ureq::http::Response<ureq::Body>;
+type HttpReply = ureq::http::Response<ureq::Body>;
 
+const KEY_BYTES_MAX: usize = 4096;
 const CONNECT_SECS: u64 = 30;
 const IDENTIFIER_BYTES_MAX: usize = 128;
 const ERROR_CODE_BYTES_MAX: usize = 64;
@@ -39,26 +44,25 @@ const _: () = {
 };
 
 #[derive(Clone)]
-pub struct Boundless<'a> {
+pub(crate) struct Boundless<'a> {
     pace: &'a Pace,
     agent: ureq::Agent,
     key: String,
     stop: fn() -> bool,
-    reconciled_usd: Option<f64>,
+    failure_usage: Option<Usage>,
 }
 
-fn key() -> Result<String> {
+pub(super) fn key() -> Result<String> {
     let key =
         std::env::var("BOUNDLESS_API_KEY").context("export BOUNDLESS_API_KEY before attaching")?;
     ensure!(
-        (1..=crate::triage::KEY_BYTES_MAX).contains(&key.len())
-            && key.bytes().all(|b| b.is_ascii_graphic()),
+        (1..=KEY_BYTES_MAX).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic()),
         "invalid BOUNDLESS_API_KEY"
     );
     Ok(key)
 }
 
-pub fn check_key() -> Result<()> {
+pub(crate) fn check_key() -> Result<()> {
     key().map(drop)
 }
 
@@ -89,7 +93,7 @@ impl<'a> Boundless<'a> {
             agent: ureq::Agent::new_with_config(config),
             key: key()?,
             stop,
-            reconciled_usd: None,
+            failure_usage: None,
         })
     }
 
@@ -181,15 +185,17 @@ impl<'a> Boundless<'a> {
         Ok((kind, wait))
     }
 
-    fn send(&mut self, mut payload: Value, follow_up: bool) -> Result<Value> {
-        self.reconciled_usd = None;
-        let model = prepare_stream(&mut payload)?;
+    fn send(&mut self, request: Request<'_>) -> Result<Response> {
+        self.failure_usage = None;
+        let mut payload = encode(request)?;
+        prepare_stream(&mut payload)?;
+        let model = request.profile.id;
         let mut attempts = Attempts::default();
         for _ in 0..ATTEMPTS_MAX {
             assert_eq!(payload["model"], model);
             assert_eq!(payload["stream"], true);
             assert_eq!(payload["stream_options"]["include_usage"], true);
-            let before = self.reserve(follow_up)?;
+            let before = self.reserve(request.follow_up)?;
             let response = self
                 .agent
                 .post(CHAT_URL)
@@ -203,15 +209,18 @@ impl<'a> Boundless<'a> {
                         .map_err(|_| BudgetStop::unknown())?;
                     match self.read_reply(response) {
                         Ok(reply) => {
-                            self.settle_usage(&model, &reply, before, identifier)
+                            let measured = usage(request.profile, &reply);
+                            let settled = self
+                                .settle_usage(measured, before, identifier)
                                 .map_err(|_| BudgetStop::unknown())?;
-                            return Ok(reply);
+                            return decode_measured(reply, settled)
+                                .inspect_err(|_| self.failure_usage = Some(settled));
                         }
-                        Err(error) => (
-                            self.reconcile(before, identifier)
-                                .map_err(|_| BudgetStop::unknown())?,
-                            error,
-                        ),
+                        Err(error) => {
+                            let fault =
+                                self.reconcile(before, identifier).unwrap_or(Fault::Unknown);
+                            (fault, error)
+                        }
                     }
                 }
                 Ok(response) => self
@@ -221,7 +230,7 @@ impl<'a> Boundless<'a> {
             match attempts.decide(fault) {
                 Decision::Hold => {
                     assert_eq!(fault, Fault::Unknown);
-                    return Err(BudgetStop::unknown());
+                    return Err(BudgetStop::unconfirmed(error));
                 }
                 Decision::Stop => return Err(error),
                 Decision::RemoveHistory => {
@@ -246,7 +255,7 @@ impl<'a> Boundless<'a> {
     fn reject(
         &mut self,
         before: Account,
-        mut response: Response,
+        mut response: HttpReply,
     ) -> Result<(Fault, anyhow::Error)> {
         let code = response.status().as_u16();
         assert!(!response.status().is_success());
@@ -302,8 +311,11 @@ impl<'a> Boundless<'a> {
         }
         let charge = info["cost"].as_f64().or_else(|| info["cost_usd"].as_f64());
         if let Some(cost) = charge.filter(|cost| (0.0..=RECONCILE_COST_USD_MAX).contains(cost)) {
-            assert!(self.reconciled_usd.is_none());
-            self.reconciled_usd = Some(cost);
+            assert!(self.failure_usage.is_none());
+            self.failure_usage = Some(Usage {
+                reported_usd: Some(cost),
+                ..Default::default()
+            });
             self.settle(before, Some(cost))?;
             return Ok(Fault::Rejected);
         }
@@ -343,7 +355,7 @@ impl<'a> Boundless<'a> {
             .ok()
     }
 
-    fn observe_limits(&self, response: &Response) -> Result<()> {
+    fn observe_limits(&self, response: &HttpReply) -> Result<()> {
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok());
         let hints = parse_ratelimit(header("ratelimit-policy"), header("ratelimit"));
         if hints.concurrency_cap.is_some() || hints.min_remaining.is_some() {
@@ -355,7 +367,7 @@ impl<'a> Boundless<'a> {
         Ok(())
     }
 
-    fn read_reply(&self, mut response: Response) -> Result<Value> {
+    fn read_reply(&self, mut response: HttpReply) -> Result<Value> {
         assert!(response.status().is_success());
         let is_sse = response
             .headers()
@@ -379,21 +391,26 @@ impl<'a> Boundless<'a> {
 
     fn settle_usage(
         &mut self,
-        model: &str,
-        reply: &Value,
+        mut measured: Usage,
         before: Account,
         identifier: Option<String>,
-    ) -> Result<()> {
-        let mut measured = Meter::default();
-        let estimate = usage(model, reply, &mut measured).map(|nano| nano as f64 / 1e9);
+    ) -> Result<Usage> {
+        let estimate = measured.estimated_nano_usd.map(|nano| nano as f64 / 1e9);
         assert_eq!(estimate.is_some(), measured.estimated_nano_usd.is_some());
         if let Some(cost) = measured.reported_usd.or(estimate) {
-            return self.settle(before, Some(cost));
+            self.settle(before, Some(cost))?;
+            return Ok(measured);
         }
         if self.reconcile(before, identifier)? == Fault::Unknown {
             return Err(BudgetStop::unknown());
         }
-        Ok(())
+        assert!(measured.reported_usd.is_none());
+        assert!(measured.estimated_nano_usd.is_none());
+        if let Some(reconciled) = self.failure_usage.take() {
+            assert!(reconciled.reported_usd.is_some());
+            measured.reported_usd = reconciled.reported_usd;
+        }
+        Ok(measured)
     }
 
     fn settle(&self, before: Account, charge: Option<f64>) -> Result<()> {
@@ -414,27 +431,23 @@ impl<'a> Boundless<'a> {
     }
 }
 
-fn prepare_stream(payload: &mut Value) -> Result<String> {
+fn prepare_stream(payload: &mut Value) -> Result<()> {
     if let Some(obj) = payload.as_object_mut() {
         obj.insert("stream".into(), Value::Bool(true));
         obj.insert("stream_options".into(), json!({"include_usage": true}));
     }
     ensure!(
-        allowed(payload),
+        request_allowed(payload),
         "unpriced or unsupported inference request"
     );
-    let model = payload["model"]
-        .as_str()
-        .context("missing model")?
-        .to_owned();
     ensure!(
         serde_json::to_vec(payload)?.len() <= REQUEST_BYTES_MAX,
         "inference request too large"
     );
-    Ok(model)
+    Ok(())
 }
 
-fn inference_id(response: &Response) -> Option<String> {
+fn inference_id(response: &HttpReply) -> Option<String> {
     let value = response.headers().get("inference-id")?.to_str().ok()?;
     if value.is_empty()
         || value.len() > IDENTIFIER_BYTES_MAX
@@ -447,7 +460,7 @@ fn inference_id(response: &Response) -> Option<String> {
     Some(value.to_owned())
 }
 
-fn rejection_message(response: &mut Response) -> String {
+fn rejection_message(response: &mut HttpReply) -> String {
     assert!(response.status().is_client_error());
     response
         .body_mut()
@@ -494,17 +507,17 @@ fn strip_reasoning_history(payload: &mut Value) -> bool {
     changed
 }
 
-impl Model for Boundless<'_> {
-    fn complete(&mut self, request: Value) -> Result<Value> {
-        self.send(request, false)
+impl ModelProvider for Boundless<'_> {
+    fn complete(&mut self, request: Request<'_>) -> Result<Response> {
+        self.send(request)
     }
 
-    fn complete_follow_up(&mut self, request: Value) -> Result<Value> {
-        self.send(request, true)
+    fn context_bytes(&self, messages: &[Message]) -> Result<usize> {
+        context_bytes(messages)
     }
 
-    fn take_reconciled_usd(&mut self) -> Option<f64> {
-        self.reconciled_usd.take()
+    fn take_failure_usage(&mut self) -> Option<Usage> {
+        self.failure_usage.take()
     }
 
     fn run_parallel<T: Send>(

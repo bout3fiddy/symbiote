@@ -73,22 +73,24 @@ pub(super) fn recovery() -> Result<()> {
 
 struct Fault(&'static str);
 impl Model for Fault {
-    fn complete(&mut self, _: Value) -> Result<Value> {
-        if self.0 == "transport" || self.0 == "timeout" {
-            bail!("{}", self.0);
-        }
-        Ok(json!({
-            "choices": [{
-                "finish_reason": self.0,
-                "message":{
-                    "content": "{"
-                }
-            }],
-            "usage":{
-                "prompt_tokens": 16899,
-                "completion_tokens": 8192
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |_| {
+            if self.0 == "transport" || self.0 == "timeout" {
+                bail!("{}", self.0);
             }
-        }))
+            Ok(json!({
+                "choices": [{
+                    "finish_reason": self.0,
+                    "message":{
+                        "content": "{"
+                    }
+                }],
+                "usage":{
+                    "prompt_tokens": 16899,
+                    "completion_tokens": 8192
+                }
+            }))
+        })
     }
 }
 
@@ -99,31 +101,33 @@ struct RecoverNext {
 }
 
 impl Model for RecoverNext {
-    fn complete(&mut self, request: Value) -> Result<Value> {
-        let model = request["model"].as_str().unwrap_or("");
-        let answer = match self.calls {
-            0 => {
-                self.hunter = model.to_owned();
-                assert!(
-                    model == "glm-5.3",
-                    "expected glm-5.3 after Ergo failure, got {model}"
-                );
-                json!({
-                    "finding":{
-                        "title": "clampToMaximum returns the larger input",
-                        "probe": self.case.probe
-                    }
-                })
-            }
-            1 | 2 | 4 | 5 => json!({"approve": true}),
-            3 => json!({"before": self.case.before, "after": self.case.after}),
-            _ => bail!("unexpected call"),
-        };
-        self.calls += 1;
-        Ok(json!({
-            "usage": {"input_tokens": 100, "output_tokens": 20},
-            "choices": [{"finish_reason": "stop", "message": {"content": answer.to_string()}}]
-        }))
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let model = request["model"].as_str().unwrap_or("");
+            let answer = match self.calls {
+                0 => {
+                    self.hunter = model.to_owned();
+                    assert!(
+                        model == "glm-5.3",
+                        "expected glm-5.3 after Ergo failure, got {model}"
+                    );
+                    json!({
+                        "finding":{
+                            "title": "clampToMaximum returns the larger input",
+                            "probe": self.case.probe
+                        }
+                    })
+                }
+                1 | 2 | 4 | 5 => json!({"approve": true}),
+                3 => json!({"before": self.case.before, "after": self.case.after}),
+                _ => bail!("unexpected call"),
+            };
+            self.calls += 1;
+            Ok(json!({
+                "usage": {"input_tokens": 100, "output_tokens": 20},
+                "choices": [{"finish_reason": "stop", "message": {"content": answer.to_string()}}]
+            }))
+        })
     }
 }
 

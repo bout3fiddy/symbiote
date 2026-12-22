@@ -1,19 +1,24 @@
-pub mod advisory;
+mod advisory;
 mod boat;
+pub mod boundless;
 pub mod budget;
+pub mod catalog;
+pub mod factory;
 pub mod github;
 mod inference;
-pub mod lockfiles;
-mod pricing;
+pub mod model;
+pub mod sandbox;
 pub mod seeds;
 pub mod triage;
-mod verdict;
+mod verification;
 
-pub use boat::{Boat, Sandbox, check as check_sandbox};
-pub use inference::{Boundless, Model, check_key, extract_json, parse_sse};
-pub use pricing::allowed as request_allowed;
-pub use triage::{Laya, NoTriage, Triage};
-pub use verdict::Probe;
+pub use inference::extract_json;
+pub use model::ModelProvider as Model;
+pub use model::{ModelProvider, Request, Response};
+pub use sandbox::{Capacity, Sandbox};
+pub use symbiote_engine::Probe;
+pub use triage::{NoTriage, Triage};
+pub use verification::check as check_sandbox;
 
 use anyhow::{Result, bail};
 use serde_json::json;
@@ -49,7 +54,7 @@ fn diff_summary(edit: &Edit) -> String {
     out
 }
 
-fn execute_with<M: Model, S: Sandbox, T: Triage>(
+fn execute_with<M: ModelProvider, S: Sandbox, T: Triage>(
     model: &mut M,
     sandbox: &mut S,
     triage: &mut T,
@@ -60,7 +65,7 @@ fn execute_with<M: Model, S: Sandbox, T: Triage>(
 ) -> Result<Reply> {
     match step {
         Step::Baseline | Step::Prove(_) | Step::Verify(_) => {
-            boat::check(sandbox, step, plan, snapshot, meter)
+            verification::check(sandbox, step, plan, snapshot, meter)
         }
         Step::Repair(proof) => {
             let first = inference::ask_with_triage(model, triage, step, plan, snapshot, meter)?;
@@ -78,12 +83,12 @@ fn execute_with<M: Model, S: Sandbox, T: Triage>(
                     return Ok(retried);
                 };
                 edit = mended;
-            } else if meter.model.as_deref() == Some(pricing::FIXER)
+            } else if meter.model.as_deref() == Some(catalog::FIXER)
                 && let Some((c, s)) =
                     triage.score_repair(&plan.target, &proof.claim.title, Some(&diff))
                 && route_repair(c, s) == RepairTier::Heavy
             {
-                meter.model = Some(pricing::SECOND.into());
+                meter.model = Some(catalog::SECOND.into());
                 meter.correction = Some(json!({"triage_escalate": true, "prior_edit": edit}));
                 let escalated =
                     inference::ask_with_triage(model, triage, step, plan, snapshot, meter)?;
@@ -92,7 +97,9 @@ fn execute_with<M: Model, S: Sandbox, T: Triage>(
                 };
                 edit = upgraded;
             }
-            if let Some(diag) = boat::quick_check(sandbox, plan, snapshot, proof, &edit, meter)? {
+            if let Some(diag) =
+                verification::quick_check(sandbox, plan, snapshot, proof, &edit, meter)?
+            {
                 meter.correction = Some(diag);
                 return inference::ask_with_triage(model, triage, step, plan, snapshot, meter);
             }
@@ -105,9 +112,9 @@ fn execute_with<M: Model, S: Sandbox, T: Triage>(
     }
 }
 
-impl<M: Model, S: Sandbox> Workers for Team<M, S> {
+impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
     fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
-        (pricing::HUNTERS_BREAK, pricing::HUNTERS_GUARDS)
+        (catalog::HUNTERS_BREAK, catalog::HUNTERS_GUARDS)
     }
     fn choose(
         &mut self,
@@ -135,9 +142,9 @@ impl<M: Model, S: Sandbox> Workers for Team<M, S> {
     }
 }
 
-impl<M: Model, S: Sandbox, T: Triage> Workers for TriagedTeam<M, S, T> {
+impl<M: ModelProvider, S: Sandbox, T: Triage> Workers for TriagedTeam<M, S, T> {
     fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
-        (pricing::HUNTERS_BREAK, pricing::HUNTERS_GUARDS)
+        (catalog::HUNTERS_BREAK, catalog::HUNTERS_GUARDS)
     }
     fn choose(
         &mut self,

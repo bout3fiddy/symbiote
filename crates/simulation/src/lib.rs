@@ -3,11 +3,13 @@ mod delivery;
 mod device;
 mod fixture;
 mod gateway;
+mod model_provider;
 mod pace;
 mod samples;
 mod schedule;
 mod selection;
 mod transitions;
+mod verification;
 use anyhow::{Result, bail};
 pub use fixture::replay;
 use serde::Serialize;
@@ -15,6 +17,8 @@ use symbiote_core::{
     Budget, Claim, Decision, Disposition, Edit, Limit, Observation, Outcome, REPLAYS, Reply, Step,
     decide,
 };
+
+pub const DEFAULT_FIXTURE: symbiote_engine::Runtime = symbiote_engine::Runtime::Python;
 
 #[derive(Debug, Serialize)]
 pub struct Report {
@@ -31,6 +35,7 @@ pub struct Report {
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     gateway::replay()?;
     checks::replay()?;
+    model_provider::replay()?;
     selection::replay()?;
     transitions::replay();
     schedule::replay();

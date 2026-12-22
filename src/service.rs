@@ -10,7 +10,7 @@ use symbiote_core::Outcome;
 use symbiote_core::schedule::{Backoff, DELIVERY_WAIT_SECS, REMOTE_WAKE_SECS};
 use symbiote_engine::{Controller, Options, Repo, atomic, now_ms, storage_home};
 use symbiote_providers::github::Github;
-use symbiote_providers::{Boat, Boundless, Team, budget, github::Access};
+use symbiote_providers::{budget, factory, github::Access, sandbox};
 mod batch;
 mod delivery;
 use delivery::Login;
@@ -189,10 +189,9 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
 }
 
 fn failure_reason(error: &anyhow::Error) -> &'static str {
-    let text = format!("{error:#}");
-    if text.contains("Boat") {
-        "boat_unavailable"
-    } else if text.contains("GitHub") {
+    if let Some(failure) = error.downcast_ref::<sandbox::Unavailable>() {
+        failure.event()
+    } else if format!("{error:#}").contains("GitHub") {
         "github_attention"
     } else {
         "controller_error"

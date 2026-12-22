@@ -68,8 +68,12 @@ impl Repo {
             !dir.path().join(&probe_path).exists(),
             "probe path already exists"
         );
-        let (neighbor_path, neighbor) = neighbor_candidates(&plan.target)
+        let (neighbor_path, neighbor) = plan
+            .recipe
+            .runtime
+            .neighbor_candidates(&plan.target)
             .into_iter()
+            .filter(|name| plan.context.contains(name))
             .find_map(|name| {
                 let mut text = String::new();
                 let file = fs::File::open(dir.path().join(&name)).ok()?;

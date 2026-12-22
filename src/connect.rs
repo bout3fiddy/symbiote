@@ -98,10 +98,7 @@ pub fn run(provider: Provider, json: bool) -> Result<()> {
                 "/usr/bin/xdg-open"
             };
             let _ = symbiote_engine::process::run(
-                Command::new(open)
-                    .arg(url)
-                    .env_remove("BOAT_API_KEY")
-                    .env_remove("BOAT_PRIVATE_KEY"),
+                symbiote_engine::process::untrusted(Command::new(open).arg(url)),
                 vec![],
                 OUTPUT_BYTES,
                 OPEN_SECS,

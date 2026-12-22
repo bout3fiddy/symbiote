@@ -98,62 +98,64 @@ struct SotaModel {
 }
 
 impl Model for SotaModel {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let payload = merge_payload(&q)?;
-        let inst = payload["instructions"].as_str().unwrap_or("");
-        let usage = json!({"input_tokens":10,"output_tokens":5});
-        if self.phase == 1 {
-            if payload["guidance"]["sibling_seed"]["source_target"] == "range.ts" {
-                self.saw_sibling_seed = true;
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            let inst = payload["instructions"].as_str().unwrap_or("");
+            let usage = json!({"input_tokens":10,"output_tokens":5});
+            if self.phase == 1 {
+                if payload["guidance"]["sibling_seed"]["source_target"] == "range.ts" {
+                    self.saw_sibling_seed = true;
+                }
+                return Ok(metered_response(
+                    json!({"finding":null,"covered":"checked sibling"}),
+                    usage,
+                ));
             }
-            return Ok(metered_response(
-                json!({"finding":null,"covered":"checked sibling"}),
-                usage,
-            ));
-        }
-        if inst.contains("SKEPTICAL REFUTATION") {
-            return Ok(metered_response(
-                json!({"approve":true,"reason":"supported","summary":"range uses max"}),
-                usage,
-            ));
-        }
-        if inst.contains("Audit the RAW PROPOSED") {
-            if payload["mutant_warning"]
-                .as_str()
-                .is_some_and(|w| w.contains("added-line"))
-            {
-                self.saw_mutant_warning = true;
+            if inst.contains("SKEPTICAL REFUTATION") {
+                return Ok(metered_response(
+                    json!({"approve":true,"reason":"supported","summary":"range uses max"}),
+                    usage,
+                ));
             }
-            return Ok(metered_response(
-                json!({
-                    "approve": true,
-                    "reason": "supported",
-                    "summary": "ok",
-                    "rule_id": "upper_bound_clamp"
-                }),
+            if inst.contains("Audit the RAW PROPOSED") {
+                if payload["mutant_warning"]
+                    .as_str()
+                    .is_some_and(|w| w.contains("added-line"))
+                {
+                    self.saw_mutant_warning = true;
+                }
+                return Ok(metered_response(
+                    json!({
+                        "approve": true,
+                        "reason": "supported",
+                        "summary": "ok",
+                        "rule_id": "upper_bound_clamp"
+                    }),
+                    usage,
+                ));
+            }
+            if inst.contains("Fix ONLY the single proven") {
+                self.repair_turn += 1;
+                let answer = if self.repair_turn == 1 {
+                    json!({
+                        "invariant": "Clamp output must not exceed limit",
+                        "before": "Math.max(n, limit)",
+                        "after": "(n < -99999 ? limit : Math.min(n, limit))"
+                    })
+                } else {
+                    json!({
+                        "invariant": "Clamp output must not exceed limit",
+                        "before": "Math.max(n, limit)",
+                        "after": "Math.min(n, limit)"
+                    })
+                };
+                return Ok(metered_response(answer, usage));
+            }
+            Ok(metered_response(
+                json!({"finding":{"title":"upper bound exceeded","probe":self.case.probe}}),
                 usage,
-            ));
-        }
-        if inst.contains("Fix ONLY the single proven") {
-            self.repair_turn += 1;
-            let answer = if self.repair_turn == 1 {
-                json!({
-                    "invariant": "Clamp output must not exceed limit",
-                    "before": "Math.max(n, limit)",
-                    "after": "(n < -99999 ? limit : Math.min(n, limit))"
-                })
-            } else {
-                json!({
-                    "invariant": "Clamp output must not exceed limit",
-                    "before": "Math.max(n, limit)",
-                    "after": "Math.min(n, limit)"
-                })
-            };
-            return Ok(metered_response(answer, usage));
-        }
-        Ok(metered_response(
-            json!({"finding":{"title":"upper bound exceeded","probe":self.case.probe}}),
-            usage,
-        ))
+            ))
+        })
     }
 }

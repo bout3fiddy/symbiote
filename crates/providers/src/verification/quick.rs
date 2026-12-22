@@ -1,8 +1,8 @@
 use super::{
-    MUTANTS_MAX, NEIGHBORS_MAX, ResultSet, Sandbox, apply_patches, hashes, restore_files, run_once,
-    test_filename,
+    MUTANTS_MAX, NEIGHBORS_MAX, ResultSet, Sandbox, apply_patches, existing_test, hashes,
+    restore_files, run_once,
 };
-use crate::verdict::Probe;
+use crate::Probe;
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -20,13 +20,15 @@ pub fn quick_check(
 ) -> Result<Option<serde_json::Value>> {
     let changes = snapshot.patched(plan, edit).context("invalid edit")?;
 
+    let existing = existing_test(plan, snapshot, Some(&proof.claim))?;
+    if let Some(test) = &existing {
+        ensure!(
+            !changes.iter().any(|change| change.path == test.path),
+            "changed original test"
+        );
+    }
     let quick_mutants = mutants(plan, snapshot, &changes);
     let (paths, originals) = apply_patches(snapshot, changes)?;
-    let existing = proof
-        .claim
-        .existing
-        .as_ref()
-        .map(|file| (file, &proof.claim));
     assert_eq!(paths.len(), originals.len());
     let mut expected = match hashes(snapshot, &paths) {
         Ok(expected) => expected,
@@ -35,12 +37,15 @@ pub fn quick_check(
             return Err(error);
         }
     };
-    if let Some((file, claim)) = existing {
-        expected.insert(file.clone(), format!("{:x}", Sha256::digest(&claim.probe)));
+    if let Some(test) = &existing {
+        expected.insert(
+            test.path.to_owned(),
+            format!("{:x}", Sha256::digest(&proof.claim.probe)),
+        );
     }
 
     let neighbor_paths = if existing.is_none() {
-        neighbors(snapshot, &paths)
+        neighbors(plan, snapshot, &paths)
     } else {
         Vec::new()
     };
@@ -48,14 +53,12 @@ pub fn quick_check(
     assert!(quick_mutants.len() <= MUTANTS_MAX);
     let config = json!({
         "expected": expected,
-        "existing": existing.map(|(file, claim)| (file, &claim.title)),
+        "existing":existing,
         "guards": [],
         "guards_only": false,
         "quick_check": true,
-        "neighbor_path": neighbor_paths.first().cloned(),
-        "neighbor_paths": neighbor_paths,
         "mutants": quick_mutants,
-        "recipe": plan.recipe,
+        "recipe": quick_recipe(plan,&neighbor_paths),
         "suite": false,
         "replays": REPLAYS,
         "probe": &proof.claim.probe,
@@ -135,7 +138,23 @@ fn mutants(plan: &Plan, snapshot: &Snapshot, changes: &[Patch]) -> Vec<serde_jso
     quick_mutants
 }
 
-pub(super) fn neighbors(snapshot: &Snapshot, paths: &[String]) -> Vec<String> {
+fn quick_recipe(plan: &Plan, neighbors: &[String]) -> symbiote_engine::Recipe {
+    let mut recipe = plan.recipe.clone();
+    recipe.checks.truncate(usize::from(recipe.checks.len() > 1));
+    for path in neighbors {
+        if let Some(command) = recipe.test_command(path, None)
+            && !recipe.checks.contains(&command)
+        {
+            recipe.checks.push(command);
+        }
+    }
+    assert!(recipe.checks.len() <= 1 + NEIGHBORS_MAX);
+    assert_eq!(recipe.probe_command, plan.recipe.probe_command);
+    assert!(recipe.checks.iter().all(|args| !args.is_empty()));
+    recipe
+}
+
+pub(super) fn neighbors(plan: &Plan, snapshot: &Snapshot, paths: &[String]) -> Vec<String> {
     let mut neighbor_paths: Vec<String> = Vec::new();
     if let Some(np) = snapshot.neighbor_path.as_deref() {
         neighbor_paths.push(np.to_owned());
@@ -145,16 +164,19 @@ pub(super) fn neighbors(snapshot: &Snapshot, paths: &[String]) -> Vec<String> {
             break;
         }
 
-        let is_test = test_filename(p);
+        let is_test = plan.recipe.runtime.is_test(p);
         if is_test && !neighbor_paths.contains(p) {
             neighbor_paths.push(p.clone());
             continue;
         }
-        for cand in symbiote_engine::neighbor_candidates(p) {
+        for cand in plan.recipe.runtime.neighbor_candidates(p) {
             if neighbor_paths.len() >= NEIGHBORS_MAX {
                 break;
             }
-            if !neighbor_paths.contains(&cand) && snapshot.path().join(&cand).is_file() {
+            if !neighbor_paths.contains(&cand)
+                && plan.context.contains(&cand)
+                && snapshot.path().join(&cand).is_file()
+            {
                 neighbor_paths.push(cand);
                 break;
             }
@@ -169,6 +191,10 @@ pub(super) fn neighbors(snapshot: &Snapshot, paths: &[String]) -> Vec<String> {
         neighbor_paths.len()
     );
     assert!(neighbor_paths.len() <= NEIGHBORS_MAX);
-    assert!(neighbor_paths.iter().all(|path| !path.is_empty()));
+    assert!(
+        neighbor_paths
+            .iter()
+            .all(|path| plan.recipe.runtime.is_test(path))
+    );
     neighbor_paths
 }

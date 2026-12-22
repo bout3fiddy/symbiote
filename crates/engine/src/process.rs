@@ -7,6 +7,16 @@ use std::time::{Duration, Instant};
 
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
+pub fn without_model_key(cmd: &mut Command) -> &mut Command {
+    cmd.env_remove("BOUNDLESS_API_KEY")
+}
+
+pub fn untrusted(cmd: &mut Command) -> &mut Command {
+    without_model_key(cmd)
+        .env_remove("BOAT_API_KEY")
+        .env_remove("BOAT_PRIVATE_KEY")
+}
+
 pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Result<Vec<u8>> {
     let program = cmd.get_program().to_string_lossy().into_owned();
     let deadline = Instant::now()
@@ -15,8 +25,7 @@ pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Res
     let read_limit = u64::try_from(limit)?
         .checked_add(1)
         .context("output limit overflow")?;
-    let mut child = cmd
-        .env_remove("BOUNDLESS_API_KEY")
+    let mut child = without_model_key(cmd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

@@ -4,21 +4,18 @@ mod help;
 mod replay;
 mod service;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use symbiote_engine::{Access, Event, Repo, Runtime, connect};
-use symbiote_providers::{Boundless, budget, check_key, github::Github};
+use symbiote_providers::{factory, github::Github};
 use symbiote_simulation::{replay, simulate};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 const DAY_SECS: u64 = symbiote_core::pace::DAY_MS / 1000;
-const LOGIN_SECS_MAX: u64 = 600;
-const LOGIN_POLL_MS: u64 = 200;
 const RUNS_MAX: i64 = 1_000_000;
 const DEFAULT_RUNS: u32 = 1_000;
 const INBOX_RECORDS: u64 = 256;
@@ -28,8 +25,6 @@ const RECORDS_MAX: u64 = 4096;
 const _: () = {
     assert!(symbiote_core::pace::DAY_MS.is_multiple_of(1000));
     assert!(DAY_SECS > 0);
-    assert!(LOGIN_POLL_MS > 0);
-    assert!(LOGIN_POLL_MS < LOGIN_SECS_MAX * 1000);
     assert!(REPORT_RECORDS > 0);
     assert!(REPORT_RECORDS <= RECORDS_MAX);
     assert!(INBOX_RECORDS > 0);
@@ -43,10 +38,10 @@ fn main() -> Result<()> {
     let Cli { cmd, json } = Cli::parse();
     match cmd {
         Cmd::Connect { provider } => connect::run(provider, json)?,
-        Cmd::Login => boat_login()?,
+        Cmd::Login => factory::login()?,
         Cmd::Attach(args) => attach::run(args, json)?,
         Cmd::Notify(p) => service::notify(&p.repo()?)?,
-        Cmd::Budget => report(budget::status()?, json),
+        Cmd::Budget => report(factory::budget()?, json),
         Cmd::Status(p) => status(&p.path, json)?,
         Cmd::Verify(p) => report(p.repo()?.validate_project()?, json),
         Cmd::Coverage { project, runtime } => report(project.repo()?.coverage(runtime)?, json),
@@ -155,7 +150,7 @@ fn simulation(
     assert!(result.policy_cases > 0);
     let mut value = json!(result);
     if fixture {
-        let selected = runtime.unwrap_or(Runtime::Python);
+        let selected = runtime.unwrap_or(symbiote_simulation::DEFAULT_FIXTURE);
         let fixture = json!(replay(selected)?);
         assert_eq!(fixture["runtime"], json!(selected));
         assert_eq!(fixture["interrupted"], true);
@@ -175,20 +170,9 @@ fn advisories(
     json: bool,
 ) -> Result<()> {
     let repo = project.repo()?;
-    let ledger = if check {
-        let pace = budget::Pace::acquire()?;
-        let mut client = Boundless::for_follow_up(&pace, || STOP.load(Ordering::Relaxed))?;
-        let mut caller = |req: Value| {
-            use symbiote_providers::Model;
-            client.complete_follow_up(req)
-        };
-        let res =
-            symbiote_providers::advisory::scan_repo(&repo, Some(&mut caller), runtime, force)?;
-        pace.finish()?;
-        res
-    } else {
-        symbiote_providers::advisory::scan_repo(&repo, None, runtime, force)?
-    };
+    let ledger = factory::advisories(&repo, runtime, check, force, || {
+        STOP.load(Ordering::Relaxed)
+    })?;
     report(json!(ledger), json);
     Ok(())
 }
@@ -209,13 +193,13 @@ enum Cmd {
         #[command(subcommand)]
         provider: connect::Provider,
     },
-    #[command(about=help::LOGIN)]
+    #[command(about=factory::LOGIN_HELP)]
     Login,
     #[command(about=help::ATTACH)]
     Attach(Attach),
     #[command(about = "Notify the running controller after a push or check event")]
     Notify(Project),
-    #[command(about = "Show estimated model allowance and included Boat capacity")]
+    #[command(about = factory::BUDGET_HELP)]
     Budget,
     #[command(about=help::STATUS)]
     Status(Project),
@@ -325,7 +309,7 @@ enum Cmd {
         #[arg(long,requires="fixture",help=help::FIXTURE_RUNTIME)]
         runtime: Option<Runtime>,
     },
-    #[command(about=help::ADVISORIES)]
+    #[command(about=factory::ADVISORIES_HELP)]
     Advisories {
         #[command(flatten)]
         project: Project,
@@ -333,7 +317,7 @@ enum Cmd {
         runtime: Option<Runtime>,
         #[arg(long, help = "Check whether production code calls affected APIs")]
         check_reachability: bool,
-        #[arg(long, help = "Bypass lockfile hash cache and re-query OSV")]
+        #[arg(long, help = factory::REFRESH_HELP)]
         force: bool,
     },
     #[command(about=help::REPLAY)]
@@ -485,30 +469,6 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
         json,
     );
     Ok(())
-}
-
-fn boat_login() -> Result<()> {
-    check_key()?;
-    use std::time::{Duration, Instant};
-    let deadline = Instant::now() + Duration::from_secs(LOGIN_SECS_MAX);
-    let mut child = Command::new("boat")
-        .arg("login")
-        .env_remove("BOUNDLESS_API_KEY")
-        .spawn()
-        .context("install the Boat CLI")?;
-    loop {
-        if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "Boat login failed");
-            return Ok(());
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            child.kill()?;
-            child.wait()?;
-            anyhow::bail!("Boat login timed out");
-        }
-        std::thread::sleep(remaining.min(Duration::from_millis(LOGIN_POLL_MS)));
-    }
 }
 
 fn status(path: &Path, json: bool) -> Result<()> {

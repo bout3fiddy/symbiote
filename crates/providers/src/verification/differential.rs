@@ -117,54 +117,34 @@ fn run_suite(
 }
 
 fn targeted(plan: &Plan, snapshot: &Snapshot, newly_broken: &[[String; 2]]) -> Recipe {
-    let mut failing_files: Vec<String> = Vec::new();
+    let mut files = std::collections::BTreeSet::new();
+    let mut targeted = Vec::new();
+    assert!(newly_broken.len() <= FAILED_TESTS_MAX);
     for [file, _] in newly_broken {
-        if !failing_files.contains(file)
-            && snapshot.path().join(file).is_file()
-            && failing_files.len() < NEIGHBORS_MAX
+        if !files.insert(file) {
+            continue;
+        }
+        if files.len() > NEIGHBORS_MAX
+            || !plan.context.contains(file)
+            || !snapshot.path().join(file).is_file()
         {
-            failing_files.push(file.clone());
+            return plan.recipe.clone();
+        }
+        let Some(cmd) = plan.recipe.test_command(file, None) else {
+            return plan.recipe.clone();
+        };
+        if !targeted.contains(&cmd) {
+            targeted.push(cmd);
         }
     }
-    let targeted_cmds = if !failing_files.is_empty()
-        && failing_files.len()
-            == newly_broken
-                .iter()
-                .map(|[f, _]| f)
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-        && matches!(
-            plan.recipe.runtime,
-            symbiote_engine::Runtime::Bun
-                | symbiote_engine::Runtime::Node
-                | symbiote_engine::Runtime::Python
-                | symbiote_engine::Runtime::Go
-                | symbiote_engine::Runtime::Zig
-        ) {
-        let refs: Vec<&str> = failing_files.iter().map(String::as_str).collect();
-        let cmds = hardening_commands(plan, &refs);
-        if cmds != plan.recipe.checks {
-            Some(cmds)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let mut recheck_recipe = plan.recipe.clone();
-    if let Some(cmds) = targeted_cmds {
-        assert!(!failing_files.is_empty());
-        assert!(
-            failing_files
-                .iter()
-                .all(|file| newly_broken.iter().any(|test| test[0] == *file))
-        );
-        recheck_recipe.checks = cmds;
+    assert!(files.len() <= NEIGHBORS_MAX);
+    assert!(targeted.len() <= files.len());
+    assert_eq!(targeted.is_empty(), newly_broken.is_empty());
+    let mut recipe = plan.recipe.clone();
+    if !targeted.is_empty() {
+        recipe.checks = targeted;
     }
-
-    assert!(failing_files.len() <= NEIGHBORS_MAX);
-    assert!(failing_files.len() <= newly_broken.len());
-    recheck_recipe
+    recipe
 }
 
 pub(super) fn check_hardening(

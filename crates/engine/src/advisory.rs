@@ -1,0 +1,134 @@
+mod cache;
+mod inventory;
+
+use crate::{Base, Plan, Repo, Runtime, Snapshot, now_ms};
+use anyhow::{Context, Result, ensure};
+use cache::Cached;
+use serde::{Deserialize, Serialize};
+use symbiote_core::advisory::{
+    ADVISORIES_MAX, AdvisoryRecord, LOCKED_PACKAGES_MAX, LockedPackage, dedup_advisories,
+};
+
+pub trait AdvisorySource {
+    fn name(&self) -> &'static str;
+    fn fetch(&mut self, packages: &[LockedPackage]) -> Result<Vec<AdvisoryRecord>>;
+}
+
+pub trait Reachability {
+    fn assess(
+        &mut self,
+        items: &[AdvisoryRecord],
+        plan: &Plan,
+        snapshot: &Snapshot,
+    ) -> Result<Vec<Verdict>>;
+}
+
+pub struct Verdict {
+    pub reachable: bool,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdvisoryLedger {
+    pub head: String,
+    pub lock_hash: String,
+    pub scanned_ms: u64,
+    pub packages_scanned: usize,
+    pub items: Vec<AdvisoryRecord>,
+}
+
+pub fn scan(
+    repo: &Repo,
+    source: &mut impl AdvisorySource,
+    review: Option<&mut dyn Reachability>,
+    runtime: Option<Runtime>,
+    force: bool,
+) -> Result<AdvisoryLedger> {
+    let _guard = cache::lock(repo)?;
+    let base = repo.base()?;
+    let (lock_hash, packages) = inventory::collect_locked(repo, &base.head)?;
+    assert!(packages.len() <= LOCKED_PACKAGES_MAX);
+    let name = source.name();
+    ensure!(!name.is_empty(), "missing advisory source");
+    let previous = if force { None } else { cache::load(repo)? };
+    let mut entry = if let Some(saved) = previous
+        && saved.source == name
+        && saved.ledger.lock_hash == lock_hash
+        && saved.ledger.packages_scanned == packages.len()
+    {
+        if saved.ledger.head == base.head
+            && (review.is_none() || saved.review == Some(Review { runtime }))
+        {
+            return Ok(saved.ledger);
+        }
+        saved.reset(&base.head)
+    } else {
+        let records = source.fetch(&packages)?;
+        ensure!(records.len() <= ADVISORIES_MAX, "too many advisories");
+        ensure!(
+            records
+                .iter()
+                .all(|r| r.reachable.is_none() && r.reason.is_none()),
+            "unexpected review"
+        );
+        let ledger = AdvisoryLedger {
+            head: base.head.clone(),
+            lock_hash,
+            scanned_ms: now_ms()?,
+            packages_scanned: packages.len(),
+            items: dedup_advisories(records),
+        };
+        Cached {
+            source: name.to_owned(),
+            ledger,
+            review: None,
+        }
+    };
+    assert_eq!(entry.ledger.head, base.head);
+    assert_eq!(entry.source, name);
+    assert!(entry.review.is_none());
+    if let Some(reviewer) = review {
+        if !entry.ledger.items.is_empty() {
+            assess(repo, &base, runtime, reviewer, &mut entry.ledger.items)?;
+        }
+        entry.review = Some(Review { runtime });
+    }
+    ensure!(repo.base()? == base, "base changed during advisory scan");
+    cache::save(repo, &entry)?;
+    Ok(entry.ledger)
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Review {
+    runtime: Option<Runtime>,
+}
+
+fn assess(
+    repo: &Repo,
+    base: &Base,
+    runtime: Option<Runtime>,
+    reviewer: &mut dyn Reachability,
+    items: &mut [AdvisoryRecord],
+) -> Result<()> {
+    assert!(!items.is_empty());
+    assert!(items.len() <= ADVISORIES_MAX);
+    assert!(items.iter().all(|item| item.reachable.is_none()));
+    let inventory = repo.discover_base(base.clone(), runtime)?;
+    let selected = runtime
+        .or_else(|| inventory.choices.first().map(|c| c.runtime))
+        .context("select a runtime with --runtime")?;
+    let plan = repo.plan(inventory, selected, "", 0)?;
+    assert_eq!(&plan.base, base);
+    assert_eq!(plan.recipe.runtime, selected);
+    let snapshot = repo.snapshot(&plan)?;
+    let results = reviewer.assess(items, &plan, &snapshot)?;
+    ensure!(results.len() == items.len(), "incomplete advisory review");
+    for (item, result) in items.iter_mut().zip(results) {
+        item.reachable = Some(result.reachable);
+        item.reason = result.reason;
+    }
+    assert!(items.iter().all(|item| item.reachable.is_some()));
+    Ok(())
+}

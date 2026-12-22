@@ -4,15 +4,15 @@ mod paths;
 mod planning;
 mod snapshot;
 
-use paths::{context_paths, local_imports, matches_source_stem, safe_path, secret_path, test_stem};
-pub use paths::{neighbor_candidates, probe_isolates_suite};
-pub(crate) use paths::{regression_contents, regression_path};
+pub use crate::profile::probe_isolates_suite;
+pub(crate) use crate::profile::{regression_contents, regression_path};
+use paths::{context_paths, local_imports, matches_source_stem, safe_path, secret_path};
 pub use snapshot::Snapshot;
 use snapshot::snapshot_source;
 
 use crate::git::{Base, Repo};
 use crate::learning::{Advice, Guidance};
-use crate::profile::{Choice, Config, Recipe, Runtime};
+use crate::profile::{Choice, Config, Recipe, Runtime, choices, test_stem};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -208,7 +208,7 @@ impl Repo {
             bytes <= SNAPSHOT_BYTES_MAX,
             "snapshot exceeds {SNAPSHOT_BYTES_MAX} bytes"
         );
-        let has = |path| files.iter().any(|f| f.path == path);
+        let has = |path: &str| files.iter().any(|f| f.path == path);
         let manifest = |file: &str| {
             self.bytes(
                 &["show", &format!("{}:{file}", base.head)],
@@ -237,13 +237,14 @@ impl Repo {
             serde_json::Value::Null
         };
         let guidance = self.guidance(config.guidance.as_ref())?;
-        let choices = choices(
-            &files,
-            &config,
-            &package,
-            selected.or(config.runtime),
-            &guidance,
-        )?;
+        let count = |rt| {
+            files
+                .iter()
+                .filter(|f| source(f) && config.accepts(rt, &f.path) && guidance.permits(&f.path))
+                .count()
+        };
+        let choices = choices(has, count, &package, selected.or(config.runtime))?;
+        assert!(choices.iter().all(|c| c.sources <= files.len()));
         Ok(Inventory {
             is_harness,
             base,
@@ -361,138 +362,22 @@ impl Repo {
     }
 }
 
-fn profiles() -> &'static [(Runtime, &'static [&'static str])] {
-    use Runtime::*;
-    &[
-        (Rust, &["Cargo.toml"]),
-        (Go, &["go.mod"]),
-        (Zig, &["build.zig", "build.zig.zon"]),
-        (
-            Python,
-            &[
-                "pyproject.toml",
-                "requirements.txt",
-                "setup.py",
-                "pytest.ini",
-                "uv.lock",
-                "setup.cfg",
-            ],
-        ),
-        (
-            Bun,
-            &["bun.lock", "bun.lockb", "bunfig.toml", "package.json"],
-        ),
-        (
-            Node,
-            &[
-                "package.json",
-                "package-lock.json",
-                "tsconfig.json",
-                "pnpm-lock.yaml",
-                "yarn.lock",
-            ],
-        ),
-        (Custom, &[".symbiote.json"]),
-    ]
-}
-
-fn uses_bun(has: impl Fn(&str) -> bool, package: &serde_json::Value) -> bool {
-    has("bun.lock")
-        || has("bun.lockb")
-        || has("bunfig.toml")
-        || package["packageManager"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("bun@"))
-        || package["scripts"]["test"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("bun test"))
-}
-
-fn choices(
-    files: &[File],
-    config: &Config,
-    package: &serde_json::Value,
-    selected: Option<Runtime>,
-    guidance: &Guidance,
-) -> Result<Vec<Choice>> {
-    use Runtime::*;
-    let has = |name: &str| files.iter().any(|f| f.path == name);
-    let bun = uses_bun(has, package);
-    let profiles = profiles();
-    let mut found = Vec::new();
-    for &(runtime, names) in profiles {
-        if let Some(rt) = selected {
-            if rt != runtime {
-                continue;
-            }
-        } else if runtime == Custom || runtime == Bun && !bun || runtime == Node && bun {
-            continue;
-        }
-        let manifest = names
-            .iter()
-            .copied()
-            .find(|name| has(name))
-            .unwrap_or_default();
-        if matches!(runtime, Rust | Go) && manifest.is_empty() {
-            continue;
-        }
-        let sources = files
-            .iter()
-            .filter(|f| source(f) && config.accepts(runtime, &f.path) && guidance.permits(&f.path))
-            .count();
-        if sources > 0 {
-            found.push(Choice {
-                runtime,
-                manifest: manifest.to_string(),
-                sources,
-            });
-        }
-    }
-    if found.iter().any(|c| !c.manifest.is_empty()) {
-        found.retain(|c| !c.manifest.is_empty());
-    }
-    ensure!(
-        !found.is_empty(),
-        "no eligible source files for a detected runtime, check --runtime or commit .symbiote.json"
-    );
-    assert!(found.len() <= profiles.len());
-    assert!(
-        found
-            .iter()
-            .all(|c| c.sources > 0 && c.sources <= files.len())
-    );
-    if let Some(selected) = selected {
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].runtime, selected);
-    } else {
-        assert!(found.iter().all(|c| c.runtime != Custom));
-        assert!(
-            !found.iter().any(|c| c.runtime == Node) || !found.iter().any(|c| c.runtime == Bun)
-        );
-    }
-    Ok(found)
-}
-
 impl Inventory {
     pub fn is_test_path(&self, runtime: Runtime, path: &str) -> bool {
-        self.config.is_test(runtime, path)
+        runtime.is_test(path)
     }
 
-    pub fn package_for(&self, target: &str) -> Option<&str> {
-        let has = |file: &str| self.files.iter().any(|f| f.path == file);
-        Path::new(target)
-            .ancestors()
-            .skip(1)
-            .map(|d| d.join("Cargo.toml"))
-            .find_map(|p| {
-                let s = p.to_str()?;
-                has(s).then(|| {
-                    self.files
-                        .iter()
-                        .find(|f| f.path == s)
-                        .map(|f| f.path.as_str())
-                })?
-            })
+    pub(crate) fn regression_path(
+        &self,
+        runtime: Runtime,
+        target: &str,
+        hash: &str,
+    ) -> Option<String> {
+        let package = runtime.package_for(target, |name| self.files.iter().any(|f| f.path == name));
+        let path = regression_path(runtime, target, hash, package.as_deref());
+        assert!(path.is_none() || runtime.supports_regression());
+        assert!(path.as_deref().is_none_or(|file| file != target));
+        path
     }
 
     pub fn path_scope(&self, runtime: Runtime) -> std::collections::BTreeMap<&str, &'static str> {

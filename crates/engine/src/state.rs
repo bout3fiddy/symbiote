@@ -340,20 +340,15 @@ impl Repo {
         let info = self.inspect(id, true)?;
         crate::acceptance::validate(&run, &info["evidence"]["candidate"])?;
         ensure!(run.clean_suite(), "clean project checks required to land");
-        let rt = run.runtime.unwrap_or(crate::Runtime::Custom);
-        let pkg = if rt == crate::Runtime::Rust {
-            inventory
-                .package_for(&run.run.target)
-                .map(std::borrow::ToOwned::to_owned)
-        } else {
-            None
-        };
         let regression = inventory.guidance.retain_regression
-            && rt != crate::Runtime::Custom
-            && run.fingerprint.as_ref().is_some_and(|hash| {
-                crate::project::regression_path(rt, &run.run.target, hash, pkg.as_deref())
-                    .is_some_and(|expected| run.changed.last() == Some(&expected))
-            });
+            && run
+                .runtime
+                .zip(run.fingerprint.as_deref())
+                .is_some_and(|(rt, hash)| {
+                    inventory
+                        .regression_path(rt, &run.run.target, hash)
+                        .is_some_and(|expected| run.changed.last() == Some(&expected))
+                });
         ensure!(
             !run.changed.is_empty()
                 && run.changed.len() <= inventory.guidance.max_files + usize::from(regression)
@@ -364,7 +359,7 @@ impl Repo {
                     .all(|(index, p)| inventory.guidance.selected(p)
                         || inventory.guidance.is_hardening(p)
                         || (!inventory.guidance.hardening_paths.is_empty()
-                            && inventory.is_test_path(rt, p)
+                            && run.runtime.is_some_and(|rt| inventory.is_test_path(rt, p))
                             && inventory.guidance.readable(p))
                         || (regression
                             && index + 1 == run.changed.len()

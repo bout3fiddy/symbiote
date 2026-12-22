@@ -1,7 +1,9 @@
 pub mod acceptance;
+pub mod advisory;
 mod git;
 mod journal;
 mod learning;
+pub mod lockfiles;
 pub mod mutant;
 mod report;
 mod round;
@@ -12,14 +14,14 @@ pub use remote::{Access, Connection, connect, storage_home};
 pub mod process;
 mod profile;
 mod project;
-pub use profile::{Choice, Recipe, Runtime};
+pub use profile::{Choice, Probe, Recipe, Runtime};
 pub use project::{Inventory, SOURCE_BYTES_MAX};
 pub const PROBE_BYTES_MAX: usize = 32 * 1024;
 mod state;
 
 pub use git::{Base, Repo};
 pub use journal::now as now_ms;
-pub use project::{Patch, Plan, RUNNER, Snapshot, neighbor_candidates, probe_isolates_suite};
+pub use project::{Patch, Plan, RUNNER, Snapshot, probe_isolates_suite};
 pub use state::{Proposal, ProvenBug, Record, SiblingSeed, SimClaim, State, Ticket, atomic};
 
 use anyhow::{Context, Result, ensure};
@@ -29,6 +31,17 @@ use std::process::Command;
 use symbiote_core::{
     Action, Candidate, Decision, Disposition, Limit, Outcome, Reply, Step, decide,
 };
+
+#[derive(Debug)]
+pub struct StreamFailure;
+
+impl std::fmt::Display for StreamFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("inference stream failed")
+    }
+}
+
+impl std::error::Error for StreamFailure {}
 
 #[derive(Debug)]
 pub struct BudgetStop(pub &'static str);
@@ -53,6 +66,12 @@ impl std::fmt::Display for UnknownCharge {
 impl BudgetStop {
     pub fn unknown() -> anyhow::Error {
         anyhow::Error::new(Self("unconfirmed inference")).context(UnknownCharge)
+    }
+
+    pub fn unconfirmed(error: anyhow::Error) -> anyhow::Error {
+        error
+            .context(Self("unconfirmed inference"))
+            .context(UnknownCharge)
     }
 
     pub fn is_unknown(error: &anyhow::Error) -> bool {
@@ -118,10 +137,7 @@ fn consult(
         "guidance":plan.advice
     });
     let bytes = process::run(
-        Command::new(exe)
-            .current_dir(root)
-            .env_remove("BOAT_API_KEY")
-            .env_remove("BOAT_PRIVATE_KEY"),
+        process::untrusted(Command::new(exe).current_dir(root)),
         serde_json::to_vec(&payload)?,
         4096,
         120,

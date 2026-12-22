@@ -149,63 +149,65 @@ struct HardenModel {
 }
 
 impl Model for HardenModel {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let payload = merge_payload(&q)?;
-        let catalog = payload["catalog"].as_array().context("missing catalog")?;
-        let slot_of = |name: &str| {
-            catalog
-                .iter()
-                .find(|e| e[1] == name)
-                .and_then(|e| e[0].as_u64())
-        };
-        let test_slot = slot_of("range.test.ts").context("missing test slot")?;
-        let spec_slot = slot_of("spec/invariant.txt").context("missing spec slot")?;
-        let turn = self.turn;
-        self.turn += 1;
-        let answer = match turn {
-            0 => json!({"finding":{"title":"upper bound","probe":self.probe}}),
-            1 | 2 | 5 | 6 => json!({"approve":true,"reason":"supported"}),
-            3 => json!({
-                "before": "Math.max",
-                "after": "Math.min",
-                "files": [
-                    {
-                        "catalog_slot": test_slot,
-                        "before": "expect(clampToMaximum(5, 5)).toBe(5)",
-                        "after": "expect(clampToMaximum(5, 5)).toBe(5)\n  expect(1).toBe(1)"
-                    }
-                ]
-            }),
-            4 => {
-                let diag = payload["correction"]["check_diagnostic"]
-                    .as_str()
-                    .unwrap_or("");
-                assert!(q["model"] == "glm-5.3");
-                assert!(
-                    diag.contains("reverted"),
-                    "missing mutant-kill rejection diagnostic: {}",
-                    payload["correction"]
-                );
-                json!({
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            let catalog = payload["catalog"].as_array().context("missing catalog")?;
+            let slot_of = |name: &str| {
+                catalog
+                    .iter()
+                    .find(|e| e[1] == name)
+                    .and_then(|e| e[0].as_u64())
+            };
+            let test_slot = slot_of("range.test.ts").context("missing test slot")?;
+            let spec_slot = slot_of("spec/invariant.txt").context("missing spec slot")?;
+            let turn = self.turn;
+            self.turn += 1;
+            let answer = match turn {
+                0 => json!({"finding":{"title":"upper bound","probe":self.probe}}),
+                1 | 2 | 5 | 6 => json!({"approve":true,"reason":"supported"}),
+                3 => json!({
                     "before": "Math.max",
                     "after": "Math.min",
                     "files": [
                         {
                             "catalog_slot": test_slot,
                             "before": "expect(clampToMaximum(5, 5)).toBe(5)",
-                            "after": "expect(clampToMaximum(5, 5)).toBe(5)\n  \
-                                expect(clampToMaximum(20, 10)).toBe(10)"
-                        },
-                        {
-                            "catalog_slot": spec_slot,
-                            "before": "INVARIANT: base",
-                            "after": "INVARIANT: base\nINVARIANT: clamp_min"
+                            "after": "expect(clampToMaximum(5, 5)).toBe(5)\n  expect(1).toBe(1)"
                         }
                     ]
-                })
-            }
-            _ => bail!("unexpected hardening turn {turn}"),
-        };
-        Ok(response(answer))
+                }),
+                4 => {
+                    let diag = payload["correction"]["check_diagnostic"]
+                        .as_str()
+                        .unwrap_or("");
+                    assert!(q["model"] == "glm-5.3");
+                    assert!(
+                        diag.contains("reverted"),
+                        "missing mutant-kill rejection diagnostic: {}",
+                        payload["correction"]
+                    );
+                    json!({
+                        "before": "Math.max",
+                        "after": "Math.min",
+                        "files": [
+                            {
+                                "catalog_slot": test_slot,
+                                "before": "expect(clampToMaximum(5, 5)).toBe(5)",
+                                "after": "expect(clampToMaximum(5, 5)).toBe(5)\n  \
+                                    expect(clampToMaximum(20, 10)).toBe(10)"
+                            },
+                            {
+                                "catalog_slot": spec_slot,
+                                "before": "INVARIANT: base",
+                                "after": "INVARIANT: base\nINVARIANT: clamp_min"
+                            }
+                        ]
+                    })
+                }
+                _ => bail!("unexpected hardening turn {turn}"),
+            };
+            Ok(response(answer))
+        })
     }
 }

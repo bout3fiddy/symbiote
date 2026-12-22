@@ -1,42 +1,40 @@
-mod differential;
-mod quick;
-mod verify;
-
-use crate::verdict::Probe;
+use crate::sandbox::{Availability, Capacity, Monthly, OUTPUT_BYTES_MAX, Sandbox, Unavailable};
 use anyhow::{Context, Result, ensure};
-pub use quick::quick_check;
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
-use std::fs;
+use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
-use symbiote_core::REPLAYS;
-use symbiote_engine::{Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded, process};
+use symbiote_core::pace::{DAY_MS, Month};
+use symbiote_core::schedule::WORKERS_MAX;
+use symbiote_engine::{RUNNER, now_ms, process};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-pub use verify::check;
-
-const RESULT: &str = "SYMBIOTE_RESULT=";
+const LOGIN_SECS_MAX: u64 = 600;
+const LOGIN_POLL_MS: u64 = 200;
 const TIMEOUT_SECS: u64 = 1200;
 const STARTUP_SECS: u64 = 180;
-pub(crate) const RUN_SECS: u64 = TIMEOUT_SECS + STARTUP_SECS;
-const OUTPUT_BYTES_MAX: usize = 256 * 1024;
-const CHECK_DIAGNOSTIC_BYTES_MAX: usize = 16 * 1024;
-const FAILED_TESTS_MAX: usize = 32;
-const FAILED_TEST_FIELD_BYTES_MAX: usize = 256;
-const TIMINGS_MAX: usize = 48;
-const TIMING_SLOTS_MAX: usize = 32;
-const RUNNER_BYTES_MAX: usize = 16 * 1024 * 1024;
-const HASH_HEX_BYTES: usize = 64;
+const RUN_SECS: u64 = TIMEOUT_SECS + STARTUP_SECS;
+const LIMITS_BYTES: usize = 64 * 1024;
+const LIMITS_TIMEOUT_SECS: u64 = 15;
+const RUNS_PER_ROUND: u64 = 3;
+const ROUND_SECS: u64 = RUN_SECS * RUNS_PER_ROUND;
+const _: () = {
+    assert!(ROUND_SECS > RUN_SECS);
+    assert!(RUN_SECS > LIMITS_TIMEOUT_SECS);
+    assert!(WORKERS_MAX as u64 <= u64::MAX / ROUND_SECS);
+    assert!(RUN_SECS > TIMEOUT_SECS);
+    assert!(STARTUP_SECS < TIMEOUT_SECS);
+    assert!(LOGIN_POLL_MS > 0);
+    assert!(LOGIN_POLL_MS < LOGIN_SECS_MAX * 1000);
+};
 
-pub trait Sandbox {
-    fn run(&mut self, root: &Path) -> Result<Vec<u8>>;
-}
+const UNAVAILABLE: Unavailable = Unavailable("boat_unavailable");
 
 pub struct Boat;
 
 impl Sandbox for Boat {
     fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
-        crate::budget::check_start()?;
+        check_start().context(UNAVAILABLE)?;
         assert!(Path::new(RUNNER).is_relative());
         assert_eq!(Path::new(RUNNER).components().count(), 1);
         let output = process::run(
@@ -61,342 +59,213 @@ impl Sandbox for Boat {
             vec![],
             OUTPUT_BYTES_MAX,
             RUN_SECS,
-        )?;
+        )
+        .context(UNAVAILABLE)?;
         assert!(output.len() <= OUTPUT_BYTES_MAX);
         Ok(output)
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ResultSet {
-    #[serde(default)]
-    failure: Option<[String; 2]>,
-    #[serde(default)]
-    check_diagnostic: Option<String>,
-    #[serde(default)]
-    failed_tests: Vec<[String; 2]>,
-    #[serde(default)]
-    suite_only_fail: bool,
-    #[serde(default)]
-    mutant_total: u32,
-    #[serde(default)]
-    mutant_kills: u32,
-    checks: bool,
-    probes: Vec<Probe>,
-    timings: Vec<symbiote_engine::Check>,
-    guards: Vec<Probe>,
+impl Boat {
+    pub fn login() -> Result<()> {
+        Self::authenticate().context(UNAVAILABLE)
+    }
+
+    fn authenticate() -> Result<()> {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(LOGIN_SECS_MAX);
+        let mut child = process::without_model_key(Command::new("boat").arg("login"))
+            .spawn()
+            .context("install the Boat CLI")?;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                ensure!(status.success(), "Boat login failed");
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                child.kill()?;
+                child.wait()?;
+                anyhow::bail!("Boat login timed out");
+            }
+            let pause = remaining.min(Duration::from_millis(LOGIN_POLL_MS));
+            assert!(!pause.is_zero());
+            assert!(pause <= remaining);
+            std::thread::sleep(pause);
+        }
+    }
 }
 
-fn results(output: Vec<u8>) -> Result<ResultSet> {
-    ensure!(output.len() <= OUTPUT_BYTES_MAX, "oversized sandbox output");
-    let raw = String::from_utf8(output)?;
-    let mut lines = raw.lines().filter_map(|s| s.strip_prefix(RESULT));
-    let line = lines.next().context("missing sandbox verdict")?;
-    ensure!(lines.next().is_none(), "ambiguous sandbox result");
-    assert!(line.len() <= OUTPUT_BYTES_MAX - RESULT.len());
-    let verdict: ResultSet =
-        serde_json::from_str(line).map_err(|_| anyhow::anyhow!("invalid sandbox result"))?;
-    ensure!(
-        verdict
-            .check_diagnostic
-            .as_ref()
-            .is_none_or(|s| s.len() <= CHECK_DIAGNOSTIC_BYTES_MAX),
-        "oversized check diagnostic"
-    );
-    ensure!(
-        verdict.failed_tests.len() <= FAILED_TESTS_MAX
-            && verdict.failed_tests.iter().all(|[a, b]| {
-                !a.is_empty()
-                    && !b.is_empty()
-                    && a.len() <= FAILED_TEST_FIELD_BYTES_MAX
-                    && b.len() <= FAILED_TEST_FIELD_BYTES_MAX
-                    && !a.chars().any(char::is_control)
-                    && !b.chars().any(char::is_control)
+impl Capacity for Boat {
+    fn name(&self) -> &'static str {
+        "boat"
+    }
+
+    fn unavailable(&self) -> Unavailable {
+        UNAVAILABLE
+    }
+
+    fn available(&self) -> Result<Availability> {
+        let limits = Limits::read()?;
+        let now = now_ms()?;
+        let month = limits.month(now)?;
+        let blocked = limits.blocked(month, RUNS_PER_ROUND);
+        let retry_at_ms = if limits.short_hours(month, RUNS_PER_ROUND) {
+            month.end_ms
+        } else {
+            0
+        };
+        let parallel_starts = limits.parallel_starts(month)?;
+        if blocked.is_none() {
+            assert!(parallel_starts > 0);
+            assert_eq!(retry_at_ms, 0);
+            assert_eq!(limits.next_start_dollars, 0.0);
+        }
+        Ok(Availability {
+            parallel_starts,
+            blocked,
+            retry_at_ms,
+            monthly: Some(Monthly {
+                period: month,
+                run_secs: RUN_SECS,
             }),
-        "invalid failed test list"
-    );
-    ensure!(
-        verdict.timings.len() <= TIMINGS_MAX
-            && verdict.timings.iter().all(|c| matches!(
-                c.phase.as_str(),
-                "setup" | "check" | "probe" | "guard"
-            ) && c.index < TIMING_SLOTS_MAX),
-        "invalid sandbox timing"
-    );
-    ensure!(
-        verdict.mutant_total as usize <= MUTANTS_MAX,
-        "unexpected mutant count"
-    );
-    ensure!(
-        verdict.mutant_kills <= verdict.mutant_total,
-        "inconsistent mutant count"
-    );
-    ensure!(verdict.probes.len() <= REPLAYS, "too many probe runs");
-    Ok(verdict)
-}
-
-fn run_once(
-    sandbox: &mut impl Sandbox,
-    snapshot: &Snapshot,
-    config: &serde_json::Value,
-) -> Result<ResultSet> {
-    assert!(config.is_object());
-    assert!(config["expected"].is_object());
-    assert!(config["recipe"].is_object());
-    let quoted = serde_json::to_string(&config.to_string())?;
-    ensure!(
-        quoted.len() <= RUNNER_BYTES_MAX - include_str!("runner.py").len() - 64,
-        "oversized runner configuration"
-    );
-    let script = format!(
-        "import json\nconfig = json.loads({quoted})\n{}",
-        include_str!("runner.py")
-    );
-    let file = snapshot.path().join(RUNNER);
-    assert!(script.len() <= RUNNER_BYTES_MAX);
-    assert_eq!(file.parent(), Some(snapshot.path()));
-    let mut runner = fs::File::create_new(&file)?;
-    let write = std::io::Write::write_all(&mut runner, script.as_bytes());
-    drop(runner);
-    if let Err(error) = write {
-        fs::remove_file(file)?;
-        return Err(error.into());
+            details: json!({
+                "period_end":limits.plan_included.period_end,
+                "hours":month.hours,"left_hours":month.left,
+                "spare_hours":month.spare(now),
+                "next_start_usd":limits.next_start_dollars,
+                "starts_left":{"minute":limits.starts.minute.remaining,
+                    "hour":limits.starts.hour.remaining,
+                    "day":limits.starts.day.remaining}
+            }),
+        })
     }
-    let output = sandbox.run(snapshot.path());
-    fs::remove_file(file)?;
-    results(output?)
 }
 
-fn hashes(
-    snapshot: &Snapshot,
-    paths: &[String],
-) -> Result<std::collections::BTreeMap<String, String>> {
-    let mut expected = std::collections::BTreeMap::new();
-    for path in paths {
-        let bytes = bounded(&snapshot.path().join(path), SOURCE_BYTES_MAX * 2)?;
-        let hash = format!("{:x}", Sha256::digest(bytes));
-        assert_eq!(hash.len(), HASH_HEX_BYTES);
+#[derive(Deserialize)]
+struct Window {
+    remaining: u64,
+}
+
+#[derive(Deserialize)]
+struct Starts {
+    minute: Window,
+    hour: Window,
+    day: Window,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Included {
+    vm_hours: f64,
+    vm_hours_remaining: f64,
+    period_end: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Limits {
+    subscription_status: String,
+    next_start_dollars: f64,
+    start_blocked_reason: Value,
+    plan_included: Included,
+    subscription_remaining_seconds: u64,
+    starts: Starts,
+}
+
+impl Limits {
+    fn read() -> Result<Self> {
+        let data = process::run(
+            Command::new("boat").args(["limits", "--json"]),
+            vec![],
+            LIMITS_BYTES,
+            LIMITS_TIMEOUT_SECS,
+        )
+        .context("Boat limits unavailable, check Boat login")?;
+        assert!(data.len() <= LIMITS_BYTES);
+        serde_json::from_slice(&data).context("incomplete Boat limits")
+    }
+
+    fn month(&self, now: u64) -> Result<Month> {
+        let plan = &self.plan_included;
+        let end =
+            OffsetDateTime::parse(&plan.period_end, &Rfc3339)?.to_offset(time::UtcOffset::UTC);
+        let end_ms = u64::try_from(end.unix_timestamp_nanos() / 1_000_000)?;
+        let previous = end.month().previous();
+        let year = end.year() - i32::from(end.month() == time::Month::January);
+        let span = u64::from(previous.length(year)) * DAY_MS;
+        assert!((28 * DAY_MS..=31 * DAY_MS).contains(&span));
+        let start_ms = end_ms.checked_sub(span).context("invalid Boat period")?;
+        ensure!((start_ms..end_ms).contains(&now), "Boat period out of date");
         ensure!(
-            expected.insert(path.clone(), hash).is_none(),
-            "duplicate verification path"
+            plan.vm_hours > 0.0 && (0.0..=plan.vm_hours).contains(&plan.vm_hours_remaining),
+            "invalid Boat hours"
         );
+        Ok(Month {
+            hours: plan.vm_hours,
+            left: plan.vm_hours_remaining,
+            start_ms,
+            end_ms,
+        })
     }
-    assert_eq!(expected.len(), paths.len());
-    assert!(paths.iter().all(|path| expected.contains_key(path)));
-    Ok(expected)
-}
 
-type Backup = Vec<(String, Option<String>)>;
-
-fn apply_patches(
-    snapshot: &Snapshot,
-    changes: Vec<symbiote_engine::Patch>,
-) -> Result<(Vec<String>, Backup)> {
-    ensure!(!changes.is_empty(), "no changes");
-    let count = changes.len();
-    let mut paths = Vec::with_capacity(count);
-    let mut originals = Vec::with_capacity(changes.len());
-    for patched in &changes {
-        let full = snapshot.path().join(&patched.path);
-        let before = if full.try_exists()? {
-            Some(String::from_utf8(bounded(&full, SOURCE_BYTES_MAX)?)?)
+    fn blocked(&self, month: Month, runs: u64) -> Option<&'static str> {
+        assert!((1..=RUNS_PER_ROUND).contains(&runs));
+        assert_eq!(self.plan_included.vm_hours_remaining, month.left);
+        let starts = &self.starts;
+        if self.subscription_status != "active" {
+            Some("inactive subscription")
+        } else if self.next_start_dollars != 0.0 {
+            Some("paid start")
+        } else if !self.start_blocked_reason.is_null() {
+            Some("start blocked")
+        } else if starts.minute.remaining == 0
+            || starts.hour.remaining < runs
+            || starts.day.remaining < runs
+        {
+            Some("insufficient included starts")
+        } else if self.short_hours(month, runs) {
+            Some("insufficient included hours")
         } else {
             None
-        };
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        paths.push(patched.path.clone());
-        originals.push((patched.path.clone(), before));
-    }
-    assert_eq!(originals.len(), count);
-    assert_eq!(paths.len(), count);
-    for (index, patched) in changes.into_iter().enumerate() {
-        assert_eq!(originals[index].0, patched.path);
-        assert_eq!(paths[index], patched.path);
-        if let Err(error) = fs::write(snapshot.path().join(patched.path), patched.contents) {
-            originals.truncate(index + 1);
-            restore_files(snapshot, originals)?;
-            return Err(error.into());
         }
     }
-    Ok((paths, originals))
+
+    fn short_hours(&self, month: Month, runs: u64) -> bool {
+        assert!(month.left <= month.hours);
+        assert!(RUN_SECS * runs <= ROUND_SECS);
+        self.subscription_remaining_seconds < RUN_SECS * runs
+            || month.left * 3600.0 < (RUN_SECS * runs) as f64
+    }
+
+    fn parallel_starts(&self, month: Month) -> Result<usize> {
+        let starts = self
+            .starts
+            .minute
+            .remaining
+            .min(self.starts.hour.remaining / RUNS_PER_ROUND)
+            .min(self.starts.day.remaining / RUNS_PER_ROUND)
+            .min(self.subscription_remaining_seconds / ROUND_SECS)
+            .min((month.left * 3600.0) as u64 / ROUND_SECS)
+            .min(WORKERS_MAX as u64);
+        let runs = starts * RUNS_PER_ROUND;
+        assert!(runs <= self.starts.hour.remaining);
+        assert!(runs <= self.starts.day.remaining);
+        assert!(starts <= self.starts.minute.remaining);
+        assert!(runs * RUN_SECS <= self.subscription_remaining_seconds);
+        assert!((runs * RUN_SECS) as f64 <= month.left * 3600.0);
+        Ok(usize::try_from(starts)?)
+    }
 }
 
-fn apply_candidate(
-    snapshot: &Snapshot,
-    plan: &Plan,
-    candidate: &symbiote_core::Candidate,
-) -> Result<(Vec<String>, Backup)> {
-    let changes = snapshot.changes(plan, candidate).context("invalid edit")?;
-    apply_patches(snapshot, changes)
-}
-
-fn restore_files(snapshot: &Snapshot, originals: Backup) -> Result<()> {
-    for (path, before) in originals.into_iter().rev() {
-        let full = snapshot.path().join(&path);
-        match before {
-            Some(text) => fs::write(full, text)?,
-            None => {
-                if full.try_exists()? {
-                    fs::remove_file(full)?;
-                }
-            }
-        }
+fn check_start() -> Result<()> {
+    let limits = Limits::read()?;
+    let month = limits.month(now_ms()?)?;
+    if let Some(reason) = limits.blocked(month, 1) {
+        return Err(symbiote_engine::BudgetStop(reason).into());
     }
+    assert_eq!(limits.next_start_dollars, 0.0);
+    assert!(limits.start_blocked_reason.is_null());
+    assert!(limits.starts.minute.remaining > 0);
     Ok(())
-}
-
-fn restore_snapshot(
-    snapshot: &Snapshot,
-    plan: &Plan,
-    originals: Backup,
-    candidate: &symbiote_core::Candidate,
-) -> Result<()> {
-    restore_files(snapshot, originals)?;
-    ensure!(
-        snapshot.patched(plan, &candidate.edit).is_some(),
-        "invalid edit"
-    );
-    Ok(())
-}
-
-const NEIGHBORS_MAX: usize = 6;
-const MUTANTS_MAX: usize = 3;
-const _: () = {
-    assert!(RUN_SECS > TIMEOUT_SECS);
-    assert!(STARTUP_SECS < TIMEOUT_SECS);
-    assert!(REPLAYS <= TIMING_SLOTS_MAX);
-    assert!(TIMING_SLOTS_MAX <= TIMINGS_MAX);
-    assert!(MUTANTS_MAX <= TIMING_SLOTS_MAX);
-    assert!(NEIGHBORS_MAX <= TIMING_SLOTS_MAX);
-    assert!(include_str!("runner.py").len() + 64 < RUNNER_BYTES_MAX);
-    assert!(RESULT.len() < OUTPUT_BYTES_MAX);
-    assert!(CHECK_DIAGNOSTIC_BYTES_MAX < OUTPUT_BYTES_MAX);
-    assert!(REPLAYS > 1);
-    assert!(FAILED_TESTS_MAX * 2 * FAILED_TEST_FIELD_BYTES_MAX < OUTPUT_BYTES_MAX);
-};
-
-fn test_filename(path: &str) -> bool {
-    path.contains(".test.")
-        || path.contains(".spec.")
-        || path.ends_with("_test.go")
-        || path.ends_with("_test.py")
-        || path.ends_with("_test.zig")
-        || path
-            .rsplit('/')
-            .next()
-            .is_some_and(|n| n.starts_with("test_") && n.ends_with(".py"))
-}
-
-fn hardening_commands(plan: &Plan, paths: &[&str]) -> Vec<Vec<String>> {
-    let mut cmds = Vec::new();
-    let mut needs_mutation = false;
-    for &path in paths {
-        let is_test = test_filename(path) || path.starts_with("tests/") || path.contains("/tests/");
-        if is_test {
-            let cmd = match plan.recipe.runtime {
-                symbiote_engine::Runtime::Bun => {
-                    vec!["bun".into(), "test".into(), format!("./{path}")]
-                }
-                symbiote_engine::Runtime::Node => {
-                    vec!["node".into(), "--test".into(), format!("./{path}")]
-                }
-                symbiote_engine::Runtime::Python => vec![
-                    "python3".into(),
-                    "-m".into(),
-                    "pytest".into(),
-                    "-q".into(),
-                    format!("./{path}"),
-                ],
-                symbiote_engine::Runtime::Go => {
-                    let pkg = path
-                        .rsplit_once('/')
-                        .map_or_else(|| ".".into(), |(d, _)| format!("./{d}"));
-                    vec!["go".into(), "test".into(), "-count=1".into(), pkg]
-                }
-                symbiote_engine::Runtime::Zig => {
-                    vec!["zig".into(), "test".into(), format!("./{path}")]
-                }
-                symbiote_engine::Runtime::Rust => plan
-                    .recipe
-                    .checks
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| vec!["cargo".into(), "test".into(), "--quiet".into()]),
-                symbiote_engine::Runtime::Custom => {
-                    needs_mutation = true;
-                    continue;
-                }
-            };
-            if !cmds.contains(&cmd) {
-                cmds.push(cmd);
-            }
-        } else {
-            needs_mutation = true;
-        }
-    }
-    if needs_mutation
-        && let Some(cmd) = &plan.mutation_verify
-        && !cmds.contains(cmd)
-    {
-        cmds.push(cmd.clone());
-    }
-    if cmds.is_empty() {
-        if let Some(cmd) = &plan.mutation_verify {
-            cmds.push(cmd.clone());
-        } else {
-            cmds.extend(plan.recipe.checks.clone());
-        }
-    }
-    assert!(cmds.len() <= (paths.len() + 1).max(plan.recipe.checks.len()));
-    assert!(
-        !needs_mutation
-            || plan
-                .mutation_verify
-                .as_ref()
-                .is_none_or(|cmd| cmds.contains(cmd))
-    );
-    cmds
-}
-
-impl ResultSet {
-    fn observations(
-        &mut self,
-        claim: &symbiote_core::Claim,
-        plan: &Plan,
-    ) -> Result<[symbiote_core::Observation; REPLAYS]> {
-        let count = self.probes.len();
-        let values = std::mem::take(&mut self.probes)
-            .into_iter()
-            .map(|probe| {
-                if claim.existing.is_some() {
-                    probe.existing(&claim.title)
-                } else {
-                    probe.observe(plan.recipe.runtime)
-                }
-            })
-            .collect::<Vec<_>>()
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("wrong replay count"))?;
-        assert!(self.probes.is_empty());
-        assert_eq!(count, REPLAYS);
-        Ok(values)
-    }
-
-    fn baseline(&self) -> (Vec<[String; 2]>, bool) {
-        let result = if self.checks {
-            (vec![], false)
-        } else if self.suite_only_fail {
-            (self.failed_tests.clone(), false)
-        } else {
-            (vec![], true)
-        };
-        let (failed, unknown) = &result;
-        assert!(!*unknown || failed.is_empty());
-        assert!(!self.checks || failed.is_empty());
-        assert!(failed.is_empty() || self.suite_only_fail);
-        result
-    }
 }

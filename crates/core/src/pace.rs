@@ -9,7 +9,7 @@ const CAP_MAX: f64 = USD_HOUR * 4.0;
 const FALLBACK_MS: u64 = 58 * 60_000;
 const OVER_PACE: f64 = 1.25;
 const STARTUP_MS: u64 = 120_000;
-const MAX_PERIOD_MS: u64 = 31 * DAY_MS;
+pub const MAX_PERIOD_MS: u64 = 31 * DAY_MS;
 const RETRY_SECS_MAX: u64 = DAY_MS / 1000;
 const MAX_DEBIT_USD: f64 = 2_000.0;
 
@@ -36,91 +36,12 @@ pub struct RateHints {
     pub window_exhausted: bool,
 }
 
-fn header_param(item: &str, key: &str) -> Option<u64> {
-    for part in item.split(';').skip(1) {
-        let part = part.trim();
-        if let Some(val) = part.strip_prefix(key).and_then(|s| s.strip_prefix('=')) {
-            return val.trim().parse::<u64>().ok();
-        }
-    }
-    None
-}
-
-pub fn parse_ratelimit(policy: Option<&str>, limit: Option<&str>) -> RateHints {
-    let mut hints = RateHints::default();
-    if let Some(p) = policy {
-        for item in p.split(',') {
-            let name = item
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_matches('"')
-                .to_ascii_lowercase();
-            if name == "concurrency"
-                && let Some(q) = header_param(item, "q")
-                && let Ok(cap) = u32::try_from(q)
-                && cap > 0
-            {
-                hints.concurrency_cap = Some(cap);
-            }
-        }
-    }
-    if let Some(l) = limit {
-        for item in l.split(',') {
-            let name = item
-                .split(';')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .trim_matches('"')
-                .to_ascii_lowercase();
-            if let Some(r) = header_param(item, "r")
-                && let Ok(rem) = u32::try_from(r)
-            {
-                hints.min_remaining = Some(hints.min_remaining.map_or(rem, |m| m.min(rem)));
-                if rem == 0 && matches!(name.as_str(), "concurrency" | "requests" | "throughput") {
-                    hints.window_exhausted = true;
-                }
-                if rem <= 1
-                    && let Some(t) = header_param(item, "t")
-                {
-                    hints.reset_secs = Some(hints.reset_secs.map_or(t, |cur| cur.max(t)));
-                }
-            }
-        }
-    }
-    if hints.window_exhausted {
-        assert_eq!(hints.min_remaining, Some(0));
-    }
-    if hints.reset_secs.is_some() {
-        assert!(hints.min_remaining.is_some_and(|remaining| remaining <= 1));
-    }
-    hints
-}
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Refusal {
     Concurrency,
     Allowance,
     Other,
-}
-
-pub fn refusal(seconds: u64, limited: bool, message: &str, left: f64) -> Refusal {
-    let said = message.to_ascii_lowercase();
-    if limited
-        || ["concurren", "in-flight", "in flight", "burst"]
-            .iter()
-            .any(|w| said.contains(w))
-        || (seconds == 1 && left > 0.5)
-    {
-        Refusal::Concurrency
-    } else if seconds > 0 {
-        Refusal::Allowance
-    } else {
-        Refusal::Other
-    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -253,7 +174,7 @@ pub struct Account {
     pub today: Daily,
     pub resting: bool,
     pub retry_ms: u64,
-    pub boat_resume_ms: u64,
+    pub sandbox_resume_ms: u64,
     pub last_refusal: Option<Refusal>,
 }
 
@@ -349,7 +270,7 @@ impl Account {
             today: Daily::default(),
             resting: false,
             retry_ms: 0,
-            boat_resume_ms: 0,
+            sandbox_resume_ms: 0,
             last_refusal: None,
         };
         assert!(account.valid());
@@ -365,7 +286,7 @@ impl Account {
             && (0.0..=MAX_DEBIT_USD).contains(&self.today.estimated_usd)
             && self.today.reserved_usd() <= USD_DAY
             && self.retry_ms <= self.jar.at_ms.saturating_add(DAY_MS)
-            && self.boat_resume_ms <= self.jar.at_ms.saturating_add(MAX_PERIOD_MS)
+            && self.sandbox_resume_ms <= self.jar.at_ms.saturating_add(MAX_PERIOD_MS)
     }
 
     pub fn advance(&mut self, now: u64) {
@@ -391,17 +312,23 @@ impl Account {
         until.saturating_sub(now)
     }
 
-    pub fn hunt_wait_ms(&self, now: u64) -> u64 {
+    pub fn inference_wait_ms(&self, now: u64) -> u64 {
         let rest = if self.resting {
             self.jar.refill_ms(0.8)
         } else {
             0
         };
+        let delay = self.call_wait_ms(now).max(rest);
+        assert!(delay >= rest);
+        assert!(now.saturating_add(delay) >= self.jar.at_ms);
+        delay
+    }
+
+    pub fn hunt_wait_ms(&self, now: u64) -> u64 {
         let delay = self
-            .call_wait_ms(now)
-            .max(rest)
-            .max(self.boat_resume_ms.saturating_sub(now));
-        assert!(now.saturating_add(delay) >= self.boat_resume_ms);
+            .inference_wait_ms(now)
+            .max(self.sandbox_resume_ms.saturating_sub(now));
+        assert!(now.saturating_add(delay) >= self.sandbox_resume_ms);
         assert!(now.saturating_add(delay) >= self.retry_ms);
         delay
     }
@@ -452,9 +379,27 @@ impl Account {
         self.advance(now);
     }
 
+    pub fn settle_capacity(&mut self, before: Month, current: Month, started_ms: u64, now: u64) {
+        if self.resting || current.left <= 0.0 {
+            self.finish(current, now);
+        } else if before.end_ms == current.end_ms && current.left < before.left {
+            let elapsed = now.saturating_sub(started_ms);
+            let used_ms = ((before.left - current.left) * HOUR_MS as f64).ceil() as u64;
+            let paced = current.nap_ms(now, used_ms.max(1)).unwrap_or_default();
+            self.sandbox_resume_ms = now.saturating_add(paced.saturating_sub(elapsed));
+            assert!(self.sandbox_resume_ms >= now);
+            assert!(self.sandbox_resume_ms <= now.max(current.end_ms));
+            if elapsed >= paced {
+                assert_eq!(self.sandbox_resume_ms, now);
+            }
+        }
+    }
+
     pub fn finish(&mut self, month: Month, now: u64) {
         self.advance(now);
         let refill = self.jar.refill_ms(1.0).saturating_sub(STARTUP_MS);
-        self.boat_resume_ms = now.saturating_add(month.nap_ms(now, refill).unwrap_or_default());
+        self.sandbox_resume_ms = now.saturating_add(month.nap_ms(now, refill).unwrap_or_default());
+        assert!(self.sandbox_resume_ms >= now);
+        assert!(self.sandbox_resume_ms <= now.max(month.end_ms));
     }
 }

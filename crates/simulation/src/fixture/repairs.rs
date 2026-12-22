@@ -33,47 +33,49 @@ pub(super) fn revision_replay() -> Result<()> {
 
 struct Repair(usize, Sample);
 impl Model for Repair {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let c = self.1;
-        let turn = self.0;
-        self.0 += 1;
-        let answer = match turn {
-            0 => json!({"read":999}),
-            1 => json!({"read":0}),
-            2 => json!({"read":0}),
-            3 => {
-                let messages = q["messages"].as_array().context("missing turns")?;
-                assert!(
-                    messages[4]["content"]
-                        .as_str()
-                        .is_some_and(|s| s.contains("invalid context slot"))
-                );
-                assert!(
-                    messages[6]["content"]
-                        .as_str()
-                        .is_some_and(|s| s.contains("excerpt"))
-                );
-                assert!(
-                    messages[8]["content"]
-                        .as_str()
-                        .is_some_and(|s| s.contains("repeated page")),
-                    "missing read correction"
-                );
-                json!({
-                    "finding":{
-                        "title": "upper bound",
-                        "probe": c.probe.replace("clampToMaximum(",
-                        "clampMissing(")
-                    }
-                })
-            }
-            4 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let c = self.1;
+            let turn = self.0;
+            self.0 += 1;
+            let answer = match turn {
+                0 => json!({"read":999}),
+                1 => json!({"read":0}),
+                2 => json!({"read":0}),
+                3 => {
+                    let messages = q["messages"].as_array().context("missing turns")?;
+                    assert!(
+                        messages[4]["content"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("invalid context slot"))
+                    );
+                    assert!(
+                        messages[6]["content"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("excerpt"))
+                    );
+                    assert!(
+                        messages[8]["content"]
+                            .as_str()
+                            .is_some_and(|s| s.contains("repeated page")),
+                        "missing read correction"
+                    );
+                    json!({
+                        "finding":{
+                            "title": "upper bound",
+                            "probe": c.probe.replace("clampToMaximum(",
+                            "clampMissing(")
+                        }
+                    })
+                }
+                4 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
 
-            5..=7 => dispute(turn, &q)?,
-            8..=12 => rewrite(turn, &q, c)?,
-            _ => bail!("unexpected extra turn"),
-        };
-        Ok(response(answer))
+                5..=7 => dispute(turn, &q)?,
+                8..=12 => rewrite(turn, &q, c)?,
+                _ => bail!("unexpected extra turn"),
+            };
+            Ok(response(answer))
+        })
     }
 }
 

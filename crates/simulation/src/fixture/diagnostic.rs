@@ -49,56 +49,58 @@ struct CheckRetry {
     reject_review: bool,
 }
 impl Model for CheckRetry {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let c = self.case;
-        let turn = self.turn;
-        self.turn += 1;
-        let payload = merge_payload(&q)?;
-        let answer = if !self.reject_review {
-            match turn {
-                0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                1 | 2 | 5 | 6 => json!({"approve":true,"reason":"supported"}),
-                3 => {
-                    json!({
-                        "before": "Math.max(n, limit)",
-                        "after": "(n > limit ? limit : n === 5 ? 99 : n)"
-                    })
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let c = self.case;
+            let turn = self.turn;
+            self.turn += 1;
+            let payload = merge_payload(&q)?;
+            let answer = if !self.reject_review {
+                match turn {
+                    0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
+                    1 | 2 | 5 | 6 => json!({"approve":true,"reason":"supported"}),
+                    3 => {
+                        json!({
+                            "before": "Math.max(n, limit)",
+                            "after": "(n > limit ? limit : n === 5 ? 99 : n)"
+                        })
+                    }
+                    4 => {
+                        check_diagnostic(&q, &payload)?;
+                        json!({"before":c.before,"after":c.after})
+                    }
+                    _ => bail!("unexpected check diagnostic turn {turn}"),
                 }
-                4 => {
-                    check_diagnostic(&q, &payload)?;
-                    json!({"before":c.before,"after":c.after})
+            } else {
+                match turn {
+                    0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
+                    1 | 2 | 7 | 8 => json!({"approve":true,"reason":"supported"}),
+                    3 => json!({"before":c.before,"after":c.after}),
+                    4 => {
+                        json!({"approve":false,"reason":"overfit","summary":"special-cased inputs"})
+                    }
+                    5 => {
+                        json!({"approve":false,"reason":"overfit","summary":"missing general fix"})
+                    }
+                    6 => {
+                        let corr = &payload["correction"];
+                        assert!(q["model"] == "glm-5.3");
+                        assert!(corr["prior"]["replace_patch"]["after"] == c.after);
+                        assert!(corr["review_rejection"] == "overfit");
+                        assert!(corr["reason"] == "overfit");
+                        assert!(
+                            corr["review_summary"]
+                                .to_string()
+                                .contains("special-cased inputs"),
+                            "missing review rejection correction: {corr}"
+                        );
+                        json!({"before":c.before,"after":c.after})
+                    }
+                    _ => bail!("unexpected review rejection turn {turn}"),
                 }
-                _ => bail!("unexpected check diagnostic turn {turn}"),
-            }
-        } else {
-            match turn {
-                0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                1 | 2 | 7 | 8 => json!({"approve":true,"reason":"supported"}),
-                3 => json!({"before":c.before,"after":c.after}),
-                4 => {
-                    json!({"approve":false,"reason":"overfit","summary":"special-cased inputs"})
-                }
-                5 => {
-                    json!({"approve":false,"reason":"overfit","summary":"missing general fix"})
-                }
-                6 => {
-                    let corr = &payload["correction"];
-                    assert!(q["model"] == "glm-5.3");
-                    assert!(corr["prior"]["replace_patch"]["after"] == c.after);
-                    assert!(corr["review_rejection"] == "overfit");
-                    assert!(corr["reason"] == "overfit");
-                    assert!(
-                        corr["review_summary"]
-                            .to_string()
-                            .contains("special-cased inputs"),
-                        "missing review rejection correction: {corr}"
-                    );
-                    json!({"before":c.before,"after":c.after})
-                }
-                _ => bail!("unexpected review rejection turn {turn}"),
-            }
-        };
-        Ok(response(answer))
+            };
+            Ok(response(answer))
+        })
     }
 }
 

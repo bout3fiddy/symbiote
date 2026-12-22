@@ -1,7 +1,6 @@
 use super::{
     FIXER, HUNT_TURNS_MAX, HUNTER, JUDGE_TURNS_MAX, MAX_TOKENS_HUNT_REPAIR, MAX_TOKENS_MEND,
-    MAX_TOKENS_PANEL, MEND_TURNS_MAX, REPAIR_TURNS_MAX, REVIEW_TURNS_MAX, SECOND, format_for,
-    tools::page,
+    MAX_TOKENS_PANEL, MEND_TURNS_MAX, REPAIR_TURNS_MAX, REVIEW_TURNS_MAX, SECOND, tools::page,
 };
 use crate::triage::Triage;
 use anyhow::{Result, bail};
@@ -102,9 +101,9 @@ fn writer(plan: &Plan, proof: &Proof, triage: &mut impl Triage, meter: &Meter) -
         && triage
             .score_repair(&plan.target, &proof.claim.title, None)
             .is_some_and(|(c, s)| route_repair(c, s) == RepairTier::Heavy);
-    let kimi_first =
+    let alternate_first =
         escalated || plan.lens == symbiote_core::Lens::Guards || plan.advice.prior_rules.len() >= 2;
-    let writer = if kimi_first {
+    let writer = if alternate_first {
         if is_retry { FIXER } else { SECOND }
     } else if is_retry {
         SECOND
@@ -113,7 +112,7 @@ fn writer(plan: &Plan, proof: &Proof, triage: &mut impl Triage, meter: &Meter) -
     };
 
     assert_ne!(FIXER, SECOND);
-    assert_eq!(writer == FIXER, kimi_first == is_retry);
+    assert_eq!(writer == FIXER, alternate_first == is_retry);
     writer
 }
 
@@ -131,7 +130,7 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, meter: &mut 
                 behavior and reject changes that drop features, suppress failures or special-case \
                 the test."
         } else {
-            format_for(plan.recipe.runtime)
+            plan.recipe.runtime.probe_format()
         }
     );
     let mut stage = json!({

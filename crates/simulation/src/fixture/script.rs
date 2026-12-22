@@ -17,7 +17,13 @@ pub(super) struct Script {
 }
 
 impl Model for Script {
-    fn complete(&mut self, request: Value) -> Result<Value> {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| self.answer(request))
+    }
+}
+
+impl Script {
+    fn answer(&mut self, request: Value) -> Result<Value> {
         let model = request["model"].as_str().context("missing model")?;
         if self.calls == 0 {
             self.hunted = true;

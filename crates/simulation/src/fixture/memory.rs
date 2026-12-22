@@ -132,36 +132,45 @@ struct EpisodicModel {
 }
 
 impl Model for EpisodicModel {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let model = q["model"].as_str().context("missing model")?;
-        let turn = self.turn;
-        self.turn += 1;
-        let usage =
-            json!({"input_tokens":12,"input_tokens_details":{"cached_tokens":4},"output_tokens":9});
-        let answer = match self.phase {
-            0 => self.initial(turn, model)?,
-            1 => match turn {
-                0 => json!({"finding":{"title":"false alarm","probe":probe(2)}}),
-                1 | 2 => json!({"approve":false,"reason":"ambiguous","summary":"not a bug"}),
-                _ => bail!("unexpected phase 1 turn {turn}"),
-            },
-            n @ 2..=4 => {
-                let k = n;
-                match turn {
-                    0 => {
-                        json!({"finding":{"title":format!("f{k} returns max"),"probe":probe(k)}})
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let model = q["model"].as_str().context("missing model")?;
+            let turn = self.turn;
+            self.turn += 1;
+            let usage = json!({
+                "input_tokens":12,"input_tokens_details":{"cached_tokens":4},"output_tokens":9
+            });
+            let answer = match self.phase {
+                0 => self.initial(turn, model)?,
+                1 => match turn {
+                    0 => json!({"finding":{"title":"false alarm","probe":probe(2)}}),
+                    1 | 2 => json!({"approve":false,"reason":"ambiguous","summary":"not a bug"}),
+                    _ => bail!("unexpected phase 1 turn {turn}"),
+                },
+                n @ 2..=4 => {
+                    let k = n;
+                    match turn {
+                        0 => {
+                            json!({
+                                "finding":{"title":format!("f{k} returns max"),"probe":probe(k)}
+                            })
+                        }
+                        1 | 2 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
+                        3 => json!({
+                            "before":format!(
+                                "const f{k} = (a: number, b: number) => Math.max(a, b)"
+                            ),
+                            "after":format!(
+                                "const f{k} = (a: number, b: number) => Math.min(a, b)"
+                            )
+                        }),
+                        _ => bail!("unexpected phase {n} turn {turn}"),
                     }
-                    1 | 2 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
-                    3 => json!({
-                        "before":format!("const f{k} = (a: number, b: number) => Math.max(a, b)"),
-                        "after":format!("const f{k} = (a: number, b: number) => Math.min(a, b)")
-                    }),
-                    _ => bail!("unexpected phase {n} turn {turn}"),
                 }
-            }
-            _ => bail!("unexpected phase"),
-        };
-        Ok(metered_response(answer, usage))
+                _ => bail!("unexpected phase"),
+            };
+            Ok(metered_response(answer, usage))
+        })
     }
 }
 

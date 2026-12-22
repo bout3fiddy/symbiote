@@ -1,11 +1,43 @@
 use anyhow::{Context, Result};
 use serde_json::json;
+use symbiote_providers::boundless::{parse_sse, request_allowed};
 
 pub(super) fn replay() -> Result<()> {
     events()?;
     parallel_tools()?;
     request_policy();
+    context_policy()?;
     parser_sweep()
+}
+
+fn context_policy() -> Result<()> {
+    use symbiote_providers::boundless::encode;
+    use symbiote_providers::catalog::{HUNTER, resolve};
+    use symbiote_providers::model::{Message, Request, Tools};
+    let profile = resolve(HUNTER).context("missing discovery profile")?;
+    let request = Request {
+        profile,
+        messages: &[Message::User("small".into())],
+        effort: profile.effort(false, false),
+        max_tokens: profile.tokens_max,
+        tools: Tools::Unavailable,
+        follow_up: false,
+    };
+    let encoded = encode(request)?;
+    assert_eq!(encoded["messages"][0]["content"], "small");
+    assert_eq!(encoded["max_tokens"], profile.tokens_max);
+    let oversize = Request {
+        max_tokens: profile.tokens_max + 1,
+        ..request
+    };
+    assert!(encode(oversize).is_err());
+    let escaped = Message::User("\\".repeat(profile.context_bytes_max / 2));
+    let full = Request {
+        messages: &[escaped],
+        ..request
+    };
+    assert!(encode(full).is_err());
+    Ok(())
 }
 
 fn request_policy() {
@@ -18,11 +50,7 @@ fn request_policy() {
         ("thinkingmachines/inkling-2-mini", "high", true),
     ] {
         let request = json!({"model":model, "stream":true, "reasoning_effort":effort});
-        assert_eq!(
-            symbiote_providers::request_allowed(&request),
-            allowed,
-            "{model} {effort}"
-        );
+        assert_eq!(request_allowed(&request), allowed, "{model} {effort}");
     }
 }
 
@@ -41,7 +69,7 @@ fn events() -> Result<()> {
         "\n",
         "data: [DONE]\n"
     );
-    let parsed = symbiote_providers::parse_sse(std::io::Cursor::new(sse.as_bytes()), || false)?;
+    let parsed = parse_sse(std::io::Cursor::new(sse.as_bytes()), || false)?;
     assert!(parsed["choices"][0]["finish_reason"] == "stop");
     assert!(parsed["choices"][0]["message"]["content"] == "{\"approve\":true}");
     assert!(
@@ -49,16 +77,15 @@ fn events() -> Result<()> {
         "sse reconstruction mismatch: {parsed}"
     );
     let truncated = "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n";
-    assert!(
-        symbiote_providers::parse_sse(std::io::Cursor::new(truncated.as_bytes()), || false)
-            .is_err(),
-        "truncated sse accepted"
-    );
     let errored = "data: {\"error\":{\"message\":\"boom\"}}\n";
-    assert!(
-        symbiote_providers::parse_sse(std::io::Cursor::new(errored.as_bytes()), || false).is_err(),
-        "errored sse accepted"
-    );
+    for body in [truncated, errored] {
+        let failure = parse_sse(body.as_bytes(), || false).expect_err("invalid stream accepted");
+        assert!(failure.is::<symbiote_engine::StreamFailure>());
+        let held = symbiote_engine::BudgetStop::unconfirmed(failure);
+        assert!(held.is::<symbiote_engine::StreamFailure>());
+        assert!(symbiote_engine::BudgetStop::is_unknown(&held));
+        assert!(format!("{held:#}").contains("Boundless stream"));
+    }
 
     Ok(())
 }
@@ -82,8 +109,7 @@ fn parallel_tools() -> Result<()> {
         "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":40}}\n\n",
         "data: [DONE]\n"
     );
-    let parsed_tools =
-        symbiote_providers::parse_sse(std::io::Cursor::new(tool_sse.as_bytes()), || false)?;
+    let parsed_tools = parse_sse(std::io::Cursor::new(tool_sse.as_bytes()), || false)?;
     assert!(parsed_tools["choices"][0]["finish_reason"] == "tool_calls");
     assert!(
         parsed_tools["choices"][0]["message"]["reasoning_content"] == "inspect caller and helper"
@@ -159,8 +185,8 @@ fn parser_sweep() -> Result<()> {
             "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"{big_reason}\"}}}}]}}\n\n"
         ));
     }
-    let parsed_sse = symbiote_providers::parse_sse(sse.as_bytes(), || false)
-        .context("runaway reasoning SSE guard failed")?;
+    let parsed_sse =
+        parse_sse(sse.as_bytes(), || false).context("runaway reasoning SSE guard failed")?;
     assert!(
         parsed_sse["choices"][0]["finish_reason"] == "length",
         "runaway reasoning did not finish as length: {parsed_sse}"

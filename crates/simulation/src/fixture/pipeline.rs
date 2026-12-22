@@ -131,47 +131,49 @@ struct RecoveryModel {
 }
 
 impl Model for RecoveryModel {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let prefix = q["messages"][1]["content"].as_str().unwrap_or("");
-        if prefix.contains("repo_docs") && prefix.contains("AGENTS.md") {
-            self.saw_repo_docs = true;
-        }
-        let stage = q["messages"][2]["content"].as_str().unwrap_or("");
-        let usage = json!({"input_tokens":10,"output_tokens":5});
-        if stage.contains("SKEPTICAL REFUTATION") {
-            self.judge_calls += 1;
-            if self.judge_calls == 1 || self.judge_calls == 2 {
-                return Ok(metered_response(json!({"read":9999}), usage));
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let prefix = q["messages"][1]["content"].as_str().unwrap_or("");
+            if prefix.contains("repo_docs") && prefix.contains("AGENTS.md") {
+                self.saw_repo_docs = true;
             }
-            if self.judge_calls == 3 {
-                let message =
-                    "Based on view.tsx line 3, max + 1 exceeds the cap so this is supported.";
-                return Ok(json!({
-                "usage":usage,
-                "choices":[{"finish_reason":"stop","message":{"content":message}}]
-                }));
-            }
-            if self.judge_calls == 4 {
-                if q["reasoning_effort"] == "minimal"
-                    && q["max_tokens"].as_u64().unwrap_or(99999) <= 16_384
-                {
-                    self.saw_low_recovery = true;
+            let stage = q["messages"][2]["content"].as_str().unwrap_or("");
+            let usage = json!({"input_tokens":10,"output_tokens":5});
+            if stage.contains("SKEPTICAL REFUTATION") {
+                self.judge_calls += 1;
+                if self.judge_calls == 1 || self.judge_calls == 2 {
+                    return Ok(metered_response(json!({"read":9999}), usage));
                 }
+                if self.judge_calls == 3 {
+                    let message =
+                        "Based on view.tsx line 3, max + 1 exceeds the cap so this is supported.";
+                    return Ok(json!({
+                    "usage":usage,
+                    "choices":[{"finish_reason":"stop","message":{"content":message}}]
+                    }));
+                }
+                if self.judge_calls == 4 {
+                    if q["reasoning_effort"] == "minimal"
+                        && q["max_tokens"].as_u64().unwrap_or(99999) <= 16_384
+                    {
+                        self.saw_low_recovery = true;
+                    }
 
+                    return Ok(metered_response(
+                        json!({"approve":true,"reason":"supported","summary":"line 3"}),
+                        usage,
+                    ));
+                }
                 return Ok(metered_response(
-                    json!({"approve":true,"reason":"supported","summary":"line 3"}),
+                    json!({
+                        "approve": true,
+                        "reason": "supported",
+                        "summary": "confirmed"
+                    }),
                     usage,
                 ));
             }
-            return Ok(metered_response(
-                json!({
-                    "approve": true,
-                    "reason": "supported",
-                    "summary": "confirmed"
-                }),
-                usage,
-            ));
-        }
-        bail!("unexpected stage")
+            bail!("unexpected stage")
+        })
     }
 }

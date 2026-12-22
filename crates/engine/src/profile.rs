@@ -1,6 +1,24 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+mod custom;
+mod factory;
+mod go;
+mod javascript;
+mod paths;
+mod python;
+mod rust;
+mod seeds;
+mod verdict;
+mod zig;
+
+pub use verdict::Probe;
+
+pub(crate) use factory::choices;
+use factory::{Profile, Project};
+pub use paths::probe_isolates_suite;
+pub(crate) use paths::{regression_contents, regression_path, test_stem};
 use std::str::FromStr;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -18,8 +36,16 @@ pub enum Runtime {
 impl FromStr for Runtime {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        serde_json::from_value(serde_json::Value::String(s.into()))
-            .map_err(|_| "choose bun, node, python, rust, go, zig or custom".into())
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|r| r.name() == s)
+            .ok_or_else(|| {
+                format!(
+                    "choose a runtime from {}",
+                    Self::ALL.map(Self::name).join(", ")
+                )
+            })
     }
 }
 
@@ -135,69 +161,20 @@ impl Config {
         Ok(())
     }
 
-    pub fn is_test(&self, runtime: Runtime, file: &str) -> bool {
-        let Some((_, ext)) = file.rsplit_once('.') else {
-            return false;
-        };
-        let name = file.rsplit('/').next().unwrap_or(file);
-        match runtime {
-            Runtime::Bun => {
-                matches!(
-                    ext,
-                    "ts" | "tsx" | "js" | "jsx" | "mjs" | "mts" | "cjs" | "cts"
-                ) && (file.contains(".test.") || file.contains(".spec."))
-            }
-            Runtime::Node => {
-                matches!(ext, "ts" | "js" | "mjs" | "mts" | "cjs" | "cts")
-                    && (file.contains(".test.") || file.contains(".spec."))
-            }
-            Runtime::Python => {
-                ext == "py"
-                    && (name.starts_with("test_")
-                        || name.ends_with("_test.py")
-                        || file.starts_with("tests/")
-                        || file.contains("/tests/"))
-            }
-            Runtime::Go => ext == "go" && name.ends_with("_test.go"),
-            Runtime::Rust => {
-                ext == "rs"
-                    && (name == "tests.rs"
-                        || file.starts_with("tests/")
-                        || file.contains("/tests/"))
-            }
-            Runtime::Zig => {
-                ext == "zig"
-                    && (matches!(name, "test.zig" | "tests.zig") || name.ends_with("_test.zig"))
-            }
-            Runtime::Custom => false,
-        }
-    }
-
     pub fn accepts(&self, runtime: Runtime, file: &str) -> bool {
         let Some((_, ext)) = file.rsplit_once('.') else {
             return false;
         };
+        let profile = runtime.profile();
         let name = file.rsplit('/').next().unwrap_or(file);
-        match runtime {
-            Runtime::Bun => matches!(
-                ext,
-                "ts" | "tsx" | "js" | "jsx" | "mjs" | "mts" | "cjs" | "cts"
-            ),
-            Runtime::Node => matches!(ext, "ts" | "js" | "mjs" | "mts" | "cjs" | "cts"),
-            Runtime::Python => {
-                ext == "py"
-                    && !name.starts_with("test_")
-                    && !name.ends_with("_test.py")
-                    && !matches!(name, "setup.py" | "conftest.py" | "__init__.py")
-            }
-            Runtime::Go => ext == "go" && !name.ends_with("_test.go"),
-            Runtime::Rust => ext == "rs" && !matches!(name, "build.rs" | "tests.rs"),
-            Runtime::Zig => ext == "zig" && !matches!(name, "build.zig" | "test.zig" | "tests.zig"),
-            Runtime::Custom => self
-                .extensions
+        let supported = if profile.extensions.is_empty() {
+            self.extensions
                 .as_ref()
-                .is_some_and(|xs| xs.iter().any(|x| x == ext)),
-        }
+                .is_some_and(|xs| xs.iter().any(|x| x == ext))
+        } else {
+            profile.extensions.contains(&ext)
+        };
+        supported && !profile.ignored.contains(&name) && !runtime.is_test(file)
     }
 
     pub fn recipe(
@@ -208,6 +185,15 @@ impl Config {
         paths: &[&str],
     ) -> Result<Recipe> {
         let (stem, ext) = target.rsplit_once('.').context("source extension")?;
+        ensure!(self.accepts(rt, target), "invalid source target");
+        let project = Project {
+            config: self,
+            target,
+            stem,
+            ext,
+            package,
+            paths,
+        };
         let mut recipe = Recipe {
             runtime: rt,
             setup: vec![],
@@ -217,38 +203,7 @@ impl Config {
             probe_format: self.probe_format.clone(),
             package: None,
         };
-        let cmd = match rt {
-            Runtime::Bun | Runtime::Node => recipe.javascript_probe(package, paths, stem, ext)?,
-            Runtime::Rust => recipe.rust_probe(target, paths)?,
-            Runtime::Go => {
-                recipe.probe_path = format!("{stem}_symbiote_test.go");
-                recipe.checks.push(argv("go test -count=1 ./..."));
-                let mut cmd = argv("go test -count=1 -v -run ^TestSymbiote$");
-                cmd.push(
-                    target
-                        .rsplit_once('/')
-                        .map_or_else(|| ".".into(), |(d, _)| format!("./{d}")),
-                );
-                cmd
-            }
-            Runtime::Python => {
-                recipe.python(paths);
-                recipe.probe_path = format!("{stem}.symbiote.py");
-                argv("python3 {probe}")
-            }
-            Runtime::Zig => recipe.zig_probe(stem, target, paths),
-            Runtime::Custom => {
-                recipe.probe_path = format!(
-                    "{stem}{}",
-                    self.probe_suffix
-                        .as_deref()
-                        .context("missing custom suffix")?
-                );
-                self.probe_command
-                    .clone()
-                    .context("missing custom command")?
-            }
-        };
+        let cmd = (rt.profile().prepare)(&mut recipe, &project)?;
         if let Some(value) = &self.setup {
             recipe.setup.clone_from(value);
         }
@@ -266,6 +221,16 @@ impl Config {
                 }
             })
             .collect();
+        ensure!(
+            valid_arglist(&recipe.probe_command),
+            "invalid probe command"
+        );
+        ensure!(
+            recipe.checks.iter().all(|args| valid_arglist(args)),
+            "invalid command"
+        );
+        ensure!(recipe.probe_path != target, "probe would overwrite target");
+        assert!(recipe.probe_path.starts_with(stem) || recipe.package.is_some());
         recipe.assert_ready(rt);
         Ok(recipe)
     }
@@ -279,6 +244,8 @@ impl Recipe {
         assert!((1..=ARGUMENTS_MAX).contains(&self.probe_command.len()));
         assert!(self.probe_command.iter().all(|arg| arg != "{probe}"));
         assert!(self.setup.len() <= SETUP_COMMANDS_MAX);
+        assert!(!self.checks.is_empty());
+        assert!(Path::new(&self.probe_path).is_relative());
         assert!(self.setup.iter().all(|args| !args.is_empty()));
         assert!(self.checks.len() <= CHECK_COMMANDS_MAX);
         assert!(self.checks.iter().all(|args| !args.is_empty()));
@@ -291,169 +258,27 @@ impl Recipe {
         }
     }
 
-    fn javascript_probe(
-        &mut self,
-        package: &serde_json::Value,
-        paths: &[&str],
-        stem: &str,
-        ext: &str,
-    ) -> Result<Vec<String>> {
-        assert!(matches!(self.runtime, Runtime::Bun | Runtime::Node));
-        self.javascript(package, paths)?;
-        let cmd = if self.runtime == Runtime::Bun {
-            self.probe_path = format!("{stem}.symbiote.test.ts");
-            argv("bun test {probe}")
-        } else {
-            let suffix = if matches!(ext, "ts" | "mts" | "cts") {
-                "mts"
-            } else {
-                "mjs"
-            };
-            self.probe_path = format!("{stem}.symbiote.test.{suffix}");
-            argv("node --test --test-reporter=tap {probe}")
-        };
-        assert!(cmd.iter().any(|arg| arg == "{probe}"));
-        Ok(cmd)
-    }
-
-    fn rust_probe(&mut self, target: &str, paths: &[&str]) -> Result<Vec<String>> {
-        assert_eq!(self.runtime, Runtime::Rust);
-        let has = |file: &str| paths.contains(&file);
-        let manifest = Path::new(target)
-            .ancestors()
-            .skip(1)
-            .map(|d| d.join("Cargo.toml"))
-            .find(|p| has(p.to_str().unwrap_or("")))
-            .context("missing Cargo.toml")?;
-        let parent = manifest.parent().context("missing crate root")?;
-        self.probe_path = parent
-            .join("tests/symbiote_probe.rs")
-            .to_string_lossy()
-            .into_owned();
-        self.package = Some(manifest.to_string_lossy().into_owned());
-        let mut cmd = argv("cargo test --quiet");
-        if has("Cargo.lock") {
-            cmd.push("--locked".into());
+    pub fn test_command(&self, path: &str, title: Option<&str>) -> Option<Vec<String>> {
+        if !self.runtime.is_test(path) || path.split('/').any(|p| matches!(p, "" | "." | "..")) {
+            return None;
         }
-        let mut suite = cmd.clone();
-        suite.push("--workspace".into());
-        self.checks.push(suite);
-        cmd.extend([
-            "--manifest-path".into(),
-            manifest.to_string_lossy().into_owned(),
-        ]);
-        cmd.extend(argv(
-            "--test symbiote_probe -- --exact symbiote_probe --nocapture",
-        ));
-        assert!(Path::new(&self.probe_path).starts_with(parent));
-        assert_eq!(cmd.iter().any(|arg| arg == "--locked"), has("Cargo.lock"));
-        assert!(!cmd.iter().any(|arg| arg == "--workspace"));
-        Ok(cmd)
-    }
-
-    fn zig_probe(&mut self, stem: &str, target: &str, paths: &[&str]) -> Vec<String> {
-        assert_eq!(self.runtime, Runtime::Zig);
-        let has = |file: &str| paths.contains(&file);
-        self.probe_path = format!("{stem}.symbiote.zig");
-        self.checks.push(if has("build.zig") {
-            argv("zig build test")
-        } else {
-            let entry = ["src/root.zig", "src/main.zig", "root.zig", "main.zig"]
-                .into_iter()
-                .find(|p| has(p))
-                .unwrap_or(target);
-            vec!["zig".into(), "test".into(), format!("./{entry}")]
-        });
-        assert_eq!(self.checks.len(), 1);
-        assert!(!self.checks[0].iter().any(|arg| arg == "--test-filter"));
-        argv("zig test {probe} --test-filter symbiote_probe")
-    }
-}
-
-impl Recipe {
-    fn javascript(&mut self, package: &serde_json::Value, paths: &[&str]) -> Result<()> {
-        let has = |name| paths.contains(&name);
-        let scripts = &package["scripts"];
-        let manager = if self.runtime == Runtime::Bun {
-            if has("bun.lock") || has("bun.lockb") {
-                self.setup.push(argv("bun install --frozen-lockfile"));
-            }
-            "bun"
-        } else if has("pnpm-lock.yaml") {
-            self.setup
-                .push(argv("corepack pnpm install --frozen-lockfile"));
-            "corepack pnpm"
-        } else if has("yarn.lock") {
-            self.setup
-                .push(argv("corepack yarn install --frozen-lockfile"));
-            "corepack yarn"
-        } else {
-            if has("package-lock.json") || has("npm-shrinkwrap.json") {
-                self.setup.push(argv("npm ci --no-audit --no-fund"));
-            }
-            "npm"
-        };
-        if self.setup.is_empty()
-            && ["dependencies", "devDependencies", "optionalDependencies"]
-                .iter()
-                .any(|k| package[k].as_object().is_some_and(|o| !o.is_empty()))
+        if path.chars().any(char::is_control)
+            || title.is_some_and(|s| {
+                s.is_empty()
+                    || s.len() > TITLE_BYTES_MAX
+                    || s.starts_with('-')
+                    || s.chars().any(char::is_control)
+            })
         {
-            self.setup.push(argv(&format!("{manager} install")));
+            return None;
         }
-        if scripts["typecheck"].is_string() {
-            self.checks.push(argv(&format!("{manager} run typecheck")));
-        }
-        if scripts["test"].is_string() {
-            self.checks.push(argv(&format!("{manager} run test")));
-        } else if self.runtime == Runtime::Bun {
-            self.checks.push(argv("bun test"));
-        } else {
-            self.checks.push(argv("node --test"));
-        }
-        assert!(self.setup.len() <= 1);
-        assert_eq!(
-            self.checks.len(),
-            1 + usize::from(scripts["typecheck"].is_string())
-        );
-        Ok(())
-    }
-
-    fn python(&mut self, paths: &[&str]) {
-        assert_eq!(self.runtime, Runtime::Python);
-        let has = |name| paths.contains(&name);
-        let has_tests = paths.iter().any(|p| {
-            p.ends_with(".py")
-                && (p.rsplit('/').next().is_some_and(|s| s.starts_with("test_"))
-                    || p.ends_with("_test.py")
-                    || p.starts_with("tests/"))
-        });
-        if has("uv.lock") {
-            self.setup.push(argv("uv sync --frozen"));
-        } else {
-            if has("requirements.txt") {
-                self.setup
-                    .push(argv("python3 -m pip install -r requirements.txt"));
-            } else if has("pyproject.toml") || has("setup.py") {
-                self.setup.push(argv("python3 -m pip install ."));
-            }
-            if has("requirements-dev.txt") {
-                self.setup
-                    .push(argv("python3 -m pip install -r requirements-dev.txt"));
-            }
-            if has_tests {
-                self.setup.push(argv("python3 -m pip install pytest"));
-            }
-        }
-        self.checks.push(if has_tests {
-            argv("python3 -m pytest -q")
-        } else {
-            argv("python3 -m compileall -q -x /[.](venv|git)/ .")
-        });
-        assert_eq!(self.checks.len(), 1);
-        assert_eq!(self.checks[0].iter().any(|arg| arg == "pytest"), has_tests);
-        if has("uv.lock") {
-            assert_eq!(self.setup.len(), 1);
-            assert!(self.setup[0].iter().any(|arg| arg == "--frozen"));
-        }
+        let build = self.runtime.profile().test_command?;
+        let command = build(self, path, title);
+        assert!(command.len() >= 2);
+        assert!(command.len() <= ARGUMENTS_MAX);
+        assert!(!command[0].is_empty());
+        valid_arglist(&command).then_some(command)
     }
 }
+
+const TITLE_BYTES_MAX: usize = 160;

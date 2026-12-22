@@ -106,63 +106,65 @@ struct DynamicModel {
     fail_first_round: bool,
 }
 impl Model for DynamicModel {
-    fn complete(&mut self, q: Value) -> Result<Value> {
-        let messages = q["messages"].as_array().context("missing messages")?;
-        let payload = merge_payload(&q)?;
-        let catalog = payload["catalog"].as_array().context("missing catalog")?;
-        let helper_slot = catalog
-            .iter()
-            .find(|entry| entry[1] == "helper.ts")
-            .and_then(|entry| entry[0].as_u64())
-            .context("missing helper.ts in catalog")?;
-        let turn = self.turn;
-        self.turn += 1;
-        let answer = if self.fail_first_round {
-            self.failed_search(messages, turn)?
-        } else {
-            match turn {
-                0 | 1 => {
-                    assert!(
-                        !payload["guidance"]["open_findings"]
-                            .to_string()
-                            .contains("helper uses max"),
-                        "resumed proven bug poisoned open_findings with itself: {}",
-                        payload["guidance"]["open_findings"]
-                    );
-                    json!({"approve":true,"reason":"supported"})
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let messages = q["messages"].as_array().context("missing messages")?;
+            let payload = merge_payload(&q)?;
+            let catalog = payload["catalog"].as_array().context("missing catalog")?;
+            let helper_slot = catalog
+                .iter()
+                .find(|entry| entry[1] == "helper.ts")
+                .and_then(|entry| entry[0].as_u64())
+                .context("missing helper.ts in catalog")?;
+            let turn = self.turn;
+            self.turn += 1;
+            let answer = if self.fail_first_round {
+                self.failed_search(messages, turn)?
+            } else {
+                match turn {
+                    0 | 1 => {
+                        assert!(
+                            !payload["guidance"]["open_findings"]
+                                .to_string()
+                                .contains("helper uses max"),
+                            "resumed proven bug poisoned open_findings with itself: {}",
+                            payload["guidance"]["open_findings"]
+                        );
+                        json!({"approve":true,"reason":"supported"})
+                    }
+                    4 | 5 => json!({"approve":true,"reason":"supported"}),
+                    2 => {
+                        assert!(
+                            q["model"] == "moonshotai/kimi-k3.1-pro",
+                            "expected kimi on guards"
+                        );
+                        json!({
+                            "files": [{
+                                "catalog_slot": helper_slot,
+                                "before": "Math.max",
+                                "after": "Math.max.bind(null, 50)"
+                            }]
+                        })
+                    }
+                    3 => {
+                        assert!(q["model"] == "moonshotai/kimi-k3.1-pro");
+                        assert!(
+                            payload["correction"]["quick_check"] == true,
+                            "expected same-writer fast quick_check mend"
+                        );
+                        json!({
+                            "files": [{
+                                "catalog_slot": helper_slot,
+                                "before": "Math.max",
+                                "after": "Math.min"
+                            }]
+                        })
+                    }
+                    _ => bail!("unexpected resume-round turn {turn}"),
                 }
-                4 | 5 => json!({"approve":true,"reason":"supported"}),
-                2 => {
-                    assert!(
-                        q["model"] == "moonshotai/kimi-k3.1-pro",
-                        "expected kimi on guards"
-                    );
-                    json!({
-                        "files": [{
-                            "catalog_slot": helper_slot,
-                            "before": "Math.max",
-                            "after": "Math.max.bind(null, 50)"
-                        }]
-                    })
-                }
-                3 => {
-                    assert!(q["model"] == "moonshotai/kimi-k3.1-pro");
-                    assert!(
-                        payload["correction"]["quick_check"] == true,
-                        "expected same-writer fast quick_check mend"
-                    );
-                    json!({
-                        "files": [{
-                            "catalog_slot": helper_slot,
-                            "before": "Math.max",
-                            "after": "Math.min"
-                        }]
-                    })
-                }
-                _ => bail!("unexpected resume-round turn {turn}"),
-            }
-        };
-        Ok(response(answer))
+            };
+            Ok(response(answer))
+        })
     }
 }
 

@@ -282,13 +282,8 @@ impl Repo {
         let probe = info["evidence"]["candidate"]["proof"]["claim"]["probe"]
             .as_str()
             .context("missing proof")?;
-        let pkg = if runtime == crate::Runtime::Rust {
-            inventory.package_for(&ticket.target)
-        } else {
-            None
-        };
         let hash = crate::journal::fingerprint(&ticket.target, probe);
-        let test = crate::project::regression_path(runtime, &ticket.target, &hash, pkg);
+        let test = inventory.regression_path(runtime, &ticket.target, &hash);
         let existing = info["evidence"]["candidate"]["proof"]["claim"]["existing"].as_str();
         if let Some(file) = existing {
             let valid_test = inventory.is_test_path(runtime, file);

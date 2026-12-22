@@ -117,20 +117,20 @@ impl symbiote_engine::Workers for RebaseTeam<'_> {
                 | symbiote_core::Step::Prove(_)
                 | symbiote_core::Step::Verify(_)
         ) {
-            return symbiote_providers::check_sandbox(&mut Boat, step, plan, snapshot, meter);
+            return symbiote_providers::check_sandbox(
+                &mut factory::sandbox(),
+                step,
+                plan,
+                snapshot,
+                meter,
+            );
         }
         if let Some(pace) = self.0 {
-            let mut team = Team {
-                model: Boundless::for_follow_up(pace, stopped)?,
-                sandbox: Boat,
-            };
+            let mut team = factory::workers(pace, factory::Purpose::FollowUp, stopped)?;
             return team.execute(step, plan, snapshot, meter);
         }
-        let pace = budget::Pace::acquire()?;
-        let mut team = Team {
-            model: Boundless::for_follow_up(&pace, stopped)?,
-            sandbox: Boat,
-        };
+        let pace = budget::Pace::inference()?;
+        let mut team = factory::workers(&pace, factory::Purpose::FollowUp, stopped)?;
         let reply = team.execute(step, plan, snapshot, meter)?;
         pace.finish()?;
         Ok(reply)
