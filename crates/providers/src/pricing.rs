@@ -81,19 +81,23 @@ pub fn wrap_effort(model: &str) -> &'static str {
     }
 }
 
+pub fn supports_tools(model: &str) -> bool {
+    matches!(model, HUNTER | FIXER | SECOND | INKLING)
+}
+
 pub fn discipline(model: &str) -> &'static str {
     match family(model) {
         Some("deepseek") => {
-            "Work zero-shot without scripted chain-of-thought prose. Do not re-read unchanged spans; drop a lead after 2 checks without narrowing evidence."
+            "Work zero-shot without scripted chain-of-thought prose. Batch independent read_page and search_code tool calls in parallel; do not re-read unchanged spans and drop a lead after 2 checks without narrowing evidence."
         }
         Some("ergo") => {
             "Emit exactly one raw JSON object per turn (a single read, search, or final answer) with zero prose, Markdown, or shell commands. Keep rationale terse and citation-dense; spend turns verifying callers and guards."
         }
         Some("glm") => {
-            "Follow leading constraints strictly. Verify every symbol and caller directly before answering, and strip unrelated changes or debug residue from any patch."
+            "Follow leading constraints strictly. Batch read_page and search_code tool calls to verify every symbol and caller directly before answering, and strip unrelated changes or debug residue from any patch."
         }
         Some("kimi") => {
-            "Verify interprocedural callers, invariants, and sibling call sites directly before deciding. Keep verdicts and diffs minimal, citation-backed, and free of residue."
+            "Verify interprocedural callers, invariants, and sibling call sites directly using batched read_page and search_code tool calls before deciding. Keep verdicts and diffs minimal, citation-backed, and free of residue."
         }
         _ => {
             "Verify every cited file and symbol directly. Do not repeat identical reads or searches; return raw double-quoted JSON only."

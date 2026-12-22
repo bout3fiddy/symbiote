@@ -366,6 +366,33 @@ fn gateway_sweep() -> Result<()> {
             && parsed["usage"]["output_tokens_details"]["reasoning_tokens"] == 12,
         "sse reconstruction mismatch: {parsed}"
     );
+    let tool_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"inspect caller \"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"and helper\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"read_page\",\"arguments\":\"{\\\"read\\\":0\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\",\\\"offset\\\":0}\"}},{\"index\":1,\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"search_code\",\"arguments\":\"{\\\"search\\\":\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"\\\"clamp\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":40}}\n\n",
+        "data: [DONE]\n"
+    );
+    let parsed_tools =
+        symbiote_providers::parse_sse(std::io::Cursor::new(tool_sse.as_bytes()), || false)?;
+    ensure!(
+        parsed_tools["choices"][0]["finish_reason"] == "tool_calls"
+            && parsed_tools["choices"][0]["message"]["reasoning_content"]
+                == "inspect caller and helper"
+            && parsed_tools["choices"][0]["message"]["tool_calls"]
+                .as_array()
+                .is_some_and(|calls| calls.len() == 2
+                    && calls[0]["id"] == "call_a"
+                    && calls[0]["function"]["name"] == "read_page"
+                    && calls[0]["function"]["arguments"] == "{\"read\":0,\"offset\":0}"
+                    && calls[1]["id"] == "call_b"
+                    && calls[1]["function"]["name"] == "search_code"
+                    && calls[1]["function"]["arguments"] == "{\"search\":\"clamp\"}")
+            && parsed_tools["usage"]["completion_tokens"] == 40,
+        "sse parallel tool_calls reconstruction mismatch: {parsed_tools}"
+    );
     let truncated = "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n";
     ensure!(
         symbiote_providers::parse_sse(std::io::Cursor::new(truncated.as_bytes()), || false)

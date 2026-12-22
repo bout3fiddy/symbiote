@@ -4022,6 +4022,166 @@ fn north_star_durability_replay() -> Result<()> {
         ds_team.model.saw_medium_first,
         ds_team.model.saw_none_recovery
     );
+    struct ParallelToolsModel {
+        turn: usize,
+        tools_turn0: Value,
+        saw_parallel_tool_results: bool,
+        saw_wrap_none_same_tools: bool,
+    }
+    impl Model for ParallelToolsModel {
+        fn complete(&mut self, request: Value) -> Result<Value> {
+            let usage = json!({"input_tokens": 100, "output_tokens": 25});
+            let turn = self.turn;
+            self.turn += 1;
+            match turn {
+                0 => {
+                    ensure!(
+                        request["tools"].as_array().is_some_and(|t| t.len() == 2)
+                            && request.get("tool_choice").is_none()
+                            && request["reasoning_effort"] == "medium",
+                        "expected tools without tool_choice on deepseek turn 0: {request}"
+                    );
+                    self.tools_turn0 = request["tools"].clone();
+                    Ok(json!({
+                        "usage": usage,
+                        "choices": [{
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "content": "",
+                                "reasoning_content": "check target and callers",
+                                "tool_calls": [
+                                    {
+                                        "id": "call_r0",
+                                        "type": "function",
+                                        "function": {"name": "read_page", "arguments": "{\"read\":0,\"offset\":0}"}
+                                    },
+                                    {
+                                        "id": "call_s1",
+                                        "type": "function",
+                                        "function": {"name": "search_code", "arguments": "{\"search\":\"return\"}"}
+                                    }
+                                ]
+                            }
+                        }]
+                    }))
+                }
+                1 => {
+                    let msgs = request["messages"].as_array().context("missing messages")?;
+                    ensure!(
+                        msgs.len() == 6
+                            && msgs[3]["role"] == "assistant"
+                            && msgs[3]["content"].is_null()
+                            && msgs[3]["reasoning_content"] == "check target and callers"
+                            && msgs[3]["tool_calls"]
+                                .as_array()
+                                .is_some_and(|a| a.len() == 2)
+                            && msgs[4]["role"] == "tool"
+                            && msgs[4]["tool_call_id"] == "call_r0"
+                            && msgs[4]["content"]
+                                .as_str()
+                                .is_some_and(|s| s.contains("excerpt"))
+                            && msgs[5]["role"] == "tool"
+                            && msgs[5]["tool_call_id"] == "call_s1"
+                            && msgs[5]["content"]
+                                .as_str()
+                                .is_some_and(|s| s.contains("hits")),
+                        "parallel tool history mismatch: {msgs:?}"
+                    );
+                    self.saw_parallel_tool_results = true;
+                    Ok(json!({
+                        "usage": usage,
+                        "choices": [{
+                            "finish_reason": "stop",
+                            "message": {"content": "prose needing json wrap"}
+                        }]
+                    }))
+                }
+                2 => {
+                    ensure!(
+                        request["tools"] == self.tools_turn0
+                            && request["tool_choice"] == "none"
+                            && request["reasoning_effort"] == "none",
+                        "wrap turn broke tool_choice or tools cache prefix: {request}"
+                    );
+                    self.saw_wrap_none_same_tools = true;
+                    Ok(json!({
+                        "usage": usage,
+                        "choices": [{
+                            "finish_reason": "stop",
+                            "message": {"content": json!({
+                                "finding": {
+                                    "title": "parallel tools bug",
+                                    "probe": "import { test, expect } from 'bun:test'\ntest('t', () => expect(1).toBe(2))\n"
+                                },
+                                "covered": "checked via parallel tools"
+                            }).to_string()}
+                        }]
+                    }))
+                }
+                _ => bail!("unexpected parallel tools turn {turn}"),
+            }
+        }
+    }
+    let mut pt_team = Team {
+        model: ParallelToolsModel {
+            turn: 0,
+            tools_turn0: Value::Null,
+            saw_parallel_tool_results: false,
+            saw_wrap_none_same_tools: false,
+        },
+        sandbox: script(sample(Runtime::Bun))?.sandbox,
+    };
+    let mut pt_meter = symbiote_engine::Meter::default();
+    let pt_reply = pt_team.execute(
+        &symbiote_core::Step::Hunt,
+        &ds_plan,
+        &ds_snap,
+        &mut pt_meter,
+    )?;
+    ensure!(
+        matches!(pt_reply, symbiote_core::Reply::Hunt(Some(_)))
+            && pt_team.model.saw_parallel_tool_results
+            && pt_team.model.saw_wrap_none_same_tools,
+        "parallel native tools replay failed: reply={pt_reply:?} res={} wrap={}",
+        pt_team.model.saw_parallel_tool_results,
+        pt_team.model.saw_wrap_none_same_tools
+    );
+    struct DirectErgoModel {
+        saw_no_tools: bool,
+    }
+    impl Model for DirectErgoModel {
+        fn complete(&mut self, request: Value) -> Result<Value> {
+            ensure!(
+                request["model"] == "amazon/ergo"
+                    && request.get("tools").is_none()
+                    && request.get("tool_choice").is_none(),
+                "amazon/ergo must stay in direct mode without tools: {request}"
+            );
+            self.saw_no_tools = true;
+            Ok(json!({
+                "usage": {"input_tokens": 100, "output_tokens": 20},
+                "choices": [{"finish_reason": "stop", "message": {"content": json!({"finding": null, "covered": "ok"}).to_string()}}]
+            }))
+        }
+    }
+    ds_plan.hunter_model = Some("amazon/ergo".into());
+    let mut ergo_team = Team {
+        model: DirectErgoModel {
+            saw_no_tools: false,
+        },
+        sandbox: script(sample(Runtime::Bun))?.sandbox,
+    };
+    let mut ergo_meter = symbiote_engine::Meter::default();
+    let ergo_reply = ergo_team.execute(
+        &symbiote_core::Step::Hunt,
+        &ds_plan,
+        &ds_snap,
+        &mut ergo_meter,
+    )?;
+    ensure!(
+        ergo_reply == symbiote_core::Reply::Hunt(None) && ergo_team.model.saw_no_tools,
+        "amazon/ergo direct mode check failed"
+    );
     let make_interrupted = |id: u64, model: &str, reason: &str| {
         json!({
             "version": 1,

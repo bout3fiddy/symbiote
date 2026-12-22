@@ -150,6 +150,7 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
     for word in [
         "http 429",
         "provider budget paused",
+        "http 400",
         "http 401",
         "http 403",
         "http 5",
@@ -162,6 +163,10 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
         "invalid context slot",
         "invalid page offset",
         "repeated page",
+        "repeated search",
+        "invalid search query",
+        "invalid tool arguments",
+        "unknown tool",
         "unreadable context",
         "context full",
         "invalid finding",
