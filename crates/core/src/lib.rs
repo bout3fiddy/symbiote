@@ -1,10 +1,11 @@
 pub mod accept;
 pub mod advisory;
 pub mod device;
+pub mod dispatch;
 mod learning;
-pub mod mutant;
 pub mod pace;
 mod policy;
+pub mod schedule;
 pub mod triage;
 pub use learning::*;
 pub use policy::*;
@@ -12,12 +13,16 @@ pub use policy::*;
 use serde::{Deserialize, Serialize};
 
 pub const REPLAYS: usize = 3;
+const _: () = assert!(REPLAYS >= 2);
 
 pub fn model_family(model: &str) -> &str {
     let tail = model.rsplit('/').next().unwrap_or(model);
     let base = tail.split(['-', '_']).next().unwrap_or(tail);
     let trimmed = base.trim_end_matches(|c: char| c.is_ascii_digit());
-    if trimmed.is_empty() { base } else { trimmed }
+    let family = if trimmed.is_empty() { base } else { trimmed };
+    assert!(tail.starts_with(family));
+    assert_eq!(family.is_empty(), base.is_empty());
+    family
 }
 
 pub fn is_strictly_additive(before: &str, after: &str) -> bool {
@@ -31,7 +36,10 @@ pub fn is_strictly_additive(before: &str, after: &str) -> bool {
         let Some(pos) = after_lines[cursor..].iter().position(|l| l == line) else {
             return false;
         };
-        cursor += pos + 1;
+        let matched = cursor + pos;
+        assert_eq!(after_lines[matched], *line);
+        assert!(cursor <= matched);
+        cursor = matched + 1;
     }
     true
 }
@@ -191,7 +199,39 @@ pub enum Action {
 #[derive(Debug, PartialEq, Eq)]
 pub struct WrongPhase;
 
+pub fn reproduced(probes: &[Observation; REPLAYS]) -> Option<&str> {
+    let Observation::Assertion(failure) = &probes[0] else {
+        return None;
+    };
+    if failure.is_empty() || probes.iter().any(|probe| probe != &probes[0]) {
+        return None;
+    }
+    Some(failure)
+}
+
+fn verified(checks: bool, probes: &[Observation; REPLAYS]) -> bool {
+    checks && probes.iter().all(|probe| *probe == Observation::Pass)
+}
+
+impl Reply {
+    pub fn repair_failed(&self) -> bool {
+        match self {
+            Self::Repair(None) | Self::Review(false) => true,
+            Self::Verify { checks, probes } => !verified(*checks, probes),
+            _ => false,
+        }
+    }
+}
+
 impl Step {
+    pub fn start(claim: Option<Claim>, has_guards: bool) -> Self {
+        match claim {
+            Some(claim) => Self::Prove(claim),
+            None if has_guards => Self::Baseline,
+            None => Self::Hunt,
+        }
+    }
+
     pub fn action(&self) -> Option<Action> {
         Some(match self {
             Self::Baseline => Action::Baseline,
@@ -209,24 +249,21 @@ impl Step {
     pub fn advance(self, reply: Reply) -> Result<Self, WrongPhase> {
         use Outcome::*;
         use Step::*;
-        Ok(match (self, reply) {
+        let previous = self.action();
+        let next = match (self, reply) {
             (Baseline, Reply::Baseline(true)) => Hunt,
             (Baseline, Reply::Recurrence(claim)) => Prove(claim),
             (Baseline, Reply::Baseline(false)) => Stop(BaselineFailed),
             (Hunt, Reply::Hunt(Some(claim))) => Prove(claim),
             (Hunt, Reply::Hunt(None)) => Stop(NoFinding),
             (Hunt, Reply::KnownFinding) => Stop(Duplicate),
-            (Prove(claim), Reply::Prove(probes)) => match &probes[0] {
-                Observation::Assertion(failure)
-                    if !failure.is_empty() && probes.iter().all(|p| p == &probes[0]) =>
-                {
-                    Judge(Proof {
-                        claim,
-                        failure: failure.clone(),
-                        judge_reasons: vec![],
-                    })
-                }
-                _ => Stop(Unproven),
+            (Prove(claim), Reply::Prove(probes)) => match reproduced(&probes) {
+                Some(failure) => Judge(Proof {
+                    claim,
+                    failure: failure.to_owned(),
+                    judge_reasons: vec![],
+                }),
+                None => Stop(Unproven),
             },
             (Judge(proof), Reply::Judge(true)) => Repair(proof),
             (Judge(_), Reply::Judge(false)) => Stop(Refuted),
@@ -234,7 +271,7 @@ impl Step {
             (Repair(proof), Reply::Repair(Some(edit))) => Verify(Candidate { proof, edit }),
             (Repair(_), Reply::Repair(None)) => Stop(NoRepair),
             (Verify(candidate), Reply::Verify { checks, probes }) => {
-                if checks && probes.iter().all(|p| p == &Observation::Pass) {
+                if verified(checks, &probes) {
                     Review(candidate)
                 } else {
                     Stop(Regression)
@@ -243,7 +280,17 @@ impl Step {
             (Review(candidate), Reply::Review(true)) => Publish(candidate),
             (Review(_), Reply::Review(false)) => Stop(Rejected),
             _ => return Err(WrongPhase),
-        })
+        };
+        assert_ne!(previous, next.action());
+        assert!(!matches!(next, Baseline));
+        assert!(previous.is_some());
+        if matches!(next, Publish(_)) {
+            assert_eq!(previous, Some(Action::Review));
+        }
+        if matches!(next, Review(_)) {
+            assert_eq!(previous, Some(Action::Verify));
+        }
+        Ok(next)
     }
 }
 
@@ -257,26 +304,23 @@ impl Retries {
     pub fn correction(&mut self, step: &Step, reply: &Reply) -> Option<Step> {
         let proof = match (step, reply) {
             (Step::Prove(claim), Reply::Prove(values))
-                if claim.existing.is_none()
-                    && !self.mended
-                    && !matches!(
-                        &values[0],
-                        Observation::Assertion(failure)
-                            if !failure.is_empty() && values.iter().all(|v| v == &values[0])
-                    ) =>
+                if claim.existing.is_none() && !self.mended && reproduced(values).is_none() =>
             {
                 self.mended = true;
                 return Some(Step::Hunt);
             }
             (Step::Repair(p), Reply::Repair(None)) => p,
-            (Step::Verify(c), Reply::Verify { checks, probes })
-                if !checks || probes.iter().any(|o| !matches!(o, Observation::Pass)) =>
-            {
+            (Step::Verify(c), Reply::Verify { checks, probes }) if !verified(*checks, probes) => {
                 &c.proof
             }
             (Step::Review(c), Reply::Review(false)) => &c.proof,
             _ => return None,
         };
+        assert!(reply.repair_failed());
+        assert!(matches!(
+            step.action(),
+            Some(Action::Repair | Action::Review | Action::Verify)
+        ));
         if self.replaced {
             return None;
         }

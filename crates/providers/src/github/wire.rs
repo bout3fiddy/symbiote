@@ -9,10 +9,16 @@ const VERIFY: &str = "https://github.com/login/device";
 const EXCHANGE: &str = "https://github.com/login/oauth/access_token";
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const TIMEOUT_SECS: u64 = 20;
-const RESPONSE_BYTES_MAX: u64 = 2 * 1024 * 1024;
+pub(super) const RESPONSE_BYTES_MAX: u64 = 2 * 1024 * 1024;
 const DEVICE_BYTES_MAX: usize = 512;
 const CODE_BYTES: usize = 9;
 const ATTEMPTS_MAX: usize = 900;
+const _: () = {
+    assert!(CODE_BYTES == 2 * 4 + 1);
+    assert!(CODE_BYTES < DEVICE_BYTES_MAX);
+    assert!(DEVICE_BYTES_MAX < super::VAULT_BYTES_MAX);
+    assert!(super::VAULT_BYTES_MAX as u64 <= RESPONSE_BYTES_MAX);
+};
 
 #[derive(Deserialize)]
 struct Device {
@@ -68,6 +74,10 @@ pub(super) fn read<T: DeserializeOwned>(
 
 impl Api {
     pub fn new() -> Self {
+        assert!(START.starts_with("https://github.com/login/"));
+        assert!(VERIFY.starts_with("https://github.com/login/"));
+        assert!(EXCHANGE.starts_with("https://github.com/login/"));
+        assert_ne!(START, EXCHANGE);
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
             .max_redirects(0)
@@ -77,6 +87,19 @@ impl Api {
     }
 
     fn post<T: DeserializeOwned>(&self, url: &str, form: &[(&str, &str)]) -> Result<Reply<T>> {
+        assert!(matches!(url, START | EXCHANGE));
+        assert!(form.first() == Some(&("client_id", CLIENT_ID)));
+        if url == EXCHANGE {
+            assert_eq!(form.len(), 3);
+            assert_eq!(form[1].0, "grant_type");
+            assert!(matches!(
+                (form[1].1, form[2].0),
+                (DEVICE_GRANT, "device_code") | ("refresh_token", "refresh_token")
+            ));
+        } else {
+            assert_eq!(form.len(), 2);
+            assert!(form[1] == ("scope", "offline_access"));
+        }
         read(
             self.0
                 .post(url)
@@ -115,7 +138,10 @@ impl Api {
         let mut waiting = Waiting::new(device.expires_in, device.interval).map_err(failure)?;
         prompt(VERIFY, &device.user_code);
         for _ in 0..ATTEMPTS_MAX {
-            let wait = waiting.delay(start.elapsed().as_secs()).map_err(failure)?;
+            let elapsed_secs = start.elapsed().as_secs();
+            let wait = waiting.delay(elapsed_secs).map_err(failure)?;
+            assert!(wait >= device.interval);
+            assert!(elapsed_secs + wait < device.expires_in);
             std::thread::sleep(Duration::from_secs(wait));
             ensure!(
                 start.elapsed().as_secs() < device.expires_in,
@@ -138,6 +164,7 @@ impl Api {
     }
 
     pub fn refresh(&self, token: &str) -> Result<Grant> {
+        assert!(token.starts_with("ghr_"));
         match self.post(
             EXCHANGE,
             &[
@@ -152,7 +179,9 @@ impl Api {
     }
 
     pub fn identity(&self, token: &str) -> Result<Identity> {
+        assert!(token.starts_with("ghu_"));
         let get = |url: &str| {
+            assert!(url.starts_with("https://api.github.com/user"));
             self.0
                 .get(url)
                 .header("Authorization", format!("Bearer {token}"))

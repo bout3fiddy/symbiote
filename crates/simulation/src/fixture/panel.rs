@@ -1,0 +1,278 @@
+use super::*;
+use symbiote_engine::BudgetStop;
+
+pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
+    let dir = tempdir()?;
+
+    install_panel_project(dir.path())?;
+    let repo = fixture_repo(dir.path())?;
+    let mut st = repo.state()?;
+    st.sibling_seeds.push(symbiote_engine::SiblingSeed {
+        source_target: "src/server/a.ts".into(),
+        title: "retry race".into(),
+        rule_id: Some("retry_race".into()),
+        summary: Some("preserve retry state".into()),
+        lens: symbiote_core::Lens::Break,
+        symbols: vec!["session".into(), "journal_retry".into()],
+    });
+    fs::create_dir_all(&repo.state_dir)?;
+    symbiote_engine::atomic(&repo.state_dir, "policy.json", br#"{"max_files":6}"#)?;
+    symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&st)?)?;
+
+    check_siblings(&repo)?;
+    let mut plan = repo.plan_for_target(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        "src/server/a.ts",
+        Some(symbiote_core::Lens::Break),
+        None,
+    )?;
+    plan.lens = symbiote_core::Lens::Break;
+    let snap = repo.snapshot(&plan)?;
+    assert!(
+        snap.companions.len() >= 3,
+        "expected >= 3 companions for Break repair routing check"
+    );
+
+    panel_repair(&plan, &snap)
+}
+
+fn install_panel_project(root: &Path) -> Result<()> {
+    fs::write(
+        root.join("package.json"),
+        r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+    )?;
+    fs::create_dir_all(root.join("src/server"))?;
+    fs::create_dir_all(root.join("src/client"))?;
+    fs::write(
+        root.join("src/server/a.ts"),
+        "import { b } from './b'\nimport { c } from './c'\n\
+            import { d } from './d'\n\
+            export function run(n: number) { return b(n) + c(n) + d(n) }\n",
+    )?;
+    fs::write(
+        root.join("src/server/b.ts"),
+        "export function b(n: number) { return n + 1 }\n",
+    )?;
+    fs::write(
+        root.join("src/server/c.ts"),
+        "export function c(n: number) { return n + 2 }\n",
+    )?;
+    fs::write(
+        root.join("src/server/d.ts"),
+        "export function d(n: number) { return n + 3 }\n",
+    )?;
+    fs::write(
+        root.join("src/client/one_sym.ts"),
+        "export function view(session: string) { return session }\n",
+    )?;
+    fs::write(
+        root.join("src/client/two_sym.ts"),
+        "export function view(session: string, journal_retry: \
+            Set<string>) { return journal_retry.has(session) }\n",
+    )?;
+
+    Ok(())
+}
+
+fn check_siblings(repo: &Repo) -> Result<()> {
+    let p_one = repo.plan_for_target(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        "src/client/one_sym.ts",
+        None,
+        None,
+    )?;
+    assert!(
+        p_one.advice.sibling_seed.is_none(),
+        "single generic symbol leaked sibling_seed across directories"
+    );
+    let p_two = repo.plan_for_target(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        "src/client/two_sym.ts",
+        None,
+        None,
+    )?;
+    assert!(
+        p_two
+            .advice
+            .sibling_seed
+            .as_ref()
+            .is_some_and(|s| s.source_target == "src/server/a.ts"),
+        "two shared symbols failed to attach cross-directory sibling_seed"
+    );
+
+    Ok(())
+}
+
+fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
+    let par_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let glm_repair = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut team = Team {
+        model: ParallelPanelModel {
+            parallel_used: par_count.clone(),
+            repair_model: glm_repair.clone(),
+            faults: Faults::None,
+        },
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    };
+    let proof = symbiote_core::Proof {
+        claim: symbiote_core::Claim {
+            title: "retry race".into(),
+            probe: "import { test, expect } from 'bun:test'\ntest('t', () => expect(1).toBe(2))\n"
+                .into(),
+            existing: None,
+            kind: None,
+            severity: None,
+            claim: None,
+            evidence: None,
+        },
+        failure: "t: Expected: 2 | Received: 1".into(),
+        judge_reasons: vec![],
+    };
+    let mut jmeter = symbiote_engine::Meter::default();
+    let jreply = team.execute(
+        &symbiote_core::Step::Judge(proof.clone()),
+        plan,
+        snap,
+        &mut jmeter,
+    )?;
+    assert!(jreply == symbiote_core::Reply::Judge(true));
+    assert!(par_count.load(std::sync::atomic::Ordering::SeqCst) == 1);
+    assert!(
+        jmeter.calls.len() == 3,
+        "parallel judge split+tie-break failed: reply={jreply:?} par={} calls={}",
+        par_count.load(std::sync::atomic::Ordering::SeqCst),
+        jmeter.calls.len()
+    );
+    interrupted_panel(team.model.clone(), plan, snap, &proof)?;
+    let mut rmeter = symbiote_engine::Meter::default();
+    let repair = team.execute(&Step::Repair(proof), plan, snap, &mut rmeter)?;
+    assert!(matches!(repair, Reply::Repair(_)));
+    assert!(glm_repair.load(std::sync::atomic::Ordering::SeqCst) == 1);
+    assert!(
+        rmeter.model.as_deref() == Some("glm-5.3"),
+        "Break repair with >=3 companions did not route to glm-5.3 first: {:?}",
+        rmeter.model
+    );
+
+    Ok(())
+}
+
+fn interrupted_panel(
+    mut model: ParallelPanelModel,
+    plan: &Plan,
+    snap: &Snapshot,
+    proof: &symbiote_core::Proof,
+) -> Result<()> {
+    for faults in [Faults::FirstUnknown, Faults::BudgetThenUnknown] {
+        model.faults = faults;
+        let mut team = Team {
+            model: model.clone(),
+            sandbox: Disposable::new(sample(Runtime::Bun))?,
+        };
+        let mut meter = symbiote_engine::Meter::default();
+        let fault = team
+            .execute(&Step::Judge(proof.clone()), plan, snap, &mut meter)
+            .expect_err("lost budget stop during parallel vote");
+        assert!(fault.is::<BudgetStop>());
+        assert!(BudgetStop::is_unknown(&fault));
+        assert_eq!(meter.calls.len(), 2);
+        let stopped = &meter.calls[0];
+        assert_eq!(stopped.model.as_deref(), Some("amazon/ergo"));
+        assert_eq!(stopped.reason.as_deref(), Some("provider_failure"));
+        let sibling = &meter.calls[1];
+        assert_eq!(sibling.model.as_deref(), Some("glm-5.3"));
+        if matches!(faults, Faults::FirstUnknown) {
+            assert_eq!(sibling.input_tokens, Some(100));
+            assert_eq!(sibling.output_tokens, Some(20));
+            assert!(sibling.estimated_nano_usd.is_some());
+        } else {
+            assert_eq!(sibling.reason.as_deref(), Some("provider_failure"));
+            assert!(sibling.estimated_nano_usd.is_none());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum Faults {
+    None,
+    FirstUnknown,
+    BudgetThenUnknown,
+}
+
+#[derive(Clone)]
+struct ParallelPanelModel {
+    faults: Faults,
+    parallel_used: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    repair_model: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Model for ParallelPanelModel {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let model = request["model"].as_str().unwrap_or("");
+            match (self.faults, model) {
+                (Faults::FirstUnknown, "amazon/ergo") | (Faults::BudgetThenUnknown, "glm-5.3") => {
+                    return Err(BudgetStop::unknown());
+                }
+                (Faults::BudgetThenUnknown, "amazon/ergo") => {
+                    return Err(BudgetStop("inference limit").into());
+                }
+                _ => {}
+            }
+            let stage_txt = request["messages"][2]["content"].as_str().unwrap_or("");
+            let stage_val: Value = serde_json::from_str(stage_txt).unwrap_or(Value::Null);
+            let instr = stage_val["instructions"].as_str().unwrap_or("");
+            let usage = json!({"input_tokens": 100, "output_tokens": 20});
+            if instr.contains("before") && instr.contains("after") {
+                if model == "glm-5.3" {
+                    self.repair_model
+                        .store(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                return Ok(metered_response(
+                    json!({"before": "b(n) + c(n)", "after": "b(n) + c(n)"}),
+                    usage,
+                ));
+            }
+            let reply = if model == "amazon/ergo" {
+                json!({"approve": true, "reason": "supported", "summary": "verified race"})
+            } else if model == "glm-5.3" {
+                json!({"approve": false, "reason": "ambiguous", "summary": "unclear"})
+            } else {
+                assert!(
+                    stage_val.get("dispute").is_some(),
+                    "tie-breaker missing dispute after parallel split"
+                );
+                json!({
+                    "approve": true, "reason": "supported", "summary": "confirmed after dispute"
+                })
+            };
+            Ok(metered_response(reply, usage))
+        })
+    }
+
+    fn run_parallel<T: Send>(
+        &mut self,
+        first: impl FnOnce(&mut Self) -> Result<T> + Send,
+        second: impl FnOnce(&mut Self) -> Result<T> + Send,
+    ) -> (Result<T>, Option<Result<T>>) {
+        self.parallel_used
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut left = self.clone();
+        let mut right = self.clone();
+        std::thread::scope(|scope| {
+            let h1 = scope.spawn(move || first(&mut left));
+            let h2 = scope.spawn(move || second(&mut right));
+            let r1 = h1
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("stopped")));
+            let r2 = h2
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("stopped")));
+            (r1, Some(r2))
+        })
+    }
+}

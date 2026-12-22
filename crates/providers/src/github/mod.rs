@@ -15,6 +15,24 @@ const CLIENT_ID: &str = "Iv23liCXMeNL1mQ90X8I";
 const VAULT_BYTES_MAX: usize = 4096;
 const RECONNECT: &str = "run symbiote connect github --reauthorize";
 const SESSION_FILE: &str = "github-session.json";
+const LOCK_FILE: &str = "github.lock";
+const REVISION_BYTES: usize = size_of::<u64>();
+#[cfg(unix)]
+const DIRECTORY_PERMISSIONS: u32 = 0o700;
+#[cfg(unix)]
+const FILE_PERMISSIONS: u32 = 0o600;
+#[cfg(unix)]
+const _: () = {
+    assert!(DIRECTORY_PERMISSIONS & 0o077 == 0);
+    assert!(FILE_PERMISSIONS & 0o077 == 0);
+    assert!(FILE_PERMISSIONS & 0o111 == 0);
+    assert!(DIRECTORY_PERMISSIONS & 0o100 != 0);
+};
+const _: () = {
+    assert!(REVISION_BYTES == 8);
+    assert!(VAULT_BYTES_MAX > REVISION_BYTES);
+    assert!(VAULT_BYTES_MAX < usize::MAX);
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -43,6 +61,8 @@ fn symbiote_dir() -> Result<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME").context("missing HOME")?);
     ensure!(home.is_absolute(), "expected an absolute home directory");
     let dir = home.join(".symbiote");
+    assert_eq!(dir.parent(), Some(home.as_path()));
+    assert_ne!(LOCK_FILE, SESSION_FILE);
     ensure_dir(&dir)?;
     Ok(dir)
 }
@@ -59,7 +79,7 @@ fn ensure_dir(dir: &Path) -> Result<()> {
             #[cfg(unix)]
             fs::DirBuilder::new()
                 .recursive(true)
-                .mode(0o700)
+                .mode(DIRECTORY_PERMISSIONS)
                 .create(dir)?;
             #[cfg(not(unix))]
             fs::create_dir_all(dir)?;
@@ -67,7 +87,7 @@ fn ensure_dir(dir: &Path) -> Result<()> {
         Err(err) => return Err(err.into()),
     }
     #[cfg(unix)]
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(DIRECTORY_PERMISSIONS))?;
     Ok(())
 }
 
@@ -76,11 +96,11 @@ fn lock(change: bool) -> Result<(File, u64)> {
     let mut opts = OpenOptions::new();
     opts.create(true).read(true).write(true).truncate(false);
     #[cfg(unix)]
-    opts.mode(0o600);
-    let mut file = opts.open(dir.join("github.lock"))?;
+    opts.mode(FILE_PERMISSIONS);
+    let mut file = opts.open(dir.join(LOCK_FILE))?;
     file.try_lock()
         .context("another GitHub sign-in is in progress")?;
-    let mut bytes = [0; 8];
+    let mut bytes = [0; REVISION_BYTES];
     match file.metadata()?.len() {
         0 => (),
         8 => file.read_exact(&mut bytes)?,
@@ -88,18 +108,24 @@ fn lock(change: bool) -> Result<(File, u64)> {
     }
     let mut revision = u64::from_be_bytes(bytes);
     if change {
+        let old_revision = revision;
         revision = revision
             .checked_add(1)
             .context("sign-in revision exhausted")?;
+        assert!(revision > old_revision);
         file.rewind()?;
         file.write_all(&revision.to_be_bytes())?;
         file.sync_all()?;
+        ensure!(
+            file.metadata()?.len() == REVISION_BYTES as u64,
+            "invalid saved revision"
+        );
     }
     Ok((file, revision))
 }
 
 pub fn revision() -> Result<u64> {
-    let path = symbiote_dir()?.join("github.lock");
+    let path = symbiote_dir()?.join(LOCK_FILE);
     match fs::symlink_metadata(&path) {
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(0),
         Ok(meta) => ensure!(
@@ -109,7 +135,7 @@ pub fn revision() -> Result<u64> {
         Err(err) => return Err(err.into()),
     }
     let mut file = File::open(&path)?;
-    let mut bytes = [0; 8];
+    let mut bytes = [0; REVISION_BYTES];
     match file.metadata()?.len() {
         0 => Ok(0),
         8 => {
@@ -147,7 +173,11 @@ pub fn store_load(path: &Path) -> Result<Option<Vec<u8>>> {
         opened.permissions().mode() & 0o077 == 0,
         "invalid GitHub credential permissions"
     );
-    let mut data = Vec::new();
+    ensure!(
+        opened.len() <= VAULT_BYTES_MAX as u64,
+        "oversized GitHub credential"
+    );
+    let mut data = Vec::with_capacity(opened.len() as usize);
     file.take(VAULT_BYTES_MAX as u64 + 1)
         .read_to_end(&mut data)?;
     ensure!(data.len() <= VAULT_BYTES_MAX, "oversized GitHub credential");
@@ -177,10 +207,13 @@ pub fn store_save(path: &Path, data: &[u8]) -> Result<()> {
         ".github-session.{}.{nanos}.tmp",
         std::process::id()
     ));
+    ensure!(tmp != path, "invalid GitHub credential path");
+    assert_eq!(tmp.parent(), Some(parent));
+    assert_ne!(tmp.file_name(), Some(LOCK_FILE.as_ref()));
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
-    opts.mode(0o600);
+    opts.mode(FILE_PERMISSIONS);
     let mut file = opts.open(&tmp)?;
     let write_res = (|| -> Result<()> {
         file.write_all(data)?;
@@ -193,7 +226,7 @@ pub fn store_save(path: &Path, data: &[u8]) -> Result<()> {
         return Err(err);
     }
     #[cfg(unix)]
-    if let Err(err) = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)) {
+    if let Err(err) = fs::set_permissions(&tmp, fs::Permissions::from_mode(FILE_PERMISSIONS)) {
         let _ = fs::remove_file(&tmp);
         return Err(err.into());
     }
@@ -228,6 +261,7 @@ fn load(path: &Path) -> Result<Option<Session>> {
     let Some(data) = store_load(path)? else {
         return Ok(None);
     };
+    assert!(data.len() <= VAULT_BYTES_MAX);
     serde_json::from_slice(&data)
         .map(Some)
         .map_err(|_| anyhow!("invalid GitHub credential, {RECONNECT}"))
@@ -235,12 +269,20 @@ fn load(path: &Path) -> Result<Option<Session>> {
 
 fn save(path: &Path, session: &Session) -> Result<()> {
     let data = serde_json::to_vec(session)?;
+    assert_eq!(path.file_name(), Some(SESSION_FILE.as_ref()));
+    if matches!(session, Session::Refreshing) {
+        assert!(data == br#""Refreshing""#);
+    }
     store_save(path, &data)
 }
 
 pub fn connect(mode: Mode, prompt: impl FnOnce(&str, &str)) -> Result<Option<wire::Identity>> {
     let (_guard, revision) = lock(mode != Mode::Status)?;
-    Ok(session(mode, prompt, revision)?.map(|(identity, _, _)| identity))
+    assert!(mode == Mode::Status || revision > 0);
+    let result = session(mode, prompt, revision)?;
+    assert!(mode != Mode::Forget || result.is_none());
+    assert!(mode != Mode::Reauthorize || result.is_some());
+    Ok(result.map(|(identity, _, _)| identity))
 }
 
 #[derive(Default)]
@@ -254,6 +296,7 @@ impl Access {
         if let Some((window, client)) = &self.cached
             && window.reusable(now()?, revision)
         {
+            assert!(!window.reusable(u64::MAX, revision));
             return Ok(client.clone());
         }
         self.cached = None;
@@ -261,6 +304,15 @@ impl Access {
             session(Mode::Status, |_, _| {}, revision)?.context("run symbiote connect github")?;
         self.cached = Some((window, client.clone()));
         Ok(client)
+    }
+}
+
+fn authorized(api: wire::Api, token: &str) -> Github {
+    assert!(token.starts_with("ghu_"));
+    assert!(token.bytes().all(|b| b.is_ascii_graphic()));
+    Github {
+        api,
+        token: token.to_owned(),
     }
 }
 
@@ -279,6 +331,7 @@ fn session(
     } else {
         load(&vault)?
     };
+    assert!(mode != Mode::Reauthorize || previous.is_none());
     let api = wire::Api::new();
     let at = now()?;
     let action = match &previous {
@@ -292,16 +345,15 @@ fn session(
                 .context("missing GitHub session")?
                 .window(at, revision)
                 .map_err(failure)?;
-            return Ok(Some((
-                api.identity(token)?,
-                Github {
-                    api,
-                    token: token.to_owned(),
-                },
-                window,
-            )));
+            assert!(mode != Mode::Reauthorize);
+            assert!(window.reusable(at, revision));
+            let identity = api.identity(token)?;
+            let client = authorized(api, token);
+            return Ok(Some((identity, client, window)));
         }
         Action::Refresh(refresh) => {
+            assert!(previous.is_some());
+            assert!(mode != Mode::Reauthorize);
             save(&vault, &Session::Refreshing)?;
             (
                 now()?,
@@ -313,6 +365,7 @@ fn session(
         Action::SignIn => api.authorize(prompt)?,
     };
     let session = Session::Active { issued, grant };
+    assert!(mode != Mode::Status || matches!(action, Action::Refresh(_)));
     let at = now()?;
     let window = session.window(at, revision).map_err(failure)?;
     let Action::Access(token) = session.action(at).map_err(failure)? else {
@@ -321,16 +374,12 @@ fn session(
     if matches!(action, Action::Refresh(_)) {
         save(&vault, &session)?;
     }
+    assert!(window.reusable(at, revision));
+    assert!(!window.reusable(at, revision ^ 1));
     let identity = api.identity(token)?;
     if !matches!(action, Action::Refresh(_)) {
         save(&vault, &session)?;
     }
-    Ok(Some((
-        identity,
-        Github {
-            api,
-            token: token.to_owned(),
-        },
-        window,
-    )))
+    let client = authorized(api, token);
+    Ok(Some((identity, client, window)))
 }

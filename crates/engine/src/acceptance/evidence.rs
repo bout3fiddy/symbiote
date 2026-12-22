@@ -26,7 +26,7 @@ pub(crate) fn seal(ticket: &Ticket, candidate: &impl Serialize, trace: &Trace) -
     ))
 }
 
-fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
+pub(crate) fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
     ensure!(
         trace.outcome == Some(Outcome::Ready) && trace.feedback != Some(Feedback::FalsePositive),
         "proposal is not ready"
@@ -57,6 +57,10 @@ fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
                 )),
         "probe mismatch"
     );
+    verify_stages(trace, failure)
+}
+
+fn verify_stages(trace: &Trace, failure: &str) -> Result<()> {
     let end = trace
         .stages
         .iter()
@@ -94,6 +98,17 @@ fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
     let verify = check(Action::Verify, "passed")?;
     let reviewer = check(Action::Review, "approved")?;
     check(Action::Publish, "completed")?;
+    ensure!(stages.next().is_none(), "extra evidence");
+    validate_review(trace, author, judge, reviewer)?;
+    validate_checks(prove, verify, failure)
+}
+
+fn validate_review(
+    trace: &Trace,
+    author: &str,
+    judge: &crate::Meter,
+    reviewer: &crate::Meter,
+) -> Result<()> {
     let finder = trace
         .stages
         .iter()
@@ -103,15 +118,13 @@ fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
     let author_family = symbiote_core::model_family(author);
     let finder_family = finder.map(symbiote_core::model_family);
     ensure!(
-        stages.next().is_none()
-            && judge.model.as_deref().is_some_and(|id| {
-                !id.is_empty() && finder_family != Some(symbiote_core::model_family(id))
-            })
-            && reviewer.model.as_deref().is_some_and(|id| {
-                !id.is_empty()
-                    && symbiote_core::model_family(id) != author_family
-                    && finder_family != Some(symbiote_core::model_family(id))
-            }),
+        judge.model.as_deref().is_some_and(|id| {
+            !id.is_empty() && finder_family != Some(symbiote_core::model_family(id))
+        }) && reviewer.model.as_deref().is_some_and(|id| {
+            !id.is_empty()
+                && symbiote_core::model_family(id) != author_family
+                && finder_family != Some(symbiote_core::model_family(id))
+        }),
         "independent review missing"
     );
     let distinct_approvals = |stage: &crate::Meter, forbid_author: bool| -> Result<usize> {
@@ -139,6 +152,10 @@ fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
         distinct_approvals(judge, false)? >= 2 && distinct_approvals(reviewer, true)? >= 2,
         "panel incomplete"
     );
+    Ok(())
+}
+
+fn validate_checks(prove: &crate::Meter, verify: &crate::Meter, failure: &str) -> Result<()> {
     let expected = format!("assertion:{:x}", Sha256::digest(failure));
     ensure!(
         prove.replays.len() == REPLAYS
@@ -176,12 +193,56 @@ pub struct Bundle {
     pub allowed: bool,
 }
 
+struct Regression {
+    path: Option<String>,
+    contents: String,
+}
+
 impl Repo {
     pub(super) fn bundle(&self, id: u64) -> Result<Bundle> {
         let trace = self.trace(id)?.context("unknown run")?;
         let info = self.inspect(id, true)?;
         validate(&trace, &info["evidence"]["candidate"])?;
+        let runtime = trace.runtime.context("missing runtime")?;
+        let inventory = self.discover(Some(runtime))?;
+        self.validate_proposal(&trace.run, &inventory)?;
+        let regression = self.regression(&trace, &inventory, runtime, &info)?;
+        let clean_suite = trace.clean_suite();
         let ticket = trace.run;
+        let base = &ticket.base.head;
+        let commit = &ticket.proposal.as_ref().context("missing proposal")?.commit;
+        let mut paths = trace.changed;
+        paths.sort();
+        let actual = self.git(&["diff", "--no-renames", "--name-only", "-z", base, commit])?;
+        ensure!(
+            actual == format!("{}\0", paths.join("\0")),
+            "changed file set"
+        );
+        let scope = inventory.path_scope(runtime);
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let eligible = scope.get(path.as_str()) == Some(&"eligible");
+            files.push(self.bundle_file(path, base, commit, &regression, eligible)?);
+        }
+        assert_eq!(files.len(), actual.split_terminator('\0').count());
+        assert!(!files.is_empty());
+        Ok(Bundle {
+            date: self.git(&["show", "-s", "--format=%aI", commit])?,
+            tree: self.git(&["rev-parse", &format!("{commit}^{{tree}}")])?,
+            base_tree: self.git(&["rev-parse", &format!("{base}^{{tree}}")])?,
+            ticket,
+            files,
+            allowed: clean_suite
+                && !inventory.guidance.proposals_only
+                && trace
+                    .stages
+                    .last()
+                    .is_some_and(|s| s.action == Action::Publish),
+        })
+    }
+
+    fn validate_proposal(&self, ticket: &Ticket, inventory: &crate::Inventory) -> Result<()> {
+        let id = ticket.id;
         let proposal = ticket.proposal.as_ref().context("missing proposal")?;
         let base = &ticket.base.head;
         let commit = &proposal.commit;
@@ -200,24 +261,29 @@ impl Repo {
                 && self.git(&["show", "-s", "--format=%P", commit])? == *base,
             "changed proposal or parent"
         );
-        let runtime = trace.runtime.context("missing runtime")?;
-        let inventory = self.discover(Some(runtime))?;
         ensure!(
             !inventory.is_harness && inventory.base == ticket.base,
             "invalid target or stale base"
         );
+        Ok(())
+    }
+
+    fn regression(
+        &self,
+        trace: &Trace,
+        inventory: &crate::Inventory,
+        runtime: crate::Runtime,
+        info: &Value,
+    ) -> Result<Regression> {
+        let ticket = &trace.run;
+        let base = &ticket.base.head;
         let scope = inventory.path_scope(runtime);
-        let mut paths = trace.changed;
+        let paths = &trace.changed;
         let probe = info["evidence"]["candidate"]["proof"]["claim"]["probe"]
             .as_str()
             .context("missing proof")?;
-        let pkg = if runtime == crate::Runtime::Rust {
-            inventory.package_for(&ticket.target)
-        } else {
-            None
-        };
         let hash = crate::journal::fingerprint(&ticket.target, probe);
-        let test = crate::project::regression_path(runtime, &ticket.target, &hash, pkg);
+        let test = inventory.regression_path(runtime, &ticket.target, &hash);
         let existing = info["evidence"]["candidate"]["proof"]["claim"]["existing"].as_str();
         if let Some(file) = existing {
             let valid_test = inventory.is_test_path(runtime, file);
@@ -261,68 +327,59 @@ impl Repo {
                         || (retain && Some(p) == test.as_ref() && inventory.guidance.permits(p))),
             "repair outside policy"
         );
-        paths.sort();
-        let actual = self.git(&["diff", "--no-renames", "--name-only", "-z", base, commit])?;
+        Ok(Regression {
+            path: test.filter(|_| retain),
+            contents: crate::project::regression_contents(runtime, &hash, probe),
+        })
+    }
+
+    fn bundle_file(
+        &self,
+        path: String,
+        base: &str,
+        commit: &str,
+        regression: &Regression,
+        eligible: bool,
+    ) -> Result<crate::Patch> {
+        let entry = self.git(&["--literal-pathspecs", "ls-tree", "-z", commit, "--", &path])?;
+        let mode = entry
+            .split_whitespace()
+            .next()
+            .context("missing mode")?
+            .to_owned();
+        let original = self.git(&["--literal-pathspecs", "ls-tree", "-z", base, "--", &path])?;
+        let is_reg = regression.path.as_deref() == Some(path.as_str());
         ensure!(
-            actual == format!("{}\0", paths.join("\0")),
-            "changed file set"
+            matches!(mode.as_str(), "100644" | "100755")
+                && if is_reg {
+                    original.is_empty() && mode == "100644"
+                } else {
+                    original.starts_with(&format!("{mode} "))
+                },
+            "mode changed"
         );
-        let mut files = vec![];
-        let expected_regression = crate::project::regression_contents(runtime, &hash, probe);
-        for path in paths {
-            let entry = self.git(&["--literal-pathspecs", "ls-tree", "-z", commit, "--", &path])?;
-            let mode = entry
-                .split_whitespace()
-                .next()
-                .context("missing mode")?
-                .to_owned();
-            let original =
-                self.git(&["--literal-pathspecs", "ls-tree", "-z", base, "--", &path])?;
-            let is_reg = retain && test.as_deref() == Some(path.as_str());
-            ensure!(
-                matches!(mode.as_str(), "100644" | "100755")
-                    && if is_reg {
-                        original.is_empty() && mode == "100644"
-                    } else {
-                        original.starts_with(&format!("{mode} "))
-                    },
-                "mode changed"
-            );
-            let contents = String::from_utf8(self.bytes(
-                &["cat-file", "blob", &format!("{commit}:{path}")],
+        let contents = String::from_utf8(self.bytes(
+            &["cat-file", "blob", &format!("{commit}:{path}")],
+            vec![],
+            FILE_BYTES_MAX,
+        )?)?;
+        if is_reg {
+            ensure!(contents == regression.contents, "changed regression");
+        } else if !eligible {
+            let before = String::from_utf8(self.bytes(
+                &["cat-file", "blob", &format!("{base}:{path}")],
                 vec![],
                 FILE_BYTES_MAX,
             )?)?;
-            if is_reg {
-                ensure!(contents == expected_regression, "changed regression");
-            } else if scope.get(path.as_str()) != Some(&"eligible") && is_hardening(&path) {
-                let before = String::from_utf8(self.bytes(
-                    &["cat-file", "blob", &format!("{base}:{path}")],
-                    vec![],
-                    FILE_BYTES_MAX,
-                )?)?;
-                ensure!(
-                    symbiote_core::is_strictly_additive(&before, &contents),
-                    "hardening edit weakened existing assertions"
-                );
-            }
-            files.push(crate::project::Patch {
-                path,
-                mode,
-                contents,
-            });
+            ensure!(
+                symbiote_core::is_strictly_additive(&before, &contents),
+                "hardening edit weakened existing assertions"
+            );
         }
-        Ok(Bundle {
-            date: self.git(&["show", "-s", "--format=%aI", commit])?,
-            tree: self.git(&["rev-parse", &format!("{commit}^{{tree}}")])?,
-            base_tree: self.git(&["rev-parse", &format!("{base}^{{tree}}")])?,
-            ticket,
-            files,
-            allowed: !inventory.guidance.proposals_only
-                && trace
-                    .stages
-                    .last()
-                    .is_some_and(|s| s.action == Action::Publish),
+        Ok(crate::Patch {
+            path,
+            mode,
+            contents,
         })
     }
 }

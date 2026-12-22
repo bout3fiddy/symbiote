@@ -29,7 +29,8 @@ if [ "${1-}" = --local ]; then
     gui="gui/$uid"
     loaded=""
     matched=""
-    for plist in "$HOME/Library/LaunchAgents"/io.symbiote.*.plist "$HOME/.symbiote"/io.symbiote.*.plist; do
+    for plist in "$HOME/Library/LaunchAgents"/io.symbiote.*.plist \
+        "$HOME/.symbiote"/io.symbiote.*.plist; do
         [ -f "$plist" ] || continue
         [ ! -L "$plist" ] || continue
         if /usr/bin/grep -q "$old_sha" "$plist"; then
@@ -88,7 +89,8 @@ os.replace(tmp.name, path)
             /bin/launchctl bootstrap "$gui" "$p"
         fi
     done
-    printf 'upgraded %s -> %s\n' "${old_sha%"${old_sha#????????????}"}" "${new_sha%"${new_sha#????????????}"}"
+    printf 'upgraded %s -> %s\n' \
+        "${old_sha%"${old_sha#????????????}"}" "${new_sha%"${new_sha#????????????}"}"
     exit 0
 fi
 
@@ -108,12 +110,14 @@ if [ -z "$signer" ]; then
         exit 1
     fi
     printf '%s\n' '[req]' 'distinguished_name=subject' '[subject]' > "$stage/config"
-    /usr/bin/openssl req -config "$stage/config" -newkey rsa:3072 -nodes -x509 -days 3650 -sha256 -batch \
+    /usr/bin/openssl req -config "$stage/config" -newkey rsa:3072 -nodes -x509 \
+        -days 3650 -sha256 -batch \
         -subj "/CN=$label" -keyout "$stage/local.key" -out "$stage/local.crt" \
         -addext "basicConstraints=critical,CA:FALSE" \
         -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
     /usr/bin/openssl rsa -in "$stage/local.key" -outform DER -out "$stage/local.der"
-    /usr/bin/security import "$stage/local.der" -k "$keychain" -t priv -f openssl -x -T /usr/bin/codesign
+    /usr/bin/security import "$stage/local.der" -k "$keychain" \
+        -t priv -f openssl -x -T /usr/bin/codesign
     rm "$stage/local.key" "$stage/local.der"
     /usr/bin/security import "$stage/local.crt" -k "$keychain" -t cert
     signer=$(identity)

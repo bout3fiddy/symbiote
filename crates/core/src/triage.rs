@@ -4,6 +4,14 @@ pub const VETO_PATCH_BPS: u16 = 7_500;
 pub const ESCALATE_BPS: u16 = 6_500;
 pub const EFFORT_HIGH_BPS: u16 = 5_000;
 
+const _: () = {
+    assert!(VETO_PROBE_BPS <= BPS_MAX);
+    assert!(VETO_PATCH_BPS <= BPS_MAX);
+    assert!(EFFORT_HIGH_BPS <= ESCALATE_BPS);
+    assert!(ESCALATE_BPS <= BPS_MAX);
+    assert!(EFFORT_HIGH_BPS > 0);
+};
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ProbeScores {
     pub mocks_target: u16,
@@ -68,6 +76,14 @@ pub fn select_context_and_effort(
         .collect();
     ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     ranked.truncate(limit);
+    assert!(ranked.len() <= limit);
+    assert!(ranked.len() <= companion_scores.len());
+    assert!(ranked.windows(2).all(|pair| pair[0].1 >= pair[1].1));
+    for pair in ranked.windows(2) {
+        if pair[0].1 == pair[1].1 {
+            assert!(pair[0].0 <= pair[1].0);
+        }
+    }
     let slots = ranked.into_iter().map(|(slot, _)| slot).collect();
     (slots, synthesis_bps >= EFFORT_HIGH_BPS)
 }

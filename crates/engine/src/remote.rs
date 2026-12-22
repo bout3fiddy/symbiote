@@ -8,6 +8,8 @@ use tempfile::{TempDir, tempdir};
 
 const CLONE_SECS: u64 = 300;
 const OUTPUT_BYTES: usize = 8192;
+const LOCAL_PREFIX: &str = "refs/heads/";
+const TRACKING_PREFIX: &str = "refs/remotes/origin/";
 
 pub enum Access {
     Preview,
@@ -57,9 +59,13 @@ pub fn storage_home() -> Result<PathBuf> {
 }
 
 fn clone_into(source: &str, root: &Path, dest: &Path) -> Result<()> {
+    assert_eq!(dest.parent(), Some(root));
+    assert!(!source.starts_with('-'));
     fs::create_dir_all(root)?;
     let dir = tempfile::Builder::new().prefix("clone-").tempdir_in(root)?;
     let checkout = dir.path().join("checkout");
+    assert!(checkout.starts_with(root));
+    assert_ne!(checkout, dest);
     run(
         command(root)
             .args([
@@ -88,21 +94,18 @@ fn clone_into(source: &str, root: &Path, dest: &Path) -> Result<()> {
 }
 
 pub fn connect(source: &Path, access: Access) -> Result<Connection> {
-    let Some(url) = source.to_str().filter(|_| !source.is_dir()) else {
-        return Ok(Connection {
-            repo: Repo::open(source)?,
-            _temp: None,
-        });
-    };
-    if !remote(url)? {
-        return Ok(Connection {
-            repo: Repo::open(source)?,
-            _temp: None,
-        });
+    let candidate = source.to_str().filter(|_| !source.is_dir());
+    let is_remote = candidate.map(remote).transpose()?.unwrap_or(false);
+    if !is_remote {
+        let repo = Repo::open(source)?;
+        assert!(repo.upstream.is_none());
+        return Ok(Connection { repo, _temp: None });
     }
+    let url = candidate.context("missing Git URL")?;
     let temporary = matches!(access, Access::Preview)
         .then(tempdir)
         .transpose()?;
+    assert_eq!(temporary.is_some(), matches!(access, Access::Preview));
     let root = match &temporary {
         Some(dir) => dir.path().to_owned(),
         None => storage_home()?.join("repos"),
@@ -125,13 +128,25 @@ pub fn connect(source: &Path, access: Access) -> Result<Connection> {
         .git(&["symbolic-ref", "refs/remotes/origin/HEAD"])
         .context("remote default branch missing")?;
     let branch = upstream
-        .strip_prefix("refs/remotes/origin/")
+        .strip_prefix(TRACKING_PREFIX)
         .context("invalid upstream")?;
+    ensure!(!branch.is_empty(), "missing upstream branch");
+    let (_, target) = tracking_refs(branch);
+    assert_eq!(upstream, target);
     repo.upstream = Some(branch.to_owned());
     Ok(Connection {
         repo,
         _temp: temporary,
     })
+}
+
+fn tracking_refs(branch: &str) -> (String, String) {
+    assert!(!branch.is_empty());
+    let source = format!("{LOCAL_PREFIX}{branch}");
+    let target = format!("{TRACKING_PREFIX}{branch}");
+    assert_ne!(source, target);
+    assert!(!target.starts_with(LOCAL_PREFIX));
+    (source, target)
 }
 
 impl Repo {
@@ -144,15 +159,16 @@ impl Repo {
             base.branch == *branch && self.clean()?,
             "managed checkout changed, inspect it before refreshing"
         );
+        let (source, target) = tracking_refs(branch);
         self.git(&[
             "fetch",
             "--quiet",
             "--no-tags",
             "origin",
-            &format!("refs/heads/{branch}:refs/remotes/origin/{branch}"),
+            &format!("{source}:{target}"),
         ])
         .context("could not refresh the remote branch")?;
-        let tip = self.git(&["rev-parse", &format!("refs/remotes/origin/{branch}")])?;
+        let tip = self.git(&["rev-parse", &target])?;
         if base.head != tip {
             self.git(&["merge", "--ff-only", "--no-autostash", "--no-edit", &tip])
                 .context("managed branch diverged, reconcile locally before continuing")?;
@@ -164,13 +180,9 @@ impl Repo {
         let Some(branch) = &self.upstream else {
             return Ok(true);
         };
-        let known = self.git(&["rev-parse", &format!("refs/remotes/origin/{branch}")])?;
-        let now = self.git(&[
-            "ls-remote",
-            "--exit-code",
-            "origin",
-            &format!("refs/heads/{branch}"),
-        ])?;
+        let (source, target) = tracking_refs(branch);
+        let known = self.git(&["rev-parse", &target])?;
+        let now = self.git(&["ls-remote", "--exit-code", "origin", &source])?;
         Ok(now.split_whitespace().next() == Some(&known)
             && self.git(&["merge-base", &known, "HEAD"])? == known)
     }

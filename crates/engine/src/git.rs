@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::tempdir;
 
+const BRANCH_PREFIX_LENGTH: usize = 12;
 const GIT_TIMEOUT_SECS: u64 = 90;
 const TEXT_BYTES_MAX: usize = 2 * 1024 * 1024;
 
@@ -26,12 +27,43 @@ pub(crate) fn command(dir: &Path) -> Command {
             "-c",
             "core.fsmonitor=false",
         ]);
+    assert_eq!(command.get_current_dir(), Some(dir));
+    assert!(
+        command
+            .get_args()
+            .any(|arg| arg == "core.hooksPath=/dev/null")
+    );
+    assert!(command.get_args().any(|arg| arg == "core.fsmonitor=false"));
+    assert!(command.get_args().any(|arg| arg == "--no-replace-objects"));
+    for key in ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS"] {
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| { name == key && value == Some(std::ffi::OsStr::new("0")) })
+        );
+    }
+    for key in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+    ] {
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == key && value.is_none())
+        );
+    }
     command
 }
 
 fn text(cmd: &mut Command, input: Vec<u8>) -> Result<String> {
     let bytes = run(cmd, input, TEXT_BYTES_MAX, GIT_TIMEOUT_SECS)?;
-    Ok(String::from_utf8(bytes)?.trim_end_matches('\n').to_owned())
+    assert!(bytes.len() <= TEXT_BYTES_MAX);
+    let output = String::from_utf8(bytes)?.trim_end_matches('\n').to_owned();
+    assert!(!output.ends_with('\n'));
+    Ok(output)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, PartialEq)]
@@ -49,10 +81,14 @@ pub struct Repo {
 impl Repo {
     pub fn open(path: &Path) -> Result<Self> {
         let read = |key| text(command(path).args(["rev-parse", key]), vec![]);
-        let root = read("--show-toplevel")
+        let root: PathBuf = read("--show-toplevel")
             .context("expected a Git working tree")?
             .into();
-        let state_dir = PathBuf::from(read("--absolute-git-dir")?).join("symbiote");
+        let git_dir = PathBuf::from(read("--absolute-git-dir")?);
+        ensure!(root.is_absolute(), "expected absolute work tree");
+        ensure!(git_dir.is_absolute(), "expected absolute Git directory");
+        let state_dir = git_dir.join("symbiote");
+        assert_eq!(state_dir.parent(), Some(git_dir.as_path()));
         Ok(Self {
             root,
             state_dir,
@@ -61,17 +97,21 @@ impl Repo {
     }
 
     pub fn git(&self, args: &[&str]) -> Result<String> {
+        assert!(self.root.is_absolute());
         text(command(&self.root).args(args), vec![])
             .with_context(|| format!("git {}", args.first().unwrap_or(&"operation")))
     }
 
     pub fn bytes(&self, args: &[&str], input: Vec<u8>, limit: usize) -> Result<Vec<u8>> {
-        run(
+        assert!(self.root.is_absolute());
+        let bytes = run(
             command(&self.root).args(args),
             input,
             limit,
             GIT_TIMEOUT_SECS,
-        )
+        )?;
+        assert!(bytes.len() <= limit);
+        Ok(bytes)
     }
 
     pub fn base(&self) -> Result<Base> {
@@ -98,11 +138,19 @@ impl Repo {
     ) -> Result<(String, String)> {
         let dir = tempdir()?;
         let index = dir.path().join("index");
+        assert_eq!(index.parent(), Some(dir.path()));
+        assert_ne!(index, self.root.join(".git/index"));
         let stage = |args: &[&str]| {
-            text(
-                command(&self.root).env("GIT_INDEX_FILE", &index).args(args),
-                vec![],
-            )
+            assert!(matches!(
+                args.first(),
+                Some(&"read-tree" | &"update-index" | &"write-tree")
+            ));
+            let mut cmd = command(&self.root);
+            cmd.env("GIT_INDEX_FILE", &index).args(args);
+            assert!(cmd.get_envs().any(|(name, path)| {
+                name == "GIT_INDEX_FILE" && path == Some(index.as_os_str())
+            }));
+            text(&mut cmd, vec![])
         };
         let path = changes.first().context("missing edit")?.path.clone();
         stage(&["read-tree", &base.head])?;
@@ -137,7 +185,13 @@ impl Repo {
                 ]),
             format!("repair({id}): {path}\n").into_bytes(),
         )?;
-        let branch = format!("symbiote/{id}-{}", &commit[..12]);
+        ensure!(
+            matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "invalid commit-tree response"
+        );
+        let branch = format!("symbiote/{id}-{}", &commit[..BRANCH_PREFIX_LENGTH]);
+        assert!(branch.starts_with("symbiote/"));
+        assert!(!branch.contains(".."));
         self.git(&["update-ref", &format!("refs/heads/{branch}"), &commit, ""])?;
         Ok((branch, commit))
     }

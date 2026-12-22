@@ -10,10 +10,16 @@ use sha2::{Digest, Sha256};
 use std::time::{SystemTime, UNIX_EPOCH};
 use symbiote_core::{Action, Feedback, Observation, Outcome, Reply};
 
-const STAGES_MAX: usize = 24;
+pub(crate) const STAGES_MAX: usize = 24;
 const TRACE_BYTES_MAX: usize = 512 * 1024;
 const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
 pub const WINDOW_MAX: u64 = 4096;
+const _: () = {
+    assert!(STAGES_MAX >= 2 * symbiote_core::REPLAYS);
+    assert!(PROOF_BYTES_MAX > crate::PROBE_BYTES_MAX);
+    assert!(TRACE_BYTES_MAX < PROOF_BYTES_MAX);
+    assert!(WINDOW_MAX <= usize::MAX as u64);
+};
 
 #[derive(Default, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -80,6 +86,27 @@ pub struct Stage {
     pub meter: Meter,
 }
 
+impl Stage {
+    pub(crate) fn pending(action: Action, started_ms: u64) -> Self {
+        Self {
+            action,
+            started_ms,
+            duration_ms: None,
+            result: "pending".into(),
+            meter: Meter::default(),
+        }
+    }
+
+    pub(crate) fn finish(&mut self, label: &str, duration_ms: u64) {
+        assert!(self.duration_ms.is_none());
+        assert_ne!(label, "pending");
+        assert!(!label.is_empty());
+        assert!(label.len() <= 64);
+        self.duration_ms = Some(duration_ms);
+        self.result = label.to_owned();
+    }
+}
+
 fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
@@ -105,6 +132,8 @@ pub struct Trace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered: Option<String>,
     pub stages: Vec<Stage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prior_attempts: Vec<Stage>,
     pub outcome: Option<Outcome>,
     pub feedback: Option<Feedback>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,10 +180,10 @@ fn observation(v: &Observation) -> String {
 }
 
 pub(crate) fn category(error: &anyhow::Error) -> String {
-    let s = format!("{error:#}").to_lowercase();
-    if s.contains("incomplete boundless stream") || s.contains("boundless stream error") {
+    if error.is::<crate::StreamFailure>() {
         return "silent_stream".to_string();
     }
+    let s = format!("{error:#}").to_lowercase();
     for word in [
         "http 429",
         "provider budget paused",
@@ -201,7 +230,83 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
     "operation_failed".to_string()
 }
 
+impl Meter {
+    fn valid_usage(&self) -> bool {
+        self.cached_tokens
+            .is_none_or(|n| self.input_tokens.is_some_and(|input| n <= input))
+            && self.estimated_nano_usd.is_none_or(|n| {
+                n <= 2_000_000_000_000
+                    && self.output_tokens.is_some()
+                    && self.input_tokens.is_some()
+            })
+            && self
+                .reported_usd
+                .is_none_or(|v| v.is_finite() && (0.0..=1e6).contains(&v))
+    }
+
+    pub(crate) fn clean_suite(&self) -> bool {
+        let suite = self.checks.iter().filter(|c| c.phase == "check");
+        let clean = symbiote_core::clean_suite(self.differential_pass, suite.map(|c| c.code))
+            && self.checks.iter().all(|c| c.code == 0)
+            && self.guards.values().all(|r| r == "pass");
+        if clean {
+            assert!(!self.differential_pass);
+            assert!(self.checks.iter().any(|c| c.phase == "check"));
+        }
+        clean
+    }
+}
+
 impl Trace {
+    pub(crate) fn rebase_resolved(&self) -> Result<()> {
+        ensure!(
+            self.prior_attempts
+                .last()
+                .is_none_or(|s| s.duration_ms.is_some()
+                    && !matches!(s.result.as_str(), "unknown" | "pending")),
+            "interrupted rebase needs reconciliation"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn begin_rebase_stage(&mut self, action: Action, started_ms: u64) -> Result<()> {
+        self.rebase_resolved()?;
+        ensure!(
+            self.prior_attempts.len() < STAGES_MAX,
+            "rebase history full"
+        );
+        assert!(matches!(
+            action,
+            Action::Prove | Action::Verify | Action::Review
+        ));
+        let stage = Stage::pending(action, started_ms);
+        assert!(stage.duration_ms.is_none());
+        assert_eq!(stage.result, "pending");
+        self.prior_attempts.push(stage);
+        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        Ok(())
+    }
+
+    pub(crate) fn final_verification(&self) -> Option<&Stage> {
+        let through_publication = self
+            .stages
+            .iter()
+            .take_while(|s| s.action != Action::Publish);
+        through_publication
+            .filter(|s| s.action == Action::Verify)
+            .last()
+    }
+    pub(crate) fn clean_suite(&self) -> bool {
+        let Some(stage) = self.final_verification() else {
+            return false;
+        };
+        stage.result == "passed"
+            && stage.duration_ms.is_some()
+            && stage.meter.replays.len() == symbiote_core::REPLAYS
+            && stage.meter.replays.iter().all(|r| r == "pass")
+            && stage.meter.clean_suite()
+    }
+
     pub(crate) fn rule_id(&self) -> Option<&String> {
         self.stages
             .iter()
@@ -219,6 +324,7 @@ impl Trace {
         );
         ensure!(
             self.stages.len() <= STAGES_MAX
+                && self.prior_attempts.len() <= STAGES_MAX
                 && self.changed.len() <= crate::learning::FILES_PER_REPAIR + 1
                 && self.companions.len() < crate::learning::FILES_PER_REPAIR
                 && self.covered.as_ref().is_none_or(|c| c.len() <= 2400),
@@ -233,26 +339,35 @@ impl Trace {
                 && matches!(self.run.base.head.len(), 40 | 64),
             "invalid trace base"
         );
-        for s in &self.stages {
+        ensure!(
+            self.prior_attempts
+                .iter()
+                .all(|s| matches!(s.action, Action::Prove | Action::Verify | Action::Review)),
+            "invalid rebase stage"
+        );
+        for attempts in [&self.stages, &self.prior_attempts] {
+            ensure!(
+                attempts
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .all(|s| s.duration_ms.is_some()),
+                "unresolved prior stage"
+            );
+        }
+        for s in self.stages.iter().chain(&self.prior_attempts) {
             ensure!(
                 s.meter.calls.len() <= 256
-                    && s.meter.calls.iter().all(|m| m.calls.is_empty())
+                    && s.meter
+                        .calls
+                        .iter()
+                        .all(|m| m.calls.is_empty() && m.valid_usage())
                     && s.meter.checks.len() <= 48
-                    && s.meter.replays.len() <= 3
+                    && s.meter.replays.len() <= symbiote_core::REPLAYS
                     && s.meter.guards.len() <= crate::learning::GUARDS_MAX
-                    && s.meter
-                        .cached_tokens
-                        .is_none_or(|n| s.meter.input_tokens.is_some_and(|input| n <= input))
-                    && s.meter
-                        .estimated_nano_usd
-                        .is_none_or(|n| n <= 2_000_000_000_000
-                            && s.meter.output_tokens.is_some()
-                            && s.meter.input_tokens.is_some())
+                    && s.meter.valid_usage()
                     && s.result.len() <= 64
-                    && s.meter.summary.as_ref().is_none_or(|v| v.len() <= 2400)
-                    && s.meter
-                        .reported_usd
-                        .is_none_or(|v| v.is_finite() && (0.0..=1e6).contains(&v)),
+                    && s.meter.summary.as_ref().is_none_or(|v| v.len() <= 2400),
                 "invalid stage"
             );
         }
@@ -276,6 +391,7 @@ impl Trace {
             fingerprint: None,
             covered: None,
             stages: vec![],
+            prior_attempts: vec![],
             outcome: None,
             feedback: None,
             seal: None,
@@ -285,19 +401,43 @@ impl Trace {
 
     fn close(&mut self, result: &str) -> Result<()> {
         if let Some(last) = self.stages.last_mut().filter(|s| s.duration_ms.is_none()) {
-            last.duration_ms = Some(now()?.saturating_sub(last.started_ms));
-            last.result = result.to_owned();
+            last.finish(result, now()?.saturating_sub(last.started_ms));
         }
         Ok(())
     }
 
     pub(crate) fn planned(&mut self, ticket: &Ticket, plan: &Plan, cached: bool) {
+        assert_eq!(self.run.id, ticket.id);
+        assert_eq!(plan.base, ticket.base);
+        assert_eq!(plan.target, ticket.target);
         self.run = ticket.clone();
         self.runtime = Some(plan.recipe.runtime);
         self.lens = Some(plan.lens);
         self.advice = Some(plan.advice.clone());
         self.cached = cached;
         self.companions = plan.companions.iter().map(|f| f.path.clone()).collect();
+        assert!(self.companions.len() < plan.max_files);
+        assert!(!self.companions.contains(&self.run.target));
+    }
+
+    fn edited_paths(&mut self, edit: &symbiote_core::Edit) {
+        self.changed.clear();
+        if !edit.before.is_empty() || !edit.after.is_empty() {
+            self.changed.push(self.run.target.clone());
+        }
+        for e in &edit.companions {
+            if let Some(p) = e.slot.checked_sub(1).and_then(|i| self.companions.get(i))
+                && !self.changed.contains(p)
+            {
+                self.changed.push(p.clone());
+            }
+        }
+        assert!(self.changed.len() <= self.companions.len() + 1);
+        assert!(
+            self.changed
+                .iter()
+                .all(|p| p == &self.run.target || self.companions.contains(p))
+        );
     }
 
     pub(crate) fn reply(&mut self, reply: &Reply, meter: &mut Meter) -> &'static str {
@@ -329,27 +469,14 @@ impl Trace {
             Reply::Judge(false) | Reply::Review(false) => "rejected",
             Reply::Repair(None) => "no_valid_edit",
             Reply::Repair(Some(edit)) => {
-                self.changed.clear();
-                if !edit.before.is_empty() || !edit.after.is_empty() {
-                    self.changed.push(self.run.target.clone());
-                }
-                for e in &edit.companions {
-                    if let Some(p) = self.companions.get(e.slot.wrapping_sub(1))
-                        && !self.changed.contains(p)
-                    {
-                        self.changed.push(p.clone());
-                    }
-                }
+                self.edited_paths(edit);
                 "proposed"
             }
             Reply::Prove(probes) => {
                 meter.replays = probes.iter().map(observation).collect();
-                match &probes[0] {
-                    Observation::Assertion(f)
-                        if !f.is_empty() && probes.iter().all(|p| p == &probes[0]) =>
-                    {
-                        "reproduced"
-                    }
+                assert_eq!(meter.replays.len(), symbiote_core::REPLAYS);
+                match symbiote_core::reproduced(probes) {
+                    Some(_) => "reproduced",
                     _ if probes.iter().all(|p| matches!(p, Observation::Pass)) => "did_not_fail",
                     _ if probes.iter().any(|p| matches!(p, Observation::Other)) => "invalid_probe",
                     _ => "inconsistent",
@@ -357,6 +484,7 @@ impl Trace {
             }
             Reply::Verify { checks, probes } => {
                 meter.replays = probes.iter().map(observation).collect();
+                assert_eq!(meter.replays.len(), symbiote_core::REPLAYS);
                 if !checks {
                     "checks_failed"
                 } else if probes.iter().all(|p| matches!(p, Observation::Pass)) {
@@ -389,6 +517,9 @@ impl Repo {
                 traces.push(t)
             }
         }
+        assert!(traces.len() as u64 <= last);
+        assert!(traces.windows(2).all(|w| w[0].run.id > w[1].run.id));
+        assert!(traces.iter().all(|t| t.run.id > end.saturating_sub(last)));
         Ok(traces)
     }
 
@@ -401,7 +532,12 @@ impl Repo {
             Some(t) => t,
             None => Trace::new(run)?,
         };
+        let previous = trace.prior_attempts.len();
+        let stages = trace.stages.len();
         f(&mut trace)?;
+        assert_eq!(run.id, trace.run.id);
+        assert!(trace.stages.len() >= stages);
+        assert!(trace.prior_attempts.len() >= previous);
         trace.validate(run.id)?;
         let bytes = serde_json::to_vec(&trace)?;
         ensure!(bytes.len() <= TRACE_BYTES_MAX, "trace too large");
@@ -416,13 +552,18 @@ impl Repo {
             trace.run = run.clone();
             trace.outcome = None;
             trace.finished_ms = None;
-            trace.stages.push(Stage {
-                action,
-                started_ms: now()?,
-                duration_ms: None,
-                result: "pending".into(),
-                meter: Meter::default(),
-            });
+            assert!(trace.stages.iter().all(|s| s.duration_ms.is_some()));
+            assert!(trace.finished_ms.is_none());
+            assert!(trace.outcome.is_none());
+            trace.stages.push(Stage::pending(action, now()?));
+            assert_eq!(
+                trace
+                    .stages
+                    .iter()
+                    .filter(|s| s.duration_ms.is_none())
+                    .count(),
+                1
+            );
             Ok(())
         })
     }
@@ -434,6 +575,10 @@ impl Repo {
         reply: Result<Option<&Reply>, &anyhow::Error>,
     ) -> Result<()> {
         self.update_trace(run, |trace| {
+            ensure!(
+                trace.stages.last().is_some_and(|s| s.duration_ms.is_none()),
+                "missing pending stage"
+            );
             let label = match reply {
                 Ok(Some(r)) => trace.reply(r, &mut meter),
                 Ok(None) => "completed",
@@ -443,7 +588,10 @@ impl Repo {
                 }
             };
             trace.close(label)?;
-            trace.stages.last_mut().context("missing dispatch")?.meter = meter;
+            let last = trace.stages.last_mut().context("missing dispatch")?;
+            assert_eq!(last.result, label);
+            assert!(last.duration_ms.is_some());
+            last.meter = meter;
             Ok(())
         })
     }
@@ -458,6 +606,8 @@ impl Repo {
             trace.run = run.clone();
             trace.outcome = Some(outcome);
             trace.finished_ms = Some(now()?);
+            assert!(trace.stages.iter().all(|s| s.duration_ms.is_some()));
+            assert_eq!(trace.finished_ms.is_some(), trace.outcome.is_some());
             Ok(())
         })
     }
@@ -484,6 +634,8 @@ impl Repo {
     pub fn inspect(&self, id: u64, evidence: bool) -> Result<Value> {
         let trace = self.trace(id)?.context("unknown run")?;
         let mut result = json!(trace);
+        assert_eq!(result["run"]["id"], id);
+        assert!(result.get("evidence").is_none());
         if evidence {
             let path = self.state_dir.join(format!("proof-{id}.json"));
             result["evidence"] = if path.try_exists()? {

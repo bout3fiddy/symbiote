@@ -1,0 +1,272 @@
+use super::{Exchange, ModelProvider, SUMMARY_CHARS_MAX, clean_summary};
+use crate::catalog::{panel, resolve};
+use anyhow::{Result, ensure};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use symbiote_core::{Reply, Step};
+use symbiote_engine::{BudgetStop, Meter};
+
+const VOTERS_MAX: usize = 3;
+const MAJORITY: usize = 2;
+const _: () = {
+    assert!(MAJORITY * 2 > VOTERS_MAX);
+    assert!(MAJORITY <= VOTERS_MAX);
+};
+
+#[derive(Default)]
+struct Ballot {
+    votes: [usize; 2],
+    recorded: Vec<(bool, Option<String>, Option<String>)>,
+}
+
+#[derive(Deserialize)]
+struct Vote {
+    approve: bool,
+    reason: Option<String>,
+    rule_id: Option<String>,
+    summary: Option<String>,
+}
+
+pub(super) fn evaluate(
+    model: &mut impl ModelProvider,
+    step: &Step,
+    task: Exchange<'_>,
+    stage: &Value,
+    meter: &mut Meter,
+) -> Result<Reply> {
+    let voters = panel(&meter.exclude_models);
+    ensure!(voters.len() >= VOTERS_MAX, "insufficient independent panel");
+    let is_review = matches!(step, Step::Review(_));
+    assert!(is_review || matches!(step, Step::Judge(_)));
+    assert_ne!(voters[0], voters[1]);
+    let mut ballot = Ballot::default();
+    let mut first = Meter::default();
+    let mut second = Meter::default();
+    let (left, right) = model.run_parallel(
+        |worker| vote(worker, task, voters[0], stage, &mut first),
+        |worker| vote(worker, task, voters[1], stage, &mut second),
+    );
+    assert!(right.is_some() || second.calls.is_empty());
+    let expected = meter.calls.len() + first.calls.len() + second.calls.len();
+    let result = ballot.record(is_review, voters[0], left.flatten(), first, meter);
+    let sibling = match right {
+        Some(right) => ballot.record(is_review, voters[1], right.flatten(), second, meter),
+        None => Ok(()),
+    };
+    assert_eq!(meter.calls.len(), expected);
+    if let Err(error) = sibling
+        && (result.is_ok() || BudgetStop::is_unknown(&error))
+    {
+        return Err(error);
+    }
+    result?;
+    for &voter in &voters[2..] {
+        if ballot.recorded.len() >= VOTERS_MAX || ballot.votes.contains(&MAJORITY) {
+            break;
+        }
+        let mut payload = stage.clone();
+        ballot.dispute(&task.plan.target, &mut payload);
+        let mut local = Meter::default();
+        let vote = vote(model, task, voter, &payload, &mut local).flatten();
+        ballot.record(is_review, voter, vote, local, meter)?;
+    }
+    ballot.conclude(step, meter)
+}
+
+fn vote(
+    model: &mut impl ModelProvider,
+    task: Exchange<'_>,
+    voter: &str,
+    stage: &Value,
+    local: &mut Meter,
+) -> Result<Result<Value>> {
+    assert!(task.follow_up);
+    assert!(!voter.is_empty());
+    assert!(local.calls.is_empty());
+    let mut payload = stage.clone();
+    payload["model_discipline"] = json!(
+        resolve(voter)
+            .expect("registered panel member")
+            .discipline()
+    );
+    let outcome = Exchange { id: voter, ..task }.run(model, &payload, local);
+    assert!(
+        local
+            .calls
+            .iter()
+            .all(|call| call.model.as_deref() == Some(voter))
+    );
+    match outcome {
+        Err(err) if err.is::<BudgetStop>() => Err(err),
+        other => Ok(other),
+    }
+}
+
+fn dispute_swap(target: &str, first: Option<&str>, second: Option<&str>) -> bool {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for part in [target, first.unwrap_or(""), second.unwrap_or("")] {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+    }
+    hash & 1 == 1
+}
+
+impl Vote {
+    fn valid(&self) -> bool {
+        let Some(reason) = &self.reason else {
+            return true;
+        };
+        if self.approve {
+            reason == "supported"
+        } else {
+            matches!(
+                reason.as_str(),
+                "ambiguous"
+                    | "wrong_behavior"
+                    | "overfit"
+                    | "regression"
+                    | "incomplete"
+                    | "duplicate"
+            )
+        }
+    }
+}
+
+impl Ballot {
+    fn record(
+        &mut self,
+        is_review: bool,
+        voter: &str,
+        outcome: Result<Value>,
+        local: Meter,
+        meter: &mut Meter,
+    ) -> Result<()> {
+        assert!(self.recorded.len() < VOTERS_MAX);
+        let start = meter.calls.len();
+        meter.calls.extend(local.calls);
+        let last = meter.calls[start..].last_mut();
+        let vote = match outcome {
+            Ok(v) => v,
+            Err(err) if err.downcast_ref::<BudgetStop>().is_none() => {
+                if let Some(call) = last
+                    && call.reason.is_none()
+                {
+                    call.reason = Some("voter_skipped".into());
+                }
+                return Ok(());
+            }
+            Err(err) => return Err(err),
+        };
+
+        let Some(v) = serde_json::from_value::<Vote>(vote)
+            .ok()
+            .filter(Vote::valid)
+        else {
+            if let Some(call) = last {
+                call.reason = Some("invalid_vote".into());
+            }
+            return Ok(());
+        };
+        if meter.model.is_none() {
+            meter.model = Some(voter.into());
+        }
+        if is_review && v.approve && meter.rule_id.is_none() {
+            meter.rule_id = v.rule_id.filter(|s| {
+                (3..=49).contains(&s.len())
+                    && s.as_bytes()[0].is_ascii_lowercase()
+                    && s.bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+            });
+        }
+        if let Some(call) = last {
+            call.reason = Some(if v.approve { "approved" } else { "rejected" }.into());
+        }
+        let summary = clean_summary(v.summary);
+        self.recorded.push((v.approve, v.reason, summary));
+        self.votes[usize::from(v.approve)] += 1;
+
+        assert_eq!(self.votes.iter().sum::<usize>(), self.recorded.len());
+        assert!(self.votes.iter().all(|count| *count <= MAJORITY));
+        Ok(())
+    }
+
+    fn dispute(&self, target: &str, payload: &mut Value) {
+        let Self { recorded, votes } = self;
+        if recorded.len() == 2
+            && votes == &[1, 1]
+            && let Some(obj) = payload.as_object_mut()
+        {
+            assert_ne!(recorded[0].0, recorded[1].0);
+            let swap = dispute_swap(target, recorded[0].2.as_deref(), recorded[1].2.as_deref());
+            let (first, second) = if swap {
+                (&recorded[1], &recorded[0])
+            } else {
+                (&recorded[0], &recorded[1])
+            };
+            obj.insert(
+                "dispute".into(),
+                json!({
+                    "instruction": "Two earlier reviewers disagreed. Verify every file and \
+                        line independently before deciding.",
+                    "position_a": {
+                        "approve": first.0,
+                        "reason": first.1,
+                        "summary": first.2,
+                    },
+                    "position_b": {
+                        "approve": second.0,
+                        "reason": second.1,
+                        "summary": second.2,
+                    },
+                }),
+            );
+        }
+    }
+
+    fn conclude(self, step: &Step, meter: &mut Meter) -> Result<Reply> {
+        let Self { votes, recorded } = self;
+        assert!(recorded.len() <= VOTERS_MAX);
+        let approved = votes[1] > votes[0];
+        meter.reason = recorded
+            .iter()
+            .rev()
+            .find(|(ok, _, _)| *ok == approved)
+            .and_then(|(_, reason, _)| reason.clone());
+        let majority_summaries: Vec<String> = recorded
+            .iter()
+            .filter(|(ok, _, _)| *ok == approved)
+            .filter_map(|(_, _, s)| s.clone())
+            .collect();
+        if !majority_summaries.is_empty() {
+            let joined: String = majority_summaries
+                .join(" | ")
+                .chars()
+                .take(SUMMARY_CHARS_MAX)
+                .collect();
+            meter.summary = Some(joined);
+        }
+        ensure!(votes[usize::from(approved)] >= 2, "unresolved panel");
+        if matches!(step, Step::Judge(_)) && approved {
+            meter.judge_summaries = majority_summaries;
+        } else if matches!(step, Step::Review(_)) && !approved && !majority_summaries.is_empty() {
+            meter.correction = Some(json!({"review_summary": majority_summaries}));
+        }
+        let duplicate_reject = matches!(step, Step::Judge(_))
+            && !approved
+            && recorded
+                .iter()
+                .filter(|(ok, reason, _)| !ok && reason.as_deref() == Some("duplicate"))
+                .count()
+                >= 2;
+        Ok(if matches!(step, Step::Review(_)) {
+            Reply::Review(approved)
+        } else if duplicate_reject {
+            Reply::JudgeDuplicate
+        } else {
+            Reply::Judge(approved)
+        })
+    }
+}

@@ -1,0 +1,143 @@
+use crate::Outcome;
+
+pub const WORKERS_MAX: usize = 10;
+pub const READY_QUEUE_MAX: usize = 12;
+const INTERRUPTS_MAX: usize = 3;
+const RETRY_SECS_MAX: u64 = 600;
+const RETRY_GROWTH: u64 = 2;
+
+const _: () = {
+    assert!(INTERRUPTS_MAX > 0);
+    assert!(WORKERS_MAX <= READY_QUEUE_MAX);
+    assert!(WORKERS_MAX <= u32::MAX as usize);
+    assert!(RETRY_GROWTH > 1);
+    assert!(RETRY_SECS_MAX <= u64::MAX / RETRY_GROWTH);
+};
+
+#[derive(Default)]
+pub struct Batch {
+    active: usize,
+    draining: bool,
+    interrupts: usize,
+    completed: Option<Completion>,
+}
+
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd, Debug)]
+pub enum Completion {
+    Interrupted,
+    Complete,
+    Ready,
+    BaselineFailed,
+}
+
+impl Batch {
+    pub fn active(&self) -> usize {
+        assert!(self.active <= WORKERS_MAX);
+        self.active
+    }
+
+    pub fn draining(&self) -> bool {
+        assert!(self.interrupts < INTERRUPTS_MAX || self.draining);
+        self.draining
+    }
+
+    pub fn drain(&mut self) {
+        self.draining = true;
+    }
+
+    pub fn start(&mut self, width: usize) -> bool {
+        if self.draining || self.active >= width || width > WORKERS_MAX {
+            return false;
+        }
+        self.active += 1;
+        assert!(self.active <= width);
+        assert!(self.interrupts < INTERRUPTS_MAX);
+        assert_ne!(self.completed, Some(Completion::BaselineFailed));
+        true
+    }
+
+    pub fn finish(&mut self, result: Option<Outcome>) {
+        assert!(self.active > 0);
+        self.active -= 1;
+        let Some(outcome) = result else {
+            self.drain();
+            return;
+        };
+        let observed = match outcome {
+            Outcome::Interrupted => Completion::Interrupted,
+            Outcome::Ready => Completion::Ready,
+            Outcome::BaselineFailed => Completion::BaselineFailed,
+            _ => Completion::Complete,
+        };
+        self.completed = self.completed.max(Some(observed));
+        if observed == Completion::Interrupted {
+            self.interrupts += 1;
+        } else {
+            self.interrupts = 0;
+        }
+        if self.interrupts >= INTERRUPTS_MAX || observed == Completion::BaselineFailed {
+            self.drain();
+        }
+        assert!(self.completed >= Some(observed));
+        assert!(self.interrupts < INTERRUPTS_MAX + WORKERS_MAX);
+        assert!(self.active < WORKERS_MAX);
+    }
+
+    pub fn completion(self) -> Option<Completion> {
+        assert_eq!(self.active, 0);
+        self.completed
+    }
+
+    pub fn full(&self, suspended: bool, queued: Option<usize>, remaining: u32) -> bool {
+        let active = u32::try_from(self.active).expect("worker count fits u32");
+        suspended || active >= remaining || queued.is_some_and(|depth| depth >= READY_QUEUE_MAX)
+    }
+}
+
+#[derive(Default)]
+pub struct Backoff {
+    next_secs: u64,
+}
+
+impl Backoff {
+    pub fn delay(&mut self, retry: bool, seconds: u64) -> u64 {
+        if !retry {
+            self.next_secs = 0;
+            return seconds;
+        }
+        let delay = self.next_secs.max(1);
+        self.next_secs = (delay * RETRY_GROWTH).min(RETRY_SECS_MAX);
+        assert!(self.next_secs >= delay);
+        assert!(self.next_secs <= RETRY_SECS_MAX);
+        delay
+    }
+}
+
+pub const DELIVERY_WAIT_SECS: u64 = 15;
+pub const DELIVERY_STEPS_MAX: usize = 4;
+pub const REMOTE_WAKE_SECS: u64 = 300;
+
+const _: () = {
+    assert!(DELIVERY_STEPS_MAX > 0);
+    assert!(DELIVERY_STEPS_MAX <= READY_QUEUE_MAX);
+    assert!(DELIVERY_WAIT_SECS > 0);
+    assert!(DELIVERY_WAIT_SECS < REMOTE_WAKE_SECS);
+    assert!(REMOTE_WAKE_SECS <= RETRY_SECS_MAX);
+};
+
+pub fn delay(seconds: u64, delivery: bool, immediate: bool) -> u64 {
+    match (delivery, immediate) {
+        (false, _) => seconds,
+        (true, true) => 0,
+        (true, false) => seconds.min(DELIVERY_WAIT_SECS),
+    }
+}
+
+pub fn advance_delivery(
+    previous_id: u64,
+    next_id: u64,
+    preparing: bool,
+    base_changed: bool,
+) -> bool {
+    previous_id != next_id || (preparing && base_changed)
+}

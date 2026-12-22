@@ -7,6 +7,13 @@ const ACCESS_SECONDS_MAX: u64 = 8 * 3600;
 const REFRESH_SECONDS_MAX: u64 = 184 * 86400;
 const TOKEN_BYTES_MAX: usize = 1024;
 
+const _: () = {
+    assert!(SLOW_DOWN_SECONDS < DEVICE_SECONDS_MAX);
+    assert!(RENEW_EARLY_SECONDS < ACCESS_SECONDS_MAX);
+    assert!(ACCESS_SECONDS_MAX <= REFRESH_SECONDS_MAX);
+    assert!(TOKEN_BYTES_MAX > "ghr_".len());
+};
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Failure {
     Invalid,
@@ -32,9 +39,12 @@ impl Waiting {
     }
 
     pub fn delay(&self, elapsed: u64) -> Result<u64, Failure> {
+        assert!(self.interval > 0);
+        assert!(self.lifetime <= DEVICE_SECONDS_MAX);
         if elapsed.saturating_add(self.interval) >= self.lifetime {
             return Err(Failure::Expired);
         }
+        assert!(self.interval < self.lifetime - elapsed);
         Ok(self.interval)
     }
 
@@ -84,6 +94,8 @@ pub struct AccessWindow {
 
 impl AccessWindow {
     pub fn reusable(&self, now: u64, revision: u64) -> bool {
+        assert!(self.issued < self.renew);
+        assert!(self.renew - self.issued <= ACCESS_SECONDS_MAX - RENEW_EARLY_SECONDS);
         self.revision == revision && (self.issued..self.renew).contains(&now)
     }
 }
@@ -105,6 +117,8 @@ impl Session {
         let renew = issued
             .checked_add(grant.expires_in - RENEW_EARLY_SECONDS)
             .ok_or(Failure::Invalid)?;
+        assert!(renew > now);
+        assert!(renew - *issued < grant.refresh_token_expires_in);
         Ok(AccessWindow {
             issued: *issued,
             renew,
@@ -126,8 +140,11 @@ impl Session {
             return Err(Failure::Invalid);
         }
         if age < grant.expires_in - RENEW_EARLY_SECONDS {
+            assert!(age < grant.refresh_token_expires_in);
+            assert!(grant.expires_in - age > RENEW_EARLY_SECONDS);
             Ok(Action::Access(&grant.access_token))
         } else if age < grant.refresh_token_expires_in {
+            assert!(grant.expires_in.saturating_sub(age) <= RENEW_EARLY_SECONDS);
             Ok(Action::Refresh(&grant.refresh_token))
         } else {
             Ok(Action::SignIn)

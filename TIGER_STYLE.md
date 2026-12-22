@@ -24,6 +24,22 @@ for speed or convenience.
 - Keep control flow in the parent function. Use pure helpers to compute the changes it applies.
 - Build small typed interfaces. Separate diagnostic data, control signals, and metering.
 
+## Provider boundaries
+
+- Wire concrete model, sandbox and advisory adapters in the [factory](crates/providers/src/factory.rs).
+  Keep vendor protocols, authentication, retries on the wire and billing details in the adapter.
+  Pass typed messages and usage across the model interface. Resolve each model's family, tool
+  support, rates and reasoning settings through the [catalog](crates/providers/src/catalog.rs).
+- Keep capacity reporting independent of sandbox execution. Skip capacity queries when a task
+  only needs inference. Keep persisted budget records readable across upgrades and rollbacks.
+- Let the [runtime profile](crates/engine/src/profile/factory.rs) select test discovery rules,
+  commands and probe verdicts. Give the sandbox a prepared plan to execute.
+- Have the engine own advisory storage. Cache dependency results by source and lockfile digest.
+  Bind reviews to the revision and runtime selection. Keep the last complete result if a refresh
+  fails.
+- Exercise each boundary with an offline substitute. Verify that callers work without credentials,
+  network access or a change to the workflow engine.
+
 ## Safety, bounds and assertions
 
 - Bound every input, queue, concurrency level, loop, retry count, allocation, and external
@@ -111,6 +127,27 @@ for speed or convenience.
 - Follow the local rule in [AGENTS.md](AGENTS.md) and omit source comments, including doc
   comments. Explain design decisions and tradeoffs in documentation and commit messages.
   Give each scenario a name that identifies the behavior and failure it covers.
+
+## Enforcement
+
+Run `./tiger` locally. The [structural check](tests/tiger_style.rs) runs mutations against
+itself before scanning the workspace. It uses `syn` to measure Rust functions, including
+methods and trait defaults. It checks the 70-line and 100-column limits, source comments,
+direct recursion, forbidden primitives and common unbounded reads and channels.
+
+The [architecture checks](tests/tiger/architecture.rs) look for concrete provider names, service
+URLs, model identifiers and runtime branches outside their assigned modules. They also check
+where workers are built and keep JSON out of the model interface. Replay both forbidden references
+and allowed wiring. Review indirect calls and dynamically constructed names by hand.
+
+The check counts distinct `assert!`, `assert_eq!` and `assert_ne!` expressions within each
+function, including compile-time assertions in the crate totals. It counts the CLI and
+checker separately. It excludes debug assertions and validation macros. The count measures
+source expressions. Human review must confirm that they express meaningful invariants.
+
+[Python checks](tests/tiger/python.py) inspect syntax and tokens, check shell syntax and
+line widths, and verify crate dependencies and workspace lints. Review indirect calls,
+effects, evidence, work bounds and performance by hand. These checks run locally without CI.
 
 ## Review checklist
 

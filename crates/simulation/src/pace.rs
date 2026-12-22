@@ -1,57 +1,61 @@
-use anyhow::{Result, ensure};
-use symbiote_core::pace::{
-    Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY, parse_ratelimit, refusal,
-};
+mod capacity;
+
+pub(crate) use capacity::{replay as replay_capacity, substitute_sandbox};
+
+use anyhow::Result;
+use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY};
+use symbiote_providers::boundless::{parse_ratelimit, refusal};
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
 
 pub fn replay() -> Result<()> {
+    replenish()?;
+    classify_refusal()?;
+    settle_parallel()?;
+    reserve_overnight()?;
+    pace_month()?;
+    ramp()
+}
+
+fn replenish() -> Result<()> {
     let mut account = Account::new(0);
     account.debit(Some(2.75), 0);
-    ensure!(account.hunt_wait_ms(0) == 0, "funded hunt blocked");
+    assert!(account.hunt_wait_ms(0) == 0, "funded hunt blocked");
     account.debit(Some(0.25), 0);
     let mut restored: Account = serde_json::from_slice(&serde_json::to_vec(&account)?)?;
     let wake = 48 * 60_000;
     restored.advance(wake - 1);
-    ensure!(
-        restored.resting && restored.hunt_wait_ms(wake - 1) > 0,
-        "premature wake"
-    );
+    assert!(restored.resting);
+    assert!(restored.hunt_wait_ms(wake - 1) > 0, "premature wake");
     restored.advance(wake);
-    ensure!(
-        !restored.resting && restored.hunt_wait_ms(wake) == 0,
-        "missed refill"
-    );
+    assert!(!restored.resting);
+    assert!(restored.hunt_wait_ms(wake) == 0, "missed refill");
     restored.advance(0);
-    ensure!(
-        close(restored.jar.left_usd, 2.4) && restored.call_wait_ms(0) == wake,
-        "clock rollback"
-    );
+    assert!(close(restored.jar.left_usd, 2.4));
+    assert!(restored.call_wait_ms(0) == wake, "clock rollback");
     restored.advance(HOUR_MS * 10);
-    ensure!(close(restored.jar.left_usd, 3.0), "unbounded refill");
+    assert!(close(restored.jar.left_usd, 3.0), "unbounded refill");
 
+    Ok(())
+}
+
+fn classify_refusal() -> Result<()> {
     let mut jar = Jar::new(0, 3.0);
     for charge in [2.95, 0.1, 0.1] {
         jar.spend(charge, 0, 3.0);
     }
-    ensure!(
-        close(jar.cap_usd, 3.0) && close(jar.left_usd, -0.15),
-        "concurrent spend"
-    );
+    assert!(close(jar.cap_usd, 3.0));
+    assert!(close(jar.left_usd, -0.15), "concurrent spend");
     jar.spend(0.2, 0, -0.15);
-    ensure!(
-        close(jar.cap_usd, 3.15) && close(jar.left_usd, -0.2),
-        "missed capacity"
-    );
+    assert!(close(jar.cap_usd, 3.15));
+    assert!(close(jar.left_usd, -0.2), "missed capacity");
     let mut jar = Jar::new(0, 5.0);
     jar.spend(4.0, 0, 5.0);
     jar.refused(60, 0);
-    ensure!(
-        close(jar.cap_usd, 4.0) && close(jar.left_usd, -0.05),
-        "refusal drift"
-    );
+    assert!(close(jar.cap_usd, 4.0));
+    assert!(close(jar.left_usd, -0.05), "refusal drift");
     for (seconds, limited, text, left, expected) in [
         (1, false, "capacity", 0.51, Refusal::Concurrency),
         (1, false, "capacity", 0.5, Refusal::Allowance),
@@ -59,23 +63,23 @@ pub fn replay() -> Result<()> {
         (20, false, "IN FLIGHT", 3.0, Refusal::Concurrency),
         (0, false, "", 0.0, Refusal::Other),
     ] {
-        ensure!(
+        assert!(
             refusal(seconds, limited, text, left) == expected,
             "wrong refusal"
         );
     }
     let mut account = Account::new(0);
     account.refused(Refusal::Concurrency, 1, 0);
-    ensure!(
-        account.hunt_wait_ms(0) == 1000 && close(account.jar.left_usd, 3.0),
-        "burst lost funds"
-    );
+    assert!(account.hunt_wait_ms(0) == 1000);
+    assert!(close(account.jar.left_usd, 3.0), "burst lost funds");
     account.refused(Refusal::Allowance, 12, 1000);
-    ensure!(
-        close(account.jar.left_usd, -0.01) && account.resting,
-        "missed debt"
-    );
+    assert!(close(account.jar.left_usd, -0.01));
+    assert!(account.resting, "missed debt");
 
+    Ok(())
+}
+
+fn settle_parallel() -> Result<()> {
     let mut concurrent = Account::new(0);
     let initial = concurrent;
     let mut requests = vec![];
@@ -88,43 +92,47 @@ pub fn replay() -> Result<()> {
         concurrent.debit(Some(0.125), 0);
     }
     concurrent.ramp(initial, 0);
-    ensure!(
-        concurrent.today.unconfirmed_calls == 0
-            && concurrent.flights == 6
-            && close(concurrent.jar.left_usd, 2.375),
-        "double charge"
-    );
+    assert!(concurrent.today.unconfirmed_calls == 0);
+    assert!(concurrent.flights == 6);
+    assert!(close(concurrent.jar.left_usd, 2.375), "double charge");
     concurrent.refused(Refusal::Concurrency, 1, 1);
-    ensure!(concurrent.width() == 3, "burst did not reduce parallelism");
+    assert!(concurrent.width() == 3, "burst did not reduce parallelism");
     concurrent.refused(Refusal::Concurrency, 1, 2);
-    ensure!(
+    assert!(
         concurrent.flights == 3,
         "cooldown failed to debounce concurrent 429"
     );
     let mut rest_check = Account::new(0);
     rest_check.debit(Some(3.0), 0);
-    ensure!(
-        rest_check.resting && !rest_check.allow_call(false) && rest_check.allow_call(true),
+    assert!(rest_check.resting);
+    assert!(!rest_check.allow_call(false));
+    assert!(
+        rest_check.allow_call(true),
         "follow-up calls must not abort on resting"
     );
+
+    Ok(())
+}
+
+fn reserve_overnight() -> Result<()> {
     let mut held = Account::new(DAY_MS);
     held.debit(None, DAY_MS);
     let mut held: Account = serde_json::from_slice(&serde_json::to_vec(&held)?)?;
-    ensure!(
-        close(held.today.reserved_usd(), 0.25) && held.today.metered_calls == 0,
-        "lost reservation"
-    );
+    assert!(close(held.today.reserved_usd(), 0.25));
+    assert!(held.today.metered_calls == 0, "lost reservation");
     held.today.estimated_usd = USD_DAY - 0.25;
     held.advance(DAY_MS - 1);
-    ensure!(held.hunt_wait_ms(DAY_MS) == DAY_MS, "daily overspend");
+    assert!(held.hunt_wait_ms(DAY_MS) == DAY_MS, "daily overspend");
     held.advance(DAY_MS * 2);
-    ensure!(
-        held.hunt_wait_ms(DAY_MS * 2) == 0 && held.today.unconfirmed_calls == 0,
-        "missed UTC reset"
-    );
+    assert!(held.hunt_wait_ms(DAY_MS * 2) == 0);
+    assert!(held.today.unconfirmed_calls == 0, "missed UTC reset");
     held.jar.cap_usd = 13.0;
-    ensure!(!held.valid(), "accepted invalid cap");
+    assert!(!held.valid(), "accepted invalid cap");
 
+    Ok(())
+}
+
+fn pace_month() -> Result<()> {
     let mut month = Month {
         hours: 558.0,
         left: 281.0,
@@ -132,37 +140,42 @@ pub fn replay() -> Result<()> {
         end_ms: 31 * DAY_MS,
     };
     let mid = month.end_ms / 2;
-    ensure!(
-        close(month.spare(mid), 2.0) && month.nap_ms(mid, 500).is_none(),
-        "blocked spare hours"
-    );
+    assert!(close(month.spare(mid), 2.0));
+    assert!(month.nap_ms(mid, 500).is_none(), "blocked spare hours");
     month.left = 279.0;
-    ensure!(month.nap_ms(mid, 0) == Some(58 * 60_000), "wrong fallback");
+    assert!(month.nap_ms(mid, 0) == Some(58 * 60_000), "wrong fallback");
     month.left = 186.0;
-    ensure!(month.nap_ms(mid, 500) == Some(1000), "missed slowdown");
+    assert!(month.nap_ms(mid, 500) == Some(1000), "missed slowdown");
     let mut behind = Account::new(mid);
     behind.finish(month, mid);
     let delay = behind.hunt_wait_ms(mid);
-    ensure!(delay == 116 * 60_000, "wrong budget wait");
+    assert!(delay == 116 * 60_000, "wrong budget wait");
     behind.advance(mid + delay);
-    ensure!(behind.hunt_wait_ms(mid + delay) == 0, "endless budget wait");
+    assert!(behind.hunt_wait_ms(mid + delay) == 0, "endless budget wait");
     month.left = 0.0;
-    ensure!(month.nap_ms(mid, 1) == Some(mid), "spent exhausted plan");
+    assert!(month.nap_ms(mid, 1) == Some(mid), "spent exhausted plan");
+
+    Ok(())
+}
+
+fn ramp() -> Result<()> {
     let hints = parse_ratelimit(
         Some("\"requests\";q=20;w=60, \"concurrency\";q=3"),
         Some("\"requests\";r=1;t=12, \"concurrency\";r=0;t=4"),
     );
-    ensure!(
-        hints.concurrency_cap == Some(3)
-            && hints.min_remaining == Some(0)
-            && hints.reset_secs == Some(12)
-            && hints.window_exhausted,
+    assert!(hints.concurrency_cap == Some(3));
+    assert!(hints.min_remaining == Some(0));
+    assert!(hints.reset_secs == Some(12));
+    assert!(
+        hints.window_exhausted,
         "ratelimit header parse mismatch: {hints:?}"
     );
     let mut capped = Account::new(0);
     capped.observe_limits(hints, 0);
-    ensure!(
-        capped.flights == 3 && capped.call_wait_ms(0) == 12_000 && close(capped.jar.left_usd, 3.0),
+    assert!(capped.flights == 3);
+    assert!(capped.call_wait_ms(0) == 12_000);
+    assert!(
+        close(capped.jar.left_usd, 3.0),
         "ratelimit observation failed"
     );
     let mut live = Account::new(0);
@@ -170,22 +183,18 @@ pub fn replay() -> Result<()> {
     for _ in 0..5 {
         live.debit(Some(0.05), 0);
     }
-    ensure!(
-        live.ramp_progress(base, 0) && live.flights == 6,
-        "first live ramp failed"
-    );
+    assert!(live.ramp_progress(base, 0));
+    assert!(live.flights == 6, "first live ramp failed");
     base = live;
     for _ in 0..6 {
         live.debit(Some(0.05), 1000);
     }
-    ensure!(
-        live.ramp_progress(base, 1000) && live.flights == 7,
-        "second live ramp failed"
-    );
+    assert!(live.ramp_progress(base, 1000));
+    assert!(live.flights == 7, "second live ramp failed");
+
     Ok(())
 }
-
-#[derive(Debug, serde::Serialize)]
+#[derive(Debug, Default, serde::Serialize)]
 pub struct MonthReport {
     pub days: u64,
     pub admitted: u32,
@@ -205,10 +214,7 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
     };
     let mut report = MonthReport {
         days: 31,
-        admitted: 0,
-        deferred: 0,
-        unconfirmed: 0,
-        refusals: 0,
+        ..Default::default()
     };
     let mut now = 0;
     let mut day = 0;
@@ -229,38 +235,22 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
             now += wait.max(slot_ms);
             continue;
         }
-        ensure!(
-            account.jar.left_usd >= 0.25 && account.valid(),
-            "unfunded round"
-        );
+        assert!(account.jar.left_usd >= 0.25);
+        assert!(account.valid(), "unfunded round");
         let duration = (1 + stream.next() % 9) * slot_ms;
         if plan.left * (HOUR_MS as f64) < duration as f64 {
             break;
         }
         report.admitted += 1;
         plan.left -= duration as f64 / HOUR_MS as f64;
-        match stream.next() % 32 {
-            0 => {
-                account.refused(Refusal::Allowance, 60, now);
-                report.refusals += 1;
-            }
-            1 => {
-                account.debit(None, now);
-                charged += 0.25;
-                report.unconfirmed += 1;
-            }
-            _ => {
-                let usd = (1 + stream.next() % 250) as f64 / 1000.0;
-                account.debit(Some(usd), now);
-                charged += usd;
-            }
-        }
-        ensure!(
-            charged <= USD_DAY
-                && close(
-                    charged,
-                    account.today.estimated_usd + account.today.reserved_usd()
-                ),
+
+        charged += transaction(&mut stream, &mut account, &mut report, now);
+        assert!(charged <= USD_DAY);
+        assert!(
+            close(
+                charged,
+                account.today.estimated_usd + account.today.reserved_usd()
+            ),
             "daily accounting drift"
         );
         now += duration;
@@ -268,14 +258,36 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
         if stream.next().is_multiple_of(3) {
             account = serde_json::from_slice(&serde_json::to_vec(&account)?)?;
         }
-        ensure!(
-            account.valid() && plan.left >= 0.0,
-            "invalid state after restart"
-        );
+        assert!(account.valid());
+        assert!(plan.left >= 0.0, "invalid state after restart");
     }
-    ensure!(
-        report.admitted > 0 && report.deferred > 0,
-        "missing scheduling transitions"
-    );
+    assert!(report.admitted > 0);
+    assert!(report.deferred > 0, "missing scheduling transitions");
     Ok(report)
+}
+
+fn transaction(
+    stream: &mut super::Stream,
+    account: &mut Account,
+    report: &mut MonthReport,
+    now: u64,
+) -> f64 {
+    match stream.next() % 32 {
+        0 => {
+            account.refused(Refusal::Allowance, 60, now);
+            report.refusals += 1;
+            0.0
+        }
+        1 => {
+            account.debit(None, now);
+
+            report.unconfirmed += 1;
+            0.25
+        }
+        _ => {
+            let usd = (1 + stream.next() % 250) as f64 / 1000.0;
+            account.debit(Some(usd), now);
+            usd
+        }
+    }
 }

@@ -1,0 +1,284 @@
+use super::*;
+
+pub(super) fn bandit_and_rollover_replay() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    fs::write(
+        dir.path().join("other.ts"),
+        "export const noop = (x: number) => x\n",
+    )?;
+    repo.git(&["add", "other.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
+    let mut team = Team {
+        model: RolloverModel {
+            phase: 0,
+            turn: 0,
+            rolled_over: false,
+        },
+        sandbox: Disposable::new(case)?,
+    };
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"include":["range.ts"]}"#)?;
+    repo.policy(Some(&policy))?;
+    let mut controller = Controller {
+        repo: &repo,
+        options: Options {
+            runtime: Some(Runtime::Bun),
+            ..options()
+        },
+        emit: &mut |_| {},
+    };
+    let r1 = controller
+        .round(&mut team)?
+        .context("missing phase 0 round")?;
+    assert!(r1.outcome == Outcome::Ready);
+    assert!(
+        team.model.rolled_over,
+        "502 judge rollover failed: {:?}",
+        r1.outcome
+    );
+    fs::write(&policy, r#"{"include":["other.ts"]}"#)?;
+    repo.policy(Some(&policy))?;
+    team.model.phase = 1;
+    team.model.turn = 0;
+    let r2 = controller
+        .round(&mut team)?
+        .context("missing phase 1 round")?;
+    assert!(r2.outcome == Outcome::NoFinding, "expected no finding");
+    fs::write(&policy, r#"{"include":["range.ts","other.ts"]}"#)?;
+    repo.policy(Some(&policy))?;
+    let (hb, hg) = team.hunters();
+    let st = repo.state()?;
+    let plan = repo.plan_with_hunters(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        &st.revision,
+        st.cursor,
+        (hb, hg),
+        symbiote_engine::now_ms()?,
+    )?;
+    assert!(plan.target == "range.ts");
+    assert!(
+        plan.lens == symbiote_core::Lens::Guards,
+        "bandit cost inversion: winner range.ts lost to loser other.ts: target={} lens={:?}",
+        plan.target,
+        plan.lens
+    );
+    Ok(())
+}
+
+struct RolloverModel {
+    phase: usize,
+    turn: usize,
+    rolled_over: bool,
+}
+
+impl Model for RolloverModel {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let turn = self.turn;
+            self.turn += 1;
+            let probe = "import { test, expect } from 'bun:test'\n\
+            import { clampToMaximum } from './range'\n\
+            test('r', () => expect(clampToMaximum(12, 9)).toBe(9))";
+            if self.phase == 0 {
+                if turn == 1 {
+                    bail!("Boundless HTTP 502");
+                }
+                let (answer, cost) = match turn {
+                    0 => (
+                        json!({"finding":{"title":"upper bound","probe":probe}}),
+                        0.05,
+                    ),
+                    2 => {
+                        assert!(
+                            q["model"] == "moonshotai/kimi-k3.1-pro",
+                            "judge did not roll over past 502 voter"
+                        );
+                        self.rolled_over = true;
+                        (json!({"approve":true,"reason":"supported"}), 1.5)
+                    }
+                    3 => (json!({"approve":true,"reason":"supported"}), 1.5),
+                    4 => (json!({"before":"Math.max","after":"Math.min"}), 5.0),
+                    5 | 6 => (json!({"approve":true,"reason":"supported"}), 1.5),
+                    _ => bail!("unexpected phase 0 turn {turn}"),
+                };
+                return Ok(json!({
+                    "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":cost},
+                    "choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]
+                }));
+            }
+            Ok(json!({
+                "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":0.05},
+                "choices": [{
+                    "finish_reason": "stop",
+                    "message":{
+                        "content": json!({
+                            "finding": null
+                        }).to_string()
+                    }
+                }]
+            }))
+        })
+    }
+}
+
+pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let many_lines: String = (0..30)
+        .map(|i| format!("export const line_{i} = {i}\n"))
+        .collect();
+    fs::write(dir.path().join("other.ts"), many_lines)?;
+    repo.git(&["add", "other.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(
+        &policy,
+        r#"{"include":["range.ts"],"references":["other.ts"]}"#,
+    )?;
+    repo.policy(Some(&policy))?;
+    let mut team = Team {
+        model: MendTurnsModel {
+            stage_calls: 0,
+            saw_mend: false,
+            saw_near: false,
+            saw_forced: false,
+            saw_patch_error: false,
+            saw_skip: false,
+            judge_turns: 0,
+            case,
+        },
+        sandbox: Disposable::new(case)?,
+    };
+    let run = Controller {
+        repo: &repo,
+        options: Options {
+            runtime: Some(Runtime::Bun),
+            ..options()
+        },
+        emit: &mut |_| {},
+    }
+    .round(&mut team)?
+    .context("missing mend/turns run")?;
+    assert!(run.outcome == Outcome::Ready);
+    assert!(team.model.saw_mend);
+    assert!(team.model.saw_near);
+    assert!(team.model.saw_forced);
+    assert!(team.model.saw_patch_error);
+    assert!(
+        team.model.saw_skip,
+        "outcome={:?} mend={} near={} forced={} patch_error={} skip={}",
+        run.outcome,
+        team.model.saw_mend,
+        team.model.saw_near,
+        team.model.saw_forced,
+        team.model.saw_patch_error,
+        team.model.saw_skip
+    );
+    Ok(())
+}
+
+struct MendTurnsModel {
+    stage_calls: usize,
+    saw_mend: bool,
+    saw_near: bool,
+    saw_forced: bool,
+    saw_patch_error: bool,
+    saw_skip: bool,
+    judge_turns: usize,
+    case: Sample,
+}
+
+impl Model for MendTurnsModel {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            let msgs = q["messages"].as_array().context("missing messages")?;
+            let inst = payload["instructions"].as_str().unwrap_or("");
+            if inst.contains("did not produce a deterministic assertion failure") {
+                self.saw_mend = true;
+                assert!(
+                    payload["correction"]["prior"]["repair_probe"].is_object(),
+                    "missing repair_probe in mend turn"
+                );
+                return Ok(response(
+                    json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
+                ));
+            }
+            if inst.contains("SKEPTICAL REFUTATION") {
+                return self.judge(msgs);
+            }
+            if inst.contains("Fix ONLY the single proven") {
+                if payload["correction"]["patch_error"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("before substring not found"))
+                {
+                    self.saw_patch_error = true;
+                    return Ok(response(
+                        json!({"before":self.case.before,"after":self.case.after}),
+                    ));
+                }
+                return Ok(response(
+                    json!({"before":"NONEXISTENT_TOKEN","after":"Math.min"}),
+                ));
+            }
+            if inst.contains("Audit the RAW PROPOSED") {
+                return Ok(response(
+                    json!({"approve":true,"reason":"supported","summary":"clean fix"}),
+                ));
+            }
+            self.stage_calls += 1;
+            let passing_probe = "import { test, expect } from 'bun:test'\n\
+            import { clampToMaximum } from './range'\n\
+            test('passes unmodified', () => expect(clampToMaximum(5, \
+            5)).toBe(5))";
+            Ok(response(
+                json!({"finding":{"title":"upper bound","probe":passing_probe}}),
+            ))
+        })
+    }
+}
+
+impl MendTurnsModel {
+    fn judge(&mut self, msgs: &[Value]) -> Result<Value> {
+        if self.judge_turns < 18 {
+            let t = self.judge_turns;
+            self.judge_turns += 1;
+            if msgs.iter().any(|m| {
+                m["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("nearly out of turns"))
+            }) {
+                self.saw_near = true;
+            }
+            if t == 1 {
+                if let Some(last) = msgs.last().and_then(|m| m["content"].as_str())
+                    && last.contains("next_skip")
+                {
+                    self.saw_skip = true;
+                }
+                return Ok(response(
+                    json!({"search":"line_","prefix":"other.ts","skip":24}),
+                ));
+            }
+            if t == 0 {
+                return Ok(response(json!({"search":"line_","prefix":"other.ts"})));
+            }
+            return Ok(response(json!({"search":format!("probe_sym_{t}")})));
+        }
+        if msgs.iter().any(|m| {
+            m["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("out of turns or context"))
+        }) {
+            self.saw_forced = true;
+        }
+
+        Ok(response(
+            json!({"approve":true,"reason":"supported","summary":"line 1 uses Math.max"}),
+        ))
+    }
+}

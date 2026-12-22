@@ -1,3 +1,5 @@
+mod history;
+
 use super::{Repo, state::atomic};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -16,6 +18,8 @@ const TRAINING_RUNS: u64 = 2048;
 pub(crate) const FILES_PER_REPAIR: usize = PATHS_MAX;
 const RULE_BYTES_MAX: usize = 320;
 const RULES_MAX: usize = 64;
+const EXPECTATIONS_MAX: usize = 8;
+const SEED_OVERVIEW_PATHS_MAX: usize = 20;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,11 +174,14 @@ impl Guidance {
     }
 
     pub(crate) fn area_weight(&self, path: &str) -> f64 {
-        self.areas
+        let weight = self
+            .areas
             .iter()
             .filter(|a| matches(path, &a.path))
             .map(|a| f64::from(a.weight))
-            .fold(1.0_f64, f64::max)
+            .fold(1.0_f64, f64::max);
+        assert!((1.0..=5.0).contains(&weight));
+        weight
     }
 
     pub(crate) fn area_focus(&self, path: &str) -> Option<String> {
@@ -187,16 +194,20 @@ impl Guidance {
     }
 
     pub(crate) fn area_peers(&self, path: &str) -> Vec<&str> {
-        self.areas
+        let peers: Vec<_> = self
+            .areas
             .iter()
             .filter(|a| matches(path, &a.path) || a.files.iter().any(|f| f == path))
             .flat_map(|a| a.files.iter().map(String::as_str))
             .filter(|&p| p != path)
-            .collect()
+            .collect();
+        assert!(peers.len() <= RULES_MAX * FILES_PER_REPAIR);
+        assert!(!peers.contains(&path));
+        peers
     }
 
     pub(crate) fn explain(&self, path: &str, signal: Signals, changed: bool) -> Advice {
-        Advice {
+        let advice = Advice {
             learning: self.learning,
             changed,
             priority: signal.priority(changed),
@@ -212,10 +223,18 @@ impl Guidance {
                 .rules
                 .iter()
                 .filter(|r| matches(path, &r.path))
-                .take(8)
+                .take(EXPECTATIONS_MAX)
                 .map(|r| r.expectation.clone())
                 .collect(),
-        }
+        };
+        assert!(advice.expectations.len() <= EXPECTATIONS_MAX);
+        assert!(
+            advice
+                .expectations
+                .iter()
+                .all(|rule| rule.len() <= RULE_BYTES_MAX)
+        );
+        advice
     }
 
     pub(crate) fn related(&self, first: &str, other: &str) -> bool {
@@ -280,11 +299,16 @@ pub(crate) struct History {
     pub groups: Vec<Vec<String>>,
 }
 
-pub(crate) fn bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub fn bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
+    let cap = u64::try_from(limit)?
+        .checked_add(1)
+        .context("read limit too large")?;
     let file = std::fs::File::open(path)?;
     ensure!(file.metadata()?.is_file(), "expected a file");
     let mut bytes = Vec::new();
-    file.take((limit + 1) as u64).read_to_end(&mut bytes)?;
+    let count = file.take(cap).read_to_end(&mut bytes)?;
+    assert_eq!(count, bytes.len());
+    assert!(bytes.len() as u64 <= cap);
     ensure!(bytes.len() <= limit, "file exceeds {limit} bytes");
     Ok(bytes)
 }
@@ -302,6 +326,10 @@ impl Repo {
             policy.rules.extend(base.rules.clone());
             policy.learning &= base.learning;
             policy.proposals_only |= base.proposals_only;
+            assert!(base.learning || !policy.learning);
+            assert!(!base.proposals_only || policy.proposals_only);
+            assert!(policy.exclude.ends_with(&base.exclude));
+            assert!(policy.rules.len() <= RULES_MAX * 2);
         }
         Ok(policy)
     }
@@ -312,6 +340,7 @@ impl Repo {
             self.state()?.idle()?;
             let policy: Guidance = serde_json::from_slice(&bounded(path, POLICY_BYTES_MAX)?)?;
             policy.validate()?;
+            assert!((1..=FILES_PER_REPAIR).contains(&policy.max_files));
             let data = serde_json::to_vec(&policy)?;
             ensure!(data.len() <= POLICY_BYTES_MAX, "policy too large");
             atomic(&self.state_dir, "policy.json", &data)?;
@@ -346,6 +375,7 @@ impl Repo {
             vec![],
             ANCESTORS_MAX * 65,
         )?)?;
+        let hash_count = hashes.len();
         let mut seed = Seed::default();
         for h in hashes {
             let mut candidates = refs.lines().filter(|v| v.starts_with(h));
@@ -368,15 +398,23 @@ impl Repo {
                 paths.len() <= PATHS_MAX && paths.iter().all(|p| valid(p)),
                 "unsupported paths in {h}"
             );
+            ensure!(
+                full.len() == base.head.len() && full.bytes().all(|b| b.is_ascii_hexdigit()),
+                "invalid repair revision"
+            );
             seed.commits.insert(full.to_string(), paths);
         }
+        assert!(seed.commits.len() <= hash_count);
+        assert_eq!(seed.commits.is_empty(), hash_count == 0);
         let bytes = serde_json::to_vec(&seed)?;
         ensure!(bytes.len() <= SEED_BYTES_MAX, "seed too large");
         ensure!(self.base()? == base, "base changed");
         atomic(&self.state_dir, "seed.json", &bytes)?;
-        Ok(
-            serde_json::json!({"base":base,"repairs":seed.commits.len(),"distinct_paths":seed.commits.values().flatten().collect::<BTreeSet<_>>().len()}),
-        )
+        Ok(serde_json::json!({
+            "base":base,
+            "repairs":seed.commits.len(),
+            "distinct_paths":seed.commits.values().flatten().collect::<BTreeSet<_>>().len()
+        }))
     }
 
     fn seed(&self) -> Result<Seed> {
@@ -408,269 +446,43 @@ impl Repo {
         let mut entries: Vec<_> = files.into_iter().collect();
         entries.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         let paths = entries.len();
-        entries.truncate(20);
-        Ok(
-            serde_json::json!({"commits":seed.commits.len(),"distinct_paths":paths,"most_changed":entries}),
-        )
-    }
-
-    pub(crate) fn history(&self, policy: &Guidance) -> Result<History> {
-        let model_self_failure = |trace: &crate::Trace| -> bool {
-            let reason = trace
-                .stages
-                .last()
-                .and_then(|s| s.meter.reason.as_deref())
-                .or_else(|| {
-                    trace
-                        .stages
-                        .iter()
-                        .find(|s| s.action == symbiote_core::Action::Hunt)
-                        .and_then(|s| s.meter.reason.as_deref())
-                });
-            matches!(
-                reason,
-                Some(
-                    "expected_json"
-                        | "incomplete_inference"
-                        | "invalid_finding"
-                        | "invalid_claim"
-                        | "invalid_title"
-                        | "invalid_probe"
-                        | "invalid_page_offset"
-                        | "invalid_context_slot"
-                        | "repeated_page"
-                        | "repeated_search"
-                        | "invalid_search_query"
-                        | "invalid_tool_arguments"
-                        | "unknown_tool"
-                        | "missing_model_output"
-                        | "context_full"
-                        | "invalid_edit"
-                )
-            )
-        };
-        let mut history = History::default();
-        if !policy.learning {
-            return Ok(history);
-        }
-        for paths in self.seed()?.commits.into_values() {
-            for p in &paths {
-                history.signals.entry(p.clone()).or_default().prior_fixes += 1;
-            }
-            history.groups.push(paths);
-        }
-        let base = self.base()?;
-        let traces = self.traces(TRAINING_RUNS)?;
-        let mut landed_keys = std::collections::BTreeSet::<(String, String)>::new();
-        let mut came_back_keys = std::collections::BTreeSet::<(String, String)>::new();
-        for trace in traces.iter().rev() {
-            if trace.run.base.branch != base.branch {
-                continue;
-            }
-            if let Some(fp) = &trace.fingerprint {
-                let key = (trace.run.base.branch.clone(), fp.clone());
-                if trace
-                    .stages
-                    .iter()
-                    .any(|s| s.action == symbiote_core::Action::Prove && s.result == "reproduced")
-                    && landed_keys.contains(&key)
-                {
-                    came_back_keys.insert(key.clone());
-                }
-                if trace.outcome == Some(symbiote_core::Outcome::Landed) {
-                    if trace.feedback == Some(symbiote_core::Feedback::Regressed)
-                        || trace.delivery.as_ref().is_some_and(|d| {
-                            d.gate == symbiote_core::accept::Gate::Failed && d.merged.is_some()
-                        })
-                    {
-                        came_back_keys.insert(key.clone());
-                    }
-                    landed_keys.insert(key);
-                }
-            }
-        }
-        for trace in traces {
-            if let Some(outcome) = trace.outcome {
-                if trace.run.base.branch != base.branch {
-                    continue;
-                }
-                if trace.run.base == base
-                    && (trace.feedback == Some(symbiote_core::Feedback::FalsePositive)
-                        || matches!(
-                            outcome,
-                            symbiote_core::Outcome::Ready | symbiote_core::Outcome::Declined
-                        ))
-                    && let Some(key) = &trace.fingerprint
-                {
-                    history.blocked.entry(key.clone()).or_insert(trace.run.id);
-                }
-                let signal = history.signals.entry(trace.run.target.clone()).or_default();
-                let post_merge_failed = trace.delivery.as_ref().is_some_and(|d| {
-                    d.gate == symbiote_core::accept::Gate::Failed && d.merged.is_some()
-                });
-                if post_merge_failed && trace.feedback.is_none() {
-                    signal.record(
-                        trace.run.base == base,
-                        symbiote_core::Outcome::Rejected,
-                        None,
-                    );
-                } else {
-                    signal.record(trace.run.base == base, outcome, trace.feedback);
-                }
-                let hunt_stage = trace
-                    .stages
-                    .iter()
-                    .find(|s| s.action == symbiote_core::Action::Hunt);
-                let self_failed =
-                    outcome == symbiote_core::Outcome::Interrupted && model_self_failure(&trace);
-                if let Some(hunt) = hunt_stage
-                    && let Some(model) = &hunt.meter.model
-                    && (!matches!(
-                        outcome,
-                        symbiote_core::Outcome::Interrupted
-                            | symbiote_core::Outcome::BaselineFailed
-                            | symbiote_core::Outcome::Stale
-                    ) || self_failed)
-                {
-                    let came_back = trace.feedback == Some(symbiote_core::Feedback::Regressed)
-                        || post_merge_failed
-                        || trace.fingerprint.as_ref().is_some_and(|fp| {
-                            came_back_keys.contains(&(trace.run.base.branch.clone(), fp.clone()))
-                        });
-                    let confirmed = !self_failed
-                        && trace.stages.iter().any(|s| {
-                            s.action == symbiote_core::Action::Judge && s.result == "approved"
-                        })
-                        && trace.feedback != Some(symbiote_core::Feedback::FalsePositive)
-                        && outcome != symbiote_core::Outcome::Declined
-                        && !came_back;
-                    let mut usd = 0.0_f64;
-                    for s in trace
-                        .stages
-                        .iter()
-                        .filter(|s| s.action == symbiote_core::Action::Hunt)
-                    {
-                        let calls = if s.meter.calls.is_empty() {
-                            std::slice::from_ref(&s.meter)
-                        } else {
-                            s.meter.calls.as_slice()
-                        };
-                        for c in calls {
-                            usd += c
-                                .reported_usd
-                                .or_else(|| c.estimated_nano_usd.map(|n| n as f64 / 1e9))
-                                .unwrap_or(0.0);
-                        }
-                    }
-                    history.runs.push(symbiote_core::BanditRun {
-                        target: trace.run.target.clone(),
-                        lens: trace.lens.unwrap_or(symbiote_core::Lens::Break),
-                        model: model.clone(),
-                        confirmed,
-                        usd,
-                        ended_ms: trace.finished_ms,
-                        in_flight: false,
-                        epoch: trace.harness_epoch,
-                    });
-                }
-                if post_merge_failed && trace.feedback.is_none() {
-                    continue;
-                }
-                if let Some(note) = &trace.covered
-                    && !note.trim().is_empty()
-                {
-                    history.covered.push((
-                        trace.run.target.clone(),
-                        trace.lens.unwrap_or(symbiote_core::Lens::Break),
-                        note.clone(),
-                    ));
-                }
-                if matches!(
-                    outcome,
-                    symbiote_core::Outcome::Ready
-                        | symbiote_core::Outcome::NoRepair
-                        | symbiote_core::Outcome::Regression
-                        | symbiote_core::Outcome::Rejected
-                ) && trace.feedback != Some(symbiote_core::Feedback::FalsePositive)
-                    && let Some(title) = &trace.title
-                {
-                    history.open.push((trace.run.target.clone(), title.clone()));
-                }
-                if outcome == symbiote_core::Outcome::Refuted
-                    && let Some(title) = &trace.title
-                {
-                    let judge = trace
-                        .stages
-                        .iter()
-                        .rev()
-                        .find(|s| s.action == symbiote_core::Action::Judge);
-                    let reason = judge
-                        .and_then(|s| s.meter.summary.clone().or_else(|| s.meter.reason.clone()));
-                    history.refuted.push((
-                        trace.run.target.clone(),
-                        RefutedNote {
-                            title: title.clone(),
-                            reason,
-                        },
-                    ));
-                }
-                if outcome == symbiote_core::Outcome::Landed
-                    && trace.feedback != Some(symbiote_core::Feedback::FalsePositive)
-                {
-                    if let Some(sha) = trace.delivery.as_ref().and_then(|d| d.merged.as_ref()) {
-                        history.our_commits.insert(sha.clone());
-                    }
-                    if let Some(p) = &trace.run.proposal {
-                        history.our_commits.insert(p.commit.clone());
-                    }
-                    history.groups.push(trace.changed.clone());
-                    history.landed.push(trace);
-                }
-            }
-        }
-        Ok(history)
+        assert!(paths <= seed.commits.len() * PATHS_MAX);
+        entries.truncate(SEED_OVERVIEW_PATHS_MAX);
+        assert_eq!(entries.len(), paths.min(SEED_OVERVIEW_PATHS_MAX));
+        assert!(entries.windows(2).all(|pair| pair[0].1 >= pair[1].1));
+        Ok(serde_json::json!({
+            "commits":seed.commits.len(),"distinct_paths":paths,"most_changed":entries
+        }))
     }
 }
 
+pub(crate) struct Focus<'a> {
+    pub primary: &'a str,
+    pub lens: symbiote_core::Lens,
+    pub guards: &'a [(u64, symbiote_core::Claim)],
+}
+
 impl Repo {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn populate_episodic(
         &self,
         history: &History,
         state: &crate::State,
         base: &crate::Base,
-        primary: &str,
-        lens: symbiote_core::Lens,
-        guards: &[(u64, symbiote_core::Claim)],
+        focus: Focus<'_>,
         advice: &mut Advice,
     ) {
+        let Focus {
+            primary,
+            lens,
+            guards,
+        } = focus;
+        assert!(guards.len() <= GUARDS_MAX);
+        assert!(advice.refuted_claims.is_empty());
+        assert!(advice.covered_rules.is_empty());
+        assert!(advice.covered_notes.is_empty());
+        self.prior_repairs(history, base, primary, advice);
         let same_area =
             |p: &str| p == primary || Path::new(p).parent() == Path::new(primary).parent();
-        let mut landed_refs: Vec<&crate::Trace> = history.landed.iter().collect();
-        landed_refs.sort_by_key(|t| !same_area(&t.run.target));
-        for trace in landed_refs {
-            let Some(title) = &trace.title else {
-                continue;
-            };
-            let sha = trace
-                .delivery
-                .as_ref()
-                .and_then(|d| d.merged.as_deref())
-                .or_else(|| trace.run.proposal.as_ref().map(|p| p.commit.as_str()));
-            if let Some(sha) = sha
-                && self
-                    .git(&["merge-base", "--is-ancestor", sha, &base.head])
-                    .is_err()
-            {
-                continue;
-            }
-            if !advice.fixed_here.contains(title) {
-                advice.fixed_here.push(title.clone());
-                if advice.fixed_here.len() == EPISODIC_MAX {
-                    break;
-                }
-            }
-        }
         let mut refuted_refs: Vec<&(String, RefutedNote)> = history.refuted.iter().collect();
         refuted_refs.sort_by_key(|(t, _)| !same_area(t));
         for (_, note) in refuted_refs {
@@ -697,33 +509,51 @@ impl Repo {
                 }
             }
         }
-        let mut open_pairs: Vec<(&str, &str)> = state
-            .proven
-            .iter()
-            .map(|p| (p.target.as_str(), p.title.as_str()))
-            .chain(
-                history
-                    .open
-                    .iter()
-                    .map(|(t, title)| (t.as_str(), title.as_str())),
-            )
-            .collect();
-        open_pairs.sort_by_key(|(t, _)| !same_area(t));
-        for (target, title) in open_pairs {
-            let entry = if target == primary {
-                title.to_owned()
-            } else {
-                format!("{title} ({target})")
+        history.open_findings(state, primary, advice);
+        assert!(advice.refuted_claims.len() <= EPISODIC_MAX);
+        assert!(advice.covered_rules.len() <= EPISODIC_MAX);
+        assert!(advice.covered_notes.len() <= COVERED_NOTES_MAX);
+        assert!(advice.covered_rules.len() <= guards.len());
+        assert!(advice.refuted_claims.len() <= history.refuted.len());
+    }
+
+    fn prior_repairs(
+        &self,
+        history: &History,
+        base: &crate::Base,
+        primary: &str,
+        advice: &mut Advice,
+    ) {
+        let same_area =
+            |p: &str| p == primary || Path::new(p).parent() == Path::new(primary).parent();
+        assert!(advice.fixed_here.is_empty());
+        let mut landed_refs: Vec<&crate::Trace> = history.landed.iter().collect();
+        landed_refs.sort_by_key(|t| !same_area(&t.run.target));
+        for trace in landed_refs {
+            let Some(title) = &trace.title else {
+                continue;
             };
-            if !advice.fixed_here.iter().any(|f| f == title)
-                && !advice.open_findings.contains(&entry)
+            let sha = trace
+                .delivery
+                .as_ref()
+                .and_then(|d| d.merged.as_deref())
+                .or_else(|| trace.run.proposal.as_ref().map(|p| p.commit.as_str()));
+            if let Some(sha) = sha
+                && self
+                    .git(&["merge-base", "--is-ancestor", sha, &base.head])
+                    .is_err()
             {
-                advice.open_findings.push(entry);
-                if advice.open_findings.len() == OPEN_FINDINGS_MAX {
+                continue;
+            }
+            if !advice.fixed_here.contains(title) {
+                advice.fixed_here.push(title.clone());
+                if advice.fixed_here.len() == EPISODIC_MAX {
                     break;
                 }
             }
         }
+        assert!(advice.fixed_here.len() <= EPISODIC_MAX);
+        assert!(advice.fixed_here.len() <= history.landed.len());
     }
 
     pub(crate) fn guards(
@@ -740,6 +570,11 @@ impl Repo {
             .iter()
             .filter(|t| t.run.target == target && t.runtime == Some(runtime))
         {
+            assert_eq!(t.outcome, Some(symbiote_core::Outcome::Landed));
+            ensure!(
+                t.run.base.branch == base.branch,
+                "branch changed while loading history"
+            );
             let Some(proposal) = &t.run.proposal else {
                 continue;
             };
@@ -769,9 +604,14 @@ impl Repo {
             let info = self.inspect(t.run.id, true)?;
             let claim: symbiote_core::Claim =
                 serde_json::from_value(info["evidence"]["candidate"]["proof"]["claim"].clone())?;
+            let fingerprint = crate::journal::claim_fingerprint(
+                target,
+                &claim.probe,
+                claim.existing.as_deref(),
+                &claim.title,
+            );
             ensure!(
-                claim.probe.len() <= crate::PROBE_BYTES_MAX
-                    && *key == crate::journal::fingerprint(target, &claim.probe),
+                claim.probe.len() <= crate::PROBE_BYTES_MAX && *key == fingerprint,
                 "changed regression evidence"
             );
             if claim.existing.is_none() {
@@ -781,6 +621,9 @@ impl Repo {
                 break;
             }
         }
+        assert!(guards.len() <= GUARDS_MAX);
+        assert!(guards.len() <= seen.len());
+        assert!(guards.iter().all(|(_, claim)| claim.existing.is_none()));
         Ok(guards)
     }
 }
@@ -795,7 +638,8 @@ impl Repo {
         let scope = inventory.path_scope(current);
         let seed = self.seed()?;
         let mut files = BTreeMap::new();
-        let mut commits = vec![];
+        let seed_count = seed.commits.len();
+        let mut commits = Vec::with_capacity(seed_count);
         let mut any = 0;
         let mut all = 0;
         let mut above = 0;
@@ -820,12 +664,21 @@ impl Repo {
                 hardening += usize::from(reason == "hardening");
             }
             let covered = eligible + hardening;
+            assert!(covered <= paths.len());
             let fits = eligible > 0 && covered == paths.len() && covered <= max;
             all += usize::from(fits);
             any += usize::from(eligible > 0);
             above += usize::from(covered > max);
-            commits.push(json!({"commit":sha,"eligible":eligible,"hardening":hardening,"above_limit":covered>max,"all_paths_fit":fits,"paths":paths}));
+            commits.push(json!({
+                "commit":sha,"eligible":eligible,"hardening":hardening,
+                "above_limit":covered>max,"all_paths_fit":fits,"paths":paths
+            }));
         }
+        assert_eq!(commits.len(), seed_count);
+        assert!(all <= any);
+        assert!(any <= seed_count);
+        assert!(above + all <= seed_count);
+        assert!(files.len() <= seed_count * PATHS_MAX);
         let paths = files
             .into_iter()
             .map(|(path, (reason, repairs))| (path, json!({"scope":reason,"repairs":repairs})))
@@ -833,7 +686,8 @@ impl Repo {
         Ok(
             json!({"base":inventory.base,"runtime":current,"max_files":max,
              "proposals_only":inventory.guidance.proposals_only,"provider_calls":0,
-             "summary":{"commits":commits.len(),"any_eligible":any,"above_limit":above,"all_paths_fit":all,
+        "summary":{"commits":commits.len(),"any_eligible":any,
+        "above_limit":above,"all_paths_fit":all,
              "eligible_sources":scope.values().filter(|v|**v=="eligible").count()},
              "paths":paths,"repairs":commits}),
         )

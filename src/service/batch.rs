@@ -1,0 +1,344 @@
+use super::*;
+use delivery::{poll_delivery, sync_remote_head};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use symbiote_core::schedule::{Batch, Completion, READY_QUEUE_MAX, WORKERS_MAX};
+use symbiote_engine::acceptance::Preflight;
+
+const STAGGER_MS: u64 = 500;
+const STAGGER_MS_MAX: u64 = 3_000;
+const STOP_POLL_MS: u64 = 250;
+const TICK_SECS: u64 = 1;
+
+const _: () = {
+    assert!(STOP_POLL_MS > 0);
+    assert!(STOP_POLL_MS <= STAGGER_MS);
+    assert!(STAGGER_MS <= STAGGER_MS_MAX);
+    assert!(STAGGER_MS.checked_mul(WORKERS_MAX as u64).is_some());
+    assert!(STAGGER_MS_MAX < DELIVERY_WAIT_SECS * 1000);
+    assert!(TICK_SECS > 0);
+    assert!(TICK_SECS <= DELIVERY_WAIT_SECS);
+};
+
+type Next = (&'static str, u64);
+type WorkerResult = Result<Option<Outcome>>;
+
+pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> Result<Next> {
+    let state = repo.state()?;
+    if state.suspended.is_some() {
+        return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
+    }
+    let (active, error) = poll_delivery(
+        repo,
+        args,
+        json,
+        &mut watch.access,
+        &mut watch.last_delivery_check,
+        None,
+    )?;
+    if state.delivery.is_some() && (args.once || stopped()) {
+        return Ok(("delivery", 0));
+    }
+    let after = repo.state()?;
+    if after.suspended.is_some() {
+        return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
+    }
+    if error || (active && after.queue.len() >= READY_QUEUE_MAX) {
+        return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
+    }
+    if !active && watch.can_sync() {
+        sync_remote_head(repo, args, &mut watch.access, &mut watch.branch_etag)?;
+    }
+    let head = repo.base()?.head;
+    if watch.failed_baseline_head.as_ref() == Some(&head) {
+        return Ok(("baseline_failed", watch.delay(REMOTE_WAKE_SECS, active)));
+    }
+    watch.failed_baseline_head = None;
+    if after.budget.day == day()? && after.budget.rounds >= args.rounds_per_day {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        return Ok((
+            "daily_limit",
+            watch.delay(DAY_SECS - now % DAY_SECS, active),
+        ));
+    }
+    let pace = factory::pace()?;
+    if !args.once && (pace.wait_ms == 0 || pace.resting()) {
+        match symbiote_providers::seeds::slice(repo, &pace, &mut factory::sandbox()) {
+            Ok(true) => {
+                pace.finish()?;
+                return Ok(("simulation", 0));
+            }
+            Ok(false) => {}
+            Err(_) => mark(repo, "simulation_error", 0, json)?,
+        }
+    }
+    if pace.wait_ms > 0 {
+        return Ok((
+            "provider_budget",
+            watch.delay(pace.wait_ms.div_ceil(1000), active),
+        ));
+    }
+    let pool = Pool {
+        repo,
+        args,
+        json,
+        pace: &pace,
+    };
+    pool.run(watch, active, head)
+}
+
+impl Watch {
+    fn delay(&self, seconds: u64, active: bool) -> u64 {
+        let delay =
+            symbiote_core::schedule::delay(seconds, active, self.last_delivery_check.is_none());
+        assert!(delay <= seconds);
+        assert!(!active || delay <= DELIVERY_WAIT_SECS);
+        assert!(active || delay == seconds);
+        delay
+    }
+
+    fn receive_result(
+        &mut self,
+        message: Result<std::thread::Result<WorkerResult>, RecvTimeoutError>,
+        batch: &mut Batch,
+        first_error: &mut Option<anyhow::Error>,
+    ) -> Result<()> {
+        let active = batch.active();
+        assert!(active > 0);
+        let outcome = match message {
+            Ok(Ok(Ok(outcome))) => outcome,
+            Ok(Ok(Err(error))) => {
+                first_error.get_or_insert(error);
+                None
+            }
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            Err(RecvTimeoutError::Disconnected) => anyhow::bail!("worker disconnected"),
+            Err(RecvTimeoutError::Timeout) => return Ok(()),
+        };
+        batch.finish(outcome);
+        assert_eq!(batch.active() + 1, active);
+        assert!(outcome.is_some() || batch.draining());
+        if outcome == Some(Outcome::Ready) {
+            self.last_delivery_check = None;
+        }
+        Ok(())
+    }
+
+    fn can_sync(&self) -> bool {
+        !self.access.paused && self.access.waiting.is_none()
+    }
+
+    fn complete(
+        &mut self,
+        head: String,
+        interval: u64,
+        active: bool,
+        outcome: Option<Completion>,
+    ) -> Next {
+        assert!(self.failed_baseline_head.is_none());
+        assert!(interval <= DAY_SECS);
+        match outcome {
+            Some(Completion::BaselineFailed) => {
+                self.failed_baseline_head = Some(head);
+                ("baseline_failed", self.delay(REMOTE_WAKE_SECS, active))
+            }
+            Some(Completion::Ready) => {
+                self.last_delivery_check = None;
+                ("ready", 0)
+            }
+            Some(Completion::Complete) => ("complete", self.delay(interval, active)),
+            None | Some(Completion::Interrupted) => ("interrupted", 1),
+        }
+    }
+}
+
+struct Pool<'a> {
+    repo: &'a Repo,
+    args: &'a Attach,
+    json: bool,
+    pace: &'a budget::Pace,
+}
+
+struct Flight {
+    delivery: bool,
+    ready: Preflight,
+    ramp_baseline: symbiote_core::pace::Account,
+    last_ramp: Instant,
+    last_sync: Instant,
+}
+
+impl Flight {
+    fn new(pool: &Pool<'_>, delivery: bool) -> Result<Self> {
+        assert_eq!(pool.pace.wait_ms, 0);
+        assert!(!pool.args.dry_run);
+        Ok(Self {
+            delivery,
+            ready: pool.repo.work_base()?,
+            ramp_baseline: pool.pace.account_snapshot(),
+            last_ramp: Instant::now(),
+            last_sync: Instant::now(),
+        })
+    }
+
+    fn tick(&mut self, pool: &Pool<'_>, watch: &mut Watch, batch: &mut Batch) -> Result<usize> {
+        let (active, error) = poll_delivery(
+            pool.repo,
+            pool.args,
+            pool.json,
+            &mut watch.access,
+            &mut watch.last_delivery_check,
+            Some(pool.pace),
+        )?;
+        self.delivery = active;
+        if error {
+            batch.drain();
+        }
+        if !active
+            && watch.can_sync()
+            && self.last_sync.elapsed() >= Duration::from_secs(REMOTE_WAKE_SECS)
+        {
+            sync_remote_head(
+                pool.repo,
+                pool.args,
+                &mut watch.access,
+                &mut watch.branch_etag,
+            )?;
+            self.ready = pool.repo.work_base()?;
+            self.last_sync = Instant::now();
+        }
+        if batch.draining() {
+            return Ok(0);
+        }
+        let state = pool.repo.state()?;
+        let limit = pool.args.rounds_per_day;
+        let remaining = if state.budget.day == day()? {
+            limit.saturating_sub(state.budget.rounds)
+        } else {
+            limit
+        };
+        assert!(remaining <= limit);
+        if batch.full(
+            state.suspended.is_some(),
+            active.then_some(state.queue.len()),
+            remaining,
+        ) {
+            return Ok(0);
+        }
+        let ramp = self.last_ramp.elapsed() >= Duration::from_secs(DELIVERY_WAIT_SECS);
+        let (width, resting) = pool.pace.live_width(&mut self.ramp_baseline, ramp)?;
+        if ramp {
+            self.last_ramp = Instant::now();
+        }
+        assert!(width <= WORKERS_MAX);
+        assert!(!resting || width == 0);
+        Ok(if resting { 0 } else { width })
+    }
+}
+
+impl Pool<'_> {
+    fn run(&self, watch: &mut Watch, active: bool, head: String) -> Result<Next> {
+        assert!(!head.is_empty());
+        assert!(!self.args.auto_land);
+        assert!(self.args.agent.is_none());
+        let mut flight = Flight::new(self, active)?;
+        let result = self.execute(watch, &mut flight);
+        self.pace.finish()?;
+        Ok(watch.complete(head, self.args.interval, flight.delivery, result?))
+    }
+
+    fn execute(&self, watch: &mut Watch, flight: &mut Flight) -> Result<Option<Completion>> {
+        let initial = if self.args.once { 1 } else { self.pace.width() };
+        ensure!((1..=WORKERS_MAX).contains(&initial), "invalid allowance");
+        mark(self.repo, "working", 0, self.json)?;
+        let mut batch = Batch::default();
+        let mut first_error = None;
+        std::thread::scope(|scope| -> Result<()> {
+            let (sender, receiver) =
+                mpsc::sync_channel::<std::thread::Result<WorkerResult>>(WORKERS_MAX);
+            let spawn = |ready: Preflight, stagger_ms: u64| {
+                let sender = sender.clone();
+                scope.spawn(move || {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        self.worker(ready, stagger_ms)
+                    }));
+                    if let Err(mpsc::SendError(Err(panic))) = sender.send(result) {
+                        std::panic::resume_unwind(panic);
+                    }
+                });
+            };
+            for index in 0..initial {
+                assert_eq!(batch.active(), index);
+                let admitted = batch.start(initial);
+                assert!(admitted);
+                spawn(
+                    flight.ready.clone(),
+                    (index as u64 * STAGGER_MS).min(STAGGER_MS_MAX),
+                );
+            }
+            assert_eq!(batch.active(), initial);
+            if self.args.once {
+                assert_eq!(initial, 1);
+                batch.drain();
+            }
+            while batch.active() > 0 {
+                let message = receiver.recv_timeout(Duration::from_secs(TICK_SECS));
+                watch.receive_result(message, &mut batch, &mut first_error)?;
+                if stopped() {
+                    batch.drain();
+                    continue;
+                }
+                let width = match flight.tick(self, watch, &mut batch) {
+                    Ok(width) => width,
+                    Err(error) => {
+                        first_error.get_or_insert(error);
+                        0
+                    }
+                };
+                if width == 0 {
+                    batch.drain();
+                }
+                while !stopped() && batch.start(width) {
+                    assert!(!self.args.once);
+                    assert!(!batch.draining());
+                    spawn(flight.ready.clone(), 0);
+                }
+            }
+            Ok(())
+        })?;
+        match (batch.completion(), first_error) {
+            (None, Some(error)) => Err(error),
+            (outcome, _) => Ok(outcome),
+        }
+    }
+
+    fn worker(&self, github: Preflight, stagger_ms: u64) -> WorkerResult {
+        assert!(stagger_ms <= STAGGER_MS_MAX);
+        assert!(self.args.rounds_per_day > 0);
+        let mut left = stagger_ms;
+        while left > 0 {
+            if stopped() {
+                return Ok(None);
+            }
+            let step = left.min(STOP_POLL_MS);
+            std::thread::sleep(Duration::from_millis(step));
+            left -= step;
+        }
+        if stopped() {
+            return Ok(None);
+        }
+        let mut team = factory::workers(self.pace, factory::Purpose::Round, stopped)?;
+        let mut controller = Controller {
+            repo: self.repo,
+            options: Options {
+                github: Some(github),
+                day: day()?,
+                rounds_per_day: self.args.rounds_per_day,
+                auto_land: false,
+                runtime: self.args.runtime,
+                agent: None,
+                stop: stopped,
+            },
+            emit: &mut |event| describe(event, self.json),
+        };
+        Ok(controller.round(&mut team)?.map(|record| record.outcome))
+    }
+}

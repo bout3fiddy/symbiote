@@ -23,7 +23,11 @@ impl Budget {
         if self.rounds >= limit {
             return Err(Limit::DailyRounds);
         }
+        let used = self.rounds;
         self.rounds += 1;
+        assert!(self.rounds > used);
+        assert!(self.rounds <= limit);
+        assert_eq!(self.day, day);
         Ok(())
     }
 }
@@ -50,10 +54,23 @@ pub fn decide(allowed: bool, agent: Option<Decision>, same_base: bool, clean: bo
     if !same_base {
         return Stale;
     }
-    match agent {
+    let disposition = match agent {
         Some(Decision::Decline) => Decline,
         Some(Decision::Hold) => Branch,
         _ if allowed && clean => FastForward,
         _ => Branch,
+    };
+    if disposition == FastForward {
+        assert!(allowed);
+        assert!(clean);
+        assert!(matches!(agent, None | Some(Decision::Land)));
     }
+    disposition
+}
+
+pub fn clean_suite(differential: bool, mut codes: impl Iterator<Item = i32>) -> bool {
+    if differential || codes.next() != Some(0) {
+        return false;
+    }
+    codes.all(|code| code == 0)
 }

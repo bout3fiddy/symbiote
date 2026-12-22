@@ -1,0 +1,342 @@
+use super::*;
+use crate::mutant;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use symbiote_core::{Proof, Retries};
+
+const FAILURE_CHARS_MAX: usize = 600;
+
+#[derive(Default)]
+pub(super) struct Attempts {
+    retries: Retries,
+    correction: Option<Value>,
+    last_repair_failure: Option<String>,
+    finder: Option<String>,
+    author: Option<String>,
+    approved_proof: Option<Proof>,
+    mutant_warning: Option<String>,
+    failed_edit_hashes: BTreeSet<String>,
+    last_edit_hash: Option<String>,
+    last_sibling_seed: Option<SiblingSeed>,
+    pub(super) consumed_seed: Option<u64>,
+    pub(super) resumed_proven: Option<String>,
+    pub(super) resumed_failure: Option<String>,
+}
+
+fn clipped(text: &str, bytes_max: usize) -> String {
+    let mut end = text.len().min(bytes_max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    assert!(end <= bytes_max);
+    assert!(end == text.len() || end + 4 > bytes_max);
+    text[..end].to_owned()
+}
+
+impl Attempts {
+    pub(super) fn meter(&mut self, step: &Step, state: &State, plan: &Plan) -> Meter {
+        assert!(!matches!(step, Step::Stop(_) | Step::Publish(_)));
+        assert!(self.correction.is_none() || matches!(step, Step::Hunt | Step::Repair(_)));
+        let exclude_models = match step {
+            Step::Judge(_) => self.finder.iter().cloned().collect(),
+            Step::Review(_) => self.finder.iter().chain(&self.author).cloned().collect(),
+            _ => vec![],
+        };
+        let baseline_before = match &step {
+            Step::Verify(_) => state
+                .baseline_entry(&plan.key())
+                .filter(|entry| !entry.unparsed)
+                .map(|entry| entry.failures.clone()),
+            _ => None,
+        };
+        assert!(exclude_models.len() <= 2);
+        if matches!(step, Step::Judge(_) | Step::Review(_)) {
+            assert!(
+                self.finder
+                    .as_ref()
+                    .is_none_or(|m| exclude_models.contains(m))
+            );
+        }
+        if matches!(step, Step::Review(_)) {
+            assert!(
+                self.author
+                    .as_ref()
+                    .is_none_or(|m| exclude_models.contains(m))
+            );
+        }
+        assert!(baseline_before.is_none() || matches!(step, Step::Verify(_)));
+        Meter {
+            correction: self.correction.take(),
+            exclude_models,
+            baseline_before,
+            mutant_warning: if matches!(step, Step::Review(_)) {
+                self.mutant_warning.clone()
+            } else {
+                None
+            },
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn observe(
+        &mut self,
+        step: &Step,
+        result: &mut Result<Reply>,
+        meter: &mut Meter,
+        plan: &Plan,
+    ) {
+        if matches!(step, Step::Hunt) && matches!(result, Ok(Reply::Hunt(Some(_)))) {
+            self.finder = meter.model.clone();
+        }
+        if matches!(step, Step::Review(_))
+            && matches!(result, Ok(Reply::Review(true)))
+            && let Some(seed) = self.last_sibling_seed.as_mut()
+        {
+            if seed.rule_id.is_none() {
+                seed.rule_id = meter.rule_id.clone();
+            }
+            if seed.summary.is_none() {
+                seed.summary = meter
+                    .summary
+                    .as_deref()
+                    .map(|s| clipped(s, state::SIBLING_SUMMARY_BYTES_MAX));
+            }
+        }
+        if let (Step::Judge(proof), Ok(Reply::Judge(true))) = (step, &result) {
+            assert!(self.approved_proof.is_none());
+            assert!(self.author.is_none());
+            let mut proof = proof.clone();
+            proof.judge_reasons = std::mem::take(&mut meter.judge_summaries);
+            self.approved_proof = Some(proof);
+        }
+        if result.as_ref().is_ok_and(Reply::repair_failed) {
+            self.failure(step, meter)
+        }
+        if let Ok(Reply::Hunt(Some(claim))) = result
+            && let Some(other) = plan
+                .blocked
+                .get(&journal::fingerprint(&plan.target, &claim.probe))
+        {
+            meter.reason = Some(format!("same_as_{other}"));
+            *result = Ok(Reply::KnownFinding);
+        }
+    }
+
+    fn failure(&mut self, step: &Step, meter: &Meter) {
+        if matches!(step, Step::Verify(_))
+            && let Some(h) = self.last_edit_hash.take()
+        {
+            let inserted = self.failed_edit_hashes.insert(h);
+            assert!(inserted);
+            assert!(self.failed_edit_hashes.len() <= journal::STAGES_MAX);
+        }
+        let diag = meter
+            .correction
+            .as_ref()
+            .and_then(|c| {
+                c.get("patch_error")
+                    .or_else(|| c.get("check_diagnostic"))
+                    .or_else(|| c.get("probe"))
+                    .or_else(|| c.get("review_summary"))
+                    .map(|v| match v {
+                        serde_json::Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    })
+            })
+            .or_else(|| meter.reason.clone());
+        if let Some(d) = diag {
+            let message: String = d.chars().take(FAILURE_CHARS_MAX).collect();
+            let clipped = clipped(&message, state::PROVEN_FAILURE_BYTES_MAX);
+            if !clipped.is_empty() {
+                self.last_repair_failure = Some(clipped);
+            }
+        }
+    }
+
+    pub(super) fn retry(
+        &mut self,
+        step: &Step,
+        result: &Result<Reply>,
+        meter: &Meter,
+    ) -> Option<Step> {
+        let revise = self.retries.correction(step, result.as_ref().ok()?)?;
+        assert!(self.correction.is_none());
+        assert_eq!(matches!(revise, Step::Hunt), matches!(step, Step::Prove(_)));
+        if matches!(revise, Step::Repair(_)) {
+            assert!(self.approved_proof.is_some());
+        }
+        let prior = match step {
+            Step::Prove(claim) => json!({"repair_probe":claim}),
+            Step::Review(candidate) | Step::Verify(candidate) => {
+                json!({"replace_patch":candidate.edit})
+            }
+            _ => json!({"invalid_edit":true}),
+        };
+        let details = meter.correction.as_ref().unwrap_or(&Value::Null);
+        let probe_output = if details.is_object() {
+            &details["probe"]
+        } else {
+            details
+        };
+        let failed_tests = details
+            .get("failed_tests")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        self.correction = Some(json!({
+            "prior": prior,
+            "reason": meter.reason,
+            "review_rejection": matches!(step, Step::Review(_)).then_some(&meter.reason),
+            "review_summary": details["review_summary"],
+            "patch_error": details["patch_error"],
+            "checks": meter.checks,
+            "probe_output": probe_output,
+            "check_diagnostic": details["check_diagnostic"],
+            "failed_tests": failed_tests,
+            "failed_guard": details["failed_guard"],
+        }));
+        Some(revise)
+    }
+
+    pub(super) fn prepare_repair(&mut self, proof: &mut Proof) {
+        if let Some(approved) = &self.approved_proof {
+            assert_eq!(proof.claim, approved.claim);
+            assert_eq!(proof.failure, approved.failure);
+            proof.judge_reasons.clone_from(&approved.judge_reasons);
+        }
+        if let Some(failure) = self.resumed_failure.take()
+            && self.correction.is_none()
+        {
+            assert!(self.resumed_proven.is_some());
+            self.correction = Some(json!({"prior_attempt_failure":failure}));
+        }
+    }
+
+    pub(super) fn finish(self, state: &mut State, ticket: &Ticket, plan: &Plan, outcome: Outcome) {
+        assert_eq!(plan.base, ticket.base);
+        assert_eq!(plan.target, ticket.target);
+        assert!(self.consumed_seed.is_none() || self.resumed_proven.is_none());
+        let runtime = plan.recipe.runtime;
+        if let Some(seed) = self.consumed_seed
+            && outcome != Outcome::Interrupted
+        {
+            state.clear_sim_claim(seed);
+        }
+        if let Some(proof) = self.approved_proof {
+            let fp = journal::claim_fingerprint(
+                &plan.target,
+                &proof.claim.probe,
+                proof.claim.existing.as_deref(),
+                &proof.claim.title,
+            );
+            if matches!(
+                outcome,
+                Outcome::NoRepair | Outcome::Regression | Outcome::Rejected
+            ) {
+                state.record_proven(state::ProvenBug {
+                    id: ticket.id,
+                    base: plan.base.clone(),
+                    runtime,
+                    target: plan.target.clone(),
+                    title: proof.claim.title,
+                    fingerprint: fp,
+                    attempts: 1,
+                    last_failure: self.last_repair_failure,
+                });
+            } else if matches!(
+                outcome,
+                Outcome::Ready | Outcome::Landed | Outcome::Unproven | Outcome::Refuted
+            ) {
+                state.clear_proven(&fp);
+            }
+        } else if let Some(fp) = self.resumed_proven
+            && matches!(outcome, Outcome::Unproven | Outcome::Refuted)
+        {
+            state.clear_proven(&fp);
+        }
+        if matches!(outcome, Outcome::Ready | Outcome::Landed)
+            && let Some(seed) = self.last_sibling_seed
+        {
+            assert_eq!(seed.source_target, ticket.target);
+            assert!(ticket.proposal.is_some());
+            state.record_sibling_seed(seed);
+        }
+    }
+}
+
+impl Round {
+    pub(super) fn patch(
+        &mut self,
+        step: &Step,
+        result: &mut Result<Reply>,
+        meter: &mut Meter,
+    ) -> Option<Vec<String>> {
+        let (Step::Repair(proof), Ok(Reply::Repair(Some(edit)))) = (step, &result) else {
+            return None;
+        };
+        let patches = self.snapshot.patched(&self.plan, edit)?;
+        assert!(!patches.is_empty());
+        assert!(patches.len() <= self.plan.max_files);
+        assert!(self.attempts.approved_proof.is_some());
+        let digest = patch_digest(&patches);
+        if self.attempts.failed_edit_hashes.contains(&digest) {
+            meter.reason = Some("duplicate_edit".into());
+            let message = "proposed edit matches a prior failed attempt; try a different fix";
+            meter.correction = Some(json!({"patch_error":message}));
+            *result = Ok(Reply::Repair(None));
+            return None;
+        }
+        self.attempts.author = meter.model.clone();
+        self.attempts.last_edit_hash = Some(digest);
+        self.attempts.mutant_warning = meter.mutant_warning.take();
+        self.attempts.last_sibling_seed = Some(SiblingSeed {
+            source_target: self.plan.target.clone(),
+            title: proof.claim.title.clone(),
+            rule_id: None,
+            summary: edit
+                .invariant
+                .as_deref()
+                .map(|s| clipped(s, state::SIBLING_SUMMARY_BYTES_MAX)),
+            lens: self.plan.lens,
+            symbols: self.symbols(&patches),
+        });
+        Some(patches.into_iter().map(|p| p.path).collect())
+    }
+
+    fn symbols(&self, patches: &[Patch]) -> Vec<String> {
+        let mut symbols = Vec::new();
+        for patch in patches {
+            let path = self.snapshot.path().join(&patch.path);
+            if let Ok(bytes) = bounded(&path, SOURCE_BYTES_MAX)
+                && let Ok(original) = String::from_utf8(bytes)
+            {
+                let names = mutant::extract_diff_symbols(
+                    &original,
+                    &patch.contents,
+                    state::SIBLING_SYMBOLS_MAX,
+                );
+                for name in names {
+                    if !symbols.contains(&name) && symbols.len() < state::SIBLING_SYMBOLS_MAX {
+                        symbols.push(name);
+                    }
+                }
+            }
+        }
+        assert!(symbols.len() <= state::SIBLING_SYMBOLS_MAX);
+        assert_eq!(symbols.iter().collect::<BTreeSet<_>>().len(), symbols.len());
+        symbols
+    }
+}
+
+fn patch_digest(patches: &[Patch]) -> String {
+    use sha2::{Digest, Sha256};
+    assert!(patches.len() <= learning::FILES_PER_REPAIR);
+    assert!(patches.iter().all(|p| p.contents.len() <= SOURCE_BYTES_MAX));
+    let mut hash = Sha256::new();
+    for patch in patches {
+        hash.update(patch.path.as_bytes());
+        hash.update(b"\0");
+        hash.update(mutant::normalized_text(&patch.contents).as_bytes());
+        hash.update(b"\0");
+    }
+    format!("{:x}", hash.finalize())
+}

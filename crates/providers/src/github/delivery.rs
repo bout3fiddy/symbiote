@@ -10,6 +10,15 @@ use symbiote_engine::acceptance::{Bundle, Policy, Remote};
 
 const SUITES_MAX: usize = 8;
 const PAGE_MAX: usize = 100;
+const ETAG_BYTES_MAX: usize = 256;
+const SHA_BYTES: usize = 40;
+const BRANCH_SUFFIX_BYTES: usize = 12;
+const _: () = {
+    assert!(PAGE_MAX <= 100);
+    assert!(SUITES_MAX <= PAGE_MAX);
+    assert!(SUITES_MAX * PAGE_MAX <= 1_000);
+    assert!(BRANCH_SUFFIX_BYTES < SHA_BYTES);
+};
 
 #[derive(Clone)]
 pub struct Github {
@@ -19,18 +28,54 @@ pub struct Github {
 
 fn endpoint(policy: &Policy, path: &str) -> Result<String> {
     policy.validate()?;
-    Ok(
-        format!("https://api.github.com/repos/{}/{path}", policy.repository)
-            .trim_end_matches('/')
-            .to_owned(),
-    )
+    let repo = format!("https://api.github.com/repos/{}", policy.repository);
+    let url = if path.is_empty() {
+        repo.clone()
+    } else {
+        format!("{repo}/{path}")
+    };
+    assert!(url.starts_with("https://api.github.com/repos/"));
+    assert!(url.ends_with(path));
+    assert!(!url.contains('#'));
+    assert!(!url.contains("/../"));
+    Ok(url)
+}
+
+fn candidate_ref(p: &Policy, branch: &str) -> Result<String> {
+    let (id, suffix) = branch
+        .strip_prefix("symbiote/")
+        .and_then(|value| value.split_once('-'))
+        .context("invalid candidate branch")?;
+    ensure!(
+        id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok_and(|n| n > 0),
+        "invalid candidate number"
+    );
+    ensure!(
+        suffix.len() == BRANCH_SUFFIX_BYTES && suffix.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid candidate revision"
+    );
+    let name = format!("refs/heads/{branch}");
+    assert!(name.starts_with("refs/heads/symbiote/"));
+    assert_ne!(name, format!("refs/heads/{}", p.branch));
+    Ok(name)
+}
+
+fn revision(value: &str) -> Result<&str> {
+    ensure!(
+        value.len() == SHA_BYTES && value.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid GitHub revision"
+    );
+    Ok(value)
 }
 
 fn field<'a>(v: &'a Value, name: &str) -> Result<&'a str> {
+    assert!(!name.is_empty());
     v[name].as_str().context("missing GitHub field")
 }
 
 fn matches_commit(commit: &Value, tree: &str, base: &str) -> Result<()> {
+    revision(tree)?;
+    revision(base)?;
     ensure!(
         commit["tree"]["sha"] == tree
             && commit["parents"]
@@ -42,6 +87,7 @@ fn matches_commit(commit: &Value, tree: &str, base: &str) -> Result<()> {
 }
 
 fn page<'a>(v: &'a Value, name: &str) -> Result<&'a [Value]> {
+    assert!(matches!(name, "check_runs" | "check_suites"));
     let list = v[name].as_array().context("missing GitHub check list")?;
     ensure!(
         list.len() <= PAGE_MAX && v["total_count"] == list.len(),
@@ -60,6 +106,7 @@ impl Github {
         policy: &Policy,
         etag: &mut Option<String>,
     ) -> Result<Option<String>> {
+        assert!(self.token.starts_with("ghu_"));
         let mut req = self
             .api
             .0
@@ -67,7 +114,7 @@ impl Github {
             .header("Authorization", format!("Bearer {}", self.token));
         if let Some(tag) = etag.as_deref()
             && !tag.is_empty()
-            && tag.len() <= 256
+            && tag.len() <= ETAG_BYTES_MAX
             && !tag.chars().any(char::is_control)
         {
             req = req.header("If-None-Match", tag);
@@ -85,25 +132,33 @@ impl Github {
             return Ok(None);
         }
         ensure!(response.status().is_success(), "unexpected GitHub response");
-        if let Some(tag) = response
+        let tag = response
             .headers()
             .get("etag")
             .and_then(|v| v.to_str().ok())
-            .filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
-        {
-            *etag = Some(tag.to_owned());
-        }
+            .filter(|s| {
+                !s.is_empty() && s.len() <= ETAG_BYTES_MAX && !s.chars().any(char::is_control)
+            })
+            .map(str::to_owned);
         let branch: Value = response
             .body_mut()
             .with_config()
-            .limit(2 * 1024 * 1024)
+            .limit(super::wire::RESPONSE_BYTES_MAX)
             .read_json()
             .map_err(|_| anyhow::anyhow!("malformed or oversized GitHub response"))?;
         ensure!(branch["name"] == policy.branch, "unexpected branch");
-        Ok(Some(field(&branch["commit"], "sha")?.into()))
+        let head = revision(field(&branch["commit"], "sha")?)?;
+        *etag = tag;
+        assert!(
+            etag.as_ref()
+                .is_none_or(|value| value.len() <= ETAG_BYTES_MAX)
+        );
+        Ok(Some(head.into()))
     }
 
     fn get(&self, policy: &Policy, path: &str) -> Result<Value> {
+        assert!(self.token.starts_with("ghu_"));
+        assert!(!path.starts_with('/'));
         read(
             self.api
                 .0
@@ -114,6 +169,9 @@ impl Github {
     }
 
     fn post(&self, policy: &Policy, path: &str, body: Value) -> Result<Value> {
+        assert!(self.token.starts_with("ghu_"));
+        assert!(matches!(path, "git/trees" | "git/commits" | "git/refs"));
+        assert!(body.is_object());
         read(
             self.api
                 .0
@@ -133,20 +191,33 @@ impl Remote for Github {
                 && repo["default_branch"] == p.branch,
             "repository binding changed"
         );
+        assert!(p.repository_id > 0);
+        assert!(!p.branch.contains('/'));
         let branch = self.get(p, &format!("branches/{}", p.branch))?;
         ensure!(
             branch["protected"] == true && branch["name"] == p.branch,
             "expected protected default branch"
         );
-        Ok(field(&branch["commit"], "sha")?.into())
+        Ok(revision(field(&branch["commit"], "sha")?)?.into())
     }
 
     fn stage(&mut self, p: &Policy, bundle: &Bundle) -> Result<String> {
+        revision(&bundle.tree)?;
+        revision(&bundle.base_tree)?;
+        revision(&bundle.ticket.base.head)?;
         let changes: Vec<_> = bundle
             .files
             .iter()
             .map(|f| json!({"path":f.path,"mode":f.mode,"type":"blob","content":f.contents}))
             .collect();
+        assert_eq!(changes.len(), bundle.files.len());
+        assert!(changes.iter().all(|change| change["type"] == "blob"));
+        assert!(
+            changes
+                .iter()
+                .zip(&bundle.files)
+                .all(|(item, file)| item["path"] == file.path)
+        );
         let tree = self.post(
             p,
             "git/trees",
@@ -162,18 +233,24 @@ impl Remote for Github {
             "tree":bundle.tree, "parents":[bundle.ticket.base.head],
             "author":actor, "committer":actor
         });
+        assert_eq!(body["author"], body["committer"]);
+        assert_eq!(body["tree"], tree["sha"]);
+        assert_eq!(body["parents"], json!([bundle.ticket.base.head]));
         let commit = self.post(p, "git/commits", body)?;
         matches_commit(&commit, &bundle.tree, &bundle.ticket.base.head)?;
-        Ok(field(&commit, "sha")?.into())
+        Ok(revision(field(&commit, "sha")?)?.into())
     }
 
     fn verify(&mut self, p: &Policy, head: &str, tree: &str, base: &str) -> Result<()> {
+        revision(head)?;
         let commit = self.get(p, &format!("git/commits/{head}"))?;
         ensure!(commit["sha"] == head, "unexpected candidate revision");
         matches_commit(&commit, tree, base)
     }
 
     fn contains(&mut self, p: &Policy, head: &str, tip: &str) -> Result<bool> {
+        revision(head)?;
+        revision(tip)?;
         let result = self.get(p, &format!("compare/{head}...{tip}?per_page=1"))?;
         ensure!(
             result["base_commit"]["sha"] == head,
@@ -187,8 +264,14 @@ impl Remote for Github {
     }
 
     fn publish(&mut self, p: &Policy, branch: &str, head: &str) -> Result<()> {
-        let name = format!("refs/heads/{branch}");
-        let reply = self.post(p, "git/refs", json!({"ref":name,"sha":head}))?;
+        p.validate()?;
+        revision(head)?;
+        let name = candidate_ref(p, branch)?;
+        let body = json!({"ref":name,"sha":head});
+        assert_ne!(body["ref"], format!("refs/heads/{}", p.branch));
+        assert_eq!(body["sha"], head);
+        assert!(body.get("force").is_none());
+        let reply = self.post(p, "git/refs", body)?;
         ensure!(
             reply["ref"] == name && reply["object"]["sha"] == head,
             "unconfirmed candidate branch"
@@ -197,6 +280,8 @@ impl Remote for Github {
     }
 
     fn branch(&mut self, p: &Policy, branch: &str) -> Result<Option<String>> {
+        p.validate()?;
+        let name = candidate_ref(p, branch)?;
         let request = self
             .api
             .0
@@ -207,14 +292,12 @@ impl Remote for Github {
             return Ok(None);
         }
         let reply: Value = read(request)?;
-        ensure!(
-            reply["ref"] == format!("refs/heads/{branch}"),
-            "unexpected candidate ref"
-        );
-        Ok(Some(field(&reply["object"], "sha")?.into()))
+        ensure!(reply["ref"] == name, "unexpected candidate ref");
+        Ok(Some(revision(field(&reply["object"], "sha")?)?.into()))
     }
 
     fn checks(&mut self, p: &Policy, branch: &str, head: &str) -> Result<Gate> {
+        revision(head)?;
         let data = self.get(
             p,
             &format!(
@@ -225,6 +308,9 @@ impl Remote for Github {
         let all = page(&data, "check_suites")?;
         ensure!(all.len() <= SUITES_MAX, "too many check suites");
         let required = p.required(branch);
+        assert!(!required.is_empty());
+        assert!(required.len() <= PAGE_MAX);
+        assert!(p.app_id > 0);
         let mut complete = false;
         for suite in all.iter().filter(|s| s["head_branch"] == branch) {
             let mut passed = BTreeSet::new();
@@ -265,8 +351,11 @@ impl Remote for Github {
                     return Ok(Gate::Failed);
                 }
             }
+            assert!(passed.len() <= jobs.len());
+            assert!(passed.len() <= PAGE_MAX);
             complete |= required.iter().all(|n| passed.contains(n));
         }
+        assert!(!complete || !all.is_empty());
         Ok(if complete {
             Gate::Passed
         } else {
@@ -275,13 +364,18 @@ impl Remote for Github {
     }
 
     fn merge(&mut self, p: &Policy, head: &str) -> Result<Merge> {
+        revision(head)?;
         let url = endpoint(p, &format!("git/refs/heads/{}", p.branch))?;
+        let body = json!({"sha":head,"force":false});
+        assert!(url.ends_with(&format!("/refs/heads/{}", p.branch)));
+        assert_eq!(body["force"], false);
+        assert_eq!(body["sha"], head);
         let result = self
             .api
             .0
             .patch(url)
             .header("Authorization", format!("Bearer {}", self.token))
-            .send_json(json!({"sha":head,"force":false}));
+            .send_json(body);
         if matches!(
             result,
             Err(ureq::Error::StatusCode(401 | 403 | 404 | 409 | 422))
@@ -297,7 +391,11 @@ impl Remote for Github {
     }
 
     fn delete_branch(&mut self, p: &Policy, branch: &str) -> Result<()> {
-        let url = endpoint(p, &format!("git/refs/heads/{branch}"))?;
+        p.validate()?;
+        let name = candidate_ref(p, branch)?;
+        let url = endpoint(p, &format!("git/{name}"))?;
+        assert!(url.ends_with(&format!("/refs/heads/{branch}")));
+        assert!(!url.ends_with(&format!("/refs/heads/{}", p.branch)));
         let result = self
             .api
             .0

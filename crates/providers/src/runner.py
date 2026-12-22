@@ -34,6 +34,10 @@ ARCHIVES = {
     ),
 }
 DOWNLOAD_BYTES_MAX = 128 * 1024 * 1024
+EXECUTABLE_BYTES_MAX = 256 * 1024 * 1024
+PATCHED_SOURCE_BYTES_MAX = 1024 * 1024
+DOWNLOAD_TIMEOUT_SECS = 60
+MUTANTS_MAX = 3
 OUTPUT_BYTES_MAX = 12 * 1024
 DIAGNOSTIC_BYTES_MAX = 16 * 1024
 DIAGNOSTIC_HEAD_BYTES = 4 * 1024
@@ -239,7 +243,9 @@ def bun_case(log, code, wanted=None):
             summary = False
         elif line.startswith(("AssertionError:", "error: expect(")):
             assertion = line[:240]
-        elif assertion and line.strip().startswith(("Expected:", "Received:", "actual:", "expected:", "operator:")):
+        elif assertion and line.strip().startswith(
+            ("Expected:", "Received:", "actual:", "expected:", "operator:")
+        ):
             assertion = (assertion + "\n" + line.strip())[:1024]
         elif not summary and line.startswith(("(fail) ", "(pass) ")):
             title = re.sub(r" \[[\d.]+ms\]$", "", line[7:])
@@ -286,8 +292,7 @@ def group(phase, commands, timeout):
                 if code != 0:
                     if (
                         phase == "check"
-                        and RECIPE["runtime"] == "bun"
-                        and args in (["bun", "test"], ["bun", "run", "test"])
+                        and index in config.get("named_failure_checks", [])
                         and code == 1
                         and (failure := bun_case(log, code))
                     ):
@@ -315,9 +320,23 @@ def group(phase, commands, timeout):
     return True
 
 
+def read_bounded(stream, limit):
+    data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("input exceeds byte limit")
+    return data
+
+
+def source_bytes(path):
+    if not path.is_file() or path.stat().st_size > PATCHED_SOURCE_BYTES_MAX:
+        raise ValueError("invalid or oversized source")
+    with path.open("rb") as source:
+        return read_bounded(source, PATCHED_SOURCE_BYTES_MAX)
+
+
 def unchanged():
     for path, digest in config["expected"].items():
-        if hashlib.sha256(Path(path).read_bytes()).hexdigest() != digest:
+        if hashlib.sha256(source_bytes(Path(path))).hexdigest() != digest:
             raise ValueError("unexpected source")
 
 
@@ -328,20 +347,24 @@ def prepend(directory):
 def provision(runtime, work):
     program = {"rust": "cargo"}.get(runtime, runtime)
     if shutil.which(program):
-        if runtime != "node" or command(["node", "-e",
-                "const [a,b]=process.versions.node.split('.').map(Number);process.exit(+(a<22||a===22&&b<18))"], 10):
+        version = (
+            "const [a,b]=process.versions.node.split('.').map(Number);"
+            "process.exit(+(a<22||a===22&&b<18))"
+        )
+        if runtime != "node" or command(["node", "-e", version], 10):
             return
     if os.environ.get("SYMBIOTE_OFFLINE") == "1":
         raise RuntimeError(program)
     url, digest = ARCHIVES[runtime]
-    with urllib.request.urlopen(url, timeout=60) as response:
-        body = response.read(DOWNLOAD_BYTES_MAX)
+    with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECS) as response:
+        body = read_bounded(response, DOWNLOAD_BYTES_MAX)
     if hashlib.sha256(body).hexdigest() != digest:
         raise ValueError("unexpected toolchain archive")
     if runtime == "bun":
         path = work / "bun"
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
-            path.write_bytes(archive.read("bun-linux-x64/bun"))
+            with archive.open("bun-linux-x64/bun") as executable:
+                path.write_bytes(read_bounded(executable, EXECUTABLE_BYTES_MAX))
         path.chmod(0o700)
         prepend(work)
     elif runtime == "rust":
@@ -354,7 +377,8 @@ def provision(runtime, work):
     else:
         path = work / "archive"
         path.write_bytes(body)
-        if not command(["tar", "-xf", str(path), "--strip-components=1", "-C", str(work)], SETUP_SECS):
+        args = ["tar", "-xf", str(path), "--strip-components=1", "-C", str(work)]
+        if not command(args, SETUP_SECS):
             raise RuntimeError("archive")
         prepend(work if runtime == "zig" else work / "bin")
 
@@ -366,7 +390,8 @@ def prepare(work):
     if runtime == "python" and RECIPE["setup"]:
         if RECIPE["setup"][0][0] == "uv":
             if not shutil.which("uv"):
-                if not command(["python3", "-m", "pip", "install", "--target", str(work), "uv"], SETUP_SECS):
+                args = ["python3", "-m", "pip", "install", "--target", str(work), "uv"]
+                if not command(args, SETUP_SECS):
                     raise RuntimeError("uv")
                 prepend(work / "bin")
             prepend(Path.cwd() / ".venv/bin")
@@ -399,51 +424,38 @@ def bun_summary(output):
 
 def replay_existing(case):
     runtime = RECIPE["runtime"]
-    path, title = case[0], case[1]
-    if runtime == "bun":
-        with tempfile.TemporaryFile() as log:
-            code = subprocess.run(
-                ["bun", "test", "./" + path],
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                timeout=PROBE_SECS,
-            ).returncode
-            result = bun_case(log, code, case)
-            if result == "passed":
-                return {"code": 0, "output": "passed"}
-            if isinstance(result, list):
-                return {"code": 1, "output": result[2]}
-            return {"code": 2, "output": ""}
-    if runtime == "node":
-        args = ["node", "--test", "--test-reporter=tap", "./" + path]
-    elif runtime == "python":
-        args = ["python3", "-m", "pytest", "-q", "./" + path, "-k", title]
-    elif runtime == "go":
-        pkg = "./" + path.rsplit("/", 1)[0] if "/" in path else "."
-        args = ["go", "test", "-count=1", "-v", "-run", "^" + re.escape(title) + "$", pkg]
-    elif runtime == "rust":
-        args = ["cargo", "test", "--quiet", title, "--", "--exact"]
-    elif runtime == "zig":
-        args = ["zig", "test", "./" + path, "--test-filter", title]
-    else:
-        return {"code": 2, "output": ""}
+    title = case["title"]
     with tempfile.TemporaryFile() as log:
         code = subprocess.run(
-            args,
+            case["command"],
             stdout=log,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
             timeout=PROBE_SECS,
         ).returncode
+        if runtime == "bun":
+            result = bun_case(log, code, [case["path"], title])
+            if result == "passed":
+                return {"code": 0, "output": "passed"}
+            if isinstance(result, list):
+                return {"code": 1, "output": result[2]}
+            return {"code": 2, "output": ""}
         log.seek(0)
         text = log.read(OUTPUT_BYTES_MAX).decode("utf-8", "replace")
+    return existing_verdict(runtime, title, code, text)
+
+
+def existing_verdict(runtime, title, code, text):
     lines = text.splitlines()
     if runtime == "node":
         if any(re.match(r"^\s*ok \d+ - " + re.escape(title) + r"$", l) for l in lines):
             return {"code": 0, "output": "passed"}
         if any(re.match(r"^\s*not ok \d+ - " + re.escape(title) + r"$", l) for l in lines):
-            detail = next((l.strip() for l in lines if "AssertionError" in l or "ERR_ASSERTION" in l), title)
+            detail = next(
+                (line.strip() for line in lines if "AssertionError" in line
+                 or "ERR_ASSERTION" in line),
+                title,
+            )
             return {"code": 1, "output": clip_bytes("AssertionError: " + detail, 1024)}
     elif runtime == "python":
         if code == 0 and re.search(r"\b1 passed\b", text):
@@ -487,31 +499,30 @@ def replay(existing=False):
         return {"code": run.returncode, "output": data.decode("utf-8", "replace")}
 
 
-def probe_runs(text, count, guard=None, expect_probe=None):
-    if guard is None and config.get("existing"):
-        probes = []
-        for index in range(count):
-            res = measured("probe", index, lambda: replay(True))
-            probes.append(res)
-            unchanged()
-            if (
-                res["code"] == 124
-                or (expect_probe == "pass" and res["code"] != 0)
-                or (expect_probe == "fail" and res["code"] == 0)
-            ):
-                while len(probes) < count:
-                    probes.append(dict(res))
-                break
-        return probes
-    path = Path(RECIPE["probe_path"])
+def probe_source(text):
     if RECIPE["runtime"] == "python":
         try:
             tree = ast.parse(text)
         except SyntaxError:
             tree = None
         if not tree or not tree.body or not isinstance(tree.body[-1], ast.Assert):
-            return [{"code": 2, "output": ""}] * count
+            return None
         text += '\nprint("SYMBIOTE_PASS")\n'
+    return text
+
+
+def probe_runs(text, count, guard=None):
+    if guard is None and config.get("existing"):
+        probes = []
+        for index in range(count):
+            res = measured("probe", index, lambda: replay(True))
+            probes.append(res)
+            unchanged()
+        return probes
+    path = Path(RECIPE["probe_path"])
+    text = probe_source(text)
+    if text is None:
+        return [{"code": 2, "output": ""}] * count
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as file:
         file.write(text)
@@ -521,23 +532,14 @@ def probe_runs(text, count, guard=None, expect_probe=None):
                        index if guard is None else guard, replay)
         probes.append(res)
         unchanged()
-        if path.read_bytes() != text.encode():
+        if source_bytes(path) != text.encode():
             raise ValueError("replay changed input")
-        if guard is None and (
-            res["code"] == 124
-            or (expect_probe == "pass" and res["code"] != 0)
-            or (expect_probe == "fail" and res["code"] == 0)
-        ):
-            while len(probes) < count:
-                probes.append(dict(res))
-            break
     path.unlink()
     return probes
 
 
-def seeds(first, count, cmd_template=None, mutant=False):
+def seeds(first, count, template, mutant=False):
     import re
-    template = cmd_template or ["bun", "run", "simulate", "{start}", "{count}"]
 
     def trial(start, size, steps):
         args = [
@@ -592,8 +594,9 @@ def run_mutant_probe(text):
     if config.get("existing"):
         return replay(True)
     path = Path(RECIPE["probe_path"])
-    if RECIPE["runtime"] == "python":
-        text = text + '\nprint("SYMBIOTE_PASS")\n'
+    text = probe_source(text)
+    if text is None:
+        return {"code": 2, "output": ""}
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8") as file:
         file.write(text)
@@ -603,102 +606,27 @@ def run_mutant_probe(text):
         path.unlink(missing_ok=True)
 
 
-def run_neighbor(path):
-    runtime = RECIPE["runtime"]
-    if not path or not Path(path).is_file():
-        return True
-    if runtime == "bun":
-        args = ["bun", "test", "./" + path]
-    elif runtime == "node":
-        args = ["node", "--test", "./" + path]
-    elif runtime == "python":
-        args = ["python3", "-m", "pytest", "-q", "./" + path]
-    elif runtime == "go":
-        pkg = "./" + path.rsplit("/", 1)[0] if "/" in path else "."
-        args = ["go", "test", "-count=1", pkg]
-    elif runtime == "zig":
-        args = ["zig", "test", "./" + path]
-    else:
-        return True
-    return group("check", [args], PROBE_SECS)
-
-
-def main():
-    Path(__file__).unlink()
-    os.environ["NO_COLOR"] = "1"
-    os.environ.pop("FORCE_COLOR", None)
-    if "seeds" in config:
-        with tempfile.TemporaryDirectory() as work:
-            if not prepare(Path(work)):
-                raise ValueError("simulator setup failed")
-            print(
-                "SEEDS="
-                + json.dumps(
-                    seeds(
-                        *config["seeds"],
-                        config.get("seeds_command"),
-                        bool(config.get("seeds_mutant")),
-                    )
-                )
-            )
-        return
+def run_mutations():
+    mutant_total = 0
+    mutant_kills = 0
+    for item in (config.get("mutants") or [])[:MUTANTS_MAX]:
+        mpath = Path(item["path"])
+        if not mpath.is_file():
+            continue
+        saved_bytes = source_bytes(mpath)
+        try:
+            mpath.write_text(item["contents"], encoding="utf-8")
+            res = run_mutant_probe(config["probe"])
+            mutant_total += 1
+            if res["code"] != 0:
+                mutant_kills += 1
+        finally:
+            mpath.write_bytes(saved_bytes)
     unchanged()
-    with tempfile.TemporaryDirectory() as work:
-        if not command(["git", "init", "-q"], SETUP_SECS):
-            raise RuntimeError("git init")
-        if not command(["git", "add", "-f", "."], SETUP_SECS):
-            raise RuntimeError("git add")
-        ready = prepare(Path(work))
-        guards_only = bool(config.get("guards_only"))
-        quick = bool(config.get("quick_check"))
-        run_suite = bool(config["suite"]) and not guards_only and not quick
-        expect_probe = config.get("expect_probe")
-        probes = []
-        probe_passed = True
-        if config["probe"] is not None:
-            probes = (
-                probe_runs(config["probe"], config["replays"], None, expect_probe)
-                if ready
-                else [{"code": 2, "output": ""}] * config["replays"]
-            )
-            probe_passed = all(p["code"] == 0 for p in probes)
-        if quick:
-            fast_cmds = RECIPE["checks"][:1] if len(RECIPE["checks"]) > 1 else []
-            checks = ready and probe_passed and (not fast_cmds or group("check", fast_cmds, PROBE_SECS))
-            if checks:
-                neighbors = config.get("neighbor_paths") or (
-                    [config["neighbor_path"]] if config.get("neighbor_path") else []
-                )
-                for npath in neighbors[:6]:
-                    if not run_neighbor(npath):
-                        checks = False
-                        break
-        elif run_suite and config["probe"] is not None and not probe_passed:
-            checks = False
-        else:
-            checks = ready and (not run_suite or group("check", RECIPE["checks"], CHECK_SECS))
-        unchanged()
-        mutant_total = 0
-        mutant_kills = 0
-        if quick and checks and probe_passed and config.get("probe") is not None:
-            for item in (config.get("mutants") or [])[:3]:
-                mpath = Path(item["path"])
-                if not mpath.is_file():
-                    continue
-                saved_bytes = mpath.read_bytes()
-                try:
-                    mpath.write_text(item["contents"], encoding="utf-8")
-                    res = run_mutant_probe(config["probe"])
-                    mutant_total += 1
-                    if res["code"] != 0:
-                        mutant_kills += 1
-                finally:
-                    mpath.write_bytes(saved_bytes)
-            unchanged()
-        guards = []
-        if ready and (guards_only or (run_suite and (checks or SUITE_ONLY_FAIL[0]))):
-            for index, text in enumerate(config["guards"]):
-                guards.extend(probe_runs(text, 1, index))
+    return mutant_total, mutant_kills
+
+
+def emit_results(checks, probes, guards, mutant_total, mutant_kills):
     print(
         "SYMBIOTE_RESULT="
         + json.dumps(
@@ -716,6 +644,62 @@ def main():
             }
         )
     )
+
+
+def main():
+    Path(__file__).unlink()
+    os.environ["NO_COLOR"] = "1"
+    os.environ.pop("FORCE_COLOR", None)
+    if "seeds" in config:
+        with tempfile.TemporaryDirectory() as work:
+            if not prepare(Path(work)):
+                raise ValueError("simulator setup failed")
+            print(
+                "SEEDS="
+                + json.dumps(
+                    seeds(
+                        *config["seeds"],
+                        config["seeds_command"],
+                        bool(config.get("seeds_mutant")),
+                    )
+                )
+            )
+        return
+    unchanged()
+    with tempfile.TemporaryDirectory() as work:
+        if not command(["git", "init", "-q"], SETUP_SECS):
+            raise RuntimeError("git init")
+        if not command(["git", "add", "-f", "."], SETUP_SECS):
+            raise RuntimeError("git add")
+        ready = prepare(Path(work))
+        guards_only = bool(config.get("guards_only"))
+        quick = bool(config.get("quick_check"))
+        run_suite = bool(config["suite"]) and not guards_only and not quick
+        probes = []
+        probe_passed = True
+        if config["probe"] is not None:
+            probes = (
+                probe_runs(config["probe"], config["replays"])
+                if ready
+                else [{"code": 2, "output": ""}] * config["replays"]
+            )
+            probe_passed = all(p["code"] == 0 for p in probes)
+        if quick:
+            checks = ready and probe_passed and group("check", RECIPE["checks"], PROBE_SECS)
+        elif run_suite and config["probe"] is not None and not probe_passed:
+            checks = False
+        else:
+            checks = ready and (not run_suite or group("check", RECIPE["checks"], CHECK_SECS))
+        unchanged()
+        mutant_total = 0
+        mutant_kills = 0
+        if quick and checks and probe_passed and config.get("probe") is not None:
+            mutant_total, mutant_kills = run_mutations()
+        guards = []
+        if ready and (guards_only or (run_suite and (checks or SUITE_ONLY_FAIL[0]))):
+            for index, text in enumerate(config["guards"]):
+                guards.extend(probe_runs(text, 1, index))
+    emit_results(checks, probes, guards, mutant_total, mutant_kills)
 
 
 main()
