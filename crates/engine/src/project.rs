@@ -17,6 +17,7 @@ pub(crate) const SOURCE_BYTES_MAX: usize = 512 * 1024;
 const EDIT_BYTES_MAX: usize = SOURCE_BYTES_MAX;
 const MANIFEST_BYTES_MAX: usize = 1024 * 1024;
 const CHANGE_DIFF_BYTES_MAX: usize = 12 * 1024;
+const REPO_DOCS_BYTES_MAX: usize = 4 * 1024;
 pub const RUNNER: &str = ".symbiote-run.py";
 
 #[derive(Debug)]
@@ -82,8 +83,156 @@ pub struct Snapshot {
     pub source: String,
     pub neighbor: Option<String>,
     pub neighbor_path: Option<String>,
+    pub repo_docs: Vec<(String, String)>,
     pub package: Option<String>,
     pub probe_path: String,
+}
+
+pub fn neighbor_candidates(path: &str) -> Vec<String> {
+    let Some((stem, ext)) = path.rsplit_once('.') else {
+        return vec![];
+    };
+    let (parent, name) = stem
+        .rsplit_once('/')
+        .map_or((String::new(), stem), |(p, n)| (format!("{p}/"), n));
+    let mut out = vec![
+        format!("{stem}.test.{ext}"),
+        format!("{stem}.spec.{ext}"),
+        format!("{stem}_test.{ext}"),
+        format!("{parent}test_{name}.{ext}"),
+        format!("tests/test_{name}.{ext}"),
+        format!("tests/{name}.{ext}"),
+    ];
+    let alt = match ext {
+        "tsx" => Some("ts"),
+        "ts" => Some("tsx"),
+        "jsx" => Some("js"),
+        "js" => Some("jsx"),
+        _ => None,
+    };
+    if let Some(other) = alt {
+        out.push(format!("{stem}.test.{other}"));
+        out.push(format!("{stem}.spec.{other}"));
+    }
+    out
+}
+
+fn normalize_rel(base_dir: &str, rel: &str) -> Option<String> {
+    let mut parts: Vec<&str> = if base_dir.is_empty() {
+        Vec::new()
+    } else {
+        base_dir.split('/').filter(|s| !s.is_empty()).collect()
+    };
+    for seg in rel.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            s => parts.push(s),
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+fn match_local_target(stem: &str, candidates: &BTreeSet<&str>) -> Option<String> {
+    if candidates.contains(stem) {
+        return Some(stem.to_owned());
+    }
+    let bare = stem
+        .strip_suffix(".js")
+        .or_else(|| stem.strip_suffix(".mjs"))
+        .or_else(|| stem.strip_suffix(".cjs"))
+        .unwrap_or(stem);
+    for suffix in [
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mts",
+        ".mjs",
+        "/index.ts",
+        "/index.tsx",
+        "/index.js",
+        ".py",
+        "/__init__.py",
+        ".rs",
+        "/mod.rs",
+        ".zig",
+    ] {
+        let probe = format!("{bare}{suffix}");
+        if candidates.contains(probe.as_str()) {
+            return Some(probe);
+        }
+    }
+    None
+}
+
+fn local_imports(target: &str, text: &str, candidates: &BTreeSet<&str>) -> Vec<String> {
+    let base_dir = target.rsplit_once('/').map_or("", |(d, _)| d);
+    let mut out = Vec::new();
+    let mut push_rel = |rel: &str| {
+        if out.len() >= 8 {
+            return;
+        }
+        if let Some(norm) = normalize_rel(base_dir, rel)
+            && let Some(matched) = match_local_target(&norm, candidates)
+            && matched != target
+            && !out.contains(&matched)
+        {
+            out.push(matched);
+        }
+    };
+    for line in text.lines().take(240) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        for quote in ['\'', '"'] {
+            let mut rest = trimmed;
+            while let Some(start) = rest.find(quote) {
+                let after = &rest[start + 1..];
+                let Some(end) = after.find(quote) else {
+                    break;
+                };
+                let lit = &after[..end];
+                if (lit.starts_with("./") || lit.starts_with("../"))
+                    && lit.len() <= 200
+                    && !lit.contains(char::is_whitespace)
+                {
+                    push_rel(lit);
+                }
+                rest = &after[end + 1..];
+            }
+        }
+        if let Some(rest) = trimmed.strip_prefix("from .")
+            && let Some(mod_part) = rest.split_whitespace().next()
+        {
+            let dots = 1 + mod_part.bytes().take_while(|&b| b == b'.').count();
+            let tail = &mod_part[dots - 1..];
+            let up = "../".repeat(dots.saturating_sub(1));
+            let rel = if tail.is_empty() {
+                up
+            } else {
+                format!("{up}{}", tail.replace('.', "/"))
+            };
+            if !rel.is_empty() {
+                push_rel(&rel);
+            }
+        }
+        let mod_tail = trimmed
+            .strip_prefix("pub mod ")
+            .or_else(|| trimmed.strip_prefix("pub(crate) mod "))
+            .or_else(|| trimmed.strip_prefix("mod "));
+        if let Some(rest) = mod_tail
+            && let Some(name) = rest.strip_suffix(';')
+            && !name.is_empty()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            push_rel(&format!("./{name}"));
+        }
+    }
+    out
 }
 
 pub fn probe_isolates_suite(runtime: Runtime, probe: &str) -> bool {
@@ -200,13 +349,52 @@ impl Snapshot {
                     "edit exceeds size limit or contains NUL for {path}"
                 ));
             }
-            let Some(first) = source.find(before) else {
-                return Err(format!("before substring not found in {path}"));
+            let out = if let Some(first) = source.find(before) {
+                if source.rfind(before) != Some(first) {
+                    return Err(format!("before substring matched multiple times in {path}"));
+                }
+                source.replacen(before, after, 1)
+            } else {
+                let src_lines: Vec<&str> = source.split_inclusive('\n').collect();
+                let before_lines: Vec<&str> = before.lines().collect();
+                if before_lines.is_empty() || before_lines.len() > src_lines.len() {
+                    return Err(format!("before substring not found in {path}"));
+                }
+                let mut matched_idx: Option<usize> = None;
+                for start in 0..=src_lines.len() - before_lines.len() {
+                    let ok = before_lines
+                        .iter()
+                        .enumerate()
+                        .all(|(k, b)| src_lines[start + k].trim() == b.trim());
+                    if ok {
+                        if matched_idx.is_some() {
+                            return Err(format!(
+                                "before substring matched multiple times in {path}"
+                            ));
+                        }
+                        matched_idx = Some(start);
+                    }
+                }
+                let Some(start) = matched_idx else {
+                    return Err(format!("before substring not found in {path}"));
+                };
+                let byte_start: usize = src_lines[..start].iter().map(|s| s.len()).sum();
+                let byte_len: usize = src_lines[start..start + before_lines.len()]
+                    .iter()
+                    .map(|s| s.len())
+                    .sum();
+                let matched_slice = &source[byte_start..byte_start + byte_len];
+                let trailing_nl = matched_slice.ends_with('\n') && !after.ends_with('\n');
+                let mut rebuilt =
+                    String::with_capacity(source.len() + after.len() + usize::from(trailing_nl));
+                rebuilt.push_str(&source[..byte_start]);
+                rebuilt.push_str(after);
+                if trailing_nl {
+                    rebuilt.push('\n');
+                }
+                rebuilt.push_str(&source[byte_start + byte_len..]);
+                rebuilt
             };
-            if source.rfind(before) != Some(first) {
-                return Err(format!("before substring matched multiple times in {path}"));
-            }
-            let out = source.replacen(before, after, 1);
             if out.trim().is_empty() || out.len() > SOURCE_BYTES_MAX {
                 return Err(format!("resulting source empty or oversized for {path}"));
             }
@@ -603,14 +791,35 @@ impl Repo {
         let selected = runtime
             .or_else(|| inv.choices.first().map(|c| c.runtime))
             .context("select a runtime with --runtime")?;
-        inv.guidance.include = vec![target.to_owned()];
         inv.guidance.learning = false;
-        let mut plan = self.plan(inv, selected, "", 0)?;
-        plan.lens = lens;
-        if !model.is_empty() {
-            plan.hunter_model = Some(model.to_owned());
-        }
-        Ok(plan)
+        self.plan_for_target(
+            inv,
+            selected,
+            target,
+            Some(lens),
+            (!model.is_empty()).then_some(model),
+        )
+    }
+
+    pub fn plan_for_target(
+        &self,
+        inventory: Inventory,
+        runtime: Runtime,
+        target: &str,
+        lens: Option<symbiote_core::Lens>,
+        model: Option<&str>,
+    ) -> Result<Plan> {
+        let now = crate::now_ms()?;
+        self.plan_inner(
+            inventory,
+            runtime,
+            "",
+            0,
+            &[],
+            &[],
+            now,
+            Some((target, lens, model)),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -623,6 +832,30 @@ impl Repo {
         hunters_break: &[&str],
         hunters_guards: &[&str],
         now_ms: u64,
+    ) -> Result<Plan> {
+        self.plan_inner(
+            inventory,
+            runtime,
+            previous,
+            position,
+            hunters_break,
+            hunters_guards,
+            now_ms,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_inner(
+        &self,
+        inventory: Inventory,
+        runtime: Runtime,
+        previous: &str,
+        position: usize,
+        hunters_break: &[&str],
+        hunters_guards: &[&str],
+        now_ms: u64,
+        forced: Option<(&str, Option<symbiote_core::Lens>, Option<&str>)>,
     ) -> Result<Plan> {
         ensure!(
             inventory.choices.iter().any(|c| c.runtime == runtime),
@@ -785,7 +1018,24 @@ impl Repo {
                 !file.path.starts_with("src/"),
             )
         });
-        let (cursor, lens, hunter_model) = if !guidance.learning {
+        let (cursor, lens, hunter_model) = if let Some((target_path, flens, fmodel)) = forced {
+            let pos = targets
+                .iter()
+                .position(|f| f.path == target_path)
+                .context("target not eligible at revision")?;
+            let chosen_lens = flens.unwrap_or(if changed.contains(target_path) {
+                symbiote_core::Lens::Guards
+            } else {
+                symbiote_core::Lens::Break
+            });
+            (
+                pos,
+                chosen_lens,
+                fmodel
+                    .map(str::to_owned)
+                    .or_else(|| hunters_break.first().map(|s| (*s).to_owned())),
+            )
+        } else if !guidance.learning {
             (
                 if current == previous {
                     position % targets.len()
@@ -810,11 +1060,11 @@ impl Repo {
                     });
                 }
             }
-            let active_targets: BTreeSet<&str> = state
-                .jobs
-                .iter()
-                .map(|j| j.ticket.target.as_str())
-                .collect();
+            let mut active_targets: BTreeSet<String> =
+                state.jobs.iter().map(|j| j.ticket.target.clone()).collect();
+            for p in self.pending_delivery_paths(&state) {
+                active_targets.insert(p);
+            }
             let mut bandit_targets: Vec<symbiote_core::BanditTarget> = targets
                 .iter()
                 .filter(|f| !active_targets.contains(f.path.as_str()))
@@ -887,6 +1137,24 @@ impl Repo {
         let same_area = |file: &File| Path::new(&file.path).parent() == Path::new(primary).parent();
 
         let area_peers = guidance.area_peers(primary);
+        let imported: BTreeSet<String> = if guidance.max_files > 1 {
+            let candidates: BTreeSet<&str> = targets.iter().map(|f| f.path.as_str()).collect();
+            self.bytes(
+                &["cat-file", "blob", &format!("{}:{primary}", base.head)],
+                vec![],
+                SOURCE_BYTES_MAX,
+            )
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(|text| {
+                local_imports(primary, &text, &candidates)
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default()
+        } else {
+            BTreeSet::new()
+        };
         if guidance.max_files > 1 {
             for file in &targets {
                 if file.path == *primary {
@@ -895,18 +1163,26 @@ impl Repo {
                 let explicit = guidance.related(primary, &file.path)
                     || area_peers.contains(&file.path.as_str());
                 let count = related.get(file.path.as_str()).copied().unwrap_or_default();
-                if explicit
-                    || count > 0
-                    || (same_area(file)
-                        && advice.changed
-                        && (changed.contains(file.path.as_str())
-                            || changed_break.contains(file.path.as_str())))
+                let is_imported = imported.contains(&file.path);
+                let rank = if explicit {
+                    0u8
+                } else if count > 0 {
+                    1u8
+                } else if is_imported {
+                    2u8
+                } else if same_area(file)
+                    && advice.changed
+                    && (changed.contains(file.path.as_str())
+                        || changed_break.contains(file.path.as_str()))
                 {
-                    peers.push((!explicit, std::cmp::Reverse(count), *file));
-                }
+                    3u8
+                } else {
+                    continue;
+                };
+                peers.push((rank, std::cmp::Reverse(count), *file));
             }
         }
-        peers.sort_by_key(|(auto, count, _)| (*auto, *count));
+        peers.sort_by_key(|(rank, count, _)| (*rank, *count));
         let companions = peers
             .into_iter()
             .take(guidance.max_files - 1)
@@ -1038,9 +1314,24 @@ impl Repo {
         })
     }
 
+    pub(crate) fn pending_delivery_paths(&self, state: &crate::State) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for job in state.delivery.iter().chain(&state.queue) {
+            if let Ok(Some(trace)) = self.trace(job.id) {
+                if !trace.run.target.is_empty() {
+                    out.insert(trace.run.target);
+                }
+                for path in trace.changed {
+                    out.insert(path);
+                }
+            }
+        }
+        out
+    }
+
     pub(crate) fn for_test(&self, plan: &Plan, path: &str) -> Result<Option<Plan>> {
         let runtime = plan.recipe.runtime;
-        let mut inventory = self.discover(Some(runtime))?;
+        let inventory = self.discover(Some(runtime))?;
         ensure!(
             inventory.base == plan.base && plan.context.iter().any(|p| p == path),
             "changed test scope"
@@ -1059,10 +1350,7 @@ impl Repo {
         let [owner] = owners.as_slice() else {
             return Ok(None);
         };
-        inventory.guidance.include = vec![owner.clone()];
-        inventory.guidance.references = plan.context.clone();
-        inventory.guidance.max_files = 1;
-        let mut focused = self.plan(inventory, runtime, "", 0)?;
+        let mut focused = self.plan_for_target(inventory, runtime, owner, None, None)?;
         focused.retain_regression = false;
         Ok(Some(focused))
     }
@@ -1101,33 +1389,44 @@ impl Repo {
         }
         let source = fs::read_to_string(dir.path().join(&plan.target))?;
         ensure!(!source.contains('\0'), "binary source");
-        let (stem, ext) = plan.target.rsplit_once('.').context("source extension")?;
         let probe_path = plan.recipe.probe_path.clone();
         ensure!(
             !dir.path().join(&probe_path).exists(),
             "probe path already exists"
         );
-        let (parent, name) = stem
-            .rsplit_once('/')
-            .map_or((String::new(), stem), |(p, n)| (format!("{p}/"), n));
-        let (neighbor_path, neighbor) = [
-            format!("{stem}.test.{ext}"),
-            format!("{stem}.spec.{ext}"),
-            format!("{stem}_test.{ext}"),
-            format!("{parent}test_{name}.{ext}"),
-            format!("tests/test_{name}.{ext}"),
-            format!("tests/{name}.{ext}"),
-        ]
-        .into_iter()
-        .find_map(|name| {
-            let mut text = String::new();
-            let file = fs::File::open(dir.path().join(&name)).ok()?;
-            file.take(SOURCE_BYTES_MAX as u64)
-                .read_to_string(&mut text)
-                .ok()?;
-            Some((Some(name), Some(text)))
-        })
-        .unwrap_or((None, None));
+        let (neighbor_path, neighbor) = neighbor_candidates(&plan.target)
+            .into_iter()
+            .find_map(|name| {
+                let mut text = String::new();
+                let file = fs::File::open(dir.path().join(&name)).ok()?;
+                file.take(SOURCE_BYTES_MAX as u64)
+                    .read_to_string(&mut text)
+                    .ok()?;
+                Some((Some(name), Some(text)))
+            })
+            .unwrap_or((None, None));
+        let mut repo_docs = Vec::new();
+        let mut docs_used = 0usize;
+        for doc_name in ["AGENTS.md", "TIGER_STYLE.md", "CLAUDE.md"] {
+            if docs_used >= REPO_DOCS_BYTES_MAX || !plan.context.iter().any(|p| p == doc_name) {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(dir.path().join(doc_name)) else {
+                continue;
+            };
+            if raw.contains('\0') || raw.trim().is_empty() {
+                continue;
+            }
+            let budget = REPO_DOCS_BYTES_MAX - docs_used;
+            let mut take = raw.len().min(budget);
+            while take > 0 && !raw.is_char_boundary(take) {
+                take -= 1;
+            }
+            if take > 0 {
+                docs_used += take;
+                repo_docs.push((doc_name.to_owned(), raw[..take].to_owned()));
+            }
+        }
         let package = plan.recipe.package.as_ref().and_then(|path| {
             let mut input = String::new();
             fs::File::open(dir.path().join(path))
@@ -1161,6 +1460,7 @@ impl Repo {
             source,
             neighbor,
             neighbor_path,
+            repo_docs,
             probe_path,
         })
     }

@@ -59,8 +59,12 @@ impl Model for Script {
                 json!({"choices":[{"finish_reason":"stop","message":{"content":json!({"runtime":self.case.runtime}).to_string()}}]}),
             );
         }
+        let expected_max = match self.calls {
+            1 | 2 | 4 | 5 => 12_288,
+            _ => 24_576,
+        };
         ensure!(
-            request["reasoning_effort"] == "high" && request["max_tokens"] == 32768,
+            request["reasoning_effort"] == "high" && request["max_tokens"] == expected_max,
             "missing stage reasoning_effort or max_tokens"
         );
         let sys = request["messages"][0]["content"]
@@ -409,6 +413,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         bandit_and_rollover_replay().context("bandit and rollover fixture")?;
         mend_turns_and_patch_error_replay().context("mend turns and patch error fixture")?;
         episodic_handoff_and_diff_replay().context("episodic handoff and diff fixture")?;
+        pipelining_and_recovery_replay().context("pipelining and recovery fixture")?;
     }
     if runtime != Runtime::Custom {
         retain_regression_replay(runtime).context("retain regression fixture")?;
@@ -3079,6 +3084,156 @@ fn episodic_handoff_and_diff_replay() -> Result<()> {
         team.model.saw_covered_note,
         team.model.saw_judge_reasons,
         team.model.saw_change_diff
+    );
+    Ok(())
+}
+
+fn pipelining_and_recovery_replay() -> Result<()> {
+    let dir = tempdir()?;
+    let run_git = |args: &[&str]| -> Result<()> {
+        process::run(
+            Command::new("git").args(args).current_dir(dir.path()),
+            vec![],
+            4096,
+            30,
+        )?;
+        Ok(())
+    };
+    run_git(&["init", "-q", "-b", "main"])?;
+    run_git(&["config", "user.name", "Sim"])?;
+    run_git(&["config", "user.email", "sim@example.test"])?;
+    let repo = Repo::open(dir.path())?;
+    fs::write(
+        dir.path().join("package.json"),
+        "{\"name\":\"pipe\",\"scripts\":{\"test\":\"bun test\"}}\n",
+    )?;
+    fs::write(dir.path().join("AGENTS.md"), "Keep functions short.\n")?;
+    fs::write(
+        dir.path().join("helper.ts"),
+        "export const limit = (n: number, max: number) => (n > max ? max : n)\n",
+    )?;
+    fs::write(
+        dir.path().join("view.tsx"),
+        "import { limit } from './helper'\nexport const render = (n: number, max: number) => {\n    return limit(n, max + 1)\n}\n",
+    )?;
+    fs::write(
+        dir.path().join("view.test.ts"),
+        "import { test, expect } from 'bun:test'\nimport { render } from './view'\ntest('ok', () => expect(render(2, 5)).toBe(2))\n",
+    )?;
+    repo.git(&["add", "."])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "init"])?;
+    fs::create_dir_all(&repo.state_dir)?;
+    fs::write(
+        repo.state_dir.join("policy.json"),
+        serde_json::to_vec(&json!({"max_files": 4}))?,
+    )?;
+    let inv = repo.discover(Some(Runtime::Bun))?;
+    let plan = repo.plan_for_target(inv, Runtime::Bun, "view.tsx", None, None)?;
+    ensure!(
+        plan.companions.iter().any(|c| c.path == "helper.ts"),
+        "plan_for_target missed static local import companion: {:?}",
+        plan.companions
+    );
+    let snap = repo.snapshot(&plan)?;
+    ensure!(
+        snap.neighbor_path.as_deref() == Some("view.test.ts")
+            && snap.repo_docs.iter().any(|(p, _)| p == "AGENTS.md"),
+        "tsx->ts neighbor or repo_docs missing: {:?} / {:?}",
+        snap.neighbor_path,
+        snap.repo_docs
+    );
+    let indent_edit = symbiote_core::Edit {
+        before: "return limit(n, max + 1)".into(),
+        after: "    return limit(n, max)".into(),
+        companions: vec![],
+        additional: vec![],
+        files: vec![],
+    };
+    let patched = snap
+        .try_patched(&plan, &indent_edit)
+        .map_err(|e| anyhow::anyhow!("whitespace fallback failed: {e}"))?;
+    ensure!(
+        patched[0].contents.contains("    return limit(n, max)"),
+        "whitespace fallback content wrong: {}",
+        patched[0].contents
+    );
+    struct RecoveryModel {
+        saw_low_recovery: bool,
+        saw_repo_docs: bool,
+        judge_calls: usize,
+    }
+    impl Model for RecoveryModel {
+        fn complete(&mut self, q: Value) -> Result<Value> {
+            let prefix = q["messages"][1]["content"].as_str().unwrap_or("");
+            if prefix.contains("repo_docs") && prefix.contains("AGENTS.md") {
+                self.saw_repo_docs = true;
+            }
+            let stage = q["messages"][2]["content"].as_str().unwrap_or("");
+            let usage = json!({"input_tokens":10,"output_tokens":5});
+            if stage.contains("SKEPTICAL REFUTATION") {
+                self.judge_calls += 1;
+                if self.judge_calls == 1 || self.judge_calls == 2 {
+                    return Ok(json!({
+                        "usage": usage,
+                        "choices": [{"finish_reason": "stop", "message": {"content": "{\"read\":9999}"}}]
+                    }));
+                }
+                if self.judge_calls == 3 {
+                    return Ok(json!({
+                        "usage": usage,
+                        "choices": [{"finish_reason": "stop", "message": {"content": "Based on view.tsx line 3, max + 1 exceeds the cap so this is supported."}}]
+                    }));
+                }
+                if self.judge_calls == 4 {
+                    if q["reasoning_effort"] == "low"
+                        && q["max_tokens"].as_u64().unwrap_or(99999) <= 8192
+                    {
+                        self.saw_low_recovery = true;
+                    }
+                    return Ok(json!({
+                        "usage": usage,
+                        "choices": [{"finish_reason": "stop", "message": {"content": "{\"approve\":true,\"reason\":\"supported\",\"summary\":\"line 3\"}"}}]
+                    }));
+                }
+                return Ok(json!({
+                    "usage": usage,
+                    "choices": [{"finish_reason": "stop", "message": {"content": "{\"approve\":true,\"reason\":\"supported\",\"summary\":\"confirmed\"}"}}]
+                }));
+            }
+            bail!("unexpected stage")
+        }
+    }
+    let model = RecoveryModel {
+        saw_low_recovery: false,
+        saw_repo_docs: false,
+        judge_calls: 0,
+    };
+    let mut meter = symbiote_engine::Meter::default();
+    let proof = symbiote_core::Proof {
+        claim: symbiote_core::Claim {
+            title: "off by one".into(),
+            probe: "import { test, expect } from 'bun:test'\nimport { render } from './view'\ntest('b', () => expect(render(6, 5)).toBe(5))\n".into(),
+            existing: None,
+            kind: None,
+            severity: None,
+            claim: None,
+            evidence: None,
+        },
+        failure: "b: expect(received).toBe(expected) | Expected: 5 | Received: 6".into(),
+        judge_reasons: vec![],
+    };
+    let mut team = Team {
+        model,
+        sandbox: script(sample(Runtime::Bun))?.sandbox,
+    };
+    let reply = team.execute(&symbiote_core::Step::Judge(proof), &plan, &snap, &mut meter)?;
+    ensure!(
+        reply == symbiote_core::Reply::Judge(true)
+            && team.model.saw_low_recovery
+            && team.model.saw_repo_docs,
+        "recovery/rollover check failed: reply={reply:?} low={} docs={}",
+        team.model.saw_low_recovery,
+        team.model.saw_repo_docs
     );
     Ok(())
 }

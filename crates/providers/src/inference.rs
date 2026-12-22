@@ -35,8 +35,12 @@ const SEARCH_SKIP_MAX: usize = 1000;
 const SEARCH_HITS_MAX: usize = 24;
 const SEARCH_LINE_CHARS_MAX: usize = 160;
 const SEARCH_FILES_MAX: usize = 2048;
-const MAX_TOKENS_STAGE: u32 = 32_768;
+const MAX_TOKENS_HUNT_REPAIR: u32 = 24_576;
+const MAX_TOKENS_MEND: u32 = 16_384;
+const MAX_TOKENS_PANEL: u32 = 12_288;
 const MAX_TOKENS_DISCOVER: u32 = 1024;
+const REASONING_BYTES_MAX: usize = 256 * 1024;
+const DRAFT_PROJECTION_CHARS_MAX: usize = 4096;
 use symbiote_engine::PROBE_BYTES_MAX;
 const TIMEOUT_SECS: u64 = 20 * 60;
 const STREAM_IDLE_SECS: u64 = 180;
@@ -87,6 +91,7 @@ pub fn parse_sse(mut reader: impl BufRead, stop: fn() -> bool) -> Result<Value> 
     let mut usage_val = Value::Null;
     let mut saw_done = false;
     let mut total_bytes = 0usize;
+    let mut reasoning_bytes = 0usize;
     let mut line = String::new();
     loop {
         if stop() {
@@ -129,6 +134,16 @@ pub fn parse_sse(mut reader: impl BufRead, stop: fn() -> bool) -> Result<Value> 
                     "oversized Boundless content"
                 );
                 content.push_str(delta);
+            }
+            if let Some(reasoning) = choice["delta"]["reasoning_content"]
+                .as_str()
+                .or_else(|| choice["delta"]["reasoning"].as_str())
+            {
+                reasoning_bytes = reasoning_bytes.saturating_add(reasoning.len());
+                if content.is_empty() && reasoning_bytes > REASONING_BYTES_MAX {
+                    finish_reason = Some("length".into());
+                    break;
+                }
             }
             if let Some(reason) = choice["finish_reason"].as_str()
                 && !reason.is_empty()
@@ -869,6 +884,7 @@ fn exchange(
     low_first_turn: bool,
     follow_up: bool,
     max_turns: usize,
+    max_tokens: u32,
     plan: &Plan,
     snapshot: &Snapshot,
     meter: &mut Meter,
@@ -895,12 +911,12 @@ fn exchange(
             warned = true;
             messages.push(json!({"role":"user","content":"You are nearly out of turns. Stop broad exploration and prepare your final required JSON answer."}));
         }
-        let low = low_first_turn && turn == 0;
+        let low = (low_first_turn && turn == 0) || repaired || forced;
         let req = json!({
             "model": id,
             "stream": false,
             "reasoning_effort": reasoning_effort(id, low),
-            "max_tokens": MAX_TOKENS_STAGE,
+            "max_tokens": if repaired || forced { max_tokens.min(8192) } else { max_tokens },
             "messages": messages,
         });
         let answer = if follow_up || turn > 0 {
@@ -963,7 +979,17 @@ fn exchange(
             Ok(v) => v,
             Err(_) if !repaired && reason.as_deref() == Some("stop") => {
                 repaired = true;
-                messages.push(json!({"role":"user","content":"The output did not parse. Return the complete required JSON object alone."}));
+                let draft: String = text
+                    .trim()
+                    .chars()
+                    .take(DRAFT_PROJECTION_CHARS_MAX)
+                    .collect();
+                if !draft.is_empty() {
+                    messages.push(json!({"role":"assistant","content":draft}));
+                    messages.push(json!({"role":"user","content":"Extract your conclusion from the draft above into ONLY the single required raw double-quoted JSON object with no prose or Markdown."}));
+                } else {
+                    messages.push(json!({"role":"user","content":"The output did not parse. Return the complete required JSON object alone."}));
+                }
                 continue;
             }
             Err(e) => return Err(e),
@@ -1014,7 +1040,7 @@ pub fn ask_with_triage(
             .correction
             .as_ref()
             .is_some_and(|c| c.get("prior").and_then(|p| p.get("repair_probe")).is_some());
-    let (id, system, evidence, max_turns) = match step {
+    let (id, system, evidence, max_turns, max_tokens) = match step {
         Step::Hunt => (
             plan.hunter_model.as_deref().unwrap_or(HUNTER),
             if is_mend {
@@ -1031,12 +1057,18 @@ pub fn ask_with_triage(
             } else {
                 HUNT_TURNS_MAX
             },
+            if is_mend {
+                MAX_TOKENS_MEND
+            } else {
+                MAX_TOKENS_HUNT_REPAIR
+            },
         ),
         Step::Judge(proof) => (
             "",
             include_str!("../prompts/judge.txt"),
             json!(proof),
             JUDGE_TURNS_MAX,
+            MAX_TOKENS_PANEL,
         ),
         Step::Repair(proof) => {
             let is_retry = meter.correction.as_ref().is_some_and(|c| {
@@ -1066,6 +1098,7 @@ pub fn ask_with_triage(
                 include_str!("../prompts/repair.txt"),
                 json!(proof),
                 REPAIR_TURNS_MAX,
+                MAX_TOKENS_HUNT_REPAIR,
             )
         }
         Step::Review(candidate) => (
@@ -1073,6 +1106,7 @@ pub fn ask_with_triage(
             include_str!("../prompts/review.txt"),
             json!(candidate),
             REVIEW_TURNS_MAX,
+            MAX_TOKENS_PANEL,
         ),
         _ => bail!("invalid inference stage"),
     };
@@ -1178,6 +1212,16 @@ pub fn ask_with_triage(
     {
         obj.insert("area_focus".into(), json!(focus));
     }
+    if !snapshot.repo_docs.is_empty()
+        && let Some(obj) = prefix_val.as_object_mut()
+    {
+        let docs: Vec<Value> = snapshot
+            .repo_docs
+            .iter()
+            .map(|(path, text)| json!({"path": path, "excerpt": text}))
+            .collect();
+        obj.insert("repo_docs".into(), json!(docs));
+    }
     let prefix = prefix_val.to_string();
     let mut stage = json!({
         "instructions": stage_instructions,
@@ -1239,21 +1283,11 @@ pub fn ask_with_triage(
                 );
             }
             let vote = match exchange(
-                model, voter, &prefix, &payload, false, true, max_turns, plan, snapshot, meter,
+                model, voter, &prefix, &payload, false, true, max_turns, max_tokens, plan,
+                snapshot, meter,
             ) {
                 Ok(v) => v,
-                Err(err)
-                    if err.downcast_ref::<BudgetStop>().is_none() && {
-                        let msg = format!("{err:#}");
-                        msg.contains("model_at_capacity")
-                            || msg.contains("expected JSON")
-                            || msg.contains("incomplete inference")
-                            || msg.contains("Boundless HTTP 5")
-                            || msg.contains("transport error")
-                            || msg.contains("Boundless stream")
-                            || msg.contains("context full")
-                    } =>
-                {
+                Err(err) if err.downcast_ref::<BudgetStop>().is_none() => {
                     if let Some(call) = meter.calls.last_mut()
                         && call.reason.is_none()
                     {
@@ -1372,6 +1406,7 @@ pub fn ask_with_triage(
         low_first_turn,
         !matches!(step, Step::Hunt) || is_mend,
         max_turns,
+        max_tokens,
         plan,
         snapshot,
         meter,
@@ -1401,6 +1436,7 @@ pub fn ask_with_triage(
                     false,
                     true,
                     MEND_TURNS_MAX,
+                    MAX_TOKENS_MEND,
                     plan,
                     snapshot,
                     meter,
@@ -1502,6 +1538,7 @@ pub fn check_reachability(
         false,
         true,
         JUDGE_TURNS_MAX,
+        MAX_TOKENS_PANEL,
         plan,
         snapshot,
         meter,

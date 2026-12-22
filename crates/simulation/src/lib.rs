@@ -493,6 +493,8 @@ fn parser_sweep() -> Result<()> {
         "error: non-fatal stderr noise\n",
         "range.symbiote.test.ts:\n",
         "error: expect(received).toBe(expected)\n",
+        "Expected: 9\n",
+        "Received: 12\n",
         "(fail) upper bound [1.00ms]\n",
         "1 test failed:\n",
         "(fail) upper bound [1.00ms]\n",
@@ -504,9 +506,23 @@ fn parser_sweep() -> Result<()> {
     ensure!(
         matches!(
             probe.observe(symbiote_engine::Runtime::Bun),
-            symbiote_core::Observation::Assertion(ref s) if s.contains("upper bound")
+            symbiote_core::Observation::Assertion(ref s)
+                if s.contains("upper bound") && s.contains("Expected: 9") && s.contains("Received: 12")
         ),
-        "bun summary/stderr parser rejected valid failure"
+        "bun summary/stderr parser missed concrete expected/received"
+    );
+    let big_reason = "r".repeat(16_384);
+    let mut sse = String::new();
+    for _ in 0..17 {
+        sse.push_str(&format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"{big_reason}\"}}}}]}}\n\n"
+        ));
+    }
+    let parsed_sse = symbiote_providers::parse_sse(sse.as_bytes(), || false)
+        .context("runaway reasoning SSE guard failed")?;
+    ensure!(
+        parsed_sse["choices"][0]["finish_reason"] == "length",
+        "runaway reasoning did not finish as length: {parsed_sse}"
     );
     Ok(())
 }

@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::os::unix::net::UnixDatagram;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use symbiote_core::Outcome;
 use symbiote_engine::{Controller, Options, Repo, atomic, now_ms, storage_home};
 use symbiote_providers::github::Github;
@@ -13,6 +13,7 @@ use symbiote_providers::{Boat, Boundless, Team, budget, github::Access};
 const RETRY_MAX_SECS: u64 = 600;
 const DELIVERY_WAIT_SECS: u64 = 60;
 const REMOTE_WAKE_SECS: u64 = 300;
+const READY_QUEUE_MAX: usize = 4;
 
 fn stopped() -> bool {
     STOP.load(Ordering::Relaxed)
@@ -75,13 +76,21 @@ fn mark(repo: &Repo, event: &str, delay: u64, json: bool) -> Result<()> {
 struct Login {
     waiting: Option<JoinHandle<(Access, Result<Github>)>>,
     session: Option<Access>,
+    client: Option<Github>,
     paused: bool,
 }
 
 impl Login {
+    fn invalidate(&mut self) {
+        self.client = None;
+    }
+
     fn open(&mut self, repo: &Repo, once: bool) -> Result<Option<Github>> {
         if self.paused {
             return Ok(None);
+        }
+        if let Some(client) = &self.client {
+            return Ok(Some(client.clone()));
         }
         let task = if let Some(task) = self.waiting.take() {
             task
@@ -98,6 +107,14 @@ impl Login {
             })
         };
         if !once && !task.is_finished() {
+            for _ in 0..5 {
+                std::thread::sleep(Duration::from_millis(50));
+                if task.is_finished() {
+                    break;
+                }
+            }
+        }
+        if !once && !task.is_finished() {
             self.waiting = Some(task);
             return Ok(None);
         }
@@ -106,6 +123,9 @@ impl Login {
             .map_err(|_| anyhow::anyhow!("GitHub login stopped"))?;
         self.session = Some(session);
         self.paused = result.is_err();
+        if let Ok(ref gh) = result {
+            self.client = Some(gh.clone());
+        }
         result.map(Some)
     }
 }
@@ -146,10 +166,12 @@ fn sync_remote_head(repo: &Repo, args: &Attach, access: &mut Login, etag: &mut O
     let Ok(Some(client)) = access.open(repo, args.once) else {
         return;
     };
-    if let Ok(Some(head)) = client.branch_changed(&policy, etag)
-        && repo.base().ok().is_some_and(|b| b.head != head)
-    {
-        let _ = repo.refresh();
+    match client.branch_changed(&policy, etag) {
+        Ok(Some(head)) if repo.base().ok().is_some_and(|b| b.head != head) => {
+            let _ = repo.refresh();
+        }
+        Err(_) => access.invalidate(),
+        _ => {}
     }
 }
 
@@ -160,57 +182,97 @@ fn batch(
     access: &mut Login,
     etag: &mut Option<String>,
     failed_baseline_head: &mut Option<String>,
+    last_delivery_check: &mut Option<(u64, Instant)>,
 ) -> Result<(&'static str, u64)> {
     let state = repo.state()?;
-    if state.suspended.is_none()
-        && let Some(delivery) = &state.delivery
-    {
-        let client = access.open(repo, args.once);
-        let attempt = client.and_then(|client| {
-            if let Some(client) = client {
-                mark(repo, "delivery", 0, json)?;
-                let mut rebaser = RebaseTeam;
-                repo.accept_with(delivery.id, || Ok(client), Some(&mut rebaser))
-            } else {
-                Ok(json!({"event": if access.paused {"github_attention"} else {"github_login_pending"},"id":delivery.id}))
-            }
-        });
-        let notice = match &attempt {
-            Ok(v) => v["event"].as_str().unwrap_or("delivery"),
-            Err(_) if access.paused => "github_attention",
-            Err(_) => "review_attention",
-        };
-        atomic(
-            &repo.state_dir,
-            "review-state.json",
-            &serde_json::to_vec(&json!({"event":notice,"id":delivery.id,"since_ms":now_ms()?}))?,
-        )?;
-        match attempt {
-            Ok(answer) => report(answer, json),
-            Err(error) => {
-                let reason = if format!("{error:#}").contains("GitHub") {
-                    "github_attention"
+    if state.suspended.is_some() {
+        return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
+    }
+    let mut delivery_active = state.delivery.is_some();
+    if let Some(delivery) = &state.delivery {
+        let due = args.once
+            || last_delivery_check.is_none_or(|(id, at)| {
+                id != delivery.id || at.elapsed() >= Duration::from_secs(DELIVERY_WAIT_SECS)
+            });
+        if due {
+            let client = access.open(repo, args.once);
+            let mut had_error = false;
+            let mut auth_pending = false;
+            let attempt = client.and_then(|client| {
+                if let Some(client) = client {
+                    mark(repo, "delivery", 0, json)?;
+                    let mut rebaser = RebaseTeam;
+                    repo.accept_with(delivery.id, || Ok(client), Some(&mut rebaser))
                 } else {
-                    "review_attention"
-                };
-                mark(repo, reason, 0, json)?;
-                if args.once {
-                    return Err(error);
+                    auth_pending = true;
+                    Ok(json!({"event": if access.paused {"github_attention"} else {"github_login_pending"},"id":delivery.id}))
+                }
+            });
+            let notice = match &attempt {
+                Ok(v) => v["event"].as_str().unwrap_or("delivery"),
+                Err(_) if access.paused => "github_attention",
+                Err(_) => "review_attention",
+            };
+            atomic(
+                &repo.state_dir,
+                "review-state.json",
+                &serde_json::to_vec(
+                    &json!({"event":notice,"id":delivery.id,"since_ms":now_ms()?}),
+                )?,
+            )?;
+            match attempt {
+                Ok(answer) => {
+                    if !auth_pending {
+                        *last_delivery_check = Some((delivery.id, Instant::now()));
+                    }
+                    report(answer, json);
+                }
+                Err(error) => {
+                    had_error = true;
+                    access.invalidate();
+                    let reason = if format!("{error:#}").contains("GitHub") {
+                        "github_attention"
+                    } else {
+                        "review_attention"
+                    };
+                    mark(repo, reason, 0, json)?;
+                    if args.once {
+                        return Err(error);
+                    }
                 }
             }
+            if args.once || stopped() {
+                return Ok(("delivery", 0));
+            }
+            if had_error || auth_pending || access.paused {
+                return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
+            }
         }
-        if args.once || stopped() {
-            return Ok(("delivery", 0));
+        let after = repo.state()?;
+        if after.suspended.is_some() {
+            return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
         }
-        if repo.state()?.delivery.is_some() {
+        delivery_active = after.delivery.is_some();
+        if delivery_active && after.queue.len() >= READY_QUEUE_MAX {
             return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
         }
+    } else {
+        *last_delivery_check = None;
     }
-    sync_remote_head(repo, args, access, etag);
+    if !delivery_active {
+        sync_remote_head(repo, args, access, etag);
+    }
+    let cap_wait = |secs: u64| {
+        if delivery_active {
+            secs.min(DELIVERY_WAIT_SECS)
+        } else {
+            secs
+        }
+    };
     let current_head = repo.base().ok().map(|b| b.head);
     if let Some(bad) = failed_baseline_head.as_deref() {
         if current_head.as_deref() == Some(bad) {
-            return Ok(("baseline_failed", REMOTE_WAKE_SECS));
+            return Ok(("baseline_failed", cap_wait(REMOTE_WAKE_SECS)));
         }
         *failed_baseline_head = None;
     }
@@ -218,7 +280,7 @@ fn batch(
     if state.budget.day == day()? && state.budget.rounds >= args.rounds_per_day {
         return Ok((
             "daily_limit",
-            DAY_SECS - SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() % DAY_SECS,
+            cap_wait(DAY_SECS - SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() % DAY_SECS),
         ));
     }
     let pace = budget::Pace::acquire()?;
@@ -233,10 +295,7 @@ fn batch(
         }
     }
     if pace.wait_ms > 0 {
-        let mut wait = pace.wait_ms.div_ceil(1000);
-        if repo.state()?.delivery.is_some() {
-            wait = wait.min(DELIVERY_WAIT_SECS);
-        }
+        let wait = cap_wait(pace.wait_ms.div_ceil(1000));
         return Ok(("provider_budget", wait));
     }
     let ready = repo.work_base()?;
@@ -288,15 +347,16 @@ fn batch(
         .collect::<Vec<_>>();
     if results.contains(&Outcome::BaselineFailed) {
         *failed_baseline_head = current_head;
-        return Ok(("baseline_failed", REMOTE_WAKE_SECS));
+        return Ok(("baseline_failed", cap_wait(REMOTE_WAKE_SECS)));
     }
     if results.contains(&Outcome::Ready) {
+        *last_delivery_check = None;
         return Ok(("ready", 0));
     }
     if results.is_empty() || results.iter().all(|o| *o == Outcome::Interrupted) {
         return Ok(("interrupted", 1));
     }
-    Ok(("complete", args.interval))
+    Ok(("complete", cap_wait(args.interval)))
 }
 
 pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
@@ -321,6 +381,7 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
     let mut access = Login::default();
     let mut branch_etag: Option<String> = None;
     let mut failed_baseline_head: Option<String> = None;
+    let mut last_delivery_check: Option<(u64, Instant)> = None;
     let mut backoff = 1;
     let closed = repo.recover_workers()?;
     if !closed.is_empty() {
@@ -335,7 +396,9 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
         while let Ok(n) = signal.recv(&mut bytes) {
             if &bytes[..n] == b"work" {
                 access.paused = false;
+                access.invalidate();
                 failed_baseline_head = None;
+                last_delivery_check = None;
             }
         }
         signal.set_nonblocking(false)?;
@@ -346,6 +409,7 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
             &mut access,
             &mut branch_etag,
             &mut failed_baseline_head,
+            &mut last_delivery_check,
         ) {
             Ok(v) => v,
             Err(error) if args.once => return Err(error),

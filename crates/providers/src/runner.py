@@ -650,8 +650,14 @@ def main():
         if quick:
             fast_cmds = RECIPE["checks"][:1] if len(RECIPE["checks"]) > 1 else []
             checks = ready and probe_passed and (not fast_cmds or group("check", fast_cmds, PROBE_SECS))
-            if checks and config.get("neighbor_path"):
-                checks = run_neighbor(config["neighbor_path"])
+            if checks:
+                neighbors = config.get("neighbor_paths") or (
+                    [config["neighbor_path"]] if config.get("neighbor_path") else []
+                )
+                for npath in neighbors[:6]:
+                    if not run_neighbor(npath):
+                        checks = False
+                        break
         elif run_suite and config["probe"] is not None and not probe_passed:
             checks = False
         else:

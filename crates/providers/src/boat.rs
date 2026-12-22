@@ -217,18 +217,46 @@ pub fn quick_check(
     if let Some((file, claim)) = existing {
         expected.insert(file.clone(), format!("{:x}", Sha256::digest(&claim.probe)));
     }
-    let neighbor_path = if existing.is_some() {
-        None
-    } else {
-        snapshot.neighbor_path.as_deref()
-    };
+    let mut neighbor_paths: Vec<String> = Vec::new();
+    if existing.is_none() {
+        if let Some(np) = snapshot.neighbor_path.as_deref() {
+            neighbor_paths.push(np.to_owned());
+        }
+        for p in &paths {
+            if neighbor_paths.len() >= 6 {
+                break;
+            }
+            let is_test = p.contains(".test.")
+                || p.contains(".spec.")
+                || p.ends_with("_test.go")
+                || p.ends_with("_test.py")
+                || p.ends_with("_test.zig")
+                || p.rsplit('/')
+                    .next()
+                    .is_some_and(|n| n.starts_with("test_") && n.ends_with(".py"));
+            if is_test && !neighbor_paths.contains(p) {
+                neighbor_paths.push(p.clone());
+                continue;
+            }
+            for cand in symbiote_engine::neighbor_candidates(p) {
+                if neighbor_paths.len() >= 6 {
+                    break;
+                }
+                if !neighbor_paths.contains(&cand) && snapshot.path().join(&cand).is_file() {
+                    neighbor_paths.push(cand);
+                    break;
+                }
+            }
+        }
+    }
     let config = json!({
         "expected": expected,
         "existing": existing.map(|(file, claim)| (file, &claim.title)),
         "guards": [],
         "guards_only": false,
         "quick_check": true,
-        "neighbor_path": neighbor_path,
+        "neighbor_path": neighbor_paths.first().cloned(),
+        "neighbor_paths": neighbor_paths,
         "recipe": plan.recipe,
         "suite": false,
         "replays": REPLAYS,
@@ -565,6 +593,44 @@ pub fn check(
                 effective_failed.clear();
                 effective_diag = None;
             } else {
+                let mut failing_files: Vec<String> = Vec::new();
+                for [file, _] in &newly_broken {
+                    if !failing_files.contains(file)
+                        && snapshot.path().join(file).is_file()
+                        && failing_files.len() < 6
+                    {
+                        failing_files.push(file.clone());
+                    }
+                }
+                let targeted_cmds = if !failing_files.is_empty()
+                    && failing_files.len()
+                        == newly_broken
+                            .iter()
+                            .map(|[f, _]| f)
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len()
+                    && matches!(
+                        plan.recipe.runtime,
+                        symbiote_engine::Runtime::Bun
+                            | symbiote_engine::Runtime::Node
+                            | symbiote_engine::Runtime::Python
+                            | symbiote_engine::Runtime::Go
+                            | symbiote_engine::Runtime::Zig
+                    ) {
+                    let refs: Vec<&str> = failing_files.iter().map(String::as_str).collect();
+                    let cmds = hardening_commands(plan, &refs);
+                    if cmds != plan.recipe.checks {
+                        Some(cmds)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let mut recheck_recipe = plan.recipe.clone();
+                if let Some(cmds) = targeted_cmds {
+                    recheck_recipe.checks = cmds;
+                }
                 let (recheck_paths, recheck_originals) =
                     apply_candidate(snapshot, plan, candidate)?;
                 let recheck_expected = hashes(snapshot, &recheck_paths)?;
@@ -573,7 +639,7 @@ pub fn check(
                     "existing": serde_json::Value::Null,
                     "guards": [],
                     "guards_only": false,
-                    "recipe": plan.recipe,
+                    "recipe": recheck_recipe,
                     "suite": true,
                     "replays": 0,
                     "probe": serde_json::Value::Null,

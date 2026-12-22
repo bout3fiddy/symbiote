@@ -569,18 +569,10 @@ impl Repo {
             serde_json::from_value(info["evidence"]["candidate"].clone())
                 .context("missing candidate")?;
         let full_inv = self.discover(Some(runtime))?;
-        let full_plan = self.plan(full_inv, runtime, "", 0)?;
-        if !full_plan.editable.contains_key(&trace.run.target) {
+        let Ok(mut plan) = self.plan_for_target(full_inv, runtime, &trace.run.target, None, None)
+        else {
             return Ok(RebaseOutcome::Stale);
-        }
-        let mut focused_inv = self.discover(Some(runtime))?;
-        focused_inv.guidance.include = vec![trace.run.target.clone()];
-        let mut plan = self.plan(focused_inv, runtime, "", 0)?;
-        plan.editable = full_plan.editable;
-        plan.hardening = full_plan.hardening;
-        plan.mutation_verify = full_plan.mutation_verify;
-        plan.context = full_plan.context;
-        plan.max_files = full_plan.max_files;
+        };
         if candidate.proof.claim.existing.is_some() {
             plan.retain_regression = false;
         }

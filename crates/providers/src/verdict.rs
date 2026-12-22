@@ -84,7 +84,8 @@ impl Probe {
             return None;
         }
         let mut reasons = Vec::new();
-        let mut assertion = None;
+        let mut assertion: Option<String> = None;
+        let mut detail_lines = 0usize;
         let mut in_summary = false;
         for line in self.output.lines() {
             let trimmed = line.trim();
@@ -109,7 +110,24 @@ impl Probe {
                 continue;
             }
             if let Some(reason) = line.strip_prefix("error: expect(") {
-                assertion = Some(reason);
+                assertion = Some(format!(
+                    "expect({})",
+                    reason.chars().take(240).collect::<String>()
+                ));
+                detail_lines = 0;
+            } else if let Some(ref mut current) = assertion
+                && detail_lines < 2
+                && (trimmed.starts_with("Expected:")
+                    || trimmed.starts_with("Received:")
+                    || trimmed.starts_with("expected:")
+                    || trimmed.starts_with("actual:"))
+            {
+                let piece: String = trimmed.chars().take(160).collect();
+                if current.len() + piece.len() + 3 <= 512 {
+                    current.push_str(" | ");
+                    current.push_str(&piece);
+                }
+                detail_lines += 1;
             } else if let Some(name) = line.strip_prefix("(fail) ") {
                 let name = name
                     .rsplit_once(" [")
@@ -118,7 +136,8 @@ impl Probe {
                 if name.is_empty() {
                     return None;
                 }
-                reasons.push(format!("{name}: expect({}", assertion.take()?));
+                reasons.push(format!("{name}: {}", assertion.take()?));
+                detail_lines = 0;
             }
         }
         if reasons.len() != count {
