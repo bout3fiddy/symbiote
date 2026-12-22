@@ -439,7 +439,6 @@ impl Model for Boundless<'_> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Vote {
     approve: bool,
     reason: Option<String>,
@@ -492,11 +491,28 @@ fn content(value: &Value) -> Result<Value> {
         .as_str()
         .context("missing model output")?
         .trim();
-    let text = text
-        .strip_prefix("```json")
-        .and_then(|s| s.strip_suffix("```"))
-        .unwrap_or(text);
-    serde_json::from_str(text).map_err(|_| anyhow::anyhow!("expected JSON from model"))
+    if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+        return Ok(parsed);
+    }
+    if let Some(start) = text.find("```") {
+        let rest = &text[start + 3..];
+        let body = rest
+            .strip_prefix("json")
+            .or_else(|| rest.strip_prefix("JSON"))
+            .unwrap_or(rest);
+        if let Some(end) = body.find("```")
+            && let Ok(parsed) = serde_json::from_str::<Value>(body[..end].trim())
+        {
+            return Ok(parsed);
+        }
+    }
+    if let (Some(start), Some(end)) = (text.find('{'), text.rfind('}'))
+        && start < end
+        && let Ok(parsed) = serde_json::from_str::<Value>(&text[start..=end])
+    {
+        return Ok(parsed);
+    }
+    bail!("expected JSON from model")
 }
 
 fn page(text: &str, offset: usize) -> Result<&str> {
@@ -861,14 +877,27 @@ pub fn ask(
             }
             let vote = match exchange(model, voter, &prefix, &payload, plan, snapshot, meter) {
                 Ok(v) => v,
-                Err(err) if format!("{err:#}").contains("model_at_capacity") => continue,
+                Err(err)
+                    if err.downcast_ref::<BudgetStop>().is_none() && {
+                        let msg = format!("{err:#}");
+                        msg.contains("model_at_capacity")
+                            || msg.contains("expected JSON")
+                            || msg.contains("incomplete inference")
+                    } =>
+                {
+                    if let Some(call) = meter.calls.last_mut()
+                        && call.reason.is_none()
+                    {
+                        call.reason = Some("voter_skipped".into());
+                    }
+                    continue;
+                }
                 Err(err) => return Err(err),
             };
-            if meter.model.is_none() {
-                meter.model = Some(voter.into());
-            }
-            participated += 1;
             let Ok(v) = serde_json::from_value::<Vote>(vote) else {
+                if let Some(call) = meter.calls.last_mut() {
+                    call.reason = Some("invalid_vote".into());
+                }
                 continue;
             };
             if let Some(reason) = &v.reason {
@@ -892,6 +921,10 @@ pub fn ask(
                     continue;
                 }
             }
+            if meter.model.is_none() {
+                meter.model = Some(voter.into());
+            }
+            participated += 1;
             if matches!(step, Step::Review(_)) && v.approve && meter.rule_id.is_none() {
                 meter.rule_id = v.rule_id.filter(|s| {
                     (3..=49).contains(&s.len())
