@@ -71,6 +71,10 @@ fn trace(fault: Fault, index: usize) -> Result<Outcome> {
         title: "range".into(),
         probe: "limit".into(),
         existing: None,
+        kind: None,
+        severity: None,
+        claim: None,
+        evidence: None,
     };
     let edit = Edit {
         before: "max".into(),
@@ -169,10 +173,10 @@ fn ucb_sweep() -> Result<()> {
         "amazon/ergo",
     ];
     let hg = [
-        "moonshotai/kimi-k3.1-pro",
         "amazon/ergo",
-        "deepseek/deepseek-v4.1-flash-1214",
         "glm-5.3",
+        "moonshotai/kimi-k3.1-pro",
+        "deepseek/deepseek-v4.1-flash-1214",
     ];
     let now = 100 * (UCB_HALF_LIFE_MS as u64);
     let targets = vec![
@@ -191,9 +195,7 @@ fn ucb_sweep() -> Result<()> {
     ];
     let cold = pick_ucb(&targets, &[], &hb, &hg, now).context("missing cold pick")?;
     ensure!(
-        cold.target == "a.ts"
-            && cold.lens == Lens::Guards
-            && cold.model == "moonshotai/kimi-k3.1-pro",
+        cold.target == "a.ts" && cold.lens == Lens::Guards && cold.model == "amazon/ergo",
         "guards 2x cold start failed: {cold:?}"
     );
     let mut weighted = targets.clone();
@@ -206,7 +208,7 @@ fn ucb_sweep() -> Result<()> {
     let inflight = vec![BanditRun {
         target: "a.ts".into(),
         lens: Lens::Guards,
-        model: "moonshotai/kimi-k3.1-pro".into(),
+        model: "amazon/ergo".into(),
         confirmed: false,
         usd: 0.0,
         ended_ms: None,
@@ -230,7 +232,7 @@ fn ucb_sweep() -> Result<()> {
         BanditRun {
             target: "a.ts".into(),
             lens: Lens::Guards,
-            model: "moonshotai/kimi-k3.1-pro".into(),
+            model: "amazon/ergo".into(),
             confirmed: false,
             usd: 1.0,
             ended_ms: Some(now - 1000),
@@ -248,7 +250,7 @@ fn ucb_sweep() -> Result<()> {
         BanditRun {
             target: "b.ts".into(),
             lens: Lens::Guards,
-            model: "moonshotai/kimi-k3.1-pro".into(),
+            model: "amazon/ergo".into(),
             confirmed: false,
             usd: 1.0,
             ended_ms: Some(now - 1000),
@@ -264,7 +266,7 @@ fn ucb_sweep() -> Result<()> {
         BanditRun {
             target: "a.ts".into(),
             lens: Lens::Guards,
-            model: "moonshotai/kimi-k3.1-pro".into(),
+            model: "amazon/ergo".into(),
             confirmed: false,
             usd: 2.0,
             ended_ms: Some(now - 5 * (UCB_HALF_LIFE_MS as u64)),
@@ -273,7 +275,7 @@ fn ucb_sweep() -> Result<()> {
         BanditRun {
             target: "b.ts".into(),
             lens: Lens::Guards,
-            model: "moonshotai/kimi-k3.1-pro".into(),
+            model: "amazon/ergo".into(),
             confirmed: false,
             usd: 2.0,
             ended_ms: Some(now - 1000),
@@ -307,7 +309,7 @@ fn ucb_sweep() -> Result<()> {
         BanditRun {
             target: "a.ts".into(),
             lens: Lens::Guards,
-            model: "moonshotai/kimi-k3.1-pro".into(),
+            model: "amazon/ergo".into(),
             confirmed: false,
             usd: 2.0,
             ended_ms: Some(now - 1000),
@@ -325,7 +327,7 @@ fn ucb_sweep() -> Result<()> {
         BanditRun {
             target: "b.ts".into(),
             lens: Lens::Guards,
-            model: "amazon/ergo".into(),
+            model: "moonshotai/kimi-k3.1-pro".into(),
             confirmed: true,
             usd: 0.05,
             ended_ms: Some(now - 1000),
@@ -335,7 +337,7 @@ fn ucb_sweep() -> Result<()> {
     let mpick =
         pick_ucb(&targets[..1], &model_runs, &hb, &hg, now).context("missing model pick")?;
     ensure!(
-        mpick.lens == Lens::Guards && mpick.model == "amazon/ergo",
+        mpick.lens == Lens::Guards && mpick.model == "moonshotai/kimi-k3.1-pro",
         "adaptive hunter model selection failed: {mpick:?}"
     );
     Ok(())

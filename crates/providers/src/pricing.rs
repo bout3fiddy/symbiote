@@ -13,7 +13,7 @@ pub const TIE: &str = "qwen/qwen4-35b-a3b";
 pub const ALTERNATE: &str = "mimo-v2.6-flash";
 
 pub const HUNTERS_BREAK: &[&str] = &[HUNTER, FIXER, SECOND, ERGO];
-pub const HUNTERS_GUARDS: &[&str] = &[SECOND, ERGO, HUNTER, FIXER];
+pub const HUNTERS_GUARDS: &[&str] = &[ERGO, FIXER, SECOND, HUNTER];
 
 const PANEL: &[&str] = &[ERGO, FIXER, SECOND, HUNTER, INKLING, TIE, ALTERNATE];
 
@@ -65,6 +65,26 @@ pub fn panel(excluded_models: &[String]) -> Vec<&'static str> {
 
 pub fn reasoning_effort(_model: &str, low: bool) -> &'static str {
     if low { "low" } else { "high" }
+}
+
+pub fn discipline(model: &str) -> &'static str {
+    match family(model) {
+        Some("deepseek") => {
+            "Work zero-shot without scripted chain-of-thought prose. Do not re-read unchanged spans; drop a lead after 2 checks without narrowing evidence."
+        }
+        Some("ergo") => {
+            "Emit exactly one raw JSON object per turn (a single read, search, or final answer) with zero prose, Markdown, or shell commands. Keep rationale terse and citation-dense; spend turns verifying callers and guards."
+        }
+        Some("glm") => {
+            "Follow leading constraints strictly. Verify every symbol and caller directly before answering, and strip unrelated changes or debug residue from any patch."
+        }
+        Some("kimi") => {
+            "Verify interprocedural callers, invariants, and sibling call sites directly before deciding. Keep verdicts and diffs minimal, citation-backed, and free of residue."
+        }
+        _ => {
+            "Verify every cited file and symbol directly. Do not repeat identical reads or searches; return raw double-quoted JSON only."
+        }
+    }
 }
 
 fn valid_effort(model: &str, effort: &str) -> bool {

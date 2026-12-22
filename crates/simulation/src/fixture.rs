@@ -32,6 +32,7 @@ fn merge_payload(q: &Value) -> Result<Value> {
 struct Script {
     case: Sample,
     calls: usize,
+    hunted: bool,
     first: String,
     prefix_system: String,
     prefix_user: String,
@@ -41,6 +42,7 @@ impl Model for Script {
     fn complete(&mut self, request: Value) -> Result<Value> {
         let model = request["model"].as_str().context("missing model")?;
         if self.calls == 0 {
+            self.hunted = true;
             self.first = model.into();
         }
         let payload = merge_payload(&request)?;
@@ -80,18 +82,44 @@ impl Model for Script {
             payload["runtime"] == json!(self.case.runtime) && payload["path"] == self.case.path,
             "wrong discovery"
         );
-        match self.calls {
-            0 => ensure!(model == "moonshotai/kimi-k3.1-pro", "wrong hunter"),
-            1 => ensure!(model == "amazon/ergo", "wrong first judge"),
-            2 => ensure!(model == "glm-5.3", "wrong second judge"),
-            3 => ensure!(model == "moonshotai/kimi-k3.1-pro", "wrong fixer"),
-            4 => ensure!(model == "amazon/ergo", "wrong first reviewer"),
-            5 => ensure!(model == "glm-5.3", "wrong second reviewer"),
-            _ => bail!("duplicate call"),
+        if self.hunted {
+            match self.calls {
+                0 => ensure!(model == "amazon/ergo", "wrong hunter"),
+                1 => ensure!(model == "glm-5.3", "wrong first judge"),
+                2 => ensure!(model == "moonshotai/kimi-k3.1-pro", "wrong second judge"),
+                3 => ensure!(model == "moonshotai/kimi-k3.1-pro", "wrong fixer"),
+                4 => ensure!(model == "glm-5.3", "wrong first reviewer"),
+                5 => ensure!(
+                    model == "deepseek/deepseek-v4.1-flash-1214",
+                    "wrong second reviewer"
+                ),
+                _ => bail!("duplicate call"),
+            }
+        } else {
+            match self.calls {
+                1 => ensure!(model == "amazon/ergo", "wrong first judge"),
+                2 => ensure!(model == "glm-5.3", "wrong second judge"),
+                3 => ensure!(
+                    model == "moonshotai/kimi-k3.1-pro" || model == "glm-5.3",
+                    "wrong fixer"
+                ),
+                4 => ensure!(model == "amazon/ergo", "wrong first reviewer"),
+                5 => ensure!(
+                    model == "glm-5.3" || model == "moonshotai/kimi-k3.1-pro",
+                    "wrong second reviewer"
+                ),
+                _ => bail!("duplicate call"),
+            }
         }
         let answer = match self.calls {
             0 => {
-                json!({"finding":{"title":"clampToMaximum returns the larger input","probe":self.case.probe}})
+                ensure!(
+                    payload["model_discipline"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("raw JSON object per turn")),
+                    "missing ergo model discipline overlay"
+                );
+                json!({"finding":{"title":"clampToMaximum returns the larger input","kind":"security","severity":"high","claim":"exceeds upper bound","evidence":"range line 1","probe":self.case.probe},"covered":"checked clamp bounds"})
             }
             1 | 2 | 4 | 5 => json!({"approve":true}),
             3 if payload["companions"][0]["path"] == "limit.py" => json!({
@@ -253,6 +281,7 @@ fn script(case: Sample) -> Result<Team<Script, Disposable>> {
         model: Script {
             case,
             calls: 0,
+            hunted: false,
             first: String::new(),
             prefix_system: String::new(),
             prefix_user: String::new(),
@@ -722,9 +751,10 @@ fn learning_scenario() -> Result<Value> {
         .context("missing model totals")?;
     for (name, totals) in models {
         let (nano, reported) = match name.as_str() {
-            "moonshotai/kimi-k3.1-pro" => (42136.0, true),
-            "amazon/ergo" => (26877.0, false),
+            "amazon/ergo" => (26877.0, true),
+            "moonshotai/kimi-k3.1-pro" => (42136.0, false),
             "glm-5.3" => (14560.0, false),
+            "deepseek/deepseek-v4.1-flash-1214" => (3402.0, false),
             _ => bail!("unexpected model {name}"),
         };
         let calls = totals["metered_calls"].as_u64().context("missing calls")?;
@@ -1099,7 +1129,7 @@ fn revision_replay() -> Result<()> {
                 4 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
                 5 => {
                     ensure!(
-                        q["model"] == "amazon/ergo"
+                        q["model"] == "glm-5.3"
                             && q["messages"][2]["content"]
                                 .as_str()
                                 .is_some_and(|m| !m.contains("\"dispute\"")),
@@ -1109,7 +1139,7 @@ fn revision_replay() -> Result<()> {
                 }
                 6 => {
                     ensure!(
-                        q["model"] == "glm-5.3"
+                        q["model"] == "moonshotai/kimi-k3.1-pro"
                             && q["messages"][2]["content"]
                                 .as_str()
                                 .is_some_and(|m| !m.contains("\"dispute\"")),
@@ -1125,7 +1155,8 @@ fn revision_replay() -> Result<()> {
                             && dispute.contains("line 1 uses Math.max instead of Math.min")
                             && dispute.contains("verify upper bound contract")
                             && !dispute.contains("amazon/ergo")
-                            && !dispute.contains("glm-5.3"),
+                            && !dispute.contains("glm-5.3")
+                            && !dispute.contains("kimi"),
                         "missing anonymized dispute brief: {dispute}"
                     );
                     json!({"approve":true,"reason":"supported"})
@@ -1158,7 +1189,10 @@ fn revision_replay() -> Result<()> {
                     json!({"before":c.before,"after":c.after})
                 }
                 11 => {
-                    ensure!(q["model"] == "amazon/ergo", "wrong first reviewer");
+                    ensure!(
+                        q["model"] == "moonshotai/kimi-k3.1-pro",
+                        "wrong first reviewer"
+                    );
                     json!({"approve":true,"reason":"supported"})
                 }
                 12 => {
@@ -1400,6 +1434,7 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
         model: Script {
             case,
             calls: 0,
+            hunted: false,
             first: String::new(),
             prefix_system: String::new(),
             prefix_user: String::new(),
@@ -2132,7 +2167,7 @@ fn ucb_memory_guards_replay() -> Result<()> {
                 0 => match turn {
                     0 => {
                         ensure!(
-                            model == "moonshotai/kimi-k3.1-pro",
+                            model == "amazon/ergo",
                             "weighted cold start hunter mismatch: {model}"
                         );
                         json!({"finding":{"title":"f1 returns max","probe":probe(1)}})
@@ -2146,7 +2181,10 @@ fn ucb_memory_guards_replay() -> Result<()> {
                         json!({"before":"const f1 = (a: number, b: number) => Math.max(a, b)","after":"const f1 = (a: number, b: number) => Math.min(a, b)"})
                     }
                     6 => {
-                        ensure!(model == "amazon/ergo", "reviewer 1 mismatch: {model}");
+                        ensure!(
+                            model == "moonshotai/kimi-k3.1-pro",
+                            "reviewer 1 mismatch: {model}"
+                        );
                         json!({"approve":true,"reason":"supported","summary":"fixes f1"})
                     }
                     7 => {

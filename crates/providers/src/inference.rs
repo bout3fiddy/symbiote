@@ -1,6 +1,6 @@
 use crate::{
     budget::Pace,
-    pricing::{FIXER, HUNTER, SECOND, allowed, panel, reasoning_effort, usage},
+    pricing::{FIXER, HUNTER, SECOND, allowed, discipline, panel, reasoning_effort, usage},
     triage::Triage,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -22,6 +22,7 @@ const STAGE_TURNS: usize = 60;
 const CONTEXT_BYTES: usize = 512 * 1024;
 const PAGE_BYTES: usize = 32 * 1024;
 const TITLE_BYTES_MAX: usize = 160;
+const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
 const SEARCH_QUERY_BYTES_MAX: usize = 128;
 const SEARCH_HITS_MAX: usize = 24;
@@ -448,6 +449,16 @@ struct Vote {
     summary: Option<String>,
 }
 
+fn clean_text(text: Option<String>, max: usize) -> Option<String> {
+    let trimmed = text?.trim().to_owned();
+    let clean: String = trimmed
+        .chars()
+        .filter(|c| !c.is_control() || matches!(*c, ' ' | '\n'))
+        .take(max)
+        .collect();
+    (!clean.is_empty()).then_some(clean)
+}
+
 fn clean_summary(text: Option<String>) -> Option<String> {
     let trimmed = text?.trim().to_owned();
     let clean: String = trimmed
@@ -458,17 +469,34 @@ fn clean_summary(text: Option<String>) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
+fn dispute_swap(target: &str, first: Option<&str>, second: Option<&str>) -> bool {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for part in [target, first.unwrap_or(""), second.unwrap_or("")] {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+    }
+    hash & 1 == 1
+}
+
 fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
     ensure!(
-        data.as_object()
-            .is_some_and(|o| o.len() == 1 && o.contains_key("finding")),
+        data.as_object().is_some_and(|o| {
+            o.contains_key("finding")
+                && o.keys()
+                    .all(|k| matches!(k.as_str(), "finding" | "covered"))
+        }),
         "invalid finding"
     );
     if data["finding"].is_null() {
         return Ok(None);
     }
-    let claim: Claim = serde_json::from_value(data["finding"].clone())
+    let mut claim: Claim = serde_json::from_value(data["finding"].clone())
         .map_err(|_| anyhow::anyhow!("invalid claim"))?;
+    claim.claim = clean_text(claim.claim.take(), CLAIM_TEXT_CHARS_MAX);
+    claim.evidence = clean_text(claim.evidence.take(), CLAIM_TEXT_CHARS_MAX);
     ensure!(
         claim.existing.is_none()
             && !claim.title.trim().is_empty()
@@ -895,25 +923,38 @@ pub fn ask_with_triage(
                 break;
             }
             let mut payload = stage.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("model_discipline".into(), json!(discipline(voter)));
+            }
             if participated == 2
                 && votes[0] == 1
                 && votes[1] == 1
                 && recorded.len() == 2
                 && let Some(obj) = payload.as_object_mut()
             {
+                let swap = dispute_swap(
+                    &plan.target,
+                    recorded[0].2.as_deref(),
+                    recorded[1].2.as_deref(),
+                );
+                let (first, second) = if swap {
+                    (&recorded[1], &recorded[0])
+                } else {
+                    (&recorded[0], &recorded[1])
+                };
                 obj.insert(
                     "dispute".into(),
                     json!({
                         "instruction": "Two earlier reviewers disagreed. Verify every file and line independently before deciding.",
                         "position_a": {
-                            "approve": recorded[0].0,
-                            "reason": recorded[0].1,
-                            "summary": recorded[0].2,
+                            "approve": first.0,
+                            "reason": first.1,
+                            "summary": first.2,
                         },
                         "position_b": {
-                            "approve": recorded[1].0,
-                            "reason": recorded[1].1,
-                            "summary": recorded[1].2,
+                            "approve": second.0,
+                            "reason": second.1,
+                            "summary": second.2,
                         },
                     }),
                 );
@@ -1020,6 +1061,10 @@ pub fn ask_with_triage(
         meter.model = Some(id.into());
         id.to_owned()
     };
+    let mut stage = stage;
+    if let Some(obj) = stage.as_object_mut() {
+        obj.insert("model_discipline".into(), json!(discipline(&model_id)));
+    }
     let data = exchange(
         model,
         &model_id,

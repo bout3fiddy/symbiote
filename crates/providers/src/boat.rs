@@ -470,6 +470,10 @@ pub fn check(
                         title,
                         probe,
                         existing: Some(path),
+                        kind: None,
+                        severity: None,
+                        claim: None,
+                        evidence: None,
                     }));
                 }
             }

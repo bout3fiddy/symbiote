@@ -232,6 +232,10 @@ impl Controller<'_> {
                     title: title.clone(),
                     probe,
                     existing: Some(path.clone()),
+                    kind: None,
+                    severity: None,
+                    claim: None,
+                    evidence: None,
                 });
                 break;
             }

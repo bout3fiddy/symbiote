@@ -270,6 +270,12 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
                             title: format!("Simulator seed {seed} fails within {steps} steps"),
                             probe,
                             existing: None,
+                            kind: Some(symbiote_core::FindingKind::Bug),
+                            severity: Some(symbiote_core::Severity::High),
+                            claim: Some(format!(
+                                "Deterministic simulation failed on seed {seed} within {steps} steps"
+                            )),
+                            evidence: None,
                         },
                     });
                     repo.save(&state)?;
