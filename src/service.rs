@@ -197,14 +197,12 @@ fn batch(
         if due {
             let client = access.open(repo, args.once);
             let mut had_error = false;
-            let mut auth_pending = false;
             let attempt = client.and_then(|client| {
                 if let Some(client) = client {
                     mark(repo, "delivery", 0, json)?;
                     let mut rebaser = RebaseTeam;
                     repo.accept_with(delivery.id, || Ok(client), Some(&mut rebaser))
                 } else {
-                    auth_pending = true;
                     Ok(json!({"event": if access.paused {"github_attention"} else {"github_login_pending"},"id":delivery.id}))
                 }
             });
@@ -222,9 +220,7 @@ fn batch(
             )?;
             match attempt {
                 Ok(answer) => {
-                    if !auth_pending {
-                        *last_delivery_check = Some((delivery.id, Instant::now()));
-                    }
+                    *last_delivery_check = Some((delivery.id, Instant::now()));
                     report(answer, json);
                 }
                 Err(error) => {
@@ -244,7 +240,7 @@ fn batch(
             if args.once || stopped() {
                 return Ok(("delivery", 0));
             }
-            if had_error || auth_pending || access.paused {
+            if had_error {
                 return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
             }
         }
@@ -259,7 +255,7 @@ fn batch(
     } else {
         *last_delivery_check = None;
     }
-    if !delivery_active {
+    if !delivery_active && !access.paused && access.waiting.is_none() {
         sync_remote_head(repo, args, access, etag);
     }
     let cap_wait = |secs: u64| {

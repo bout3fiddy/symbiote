@@ -2,6 +2,7 @@ pub mod accept;
 pub mod advisory;
 pub mod device;
 mod learning;
+pub mod mutant;
 pub mod pace;
 mod policy;
 pub mod triage;
@@ -71,6 +72,8 @@ pub struct Claim {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Edit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invariant: Option<String>,
     #[serde(default)]
     pub before: String,
     #[serde(default)]

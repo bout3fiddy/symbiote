@@ -30,6 +30,8 @@ pub struct Meter {
     pub covered: Option<String>,
     #[serde(skip)]
     pub judge_summaries: Vec<String>,
+    #[serde(skip)]
+    pub mutant_warning: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub differential_pass: bool,
     pub model: Option<String>,

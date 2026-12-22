@@ -1046,6 +1046,48 @@ impl Repo {
                 hunters_break.first().map(|s| (*s).to_owned()),
             )
         } else {
+            let mut recent_churn = std::collections::BTreeMap::<String, u32>::new();
+            if let Ok(log) = self.git(&[
+                "log",
+                "--no-merges",
+                "-n",
+                "64",
+                "--format=",
+                "--name-only",
+                &base.head,
+            ]) {
+                for line in log.lines() {
+                    let p = line.trim();
+                    if !p.is_empty() {
+                        *recent_churn.entry(p.to_owned()).or_default() += 1;
+                    }
+                }
+            }
+            let mut cochange_buggy = std::collections::BTreeMap::<&str, u32>::new();
+            for group in &history.groups {
+                let buggy = group.iter().any(|p| {
+                    history
+                        .signals
+                        .get(p)
+                        .is_some_and(|s| s.prior_fixes > 0 || s.landed > 0 || s.regressions > 0)
+                });
+                if buggy {
+                    for p in group {
+                        *cochange_buggy.entry(p.as_str()).or_default() += 1;
+                    }
+                }
+            }
+            let sibling_match = |path: &str| -> bool {
+                state.sibling_seeds.iter().any(|seed| {
+                    seed.source_target != path
+                        && (Path::new(path).parent() == Path::new(&seed.source_target).parent()
+                            || guidance.related(path, &seed.source_target)
+                            || history.groups.iter().any(|g| {
+                                g.iter().any(|x| x == path)
+                                    && g.iter().any(|x| x == &seed.source_target)
+                            }))
+                })
+            };
             let mut bandit_runs = history.runs.clone();
             for job in &state.jobs {
                 if !job.ticket.target.is_empty() {
@@ -1070,7 +1112,20 @@ impl Repo {
                 .filter(|f| !active_targets.contains(f.path.as_str()))
                 .map(|f| {
                     let adv = advice_for(&f.path);
+                    let churn_boost =
+                        f64::from(recent_churn.get(&f.path).copied().unwrap_or(0).min(6)) * 0.15;
+                    let cochange_boost = f64::from(
+                        cochange_buggy
+                            .get(f.path.as_str())
+                            .copied()
+                            .unwrap_or(0)
+                            .min(4),
+                    ) * 0.25;
+                    let sibling_boost = if sibling_match(&f.path) { 1.5 } else { 0.0 };
                     let weight = (guidance.area_weight(&f.path)
+                        + churn_boost
+                        + cochange_boost
+                        + sibling_boost
                         + f64::from(adv.signal.prior_fixes.min(8)) * 0.25
                         + f64::from(adv.signal.regressions.min(4)) * 0.5
                         + f64::from(adv.signal.useful.min(4)) * 0.5
@@ -1137,21 +1192,35 @@ impl Repo {
         let same_area = |file: &File| Path::new(&file.path).parent() == Path::new(primary).parent();
 
         let area_peers = guidance.area_peers(primary);
-        let imported: BTreeSet<String> = if guidance.max_files > 1 {
-            let candidates: BTreeSet<&str> = targets.iter().map(|f| f.path.as_str()).collect();
-            self.bytes(
+        let primary_text = self
+            .bytes(
                 &["cat-file", "blob", &format!("{}:{primary}", base.head)],
                 vec![],
                 SOURCE_BYTES_MAX,
             )
             .ok()
-            .and_then(|b| String::from_utf8(b).ok())
-            .map(|text| {
-                local_imports(primary, &text, &candidates)
-                    .into_iter()
-                    .collect()
-            })
-            .unwrap_or_default()
+            .and_then(|b| String::from_utf8(b).ok());
+        if let Some(seed) = state.sibling_seeds.iter().rev().find(|seed| {
+            seed.source_target != *primary
+                && (Path::new(primary).parent() == Path::new(&seed.source_target).parent()
+                    || guidance.related(primary, &seed.source_target)
+                    || related.contains_key(seed.source_target.as_str())
+                    || primary_text.as_deref().is_some_and(|txt| {
+                        seed.symbols.iter().any(|sym| txt.contains(sym.as_str()))
+                    }))
+        }) {
+            advice.sibling_seed = Some(seed.clone());
+        }
+        let imported: BTreeSet<String> = if guidance.max_files > 1 {
+            let candidates: BTreeSet<&str> = targets.iter().map(|f| f.path.as_str()).collect();
+            primary_text
+                .as_deref()
+                .map(|text| {
+                    local_imports(primary, text, &candidates)
+                        .into_iter()
+                        .collect()
+                })
+                .unwrap_or_default()
         } else {
             BTreeSet::new()
         };

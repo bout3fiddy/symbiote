@@ -91,7 +91,7 @@ fn execute_with<M: Model, S: Sandbox, T: Triage>(
                 };
                 edit = upgraded;
             }
-            if let Some(diag) = boat::quick_check(sandbox, plan, snapshot, proof, &edit)? {
+            if let Some(diag) = boat::quick_check(sandbox, plan, snapshot, proof, &edit, meter)? {
                 meter.correction = Some(diag);
                 return inference::ask_with_triage(model, triage, step, plan, snapshot, meter);
             }

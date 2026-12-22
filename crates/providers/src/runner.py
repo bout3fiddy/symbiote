@@ -588,6 +588,21 @@ def seeds(first, count, cmd_template=None, mutant=False):
     return {"failed": failed, "steps": lo}
 
 
+def run_mutant_probe(text):
+    if config.get("existing"):
+        return replay(True)
+    path = Path(RECIPE["probe_path"])
+    if RECIPE["runtime"] == "python":
+        text = text + '\nprint("SYMBIOTE_PASS")\n'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as file:
+        file.write(text)
+    try:
+        return replay(False)
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def run_neighbor(path):
     runtime = RECIPE["runtime"]
     if not path or not Path(path).is_file():
@@ -663,6 +678,23 @@ def main():
         else:
             checks = ready and (not run_suite or group("check", RECIPE["checks"], CHECK_SECS))
         unchanged()
+        mutant_total = 0
+        mutant_kills = 0
+        if quick and checks and probe_passed and config.get("probe") is not None:
+            for item in (config.get("mutants") or [])[:3]:
+                mpath = Path(item["path"])
+                if not mpath.is_file():
+                    continue
+                saved_bytes = mpath.read_bytes()
+                try:
+                    mpath.write_text(item["contents"], encoding="utf-8")
+                    res = run_mutant_probe(config["probe"])
+                    mutant_total += 1
+                    if res["code"] != 0:
+                        mutant_kills += 1
+                finally:
+                    mpath.write_bytes(saved_bytes)
+            unchanged()
         guards = []
         if ready and (guards_only or (run_suite and (checks or SUITE_ONLY_FAIL[0]))):
             for index, text in enumerate(config["guards"]):
@@ -673,6 +705,8 @@ def main():
             {
                 "checks": checks,
                 "suite_only_fail": SUITE_ONLY_FAIL[0],
+                "mutant_total": mutant_total,
+                "mutant_kills": mutant_kills,
                 "probes": probes,
                 "timings": TIMINGS,
                 "guards": guards,

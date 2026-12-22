@@ -64,6 +64,10 @@ struct ResultSet {
     failed_tests: Vec<[String; 2]>,
     #[serde(default)]
     suite_only_fail: bool,
+    #[serde(default)]
+    mutant_total: u32,
+    #[serde(default)]
+    mutant_kills: u32,
     checks: bool,
     probes: Vec<Probe>,
     timings: Vec<symbiote_engine::Check>,
@@ -205,8 +209,21 @@ pub fn quick_check(
     snapshot: &Snapshot,
     proof: &symbiote_core::Proof,
     edit: &symbiote_core::Edit,
+    meter: &mut symbiote_engine::Meter,
 ) -> Result<Option<serde_json::Value>> {
     let changes = snapshot.patched(plan, edit).context("invalid edit")?;
+    let mut quick_mutants: Vec<serde_json::Value> = Vec::new();
+    for patch in &changes {
+        if quick_mutants.len() >= 3 || !plan.editable.contains_key(&patch.path) {
+            continue;
+        }
+        if let Ok(orig) = fs::read_to_string(snapshot.path().join(&patch.path)) {
+            let need = 3 - quick_mutants.len();
+            for mutated in symbiote_core::mutant::added_line_mutants(&orig, &patch.contents, need) {
+                quick_mutants.push(json!({"path": patch.path, "contents": mutated}));
+            }
+        }
+    }
     let (paths, originals) = apply_patches(snapshot, changes)?;
     let existing = proof
         .claim
@@ -257,6 +274,7 @@ pub fn quick_check(
         "quick_check": true,
         "neighbor_path": neighbor_paths.first().cloned(),
         "neighbor_paths": neighbor_paths,
+        "mutants": quick_mutants,
         "recipe": plan.recipe,
         "suite": false,
         "replays": REPLAYS,
@@ -288,6 +306,12 @@ pub fn quick_check(
             .iter()
             .all(|p| *p == symbiote_core::Observation::Pass);
     if passed {
+        if verdict.mutant_total > 0 && verdict.mutant_kills == 0 {
+            meter.mutant_warning = Some(format!(
+                "0 of {} added-line mutations were detected by the probe; verify the patch logic is exercised and not overfitted",
+                verdict.mutant_total
+            ));
+        }
         return Ok(None);
     }
     Ok(Some(json!({

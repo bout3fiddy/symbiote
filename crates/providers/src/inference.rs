@@ -1235,6 +1235,12 @@ pub fn ask_with_triage(
     {
         obj.insert("judge_reasons".into(), json!(proof.judge_reasons));
     }
+    if matches!(step, Step::Review(_))
+        && let Some(warning) = meter.mutant_warning.as_deref()
+        && let Some(obj) = stage.as_object_mut()
+    {
+        obj.insert("mutant_warning".into(), json!(warning));
+    }
     if matches!(step, Step::Judge(_) | Step::Review(_)) {
         let voters = panel(&meter.exclude_models);
         ensure!(voters.len() >= 3, "insufficient independent panel");
@@ -1449,14 +1455,18 @@ pub fn ask_with_triage(
             Ok(Reply::Hunt(found))
         }
         Step::Repair(_) => match serde_json::from_value::<Edit>(data) {
-            Ok(edit) => match snapshot.try_patched(plan, &edit) {
-                Ok(_) => Ok(Reply::Repair(Some(edit))),
-                Err(why) => {
-                    meter.reason = Some("invalid_edit".into());
-                    meter.correction = Some(json!({"patch_error": why}));
-                    Ok(Reply::Repair(None))
+            Ok(mut edit) => {
+                edit.invariant =
+                    clean_summary(edit.invariant.take()).map(|s| s.chars().take(400).collect());
+                match snapshot.try_patched(plan, &edit) {
+                    Ok(_) => Ok(Reply::Repair(Some(edit))),
+                    Err(why) => {
+                        meter.reason = Some("invalid_edit".into());
+                        meter.correction = Some(json!({"patch_error": why}));
+                        Ok(Reply::Repair(None))
+                    }
                 }
-            },
+            }
             Err(_) => {
                 meter.reason = Some("invalid_edit".into());
                 meter.correction = Some(json!({"patch_error": "invalid edit JSON schema"}));

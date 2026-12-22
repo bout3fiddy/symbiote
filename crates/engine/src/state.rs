@@ -14,13 +14,31 @@ pub const SUITE_FIELD_BYTES_MAX: usize = 256;
 pub const PROVEN_MAX: usize = 32;
 pub const PROVEN_ATTEMPTS_MAX: u32 = 3;
 pub const SIM_CLAIMS_MAX: usize = 16;
+pub const SIBLING_SEEDS_MAX: usize = 16;
 pub const REMOVED_CHECKS_MAX: usize = 32;
 const BASELINE_KEY_BYTES_MAX: usize = 128;
 const PROVEN_TITLE_BYTES_MAX: usize = 160;
 const PROVEN_FAILURE_BYTES_MAX: usize = 1200;
+const SIBLING_SUMMARY_BYTES_MAX: usize = 400;
+const SIBLING_SYMBOLS_MAX: usize = 8;
 const MUTANTS_MAX: usize = 128;
 const SIM_LEDGER_BYTES_MAX: usize = 65536;
 const STATE_BYTES_MAX: u64 = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SiblingSeed {
+    pub source_target: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub lens: symbiote_core::Lens,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<String>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -116,6 +134,8 @@ pub struct State {
     pub proven: Vec<ProvenBug>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sim_claims: Vec<SimClaim>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sibling_seeds: Vec<SiblingSeed>,
     #[serde(default)]
     pub suspended: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -471,6 +491,31 @@ impl State {
                 "invalid simulator claim entry"
             );
         }
+        ensure!(
+            self.sibling_seeds.len() <= SIBLING_SEEDS_MAX,
+            "invalid sibling seed queue size"
+        );
+        for seed in &self.sibling_seeds {
+            ensure!(
+                !seed.source_target.is_empty()
+                    && seed.source_target.len() <= 512
+                    && !seed.title.is_empty()
+                    && seed.title.len() <= PROVEN_TITLE_BYTES_MAX
+                    && !seed.title.chars().any(char::is_control)
+                    && seed.rule_id.as_ref().is_none_or(|r| !r.is_empty()
+                        && r.len() <= 64
+                        && !r.chars().any(char::is_control))
+                    && seed
+                        .summary
+                        .as_ref()
+                        .is_none_or(|s| s.len() <= SIBLING_SUMMARY_BYTES_MAX)
+                    && seed.symbols.len() <= SIBLING_SYMBOLS_MAX
+                    && seed.symbols.iter().all(|s| !s.is_empty()
+                        && s.len() <= 48
+                        && !s.chars().any(char::is_control)),
+                "invalid sibling seed entry"
+            );
+        }
         ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
         ensure!(
             self.visited
@@ -546,6 +591,16 @@ impl State {
 
     pub fn clear_sim_claim(&mut self, seed: u64) {
         self.sim_claims.retain(|item| item.seed != seed);
+    }
+
+    pub fn record_sibling_seed(&mut self, seed: SiblingSeed) {
+        self.sibling_seeds.retain(|existing| {
+            !(existing.source_target == seed.source_target && existing.title == seed.title)
+        });
+        self.sibling_seeds.push(seed);
+        while self.sibling_seeds.len() > SIBLING_SEEDS_MAX {
+            self.sibling_seeds.remove(0);
+        }
     }
 
     pub fn idle(&self) -> Result<()> {

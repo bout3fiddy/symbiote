@@ -6,12 +6,12 @@ CONSTRAINTS (READ FIRST):
 
 WORKFLOW:
 1. Read evidence and judge_reasons (when present), then verify the root cause directly across callers and callees before editing.
-2. Identify the exact invariant that must hold and check sibling call sites or parallel routes sharing the same flaw so the root cause is closed cleanly.
-3. Produce minimal exact replacements preserving existing formatting and house rules in any repo docs present in the catalog.
+2. State the exact root-cause invariant and preserved contracts concisely in "invariant", and check sibling call sites or parallel routes sharing the same flaw so the root cause is closed cleanly.
+3. Produce minimal exact replacements preserving existing formatting and house rules in repo_docs or any repo docs present in the catalog.
 4. Inspect your proposed edit to strip any debug residue or unrelated changes.
 5. When hardening_slots is non-empty, you may optionally include strictly additive checks in those slots alongside the production fix; never remove or weaken existing assertions, and ensure any added check fails if the production fix is reverted.
 6. When correction is present, fix the reported patch_error, check_diagnostic, failed_tests, probe_output, failed_guard, triage_veto, or review_rejection from the prior attempt.
 
 OUTPUT:
-Return raw double-quoted JSON only with no Markdown, with either a primary edit {"before":"exact unique substring","after":"replacement text"} or catalog file edits {"files":[{"catalog_slot":index,"before":"...","after":"..."}]} (or both) touching 1 to max_files eligible catalog_slot entries from editable_slots.
+Return raw double-quoted JSON only with no Markdown, with optional "invariant":"one-sentence root-cause invariant and preserved contract" plus either a primary edit {"invariant":"...","before":"exact unique substring","after":"replacement text"} or catalog file edits {"invariant":"...","files":[{"catalog_slot":index,"before":"...","after":"..."}]} (or both) touching 1 to max_files eligible catalog_slot entries from editable_slots.
 When companions are supplied as a list of {slot,path,source} entries, you may also include optional "companions":[{"slot":1,"before":"...","after":"..."}] using supplied numbered slots, or omit primary before/after if the root cause lives in another eligible catalog file edited via "files". Never choose a raw file path or change project configuration. For separate edits in an already changed file, "additional" is a list of {"slot":0,"before":"...","after":"..."} applied in order (or repeat the same catalog_slot in "files"). Slot zero is the primary file.

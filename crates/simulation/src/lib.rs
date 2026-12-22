@@ -77,6 +77,7 @@ fn trace(fault: Fault, index: usize) -> Result<Outcome> {
         evidence: None,
     };
     let edit = Edit {
+        invariant: None,
         before: "max".into(),
         after: "min".into(),
         companions: vec![],
@@ -599,10 +600,36 @@ fn advisory_sweep() -> Result<()> {
     Ok(())
 }
 
+fn mutant_sweep() -> Result<()> {
+    use symbiote_core::mutant::{added_line_mutants, extract_diff_symbols, normalized_text};
+    let orig = "export const clamp = (n: number, max: number) => {\n  if (n > max) return n\n  return n\n}\n";
+    let patched = "export const clamp = (n: number, max: number) => {\n  if (n >= max && max > 0) return max\n  return n\n}\n";
+    let mutants = added_line_mutants(orig, patched, 3);
+    ensure!(
+        !mutants.is_empty() && mutants.iter().all(|m| m != patched && m != orig),
+        "added_line_mutants failed: {mutants:?}"
+    );
+    let syms = extract_diff_symbols(
+        "const ok = check_guest_token(req)\n",
+        "const ok = check_guest_token(req) && verify_board_scope(req)\n",
+        8,
+    );
+    ensure!(
+        syms.iter().any(|s| s == "verify_board_scope"),
+        "extract_diff_symbols missed domain symbol: {syms:?}"
+    );
+    ensure!(
+        normalized_text("  a()\n\n    b()\n") == normalized_text("a()\nb()\n"),
+        "normalized_text failed"
+    );
+    Ok(())
+}
+
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     gateway_sweep()?;
     parser_sweep()?;
     advisory_sweep()?;
+    mutant_sweep()?;
     triage_sweep()?;
     ensure!(
         symbiote_core::model_family("glm-5.3") == "glm"

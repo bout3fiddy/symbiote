@@ -18,7 +18,7 @@ mod state;
 pub use git::{Base, Repo};
 pub use journal::now as now_ms;
 pub use project::{Patch, Plan, RUNNER, Snapshot, neighbor_candidates, probe_isolates_suite};
-pub use state::{Proposal, ProvenBug, Record, SimClaim, State, Ticket, atomic};
+pub use state::{Proposal, ProvenBug, Record, SiblingSeed, SimClaim, State, Ticket, atomic};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -381,6 +381,10 @@ impl Controller<'_> {
         let mut finder: Option<String> = None;
         let mut author: Option<String> = None;
         let mut approved_proof: Option<symbiote_core::Proof> = None;
+        let mut mutant_warning: Option<String> = None;
+        let mut failed_edit_hashes = std::collections::BTreeSet::<String>::new();
+        let mut last_edit_hash: Option<String> = None;
+        let mut last_sibling_seed: Option<state::SiblingSeed> = None;
         let outcome = loop {
             if let Step::Stop(outcome) = step {
                 break outcome;
@@ -412,6 +416,11 @@ impl Controller<'_> {
                 correction: correction.take(),
                 exclude_models,
                 baseline_before,
+                mutant_warning: if matches!(step, Step::Review(_)) {
+                    mutant_warning.clone()
+                } else {
+                    None
+                },
                 ..Default::default()
             };
             let mut result = if parallel {
@@ -461,11 +470,67 @@ impl Controller<'_> {
                 && let Ok(Reply::Repair(Some(edit))) = &result
                 && let Some(patches) = snapshot.patched(&plan, edit)
             {
-                author = meter.model.clone();
-                Some(patches.into_iter().map(|p| p.path).collect::<Vec<_>>())
+                use sha2::{Digest, Sha256};
+                let mut h = Sha256::new();
+                for p in &patches {
+                    h.update(p.path.as_bytes());
+                    h.update(b"\0");
+                    h.update(symbiote_core::mutant::normalized_text(&p.contents).as_bytes());
+                    h.update(b"\0");
+                }
+                let digest = format!("{:x}", h.finalize());
+                if failed_edit_hashes.contains(&digest) {
+                    meter.reason = Some("duplicate_edit".into());
+                    meter.correction = Some(serde_json::json!({
+                        "patch_error": "proposed edit matches a prior failed attempt; try a different fix"
+                    }));
+                    result = Ok(Reply::Repair(None));
+                    None
+                } else {
+                    author = meter.model.clone();
+                    last_edit_hash = Some(digest);
+                    mutant_warning = meter.mutant_warning.take();
+                    let mut symbols = Vec::new();
+                    for p in &patches {
+                        if let Ok(orig) = std::fs::read_to_string(snapshot.path().join(&p.path)) {
+                            for sym in
+                                symbiote_core::mutant::extract_diff_symbols(&orig, &p.contents, 8)
+                            {
+                                if !symbols.contains(&sym) && symbols.len() < 8 {
+                                    symbols.push(sym);
+                                }
+                            }
+                        }
+                    }
+                    if let Step::Repair(proof) = &step {
+                        last_sibling_seed = Some(state::SiblingSeed {
+                            source_target: plan.target.clone(),
+                            title: proof.claim.title.clone(),
+                            rule_id: None,
+                            summary: edit.invariant.clone(),
+                            lens: plan.lens,
+                            symbols,
+                        });
+                    }
+                    Some(patches.into_iter().map(|p| p.path).collect::<Vec<_>>())
+                }
             } else {
                 None
             };
+            if matches!(step, Step::Review(_))
+                && matches!(result, Ok(Reply::Review(true)))
+                && let Some(seed) = last_sibling_seed.as_mut()
+            {
+                if seed.rule_id.is_none() {
+                    seed.rule_id = meter.rule_id.clone();
+                }
+                if seed.summary.is_none() {
+                    seed.summary = meter
+                        .summary
+                        .as_deref()
+                        .map(|s| s.chars().take(400).collect());
+                }
+            }
             let mut judge_reasons_next: Vec<String> = vec![];
             if matches!(step, Step::Judge(_))
                 && matches!(result, Ok(Reply::Judge(true)))
@@ -489,6 +554,11 @@ impl Controller<'_> {
                     _ => false,
                 };
                 if failed {
+                    if matches!(step, Step::Verify(_))
+                        && let Some(h) = last_edit_hash.take()
+                    {
+                        failed_edit_hashes.insert(h);
+                    }
                     let diag = meter
                         .correction
                         .as_ref()
@@ -674,6 +744,11 @@ impl Controller<'_> {
             && matches!(outcome, Outcome::Unproven | Outcome::Refuted)
         {
             state.clear_proven(&fp);
+        }
+        if matches!(outcome, Outcome::Ready | Outcome::Landed)
+            && let Some(seed) = last_sibling_seed
+        {
+            state.record_sibling_seed(seed);
         }
         if outcome == Outcome::Ready
             && let Some(ready) = &self.options.github
