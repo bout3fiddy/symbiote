@@ -1039,7 +1039,13 @@ pub fn ask_with_triage(
             JUDGE_TURNS_MAX,
         ),
         Step::Repair(proof) => {
-            let escalated = meter.correction.is_none()
+            let is_retry = meter.correction.as_ref().is_some_and(|c| {
+                c.get("prior").is_some()
+                    || c.get("quick_check").is_some()
+                    || c.get("triage_veto").is_some()
+                    || c.get("triage_escalate").is_some()
+            });
+            let escalated = !is_retry
                 && meter.model.is_none()
                 && triage
                     .score_repair(&plan.target, &proof.claim.title, None)
@@ -1049,12 +1055,8 @@ pub fn ask_with_triage(
                 || snapshot.companions.len() >= 3
                 || !plan.advice.prior_rules.is_empty();
             let writer = if kimi_first {
-                if meter.correction.is_some() {
-                    FIXER
-                } else {
-                    SECOND
-                }
-            } else if meter.correction.is_some() {
+                if is_retry { FIXER } else { SECOND }
+            } else if is_retry {
                 SECOND
             } else {
                 FIXER
@@ -1121,7 +1123,18 @@ pub fn ask_with_triage(
         .iter()
         .map(|&idx| {
             let c = &snapshot.companions[idx];
-            Ok(json!({"slot":c.slot,"path":c.path,"source":page(&c.source,0)?.chars().take(64000/snapshot.companions.len().max(1)).collect::<String>()}))
+            let excerpt: String = page(&c.source, 0)?
+                .chars()
+                .take(64000 / snapshot.companions.len().max(1))
+                .collect();
+            let next_byte = excerpt.len();
+            Ok(json!({
+                "slot": c.slot,
+                "path": c.path,
+                "size": c.source.len(),
+                "next_byte": next_byte,
+                "source": excerpt,
+            }))
         })
         .collect::<Result<Vec<_>>>()?;
     let editable_slots: Vec<usize> = plan
@@ -1138,27 +1151,46 @@ pub fn ask_with_triage(
         .filter(|(_, p)| plan.hardening.contains_key(p.as_str()))
         .map(|(i, _)| i)
         .collect();
-    let prefix = json!({
+    let source_page = page(&snapshot.source, 0)?;
+    let mut prefix_val = json!({
         "path": plan.target,
         "probe_path": snapshot.probe_path,
         "runtime": plan.recipe.runtime,
         "project_probe_format": plan.recipe.probe_format,
         "package": snapshot.package,
-        "source": page(&snapshot.source, 0)?,
+        "source": source_page,
+        "source_size": snapshot.source.len(),
+        "source_next_byte": source_page.len(),
         "companions": companions,
         "neighbor": snapshot.neighbor.as_deref().map(|s| page(s, 0)).transpose()?,
         "catalog": plan.context.iter().enumerate().collect::<Vec<_>>(),
         "max_files": plan.max_files,
         "editable_slots": editable_slots,
         "hardening_slots": hardening_slots,
-    })
-    .to_string();
-    let stage = json!({
+    });
+    if let Some(diff) = &plan.change_diff
+        && let Some(obj) = prefix_val.as_object_mut()
+    {
+        obj.insert("change_diff".into(), json!(diff));
+    }
+    if let Some(focus) = &plan.area_focus
+        && let Some(obj) = prefix_val.as_object_mut()
+    {
+        obj.insert("area_focus".into(), json!(focus));
+    }
+    let prefix = prefix_val.to_string();
+    let mut stage = json!({
         "instructions": stage_instructions,
         "guidance": plan.advice,
         "evidence": evidence,
         "correction": meter.correction.take(),
     });
+    if let Step::Repair(proof) = step
+        && !proof.judge_reasons.is_empty()
+        && let Some(obj) = stage.as_object_mut()
+    {
+        obj.insert("judge_reasons".into(), json!(proof.judge_reasons));
+    }
     if matches!(step, Step::Judge(_) | Step::Review(_)) {
         let voters = panel(&meter.exclude_models);
         ensure!(voters.len() >= 3, "insufficient independent panel");
@@ -1286,19 +1318,36 @@ pub fn ask_with_triage(
             .rev()
             .find(|(ok, _, _)| *ok == approved)
             .and_then(|(_, reason, _)| reason.clone());
-        ensure!(votes[usize::from(approved)] >= 2, "unresolved panel");
-        if matches!(step, Step::Review(_)) && !approved {
-            let summaries: Vec<&str> = recorded
-                .iter()
-                .filter(|(ok, _, _)| !ok)
-                .filter_map(|(_, _, s)| s.as_deref())
+        let majority_summaries: Vec<String> = recorded
+            .iter()
+            .filter(|(ok, _, _)| *ok == approved)
+            .filter_map(|(_, _, s)| s.clone())
+            .collect();
+        if !majority_summaries.is_empty() {
+            let joined: String = majority_summaries
+                .join(" | ")
+                .chars()
+                .take(SUMMARY_CHARS_MAX)
                 .collect();
-            if !summaries.is_empty() {
-                meter.correction = Some(json!({"review_summary": summaries}));
-            }
+            meter.summary = Some(joined);
         }
+        ensure!(votes[usize::from(approved)] >= 2, "unresolved panel");
+        if matches!(step, Step::Judge(_)) && approved {
+            meter.judge_summaries = majority_summaries;
+        } else if matches!(step, Step::Review(_)) && !approved && !majority_summaries.is_empty() {
+            meter.correction = Some(json!({"review_summary": majority_summaries}));
+        }
+        let duplicate_reject = matches!(step, Step::Judge(_))
+            && !approved
+            && recorded
+                .iter()
+                .filter(|(ok, reason, _)| !ok && reason.as_deref() == Some("duplicate"))
+                .count()
+                >= 2;
         return Ok(if matches!(step, Step::Review(_)) {
             Reply::Review(approved)
+        } else if duplicate_reject {
+            Reply::JudgeDuplicate
         } else {
             Reply::Judge(approved)
         });
@@ -1312,7 +1361,6 @@ pub fn ask_with_triage(
         meter.model = Some(id.into());
         id.to_owned()
     };
-    let mut stage = stage;
     if let Some(obj) = stage.as_object_mut() {
         obj.insert("model_discipline".into(), json!(discipline(&model_id)));
     }
@@ -1330,6 +1378,9 @@ pub fn ask_with_triage(
     )?;
     match step {
         Step::Hunt => {
+            if let Some(note) = clean_summary(data["covered"].as_str().map(str::to_owned)) {
+                meter.covered = Some(note);
+            }
             let found = finding(plan.recipe.runtime, data)?;
             if let Some(claim) = &found
                 && let Some(scores) = triage.screen_probe(&plan.target, &claim.probe)
@@ -1354,6 +1405,9 @@ pub fn ask_with_triage(
                     snapshot,
                     meter,
                 )?;
+                if let Some(note) = clean_summary(mended["covered"].as_str().map(str::to_owned)) {
+                    meter.covered = Some(note);
+                }
                 return Ok(Reply::Hunt(finding(plan.recipe.runtime, mended)?));
             }
             Ok(Reply::Hunt(found))

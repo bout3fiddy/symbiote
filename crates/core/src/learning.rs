@@ -23,6 +23,7 @@ pub struct BanditTarget {
     pub target: String,
     pub weight: f64,
     pub changed: bool,
+    pub changed_break: bool,
     pub interrupted: bool,
 }
 
@@ -134,16 +135,20 @@ pub fn pick_ucb(
     let log_total = total_n.ln();
     let lenses = [Lens::Break, Lens::Guards];
     let has_interrupted = targets.iter().any(|t| t.interrupted);
-    let has_changed = targets.iter().any(|t| t.changed);
+    let has_changed = targets.iter().any(|t| t.changed || t.changed_break);
     let mut best: Option<(BanditChoice, f64)> = None;
     for item in targets {
         if has_interrupted && !item.interrupted {
             continue;
         }
-        if !has_interrupted && has_changed && !item.changed {
-            continue;
-        }
         for lens in lenses {
+            let lens_changed = match lens {
+                Lens::Guards => item.changed,
+                Lens::Break => item.changed_break,
+            };
+            if !has_interrupted && has_changed && !lens_changed {
+                continue;
+            }
             let pool = match lens {
                 Lens::Break => hunters_break,
                 Lens::Guards => hunters_guards,

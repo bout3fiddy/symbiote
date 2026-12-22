@@ -14,8 +14,10 @@ pub const SUITE_FIELD_BYTES_MAX: usize = 256;
 pub const PROVEN_MAX: usize = 32;
 pub const PROVEN_ATTEMPTS_MAX: u32 = 3;
 pub const SIM_CLAIMS_MAX: usize = 16;
+pub const REMOVED_CHECKS_MAX: usize = 32;
 const BASELINE_KEY_BYTES_MAX: usize = 128;
 const PROVEN_TITLE_BYTES_MAX: usize = 160;
+const PROVEN_FAILURE_BYTES_MAX: usize = 1200;
 const MUTANTS_MAX: usize = 128;
 const SIM_LEDGER_BYTES_MAX: usize = 65536;
 const STATE_BYTES_MAX: u64 = 2 * 1024 * 1024;
@@ -40,6 +42,8 @@ pub struct ProvenBug {
     pub title: String,
     pub fingerprint: String,
     pub attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -104,6 +108,10 @@ pub struct State {
     pub queue: Vec<crate::acceptance::Delivery>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes_break: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_checks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub proven: Vec<ProvenBug>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -373,7 +381,9 @@ impl State {
         ensure!(
             self.jobs.len() <= 16
                 && self.queue.len() <= HISTORY_MAX
-                && self.changes.len() <= crate::project::FILES_MAX,
+                && self.changes.len() <= crate::project::FILES_MAX
+                && self.changes_break.len() <= crate::project::FILES_MAX
+                && self.removed_checks.len() <= REMOVED_CHECKS_MAX,
             "invalid queue size"
         );
         for job in self.delivery.iter().chain(&self.queue) {
@@ -435,7 +445,11 @@ impl State {
                     && item.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
                     && proven_keys.insert(item.fingerprint.as_str())
                     && item.attempts > 0
-                    && item.attempts <= 16,
+                    && item.attempts <= 16
+                    && item
+                        .last_failure
+                        .as_ref()
+                        .is_none_or(|f| f.len() <= PROVEN_FAILURE_BYTES_MAX),
                 "invalid proven backlog entry"
             );
         }

@@ -29,6 +29,10 @@ pub struct Rule {
 pub struct AreaWeight {
     pub path: String,
     pub weight: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -119,10 +123,13 @@ impl Guidance {
         }
         ensure!(
             self.areas.len() <= RULES_MAX
-                && self
-                    .areas
-                    .iter()
-                    .all(|a| valid(&a.path) && (1..=5).contains(&a.weight)),
+                && self.areas.iter().all(|a| valid(&a.path)
+                    && (1..=5).contains(&a.weight)
+                    && a.focus.as_ref().is_none_or(|f| !f.trim().is_empty()
+                        && f.len() <= RULE_BYTES_MAX
+                        && !f.chars().any(char::is_control))
+                    && a.files.len() <= FILES_PER_REPAIR
+                    && a.files.iter().all(|p| valid(p) && !p.ends_with('/'))),
             "invalid area weights"
         );
         ensure!(
@@ -170,6 +177,24 @@ impl Guidance {
             .fold(1.0_f64, f64::max)
     }
 
+    pub(crate) fn area_focus(&self, path: &str) -> Option<String> {
+        self.areas
+            .iter()
+            .find(|a| {
+                a.focus.is_some() && (matches(path, &a.path) || a.files.iter().any(|f| f == path))
+            })
+            .and_then(|a| a.focus.clone())
+    }
+
+    pub(crate) fn area_peers(&self, path: &str) -> Vec<&str> {
+        self.areas
+            .iter()
+            .filter(|a| matches(path, &a.path) || a.files.iter().any(|f| f == path))
+            .flat_map(|a| a.files.iter().map(String::as_str))
+            .filter(|&p| p != path)
+            .collect()
+    }
+
     pub(crate) fn explain(&self, path: &str, signal: Signals, changed: bool) -> Advice {
         Advice {
             learning: self.learning,
@@ -180,6 +205,8 @@ impl Guidance {
             fixed_here: vec![],
             refuted_claims: vec![],
             covered_rules: vec![],
+            covered_notes: vec![],
+            open_findings: vec![],
             expectations: self
                 .rules
                 .iter()
@@ -199,6 +226,8 @@ impl Guidance {
 
 pub(crate) const GUARDS_MAX: usize = 24;
 const EPISODIC_MAX: usize = 12;
+const COVERED_NOTES_MAX: usize = 6;
+const OPEN_FINDINGS_MAX: usize = 24;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -223,6 +252,10 @@ pub struct Advice {
     pub refuted_claims: Vec<RefutedNote>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covered_rules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covered_notes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_findings: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -237,6 +270,8 @@ pub(crate) struct History {
     pub landed: Vec<crate::Trace>,
     pub our_commits: BTreeSet<String>,
     pub refuted: Vec<(String, RefutedNote)>,
+    pub covered: Vec<(String, symbiote_core::Lens, String)>,
+    pub open: Vec<(String, String)>,
     pub runs: Vec<symbiote_core::BanditRun>,
     pub signals: BTreeMap<String, Signals>,
     pub groups: Vec<Vec<String>>,
@@ -461,15 +496,36 @@ impl Repo {
                         in_flight: false,
                     });
                 }
+                if let Some(note) = &trace.covered
+                    && !note.trim().is_empty()
+                {
+                    history.covered.push((
+                        trace.run.target.clone(),
+                        trace.lens.unwrap_or(symbiote_core::Lens::Break),
+                        note.clone(),
+                    ));
+                }
+                if matches!(
+                    outcome,
+                    symbiote_core::Outcome::Ready
+                        | symbiote_core::Outcome::NoRepair
+                        | symbiote_core::Outcome::Regression
+                        | symbiote_core::Outcome::Rejected
+                ) && trace.feedback != Some(symbiote_core::Feedback::FalsePositive)
+                    && let Some(title) = &trace.title
+                {
+                    history.open.push((trace.run.target.clone(), title.clone()));
+                }
                 if outcome == symbiote_core::Outcome::Refuted
                     && let Some(title) = &trace.title
                 {
-                    let reason = trace
+                    let judge = trace
                         .stages
                         .iter()
                         .rev()
-                        .find(|s| s.action == symbiote_core::Action::Judge)
-                        .and_then(|s| s.meter.reason.clone());
+                        .find(|s| s.action == symbiote_core::Action::Judge);
+                    let reason = judge
+                        .and_then(|s| s.meter.summary.clone().or_else(|| s.meter.reason.clone()));
                     history.refuted.push((
                         trace.run.target.clone(),
                         RefutedNote {
@@ -497,27 +553,47 @@ impl Repo {
 }
 
 impl Repo {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn populate_episodic(
         &self,
         history: &History,
+        state: &crate::State,
+        base: &crate::Base,
         primary: &str,
+        lens: symbiote_core::Lens,
         guards: &[(u64, symbiote_core::Claim)],
         advice: &mut Advice,
     ) {
         let same_area =
             |p: &str| p == primary || Path::new(p).parent() == Path::new(primary).parent();
-        for trace in history.landed.iter().filter(|t| same_area(&t.run.target)) {
-            if let Some(title) = &trace.title
-                && !advice.fixed_here.contains(title)
+        let mut landed_refs: Vec<&crate::Trace> = history.landed.iter().collect();
+        landed_refs.sort_by_key(|t| !same_area(&t.run.target));
+        for trace in landed_refs {
+            let Some(title) = &trace.title else {
+                continue;
+            };
+            let sha = trace
+                .delivery
+                .as_ref()
+                .and_then(|d| d.merged.as_deref())
+                .or_else(|| trace.run.proposal.as_ref().map(|p| p.commit.as_str()));
+            if let Some(sha) = sha
+                && self
+                    .git(&["merge-base", "--is-ancestor", sha, &base.head])
+                    .is_err()
             {
+                continue;
+            }
+            if !advice.fixed_here.contains(title) {
                 advice.fixed_here.push(title.clone());
                 if advice.fixed_here.len() == EPISODIC_MAX {
                     break;
                 }
             }
         }
-        for (target, note) in history.refuted.iter().filter(|(t, _)| same_area(t)) {
-            let _ = target;
+        let mut refuted_refs: Vec<&(String, RefutedNote)> = history.refuted.iter().collect();
+        refuted_refs.sort_by_key(|(t, _)| !same_area(t));
+        for (_, note) in refuted_refs {
             if !advice.refuted_claims.iter().any(|n| n.title == note.title) {
                 advice.refuted_claims.push(note.clone());
                 if advice.refuted_claims.len() == EPISODIC_MAX {
@@ -529,6 +605,41 @@ impl Repo {
             if !advice.covered_rules.contains(&claim.title) {
                 advice.covered_rules.push(claim.title.clone());
                 if advice.covered_rules.len() == EPISODIC_MAX {
+                    break;
+                }
+            }
+        }
+        for (target, run_lens, note) in &history.covered {
+            if *run_lens == lens && same_area(target) && !advice.covered_notes.contains(note) {
+                advice.covered_notes.push(note.clone());
+                if advice.covered_notes.len() == COVERED_NOTES_MAX {
+                    break;
+                }
+            }
+        }
+        let mut open_pairs: Vec<(&str, &str)> = state
+            .proven
+            .iter()
+            .map(|p| (p.target.as_str(), p.title.as_str()))
+            .chain(
+                history
+                    .open
+                    .iter()
+                    .map(|(t, title)| (t.as_str(), title.as_str())),
+            )
+            .collect();
+        open_pairs.sort_by_key(|(t, _)| !same_area(t));
+        for (target, title) in open_pairs {
+            let entry = if target == primary {
+                title.to_owned()
+            } else {
+                format!("{title} ({target})")
+            };
+            if !advice.fixed_here.iter().any(|f| f == title)
+                && !advice.open_findings.contains(&entry)
+            {
+                advice.open_findings.push(entry);
+                if advice.open_findings.len() == OPEN_FINDINGS_MAX {
                     break;
                 }
             }

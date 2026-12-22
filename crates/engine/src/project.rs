@@ -16,6 +16,7 @@ const SNAPSHOT_BYTES_MAX: usize = 128 * 1024 * 1024;
 pub(crate) const SOURCE_BYTES_MAX: usize = 512 * 1024;
 const EDIT_BYTES_MAX: usize = SOURCE_BYTES_MAX;
 const MANIFEST_BYTES_MAX: usize = 1024 * 1024;
+const CHANGE_DIFF_BYTES_MAX: usize = 12 * 1024;
 pub const RUNNER: &str = ".symbiote-run.py";
 
 #[derive(Debug)]
@@ -45,6 +46,10 @@ pub struct Plan {
     pub max_files: usize,
     pub retain_regression: bool,
     pub(crate) changes: Vec<String>,
+    pub(crate) changes_break: Vec<String>,
+    pub(crate) removed_checks: Option<Vec<String>>,
+    pub change_diff: Option<String>,
+    pub area_focus: Option<String>,
     pub base: Base,
     pub target: String,
     pub lens: symbiote_core::Lens,
@@ -608,6 +613,9 @@ impl Repo {
         let history = self.history(&guidance)?;
         let current = format!("{}:{runtime:?}", base.head);
         let mut changed: BTreeSet<String> = state.changes.iter().cloned().collect();
+        let mut changed_break: BTreeSet<String> = state.changes_break.iter().cloned().collect();
+        let mut external_range: Option<String> = None;
+        let mut removed_checks: Option<Vec<String>> = None;
         if current != previous {
             if let Some((head, _)) = previous
                 .split_once(':')
@@ -622,33 +630,75 @@ impl Repo {
                         .lines()
                         .filter(|sha| !sha.is_empty() && !history.our_commits.contains(*sha))
                         .collect();
-                    for sha in external {
-                        if let Ok(diff) = self.git(&[
-                            "diff-tree",
-                            "--root",
-                            "--no-commit-id",
-                            "-r",
-                            "--no-renames",
-                            "--name-only",
-                            "-z",
-                            sha,
-                        ]) {
-                            changed.extend(diff.split_terminator('\0').map(String::from));
+                    if !external.is_empty() {
+                        external_range = Some(format!("{head}..{}", base.head));
+                        let mut removed = Vec::new();
+                        for sha in &external {
+                            if let Ok(diff) = self.git(&[
+                                "diff-tree",
+                                "--root",
+                                "--no-commit-id",
+                                "-r",
+                                "--no-renames",
+                                "--name-only",
+                                "-z",
+                                sha,
+                            ]) {
+                                for p in diff.split_terminator('\0') {
+                                    changed.insert(p.to_owned());
+                                    changed_break.insert(p.to_owned());
+                                }
+                            }
+                            if let Ok(numstat) = self.git(&[
+                                "diff-tree",
+                                "--root",
+                                "--no-commit-id",
+                                "-r",
+                                "--no-renames",
+                                "--numstat",
+                                sha,
+                            ]) {
+                                for line in numstat.lines() {
+                                    let mut parts = line.splitn(3, '\t');
+                                    let _added = parts.next();
+                                    let deleted = parts
+                                        .next()
+                                        .and_then(|s| s.parse::<usize>().ok())
+                                        .unwrap_or(0);
+                                    if let Some(p) = parts.next()
+                                        && deleted > 0
+                                        && (config.is_test(runtime, p)
+                                            || guidance.is_hardening(p)
+                                            || p.ends_with(".tla"))
+                                        && !removed.iter().any(|r| r == p)
+                                        && removed.len() < crate::state::REMOVED_CHECKS_MAX
+                                    {
+                                        removed.push(p.to_owned());
+                                    }
+                                }
+                            }
                         }
+                        removed_checks = Some(removed);
                     }
                 } else if let Ok(range) = self.git(&["diff", "--name-only", "-z", head, &base.head])
                 {
-                    changed.extend(range.split_terminator('\0').map(String::from));
+                    external_range = Some(format!("{head}..{}", base.head));
+                    for p in range.split_terminator('\0') {
+                        changed.insert(p.to_owned());
+                        changed_break.insert(p.to_owned());
+                    }
                 }
             } else if !history.our_commits.contains(&base.head) {
-                changed.extend(recent.split_terminator('\0').map(String::from));
+                for p in recent.split_terminator('\0') {
+                    changed.insert(p.to_owned());
+                }
             }
         }
         let advice_for = |p: &str| {
             guidance.explain(
                 p,
                 history.signals.get(p).cloned().unwrap_or_default(),
-                changed.contains(p),
+                changed.contains(p) || changed_break.contains(p),
             )
         };
         let index: std::collections::BTreeMap<_, _> = files
@@ -663,13 +713,19 @@ impl Repo {
             .filter(|r| {
                 r.outcome == symbiote_core::Outcome::Interrupted
                     && r.ticket.base == base
-                    && state.changes.contains(&r.ticket.target)
+                    && (state.changes.contains(&r.ticket.target)
+                        || state.changes_break.contains(&r.ticket.target))
             })
             .map(|r| r.ticket.target.as_str())
             .collect::<BTreeSet<_>>();
         let changes = targets
             .iter()
             .filter(|f| changed.contains(f.path.as_str()))
+            .map(|f| f.path.clone())
+            .collect();
+        let changes_break = targets
+            .iter()
+            .filter(|f| changed_break.contains(f.path.as_str()))
             .map(|f| f.path.clone())
             .collect();
         let reset_visits = state.revision != current
@@ -731,7 +787,8 @@ impl Repo {
                     symbiote_core::BanditTarget {
                         target: f.path.clone(),
                         weight,
-                        changed: adv.changed,
+                        changed: changed.contains(f.path.as_str()),
+                        changed_break: changed_break.contains(f.path.as_str()),
                         interrupted: interrupted.contains(f.path.as_str()),
                     }
                 })
@@ -742,7 +799,8 @@ impl Repo {
                     .map(|f| symbiote_core::BanditTarget {
                         target: f.path.clone(),
                         weight: guidance.area_weight(&f.path),
-                        changed: advice_for(&f.path).changed,
+                        changed: changed.contains(f.path.as_str()),
+                        changed_break: changed_break.contains(f.path.as_str()),
                         interrupted: interrupted.contains(f.path.as_str()),
                     })
                     .collect();
@@ -786,16 +844,21 @@ impl Repo {
         let mut peers = Vec::new();
         let same_area = |file: &File| Path::new(&file.path).parent() == Path::new(primary).parent();
 
+        let area_peers = guidance.area_peers(primary);
         if guidance.max_files > 1 {
             for file in &targets {
                 if file.path == *primary {
                     continue;
                 }
-                let explicit = guidance.related(primary, &file.path);
+                let explicit = guidance.related(primary, &file.path)
+                    || area_peers.contains(&file.path.as_str());
                 let count = related.get(file.path.as_str()).copied().unwrap_or_default();
                 if explicit
                     || count > 0
-                    || (same_area(file) && advice.changed && changed.contains(file.path.as_str()))
+                    || (same_area(file)
+                        && advice.changed
+                        && (changed.contains(file.path.as_str())
+                            || changed_break.contains(file.path.as_str())))
                 {
                     peers.push((!explicit, std::cmp::Reverse(count), *file));
                 }
@@ -813,7 +876,38 @@ impl Repo {
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         let recipe = config.recipe(runtime, &targets[cursor].path, &package, &paths)?;
         let guards = self.guards(&history, primary, runtime, &base)?;
-        self.populate_episodic(&history, primary, &guards, &mut advice);
+        self.populate_episodic(&history, &state, &base, primary, lens, &guards, &mut advice);
+        let change_diff = if advice.changed {
+            let diff_text = if let Some(range) = &external_range {
+                self.git(&["diff", "--no-color", "-U3", range, "--", primary])
+                    .ok()
+            } else {
+                self.git(&[
+                    "show",
+                    "--no-color",
+                    "--format=",
+                    "-U3",
+                    &base.head,
+                    "--",
+                    primary,
+                ])
+                .ok()
+            };
+            diff_text.and_then(|s| {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                let mut len = CHANGE_DIFF_BYTES_MAX.min(trimmed.len());
+                while !trimmed.is_char_boundary(len) {
+                    len -= 1;
+                }
+                Some(trimmed[..len].to_owned())
+            })
+        } else {
+            None
+        };
+        let area_focus = guidance.area_focus(primary);
         let editable: std::collections::BTreeMap<String, String> = targets
             .iter()
             .map(|f| (f.path.clone(), f.mode.clone()))
@@ -833,10 +927,35 @@ impl Repo {
             .collect();
         let mutation_verify = guidance.mutation_verify.clone();
         let max_files = guidance.max_files;
+        let is_doc_or_manifest = |p: &str| {
+            matches!(
+                p,
+                "AGENTS.md"
+                    | "TIGER_STYLE.md"
+                    | "README.md"
+                    | "CLAUDE.md"
+                    | "package.json"
+                    | "Cargo.toml"
+                    | "go.mod"
+                    | "pyproject.toml"
+            )
+        };
+        let is_explicit_ref = |p: &str| {
+            guidance.references.iter().any(|r| {
+                let name = r.trim_end_matches('/');
+                p == name
+                    || p.strip_prefix(name)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
         Ok(Plan {
             visit: index[primary],
             reset_visits,
             changes,
+            changes_break,
+            removed_checks,
+            change_diff,
+            area_focus,
             retain_regression: guidance.retain_regression && runtime != Runtime::Custom,
             editable,
             hardening,
@@ -846,13 +965,15 @@ impl Repo {
                 .iter()
                 .filter(|f| {
                     f.bytes <= SOURCE_BYTES_MAX
-                        && guidance.readable(&f.path)
                         && !f.path.split('/').any(|p| p.starts_with('.'))
-                        && (config.accepts(runtime, &f.path)
-                            || config.is_test(runtime, &f.path)
-                            || guidance.is_hardening(&f.path)
-                            || f.path.ends_with(".tla")
-                            || f.path.ends_with(".cfg"))
+                        && ((guidance.readable(&f.path)
+                            && (config.accepts(runtime, &f.path)
+                                || config.is_test(runtime, &f.path)
+                                || guidance.is_hardening(&f.path)
+                                || f.path.ends_with(".tla")
+                                || f.path.ends_with(".cfg")))
+                            || is_explicit_ref(&f.path)
+                            || (guidance.permits(&f.path) && is_doc_or_manifest(&f.path)))
                 })
                 .map(|f| f.path.clone())
                 .collect(),

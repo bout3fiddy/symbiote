@@ -329,6 +329,9 @@ impl Repo {
         if seeds["escapes"].as_u64().unwrap_or_default() > 0 {
             attention.insert("simulator_gap");
         }
+        if !state.removed_checks.is_empty() {
+            attention.insert("spec_or_test_removed");
+        }
         let suggestions=attention.iter().map(|&code| (code, match code {
             "five_worker_failures"=>"Replay the first failed stage with its recorded input.",
             "cost_per_confirmation_doubled"=>"Compare model and retry costs for the two reporting periods.",
@@ -337,10 +340,11 @@ impl Repo {
             "simulation_interrupted"=>"Reconcile the unfinished seed range and its VM time.",
             "simulator_gap"=>"Add a check for the surviving mutation and rerun it.",
             "recurring_rule"=>"Compare the repeated cases and propose one stronger regression check.",
+            "spec_or_test_removed"=>"Inspect recently removed test or specification lines before accepting changes.",
             _=>"Check the last controller event and outstanding work before restart.",
         })).collect::<BTreeMap<_,_>>();
         Ok(json!({
-            "recurrence":recurrence,"suggestions":suggestions,
+            "recurrence":recurrence,"suggestions":suggestions,"removed_checks":state.removed_checks,
             "partial_history":state.sequence>last && runs.last().is_some_and(|t|now.saturating_sub(t.started_ms)<7*DAY),
             "today_utc":today,"last_7_days":week,"attention":attention,"simulation":seeds,"sim_claims":state.sim_claims.len(),
         "jobs":state.jobs,"delivery":state.delivery,"queue":state.queue,"proven":state.proven,"targets_last_50_landings":locations,

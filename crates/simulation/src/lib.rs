@@ -184,12 +184,14 @@ fn ucb_sweep() -> Result<()> {
             target: "a.ts".into(),
             weight: 1.0,
             changed: false,
+            changed_break: false,
             interrupted: false,
         },
         BanditTarget {
             target: "b.ts".into(),
             weight: 1.0,
             changed: false,
+            changed_break: false,
             interrupted: false,
         },
     ];

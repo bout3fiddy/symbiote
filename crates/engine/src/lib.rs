@@ -197,6 +197,7 @@ impl Controller<'_> {
         )?;
         let mut red_claim: Option<symbiote_core::Claim> = None;
         let mut resumed_proven: Option<String> = None;
+        let mut resumed_failure: Option<String> = None;
         let mut consumed_seed: Option<u64> = None;
         if let Some(entry) = state.baseline_entry(&plan.key()) {
             for [path, title] in &entry.failures {
@@ -308,6 +309,7 @@ impl Controller<'_> {
                         focused.max_files = plan.max_files;
                         plan = focused;
                         resumed_proven = Some(saved.fingerprint.clone());
+                        resumed_failure = saved.last_failure.clone();
                         red_claim = Some(claim);
                         break;
                     }
@@ -319,7 +321,15 @@ impl Controller<'_> {
         }
         let mut snapshot = self.repo.snapshot(&plan)?;
         state.changes = plan.changes.clone();
-        state.changes.retain(|p| p != &plan.target);
+        state.changes_break = plan.changes_break.clone();
+        if let Some(removed) = plan.removed_checks.clone() {
+            state.removed_checks = removed;
+        }
+        if plan.lens == symbiote_core::Lens::Guards {
+            state.changes.retain(|p| p != &plan.target);
+        } else {
+            state.changes_break.retain(|p| p != &plan.target);
+        }
         if red_claim.is_none() {
             if plan.reset_visits {
                 state.visited.clear();
@@ -366,6 +376,7 @@ impl Controller<'_> {
         });
         let mut retries = symbiote_core::Retries::default();
         let mut correction = None;
+        let mut last_repair_failure: Option<String> = None;
         let mut finder: Option<String> = None;
         let mut author: Option<String> = None;
         let mut approved_proof: Option<symbiote_core::Proof> = None;
@@ -454,11 +465,50 @@ impl Controller<'_> {
             } else {
                 None
             };
+            let mut judge_reasons_next: Vec<String> = vec![];
             if matches!(step, Step::Judge(_))
                 && matches!(result, Ok(Reply::Judge(true)))
                 && let Step::Judge(proof) = &step
             {
-                approved_proof = Some(proof.clone());
+                judge_reasons_next = std::mem::take(&mut meter.judge_summaries);
+                let mut saved_proof = proof.clone();
+                saved_proof.judge_reasons = judge_reasons_next.clone();
+                approved_proof = Some(saved_proof);
+            }
+            if matches!(step, Step::Repair(_) | Step::Verify(_) | Step::Review(_)) {
+                let failed = match (&step, &result) {
+                    (Step::Repair(_), Ok(Reply::Repair(None))) => true,
+                    (Step::Verify(_), Ok(Reply::Verify { checks, probes })) => {
+                        !checks
+                            || probes
+                                .iter()
+                                .any(|o| !matches!(o, symbiote_core::Observation::Pass))
+                    }
+                    (Step::Review(_), Ok(Reply::Review(false))) => true,
+                    _ => false,
+                };
+                if failed {
+                    let diag = meter
+                        .correction
+                        .as_ref()
+                        .and_then(|c| {
+                            c.get("patch_error")
+                                .or_else(|| c.get("check_diagnostic"))
+                                .or_else(|| c.get("probe"))
+                                .or_else(|| c.get("review_summary"))
+                                .map(|v| match v {
+                                    serde_json::Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                })
+                        })
+                        .or_else(|| meter.reason.clone());
+                    if let Some(d) = diag {
+                        let clipped: String = d.chars().take(600).collect();
+                        if !clipped.is_empty() {
+                            last_repair_failure = Some(clipped);
+                        }
+                    }
+                }
             }
             if let Ok(Reply::Hunt(Some(claim))) = &result
                 && let Some(other) = plan
@@ -559,6 +609,18 @@ impl Controller<'_> {
             step = step
                 .advance(reply)
                 .map_err(|_| anyhow::anyhow!("reply belongs to another stage"))?;
+            if let Step::Repair(proof) = &mut step {
+                if !judge_reasons_next.is_empty() {
+                    proof.judge_reasons = judge_reasons_next;
+                }
+                if let Some(prior_fail) = resumed_failure.take()
+                    && correction.is_none()
+                {
+                    correction = Some(serde_json::json!({
+                        "prior_attempt_failure": prior_fail
+                    }));
+                }
+            }
             let evidence = match &step {
                 Step::Prove(claim) => Some(serde_json::json!({"run":ticket,"claim":claim})),
                 Step::Judge(proof) => Some(serde_json::json!({"run":ticket,"proof":proof})),
@@ -599,6 +661,7 @@ impl Controller<'_> {
                     title: proof.claim.title,
                     fingerprint: fp,
                     attempts: 1,
+                    last_failure: last_repair_failure,
                 });
             } else if matches!(
                 outcome,

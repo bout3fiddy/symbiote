@@ -408,6 +408,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         triage_replay().context("triage fixture")?;
         bandit_and_rollover_replay().context("bandit and rollover fixture")?;
         mend_turns_and_patch_error_replay().context("mend turns and patch error fixture")?;
+        episodic_handoff_and_diff_replay().context("episodic handoff and diff fixture")?;
     }
     if runtime != Runtime::Custom {
         retain_regression_replay(runtime).context("retain regression fixture")?;
@@ -2335,7 +2336,8 @@ fn ucb_memory_guards_replay() -> Result<()> {
                 .advice
                 .refuted_claims
                 .iter()
-                .any(|n| n.title == "false alarm" && n.reason.as_deref() == Some("ambiguous")),
+                .any(|n| n.title == "false alarm"
+                    && n.reason.as_deref() == Some("not a bug | not a bug")),
         "episodic memory or >3 guards cap failed: guards={} advice={:?}",
         plan.guards.len(),
         plan.advice
@@ -2795,6 +2797,196 @@ fn mend_turns_and_patch_error_replay() -> Result<()> {
         team.model.saw_forced,
         team.model.saw_patch_error,
         team.model.saw_skip
+    );
+    Ok(())
+}
+
+fn episodic_handoff_and_diff_replay() -> Result<()> {
+    struct HandoffModel {
+        phase: usize,
+        saw_docs: bool,
+        saw_source_size: bool,
+        saw_covered_note: bool,
+        saw_judge_reasons: bool,
+        saw_change_diff: bool,
+        case: Sample,
+    }
+    impl Model for HandoffModel {
+        fn complete(&mut self, q: Value) -> Result<Value> {
+            let payload = merge_payload(&q)?;
+            let inst = payload["instructions"].as_str().unwrap_or("");
+            if payload["catalog"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|e| e[1] == "AGENTS.md"))
+            {
+                self.saw_docs = true;
+            }
+            if payload["source_size"].as_u64().is_some_and(|n| n > 0)
+                && payload["source_next_byte"].as_u64().is_some_and(|n| n > 0)
+            {
+                self.saw_source_size = true;
+            }
+            if payload["change_diff"]
+                .as_str()
+                .is_some_and(|d| d.contains("Math.max"))
+            {
+                self.saw_change_diff = true;
+            }
+            if self.phase == 0 {
+                return Ok(json!({
+                    "choices":[{"finish_reason":"stop","message":{"content":json!({"finding":null,"covered":"checked clamp negative paths"}).to_string()}}]
+                }));
+            }
+            if self.phase == 1 {
+                if inst.contains("SKEPTICAL REFUTATION") {
+                    return Ok(json!({
+                        "choices":[{"finish_reason":"stop","message":{"content":json!({"approve":false,"reason":"duplicate","summary":"already tracked"}).to_string()}}]
+                    }));
+                }
+                return Ok(json!({
+                    "choices":[{"finish_reason":"stop","message":{"content":json!({"finding":{"title":"dup bug","probe":self.case.probe}}).to_string()}}]
+                }));
+            }
+            if payload["guidance"]["covered_notes"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "checked clamp negative paths"))
+            {
+                self.saw_covered_note = true;
+            }
+            if inst.contains("SKEPTICAL REFUTATION") {
+                return Ok(json!({
+                    "choices":[{"finish_reason":"stop","message":{"content":json!({"approve":true,"reason":"supported","summary":"range.ts line 1 uses Math.max instead of Math.min"}).to_string()}}]
+                }));
+            }
+            if inst.contains("Fix ONLY the single proven") {
+                if payload["judge_reasons"].as_array().is_some_and(|a| {
+                    a.iter().any(|v| {
+                        v.as_str()
+                            .is_some_and(|s| s.contains("Math.max instead of Math.min"))
+                    })
+                }) {
+                    self.saw_judge_reasons = true;
+                }
+                return Ok(json!({
+                    "choices":[{"finish_reason":"stop","message":{"content":json!({"before":self.case.before,"after":self.case.after}).to_string()}}]
+                }));
+            }
+            if inst.contains("Audit the RAW PROPOSED") {
+                return Ok(json!({
+                    "choices":[{"finish_reason":"stop","message":{"content":json!({"approve":true,"reason":"supported","summary":"ok"}).to_string()}}]
+                }));
+            }
+            Ok(json!({
+                "choices":[{"finish_reason":"stop","message":{"content":json!({"finding":{"title":"upper bound","probe":self.case.probe}}).to_string()}}]
+            }))
+        }
+    }
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    fs::write(dir.path().join("AGENTS.md"), "# Rules\nKeep lines short.\n")?;
+    fs::write(
+        dir.path().join("range.test.ts"),
+        "import { test, expect } from 'bun:test'\nimport { clampToMaximum } from './range'\ntest('a', () => expect(clampToMaximum(5, 5)).toBe(5))\ntest('b', () => expect(clampToMaximum(2, 2)).toBe(2))\n",
+    )?;
+    repo.git(&["add", "AGENTS.md", "range.test.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "docs"])?;
+    let mut team = Team {
+        model: HandoffModel {
+            phase: 0,
+            saw_docs: false,
+            saw_source_size: false,
+            saw_covered_note: false,
+            saw_judge_reasons: false,
+            saw_change_diff: false,
+            case,
+        },
+        sandbox: script(case)?.sandbox,
+    };
+    let run_once = |phase: usize,
+                    team: &mut Team<HandoffModel, Disposable>|
+     -> Result<symbiote_engine::Record> {
+        team.model.phase = phase;
+        Controller {
+            repo: &repo,
+            options: Options {
+                github: None,
+                day: 1,
+                rounds_per_day: 20,
+                runtime: Some(Runtime::Bun),
+                auto_land: false,
+                agent: None,
+                stop: || false,
+            },
+            emit: &mut |_| {},
+        }
+        .round(team)?
+        .context("missing round")
+    };
+    let r0 = run_once(0, &mut team)?;
+    ensure!(
+        r0.outcome == Outcome::NoFinding,
+        "phase 0 expected NoFinding"
+    );
+    fs::write(
+        dir.path().join("range.ts"),
+        format!("{}\nexport const extra = 1\n", case.source),
+    )?;
+    fs::write(
+        dir.path().join("range.test.ts"),
+        "import { test, expect } from 'bun:test'\nimport { clampToMaximum } from './range'\ntest('a', () => expect(clampToMaximum(5, 5)).toBe(5))\n",
+    )?;
+    repo.git(&["add", "range.ts", "range.test.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "ext-edit"])?;
+    let r1 = run_once(1, &mut team)?;
+    ensure!(
+        r1.outcome == Outcome::Duplicate,
+        "2x duplicate judge must produce Outcome::Duplicate, got {:?}",
+        r1.outcome
+    );
+    let st1 = repo.state()?;
+    ensure!(
+        st1.changes.len() + st1.changes_break.len() == 1,
+        "external change must retain the second lens after first hunt: {:?} / {:?}",
+        st1.changes,
+        st1.changes_break
+    );
+    let report = repo.report(16)?;
+    ensure!(
+        report["attention"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v == "spec_or_test_removed"))
+            && report["removed_checks"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|v| v == "range.test.ts")),
+        "spec_or_test_removed alert missed: {report}"
+    );
+    let plan_after_dup = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0)?;
+    ensure!(
+        plan_after_dup.advice.refuted_claims.is_empty(),
+        "duplicate outcome polluted refuted_claims: {:?}",
+        plan_after_dup.advice.refuted_claims
+    );
+    let r2 = run_once(2, &mut team)?;
+    let st2 = repo.state()?;
+    ensure!(
+        r2.outcome == Outcome::Ready
+            && st2.changes.is_empty()
+            && st2.changes_break.is_empty()
+            && team.model.saw_docs
+            && team.model.saw_source_size
+            && team.model.saw_covered_note
+            && team.model.saw_judge_reasons
+            && team.model.saw_change_diff,
+        "episodic/handoff/diff checks failed: outcome={:?} changes={:?}/{:?} docs={} size={} covered={} judge_reasons={} diff={}",
+        r2.outcome,
+        st2.changes,
+        st2.changes_break,
+        team.model.saw_docs,
+        team.model.saw_source_size,
+        team.model.saw_covered_note,
+        team.model.saw_judge_reasons,
+        team.model.saw_change_diff
     );
     Ok(())
 }

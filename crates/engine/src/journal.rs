@@ -26,6 +26,10 @@ pub struct Meter {
     pub baseline_before: Option<Vec<[String; 2]>>,
     #[serde(skip)]
     pub baseline_observed: Option<(Vec<[String; 2]>, bool)>,
+    #[serde(skip)]
+    pub covered: Option<String>,
+    #[serde(skip)]
+    pub judge_summaries: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub differential_pass: bool,
     pub model: Option<String>,
@@ -39,6 +43,8 @@ pub struct Meter {
     pub estimated_nano_usd: Option<u64>,
     pub reported_usd: Option<f64>,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -86,6 +92,8 @@ pub struct Trace {
     pub changed: Vec<String>,
     pub title: Option<String>,
     pub fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered: Option<String>,
     pub stages: Vec<Stage>,
     pub outcome: Option<Outcome>,
     pub feedback: Option<Feedback>,
@@ -194,7 +202,8 @@ impl Trace {
         ensure!(
             self.stages.len() <= STAGES_MAX
                 && self.changed.len() <= crate::learning::FILES_PER_REPAIR + 1
-                && self.companions.len() < crate::learning::FILES_PER_REPAIR,
+                && self.companions.len() < crate::learning::FILES_PER_REPAIR
+                && self.covered.as_ref().is_none_or(|c| c.len() <= 2400),
             "bad run limits"
         );
         ensure!(
@@ -222,6 +231,7 @@ impl Trace {
                             && s.meter.output_tokens.is_some()
                             && s.meter.input_tokens.is_some())
                     && s.result.len() <= 64
+                    && s.meter.summary.as_ref().is_none_or(|v| v.len() <= 2400)
                     && s.meter
                         .reported_usd
                         .is_none_or(|v| v.is_finite() && (0.0..=1e6).contains(&v)),
@@ -245,6 +255,7 @@ impl Trace {
             advice: None,
             title: None,
             fingerprint: None,
+            covered: None,
             stages: vec![],
             outcome: None,
             feedback: None,
@@ -271,6 +282,9 @@ impl Trace {
     }
 
     pub(crate) fn reply(&mut self, reply: &Reply, meter: &mut Meter) -> &'static str {
+        if let Some(note) = meter.covered.take() {
+            self.covered = Some(note);
+        }
         match reply {
             Reply::Hunt(Some(c)) | Reply::Recurrence(c) => {
                 self.title = Some(c.title.clone());
@@ -289,7 +303,7 @@ impl Trace {
                 }
             }
             Reply::Hunt(None) => "no_finding",
-            Reply::KnownFinding => "duplicate",
+            Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",
             Reply::Baseline(true) => "passed",
             Reply::Baseline(false) => "failed",
             Reply::Judge(true) | Reply::Review(true) => "approved",

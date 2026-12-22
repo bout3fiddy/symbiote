@@ -102,6 +102,8 @@ pub struct FileEdit {
 pub struct Proof {
     pub claim: Claim,
     pub failure: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub judge_reasons: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -156,6 +158,7 @@ pub enum Reply {
     KnownFinding,
     Prove([Observation; REPLAYS]),
     Judge(bool),
+    JudgeDuplicate,
     Repair(Option<Edit>),
     Verify {
         checks: bool,
@@ -216,12 +219,14 @@ impl Step {
                     Judge(Proof {
                         claim,
                         failure: failure.clone(),
+                        judge_reasons: vec![],
                     })
                 }
                 _ => Stop(Unproven),
             },
             (Judge(proof), Reply::Judge(true)) => Repair(proof),
             (Judge(_), Reply::Judge(false)) => Stop(Refuted),
+            (Judge(_), Reply::JudgeDuplicate) => Stop(Duplicate),
             (Repair(proof), Reply::Repair(Some(edit))) => Verify(Candidate { proof, edit }),
             (Repair(_), Reply::Repair(None)) => Stop(NoRepair),
             (Verify(candidate), Reply::Verify { checks, probes }) => {
