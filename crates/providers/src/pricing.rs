@@ -49,7 +49,7 @@ pub fn panel(excluded_models: &[String]) -> Vec<&'static str> {
         .iter()
         .map(|m| family(m).unwrap_or_else(|| model_family(m)))
         .collect();
-    let mut chosen = Vec::with_capacity(3);
+    let mut chosen = Vec::with_capacity(PANEL.len());
     let mut used = BTreeSet::new();
     for &candidate in PANEL {
         let Some(fam) = family(candidate) else {
@@ -59,17 +59,40 @@ pub fn panel(excluded_models: &[String]) -> Vec<&'static str> {
             continue;
         }
         chosen.push(candidate);
-        if chosen.len() == 3 {
-            break;
-        }
     }
     chosen
 }
 
+pub fn reasoning_effort(_model: &str, low: bool) -> &'static str {
+    if low { "low" } else { "high" }
+}
+
+fn valid_effort(model: &str, effort: &str) -> bool {
+    match model {
+        ERGO => matches!(effort, "low" | "medium" | "high"),
+        FIXER | INKLING => matches!(
+            effort,
+            "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        ),
+        _ => matches!(
+            effort,
+            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
+        ),
+    }
+}
+
 pub fn allowed(request: &Value) -> bool {
-    request["model"].as_str().and_then(price).is_some()
+    let Some(model) = request["model"].as_str() else {
+        return false;
+    };
+    let effort_ok = match request.get("reasoning_effort") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_str().is_some_and(|e| valid_effort(model, e)),
+    };
+    price(model).is_some()
+        && effort_ok
         && request.get("background").is_none_or(|v| v == false)
-        && request["stream"] == false
+        && request["stream"].as_bool().is_some()
 }
 
 fn count(value: &Value) -> Option<u32> {
@@ -83,10 +106,19 @@ pub fn usage(model: &str, reply: &Value, meter: &mut Meter) -> Option<u64> {
         .unwrap_or(&reply["usage"]);
     meter.reported_usd = usage["cost_usd"]
         .as_f64()
+        .or_else(|| usage["cost"].as_f64())
         .filter(|v| (0.0..=1e6).contains(v));
     meter.input_tokens = count(&usage["input_tokens"]).or_else(|| count(&usage["prompt_tokens"]));
     meter.output_tokens =
         count(&usage["output_tokens"]).or_else(|| count(&usage["completion_tokens"]));
+    let out_details = [
+        &usage["output_tokens_details"],
+        &usage["completion_tokens_details"],
+    ];
+    meter.reasoning_tokens = out_details
+        .iter()
+        .find_map(|v| v.get("reasoning_tokens").filter(|n| !n.is_null()))
+        .and_then(count);
     let input = meter.input_tokens?;
     let output = meter.output_tokens?;
     let details = [

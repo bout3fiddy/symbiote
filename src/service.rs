@@ -194,10 +194,16 @@ fn batch(
     mark(repo, "working", 0, json)?;
     let records = std::thread::scope(|scope| {
         let mut jobs = vec![];
-        for _ in 0..width {
+        for idx in 0..width {
             let github = Some(ready.clone());
             let pace = &pace;
             jobs.push(scope.spawn(move || {
+                for _ in 0..(idx as u64 * 2) {
+                    if stopped() {
+                        return Ok(None);
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
                 let mut team = Team {
                     model: Boundless::from_env(pace, stopped)?,
                     sandbox: Boat,

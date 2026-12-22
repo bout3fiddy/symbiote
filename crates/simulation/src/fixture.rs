@@ -12,10 +12,29 @@ use tempfile::tempdir;
 use crate::samples::{Sample, sample};
 use symbiote_engine::{Access, Runtime, connect};
 
+fn merge_payload(q: &Value) -> Result<Value> {
+    let mut base: Value = serde_json::from_str(
+        q["messages"][1]["content"]
+            .as_str()
+            .context("missing payload")?,
+    )?;
+    if let Some(stage_str) = q["messages"].get(2).and_then(|m| m["content"].as_str())
+        && let Ok(Value::Object(stage)) = serde_json::from_str::<Value>(stage_str)
+        && let Some(obj) = base.as_object_mut()
+    {
+        for (k, v) in stage {
+            obj.insert(k, v);
+        }
+    }
+    Ok(base)
+}
+
 struct Script {
     case: Sample,
     calls: usize,
     first: String,
+    prefix_system: String,
+    prefix_user: String,
 }
 
 impl Model for Script {
@@ -24,14 +43,11 @@ impl Model for Script {
         if self.calls == 0 {
             self.first = model.into();
         }
-        let payload: Value = serde_json::from_str(
-            request["messages"][1]["content"]
-                .as_str()
-                .context("missing payload")?,
-        )?;
+        let payload = merge_payload(&request)?;
         if let Some(choices) = payload.as_array() {
             ensure!(
-                choices.len() == 2
+                request["reasoning_effort"] == "low"
+                    && choices.len() == 2
                     && choices
                         .iter()
                         .all(|c| c.get("sources").is_some() && c.get("manifest").is_some()),
@@ -39,6 +55,25 @@ impl Model for Script {
             );
             return Ok(
                 json!({"choices":[{"finish_reason":"stop","message":{"content":json!({"runtime":self.case.runtime}).to_string()}}]}),
+            );
+        }
+        ensure!(
+            request["reasoning_effort"] == "high" && request["max_tokens"] == 32768,
+            "missing stage reasoning_effort or max_tokens"
+        );
+        let sys = request["messages"][0]["content"]
+            .as_str()
+            .context("missing system")?;
+        let usr = request["messages"][1]["content"]
+            .as_str()
+            .context("missing prefix")?;
+        if self.prefix_system.is_empty() {
+            self.prefix_system = sys.to_owned();
+            self.prefix_user = usr.to_owned();
+        } else {
+            ensure!(
+                self.prefix_system == sys && self.prefix_user == usr,
+                "prefix cache invalidated across stages"
             );
         }
         ensure!(
@@ -219,6 +254,8 @@ fn script(case: Sample) -> Result<Team<Script, Disposable>> {
             case,
             calls: 0,
             first: String::new(),
+            prefix_system: String::new(),
+            prefix_user: String::new(),
         },
         sandbox: Disposable {
             case,
@@ -1044,13 +1081,13 @@ fn revision_replay() -> Result<()> {
                 3 => {
                     let messages = q["messages"].as_array().context("missing turns")?;
                     ensure!(
-                        messages[3]["content"]
+                        messages[4]["content"]
                             .as_str()
                             .is_some_and(|s| s.contains("invalid context slot"))
-                            && messages[5]["content"]
+                            && messages[6]["content"]
                                 .as_str()
                                 .is_some_and(|s| s.contains("excerpt"))
-                            && messages[7]["content"]
+                            && messages[8]["content"]
                                 .as_str()
                                 .is_some_and(|s| s.contains("repeated page")),
                         "missing read correction"
@@ -1061,7 +1098,7 @@ fn revision_replay() -> Result<()> {
                 5 => {
                     ensure!(
                         q["model"] == "amazon/ergo"
-                            && q["messages"][1]["content"]
+                            && q["messages"][2]["content"]
                                 .as_str()
                                 .is_some_and(|m| !m.contains("\"dispute\"")),
                         "unexpected first judge"
@@ -1071,7 +1108,7 @@ fn revision_replay() -> Result<()> {
                 6 => {
                     ensure!(
                         q["model"] == "glm-5.3"
-                            && q["messages"][1]["content"]
+                            && q["messages"][2]["content"]
                                 .as_str()
                                 .is_some_and(|m| !m.contains("\"dispute\"")),
                         "unexpected second judge"
@@ -1079,10 +1116,7 @@ fn revision_replay() -> Result<()> {
                     json!({"approve":false,"reason":"ambiguous","summary":"verify upper bound contract"})
                 }
                 7 => {
-                    let body = q["messages"][1]["content"]
-                        .as_str()
-                        .context("missing dispute body")?;
-                    let payload: Value = serde_json::from_str(body)?;
+                    let payload = merge_payload(&q)?;
                     let dispute = payload["dispute"].to_string();
                     ensure!(
                         q["model"] == "deepseek/deepseek-v4.1-flash-1214"
@@ -1104,7 +1138,7 @@ fn revision_replay() -> Result<()> {
                 9 => {
                     ensure!(
                         q["model"] == "moonshotai/kimi-k3.1-pro"
-                            && q["messages"][1]["content"]
+                            && q["messages"][2]["content"]
                                 .as_str()
                                 .is_some_and(|m| m.contains("\"quick_check\":true")),
                         "missing inner quick_check mend turn"
@@ -1114,7 +1148,7 @@ fn revision_replay() -> Result<()> {
                 10 => {
                     ensure!(
                         q["model"] == "glm-5.3"
-                            && q["messages"][1]["content"]
+                            && q["messages"][2]["content"]
                                 .as_str()
                                 .is_some_and(|m| m.contains("replace_patch")),
                         "missing independent rewrite"
@@ -1187,11 +1221,7 @@ fn diagnostic_replay() -> Result<()> {
             let c = self.case;
             let turn = self.turn;
             self.turn += 1;
-            let payload: Value = serde_json::from_str(
-                q["messages"][1]["content"]
-                    .as_str()
-                    .context("missing payload")?,
-            )?;
+            let payload = merge_payload(&q)?;
             let answer = if !self.reject_review {
                 match turn {
                     0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
@@ -1369,6 +1399,8 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
             case,
             calls: 0,
             first: String::new(),
+            prefix_system: String::new(),
+            prefix_user: String::new(),
         },
         sandbox: FlakySandbox {
             inner: Disposable {
@@ -1429,8 +1461,7 @@ fn search_dynamic_proven_replay() -> Result<()> {
     impl Model for DynamicModel {
         fn complete(&mut self, q: Value) -> Result<Value> {
             let messages = q["messages"].as_array().context("missing messages")?;
-            let payload: Value =
-                serde_json::from_str(messages[1]["content"].as_str().context("missing payload")?)?;
+            let payload = merge_payload(&q)?;
             let catalog = payload["catalog"].as_array().context("missing catalog")?;
             let helper_slot = catalog
                 .iter()
@@ -1443,7 +1474,7 @@ fn search_dynamic_proven_replay() -> Result<()> {
                 match turn {
                     0 => json!({"search":"Math.max"}),
                     1 => {
-                        let hits = messages[3]["content"]
+                        let hits = messages[4]["content"]
                             .as_str()
                             .context("missing search response")?;
                         ensure!(
@@ -1453,7 +1484,7 @@ fn search_dynamic_proven_replay() -> Result<()> {
                         json!({"search":"Math.max"})
                     }
                     2 => {
-                        let err = messages[5]["content"]
+                        let err = messages[6]["content"]
                             .as_str()
                             .context("missing repeated search error")?;
                         ensure!(
@@ -1829,9 +1860,7 @@ fn hardening_replay() -> Result<()> {
     }
     impl Model for HardenModel {
         fn complete(&mut self, q: Value) -> Result<Value> {
-            let messages = q["messages"].as_array().context("missing messages")?;
-            let payload: Value =
-                serde_json::from_str(messages[1]["content"].as_str().context("missing payload")?)?;
+            let payload = merge_payload(&q)?;
             let catalog = payload["catalog"].as_array().context("missing catalog")?;
             let slot_of = |name: &str| {
                 catalog

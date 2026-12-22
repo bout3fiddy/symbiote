@@ -341,7 +341,70 @@ fn ucb_sweep() -> Result<()> {
     Ok(())
 }
 
+fn gateway_sweep() -> Result<()> {
+    use serde_json::json;
+    let sse = concat!(
+        ": keepalive\n",
+        "\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"approve\\\":\"}}]}\n",
+        "\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"true}\"},\"finish_reason\":\"stop\"}]}\n",
+        "\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":20,\"prompt_tokens_details\":{\"cached_tokens\":80},\"output_tokens_details\":{\"reasoning_tokens\":12}}}\n",
+        "\n",
+        "data: [DONE]\n"
+    );
+    let parsed = symbiote_providers::parse_sse(std::io::Cursor::new(sse.as_bytes()), || false)?;
+    ensure!(
+        parsed["choices"][0]["finish_reason"] == "stop"
+            && parsed["choices"][0]["message"]["content"] == "{\"approve\":true}"
+            && parsed["usage"]["output_tokens_details"]["reasoning_tokens"] == 12,
+        "sse reconstruction mismatch: {parsed}"
+    );
+    let truncated = "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n";
+    ensure!(
+        symbiote_providers::parse_sse(std::io::Cursor::new(truncated.as_bytes()), || false)
+            .is_err(),
+        "truncated sse accepted"
+    );
+    let errored = "data: {\"error\":{\"message\":\"boom\"}}\n";
+    ensure!(
+        symbiote_providers::parse_sse(std::io::Cursor::new(errored.as_bytes()), || false).is_err(),
+        "errored sse accepted"
+    );
+    ensure!(
+        symbiote_providers::request_allowed(&json!({
+            "model": "amazon/ergo",
+            "stream": true,
+            "reasoning_effort": "high"
+        })) && !symbiote_providers::request_allowed(&json!({
+            "model": "amazon/ergo",
+            "stream": true,
+            "reasoning_effort": "xhigh"
+        })) && !symbiote_providers::request_allowed(&json!({
+            "model": "amazon/ergo",
+            "stream": true,
+            "reasoning_effort": "none"
+        })) && !symbiote_providers::request_allowed(&json!({
+            "model": "glm-5.3",
+            "stream": true,
+            "reasoning_effort": "none"
+        })) && !symbiote_providers::request_allowed(&json!({
+            "model": "amazon/ergo-cyber",
+            "stream": true,
+            "reasoning_effort": "high"
+        })) && symbiote_providers::request_allowed(&json!({
+            "model": "thinkingmachines/inkling-2-mini",
+            "stream": true,
+            "reasoning_effort": "high"
+        })),
+        "request_allowed reasoning/model policy mismatch"
+    );
+    Ok(())
+}
+
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
+    gateway_sweep()?;
     ensure!(
         symbiote_core::model_family("glm-5.3") == "glm"
             && symbiote_core::model_family("glm-5.3-flash") == "glm"

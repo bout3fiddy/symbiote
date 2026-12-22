@@ -7,7 +7,8 @@ pub mod seeds;
 mod verdict;
 
 pub use boat::{Boat, Sandbox};
-pub use inference::{Boundless, Model, check_key};
+pub use inference::{Boundless, Model, check_key, parse_sse};
+pub use pricing::allowed as request_allowed;
 
 use anyhow::{Result, bail};
 use symbiote_core::{Reply, Step};

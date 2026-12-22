@@ -1,5 +1,7 @@
 use anyhow::{Result, ensure};
-use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY, refusal};
+use symbiote_core::pace::{
+    Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY, parse_ratelimit, refusal,
+};
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
@@ -135,6 +137,23 @@ pub fn replay() -> Result<()> {
     ensure!(behind.hunt_wait_ms(mid + delay) == 0, "endless budget wait");
     month.left = 0.0;
     ensure!(month.nap_ms(mid, 1) == Some(mid), "spent exhausted plan");
+    let hints = parse_ratelimit(
+        Some("\"requests\";q=20;w=60, \"concurrency\";q=3"),
+        Some("\"requests\";r=1;t=12, \"concurrency\";r=0;t=4"),
+    );
+    ensure!(
+        hints.concurrency_cap == Some(3)
+            && hints.min_remaining == Some(0)
+            && hints.reset_secs == Some(12)
+            && hints.window_exhausted,
+        "ratelimit header parse mismatch: {hints:?}"
+    );
+    let mut capped = Account::new(0);
+    capped.observe_limits(hints, 0);
+    ensure!(
+        capped.flights == 3 && capped.call_wait_ms(0) == 12_000 && close(capped.jar.left_usd, 3.0),
+        "ratelimit observation failed"
+    );
     Ok(())
 }
 

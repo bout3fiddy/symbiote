@@ -13,6 +13,71 @@ const MAX_PERIOD_MS: u64 = 31 * DAY_MS;
 const RETRY_SECS_MAX: u64 = DAY_MS / 1000;
 const MAX_DEBIT_USD: f64 = 2_000.0;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RateHints {
+    pub concurrency_cap: Option<u32>,
+    pub min_remaining: Option<u32>,
+    pub reset_secs: Option<u64>,
+    pub window_exhausted: bool,
+}
+
+fn header_param(item: &str, key: &str) -> Option<u64> {
+    for part in item.split(';').skip(1) {
+        let part = part.trim();
+        if let Some(val) = part.strip_prefix(key).and_then(|s| s.strip_prefix('=')) {
+            return val.trim().parse::<u64>().ok();
+        }
+    }
+    None
+}
+
+pub fn parse_ratelimit(policy: Option<&str>, limit: Option<&str>) -> RateHints {
+    let mut hints = RateHints::default();
+    if let Some(p) = policy {
+        for item in p.split(',') {
+            let name = item
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"')
+                .to_ascii_lowercase();
+            if name == "concurrency"
+                && let Some(q) = header_param(item, "q")
+                && let Ok(cap) = u32::try_from(q)
+                && cap > 0
+            {
+                hints.concurrency_cap = Some(cap);
+            }
+        }
+    }
+    if let Some(l) = limit {
+        for item in l.split(',') {
+            let name = item
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"')
+                .to_ascii_lowercase();
+            if let Some(r) = header_param(item, "r")
+                && let Ok(rem) = u32::try_from(r)
+            {
+                hints.min_remaining = Some(hints.min_remaining.map_or(rem, |m| m.min(rem)));
+                if rem == 0 && matches!(name.as_str(), "concurrency" | "requests" | "throughput") {
+                    hints.window_exhausted = true;
+                }
+                if rem <= 1
+                    && let Some(t) = header_param(item, "t")
+                {
+                    hints.reset_secs = Some(hints.reset_secs.map_or(t, |cur| cur.max(t)));
+                }
+            }
+        }
+    }
+    hints
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Refusal {
@@ -201,6 +266,20 @@ impl Account {
                 >= self.flights
         {
             self.flights = (self.flights + 1).min(FLIGHTS_MAX);
+        }
+    }
+
+    pub fn observe_limits(&mut self, hints: RateHints, now: u64) {
+        self.advance(now);
+        if let Some(cap) = hints.concurrency_cap {
+            self.flights = self.flights.min(cap.clamp(1, FLIGHTS_MAX));
+        }
+        if hints.min_remaining.is_some_and(|r| r <= 1)
+            && let Some(t) = hints.reset_secs
+            && t > 0
+        {
+            let wait = t.clamp(1, 60) * 1000;
+            self.retry_ms = self.retry_ms.max(self.jar.at_ms.saturating_add(wait));
         }
     }
 
