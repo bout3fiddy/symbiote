@@ -1,6 +1,7 @@
 use super::*;
 
 mod interrupted;
+mod parked;
 mod queued;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,6 +43,7 @@ pub(super) fn replay() -> Result<()> {
         if matches!(mode, Change::AlreadyFixed | Change::Conflict) {
             assert!(first["outcome"] == "stale");
             assert!(host.merges == 0, "{mode:?} should close stale: {first}");
+            parked::check_reopened(&repo, id)?;
             continue;
         }
         assert_eq!(rebaser.verify_calls, 1);
@@ -49,14 +51,9 @@ pub(super) fn replay() -> Result<()> {
         assert_eq!(rebaser.verify_fast, Some(fast));
         check_history(&repo, id, mode, &original, rebaser.inner.model.reviews)?;
         if matches!(mode, Change::RejectedReview | Change::Differential) {
-            let outcome = if mode == Change::RejectedReview {
-                "rejected"
-            } else {
-                "stale"
-            };
-            assert_eq!(first["outcome"], outcome);
             assert_eq!(host.merges, 0);
             assert!(host.branch.is_none());
+            parked::check_held(&repo, case, &first, &mut host)?;
             continue;
         }
         assert_eq!(first["pending"]["base"], moved_head);
@@ -81,6 +78,7 @@ pub(super) fn replay() -> Result<()> {
         );
     }
     failing_verifier_skips_sandbox(case)?;
+    parked::same_revision(case)?;
     queued::replay(case)
 }
 

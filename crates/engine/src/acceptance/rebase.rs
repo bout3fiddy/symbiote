@@ -63,6 +63,11 @@ impl Repo {
             }
             RebaseOutcome::Rejected => self.close_queued(&mut state, next, Outcome::Rejected),
             RebaseOutcome::Stale => self.close_queued(&mut state, next, Outcome::Stale),
+            RebaseOutcome::Parked => {
+                state.queue.remove(0);
+                self.save(&state)?;
+                Ok(Some(json!({"id": id, "parked": true})))
+            }
         }
     }
 
@@ -89,6 +94,7 @@ impl Repo {
         state.queue.remove(0);
         assert!(state.queue.iter().all(|j| j.id != id));
         assert!(state.delivery.as_ref().is_some_and(|j| j.id != id));
+        self.reopen(state, &trace.run, outcome)?;
         state.finish(self, trace.run, outcome)?;
         Ok(Some(
             json!({"id": id, "outcome": outcome, "delivery": receipt}),
@@ -103,7 +109,6 @@ impl Repo {
         policy: &Policy,
         workers: &mut dyn crate::Workers,
     ) -> Result<RebaseOutcome> {
-        assert_ne!(job.base, current);
         assert!(matches!(job.phase, Phase::Preparing | Phase::Checking(_)));
         assert_eq!(&job.policy, policy);
         if self.base()?.head != current {
@@ -117,9 +122,8 @@ impl Repo {
         let trace = self.trace(job.id)?.context("missing trace")?;
         ensure!(job.matches_run(&trace.run), "stale queue identity");
         trace.rebase_resolved()?;
-        if !trace.clean_suite() {
-            return Ok(RebaseOutcome::Stale);
-        }
+        let clean_suite = trace.clean_suite();
+        assert!(!clean_suite || job.base != current);
         let Some(mut pending) = self.prepare_rebase(&trace)? else {
             return Ok(RebaseOutcome::Stale);
         };
@@ -146,12 +150,11 @@ impl Repo {
             .map(|entry| entry.failures.clone());
         let meter = Meter {
             baseline_before,
-            fast_rebase: !overlaps && !policy.checks.is_empty(),
+            fast_rebase: clean_suite && !overlaps && !policy.checks.is_empty(),
             ..Default::default()
         };
-        let result = pending.check(self, ticket, state, workers, &step, meter)?;
-        if !result {
-            return Ok(RebaseOutcome::Stale);
+        if let Some(held) = pending.check(self, ticket, state, workers, &step, meter)? {
+            return Ok(held);
         }
         if overlaps {
             let meter = review_meter(&trace);
@@ -285,7 +288,7 @@ impl Rebase {
         workers: &mut dyn Workers,
         step: &Step,
         meter: Meter,
-    ) -> Result<bool> {
+    ) -> Result<Option<RebaseOutcome>> {
         assert!(matches!(step, Step::Verify(_)));
         let observed = self.attempt(repo, ticket, workers, step, meter)?;
         assert!(!observed.timed_out || !observed.clean_suite);
@@ -293,18 +296,18 @@ impl Rebase {
             state.record_baseline(self.plan.key(), failures, unparsed);
         }
         if !matches!(observed.reply, Reply::Verify { .. }) {
-            return Ok(false);
+            return Ok(Some(RebaseOutcome::Stale));
         }
         if observed.reply.repair_failed() {
             ensure!(!observed.timed_out, "rebase verification timed out");
-            return Ok(false);
+            return Ok(Some(RebaseOutcome::Stale));
         }
-        Ok(observed.clean_suite)
+        Ok((!observed.clean_suite).then_some(RebaseOutcome::Parked))
     }
 
     fn overlaps(&self, repo: &Repo, trace: &Trace, current: &str) -> Result<bool> {
         assert_eq!(self.plan.target, trace.run.target);
-        assert_ne!(trace.run.base.head, current);
+        assert!(sha(current));
         let diff = repo.git(&[
             "diff",
             "--name-only",
@@ -337,13 +340,16 @@ impl Rebase {
         } = self;
         assert_eq!(job.id, trace.run.id);
         assert_eq!(trace.run.target, plan.target);
-        assert_ne!(job.base, current);
         ensure!(
             plan.base.head == current && repo.base()? == plan.base,
             "base changed during rebase"
         );
         ensure!(repo.binding()? == *policy, "policy changed during rebase");
-        let (new_branch, new_commit) = repo.publish_tree(&plan.base, &tree, &paths[0], job.id)?;
+        let (new_branch, new_commit) = if job.base == current && job.tree == tree {
+            (job.branch.clone(), job.commit.clone())
+        } else {
+            repo.publish_tree(&plan.base, &tree, &paths[0], job.id)?
+        };
         let new_tree = repo.git(&["rev-parse", &format!("{new_commit}^{{tree}}")])?;
         assert_eq!(new_tree, tree);
         ensure!(

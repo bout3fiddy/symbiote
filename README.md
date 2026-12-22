@@ -45,7 +45,7 @@ Symbiote stores repair history under Git's private symbiote directory, typically
 
 Symbiote uploads the full tracked committed snapshot to the configured sandbox provider (E2B by default, or Boat), and path excludes do not redact that snapshot. Boundless receives the target file, an optional test file, up to 2 related source files, relevant rule text, outcome counts, and evidence. Both services can incur charges. Use only trusted code approved for sharing.
 
-Install the `e2b` CLI (or `boat` CLI when using Boat) and set `BOUNDLESS_API_KEY` from [Boundless](https://inference.boundless.network/). Select the sandbox provider in `~/.symbiote/sandbox.json` (`{"provider": "e2b", "template": "base", "concurrency": 10}` or `{"provider": "boat"}`) or via `SYMBIOTE_SANDBOX`, `SYMBIOTE_E2B_TEMPLATE`, and `SYMBIOTE_E2B_CONCURRENCY`. Run `symbiote login` interactively to check the key and log in to the selected sandbox provider, or skip it if already authenticated.
+Install the `e2b` CLI (or `boat` CLI when using Boat) and set `BOUNDLESS_API_KEY` from [Boundless](https://inference.boundless.network/). Select the sandbox provider in `~/.symbiote/sandbox.json` (`{"provider": "e2b", "template": "base", "concurrency": 10}` or `{"provider": "boat"}`) or via `SYMBIOTE_SANDBOX`, `SYMBIOTE_E2B_TEMPLATE`, and `SYMBIOTE_E2B_CONCURRENCY`. Build an E2B template from [the example Dockerfile](examples/e2b.Dockerfile) when project tests need system tools such as `lsof`. Run `symbiote login` interactively to check the key and log in to the selected sandbox provider, or skip it if already authenticated.
 
 ```sh
 symbiote budget --json

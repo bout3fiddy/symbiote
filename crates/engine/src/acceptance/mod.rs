@@ -1,5 +1,6 @@
 mod delivery;
 mod evidence;
+mod parked;
 mod rebase;
 pub use evidence::Bundle;
 pub(crate) use evidence::{seal, validate};
@@ -418,6 +419,7 @@ impl Repo {
             Ok(())
         })?;
         state.receipt(job.id, outcome, gate);
+        self.reopen(state, &run, outcome)?;
         if outcome == Outcome::Landed
             && gate == Gate::Passed
             && let Some(merged) = &receipt.merged
@@ -435,16 +437,21 @@ enum RebaseOutcome {
     Rebased,
     Rejected,
     Stale,
+    Parked,
 }
 
 impl State {
     fn receipt(&mut self, id: u64, outcome: Outcome, gate: Gate) {
-        assert_eq!(self.delivery.as_ref().map(|j| j.id), Some(id));
-        let next = self.queue.first().map(|j| j.id);
-        let waiting = self.queue.len();
         if outcome == Outcome::Landed && gate == Gate::Failed {
             self.suspended = Some(id);
         }
+        self.advance(id);
+    }
+
+    fn advance(&mut self, id: u64) {
+        assert_eq!(self.delivery.as_ref().map(|j| j.id), Some(id));
+        let next = self.queue.first().map(|j| j.id);
+        let waiting = self.queue.len();
         self.delivery = if self.queue.is_empty() {
             None
         } else {

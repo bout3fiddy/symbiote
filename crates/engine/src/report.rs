@@ -151,6 +151,7 @@ impl Repo {
             "advisories":advisories,"partial_history":partial,
             "attention":attention,"simulation":seeds,"sim_claims":state.sim_claims.len(),
             "jobs":state.jobs,"delivery":state.delivery,"queue":state.queue,
+            "parked":state.parked().map(|r| r.ticket.id).collect::<Vec<_>>(),
             "proven":state.proven,"sibling_seeds":state.sibling_seeds,
             "targets_last_50_landings":locations,"imported":self.seed_overview()?,
             "window":{"requested":last,"traced":runs.len(),
@@ -192,6 +193,9 @@ impl Repo {
             > seeds["escapes_seen"].as_u64().unwrap_or_default()
         {
             attention.insert("simulator_gap");
+        }
+        if self.automatic()? && state.parked().next().is_some() {
+            attention.insert("fix_parked");
         }
         if !state.removed_checks.is_empty() {
             attention.insert("spec_or_test_removed");
@@ -250,6 +254,8 @@ fn suggestions(attention: &BTreeSet<&'static str>) -> BTreeMap<&'static str, &'s
                 "Compare model and retry costs for the two reporting periods.",
             "delivery_paused"=>
                 "Reconcile the merged revision and its failed checks before the next delivery.",
+            "fix_parked"=>
+                "Repair the failing baseline checks so verified fixes can merge.",
             "simulator_failure"=>
                 "Repeat the saved seed at its shortest failing step count.",
             "simulation_interrupted"=>

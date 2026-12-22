@@ -7,6 +7,18 @@ struct Observation {
     next: Next,
 }
 
+impl Observation {
+    fn recheck(current: String) -> Result<Self> {
+        ensure!(sha(&current), "invalid default branch head");
+        Ok(Self {
+            current,
+            branch: None,
+            gate: Gate::Missing,
+            next: Next::Rebase,
+        })
+    }
+}
+
 impl Repo {
     pub fn accept<R: Remote>(&self, id: u64, open: impl FnOnce() -> Result<R>) -> Result<Value> {
         self.accept_with(id, open, None)
@@ -44,13 +56,19 @@ impl Repo {
             return Ok(json!({"id":id,"delivery":receipt,"outcome":receipt.outcome}));
         }
         let job = self.delivery_job(&mut state, &run)?;
-        if !clean_suite && !matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_)) {
+        let settled = matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_));
+        let recheck = !clean_suite && workers.is_some() && job.phase == Phase::Preparing;
+        if !clean_suite && !settled && !recheck {
             return self.end_job(&mut state, &job, run, Outcome::Stale, Gate::Missing);
         }
         let mut remote = open()?;
-        let observed = self.observe(&job, &mut remote)?;
+        let observed = if recheck {
+            Observation::recheck(remote.current(&job.policy)?)?
+        } else {
+            self.observe(&job, &mut remote)?
+        };
         if matches!(observed.next, Next::Publish | Next::Merge | Next::Rebase) {
-            assert!(clean_suite);
+            assert!(clean_suite || recheck);
             assert!(state.suspended.is_none());
         }
         self.advance_delivery(&mut state, run, job, &mut remote, observed, workers)
@@ -199,6 +217,7 @@ impl Repo {
                     RebaseOutcome::Stale => {
                         return self.end_job(state, &job, run, Outcome::Stale, gate);
                     }
+                    RebaseOutcome::Parked => return self.park(state, run.id),
                 }
             }
             Next::Stale => return self.end_job(state, &job, run, Outcome::Stale, gate),

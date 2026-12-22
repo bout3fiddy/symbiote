@@ -1,0 +1,98 @@
+use super::*;
+use crate::journal::STAGES_MAX;
+use crate::state::{HISTORY_MAX, PROVEN_ATTEMPTS_MAX, ProvenBug, Record};
+use symbiote_core::Feedback;
+
+const RECHECK_STAGES_MAX: usize = 3;
+const _: () = assert!(RECHECK_STAGES_MAX < STAGES_MAX);
+
+impl State {
+    pub(crate) fn parked(&self) -> impl DoubleEndedIterator<Item = &Record> {
+        self.recent.iter().filter(|record| {
+            record.outcome == Outcome::Ready
+                && record.ticket.proposal.is_some()
+                && self
+                    .delivery
+                    .iter()
+                    .chain(&self.queue)
+                    .all(|job| job.id != record.ticket.id)
+        })
+    }
+}
+
+impl Repo {
+    pub fn unpark(&self) -> Result<Option<u64>> {
+        let _lock = self.transaction(true)?;
+        let mut state = self.state()?;
+        let busy = state.delivery.is_some() || state.active.is_some() || state.suspended.is_some();
+        if busy || state.parked().next().is_none() || !self.automatic()? {
+            return Ok(None);
+        }
+        assert!(state.queue.is_empty());
+        let head = self.base()?.head;
+        assert!(sha(&head));
+        let parked: Vec<u64> = state.parked().rev().map(|r| r.ticket.id).collect();
+        for id in parked {
+            let trace = self.trace(id)?.context("missing trace")?;
+            let runtime = trace.runtime.context("missing runtime")?;
+            let failing = state
+                .baseline_entry(&format!("{head}:{runtime:?}"))
+                .is_some_and(|entry| entry.unparsed || !entry.failures.is_empty());
+            if failing
+                || trace.feedback == Some(Feedback::FalsePositive)
+                || trace.prior_attempts.len() + RECHECK_STAGES_MAX > STAGES_MAX
+            {
+                continue;
+            }
+            if self.discover(Some(runtime))?.guidance.proposals_only {
+                return Ok(None);
+            }
+            state.delivery = Some(Delivery::prepare(self, &trace.run, self.binding()?)?);
+            self.save(&state)?;
+            assert!(state.parked().all(|record| record.ticket.id != id));
+            return Ok(Some(id));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn park(&self, state: &mut State, id: u64) -> Result<Value> {
+        state.advance(id);
+        assert!(state.parked().any(|record| record.ticket.id == id));
+        self.save(state)?;
+        Ok(json!({"id":id,"parked":true}))
+    }
+
+    pub(super) fn reopen(&self, state: &mut State, run: &Ticket, outcome: Outcome) -> Result<()> {
+        let reason = match outcome {
+            Outcome::Stale => "The earlier patch no longer verifies on the current revision.",
+            Outcome::Rejected => "The earlier patch was refused by a later review or CI check.",
+            _ => return Ok(()),
+        };
+        let trace = self.trace(run.id)?.context("missing trace")?;
+        let (Some(runtime), Some(title), Some(fingerprint)) =
+            (trace.runtime, trace.title, trace.fingerprint)
+        else {
+            return Ok(());
+        };
+        let attempts = self
+            .traces(HISTORY_MAX as u64)?
+            .iter()
+            .filter(|t| t.fingerprint.as_ref() == Some(&fingerprint) && t.delivery.is_some())
+            .take(PROVEN_ATTEMPTS_MAX as usize)
+            .count();
+        assert!(attempts <= HISTORY_MAX);
+        state.clear_proven(&fingerprint);
+        state.record_proven(ProvenBug {
+            id: run.id,
+            base: run.base.clone(),
+            runtime,
+            target: run.target.clone(),
+            title,
+            fingerprint,
+            attempts: u32::try_from(attempts.max(1))?,
+            last_failure: Some(reason.to_owned()),
+        });
+        assert!(state.proven.iter().any(|bug| bug.id == run.id));
+        Ok(())
+    }
+}

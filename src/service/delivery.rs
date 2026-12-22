@@ -146,6 +146,9 @@ pub(super) fn poll_delivery(
     shared_pace: Option<&budget::Pace>,
 ) -> Result<(bool, bool)> {
     let mut had_error = false;
+    if repo.unpark()?.is_some() {
+        *last_delivery_check = None;
+    }
     for index in 0..DELIVERY_STEPS_MAX {
         let state = repo.state()?;
         let Some(job) = &state.delivery else {

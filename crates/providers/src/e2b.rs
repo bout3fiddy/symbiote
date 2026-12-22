@@ -19,6 +19,7 @@ const TEMPLATE_BYTES_MAX: usize = 64;
 const SANDBOX_ID_BYTES_MAX: usize = 128;
 const HOST_TAG_BYTES_MAX: usize = 128;
 const ENVD_PORT: u16 = 49983;
+const PRIVATE_ADDRESS: &str = "10.77.0.1/24";
 const LOGIN_SECS_MAX: u64 = 600;
 const LOGIN_POLL_MS: u64 = 200;
 const TIMEOUT_SECS: u64 = 1200;
@@ -166,7 +167,9 @@ impl E2b {
         let bytes = bounded(&archive.0, ARCHIVE_BYTES_MAX).context("oversized snapshot archive")?;
         let mut sandbox = prepare_sandbox(&creds, &self.template, &bytes)?;
         let remote = format!(
-            "mkdir -p /tmp/symbiote-work \
+            "(sudo -n ip address add {PRIVATE_ADDRESS} dev dummy0 \
+             && sudo -n ip link set dummy0 up) >/dev/null 2>&1; \
+             mkdir -p /tmp/symbiote-work \
              && tar -xzf /tmp/symbiote.tar.gz -C /tmp/symbiote-work \
              && cd /tmp/symbiote-work \
              && python3 -I {RUNNER}"
