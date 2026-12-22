@@ -171,7 +171,14 @@ impl Repo {
         };
         let gate = match &job.phase {
             Phase::Checking(head) if current == job.base && branch.as_ref() == Some(head) => {
-                remote.checks(policy, &job.branch, head)?
+                let own = remote.checks(policy, &job.branch, head)?;
+                if own == Gate::Passed
+                    && remote.checks(policy, &policy.branch, &job.base)? != Gate::Passed
+                {
+                    Gate::Running
+                } else {
+                    own
+                }
             }
             Phase::Preparing | Phase::Checking(_) => {
                 remote.checks(policy, &policy.branch, &current)?

@@ -1,5 +1,6 @@
 use super::*;
 
+mod gates;
 mod interrupted;
 mod parked;
 mod queued;
@@ -21,6 +22,17 @@ enum Change {
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
     interrupted::replay(case)?;
+    gates::replay(case)?;
+    moved_base(case)?;
+    failing_verifier_skips_sandbox(case)?;
+    refused(case, false)?;
+    refused(case, true)?;
+    parked::same_revision(case)?;
+    queued::replay(case)?;
+    unlocked::replay(case)
+}
+
+fn moved_base(case: Sample) -> Result<()> {
     for mode in [
         Change::Disjoint,
         Change::CatalogShift,
@@ -83,15 +95,10 @@ pub(super) fn replay() -> Result<()> {
             "{mode:?} rebase failed to land or clean temp branch: {settled}"
         );
     }
-    failing_verifier_skips_sandbox(case)?;
-    parked::same_revision(case)?;
-    queued::replay(case)?;
-    unlocked::replay(case)
+    Ok(())
 }
 
 fn failing_verifier_skips_sandbox(case: Sample) -> Result<()> {
-    refused(case, false)?;
-    refused(case, true)?;
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
@@ -398,6 +405,7 @@ struct MemHost {
     branch: Option<String>,
     candidate: String,
     red: bool,
+    main_running: bool,
     merges: u32,
     deletes: u32,
 }
@@ -440,12 +448,14 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     }
     fn checks(
         &mut self,
-        _: &symbiote_engine::acceptance::Policy,
-        _: &str,
+        policy: &symbiote_engine::acceptance::Policy,
+        branch: &str,
         _: &str,
     ) -> Result<symbiote_core::accept::Gate> {
         Ok(if self.red {
             symbiote_core::accept::Gate::Failed
+        } else if self.main_running && branch == policy.branch {
+            symbiote_core::accept::Gate::Running
         } else {
             symbiote_core::accept::Gate::Passed
         })

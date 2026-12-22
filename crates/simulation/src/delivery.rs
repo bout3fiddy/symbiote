@@ -27,7 +27,7 @@ pub fn sweep() -> Result<()> {
         );
         assert!(
             (Phase::Preparing.decide("base", "base", None, gate, false) == Next::Publish)
-                == (gate == Gate::Passed)
+                == (gate != Gate::Failed)
         );
         assert!(
             Phase::Publishing("patch".into()).decide("base", "base", None, gate, false)

@@ -62,8 +62,9 @@ impl Phase {
         match next {
             Publish | Merge => {
                 assert_eq!(current, base);
-                assert_eq!(gate, Gate::Passed);
+                assert_ne!(gate, Gate::Failed);
                 if next == Merge {
+                    assert_eq!(gate, Gate::Passed);
                     assert!(matches!(self, Self::Checking(_)));
                     assert_eq!(self.sha(), branch);
                 } else {
@@ -141,9 +142,10 @@ impl Phase {
             return Stale;
         }
         match gate {
-            Gate::Passed if matches!(self, Self::Preparing) => Publish,
-            Gate::Passed => Merge,
             Gate::Failed if matches!(self, Self::Checking(_)) => Reject,
+            Gate::Failed => Wait,
+            _ if matches!(self, Self::Preparing) => Publish,
+            Gate::Passed => Merge,
             _ => Wait,
         }
     }
