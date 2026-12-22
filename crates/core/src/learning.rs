@@ -15,6 +15,20 @@ const UCB_PRIOR_USD: f64 = 0.5;
 const UCB_CELL_EXPLORE: f64 = 1.5;
 const UCB_MODEL_EXPLORE: f64 = 1.5;
 
+const _: () = {
+    assert!(UCB_HALF_LIFE_MS > UCB_PROBE_WINDOW_MS as f64);
+    assert!(UCB_PROBATION_RUNS > 0);
+    assert!(UCB_PROBATION_RUNS < UCB_PROBE_INTERVAL);
+    assert!(UCB_STALE_EPOCH_DISCOUNT > 0.0);
+    assert!(UCB_STALE_EPOCH_DISCOUNT < 1.0);
+    assert!(UCB_MIN_USD > 0.0);
+    assert!(UCB_MIN_USD <= UCB_DEFAULT_USD);
+    assert!(UCB_VIRTUAL_LOSS_USD >= UCB_MIN_USD);
+    assert!(UCB_PRIOR_USD > 0.0);
+    assert!(UCB_MODEL_EXPLORE > 0.0);
+    assert!(UCB_CELL_EXPLORE > 0.0);
+};
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 pub enum Lens {
@@ -61,6 +75,7 @@ fn decay(run: &BanditRun, now_ms: u64, active_epoch: u32) -> f64 {
     } else {
         1.0
     };
+    assert!((0.0..=1.0).contains(&time_w));
     if run.epoch < active_epoch {
         time_w * UCB_STALE_EPOCH_DISCOUNT
     } else {
@@ -93,7 +108,11 @@ fn cell_stats<'a>(
         };
         usd += w * spent.max(UCB_MIN_USD);
     }
-    (n, (bugs + UCB_PRIOR_BUGS) / (usd + UCB_PRIOR_USD))
+    assert!(bugs <= n);
+    assert!(usd >= 0.0);
+    let yield_per_usd = (bugs + UCB_PRIOR_BUGS) / (usd + UCB_PRIOR_USD);
+    assert!(yield_per_usd.is_finite());
+    (n, yield_per_usd)
 }
 
 fn probation_candidate<'a>(
@@ -118,22 +137,8 @@ fn probation_candidate<'a>(
         {
             continue;
         }
-        let mut cur_epoch_runs = 0usize;
-        let mut stale_epoch_runs = 0usize;
-        let mut last_ended = 0u64;
-        for r in &completed {
-            if r.model != model {
-                continue;
-            }
-            if r.epoch >= active_epoch {
-                cur_epoch_runs += 1;
-            } else {
-                stale_epoch_runs += 1;
-            }
-            if let Some(ended) = r.ended_ms {
-                last_ended = last_ended.max(ended);
-            }
-        }
+        let (cur_epoch_runs, stale_epoch_runs, last_ended) =
+            model_history(&completed, model, active_epoch);
         let epoch_probation =
             active_epoch > 0 && stale_epoch_runs > 0 && cur_epoch_runs < UCB_PROBATION_RUNS;
         let since_other = completed
@@ -155,10 +160,38 @@ fn probation_candidate<'a>(
             chosen = Some((model, last_ended, cur_epoch_runs));
         }
     }
+    if let Some((model, ended, current)) = chosen {
+        assert!(pool.contains(&model));
+        assert!(current <= completed.len());
+        assert!(
+            !runs
+                .iter()
+                .any(|r| r.lens == lens && r.model == model && r.in_flight)
+        );
+        assert!(
+            current < UCB_PROBATION_RUNS || now_ms.saturating_sub(ended) >= UCB_PROBE_WINDOW_MS
+        );
+    }
     chosen.map(|(m, _, _)| m)
 }
 
-#[allow(clippy::too_many_arguments)]
+fn model_history(completed: &[&BanditRun], model: &str, active_epoch: u32) -> (usize, usize, u64) {
+    let mut current = 0;
+    let mut stale = 0;
+    let mut last_ended = 0;
+    for run in completed.iter().filter(|run| run.model == model) {
+        assert!(!run.in_flight);
+        if run.epoch >= active_epoch {
+            current += 1;
+        } else {
+            stale += 1;
+        }
+        last_ended = last_ended.max(run.ended_ms.unwrap_or_default());
+    }
+    assert!(current + stale <= completed.len());
+    (current, stale, last_ended)
+}
+
 fn pick_model(
     target: &str,
     lens: Lens,
@@ -187,6 +220,8 @@ fn pick_model(
         max_yield = max_yield.max(model_yield);
         stats.push((model, model_n, model_yield));
     }
+    assert_eq!(stats.len(), pool.len());
+    assert!(max_yield.is_finite());
     let lens_log = (lens_n + 2.0).max(2.0).ln();
     let cell_log = (cell_n + 2.0).max(2.0).ln();
     let explore_scale = max_yield.clamp(1.0, 4.0);
@@ -201,7 +236,11 @@ fn pick_model(
         let lens_bonus =
             (UCB_MODEL_EXPLORE * 0.5 * explore_scale) * (lens_log / (by_model_n + 1.0)).sqrt();
         let cell_bonus = (UCB_MODEL_EXPLORE * 0.5) * (cell_log / (by_cell_n + 1.0)).sqrt();
+        assert!(by_cell_n <= cell_n);
+        assert!(by_cell_n <= by_model_n);
         let score = by_lens_yield + lens_bonus + cell_bonus;
+        assert!(score.is_finite());
+        assert!(score >= by_lens_yield);
         let total = runs.iter().filter(|r| r.model == model).count();
         let replace = match best {
             None => true,
@@ -214,6 +253,7 @@ fn pick_model(
             best = Some((model, score, total));
         }
     }
+    assert!(best.is_some());
     best.map(|(m, _, _)| m.to_owned())
 }
 
@@ -253,6 +293,8 @@ pub fn pick_ucb_epoch(
         + 1.0)
         .max(2.0);
     let log_total = total_n.ln();
+    assert!(log_total.is_finite());
+    assert!(log_total > 0.0);
     let lenses = [Lens::Break, Lens::Guards];
     let has_interrupted = targets.iter().any(|t| t.interrupted);
     let has_changed = targets.iter().any(|t| t.changed || t.changed_break);
@@ -279,6 +321,7 @@ pub fn pick_ucb_epoch(
                 now_ms,
                 active_epoch,
             );
+            assert!(cell_n <= total_n);
             let lens_weight = if lens == Lens::Guards { 2.0 } else { 1.0 };
             let pw = item.weight.max(0.25) * lens_weight;
             let score = cell_yield + UCB_CELL_EXPLORE * ((pw * log_total) / (cell_n + 1.0)).sqrt();
@@ -287,6 +330,9 @@ pub fn pick_ucb_epoch(
             }
             let model = pick_model(&item.target, lens, runs, pool, cell_n, now_ms, active_epoch)
                 .unwrap_or_default();
+            assert!(pool.is_empty() || pool.contains(&model.as_str()));
+            assert!(!has_interrupted || item.interrupted);
+            assert!(has_interrupted || !has_changed || lens_changed);
             best = Some((
                 BanditChoice {
                     target: item.target.clone(),
@@ -330,6 +376,7 @@ impl Signals {
         ) {
             return;
         }
+        let visited_before = self.visited_here;
         self.visits += 1;
         self.visited_here += u32::from(here);
         match outcome {
@@ -338,6 +385,10 @@ impl Signals {
             Outcome::Regression | Outcome::Rejected | Outcome::NoRepair => self.failed_repairs += 1,
             _ => {}
         }
+        assert_eq!(self.visited_here > visited_before, here);
+        assert!(self.visited_here <= self.visits);
+        assert!(self.landed <= self.visits);
+        assert!(self.failed_repairs <= self.visits - self.landed);
         match feedback {
             Some(Feedback::Useful) => self.useful += 1,
             Some(Feedback::FalsePositive) => self.false_positives += 1,

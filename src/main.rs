@@ -1,20 +1,197 @@
+mod attach;
 mod connect;
 mod help;
+mod replay;
 mod service;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use symbiote_engine::{Access, Controller, Event, Options, Repo, Runtime, connect};
-use symbiote_providers::{Boat, Boundless, Team, budget, check_key, github::Github};
+use std::time::{SystemTime, UNIX_EPOCH};
+use symbiote_engine::{Access, Event, Repo, Runtime, connect};
+use symbiote_providers::{Boundless, budget, check_key, github::Github};
 use symbiote_simulation::{replay, simulate};
 
 static STOP: AtomicBool = AtomicBool::new(false);
-const DAY_SECS: u64 = 86_400;
+const DAY_SECS: u64 = symbiote_core::pace::DAY_MS / 1000;
+const LOGIN_SECS_MAX: u64 = 600;
+const LOGIN_POLL_MS: u64 = 200;
+const RUNS_MAX: i64 = 1_000_000;
+const DEFAULT_RUNS: u32 = 1_000;
+const INBOX_RECORDS: u64 = 256;
+const REPORT_RECORDS: u64 = 50;
+const RECORDS_MAX: u64 = 4096;
+
+const _: () = {
+    assert!(symbiote_core::pace::DAY_MS.is_multiple_of(1000));
+    assert!(DAY_SECS > 0);
+    assert!(LOGIN_POLL_MS > 0);
+    assert!(LOGIN_POLL_MS < LOGIN_SECS_MAX * 1000);
+    assert!(REPORT_RECORDS > 0);
+    assert!(REPORT_RECORDS <= RECORDS_MAX);
+    assert!(INBOX_RECORDS > 0);
+    assert!(INBOX_RECORDS <= RECORDS_MAX);
+    assert!(DEFAULT_RUNS > 0);
+    assert!(DEFAULT_RUNS as i64 <= RUNS_MAX);
+    assert!(RUNS_MAX <= u32::MAX as i64);
+};
+
+fn main() -> Result<()> {
+    let Cli { cmd, json } = Cli::parse();
+    match cmd {
+        Cmd::Connect { provider } => connect::run(provider, json)?,
+        Cmd::Login => boat_login()?,
+        Cmd::Attach(args) => attach::run(args, json)?,
+        Cmd::Notify(p) => service::notify(&p.repo()?)?,
+        Cmd::Budget => report(budget::status()?, json),
+        Cmd::Status(p) => status(&p.path, json)?,
+        Cmd::Verify(p) => report(p.repo()?.validate_project()?, json),
+        Cmd::Coverage { project, runtime } => report(project.repo()?.coverage(runtime)?, json),
+        Cmd::Prepare { project, runtime } => prepare(&project, runtime, json)?,
+        Cmd::Inbox { project, last } => report(project.repo()?.inbox(last)?, json),
+        Cmd::Report { project, last } => report(project.repo()?.report(last)?, json),
+        Cmd::Inspect { run, evidence } => report(run.repo()?.inspect(run.id, evidence)?, json),
+        Cmd::Feedback {
+            project,
+            id,
+            decision,
+        } => {
+            let value = serde_json::from_value(json!(decision))?;
+            let trace = project.repo()?.feedback(id, value)?;
+            report(json!({"id":id,"feedback":trace.feedback}), json)
+        }
+        Cmd::Policy { project, file } => {
+            report(json!(project.repo()?.policy(file.as_deref())?), json)
+        }
+        Cmd::Learn { project, file } => report(project.repo()?.learn(&file)?, json),
+        Cmd::Review {
+            run,
+            apply,
+            withdraw,
+        } => review(&run, withdraw, apply, json)?,
+        Cmd::Land(run) => report(json!(run.repo()?.land_run(run.id)?), json),
+        Cmd::Acknowledge(run) => report(json!(run.repo()?.acknowledge(run.id)?), json),
+        Cmd::Simulate {
+            seed,
+            runs,
+            fixture,
+            runtime,
+        } => {
+            simulation(seed, runs, fixture, runtime, json)?;
+        }
+        Cmd::Advisories {
+            project,
+            runtime,
+            check_reachability,
+            force,
+        } => {
+            advisories(project, runtime, check_reachability, force, json)?;
+        }
+        Cmd::Replay(args) => replay::run(args, json)?,
+    }
+    Ok(())
+}
+
+fn prepare(project: &Project, runtime: Option<Runtime>, json: bool) -> Result<()> {
+    let connection = connect(&project.path, Access::Attach)?;
+    let repo = &connection.repo;
+    let _guard = repo.lock()?;
+    repo.state()?.idle()?;
+    repo.refresh()?;
+    preview(repo, runtime, json)?;
+    Ok(())
+}
+
+impl Project {
+    fn repo(&self) -> Result<Repo> {
+        let repo = connect(&self.path, Access::Existing)?.repo;
+        assert!(repo.root.is_absolute());
+        assert!(repo.state_dir.is_absolute());
+        assert_ne!(repo.root, repo.state_dir);
+        Ok(repo)
+    }
+}
+
+impl Run {
+    fn repo(&self) -> Result<Repo> {
+        assert!(self.id > 0);
+        self.project.repo()
+    }
+}
+
+fn review(run: &Run, withdraw: bool, apply: bool, json: bool) -> Result<()> {
+    assert!(run.id > 0);
+    assert!(!(withdraw && apply));
+    let connection = connect(&run.project.path, Access::Existing)?;
+    let repo = &connection.repo;
+    let response = if withdraw {
+        repo.withdraw(run.id)?
+    } else if apply {
+        repo.accept(run.id, Github::open)?
+    } else {
+        repo.review(run.id)?
+    };
+    report(response, json);
+    Ok(())
+}
+
+fn simulation(
+    seed: u64,
+    runs: u32,
+    fixture: bool,
+    runtime: Option<Runtime>,
+    json: bool,
+) -> Result<()> {
+    assert!(runtime.is_none() || fixture);
+    let result = simulate(seed, runs)?;
+    assert_eq!(result.seed, seed);
+    assert_eq!(result.runs, runs);
+    assert_eq!(result.rejected.checked_add(result.verified), Some(runs));
+    assert!(result.budget_blocks <= runs);
+    assert!(result.mutations_caught > 0);
+    assert!(result.policy_cases > 0);
+    let mut value = json!(result);
+    if fixture {
+        let selected = runtime.unwrap_or(Runtime::Python);
+        let fixture = json!(replay(selected)?);
+        assert_eq!(fixture["runtime"], json!(selected));
+        assert_eq!(fixture["interrupted"], true);
+        assert_eq!(fixture["stale_blocked"], true);
+        assert_eq!(fixture["landed"], true);
+        value["fixture"] = fixture;
+    }
+    report(value, json);
+    Ok(())
+}
+
+fn advisories(
+    project: Project,
+    runtime: Option<Runtime>,
+    check: bool,
+    force: bool,
+    json: bool,
+) -> Result<()> {
+    let repo = project.repo()?;
+    let ledger = if check {
+        let pace = budget::Pace::acquire()?;
+        let mut client = Boundless::for_follow_up(&pace, || STOP.load(Ordering::Relaxed))?;
+        let mut caller = |req: Value| {
+            use symbiote_providers::Model;
+            client.complete_follow_up(req)
+        };
+        let res =
+            symbiote_providers::advisory::scan_repo(&repo, Some(&mut caller), runtime, force)?;
+        pace.finish()?;
+        res
+    } else {
+        symbiote_providers::advisory::scan_repo(&repo, None, runtime, force)?
+    };
+    report(json!(ledger), json);
+    Ok(())
+}
 
 #[derive(Parser)]
 #[command(version,about=help::ABOUT)]
@@ -62,14 +239,24 @@ enum Cmd {
     Inbox {
         #[command(flatten)]
         project: Project,
-        #[arg(long,default_value_t=256,value_parser=clap::value_parser!(u64).range(1..=4096),help=help::LAST)]
+        #[arg(
+        long,
+        default_value_t=INBOX_RECORDS,
+        value_parser=clap::value_parser!(u64).range(1..=RECORDS_MAX),
+        help=help::LAST
+    )]
         last: u64,
     },
     #[command(about=help::REPORT)]
     Report {
         #[command(flatten)]
         project: Project,
-        #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u64).range(1..=4096),help=help::LAST)]
+        #[arg(
+        long,
+        default_value_t=REPORT_RECORDS,
+        value_parser=clap::value_parser!(u64).range(1..=RECORDS_MAX),
+        help=help::LAST
+    )]
         last: u64,
     },
     #[command(about=help::INSPECT)]
@@ -126,7 +313,12 @@ enum Cmd {
     Simulate {
         #[arg(long,default_value_t=42,help=help::SEED)]
         seed: u64,
-        #[arg(long,default_value_t=1000,value_parser=clap::value_parser!(u32).range(1..=1_000_000),help=help::RUNS)]
+        #[arg(
+        long,
+        default_value_t=DEFAULT_RUNS,
+        value_parser=clap::value_parser!(u32).range(1..=RUNS_MAX),
+        help=help::RUNS
+    )]
         runs: u32,
         #[arg(long,help=help::FIXTURE)]
         fixture: bool,
@@ -145,20 +337,7 @@ enum Cmd {
         force: bool,
     },
     #[command(about=help::REPLAY)]
-    Replay {
-        #[command(flatten)]
-        project: Project,
-        #[arg(long, help = "Commit SHA or ref to inspect read-only")]
-        commit: String,
-        #[arg(long, help = "Target source path to audit")]
-        target: String,
-        #[arg(long, default_value = "guards", value_parser = ["guards", "break"])]
-        lens: String,
-        #[arg(long, default_value = "")]
-        model: String,
-        #[arg(long,help=help::RUNTIME)]
-        runtime: Option<Runtime>,
-    },
+    Replay(replay::Args),
 }
 
 #[derive(Args)]
@@ -185,11 +364,24 @@ struct Attach {
     dry_run: bool,
     #[arg(long,help=help::ONCE)]
     once: bool,
-    #[arg(long,help=help::INTERVAL,default_value_t=0,value_parser=clap::value_parser!(u64).range(0..=86400))]
+    #[arg(
+        long,
+        help=help::INTERVAL,
+        default_value_t=0,
+        value_parser=clap::value_parser!(u64).range(0..=DAY_SECS)
+    )]
     interval: u64,
-    #[arg(long,help=help::ROUNDS_PER_DAY,default_value_t=u32::MAX,value_parser=clap::value_parser!(u32).range(1..))]
+    #[arg(
+        long,
+        help=help::ROUNDS_PER_DAY,
+        default_value_t=u32::MAX,
+        value_parser=clap::value_parser!(u32).range(1..)
+    )]
     rounds_per_day: u32,
-    #[arg(long, conflicts_with_all=["auto_land","agent"],help="Advance one verified GitHub repair per round under local policy")]
+    #[arg(
+        long, conflicts_with_all=["auto_land","agent"],
+        help="Advance one verified GitHub repair per round under local policy"
+    )]
     github: bool,
     #[arg(long,help=help::AUTO_LAND)]
     auto_land: bool,
@@ -210,6 +402,23 @@ fn report(value: Value, json: bool) {
 }
 
 fn describe(event: Event, json: bool) {
+    match &event {
+        Event::Reserved { id, path } => {
+            assert!(*id > 0);
+            assert!(!path.is_empty());
+        }
+        Event::Dispatch { id, .. } => assert!(*id > 0),
+        Event::Finished { run } => {
+            assert!(run.ticket.id > 0);
+            if matches!(
+                run.outcome,
+                symbiote_core::Outcome::Ready | symbiote_core::Outcome::Landed
+            ) {
+                assert!(run.ticket.proposal.is_some());
+            }
+        }
+        Event::Budget { rounds, .. } => assert!(*rounds > 0),
+    }
     if json {
         report(json!(event), true);
         return;
@@ -231,20 +440,46 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
     let state = repo.state()?;
     let inventory = repo.discover(runtime)?;
     let Some(runtime) = inventory.selection(&state) else {
+        assert_ne!(inventory.choices.len(), 1);
         report(
-            json!({"base":inventory.base,"choices":inventory.choices,"needs_selection":true,"provider_calls":0}),
+            json!({
+              "base": inventory.base, "choices": inventory.choices,
+              "needs_selection": true, "provider_calls": 0
+            }),
             json,
         );
         return Ok(());
     };
+    assert!(
+        inventory
+            .choices
+            .iter()
+            .any(|choice| choice.runtime == runtime)
+    );
+    let bytes = inventory.bytes;
+    let base = inventory.base.clone();
     let plan = repo.plan(inventory, runtime, &state.revision, state.cursor)?;
+    assert_eq!(plan.base, base);
+    assert_eq!(plan.bytes, bytes);
+    assert_eq!(plan.recipe.runtime, runtime);
+    assert!(plan.cursor < plan.targets);
     let snapshot = repo.snapshot(&plan)?;
+    assert_eq!(snapshot.companions.len(), plan.companions.len());
+    assert_eq!(
+        snapshot.neighbor.is_some(),
+        snapshot.neighbor_path.is_some()
+    );
+    assert!(snapshot.source.len() <= plan.bytes);
     report(
         json!({
-            "checkout":repo.root,"runtime":runtime,"base":plan.base,"target":plan.target,"sources":plan.targets,
+            "checkout":repo.root,"runtime":runtime,"base":plan.base,"target":plan.target,
+            "sources":plan.targets,
             "snapshot_bytes":plan.bytes,"neighbor":snapshot.neighbor.is_some(),
-            "proposals_only":plan.proposals_only,"advice":plan.advice,"companions":snapshot.companions.iter().map(|c|&c.path).collect::<Vec<_>>(),
-            "verification":plan.recipe,"guard_runs":plan.guards.iter().map(|g|g.0).collect::<Vec<_>>(),"baseline_cached":state.baseline==plan.key() && plan.guards.is_empty(),
+            "proposals_only":plan.proposals_only,"advice":plan.advice,
+            "companions":snapshot.companions.iter().map(|c|&c.path).collect::<Vec<_>>(),
+            "verification":plan.recipe,
+            "guard_runs":plan.guards.iter().map(|g|g.0).collect::<Vec<_>>(),
+            "baseline_cached":state.baseline==plan.key() && plan.guards.is_empty(),
             "provider_calls":0,"interrupted":state.active,
         }),
         json,
@@ -254,147 +489,25 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
 
 fn boat_login() -> Result<()> {
     check_key()?;
-    let status = Command::new("boat")
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(LOGIN_SECS_MAX);
+    let mut child = Command::new("boat")
         .arg("login")
         .env_remove("BOUNDLESS_API_KEY")
-        .status()
+        .spawn()
         .context("install the Boat CLI")?;
-    ensure!(status.success(), "Boat login failed");
-    Ok(())
-}
-
-fn attach(args: Attach, json: bool) -> Result<()> {
-    let connection = connect(
-        &args.project.path,
-        if args.dry_run {
-            Access::Preview
-        } else {
-            Access::Attach
-        },
-    )?;
-    let repo = &connection.repo;
-    if args.dry_run {
-        return preview(repo, args.runtime, json);
-    }
-    let delivery = args.github || repo.automatic()?;
-    ensure!(
-        !delivery || !(args.auto_land || args.agent.is_some()),
-        "configured GitHub delivery conflicts with local landing or an external agent"
-    );
-    let _lease = repo.lease()?;
-    if repo.automatic()? {
-        return service::run(repo, &args, json);
-    }
-    let agent = args
-        .agent
-        .map(|p| p.canonicalize())
-        .transpose()
-        .context("cannot find agent")?;
-    if let Some(path) = &agent {
-        ensure!(path.is_file(), "expected an agent executable");
-    }
-    ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
-    let mut emit = |event| describe(event, json);
-    let mut access = symbiote_providers::github::Access::default();
-    while !STOP.load(Ordering::Relaxed) {
-        let state = repo.state()?;
-        if delivery && let Some(delivery) = state.delivery {
-            let result = repo.accept(delivery.id, || access.open())?;
-            let failed = result["delivery"]["gate"] == "failed" && result["outcome"] == "landed";
-            report(result, json);
-            ensure!(
-                !failed,
-                "checks failed after merging, inspect the repair before continuing"
-            );
-        } else {
-            state.idle()?;
-            let today = day()?;
-            if state.budget.day == today && state.budget.rounds >= args.rounds_per_day {
-                emit(Event::Budget {
-                    day: today,
-                    rounds: state.budget.rounds,
-                });
-                if args.once {
-                    break;
-                }
-                wait(DAY_SECS - SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() % DAY_SECS);
-                continue;
-            }
-            let pace = budget::Pace::acquire()?;
-            let delay = pace.wait_ms;
-            if delay > 0 {
-                drop(pace);
-                report(json!({"event":"provider_budget","wait_ms":delay}), json);
-                if args.once {
-                    break;
-                }
-                wait(delay.div_ceil(1000));
-                continue;
-            }
-            let preflight = delivery
-                .then(|| repo.github_ready(|| access.open()))
-                .transpose();
-            if !args.once
-                && let Err(error) = &preflight
-                && let Some(hold) = error.downcast_ref::<symbiote_engine::acceptance::GateHold>()
-            {
-                drop(pace);
-                report(
-                    json!({"event":"waiting_for_checks","gate":hold.0,"wait_secs":args.interval}),
-                    json,
-                );
-                wait(args.interval);
-                continue;
-            }
-            let github = preflight?;
-            let mut team = Team {
-                model: Boundless::from_env(&pace, || STOP.load(Ordering::Relaxed))?,
-                sandbox: Boat,
-            };
-            let options = Options {
-                github,
-                auto_land: args.auto_land,
-                runtime: args.runtime,
-                stop: || STOP.load(Ordering::Relaxed),
-                agent: agent.as_deref(),
-                rounds_per_day: args.rounds_per_day,
-                day: day()?,
-            };
-            let result = Controller {
-                repo,
-                options,
-                emit: &mut emit,
-            }
-            .round(&mut team)?;
-            pace.finish()?;
-            drop(pace);
-            if let Some(record) = &result
-                && record.outcome == symbiote_core::Outcome::BaselineFailed
-            {
-                bail!("baseline failed, check the project commands on the committed revision");
-            }
-            if delivery
-                && !STOP.load(Ordering::Relaxed)
-                && let Some(record) = result
-                && record.outcome == symbiote_core::Outcome::Ready
-            {
-                report(repo.accept(record.ticket.id, || access.open())?, json);
-            }
+    loop {
+        if let Some(status) = child.try_wait()? {
+            ensure!(status.success(), "Boat login failed");
+            return Ok(());
         }
-        if args.once {
-            break;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            child.kill()?;
+            child.wait()?;
+            anyhow::bail!("Boat login timed out");
         }
-        wait(args.interval);
-    }
-    Ok(())
-}
-
-fn wait(seconds: u64) {
-    for _ in 0..seconds {
-        if STOP.load(Ordering::Relaxed) {
-            break;
-        }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(remaining.min(Duration::from_millis(LOGIN_POLL_MS)));
     }
 }
 
@@ -407,236 +520,13 @@ fn status(path: &Path, json: bool) -> Result<()> {
         0
     };
     report(
-        json!({"checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,"active":state.active,"running":repo.running()?,"jobs":state.jobs,"queue":state.queue,"changes":state.changes,"proven":state.proven,"delivery_paused":state.suspended,"controller":service::status(&repo),
+        json!({
+            "checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,
+            "active":state.active,"running":repo.running()?,"jobs":state.jobs,
+            "queue":state.queue,"changes":state.changes,"proven":state.proven,
+            "delivery_paused":state.suspended,"controller":service::status(&repo)?,
             "automatic":repo.automatic()?,"delivery":state.delivery,"recent":state.recent}),
         json,
     );
-    Ok(())
-}
-
-fn main() -> Result<()> {
-    let Cli { cmd, json } = Cli::parse();
-    match cmd {
-        Cmd::Connect { provider } => connect::run(provider, json)?,
-        Cmd::Login => boat_login()?,
-        Cmd::Attach(args) => attach(args, json)?,
-        Cmd::Notify(p) => service::notify(&connect(&p.path, Access::Existing)?.repo)?,
-        Cmd::Budget => report(budget::status()?, json),
-        Cmd::Status(p) => status(&p.path, json)?,
-        Cmd::Verify(p) => report(
-            connect(&p.path, Access::Existing)?
-                .repo
-                .validate_project()?,
-            json,
-        ),
-        Cmd::Coverage { project, runtime } => report(
-            connect(&project.path, Access::Existing)?
-                .repo
-                .coverage(runtime)?,
-            json,
-        ),
-        Cmd::Prepare { project, runtime } => {
-            let connection = connect(&project.path, Access::Attach)?;
-            let repo = &connection.repo;
-            let _guard = repo.lock()?;
-            repo.state()?.idle()?;
-            repo.refresh()?;
-            preview(repo, runtime, json)?;
-        }
-        Cmd::Inbox { project, last } => report(
-            connect(&project.path, Access::Existing)?.repo.inbox(last)?,
-            json,
-        ),
-        Cmd::Report { project, last } => report(
-            connect(&project.path, Access::Existing)?
-                .repo
-                .report(last)?,
-            json,
-        ),
-        Cmd::Inspect { run, evidence } => report(
-            connect(&run.project.path, Access::Existing)?
-                .repo
-                .inspect(run.id, evidence)?,
-            json,
-        ),
-        Cmd::Feedback {
-            project,
-            id,
-            decision,
-        } => {
-            let value = serde_json::from_value(json!(decision))?;
-            let trace = connect(&project.path, Access::Existing)?
-                .repo
-                .feedback(id, value)?;
-            report(json!({"id":id,"feedback":trace.feedback}), json)
-        }
-        Cmd::Policy { project, file } => report(
-            json!(
-                connect(&project.path, Access::Existing)?
-                    .repo
-                    .policy(file.as_deref())?
-            ),
-            json,
-        ),
-        Cmd::Learn { project, file } => report(
-            connect(&project.path, Access::Existing)?
-                .repo
-                .learn(&file)?,
-            json,
-        ),
-        Cmd::Review {
-            run,
-            apply,
-            withdraw,
-        } => {
-            let connection = connect(&run.project.path, Access::Existing)?;
-            let repo = &connection.repo;
-            let response = if withdraw {
-                repo.withdraw(run.id)?
-            } else if apply {
-                repo.accept(run.id, Github::open)?
-            } else {
-                repo.review(run.id)?
-            };
-            report(response, json);
-        }
-        Cmd::Land(run) => report(
-            json!(
-                connect(&run.project.path, Access::Existing)?
-                    .repo
-                    .land_run(run.id)?
-            ),
-            json,
-        ),
-        Cmd::Acknowledge(run) => report(
-            json!(
-                connect(&run.project.path, Access::Existing)?
-                    .repo
-                    .acknowledge(run.id)?
-            ),
-            json,
-        ),
-        Cmd::Simulate {
-            seed,
-            runs,
-            fixture,
-            runtime,
-        } => {
-            let mut value = json!(simulate(seed, runs)?);
-            if fixture {
-                value["fixture"] = json!(replay(runtime.unwrap_or(Runtime::Python))?);
-            }
-            report(value, json);
-        }
-        Cmd::Advisories {
-            project,
-            runtime,
-            check_reachability,
-            force,
-        } => {
-            let repo = connect(&project.path, Access::Existing)?.repo;
-            let ledger = if check_reachability {
-                let pace = budget::Pace::acquire()?;
-                let mut client = Boundless::for_follow_up(&pace, || STOP.load(Ordering::Relaxed))?;
-                let mut caller = |req: Value| {
-                    use symbiote_providers::Model;
-                    client.complete_follow_up(req)
-                };
-                let res = symbiote_providers::advisory::scan_repo(
-                    &repo,
-                    Some(&mut caller),
-                    runtime,
-                    force,
-                )?;
-                pace.finish()?;
-                res
-            } else {
-                symbiote_providers::advisory::scan_repo(&repo, None, runtime, force)?
-            };
-            report(json!(ledger), json);
-        }
-        Cmd::Replay {
-            project,
-            commit,
-            target,
-            lens,
-            model,
-            runtime,
-        } => {
-            use symbiote_engine::Workers;
-            let repo = connect(&project.path, Access::Preview)?.repo;
-            let chosen_lens = if lens == "break" {
-                symbiote_core::Lens::Break
-            } else {
-                symbiote_core::Lens::Guards
-            };
-            let plan = repo.plan_at(&commit, &target, chosen_lens, &model, runtime)?;
-            let snapshot = repo.snapshot(&plan)?;
-            let pace = budget::Pace::acquire()?;
-            let mut team = Team {
-                model: Boundless::for_follow_up(&pace, || STOP.load(Ordering::Relaxed))?,
-                sandbox: Boat,
-            };
-            let started = symbiote_engine::now_ms()?;
-            let mut hunt_meter = symbiote_engine::Meter::default();
-            let hunt = team.execute(
-                &symbiote_core::Step::Hunt,
-                &plan,
-                &snapshot,
-                &mut hunt_meter,
-            )?;
-            let (found, verdict, title) = match hunt {
-                symbiote_core::Reply::Hunt(Some(claim)) => {
-                    let mut prove_meter = symbiote_engine::Meter::default();
-                    let proved = team.execute(
-                        &symbiote_core::Step::Prove(claim.clone()),
-                        &plan,
-                        &snapshot,
-                        &mut prove_meter,
-                    )?;
-                    let v = match proved {
-                        symbiote_core::Reply::Prove(obs) if matches!(&obs[0], symbiote_core::Observation::Assertion(f) if !f.is_empty() && obs.iter().all(|o| o == &obs[0])) => {
-                            "reproduced"
-                        }
-                        symbiote_core::Reply::Prove(obs)
-                            if obs
-                                .iter()
-                                .all(|o| matches!(o, symbiote_core::Observation::Pass)) =>
-                        {
-                            "did_not_fail"
-                        }
-                        _ => "unproven",
-                    };
-                    (true, v, Some(claim.title))
-                }
-                _ => (false, "no_finding", None),
-            };
-            let usd: f64 = hunt_meter
-                .calls
-                .iter()
-                .map(|c| {
-                    c.reported_usd
-                        .or_else(|| c.estimated_nano_usd.map(|n| n as f64 / 1e9))
-                        .unwrap_or(0.0)
-                })
-                .sum();
-            pace.finish()?;
-            report(
-                json!({
-                    "commit": plan.base.head,
-                    "target": plan.target,
-                    "lens": plan.lens,
-                    "model": hunt_meter.model,
-                    "found": found,
-                    "verdict": verdict,
-                    "title": title,
-                    "covered": hunt_meter.covered,
-                    "usd": usd,
-                    "duration_ms": symbiote_engine::now_ms()?.saturating_sub(started),
-                }),
-                json,
-            );
-        }
-    }
     Ok(())
 }

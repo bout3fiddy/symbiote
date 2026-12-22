@@ -3,9 +3,9 @@ pub mod advisory;
 pub mod device;
 pub mod dispatch;
 mod learning;
-pub mod mutant;
 pub mod pace;
 mod policy;
+pub mod schedule;
 pub mod triage;
 pub use learning::*;
 pub use policy::*;
@@ -13,12 +13,16 @@ pub use policy::*;
 use serde::{Deserialize, Serialize};
 
 pub const REPLAYS: usize = 3;
+const _: () = assert!(REPLAYS >= 2);
 
 pub fn model_family(model: &str) -> &str {
     let tail = model.rsplit('/').next().unwrap_or(model);
     let base = tail.split(['-', '_']).next().unwrap_or(tail);
     let trimmed = base.trim_end_matches(|c: char| c.is_ascii_digit());
-    if trimmed.is_empty() { base } else { trimmed }
+    let family = if trimmed.is_empty() { base } else { trimmed };
+    assert!(tail.starts_with(family));
+    assert_eq!(family.is_empty(), base.is_empty());
+    family
 }
 
 pub fn is_strictly_additive(before: &str, after: &str) -> bool {
@@ -32,7 +36,10 @@ pub fn is_strictly_additive(before: &str, after: &str) -> bool {
         let Some(pos) = after_lines[cursor..].iter().position(|l| l == line) else {
             return false;
         };
-        cursor += pos + 1;
+        let matched = cursor + pos;
+        assert_eq!(after_lines[matched], *line);
+        assert!(cursor <= matched);
+        cursor = matched + 1;
     }
     true
 }
@@ -242,7 +249,8 @@ impl Step {
     pub fn advance(self, reply: Reply) -> Result<Self, WrongPhase> {
         use Outcome::*;
         use Step::*;
-        Ok(match (self, reply) {
+        let previous = self.action();
+        let next = match (self, reply) {
             (Baseline, Reply::Baseline(true)) => Hunt,
             (Baseline, Reply::Recurrence(claim)) => Prove(claim),
             (Baseline, Reply::Baseline(false)) => Stop(BaselineFailed),
@@ -272,7 +280,17 @@ impl Step {
             (Review(candidate), Reply::Review(true)) => Publish(candidate),
             (Review(_), Reply::Review(false)) => Stop(Rejected),
             _ => return Err(WrongPhase),
-        })
+        };
+        assert_ne!(previous, next.action());
+        assert!(!matches!(next, Baseline));
+        assert!(previous.is_some());
+        if matches!(next, Publish(_)) {
+            assert_eq!(previous, Some(Action::Review));
+        }
+        if matches!(next, Review(_)) {
+            assert_eq!(previous, Some(Action::Verify));
+        }
+        Ok(next)
     }
 }
 
@@ -298,6 +316,11 @@ impl Retries {
             (Step::Review(c), Reply::Review(false)) => &c.proof,
             _ => return None,
         };
+        assert!(reply.repair_failed());
+        assert!(matches!(
+            step.action(),
+            Some(Action::Repair | Action::Review | Action::Verify)
+        ));
         if self.replaced {
             return None;
         }

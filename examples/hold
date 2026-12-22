@@ -2,7 +2,11 @@
 import json
 import sys
 
-request = json.load(sys.stdin)
+REQUEST_BYTES_MAX = 2 * 1024 * 1024
+payload = sys.stdin.buffer.read(REQUEST_BYTES_MAX + 1)
+if len(payload) > REQUEST_BYTES_MAX:
+    sys.exit(1)
+request = json.loads(payload)
 if request["version"] != 1 or request["event"] != "proposal":
     sys.exit(1)
 print(json.dumps({"id": request["run"]["id"], "decision": "hold"}))

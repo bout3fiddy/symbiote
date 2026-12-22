@@ -57,6 +57,53 @@ impl Phase {
         gate: Gate,
         ancestor: bool,
     ) -> Next {
+        let next = self.transition(base, current, branch, gate, ancestor);
+        use Next::*;
+        match next {
+            Publish | Merge => {
+                assert_eq!(current, base);
+                assert_eq!(gate, Gate::Passed);
+                if next == Merge {
+                    assert!(matches!(self, Self::Checking(_)));
+                    assert_eq!(self.sha(), branch);
+                } else {
+                    assert!(self.sha().is_none());
+                }
+            }
+            Check => {
+                assert_eq!(self.sha(), branch);
+                assert!(matches!(self, Self::Publishing(_)));
+            }
+            Rebase => {
+                assert_ne!(base, current);
+                assert!(!matches!(self, Self::Merging(_) | Self::Monitoring(_)));
+            }
+            Monitor => {
+                assert!(matches!(self, Self::Merging(_)));
+                assert!(ancestor || self.sha() == Some(current));
+            }
+            Learn => {
+                assert!(matches!(self, Self::Monitoring(_)));
+                assert!(!matches!(gate, Gate::Missing | Gate::Running));
+            }
+            Reject => {
+                assert_eq!(gate, Gate::Failed);
+                assert!(matches!(self, Self::Checking(_)));
+            }
+            Uncertain => assert!(matches!(self, Self::Publishing(_) | Self::Merging(_))),
+            Wait | Stale => {}
+        }
+        next
+    }
+
+    fn transition(
+        &self,
+        base: &str,
+        current: &str,
+        branch: Option<&str>,
+        gate: Gate,
+        ancestor: bool,
+    ) -> Next {
         use Next::*;
         if let Self::Monitoring(_) = self {
             return match gate {

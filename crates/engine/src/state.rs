@@ -18,12 +18,24 @@ pub const SIBLING_SEEDS_MAX: usize = 16;
 pub const REMOVED_CHECKS_MAX: usize = 32;
 const BASELINE_KEY_BYTES_MAX: usize = 128;
 const PROVEN_TITLE_BYTES_MAX: usize = 160;
-const PROVEN_FAILURE_BYTES_MAX: usize = 1200;
-const SIBLING_SUMMARY_BYTES_MAX: usize = 400;
-const SIBLING_SYMBOLS_MAX: usize = 8;
+pub(crate) const PROVEN_FAILURE_BYTES_MAX: usize = 1200;
+pub(crate) const SIBLING_SUMMARY_BYTES_MAX: usize = 400;
+pub(crate) const SIBLING_SYMBOLS_MAX: usize = 8;
 const MUTANTS_MAX: usize = 128;
 const SIM_LEDGER_BYTES_MAX: usize = 65536;
 const STATE_BYTES_MAX: u64 = 2 * 1024 * 1024;
+const WORKERS_MAX: usize = 16;
+const SAVED_ATTEMPTS_MAX: u32 = 16;
+const _: () = {
+    assert!(WORKERS_MAX <= HISTORY_MAX);
+    assert!(PROVEN_ATTEMPTS_MAX <= SAVED_ATTEMPTS_MAX);
+    assert!(MUTANTS_MAX * 43 < SIM_LEDGER_BYTES_MAX);
+    assert!(SIM_CLAIMS_MAX * crate::PROBE_BYTES_MAX < STATE_BYTES_MAX as usize);
+    assert!(
+        BASELINE_CACHE_MAX * SUITE_FAILURES_MAX * 2 * SUITE_FIELD_BYTES_MAX
+            < STATE_BYTES_MAX as usize
+    );
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -144,10 +156,16 @@ pub struct State {
 }
 
 pub fn atomic(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
+    ensure!(
+        Path::new(name).file_name().is_some_and(|s| s == name),
+        "invalid state filename"
+    );
+    let destination = dir.join(name);
+    assert_eq!(destination.parent(), Some(dir));
     let mut temp = NamedTempFile::new_in(dir)?;
     temp.write_all(data)?;
     temp.as_file().sync_all()?;
-    temp.persist(dir.join(name))?;
+    temp.persist(destination)?;
     #[cfg(unix)]
     File::open(dir)?.sync_all()?;
     Ok(())
@@ -208,7 +226,8 @@ impl Repo {
     pub fn recover_workers(&self) -> Result<Vec<u64>> {
         let _lock = self.lock()?;
         let mut state = self.state()?;
-        let mut closed = Vec::new();
+        let outstanding = state.jobs.len() + usize::from(state.active.is_some());
+        let mut closed = Vec::with_capacity(outstanding);
         if let Some(intent) = &state.active {
             ensure!(
                 !matches!(
@@ -225,8 +244,13 @@ impl Repo {
                 state.changes.push(intent.ticket.target.clone());
             }
             state.finish_inner(self, intent.ticket, Outcome::Interrupted, true)?;
+            assert!(!closed.contains(&id));
             closed.push(id);
+            assert_eq!(closed.len() + state.jobs.len(), outstanding);
         }
+        assert_eq!(closed.len(), outstanding);
+        assert!(state.active.is_none());
+        assert!(state.jobs.is_empty());
         Ok(closed)
     }
     pub fn state(&self) -> Result<State> {
@@ -273,6 +297,8 @@ impl Repo {
             Some(_) => Outcome::Ready,
             None => Outcome::Interrupted,
         };
+        assert_eq!(outcome == Outcome::Interrupted, ticket.proposal.is_none());
+        assert!(outcome != Outcome::Landed || active.action == Action::Land);
         state.finish_inner(self, ticket, outcome, true)
     }
 
@@ -289,55 +315,8 @@ impl Repo {
             !inventory.is_harness && !inventory.guidance.proposals_only,
             "policy requires proposals only"
         );
-        let ticket = if let Some(run) = self.trace(id)? {
-            ensure!(
-                run.outcome == Some(Outcome::Ready)
-                    && run.feedback != Some(symbiote_core::Feedback::FalsePositive),
-                "run is not ready"
-            );
-            let rt = run.runtime.unwrap_or(crate::Runtime::Custom);
-            let pkg = if rt == crate::Runtime::Rust {
-                inventory
-                    .package_for(&run.run.target)
-                    .map(std::borrow::ToOwned::to_owned)
-            } else {
-                None
-            };
-            let regression = inventory.guidance.retain_regression
-                && rt != crate::Runtime::Custom
-                && run.fingerprint.as_ref().is_some_and(|hash| {
-                    crate::project::regression_path(rt, &run.run.target, hash, pkg.as_deref())
-                        .is_some_and(|expected| run.changed.last() == Some(&expected))
-                });
-            ensure!(
-                !run.changed.is_empty()
-                    && run.changed.len() <= inventory.guidance.max_files + usize::from(regression)
-                    && run.changed.iter().enumerate().all(|(index, p)| inventory
-                        .guidance
-                        .selected(p)
-                        || inventory.guidance.is_hardening(p)
-                        || (!inventory.guidance.hardening_paths.is_empty()
-                            && inventory.is_test_path(rt, p)
-                            && inventory.guidance.readable(p))
-                        || (regression
-                            && index + 1 == run.changed.len()
-                            && inventory.guidance.permits(p))),
-                "repair outside current policy"
-            );
-            run.run
-        } else {
-            let record = state
-                .recent
-                .iter()
-                .find(|r| r.ticket.id == id)
-                .context("unknown run")?;
-            ensure!(
-                record.outcome == Outcome::Ready
-                    && inventory.guidance.selected(&record.ticket.target),
-                "run is not ready"
-            );
-            record.ticket.clone()
-        };
+        let ticket = self.land_ticket(id, &inventory)?;
+        assert_eq!(ticket.id, id);
         let commit = &ticket.proposal.as_ref().context("missing proposal")?.commit;
         ensure!(
             self.base()? == ticket.base,
@@ -345,12 +324,54 @@ impl Repo {
         );
         ensure!(self.clean()?, "checkout has local changes");
         ensure!(self.upstream_current()?, "remote branch changed");
+        ensure!(ticket.id <= state.sequence, "run outside history");
         state.begin(self, &ticket, Action::Land)?;
+        assert_eq!(state.active.as_ref().map(|j| j.action), Some(Action::Land));
+        assert!(state.delivery.is_none());
         let result = self.land(&ticket.base, commit);
         self.measured(&ticket, Default::default(), result.as_ref().map(|_| None))?;
         result?;
         let _ = self.record_simulation_mutant(commit);
         state.finish(self, ticket, Outcome::Landed)
+    }
+
+    fn land_ticket(&self, id: u64, inventory: &crate::Inventory) -> Result<Ticket> {
+        let run = self.trace(id)?.context("missing trace")?;
+        let info = self.inspect(id, true)?;
+        crate::acceptance::validate(&run, &info["evidence"]["candidate"])?;
+        ensure!(run.clean_suite(), "clean project checks required to land");
+        let rt = run.runtime.unwrap_or(crate::Runtime::Custom);
+        let pkg = if rt == crate::Runtime::Rust {
+            inventory
+                .package_for(&run.run.target)
+                .map(std::borrow::ToOwned::to_owned)
+        } else {
+            None
+        };
+        let regression = inventory.guidance.retain_regression
+            && rt != crate::Runtime::Custom
+            && run.fingerprint.as_ref().is_some_and(|hash| {
+                crate::project::regression_path(rt, &run.run.target, hash, pkg.as_deref())
+                    .is_some_and(|expected| run.changed.last() == Some(&expected))
+            });
+        ensure!(
+            !run.changed.is_empty()
+                && run.changed.len() <= inventory.guidance.max_files + usize::from(regression)
+                && run
+                    .changed
+                    .iter()
+                    .enumerate()
+                    .all(|(index, p)| inventory.guidance.selected(p)
+                        || inventory.guidance.is_hardening(p)
+                        || (!inventory.guidance.hardening_paths.is_empty()
+                            && inventory.is_test_path(rt, p)
+                            && inventory.guidance.readable(p))
+                        || (regression
+                            && index + 1 == run.changed.len()
+                            && inventory.guidance.permits(p))),
+            "repair outside current policy"
+        );
+        Ok(run.run)
     }
 
     pub fn record_simulation_mutant(&self, sha: &str) -> Result<()> {
@@ -379,6 +400,8 @@ impl Repo {
         while list.len() > MUTANTS_MAX {
             list.remove(0);
         }
+        assert!(list.len() <= MUTANTS_MAX);
+        assert_eq!(list.last().and_then(|v| v.as_str()), Some(sha));
         let bytes = serde_json::to_vec(&doc)?;
         if bytes.len() <= SIM_LEDGER_BYTES_MAX {
             atomic(&self.state_dir, "simulation.json", &bytes)?;
@@ -389,6 +412,14 @@ impl Repo {
 
 impl State {
     fn validate(&self) -> Result<()> {
+        self.validate_jobs()?;
+        self.validate_baseline()?;
+        self.validate_proven()?;
+        self.validate_seeds()?;
+        self.validate_history()
+    }
+
+    fn validate_jobs(&self) -> Result<()> {
         if let Some(job) = &self.delivery {
             ensure!(
                 self.active.as_ref().is_none_or(|a| a.ticket.id != job.id)
@@ -397,10 +428,17 @@ impl State {
             );
             job.validate()?;
         }
-        let mut ids = std::collections::BTreeSet::new();
         ensure!(
-            self.jobs.len() <= 16
-                && self.queue.len() <= HISTORY_MAX
+            self.delivery.is_some() || self.queue.is_empty(),
+            "orphaned queue"
+        );
+        let mut ids = std::collections::BTreeSet::new();
+        if let Some(active) = &self.active {
+            ids.insert(active.ticket.id);
+        }
+        ensure!(
+            self.jobs.len() <= WORKERS_MAX
+                && self.queue.len().saturating_add(self.jobs.len()) <= HISTORY_MAX
                 && self.changes.len() <= crate::project::FILES_MAX
                 && self.changes_break.len() <= crate::project::FILES_MAX
                 && self.removed_checks.len() <= REMOVED_CHECKS_MAX,
@@ -422,6 +460,10 @@ impl State {
                 "invalid worker"
             );
         }
+        Ok(())
+    }
+
+    fn validate_baseline(&self) -> Result<()> {
         ensure!(
             self.baseline_cache.len() <= BASELINE_CACHE_MAX,
             "invalid baseline cache size"
@@ -445,6 +487,10 @@ impl State {
                 "invalid baseline cache entry"
             );
         }
+        Ok(())
+    }
+
+    fn validate_proven(&self) -> Result<()> {
         ensure!(
             self.proven.len() <= PROVEN_MAX,
             "invalid proven backlog size"
@@ -465,7 +511,7 @@ impl State {
                     && item.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
                     && proven_keys.insert(item.fingerprint.as_str())
                     && item.attempts > 0
-                    && item.attempts <= 16
+                    && item.attempts <= SAVED_ATTEMPTS_MAX
                     && item
                         .last_failure
                         .as_ref()
@@ -473,6 +519,10 @@ impl State {
                 "invalid proven backlog entry"
             );
         }
+        Ok(())
+    }
+
+    fn validate_seeds(&self) -> Result<()> {
         ensure!(
             self.sim_claims.len() <= SIM_CLAIMS_MAX,
             "invalid simulator claim queue size"
@@ -516,6 +566,10 @@ impl State {
                 "invalid sibling seed entry"
             );
         }
+        Ok(())
+    }
+
+    fn validate_history(&self) -> Result<()> {
         ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
         ensure!(
             self.visited
@@ -547,8 +601,11 @@ impl State {
     }
 
     pub fn record_baseline(&mut self, key: String, failures: Vec<[String; 2]>, unparsed: bool) {
-        if failures.is_empty() && !unparsed {
+        let clean = failures.is_empty() && !unparsed;
+        if clean {
             self.baseline = key.clone();
+        } else if self.baseline == key {
+            self.baseline.clear();
         }
         self.baseline_cache.retain(|entry| entry.key != key);
         self.baseline_cache.push(BaselineCacheEntry {
@@ -559,6 +616,10 @@ impl State {
         while self.baseline_cache.len() > BASELINE_CACHE_MAX {
             self.baseline_cache.remove(0);
         }
+        let latest = self.baseline_cache.last().expect("baseline retained");
+        assert!(self.baseline_cache.len() <= BASELINE_CACHE_MAX);
+        assert_eq!(self.baseline_entry(&latest.key), Some(latest));
+        assert!(latest.key.is_empty() || (self.baseline == latest.key) == clean);
     }
 
     pub fn record_proven(&mut self, mut bug: ProvenBug) {
@@ -568,16 +629,29 @@ impl State {
             .position(|existing| existing.fingerprint == bug.fingerprint)
         {
             let prior = self.proven.remove(pos);
-            bug.attempts = prior.attempts.saturating_add(1).min(16);
+            bug.attempts = prior.attempts.saturating_add(1).min(SAVED_ATTEMPTS_MAX);
+            assert!(prior.attempts >= SAVED_ATTEMPTS_MAX || bug.attempts > prior.attempts);
         }
         self.proven.push(bug);
         while self.proven.len() > PROVEN_MAX {
             self.proven.remove(0);
         }
+        assert!(self.proven.len() <= PROVEN_MAX);
+        let last = self.proven.last().expect("latest proof retained");
+        assert_eq!(
+            self.proven
+                .iter()
+                .filter(|b| b.fingerprint == last.fingerprint)
+                .count(),
+            1
+        );
     }
 
     pub fn clear_proven(&mut self, fingerprint: &str) {
+        let count = self.proven.len();
         self.proven.retain(|item| item.fingerprint != fingerprint);
+        assert!(self.proven.len() <= count);
+        assert!(self.proven.iter().all(|b| b.fingerprint != fingerprint));
     }
 
     pub fn push_sim_claim(&mut self, item: SimClaim) {
@@ -587,10 +661,20 @@ impl State {
         while self.sim_claims.len() > SIM_CLAIMS_MAX {
             self.sim_claims.remove(0);
         }
+        let last = self.sim_claims.last().expect("latest claim retained");
+        assert!(self.sim_claims.len() <= SIM_CLAIMS_MAX);
+        assert_eq!(
+            self.sim_claims
+                .iter()
+                .filter(|c| c.seed == last.seed && c.runtime == last.runtime)
+                .count(),
+            1
+        );
     }
 
     pub fn clear_sim_claim(&mut self, seed: u64) {
         self.sim_claims.retain(|item| item.seed != seed);
+        assert!(self.sim_claims.iter().all(|c| c.seed != seed));
     }
 
     pub fn record_sibling_seed(&mut self, seed: SiblingSeed) {
@@ -601,6 +685,15 @@ impl State {
         while self.sibling_seeds.len() > SIBLING_SEEDS_MAX {
             self.sibling_seeds.remove(0);
         }
+        let last = self.sibling_seeds.last().expect("latest sibling retained");
+        assert!(self.sibling_seeds.len() <= SIBLING_SEEDS_MAX);
+        assert_eq!(
+            self.sibling_seeds
+                .iter()
+                .filter(|s| s.source_target == last.source_target && s.title == last.title)
+                .count(),
+            1
+        );
     }
 
     pub fn idle(&self) -> Result<()> {
@@ -637,6 +730,14 @@ impl State {
         lens: Option<symbiote_core::Lens>,
         model: Option<String>,
     ) -> Result<()> {
+        assert!(
+            self.active
+                .as_ref()
+                .is_none_or(|a| a.ticket.id == ticket.id)
+        );
+        assert!(self.jobs.iter().all(|j| j.ticket.id != ticket.id));
+        assert!(action != Action::Land || ticket.proposal.is_some());
+        assert!(action != Action::Consult || ticket.proposal.is_some());
         self.active = Some(Intent {
             ticket: ticket.clone(),
             action,
@@ -663,12 +764,35 @@ impl State {
         outcome: Outcome,
         reconciled: bool,
     ) -> Result<Record> {
+        ensure!(
+            self.active
+                .as_ref()
+                .is_none_or(|a| a.ticket.id == ticket.id),
+            "different active operation"
+        );
+        ensure!(
+            self.jobs.iter().all(|j| j.ticket.id != ticket.id),
+            "run still in flight"
+        );
         repo.complete(&ticket, outcome, reconciled)?;
         self.active = None;
         let record = Record { ticket, outcome };
         self.recent.retain(|r| r.ticket.id != record.ticket.id);
         self.recent.insert(0, record.clone());
         self.recent.truncate(HISTORY_MAX);
+        assert_eq!(
+            self.recent.first().map(|r| r.ticket.id),
+            Some(record.ticket.id)
+        );
+        assert_eq!(self.recent.first().map(|r| r.outcome), Some(outcome));
+        assert!(
+            self.recent
+                .iter()
+                .skip(1)
+                .all(|r| r.ticket.id != record.ticket.id)
+        );
+        assert!(self.active.is_none());
+        assert!(self.recent.len() <= HISTORY_MAX);
         repo.save(self)?;
         Ok(record)
     }

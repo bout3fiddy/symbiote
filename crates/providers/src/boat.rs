@@ -1,13 +1,19 @@
+mod differential;
+mod quick;
+mod verify;
+
 use crate::verdict::Probe;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
+pub use quick::quick_check;
 use serde::Deserialize;
-use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use symbiote_core::{REPLAYS, Reply, Step};
-use symbiote_engine::{Plan, RUNNER, Snapshot, process};
+use symbiote_core::REPLAYS;
+use symbiote_engine::{Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded, process};
+
+pub use verify::check;
 
 const RESULT: &str = "SYMBIOTE_RESULT=";
 const TIMEOUT_SECS: u64 = 1200;
@@ -17,6 +23,10 @@ const OUTPUT_BYTES_MAX: usize = 256 * 1024;
 const CHECK_DIAGNOSTIC_BYTES_MAX: usize = 16 * 1024;
 const FAILED_TESTS_MAX: usize = 32;
 const FAILED_TEST_FIELD_BYTES_MAX: usize = 256;
+const TIMINGS_MAX: usize = 48;
+const TIMING_SLOTS_MAX: usize = 32;
+const RUNNER_BYTES_MAX: usize = 16 * 1024 * 1024;
+const HASH_HEX_BYTES: usize = 64;
 
 pub trait Sandbox {
     fn run(&mut self, root: &Path) -> Result<Vec<u8>>;
@@ -27,7 +37,9 @@ pub struct Boat;
 impl Sandbox for Boat {
     fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
         crate::budget::check_start()?;
-        process::run(
+        assert!(Path::new(RUNNER).is_relative());
+        assert_eq!(Path::new(RUNNER).components().count(), 1);
+        let output = process::run(
             Command::new("boat")
                 .args([
                     "run",
@@ -48,8 +60,10 @@ impl Sandbox for Boat {
                 ]),
             vec![],
             OUTPUT_BYTES_MAX,
-            TIMEOUT_SECS + STARTUP_SECS,
-        )
+            RUN_SECS,
+        )?;
+        assert!(output.len() <= OUTPUT_BYTES_MAX);
+        Ok(output)
     }
 }
 
@@ -75,10 +89,12 @@ struct ResultSet {
 }
 
 fn results(output: Vec<u8>) -> Result<ResultSet> {
+    ensure!(output.len() <= OUTPUT_BYTES_MAX, "oversized sandbox output");
     let raw = String::from_utf8(output)?;
     let mut lines = raw.lines().filter_map(|s| s.strip_prefix(RESULT));
     let line = lines.next().context("missing sandbox verdict")?;
     ensure!(lines.next().is_none(), "ambiguous sandbox result");
+    assert!(line.len() <= OUTPUT_BYTES_MAX - RESULT.len());
     let verdict: ResultSet =
         serde_json::from_str(line).map_err(|_| anyhow::anyhow!("invalid sandbox result"))?;
     ensure!(
@@ -101,13 +117,22 @@ fn results(output: Vec<u8>) -> Result<ResultSet> {
         "invalid failed test list"
     );
     ensure!(
-        verdict.timings.len() <= 48
+        verdict.timings.len() <= TIMINGS_MAX
             && verdict.timings.iter().all(|c| matches!(
                 c.phase.as_str(),
                 "setup" | "check" | "probe" | "guard"
-            ) && c.index < 32),
+            ) && c.index < TIMING_SLOTS_MAX),
         "invalid sandbox timing"
     );
+    ensure!(
+        verdict.mutant_total as usize <= MUTANTS_MAX,
+        "unexpected mutant count"
+    );
+    ensure!(
+        verdict.mutant_kills <= verdict.mutant_total,
+        "inconsistent mutant count"
+    );
+    ensure!(verdict.probes.len() <= REPLAYS, "too many probe runs");
     Ok(verdict)
 }
 
@@ -116,13 +141,28 @@ fn run_once(
     snapshot: &Snapshot,
     config: &serde_json::Value,
 ) -> Result<ResultSet> {
+    assert!(config.is_object());
+    assert!(config["expected"].is_object());
+    assert!(config["recipe"].is_object());
     let quoted = serde_json::to_string(&config.to_string())?;
+    ensure!(
+        quoted.len() <= RUNNER_BYTES_MAX - include_str!("runner.py").len() - 64,
+        "oversized runner configuration"
+    );
     let script = format!(
         "import json\nconfig = json.loads({quoted})\n{}",
         include_str!("runner.py")
     );
     let file = snapshot.path().join(RUNNER);
-    fs::write(&file, script)?;
+    assert!(script.len() <= RUNNER_BYTES_MAX);
+    assert_eq!(file.parent(), Some(snapshot.path()));
+    let mut runner = fs::File::create_new(&file)?;
+    let write = std::io::Write::write_all(&mut runner, script.as_bytes());
+    drop(runner);
+    if let Err(error) = write {
+        fs::remove_file(file)?;
+        return Err(error.into());
+    }
     let output = sandbox.run(snapshot.path());
     fs::remove_file(file)?;
     results(output?)
@@ -134,9 +174,16 @@ fn hashes(
 ) -> Result<std::collections::BTreeMap<String, String>> {
     let mut expected = std::collections::BTreeMap::new();
     for path in paths {
-        let bytes = fs::read(snapshot.path().join(path))?;
-        expected.insert(path.clone(), format!("{:x}", Sha256::digest(bytes)));
+        let bytes = bounded(&snapshot.path().join(path), SOURCE_BYTES_MAX * 2)?;
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        assert_eq!(hash.len(), HASH_HEX_BYTES);
+        ensure!(
+            expected.insert(path.clone(), hash).is_none(),
+            "duplicate verification path"
+        );
     }
+    assert_eq!(expected.len(), paths.len());
+    assert!(paths.iter().all(|path| expected.contains_key(path)));
     Ok(expected)
 }
 
@@ -146,21 +193,33 @@ fn apply_patches(
     snapshot: &Snapshot,
     changes: Vec<symbiote_engine::Patch>,
 ) -> Result<(Vec<String>, Backup)> {
-    let mut paths = Vec::with_capacity(changes.len());
+    ensure!(!changes.is_empty(), "no changes");
+    let count = changes.len();
+    let mut paths = Vec::with_capacity(count);
     let mut originals = Vec::with_capacity(changes.len());
-    for patched in changes {
+    for patched in &changes {
         let full = snapshot.path().join(&patched.path);
         let before = if full.try_exists()? {
-            Some(fs::read_to_string(&full)?)
+            Some(String::from_utf8(bounded(&full, SOURCE_BYTES_MAX)?)?)
         } else {
             None
         };
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(&full, patched.contents)?;
         paths.push(patched.path.clone());
-        originals.push((patched.path, before));
+        originals.push((patched.path.clone(), before));
+    }
+    assert_eq!(originals.len(), count);
+    assert_eq!(paths.len(), count);
+    for (index, patched) in changes.into_iter().enumerate() {
+        assert_eq!(originals[index].0, patched.path);
+        assert_eq!(paths[index], patched.path);
+        if let Err(error) = fs::write(snapshot.path().join(patched.path), patched.contents) {
+            originals.truncate(index + 1);
+            restore_files(snapshot, originals)?;
+            return Err(error.into());
+        }
     }
     Ok((paths, originals))
 }
@@ -203,142 +262,39 @@ fn restore_snapshot(
     Ok(())
 }
 
-pub fn quick_check(
-    sandbox: &mut impl Sandbox,
-    plan: &Plan,
-    snapshot: &Snapshot,
-    proof: &symbiote_core::Proof,
-    edit: &symbiote_core::Edit,
-    meter: &mut symbiote_engine::Meter,
-) -> Result<Option<serde_json::Value>> {
-    let changes = snapshot.patched(plan, edit).context("invalid edit")?;
-    let mut quick_mutants: Vec<serde_json::Value> = Vec::new();
-    for patch in &changes {
-        if quick_mutants.len() >= 3 || !plan.editable.contains_key(&patch.path) {
-            continue;
-        }
-        if let Ok(orig) = fs::read_to_string(snapshot.path().join(&patch.path)) {
-            let need = 3 - quick_mutants.len();
-            for mutated in symbiote_core::mutant::added_line_mutants(&orig, &patch.contents, need) {
-                quick_mutants.push(json!({"path": patch.path, "contents": mutated}));
-            }
-        }
-    }
-    let (paths, originals) = apply_patches(snapshot, changes)?;
-    let existing = proof
-        .claim
-        .existing
-        .as_ref()
-        .map(|file| (file, &proof.claim));
-    let mut expected = hashes(snapshot, &paths)?;
-    if let Some((file, claim)) = existing {
-        expected.insert(file.clone(), format!("{:x}", Sha256::digest(&claim.probe)));
-    }
-    let mut neighbor_paths: Vec<String> = Vec::new();
-    if existing.is_none() {
-        if let Some(np) = snapshot.neighbor_path.as_deref() {
-            neighbor_paths.push(np.to_owned());
-        }
-        for p in &paths {
-            if neighbor_paths.len() >= 6 {
-                break;
-            }
-            let is_test = p.contains(".test.")
-                || p.contains(".spec.")
-                || p.ends_with("_test.go")
-                || p.ends_with("_test.py")
-                || p.ends_with("_test.zig")
-                || p.rsplit('/')
-                    .next()
-                    .is_some_and(|n| n.starts_with("test_") && n.ends_with(".py"));
-            if is_test && !neighbor_paths.contains(p) {
-                neighbor_paths.push(p.clone());
-                continue;
-            }
-            for cand in symbiote_engine::neighbor_candidates(p) {
-                if neighbor_paths.len() >= 6 {
-                    break;
-                }
-                if !neighbor_paths.contains(&cand) && snapshot.path().join(&cand).is_file() {
-                    neighbor_paths.push(cand);
-                    break;
-                }
-            }
-        }
-    }
-    let config = json!({
-        "expected": expected,
-        "existing": existing.map(|(file, claim)| (file, &claim.title)),
-        "guards": [],
-        "guards_only": false,
-        "quick_check": true,
-        "neighbor_path": neighbor_paths.first().cloned(),
-        "neighbor_paths": neighbor_paths,
-        "mutants": quick_mutants,
-        "recipe": plan.recipe,
-        "suite": false,
-        "replays": REPLAYS,
-        "expect_probe": "pass",
-        "probe": &proof.claim.probe,
-        "probe_path": snapshot.probe_path,
-        "target": plan.target,
-    });
-    let outcome = run_once(sandbox, snapshot, &config);
-    restore_files(snapshot, originals)?;
-    let verdict = outcome?;
-    let probe_output = verdict
-        .probes
-        .first()
-        .map(Probe::diagnostic)
-        .filter(|s| !s.is_empty());
-    let probes: [symbiote_core::Observation; REPLAYS] = verdict
-        .probes
-        .into_iter()
-        .map(|p| match existing {
-            Some((_, claim)) => p.existing(&claim.title),
-            None => p.observe(plan.recipe.runtime),
-        })
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("wrong replay count"))?;
-    let passed = verdict.checks
-        && probes
-            .iter()
-            .all(|p| *p == symbiote_core::Observation::Pass);
-    if passed {
-        if verdict.mutant_total > 0 && verdict.mutant_kills == 0 {
-            meter.mutant_warning = Some(format!(
-                "0 of {} added-line mutations were detected by the probe; verify the patch logic is exercised and not overfitted",
-                verdict.mutant_total
-            ));
-        }
-        return Ok(None);
-    }
-    Ok(Some(json!({
-        "prior": {"replace_patch": edit},
-        "quick_check": true,
-        "checks": verdict.timings,
-        "probe_output": probe_output,
-        "check_diagnostic": verdict.check_diagnostic,
-        "failed_tests": verdict.failed_tests,
-    })))
+const NEIGHBORS_MAX: usize = 6;
+const MUTANTS_MAX: usize = 3;
+const _: () = {
+    assert!(RUN_SECS > TIMEOUT_SECS);
+    assert!(STARTUP_SECS < TIMEOUT_SECS);
+    assert!(REPLAYS <= TIMING_SLOTS_MAX);
+    assert!(TIMING_SLOTS_MAX <= TIMINGS_MAX);
+    assert!(MUTANTS_MAX <= TIMING_SLOTS_MAX);
+    assert!(NEIGHBORS_MAX <= TIMING_SLOTS_MAX);
+    assert!(include_str!("runner.py").len() + 64 < RUNNER_BYTES_MAX);
+    assert!(RESULT.len() < OUTPUT_BYTES_MAX);
+    assert!(CHECK_DIAGNOSTIC_BYTES_MAX < OUTPUT_BYTES_MAX);
+    assert!(REPLAYS > 1);
+    assert!(FAILED_TESTS_MAX * 2 * FAILED_TEST_FIELD_BYTES_MAX < OUTPUT_BYTES_MAX);
+};
+
+fn test_filename(path: &str) -> bool {
+    path.contains(".test.")
+        || path.contains(".spec.")
+        || path.ends_with("_test.go")
+        || path.ends_with("_test.py")
+        || path.ends_with("_test.zig")
+        || path
+            .rsplit('/')
+            .next()
+            .is_some_and(|n| n.starts_with("test_") && n.ends_with(".py"))
 }
 
 fn hardening_commands(plan: &Plan, paths: &[&str]) -> Vec<Vec<String>> {
     let mut cmds = Vec::new();
     let mut needs_mutation = false;
     for &path in paths {
-        let is_test = path.contains(".test.")
-            || path.contains(".spec.")
-            || path.ends_with("_test.go")
-            || path.ends_with("_test.py")
-            || path.ends_with("_test.zig")
-            || path
-                .rsplit('/')
-                .next()
-                .is_some_and(|n| n.starts_with("test_") && n.ends_with(".py"))
-            || path.starts_with("tests/")
-            || path.contains("/tests/");
+        let is_test = test_filename(path) || path.starts_with("tests/") || path.contains("/tests/");
         if is_test {
             let cmd = match plan.recipe.runtime {
                 symbiote_engine::Runtime::Bun => {
@@ -394,360 +350,53 @@ fn hardening_commands(plan: &Plan, paths: &[&str]) -> Vec<Vec<String>> {
             cmds.extend(plan.recipe.checks.clone());
         }
     }
+    assert!(cmds.len() <= (paths.len() + 1).max(plan.recipe.checks.len()));
+    assert!(
+        !needs_mutation
+            || plan
+                .mutation_verify
+                .as_ref()
+                .is_none_or(|cmd| cmds.contains(cmd))
+    );
     cmds
 }
 
-pub fn check(
-    sandbox: &mut impl Sandbox,
-    step: &Step,
-    plan: &Plan,
-    snapshot: &Snapshot,
-    meter: &mut symbiote_engine::Meter,
-) -> Result<Reply> {
-    let mut paths = vec![plan.target.clone()];
-    let mut originals = vec![];
-    let probe = match step {
-        Step::Baseline => None,
-        Step::Prove(claim) => Some(&claim.probe),
-        Step::Verify(candidate) => {
-            let (applied, saved) = apply_candidate(snapshot, plan, candidate)?;
-            paths = applied;
-            originals = saved;
-            Some(&candidate.proof.claim.probe)
-        }
-        _ => bail!("unsupported sandbox action"),
-    };
-    let existing = match step {
-        Step::Prove(claim) => Some(claim),
-        Step::Verify(c) => Some(&c.proof.claim),
-        _ => None,
-    }
-    .and_then(|claim| claim.existing.as_ref().map(|file| (file, claim)));
-    let mut expected = hashes(snapshot, &paths)?;
-    if let Some((file, claim)) = existing {
-        ensure!(
-            !plan.retain_regression
-                && plan.context.contains(file)
-                && !paths.contains(file)
-                && fs::read_to_string(snapshot.path().join(file))? == claim.probe,
-            "changed original test"
-        );
-        expected.insert(file.clone(), format!("{:x}", Sha256::digest(&claim.probe)));
-    }
-    let guards_only = matches!(step, Step::Baseline) && !plan.guards.is_empty();
-    let mut verify_recipe = plan.recipe.clone();
-    let hardening_patches = match step {
-        Step::Verify(candidate) => snapshot
-            .patched(plan, &candidate.edit)
-            .unwrap_or_default()
+impl ResultSet {
+    fn observations(
+        &mut self,
+        claim: &symbiote_core::Claim,
+        plan: &Plan,
+    ) -> Result<[symbiote_core::Observation; REPLAYS]> {
+        let count = self.probes.len();
+        let values = std::mem::take(&mut self.probes)
             .into_iter()
-            .filter(|p| plan.hardening.contains_key(&p.path))
-            .collect::<Vec<_>>(),
-        _ => vec![],
-    };
-    if !hardening_patches.is_empty()
-        && let Some(cmd) = &plan.mutation_verify
-        && !verify_recipe.checks.contains(cmd)
-    {
-        verify_recipe.checks.push(cmd.clone());
-    }
-    let expect_probe = match step {
-        Step::Prove(_) => Some("fail"),
-        Step::Verify(_) => Some("pass"),
-        _ => None,
-    };
-    let config = json!({
-        "expected": expected,
-        "existing": existing.map(|(file, claim)| (file, &claim.title)),
-        "guards": plan.guards.iter().map(|(_, c)| &c.probe).collect::<Vec<_>>(),
-        "guards_only": guards_only,
-        "recipe": verify_recipe,
-        "suite": !matches!(step, Step::Prove(_)) && !guards_only,
-        "replays": REPLAYS,
-        "expect_probe": expect_probe,
-        "probe": probe,
-        "probe_path": snapshot.probe_path,
-        "target": plan.target,
-    });
-    let outcome = run_once(sandbox, snapshot, &config);
-    if let Step::Verify(candidate) = step {
-        restore_snapshot(snapshot, plan, originals, candidate)?;
-    }
-    let verdict = outcome?;
-    meter.checks = verdict.timings;
-    let run_guards = guards_only
-        || (!matches!(step, Step::Prove(_)) && (verdict.checks || verdict.suite_only_fail));
-    ensure!(
-        verdict.guards.len() == if run_guards { plan.guards.len() } else { 0 },
-        "incomplete guard replay"
-    );
-    let mut broken = None;
-    let mut valid = true;
-    for ((id, claim), probe) in plan.guards.iter().zip(verdict.guards) {
-        use symbiote_core::Observation;
-        let label = match probe.observe(plan.recipe.runtime) {
-            Observation::Pass => "pass",
-            Observation::Assertion(_) => {
-                broken.get_or_insert(claim);
-                "failed"
-            }
-            Observation::Other => {
-                valid = false;
-                "invalid"
-            }
-        };
-        meter.guards.insert(*id, label.to_owned());
-    }
-    let mut checks = verdict.checks && valid && broken.is_none();
-    if matches!(step, Step::Baseline) {
-        ensure!(verdict.probes.is_empty(), "unexpected probe");
-        if !guards_only {
-            let observed = if verdict.checks {
-                (vec![], false)
-            } else if verdict.suite_only_fail {
-                (verdict.failed_tests.clone(), false)
-            } else {
-                (vec![], true)
-            };
-            meter.baseline_observed = Some(observed);
-        }
-        if valid && let Some(claim) = broken {
-            return Ok(Reply::Recurrence(claim.clone()));
-        }
-        if !checks && !guards_only {
-            let candidates = verdict.failure.into_iter().chain(verdict.failed_tests);
-            for [path, title] in candidates {
-                if plan.context.contains(&path)
-                    && !title.is_empty()
-                    && title.len() <= 160
-                    && !title.chars().any(char::is_control)
-                    && let Ok(probe) = fs::read_to_string(snapshot.path().join(&path))
-                    && probe.len() <= symbiote_engine::PROBE_BYTES_MAX
-                    && probe.contains(&title)
-                {
-                    return Ok(Reply::Recurrence(symbiote_core::Claim {
-                        title,
-                        probe,
-                        existing: Some(path),
-                        kind: None,
-                        severity: None,
-                        claim: None,
-                        evidence: None,
-                    }));
-                }
-            }
-        }
-        return Ok(Reply::Baseline(checks));
-    }
-    let probe_output = verdict
-        .probes
-        .first()
-        .map(Probe::diagnostic)
-        .filter(|s| !s.is_empty());
-    let probes: [symbiote_core::Observation; REPLAYS] = verdict
-        .probes
-        .into_iter()
-        .map(|p| match existing {
-            Some((_, claim)) => p.existing(&claim.title),
-            None => p.observe(plan.recipe.runtime),
-        })
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("wrong replay count"))?;
-    if matches!(step, Step::Prove(_)) {
-        if probe_output.is_some() || verdict.check_diagnostic.is_some() {
-            meter.correction = Some(json!({
-                "probe": probe_output,
-                "check_diagnostic": verdict.check_diagnostic,
-                "failed_tests": verdict.failed_tests,
-                "failed_guard": serde_json::Value::Null,
-            }));
-        }
-        ensure!(verdict.checks, "sandbox preparation failed");
-        return Ok(Reply::Prove(probes));
-    }
-    let mut effective_failed = verdict.failed_tests.clone();
-    let mut effective_diag = verdict.check_diagnostic.clone();
-    if let Step::Verify(candidate) = step
-        && !checks
-        && verdict.suite_only_fail
-        && valid
-        && broken.is_none()
-        && probes
-            .iter()
-            .all(|p| *p == symbiote_core::Observation::Pass)
-    {
-        let (before_failures, unparsed) = if let Some(cached) = &meter.baseline_before {
-            (cached.clone(), false)
-        } else {
-            let base_expected = hashes(snapshot, std::slice::from_ref(&plan.target))?;
-            let base_cfg = json!({
-                "expected": base_expected,
-                "existing": serde_json::Value::Null,
-                "guards": [],
-                "guards_only": false,
-                "recipe": plan.recipe,
-                "suite": true,
-                "replays": 0,
-                "probe": serde_json::Value::Null,
-                "probe_path": snapshot.probe_path,
-                "target": plan.target,
-            });
-            let unmod = run_once(sandbox, snapshot, &base_cfg)?;
-            let observed = if unmod.checks {
-                (vec![], false)
-            } else if unmod.suite_only_fail {
-                (unmod.failed_tests, false)
-            } else {
-                (vec![], true)
-            };
-            meter.baseline_observed = Some(observed.clone());
-            observed
-        };
-        if !unparsed {
-            let newly_broken: Vec<[String; 2]> = verdict
-                .failed_tests
-                .iter()
-                .filter(|t| !before_failures.contains(t))
-                .cloned()
-                .collect();
-            if newly_broken.is_empty() {
-                checks = true;
-                meter.differential_pass = true;
-                effective_failed.clear();
-                effective_diag = None;
-            } else {
-                let mut failing_files: Vec<String> = Vec::new();
-                for [file, _] in &newly_broken {
-                    if !failing_files.contains(file)
-                        && snapshot.path().join(file).is_file()
-                        && failing_files.len() < 6
-                    {
-                        failing_files.push(file.clone());
-                    }
-                }
-                let targeted_cmds = if !failing_files.is_empty()
-                    && failing_files.len()
-                        == newly_broken
-                            .iter()
-                            .map(|[f, _]| f)
-                            .collect::<std::collections::BTreeSet<_>>()
-                            .len()
-                    && matches!(
-                        plan.recipe.runtime,
-                        symbiote_engine::Runtime::Bun
-                            | symbiote_engine::Runtime::Node
-                            | symbiote_engine::Runtime::Python
-                            | symbiote_engine::Runtime::Go
-                            | symbiote_engine::Runtime::Zig
-                    ) {
-                    let refs: Vec<&str> = failing_files.iter().map(String::as_str).collect();
-                    let cmds = hardening_commands(plan, &refs);
-                    if cmds != plan.recipe.checks {
-                        Some(cmds)
-                    } else {
-                        None
-                    }
+            .map(|probe| {
+                if claim.existing.is_some() {
+                    probe.existing(&claim.title)
                 } else {
-                    None
-                };
-                let mut recheck_recipe = plan.recipe.clone();
-                if let Some(cmds) = targeted_cmds {
-                    recheck_recipe.checks = cmds;
+                    probe.observe(plan.recipe.runtime)
                 }
-                let (recheck_paths, recheck_originals) =
-                    apply_candidate(snapshot, plan, candidate)?;
-                let recheck_expected = hashes(snapshot, &recheck_paths)?;
-                let recheck_cfg = json!({
-                    "expected": recheck_expected,
-                    "existing": serde_json::Value::Null,
-                    "guards": [],
-                    "guards_only": false,
-                    "recipe": recheck_recipe,
-                    "suite": true,
-                    "replays": 0,
-                    "probe": serde_json::Value::Null,
-                    "probe_path": snapshot.probe_path,
-                    "target": plan.target,
-                });
-                let again = run_once(sandbox, snapshot, &recheck_cfg);
-                restore_snapshot(snapshot, plan, recheck_originals, candidate)?;
-                let again = again?;
-                if again.checks {
-                    checks = true;
-                    meter.differential_pass = true;
-                    effective_failed.clear();
-                    effective_diag = None;
-                } else if again.suite_only_fail {
-                    let persistent: Vec<[String; 2]> = newly_broken
-                        .into_iter()
-                        .filter(|t| again.failed_tests.contains(t))
-                        .collect();
-                    if persistent.is_empty() {
-                        checks = true;
-                        meter.differential_pass = true;
-                        effective_failed.clear();
-                        effective_diag = None;
-                    } else {
-                        effective_failed = persistent;
-                        if again.check_diagnostic.is_some() {
-                            effective_diag = again.check_diagnostic;
-                        }
-                    }
-                } else if again.check_diagnostic.is_some() {
-                    effective_diag = again.check_diagnostic;
-                }
-            }
-        }
+            })
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("wrong replay count"))?;
+        assert!(self.probes.is_empty());
+        assert_eq!(count, REPLAYS);
+        Ok(values)
     }
-    if checks
-        && probes
-            .iter()
-            .all(|p| *p == symbiote_core::Observation::Pass)
-        && !hardening_patches.is_empty()
-    {
-        let h_refs: Vec<&str> = hardening_patches.iter().map(|p| p.path.as_str()).collect();
-        let mut mutant_recipe = plan.recipe.clone();
-        mutant_recipe.checks = hardening_commands(plan, &h_refs);
-        let (h_paths, h_originals) = apply_patches(snapshot, hardening_patches)?;
-        let h_expected = hashes(snapshot, &h_paths)?;
-        let mutant_cfg = json!({
-            "expected": h_expected,
-            "existing": serde_json::Value::Null,
-            "guards": [],
-            "guards_only": false,
-            "recipe": mutant_recipe,
-            "suite": true,
-            "replays": 0,
-            "probe": serde_json::Value::Null,
-            "probe_path": snapshot.probe_path,
-            "target": plan.target,
-        });
-        let mutant = run_once(sandbox, snapshot, &mutant_cfg);
-        restore_files(snapshot, h_originals)?;
-        let mutant = mutant?;
-        if mutant.checks {
-            checks = false;
-            effective_diag =
-                Some("hardening edit did not fail when production edit was reverted".into());
-        }
+
+    fn baseline(&self) -> (Vec<[String; 2]>, bool) {
+        let result = if self.checks {
+            (vec![], false)
+        } else if self.suite_only_fail {
+            (self.failed_tests.clone(), false)
+        } else {
+            (vec![], true)
+        };
+        let (failed, unknown) = &result;
+        assert!(!*unknown || failed.is_empty());
+        assert!(!self.checks || failed.is_empty());
+        assert!(failed.is_empty() || self.suite_only_fail);
+        result
     }
-    let failed_guard = broken.map(|claim| claim.title.as_str());
-    if (!checks
-        || probes
-            .iter()
-            .any(|p| *p != symbiote_core::Observation::Pass))
-        && (probe_output.is_some()
-            || effective_diag.is_some()
-            || !effective_failed.is_empty()
-            || failed_guard.is_some())
-    {
-        meter.correction = Some(json!({
-            "probe": probe_output,
-            "check_diagnostic": effective_diag,
-            "failed_tests": effective_failed,
-            "failed_guard": failed_guard,
-        }));
-    }
-    Ok(Reply::Verify { checks, probes })
 }

@@ -1,0 +1,73 @@
+use symbiote_core::Outcome;
+use symbiote_core::schedule::{Backoff, Batch, Completion, READY_QUEUE_MAX, WORKERS_MAX};
+
+pub(super) fn replay() {
+    delivery();
+    let mut batch = Batch::default();
+    assert!(!batch.start(0));
+    assert!(!batch.start(WORKERS_MAX + 1));
+    assert!(batch.full(true, None, u32::MAX));
+    assert!(batch.full(false, Some(READY_QUEUE_MAX), 1));
+    assert!(!batch.full(false, Some(READY_QUEUE_MAX - 1), 1));
+    for pending in 1..=WORKERS_MAX {
+        assert!(batch.start(WORKERS_MAX));
+        assert_eq!(batch.active(), pending);
+        assert!(batch.full(false, None, pending as u32));
+        assert!(!batch.start(pending));
+    }
+    batch.finish(Some(Outcome::Interrupted));
+    batch.finish(Some(Outcome::Interrupted));
+    batch.finish(Some(Outcome::Ready));
+    assert!(!batch.draining());
+    for _ in 0..3 {
+        batch.finish(Some(Outcome::Interrupted));
+    }
+    assert!(batch.draining());
+    assert!(!batch.start(WORKERS_MAX));
+    batch.finish(Some(Outcome::BaselineFailed));
+    while batch.active() > 0 {
+        batch.finish(Some(Outcome::Ready));
+    }
+    assert_eq!(batch.completion(), Some(Completion::BaselineFailed));
+
+    let mut interrupted = Batch::default();
+    assert!(interrupted.start(1));
+    interrupted.finish(None);
+    assert!(interrupted.draining());
+    assert_eq!(interrupted.completion(), None);
+
+    let mut partial = Batch::default();
+    assert!(partial.start(2));
+    assert!(partial.start(2));
+    partial.finish(None);
+    assert!(!partial.start(2));
+    partial.finish(Some(Outcome::Ready));
+    assert_eq!(partial.completion(), Some(Completion::Ready));
+
+    let mut backoff = Backoff::default();
+    for seconds in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 600, 600] {
+        assert_eq!(backoff.delay(true, 1), seconds);
+    }
+    assert_eq!(backoff.delay(false, 900), 900);
+    assert_eq!(backoff.delay(true, 1), 1);
+}
+
+pub(super) fn delivery() {
+    use symbiote_core::schedule::{DELIVERY_WAIT_SECS, advance_delivery, delay};
+    for immediate in [false, true] {
+        assert_eq!(delay(90, false, immediate), 90);
+        assert_eq!(delay(0, true, immediate), 0);
+    }
+    assert_eq!(delay(90, true, true), 0);
+    assert_eq!(delay(90, true, false), DELIVERY_WAIT_SECS);
+    assert_eq!(delay(3, true, false), 3);
+    for changed in [false, true] {
+        for preparing in [false, true] {
+            assert!(advance_delivery(1, 2, preparing, changed));
+            assert_eq!(
+                advance_delivery(1, 1, preparing, changed),
+                preparing && changed
+            );
+        }
+    }
+}

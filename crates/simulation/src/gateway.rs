@@ -1,0 +1,169 @@
+use anyhow::{Context, Result};
+use serde_json::json;
+
+pub(super) fn replay() -> Result<()> {
+    events()?;
+    parallel_tools()?;
+    request_policy();
+    parser_sweep()
+}
+
+fn request_policy() {
+    for (model, effort, allowed) in [
+        ("amazon/ergo", "high", true),
+        ("amazon/ergo", "xhigh", false),
+        ("amazon/ergo", "none", false),
+        ("glm-5.3", "none", false),
+        ("amazon/ergo-cyber", "high", false),
+        ("thinkingmachines/inkling-2-mini", "high", true),
+    ] {
+        let request = json!({"model":model, "stream":true, "reasoning_effort":effort});
+        assert_eq!(
+            symbiote_providers::request_allowed(&request),
+            allowed,
+            "{model} {effort}"
+        );
+    }
+}
+
+fn events() -> Result<()> {
+    let sse = concat!(
+        ": keepalive\n",
+        "\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"approve\\\":\"}}]}\n",
+        "\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"true}\"},\"finish_reason\":\"stop\"}]}\n",
+        "\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\
+            \"completion_tokens\":20,\
+            \"prompt_tokens_details\":{\"cached_tokens\":80},\
+            \"output_tokens_details\":{\"reasoning_tokens\":12}}}\n",
+        "\n",
+        "data: [DONE]\n"
+    );
+    let parsed = symbiote_providers::parse_sse(std::io::Cursor::new(sse.as_bytes()), || false)?;
+    assert!(parsed["choices"][0]["finish_reason"] == "stop");
+    assert!(parsed["choices"][0]["message"]["content"] == "{\"approve\":true}");
+    assert!(
+        parsed["usage"]["output_tokens_details"]["reasoning_tokens"] == 12,
+        "sse reconstruction mismatch: {parsed}"
+    );
+    let truncated = "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n";
+    assert!(
+        symbiote_providers::parse_sse(std::io::Cursor::new(truncated.as_bytes()), || false)
+            .is_err(),
+        "truncated sse accepted"
+    );
+    let errored = "data: {\"error\":{\"message\":\"boom\"}}\n";
+    assert!(
+        symbiote_providers::parse_sse(std::io::Cursor::new(errored.as_bytes()), || false).is_err(),
+        "errored sse accepted"
+    );
+
+    Ok(())
+}
+
+fn parallel_tools() -> Result<()> {
+    let tool_sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"inspect caller \"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"and helper\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\
+            \"id\":\"call_a\",\"type\":\"function\",\
+            \"function\":{\"name\":\"read_page\",\
+            \"arguments\":\"{\\\"read\\\":0\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\
+            \"function\":{\"arguments\":\",\\\"offset\\\":0}\"}},\
+            {\"index\":1,\"id\":\"call_b\",\"type\":\"function\",\
+            \"function\":{\"name\":\"search_code\",\
+            \"arguments\":\"{\\\"search\\\":\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\
+            \"function\":{\"arguments\":\"\\\"clamp\\\"}\"}}]},\
+            \"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":40}}\n\n",
+        "data: [DONE]\n"
+    );
+    let parsed_tools =
+        symbiote_providers::parse_sse(std::io::Cursor::new(tool_sse.as_bytes()), || false)?;
+    assert!(parsed_tools["choices"][0]["finish_reason"] == "tool_calls");
+    assert!(
+        parsed_tools["choices"][0]["message"]["reasoning_content"] == "inspect caller and helper"
+    );
+    assert!(
+        parsed_tools["choices"][0]["message"]["tool_calls"]
+            .as_array()
+            .is_some_and(|calls| calls.len() == 2
+                && calls[0]["id"] == "call_a"
+                && calls[0]["function"]["name"] == "read_page"
+                && calls[0]["function"]["arguments"] == "{\"read\":0,\"offset\":0}"
+                && calls[1]["id"] == "call_b"
+                && calls[1]["function"]["name"] == "search_code"
+                && calls[1]["function"]["arguments"] == "{\"search\":\"clamp\"}")
+    );
+    assert!(
+        parsed_tools["usage"]["completion_tokens"] == 40,
+        "sse parallel tool_calls reconstruction mismatch: {parsed_tools}"
+    );
+
+    Ok(())
+}
+fn parser_sweep() -> Result<()> {
+    let prose = "Note {ignored} text\n{\"finding\":{\"title\":\"ok\",\"probe\":\"const x = '}'\"}}";
+    let parsed = symbiote_providers::extract_json(prose).context("prose json failed")?;
+    assert!(parsed["finding"]["title"] == "ok");
+    assert!(
+        parsed["finding"]["probe"] == "const x = '}'",
+        "reverse string-aware json extraction failed: {parsed}"
+    );
+    let multi_fence = "```json\n{\"approve\":false}\n```\ntext\n```json\n\
+        {\"approve\":true,\"reason\":\"supported\"}\n```";
+    let last = symbiote_providers::extract_json(multi_fence).context("multi fence failed")?;
+    assert!(
+        last["approve"] == true,
+        "multi fence did not pick last json: {last}"
+    );
+    let trunc1 = symbiote_providers::extract_json("finding\":null}").context("trunc1 failed")?;
+    let trunc2 = symbiote_providers::extract_json("\"approve\":true}").context("trunc2 failed")?;
+    assert!(trunc1 == json!({"finding": null}));
+    assert!(
+        trunc2 == json!({"approve": true}),
+        "truncated prefix recovery failed: {trunc1} / {trunc2}"
+    );
+    let bun_out = concat!(
+        "error: non-fatal stderr noise\n",
+        "range.symbiote.test.ts:\n",
+        "error: expect(received).toBe(expected)\n",
+        "Expected: 9\n",
+        "Received: 12\n",
+        "(fail) upper bound [1.00ms]\n",
+        "1 test failed:\n",
+        "(fail) upper bound [1.00ms]\n",
+        " 0 pass\n",
+        " 1 fail\n",
+        " 1 expect() calls\n"
+    );
+    let probe = symbiote_providers::Probe::from_parts(1, bun_out.into());
+    assert!(
+        matches!(
+            probe.observe(symbiote_engine::Runtime::Bun),
+            symbiote_core::Observation::Assertion(ref s)
+                if s.contains("upper bound")
+                    && s.contains("Expected: 9")
+                    && s.contains("Received: 12")
+        ),
+        "bun summary/stderr parser missed concrete expected/received"
+    );
+    let big_reason = "r".repeat(16_384);
+    let mut sse = String::new();
+    for _ in 0..17 {
+        sse.push_str(&format!(
+            "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"{big_reason}\"}}}}]}}\n\n"
+        ));
+    }
+    let parsed_sse = symbiote_providers::parse_sse(sse.as_bytes(), || false)
+        .context("runaway reasoning SSE guard failed")?;
+    assert!(
+        parsed_sse["choices"][0]["finish_reason"] == "length",
+        "runaway reasoning did not finish as length: {parsed_sse}"
+    );
+    Ok(())
+}

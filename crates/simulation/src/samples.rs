@@ -13,13 +13,27 @@ pub struct Sample {
 }
 
 pub fn sample(runtime: Runtime) -> Sample {
+    let case = match runtime {
+        Runtime::Python | Runtime::Custom => python(runtime),
+        Runtime::Bun | Runtime::Node => typescript(runtime),
+        Runtime::Rust => rust(),
+        Runtime::Go => go(),
+        Runtime::Zig => zig(),
+    };
+    assert_eq!(case.runtime, runtime);
+    assert_eq!(case.source.matches(case.before).count(), 1);
+    assert_ne!(case.before, case.after);
+    case
+}
+fn python(runtime: Runtime) -> Sample {
     let python = Sample {
         runtime,
         manifest: "clamp.pyi",
         metadata: "def clamp(n: int, limit: int) -> int: ...\n",
         path: "clamp.py",
         source: "def clamp(n, limit):\n    return max(n, limit)\n",
-        probe: "from clamp import clamp\nactual = clamp(12, 9)\nassert actual == 9, f'{actual} != 9'",
+        probe: "from clamp import clamp\nactual = clamp(12, 9)\n\
+            assert actual == 9, f'{actual} != 9'",
         before: "max(",
         after: "min(",
     };
@@ -27,16 +41,42 @@ pub fn sample(runtime: Runtime) -> Sample {
         Runtime::Python => python,
         Runtime::Custom => Sample {
             manifest: ".symbiote.json",
-            metadata: r#"{"runtime":"custom","extensions":["py"],"checks":[["python3","clamp.py"]],"probe_command":["python3","{probe}"],"probe_suffix":".demo.py","probe_format":"python3"}"#,
-            probe: "from clamp import clamp\nactual = clamp(12, 9)\nif actual != 9:\n    print('SYMBIOTE_FAIL', actual, '!= 9')\n    raise SystemExit(1)\nprint('SYMBIOTE_PASS')",
+            metadata: r#"{
+    "runtime": "custom",
+    "extensions": [
+        "py"
+    ],
+    "checks": [
+        [
+            "python3",
+            "clamp.py"
+        ]
+    ],
+    "probe_command": [
+        "python3",
+        "{probe}"
+    ],
+    "probe_suffix": ".demo.py",
+    "probe_format": "python3"
+}"#,
+            probe: "from clamp import clamp\nactual = clamp(12, 9)\nif actual != \
+                9:\n    print('SYMBIOTE_FAIL', actual, '!= 9')\n    raise \
+                SystemExit(1)\nprint('SYMBIOTE_PASS')",
             ..python
         },
+
+        _ => unreachable!(),
+    }
+}
+fn typescript(runtime: Runtime) -> Sample {
+    match runtime {
         Runtime::Bun => Sample {
             runtime,
             manifest: "package.json",
             metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun run range.ts"}}"#,
             path: "range.ts",
-            source: "export const clampToMaximum = (n: number, limit: number) => Math.max(n, limit)\n",
+            source: "export const clampToMaximum = (n: number, limit: number) => \
+                Math.max(n, limit)\n",
             probe: r#"import { test, expect } from "bun:test"
 import { clampToMaximum } from "./range"
 test("limit", () => {
@@ -53,7 +93,8 @@ test("limit", () => {
             manifest: "package.json",
             metadata: r#"{"type":"module","scripts":{"test":"node range.ts"}}"#,
             path: "range.ts",
-            source: "export const clampToMaximum = (n: number, limit: number) => Math.max(n, limit)\n",
+            source: "export const clampToMaximum = (n: number, limit: number) => \
+                Math.max(n, limit)\n",
             probe: r#"import test from "node:test"
 import assert from "node:assert/strict"
 import { clampToMaximum } from "./range.ts"
@@ -61,41 +102,49 @@ test("symbiote_probe", () => assert.strictEqual(clampToMaximum(12, 9), 9))"#,
             before: "Math.max",
             after: "Math.min",
         },
-        Runtime::Rust => Sample {
-            runtime,
-            manifest: "Cargo.toml",
-            metadata: "[package]\nname=\"clamp\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
-            path: "src/lib.rs",
-            source: "pub fn clamp(n: i32, limit: i32) -> i32 { n.max(limit) }\n",
-            probe: "#[test]\nfn symbiote_probe() {assert_eq!(clamp::clamp(12, 9), 9);}",
-            before: ".max(",
-            after: ".min(",
-        },
-        Runtime::Go => Sample {
-            runtime,
-            manifest: "go.mod",
-            metadata: "module example.com/clamp\n\ngo 1.21\n",
-            path: "clamp.go",
-            source: "package clamp\nfunc Clamp(n, limit int) int { return max(n, limit) }\n",
-            probe: r#"package clamp
+
+        _ => unreachable!(),
+    }
+}
+fn rust() -> Sample {
+    Sample {
+        runtime: Runtime::Rust,
+        manifest: "Cargo.toml",
+        metadata: "[package]\nname=\"clamp\"\nversion=\"0.1.0\"\nedition=\"2021\"\n",
+        path: "src/lib.rs",
+        source: "pub fn clamp(n: i32, limit: i32) -> i32 { n.max(limit) }\n",
+        probe: "#[test]\nfn symbiote_probe() {assert_eq!(clamp::clamp(12, 9), 9);}",
+        before: ".max(",
+        after: ".min(",
+    }
+}
+fn go() -> Sample {
+    Sample {
+        runtime: Runtime::Go,
+        manifest: "go.mod",
+        metadata: "module example.com/clamp\n\ngo 1.21\n",
+        path: "clamp.go",
+        source: "package clamp\nfunc Clamp(n, limit int) int { return max(n, limit) }\n",
+        probe: r#"package clamp
 import "testing"
 func TestSymbiote(t *testing.T) {
     if got := Clamp(12, 9); got != 9 { t.Fatalf("symbiote: got %v want 9", got) }
 }"#,
-            before: "max(",
-            after: "min(",
-        },
-        Runtime::Zig => Sample {
-            runtime,
-            manifest: "README.md",
-            metadata: "# clamp\n",
-            path: "src/root.zig",
-            source: "pub fn clamp(n:i32, limit:i32) i32 { return @max(n,limit); }\n",
-            probe: r#"const std = @import("std");
+        before: "max(",
+        after: "min(",
+    }
+}
+fn zig() -> Sample {
+    Sample {
+        runtime: Runtime::Zig,
+        manifest: "README.md",
+        metadata: "# clamp\n",
+        path: "src/root.zig",
+        source: "pub fn clamp(n:i32, limit:i32) i32 { return @max(n,limit); }\n",
+        probe: r#"const std = @import("std");
 const range = @import("root.zig");
 test "symbiote_probe" { try std.testing.expectEqual(@as(i32, 9), range.clamp(12, 9)); }"#,
-            before: "@max(",
-            after: "@min(",
-        },
+        before: "@max(",
+        after: "@min(",
     }
 }

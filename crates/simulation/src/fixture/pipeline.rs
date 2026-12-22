@@ -1,0 +1,177 @@
+use super::*;
+
+pub(super) fn pipelining_and_recovery_replay() -> Result<()> {
+    let dir = tempdir()?;
+    let run_git = |args: &[&str]| -> Result<()> {
+        process::run(
+            Command::new("git").args(args).current_dir(dir.path()),
+            vec![],
+            4096,
+            30,
+        )?;
+        Ok(())
+    };
+    run_git(&["init", "-q", "-b", "main"])?;
+    run_git(&["config", "user.name", "Sim"])?;
+    run_git(&["config", "user.email", "sim@example.test"])?;
+    let repo = Repo::open(dir.path())?;
+
+    install_project(&repo)?;
+    let inv = repo.discover(Some(Runtime::Bun))?;
+    let plan = repo.plan_for_target(inv, Runtime::Bun, "view.tsx", None, None)?;
+    assert!(
+        plan.companions.iter().any(|c| c.path == "helper.ts"),
+        "plan_for_target missed static local import companion: {:?}",
+        plan.companions
+    );
+    let snap = repo.snapshot(&plan)?;
+    assert!(snap.neighbor_path.as_deref() == Some("view.test.ts"));
+    assert!(
+        snap.repo_docs.iter().any(|(p, _)| p == "AGENTS.md"),
+        "tsx->ts neighbor or repo_docs missing: {:?} / {:?}",
+        snap.neighbor_path,
+        snap.repo_docs
+    );
+    let indent_edit = symbiote_core::Edit {
+        invariant: None,
+        before: "return limit(n, max + 1)".into(),
+        after: "    return limit(n, max)".into(),
+        companions: vec![],
+        additional: vec![],
+        files: vec![],
+    };
+    let patched = snap
+        .try_patched(&plan, &indent_edit)
+        .map_err(|e| anyhow::anyhow!("whitespace fallback failed: {e}"))?;
+    assert!(
+        patched[0].contents.contains("    return limit(n, max)"),
+        "whitespace fallback content wrong: {}",
+        patched[0].contents
+    );
+
+    check_recovery(&plan, &snap)
+}
+
+fn install_project(repo: &Repo) -> Result<()> {
+    fs::write(
+        repo.root.join("package.json"),
+        "{\"name\":\"pipe\",\"scripts\":{\"test\":\"bun test\"}}\n",
+    )?;
+    fs::write(repo.root.join("AGENTS.md"), "Keep functions short.\n")?;
+    fs::write(
+        repo.root.join("helper.ts"),
+        "export const limit = (n: number, max: number) => (n > max ? max : n)\n",
+    )?;
+    fs::write(
+        repo.root.join("view.tsx"),
+        "import { limit } from './helper'\n\
+            export const render = (n: number, max: number) => {\n    \
+            return limit(n, max + 1)\n}\n",
+    )?;
+    fs::write(
+        repo.root.join("view.test.ts"),
+        "import { test, expect } from 'bun:test'\n\
+            import { render } from './view'\n\
+            test('ok', () => expect(render(2, 5)).toBe(2))\n",
+    )?;
+    repo.git(&["add", "."])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "init"])?;
+    fs::create_dir_all(&repo.state_dir)?;
+    fs::write(
+        repo.state_dir.join("policy.json"),
+        serde_json::to_vec(&json!({"max_files": 4}))?,
+    )?;
+
+    Ok(())
+}
+
+fn check_recovery(plan: &Plan, snap: &Snapshot) -> Result<()> {
+    let model = RecoveryModel {
+        saw_low_recovery: false,
+        saw_repo_docs: false,
+        judge_calls: 0,
+    };
+    let mut meter = symbiote_engine::Meter::default();
+    let proof = symbiote_core::Proof {
+        claim: symbiote_core::Claim {
+            title: "off by one".into(),
+            probe: "import { test, expect } from 'bun:test'\n\
+                import { render } from './view'\n\
+                test('b', () => expect(render(6, 5)).toBe(5))\n"
+                .into(),
+            existing: None,
+            kind: None,
+            severity: None,
+            claim: None,
+            evidence: None,
+        },
+        failure: "b: expect(received).toBe(expected) | Expected: 5 | Received: 6".into(),
+        judge_reasons: vec![],
+    };
+    let mut team = Team {
+        model,
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    };
+    let reply = team.execute(&symbiote_core::Step::Judge(proof), plan, snap, &mut meter)?;
+    assert!(reply == symbiote_core::Reply::Judge(true));
+    assert!(team.model.saw_low_recovery);
+    assert!(
+        team.model.saw_repo_docs,
+        "recovery/rollover check failed: reply={reply:?} low={} docs={}",
+        team.model.saw_low_recovery, team.model.saw_repo_docs
+    );
+
+    Ok(())
+}
+
+struct RecoveryModel {
+    saw_low_recovery: bool,
+    saw_repo_docs: bool,
+    judge_calls: usize,
+}
+
+impl Model for RecoveryModel {
+    fn complete(&mut self, q: Value) -> Result<Value> {
+        let prefix = q["messages"][1]["content"].as_str().unwrap_or("");
+        if prefix.contains("repo_docs") && prefix.contains("AGENTS.md") {
+            self.saw_repo_docs = true;
+        }
+        let stage = q["messages"][2]["content"].as_str().unwrap_or("");
+        let usage = json!({"input_tokens":10,"output_tokens":5});
+        if stage.contains("SKEPTICAL REFUTATION") {
+            self.judge_calls += 1;
+            if self.judge_calls == 1 || self.judge_calls == 2 {
+                return Ok(metered_response(json!({"read":9999}), usage));
+            }
+            if self.judge_calls == 3 {
+                let message =
+                    "Based on view.tsx line 3, max + 1 exceeds the cap so this is supported.";
+                return Ok(json!({
+                "usage":usage,
+                "choices":[{"finish_reason":"stop","message":{"content":message}}]
+                }));
+            }
+            if self.judge_calls == 4 {
+                if q["reasoning_effort"] == "minimal"
+                    && q["max_tokens"].as_u64().unwrap_or(99999) <= 16_384
+                {
+                    self.saw_low_recovery = true;
+                }
+
+                return Ok(metered_response(
+                    json!({"approve":true,"reason":"supported","summary":"line 3"}),
+                    usage,
+                ));
+            }
+            return Ok(metered_response(
+                json!({
+                    "approve": true,
+                    "reason": "supported",
+                    "summary": "confirmed"
+                }),
+                usage,
+            ));
+        }
+        bail!("unexpected stage")
+    }
+}

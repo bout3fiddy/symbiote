@@ -3,6 +3,15 @@ use symbiote_core::Observation;
 use symbiote_engine::Runtime;
 
 const DIAGNOSTIC_BYTES_MAX: usize = 2500;
+const ASSERTION_BYTES_MAX: usize = 4096;
+const EXISTING_FAILURE_BYTES_MAX: usize = 1024;
+const MATCHES_MAX: usize = 8;
+const LINE_CHARS_MAX: usize = 240;
+const _: () = {
+    assert!(EXISTING_FAILURE_BYTES_MAX < ASSERTION_BYTES_MAX);
+    assert!(DIAGNOSTIC_BYTES_MAX < ASSERTION_BYTES_MAX);
+    assert!(LINE_CHARS_MAX * 4 <= EXISTING_FAILURE_BYTES_MAX);
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,7 +27,7 @@ impl Probe {
     pub fn existing(self, name: &str) -> Observation {
         match self.code {
             0 if self.output == "passed" => Observation::Pass,
-            1 if self.output.len() <= 1024
+            1 if self.output.len() <= EXISTING_FAILURE_BYTES_MAX
                 && (self.output.starts_with("AssertionError:")
                     || self.output.starts_with("error: expect(")) =>
             {
@@ -42,9 +51,11 @@ impl Probe {
                         || l.contains("Received:")
                         || l.contains("Error:")
                 })
-                .take(8)
-                .map(|l| l.chars().take(240).collect::<String>())
+                .take(MATCHES_MAX)
+                .map(|l| l.chars().take(LINE_CHARS_MAX).collect::<String>())
                 .collect::<Vec<_>>();
+            assert!(matched.len() <= MATCHES_MAX);
+            assert!(matched.iter().all(|line| line.len() <= LINE_CHARS_MAX * 4));
             return matched.join("\n");
         }
         if trimmed.len() <= DIAGNOSTIC_BYTES_MAX {
@@ -54,6 +65,9 @@ impl Probe {
         while start < trimmed.len() && !trimmed.is_char_boundary(start) {
             start += 1;
         }
+        assert!(trimmed.is_char_boundary(start));
+        assert!(trimmed.len() - start <= DIAGNOSTIC_BYTES_MAX);
+        assert!(trimmed.len() - start + 3 >= DIAGNOSTIC_BYTES_MAX);
         trimmed[start..].to_owned()
     }
 
@@ -62,6 +76,10 @@ impl Probe {
     }
 
     fn bun_count(&self, label: &str) -> Option<usize> {
+        assert!(matches!(
+            label,
+            "expect() calls" | "expect() call" | "fail" | "pass"
+        ));
         let mut counts = self.output.lines().filter_map(|line| {
             let (n, kind) = line.trim().split_once(' ')?;
             (kind == label).then(|| n.parse().ok()).flatten()
@@ -112,7 +130,7 @@ impl Probe {
             if let Some(reason) = line.strip_prefix("error: expect(") {
                 assertion = Some(format!(
                     "expect({}",
-                    reason.chars().take(240).collect::<String>()
+                    reason.chars().take(LINE_CHARS_MAX).collect::<String>()
                 ));
                 detail_lines = 0;
             } else if let Some(ref mut current) = assertion
@@ -246,10 +264,14 @@ impl Probe {
                 Runtime::Python | Runtime::Custom => self.output.trim() == "SYMBIOTE_PASS",
             };
         if pass {
+            assert_eq!(self.code, 0);
+            assert!(!self.output.trim().is_empty());
             return Observation::Pass;
         }
         match self.failure(rt) {
-            Some(failure) if !failure.is_empty() && failure.len() <= 4096 => {
+            Some(failure) if !failure.is_empty() && failure.len() <= ASSERTION_BYTES_MAX => {
+                assert_ne!(self.code, 0);
+                assert_eq!(self.code == 101, rt == Runtime::Rust);
                 Observation::Assertion(failure)
             }
             _ => Observation::Other,

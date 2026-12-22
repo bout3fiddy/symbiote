@@ -1,0 +1,253 @@
+mod companions;
+mod ranking;
+use super::changes::Changes;
+use super::*;
+use crate::{
+    State,
+    learning::{Focus, History},
+};
+use std::collections::BTreeMap;
+use symbiote_core::Lens;
+
+type Forced<'a> = (&'a str, Option<Lens>, Option<&'a str>);
+type Hunters<'a> = (&'a [&'a str], &'a [&'a str]);
+
+struct Request<'a> {
+    runtime: Runtime,
+    previous: &'a str,
+    position: usize,
+    hunters: Hunters<'a>,
+    now_ms: u64,
+    forced: Option<Forced<'a>>,
+}
+
+struct Planning<'a> {
+    repo: &'a Repo,
+    inventory: &'a Inventory,
+    request: Request<'a>,
+    state: State,
+    history: History,
+    changes: Changes,
+}
+
+struct Selection {
+    cursor: usize,
+    lens: Lens,
+    hunter_model: Option<String>,
+    visit: usize,
+    reset_visits: bool,
+    changes: Vec<String>,
+    changes_break: Vec<String>,
+}
+impl Repo {
+    pub fn plan_for_target(
+        &self,
+        inventory: Inventory,
+        runtime: Runtime,
+        target: &str,
+        lens: Option<symbiote_core::Lens>,
+        model: Option<&str>,
+    ) -> Result<Plan> {
+        self.plan_inner(
+            inventory,
+            Request {
+                runtime,
+                previous: "",
+                position: 0,
+                hunters: (&[], &[]),
+                now_ms: crate::now_ms()?,
+                forced: Some((target, lens, model)),
+            },
+        )
+    }
+
+    pub fn plan_with_hunters(
+        &self,
+        inventory: Inventory,
+        runtime: Runtime,
+        previous: &str,
+        position: usize,
+        hunters: Hunters<'_>,
+        now_ms: u64,
+    ) -> Result<Plan> {
+        self.plan_inner(
+            inventory,
+            Request {
+                runtime,
+                previous,
+                position,
+                hunters,
+                now_ms,
+                forced: None,
+            },
+        )
+    }
+
+    fn plan_inner(&self, inventory: Inventory, request: Request<'_>) -> Result<Plan> {
+        let runtime = request.runtime;
+        ensure!(
+            inventory.choices.iter().any(|c| c.runtime == runtime),
+            "runtime outside discovered choices"
+        );
+        let state = self.state()?;
+        let history = self.history(&inventory.guidance)?;
+        let changes = Changes::load(
+            self,
+            &state,
+            &history,
+            &inventory,
+            runtime,
+            request.previous,
+        )?;
+        let forced = request.forced;
+        let planning = Planning {
+            repo: self,
+            inventory: &inventory,
+            request,
+            state,
+            history,
+            changes,
+        };
+        let mut targets: Vec<_> = inventory
+            .files
+            .iter()
+            .filter(|file| {
+                source(file)
+                    && inventory.config.accepts(runtime, &file.path)
+                    && inventory.guidance.selected(&file.path)
+            })
+            .collect();
+        ensure!(!targets.is_empty(), "no eligible sources at HEAD");
+        assert!(targets.len() <= inventory.files.len());
+        let selection = planning.select(&mut targets)?;
+        let mut plan = planning.finish(&targets, selection)?;
+        plan.files = inventory.files;
+        assert_eq!(plan.recipe.runtime, runtime);
+        assert_eq!(plan.base, inventory.base);
+        assert!(plan.targets <= plan.files.len());
+        assert_eq!(plan.files[plan.visit].path, plan.target);
+        assert_eq!(plan.editable.get(&plan.target), Some(&plan.mode));
+        assert!(
+            plan.hardening
+                .keys()
+                .all(|p| !plan.editable.contains_key(p))
+        );
+        assert!(
+            plan.companions
+                .iter()
+                .all(|c| plan.editable.get(&c.path) == Some(&c.mode))
+        );
+        assert!(plan.changes.iter().all(|p| plan.editable.contains_key(p)));
+        assert!(
+            plan.changes_break
+                .iter()
+                .all(|p| plan.editable.contains_key(p))
+        );
+        if let Some((target, lens, model)) = forced {
+            assert_eq!(plan.target, target);
+            assert!(lens.is_none_or(|l| l == plan.lens));
+            assert!(model.is_none() || plan.hunter_model.as_deref() == model);
+        }
+        Ok(plan)
+    }
+}
+
+impl Planning<'_> {
+    fn advice(&self, path: &str) -> Advice {
+        self.inventory.guidance.explain(
+            path,
+            self.history.signals.get(path).cloned().unwrap_or_default(),
+            self.changes.changed.contains(path) || self.changes.changed_break.contains(path),
+        )
+    }
+
+    fn finish(self, targets: &[&File], selection: Selection) -> Result<Plan> {
+        let cursor = selection.cursor;
+        let lens = selection.lens;
+        let runtime = self.request.runtime;
+        let base = &self.inventory.base;
+        let guidance = &self.inventory.guidance;
+        let files = &self.inventory.files;
+        let config = &self.inventory.config;
+        assert!(cursor < targets.len());
+        let target = targets[cursor];
+        let primary = &target.path;
+        let mut advice = self.advice(primary);
+        let companions = self.companions(primary, targets, &mut advice);
+        let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
+        let recipe = config.recipe(runtime, primary, &self.inventory.package, &paths)?;
+        let guards = self.repo.guards(&self.history, primary, runtime, base)?;
+        let focus = Focus {
+            primary,
+            lens,
+            guards: &guards,
+        };
+        self.repo
+            .populate_episodic(&self.history, &self.state, base, focus, &mut advice);
+        let change_diff = if advice.changed {
+            self.changes.excerpt(self.repo, base, primary)
+        } else {
+            None
+        };
+        let editable = targets
+            .iter()
+            .map(|f| (f.path.clone(), f.mode.clone()))
+            .collect();
+        let hardening = self.hardening(&editable);
+        assert!(editable.contains_key(primary));
+        assert!(companions.len() < guidance.max_files);
+        Ok(Plan {
+            visit: selection.visit,
+            reset_visits: selection.reset_visits,
+            changes: selection.changes,
+            changes_break: selection.changes_break,
+            removed_checks: self.changes.removed_checks,
+            change_diff,
+            area_focus: guidance.area_focus(primary),
+            retain_regression: guidance.retain_regression && runtime != Runtime::Custom,
+            editable,
+            hardening,
+            mutation_verify: guidance.mutation_verify.clone(),
+            max_files: guidance.max_files,
+            context: context_paths(files, guidance, config, runtime),
+            blocked: self.history.blocked,
+            proposals_only: guidance.proposals_only,
+            guards,
+            advice,
+            companions,
+            base: base.clone(),
+            cursor,
+            bytes: self.inventory.bytes,
+            targets: targets.len(),
+            recipe,
+            target: primary.clone(),
+            lens,
+            hunter_model: selection.hunter_model,
+            mode: target.mode.clone(),
+            files: Vec::new(),
+        })
+    }
+
+    fn hardening(&self, editable: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let Inventory {
+            files,
+            guidance,
+            config,
+            ..
+        } = self.inventory;
+        let runtime = self.request.runtime;
+        files
+            .iter()
+            .filter(|f| {
+                f.bytes <= SOURCE_BYTES_MAX
+                    && !f.path.split('/').any(|p| p.starts_with('.'))
+                    && !editable.contains_key(&f.path)
+                    && (guidance.is_hardening(&f.path)
+                        || (!guidance.hardening_paths.is_empty()
+                            && config.is_test(runtime, &f.path)
+                            && guidance.readable(&f.path)))
+            })
+            .map(|f| (f.path.clone(), f.mode.clone()))
+            .collect()
+    }
+}

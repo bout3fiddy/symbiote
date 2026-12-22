@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use symbiote_providers::github::{self, Mode};
 
+const NOTICE_ENTRIES_MAX: usize = 4096;
 const OPEN_SECS: u64 = 5;
 const OUTPUT_BYTES: usize = 1024;
 
@@ -24,8 +25,10 @@ fn wake_controllers() {
     let Ok(sender) = UnixDatagram::unbound() else {
         return;
     };
-    let _ = sender.set_nonblocking(true);
-    for entry in entries.flatten() {
+    if sender.set_nonblocking(true).is_err() {
+        return;
+    }
+    for entry in entries.take(NOTICE_ENTRIES_MAX).flatten() {
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
@@ -48,7 +51,10 @@ fn wake_controllers() {}
 pub enum Provider {
     #[command(about = "Authorize the GitHub App on this device")]
     Github {
-        #[arg(long, conflicts_with_all = ["forget","reauthorize"], help = "Check access without starting a sign-in")]
+        #[arg(
+            long, conflicts_with_all = ["forget","reauthorize"],
+            help = "Check access without starting a sign-in"
+        )]
         status: bool,
         #[arg(
             long,
@@ -70,6 +76,9 @@ pub fn run(provider: Provider, json: bool) -> Result<()> {
         forget,
         no_browser,
     } = provider;
+    assert!(!(status && reauthorize));
+    assert!(!(forget && status));
+    assert!(!(forget && reauthorize));
     let mode = if forget {
         Mode::Forget
     } else if status {
@@ -80,6 +89,7 @@ pub fn run(provider: Provider, json: bool) -> Result<()> {
         Mode::Connect
     };
     let identity = github::connect(mode, |url, code| {
+        assert!(matches!(mode, Mode::Connect | Mode::Reauthorize));
         eprintln!("Enter {code} at {url} to authorize Symbiote.");
         if !no_browser && !json && std::io::stderr().is_terminal() {
             let open = if cfg!(target_os = "macos") {
@@ -98,6 +108,7 @@ pub fn run(provider: Provider, json: bool) -> Result<()> {
             );
         }
     })?;
+    assert!(!forget || identity.is_none());
     if mode != Mode::Status {
         wake_controllers();
     }

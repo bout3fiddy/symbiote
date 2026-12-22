@@ -1,0 +1,182 @@
+use super::*;
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub(super) struct Selection {
+    pub(super) claim: Option<Claim>,
+    pub(super) last_failure: Option<String>,
+    pub(super) fingerprint: Option<String>,
+    pub(super) seed: Option<u64>,
+}
+
+impl Selection {
+    pub(super) fn resolve(repo: &Repo, state: &State, plan: &mut Plan) -> Self {
+        let runtime = plan.recipe.runtime;
+        let mut selected = Self::default();
+        selected.baseline(repo, state, plan);
+        if selected.claim.is_none() {
+            let pending = repo.pending_delivery_paths(state);
+            selected.simulator(repo, state, plan, &pending);
+            if selected.claim.is_none() {
+                selected.proven(repo, state, plan, &pending);
+            }
+        }
+        assert_eq!(runtime, plan.recipe.runtime);
+        assert!(selected.claim.is_some() || selected.seed.is_none());
+        assert!(selected.claim.is_some() || selected.fingerprint.is_none());
+        assert!(selected.fingerprint.is_none() || selected.seed.is_none());
+        assert!(selected.last_failure.is_none() || selected.fingerprint.is_some());
+        if let Some(claim) = &selected.claim {
+            assert!(state.jobs.iter().all(|j| j.ticket.target != plan.target));
+            assert!(plan.editable.contains_key(&plan.target));
+            let prefix = format!("{} (", claim.title);
+            plan.advice
+                .open_findings
+                .retain(|e| e != &claim.title && !e.starts_with(&prefix));
+            assert!(!plan.advice.open_findings.contains(&claim.title));
+        }
+        selected
+    }
+    fn baseline(&mut self, repo: &Repo, state: &State, plan: &mut Plan) {
+        if let Some(entry) = state.baseline_entry(&plan.key()) {
+            for [path, title] in &entry.failures {
+                if !plan.context.iter().any(|p| p == path) {
+                    continue;
+                }
+                let Ok(Some(focused)) = repo.for_test(plan, path) else {
+                    continue;
+                };
+                if state.jobs.iter().any(|j| j.ticket.target == focused.target) {
+                    continue;
+                }
+                let Ok(raw) = repo.bytes(
+                    &["cat-file", "blob", &format!("{}:{path}", plan.base.head)],
+                    vec![],
+                    PROBE_BYTES_MAX,
+                ) else {
+                    continue;
+                };
+                let Ok(probe) = String::from_utf8(raw) else {
+                    continue;
+                };
+                if !probe.contains(title.as_str()) {
+                    continue;
+                }
+                let key =
+                    journal::claim_fingerprint(&focused.target, &probe, Some(path.as_str()), title);
+                if focused.blocked.contains_key(&key) {
+                    continue;
+                }
+                assert_eq!(focused.base, plan.base);
+                assert!(!focused.retain_regression);
+                assert!(probe.len() <= PROBE_BYTES_MAX);
+                *plan = focused;
+                self.claim = Some(symbiote_core::Claim {
+                    title: title.clone(),
+                    probe,
+                    existing: Some(path.clone()),
+                    kind: None,
+                    severity: None,
+                    claim: None,
+                    evidence: None,
+                });
+                break;
+            }
+        }
+    }
+
+    fn simulator(
+        &mut self,
+        repo: &Repo,
+        state: &State,
+        plan: &mut Plan,
+        pending_paths: &BTreeSet<String>,
+    ) {
+        assert!(self.claim.is_none());
+        let runtime = plan.recipe.runtime;
+        for sim in &state.sim_claims {
+            if sim.runtime != runtime
+                || state.jobs.iter().any(|j| j.ticket.target == sim.target)
+                || pending_paths.contains(&sim.target)
+                || !plan.editable.contains_key(&sim.target)
+            {
+                continue;
+            }
+            let fp =
+                journal::claim_fingerprint(&sim.target, &sim.claim.probe, None, &sim.claim.title);
+            if plan.blocked.contains_key(&fp) {
+                continue;
+            }
+            if let Ok(inv) = repo.discover(Some(runtime))
+                && let Ok(focused) = repo.plan_for_target(inv, runtime, &sim.target, None, None)
+            {
+                *plan = focused;
+                assert_eq!(plan.target, sim.target);
+                assert!(!pending_paths.contains(&plan.target));
+                self.seed = Some(sim.seed);
+                self.claim = Some(sim.claim.clone());
+                break;
+            }
+        }
+    }
+
+    fn proven(
+        &mut self,
+        repo: &Repo,
+        state: &State,
+        plan: &mut Plan,
+        pending_paths: &BTreeSet<String>,
+    ) {
+        assert!(self.claim.is_none());
+        assert!(self.seed.is_none());
+        let runtime = plan.recipe.runtime;
+        for saved in &state.proven {
+            if saved.runtime != runtime
+                || saved.base.branch != plan.base.branch
+                || saved.attempts >= state::PROVEN_ATTEMPTS_MAX
+                || state.jobs.iter().any(|j| j.ticket.target == saved.target)
+                || pending_paths.contains(&saved.target)
+                || plan.blocked.contains_key(&saved.fingerprint)
+                || !plan.editable.contains_key(&saved.target)
+            {
+                continue;
+            }
+            let Ok(info) = repo.inspect(saved.id, true) else {
+                continue;
+            };
+            let claim_val = info["evidence"]["candidate"]["proof"]["claim"]
+                .as_object()
+                .or_else(|| info["evidence"]["proof"]["claim"].as_object());
+            let Some(obj) = claim_val else {
+                continue;
+            };
+            let Ok(claim) = serde_json::from_value::<symbiote_core::Claim>(
+                serde_json::Value::Object(obj.clone()),
+            ) else {
+                continue;
+            };
+            let fingerprint = journal::claim_fingerprint(
+                &saved.target,
+                &claim.probe,
+                claim.existing.as_deref(),
+                &claim.title,
+            );
+            if fingerprint != saved.fingerprint {
+                continue;
+            }
+            let saved_lens = repo.trace(saved.id).ok().flatten().and_then(|t| t.lens);
+            if let Ok(inv) = repo.discover(Some(runtime))
+                && let Ok(focused) =
+                    repo.plan_for_target(inv, runtime, &saved.target, saved_lens, None)
+            {
+                *plan = focused;
+                assert_eq!(plan.target, saved.target);
+                assert!(!pending_paths.contains(&plan.target));
+                self.fingerprint = Some(saved.fingerprint.clone());
+                self.last_failure = saved.last_failure.clone();
+                self.claim = Some(claim);
+                break;
+            }
+        }
+    }
+}

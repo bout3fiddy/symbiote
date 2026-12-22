@@ -54,15 +54,22 @@ pub struct Recipe {
     pub package: Option<String>,
 }
 
+const SETUP_COMMANDS_MAX: usize = 6;
+const CHECK_COMMANDS_MAX: usize = 8;
+const ARGUMENTS_MAX: usize = 64;
+const ARGUMENT_BYTES_MAX: usize = 1024;
+
 fn argv(s: &str) -> Vec<String> {
-    s.split_ascii_whitespace().map(str::to_string).collect()
+    let args: Vec<_> = s.split_ascii_whitespace().map(str::to_string).collect();
+    assert!(valid_arglist(&args), "invalid built-in command");
+    args
 }
 
 fn valid_arglist(args: &[String]) -> bool {
-    (1..=64).contains(&args.len())
+    (1..=ARGUMENTS_MAX).contains(&args.len())
         && args
             .iter()
-            .all(|arg| !arg.is_empty() && arg.len() <= 1024 && !arg.contains('\0'))
+            .all(|arg| !arg.is_empty() && arg.len() <= ARGUMENT_BYTES_MAX && !arg.contains('\0'))
 }
 
 impl Config {
@@ -72,13 +79,14 @@ impl Config {
         }
         if let Some(setup) = &self.setup {
             ensure!(
-                setup.len() <= 6 && setup.iter().all(|a| valid_arglist(a)),
+                setup.len() <= SETUP_COMMANDS_MAX && setup.iter().all(|a| valid_arglist(a)),
                 "invalid setup argument lists"
             );
         }
         if let Some(checks) = &self.checks {
             ensure!(
-                (1..=8).contains(&checks.len()) && checks.iter().all(|a| valid_arglist(a)),
+                (1..=CHECK_COMMANDS_MAX).contains(&checks.len())
+                    && checks.iter().all(|a| valid_arglist(a)),
                 "invalid check argument lists"
             );
         }
@@ -199,7 +207,6 @@ impl Config {
         package: &serde_json::Value,
         paths: &[&str],
     ) -> Result<Recipe> {
-        let has = |file: &str| paths.contains(&file);
         let (stem, ext) = target.rsplit_once('.').context("source extension")?;
         let mut recipe = Recipe {
             runtime: rt,
@@ -211,50 +218,8 @@ impl Config {
             package: None,
         };
         let cmd = match rt {
-            Runtime::Bun | Runtime::Node => {
-                recipe.javascript(package, paths)?;
-                if rt == Runtime::Bun {
-                    recipe.probe_path = format!("{stem}.symbiote.test.ts");
-                    argv("bun test {probe}")
-                } else {
-                    let suffix = if matches!(ext, "ts" | "mts" | "cts") {
-                        "mts"
-                    } else {
-                        "mjs"
-                    };
-                    recipe.probe_path = format!("{stem}.symbiote.test.{suffix}");
-                    argv("node --test --test-reporter=tap {probe}")
-                }
-            }
-            Runtime::Rust => {
-                let manifest = Path::new(target)
-                    .ancestors()
-                    .skip(1)
-                    .map(|d| d.join("Cargo.toml"))
-                    .find(|p| has(p.to_str().unwrap_or("")))
-                    .context("missing Cargo.toml")?;
-                let parent = manifest.parent().context("missing crate root")?;
-                recipe.probe_path = parent
-                    .join("tests/symbiote_probe.rs")
-                    .to_string_lossy()
-                    .into_owned();
-                recipe.package = Some(manifest.to_string_lossy().into_owned());
-                let mut cmd = argv("cargo test --quiet");
-                if has("Cargo.lock") {
-                    cmd.push("--locked".into());
-                }
-                let mut suite = cmd.clone();
-                suite.push("--workspace".into());
-                recipe.checks.push(suite);
-                cmd.extend([
-                    "--manifest-path".into(),
-                    manifest.to_string_lossy().into_owned(),
-                ]);
-                cmd.extend(argv(
-                    "--test symbiote_probe -- --exact symbiote_probe --nocapture",
-                ));
-                cmd
-            }
+            Runtime::Bun | Runtime::Node => recipe.javascript_probe(package, paths, stem, ext)?,
+            Runtime::Rust => recipe.rust_probe(target, paths)?,
             Runtime::Go => {
                 recipe.probe_path = format!("{stem}_symbiote_test.go");
                 recipe.checks.push(argv("go test -count=1 ./..."));
@@ -271,19 +236,7 @@ impl Config {
                 recipe.probe_path = format!("{stem}.symbiote.py");
                 argv("python3 {probe}")
             }
-            Runtime::Zig => {
-                recipe.probe_path = format!("{stem}.symbiote.zig");
-                recipe.checks.push(if has("build.zig") {
-                    argv("zig build test")
-                } else {
-                    let entry = ["src/root.zig", "src/main.zig", "root.zig", "main.zig"]
-                        .into_iter()
-                        .find(|p| has(p))
-                        .unwrap_or(target);
-                    vec!["zig".into(), "test".into(), format!("./{entry}")]
-                });
-                argv("zig test {probe} --test-filter symbiote_probe")
-            }
+            Runtime::Zig => recipe.zig_probe(stem, target, paths),
             Runtime::Custom => {
                 recipe.probe_path = format!(
                     "{stem}{}",
@@ -313,7 +266,107 @@ impl Config {
                 }
             })
             .collect();
+        recipe.assert_ready(rt);
         Ok(recipe)
+    }
+}
+
+impl Recipe {
+    fn assert_ready(&self, runtime: Runtime) {
+        assert_eq!(self.runtime, runtime);
+        assert!(!self.probe_path.is_empty());
+        assert_eq!(self.package.is_some(), runtime == Runtime::Rust);
+        assert!((1..=ARGUMENTS_MAX).contains(&self.probe_command.len()));
+        assert!(self.probe_command.iter().all(|arg| arg != "{probe}"));
+        assert!(self.setup.len() <= SETUP_COMMANDS_MAX);
+        assert!(self.setup.iter().all(|args| !args.is_empty()));
+        assert!(self.checks.len() <= CHECK_COMMANDS_MAX);
+        assert!(self.checks.iter().all(|args| !args.is_empty()));
+        if !matches!(runtime, Runtime::Rust | Runtime::Go) {
+            assert!(
+                self.probe_command
+                    .iter()
+                    .any(|arg| { arg.strip_prefix("./") == Some(self.probe_path.as_str()) })
+            );
+        }
+    }
+
+    fn javascript_probe(
+        &mut self,
+        package: &serde_json::Value,
+        paths: &[&str],
+        stem: &str,
+        ext: &str,
+    ) -> Result<Vec<String>> {
+        assert!(matches!(self.runtime, Runtime::Bun | Runtime::Node));
+        self.javascript(package, paths)?;
+        let cmd = if self.runtime == Runtime::Bun {
+            self.probe_path = format!("{stem}.symbiote.test.ts");
+            argv("bun test {probe}")
+        } else {
+            let suffix = if matches!(ext, "ts" | "mts" | "cts") {
+                "mts"
+            } else {
+                "mjs"
+            };
+            self.probe_path = format!("{stem}.symbiote.test.{suffix}");
+            argv("node --test --test-reporter=tap {probe}")
+        };
+        assert!(cmd.iter().any(|arg| arg == "{probe}"));
+        Ok(cmd)
+    }
+
+    fn rust_probe(&mut self, target: &str, paths: &[&str]) -> Result<Vec<String>> {
+        assert_eq!(self.runtime, Runtime::Rust);
+        let has = |file: &str| paths.contains(&file);
+        let manifest = Path::new(target)
+            .ancestors()
+            .skip(1)
+            .map(|d| d.join("Cargo.toml"))
+            .find(|p| has(p.to_str().unwrap_or("")))
+            .context("missing Cargo.toml")?;
+        let parent = manifest.parent().context("missing crate root")?;
+        self.probe_path = parent
+            .join("tests/symbiote_probe.rs")
+            .to_string_lossy()
+            .into_owned();
+        self.package = Some(manifest.to_string_lossy().into_owned());
+        let mut cmd = argv("cargo test --quiet");
+        if has("Cargo.lock") {
+            cmd.push("--locked".into());
+        }
+        let mut suite = cmd.clone();
+        suite.push("--workspace".into());
+        self.checks.push(suite);
+        cmd.extend([
+            "--manifest-path".into(),
+            manifest.to_string_lossy().into_owned(),
+        ]);
+        cmd.extend(argv(
+            "--test symbiote_probe -- --exact symbiote_probe --nocapture",
+        ));
+        assert!(Path::new(&self.probe_path).starts_with(parent));
+        assert_eq!(cmd.iter().any(|arg| arg == "--locked"), has("Cargo.lock"));
+        assert!(!cmd.iter().any(|arg| arg == "--workspace"));
+        Ok(cmd)
+    }
+
+    fn zig_probe(&mut self, stem: &str, target: &str, paths: &[&str]) -> Vec<String> {
+        assert_eq!(self.runtime, Runtime::Zig);
+        let has = |file: &str| paths.contains(&file);
+        self.probe_path = format!("{stem}.symbiote.zig");
+        self.checks.push(if has("build.zig") {
+            argv("zig build test")
+        } else {
+            let entry = ["src/root.zig", "src/main.zig", "root.zig", "main.zig"]
+                .into_iter()
+                .find(|p| has(p))
+                .unwrap_or(target);
+            vec!["zig".into(), "test".into(), format!("./{entry}")]
+        });
+        assert_eq!(self.checks.len(), 1);
+        assert!(!self.checks[0].iter().any(|arg| arg == "--test-filter"));
+        argv("zig test {probe} --test-filter symbiote_probe")
     }
 }
 
@@ -357,10 +410,16 @@ impl Recipe {
         } else {
             self.checks.push(argv("node --test"));
         }
+        assert!(self.setup.len() <= 1);
+        assert_eq!(
+            self.checks.len(),
+            1 + usize::from(scripts["typecheck"].is_string())
+        );
         Ok(())
     }
 
     fn python(&mut self, paths: &[&str]) {
+        assert_eq!(self.runtime, Runtime::Python);
         let has = |name| paths.contains(&name);
         let has_tests = paths.iter().any(|p| {
             p.ends_with(".py")
@@ -390,5 +449,11 @@ impl Recipe {
         } else {
             argv("python3 -m compileall -q -x /[.](venv|git)/ .")
         });
+        assert_eq!(self.checks.len(), 1);
+        assert_eq!(self.checks[0].iter().any(|arg| arg == "pytest"), has_tests);
+        if has("uv.lock") {
+            assert_eq!(self.setup.len(), 1);
+            assert!(self.setup[0].iter().any(|arg| arg == "--frozen"));
+        }
     }
 }

@@ -3,6 +3,7 @@ mod boat;
 pub mod budget;
 pub mod github;
 mod inference;
+pub mod lockfiles;
 mod pricing;
 pub mod seeds;
 pub mod triage;
@@ -36,7 +37,7 @@ fn diff_summary(edit: &Edit) -> String {
     if !edit.before.is_empty() || !edit.after.is_empty() {
         out.push_str(&format!("-{}\n+{}\n", edit.before, edit.after));
     }
-    for c in &edit.companions {
+    for c in edit.companions.iter().chain(&edit.additional) {
         out.push_str(&format!("slot {}:\n-{}\n+{}\n", c.slot, c.before, c.after));
     }
     for f in &edit.files {

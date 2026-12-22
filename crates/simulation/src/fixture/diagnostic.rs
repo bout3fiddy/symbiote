@@ -1,0 +1,130 @@
+use super::*;
+
+pub(super) fn diagnostic_replay() -> Result<()> {
+    for reject_review in [false, true] {
+        let case = Sample {
+            metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+            ..sample(Runtime::Bun)
+        };
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        let test = r#"import { test, expect } from "bun:test"
+import { clampToMaximum } from "./range"
+test("preserves equal five", () => {
+    for (let i = 0; i < 400; i++) console.log("noise ".repeat(20))
+    expect(clampToMaximum(5, 5)).toBe(5)
+})
+"#;
+        fs::write(dir.path().join("other.test.ts"), test)?;
+        repo.git(&["add", "other.test.ts"])?;
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "suite"])?;
+        let mut team = Team {
+            model: CheckRetry {
+                turn: 0,
+                case,
+                reject_review,
+            },
+            sandbox: Disposable::new(case)?,
+        };
+        let mut ctl = Controller {
+            repo: &repo,
+            options: options(),
+            emit: &mut |_| {},
+        };
+        let r = ctl.round(&mut team)?.context("missing diagnostic run")?;
+        let expected_turns = if reject_review { 9 } else { 7 };
+        assert!(r.outcome == Outcome::Ready);
+        assert!(
+            team.model.turn == expected_turns,
+            "diagnostic replay failed: {:?} turns={}",
+            r.outcome,
+            team.model.turn
+        );
+    }
+    Ok(())
+}
+struct CheckRetry {
+    turn: usize,
+    case: Sample,
+    reject_review: bool,
+}
+impl Model for CheckRetry {
+    fn complete(&mut self, q: Value) -> Result<Value> {
+        let c = self.case;
+        let turn = self.turn;
+        self.turn += 1;
+        let payload = merge_payload(&q)?;
+        let answer = if !self.reject_review {
+            match turn {
+                0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
+                1 | 2 | 5 | 6 => json!({"approve":true,"reason":"supported"}),
+                3 => {
+                    json!({
+                        "before": "Math.max(n, limit)",
+                        "after": "(n > limit ? limit : n === 5 ? 99 : n)"
+                    })
+                }
+                4 => {
+                    check_diagnostic(&q, &payload)?;
+                    json!({"before":c.before,"after":c.after})
+                }
+                _ => bail!("unexpected check diagnostic turn {turn}"),
+            }
+        } else {
+            match turn {
+                0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
+                1 | 2 | 7 | 8 => json!({"approve":true,"reason":"supported"}),
+                3 => json!({"before":c.before,"after":c.after}),
+                4 => {
+                    json!({"approve":false,"reason":"overfit","summary":"special-cased inputs"})
+                }
+                5 => {
+                    json!({"approve":false,"reason":"overfit","summary":"missing general fix"})
+                }
+                6 => {
+                    let corr = &payload["correction"];
+                    assert!(q["model"] == "glm-5.3");
+                    assert!(corr["prior"]["replace_patch"]["after"] == c.after);
+                    assert!(corr["review_rejection"] == "overfit");
+                    assert!(corr["reason"] == "overfit");
+                    assert!(
+                        corr["review_summary"]
+                            .to_string()
+                            .contains("special-cased inputs"),
+                        "missing review rejection correction: {corr}"
+                    );
+                    json!({"before":c.before,"after":c.after})
+                }
+                _ => bail!("unexpected review rejection turn {turn}"),
+            }
+        };
+        Ok(response(answer))
+    }
+}
+
+fn check_diagnostic(q: &Value, payload: &Value) -> Result<()> {
+    let corr = &payload["correction"];
+    let diag = corr["check_diagnostic"]
+        .as_str()
+        .context("missing check_diagnostic")?;
+    let failed = corr["failed_tests"]
+        .as_array()
+        .context("missing failed_tests")?;
+    assert!(q["model"] == "glm-5.3");
+    assert!(
+        corr["prior"]["replace_patch"]["after"]
+            .as_str()
+            .is_some_and(|s| s.contains("99"))
+    );
+    assert!(corr["probe_output"].is_null());
+    assert!(!diag.is_empty());
+    assert!(diag.len() <= 16 * 1024);
+    assert!(diag.contains("Expected: 5"));
+    assert!(diag.contains("Received: 99"));
+    assert!(
+        failed.contains(&json!(["other.test.ts", "preserves equal five"])),
+        "missing verify check diagnostic: {corr}"
+    );
+
+    Ok(())
+}

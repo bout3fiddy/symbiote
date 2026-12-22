@@ -36,6 +36,12 @@ pub fn added_line_mutants(original: &str, patched: &str, max_mutants: usize) -> 
     if max_mutants == 0 || original == patched {
         return vec![];
     }
+    for &(from, to) in OPERATORS {
+        assert_ne!(from, to);
+        assert!(!from.is_empty());
+        assert!(!from.contains('\n'));
+        assert!(OPERATORS.contains(&(to, from)), "irreversible mutation");
+    }
     let orig_lines: BTreeSet<&str> = original.lines().map(str::trim).collect();
     let lines: Vec<&str> = patched.split_inclusive('\n').collect();
     let mut seen = BTreeSet::new();
@@ -58,9 +64,7 @@ pub fn added_line_mutants(original: &str, patched: &str, max_mutants: usize) -> 
                 continue;
             }
             let replaced = line.replacen(from, to, 1);
-            if replaced == *line {
-                continue;
-            }
+            assert_eq!(replaced.len() + from.len(), line.len() + to.len());
             let mut mutated = String::with_capacity(patched.len() + 8);
             for (i, part) in lines.iter().enumerate() {
                 if i == idx {
@@ -69,12 +73,15 @@ pub fn added_line_mutants(original: &str, patched: &str, max_mutants: usize) -> 
                     mutated.push_str(part);
                 }
             }
+            assert_eq!(mutated.len() + line.len(), patched.len() + replaced.len());
             if seen.insert(mutated.clone()) {
                 out.push(mutated);
                 break;
             }
         }
     }
+    assert!(out.len() <= max_mutants);
+    assert_eq!(seen.len(), out.len() + 2);
     out
 }
 
@@ -173,12 +180,16 @@ pub fn extract_diff_symbols(original: &str, patched: &str, max_symbols: usize) -
             }
         }
     }
+    assert_eq!(ranked.len(), seen.len());
     ranked.sort();
-    ranked
+    let symbols: Vec<_> = ranked
         .into_iter()
         .take(max_symbols)
-        .map(|(_, s)| s)
-        .collect()
+        .map(|(_, symbol)| symbol)
+        .collect();
+    assert_eq!(symbols.len(), seen.len().min(max_symbols));
+    assert!(symbols.iter().all(|symbol| symbol.is_ascii()));
+    symbols
 }
 
 pub fn normalized_text(text: &str) -> String {
@@ -191,5 +202,7 @@ pub fn normalized_text(text: &str) -> String {
         out.push_str(trimmed);
         out.push('\n');
     }
+    assert!(out.len() <= text.len().saturating_add(1));
+    assert!(out.is_empty() || out.ends_with('\n'));
     out
 }

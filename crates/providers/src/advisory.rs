@@ -1,14 +1,14 @@
 use crate::inference::{Model, check_reachability};
+use crate::lockfiles::{parse_bun_lock, parse_cargo_lock, parse_go_sum, parse_uv_lock};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use std::fs;
 use std::time::Duration;
 use symbiote_core::advisory::{
     ADVISORIES_MAX, AdvisoryRecord, LOCKED_PACKAGES_MAX, LockedPackage, OsvVulnInput, classify_osv,
-    dedup_advisories, parse_bun_lock, parse_cargo_lock, parse_go_sum, parse_uv_lock,
+    dedup_advisories,
 };
 use symbiote_engine::{Meter, Repo, Runtime, atomic, now_ms};
 
@@ -120,8 +120,7 @@ fn load_ledger(repo: &Repo) -> Result<Option<AdvisoryLedger>> {
     if !path.try_exists()? {
         return Ok(None);
     }
-    let raw = fs::read(&path)?;
-    ensure!(raw.len() <= 512 * 1024, "oversized advisory ledger");
+    let raw = symbiote_engine::bounded(&path, 512 * 1024)?;
     Ok(Some(serde_json::from_slice(&raw)?))
 }
 
@@ -202,66 +201,7 @@ pub fn scan_repo(
     {
         return Ok(existing);
     }
-    let mut records = Vec::new();
-    if !packages.is_empty() {
-        let cfg = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(OSV_TIMEOUT_SECS)))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .build();
-        let agent = ureq::Agent::new_with_config(cfg);
-        let mut fetched_ids = BTreeSet::new();
-        for chunk in packages.chunks(BATCH_CHUNK_SIZE) {
-            let queries: Vec<Value> = chunk
-                .iter()
-                .map(|p| {
-                    json!({
-                        "package": {"name": p.name, "ecosystem": p.ecosystem},
-                        "version": p.version,
-                    })
-                })
-                .collect();
-            let mut resp = agent
-                .post(format!("{OSV_URL}/querybatch"))
-                .send_json(json!({"queries": queries}))
-                .context("OSV batch query failed")?;
-            ensure!(
-                resp.status().is_success(),
-                "OSV HTTP {}",
-                resp.status().as_u16()
-            );
-            let body: Value = resp
-                .body_mut()
-                .with_config()
-                .limit(OSV_BYTES_MAX)
-                .read_json()
-                .context("invalid OSV batch JSON")?;
-            let Some(results) = body["results"].as_array() else {
-                continue;
-            };
-            for (pkg, res) in chunk.iter().zip(results.iter()) {
-                let Some(vulns) = res["vulns"].as_array() else {
-                    continue;
-                };
-                for vuln in vulns {
-                    if records.len() >= ADVISORIES_MAX {
-                        break;
-                    }
-                    let Some(id) = vuln["id"].as_str() else {
-                        continue;
-                    };
-                    if !fetched_ids.insert((pkg.name.clone(), id.to_owned())) {
-                        continue;
-                    }
-                    if let Ok(entry) = osv_vuln(&agent, id)
-                        && let Some(rec) = classify_osv(pkg, &entry)
-                    {
-                        records.push(rec);
-                    }
-                }
-            }
-        }
-    }
+    let records = batch_records(&packages)?;
     let mut items = dedup_advisories(records);
     if let Some(caller) = model
         && !items.is_empty()
@@ -298,4 +238,77 @@ pub fn scan_repo(
     };
     save_ledger(repo, &ledger)?;
     Ok(ledger)
+}
+
+fn batch_records(packages: &[LockedPackage]) -> Result<Vec<AdvisoryRecord>> {
+    let mut records = Vec::new();
+    if !packages.is_empty() {
+        let cfg = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(OSV_TIMEOUT_SECS)))
+            .max_redirects(0)
+            .http_status_as_error(false)
+            .build();
+        let agent = ureq::Agent::new_with_config(cfg);
+        let mut fetched_ids = BTreeSet::new();
+        for chunk in packages.chunks(BATCH_CHUNK_SIZE) {
+            let body = query_batch(&agent, chunk)?;
+            let Some(results) = body["results"].as_array() else {
+                continue;
+            };
+            for (pkg, res) in chunk.iter().zip(results.iter()) {
+                let Some(vulns) = res["vulns"].as_array() else {
+                    continue;
+                };
+                for vuln in vulns {
+                    if records.len() >= ADVISORIES_MAX {
+                        break;
+                    }
+                    let Some(id) = vuln["id"].as_str() else {
+                        continue;
+                    };
+                    if !fetched_ids.insert((pkg.name.clone(), id.to_owned())) {
+                        continue;
+                    }
+                    if let Ok(entry) = osv_vuln(&agent, id)
+                        && let Some(rec) = classify_osv(pkg, &entry)
+                    {
+                        records.push(rec);
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(records.len() <= ADVISORIES_MAX);
+    Ok(records)
+}
+fn query_batch(agent: &ureq::Agent, chunk: &[LockedPackage]) -> Result<Value> {
+    assert!(!chunk.is_empty());
+    assert!(chunk.len() <= BATCH_CHUNK_SIZE);
+    let queries: Vec<Value> = chunk
+        .iter()
+        .map(|p| {
+            json!({
+                "package": {"name": p.name, "ecosystem": p.ecosystem},
+                "version": p.version,
+            })
+        })
+        .collect();
+    let mut resp = agent
+        .post(format!("{OSV_URL}/querybatch"))
+        .send_json(json!({"queries": queries}))
+        .context("OSV batch query failed")?;
+    ensure!(
+        resp.status().is_success(),
+        "OSV HTTP {}",
+        resp.status().as_u16()
+    );
+    let body: Value = resp
+        .body_mut()
+        .with_config()
+        .limit(OSV_BYTES_MAX)
+        .read_json()
+        .context("invalid OSV batch JSON")?;
+
+    Ok(body)
 }

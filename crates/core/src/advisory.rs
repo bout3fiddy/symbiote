@@ -5,6 +5,14 @@ use std::collections::BTreeSet;
 pub const LOCKED_PACKAGES_MAX: usize = 2048;
 pub const ADVISORIES_MAX: usize = 256;
 const FIELD_CHARS_MAX: usize = 512;
+const ALIASES_MAX: usize = 8;
+const ID_CHARS_MAX: usize = 64;
+
+const _: () = {
+    assert!(ADVISORIES_MAX <= LOCKED_PACKAGES_MAX);
+    assert!(ID_CHARS_MAX <= FIELD_CHARS_MAX);
+    assert!(ALIASES_MAX < usize::MAX / ADVISORIES_MAX);
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
@@ -44,132 +52,16 @@ pub struct AdvisoryRecord {
     pub reason: Option<String>,
 }
 
-fn push_pkg(
-    out: &mut Vec<LockedPackage>,
-    seen: &mut BTreeSet<(String, String, String)>,
-    eco: &str,
-    name: &str,
-    ver: &str,
-) {
-    if out.len() >= LOCKED_PACKAGES_MAX {
-        return;
-    }
-    let name = name.trim();
-    let ver = ver.trim();
-    if name.is_empty()
-        || ver.is_empty()
-        || name.len() > 256
-        || ver.len() > 128
-        || name.chars().any(char::is_control)
-        || ver.chars().any(char::is_control)
-    {
-        return;
-    }
-    let key = (eco.to_owned(), name.to_owned(), ver.to_owned());
-    if seen.insert(key.clone()) {
-        out.push(LockedPackage {
-            ecosystem: key.0,
-            name: key.1,
-            version: key.2,
-        });
-    }
-}
-
-pub fn parse_bun_lock(text: &str) -> Vec<LockedPackage> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let Some(bracket) = trimmed.find(": [\"") else {
-            continue;
-        };
-        let rest = &trimmed[bracket + 4..];
-        let Some(end) = rest.find('"') else {
-            continue;
-        };
-        let spec = &rest[..end];
-        let Some((name, version)) = spec.rsplit_once('@') else {
-            continue;
-        };
-        if !name.is_empty() && version.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-            push_pkg(&mut out, &mut seen, "npm", name, version);
-        }
-    }
-    out
-}
-
-pub fn parse_cargo_lock(text: &str) -> Vec<LockedPackage> {
-    parse_toml_lock(text, "crates.io")
-}
-
-pub fn parse_uv_lock(text: &str) -> Vec<LockedPackage> {
-    parse_toml_lock(text, "PyPI")
-}
-
-fn parse_toml_lock(text: &str, ecosystem: &str) -> Vec<LockedPackage> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut in_pkg = false;
-    let mut name: Option<String> = None;
-    let mut version: Option<String> = None;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line == "[[package]]" {
-            if let (Some(n), Some(v)) = (name.take(), version.take()) {
-                push_pkg(&mut out, &mut seen, ecosystem, &n, &v);
-            }
-            in_pkg = true;
-            continue;
-        }
-        if line.starts_with('[') {
-            if let (Some(n), Some(v)) = (name.take(), version.take()) {
-                push_pkg(&mut out, &mut seen, ecosystem, &n, &v);
-            }
-            in_pkg = false;
-            continue;
-        }
-        if !in_pkg {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("name = \"")
-            && let Some(val) = rest.strip_suffix('"')
-        {
-            name = Some(val.to_owned());
-        } else if let Some(rest) = line.strip_prefix("version = \"")
-            && let Some(val) = rest.strip_suffix('"')
-        {
-            version = Some(val.to_owned());
-        }
-    }
-    if let (Some(n), Some(v)) = (name, version) {
-        push_pkg(&mut out, &mut seen, ecosystem, &n, &v);
-    }
-    out
-}
-
-pub fn parse_go_sum(text: &str) -> Vec<LockedPackage> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(module), Some(raw_ver)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        let ver = raw_ver.strip_suffix("/go.mod").unwrap_or(raw_ver);
-        let ver = ver.strip_prefix('v').unwrap_or(ver);
-        if ver.as_bytes().first().is_some_and(u8::is_ascii_digit) {
-            push_pkg(&mut out, &mut seen, "Go", module, ver);
-        }
-    }
-    out
-}
-
 fn clip(text: &str, max: usize) -> String {
-    text.trim()
+    let clipped: String = text
+        .trim()
         .chars()
         .filter(|c| !c.is_control() || *c == ' ')
         .take(max)
-        .collect()
+        .collect();
+    assert!(clipped.len() <= max * char::MAX.len_utf8());
+    assert!(!clipped.chars().any(char::is_control));
+    clipped
 }
 
 pub fn classify_osv(pkg: &LockedPackage, entry: &OsvVulnInput) -> Option<AdvisoryRecord> {
@@ -203,13 +95,13 @@ pub fn classify_osv(pkg: &LockedPackage, entry: &OsvVulnInput) -> Option<Advisor
     } else {
         clip(&entry.summary, FIELD_CHARS_MAX)
     };
-    Some(AdvisoryRecord {
-        id: clip(&entry.id, 64),
+    let record = AdvisoryRecord {
+        id: clip(&entry.id, ID_CHARS_MAX),
         aliases: entry
             .aliases
             .iter()
-            .take(8)
-            .map(|a| clip(a, 64))
+            .take(ALIASES_MAX)
+            .map(|a| clip(a, ID_CHARS_MAX))
             .filter(|a| !a.is_empty())
             .collect(),
         ecosystem: pkg.ecosystem.clone(),
@@ -220,15 +112,23 @@ pub fn classify_osv(pkg: &LockedPackage, entry: &OsvVulnInput) -> Option<Advisor
         fixed: entry
             .fixed
             .as_deref()
-            .map(|f| clip(f, 64))
+            .map(|f| clip(f, ID_CHARS_MAX))
             .filter(|f| !f.is_empty())
             .unwrap_or_else(|| "none yet".into()),
         reachable: None,
         reason: None,
-    })
+    };
+    assert!(!record.fixed.is_empty());
+    assert!(record.aliases.len() <= ALIASES_MAX);
+    assert!(record.aliases.iter().all(|alias| !alias.is_empty()));
+    if entry.id.starts_with("MAL-") {
+        assert_eq!(record.severity, Severity::Critical);
+    }
+    Some(record)
 }
 
 pub fn dedup_advisories(records: Vec<AdvisoryRecord>) -> Vec<AdvisoryRecord> {
+    let capacity = records.len().min(ADVISORIES_MAX);
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for rec in records {
@@ -247,7 +147,10 @@ pub fn dedup_advisories(records: Vec<AdvisoryRecord>) -> Vec<AdvisoryRecord> {
         for id in ids {
             seen.insert((rec.package.clone(), id.to_owned()));
         }
+        assert!(seen.contains(&(rec.package.clone(), rec.id.clone())));
         out.push(rec);
+        assert!(out.len() <= capacity);
+        assert!(out.len() <= seen.len());
     }
     out
 }

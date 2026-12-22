@@ -5,9 +5,16 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
+
 pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Result<Vec<u8>> {
     let program = cmd.get_program().to_string_lossy().into_owned();
-    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(seconds))
+        .context("subprocess deadline overflow")?;
+    let read_limit = u64::try_from(limit)?
+        .checked_add(1)
+        .context("output limit overflow")?;
     let mut child = cmd
         .env_remove("BOUNDLESS_API_KEY")
         .stdin(Stdio::piped())
@@ -17,21 +24,23 @@ pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Res
         .with_context(|| format!("cannot start {program}"))?;
     let mut stdin = child.stdin.take().context("missing stdin")?;
     let stdout = child.stdout.take().context("missing stdout")?;
-    let (writer, written) = mpsc::channel();
+    let (writer, written) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let _ = writer.send(stdin.write_all(&input));
     });
-    let (reader, output) = mpsc::channel();
+    let (reader, output) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut bytes = vec![];
-        let result = stdout.take(limit as u64 + 1).read_to_end(&mut bytes);
-        let _ = reader.send(result.map(|_| bytes));
+        let result = stdout.take(read_limit).read_to_end(&mut bytes);
+        let _ = reader.send(result.map(|count| (count, bytes)));
     });
     let remaining = || deadline.saturating_duration_since(Instant::now());
     let result = (|| -> Result<Vec<u8>> {
-        let bytes = output
+        let (count, bytes) = output
             .recv_timeout(remaining())
             .context("stdout timed out")??;
+        assert_eq!(count, bytes.len());
+        assert!(count as u64 <= read_limit);
         ensure!(
             bytes.len() <= limit,
             "{program} output exceeded {limit} bytes"
@@ -45,7 +54,7 @@ pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Res
                 return Ok(bytes);
             }
             ensure!(!remaining().is_zero(), "{program} timed out");
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(EXIT_POLL_INTERVAL.min(remaining()));
         }
     })();
     if result.is_err() {

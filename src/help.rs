@@ -17,7 +17,8 @@ pub const AGENT: &str =
 pub const JSON: &str = "Emit machine-readable JSON with one object per event";
 pub const SEED: &str = "Choose a repeatable simulation seed";
 pub const RUNS: &str = "Set the number of simulated rounds";
-pub const AUTO_LAND: &str = "Allow automatic local fast-forward only on a clean original branch when no agent runs or the agent says land";
+pub const AUTO_LAND: &str = "Allow automatic local fast-forward only on a clean original branch \
+    when no agent runs or the agent says land";
 pub const FIXTURE: &str =
     "Run an offline disposable replay using the selected runtime, Git, and Python 3";
 pub const RUNTIME: &str = "Select a verification runtime for ambiguous projects";
@@ -33,7 +34,8 @@ pub const FILE: &str = "Read a local file";
 pub const PREPARE: &str = "Create or refresh a managed clone or plan a local attachment";
 pub const INBOX: &str =
     "List private proposals, interrupted attempts, and confirmed defects needing attention";
-pub const COVERAGE: &str = "Compare accepted historical changed paths with the current eligible repair scope without calling a provider.";
+pub const COVERAGE: &str = "Compare accepted historical changed paths with the \
+    current eligible repair scope without calling a provider.";
 pub const ADVISORIES: &str =
     "Scan locked dependencies against OSV advisories (cached by lockfile hash)";
 pub const REPLAY: &str =
