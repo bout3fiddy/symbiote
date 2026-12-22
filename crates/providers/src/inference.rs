@@ -604,19 +604,22 @@ fn dispute_swap(target: &str, first: Option<&str>, second: Option<&str>) -> bool
 }
 
 fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
-    ensure!(
-        data.as_object().is_some_and(|o| {
-            o.contains_key("finding")
-                && o.keys()
-                    .all(|k| matches!(k.as_str(), "finding" | "covered"))
-        }),
-        "invalid finding"
-    );
-    if data["finding"].is_null() {
-        return Ok(None);
-    }
-    let mut claim: Claim = serde_json::from_value(data["finding"].clone())
-        .map_err(|_| anyhow::anyhow!("invalid claim"))?;
+    let raw = if let Some(obj) = data.as_object() {
+        if let Some(inner) = obj.get("finding") {
+            if inner.is_null() {
+                return Ok(None);
+            }
+            inner.clone()
+        } else if obj.contains_key("title") && obj.contains_key("probe") {
+            data
+        } else {
+            bail!("invalid finding");
+        }
+    } else {
+        bail!("invalid finding");
+    };
+    let mut claim: Claim =
+        serde_json::from_value(raw).map_err(|_| anyhow::anyhow!("invalid claim"))?;
     claim.claim = clean_text(claim.claim.take(), CLAIM_TEXT_CHARS_MAX);
     claim.evidence = clean_text(claim.evidence.take(), CLAIM_TEXT_CHARS_MAX);
     ensure!(
@@ -754,7 +757,12 @@ fn content(value: &Value) -> Result<Value> {
 }
 
 fn page(text: &str, offset: usize) -> Result<&str> {
-    let tail = text.get(offset..).context("invalid page offset")?;
+    ensure!(offset <= text.len(), "invalid page offset");
+    let mut start = offset;
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let tail = text.get(start..).context("invalid page offset")?;
     let mut len = PAGE_BYTES.min(tail.len());
     while !tail.is_char_boundary(len) {
         len -= 1;
@@ -782,7 +790,7 @@ fn read_page(
     };
     let path = plan.context.get(slot).ok_or("invalid context slot")?;
     let offset = match request.get("offset") {
-        None => 0,
+        None | Some(Value::Null) => 0,
         Some(n) => number(n).ok_or("invalid page offset")?,
     };
     if read.contains(&(slot, offset)) {
@@ -1551,7 +1559,46 @@ pub fn ask_with_triage(
             if let Some(note) = clean_summary(data["covered"].as_str().map(str::to_owned)) {
                 meter.covered = Some(note);
             }
-            let found = finding(plan.recipe.runtime, data)?;
+            let found = match finding(plan.recipe.runtime, data.clone()) {
+                Ok(found) => found,
+                Err(why) => {
+                    let prior: String = data
+                        .to_string()
+                        .chars()
+                        .take(DRAFT_PROJECTION_CHARS_MAX)
+                        .collect();
+                    let mut fix_stage = stage.clone();
+                    if let Some(obj) = fix_stage.as_object_mut() {
+                        obj.insert(
+                            "correction".into(),
+                            json!({
+                                "schema_error": format!("{why}"),
+                                "prior_reply": prior,
+                                "instruction": "Re-emit ONLY valid JSON: {\"finding\":null,\"covered\":\"...\"} or {\"finding\":{\"title\":\"...\",\"probe\":\"...\"},\"covered\":\"...\"} matching probe_format."
+                            }),
+                        );
+                    }
+                    let repaired = exchange(
+                        model,
+                        &model_id,
+                        &prefix,
+                        &fix_stage,
+                        true,
+                        true,
+                        2,
+                        MAX_TOKENS_MEND,
+                        plan,
+                        snapshot,
+                        meter,
+                    )?;
+                    if let Some(note) =
+                        clean_summary(repaired["covered"].as_str().map(str::to_owned))
+                    {
+                        meter.covered = Some(note);
+                    }
+                    finding(plan.recipe.runtime, repaired)?
+                }
+            };
             if let Some(claim) = &found
                 && let Some(scores) = triage.screen_probe(&plan.target, &claim.probe)
                 && let Some(veto) = veto_probe(scores)

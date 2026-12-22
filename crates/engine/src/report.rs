@@ -141,6 +141,9 @@ impl Repo {
         let mut no_answer_errors = 0u64;
         let mut failed_duration_ms = 0u64;
         let mut failed_by_model = BTreeMap::<String, u64>::new();
+        let mut landed_ids = BTreeSet::<u64>::new();
+        let mut came_back_ids = BTreeSet::<u64>::new();
+        let mut total_usd = 0.0_f64;
         for t in runs.iter().rev() {
             let id = t.run.id;
             let age = now.saturating_sub(t.started_ms);
@@ -183,6 +186,14 @@ impl Repo {
             }
             if t.outcome == Some(Outcome::Landed) {
                 file.landed += 1;
+                landed_ids.insert(id);
+                if t.feedback == Some(Feedback::Regressed)
+                    || t.delivery.as_ref().is_some_and(|d| {
+                        d.gate == symbiote_core::accept::Gate::Failed && d.merged.is_some()
+                    })
+                {
+                    came_back_ids.insert(id);
+                }
             }
             for step in &t.stages {
                 let part = stages.entry(name(step.action)).or_default();
@@ -235,6 +246,7 @@ impl Repo {
                         distinct.insert(key);
                         let identity = (&t.run.base.branch, key);
                         if let Some(previous) = landed.get(&identity) {
+                            came_back_ids.insert(*previous);
                             repeats.push(
                                 json!({"previous":previous,"repeated":id,"target":t.run.target}),
                             );
@@ -301,6 +313,10 @@ impl Repo {
                             cost.priced_calls += 1;
                             *cost.known_usd.get_or_insert(0.0) += usd;
                         }
+                        total_usd += m
+                            .reported_usd
+                            .or_else(|| m.estimated_nano_usd.map(|n| n as f64 / 1e9))
+                            .unwrap_or(0.0);
                     }
                 }
             }
@@ -402,6 +418,42 @@ impl Repo {
             "reachable_advisory"=>"Upgrade locked dependencies with reachable or unverified published advisories.",
             _=>"Check the last controller event and outstanding work before restart.",
         })).collect::<BTreeMap<_,_>>();
+        let landed_count = landed_ids.len() as u64;
+        let came_back_count = came_back_ids.len() as u64;
+        let durable_fixes = landed_count.saturating_sub(came_back_count);
+        let verified_fixes = durable_fixes + ready.len() as u64;
+        let stickiness_rate =
+            (landed_count > 0).then(|| durable_fixes as f64 / landed_count as f64);
+        let durable_fixes_per_usd = (total_usd > 0.0).then(|| durable_fixes as f64 / total_usd);
+        let usd_per_durable_fix = (durable_fixes > 0).then(|| total_usd / durable_fixes as f64);
+        let verified_fixes_per_usd = (total_usd > 0.0).then(|| verified_fixes as f64 / total_usd);
+        let usd_per_verified_fix = (verified_fixes > 0).then(|| total_usd / verified_fixes as f64);
+        for t in runs.iter() {
+            if came_back_ids.contains(&t.run.id) {
+                let age = now.saturating_sub(t.started_ms);
+                if t.started_ms / DAY == now / DAY {
+                    today.came_back += 1;
+                }
+                if age < 7 * DAY {
+                    week.came_back += 1;
+                }
+            }
+        }
+        today.durable_fixes = today.landed.saturating_sub(today.came_back);
+        week.durable_fixes = week.landed.saturating_sub(week.came_back);
+        let north_star = json!({
+            "total_usd": total_usd,
+            "landed": landed_count,
+            "ready": ready.len(),
+            "came_back": came_back_count,
+            "durable_fixes": durable_fixes,
+            "verified_fixes": verified_fixes,
+            "stickiness_rate": stickiness_rate,
+            "durable_fixes_per_usd": durable_fixes_per_usd,
+            "usd_per_durable_fix": usd_per_durable_fix,
+            "verified_fixes_per_usd": verified_fixes_per_usd,
+            "usd_per_verified_fix": usd_per_verified_fix,
+        });
         let health = json!({
             "explicit_no_finding": explicit_no_finding,
             "no_call": no_call_errors,
@@ -412,7 +464,7 @@ impl Repo {
             "failed_by_model": failed_by_model,
         });
         Ok(json!({
-            "recurrence":recurrence,"suggestions":suggestions,"removed_checks":state.removed_checks,
+            "north_star":north_star,"recurrence":recurrence,"suggestions":suggestions,"removed_checks":state.removed_checks,
             "health":health,"advisories":{"count":advisories["items"].as_array().map_or(0, Vec::len),"reachable":reachable_advisories},
             "partial_history":state.sequence>last && runs.last().is_some_and(|t|now.saturating_sub(t.started_ms)<7*DAY),
             "today_utc":today,"last_7_days":week,"attention":attention,"simulation":seeds,"sim_claims":state.sim_claims.len(),
@@ -498,6 +550,8 @@ struct Period {
     confirmed: u64,
     completed: u64,
     landed: u64,
+    came_back: u64,
+    durable_fixes: u64,
     estimated_nano_usd: u64,
     outcomes: Counts,
     confirmed_by_target: Counts,

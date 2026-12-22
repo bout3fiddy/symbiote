@@ -416,6 +416,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         pipelining_and_recovery_replay().context("pipelining and recovery fixture")?;
         sota_sibling_and_mutant_replay().context("sota sibling and mutant fixture")?;
         efficiency_pool_and_panel_replay().context("efficiency pool and panel fixture")?;
+        north_star_durability_replay().context("north star durability fixture")?;
     }
     if runtime != Runtime::Custom {
         retain_regression_replay(runtime).context("retain regression fixture")?;
@@ -3610,6 +3611,208 @@ fn efficiency_pool_and_panel_replay() -> Result<()> {
             && rmeter.model.as_deref() == Some("glm-5.3"),
         "Break repair with >=3 companions did not route to glm-5.3 first: {:?}",
         rmeter.model
+    );
+    Ok(())
+}
+
+fn north_star_durability_replay() -> Result<()> {
+    let dir = tempdir()?;
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+    )?;
+    fs::write(
+        dir.path().join("a.ts"),
+        "export function a(n: number) { return n + 1 }\n",
+    )?;
+    fs::write(
+        dir.path().join("b.ts"),
+        "export function b(n: number) { return n + 2 }\n",
+    )?;
+    let run_git = |args: &[&str]| -> Result<()> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output()?;
+        ensure!(out.status.success(), "git failed");
+        Ok(())
+    };
+    run_git(&["init", "-q", "-b", "main"])?;
+    run_git(&["config", "user.email", "test@example.com"])?;
+    run_git(&["config", "user.name", "Test"])?;
+    run_git(&["add", "."])?;
+    run_git(&["-c", "commit.gpgSign=false", "commit", "-qm", "init"])?;
+    let repo = Repo::open(dir.path())?;
+    let base = repo.base()?;
+    let runs_dir = repo.state_dir.join("runs");
+    fs::create_dir_all(&runs_dir)?;
+    let make_trace = |id: u64,
+                      target: &str,
+                      fp: &str,
+                      outcome: Outcome,
+                      feedback: Option<symbiote_core::Feedback>,
+                      model: &str,
+                      nano_usd: u64| {
+        json!({
+            "version": 1,
+            "run": {
+                "id": id,
+                "base": { "head": base.head, "branch": base.branch },
+                "target": target,
+                "proposal": null
+            },
+            "started_ms": 1_700_000_000_000u64 + id * 1000,
+            "finished_ms": 1_700_000_000_500u64 + id * 1000,
+            "runtime": "bun",
+            "lens": "break",
+            "cached": true,
+            "advice": null,
+            "companions": [],
+            "changed": [target],
+            "outcome": outcome,
+            "feedback": feedback,
+            "fingerprint": fp,
+            "title": format!("bug {id}"),
+            "stages": [
+                {
+                    "action": "hunt",
+                    "started_ms": 1_700_000_000_000u64 + id * 1000,
+                    "duration_ms": 100,
+                    "result": "proposed",
+                    "meter": {
+                        "model": model,
+                        "input_tokens": 1000,
+                        "output_tokens": 100,
+                        "estimated_nano_usd": nano_usd,
+                        "checks": [],
+                        "replays": [],
+                        "guards": {}
+                    }
+                },
+                {
+                    "action": "prove",
+                    "started_ms": 1_700_000_000_100u64 + id * 1000,
+                    "duration_ms": 100,
+                    "result": "reproduced",
+                    "meter": { "checks": [], "replays": [], "guards": {} }
+                },
+                {
+                    "action": "judge",
+                    "started_ms": 1_700_000_000_200u64 + id * 1000,
+                    "duration_ms": 100,
+                    "result": "approved",
+                    "meter": { "model": "amazon/ergo", "checks": [], "replays": [], "guards": {} }
+                }
+            ]
+        })
+    };
+    fs::write(
+        runs_dir.join("1.json"),
+        serde_json::to_vec(&make_trace(
+            1,
+            "a.ts",
+            "fp-durable",
+            Outcome::Landed,
+            None,
+            "deepseek/deepseek-v4.1-flash-1214",
+            250_000_000,
+        ))?,
+    )?;
+    fs::write(
+        runs_dir.join("2.json"),
+        serde_json::to_vec(&make_trace(
+            2,
+            "b.ts",
+            "fp-came-back",
+            Outcome::Landed,
+            None,
+            "glm-5.3",
+            500_000_000,
+        ))?,
+    )?;
+    fs::write(
+        runs_dir.join("3.json"),
+        serde_json::to_vec(&make_trace(
+            3,
+            "b.ts",
+            "fp-came-back",
+            Outcome::Ready,
+            None,
+            "glm-5.3",
+            250_000_000,
+        ))?,
+    )?;
+    let mut st = repo.state()?;
+    st.sequence = 3;
+    symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&st)?)?;
+    let rep = repo.report(50)?;
+    let ns = &rep["north_star"];
+    ensure!(
+        ns["landed"] == 2
+            && ns["ready"] == 1
+            && ns["came_back"] == 1
+            && ns["durable_fixes"] == 1
+            && ns["verified_fixes"] == 2
+            && (ns["stickiness_rate"].as_f64().unwrap_or(0.0) - 0.5).abs() < 1e-6
+            && (ns["total_usd"].as_f64().unwrap_or(0.0) - 1.0).abs() < 1e-6
+            && (ns["usd_per_durable_fix"].as_f64().unwrap_or(0.0) - 1.0).abs() < 1e-6
+            && (ns["durable_fixes_per_usd"].as_f64().unwrap_or(0.0) - 1.0).abs() < 1e-6,
+        "unexpected north_star metrics: {ns}"
+    );
+    let plan = repo.plan_for_target(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        "a.ts",
+        Some(symbiote_core::Lens::Break),
+        None,
+    )?;
+    let snap = repo.snapshot(&plan)?;
+    struct SchemaFixModel {
+        calls: usize,
+        saw_schema_error: bool,
+    }
+    impl Model for SchemaFixModel {
+        fn complete(&mut self, request: Value) -> Result<Value> {
+            self.calls += 1;
+            let usage = json!({"input_tokens": 100, "output_tokens": 20});
+            let reply = if self.calls == 1 {
+                json!({"title": "bad probe", "probe": "console.log(1)", "extra": true})
+            } else {
+                let stage_txt = request["messages"][2]["content"].as_str().unwrap_or("");
+                if stage_txt.contains("schema_error") {
+                    self.saw_schema_error = true;
+                }
+                json!({
+                    "finding": {
+                        "title": "off by one",
+                        "probe": "import { test, expect } from 'bun:test'\ntest('t', () => expect(1).toBe(2))\n"
+                    },
+                    "covered": "checked a.ts",
+                    "notes": "benign extra key"
+                })
+            };
+            Ok(json!({
+                "usage": usage,
+                "choices": [{"finish_reason": "stop", "message": {"content": reply.to_string()}}]
+            }))
+        }
+    }
+    let mut team = Team {
+        model: SchemaFixModel {
+            calls: 0,
+            saw_schema_error: false,
+        },
+        sandbox: script(sample(Runtime::Bun))?.sandbox,
+    };
+    let mut meter = symbiote_engine::Meter::default();
+    let reply = team.execute(&symbiote_core::Step::Hunt, &plan, &snap, &mut meter)?;
+    ensure!(
+        matches!(reply, symbiote_core::Reply::Hunt(Some(_)))
+            && team.model.calls == 2
+            && team.model.saw_schema_error,
+        "hunt schema recovery failed: reply={reply:?} calls={} saw={}",
+        team.model.calls,
+        team.model.saw_schema_error
     );
     Ok(())
 }

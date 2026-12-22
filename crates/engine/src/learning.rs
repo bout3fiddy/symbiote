@@ -426,7 +426,36 @@ impl Repo {
             history.groups.push(paths);
         }
         let base = self.base()?;
-        for trace in self.traces(TRAINING_RUNS)? {
+        let traces = self.traces(TRAINING_RUNS)?;
+        let mut landed_keys = std::collections::BTreeSet::<(String, String)>::new();
+        let mut came_back_keys = std::collections::BTreeSet::<(String, String)>::new();
+        for trace in traces.iter().rev() {
+            if trace.run.base.branch != base.branch {
+                continue;
+            }
+            if let Some(fp) = &trace.fingerprint {
+                let key = (trace.run.base.branch.clone(), fp.clone());
+                if trace
+                    .stages
+                    .iter()
+                    .any(|s| s.action == symbiote_core::Action::Prove && s.result == "reproduced")
+                    && landed_keys.contains(&key)
+                {
+                    came_back_keys.insert(key.clone());
+                }
+                if trace.outcome == Some(symbiote_core::Outcome::Landed) {
+                    if trace.feedback == Some(symbiote_core::Feedback::Regressed)
+                        || trace.delivery.as_ref().is_some_and(|d| {
+                            d.gate == symbiote_core::accept::Gate::Failed && d.merged.is_some()
+                        })
+                    {
+                        came_back_keys.insert(key.clone());
+                    }
+                    landed_keys.insert(key);
+                }
+            }
+        }
+        for trace in traces {
             if let Some(outcome) = trace.outcome {
                 if trace.run.base.branch != base.branch {
                     continue;
@@ -442,18 +471,18 @@ impl Repo {
                     history.blocked.entry(key.clone()).or_insert(trace.run.id);
                 }
                 let signal = history.signals.entry(trace.run.target.clone()).or_default();
-                if trace.delivery.as_ref().is_some_and(|d| {
+                let post_merge_failed = trace.delivery.as_ref().is_some_and(|d| {
                     d.gate == symbiote_core::accept::Gate::Failed && d.merged.is_some()
-                }) && trace.feedback.is_none()
-                {
+                });
+                if post_merge_failed && trace.feedback.is_none() {
                     signal.record(
                         trace.run.base == base,
                         symbiote_core::Outcome::Rejected,
                         None,
                     );
-                    continue;
+                } else {
+                    signal.record(trace.run.base == base, outcome, trace.feedback);
                 }
-                signal.record(trace.run.base == base, outcome, trace.feedback);
                 let hunt_stage = trace
                     .stages
                     .iter()
@@ -467,10 +496,17 @@ impl Repo {
                             | symbiote_core::Outcome::Stale
                     )
                 {
+                    let came_back = trace.feedback == Some(symbiote_core::Feedback::Regressed)
+                        || post_merge_failed
+                        || trace.fingerprint.as_ref().is_some_and(|fp| {
+                            came_back_keys.contains(&(trace.run.base.branch.clone(), fp.clone()))
+                        });
                     let confirmed = trace.stages.iter().any(|s| {
                         s.action == symbiote_core::Action::Judge && s.result == "approved"
                     }) && trace.feedback
-                        != Some(symbiote_core::Feedback::FalsePositive);
+                        != Some(symbiote_core::Feedback::FalsePositive)
+                        && outcome != symbiote_core::Outcome::Declined
+                        && !came_back;
                     let mut usd = 0.0_f64;
                     for s in trace
                         .stages
@@ -498,6 +534,9 @@ impl Repo {
                         ended_ms: trace.finished_ms,
                         in_flight: false,
                     });
+                }
+                if post_merge_failed && trace.feedback.is_none() {
+                    continue;
                 }
                 if let Some(note) = &trace.covered
                     && !note.trim().is_empty()

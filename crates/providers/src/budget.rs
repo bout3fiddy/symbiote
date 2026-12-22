@@ -209,11 +209,11 @@ impl Pace {
         self.account
     }
 
-    pub fn live_width(&self, baseline: &mut Account) -> Result<(usize, bool)> {
+    pub fn live_width(&self, baseline: &mut Account, allow_ramp: bool) -> Result<(usize, bool)> {
         const WORKSPACES: usize = 10;
         self.change(|account, now| {
-            if account.ramp_progress(*baseline, now)
-                || account.today.concurrency_refusals != baseline.today.concurrency_refusals
+            if account.today.concurrency_refusals != baseline.today.concurrency_refusals
+                || (allow_ramp && account.ramp_progress(*baseline, now))
             {
                 *baseline = *account;
             }

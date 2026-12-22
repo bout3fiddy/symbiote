@@ -328,6 +328,7 @@ fn batch(
     ensure!(initial_width > 0, "empty allowance");
     mark(repo, "working", 0, json)?;
     let mut ramp_baseline = pace.account_snapshot();
+    let mut last_ramp = Instant::now();
     let mut last_head_sync = Instant::now();
     let mut results = Vec::new();
     let mut first_error: Option<anyhow::Error> = None;
@@ -457,8 +458,12 @@ fn batch(
                 draining = true;
                 continue;
             }
-            match pace.live_width(&mut ramp_baseline) {
+            let allow_ramp = last_ramp.elapsed() >= Duration::from_secs(DELIVERY_WAIT_SECS);
+            match pace.live_width(&mut ramp_baseline, allow_ramp) {
                 Ok((target_width, resting)) => {
+                    if allow_ramp {
+                        last_ramp = Instant::now();
+                    }
                     if resting || target_width == 0 {
                         draining = true;
                     } else {
