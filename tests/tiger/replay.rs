@@ -1,7 +1,9 @@
-use super::{Metrics, inspect};
+use super::{Audit, Metrics, inspect_at};
 use anyhow::Result;
+use std::path::Path;
 
 pub fn check() -> Result<()> {
+    super::architecture::replay()?;
     scope()?;
     for invalid in [
         "fn a(){ a::<u32>(); }",
@@ -133,4 +135,8 @@ fn scope() -> Result<()> {
     assert!(oversized.issues.iter().any(|issue| issue.contains("inner")));
     assert!(oversized.issues.iter().any(|issue| issue.contains("outer")));
     Ok(())
+}
+
+fn inspect(text: &str, name: &str) -> Result<Audit> {
+    inspect_at(text, name, Path::new("src/replay.rs"))
 }

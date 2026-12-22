@@ -9,6 +9,8 @@ use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Block, Signature};
 
+#[path = "tiger/architecture.rs"]
+mod architecture;
 #[path = "tiger/replay.rs"]
 mod replay;
 
@@ -45,7 +47,7 @@ fn main() -> Result<()> {
             .take(SOURCE_BYTES_MAX + 1)
             .read_to_string(&mut text)?;
         ensure!(text.len() as u64 <= SOURCE_BYTES_MAX, "source file grew");
-        let audit = inspect(&text, &name).with_context(|| file.display().to_string())?;
+        let audit = inspect_at(&text, &name, path).with_context(|| file.display().to_string())?;
         let stats = totals.entry(name).or_default();
         stats.functions += audit.metrics.functions;
         stats.assertions += audit.metrics.assertions;
@@ -189,7 +191,7 @@ struct Audit {
     core: bool,
 }
 
-fn inspect(text: &str, name: &str) -> Result<Audit> {
+fn inspect_at(text: &str, name: &str, path: &Path) -> Result<Audit> {
     assert!(text.len() as u64 <= SOURCE_BYTES_MAX);
     let tokens = text
         .parse::<TokenStream>()
@@ -198,7 +200,7 @@ fn inspect(text: &str, name: &str) -> Result<Audit> {
         core: name == "core",
         ..Audit::default()
     };
-    audit.scan(text, tokens.clone());
+    audit.scan(text, tokens.clone(), path);
     audit.visit_file(&syn::parse2(tokens)?);
     assert!(audit.function.is_empty());
     assert!(!audit.method);
@@ -206,11 +208,17 @@ fn inspect(text: &str, name: &str) -> Result<Audit> {
 }
 
 impl Audit {
-    fn scan(&mut self, text: &str, tokens: TokenStream) {
+    fn scan(&mut self, text: &str, tokens: TokenStream, path: &Path) {
+        let rules = architecture::Rules::for_path(path);
         let mut code = text.as_bytes().to_vec();
         let mut streams = vec![tokens];
         while let Some(stream) = streams.pop() {
+            let mut declaration = false;
             for token in stream {
+                if let Some(message) = rules.violation(&token, declaration) {
+                    self.issue(token.span(), message);
+                }
+                declaration = matches!(&token, TokenTree::Ident(name) if name == "mod");
                 match token {
                     TokenTree::Group(group) => {
                         streams.push(group.stream());

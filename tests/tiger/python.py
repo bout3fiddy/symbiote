@@ -80,12 +80,35 @@ def manifest_errors(path, manifest):
                     yield f"{package} cannot depend on {name}"
 
 
+def runner_errors(source):
+    commands = {
+        ("bun", "test"), ("bun", "run", "simulate"), ("node", "--test"),
+        ("python3", "-m", "pytest"), ("cargo", "test"), ("go", "test"), ("zig", "test"),
+    }
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            value = node.value.lower()
+            if "boundless" in value or "api.osv.dev" in value or value == "boat":
+                yield node.lineno, "provider detail in the runner"
+        if isinstance(node, (ast.List, ast.Tuple)):
+            args = []
+            for part in node.elts[:3]:
+                if not isinstance(part, ast.Constant) or not isinstance(part.value, str):
+                    break
+                args.append(part.value)
+                if tuple(args) in commands:
+                    yield node.lineno, "construct test commands in the runtime profile"
+                    break
+
+
 def check(path):
     source = source_text(path)
     if path.name == "Cargo.toml":
         for issue in manifest_errors(path, tomllib.loads(source)):
             yield 1, issue
         return
+    if path.name == "runner.py":
+        yield from runner_errors(source)
     shell = path.suffix == ".sh" or source.startswith("#!/bin/sh")
     if shell:
         subprocess.run(["sh", "-n", str(path)], check=True, timeout=SHELL_SECS_MAX)
@@ -102,6 +125,11 @@ def main():
     assert list(violations("def f():\n  pass"))
     assert not list(violations("x" * 100, shell=True))
     assert list(violations("x" * 101, shell=True))
+    assert list(runner_errors('args = ["node", "--test", path]'))
+    assert list(runner_errors('args = ("python3", "-m", "pytest")'))
+    assert list(runner_errors('call(["boat", "run"])'))
+    assert not list(runner_errors('call(plan["command"])'))
+    assert not list(runner_errors('call(["node", "-e", version])'))
     core = Path("crates/core/Cargo.toml")
     manifest = tomllib.loads(source_text(core))
     manifest["dependencies"]["alias"] = {"package": "symbiote-engine"}
