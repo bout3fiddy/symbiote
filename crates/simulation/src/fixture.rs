@@ -406,6 +406,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         ucb_memory_guards_replay().context("ucb memory guards fixture")?;
         secret_redaction_replay().context("secret redaction fixture")?;
         triage_replay().context("triage fixture")?;
+        bandit_and_rollover_replay().context("bandit and rollover fixture")?;
     }
     if runtime != Runtime::Custom {
         retain_regression_replay(runtime).context("retain regression fixture")?;
@@ -2513,6 +2514,132 @@ fn triage_replay() -> Result<()> {
         run.outcome,
         team.model.turn,
         repo.inspect(1, false)?["stages"]
+    );
+    Ok(())
+}
+
+fn bandit_and_rollover_replay() -> Result<()> {
+    struct RolloverModel {
+        phase: usize,
+        turn: usize,
+        rolled_over: bool,
+    }
+    impl Model for RolloverModel {
+        fn complete(&mut self, q: Value) -> Result<Value> {
+            let turn = self.turn;
+            self.turn += 1;
+            let probe = "import { test, expect } from 'bun:test'\nimport { clampToMaximum } from './range'\ntest('r', () => expect(clampToMaximum(12, 9)).toBe(9))";
+            if self.phase == 0 {
+                if turn == 1 {
+                    bail!("Boundless HTTP 502");
+                }
+                let (answer, cost) = match turn {
+                    0 => (
+                        json!({"finding":{"title":"upper bound","probe":probe}}),
+                        0.05,
+                    ),
+                    2 => {
+                        ensure!(
+                            q["model"] == "moonshotai/kimi-k3.1-pro",
+                            "judge did not roll over past 502 voter"
+                        );
+                        self.rolled_over = true;
+                        (json!({"approve":true,"reason":"supported"}), 1.5)
+                    }
+                    3 => (json!({"approve":true,"reason":"supported"}), 1.5),
+                    4 => (json!({"before":"Math.max","after":"Math.min"}), 5.0),
+                    5 | 6 => (json!({"approve":true,"reason":"supported"}), 1.5),
+                    _ => bail!("unexpected phase 0 turn {turn}"),
+                };
+                return Ok(json!({
+                    "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":cost},
+                    "choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]
+                }));
+            }
+            Ok(json!({
+                "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":0.05},
+                "choices":[{"finish_reason":"stop","message":{"content":json!({"finding":null}).to_string()}}]
+            }))
+        }
+    }
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    fs::write(
+        dir.path().join("other.ts"),
+        "export const noop = (x: number) => x\n",
+    )?;
+    repo.git(&["add", "other.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
+    let mut team = Team {
+        model: RolloverModel {
+            phase: 0,
+            turn: 0,
+            rolled_over: false,
+        },
+        sandbox: script(case)?.sandbox,
+    };
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"include":["range.ts"]}"#)?;
+    repo.policy(Some(&policy))?;
+    let r1 = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            runtime: Some(Runtime::Bun),
+            auto_land: false,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |_| {},
+    }
+    .round(&mut team)?
+    .context("missing phase 0 round")?;
+    ensure!(
+        r1.outcome == Outcome::Ready && team.model.rolled_over,
+        "502 judge rollover failed: {:?}",
+        r1.outcome
+    );
+    fs::write(&policy, r#"{"include":["other.ts"]}"#)?;
+    repo.policy(Some(&policy))?;
+    team.model.phase = 1;
+    team.model.turn = 0;
+    let r2 = Controller {
+        repo: &repo,
+        options: Options {
+            github: None,
+            day: 1,
+            rounds_per_day: 10,
+            runtime: Some(Runtime::Bun),
+            auto_land: false,
+            agent: None,
+            stop: || false,
+        },
+        emit: &mut |_| {},
+    }
+    .round(&mut team)?
+    .context("missing phase 1 round")?;
+    ensure!(r2.outcome == Outcome::NoFinding, "expected no finding");
+    fs::write(&policy, r#"{"include":["range.ts","other.ts"]}"#)?;
+    repo.policy(Some(&policy))?;
+    let (hb, hg) = team.hunters();
+    let st = repo.state()?;
+    let plan = repo.plan_with_hunters(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        &st.revision,
+        st.cursor,
+        hb,
+        hg,
+        symbiote_engine::now_ms()?,
+    )?;
+    ensure!(
+        plan.target == "range.ts" && plan.lens == symbiote_core::Lens::Guards,
+        "bandit cost inversion: winner range.ts lost to loser other.ts: target={} lens={:?}",
+        plan.target,
+        plan.lens
     );
     Ok(())
 }

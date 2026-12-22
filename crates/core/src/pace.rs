@@ -200,6 +200,8 @@ pub struct Daily {
     pub unconfirmed_calls: u32,
     pub metered_calls: u32,
     pub refusals: u32,
+    #[serde(default)]
+    pub concurrency_refusals: u32,
 }
 
 impl Daily {
@@ -256,9 +258,13 @@ impl Account {
         }
     }
 
+    pub fn allow_call(&self, follow_up: bool) -> bool {
+        follow_up || !self.resting
+    }
+
     pub fn ramp(&mut self, before: Self, now: u64) {
         if now >= self.cooldown_ms
-            && self.today.refusals == before.today.refusals
+            && self.today.concurrency_refusals == before.today.concurrency_refusals
             && self
                 .today
                 .metered_calls
@@ -361,8 +367,11 @@ impl Account {
         self.last_refusal = Some(kind);
         self.today.refusals = self.today.refusals.saturating_add(1);
         if kind == Refusal::Concurrency {
-            self.flights = (self.flights / 2).max(1);
-            self.cooldown_ms = now.saturating_add(COOLDOWN_MS);
+            self.today.concurrency_refusals = self.today.concurrency_refusals.saturating_add(1);
+            if now >= self.cooldown_ms {
+                self.flights = (self.flights / 2).max(1);
+                self.cooldown_ms = now.saturating_add(COOLDOWN_MS);
+            }
         }
         if kind == Refusal::Allowance {
             self.jar.refused(seconds, now);

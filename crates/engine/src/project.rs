@@ -665,9 +665,12 @@ impl Repo {
                 .filter(|f| !active_targets.contains(f.path.as_str()))
                 .map(|f| {
                     let adv = advice_for(&f.path);
-                    let weight = guidance.area_weight(&f.path)
+                    let weight = (guidance.area_weight(&f.path)
                         + f64::from(adv.signal.prior_fixes.min(8)) * 0.25
-                        + f64::from(adv.signal.regressions.min(4)) * 0.5;
+                        + f64::from(adv.signal.regressions.min(4)) * 0.5
+                        + f64::from(adv.signal.useful.min(4)) * 0.5
+                        - f64::from(adv.signal.false_positives.min(4)) * 0.5)
+                        .max(0.25);
                     symbiote_core::BanditTarget {
                         target: f.path.clone(),
                         weight,

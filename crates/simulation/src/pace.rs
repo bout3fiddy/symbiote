@@ -96,6 +96,17 @@ pub fn replay() -> Result<()> {
     );
     concurrent.refused(Refusal::Concurrency, 1, 1);
     ensure!(concurrent.width() == 3, "burst did not reduce parallelism");
+    concurrent.refused(Refusal::Concurrency, 1, 2);
+    ensure!(
+        concurrent.flights == 3,
+        "cooldown failed to debounce concurrent 429"
+    );
+    let mut rest_check = Account::new(0);
+    rest_check.debit(Some(3.0), 0);
+    ensure!(
+        rest_check.resting && !rest_check.allow_call(false) && rest_check.allow_call(true),
+        "follow-up calls must not abort on resting"
+    );
     let mut held = Account::new(DAY_MS);
     held.debit(None, DAY_MS);
     let mut held: Account = serde_json::from_slice(&serde_json::to_vec(&held)?)?;

@@ -110,9 +110,17 @@ impl symbiote_engine::Workers for RebaseTeam {
         snapshot: &symbiote_engine::Snapshot,
         meter: &mut symbiote_engine::Meter,
     ) -> Result<symbiote_core::Reply> {
+        if matches!(
+            step,
+            symbiote_core::Step::Baseline
+                | symbiote_core::Step::Prove(_)
+                | symbiote_core::Step::Verify(_)
+        ) {
+            return symbiote_providers::check_sandbox(&mut Boat, step, plan, snapshot, meter);
+        }
         let pace = budget::Pace::acquire()?;
         let mut team = Team {
-            model: Boundless::from_env(&pace, stopped)?,
+            model: Boundless::for_follow_up(&pace, stopped)?,
             sandbox: Boat,
         };
         let reply = team.execute(step, plan, snapshot, meter)?;
@@ -141,6 +149,7 @@ fn batch(
     json: bool,
     access: &mut Login,
     etag: &mut Option<String>,
+    failed_baseline_head: &mut Option<String>,
 ) -> Result<(&'static str, u64)> {
     let state = repo.state()?;
     if state.suspended.is_none()
@@ -188,6 +197,13 @@ fn batch(
         }
     }
     sync_remote_head(repo, args, access, etag);
+    let current_head = repo.base().ok().map(|b| b.head);
+    if let Some(bad) = failed_baseline_head.as_deref() {
+        if current_head.as_deref() == Some(bad) {
+            return Ok(("baseline_failed", REMOTE_WAKE_SECS));
+        }
+        *failed_baseline_head = None;
+    }
     let state = repo.state()?;
     if state.budget.day == day()? && state.budget.rounds >= args.rounds_per_day {
         return Ok((
@@ -261,6 +277,7 @@ fn batch(
         .map(|r| r.outcome)
         .collect::<Vec<_>>();
     if results.contains(&Outcome::BaselineFailed) {
+        *failed_baseline_head = current_head;
         return Ok(("baseline_failed", REMOTE_WAKE_SECS));
     }
     if results.contains(&Outcome::Ready) {
@@ -293,6 +310,7 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
     })?;
     let mut access = Login::default();
     let mut branch_etag: Option<String> = None;
+    let mut failed_baseline_head: Option<String> = None;
     let mut backoff = 1;
     let closed = repo.recover_workers()?;
     if !closed.is_empty() {
@@ -307,10 +325,18 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
         while let Ok(n) = signal.recv(&mut bytes) {
             if &bytes[..n] == b"work" {
                 access.paused = false;
+                failed_baseline_head = None;
             }
         }
         signal.set_nonblocking(false)?;
-        let (reason, mut delay) = match batch(repo, args, json, &mut access, &mut branch_etag) {
+        let (reason, mut delay) = match batch(
+            repo,
+            args,
+            json,
+            &mut access,
+            &mut branch_etag,
+            &mut failed_baseline_head,
+        ) {
             Ok(v) => v,
             Err(error) if args.once => return Err(error),
             Err(error) => {
@@ -343,6 +369,7 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
                 Ok(n) => {
                     if &bytes[..n] == b"work" {
                         access.paused = false;
+                        failed_baseline_head = None;
                     }
                 }
                 Err(e)

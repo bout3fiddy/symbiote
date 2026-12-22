@@ -7,7 +7,7 @@ pub mod seeds;
 pub mod triage;
 mod verdict;
 
-pub use boat::{Boat, Sandbox};
+pub use boat::{Boat, Sandbox, check as check_sandbox};
 pub use inference::{Boundless, Model, check_key, parse_sse};
 pub use pricing::allowed as request_allowed;
 pub use triage::{Laya, NoTriage, Triage};

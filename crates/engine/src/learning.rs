@@ -12,7 +12,7 @@ const FIXES_MAX: usize = 512;
 const PATHS_MAX: usize = 64;
 const PATH_BYTES_MAX: usize = 512;
 const ANCESTORS_MAX: usize = 100_000;
-const TRAINING_RUNS: u64 = 256;
+const TRAINING_RUNS: u64 = 2048;
 pub(crate) const FILES_PER_REPAIR: usize = PATHS_MAX;
 const RULE_BYTES_MAX: usize = 320;
 const RULES_MAX: usize = 64;
@@ -434,7 +434,11 @@ impl Repo {
                     }) && trace.feedback
                         != Some(symbiote_core::Feedback::FalsePositive);
                     let mut usd = 0.0_f64;
-                    for s in &trace.stages {
+                    for s in trace
+                        .stages
+                        .iter()
+                        .filter(|s| s.action == symbiote_core::Action::Hunt)
+                    {
                         let calls = if s.meter.calls.is_empty() {
                             std::slice::from_ref(&s.meter)
                         } else {
