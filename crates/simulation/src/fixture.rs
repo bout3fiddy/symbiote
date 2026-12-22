@@ -192,6 +192,7 @@ impl Sandbox for Disposable {
             fs::copy(root.join(name), fresh.path().join(name))?;
         }
         for name in [
+            "range.ts",
             "range.test.ts",
             "other.ts",
             "other.test.ts",
@@ -1895,6 +1896,28 @@ fn rebase_replay() -> Result<()> {
             )
         }
     }
+    struct RebaseProbe {
+        inner: Team<ReviewCounter, Disposable>,
+        verify_fast: Option<bool>,
+        verify_calls: usize,
+    }
+    impl Workers for RebaseProbe {
+        fn execute(
+            &mut self,
+            step: &Step,
+            plan: &Plan,
+            snapshot: &Snapshot,
+            meter: &mut symbiote_engine::Meter,
+        ) -> Result<Reply> {
+            if matches!(step, Step::Verify(_)) {
+                self.verify_fast = Some(meter.fast_rebase);
+                self.verify_calls += 1;
+            }
+            self.inner.execute(step, plan, snapshot, meter)
+        }
+    }
+    const VERIFIER_SCRIPT: &str = "cat >/dev/null\necho x >> verify-count\nprintf 'verified\\n'\n";
+    const VERIFIER_SHA: &str = "c8f8cf6c5b16c205a0b57b5fc26c52a4630fd7526e6b495f87eb2ceff1bf669f";
     let case = sample(Runtime::Bun);
     for mode in [
         "disjoint",
@@ -1906,6 +1929,24 @@ fn rebase_replay() -> Result<()> {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         let pre = crate::delivery::preflight(&repo)?;
+        let count_file = repo.state_dir.join("verify-count");
+        let pre = if mode == "disjoint" {
+            fs::write(repo.state_dir.join("verify"), VERIFIER_SCRIPT)?;
+            let gpath = repo.state_dir.join("github.json");
+            let mut gp: Value = serde_json::from_slice(&fs::read(&gpath)?)?;
+            gp["verifier_sha256"] = json!(VERIFIER_SHA);
+            fs::write(&gpath, serde_json::to_vec(&gp)?)?;
+            let mut h = MemHost {
+                main: repo.base()?.head,
+                branch: None,
+                candidate: String::new(),
+                merges: 0,
+                deletes: 0,
+            };
+            repo.github_ready(|| Ok(&mut h))?
+        } else {
+            pre
+        };
         let mut ctl = Controller {
             repo: &repo,
             options: Options {
@@ -1970,12 +2011,16 @@ fn rebase_replay() -> Result<()> {
             merges: 0,
             deletes: 0,
         };
-        let mut rebaser = Team {
-            model: ReviewCounter { reviews: 0 },
-            sandbox: Disposable {
-                case,
-                cache: tempdir()?,
+        let mut rebaser = RebaseProbe {
+            inner: Team {
+                model: ReviewCounter { reviews: 0 },
+                sandbox: Disposable {
+                    case,
+                    cache: tempdir()?,
+                },
             },
+            verify_fast: None,
+            verify_calls: 0,
         };
         let first = repo.accept_with(run.ticket.id, || Ok(&mut host), Some(&mut rebaser))?;
         if mode == "already_fixed" || mode == "conflict" {
@@ -1991,14 +2036,17 @@ fn rebase_replay() -> Result<()> {
         );
         if mode == "disjoint" || mode == "catalog_shift" {
             ensure!(
-                rebaser.model.reviews == 0,
-                "{mode} rebase unexpectedly called review"
+                rebaser.inner.model.reviews == 0 && rebaser.verify_fast == Some(true),
+                "{mode} rebase review={} fast={:?}",
+                rebaser.inner.model.reviews,
+                rebaser.verify_fast
             );
         } else {
             ensure!(
-                rebaser.model.reviews == 2,
-                "overlap rebase must re-run 2-of-3 review, got {}",
-                rebaser.model.reviews
+                rebaser.inner.model.reviews == 2 && rebaser.verify_fast == Some(false),
+                "overlap rebase must re-run full verify + 2-of-3 review, got reviews={} fast={:?}",
+                rebaser.inner.model.reviews,
+                rebaser.verify_fast
             );
         }
         let mut settled = first;
@@ -2014,6 +2062,120 @@ fn rebase_replay() -> Result<()> {
                 && host.branch.is_none()
                 && host.deletes >= 1,
             "{mode} rebase failed to land or clean temp branch: {settled}"
+        );
+        if mode == "disjoint" {
+            let calls = fs::read_to_string(&count_file)?.lines().count();
+            ensure!(calls == 1, "verifier ran {calls} times instead of once");
+        }
+    }
+    {
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        let other_case = Sample {
+            runtime: Runtime::Bun,
+            path: "other.ts",
+            manifest: case.manifest,
+            metadata: case.metadata,
+            source: "export const otherClamp = (n: number, limit: number) => (n > limit ? n : limit)\n",
+            before: "n > limit ? n : limit",
+            after: "n > limit ? limit : n",
+            probe: "import { expect, test } from \"bun:test\"\nimport { otherClamp } from \"./other.ts\"\ntest(\"other clamp\", () => { expect(otherClamp(9, 4)).toBe(4) })\n",
+        };
+        fs::write(dir.path().join("other.ts"), other_case.source)?;
+        repo.git(&["add", "other.ts"])?;
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "add other"])?;
+        let count_file = repo.state_dir.join("verify-count");
+        let _ = crate::delivery::preflight(&repo)?;
+        fs::write(repo.state_dir.join("verify"), VERIFIER_SCRIPT)?;
+        let gpath = repo.state_dir.join("github.json");
+        let mut gp: Value = serde_json::from_slice(&fs::read(&gpath)?)?;
+        gp["verifier_sha256"] = json!(VERIFIER_SHA);
+        fs::write(&gpath, serde_json::to_vec(&gp)?)?;
+        let mut pre_host = MemHost {
+            main: repo.base()?.head,
+            branch: None,
+            candidate: String::new(),
+            merges: 0,
+            deletes: 0,
+        };
+        let pre = repo.github_ready(|| Ok(&mut pre_host))?;
+        let mut ctl = Controller {
+            repo: &repo,
+            options: Options {
+                github: Some(pre),
+                day: 1,
+                rounds_per_day: 10,
+                runtime: None,
+                auto_land: false,
+                agent: None,
+                stop: || false,
+            },
+            emit: &mut |_| {},
+        };
+        let run1 = ctl
+            .round(&mut script(other_case)?)?
+            .context("missing first candidate")?;
+        let run2 = ctl
+            .round(&mut script(case)?)?
+            .context("missing second candidate")?;
+        ensure!(
+            run1.outcome == Outcome::Ready && run2.outcome == Outcome::Ready,
+            "both candidates must be ready"
+        );
+        let mut host = MemHost {
+            main: repo.base()?.head,
+            branch: None,
+            candidate: String::new(),
+            merges: 0,
+            deletes: 0,
+        };
+        let mut rebaser = RebaseProbe {
+            inner: Team {
+                model: ReviewCounter { reviews: 0 },
+                sandbox: Disposable {
+                    case,
+                    cache: tempdir()?,
+                },
+            },
+            verify_fast: None,
+            verify_calls: 0,
+        };
+        let first_id = repo
+            .state()?
+            .delivery
+            .context("missing active delivery")?
+            .id;
+        let second_id = repo.state()?.queue[0].id;
+        let _ = repo.accept_with(first_id, || Ok(&mut host), Some(&mut rebaser))?;
+        let _ = repo.accept_with(first_id, || Ok(&mut host), Some(&mut rebaser))?;
+        let merged_sha = match repo.state()?.delivery.context("missing monitoring")?.phase {
+            symbiote_core::accept::Phase::Monitoring(s) => s,
+            other => bail!("expected monitoring phase, got {other:?}"),
+        };
+        repo.git(&["reset", "--hard", &merged_sha])?;
+        let pre_res = repo
+            .pre_rebase_next(&mut rebaser)?
+            .context("expected pre_rebase_next work")?;
+        ensure!(
+            pre_res["pre_rebased"] == second_id && pre_res["base"] == merged_sha,
+            "unexpected pre_rebase result: {pre_res}"
+        );
+        ensure!(
+            rebaser.verify_calls == 1 && rebaser.verify_fast == Some(true),
+            "pre_rebase must fast-verify once"
+        );
+        let verify_before_second = fs::read_to_string(&count_file)?.lines().count();
+        let landed1 = repo.accept_with(first_id, || Ok(&mut host), Some(&mut rebaser))?;
+        ensure!(landed1["outcome"] == "landed", "first must land: {landed1}");
+        let published2 = repo.accept_with(second_id, || Ok(&mut host), Some(&mut rebaser))?;
+        ensure!(
+            published2["pending"]["phase"]["checking"].is_string(),
+            "pre-rebased second fix should publish immediately: {published2}"
+        );
+        let verify_after_second = fs::read_to_string(&count_file)?.lines().count();
+        ensure!(
+            rebaser.verify_calls == 1 && verify_after_second == verify_before_second,
+            "pre-rebased second fix re-ran verify or verifier"
         );
     }
     Ok(())

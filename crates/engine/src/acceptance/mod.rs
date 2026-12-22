@@ -91,6 +91,8 @@ pub struct Delivery {
     branch: String,
     commit: String,
     tree: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verified_tree: Option<String>,
     pub phase: Phase,
 }
 
@@ -112,6 +114,14 @@ impl std::fmt::Display for GateHold {
 impl std::error::Error for GateHold {}
 
 impl Delivery {
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    pub fn verified_tree(&self) -> Option<&str> {
+        self.verified_tree.as_deref()
+    }
+
     pub(crate) fn prepare(repo: &Repo, run: &Ticket, policy: Policy) -> Result<Self> {
         let p = run.proposal.as_ref().context("missing proposal")?;
         ensure!(
@@ -124,6 +134,7 @@ impl Delivery {
             branch: p.branch.clone(),
             commit: p.commit.clone(),
             tree: repo.git(&["rev-parse", &format!("{}^{{tree}}", p.commit)])?,
+            verified_tree: None,
             policy,
             phase: Phase::Preparing,
         })
@@ -136,6 +147,7 @@ impl Delivery {
                 && sha(&self.base)
                 && sha(&self.commit)
                 && sha(&self.tree)
+                && self.verified_tree.as_deref().is_none_or(sha)
                 && self
                     .phase
                     .sha()
@@ -476,7 +488,12 @@ impl Repo {
             .decide(&job.base, &current, branch.as_deref(), gate, ancestor)
         {
             Next::Publish => {
-                self.verify_project(&policy, &job.tree)?;
+                if job.verified_tree.as_deref() != Some(job.tree.as_str()) {
+                    self.verify_project(&policy, &job.tree)?;
+                    job.verified_tree = Some(job.tree.clone());
+                    self.save_job(&mut state, &job)?;
+                }
+                assert!(job.verified_tree.as_deref() == Some(job.tree.as_str()));
                 let bundle = write_allowed(&job)?;
                 ensure!(
                     remote.current(&policy)? == job.base
@@ -599,6 +616,18 @@ impl Repo {
             return Ok(RebaseOutcome::Stale);
         };
         let rebased_paths: Vec<String> = changes.iter().map(|p| p.path.clone()).collect();
+        let diff_out = self.git(&[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &job.base,
+            current,
+        ])?;
+        let moved: std::collections::BTreeSet<&str> = diff_out.split_terminator('\0').collect();
+        let overlaps = rebased_paths.iter().any(|p| moved.contains(p.as_str()))
+            || trace.companions.iter().any(|p| moved.contains(p.as_str()))
+            || moved.contains(trace.run.target.as_str());
         let mut prove_meter = crate::Meter::default();
         let prove_reply = workers.execute(
             &symbiote_core::Step::Prove(candidate.proof.claim.clone()),
@@ -624,6 +653,7 @@ impl Repo {
             .map(|entry| entry.failures.clone());
         let mut verify_meter = crate::Meter {
             baseline_before,
+            fast_rebase: !overlaps && !policy.checks.is_empty(),
             ..Default::default()
         };
         let verify_reply = workers.execute(
@@ -653,18 +683,6 @@ impl Repo {
             );
             return Ok(RebaseOutcome::Stale);
         }
-        let diff_out = self.git(&[
-            "diff",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            &job.base,
-            current,
-        ])?;
-        let moved: std::collections::BTreeSet<&str> = diff_out.split_terminator('\0').collect();
-        let overlaps = rebased_paths.iter().any(|p| moved.contains(p.as_str()))
-            || trace.companions.iter().any(|p| moved.contains(p.as_str()))
-            || moved.contains(trace.run.target.as_str());
         let mut review_update: Option<crate::Meter> = None;
         if overlaps {
             let finder = trace
@@ -755,10 +773,85 @@ impl Repo {
         })?;
         job.base = current.to_owned();
         job.commit = new_commit;
+        job.verified_tree = Some(new_tree.clone());
         job.tree = new_tree;
         job.branch = new_branch;
         job.phase = Phase::Preparing;
         Ok(RebaseOutcome::Rebased)
+    }
+
+    pub fn pre_rebase_next(&self, workers: &mut dyn crate::Workers) -> Result<Option<Value>> {
+        let _lock = self.lock()?;
+        let mut state = self.state()?;
+        if state.suspended.is_some() || !state.jobs.is_empty() {
+            return Ok(None);
+        }
+        let Some(active) = state.delivery.clone() else {
+            return Ok(None);
+        };
+        let Phase::Monitoring(target_head) = active.phase else {
+            return Ok(None);
+        };
+        let Some(mut next_job) = state.queue.first().cloned() else {
+            return Ok(None);
+        };
+        if next_job.phase != Phase::Preparing || next_job.base == target_head {
+            return Ok(None);
+        }
+        let policy = next_job.policy.clone();
+        if self.binding().ok().as_ref() != Some(&policy) || !self.clean()? {
+            return Ok(None);
+        }
+        assert!(next_job.id != active.id);
+        if self.upstream.is_some() {
+            let _ = self.refresh();
+        }
+        let head = self.base()?.head;
+        if head == next_job.base {
+            return Ok(None);
+        }
+        if head != target_head
+            && self
+                .git(&["merge-base", "--is-ancestor", &target_head, &head])
+                .is_err()
+        {
+            return Ok(None);
+        }
+        let next_id = next_job.id;
+        match self.rebase_delivery(&mut state, &mut next_job, &head, &policy, workers)? {
+            RebaseOutcome::Rebased => {
+                assert!(next_job.base == head);
+                assert!(next_job.verified_tree.as_deref() == Some(next_job.tree.as_str()));
+                state.queue[0] = next_job;
+                self.save(&state)?;
+                Ok(Some(json!({"pre_rebased": next_id, "base": head})))
+            }
+            outcome_kind => {
+                let outcome = match outcome_kind {
+                    RebaseOutcome::Rejected => Outcome::Rejected,
+                    RebaseOutcome::Stale => Outcome::Stale,
+                    RebaseOutcome::Rebased => unreachable!(),
+                };
+                let trace = self.trace(next_id)?.context("missing trace")?;
+                let receipt = Receipt {
+                    repository: policy.repository.clone(),
+                    outcome,
+                    merged: None,
+                    gate: Gate::Missing,
+                };
+                self.update_trace(&trace.run, |t| {
+                    t.delivery = Some(receipt.clone());
+                    Ok(())
+                })?;
+                state.queue.remove(0);
+                state.finish(self, trace.run, outcome)?;
+                Ok(Some(json!({
+                    "id": next_id,
+                    "outcome": outcome,
+                    "delivery": receipt,
+                })))
+            }
+        }
     }
 }
 

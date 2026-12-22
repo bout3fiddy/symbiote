@@ -203,6 +203,40 @@ fn restore_snapshot(
     Ok(())
 }
 
+fn neighbor_test_paths(snapshot: &Snapshot, paths: &[String]) -> Vec<String> {
+    let mut neighbor_paths: Vec<String> = Vec::new();
+    if let Some(np) = snapshot.neighbor_path.as_deref() {
+        neighbor_paths.push(np.to_owned());
+    }
+    for p in paths {
+        if neighbor_paths.len() >= 6 {
+            break;
+        }
+        let is_test = p.contains(".test.")
+            || p.contains(".spec.")
+            || p.ends_with("_test.go")
+            || p.ends_with("_test.py")
+            || p.ends_with("_test.zig")
+            || p.rsplit('/')
+                .next()
+                .is_some_and(|n| n.starts_with("test_") && n.ends_with(".py"));
+        if is_test && !neighbor_paths.contains(p) {
+            neighbor_paths.push(p.clone());
+            continue;
+        }
+        for cand in symbiote_engine::neighbor_candidates(p) {
+            if neighbor_paths.len() >= 6 {
+                break;
+            }
+            if !neighbor_paths.contains(&cand) && snapshot.path().join(&cand).is_file() {
+                neighbor_paths.push(cand);
+                break;
+            }
+        }
+    }
+    neighbor_paths
+}
+
 pub fn quick_check(
     sandbox: &mut impl Sandbox,
     plan: &Plan,
@@ -234,38 +268,11 @@ pub fn quick_check(
     if let Some((file, claim)) = existing {
         expected.insert(file.clone(), format!("{:x}", Sha256::digest(&claim.probe)));
     }
-    let mut neighbor_paths: Vec<String> = Vec::new();
-    if existing.is_none() {
-        if let Some(np) = snapshot.neighbor_path.as_deref() {
-            neighbor_paths.push(np.to_owned());
-        }
-        for p in &paths {
-            if neighbor_paths.len() >= 6 {
-                break;
-            }
-            let is_test = p.contains(".test.")
-                || p.contains(".spec.")
-                || p.ends_with("_test.go")
-                || p.ends_with("_test.py")
-                || p.ends_with("_test.zig")
-                || p.rsplit('/')
-                    .next()
-                    .is_some_and(|n| n.starts_with("test_") && n.ends_with(".py"));
-            if is_test && !neighbor_paths.contains(p) {
-                neighbor_paths.push(p.clone());
-                continue;
-            }
-            for cand in symbiote_engine::neighbor_candidates(p) {
-                if neighbor_paths.len() >= 6 {
-                    break;
-                }
-                if !neighbor_paths.contains(&cand) && snapshot.path().join(&cand).is_file() {
-                    neighbor_paths.push(cand);
-                    break;
-                }
-            }
-        }
-    }
+    let neighbor_paths = if existing.is_none() {
+        neighbor_test_paths(snapshot, &paths)
+    } else {
+        Vec::new()
+    };
     let config = json!({
         "expected": expected,
         "existing": existing.map(|(file, claim)| (file, &claim.title)),
@@ -436,6 +443,22 @@ pub fn check(
     }
     let guards_only = matches!(step, Step::Baseline) && !plan.guards.is_empty();
     let mut verify_recipe = plan.recipe.clone();
+    if matches!(step, Step::Verify(_)) && meter.fast_rebase {
+        if verify_recipe.checks.len() > 1 {
+            verify_recipe.checks.truncate(1);
+        }
+        if existing.is_none() {
+            let neighbors = neighbor_test_paths(snapshot, &paths);
+            if !neighbors.is_empty() {
+                let refs: Vec<&str> = neighbors.iter().map(String::as_str).collect();
+                for cmd in hardening_commands(plan, &refs) {
+                    if !verify_recipe.checks.contains(&cmd) {
+                        verify_recipe.checks.push(cmd);
+                    }
+                }
+            }
+        }
+    }
     let hardening_patches = match step {
         Step::Verify(candidate) => snapshot
             .patched(plan, &candidate.edit)

@@ -11,7 +11,8 @@ use symbiote_engine::{Controller, Options, Repo, atomic, now_ms, storage_home};
 use symbiote_providers::github::Github;
 use symbiote_providers::{Boat, Boundless, Team, budget, github::Access};
 const RETRY_MAX_SECS: u64 = 600;
-const DELIVERY_WAIT_SECS: u64 = 60;
+const DELIVERY_WAIT_SECS: u64 = 15;
+const DELIVERY_STEPS_MAX: usize = 4;
 const REMOTE_WAKE_SECS: u64 = 300;
 const READY_QUEUE_MAX: usize = 12;
 const STAGGER_MS: u64 = 500;
@@ -200,46 +201,83 @@ fn poll_delivery(
         });
     let mut had_error = false;
     if due {
-        let client = access.open(repo, args.once);
-        let attempt = client.and_then(|client| {
-            if let Some(client) = client {
-                if shared_pace.is_none() {
-                    mark(repo, "delivery", 0, json)?;
-                }
-                let mut rebaser = RebaseTeam(shared_pace);
-                repo.accept_with(delivery.id, || Ok(client), Some(&mut rebaser))
-            } else {
-                Ok(json!({"event": if access.paused {"github_attention"} else {"github_login_pending"},"id":delivery.id}))
-            }
-        });
-        let notice = match &attempt {
-            Ok(v) => v["event"].as_str().unwrap_or("delivery"),
-            Err(_) if access.paused => "github_attention",
-            Err(_) => "review_attention",
-        };
-        atomic(
-            &repo.state_dir,
-            "review-state.json",
-            &serde_json::to_vec(&json!({"event":notice,"id":delivery.id,"since_ms":now_ms()?}))?,
-        )?;
-        match attempt {
-            Ok(answer) => {
-                *last_delivery_check = Some((delivery.id, Instant::now()));
-                report(answer, json);
-            }
-            Err(error) => {
-                had_error = true;
-                access.invalidate();
-                let reason = if format!("{error:#}").contains("GitHub") {
-                    "github_attention"
+        for _ in 0..DELIVERY_STEPS_MAX {
+            let current = repo.state()?;
+            let Some(job) = current.delivery.clone() else {
+                *last_delivery_check = None;
+                return Ok((false, false));
+            };
+            let client = access.open(repo, args.once);
+            let attempt = client.and_then(|client| {
+                if let Some(client) = client {
+                    if shared_pace.is_none() {
+                        mark(repo, "delivery", 0, json)?;
+                    }
+                    let mut rebaser = RebaseTeam(shared_pace);
+                    repo.accept_with(job.id, || Ok(client), Some(&mut rebaser))
                 } else {
-                    "review_attention"
-                };
-                mark(repo, reason, 0, json)?;
-                if args.once {
-                    return Err(error);
+                    Ok(json!({"event": if access.paused {"github_attention"} else {"github_login_pending"},"id":job.id}))
+                }
+            });
+            let notice = match &attempt {
+                Ok(v) => v["event"].as_str().unwrap_or("delivery"),
+                Err(_) if access.paused => "github_attention",
+                Err(_) => "review_attention",
+            };
+            atomic(
+                &repo.state_dir,
+                "review-state.json",
+                &serde_json::to_vec(&json!({"event":notice,"id":job.id,"since_ms":now_ms()?}))?,
+            )?;
+            match attempt {
+                Ok(answer) => {
+                    *last_delivery_check = Some((job.id, Instant::now()));
+                    report(answer, json);
+                }
+                Err(error) => {
+                    had_error = true;
+                    access.invalidate();
+                    let reason = if format!("{error:#}").contains("GitHub") {
+                        "github_attention"
+                    } else {
+                        "review_attention"
+                    };
+                    mark(repo, reason, 0, json)?;
+                    if args.once {
+                        return Err(error);
+                    }
+                    break;
                 }
             }
+            let updated = repo.state()?;
+            let Some(next) = &updated.delivery else {
+                *last_delivery_check = None;
+                break;
+            };
+            let advanced_job = next.id != job.id;
+            let rebased_ready = next.id == job.id
+                && matches!(next.phase, symbiote_core::accept::Phase::Preparing)
+                && next.base() != job.base();
+            if args.once || stopped() || (!advanced_job && !rebased_ready) {
+                break;
+            }
+        }
+    }
+    let after = repo.state()?;
+    if !had_error
+        && !args.once
+        && !stopped()
+        && shared_pace.is_none()
+        && after.suspended.is_none()
+        && after.jobs.is_empty()
+        && let Some(active) = &after.delivery
+        && matches!(active.phase, symbiote_core::accept::Phase::Monitoring(_))
+        && !after.queue.is_empty()
+    {
+        let mut rebaser = RebaseTeam(None);
+        if let Ok(Some(result)) = repo.pre_rebase_next(&mut rebaser) {
+            report(result, json);
+            *last_delivery_check = None;
         }
     }
     let after = repo.state()?;
@@ -293,19 +331,22 @@ fn batch(
     if !delivery_active && !access.paused && access.waiting.is_none() {
         sync_remote_head(repo, args, access, etag);
     }
-    let cap_wait = |secs: u64, active_delivery: bool| {
-        if active_delivery {
+    let cap_wait = |secs: u64, active_delivery: bool, immediate: bool| {
+        if active_delivery && immediate {
+            0
+        } else if active_delivery {
             secs.min(DELIVERY_WAIT_SECS)
         } else {
             secs
         }
     };
+    let immediate_delivery = last_delivery_check.is_none();
     let current_head = repo.base().ok().map(|b| b.head);
     if let Some(bad) = failed_baseline_head.as_deref() {
         if current_head.as_deref() == Some(bad) {
             return Ok((
                 "baseline_failed",
-                cap_wait(REMOTE_WAKE_SECS, delivery_active),
+                cap_wait(REMOTE_WAKE_SECS, delivery_active, immediate_delivery),
             ));
         }
         *failed_baseline_head = None;
@@ -317,6 +358,7 @@ fn batch(
             cap_wait(
                 DAY_SECS - SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() % DAY_SECS,
                 delivery_active,
+                immediate_delivery,
             ),
         ));
     }
@@ -332,7 +374,11 @@ fn batch(
         }
     }
     if pace.wait_ms > 0 {
-        let wait = cap_wait(pace.wait_ms.div_ceil(1000), delivery_active);
+        let wait = cap_wait(
+            pace.wait_ms.div_ceil(1000),
+            delivery_active,
+            immediate_delivery,
+        );
         return Ok(("provider_budget", wait));
     }
     let mut ready = repo.work_base()?;
@@ -499,7 +545,11 @@ fn batch(
         *failed_baseline_head = current_head;
         return Ok((
             "baseline_failed",
-            cap_wait(REMOTE_WAKE_SECS, delivery_active),
+            cap_wait(
+                REMOTE_WAKE_SECS,
+                delivery_active,
+                last_delivery_check.is_none(),
+            ),
         ));
     }
     if results.contains(&Outcome::Ready) {
@@ -509,7 +559,14 @@ fn batch(
     if results.is_empty() || results.iter().all(|o| *o == Outcome::Interrupted) {
         return Ok(("interrupted", 1));
     }
-    Ok(("complete", cap_wait(args.interval, delivery_active)))
+    Ok((
+        "complete",
+        cap_wait(
+            args.interval,
+            delivery_active,
+            last_delivery_check.is_none(),
+        ),
+    ))
 }
 
 pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
