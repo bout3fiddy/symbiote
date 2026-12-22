@@ -1754,6 +1754,7 @@ fn rebase_replay() -> Result<()> {
         branch: Option<String>,
         candidate: String,
         merges: u32,
+        deletes: u32,
     }
     impl symbiote_engine::acceptance::Remote for &mut MemHost {
         fn current(&mut self, _: &symbiote_engine::acceptance::Policy) -> Result<String> {
@@ -1826,6 +1827,15 @@ fn rebase_replay() -> Result<()> {
             self.main = head.to_owned();
             Ok(symbiote_core::accept::Merge::Confirmed)
         }
+        fn delete_branch(
+            &mut self,
+            _: &symbiote_engine::acceptance::Policy,
+            _: &str,
+        ) -> Result<()> {
+            self.branch = None;
+            self.deletes += 1;
+            Ok(())
+        }
     }
     let case = sample(Runtime::Bun);
     for mode in ["disjoint", "overlap", "already_fixed", "conflict"] {
@@ -1884,6 +1894,7 @@ fn rebase_replay() -> Result<()> {
             branch: None,
             candidate: String::new(),
             merges: 0,
+            deletes: 0,
         };
         let mut rebaser = Team {
             model: ReviewCounter { reviews: 0 },
@@ -1924,8 +1935,11 @@ fn rebase_replay() -> Result<()> {
             settled = repo.accept_with(run.ticket.id, || Ok(&mut host), Some(&mut rebaser))?;
         }
         ensure!(
-            settled["outcome"] == "landed" && host.merges == 1,
-            "{mode} rebase failed to land: {settled}"
+            settled["outcome"] == "landed"
+                && host.merges == 1
+                && host.branch.is_none()
+                && host.deletes >= 1,
+            "{mode} rebase failed to land or clean temp branch: {settled}"
         );
     }
     Ok(())

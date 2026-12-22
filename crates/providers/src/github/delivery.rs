@@ -295,4 +295,26 @@ impl Remote for Github {
         );
         Ok(Merge::Confirmed)
     }
+
+    fn delete_branch(&mut self, p: &Policy, branch: &str) -> Result<()> {
+        let url = endpoint(p, &format!("git/refs/heads/{branch}"))?;
+        let result = self
+            .api
+            .0
+            .delete(url)
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call();
+        if matches!(result, Err(ureq::Error::StatusCode(404 | 422))) {
+            return Ok(());
+        }
+        let response = result.map_err(|error| match error {
+            ureq::Error::StatusCode(code) => anyhow::anyhow!("GitHub HTTP {code}"),
+            _ => anyhow::anyhow!("GitHub transport failed"),
+        })?;
+        ensure!(
+            response.status().is_success() || matches!(response.status().as_u16(), 404 | 422),
+            "unexpected GitHub delete response"
+        );
+        Ok(())
+    }
 }

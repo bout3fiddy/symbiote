@@ -164,6 +164,9 @@ pub trait Remote {
     fn verify(&mut self, policy: &Policy, head: &str, tree: &str, base: &str) -> Result<()>;
     fn contains(&mut self, policy: &Policy, head: &str, tip: &str) -> Result<bool>;
     fn merge(&mut self, policy: &Policy, head: &str) -> Result<Merge>;
+    fn delete_branch(&mut self, _policy: &Policy, _branch: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 impl Repo {
@@ -510,13 +513,17 @@ impl Repo {
                         "GitHub refused the merge, review permissions and required checks or withdraw"
                     );
                 }
+                let _ = remote.delete_branch(&policy, &job.branch);
                 job.phase = Phase::Monitoring(head);
             }
             Next::Monitor => {
                 job.phase =
                     Phase::Monitoring(job.phase.sha().context("missing merged revision")?.into())
             }
-            Next::Learn => return self.end_job(&mut state, &job, run, Outcome::Landed, gate),
+            Next::Learn => {
+                let _ = remote.delete_branch(&policy, &job.branch);
+                return self.end_job(&mut state, &job, run, Outcome::Landed, gate);
+            }
             Next::Reject => return self.end_job(&mut state, &job, run, Outcome::Rejected, gate),
             Next::Rebase => {
                 let Some(workers) = workers else {
@@ -629,6 +636,10 @@ impl Repo {
                 .iter()
                 .any(|p| *p != symbiote_core::Observation::Pass)
         {
+            ensure!(
+                !verify_meter.checks.iter().any(|c| c.code == 124),
+                "rebase verification timed out"
+            );
             return Ok(RebaseOutcome::Stale);
         }
         let diff_out = self.git(&[
