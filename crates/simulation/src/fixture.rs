@@ -3814,5 +3814,93 @@ fn north_star_durability_replay() -> Result<()> {
         team.model.calls,
         team.model.saw_schema_error
     );
+    fs::create_dir_all(dir.path().join("spec"))?;
+    fs::write(dir.path().join("spec/rules.tla"), "INV == TRUE\n")?;
+    let mut big = String::from("export function big(n: number) {\n");
+    for i in 0..50 {
+        big.push_str(&format!("  const v{i} = n + {i}\n"));
+    }
+    big.push_str("  return v0\n}\n");
+    fs::write(dir.path().join("a.ts"), &big)?;
+    run_git(&["add", "."])?;
+    run_git(&["-c", "commit.gpgSign=false", "commit", "-qm", "guards"])?;
+    symbiote_engine::atomic(
+        &repo.state_dir,
+        "policy.json",
+        br#"{"max_files":4,"hardening_paths":["spec/"]}"#,
+    )?;
+    let gplan = repo.plan_for_target(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        "a.ts",
+        Some(symbiote_core::Lens::Break),
+        None,
+    )?;
+    let gsnap = repo.snapshot(&gplan)?;
+    let spec_slot = gplan
+        .context
+        .iter()
+        .position(|p| p == "spec/rules.tla")
+        .context("missing spec slot")?;
+    let mut bloat = String::from("INV == TRUE\n");
+    for i in 0..85 {
+        bloat.push_str(&format!("INV{i} == TRUE\n"));
+    }
+    let bloat_edit = symbiote_core::Edit {
+        before: "return v0".into(),
+        after: "return v0 + 1".into(),
+        invariant: None,
+        companions: vec![],
+        files: vec![symbiote_core::FileEdit {
+            catalog_slot: spec_slot,
+            before: "INV == TRUE\n".into(),
+            after: bloat,
+        }],
+        additional: vec![],
+    };
+    let bloat_err = gsnap
+        .try_patched(&gplan, &bloat_edit)
+        .err()
+        .context("expected hardening scope limit error")?;
+    ensure!(
+        bloat_err.contains("exceeds scope limit"),
+        "unexpected bloat error: {bloat_err}"
+    );
+    let skip_edit = symbiote_core::Edit {
+        before: "return v0".into(),
+        after: "return v0 + 1".into(),
+        invariant: None,
+        companions: vec![],
+        files: vec![symbiote_core::FileEdit {
+            catalog_slot: spec_slot,
+            before: "INV == TRUE\n".into(),
+            after: "INV == TRUE\ntest.skip('x', () => {})\n".into(),
+        }],
+        additional: vec![],
+    };
+    let skip_err = gsnap
+        .try_patched(&gplan, &skip_edit)
+        .err()
+        .context("expected hardening skip error")?;
+    ensure!(
+        skip_err.contains("must not skip"),
+        "unexpected skip error: {skip_err}"
+    );
+    let delete_edit = symbiote_core::Edit {
+        before: big,
+        after: "export function big(n: number) { return n }\n".into(),
+        invariant: None,
+        companions: vec![],
+        files: vec![],
+        additional: vec![],
+    };
+    let del_err = gsnap
+        .try_patched(&gplan, &delete_edit)
+        .err()
+        .context("expected feature deletion error")?;
+    ensure!(
+        del_err.contains("deletes too many lines"),
+        "unexpected delete error: {del_err}"
+    );
     Ok(())
 }

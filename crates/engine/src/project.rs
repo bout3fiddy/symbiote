@@ -18,6 +18,10 @@ const EDIT_BYTES_MAX: usize = SOURCE_BYTES_MAX;
 const MANIFEST_BYTES_MAX: usize = 1024 * 1024;
 const CHANGE_DIFF_BYTES_MAX: usize = 12 * 1024;
 const REPO_DOCS_BYTES_MAX: usize = 4 * 1024;
+const HARDENING_FILES_MAX: usize = 2;
+const HARDENING_ADDED_LINES_MAX: usize = 80;
+const HARDENING_ADDED_BYTES_MAX: usize = 6 * 1024;
+const PROD_NET_DELETED_LINES_MAX: usize = 40;
 pub const RUNNER: &str = ".symbiote-run.py";
 
 #[derive(Debug)]
@@ -534,6 +538,61 @@ impl Snapshot {
                 .is_none_or(|orig| orig == &f.contents)
         }) {
             return Err("edit produced no net change".into());
+        }
+        let mut hardening_touched = 0usize;
+        for file in &files {
+            let Some(orig) = originals.get(&file.path) else {
+                continue;
+            };
+            let orig_nonempty = orig.lines().filter(|l| !l.trim().is_empty()).count();
+            let new_nonempty = file
+                .contents
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .count();
+            if plan.hardening.contains_key(&file.path) {
+                hardening_touched += 1;
+                if hardening_touched > HARDENING_FILES_MAX {
+                    return Err(format!(
+                        "edit touches more than {HARDENING_FILES_MAX} hardening files"
+                    ));
+                }
+                let added_lines = new_nonempty.saturating_sub(orig_nonempty);
+                let added_bytes = file.contents.len().saturating_sub(orig.len());
+                if added_lines > HARDENING_ADDED_LINES_MAX
+                    || added_bytes > HARDENING_ADDED_BYTES_MAX
+                {
+                    return Err(format!(
+                        "hardening edit in {} exceeds scope limit (max {HARDENING_ADDED_LINES_MAX} added lines / {HARDENING_ADDED_BYTES_MAX} bytes)",
+                        file.path
+                    ));
+                }
+                let skip_tokens = [
+                    "test.skip(",
+                    "it.skip(",
+                    "describe.skip(",
+                    "test.only(",
+                    "it.only(",
+                    "describe.only(",
+                    "#[ignore]",
+                    "@pytest.mark.skip",
+                    "t.Skip(",
+                ];
+                if skip_tokens
+                    .iter()
+                    .any(|tok| file.contents.matches(tok).count() > orig.matches(tok).count())
+                {
+                    return Err(format!(
+                        "hardening edit in {} must not skip or filter tests",
+                        file.path
+                    ));
+                }
+            } else if orig_nonempty.saturating_sub(new_nonempty) > PROD_NET_DELETED_LINES_MAX {
+                return Err(format!(
+                    "edit deletes too many lines in {} (max {PROD_NET_DELETED_LINES_MAX} net deleted lines); fix the root cause without removing features",
+                    file.path
+                ));
+            }
         }
         Ok(files)
     }
