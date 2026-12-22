@@ -112,6 +112,22 @@ for speed or convenience.
   comments. Explain design decisions and tradeoffs in documentation and commit messages.
   Give each scenario a name that identifies the behavior and failure it covers.
 
+## Enforcement
+
+Run `./tiger` locally. The [structural check](tests/tiger_style.rs) runs mutations against
+itself before scanning the workspace. It uses `syn` to measure Rust functions, including
+methods and trait defaults. It checks the 70-line and 100-column limits, source comments,
+direct recursion, forbidden primitives and common unbounded reads and channels.
+
+The check counts distinct `assert!`, `assert_eq!` and `assert_ne!` expressions within each
+function, including compile-time assertions in the crate totals. It counts the CLI and
+checker separately. It excludes debug assertions and validation macros. The count measures
+source expressions. Human review must confirm that they express meaningful invariants.
+
+[Python checks](tests/tiger/python.py) inspect syntax and tokens, check shell syntax and
+line widths, and verify crate dependencies and workspace lints. Review indirect calls,
+effects, evidence, work bounds and performance by hand. These checks run locally without CI.
+
 ## Review checklist
 
 Use the verification commands in [AGENTS.md](AGENTS.md) and replay the affected fixtures offline.

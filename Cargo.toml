@@ -46,3 +46,11 @@ ctrlc = { version = "3.4", features = ["termination"] }
 [profile.release]
 strip = true
 lto = "thin"
+
+[dev-dependencies]
+proc-macro2 = { version = "1", features = ["span-locations"] }
+syn = { version = "3", features = ["full", "visit"] }
+
+[[test]]
+name = "tiger_style"
+harness = false

@@ -8,10 +8,16 @@ Omit all source comments, including doc comments. Omit conventional unit and smo
 
 ## Verification
 
-Validate changes with offline simulation, fixture replay, and these commands.
+Run `./tiger` on offline Linux with cached dependencies, Python 3.11+, Git, Bun, Rust,
+rustfmt and Clippy. It runs these checks in order.
 
 - `cargo fmt --all -- --check`
 - `cargo clippy --locked --workspace --all-targets -- -D warnings`
+- `cargo test --locked --test tiger_style`
 - `cargo run --locked -- simulate --seed 42`
+- `cargo run --locked -- simulate --fixture`
+- `cargo run --locked -- simulate --fixture --runtime bun`
+
+Repeat affected runtime-specific fixtures after targeted edits.
 
 Prose by Antigravity CLI model gemini-4-neon-medium.

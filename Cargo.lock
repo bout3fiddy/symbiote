@@ -827,11 +827,13 @@ dependencies = [
  "anyhow",
  "clap",
  "ctrlc",
+ "proc-macro2",
  "serde_json",
  "symbiote-core",
  "symbiote-engine",
  "symbiote-providers",
  "symbiote-simulation",
+ "syn",
 ]
 
 [[package]]
