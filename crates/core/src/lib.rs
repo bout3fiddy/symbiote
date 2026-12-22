@@ -3,6 +3,7 @@ pub mod device;
 mod learning;
 pub mod pace;
 mod policy;
+pub mod triage;
 pub use learning::*;
 pub use policy::*;
 

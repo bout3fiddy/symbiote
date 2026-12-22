@@ -403,8 +403,71 @@ fn gateway_sweep() -> Result<()> {
     Ok(())
 }
 
+fn triage_sweep() -> Result<()> {
+    use symbiote_core::triage::{
+        PatchScores, ProbeScores, RepairTier, route_repair, select_context_and_effort, veto_patch,
+        veto_probe,
+    };
+    ensure!(
+        veto_probe(ProbeScores {
+            mocks_target: 7500,
+            no_production_call: 0,
+            internal_only: 0
+        }) == Some("mocks_target")
+            && veto_probe(ProbeScores {
+                mocks_target: 7499,
+                no_production_call: 8000,
+                internal_only: 0
+            }) == Some("no_production_call")
+            && veto_probe(ProbeScores {
+                mocks_target: 0,
+                no_production_call: 0,
+                internal_only: 9000
+            }) == Some("internal_only")
+            && veto_probe(ProbeScores::default()).is_none(),
+        "veto_probe threshold mismatch"
+    );
+    ensure!(
+        veto_patch(PatchScores {
+            ux_or_cli_drift: 7500,
+            overfits_literal: 0,
+            weakens_contract: 0
+        }) == Some("ux_or_cli_drift")
+            && veto_patch(PatchScores {
+                ux_or_cli_drift: 0,
+                overfits_literal: 8000,
+                weakens_contract: 0
+            }) == Some("overfits_literal")
+            && veto_patch(PatchScores {
+                ux_or_cli_drift: 0,
+                overfits_literal: 0,
+                weakens_contract: 7500
+            }) == Some("weakens_contract")
+            && veto_patch(PatchScores::default()).is_none(),
+        "veto_patch threshold mismatch"
+    );
+    ensure!(
+        route_repair(6499, 6499) == RepairTier::Standard
+            && route_repair(6500, 0) == RepairTier::Heavy
+            && route_repair(0, 6500) == RepairTier::Heavy,
+        "route_repair threshold mismatch"
+    );
+    let (ranked, high) = select_context_and_effort(&[(0, 2000), (1, 9000), (2, 5000)], 2, 4999);
+    ensure!(
+        ranked == vec![1, 2] && !high,
+        "select_context_and_effort low mismatch"
+    );
+    let (ranked2, high2) = select_context_and_effort(&[(0, 2000), (1, 9000)], 2, 5000);
+    ensure!(
+        ranked2 == vec![1, 0] && high2,
+        "select_context_and_effort high mismatch"
+    );
+    Ok(())
+}
+
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     gateway_sweep()?;
+    triage_sweep()?;
     ensure!(
         symbiote_core::model_family("glm-5.3") == "glm"
             && symbiote_core::model_family("glm-5.3-flash") == "glm"

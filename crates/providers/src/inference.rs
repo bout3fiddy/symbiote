@@ -1,6 +1,7 @@
 use crate::{
     budget::Pace,
     pricing::{FIXER, HUNTER, SECOND, allowed, panel, reasoning_effort, usage},
+    triage::Triage,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -8,6 +9,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::time::Duration;
 use symbiote_core::pace::{Account, Refusal, parse_ratelimit, refusal};
+use symbiote_core::triage::{RepairTier, route_repair, select_context_and_effort, veto_probe};
 use symbiote_core::{Claim, Edit, Reply, Step};
 use symbiote_engine::{BudgetStop, Choice, Meter, Plan, Runtime, Snapshot};
 
@@ -635,6 +637,7 @@ fn exchange(
     id: &str,
     prefix: &str,
     stage: &Value,
+    low_first_turn: bool,
     plan: &Plan,
     snapshot: &Snapshot,
     meter: &mut Meter,
@@ -649,15 +652,16 @@ fn exchange(
     let mut searched = std::collections::BTreeSet::new();
     let mut retry_read = false;
     let mut repaired = false;
-    for _ in 0..STAGE_TURNS {
+    for turn in 0..STAGE_TURNS {
         ensure!(
             serde_json::to_vec(&messages)?.len() <= CONTEXT_BYTES,
             "context full"
         );
+        let low = low_first_turn && turn == 0;
         let answer = model.complete(json!({
             "model": id,
             "stream": false,
-            "reasoning_effort": reasoning_effort(id, false),
+            "reasoning_effort": reasoning_effort(id, low),
             "max_tokens": MAX_TOKENS_STAGE,
             "messages": messages,
         }));
@@ -751,8 +755,9 @@ fn exchange(
     bail!("incomplete inference")
 }
 
-pub fn ask(
+pub fn ask_with_triage(
     model: &mut impl Model,
+    triage: &mut impl Triage,
     step: &Step,
     plan: &Plan,
     snapshot: &Snapshot,
@@ -769,7 +774,13 @@ pub fn ask(
         ),
         Step::Judge(proof) => ("", include_str!("../prompts/judge.txt"), json!(proof)),
         Step::Repair(proof) => {
-            let kimi_first = plan.lens == symbiote_core::Lens::Guards
+            let escalated = meter.correction.is_none()
+                && meter.model.is_none()
+                && triage
+                    .score_repair(&plan.target, &proof.claim.title, None)
+                    .is_some_and(|(c, s)| route_repair(c, s) == RepairTier::Heavy);
+            let kimi_first = escalated
+                || plan.lens == symbiote_core::Lens::Guards
                 || snapshot.companions.len() >= 3
                 || !plan.advice.prior_rules.is_empty();
             let writer = if kimi_first {
@@ -801,10 +812,42 @@ pub fn ask(
             format_for(plan.recipe.runtime)
         }
     );
-    let companions = snapshot
-        .companions
+    let mut low_first_turn = false;
+    let mut companion_order: Vec<usize> = (0..snapshot.companions.len()).collect();
+    if matches!(step, Step::Hunt) && !snapshot.companions.is_empty() {
+        let pairs: Vec<(usize, &str)> = snapshot
+            .companions
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (i, c.path.as_str()))
+            .collect();
+        if let Some((scores, synth)) = triage.rank_companions(&plan.target, &pairs) {
+            let (ranked, high) =
+                select_context_and_effort(&scores, snapshot.companions.len(), synth);
+            if !ranked.is_empty() {
+                let mut seen = std::collections::BTreeSet::new();
+                let mut ordered = Vec::with_capacity(snapshot.companions.len());
+                for idx in ranked {
+                    if idx < snapshot.companions.len() && seen.insert(idx) {
+                        ordered.push(idx);
+                    }
+                }
+                for idx in 0..snapshot.companions.len() {
+                    if seen.insert(idx) {
+                        ordered.push(idx);
+                    }
+                }
+                companion_order = ordered;
+            }
+            low_first_turn = !high;
+        }
+    }
+    let companions = companion_order
         .iter()
-        .map(|c| Ok(json!({"slot":c.slot,"path":c.path,"source":page(&c.source,0)?.chars().take(64000/snapshot.companions.len().max(1)).collect::<String>()})))
+        .map(|&idx| {
+            let c = &snapshot.companions[idx];
+            Ok(json!({"slot":c.slot,"path":c.path,"source":page(&c.source,0)?.chars().take(64000/snapshot.companions.len().max(1)).collect::<String>()}))
+        })
         .collect::<Result<Vec<_>>>()?;
     let editable_slots: Vec<usize> = plan
         .context
@@ -875,7 +918,9 @@ pub fn ask(
                     }),
                 );
             }
-            let vote = match exchange(model, voter, &prefix, &payload, plan, snapshot, meter) {
+            let vote = match exchange(
+                model, voter, &prefix, &payload, false, plan, snapshot, meter,
+            ) {
                 Ok(v) => v,
                 Err(err)
                     if err.downcast_ref::<BudgetStop>().is_none() && {
@@ -975,9 +1020,44 @@ pub fn ask(
         meter.model = Some(id.into());
         id.to_owned()
     };
-    let data = exchange(model, &model_id, &prefix, &stage, plan, snapshot, meter)?;
+    let data = exchange(
+        model,
+        &model_id,
+        &prefix,
+        &stage,
+        low_first_turn,
+        plan,
+        snapshot,
+        meter,
+    )?;
     match step {
-        Step::Hunt => Ok(Reply::Hunt(finding(plan.recipe.runtime, data)?)),
+        Step::Hunt => {
+            let found = finding(plan.recipe.runtime, data)?;
+            if let Some(claim) = &found
+                && let Some(scores) = triage.screen_probe(&plan.target, &claim.probe)
+                && let Some(veto) = veto_probe(scores)
+            {
+                let mut retry_stage = stage.clone();
+                if let Some(obj) = retry_stage.as_object_mut() {
+                    obj.insert(
+                        "correction".into(),
+                        json!({"triage_veto": veto, "prior_probe": claim.probe}),
+                    );
+                }
+                let mended = exchange(
+                    model,
+                    &model_id,
+                    &prefix,
+                    &retry_stage,
+                    false,
+                    plan,
+                    snapshot,
+                    meter,
+                )?;
+                return Ok(Reply::Hunt(finding(plan.recipe.runtime, mended)?));
+            }
+            Ok(Reply::Hunt(found))
+        }
         Step::Repair(_) => Ok(Reply::Repair(
             serde_json::from_value::<Edit>(data)
                 .ok()
