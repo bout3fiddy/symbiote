@@ -97,11 +97,11 @@ fn results(output: Vec<u8>) -> Result<ResultSet> {
         "invalid failed test list"
     );
     ensure!(
-        verdict.timings.len() <= 24
+        verdict.timings.len() <= 48
             && verdict.timings.iter().all(|c| matches!(
                 c.phase.as_str(),
                 "setup" | "check" | "probe" | "guard"
-            ) && c.index < 8),
+            ) && c.index < 32),
         "invalid sandbox timing"
     );
     Ok(verdict)

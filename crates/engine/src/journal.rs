@@ -76,6 +76,8 @@ pub struct Trace {
     pub started_ms: u64,
     pub finished_ms: Option<u64>,
     pub runtime: Option<crate::Runtime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<symbiote_core::Lens>,
     pub cached: bool,
     pub advice: Option<Advice>,
     pub companions: Vec<String>,
@@ -206,9 +208,9 @@ impl Trace {
             ensure!(
                 s.meter.calls.len() <= 256
                     && s.meter.calls.iter().all(|m| m.calls.is_empty())
-                    && s.meter.checks.len() <= 24
+                    && s.meter.checks.len() <= 48
                     && s.meter.replays.len() <= 3
-                    && s.meter.guards.len() <= 3
+                    && s.meter.guards.len() <= crate::learning::GUARDS_MAX
                     && s.meter
                         .cached_tokens
                         .is_none_or(|n| s.meter.input_tokens.is_some_and(|input| n <= input))
@@ -234,6 +236,7 @@ impl Trace {
             started_ms: now()?,
             finished_ms: None,
             runtime: None,
+            lens: None,
             cached: false,
             companions: vec![],
             changed: vec![],
@@ -259,6 +262,7 @@ impl Trace {
     pub(crate) fn planned(&mut self, ticket: &Ticket, plan: &Plan, cached: bool) {
         self.run = ticket.clone();
         self.runtime = Some(plan.recipe.runtime);
+        self.lens = Some(plan.lens);
         self.advice = Some(plan.advice.clone());
         self.cached = cached;
         self.companions = plan.companions.iter().map(|f| f.path.clone()).collect();

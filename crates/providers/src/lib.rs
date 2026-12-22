@@ -19,6 +19,9 @@ pub struct Team<M, S> {
 }
 
 impl<M: Model, S: Sandbox> Workers for Team<M, S> {
+    fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
+        (pricing::HUNTERS_BREAK, pricing::HUNTERS_GUARDS)
+    }
     fn choose(
         &mut self,
         options: &[symbiote_engine::Choice],

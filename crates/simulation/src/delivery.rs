@@ -223,9 +223,38 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
             .iter_mut()
             .find(|s| s["action"] == "review")
             .context("missing review")?;
-        review["meter"]["calls"][1]["model"] = json!("glm-5.3-flash");
+        let first_voter = review["meter"]["calls"][0]["model"].clone();
+        review["meter"]["calls"][1]["model"] = first_voter;
         fs::write(&trace, serde_json::to_vec(&same_family)?)?;
         ensure!(repo.review(id).is_err(), "same-family review vote accepted");
+    }
+    {
+        let mut author_family: Value = serde_json::from_slice(&raw)?;
+        let stages = author_family["stages"]
+            .as_array_mut()
+            .context("missing stages")?;
+        let author = stages
+            .iter()
+            .find(|s| s["action"] == "repair")
+            .context("missing author")?["meter"]["model"]
+            .as_str()
+            .context("missing author model")?
+            .to_owned();
+        let sibling = if author.contains("kimi") {
+            "moonshotai/kimi-k2"
+        } else {
+            "glm-5.3-flash"
+        };
+        let review = stages
+            .iter_mut()
+            .find(|s| s["action"] == "review")
+            .context("missing review")?;
+        review["meter"]["calls"][1]["model"] = json!(sibling);
+        fs::write(&trace, serde_json::to_vec(&author_family)?)?;
+        ensure!(
+            repo.review(id).is_err(),
+            "author-family review vote accepted"
+        );
     }
     fs::write(&trace, &raw)?;
     let config = dir.join("github.json");

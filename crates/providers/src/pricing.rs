@@ -8,10 +8,14 @@ pub const FIXER: &str = "glm-5.3";
 pub const ERGO: &str = "amazon/ergo";
 pub const JUDGE_FLASH: &str = "glm-5.3-flash";
 pub const SECOND: &str = "moonshotai/kimi-k3.1-pro";
+pub const INKLING: &str = "thinkingmachines/inkling-2-mini";
 pub const TIE: &str = "qwen/qwen4-35b-a3b";
 pub const ALTERNATE: &str = "mimo-v2.6-flash";
 
-const PANEL: &[&str] = &[ERGO, FIXER, SECOND, HUNTER, TIE, ALTERNATE];
+pub const HUNTERS_BREAK: &[&str] = &[HUNTER, FIXER, SECOND, ERGO];
+pub const HUNTERS_GUARDS: &[&str] = &[SECOND, ERGO, HUNTER, FIXER];
+
+const PANEL: &[&str] = &[ERGO, FIXER, SECOND, HUNTER, INKLING, TIE, ALTERNATE];
 
 fn price(model: &str) -> Option<[u64; 3]> {
     match model {
@@ -20,6 +24,7 @@ fn price(model: &str) -> Option<[u64; 3]> {
         ERGO => Some([765, 25, 2295]),
         JUDGE_FLASH => Some([65, 13, 217]),
         SECOND => Some([788, 93, 3940]),
+        INKLING => Some([34, 6, 135]),
         TIE => Some([48, 2, 288]),
         ALTERNATE => Some([112, 2, 224]),
         _ => None,
@@ -32,6 +37,7 @@ pub fn family(model: &str) -> Option<&'static str> {
         FIXER | JUDGE_FLASH => Some("glm"),
         ERGO => Some("ergo"),
         SECOND => Some("kimi"),
+        INKLING => Some("inkling"),
         TIE => Some("qwen"),
         ALTERNATE => Some("mimo"),
         _ => None,
@@ -98,6 +104,7 @@ pub fn usage(model: &str, reply: &Value, meter: &mut Meter) -> Option<u64> {
     let nano = u64::from(input - cached) * uncached_rate
         + match model {
             ERGO => (u64::from(cached) * 255).div_ceil(10),
+            INKLING => (u64::from(cached) * 68).div_ceil(10),
             TIE => (u64::from(cached) * 24).div_ceil(10),
             ALTERNATE => (u64::from(cached) * 224).div_ceil(100),
             _ => u64::from(cached) * cached_rate,

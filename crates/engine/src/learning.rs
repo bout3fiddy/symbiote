@@ -25,6 +25,13 @@ pub struct Rule {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AreaWeight {
+    pub path: String,
+    pub weight: u8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Guidance {
     pub learning: bool,
@@ -36,6 +43,7 @@ pub struct Guidance {
     pub exclude: Vec<String>,
     pub hardening_paths: Vec<String>,
     pub mutation_verify: Option<Vec<String>>,
+    pub areas: Vec<AreaWeight>,
     pub rules: Vec<Rule>,
     pub groups: Vec<Vec<String>>,
 }
@@ -52,6 +60,7 @@ impl Default for Guidance {
             exclude: vec![],
             hardening_paths: vec![],
             mutation_verify: None,
+            areas: vec![],
             rules: vec![],
             groups: vec![],
         }
@@ -109,6 +118,14 @@ impl Guidance {
             );
         }
         ensure!(
+            self.areas.len() <= RULES_MAX
+                && self
+                    .areas
+                    .iter()
+                    .all(|a| valid(&a.path) && (1..=5).contains(&a.weight)),
+            "invalid area weights"
+        );
+        ensure!(
             self.rules.len() <= RULES_MAX
                 && self.rules.iter().all(|r| valid(&r.path)
                     && !r.expectation.trim().is_empty()
@@ -145,6 +162,14 @@ impl Guidance {
         !self.exclude.iter().any(|e| matches(path, e))
     }
 
+    pub(crate) fn area_weight(&self, path: &str) -> f64 {
+        self.areas
+            .iter()
+            .filter(|a| matches(path, &a.path))
+            .map(|a| f64::from(a.weight))
+            .fold(1.0_f64, f64::max)
+    }
+
     pub(crate) fn explain(&self, path: &str, signal: Signals, changed: bool) -> Advice {
         Advice {
             learning: self.learning,
@@ -152,6 +177,9 @@ impl Guidance {
             priority: signal.priority(changed),
             signal,
             prior_rules: vec![],
+            fixed_here: vec![],
+            refuted_claims: vec![],
+            covered_rules: vec![],
             expectations: self
                 .rules
                 .iter()
@@ -169,6 +197,17 @@ impl Guidance {
     }
 }
 
+pub(crate) const GUARDS_MAX: usize = 24;
+const EPISODIC_MAX: usize = 12;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RefutedNote {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Advice {
     pub learning: bool,
@@ -178,6 +217,12 @@ pub struct Advice {
     pub expectations: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prior_rules: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed_here: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refuted_claims: Vec<RefutedNote>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covered_rules: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -190,6 +235,9 @@ struct Seed {
 pub(crate) struct History {
     pub blocked: BTreeMap<String, u64>,
     pub landed: Vec<crate::Trace>,
+    pub our_commits: BTreeSet<String>,
+    pub refuted: Vec<(String, RefutedNote)>,
+    pub runs: Vec<symbiote_core::BanditRun>,
     pub signals: BTreeMap<String, Signals>,
     pub groups: Vec<Vec<String>>,
 }
@@ -368,9 +416,73 @@ impl Repo {
                     continue;
                 }
                 signal.record(trace.run.base == base, outcome, trace.feedback);
+                let hunt_stage = trace
+                    .stages
+                    .iter()
+                    .find(|s| s.action == symbiote_core::Action::Hunt);
+                if let Some(hunt) = hunt_stage
+                    && let Some(model) = &hunt.meter.model
+                    && !matches!(
+                        outcome,
+                        symbiote_core::Outcome::Interrupted
+                            | symbiote_core::Outcome::BaselineFailed
+                            | symbiote_core::Outcome::Stale
+                    )
+                {
+                    let confirmed = trace.stages.iter().any(|s| {
+                        s.action == symbiote_core::Action::Judge && s.result == "approved"
+                    }) && trace.feedback
+                        != Some(symbiote_core::Feedback::FalsePositive);
+                    let mut usd = 0.0_f64;
+                    for s in &trace.stages {
+                        let calls = if s.meter.calls.is_empty() {
+                            std::slice::from_ref(&s.meter)
+                        } else {
+                            s.meter.calls.as_slice()
+                        };
+                        for c in calls {
+                            usd += c
+                                .reported_usd
+                                .or_else(|| c.estimated_nano_usd.map(|n| n as f64 / 1e9))
+                                .unwrap_or(0.0);
+                        }
+                    }
+                    history.runs.push(symbiote_core::BanditRun {
+                        target: trace.run.target.clone(),
+                        lens: trace.lens.unwrap_or(symbiote_core::Lens::Break),
+                        model: model.clone(),
+                        confirmed,
+                        usd,
+                        ended_ms: trace.finished_ms,
+                        in_flight: false,
+                    });
+                }
+                if outcome == symbiote_core::Outcome::Refuted
+                    && let Some(title) = &trace.title
+                {
+                    let reason = trace
+                        .stages
+                        .iter()
+                        .rev()
+                        .find(|s| s.action == symbiote_core::Action::Judge)
+                        .and_then(|s| s.meter.reason.clone());
+                    history.refuted.push((
+                        trace.run.target.clone(),
+                        RefutedNote {
+                            title: title.clone(),
+                            reason,
+                        },
+                    ));
+                }
                 if outcome == symbiote_core::Outcome::Landed
                     && trace.feedback != Some(symbiote_core::Feedback::FalsePositive)
                 {
+                    if let Some(sha) = trace.delivery.as_ref().and_then(|d| d.merged.as_ref()) {
+                        history.our_commits.insert(sha.clone());
+                    }
+                    if let Some(p) = &trace.run.proposal {
+                        history.our_commits.insert(p.commit.clone());
+                    }
                     history.groups.push(trace.changed.clone());
                     history.landed.push(trace);
                 }
@@ -381,6 +493,44 @@ impl Repo {
 }
 
 impl Repo {
+    pub(crate) fn populate_episodic(
+        &self,
+        history: &History,
+        primary: &str,
+        guards: &[(u64, symbiote_core::Claim)],
+        advice: &mut Advice,
+    ) {
+        let same_area =
+            |p: &str| p == primary || Path::new(p).parent() == Path::new(primary).parent();
+        for trace in history.landed.iter().filter(|t| same_area(&t.run.target)) {
+            if let Some(title) = &trace.title
+                && !advice.fixed_here.contains(title)
+            {
+                advice.fixed_here.push(title.clone());
+                if advice.fixed_here.len() == EPISODIC_MAX {
+                    break;
+                }
+            }
+        }
+        for (target, note) in history.refuted.iter().filter(|(t, _)| same_area(t)) {
+            let _ = target;
+            if !advice.refuted_claims.iter().any(|n| n.title == note.title) {
+                advice.refuted_claims.push(note.clone());
+                if advice.refuted_claims.len() == EPISODIC_MAX {
+                    break;
+                }
+            }
+        }
+        for (_, claim) in guards {
+            if !advice.covered_rules.contains(&claim.title) {
+                advice.covered_rules.push(claim.title.clone());
+                if advice.covered_rules.len() == EPISODIC_MAX {
+                    break;
+                }
+            }
+        }
+    }
+
     pub(crate) fn guards(
         &self,
         history: &History,
@@ -388,7 +538,6 @@ impl Repo {
         runtime: crate::Runtime,
         base: &crate::Base,
     ) -> Result<Vec<(u64, symbiote_core::Claim)>> {
-        const GUARDS_MAX: usize = 3;
         let mut guards = vec![];
         let mut seen = BTreeSet::new();
         for t in history

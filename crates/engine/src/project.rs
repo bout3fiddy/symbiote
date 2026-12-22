@@ -47,6 +47,8 @@ pub struct Plan {
     pub(crate) changes: Vec<String>,
     pub base: Base,
     pub target: String,
+    pub lens: symbiote_core::Lens,
+    pub hunter_model: Option<String>,
     pub targets: usize,
     pub cursor: usize,
     pub(crate) visit: usize,
@@ -497,6 +499,21 @@ impl Repo {
         previous: &str,
         position: usize,
     ) -> Result<Plan> {
+        let now = crate::now_ms()?;
+        self.plan_with_hunters(inventory, runtime, previous, position, &[], &[], now)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_with_hunters(
+        &self,
+        inventory: Inventory,
+        runtime: Runtime,
+        previous: &str,
+        position: usize,
+        hunters_break: &[&str],
+        hunters_guards: &[&str],
+        now_ms: u64,
+    ) -> Result<Plan> {
         ensure!(
             inventory.choices.iter().any(|c| c.runtime == runtime),
             "runtime outside discovered choices"
@@ -525,21 +542,45 @@ impl Repo {
             &base.head,
         ])?;
         let state = self.state()?;
+        let history = self.history(&guidance)?;
         let current = format!("{}:{runtime:?}", base.head);
-        let mut changed: BTreeSet<_> = state.changes.iter().map(String::as_str).collect();
-        let range;
+        let mut changed: BTreeSet<String> = state.changes.iter().cloned().collect();
         if current != previous {
             if let Some((head, _)) = previous
                 .split_once(':')
                 .filter(|(h, _)| h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()))
             {
-                range = self.git(&["diff", "--name-only", "-z", head, &base.head])?;
-                changed.extend(range.split_terminator('\0'));
-            } else {
-                changed.extend(recent.split_terminator('\0'));
+                if let Ok(revs) = self.git(&[
+                    "rev-list",
+                    "--max-count=64",
+                    &format!("{head}..{}", base.head),
+                ]) {
+                    let external: Vec<&str> = revs
+                        .lines()
+                        .filter(|sha| !sha.is_empty() && !history.our_commits.contains(*sha))
+                        .collect();
+                    for sha in external {
+                        if let Ok(diff) = self.git(&[
+                            "diff-tree",
+                            "--root",
+                            "--no-commit-id",
+                            "-r",
+                            "--no-renames",
+                            "--name-only",
+                            "-z",
+                            sha,
+                        ]) {
+                            changed.extend(diff.split_terminator('\0').map(String::from));
+                        }
+                    }
+                } else if let Ok(range) = self.git(&["diff", "--name-only", "-z", head, &base.head])
+                {
+                    changed.extend(range.split_terminator('\0').map(String::from));
+                }
+            } else if !history.our_commits.contains(&base.head) {
+                changed.extend(recent.split_terminator('\0').map(String::from));
             }
         }
-        let history = self.history(&guidance)?;
         let advice_for = |p: &str| {
             guidance.explain(
                 p,
@@ -583,10 +624,80 @@ impl Repo {
                 !file.path.starts_with("src/"),
             )
         });
-        let cursor = if !guidance.learning && current == previous {
-            position % targets.len()
+        let (cursor, lens, hunter_model) = if !guidance.learning {
+            (
+                if current == previous {
+                    position % targets.len()
+                } else {
+                    0
+                },
+                symbiote_core::Lens::Break,
+                hunters_break.first().map(|s| (*s).to_owned()),
+            )
         } else {
-            0
+            let mut bandit_runs = history.runs.clone();
+            for job in &state.jobs {
+                if !job.ticket.target.is_empty() {
+                    bandit_runs.push(symbiote_core::BanditRun {
+                        target: job.ticket.target.clone(),
+                        lens: job.lens.unwrap_or(symbiote_core::Lens::Break),
+                        model: job.model.clone().unwrap_or_default(),
+                        confirmed: false,
+                        usd: 0.0,
+                        ended_ms: None,
+                        in_flight: true,
+                    });
+                }
+            }
+            let active_targets: BTreeSet<&str> = state
+                .jobs
+                .iter()
+                .map(|j| j.ticket.target.as_str())
+                .collect();
+            let mut bandit_targets: Vec<symbiote_core::BanditTarget> = targets
+                .iter()
+                .filter(|f| !active_targets.contains(f.path.as_str()))
+                .map(|f| {
+                    let adv = advice_for(&f.path);
+                    let weight = guidance.area_weight(&f.path)
+                        + f64::from(adv.signal.prior_fixes.min(8)) * 0.25
+                        + f64::from(adv.signal.regressions.min(4)) * 0.5;
+                    symbiote_core::BanditTarget {
+                        target: f.path.clone(),
+                        weight,
+                        changed: adv.changed,
+                        interrupted: interrupted.contains(f.path.as_str()),
+                    }
+                })
+                .collect();
+            if bandit_targets.is_empty() {
+                bandit_targets = targets
+                    .iter()
+                    .map(|f| symbiote_core::BanditTarget {
+                        target: f.path.clone(),
+                        weight: guidance.area_weight(&f.path),
+                        changed: advice_for(&f.path).changed,
+                        interrupted: interrupted.contains(f.path.as_str()),
+                    })
+                    .collect();
+            }
+            if let Some(choice) = symbiote_core::pick_ucb(
+                &bandit_targets,
+                &bandit_runs,
+                hunters_break,
+                hunters_guards,
+                now_ms,
+            ) && let Some(pos) = targets.iter().position(|f| f.path == choice.target)
+            {
+                let model = (!choice.model.is_empty()).then_some(choice.model);
+                (pos, choice.lens, model)
+            } else {
+                (
+                    0,
+                    symbiote_core::Lens::Break,
+                    hunters_break.first().map(|s| (*s).to_owned()),
+                )
+            }
         };
         let primary = &targets[cursor].path;
         let mut advice = advice_for(primary);
@@ -636,6 +747,7 @@ impl Repo {
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         let recipe = config.recipe(runtime, &targets[cursor].path, &package, &paths)?;
         let guards = self.guards(&history, primary, runtime, &base)?;
+        self.populate_episodic(&history, primary, &guards, &mut advice);
         let editable: std::collections::BTreeMap<String, String> = targets
             .iter()
             .map(|f| (f.path.clone(), f.mode.clone()))
@@ -689,6 +801,8 @@ impl Repo {
             targets: targets.len(),
             recipe,
             target: targets[cursor].path.clone(),
+            lens,
+            hunter_model,
             mode: targets[cursor].mode.clone(),
 
             files,

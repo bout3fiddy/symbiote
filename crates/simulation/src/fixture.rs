@@ -46,12 +46,12 @@ impl Model for Script {
             "wrong discovery"
         );
         match self.calls {
-            0 => ensure!(model == "deepseek/deepseek-v4.1-flash-1214", "wrong hunter"),
+            0 => ensure!(model == "moonshotai/kimi-k3.1-pro", "wrong hunter"),
             1 => ensure!(model == "amazon/ergo", "wrong first judge"),
             2 => ensure!(model == "glm-5.3", "wrong second judge"),
-            3 => ensure!(model == "glm-5.3", "wrong fixer"),
+            3 => ensure!(model == "moonshotai/kimi-k3.1-pro", "wrong fixer"),
             4 => ensure!(model == "amazon/ergo", "wrong first reviewer"),
-            5 => ensure!(model == "moonshotai/kimi-k3.1-pro", "wrong second reviewer"),
+            5 => ensure!(model == "glm-5.3", "wrong second reviewer"),
             _ => bail!("duplicate call"),
         }
         let answer = match self.calls {
@@ -337,6 +337,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         rebase_replay().context("rebase fixture")?;
         hardening_replay().context("hardening fixture")?;
         simulator_seeds_replay().context("simulator seeds fixture")?;
+        ucb_memory_guards_replay().context("ucb memory guards fixture")?;
     }
     if runtime != Runtime::Custom {
         retain_regression_replay(runtime).context("retain regression fixture")?;
@@ -682,10 +683,9 @@ fn learning_scenario() -> Result<Value> {
         .context("missing model totals")?;
     for (name, totals) in models {
         let (nano, reported) = match name.as_str() {
-            "deepseek/deepseek-v4.1-flash-1214" => (3402.0, true),
+            "moonshotai/kimi-k3.1-pro" => (42136.0, true),
             "amazon/ergo" => (26877.0, false),
             "glm-5.3" => (14560.0, false),
-            "moonshotai/kimi-k3.1-pro" => (42136.0, false),
             _ => bail!("unexpected model {name}"),
         };
         let calls = totals["metered_calls"].as_u64().context("missing calls")?;
@@ -1085,7 +1085,7 @@ fn revision_replay() -> Result<()> {
                     let payload: Value = serde_json::from_str(body)?;
                     let dispute = payload["dispute"].to_string();
                     ensure!(
-                        q["model"] == "moonshotai/kimi-k3.1-pro"
+                        q["model"] == "deepseek/deepseek-v4.1-flash-1214"
                             && dispute.contains("line 1 uses Math.max instead of Math.min")
                             && dispute.contains("verify upper bound contract")
                             && !dispute.contains("amazon/ergo")
@@ -1095,12 +1095,15 @@ fn revision_replay() -> Result<()> {
                     json!({"approve":true,"reason":"supported"})
                 }
                 8 => {
-                    ensure!(q["model"] == "glm-5.3", "first repair must use glm-5.3");
+                    ensure!(
+                        q["model"] == "moonshotai/kimi-k3.1-pro",
+                        "first guards repair must use kimi"
+                    );
                     json!({"before":c.before,"after":"Math.max.bind(null, 30)"})
                 }
                 9 => {
                     ensure!(
-                        q["model"] == "glm-5.3"
+                        q["model"] == "moonshotai/kimi-k3.1-pro"
                             && q["messages"][1]["content"]
                                 .as_str()
                                 .is_some_and(|m| m.contains("\"quick_check\":true")),
@@ -1110,7 +1113,7 @@ fn revision_replay() -> Result<()> {
                 }
                 10 => {
                     ensure!(
-                        q["model"] == "moonshotai/kimi-k3.1-pro"
+                        q["model"] == "glm-5.3"
                             && q["messages"][1]["content"]
                                 .as_str()
                                 .is_some_and(|m| m.contains("replace_patch")),
@@ -1123,7 +1126,10 @@ fn revision_replay() -> Result<()> {
                     json!({"approve":true,"reason":"supported"})
                 }
                 12 => {
-                    ensure!(q["model"] == "glm-5.3", "wrong second reviewer");
+                    ensure!(
+                        q["model"] == "deepseek/deepseek-v4.1-flash-1214",
+                        "wrong second reviewer"
+                    );
                     json!({"approve":true,"reason":"supported"})
                 }
                 _ => bail!("unexpected extra turn"),
@@ -1202,7 +1208,7 @@ fn diagnostic_replay() -> Result<()> {
                             .as_array()
                             .context("missing failed_tests")?;
                         ensure!(
-                            q["model"] == "moonshotai/kimi-k3.1-pro"
+                            q["model"] == "glm-5.3"
                                 && corr["prior"]["replace_patch"]["after"]
                                     .as_str()
                                     .is_some_and(|s| s.contains("99"))
@@ -1233,7 +1239,7 @@ fn diagnostic_replay() -> Result<()> {
                     6 => {
                         let corr = &payload["correction"];
                         ensure!(
-                            q["model"] == "moonshotai/kimi-k3.1-pro"
+                            q["model"] == "glm-5.3"
                                 && corr["prior"]["replace_patch"]["after"] == c.after
                                 && corr["review_rejection"] == "overfit"
                                 && corr["reason"] == "overfit"
@@ -1464,12 +1470,16 @@ fn search_dynamic_proven_replay() -> Result<()> {
                 match turn {
                     0 | 1 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
                     2 => {
-                        ensure!(q["model"] == "glm-5.3", "expected glm-5.3");
+                        ensure!(
+                            q["model"] == "moonshotai/kimi-k3.1-pro",
+                            "expected kimi on guards"
+                        );
                         json!({"files":[{"catalog_slot":helper_slot,"before":"Math.max","after":"Math.max.bind(null, 50)"}]})
                     }
                     3 => {
                         ensure!(
-                            q["model"] == "glm-5.3" && payload["correction"]["quick_check"] == true,
+                            q["model"] == "moonshotai/kimi-k3.1-pro"
+                                && payload["correction"]["quick_check"] == true,
                             "expected same-writer fast quick_check mend"
                         );
                         json!({"files":[{"catalog_slot":helper_slot,"before":"Math.max","after":"Math.min"}]})
@@ -1852,7 +1862,7 @@ fn hardening_replay() -> Result<()> {
                         .as_str()
                         .unwrap_or("");
                     ensure!(
-                        q["model"] == "moonshotai/kimi-k3.1-pro" && diag.contains("reverted"),
+                        q["model"] == "glm-5.3" && diag.contains("reverted"),
                         "missing mutant-kill rejection diagnostic: {}",
                         payload["correction"]
                     );
@@ -2066,6 +2076,198 @@ fn simulator_seeds_replay() -> Result<()> {
                 .as_array()
                 .is_some_and(|a| a.iter().any(|v| v == "simulator_gap")),
         "surviving mutant escape not surfaced: inbox={inbox}"
+    );
+    Ok(())
+}
+
+fn ucb_memory_guards_replay() -> Result<()> {
+    struct EpisodicModel {
+        phase: usize,
+        turn: usize,
+        saw_inkling: bool,
+    }
+    impl Model for EpisodicModel {
+        fn complete(&mut self, q: Value) -> Result<Value> {
+            let model = q["model"].as_str().context("missing model")?;
+            let turn = self.turn;
+            self.turn += 1;
+            let probe = |n: usize| {
+                format!(
+                    "import {{ test, expect }} from 'bun:test'\nimport {{ f{n} }} from './other'\ntest('f{n}', () => expect(f{n}(12, 9)).toBe(9))"
+                )
+            };
+            let usage = json!({"input_tokens":12,"input_tokens_details":{"cached_tokens":4},"output_tokens":9});
+            let answer = match self.phase {
+                0 => match turn {
+                    0 => {
+                        ensure!(
+                            model == "moonshotai/kimi-k3.1-pro",
+                            "weighted cold start hunter mismatch: {model}"
+                        );
+                        json!({"finding":{"title":"f1 returns max","probe":probe(1)}})
+                    }
+                    1 | 2 => json!({"approve":true,"reason":"supported"}),
+                    3 | 4 => {
+                        json!({"before":"const f1 = (a: number, b: number) => Math.max(a, b)","after":"const f1 = (a: number, b: number) => Math.max(a, b + 1)"})
+                    }
+                    5 => {
+                        ensure!(model == "glm-5.3", "retry fixer mismatch: {model}");
+                        json!({"before":"const f1 = (a: number, b: number) => Math.max(a, b)","after":"const f1 = (a: number, b: number) => Math.min(a, b)"})
+                    }
+                    6 => {
+                        ensure!(model == "amazon/ergo", "reviewer 1 mismatch: {model}");
+                        json!({"approve":true,"reason":"supported","summary":"fixes f1"})
+                    }
+                    7 => {
+                        ensure!(
+                            model == "deepseek/deepseek-v4.1-flash-1214",
+                            "reviewer 2 mismatch: {model}"
+                        );
+                        json!({"approve":false,"reason":"ambiguous","summary":"check f1"})
+                    }
+                    8 => {
+                        ensure!(
+                            model == "thinkingmachines/inkling-2-mini",
+                            "5th family tie-breaker mismatch: {model}"
+                        );
+                        self.saw_inkling = true;
+                        json!({"approve":true,"reason":"supported","summary":"confirmed f1"})
+                    }
+                    _ => bail!("unexpected phase 0 turn {turn}"),
+                },
+                1 => match turn {
+                    0 => json!({"finding":{"title":"false alarm","probe":probe(2)}}),
+                    1 | 2 => json!({"approve":false,"reason":"ambiguous","summary":"not a bug"}),
+                    _ => bail!("unexpected phase 1 turn {turn}"),
+                },
+                n @ 2..=4 => {
+                    let k = n;
+                    match turn {
+                        0 => {
+                            json!({"finding":{"title":format!("f{k} returns max"),"probe":probe(k)}})
+                        }
+                        1 | 2 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
+                        3 => json!({
+                            "before":format!("const f{k} = (a: number, b: number) => Math.max(a, b)"),
+                            "after":format!("const f{k} = (a: number, b: number) => Math.min(a, b)")
+                        }),
+                        _ => bail!("unexpected phase {n} turn {turn}"),
+                    }
+                }
+                _ => bail!("unexpected phase"),
+            };
+            Ok(
+                json!({"usage":usage,"choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]}),
+            )
+        }
+    }
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let other_src = "export const f1 = (a: number, b: number) => Math.max(a, b)\nexport const f2 = (a: number, b: number) => Math.max(a, b)\nexport const f3 = (a: number, b: number) => Math.max(a, b)\nexport const f4 = (a: number, b: number) => Math.max(a, b)\n";
+    fs::write(dir.path().join("other.ts"), other_src)?;
+    repo.git(&["add", "other.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"areas":[{"path":"other.ts","weight":3}]}"#)?;
+    repo.policy(Some(&policy))?;
+    let mut team = Team {
+        model: EpisodicModel {
+            phase: 0,
+            turn: 0,
+            saw_inkling: false,
+        },
+        sandbox: script(case)?.sandbox,
+    };
+    let run_phase = |phase: usize,
+                     team: &mut Team<EpisodicModel, Disposable>|
+     -> Result<symbiote_engine::Record> {
+        team.model.phase = phase;
+        team.model.turn = 0;
+        Controller {
+            repo: &repo,
+            options: Options {
+                github: None,
+                day: 1,
+                rounds_per_day: 20,
+                runtime: Some(Runtime::Bun),
+                auto_land: true,
+                agent: None,
+                stop: || false,
+            },
+            emit: &mut |_| {},
+        }
+        .round(team)?
+        .context("missing round")
+    };
+    let r1 = run_phase(0, &mut team)?;
+    ensure!(
+        r1.outcome == Outcome::Landed && r1.ticket.target == "other.ts" && team.model.saw_inkling,
+        "phase 0 failed: {:?}",
+        r1.outcome
+    );
+    let report = repo.report(16)?;
+    let inkling_est = report["models"]["thinkingmachines/inkling-2-mini"]["estimated_usd"]
+        .as_f64()
+        .context("missing inkling cost")?;
+    ensure!(
+        (inkling_est * 1e9 - 1515.0).abs() < 1e-6,
+        "inkling pricing mismatch: {inkling_est}"
+    );
+    let st = repo.state()?;
+    let after_self_merge = repo.plan(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        &st.revision,
+        st.cursor,
+    )?;
+    ensure!(
+        !after_self_merge.advice.changed,
+        "self-merge was treated as external change: {:?}",
+        after_self_merge.advice
+    );
+    fs::write(
+        &policy,
+        r#"{"include":["other.ts"],"areas":[{"path":"other.ts","weight":3}]}"#,
+    )?;
+    repo.policy(Some(&policy))?;
+    let r2 = run_phase(1, &mut team)?;
+    ensure!(
+        r2.outcome == Outcome::Refuted,
+        "phase 1 not refuted: {:?}",
+        r2.outcome
+    );
+    for phase in 2..=4 {
+        let r = run_phase(phase, &mut team)?;
+        ensure!(
+            r.outcome == Outcome::Landed,
+            "phase {phase} did not land: {:?}",
+            r.outcome
+        );
+    }
+    let (hb, hg) = team.hunters();
+    let st = repo.state()?;
+    let plan = repo.plan_with_hunters(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        &st.revision,
+        st.cursor,
+        hb,
+        hg,
+        symbiote_engine::now_ms()?,
+    )?;
+    ensure!(
+        plan.guards.len() == 4
+            && plan.advice.fixed_here.len() == 4
+            && plan.advice.covered_rules.len() == 4
+            && plan
+                .advice
+                .refuted_claims
+                .iter()
+                .any(|n| n.title == "false alarm" && n.reason.as_deref() == Some("ambiguous")),
+        "episodic memory or >3 guards cap failed: guards={} advice={:?}",
+        plan.guards.len(),
+        plan.advice
     );
     Ok(())
 }

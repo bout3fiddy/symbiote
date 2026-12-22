@@ -40,6 +40,9 @@ impl std::fmt::Display for BudgetStop {
 impl std::error::Error for BudgetStop {}
 
 pub trait Workers {
+    fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
+        (&[], &[])
+    }
     fn choose(&mut self, _: &[Choice], _: &mut Meter) -> Result<Runtime> {
         anyhow::bail!("pick a runtime with --runtime")
     }
@@ -182,9 +185,16 @@ impl Controller<'_> {
             }
             result?
         };
-        let mut plan = self
-            .repo
-            .plan(inventory, runtime, &state.revision, state.cursor)?;
+        let (hunters_break, hunters_guards) = workers.hunters();
+        let mut plan = self.repo.plan_with_hunters(
+            inventory,
+            runtime,
+            &state.revision,
+            state.cursor,
+            hunters_break,
+            hunters_guards,
+            now_ms()?,
+        )?;
         let mut red_claim: Option<symbiote_core::Claim> = None;
         let mut resumed_proven: Option<String> = None;
         let mut consumed_seed: Option<u64> = None;
@@ -318,6 +328,8 @@ impl Controller<'_> {
         state.active = Some(state::Intent {
             ticket: ticket.clone(),
             action: Action::Plan,
+            lens: Some(plan.lens),
+            model: plan.hunter_model.clone(),
         });
         self.repo.save(&state)?;
         let mut step = if let Some(claim) = red_claim {
@@ -602,7 +614,12 @@ impl Controller<'_> {
     }
 
     fn intent(&mut self, state: &mut State, ticket: &Ticket, action: Action) -> Result<()> {
-        state.begin(self.repo, ticket, action)?;
+        let (lens, model) = state
+            .active
+            .as_ref()
+            .map(|a| (a.lens, a.model.clone()))
+            .unwrap_or((None, None));
+        state.begin_with(self.repo, ticket, action, lens, model)?;
         (self.emit)(Event::Dispatch {
             id: ticket.id,
             action,

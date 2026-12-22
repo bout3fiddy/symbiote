@@ -3,7 +3,7 @@ mod device;
 mod fixture;
 mod pace;
 mod samples;
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 pub use fixture::replay;
 use serde::Serialize;
 use symbiote_core::{
@@ -160,6 +160,187 @@ fn policy_sweep() -> Result<usize> {
     Ok(count)
 }
 
+fn ucb_sweep() -> Result<()> {
+    use symbiote_core::{BanditRun, BanditTarget, Lens, UCB_HALF_LIFE_MS, pick_ucb};
+    let hb = [
+        "deepseek/deepseek-v4.1-flash-1214",
+        "glm-5.3",
+        "moonshotai/kimi-k3.1-pro",
+        "amazon/ergo",
+    ];
+    let hg = [
+        "moonshotai/kimi-k3.1-pro",
+        "amazon/ergo",
+        "deepseek/deepseek-v4.1-flash-1214",
+        "glm-5.3",
+    ];
+    let now = 100 * (UCB_HALF_LIFE_MS as u64);
+    let targets = vec![
+        BanditTarget {
+            target: "a.ts".into(),
+            weight: 1.0,
+            changed: false,
+            interrupted: false,
+        },
+        BanditTarget {
+            target: "b.ts".into(),
+            weight: 1.0,
+            changed: false,
+            interrupted: false,
+        },
+    ];
+    let cold = pick_ucb(&targets, &[], &hb, &hg, now).context("missing cold pick")?;
+    ensure!(
+        cold.target == "a.ts"
+            && cold.lens == Lens::Guards
+            && cold.model == "moonshotai/kimi-k3.1-pro",
+        "guards 2x cold start failed: {cold:?}"
+    );
+    let mut weighted = targets.clone();
+    weighted[1].weight = 3.0;
+    let wpick = pick_ucb(&weighted, &[], &hb, &hg, now).context("missing weighted pick")?;
+    ensure!(
+        wpick.target == "b.ts" && wpick.lens == Lens::Guards,
+        "area weight failed: {wpick:?}"
+    );
+    let inflight = vec![BanditRun {
+        target: "a.ts".into(),
+        lens: Lens::Guards,
+        model: "moonshotai/kimi-k3.1-pro".into(),
+        confirmed: false,
+        usd: 0.0,
+        ended_ms: None,
+        in_flight: true,
+    }];
+    let spread = pick_ucb(&targets, &inflight, &hb, &hg, now).context("missing spread pick")?;
+    ensure!(
+        spread.target == "b.ts" && spread.lens == Lens::Guards,
+        "virtual loss did not spread parallel worker: {spread:?}"
+    );
+    let yield_runs = vec![
+        BanditRun {
+            target: "a.ts".into(),
+            lens: Lens::Break,
+            model: "deepseek/deepseek-v4.1-flash-1214".into(),
+            confirmed: true,
+            usd: 0.05,
+            ended_ms: Some(now - 1000),
+            in_flight: false,
+        },
+        BanditRun {
+            target: "a.ts".into(),
+            lens: Lens::Guards,
+            model: "moonshotai/kimi-k3.1-pro".into(),
+            confirmed: false,
+            usd: 1.0,
+            ended_ms: Some(now - 1000),
+            in_flight: false,
+        },
+        BanditRun {
+            target: "b.ts".into(),
+            lens: Lens::Break,
+            model: "deepseek/deepseek-v4.1-flash-1214".into(),
+            confirmed: false,
+            usd: 1.0,
+            ended_ms: Some(now - 1000),
+            in_flight: false,
+        },
+        BanditRun {
+            target: "b.ts".into(),
+            lens: Lens::Guards,
+            model: "moonshotai/kimi-k3.1-pro".into(),
+            confirmed: false,
+            usd: 1.0,
+            ended_ms: Some(now - 1000),
+            in_flight: false,
+        },
+    ];
+    let ypick = pick_ucb(&targets, &yield_runs, &hb, &hg, now).context("missing yield pick")?;
+    ensure!(
+        ypick.target == "a.ts" && ypick.lens == Lens::Break,
+        "higher yield-per-dollar did not win: {ypick:?}"
+    );
+    let decay_runs = vec![
+        BanditRun {
+            target: "a.ts".into(),
+            lens: Lens::Guards,
+            model: "moonshotai/kimi-k3.1-pro".into(),
+            confirmed: false,
+            usd: 2.0,
+            ended_ms: Some(now - 5 * (UCB_HALF_LIFE_MS as u64)),
+            in_flight: false,
+        },
+        BanditRun {
+            target: "b.ts".into(),
+            lens: Lens::Guards,
+            model: "moonshotai/kimi-k3.1-pro".into(),
+            confirmed: false,
+            usd: 2.0,
+            ended_ms: Some(now - 1000),
+            in_flight: false,
+        },
+        BanditRun {
+            target: "a.ts".into(),
+            lens: Lens::Break,
+            model: "deepseek/deepseek-v4.1-flash-1214".into(),
+            confirmed: false,
+            usd: 2.0,
+            ended_ms: Some(now - 1000),
+            in_flight: false,
+        },
+        BanditRun {
+            target: "b.ts".into(),
+            lens: Lens::Break,
+            model: "deepseek/deepseek-v4.1-flash-1214".into(),
+            confirmed: false,
+            usd: 2.0,
+            ended_ms: Some(now - 1000),
+            in_flight: false,
+        },
+    ];
+    let dpick = pick_ucb(&targets, &decay_runs, &hb, &hg, now).context("missing decay pick")?;
+    ensure!(
+        dpick.target == "a.ts" && dpick.lens == Lens::Guards,
+        "half-life decay failed: {dpick:?}"
+    );
+    let model_runs = vec![
+        BanditRun {
+            target: "a.ts".into(),
+            lens: Lens::Guards,
+            model: "moonshotai/kimi-k3.1-pro".into(),
+            confirmed: false,
+            usd: 2.0,
+            ended_ms: Some(now - 1000),
+            in_flight: false,
+        },
+        BanditRun {
+            target: "a.ts".into(),
+            lens: Lens::Break,
+            model: "deepseek/deepseek-v4.1-flash-1214".into(),
+            confirmed: false,
+            usd: 2.0,
+            ended_ms: Some(now - 1000),
+            in_flight: false,
+        },
+        BanditRun {
+            target: "b.ts".into(),
+            lens: Lens::Guards,
+            model: "amazon/ergo".into(),
+            confirmed: true,
+            usd: 0.05,
+            ended_ms: Some(now - 1000),
+            in_flight: false,
+        },
+    ];
+    let mpick =
+        pick_ucb(&targets[..1], &model_runs, &hb, &hg, now).context("missing model pick")?;
+    ensure!(
+        mpick.lens == Lens::Guards && mpick.model == "amazon/ergo",
+        "adaptive hunter model selection failed: {mpick:?}"
+    );
+    Ok(())
+}
+
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     ensure!(
         symbiote_core::model_family("glm-5.3") == "glm"
@@ -167,10 +348,12 @@ pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
             && symbiote_core::model_family("amazon/ergo") == "ergo"
             && symbiote_core::model_family("deepseek/deepseek-v4.1-flash-1214") == "deepseek"
             && symbiote_core::model_family("moonshotai/kimi-k3.1-pro") == "kimi"
+            && symbiote_core::model_family("thinkingmachines/inkling-2-mini") == "inkling"
             && symbiote_core::model_family("qwen/qwen4-35b-a3b") == "qwen"
             && symbiote_core::model_family("mimo-v2.6-flash") == "mimo",
         "model family mismatch"
     );
+    ucb_sweep()?;
     ensure!(
         symbiote_core::is_strictly_additive("a\nb\n", "a\nb\nc\n")
             && symbiote_core::is_strictly_additive("a\nb\n", "a\nx\nb\n")

@@ -72,6 +72,10 @@ pub struct Intent {
     #[serde(flatten)]
     pub ticket: Ticket,
     pub action: Action,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<symbiote_core::Lens>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -553,9 +557,22 @@ impl State {
     }
 
     pub(crate) fn begin(&mut self, repo: &Repo, ticket: &Ticket, action: Action) -> Result<()> {
+        self.begin_with(repo, ticket, action, None, None)
+    }
+
+    pub(crate) fn begin_with(
+        &mut self,
+        repo: &Repo,
+        ticket: &Ticket,
+        action: Action,
+        lens: Option<symbiote_core::Lens>,
+        model: Option<String>,
+    ) -> Result<()> {
         self.active = Some(Intent {
             ticket: ticket.clone(),
             action,
+            lens,
+            model,
         });
         repo.save(self)?;
         repo.dispatch(ticket, action)
