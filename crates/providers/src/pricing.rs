@@ -63,8 +63,22 @@ pub fn panel(excluded_models: &[String]) -> Vec<&'static str> {
     chosen
 }
 
-pub fn reasoning_effort(_model: &str, low: bool) -> &'static str {
-    if low { "low" } else { "high" }
+pub fn reasoning_effort(model: &str, low: bool) -> &'static str {
+    if low {
+        "low"
+    } else if model == HUNTER {
+        "medium"
+    } else {
+        "high"
+    }
+}
+
+pub fn wrap_effort(model: &str) -> &'static str {
+    match model {
+        ERGO => "low",
+        FIXER | JUDGE_FLASH | INKLING => "minimal",
+        _ => "none",
+    }
 }
 
 pub fn discipline(model: &str) -> &'static str {
@@ -90,7 +104,7 @@ pub fn discipline(model: &str) -> &'static str {
 fn valid_effort(model: &str, effort: &str) -> bool {
     match model {
         ERGO => matches!(effort, "low" | "medium" | "high"),
-        FIXER | INKLING => matches!(
+        FIXER | JUDGE_FLASH | INKLING => matches!(
             effort,
             "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
         ),

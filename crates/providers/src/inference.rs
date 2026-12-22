@@ -1,6 +1,8 @@
 use crate::{
     budget::Pace,
-    pricing::{FIXER, HUNTER, SECOND, allowed, discipline, panel, reasoning_effort, usage},
+    pricing::{
+        FIXER, HUNTER, SECOND, allowed, discipline, panel, reasoning_effort, usage, wrap_effort,
+    },
     triage::Triage,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -967,12 +969,16 @@ fn exchange(
             warned = true;
             messages.push(json!({"role":"user","content":"You are nearly out of turns. Stop broad exploration and prepare your final required JSON answer."}));
         }
-        let low = (low_first_turn && turn == 0) || repaired || forced;
+        let effort = if repaired || forced {
+            wrap_effort(id)
+        } else {
+            reasoning_effort(id, low_first_turn && turn == 0)
+        };
         let req = json!({
             "model": id,
             "stream": false,
-            "reasoning_effort": reasoning_effort(id, low),
-            "max_tokens": if repaired || forced { max_tokens.min(8192) } else { max_tokens },
+            "reasoning_effort": effort,
+            "max_tokens": if repaired || forced { max_tokens.min(16_384) } else { max_tokens },
             "messages": messages,
         });
         let answer = if follow_up || turn > 0 {
@@ -1015,7 +1021,7 @@ fn exchange(
             if text.is_empty() {
                 ensure!(!repaired, "incomplete inference");
                 repaired = true;
-                messages.push(json!({"role":"user","content":"Finish now with only the required JSON. Abstain if unsure."}));
+                messages.push(json!({"role":"user","content":"Thinking exhausted the token limit. Reply now with ONLY the final required raw JSON object. Abstain if unsure."}));
             } else {
                 ensure!(!partial.ends_with(&text), "incomplete inference");
                 partial.push_str(&text);
@@ -1585,7 +1591,7 @@ pub fn ask_with_triage(
                         &fix_stage,
                         true,
                         true,
-                        2,
+                        0,
                         MAX_TOKENS_MEND,
                         plan,
                         snapshot,

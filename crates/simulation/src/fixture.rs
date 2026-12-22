@@ -63,8 +63,13 @@ impl Model for Script {
             1 | 2 | 4 | 5 => 12_288,
             _ => 24_576,
         };
+        let expected_effort = if model == "deepseek/deepseek-v4.1-flash-1214" {
+            "medium"
+        } else {
+            "high"
+        };
         ensure!(
-            request["reasoning_effort"] == "high" && request["max_tokens"] == expected_max,
+            request["reasoning_effort"] == expected_effort && request["max_tokens"] == expected_max,
             "missing stage reasoning_effort or max_tokens"
         );
         let sys = request["messages"][0]["content"]
@@ -864,8 +869,62 @@ fn recovery() -> Result<()> {
             );
         }
     }
-    let next = ctl.round(&mut script(case)?)?.context("no next job")?;
-    ensure!(next.outcome == Outcome::Ready, "next job stalled");
+    struct RecoverNext {
+        case: Sample,
+        calls: usize,
+        hunter: String,
+    }
+    impl Model for RecoverNext {
+        fn complete(&mut self, request: Value) -> Result<Value> {
+            let model = request["model"].as_str().unwrap_or("");
+            let answer = match self.calls {
+                0 => {
+                    self.hunter = model.to_owned();
+                    ensure!(
+                        model == "glm-5.3",
+                        "bandit should rotate past self-failed ergo to glm-5.3 (ignoring external transport/timeout), got {model}"
+                    );
+                    json!({"finding":{"title":"clampToMaximum returns the larger input","probe":self.case.probe}})
+                }
+                1 | 2 | 4 | 5 => json!({"approve": true}),
+                3 => json!({"before": self.case.before, "after": self.case.after}),
+                _ => bail!("unexpected call"),
+            };
+            self.calls += 1;
+            Ok(json!({
+                "usage": {"input_tokens": 100, "output_tokens": 20},
+                "choices": [{"finish_reason": "stop", "message": {"content": answer.to_string()}}]
+            }))
+        }
+    }
+    let mut recover_team = Team {
+        model: RecoverNext {
+            case,
+            calls: 0,
+            hunter: String::new(),
+        },
+        sandbox: script(case)?.sandbox,
+    };
+    let prev: Vec<Value> = (1..=4)
+        .filter_map(|id| repo.inspect(id, false).ok())
+        .collect();
+    let next = ctl.round(&mut recover_team)?.context("no next job")?;
+    ensure!(
+        next.outcome == Outcome::Ready,
+        "next job stalled: outcome={:?} hunter={} prev={:?}",
+        next.outcome,
+        recover_team.model.hunter,
+        prev.iter()
+            .map(|v| (
+                v["run"]["id"].as_u64(),
+                v["lens"].as_str(),
+                v["stages"]
+                    .as_array()
+                    .and_then(|a| a.last())
+                    .map(|s| (s["meter"]["model"].as_str(), s["meter"]["reason"].as_str()))
+            ))
+            .collect::<Vec<_>>()
+    );
     Ok(())
 }
 
@@ -3201,8 +3260,8 @@ fn pipelining_and_recovery_replay() -> Result<()> {
                     }));
                 }
                 if self.judge_calls == 4 {
-                    if q["reasoning_effort"] == "low"
-                        && q["max_tokens"].as_u64().unwrap_or(99999) <= 8192
+                    if q["reasoning_effort"] == "minimal"
+                        && q["max_tokens"].as_u64().unwrap_or(99999) <= 16_384
                     {
                         self.saw_low_recovery = true;
                     }
@@ -3901,6 +3960,139 @@ fn north_star_durability_replay() -> Result<()> {
     ensure!(
         del_err.contains("deletes too many lines"),
         "unexpected delete error: {del_err}"
+    );
+    struct LengthWrapModel {
+        calls: usize,
+        saw_medium_first: bool,
+        saw_none_recovery: bool,
+    }
+    impl Model for LengthWrapModel {
+        fn complete(&mut self, request: Value) -> Result<Value> {
+            self.calls += 1;
+            let usage = json!({"input_tokens": 100, "output_tokens": 20});
+            if self.calls == 1 {
+                if request["reasoning_effort"] == "medium" {
+                    self.saw_medium_first = true;
+                }
+                return Ok(json!({
+                    "usage": usage,
+                    "choices": [{"finish_reason": "length", "message": {"content": ""}}]
+                }));
+            }
+            if request["reasoning_effort"] == "none"
+                && request["max_tokens"].as_u64().unwrap_or(0) >= 16_384
+            {
+                self.saw_none_recovery = true;
+            }
+            Ok(json!({
+                "usage": usage,
+                "choices": [{"finish_reason": "stop", "message": {"content": json!({"finding": null, "covered": "ok"}).to_string()}}]
+            }))
+        }
+    }
+    let mut ds_plan = repo.plan_for_target(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        "a.ts",
+        Some(symbiote_core::Lens::Break),
+        Some("deepseek/deepseek-v4.1-flash-1214"),
+    )?;
+    ds_plan.hunter_model = Some("deepseek/deepseek-v4.1-flash-1214".into());
+    let ds_snap = repo.snapshot(&ds_plan)?;
+    let mut ds_team = Team {
+        model: LengthWrapModel {
+            calls: 0,
+            saw_medium_first: false,
+            saw_none_recovery: false,
+        },
+        sandbox: script(sample(Runtime::Bun))?.sandbox,
+    };
+    let mut ds_meter = symbiote_engine::Meter::default();
+    let ds_reply = ds_team.execute(
+        &symbiote_core::Step::Hunt,
+        &ds_plan,
+        &ds_snap,
+        &mut ds_meter,
+    )?;
+    ensure!(
+        ds_reply == symbiote_core::Reply::Hunt(None)
+            && ds_team.model.saw_medium_first
+            && ds_team.model.saw_none_recovery,
+        "deepseek length recovery failed: reply={ds_reply:?} med={} none={}",
+        ds_team.model.saw_medium_first,
+        ds_team.model.saw_none_recovery
+    );
+    let make_interrupted = |id: u64, model: &str, reason: &str| {
+        json!({
+            "version": 1,
+            "run": {
+                "id": id,
+                "base": { "head": base.head, "branch": base.branch },
+                "target": "a.ts",
+                "proposal": null
+            },
+            "started_ms": 1_700_000_000_000u64 + id * 1000,
+            "finished_ms": 1_700_000_000_500u64 + id * 1000,
+            "runtime": "bun",
+            "lens": "break",
+            "cached": true,
+            "advice": null,
+            "companions": [],
+            "changed": ["a.ts"],
+            "outcome": "interrupted",
+            "feedback": null,
+            "fingerprint": null,
+            "title": null,
+            "stages": [
+                {
+                    "action": "hunt",
+                    "started_ms": 1_700_000_000_000u64 + id * 1000,
+                    "duration_ms": 100,
+                    "result": "error",
+                    "meter": {
+                        "model": model,
+                        "reason": reason,
+                        "input_tokens": 1000,
+                        "output_tokens": 100,
+                        "estimated_nano_usd": 500_000_000u64,
+                        "checks": [],
+                        "replays": [],
+                        "guards": {}
+                    }
+                }
+            ]
+        })
+    };
+    for id in 4..=10u64 {
+        fs::write(
+            runs_dir.join(format!("{id}.json")),
+            serde_json::to_vec(&make_interrupted(
+                id,
+                "deepseek/deepseek-v4.1-flash-1214",
+                "expected_json",
+            ))?,
+        )?;
+    }
+    fs::write(
+        runs_dir.join("11.json"),
+        serde_json::to_vec(&make_interrupted(11, "glm-5.3", "http_429"))?,
+    )?;
+    let mut st2 = repo.state()?;
+    st2.sequence = 11;
+    symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&st2)?)?;
+    let picked = repo.plan_with_hunters(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        "",
+        0,
+        &["deepseek/deepseek-v4.1-flash-1214", "glm-5.3"],
+        &["amazon/ergo", "glm-5.3"],
+        1_700_000_020_000,
+    )?;
+    ensure!(
+        picked.hunter_model.as_deref() != Some("deepseek/deepseek-v4.1-flash-1214"),
+        "bandit did not penalize repeated expected_json self-failures: {:?}",
+        picked.hunter_model
     );
     Ok(())
 }

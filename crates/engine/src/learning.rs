@@ -415,6 +415,37 @@ impl Repo {
     }
 
     pub(crate) fn history(&self, policy: &Guidance) -> Result<History> {
+        let model_self_failure = |trace: &crate::Trace| -> bool {
+            let reason = trace
+                .stages
+                .last()
+                .and_then(|s| s.meter.reason.as_deref())
+                .or_else(|| {
+                    trace
+                        .stages
+                        .iter()
+                        .find(|s| s.action == symbiote_core::Action::Hunt)
+                        .and_then(|s| s.meter.reason.as_deref())
+                });
+            matches!(
+                reason,
+                Some(
+                    "expected_json"
+                        | "incomplete_inference"
+                        | "invalid_finding"
+                        | "invalid_claim"
+                        | "invalid_title"
+                        | "invalid_probe"
+                        | "invalid_page_offset"
+                        | "invalid_context_slot"
+                        | "repeated_page"
+                        | "repeated_search"
+                        | "missing_model_output"
+                        | "context_full"
+                        | "invalid_edit"
+                )
+            )
+        };
         let mut history = History::default();
         if !policy.learning {
             return Ok(history);
@@ -487,24 +518,27 @@ impl Repo {
                     .stages
                     .iter()
                     .find(|s| s.action == symbiote_core::Action::Hunt);
+                let self_failed =
+                    outcome == symbiote_core::Outcome::Interrupted && model_self_failure(&trace);
                 if let Some(hunt) = hunt_stage
                     && let Some(model) = &hunt.meter.model
-                    && !matches!(
+                    && (!matches!(
                         outcome,
                         symbiote_core::Outcome::Interrupted
                             | symbiote_core::Outcome::BaselineFailed
                             | symbiote_core::Outcome::Stale
-                    )
+                    ) || self_failed)
                 {
                     let came_back = trace.feedback == Some(symbiote_core::Feedback::Regressed)
                         || post_merge_failed
                         || trace.fingerprint.as_ref().is_some_and(|fp| {
                             came_back_keys.contains(&(trace.run.base.branch.clone(), fp.clone()))
                         });
-                    let confirmed = trace.stages.iter().any(|s| {
-                        s.action == symbiote_core::Action::Judge && s.result == "approved"
-                    }) && trace.feedback
-                        != Some(symbiote_core::Feedback::FalsePositive)
+                    let confirmed = !self_failed
+                        && trace.stages.iter().any(|s| {
+                            s.action == symbiote_core::Action::Judge && s.result == "approved"
+                        })
+                        && trace.feedback != Some(symbiote_core::Feedback::FalsePositive)
                         && outcome != symbiote_core::Outcome::Declined
                         && !came_back;
                     let mut usd = 0.0_f64;
