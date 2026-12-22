@@ -415,6 +415,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         episodic_handoff_and_diff_replay().context("episodic handoff and diff fixture")?;
         pipelining_and_recovery_replay().context("pipelining and recovery fixture")?;
         sota_sibling_and_mutant_replay().context("sota sibling and mutant fixture")?;
+        efficiency_pool_and_panel_replay().context("efficiency pool and panel fixture")?;
     }
     if runtime != Runtime::Custom {
         retain_regression_replay(runtime).context("retain regression fixture")?;
@@ -3397,6 +3398,218 @@ fn sota_sibling_and_mutant_replay() -> Result<()> {
     ensure!(
         team.model.saw_sibling_seed,
         "sibling_seed not forwarded to Hunt prompt"
+    );
+    Ok(())
+}
+
+fn efficiency_pool_and_panel_replay() -> Result<()> {
+    let dir = tempdir()?;
+    fs::write(
+        dir.path().join("package.json"),
+        r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+    )?;
+    fs::create_dir_all(dir.path().join("src/server"))?;
+    fs::create_dir_all(dir.path().join("src/client"))?;
+    fs::write(
+        dir.path().join("src/server/a.ts"),
+        "import { b } from './b'\nimport { c } from './c'\nimport { d } from './d'\nexport function run(n: number) { return b(n) + c(n) + d(n) }\n",
+    )?;
+    fs::write(
+        dir.path().join("src/server/b.ts"),
+        "export function b(n: number) { return n + 1 }\n",
+    )?;
+    fs::write(
+        dir.path().join("src/server/c.ts"),
+        "export function c(n: number) { return n + 2 }\n",
+    )?;
+    fs::write(
+        dir.path().join("src/server/d.ts"),
+        "export function d(n: number) { return n + 3 }\n",
+    )?;
+    fs::write(
+        dir.path().join("src/client/one_sym.ts"),
+        "export function view(session: string) { return session }\n",
+    )?;
+    fs::write(
+        dir.path().join("src/client/two_sym.ts"),
+        "export function view(session: string, journal_retry: Set<string>) { return journal_retry.has(session) }\n",
+    )?;
+    let run_git = |args: &[&str]| -> Result<()> {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output()?;
+        ensure!(out.status.success(), "git failed");
+        Ok(())
+    };
+    run_git(&["init", "-q", "-b", "main"])?;
+    run_git(&["config", "user.email", "test@example.com"])?;
+    run_git(&["config", "user.name", "Test"])?;
+    run_git(&["add", "."])?;
+    run_git(&["-c", "commit.gpgSign=false", "commit", "-qm", "init"])?;
+    let repo = Repo::open(dir.path())?;
+    let mut st = repo.state()?;
+    st.sibling_seeds.push(symbiote_engine::SiblingSeed {
+        source_target: "src/server/a.ts".into(),
+        title: "retry race".into(),
+        rule_id: Some("retry_race".into()),
+        summary: Some("preserve retry state".into()),
+        lens: symbiote_core::Lens::Break,
+        symbols: vec!["session".into(), "journal_retry".into()],
+    });
+    fs::create_dir_all(&repo.state_dir)?;
+    symbiote_engine::atomic(&repo.state_dir, "policy.json", br#"{"max_files":6}"#)?;
+    symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&st)?)?;
+    let p_one = repo.plan_for_target(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        "src/client/one_sym.ts",
+        None,
+        None,
+    )?;
+    ensure!(
+        p_one.advice.sibling_seed.is_none(),
+        "single generic symbol leaked sibling_seed across directories"
+    );
+    let p_two = repo.plan_for_target(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        "src/client/two_sym.ts",
+        None,
+        None,
+    )?;
+    ensure!(
+        p_two
+            .advice
+            .sibling_seed
+            .as_ref()
+            .is_some_and(|s| s.source_target == "src/server/a.ts"),
+        "two shared symbols failed to attach cross-directory sibling_seed"
+    );
+    let mut plan = repo.plan_for_target(
+        repo.discover(Some(Runtime::Bun))?,
+        Runtime::Bun,
+        "src/server/a.ts",
+        Some(symbiote_core::Lens::Break),
+        None,
+    )?;
+    plan.lens = symbiote_core::Lens::Break;
+    let snap = repo.snapshot(&plan)?;
+    ensure!(
+        snap.companions.len() >= 3,
+        "expected >= 3 companions for Break repair routing check"
+    );
+    #[derive(Clone)]
+    struct ParallelPanelModel {
+        parallel_used: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        repair_model: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl Model for ParallelPanelModel {
+        fn complete(&mut self, request: Value) -> Result<Value> {
+            let model = request["model"].as_str().unwrap_or("");
+            let stage_txt = request["messages"][2]["content"].as_str().unwrap_or("");
+            let stage_val: Value = serde_json::from_str(stage_txt).unwrap_or(Value::Null);
+            let instr = stage_val["instructions"].as_str().unwrap_or("");
+            let usage = json!({"input_tokens": 100, "output_tokens": 20});
+            if instr.contains("before") && instr.contains("after") {
+                if model == "glm-5.3" {
+                    self.repair_model
+                        .store(1, std::sync::atomic::Ordering::SeqCst);
+                }
+                return Ok(json!({
+                    "usage": usage,
+                    "choices": [{"finish_reason": "stop", "message": {"content": json!({"before": "b(n) + c(n)", "after": "b(n) + c(n)"}).to_string()}}]
+                }));
+            }
+            let reply = if model == "amazon/ergo" {
+                json!({"approve": true, "reason": "supported", "summary": "verified race"})
+            } else if model == "glm-5.3" {
+                json!({"approve": false, "reason": "ambiguous", "summary": "unclear"})
+            } else {
+                ensure!(
+                    stage_val.get("dispute").is_some(),
+                    "tie-breaker missing dispute after parallel split"
+                );
+                json!({"approve": true, "reason": "supported", "summary": "confirmed after dispute"})
+            };
+            Ok(json!({
+                "usage": usage,
+                "choices": [{"finish_reason": "stop", "message": {"content": reply.to_string()}}]
+            }))
+        }
+
+        fn run_parallel<T: Send>(
+            &mut self,
+            first: impl FnOnce(&mut Self) -> Result<T> + Send,
+            second: impl FnOnce(&mut Self) -> Result<T> + Send,
+        ) -> (Result<T>, Option<Result<T>>) {
+            self.parallel_used
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut left = self.clone();
+            let mut right = self.clone();
+            std::thread::scope(|scope| {
+                let h1 = scope.spawn(move || first(&mut left));
+                let h2 = scope.spawn(move || second(&mut right));
+                let r1 = h1
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("stopped")));
+                let r2 = h2
+                    .join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("stopped")));
+                (r1, Some(r2))
+            })
+        }
+    }
+    let par_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let glm_repair = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut team = Team {
+        model: ParallelPanelModel {
+            parallel_used: par_count.clone(),
+            repair_model: glm_repair.clone(),
+        },
+        sandbox: script(sample(Runtime::Bun))?.sandbox,
+    };
+    let proof = symbiote_core::Proof {
+        claim: symbiote_core::Claim {
+            title: "retry race".into(),
+            probe: "import { test, expect } from 'bun:test'\ntest('t', () => expect(1).toBe(2))\n"
+                .into(),
+            existing: None,
+            kind: None,
+            severity: None,
+            claim: None,
+            evidence: None,
+        },
+        failure: "t: Expected: 2 | Received: 1".into(),
+        judge_reasons: vec![],
+    };
+    let mut jmeter = symbiote_engine::Meter::default();
+    let jreply = team.execute(
+        &symbiote_core::Step::Judge(proof.clone()),
+        &plan,
+        &snap,
+        &mut jmeter,
+    )?;
+    ensure!(
+        jreply == symbiote_core::Reply::Judge(true)
+            && par_count.load(std::sync::atomic::Ordering::SeqCst) == 1
+            && jmeter.calls.len() == 3,
+        "parallel judge split+tie-break failed: reply={jreply:?} par={} calls={}",
+        par_count.load(std::sync::atomic::Ordering::SeqCst),
+        jmeter.calls.len()
+    );
+    let mut rmeter = symbiote_engine::Meter::default();
+    let _ = team.execute(
+        &symbiote_core::Step::Repair(proof),
+        &plan,
+        &snap,
+        &mut rmeter,
+    )?;
+    ensure!(
+        glm_repair.load(std::sync::atomic::Ordering::SeqCst) == 1
+            && rmeter.model.as_deref() == Some("glm-5.3"),
+        "Break repair with >=3 companions did not route to glm-5.3 first: {:?}",
+        rmeter.model
     );
     Ok(())
 }

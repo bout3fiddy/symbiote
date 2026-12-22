@@ -205,6 +205,23 @@ impl Pace {
             .min(self.parallel_starts)
     }
 
+    pub fn account_snapshot(&self) -> Account {
+        self.account
+    }
+
+    pub fn live_width(&self, baseline: &mut Account) -> Result<(usize, bool)> {
+        const WORKSPACES: usize = 10;
+        self.change(|account, now| {
+            if account.ramp_progress(*baseline, now)
+                || account.today.concurrency_refusals != baseline.today.concurrency_refusals
+            {
+                *baseline = *account;
+            }
+            let width = account.width().min(WORKSPACES).min(self.parallel_starts);
+            Ok((width, account.resting))
+        })
+    }
+
     pub(crate) fn change<T>(
         &self,
         action: impl FnOnce(&mut Account, u64) -> Result<T>,

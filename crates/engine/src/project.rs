@@ -1206,7 +1206,11 @@ impl Repo {
                     || guidance.related(primary, &seed.source_target)
                     || related.contains_key(seed.source_target.as_str())
                     || primary_text.as_deref().is_some_and(|txt| {
-                        seed.symbols.iter().any(|sym| txt.contains(sym.as_str()))
+                        seed.symbols
+                            .iter()
+                            .filter(|sym| txt.contains(sym.as_str()))
+                            .count()
+                            >= 2
                     }))
         }) {
             advice.sibling_seed = Some(seed.clone());

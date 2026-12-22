@@ -165,6 +165,23 @@ pub fn replay() -> Result<()> {
         capped.flights == 3 && capped.call_wait_ms(0) == 12_000 && close(capped.jar.left_usd, 3.0),
         "ratelimit observation failed"
     );
+    let mut live = Account::new(0);
+    let mut base = live;
+    for _ in 0..5 {
+        live.debit(Some(0.05), 0);
+    }
+    ensure!(
+        live.ramp_progress(base, 0) && live.flights == 6,
+        "first live ramp failed"
+    );
+    base = live;
+    for _ in 0..6 {
+        live.debit(Some(0.05), 1000);
+    }
+    ensure!(
+        live.ramp_progress(base, 1000) && live.flights == 7,
+        "second live ramp failed"
+    );
     Ok(())
 }
 

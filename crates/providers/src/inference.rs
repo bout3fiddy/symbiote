@@ -54,6 +54,23 @@ pub trait Model {
     fn complete_follow_up(&mut self, request: Value) -> Result<Value> {
         self.complete(request)
     }
+    fn run_parallel<T: Send>(
+        &mut self,
+        first: impl FnOnce(&mut Self) -> Result<T> + Send,
+        second: impl FnOnce(&mut Self) -> Result<T> + Send,
+    ) -> (Result<T>, Option<Result<T>>)
+    where
+        Self: Sized,
+    {
+        let r1 = first(self);
+        if r1
+            .as_ref()
+            .is_err_and(|e| e.downcast_ref::<BudgetStop>().is_some())
+        {
+            return (r1, None);
+        }
+        (r1, Some(second(self)))
+    }
 }
 
 const RETRIES_MAX: u64 = 3;
@@ -64,6 +81,7 @@ const STREAM_RETRIES_MAX: u64 = 2;
 const WAIT_SECS_MAX: u64 = 150;
 const REFUSAL_BYTES_MAX: u64 = 4096;
 
+#[derive(Clone)]
 pub struct Boundless<'a> {
     pace: &'a Pace,
     agent: ureq::Agent,
@@ -522,6 +540,26 @@ impl Model for Boundless<'_> {
 
     fn complete_follow_up(&mut self, request: Value) -> Result<Value> {
         self.send(request, true)
+    }
+
+    fn run_parallel<T: Send>(
+        &mut self,
+        first: impl FnOnce(&mut Self) -> Result<T> + Send,
+        second: impl FnOnce(&mut Self) -> Result<T> + Send,
+    ) -> (Result<T>, Option<Result<T>>) {
+        let mut left = self.clone();
+        let mut right = self.clone();
+        std::thread::scope(|scope| {
+            let h1 = scope.spawn(move || first(&mut left));
+            let h2 = scope.spawn(move || second(&mut right));
+            let r1 = h1
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("panel worker stopped")));
+            let r2 = h2
+                .join()
+                .unwrap_or_else(|_| Err(anyhow::anyhow!("panel worker stopped")));
+            (r1, Some(r2))
+        })
     }
 }
 
@@ -1037,6 +1075,78 @@ fn exchange(
     bail!("incomplete inference")
 }
 
+#[allow(clippy::too_many_arguments)]
+fn record_vote(
+    is_review: bool,
+    voter: &str,
+    outcome: Result<Value>,
+    local: Meter,
+    meter: &mut Meter,
+    votes: &mut [usize; 2],
+    recorded: &mut Vec<(bool, Option<String>, Option<String>)>,
+    participated: &mut usize,
+) -> Result<()> {
+    meter.calls.extend(local.calls);
+    let vote = match outcome {
+        Ok(v) => v,
+        Err(err) if err.downcast_ref::<BudgetStop>().is_none() => {
+            if let Some(call) = meter.calls.last_mut()
+                && call.reason.is_none()
+            {
+                call.reason = Some("voter_skipped".into());
+            }
+            return Ok(());
+        }
+        Err(err) => return Err(err),
+    };
+    let Ok(v) = serde_json::from_value::<Vote>(vote) else {
+        if let Some(call) = meter.calls.last_mut() {
+            call.reason = Some("invalid_vote".into());
+        }
+        return Ok(());
+    };
+    if let Some(reason) = &v.reason {
+        let valid = if v.approve {
+            reason == "supported"
+        } else {
+            matches!(
+                reason.as_str(),
+                "ambiguous"
+                    | "wrong_behavior"
+                    | "overfit"
+                    | "regression"
+                    | "incomplete"
+                    | "duplicate"
+            )
+        };
+        if !valid {
+            if let Some(call) = meter.calls.last_mut() {
+                call.reason = Some("invalid_vote".into());
+            }
+            return Ok(());
+        }
+    }
+    if meter.model.is_none() {
+        meter.model = Some(voter.into());
+    }
+    *participated += 1;
+    if is_review && v.approve && meter.rule_id.is_none() {
+        meter.rule_id = v.rule_id.filter(|s| {
+            (3..=49).contains(&s.len())
+                && s.as_bytes()[0].is_ascii_lowercase()
+                && s.bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+        });
+    }
+    if let Some(call) = meter.calls.last_mut() {
+        call.reason = Some(if v.approve { "approved" } else { "rejected" }.into());
+    }
+    let summary = clean_summary(v.summary);
+    recorded.push((v.approve, v.reason, summary));
+    votes[usize::from(v.approve)] += 1;
+    Ok(())
+}
+
 pub fn ask_with_triage(
     model: &mut impl Model,
     triage: &mut impl Triage,
@@ -1094,8 +1204,7 @@ pub fn ask_with_triage(
                     .is_some_and(|(c, s)| route_repair(c, s) == RepairTier::Heavy);
             let kimi_first = escalated
                 || plan.lens == symbiote_core::Lens::Guards
-                || snapshot.companions.len() >= 3
-                || !plan.advice.prior_rules.is_empty();
+                || plan.advice.prior_rules.len() >= 2;
             let writer = if kimi_first {
                 if is_retry { FIXER } else { SECOND }
             } else if is_retry {
@@ -1257,8 +1366,66 @@ pub fn ask_with_triage(
         let mut votes = [0usize; 2];
         let mut recorded: Vec<(bool, Option<String>, Option<String>)> = Vec::with_capacity(3);
         let mut participated = 0usize;
-        for &voter in &voters {
-            if participated >= 3 {
+        let is_review = matches!(step, Step::Review(_));
+        let v0 = voters[0];
+        let v1 = voters[1];
+        let mut p0 = stage.clone();
+        if let Some(obj) = p0.as_object_mut() {
+            obj.insert("model_discipline".into(), json!(discipline(v0)));
+        }
+        let mut p1 = stage.clone();
+        if let Some(obj) = p1.as_object_mut() {
+            obj.insert("model_discipline".into(), json!(discipline(v1)));
+        }
+        let prefix_ref = prefix.as_str();
+        let (r0, r1) = model.run_parallel(
+            |m| {
+                let mut local = Meter::default();
+                match exchange(
+                    m, v0, prefix_ref, &p0, false, true, max_turns, max_tokens, plan, snapshot,
+                    &mut local,
+                ) {
+                    Err(err) if err.downcast_ref::<BudgetStop>().is_some() => Err(err),
+                    other => Ok((other, local)),
+                }
+            },
+            |m| {
+                let mut local = Meter::default();
+                match exchange(
+                    m, v1, prefix_ref, &p1, false, true, max_turns, max_tokens, plan, snapshot,
+                    &mut local,
+                ) {
+                    Err(err) if err.downcast_ref::<BudgetStop>().is_some() => Err(err),
+                    other => Ok((other, local)),
+                }
+            },
+        );
+        let (o0, m0) = r0?;
+        record_vote(
+            is_review,
+            v0,
+            o0,
+            m0,
+            meter,
+            &mut votes,
+            &mut recorded,
+            &mut participated,
+        )?;
+        if let Some(r1) = r1 {
+            let (o1, m1) = r1?;
+            record_vote(
+                is_review,
+                v1,
+                o1,
+                m1,
+                meter,
+                &mut votes,
+                &mut recorded,
+                &mut participated,
+            )?;
+        }
+        for &voter in &voters[2..] {
+            if participated >= 3 || votes[0] == 2 || votes[1] == 2 {
                 break;
             }
             let mut payload = stage.clone();
@@ -1298,69 +1465,21 @@ pub fn ask_with_triage(
                     }),
                 );
             }
-            let vote = match exchange(
+            let mut local = Meter::default();
+            let outcome = exchange(
                 model, voter, &prefix, &payload, false, true, max_turns, max_tokens, plan,
-                snapshot, meter,
-            ) {
-                Ok(v) => v,
-                Err(err) if err.downcast_ref::<BudgetStop>().is_none() => {
-                    if let Some(call) = meter.calls.last_mut()
-                        && call.reason.is_none()
-                    {
-                        call.reason = Some("voter_skipped".into());
-                    }
-                    continue;
-                }
-                Err(err) => return Err(err),
-            };
-            let Ok(v) = serde_json::from_value::<Vote>(vote) else {
-                if let Some(call) = meter.calls.last_mut() {
-                    call.reason = Some("invalid_vote".into());
-                }
-                continue;
-            };
-            if let Some(reason) = &v.reason {
-                let valid = if v.approve {
-                    reason == "supported"
-                } else {
-                    matches!(
-                        reason.as_str(),
-                        "ambiguous"
-                            | "wrong_behavior"
-                            | "overfit"
-                            | "regression"
-                            | "incomplete"
-                            | "duplicate"
-                    )
-                };
-                if !valid {
-                    if let Some(call) = meter.calls.last_mut() {
-                        call.reason = Some("invalid_vote".into());
-                    }
-                    continue;
-                }
-            }
-            if meter.model.is_none() {
-                meter.model = Some(voter.into());
-            }
-            participated += 1;
-            if matches!(step, Step::Review(_)) && v.approve && meter.rule_id.is_none() {
-                meter.rule_id = v.rule_id.filter(|s| {
-                    (3..=49).contains(&s.len())
-                        && s.as_bytes()[0].is_ascii_lowercase()
-                        && s.bytes()
-                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-                });
-            }
-            if let Some(call) = meter.calls.last_mut() {
-                call.reason = Some(if v.approve { "approved" } else { "rejected" }.into());
-            }
-            let summary = clean_summary(v.summary);
-            recorded.push((v.approve, v.reason, summary));
-            votes[usize::from(v.approve)] += 1;
-            if votes[usize::from(v.approve)] == 2 {
-                break;
-            }
+                snapshot, &mut local,
+            );
+            record_vote(
+                is_review,
+                voter,
+                outcome,
+                local,
+                meter,
+                &mut votes,
+                &mut recorded,
+                &mut participated,
+            )?;
         }
         let approved = votes[1] > votes[0];
         meter.reason = recorded

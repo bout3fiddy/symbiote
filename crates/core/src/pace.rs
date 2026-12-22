@@ -263,6 +263,10 @@ impl Account {
     }
 
     pub fn ramp(&mut self, before: Self, now: u64) {
+        let _ = self.ramp_progress(before, now);
+    }
+
+    pub fn ramp_progress(&mut self, before: Self, now: u64) -> bool {
         if now >= self.cooldown_ms
             && self.today.concurrency_refusals == before.today.concurrency_refusals
             && self
@@ -270,9 +274,12 @@ impl Account {
                 .metered_calls
                 .saturating_sub(before.today.metered_calls)
                 >= self.flights
+            && self.flights < FLIGHTS_MAX
         {
-            self.flights = (self.flights + 1).min(FLIGHTS_MAX);
+            self.flights += 1;
+            return true;
         }
+        false
     }
 
     pub fn observe_limits(&mut self, hints: RateHints, now: u64) {

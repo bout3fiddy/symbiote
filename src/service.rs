@@ -13,7 +13,10 @@ use symbiote_providers::{Boat, Boundless, Team, budget, github::Access};
 const RETRY_MAX_SECS: u64 = 600;
 const DELIVERY_WAIT_SECS: u64 = 60;
 const REMOTE_WAKE_SECS: u64 = 300;
-const READY_QUEUE_MAX: usize = 4;
+const READY_QUEUE_MAX: usize = 12;
+const STAGGER_MS: u64 = 500;
+const STAGGER_MAX_MS: u64 = 3000;
+const CONSECUTIVE_INTERRUPTS_MAX: usize = 3;
 
 fn stopped() -> bool {
     STOP.load(Ordering::Relaxed)
@@ -130,9 +133,9 @@ impl Login {
     }
 }
 
-struct RebaseTeam;
+struct RebaseTeam<'a>(Option<&'a budget::Pace>);
 
-impl symbiote_engine::Workers for RebaseTeam {
+impl symbiote_engine::Workers for RebaseTeam<'_> {
     fn execute(
         &mut self,
         step: &symbiote_core::Step,
@@ -148,6 +151,13 @@ impl symbiote_engine::Workers for RebaseTeam {
         ) {
             return symbiote_providers::check_sandbox(&mut Boat, step, plan, snapshot, meter);
         }
+        if let Some(pace) = self.0 {
+            let mut team = Team {
+                model: Boundless::for_follow_up(pace, stopped)?,
+                sandbox: Boat,
+            };
+            return team.execute(step, plan, snapshot, meter);
+        }
         let pace = budget::Pace::acquire()?;
         let mut team = Team {
             model: Boundless::for_follow_up(&pace, stopped)?,
@@ -157,6 +167,71 @@ impl symbiote_engine::Workers for RebaseTeam {
         pace.finish()?;
         Ok(reply)
     }
+}
+
+fn poll_delivery(
+    repo: &Repo,
+    args: &Attach,
+    json: bool,
+    access: &mut Login,
+    last_delivery_check: &mut Option<(u64, Instant)>,
+    shared_pace: Option<&budget::Pace>,
+) -> Result<(bool, bool)> {
+    let state = repo.state()?;
+    let Some(delivery) = &state.delivery else {
+        *last_delivery_check = None;
+        return Ok((false, false));
+    };
+    let due = args.once
+        || last_delivery_check.is_none_or(|(id, at)| {
+            id != delivery.id || at.elapsed() >= Duration::from_secs(DELIVERY_WAIT_SECS)
+        });
+    let mut had_error = false;
+    if due {
+        let client = access.open(repo, args.once);
+        let attempt = client.and_then(|client| {
+            if let Some(client) = client {
+                if shared_pace.is_none() {
+                    mark(repo, "delivery", 0, json)?;
+                }
+                let mut rebaser = RebaseTeam(shared_pace);
+                repo.accept_with(delivery.id, || Ok(client), Some(&mut rebaser))
+            } else {
+                Ok(json!({"event": if access.paused {"github_attention"} else {"github_login_pending"},"id":delivery.id}))
+            }
+        });
+        let notice = match &attempt {
+            Ok(v) => v["event"].as_str().unwrap_or("delivery"),
+            Err(_) if access.paused => "github_attention",
+            Err(_) => "review_attention",
+        };
+        atomic(
+            &repo.state_dir,
+            "review-state.json",
+            &serde_json::to_vec(&json!({"event":notice,"id":delivery.id,"since_ms":now_ms()?}))?,
+        )?;
+        match attempt {
+            Ok(answer) => {
+                *last_delivery_check = Some((delivery.id, Instant::now()));
+                report(answer, json);
+            }
+            Err(error) => {
+                had_error = true;
+                access.invalidate();
+                let reason = if format!("{error:#}").contains("GitHub") {
+                    "github_attention"
+                } else {
+                    "review_attention"
+                };
+                mark(repo, reason, 0, json)?;
+                if args.once {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    let after = repo.state()?;
+    Ok((after.delivery.is_some(), had_error))
 }
 
 fn sync_remote_head(repo: &Repo, args: &Attach, access: &mut Login, etag: &mut Option<String>) {
@@ -188,78 +263,26 @@ fn batch(
     if state.suspended.is_some() {
         return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
     }
-    let mut delivery_active = state.delivery.is_some();
-    if let Some(delivery) = &state.delivery {
-        let due = args.once
-            || last_delivery_check.is_none_or(|(id, at)| {
-                id != delivery.id || at.elapsed() >= Duration::from_secs(DELIVERY_WAIT_SECS)
-            });
-        if due {
-            let client = access.open(repo, args.once);
-            let mut had_error = false;
-            let attempt = client.and_then(|client| {
-                if let Some(client) = client {
-                    mark(repo, "delivery", 0, json)?;
-                    let mut rebaser = RebaseTeam;
-                    repo.accept_with(delivery.id, || Ok(client), Some(&mut rebaser))
-                } else {
-                    Ok(json!({"event": if access.paused {"github_attention"} else {"github_login_pending"},"id":delivery.id}))
-                }
-            });
-            let notice = match &attempt {
-                Ok(v) => v["event"].as_str().unwrap_or("delivery"),
-                Err(_) if access.paused => "github_attention",
-                Err(_) => "review_attention",
-            };
-            atomic(
-                &repo.state_dir,
-                "review-state.json",
-                &serde_json::to_vec(
-                    &json!({"event":notice,"id":delivery.id,"since_ms":now_ms()?}),
-                )?,
-            )?;
-            match attempt {
-                Ok(answer) => {
-                    *last_delivery_check = Some((delivery.id, Instant::now()));
-                    report(answer, json);
-                }
-                Err(error) => {
-                    had_error = true;
-                    access.invalidate();
-                    let reason = if format!("{error:#}").contains("GitHub") {
-                        "github_attention"
-                    } else {
-                        "review_attention"
-                    };
-                    mark(repo, reason, 0, json)?;
-                    if args.once {
-                        return Err(error);
-                    }
-                }
-            }
-            if args.once || stopped() {
-                return Ok(("delivery", 0));
-            }
-            if had_error {
-                return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
-            }
-        }
-        let after = repo.state()?;
-        if after.suspended.is_some() {
-            return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
-        }
-        delivery_active = after.delivery.is_some();
-        if delivery_active && after.queue.len() >= READY_QUEUE_MAX {
-            return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
-        }
-    } else {
-        *last_delivery_check = None;
+    let (mut delivery_active, had_error) =
+        poll_delivery(repo, args, json, access, last_delivery_check, None)?;
+    if state.delivery.is_some() && (args.once || stopped()) {
+        return Ok(("delivery", 0));
+    }
+    if had_error {
+        return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
+    }
+    let after = repo.state()?;
+    if after.suspended.is_some() {
+        return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
+    }
+    if delivery_active && after.queue.len() >= READY_QUEUE_MAX {
+        return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
     }
     if !delivery_active && !access.paused && access.waiting.is_none() {
         sync_remote_head(repo, args, access, etag);
     }
-    let cap_wait = |secs: u64| {
-        if delivery_active {
+    let cap_wait = |secs: u64, active_delivery: bool| {
+        if active_delivery {
             secs.min(DELIVERY_WAIT_SECS)
         } else {
             secs
@@ -268,7 +291,10 @@ fn batch(
     let current_head = repo.base().ok().map(|b| b.head);
     if let Some(bad) = failed_baseline_head.as_deref() {
         if current_head.as_deref() == Some(bad) {
-            return Ok(("baseline_failed", cap_wait(REMOTE_WAKE_SECS)));
+            return Ok((
+                "baseline_failed",
+                cap_wait(REMOTE_WAKE_SECS, delivery_active),
+            ));
         }
         *failed_baseline_head = None;
     }
@@ -276,7 +302,10 @@ fn batch(
     if state.budget.day == day()? && state.budget.rounds >= args.rounds_per_day {
         return Ok((
             "daily_limit",
-            cap_wait(DAY_SECS - SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() % DAY_SECS),
+            cap_wait(
+                DAY_SECS - SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() % DAY_SECS,
+                delivery_active,
+            ),
         ));
     }
     let pace = budget::Pace::acquire()?;
@@ -291,59 +320,170 @@ fn batch(
         }
     }
     if pace.wait_ms > 0 {
-        let wait = cap_wait(pace.wait_ms.div_ceil(1000));
+        let wait = cap_wait(pace.wait_ms.div_ceil(1000), delivery_active);
         return Ok(("provider_budget", wait));
     }
-    let ready = repo.work_base()?;
-    let width = if args.once { 1 } else { pace.width() };
-    ensure!(width > 0, "empty allowance");
+    let mut ready = repo.work_base()?;
+    let initial_width = if args.once { 1 } else { pace.width() };
+    ensure!(initial_width > 0, "empty allowance");
     mark(repo, "working", 0, json)?;
-    let records = std::thread::scope(|scope| {
-        let mut jobs = vec![];
-        for idx in 0..width {
-            let github = Some(ready.clone());
-            let pace = &pace;
-            jobs.push(scope.spawn(move || {
-                for _ in 0..(idx as u64 * 2) {
-                    if stopped() {
-                        return Ok(None);
-                    }
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                let mut team = Team {
-                    model: Boundless::from_env(pace, stopped)?,
-                    sandbox: Boat,
-                };
-                let mut emit = |event| describe(event, json);
-                Controller {
-                    repo,
-                    options: Options {
-                        github,
-                        day: day()?,
-                        rounds_per_day: args.rounds_per_day,
-                        auto_land: false,
-                        runtime: args.runtime,
-                        agent: None,
-                        stop: stopped,
-                    },
-                    emit: &mut emit,
-                }
-                .round(&mut team)
-            }));
+    let mut ramp_baseline = pace.account_snapshot();
+    let mut last_head_sync = Instant::now();
+    let mut results = Vec::new();
+    let mut first_error: Option<anyhow::Error> = None;
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::channel::<Result<Option<symbiote_engine::Record>>>();
+        let mut active = 0usize;
+        let mut draining = false;
+        let mut consecutive_interrupts = 0usize;
+        let spawn_worker =
+            |stagger_ms: u64,
+             github: symbiote_engine::acceptance::Preflight,
+             tx: std::sync::mpsc::Sender<Result<Option<symbiote_engine::Record>>>| {
+                let pace = &pace;
+                scope.spawn(move || {
+                    let res = (|| -> Result<Option<symbiote_engine::Record>> {
+                        let mut left = stagger_ms;
+                        while left > 0 {
+                            if stopped() {
+                                return Ok(None);
+                            }
+                            let step = left.min(250);
+                            std::thread::sleep(Duration::from_millis(step));
+                            left -= step;
+                        }
+                        let mut team = Team {
+                            model: Boundless::from_env(pace, stopped)?,
+                            sandbox: Boat,
+                        };
+                        let mut emit = |event| describe(event, json);
+                        Controller {
+                            repo,
+                            options: Options {
+                                github: Some(github),
+                                day: day()?,
+                                rounds_per_day: args.rounds_per_day,
+                                auto_land: false,
+                                runtime: args.runtime,
+                                agent: None,
+                                stop: stopped,
+                            },
+                            emit: &mut emit,
+                        }
+                        .round(&mut team)
+                    })();
+                    let _ = tx.send(res);
+                });
+            };
+        for idx in 0..initial_width {
+            let stagger = ((idx as u64) * STAGGER_MS).min(STAGGER_MAX_MS);
+            spawn_worker(stagger, ready.clone(), tx.clone());
+            active += 1;
         }
-        jobs.into_iter()
-            .map(|j| j.join().map_err(|_| anyhow::anyhow!("worker stopped"))?)
-            .collect::<Result<Vec<_>>>()
+        if args.once {
+            draining = true;
+        }
+        while active > 0 {
+            match rx.recv_timeout(Duration::from_secs(1)) {
+                Ok(Ok(Some(record))) => {
+                    active -= 1;
+                    let outcome = record.outcome;
+                    results.push(outcome);
+                    if outcome == Outcome::Interrupted {
+                        consecutive_interrupts += 1;
+                        if consecutive_interrupts >= CONSECUTIVE_INTERRUPTS_MAX {
+                            draining = true;
+                        }
+                    } else {
+                        consecutive_interrupts = 0;
+                    }
+                    if outcome == Outcome::BaselineFailed {
+                        draining = true;
+                    }
+                    if outcome == Outcome::Ready {
+                        *last_delivery_check = None;
+                    }
+                }
+                Ok(Ok(None)) => {
+                    active -= 1;
+                    draining = true;
+                }
+                Ok(Err(err)) => {
+                    active -= 1;
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                    draining = true;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if stopped() {
+                draining = true;
+                continue;
+            }
+            if let Ok((active_deliv, deliv_err)) =
+                poll_delivery(repo, args, json, access, last_delivery_check, Some(&pace))
+            {
+                delivery_active = active_deliv;
+                if deliv_err {
+                    draining = true;
+                }
+            }
+            if !delivery_active
+                && !access.paused
+                && access.waiting.is_none()
+                && last_head_sync.elapsed() >= Duration::from_secs(REMOTE_WAKE_SECS)
+            {
+                sync_remote_head(repo, args, access, etag);
+                if let Ok(base) = repo.work_base() {
+                    ready = base;
+                }
+                last_head_sync = Instant::now();
+            }
+            if draining {
+                continue;
+            }
+            let Ok(st) = repo.state() else {
+                draining = true;
+                continue;
+            };
+            let today = day().unwrap_or(st.budget.day);
+            if st.suspended.is_some()
+                || (st.budget.day == today
+                    && st.budget.rounds.saturating_add(active as u32) >= args.rounds_per_day)
+                || (delivery_active && st.queue.len() >= READY_QUEUE_MAX)
+            {
+                draining = true;
+                continue;
+            }
+            match pace.live_width(&mut ramp_baseline) {
+                Ok((target_width, resting)) => {
+                    if resting || target_width == 0 {
+                        draining = true;
+                    } else {
+                        while active < target_width && !stopped() {
+                            spawn_worker(0, ready.clone(), tx.clone());
+                            active += 1;
+                        }
+                    }
+                }
+                Err(_) => draining = true,
+            }
+        }
     });
     pace.finish()?;
-    let results = records?
-        .into_iter()
-        .flatten()
-        .map(|r| r.outcome)
-        .collect::<Vec<_>>();
+    if let Some(err) = first_error
+        && results.is_empty()
+    {
+        return Err(err);
+    }
     if results.contains(&Outcome::BaselineFailed) {
         *failed_baseline_head = current_head;
-        return Ok(("baseline_failed", cap_wait(REMOTE_WAKE_SECS)));
+        return Ok((
+            "baseline_failed",
+            cap_wait(REMOTE_WAKE_SECS, delivery_active),
+        ));
     }
     if results.contains(&Outcome::Ready) {
         *last_delivery_check = None;
@@ -352,7 +492,7 @@ fn batch(
     if results.is_empty() || results.iter().all(|o| *o == Outcome::Interrupted) {
         return Ok(("interrupted", 1));
     }
-    Ok(("complete", cap_wait(args.interval)))
+    Ok(("complete", cap_wait(args.interval, delivery_active)))
 }
 
 pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
