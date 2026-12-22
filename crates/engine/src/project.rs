@@ -1158,6 +1158,7 @@ impl Repo {
                         usd: 0.0,
                         ended_ms: None,
                         in_flight: true,
+                        epoch: symbiote_core::HARNESS_EPOCH,
                     });
                 }
             }
@@ -1211,12 +1212,13 @@ impl Repo {
                     })
                     .collect();
             }
-            if let Some(choice) = symbiote_core::pick_ucb(
+            if let Some(choice) = symbiote_core::pick_ucb_epoch(
                 &bandit_targets,
                 &bandit_runs,
                 hunters_break,
                 hunters_guards,
                 now_ms,
+                symbiote_core::HARNESS_EPOCH,
             ) && let Some(pos) = targets.iter().position(|f| f.path == choice.target)
             {
                 let model = (!choice.model.is_empty()).then_some(choice.model);

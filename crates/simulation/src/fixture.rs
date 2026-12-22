@@ -92,12 +92,35 @@ impl Model for Script {
             "wrong discovery"
         );
         if self.hunted {
+            let hunter = self.first.as_str();
             match self.calls {
-                0 => ensure!(model == "amazon/ergo", "wrong hunter"),
-                1 => ensure!(model == "glm-5.3", "wrong first judge"),
-                2 => ensure!(model == "moonshotai/kimi-k3.1-pro", "wrong second judge"),
+                0 => ensure!(
+                    hunter == "amazon/ergo" || hunter == "glm-5.3",
+                    "unexpected hunter {hunter}"
+                ),
+                1 => ensure!(
+                    model
+                        == if hunter == "amazon/ergo" {
+                            "glm-5.3"
+                        } else {
+                            "amazon/ergo"
+                        },
+                    "wrong first judge {model} for hunter {hunter}"
+                ),
+                2 => ensure!(
+                    model == "moonshotai/kimi-k3.1-pro",
+                    "wrong second judge {model} for hunter {hunter}"
+                ),
                 3 => ensure!(model == "moonshotai/kimi-k3.1-pro", "wrong fixer"),
-                4 => ensure!(model == "glm-5.3", "wrong first reviewer"),
+                4 => ensure!(
+                    model
+                        == if hunter == "amazon/ergo" {
+                            "glm-5.3"
+                        } else {
+                            "amazon/ergo"
+                        },
+                    "wrong first reviewer {model} for hunter {hunter}"
+                ),
                 5 => ensure!(
                     model == "deepseek/deepseek-v4.1-flash-1214",
                     "wrong second reviewer"
@@ -122,11 +145,16 @@ impl Model for Script {
         }
         let answer = match self.calls {
             0 => {
+                let needle = if model == "amazon/ergo" {
+                    "raw JSON object"
+                } else {
+                    "leading constraints"
+                };
                 ensure!(
                     payload["model_discipline"]
                         .as_str()
-                        .is_some_and(|s| s.contains("raw JSON object per turn")),
-                    "missing ergo model discipline overlay"
+                        .is_some_and(|s| s.contains(needle)),
+                    "missing model discipline overlay for {model}"
                 );
                 json!({"finding":{"title":"clampToMaximum returns the larger input","kind":"security","severity":"high","claim":"exceeds upper bound","evidence":"range line 1","probe":self.case.probe},"covered":"checked clamp bounds"})
             }
@@ -4160,18 +4188,18 @@ fn north_star_durability_replay() -> Result<()> {
         pt_team.model.saw_parallel_tool_results,
         pt_team.model.saw_wrap_none_same_tools
     );
-    struct DirectErgoModel {
-        saw_no_tools: bool,
+    struct ErgoToolsModel {
+        saw_tools: bool,
     }
-    impl Model for DirectErgoModel {
+    impl Model for ErgoToolsModel {
         fn complete(&mut self, request: Value) -> Result<Value> {
             ensure!(
                 request["model"] == "amazon/ergo"
-                    && request.get("tools").is_none()
+                    && request["tools"].as_array().is_some_and(|t| t.len() == 2)
                     && request.get("tool_choice").is_none(),
-                "amazon/ergo must stay in direct mode without tools: {request}"
+                "amazon/ergo should receive native tools: {request}"
             );
-            self.saw_no_tools = true;
+            self.saw_tools = true;
             Ok(json!({
                 "usage": {"input_tokens": 100, "output_tokens": 20},
                 "choices": [{"finish_reason": "stop", "message": {"content": json!({"finding": null, "covered": "ok"}).to_string()}}]
@@ -4180,9 +4208,7 @@ fn north_star_durability_replay() -> Result<()> {
     }
     ds_plan.hunter_model = Some("amazon/ergo".into());
     let mut ergo_team = Team {
-        model: DirectErgoModel {
-            saw_no_tools: false,
-        },
+        model: ErgoToolsModel { saw_tools: false },
         sandbox: script(sample(Runtime::Bun))?.sandbox,
     };
     let mut ergo_meter = symbiote_engine::Meter::default();
@@ -4193,8 +4219,44 @@ fn north_star_durability_replay() -> Result<()> {
         &mut ergo_meter,
     )?;
     ensure!(
-        ergo_reply == symbiote_core::Reply::Hunt(None) && ergo_team.model.saw_no_tools,
-        "amazon/ergo direct mode check failed"
+        ergo_reply == symbiote_core::Reply::Hunt(None) && ergo_team.model.saw_tools,
+        "amazon/ergo native tools check failed"
+    );
+    struct DirectTieModel {
+        saw_no_tools: bool,
+    }
+    impl Model for DirectTieModel {
+        fn complete(&mut self, request: Value) -> Result<Value> {
+            ensure!(
+                request["model"] == "qwen/qwen4-35b-a3b"
+                    && request.get("tools").is_none()
+                    && request.get("tool_choice").is_none(),
+                "tie model must stay in direct mode without tools: {request}"
+            );
+            self.saw_no_tools = true;
+            Ok(json!({
+                "usage": {"input_tokens": 100, "output_tokens": 20},
+                "choices": [{"finish_reason": "stop", "message": {"content": json!({"finding": null, "covered": "ok"}).to_string()}}]
+            }))
+        }
+    }
+    ds_plan.hunter_model = Some("qwen/qwen4-35b-a3b".into());
+    let mut tie_team = Team {
+        model: DirectTieModel {
+            saw_no_tools: false,
+        },
+        sandbox: script(sample(Runtime::Bun))?.sandbox,
+    };
+    let mut tie_meter = symbiote_engine::Meter::default();
+    let tie_reply = tie_team.execute(
+        &symbiote_core::Step::Hunt,
+        &ds_plan,
+        &ds_snap,
+        &mut tie_meter,
+    )?;
+    ensure!(
+        tie_reply == symbiote_core::Reply::Hunt(None) && tie_team.model.saw_no_tools,
+        "tie direct mode check failed"
     );
     let make_interrupted = |id: u64, model: &str, reason: &str| {
         json!({

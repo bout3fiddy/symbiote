@@ -82,7 +82,7 @@ pub fn wrap_effort(model: &str) -> &'static str {
 }
 
 pub fn supports_tools(model: &str) -> bool {
-    matches!(model, HUNTER | FIXER | SECOND | INKLING)
+    matches!(model, HUNTER | FIXER | SECOND | ERGO | INKLING)
 }
 
 pub fn discipline(model: &str) -> &'static str {
@@ -91,7 +91,7 @@ pub fn discipline(model: &str) -> &'static str {
             "Work zero-shot without scripted chain-of-thought prose. Batch independent read_page and search_code tool calls in parallel; do not re-read unchanged spans and drop a lead after 2 checks without narrowing evidence."
         }
         Some("ergo") => {
-            "Emit exactly one raw JSON object per turn (a single read, search, or final answer) with zero prose, Markdown, or shell commands. Keep rationale terse and citation-dense; spend turns verifying callers and guards."
+            "Batch read_page and search_code tool calls to verify callers and guards directly. Keep rationale terse and citation-dense; when finished, emit one raw JSON object with zero prose, Markdown, or shell commands."
         }
         Some("glm") => {
             "Follow leading constraints strictly. Batch read_page and search_code tool calls to verify every symbol and caller directly before answering, and strip unrelated changes or debug residue from any patch."

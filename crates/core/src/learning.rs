@@ -3,6 +3,11 @@ use serde::{Deserialize, Serialize};
 
 pub const UCB_HALF_LIFE_MS: f64 = 7.0 * 86_400_000.0;
 pub const UCB_VIRTUAL_LOSS_USD: f64 = 0.25;
+pub const UCB_PROBE_WINDOW_MS: u64 = 86_400_000;
+pub const UCB_PROBE_INTERVAL: usize = 24;
+pub const UCB_PROBATION_RUNS: usize = 3;
+pub const HARNESS_EPOCH: u32 = 2;
+const UCB_STALE_EPOCH_DISCOUNT: f64 = 0.25;
 const UCB_DEFAULT_USD: f64 = 0.25;
 const UCB_MIN_USD: f64 = 0.05;
 const UCB_PRIOR_BUGS: f64 = 0.5;
@@ -36,6 +41,7 @@ pub struct BanditRun {
     pub usd: f64,
     pub ended_ms: Option<u64>,
     pub in_flight: bool,
+    pub epoch: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,25 +51,33 @@ pub struct BanditChoice {
     pub model: String,
 }
 
-fn decay(run: &BanditRun, now_ms: u64) -> f64 {
-    if run.in_flight {
-        return 1.0;
-    }
-    let Some(ended) = run.ended_ms else {
-        return 1.0;
+fn decay(run: &BanditRun, now_ms: u64, active_epoch: u32) -> f64 {
+    let time_w = if run.in_flight {
+        1.0
+    } else if let Some(ended) = run.ended_ms
+        && now_ms > ended
+    {
+        0.5_f64.powf((now_ms - ended) as f64 / UCB_HALF_LIFE_MS)
+    } else {
+        1.0
     };
-    if now_ms <= ended {
-        return 1.0;
+    if run.epoch < active_epoch {
+        time_w * UCB_STALE_EPOCH_DISCOUNT
+    } else {
+        time_w
     }
-    0.5_f64.powf((now_ms - ended) as f64 / UCB_HALF_LIFE_MS)
 }
 
-fn cell_stats<'a>(runs: impl Iterator<Item = &'a BanditRun>, now_ms: u64) -> (f64, f64) {
+fn cell_stats<'a>(
+    runs: impl Iterator<Item = &'a BanditRun>,
+    now_ms: u64,
+    active_epoch: u32,
+) -> (f64, f64) {
     let mut n = 0.0;
     let mut bugs = 0.0;
     let mut usd = 0.0;
     for run in runs {
-        let w = decay(run, now_ms);
+        let w = decay(run, now_ms, active_epoch);
         n += w;
         if run.in_flight {
             usd += UCB_VIRTUAL_LOSS_USD;
@@ -82,6 +96,69 @@ fn cell_stats<'a>(runs: impl Iterator<Item = &'a BanditRun>, now_ms: u64) -> (f6
     (n, (bugs + UCB_PRIOR_BUGS) / (usd + UCB_PRIOR_USD))
 }
 
+fn probation_candidate<'a>(
+    lens: Lens,
+    runs: &[BanditRun],
+    pool: &[&'a str],
+    now_ms: u64,
+    active_epoch: u32,
+) -> Option<&'a str> {
+    let completed: Vec<&BanditRun> = runs
+        .iter()
+        .filter(|r| r.lens == lens && !r.in_flight)
+        .collect();
+    if completed.len() < UCB_PROBE_INTERVAL {
+        return None;
+    }
+    let mut chosen: Option<(&'a str, u64, usize)> = None;
+    for &model in pool {
+        if runs
+            .iter()
+            .any(|r| r.lens == lens && r.model == model && r.in_flight)
+        {
+            continue;
+        }
+        let mut cur_epoch_runs = 0usize;
+        let mut stale_epoch_runs = 0usize;
+        let mut last_ended = 0u64;
+        for r in &completed {
+            if r.model != model {
+                continue;
+            }
+            if r.epoch >= active_epoch {
+                cur_epoch_runs += 1;
+            } else {
+                stale_epoch_runs += 1;
+            }
+            if let Some(ended) = r.ended_ms {
+                last_ended = last_ended.max(ended);
+            }
+        }
+        let epoch_probation =
+            active_epoch > 0 && stale_epoch_runs > 0 && cur_epoch_runs < UCB_PROBATION_RUNS;
+        let since_other = completed
+            .iter()
+            .filter(|r| r.model != model && r.ended_ms.is_some_and(|e| e > last_ended))
+            .count();
+        let periodic_probe = now_ms.saturating_sub(last_ended) >= UCB_PROBE_WINDOW_MS
+            && since_other >= UCB_PROBE_INTERVAL;
+        if !epoch_probation && !periodic_probe {
+            continue;
+        }
+        let replace = match chosen {
+            None => true,
+            Some((_, best_ended, best_cur)) => {
+                (cur_epoch_runs, last_ended) < (best_cur, best_ended)
+            }
+        };
+        if replace {
+            chosen = Some((model, last_ended, cur_epoch_runs));
+        }
+    }
+    chosen.map(|(m, _, _)| m)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn pick_model(
     target: &str,
     lens: Lens,
@@ -89,23 +166,42 @@ fn pick_model(
     pool: &[&str],
     cell_n: f64,
     now_ms: u64,
+    active_epoch: u32,
 ) -> Option<String> {
     if pool.is_empty() {
         return None;
     }
-    let cell_log = (cell_n + 2.0).max(2.0).ln();
-    let mut best: Option<(&str, f64, usize)> = None;
+    if let Some(probe) = probation_candidate(lens, runs, pool, now_ms, active_epoch) {
+        return Some(probe.to_owned());
+    }
+    let mut lens_n = 0.0;
+    let mut max_yield = 1.0_f64;
+    let mut stats = Vec::with_capacity(pool.len());
     for &model in pool {
-        let (_, by_lens_yield) = cell_stats(
+        let (model_n, model_yield) = cell_stats(
             runs.iter().filter(|r| r.lens == lens && r.model == model),
             now_ms,
+            active_epoch,
         );
+        lens_n += model_n;
+        max_yield = max_yield.max(model_yield);
+        stats.push((model, model_n, model_yield));
+    }
+    let lens_log = (lens_n + 2.0).max(2.0).ln();
+    let cell_log = (cell_n + 2.0).max(2.0).ln();
+    let explore_scale = max_yield.clamp(1.0, 4.0);
+    let mut best: Option<(&str, f64, usize)> = None;
+    for (model, by_model_n, by_lens_yield) in stats {
         let (by_cell_n, _) = cell_stats(
             runs.iter()
                 .filter(|r| r.target == target && r.lens == lens && r.model == model),
             now_ms,
+            active_epoch,
         );
-        let score = by_lens_yield + UCB_MODEL_EXPLORE * (cell_log / (by_cell_n + 1.0)).sqrt();
+        let lens_bonus =
+            (UCB_MODEL_EXPLORE * 0.5 * explore_scale) * (lens_log / (by_model_n + 1.0)).sqrt();
+        let cell_bonus = (UCB_MODEL_EXPLORE * 0.5) * (cell_log / (by_cell_n + 1.0)).sqrt();
+        let score = by_lens_yield + lens_bonus + cell_bonus;
         let total = runs.iter().filter(|r| r.model == model).count();
         let replace = match best {
             None => true,
@@ -128,10 +224,34 @@ pub fn pick_ucb(
     hunters_guards: &[&str],
     now_ms: u64,
 ) -> Option<BanditChoice> {
+    let active_epoch = runs.iter().map(|r| r.epoch).max().unwrap_or(0);
+    pick_ucb_epoch(
+        targets,
+        runs,
+        hunters_break,
+        hunters_guards,
+        now_ms,
+        active_epoch,
+    )
+}
+
+pub fn pick_ucb_epoch(
+    targets: &[BanditTarget],
+    runs: &[BanditRun],
+    hunters_break: &[&str],
+    hunters_guards: &[&str],
+    now_ms: u64,
+    active_epoch: u32,
+) -> Option<BanditChoice> {
     if targets.is_empty() {
         return None;
     }
-    let total_n = (runs.iter().map(|r| decay(r, now_ms)).sum::<f64>() + 1.0).max(2.0);
+    let total_n = (runs
+        .iter()
+        .map(|r| decay(r, now_ms, active_epoch))
+        .sum::<f64>()
+        + 1.0)
+        .max(2.0);
     let log_total = total_n.ln();
     let lenses = [Lens::Break, Lens::Guards];
     let has_interrupted = targets.iter().any(|t| t.interrupted);
@@ -157,6 +277,7 @@ pub fn pick_ucb(
                 runs.iter()
                     .filter(|r| r.target == item.target && r.lens == lens),
                 now_ms,
+                active_epoch,
             );
             let lens_weight = if lens == Lens::Guards { 2.0 } else { 1.0 };
             let pw = item.weight.max(0.25) * lens_weight;
@@ -164,8 +285,8 @@ pub fn pick_ucb(
             if best.as_ref().is_some_and(|(_, s)| score <= *s + 1e-12) {
                 continue;
             }
-            let model =
-                pick_model(&item.target, lens, runs, pool, cell_n, now_ms).unwrap_or_default();
+            let model = pick_model(&item.target, lens, runs, pool, cell_n, now_ms, active_epoch)
+                .unwrap_or_default();
             best = Some((
                 BanditChoice {
                     target: item.target.clone(),

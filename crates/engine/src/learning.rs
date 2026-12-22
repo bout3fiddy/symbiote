@@ -570,6 +570,7 @@ impl Repo {
                         usd,
                         ended_ms: trace.finished_ms,
                         in_flight: false,
+                        epoch: trace.harness_epoch,
                     });
                 }
                 if post_merge_failed && trace.feedback.is_none() {

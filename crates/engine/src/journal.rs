@@ -78,10 +78,16 @@ pub struct Stage {
     pub meter: Meter,
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Trace {
     pub version: u8,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub harness_epoch: u32,
     pub run: Ticket,
     pub started_ms: u64,
     pub finished_ms: Option<u64>,
@@ -254,6 +260,7 @@ impl Trace {
     fn new(run: &Ticket) -> Result<Self> {
         Ok(Self {
             version: 1,
+            harness_epoch: symbiote_core::HARNESS_EPOCH,
             run: run.clone(),
             started_ms: now()?,
             finished_ms: None,
