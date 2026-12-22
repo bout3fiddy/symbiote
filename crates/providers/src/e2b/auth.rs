@@ -8,7 +8,7 @@ const CONFIG_BYTES_MAX: usize = 64 * 1024;
 const TOKEN_BYTES_MAX: usize = 8192;
 const HOST_BYTES_MAX: usize = 253;
 const PROJECT_BYTES_MAX: usize = 128;
-const REFRESH_MARGIN_SECS: u64 = 120;
+const REFRESH_MARGIN_SECS: u64 = 60;
 const REFRESH_OUTPUT_MAX: usize = 64 * 1024;
 const REFRESH_TIMEOUT_SECS: u64 = 20;
 const DEFAULT_DOMAIN: &str = "e2b.app";
@@ -18,6 +18,7 @@ const _: () = {
     assert!(HOST_BYTES_MAX > 0);
     assert!(PROJECT_BYTES_MAX > 0);
     assert!(REFRESH_MARGIN_SECS > 0);
+    assert!(REFRESH_MARGIN_SECS <= 60);
     assert!(REFRESH_TIMEOUT_SECS > 0);
 };
 

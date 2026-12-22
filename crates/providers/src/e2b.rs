@@ -99,7 +99,8 @@ impl ActiveSandbox {
         self.killed = true;
         assert!(!self.id.is_empty());
         assert!(!self.creds.domain.is_empty());
-        delete_sandbox(&self.creds, &self.id);
+        let fresh = auth::load();
+        delete_sandbox(fresh.as_ref().unwrap_or(&self.creds), &self.id);
     }
 }
 
