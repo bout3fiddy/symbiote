@@ -3,6 +3,7 @@ mod boat;
 pub mod boundless;
 pub mod budget;
 pub mod catalog;
+mod e2b;
 pub mod factory;
 pub mod github;
 mod inference;

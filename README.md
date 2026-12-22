@@ -43,9 +43,9 @@ Symbiote stores repair history under Git's private symbiote directory, typically
 
 ## Live runs
 
-Symbiote uploads the full tracked committed snapshot to Boat, and path excludes do not redact that snapshot. Boundless receives the target file, an optional test file, up to 2 related source files, relevant rule text, outcome counts, and evidence. Both services can incur charges. Use only trusted code approved for sharing.
+Symbiote uploads the full tracked committed snapshot to the configured sandbox provider (E2B by default, or Boat), and path excludes do not redact that snapshot. Boundless receives the target file, an optional test file, up to 2 related source files, relevant rule text, outcome counts, and evidence. Both services can incur charges. Use only trusted code approved for sharing.
 
-Install the `boat` CLI from [Boat](https://boat.dev/) and set `BOUNDLESS_API_KEY` from [Boundless](https://inference.boundless.network/). Run `symbiote login` interactively to check the key and invoke `boat login`, or skip it if already authenticated.
+Install the `e2b` CLI (or `boat` CLI when using Boat) and set `BOUNDLESS_API_KEY` from [Boundless](https://inference.boundless.network/). Select the sandbox provider in `~/.symbiote/sandbox.json` (`{"provider": "e2b", "template": "base", "concurrency": 10}` or `{"provider": "boat"}`) or via `SYMBIOTE_SANDBOX`, `SYMBIOTE_E2B_TEMPLATE`, and `SYMBIOTE_E2B_CONCURRENCY`. Run `symbiote login` interactively to check the key and log in to the selected sandbox provider, or skip it if already authenticated.
 
 ```sh
 symbiote budget --json
@@ -63,7 +63,7 @@ The watcher waits 15 minutes after each round, caps starts at 6 per UTC day per 
 
 Symbiote prioritizes files unvisited at the current revision first, guided by recent changes, Git repair history, feedback, and outcomes. Each selection takes one main file up to 48 KiB and at most two companion files up to 48 KiB each. Passing baseline checks are cached by HEAD and runtime, except when replaying past repairs for the current target. Symbiote reproduces a native probe failure 3 times on original code. When runtimes are ambiguous, a live round may ask Boundless to choose among detected runtimes using manifest names and file counts, never shell commands.
 
-An independent model judges the original defect. Symbiote applies one exact replacement per edited file, runs checks in Boat, passes the probe 3 times on the patch, and reviews it with a different model than the author.
+An independent model judges the original defect. Symbiote applies one exact replacement per edited file, runs checks in the sandbox, passes the probe 3 times on the patch, and reviews it with a different model than the author.
 
 Pass `--agent` to delegate landing, or `--auto-land` to fast-forward a clean original branch at the base commit (with `--agent`, the agent must also reply `land`). Local proposals and auto-land never push, even when attached to a URL.
 

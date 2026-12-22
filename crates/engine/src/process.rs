@@ -15,6 +15,8 @@ pub fn untrusted(cmd: &mut Command) -> &mut Command {
     without_model_key(cmd)
         .env_remove("BOAT_API_KEY")
         .env_remove("BOAT_PRIVATE_KEY")
+        .env_remove("E2B_API_KEY")
+        .env_remove("E2B_ACCESS_TOKEN")
 }
 
 pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Result<Vec<u8>> {

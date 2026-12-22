@@ -88,7 +88,7 @@ def runner_errors(source):
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             value = node.value.lower()
-            if "boundless" in value or "api.osv.dev" in value or value == "boat":
+            if "boundless" in value or "api.osv.dev" in value or value in ("boat", "e2b"):
                 yield node.lineno, "provider detail in the runner"
         if isinstance(node, (ast.List, ast.Tuple)):
             args = []
@@ -128,6 +128,7 @@ def main():
     assert list(runner_errors('args = ["node", "--test", path]'))
     assert list(runner_errors('args = ("python3", "-m", "pytest")'))
     assert list(runner_errors('call(["boat", "run"])'))
+    assert list(runner_errors('call(["e2b", "sandbox"])'))
     assert not list(runner_errors('call(plan["command"])'))
     assert not list(runner_errors('call(["node", "-e", version])'))
     core = Path("crates/core/Cargo.toml")
