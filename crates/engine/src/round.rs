@@ -203,7 +203,9 @@ impl Round {
             id: ticket.id,
             path: plan.target.clone(),
         });
-        Ok(Step::start(red_claim, !plan.guards.is_empty()))
+        let step = Step::start(red_claim, !plan.guards.is_empty());
+        self.evidence(controller.repo, &step)?;
+        Ok(step)
     }
 
     fn run(

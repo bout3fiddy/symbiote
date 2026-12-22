@@ -137,6 +137,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         diagnostic::diagnostic_replay().context("diagnostic fixture")?;
         checks::flake_and_lru_replay().context("flake and lru fixture")?;
         resume::search_dynamic_proven_replay().context("search dynamic proven fixture")?;
+        resume::interrupted_replay().context("interrupted bug fixture")?;
         rebase::replay().context("rebase fixture")?;
         hardening::hardening_replay().context("hardening fixture")?;
         seeds::simulator_seeds_replay().context("simulator seeds fixture")?;

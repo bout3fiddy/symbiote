@@ -146,7 +146,8 @@ impl Selection {
             };
             let claim_val = info["evidence"]["candidate"]["proof"]["claim"]
                 .as_object()
-                .or_else(|| info["evidence"]["proof"]["claim"].as_object());
+                .or_else(|| info["evidence"]["proof"]["claim"].as_object())
+                .or_else(|| info["evidence"]["claim"].as_object());
             let Some(obj) = claim_val else {
                 continue;
             };

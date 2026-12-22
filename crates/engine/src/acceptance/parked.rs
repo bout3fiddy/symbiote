@@ -62,26 +62,37 @@ impl Repo {
         Ok(json!({"id":id,"parked":true}))
     }
 
-    pub(super) fn reopen(&self, state: &mut State, run: &Ticket, outcome: Outcome) -> Result<()> {
+    pub(crate) fn reopen(&self, state: &mut State, run: &Ticket, outcome: Outcome) -> Result<()> {
         let reason = match outcome {
-            Outcome::Stale => "The earlier patch no longer verifies on the current revision.",
-            Outcome::Rejected => "The earlier patch was refused by a later review or CI check.",
+            Outcome::Stale => Some("The earlier patch no longer verifies on this revision."),
+            Outcome::Rejected => Some("The earlier patch was refused by a later review or check."),
+            Outcome::Interrupted => None,
             _ => return Ok(()),
         };
+        assert!(state.jobs.iter().all(|job| job.ticket.id != run.id));
         let trace = self.trace(run.id)?.context("missing trace")?;
+        if trace.hunting() {
+            return Ok(());
+        }
         let (Some(runtime), Some(title), Some(fingerprint)) =
             (trace.runtime, trace.title, trace.fingerprint)
         else {
             return Ok(());
         };
-        let attempts = self
-            .traces(HISTORY_MAX as u64)?
-            .iter()
-            .filter(|t| t.fingerprint.as_ref() == Some(&fingerprint) && t.delivery.is_some())
-            .take(PROVEN_ATTEMPTS_MAX as usize)
-            .count();
-        assert!(attempts <= HISTORY_MAX);
-        state.clear_proven(&fingerprint);
+        let (attempts, last_failure) = if let Some(reason) = reason {
+            let attempts = self
+                .traces(HISTORY_MAX as u64)?
+                .iter()
+                .filter(|t| t.fingerprint.as_ref() == Some(&fingerprint) && t.delivery.is_some())
+                .take(PROVEN_ATTEMPTS_MAX as usize)
+                .count();
+            assert!(attempts <= HISTORY_MAX);
+            state.clear_proven(&fingerprint);
+            (attempts.max(1), Some(reason.to_owned()))
+        } else {
+            let prior = state.proven.iter().find(|b| b.fingerprint == fingerprint);
+            (1, prior.and_then(|bug| bug.last_failure.clone()))
+        };
         state.record_proven(ProvenBug {
             id: run.id,
             base: run.base.clone(),
@@ -89,8 +100,8 @@ impl Repo {
             target: run.target.clone(),
             title,
             fingerprint,
-            attempts: u32::try_from(attempts.max(1))?,
-            last_failure: Some(reason.to_owned()),
+            attempts: u32::try_from(attempts)?,
+            last_failure,
         });
         assert!(state.proven.iter().any(|bug| bug.id == run.id));
         Ok(())

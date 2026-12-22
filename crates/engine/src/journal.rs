@@ -307,6 +307,13 @@ impl Trace {
             && stage.meter.clean_suite()
     }
 
+    pub(crate) fn hunting(&self) -> bool {
+        assert!(self.stages.len() <= STAGES_MAX);
+        self.stages
+            .last()
+            .is_some_and(|s| s.action == Action::Hunt && s.result != "found")
+    }
+
     pub(crate) fn rule_id(&self) -> Option<&String> {
         self.stages
             .iter()

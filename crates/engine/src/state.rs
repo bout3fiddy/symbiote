@@ -771,6 +771,9 @@ impl State {
         );
         repo.complete(&ticket, outcome, reconciled)?;
         self.active = None;
+        if outcome == Outcome::Interrupted {
+            repo.reopen(self, &ticket, outcome)?;
+        }
         let record = Record { ticket, outcome };
         self.recent.retain(|r| r.ticket.id != record.ticket.id);
         self.recent.insert(0, record.clone());

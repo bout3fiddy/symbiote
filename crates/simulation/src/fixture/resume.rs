@@ -1,5 +1,116 @@
 use super::*;
 
+pub(super) fn interrupted_replay() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    for at in [Action::Prove, Action::Judge, Action::Verify] {
+        for restart in [false, true] {
+            let dir = tempdir()?;
+            let repo = init(dir.path(), case)?;
+            for attempts in 1..=2 {
+                interrupt(&repo, case, at, restart)?;
+                let state = repo.state()?;
+                assert!(state.jobs.is_empty());
+                assert_eq!(state.proven.len(), 1, "{at:?} lost its bug");
+                assert_eq!(state.proven[0].id, attempts);
+                assert_eq!(u64::from(state.proven[0].attempts), attempts);
+            }
+            let actions = finish(&repo, case)?;
+            assert_eq!(actions.first(), Some(&Action::Prove), "{at:?} hunted again");
+            assert!(!actions.contains(&Action::Hunt));
+            assert!(repo.state()?.proven.is_empty());
+        }
+    }
+    Ok(())
+}
+
+fn interrupt(repo: &Repo, case: Sample, at: Action, restart: bool) -> Result<()> {
+    let mut ctl = Controller {
+        repo,
+        options: Options {
+            github: Some(crate::delivery::preflight(repo)?),
+            ..options()
+        },
+        emit: &mut |_| {},
+    };
+    let run = ctl.round(&mut Interrupt {
+        inner: Team {
+            model: AnyStage(case),
+            sandbox: Disposable::new(case)?,
+        },
+        restart: restart.then_some(repo),
+        at,
+    });
+    assert_eq!(run.is_err(), restart);
+    if let Ok(run) = run {
+        assert!(run.is_some_and(|run| run.outcome == Outcome::Interrupted));
+    }
+    Ok(())
+}
+
+fn finish(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
+    let mut actions = Vec::new();
+    let mut team = Team {
+        model: AnyStage(case),
+        sandbox: Disposable::new(case)?,
+    };
+    let run = Controller {
+        repo,
+        options: Options {
+            github: Some(crate::delivery::preflight(repo)?),
+            ..options()
+        },
+        emit: &mut |event| {
+            if let Event::Dispatch { action, .. } = event {
+                actions.push(action)
+            }
+        },
+    }
+    .round(&mut team)?
+    .context("missing resumed run")?;
+    assert!(run.outcome == Outcome::Ready);
+    Ok(actions)
+}
+
+struct Interrupt<'a> {
+    inner: Team<AnyStage, Disposable>,
+    restart: Option<&'a Repo>,
+    at: Action,
+}
+
+impl Workers for Interrupt<'_> {
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        meter: &mut symbiote_engine::Meter,
+    ) -> Result<Reply> {
+        if step.action() != Some(self.at) {
+            return self.inner.execute(step, plan, snapshot, meter);
+        }
+        if let Some(repo) = self.restart {
+            assert_eq!(repo.recover_workers()?.len(), 1);
+        }
+        bail!("interrupted")
+    }
+}
+
+struct AnyStage(Sample);
+impl Model for AnyStage {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let stage = q["messages"].to_string();
+            Ok(response(if stage.contains("Fix ONLY the single proven") {
+                json!({"before":self.0.before,"after":self.0.after})
+            } else if stage.contains("SKEPTICAL REFUTATION") || stage.contains("RAW PROPOSED") {
+                json!({"approve":true,"reason":"supported"})
+            } else {
+                json!({"finding":{"title":"upper bound","probe":self.0.probe}})
+            }))
+        })
+    }
+}
+
 pub(super) fn search_dynamic_proven_replay() -> Result<()> {
     assert!(!symbiote_engine::probe_isolates_suite(
         Runtime::Bun,
