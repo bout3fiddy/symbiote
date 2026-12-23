@@ -21,7 +21,6 @@ fn context_policy() -> Result<()> {
         effort: profile.effort(false, false),
         max_tokens: profile.tokens_max,
         tools: Tools::Unavailable,
-        follow_up: false,
     };
     let encoded = encode(request)?;
     assert_eq!(encoded["messages"][0]["content"], "small");

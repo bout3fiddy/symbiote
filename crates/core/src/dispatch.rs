@@ -1,7 +1,7 @@
 use crate::pace::Refusal;
 
 pub const CONCURRENCY_RETRIES_MAX: u64 = 6;
-pub const WAIT_SECS_MAX: u64 = 150;
+pub const WAIT_SECS_MAX: u64 = 900;
 const ALLOWANCE_RETRIES_MAX: u64 = 3;
 const CAPACITY_RETRIES_MAX: u64 = 2;
 const UNCHARGED_RETRIES_MAX: u64 = 2;

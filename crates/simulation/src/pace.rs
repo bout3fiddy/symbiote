@@ -21,11 +21,11 @@ pub fn replay() -> Result<()> {
 
 fn replenish() -> Result<()> {
     let mut account = Account::new(0);
-    account.debit(Some(2.75), 0);
+    account.debit(Some(2.5), 0);
     assert!(account.hunt_wait_ms(0) == 0, "funded hunt blocked");
     account.debit(Some(0.25), 0);
     let mut restored: Account = serde_json::from_slice(&serde_json::to_vec(&account)?)?;
-    let wake = 48 * 60_000;
+    let wake = 5 * 60_000;
     restored.advance(wake - 1);
     assert!(restored.resting);
     assert!(restored.hunt_wait_ms(wake - 1) > 0, "premature wake");
@@ -33,7 +33,7 @@ fn replenish() -> Result<()> {
     assert!(!restored.resting);
     assert!(restored.hunt_wait_ms(wake) == 0, "missed refill");
     restored.advance(0);
-    assert!(close(restored.jar.left_usd, 2.4));
+    assert!(close(restored.jar.left_usd, 0.5));
     assert!(restored.call_wait_ms(0) == wake, "clock rollback");
     restored.advance(HOUR_MS * 10);
     assert!(close(restored.jar.left_usd, 3.0), "unbounded refill");
@@ -102,14 +102,10 @@ fn settle_parallel() -> Result<()> {
         concurrent.flights == 3,
         "cooldown failed to debounce concurrent 429"
     );
-    let mut rest_check = Account::new(0);
-    rest_check.debit(Some(3.0), 0);
-    assert!(rest_check.resting);
-    assert!(!rest_check.allow_call(false));
-    assert!(
-        rest_check.allow_call(true),
-        "follow-up calls must not abort on resting"
-    );
+    let mut spent = Account::new(0);
+    spent.debit(Some(3.0), 0);
+    assert_eq!(spent.width(), 0, "unfunded run started");
+    assert_eq!(spent.call_wait_ms(0), 0, "started run was stopped");
 
     Ok(())
 }
@@ -235,7 +231,7 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
             now += wait.max(slot_ms);
             continue;
         }
-        assert!(account.jar.left_usd >= 0.25);
+        assert!(account.jar.left_usd >= 0.5);
         assert!(account.valid(), "unfunded round");
         let duration = (1 + stream.next() % 9) * slot_ms;
         if plan.left * (HOUR_MS as f64) < duration as f64 {

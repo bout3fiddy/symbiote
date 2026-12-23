@@ -62,7 +62,6 @@ const CORRECT: &str = "Your answer was checked and cannot be accepted. The untru
 pub(super) struct Exchange<'a> {
     pub id: &'a str,
     pub prefix: &'a str,
-    pub follow_up: bool,
     pub max_turns: usize,
     pub max_tokens: u32,
     pub plan: &'a Plan,
@@ -188,7 +187,6 @@ impl Conversation {
             effort,
             max_tokens: tokens.min(profile.tokens_max),
             tools,
-            follow_up: task.follow_up || turn > 0,
             messages: &self.messages,
         }
     }

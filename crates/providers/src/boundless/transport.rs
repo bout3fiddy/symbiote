@@ -68,15 +68,6 @@ pub(crate) fn check_key() -> Result<()> {
 
 impl<'a> Boundless<'a> {
     pub fn from_env(pace: &'a Pace, stop: fn() -> bool) -> Result<Self> {
-        ensure!(pace.wait_ms == 0, "provider budget paused");
-        Self::build(pace, stop)
-    }
-
-    pub fn for_follow_up(pace: &'a Pace, stop: fn() -> bool) -> Result<Self> {
-        Self::build(pace, stop)
-    }
-
-    fn build(pace: &'a Pace, stop: fn() -> bool) -> Result<Self> {
         assert!(CHAT_URL.starts_with("https://api.inference.boundless.network/"));
         assert!(REQUESTS_URL.starts_with("https://api.inference.boundless.network/"));
         assert_ne!(CHAT_URL, REQUESTS_URL);
@@ -109,20 +100,16 @@ impl<'a> Boundless<'a> {
         Ok(())
     }
 
-    fn reserve(&mut self, follow_up: bool) -> Result<Account> {
+    fn reserve(&mut self) -> Result<Account> {
         for _ in 0..=CONCURRENCY_RETRIES_MAX {
             if (self.stop)() {
                 return Err(BudgetStop("cancelled").into());
             }
             let outcome = self.pace.change(|account, now| {
-                if !account.allow_call(follow_up) {
-                    return Ok(Err(u64::MAX));
-                }
                 let wait = account.call_wait_ms(now);
                 if wait > 0 {
                     return Ok(Err(wait));
                 }
-                assert!(follow_up || !account.resting);
                 assert!(now >= account.retry_ms);
                 let before = *account;
                 account.debit(None, now);
@@ -136,7 +123,7 @@ impl<'a> Boundless<'a> {
                 Ok(before) => return Ok(before),
                 Err(wait_ms) => {
                     let secs = wait_ms.div_ceil(1000);
-                    if wait_ms == u64::MAX || secs > WAIT_SECS_MAX {
+                    if secs > WAIT_SECS_MAX {
                         return Err(BudgetStop("inference limit").into());
                     }
                     assert!(secs * 1000 >= wait_ms);
@@ -195,7 +182,7 @@ impl<'a> Boundless<'a> {
             assert_eq!(payload["model"], model);
             assert_eq!(payload["stream"], true);
             assert_eq!(payload["stream_options"]["include_usage"], true);
-            let before = self.reserve(request.follow_up)?;
+            let before = self.reserve()?;
             let response = self
                 .agent
                 .post(CHAT_URL)

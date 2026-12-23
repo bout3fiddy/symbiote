@@ -269,14 +269,12 @@ impl Trace {
         };
         let judged = |s: &&Stage| s.action == Action::Judge && s.result == "approved";
         let judge = &self.stages.iter().rfind(judged)?.meter;
-        assert!(judge.model.is_some());
-        assert!(!judge.calls.is_empty());
-        let calls = judge.calls.iter();
-        Some(Meter {
-            calls: calls
-                .filter(|c| c.reason.as_deref() == Some("approved"))
-                .map(vote)
-                .collect(),
+        let approved = |call: &&Meter| call.reason.as_deref() == Some("approved");
+        let calls: Vec<_> = judge.calls.iter().filter(approved).map(vote).collect();
+        assert!(calls.len() <= judge.calls.len());
+        assert!(calls.iter().all(|call| call.estimated_nano_usd.is_none()));
+        (calls.len() > 1).then(|| Meter {
+            calls,
             ..vote(judge)
         })
     }

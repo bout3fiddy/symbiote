@@ -5,6 +5,7 @@ pub const DAY_MS: u64 = 24 * HOUR_MS;
 pub const USD_HOUR: f64 = 3.0;
 pub const USD_DAY: f64 = USD_HOUR * 24.0;
 pub const HUNT_USD: f64 = 0.25;
+pub const RUN_USD: f64 = 0.5;
 const CAP_MAX: f64 = USD_HOUR * 4.0;
 const FALLBACK_MS: u64 = 58 * 60_000;
 const OVER_PACE: f64 = 1.25;
@@ -15,7 +16,8 @@ const MAX_DEBIT_USD: f64 = 2_000.0;
 
 const _: () = {
     assert!(HUNT_USD > 0.0);
-    assert!(HUNT_USD <= USD_HOUR);
+    assert!(HUNT_USD <= RUN_USD);
+    assert!(RUN_USD <= USD_HOUR);
     assert!(CAP_MAX >= USD_HOUR);
     assert!(CAP_MAX <= USD_DAY);
     assert!(USD_DAY < MAX_DEBIT_USD);
@@ -94,9 +96,8 @@ impl Jar {
         assert!(self.cap_usd >= USD_HOUR);
     }
 
-    pub fn refill_ms(&self, fraction: f64) -> u64 {
-        ((self.cap_usd * fraction - self.left_usd).max(0.0) * HOUR_MS as f64 / USD_HOUR).ceil()
-            as u64
+    pub fn refill_ms(&self, usd: f64) -> u64 {
+        ((usd - self.left_usd).max(0.0) * HOUR_MS as f64 / USD_HOUR).ceil() as u64
     }
 }
 
@@ -190,9 +191,9 @@ impl Account {
         if self.resting {
             return 0;
         }
-        let width = (self.flights as usize).min((self.jar.left_usd / HUNT_USD) as usize);
+        let width = (self.flights as usize).min((self.jar.left_usd / RUN_USD) as usize);
         assert!(width <= self.flights as usize);
-        assert!(width as f64 * HUNT_USD <= self.jar.left_usd.max(0.0));
+        assert!(width as f64 * RUN_USD <= self.jar.left_usd.max(0.0));
         width
     }
 
@@ -211,14 +212,8 @@ impl Account {
             }
             self.jar.left_usd = (self.jar.left_usd + HUNT_USD).min(self.jar.cap_usd);
             assert!(self.jar.left_usd <= self.jar.cap_usd);
-            if !reservation.resting && self.jar.left_usd >= HUNT_USD && self.retry_ms <= now {
-                self.resting = false;
-            }
+            self.advance(now);
         }
-    }
-
-    pub fn allow_call(&self, follow_up: bool) -> bool {
-        follow_up || !self.resting
     }
 
     pub fn ramp(&mut self, before: Self, now: u64) {
@@ -294,14 +289,8 @@ impl Account {
             self.today = Daily::default();
         }
         self.jar.refill(now);
-        let threshold = if self.resting {
-            self.jar.cap_usd * 4.0 / 5.0
-        } else {
-            HUNT_USD
-        };
-        self.resting = self.jar.left_usd < threshold;
-        assert!(self.resting || self.jar.left_usd >= HUNT_USD);
-        assert!(!self.resting || self.width() == 0);
+        self.resting = self.jar.left_usd < RUN_USD;
+        assert_eq!(self.resting, self.width() == 0);
     }
 
     pub fn call_wait_ms(&self, now: u64) -> u64 {
@@ -313,13 +302,8 @@ impl Account {
     }
 
     pub fn inference_wait_ms(&self, now: u64) -> u64 {
-        let rest = if self.resting {
-            self.jar.refill_ms(0.8)
-        } else {
-            0
-        };
-        let delay = self.call_wait_ms(now).max(rest);
-        assert!(delay >= rest);
+        let delay = self.call_wait_ms(now).max(self.jar.refill_ms(RUN_USD));
+        assert!(delay > 0 || !self.resting);
         assert!(now.saturating_add(delay) >= self.jar.at_ms);
         delay
     }
@@ -397,7 +381,10 @@ impl Account {
 
     pub fn finish(&mut self, month: Month, now: u64) {
         self.advance(now);
-        let refill = self.jar.refill_ms(1.0).saturating_sub(STARTUP_MS);
+        let refill = self
+            .jar
+            .refill_ms(self.jar.cap_usd)
+            .saturating_sub(STARTUP_MS);
         self.sandbox_resume_ms = now.saturating_add(month.nap_ms(now, refill).unwrap_or_default());
         assert!(self.sandbox_resume_ms >= now);
         assert!(self.sandbox_resume_ms <= now.max(month.end_ms));

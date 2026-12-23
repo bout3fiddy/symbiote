@@ -27,7 +27,7 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
     if state.suspended.is_some() && !resumed(repo, args.once, json, &mut watch.access)? {
         return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
     }
-    let (active, error) = poll_delivery(
+    let active = poll_delivery(
         repo,
         args,
         json,
@@ -42,7 +42,7 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
     if after.suspended.is_some() {
         return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
     }
-    if error || (active && after.queue.len() >= READY_QUEUE_MAX) {
+    if active && after.queue.len() >= READY_QUEUE_MAX {
         return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
     }
     if !active && watch.can_sync() {
@@ -178,7 +178,7 @@ impl Flight {
     }
 
     fn tick(&mut self, pool: &Pool<'_>, watch: &mut Watch, batch: &mut Batch) -> Result<usize> {
-        let (active, error) = poll_delivery(
+        let active = poll_delivery(
             pool.repo,
             pool.args,
             pool.json,
@@ -187,9 +187,6 @@ impl Flight {
             Some(pool.pace),
         )?;
         self.delivery = active;
-        if error {
-            batch.drain();
-        }
         if !active
             && watch.can_sync()
             && self.last_sync.elapsed() >= Duration::from_secs(REMOTE_WAKE_SECS)
@@ -221,13 +218,12 @@ impl Flight {
             return Ok(0);
         }
         let ramp = self.last_ramp.elapsed() >= Duration::from_secs(DELIVERY_WAIT_SECS);
-        let (width, resting) = pool.pace.live_width(&mut self.ramp_baseline, ramp)?;
+        let width = pool.pace.live_width(&mut self.ramp_baseline, ramp)?;
         if ramp {
             self.last_ramp = Instant::now();
         }
         assert!(width <= WORKERS_MAX);
-        assert!(!resting || width == 0);
-        Ok(if resting { 0 } else { width })
+        Ok(width)
     }
 }
 
@@ -290,9 +286,6 @@ impl Pool<'_> {
                         0
                     }
                 };
-                if width == 0 {
-                    batch.drain();
-                }
                 while !stopped() && batch.start(width) {
                     assert!(!self.args.once);
                     assert!(!batch.draining());
@@ -322,7 +315,7 @@ impl Pool<'_> {
         if stopped() {
             return Ok(None);
         }
-        let mut team = factory::workers(self.pace, factory::Purpose::Round, stopped)?;
+        let mut team = factory::workers(self.pace, stopped)?;
         let mut controller = Controller {
             repo: self.repo,
             options: Options {

@@ -68,21 +68,18 @@ pub fn ask(
     let task = Exchange {
         id,
         prefix: &prefix,
-        follow_up: !matches!(step, Step::Hunt) || is_mend,
         max_turns: turns,
         max_tokens: tokens,
         plan,
         snapshot,
     };
     if matches!(step, Step::Judge(_) | Step::Review(_)) {
-        assert!(task.follow_up);
         assert!(!is_mend);
         return panel::evaluate(model, step, task, &message, meter);
     }
     let profile = resolve(id).context("unregistered model")?;
     meter.model = Some(id.to_owned());
     message["model_discipline"] = json!(profile.discipline());
-    assert_eq!(task.follow_up, matches!(step, Step::Repair(_)) || is_mend);
     assert!(message["model_discipline"].is_string());
     match step {
         Step::Hunt => hunt(model, task, &message, meter),
@@ -399,7 +396,6 @@ pub fn choose(
         max_tokens: MAX_TOKENS_DISCOVER,
         messages: &messages,
         tools: Tools::Unavailable,
-        follow_up: true,
     };
     let reply = complete(model, request, meter)?;
     let parsed: Selection = serde_json::from_value(content(&reply.text, &reply.finish)?)
@@ -451,7 +447,6 @@ pub fn check_reachability(
     let data = Exchange {
         id: FIXER,
         prefix: &prefix,
-        follow_up: true,
         max_turns: JUDGE_TURNS_MAX,
         max_tokens: MAX_TOKENS_PANEL,
         plan,

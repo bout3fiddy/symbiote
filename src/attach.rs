@@ -154,9 +154,7 @@ fn dispatch(
     assert_eq!(pace.wait_ms, 0);
     let mut emit = |event| describe(event, json);
 
-    let mut team = factory::workers(pace, factory::Purpose::Round, || {
-        STOP.load(Ordering::Relaxed)
-    })?;
+    let mut team = factory::workers(pace, || STOP.load(Ordering::Relaxed))?;
     let options = Options {
         github,
         auto_land: args.auto_land,

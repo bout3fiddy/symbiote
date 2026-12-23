@@ -99,7 +99,7 @@ fn independent_capacity() -> Result<()> {
     assert!(pace.spare(now_ms()?));
     assert!(Pace::acquire_in(dir.path(), None).is_err());
     let mut baseline = pace.account_snapshot();
-    assert_eq!(pace.live_width(&mut baseline, true)?, (2, false));
+    assert_eq!(pace.live_width(&mut baseline, true)?, 2);
     pace.finish()?;
     drop(pace);
     let inference = Pace::acquire_in(dir.path(), None)?;

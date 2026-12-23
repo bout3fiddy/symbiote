@@ -1,10 +1,10 @@
+use crate::Team;
 use crate::advisory::{self, osv::Osv};
 use crate::boat::Boat;
 use crate::boundless::{Boundless, check_key};
 use crate::budget::{self, Pace};
 use crate::e2b::E2b;
 use crate::sandbox::{Availability, Capacity, Sandbox, Unavailable};
-use crate::{ModelProvider, Team};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
@@ -84,23 +84,11 @@ impl Capacity for SelectedSandbox {
     }
 }
 
-pub enum Purpose {
-    Round,
-    FollowUp,
-}
-
-pub fn workers(pace: &Pace, purpose: Purpose, stop: fn() -> bool) -> Result<impl Workers + '_> {
+pub fn workers(pace: &Pace, stop: fn() -> bool) -> Result<impl Workers + '_> {
     Ok(Team {
-        model: model(pace, purpose, stop)?,
+        model: Boundless::from_env(pace, stop)?,
         sandbox: selected_sandbox()?,
     })
-}
-
-fn model(pace: &Pace, purpose: Purpose, stop: fn() -> bool) -> Result<impl ModelProvider + '_> {
-    match purpose {
-        Purpose::Round => Boundless::from_env(pace, stop),
-        Purpose::FollowUp => Boundless::for_follow_up(pace, stop),
-    }
 }
 
 pub fn sandbox() -> impl Sandbox {
@@ -195,7 +183,7 @@ impl Reachability for Review {
         snapshot: &Snapshot,
     ) -> Result<Vec<Verdict>> {
         let pace = Pace::inference()?;
-        let mut model = model(&pace, Purpose::FollowUp, self.0)?;
+        let mut model = Boundless::from_env(&pace, self.0)?;
         let result = advisory::assess(&mut model, items, plan, snapshot);
         pace.finish()?;
         result

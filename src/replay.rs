@@ -47,9 +47,7 @@ pub(super) fn run(args: Args, json: bool) -> Result<()> {
     }
     let snapshot = repo.snapshot(&plan)?;
     let pace = factory::pace()?;
-    let mut team = factory::workers(&pace, factory::Purpose::FollowUp, || {
-        STOP.load(Ordering::Relaxed)
-    })?;
+    let mut team = factory::workers(&pace, || STOP.load(Ordering::Relaxed))?;
     let started = symbiote_engine::now_ms()?;
     let mut hunt_meter = symbiote_engine::Meter::default();
     let hunt = team.execute(

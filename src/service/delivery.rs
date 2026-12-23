@@ -126,11 +126,11 @@ impl symbiote_engine::Workers for RebaseTeam<'_> {
             );
         }
         if let Some(pace) = self.0 {
-            let mut team = factory::workers(pace, factory::Purpose::FollowUp, stopped)?;
+            let mut team = factory::workers(pace, stopped)?;
             return team.execute(step, plan, snapshot, meter);
         }
         let pace = budget::Pace::inference()?;
-        let mut team = factory::workers(&pace, factory::Purpose::FollowUp, stopped)?;
+        let mut team = factory::workers(&pace, stopped)?;
         let reply = team.execute(step, plan, snapshot, meter)?;
         pace.finish()?;
         Ok(reply)
@@ -144,8 +144,7 @@ pub(super) fn poll_delivery(
     access: &mut Login,
     last_delivery_check: &mut Option<(DeliveryCheck, Instant)>,
     shared_pace: Option<&budget::Pace>,
-) -> Result<(bool, bool)> {
-    let mut had_error = false;
+) -> Result<bool> {
     if repo.unpark()?.is_some() {
         *last_delivery_check = None;
     }
@@ -160,7 +159,7 @@ pub(super) fn poll_delivery(
             && let Some((check, at)) = *last_delivery_check
             && check.defer(job.id, at.elapsed().as_secs())
         {
-            return Ok((true, matches!(check, DeliveryCheck::Failed(_))));
+            return Ok(true);
         }
         assert!(job.id > 0);
         assert!(job.id <= state.sequence);
@@ -185,7 +184,6 @@ pub(super) fn poll_delivery(
                 if args.once {
                     return Err(error);
                 }
-                had_error = true;
                 break;
             }
         }
@@ -202,7 +200,7 @@ pub(super) fn poll_delivery(
         assert!(next.id != job.id || preparing);
         assert!(next.id != job.id || next.base() != job.base());
     }
-    Ok((repo.state()?.deliveries().next().is_some(), had_error))
+    Ok(repo.state()?.deliveries().next().is_some())
 }
 
 pub(super) fn resumed(repo: &Repo, once: bool, json: bool, access: &mut Login) -> Result<bool> {

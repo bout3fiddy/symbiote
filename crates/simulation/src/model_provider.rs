@@ -69,7 +69,6 @@ struct Local {
 
 impl ModelProvider for Local {
     fn complete(&mut self, request: Request<'_>) -> Result<Response> {
-        assert!(request.follow_up);
         assert!(request.profile.allows(request.effort));
         assert_eq!(request.effort, Effort::Low);
         assert_eq!(request.tools, Tools::Unavailable);

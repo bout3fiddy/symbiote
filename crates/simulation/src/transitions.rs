@@ -121,11 +121,11 @@ fn dispatch() {
 fn rate_limits() {
     let mut attempts = Attempts::default();
     let fault = |seconds| Fault::RateLimited(Refusal::Concurrency, seconds);
-    assert_eq!(attempts.decide(fault(151)), Decision::Stop);
+    assert_eq!(attempts.decide(fault(901)), Decision::Stop);
     assert_eq!(attempts.decide(fault(0)), Decision::Stop);
     let mut allowed = Attempts::default();
     assert_eq!(allowed.decide(fault(0)), Decision::RetryAfter(1));
-    assert_eq!(allowed.decide(fault(150)), Decision::RetryAfter(150));
+    assert_eq!(allowed.decide(fault(900)), Decision::RetryAfter(900));
     assert_eq!(allowed.decide(Fault::Unknown), Decision::Hold);
     assert_eq!(allowed.decide(fault(5)), Decision::Hold);
 }

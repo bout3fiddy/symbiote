@@ -80,7 +80,6 @@ fn vote(
     stage: &Value,
     local: &mut Meter,
 ) -> Result<Result<Value>> {
-    assert!(task.follow_up);
     assert!(!voter.is_empty());
     assert!(local.calls.is_empty());
     let mut payload = stage.clone();

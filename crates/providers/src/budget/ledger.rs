@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
-use symbiote_core::pace::{Account, Daily, HUNT_USD, Jar, Refusal};
+use symbiote_core::pace::{Account, Daily, Jar, RUN_USD, Refusal};
 use symbiote_engine::atomic;
 
 const LEDGER: &str = "pace.json";
@@ -34,7 +34,7 @@ pub(super) fn read(home: &Path, now: u64) -> Result<Account> {
     assert_eq!(account.jar.at_ms, saved_ms.max(now));
     assert!(account.valid());
     if !account.resting {
-        assert!(account.jar.left_usd >= HUNT_USD);
+        assert!(account.jar.left_usd >= RUN_USD);
     }
     Ok(account)
 }

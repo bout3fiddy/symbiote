@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use symbiote_core::pace::{Account, HUNT_USD, USD_DAY, USD_HOUR};
+use symbiote_core::pace::{Account, HUNT_USD, RUN_USD, USD_DAY, USD_HOUR};
 use symbiote_core::schedule::WORKERS_MAX;
 use symbiote_engine::{now_ms, storage_home};
 
@@ -14,11 +14,11 @@ const RESERVATION_TIMEOUT_MS: u64 = 10_000;
 const RESERVATION_POLL_MS: u64 = 5;
 const SIMULATION_BUFFER_USD: f64 = 0.40;
 const _: () = {
-    assert!(HUNT_USD * WORKERS_MAX as f64 <= USD_DAY);
+    assert!(RUN_USD * WORKERS_MAX as f64 <= USD_DAY);
     assert!(RESERVATION_POLL_MS > 0);
     assert!(RESERVATION_POLL_MS < RESERVATION_TIMEOUT_MS);
     assert!(SIMULATION_BUFFER_USD >= HUNT_USD);
-    assert!(SIMULATION_BUFFER_USD < USD_HOUR);
+    assert!(SIMULATION_BUFFER_USD < RUN_USD);
 };
 
 struct SandboxBudget {
@@ -103,8 +103,7 @@ impl Pace {
     }
 
     pub fn sim_buffer_ready(&self) -> bool {
-        !self.account.resting
-            || self.account.jar.left_usd + SIMULATION_BUFFER_USD < self.account.jar.cap_usd * 0.8
+        !self.account.resting || self.account.jar.left_usd + SIMULATION_BUFFER_USD < RUN_USD
     }
 
     pub fn spare(&self, now: u64) -> bool {
@@ -144,7 +143,7 @@ impl Pace {
         assert!(width <= account.flights as usize);
         if width > 0 {
             assert!(!account.resting);
-            assert!(width as f64 * HUNT_USD <= account.jar.left_usd);
+            assert!(width as f64 * RUN_USD <= account.jar.left_usd);
         }
         width
     }
@@ -153,7 +152,7 @@ impl Pace {
         self.account
     }
 
-    pub fn live_width(&self, baseline: &mut Account, allow_ramp: bool) -> Result<(usize, bool)> {
+    pub fn live_width(&self, baseline: &mut Account, allow_ramp: bool) -> Result<usize> {
         self.change(|account, now| {
             if account.today.concurrency_refusals != baseline.today.concurrency_refusals
                 || (allow_ramp && account.ramp_progress(*baseline, now))
@@ -169,7 +168,7 @@ impl Pace {
             if self.sandbox.is_none() {
                 assert_eq!(width, 0);
             }
-            Ok((width, account.resting))
+            Ok(width)
         })
     }
 
@@ -265,7 +264,7 @@ pub fn status(capacity: &impl Capacity, model_name: &str) -> Result<Value> {
             "source":"local_rate_card",
             "estimated_left_usd":account.jar.left_usd,"cap_usd":account.jar.cap_usd,
             "refill_usd_per_hour":USD_HOUR,"daily_limit_usd":USD_DAY,
-            "full_in_ms":account.jar.refill_ms(1.0),"hunt_usd":HUNT_USD,
+            "full_in_ms":account.jar.refill_ms(account.jar.cap_usd),"run_usd":RUN_USD,
             "resting":account.resting,"retry_in_ms":account.retry_ms.saturating_sub(now),
             "last_refusal":account.last_refusal,"today_utc":account.today,
             "reserved_usd":account.today.reserved_usd()
