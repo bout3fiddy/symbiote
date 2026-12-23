@@ -1,8 +1,9 @@
 use super::paths::regression_name;
 use super::*;
+use crate::git::private_dir;
 use std::fs;
 use std::io::{BufRead, Read};
-use tempfile::{TempDir, tempdir};
+use tempfile::TempDir;
 
 const PACKAGE_PREFIX_BYTES_MAX: u64 = 8192;
 
@@ -54,7 +55,7 @@ impl Snapshot {
     }
 
     pub fn twin(&self, plan: &Plan) -> Result<Self> {
-        let dir = tempdir()?;
+        let dir = private_dir(&std::env::temp_dir())?;
         for file in &plan.files {
             let path = dir.path().join(&file.path);
             assert!(path.starts_with(dir.path()));
@@ -149,7 +150,7 @@ impl Repo {
     }
 
     fn checkout(&self, plan: &Plan) -> Result<TempDir> {
-        let dir = tempdir()?;
+        let dir = private_dir(&std::env::temp_dir())?;
         let input: String = plan.files.iter().map(|f| format!("{}\n", f.oid)).collect();
         assert!(input.len() <= TREE_BYTES_MAX);
         assert_eq!(input.lines().count(), plan.files.len());

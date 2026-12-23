@@ -7,6 +7,7 @@ use crate::sandbox::{
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -17,7 +18,7 @@ use symbiote_engine::{RUNNER, now_ms, process};
 const DEFAULT_TEMPLATE: &str = "base";
 const TEMPLATE_BYTES_MAX: usize = 64;
 const SANDBOX_ID_BYTES_MAX: usize = 128;
-const HOST_TAG_BYTES_MAX: usize = 128;
+const HOST_BYTES_MAX: usize = 1024;
 const ENVD_PORT: u16 = 49983;
 const PRIVATE_ADDRESS: &str = "10.77.0.1/24";
 const LOGIN_SECS_MAX: u64 = 600;
@@ -127,7 +128,7 @@ impl E2b {
 
     fn authenticate() -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(LOGIN_SECS_MAX);
-        let mut child = process::without_model_key(Command::new("e2b").args(["auth", "login"]))
+        let mut child = process::guarded(Command::new("e2b").args(["auth", "login"]))
             .spawn()
             .context("install the E2B CLI")?;
         loop {
@@ -402,28 +403,15 @@ fn delete_sandbox(creds: &Credentials, id: &str) {
 
 fn host_tag() -> &'static str {
     HOST_TAG.get_or_init(|| {
-        let raw = process::run(
+        let name = process::run(
             &mut Command::new("hostname"),
             vec![],
-            HOST_TAG_BYTES_MAX,
+            HOST_BYTES_MAX,
             PROBE_TIMEOUT_SECS,
-        )
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .unwrap_or_default();
-        let clean: String = raw
-            .trim()
-            .bytes()
-            .filter(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-            .take(HOST_TAG_BYTES_MAX)
-            .map(char::from)
-            .collect();
-        if clean.is_empty() {
-            "local".to_owned()
-        } else {
-            assert!(clean.len() <= HOST_TAG_BYTES_MAX);
-            clean
-        }
+        );
+        let tag = format!("{:x}", Sha256::digest(name.unwrap_or_default()));
+        assert_eq!(tag.len(), 64);
+        tag
     })
 }
 

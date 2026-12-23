@@ -3,13 +3,13 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use tempfile::tempdir;
+use tempfile::TempDir;
 
 const BRANCH_PREFIX_LENGTH: usize = 12;
 const GIT_TIMEOUT_SECS: u64 = 90;
 const TEXT_BYTES_MAX: usize = 2 * 1024 * 1024;
 
-pub(crate) fn command(dir: &Path) -> Command {
+pub fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(dir)
@@ -26,6 +26,8 @@ pub(crate) fn command(dir: &Path) -> Command {
             "core.hooksPath=/dev/null",
             "-c",
             "core.fsmonitor=false",
+            "-c",
+            "safe.bareRepository=explicit",
         ]);
     assert_eq!(command.get_current_dir(), Some(dir));
     assert!(
@@ -34,6 +36,11 @@ pub(crate) fn command(dir: &Path) -> Command {
             .any(|arg| arg == "core.hooksPath=/dev/null")
     );
     assert!(command.get_args().any(|arg| arg == "core.fsmonitor=false"));
+    assert!(
+        command
+            .get_args()
+            .any(|arg| arg == "safe.bareRepository=explicit")
+    );
     assert!(command.get_args().any(|arg| arg == "--no-replace-objects"));
     for key in ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS"] {
         assert!(
@@ -56,6 +63,19 @@ pub(crate) fn command(dir: &Path) -> Command {
         );
     }
     command
+}
+
+pub(crate) fn private_dir(root: &Path) -> Result<TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.prefix("symbiote-").tempdir_in(root)?;
+    assert!(dir.path().is_dir());
+    assert_eq!(dir.path().parent(), Some(root));
+    Ok(dir)
 }
 
 fn text(cmd: &mut Command, input: Vec<u8>) -> Result<String> {
@@ -147,7 +167,7 @@ impl Repo {
         changes: &[crate::project::Patch],
     ) -> Result<String> {
         assert!(!changes.is_empty());
-        let dir = tempdir()?;
+        let dir = private_dir(&std::env::temp_dir())?;
         let index = dir.path().join("index");
         assert_eq!(index.parent(), Some(dir.path()));
         assert_ne!(index, self.root.join(".git/index"));

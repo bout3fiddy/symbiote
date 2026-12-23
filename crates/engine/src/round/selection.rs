@@ -35,7 +35,8 @@ impl Known {
             approval = trace.approval().or(approval);
             if let (Some(_), Some(made)) = (&trace.delivery, &trace.run.proposal) {
                 let from = &trace.run.base.head;
-                let args = ["diff", "--no-ext-diff", "--no-color", from, &made.commit];
+                let plain = ["diff", "--no-textconv", "--no-ext-diff", "--no-color"];
+                let args = [&plain[..], &[from, &made.commit]].concat();
                 let diff = repo.bytes(&args, vec![], PATCH_BYTES_MAX).ok();
                 patch = diff.and_then(|bytes| String::from_utf8(bytes).ok());
             }

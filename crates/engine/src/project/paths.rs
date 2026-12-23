@@ -3,6 +3,17 @@ use std::path::Component;
 
 const IMPORT_LINES_MAX: usize = 240;
 const IMPORT_BYTES_MAX: usize = 200;
+const SECRET_ENDINGS: [&str; 9] = [
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".ppk",
+    ".jks",
+    ".keystore",
+    ".kdbx",
+    ".tfstate",
+];
 
 pub(super) fn context_paths(
     files: &[File],
@@ -227,10 +238,20 @@ pub(super) fn secret_path(path: &str) -> bool {
         let name = name.to_string_lossy().to_lowercase();
         matches!(
             name.as_str(),
-            ".ssh" | ".netrc" | ".npmrc" | "id_rsa" | "id_ed25519" | "credentials.json"
+            ".ssh"
+                | ".aws"
+                | ".kube"
+                | ".gnupg"
+                | ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | ".git-credentials"
+                | "id_rsa"
+                | "id_dsa"
+                | "id_ecdsa"
+                | "id_ed25519"
+                | "credentials.json"
         ) || name.starts_with(".env")
-            || [".pem", ".key", ".p12", ".pfx"]
-                .iter()
-                .any(|s| name.ends_with(s))
+            || SECRET_ENDINGS.iter().any(|end| name.ends_with(end))
     })
 }

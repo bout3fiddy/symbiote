@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -7,12 +8,25 @@ use std::time::{Duration, Instant};
 
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
-pub fn without_model_key(cmd: &mut Command) -> &mut Command {
+pub fn guarded(cmd: &mut Command) -> &mut Command {
+    if let Some(path) = std::env::var_os("PATH")
+        && !cmd.get_envs().any(|(name, _)| name == "PATH")
+    {
+        cmd.env("PATH", absolute(&path));
+    }
     cmd.env_remove("BOUNDLESS_API_KEY")
 }
 
+pub fn absolute(path: &OsStr) -> OsString {
+    let kept = std::env::split_paths(path).filter(|dir| dir.is_absolute());
+    let kept = std::env::join_paths(kept).expect("folders of a search path");
+    assert!(kept.len() <= path.len());
+    assert!(kept.is_empty() || std::env::split_paths(&kept).all(|dir| dir.is_absolute()));
+    kept
+}
+
 pub fn untrusted(cmd: &mut Command) -> &mut Command {
-    without_model_key(cmd)
+    guarded(cmd)
         .env_remove("BOAT_API_KEY")
         .env_remove("BOAT_PRIVATE_KEY")
         .env_remove("E2B_API_KEY")
@@ -27,7 +41,7 @@ pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Res
     let read_limit = u64::try_from(limit)?
         .checked_add(1)
         .context("output limit overflow")?;
-    let mut child = without_model_key(cmd)
+    let mut child = guarded(cmd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

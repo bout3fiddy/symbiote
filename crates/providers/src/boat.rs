@@ -74,7 +74,7 @@ impl Boat {
     fn authenticate() -> Result<()> {
         use std::time::{Duration, Instant};
         let deadline = Instant::now() + Duration::from_secs(LOGIN_SECS_MAX);
-        let mut child = process::without_model_key(Command::new("boat").arg("login"))
+        let mut child = process::guarded(Command::new("boat").arg("login"))
             .spawn()
             .context("install the Boat CLI")?;
         loop {

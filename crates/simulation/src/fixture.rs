@@ -23,6 +23,7 @@ mod first_run;
 mod handoff;
 mod handover;
 mod hardening;
+mod hostile;
 mod kinds;
 mod leads;
 mod learning;
@@ -165,6 +166,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         seeds::simulator_seeds_replay().context("simulator seeds fixture")?;
         memory::ucb_memory_guards_replay().context("ucb memory guards fixture")?;
         redaction::replay().context("secret redaction fixture")?;
+        hostile::replay().context("hostile repository fixture")?;
         bandit::bandit_and_rollover_replay().context("bandit and rollover fixture")?;
         bandit::mend_turns_and_patch_error_replay()
             .context("mend turns and patch error fixture")?;

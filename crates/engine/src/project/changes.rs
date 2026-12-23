@@ -127,7 +127,15 @@ impl Changes {
 
     pub(super) fn excerpt(repo: &Repo, head: &str, path: &str) -> Option<String> {
         assert!(matches!(head.len(), 40 | 64));
-        let log = ["log", "-n8", "-p", "--diff-filter=M", "--format=%s"];
+        let log = [
+            "log",
+            "-n8",
+            "-p",
+            "--no-textconv",
+            "--no-ext-diff",
+            "--diff-filter=M",
+            "--format=%s",
+        ];
         let diff = repo.git(&[&log[..], &[head, "--", path]].concat()).ok()?;
         let diff = diff.trim();
         let mut len = CHANGE_DIFF_BYTES_MAX.min(diff.len());

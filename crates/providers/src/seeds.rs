@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 use symbiote_core::Claim;
 use symbiote_engine::{
-    PROBE_BYTES_MAX, Plan, RUNNER, Repo, Runtime, SimClaim, State, atomic, now_ms, process,
+    PROBE_BYTES_MAX, Plan, RUNNER, Repo, Runtime, SimClaim, State, atomic, git_command, now_ms,
+    process,
 };
 
 const FILE: &str = "simulation.json";
@@ -242,7 +242,13 @@ fn mutation(
 fn apply(repo: &Repo, root: &Path, sha: &str, eligible_paths: &[String]) -> bool {
     assert_eq!(sha.len(), 40);
     assert!(!eligible_paths.is_empty());
-    let mut diff_args: Vec<&str> = vec!["diff", "--no-renames", "--binary"];
+    let mut diff_args: Vec<&str> = vec![
+        "diff",
+        "--no-textconv",
+        "--no-ext-diff",
+        "--no-renames",
+        "--binary",
+    ];
     let parent = format!("{sha}^");
     diff_args.push(&parent);
     diff_args.push(sha);
@@ -255,11 +261,7 @@ fn apply(repo: &Repo, root: &Path, sha: &str, eligible_paths: &[String]) -> bool
         .filter(|patch| !patch.is_empty())
         .is_some_and(|patch| {
             process::run(
-                Command::new("git")
-                    .current_dir(root)
-                    .env_remove("GIT_DIR")
-                    .env_remove("GIT_WORK_TREE")
-                    .args(["apply", "--reverse", "--whitespace=nowarn", "-"]),
+                git_command(root).args(["apply", "--reverse", "--whitespace=nowarn", "-"]),
                 patch,
                 APPLY_OUTPUT_BYTES_MAX,
                 APPLY_TIMEOUT_SECS,

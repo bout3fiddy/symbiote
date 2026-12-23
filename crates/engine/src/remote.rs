@@ -1,10 +1,10 @@
-use crate::git::{Repo, command};
+use crate::git::{Repo, command, private_dir};
 use crate::process::run;
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use tempfile::{TempDir, tempdir};
+use tempfile::TempDir;
 
 const CLONE_SECS: u64 = 300;
 const OUTPUT_BYTES: usize = 8192;
@@ -86,7 +86,7 @@ fn clone_into(source: &str, root: &Path, dest: &Path) -> Result<()> {
     assert_eq!(dest.parent(), Some(root));
     assert!(!source.starts_with('-'));
     fs::create_dir_all(root)?;
-    let dir = tempfile::Builder::new().prefix("clone-").tempdir_in(root)?;
+    let dir = private_dir(root)?;
     let checkout = dir.path().join("checkout");
     assert!(checkout.starts_with(root));
     assert_ne!(checkout, dest);
@@ -127,7 +127,7 @@ pub fn connect(source: &Path, access: Access) -> Result<Connection> {
     }
     let url = candidate.context("missing Git URL")?;
     let temporary = matches!(access, Access::Preview)
-        .then(tempdir)
+        .then(|| private_dir(&std::env::temp_dir()))
         .transpose()?;
     assert_eq!(temporary.is_some(), matches!(access, Access::Preview));
     let root = match &temporary {

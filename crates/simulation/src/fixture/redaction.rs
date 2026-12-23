@@ -21,6 +21,9 @@ pub(super) fn replay() -> Result<()> {
     fs::write(dir.path().join("fixtures/cert.pem"), "CERTDATA\n")?;
     fs::create_dir_all(dir.path().join("secrets"))?;
     fs::write(dir.path().join("secrets/private.key"), "KEYDATA\n")?;
+    fs::create_dir_all(dir.path().join(".aws"))?;
+    fs::write(dir.path().join(".aws/credentials"), "ACCESS\n")?;
+    fs::write(dir.path().join("live.tfstate"), "{}\n")?;
     fs::write(dir.path().join("clip.mp4"), [0; 256 * 1024])?;
     fs::write(dir.path().join("film.mp4"), [0; 256 * 1024 + 1])?;
     repo.git(&[
@@ -29,6 +32,8 @@ pub(super) fn replay() -> Result<()> {
         ".env.example",
         "fixtures/cert.pem",
         "secrets/private.key",
+        ".aws/credentials",
+        "live.tfstate",
         "clip.mp4",
         "film.mp4",
     ])?;
@@ -36,7 +41,13 @@ pub(super) fn replay() -> Result<()> {
     let inv = repo.discover(Some(Runtime::Bun))?;
     let plan = repo.plan(inv, Runtime::Bun, "", 0)?;
     let snap = repo.snapshot(&plan)?;
-    for secret in [".env.example", "fixtures/cert.pem", "secrets/private.key"] {
+    for secret in [
+        ".env.example",
+        "fixtures/cert.pem",
+        "secrets/private.key",
+        ".aws/credentials",
+        "live.tfstate",
+    ] {
         assert!(!plan.context.iter().any(|p| p == secret));
         assert!(
             !snap.path().join(secret).exists(),

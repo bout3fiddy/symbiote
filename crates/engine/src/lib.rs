@@ -20,7 +20,7 @@ pub use project::{Inventory, SOURCE_BYTES_MAX};
 pub const PROBE_BYTES_MAX: usize = 32 * 1024;
 mod state;
 
-pub use git::{Base, Repo};
+pub use git::{Base, Repo, command as git_command};
 pub use journal::now as now_ms;
 pub use project::{Patch, Plan, RUNNER, Snapshot, probe_isolates_suite};
 pub use state::{Proposal, ProvenBug, Record, SiblingSeed, SimClaim, State, Ticket, atomic};
