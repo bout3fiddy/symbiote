@@ -1,1 +1,1 @@
-Write a deterministic isolated sibling _test.go file in the same package. Directly call the actual implementation without duplicating it inside one func TestSymbiote(t *testing.T) using a single check if got != want { t.Fatalf("symbiote: got %v want %v", got, want) }.
+Write a deterministic isolated sibling _test.go file in the same package. Run the actual implementation without duplicating it inside one func TestSymbiote(t *testing.T) using a single check if got != want { t.Fatalf("symbiote: got %v want %v", got, want) }.

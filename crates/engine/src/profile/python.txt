@@ -1,1 +1,1 @@
-Write a deterministic isolated Python script next to the file with root and src on PYTHONPATH. Import and call the actual implementation directly without duplicating it. Include one top-level assert actual == expected with a stable message comparing expected and actual.
+Write a deterministic isolated Python script next to the file with root and src on PYTHONPATH. Import and run the actual implementation without duplicating it. Include one top-level assert actual == expected with a stable message comparing expected and actual.
