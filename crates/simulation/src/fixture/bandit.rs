@@ -264,7 +264,7 @@ impl Model for MendTurnsModel {
 
 impl MendTurnsModel {
     fn judge(&mut self, msgs: &[Value]) -> Result<Value> {
-        if self.judge_turns < 18 {
+        if self.judge_turns < 60 {
             let t = self.judge_turns;
             self.judge_turns += 1;
             if msgs.iter().any(|m| {

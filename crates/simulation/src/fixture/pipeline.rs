@@ -163,8 +163,7 @@ impl Model for RecoveryModel {
                     if matches!(
                         q["reasoning_effort"].as_str(),
                         Some("none" | "minimal" | "low")
-                    ) && q["max_tokens"].as_u64().unwrap_or(99999) <= 16_384
-                    {
+                    ) {
                         self.saw_low_recovery = true;
                     }
 

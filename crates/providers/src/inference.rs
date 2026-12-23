@@ -17,34 +17,21 @@ use serde_json::{Value, json};
 use symbiote_core::{Claim, Edit, Reply, Step};
 use symbiote_engine::{Choice, Meter, PROBE_BYTES_MAX, Plan, Runtime, Snapshot};
 
-const HUNT_TURNS_MAX: usize = 60;
-const MEND_TURNS_MAX: usize = 15;
-const JUDGE_TURNS_MAX: usize = 18;
-const REPAIR_TURNS_MAX: usize = 60;
-const REVIEW_TURNS_MAX: usize = 18;
+const TURNS_MAX: usize = 60;
 const TRIALS_MAX: usize = 4;
 const LEADS_MAX: usize = 2;
 const LEAD_TURNS_MAX: usize = 8;
 const TITLE_BYTES_MAX: usize = 160;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
-const MAX_TOKENS_HUNT_REPAIR: u32 = crate::catalog::TOKENS_MAX;
-const MAX_TOKENS_MEND: u32 = 16_384;
-const MAX_TOKENS_PANEL: u32 = 12_288;
 const MAX_TOKENS_DISCOVER: u32 = 1024;
 const DRAFT_PROJECTION_CHARS_MAX: usize = 16 * 1024;
 const JSON_OBJECT_TRIES_MAX: usize = 64;
 const JSON_TEXT_BYTES_MAX: usize = 2 * REPLY_BYTES_MAX as usize;
 const _: () = {
     assert!(CLAIM_TEXT_CHARS_MAX >= SUMMARY_CHARS_MAX);
-    assert!(MAX_TOKENS_DISCOVER <= MAX_TOKENS_PANEL);
-    assert!(MAX_TOKENS_PANEL <= MAX_TOKENS_HUNT_REPAIR);
-    assert!(MAX_TOKENS_MEND <= MAX_TOKENS_HUNT_REPAIR);
-    assert!(MEND_TURNS_MAX <= HUNT_TURNS_MAX);
-    assert!(LEAD_TURNS_MAX <= MEND_TURNS_MAX);
-    assert!(JUDGE_TURNS_MAX <= HUNT_TURNS_MAX);
-    assert!(REVIEW_TURNS_MAX <= HUNT_TURNS_MAX);
-    assert!(REPAIR_TURNS_MAX <= HUNT_TURNS_MAX);
+    assert!(MAX_TOKENS_DISCOVER <= crate::catalog::TOKENS_MAX);
+    assert!(LEAD_TURNS_MAX <= TURNS_MAX);
     assert!(DRAFT_PROJECTION_CHARS_MAX * 4 <= REASONING_ECHO_BYTES_MAX);
 };
 
@@ -62,18 +49,12 @@ pub fn ask<M: ModelProvider>(
             .as_ref()
             .is_some_and(|c| c.get("prior").and_then(|p| p.get("repair_probe")).is_some());
 
-    let context::Stage {
-        id,
-        mut message,
-        turns,
-        tokens,
-    } = context::prepare(step, plan, meter, is_mend)?;
+    let (id, mut message) = context::prepare(step, plan, meter, is_mend)?;
     let prefix = context::prefix(plan, snapshot)?;
     let task = Exchange {
         id,
         prefix: &prefix,
-        max_turns: turns,
-        max_tokens: tokens,
+        max_turns: TURNS_MAX,
         plan,
         snapshot,
     };
@@ -120,7 +101,6 @@ pub fn leads(
         id: hunter.as_deref().unwrap_or_default(),
         prefix: "",
         max_turns: LEAD_TURNS_MAX,
-        max_tokens: MAX_TOKENS_HUNT_REPAIR,
         plan,
         snapshot,
     };
@@ -512,8 +492,7 @@ pub fn check_reachability(
     let data = Exchange {
         id: FIXER,
         prefix: &prefix,
-        max_turns: JUDGE_TURNS_MAX,
-        max_tokens: MAX_TOKENS_PANEL,
+        max_turns: TURNS_MAX,
         plan,
         snapshot,
     }

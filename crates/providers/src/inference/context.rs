@@ -1,7 +1,4 @@
-use super::{
-    ERGO, HUNT_TURNS_MAX, HUNTER, JUDGE_TURNS_MAX, MAX_TOKENS_HUNT_REPAIR, MAX_TOKENS_MEND,
-    MAX_TOKENS_PANEL, MEND_TURNS_MAX, REPAIR_TURNS_MAX, REVIEW_TURNS_MAX, SECOND, tools::page,
-};
+use super::{ERGO, HUNTER, SECOND, tools::page};
 use crate::catalog::resolve;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -11,66 +8,36 @@ use symbiote_engine::{Meter, Plan, Snapshot};
 
 const COMPANION_CHARS_MAX: usize = 64000;
 
-pub(super) struct Stage<'a> {
-    pub id: &'a str,
-    pub message: Value,
-    pub turns: usize,
-    pub tokens: u32,
-}
-
 pub(super) fn prepare<'a>(
     step: &Step,
     plan: &'a Plan,
     meter: &mut Meter,
     is_mend: bool,
-) -> Result<Stage<'a>> {
+) -> Result<(&'a str, Value)> {
     if matches!(step, Step::Hunt) && plan.hunter_model.as_ref().is_some_and(String::is_empty) {
         bail!("missing hunter model");
     }
     let spare = if is_mend { ERGO } else { HUNTER };
-    let (id, system, evidence, max_turns, max_tokens) = match step {
+    let (id, system, evidence) = match step {
         Step::Hunt => (
             plan.hunter_model.as_deref().unwrap_or(spare),
-            if is_mend {
-                include_str!("../../prompts/hunt_mend.txt")
-            } else {
-                match plan.lens {
-                    symbiote_core::Lens::Break => include_str!("../../prompts/hunt_break.txt"),
-                    symbiote_core::Lens::Guards => include_str!("../../prompts/hunt_guards.txt"),
-                }
+            match plan.lens {
+                _ if is_mend => include_str!("../../prompts/hunt_mend.txt"),
+                symbiote_core::Lens::Break => include_str!("../../prompts/hunt_break.txt"),
+                symbiote_core::Lens::Guards => include_str!("../../prompts/hunt_guards.txt"),
             },
             Value::Null,
-            if is_mend {
-                MEND_TURNS_MAX
-            } else {
-                HUNT_TURNS_MAX
-            },
-            if is_mend {
-                MAX_TOKENS_MEND
-            } else {
-                MAX_TOKENS_HUNT_REPAIR
-            },
         ),
-        Step::Judge(proof) => (
-            "",
-            include_str!("../../prompts/judge.txt"),
-            json!(proof),
-            JUDGE_TURNS_MAX,
-            MAX_TOKENS_PANEL,
-        ),
+        Step::Judge(proof) => ("", include_str!("../../prompts/judge.txt"), json!(proof)),
         Step::Repair(proof) => (
             writer(meter),
             include_str!("../../prompts/repair.txt"),
             json!(proof),
-            REPAIR_TURNS_MAX,
-            MAX_TOKENS_HUNT_REPAIR,
         ),
         Step::Review(candidate) => (
             "",
             include_str!("../../prompts/review.txt"),
             json!(candidate),
-            REVIEW_TURNS_MAX,
-            MAX_TOKENS_PANEL,
         ),
         _ => bail!("invalid inference stage"),
     };
@@ -80,13 +47,7 @@ pub(super) fn prepare<'a>(
         id.is_empty(),
         matches!(step, Step::Judge(_) | Step::Review(_))
     );
-    let message = message(step, plan, system, evidence, meter);
-    Ok(Stage {
-        id,
-        message,
-        turns: max_turns,
-        tokens: max_tokens,
-    })
+    Ok((id, message(step, plan, system, evidence, meter)))
 }
 
 fn writer(meter: &Meter) -> &'static str {

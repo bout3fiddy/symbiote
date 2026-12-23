@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
 use symbiote_engine::{BudgetStop, StreamFailure};
 
-const SSE_BYTES_MAX: usize = 4 * 1024 * 1024;
+const SSE_BYTES_MAX: usize = 16 * 1024 * 1024;
 const SSE_LINE_MAX: usize = 256 * 1024;
 const REASONING_BYTES_MAX: usize = 256 * 1024;
 

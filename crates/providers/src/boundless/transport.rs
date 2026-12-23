@@ -5,6 +5,7 @@ use super::{
 };
 use crate::{
     budget::Pace,
+    catalog::PAYLOAD_BYTES_MAX,
     model::{Message, ModelProvider, REPLY_BYTES_MAX, Request, Response, Usage},
 };
 use anyhow::{Context, Result, ensure};
@@ -35,7 +36,7 @@ const TIMEOUT_SECS: u64 = 20 * 60;
 const STREAM_IDLE_SECS: u64 = 180;
 const RECONCILE_TIMEOUT_SECS: u64 = 10;
 const RECONCILE_BYTES_MAX: u64 = 16 * 1024;
-const REQUEST_BYTES_MAX: usize = 1024 * 1024;
+const REQUEST_BYTES_MAX: usize = 2 * 1024 * 1024;
 const _: () = {
     assert!(CONNECT_SECS < STREAM_IDLE_SECS);
     assert!(STREAM_IDLE_SECS < TIMEOUT_SECS);
@@ -44,6 +45,7 @@ const _: () = {
     assert!(ERROR_CODE_BYTES_MAX as u64 <= REFUSAL_BYTES_MAX);
     assert!((IDENTIFIER_BYTES_MAX as u64) < RECONCILE_BYTES_MAX);
     assert!(REFUSAL_BYTES_MAX <= RECONCILE_BYTES_MAX);
+    assert!(PAYLOAD_BYTES_MAX < REQUEST_BYTES_MAX);
     assert!(RECONCILE_BYTES_MAX <= REPLY_BYTES_MAX);
 };
 

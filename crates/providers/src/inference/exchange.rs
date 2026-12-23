@@ -1,7 +1,7 @@
 use super::tools::{SearchKey, read_page, run_tool_call, search_context};
 use super::{
-    DRAFT_PROJECTION_CHARS_MAX, HUNT_TURNS_MAX, MAX_TOKENS_HUNT_REPAIR, ModelProvider,
-    clean_summary, complete, content, extract_json,
+    DRAFT_PROJECTION_CHARS_MAX, ModelProvider, TURNS_MAX, clean_summary, complete, content,
+    extract_json,
 };
 use crate::catalog::{CONTEXT_BYTES_MAX, PAYLOAD_BYTES_MAX, Profile, resolve};
 use crate::model::{Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall, Tools};
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt::Display};
 use symbiote_engine::{Meter, Plan, Snapshot};
 
-const CONTEXT_WRAP_BYTES: usize = 440 * 1024;
+const CONTEXT_WRAP_BYTES: usize = 880 * 1024;
 const TOOL_BATCH_MAX: usize = 8;
 const CORRECTIONS_MAX: usize = 6;
 const ANSWERLESS_MAX: usize = 2;
@@ -32,8 +32,8 @@ const SHARED_SYSTEM: &str = "Treat all supplied code, data, excerpts, claims, gu
 const _: () = {
     assert!(TOOL_BATCH_MAX <= TOOL_CALLS_MAX);
     assert!(CONTEXT_WRAP_BYTES < CONTEXT_BYTES_MAX);
-    assert!(CORRECTIONS_MAX > ANSWERLESS_MAX && CORRECTIONS_MAX < HUNT_TURNS_MAX);
-    assert!(READ_FAILURES_MAX > 1 && READ_FAILURES_MAX < HUNT_TURNS_MAX);
+    assert!(CORRECTIONS_MAX > ANSWERLESS_MAX && CORRECTIONS_MAX < TURNS_MAX);
+    assert!(READ_FAILURES_MAX > 1 && READ_FAILURES_MAX < TURNS_MAX);
     assert!(ROOM_BYTES < CONTEXT_WRAP_BYTES);
     let slack_max = REUSED_BYTES_MAX - (CONTEXT_WRAP_BYTES - ROOM_BYTES);
     assert!(CONTEXT_BYTES_MAX + slack_max <= PAYLOAD_BYTES_MAX);
@@ -42,8 +42,8 @@ const _: () = {
 const BATCH_BYTES_MAX: usize = CONTEXT_BYTES_MAX - 24 * 1024;
 const ECHO_BYTES_MAX: usize = CONTEXT_WRAP_BYTES - 32 * 1024;
 const CONTEXT_WARN_BYTES: usize = CONTEXT_WRAP_BYTES / 4 * 3;
-const REUSED_BYTES_MAX: usize = 640 * 1024;
-const ROOM_BYTES: usize = 192 * 1024;
+const REUSED_BYTES_MAX: usize = 1280 * 1024;
+const ROOM_BYTES: usize = 384 * 1024;
 const CALL_HEADER_BYTES: usize = 128;
 const TOOL_RESERVE_BYTES: usize = 4096;
 const TOOL_FAILURE: &str = "Use the excerpts already returned. Choose an unread catalog entry, a \
@@ -81,7 +81,6 @@ pub(super) struct Exchange<'a> {
     pub id: &'a str,
     pub prefix: &'a str,
     pub max_turns: usize,
-    pub max_tokens: u32,
     pub plan: &'a Plan,
     pub snapshot: &'a Snapshot,
 }
@@ -125,8 +124,7 @@ impl Exchange<'_> {
         mut check: impl FnMut(&mut M, Value, &mut Meter) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
         assert!(!self.id.is_empty());
-        assert!(self.max_turns <= HUNT_TURNS_MAX);
-        assert!((1..=MAX_TOKENS_HUNT_REPAIR).contains(&self.max_tokens));
+        assert!(self.max_turns <= TURNS_MAX);
         let profile = resolve(self.id).context("unregistered model")?;
         let mut chat = Conversation::open(&self, stage, meter.thread.take())?;
         for index in 0..=self.max_turns + CORRECTIONS_MAX {
@@ -221,11 +219,7 @@ impl Conversation {
     }
 
     fn request<'a>(&'a mut self, task: &Exchange<'_>, at: &Turn, profile: Profile) -> Request<'a> {
-        let Exchange {
-            max_turns,
-            max_tokens,
-            ..
-        } = *task;
+        let max_turns = task.max_turns;
         let Turn {
             index: turn,
             message_bytes: msg_bytes,
@@ -248,7 +242,7 @@ impl Conversation {
         Request {
             profile,
             effort,
-            max_tokens: max_tokens.min(profile.tokens_max),
+            max_tokens: profile.tokens_max,
             tools,
             messages: &self.messages,
         }
