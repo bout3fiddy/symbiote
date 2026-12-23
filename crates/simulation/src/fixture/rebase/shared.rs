@@ -110,6 +110,13 @@ fn ride(case: Sample, event: Event) -> Result<()> {
     assert_eq!(run.host.merges, merges);
     assert_eq!(run.host.published.len(), pushes);
     assert_eq!(verifier_calls(&run.repo)?, checks);
+    let trees = fixture_text(run.repo.state_dir.join("verify-count"))?;
+    let landed = run.repo.git(&["rev-parse", "HEAD^{tree}"])?;
+    assert_eq!(
+        trees.lines().last(),
+        Some(landed.as_str()),
+        "checked another tree"
+    );
     let state = run.repo.state()?;
     state.idle()?;
     let reopened: Vec<u64> = state.proven.iter().map(|bug| bug.id).collect();
