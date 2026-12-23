@@ -67,7 +67,8 @@ impl Repo {
         };
         assert!(state.jobs.iter().all(|job| job.ticket.id != run.id));
         let trace = self.trace(run.id)?.context("missing trace")?;
-        if trace.hunting() {
+        let known = |key: &String| state.proven.iter().any(|bug| bug.fingerprint == *key);
+        if trace.hunting() && !trace.fingerprint.as_ref().is_some_and(known) {
             return Ok(());
         }
         let (Some(runtime), Some(title), Some(fingerprint)) =

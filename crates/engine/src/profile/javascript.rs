@@ -1,6 +1,16 @@
 use super::verdict::LINE_CHARS_MAX;
 use super::*;
 
+const DETAILS_MAX: usize = 2;
+const DETAILS: [&str; 6] = [
+    "Expected:",
+    "Received:",
+    "expected:",
+    "actual:",
+    "- Expected",
+    "+ Received",
+];
+
 pub(super) const BUN: Profile = Profile {
     runtime: Runtime::Bun,
     name: "bun",
@@ -212,80 +222,37 @@ impl Probe {
     }
 
     fn bun_failure(&self) -> Option<String> {
-        let count = self.bun_count("fail")?;
-        if count == 0 || !self.bun_ran() {
+        if self.bun_count("fail") != Some(1) || !self.bun_ran() {
             return None;
         }
-        let mut reasons = Vec::new();
         let mut assertion: Option<String> = None;
-        let mut detail_lines = 0usize;
-        let mut in_summary = false;
+        let mut details = 0;
         for line in self.output.lines() {
-            let trimmed = line.trim();
-            if starts_summary(trimmed) {
-                in_summary = true;
-                continue;
-            }
-            if let Some(path) = trimmed.strip_suffix(':')
-                && !path.contains(' ')
-                && Runtime::Bun.is_test(path)
-            {
-                in_summary = false;
-                continue;
-            }
-            if in_summary {
-                continue;
-            }
+            let detail = line.trim();
             if let Some(reason) = line.strip_prefix("error: expect(") {
-                assertion = Some(format!(
-                    "expect({}",
-                    reason.chars().take(LINE_CHARS_MAX).collect::<String>()
-                ));
-                detail_lines = 0;
-            } else if let Some(ref mut current) = assertion
-                && detail_lines < 2
-                && (trimmed.starts_with("Expected:")
-                    || trimmed.starts_with("Received:")
-                    || trimmed.starts_with("expected:")
-                    || trimmed.starts_with("actual:")
-                    || trimmed.starts_with("- Expected")
-                    || trimmed.starts_with("+ Received"))
-            {
-                let piece: String = trimmed.chars().take(160).collect();
-                if current.len() + piece.len() + 3 <= 512 {
-                    current.push_str(" | ");
-                    current.push_str(&piece);
-                }
-                detail_lines += 1;
+                let reason: String = reason.chars().take(LINE_CHARS_MAX).collect();
+                assertion = Some(format!("expect({reason}"));
+                details = 0;
             } else if let Some(name) = line.strip_prefix("(fail) ") {
                 let name = name
                     .rsplit_once(" [")
                     .filter(|(_, ms)| ms.ends_with("ms]"))
                     .map_or(name, |v| v.0);
-                if name.is_empty() {
-                    return None;
+                let assertion = assertion.filter(|_| !name.is_empty())?;
+                return Some(format!("{name}: {assertion}"));
+            } else if let Some(current) = &mut assertion
+                && details < DETAILS_MAX
+                && DETAILS.iter().any(|start| detail.starts_with(start))
+            {
+                let piece: String = detail.chars().take(160).collect();
+                if current.len() + piece.len() + 3 <= 512 {
+                    current.push_str(" | ");
+                    current.push_str(&piece);
                 }
-                reasons.push(format!("{name}: {}", assertion.take()?));
-                detail_lines = 0;
+                details += 1;
+                assert!(details <= DETAILS_MAX);
             }
         }
-        if reasons.len() != count {
-            return None;
-        }
-        assert!(!reasons.is_empty());
-        reasons.sort();
-        Some(reasons.join("\n"))
+        None
     }
-}
-
-fn starts_summary(trimmed: &str) -> bool {
-    if let Some((n, rest)) = trimmed.split_once(' ') {
-        return !n.is_empty()
-            && n.chars().all(|c| c.is_ascii_digit())
-            && matches!(
-                rest,
-                "test failed:" | "tests failed:" | "test skipped:" | "tests skipped:"
-            );
-    }
-    false
 }

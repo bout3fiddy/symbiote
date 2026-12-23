@@ -49,6 +49,15 @@ impl Attempts {
         }
     }
 
+    pub(super) fn replace_known(&mut self) -> Option<String> {
+        assert!(self.approved_proof.is_none());
+        let known = self.resumed_proven.take()?;
+        assert_eq!(self.retries.repairs, 0);
+        self.approval = None;
+        self.failures.clear();
+        Some(known)
+    }
+
     fn remember(&mut self, failure: &str) {
         let failure = clipped(failure, state::PROVEN_FAILURE_BYTES_MAX);
         if !failure.is_empty() && !self.failures.contains(&failure) {

@@ -452,6 +452,11 @@ impl Round {
                 *result = Ok(Reply::Baseline(false));
             }
         }
+        if matches!(result, Ok(Reply::Hunt(Some(_))))
+            && let Some(known) = self.attempts.replace_known()
+        {
+            self.state.clear_proven(&known);
+        }
         if let Some((failures, unparsed)) = meter.baseline_observed.take() {
             self.state
                 .record_baseline(self.plan.key(), failures, unparsed);

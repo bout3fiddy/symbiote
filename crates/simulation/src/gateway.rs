@@ -231,10 +231,14 @@ fn parser_sweep() -> Result<()> {
         " 1 fail\n",
         " 1 expect() calls\n"
     );
-    let probe = symbiote_providers::Probe::from_parts(1, bun_out.into());
+    let observed = |output: String| {
+        symbiote_providers::Probe::from_parts(1, output).observe(symbiote_engine::Runtime::Bun)
+    };
+    let two = bun_out.replace(" 1 fail\n", " 2 fail\n");
+    assert_eq!(observed(two), symbiote_core::Observation::Other);
     assert!(
         matches!(
-            probe.observe(symbiote_engine::Runtime::Bun),
+            observed(bun_out.into()),
             symbiote_core::Observation::Assertion(ref s)
                 if s.contains("upper bound")
                     && s.contains("Expected: 9")

@@ -27,9 +27,10 @@ pub(super) fn prepare<'a>(
     if matches!(step, Step::Hunt) && plan.hunter_model.as_ref().is_some_and(String::is_empty) {
         bail!("missing hunter model");
     }
+    let spare = if is_mend { ERGO } else { HUNTER };
     let (id, system, evidence, max_turns, max_tokens) = match step {
         Step::Hunt => (
-            plan.hunter_model.as_deref().unwrap_or(HUNTER),
+            plan.hunter_model.as_deref().unwrap_or(spare),
             if is_mend {
                 include_str!("../../prompts/hunt_mend.txt")
             } else {

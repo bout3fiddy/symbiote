@@ -20,7 +20,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
                 assert_eq!(state.proven[0].id, attempts);
                 assert_eq!(u64::from(state.proven[0].attempts), attempts);
             }
-            assert_eq!(finish(&repo, case, verdict)?.0, Outcome::Ready);
+            assert_eq!(finish(&repo, case, verdict, false)?.0, Outcome::Ready);
         }
     }
     use Action::{Judge, Prove, Repair, Review};
@@ -40,13 +40,51 @@ pub(super) fn interrupted_replay() -> Result<()> {
             fs::write(dir.path().join(case.path), source)?;
             repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "fixed"])?;
         }
-        assert_eq!(finish(&repo, case, verdict)?, (outcome, last));
+        assert_eq!(finish(&repo, case, verdict, false)?, (outcome, last));
         let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0)?;
         let told = plan.advice.refuted_claims.first();
         let why = told.and_then(|claim| claim.reason.as_deref());
         assert_eq!(why, (outcome == Refuted).then_some(verdict));
     }
+    outgrown_probe(case)?;
     unsigned_verdict(case)
+}
+
+fn outgrown_probe(case: Sample) -> Result<()> {
+    let wrong = Sample {
+        after: "Math.max.bind(null, 50)",
+        ..case
+    };
+    let first = Sample {
+        probe: r#"import { test, expect } from "bun:test"
+import { clampToMaximum } from "./range"
+test("limit", () => expect(clampToMaximum(12, 9)).toBe(9))
+test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
+        ..wrong
+    };
+    for (next, verdict, expected) in [
+        (wrong, "supported", (Outcome::NoRepair, Action::Repair)),
+        (case, "wrong_behavior", (Outcome::Refuted, Action::Judge)),
+    ] {
+        let dir = tempdir()?;
+        let repo = init(dir.path(), first)?;
+        let run = stopped(&repo, first, Action::Land, None, None)?.context("missing run")?;
+        assert_eq!(run.outcome, Outcome::NoRepair);
+        let source = case.source.replace("limit)\n", "limit) || 1\n");
+        fs::write(dir.path().join(case.path), source)?;
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "zero"])?;
+        interrupt(&repo, case, Action::Hunt, false)?;
+        assert_eq!(
+            repo.state()?.proven[0].attempts,
+            5,
+            "mending never runs out"
+        );
+        assert_eq!(finish(&repo, next, verdict, true)?, expected);
+        if expected.0 == Outcome::NoRepair {
+            assert_eq!(finish(&repo, case, "", false)?.0, Outcome::Ready);
+        }
+    }
+    Ok(())
 }
 
 fn unsigned_verdict(case: Sample) -> Result<()> {
@@ -61,7 +99,7 @@ fn unsigned_verdict(case: Sample) -> Result<()> {
         let is_resumed = run.outcome == Outcome::Interrupted;
         assert_eq!(is_resumed, at == Action::Repair);
         if is_resumed {
-            assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
+            assert_eq!(finish(&repo, case, "supported", false)?.0, Outcome::Ready);
         }
         let mut state = repo.state()?;
         assert!(state.delivery.take().is_some());
@@ -108,7 +146,12 @@ fn interrupt(repo: &Repo, case: Sample, at: Action, restart: bool) -> Result<()>
     Ok(())
 }
 
-fn finish(repo: &Repo, case: Sample, verdict: &'static str) -> Result<(Outcome, Action)> {
+fn finish(
+    repo: &Repo,
+    case: Sample,
+    verdict: &'static str,
+    is_mended: bool,
+) -> Result<(Outcome, Action)> {
     let mut actions = Vec::new();
     let mut team = Team {
         model: AnyStage(case, verdict),
@@ -129,8 +172,11 @@ fn finish(repo: &Repo, case: Sample, verdict: &'static str) -> Result<(Outcome, 
     .round(&mut team)?
     .context("missing resumed run")?;
     assert_eq!(actions.first(), Some(&Action::Prove));
-    assert!(!actions.contains(&Action::Hunt), "known bug hunted again");
-    assert!(repo.state()?.proven.is_empty(), "known bug never settles");
+    assert_eq!(actions.contains(&Action::Hunt), is_mended, "{actions:?}");
+    let known = repo.state()?.proven;
+    let is_open = run.outcome == Outcome::NoRepair;
+    assert_eq!(known.len(), usize::from(is_open), "known bug never settles");
+    assert!(known.iter().all(|bug| bug.attempts == 4), "{known:?}");
     Ok((run.outcome, *actions.last().context("no stage ran")?))
 }
 
@@ -181,6 +227,8 @@ impl Model for AnyStage {
                 let reason = Some(self.1).filter(|v| !matches!(*v, "" | "supported"));
                 json!({"approve":reason.is_none(),"reason":reason.unwrap_or("supported")})
             } else {
+                let is_mend = stage.contains("did not produce a deterministic assertion");
+                assert!(!is_mend || q["model"] == "amazon/ergo", "{}", q["model"]);
                 json!({"finding":{"title":"upper bound","probe":self.0.probe}})
             }))
         })
