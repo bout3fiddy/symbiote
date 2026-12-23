@@ -8,7 +8,7 @@ use crate::model::{Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall,
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt::Display};
-use symbiote_engine::{Meter, Plan, Snapshot};
+use symbiote_engine::{BudgetStop, Meter, Plan, Snapshot};
 
 const CONTEXT_WRAP_BYTES: usize = 880 * 1024;
 const TOOL_BATCH_MAX: usize = 8;
@@ -81,6 +81,7 @@ pub(super) struct Exchange<'a> {
     pub id: &'a str,
     pub prefix: &'a str,
     pub max_turns: usize,
+    pub spares: &'a [&'static str],
     pub plan: &'a Plan,
     pub snapshot: &'a Snapshot,
 }
@@ -117,7 +118,7 @@ impl Exchange<'_> {
     }
 
     pub(super) fn checked<M: ModelProvider, T, E: Display>(
-        self,
+        mut self,
         model: &mut M,
         stage: &Value,
         meter: &mut Meter,
@@ -125,7 +126,11 @@ impl Exchange<'_> {
     ) -> Result<Result<T, E>> {
         assert!(!self.id.is_empty());
         assert!(self.max_turns <= TURNS_MAX);
-        let profile = resolve(self.id).context("unregistered model")?;
+        let mut profile = resolve(self.id).context("unregistered model")?;
+        let mut spares = self
+            .spares
+            .iter()
+            .filter(move |spare| **spare != profile.id);
         let mut chat = Conversation::open(&self, stage, meter.thread.take())?;
         for index in 0..=self.max_turns + CORRECTIONS_MAX {
             let turn = Turn {
@@ -141,7 +146,18 @@ impl Exchange<'_> {
             let answer = complete(model, request, &mut call);
             let asked = meter.calls.len();
             meter.calls.push(call);
-            let reply = answer?;
+            let reply = match answer {
+                Ok(reply) => reply,
+                Err(error) if error.is::<BudgetStop>() => return Err(error),
+                Err(error) => {
+                    self.id = spares.next().ok_or(error)?;
+                    profile = resolve(self.id).context("unregistered stand-in")?;
+                    assert_ne!(meter.calls[asked].model.as_deref(), Some(self.id));
+                    meter.model = meter.model.take().map(|_| self.id.into());
+                    chat.prompt(profile.discipline());
+                    continue;
+                }
+            };
             let Some(data) = chat.accept(model, reply, &turn, &self, meter)? else {
                 continue;
             };
@@ -249,6 +265,8 @@ impl Conversation {
     }
 
     fn prompt(&mut self, text: &'static str) {
+        assert!(!text.is_empty());
+        assert!(!self.messages.is_empty());
         self.messages.push(Message::User(text.into()));
     }
 

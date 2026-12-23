@@ -1,17 +1,18 @@
-use crate::catalog::Profile;
+use crate::catalog::{Profile, TOKENS_MAX};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, atomic::AtomicBool};
 use symbiote_engine::{BudgetStop, Meter};
 
-pub const REPLY_BYTES_MAX: u64 = 512 * 1024;
-pub const REASONING_ECHO_BYTES_MAX: usize = 128 * 1024;
+pub const REPLY_BYTES_MAX: u64 = 1024 * 1024;
+pub const REASONING_ECHO_BYTES_MAX: usize = 512 * 1024;
 pub const TOOL_CALLS_MAX: usize = 16;
 pub const TOOL_ARGS_BYTES_MAX: usize = 64 * 1024;
 pub const TOOL_NAME_BYTES_MAX: usize = 128;
 pub const FINISH_REASON_BYTES_MAX: usize = 64;
 const _: () = {
     assert!(REASONING_ECHO_BYTES_MAX < REPLY_BYTES_MAX as usize);
+    assert!(REASONING_ECHO_BYTES_MAX >= TOKENS_MAX as usize * 4);
     assert!(TOOL_ARGS_BYTES_MAX < REPLY_BYTES_MAX as usize);
     assert!(TOOL_CALLS_MAX * TOOL_NAME_BYTES_MAX < TOOL_ARGS_BYTES_MAX);
 };
@@ -124,6 +125,9 @@ pub struct Usage {
     pub reasoning_tokens: Option<u32>,
     pub reported_usd: Option<f64>,
     pub estimated_nano_usd: Option<u64>,
+    pub wait_ms: Option<u64>,
+    pub first_ms: Option<u64>,
+    pub stalled: bool,
 }
 
 impl Usage {
@@ -139,6 +143,9 @@ impl Usage {
         meter.cached_tokens = self.cached_tokens;
         meter.reported_usd = self.reported_usd;
         meter.estimated_nano_usd = self.estimated_nano_usd;
+        meter.wait_ms = self.wait_ms;
+        meter.first_ms = self.first_ms;
+        meter.stalled = self.stalled;
         Ok(())
     }
 }

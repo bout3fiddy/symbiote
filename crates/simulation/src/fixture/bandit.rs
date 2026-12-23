@@ -1,4 +1,7 @@
 use super::*;
+use symbiote_providers::catalog::{ERGO, FIXER, SECOND};
+
+const ASKED: [&str; 9] = [ERGO, ERGO, FIXER, SECOND, ERGO, ERGO, FIXER, ERGO, SECOND];
 
 pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     let case = sample(Runtime::Bun);
@@ -14,7 +17,7 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
         model: RolloverModel {
             phase: 0,
             turn: 0,
-            rolled_over: false,
+            messages: 0,
         },
         sandbox: Disposable::new(case)?,
     };
@@ -33,11 +36,14 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
         .round(&mut team)?
         .context("missing phase 0 round")?;
     assert!(r1.outcome == Outcome::Ready);
-    assert!(
-        team.model.rolled_over,
-        "502 judge rollover failed: {:?}",
-        r1.outcome
-    );
+    assert_eq!(team.model.turn, ASKED.len());
+    let trace = repo.inspect(r1.ticket.id, false)?;
+    let stages = trace["stages"].as_array().context("missing stages")?;
+    for (action, model) in [("hunt", FIXER), ("judge", ERGO), ("repair", FIXER)] {
+        let stage = stages.iter().find(|stage| stage["action"] == action);
+        let meter = &stage.context("missing stage")?["meter"];
+        assert_eq!(meter["model"], model, "credited the wrong {action} model");
+    }
     fs::write(&policy, r#"{"include":["other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
     team.model.phase = 1;
@@ -86,7 +92,7 @@ fn tiny_file_waits() -> Result<()> {
 struct RolloverModel {
     phase: usize,
     turn: usize,
-    rolled_over: bool,
+    messages: usize,
 }
 
 impl Model for RolloverModel {
@@ -98,25 +104,23 @@ impl Model for RolloverModel {
             import { clampToMaximum } from './range'\n\
             test('r', () => expect(clampToMaximum(12, 9)).toBe(9))";
             if self.phase == 0 {
-                if turn == 1 {
-                    bail!("Boundless HTTP 502");
-                }
+                assert_eq!(q["model"], ASKED[turn], "wrong model at turn {turn}");
+                let messages = q["messages"].as_array().map_or(0, Vec::len);
+                let went_on = std::mem::replace(&mut self.messages, messages) + 1 == messages;
+                assert_eq!(
+                    went_on,
+                    matches!(turn, 2 | 6),
+                    "started over at turn {turn}"
+                );
                 let (answer, cost) = match turn {
-                    0 => (
+                    0 => (json!({"search":"clampToMaximum"}), 0.01),
+                    1 | 3 | 5 => bail!("Boundless HTTP 502"),
+                    2 => (
                         json!({"finding":{"title":"upper bound","probe":probe}}),
-                        0.05,
+                        0.04,
                     ),
-                    2 => {
-                        assert!(
-                            q["model"] == "moonshotai/kimi-k3.1-pro",
-                            "judge did not roll over past 502 voter"
-                        );
-                        self.rolled_over = true;
-                        (json!({"approve":true,"reason":"supported"}), 1.5)
-                    }
-                    3 => (sample(Runtime::Bun).fix(), 5.0),
-                    4 | 5 => (json!({"approve":true,"reason":"supported"}), 1.5),
-                    _ => bail!("unexpected phase 0 turn {turn}"),
+                    6 => (sample(Runtime::Bun).fix(), 5.0),
+                    _ => (json!({"approve":true,"reason":"supported"}), 1.5),
                 };
                 return Ok(json!({
                     "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":cost},

@@ -4,7 +4,7 @@ mod panel;
 mod tools;
 
 use crate::{
-    catalog::{ERGO, FIXER, HUNTER, SECOND, resolve},
+    catalog::{ERGO, FIXER, HUNTER, HUNTERS_GUARDS, SECOND, resolve},
     model::{
         Finish, Message, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request,
         Response, Tools,
@@ -15,7 +15,7 @@ use exchange::Exchange;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use symbiote_core::{Claim, Edit, Reply, Step};
-use symbiote_engine::{Choice, Meter, PROBE_BYTES_MAX, Plan, Runtime, Snapshot};
+use symbiote_engine::{Choice, Meter, PROBE_BYTES_MAX, Plan, Runtime, Snapshot, now_ms};
 
 const TURNS_MAX: usize = 60;
 const TRIALS_MAX: usize = 4;
@@ -55,6 +55,7 @@ pub fn ask<M: ModelProvider>(
         id,
         prefix: &prefix,
         max_turns: TURNS_MAX,
+        spares: HUNTERS_GUARDS,
         plan,
         snapshot,
     };
@@ -101,6 +102,7 @@ pub fn leads(
         id: hunter.as_deref().unwrap_or_default(),
         prefix: "",
         max_turns: LEAD_TURNS_MAX,
+        spares: &[],
         plan,
         snapshot,
     };
@@ -394,6 +396,7 @@ fn complete(
     assert_eq!(meter.model.as_deref(), Some(request.profile.id));
     assert!(request.profile.allows(request.effort));
     assert!((1..=request.profile.tokens_max).contains(&request.max_tokens));
+    meter.started_ms = Some(now_ms()?);
     let started = std::time::Instant::now();
     let answer = model.complete(request);
     meter.duration_ms = u64::try_from(started.elapsed().as_millis()).ok();
@@ -405,6 +408,8 @@ fn complete(
         usage
             .apply(meter)
             .inspect_err(|_| meter.reason = Some("provider_failure".into()))?;
+        assert!(usage.wait_ms <= meter.duration_ms);
+        assert!(usage.first_ms <= meter.duration_ms);
     }
     let reply = answer.and_then(|value| {
         value.validate()?;
@@ -493,6 +498,7 @@ pub fn check_reachability(
         id: FIXER,
         prefix: &prefix,
         max_turns: TURNS_MAX,
+        spares: HUNTERS_GUARDS,
         plan,
         snapshot,
     }

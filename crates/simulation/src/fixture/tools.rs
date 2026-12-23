@@ -94,7 +94,11 @@ fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     });
     meter.calls.clear();
     assert!(team.execute(&repair, plan, snapshot, &mut meter).is_err());
-    assert_eq!(team.model.calls, 12, "a long hunt left the repair no room");
+    assert_eq!(
+        team.model.calls,
+        12 + 3,
+        "a long hunt left the repair no room"
+    );
     Ok(())
 }
 
@@ -122,7 +126,7 @@ impl Model for LongThoughtModel {
                     let probe = sample(Runtime::Bun).probe;
                     return Ok(response(json!({"finding":{"title":"x","probe":probe}})));
                 }
-                12 => bail!("seen enough"),
+                12.. => bail!("seen enough"),
                 _ => {}
             }
             let long = "s".repeat(if is_warned { 60 * 1024 } else { 9 });
@@ -193,7 +197,7 @@ impl Model for LengthWrapModel {
                     }}]
                 }));
             }
-            if request["reasoning_effort"] == "none" && request["max_tokens"] == 49_152 {
+            if request["reasoning_effort"] == "none" && request["max_tokens"] == 131_072 {
                 self.saw_none_recovery = true;
             }
             Ok(metered_response(

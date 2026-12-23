@@ -2,7 +2,7 @@ use super::{Observation, REPLAYS, Reply, Step, sample_claim};
 use symbiote_core::{
     accept::may_rerun,
     clean_suite,
-    dispatch::{Attempts, Decision, Fault},
+    dispatch::{Attempts, Decision, Fault, Flow},
     pace::Refusal,
     reproduced,
 };
@@ -13,6 +13,7 @@ pub(super) fn replay() {
     repair();
     suites();
     dispatch();
+    flow();
     rate_limits();
     let reruns = |is_main| (1..=9).filter(|&n| may_rerun(n, is_main)).count();
     assert_eq!([false, true].map(reruns), [1, 3], "main gave up too early");
@@ -120,6 +121,44 @@ fn dispatch() {
     let mut failed = Attempts::default();
     assert_eq!(failed.decide(Fault::Rejected), Decision::Stop);
     assert_eq!(failed.decide(Fault::Capacity), Decision::Stop);
+}
+
+fn flow() {
+    let broken_off = |sent_bytes: usize, first_ms: u64, tokens_per_sec: usize| {
+        let mut flow = Flow::new(sent_bytes);
+        let at = (0..=600_000).step_by(1_000).find(|&now: &u64| {
+            let secs = now.saturating_sub(first_ms) as usize / 1_000;
+            flow.stalled(secs * tokens_per_sec * 7 / 2, now)
+        });
+        assert!(flow.first_ms.is_none_or(|first| first >= first_ms));
+        at.map(|ms| ms / 1_000)
+    };
+    assert_eq!(
+        broken_off(0, 140_000, 11),
+        Some(45),
+        "waited for a stalled model"
+    );
+    assert_eq!(
+        broken_off(0, 40_000, 11),
+        Some(86),
+        "waited for a slow answer"
+    );
+    assert_eq!(
+        broken_off(0, 40_000, 24),
+        None,
+        "took a working model's place"
+    );
+    assert_eq!(
+        broken_off(900_000, 100_000, 200),
+        None,
+        "gave no time to read"
+    );
+    assert_eq!(broken_off(900_000, 200_000, 200), Some(135));
+    let mut silent = Flow::new(0);
+    assert!(!silent.stalled(90_000, 20_000));
+    assert!(!silent.stalled(90_010, 64_999));
+    assert!(silent.stalled(90_010, 65_000), "sat through a silence");
+    assert_eq!(silent.first_ms, Some(20_000));
 }
 
 fn rate_limits() {

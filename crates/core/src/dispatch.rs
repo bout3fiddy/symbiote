@@ -6,6 +6,9 @@ const ALLOWANCE_RETRIES_MAX: u64 = 3;
 const CAPACITY_RETRIES_MAX: u64 = 2;
 const UNCHARGED_RETRIES_MAX: u64 = 2;
 const RETRY_STEP_SECS: u64 = 2;
+pub const PATIENCE_MS: u64 = 45_000;
+const READ_BYTES_PER_MS: usize = 10;
+const FLOW_BYTES: usize = 2_250;
 pub const ATTEMPTS_MAX: u64 = 1
     + CONCURRENCY_RETRIES_MAX
     + ALLOWANCE_RETRIES_MAX
@@ -29,6 +32,37 @@ pub enum Decision {
     Stop,
     RetryAfter(u64),
     RemoveHistory,
+}
+
+#[derive(Clone, Copy)]
+pub struct Flow {
+    pub first_ms: Option<u64>,
+    pub until_ms: u64,
+    bytes: usize,
+}
+
+impl Flow {
+    pub fn new(sent_bytes: usize) -> Self {
+        let until_ms = PATIENCE_MS + (sent_bytes / READ_BYTES_PER_MS) as u64;
+        assert!(until_ms >= PATIENCE_MS);
+        Self {
+            first_ms: None,
+            until_ms,
+            bytes: 0,
+        }
+    }
+
+    pub fn stalled(&mut self, bytes: usize, now_ms: u64) -> bool {
+        assert!(bytes >= self.bytes);
+        let is_first = bytes > 0 && self.first_ms.is_none();
+        if is_first || bytes - self.bytes >= FLOW_BYTES {
+            self.first_ms = self.first_ms.or(Some(now_ms));
+            self.until_ms = now_ms + PATIENCE_MS;
+            self.bytes = bytes;
+        }
+        assert_eq!(self.first_ms.is_some(), self.bytes > 0);
+        now_ms >= self.until_ms
+    }
 }
 
 #[derive(Default)]

@@ -108,7 +108,7 @@ impl Script {
 
     fn check_prefix(&mut self, request: &Value, payload: &Value, model: &str) -> Result<()> {
         assert_eq!(request["reasoning_effort"], "high", "{model} held back");
-        assert_eq!(request["max_tokens"], 49_152, "{model} cut short");
+        assert_eq!(request["max_tokens"], 131_072, "{model} cut short");
         let sys = request["messages"][0]["content"]
             .as_str()
             .context("missing system")?;

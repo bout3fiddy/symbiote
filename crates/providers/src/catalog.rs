@@ -26,7 +26,7 @@ const _: () = {
     assert!(u32::MAX as u64 <= u64::MAX / RATE_NANO_USD_MAX / 2);
 };
 
-pub const TOKENS_MAX: u32 = 49_152;
+pub const TOKENS_MAX: u32 = 131_072;
 pub const CONTEXT_BYTES_MAX: usize = 1024 * 1024;
 pub const PAYLOAD_BYTES_MAX: usize = 1808 * 1024;
 

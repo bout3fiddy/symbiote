@@ -77,20 +77,20 @@ fn events() -> Result<()> {
         "sse reconstruction mismatch: {parsed}"
     );
     let mut received = 0;
-    let stopped = parse_sse(sse.as_bytes(), |chunks| {
-        received = chunks;
-        chunks == 2
+    let stopped = parse_sse(sse.as_bytes(), |bytes| {
+        received = bytes;
+        bytes >= 16
     });
     let stopped = stopped.expect_err("kept reading an answer nobody needs");
     assert!(stopped.is::<symbiote_engine::BudgetStop>());
     assert!(!symbiote_engine::BudgetStop::is_unknown(&stopped));
-    assert_eq!(received, 2);
+    assert_eq!(received, 16);
     let profile = catalog::resolve(catalog::FIXER).context("missing model")?;
     let spent = abandoned(profile, 4_000, received).context("unpriced partial answer")?;
     assert_eq!(spent.input_tokens, Some(1_000));
     assert_eq!(
         spent.estimated_nano_usd,
-        profile.estimate_nano_usd(1_000, 0, 2)
+        profile.estimate_nano_usd(1_000, 0, 4)
     );
     let truncated = "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n";
     let errored = "data: {\"error\":{\"message\":\"boom\"}}\n";
@@ -248,16 +248,18 @@ fn parser_sweep() -> Result<()> {
     );
     let big_reason = "r".repeat(16_384);
     let mut sse = String::new();
-    for _ in 0..17 {
+    for _ in 0..31 {
         sse.push_str(&format!(
             "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"{big_reason}\"}}}}]}}\n\n"
         ));
     }
-    let parsed_sse =
-        parse_sse(sse.as_bytes(), |_| false).context("runaway reasoning SSE guard failed")?;
-    assert!(
-        parsed_sse["choices"][0]["finish_reason"] == "length",
-        "runaway reasoning did not finish as length: {parsed_sse}"
+    sse.push_str("data: [DONE]\n");
+    let long = parse_sse(sse.as_bytes(), |_| false)?;
+    let thought = long["choices"][0]["message"]["reasoning_content"].as_str();
+    assert_eq!(
+        thought.map(str::len),
+        Some(31 * 16_384),
+        "threw a long thought away"
     );
     Ok(())
 }

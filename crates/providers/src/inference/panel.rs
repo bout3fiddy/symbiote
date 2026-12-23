@@ -101,7 +101,12 @@ fn vote(
             .expect("registered panel member")
             .discipline()
     );
-    let outcome = Exchange { id: voter, ..task }.run(model, &payload, local);
+    let task = Exchange {
+        id: voter,
+        spares: &[],
+        ..task
+    };
+    let outcome = task.run(model, &payload, local);
     assert!(
         local
             .calls
