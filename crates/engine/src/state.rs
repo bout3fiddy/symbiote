@@ -542,6 +542,14 @@ impl State {
         );
     }
 
+    pub(crate) fn explain_proven(&mut self, id: u64, reason: &str) {
+        assert!(reason.len() <= PROVEN_FAILURE_BYTES_MAX);
+        assert!(self.proven.iter().filter(|bug| bug.id == id).count() <= 1);
+        if let Some(bug) = self.proven.iter_mut().find(|bug| bug.id == id) {
+            bug.last_failure = Some(reason.to_owned());
+        }
+    }
+
     pub fn clear_proven(&mut self, fingerprint: &str) {
         let count = self.proven.len();
         self.proven.retain(|item| item.fingerprint != fingerprint);
@@ -617,21 +625,6 @@ impl State {
         self.flaky.drain(..extra);
         assert!(self.flaky.len() <= FLAKY_MAX);
         assert!(self.flaky.iter().all(|test| !test.is_empty()));
-    }
-
-    pub fn deliveries(&self) -> impl Iterator<Item = &Delivery> {
-        assert!(
-            self.landing
-                .as_ref()
-                .is_none_or(|job| matches!(job.phase, Phase::Monitoring(_)))
-        );
-        assert!(self.delivery.is_some() || self.queue.is_empty());
-        self.landing.iter().chain(&self.delivery)
-    }
-
-    pub fn open_fixes(&self) -> impl Iterator<Item = &Delivery> {
-        let queued = self.queue.iter();
-        self.deliveries().chain(queued).flat_map(Delivery::members)
     }
 
     pub fn idle(&self) -> Result<()> {

@@ -1,5 +1,6 @@
 mod delivery;
 mod evidence;
+mod lanes;
 mod rebase;
 mod reopen;
 mod train;
@@ -458,24 +459,7 @@ impl Repo {
     }
 
     fn save_job(&self, state: &mut State, job: &Delivery) -> Result<()> {
-        assert!(state.delivery.as_ref().is_none_or(|old| old.id == job.id));
-        assert!(
-            state
-                .queue
-                .iter()
-                .all(|queued| job.members().all(|j| j.id != queued.id))
-        );
-        assert!(state.active.is_none());
-        state.delivery = Some(job.clone());
-        if matches!(job.phase, Phase::Monitoring(_)) {
-            let mut landing = job.clone();
-            if let Some(earlier) = state.landing.take() {
-                landing.absorb(earlier);
-            }
-            state.landing = Some(landing);
-            state.advance(job.id);
-        }
-        assert!(state.deliveries().any(|open| open.id == job.id));
+        state.track(job);
         self.save(state)
     }
 
@@ -547,14 +531,6 @@ impl Repo {
 }
 
 impl State {
-    fn is_held(&self) -> bool {
-        let count = |job: &Option<Delivery>| job.as_ref().map_or(0, |job| job.members().count());
-        let (unsettled, aboard) = (count(&self.landing), count(&self.delivery));
-        assert!(self.delivery.is_some() || self.queue.is_empty());
-        assert!(self.suspended.is_none_or(|id| id <= self.sequence));
-        self.suspended.is_some() || aboard > 0 && !may_merge(unsettled, aboard)
-    }
-
     fn main_gate(&self, policy: &Policy, head: &str, remote: &mut impl Remote) -> Result<Gate> {
         assert!(sha(head));
         assert!(!policy.branch.starts_with("symbiote/"));
@@ -572,54 +548,5 @@ impl State {
         let is_ours = landing.and_then(Phase::sha) == Some(&job.base);
         let gate = self.main_gate(&job.policy, &job.base, remote)?;
         Ok(gate == Gate::Passed || gate != Gate::Failed && is_ours)
-    }
-
-    fn receipt(&mut self, id: u64, outcome: Outcome, gate: Gate) {
-        if outcome == Outcome::Landed && gate == Gate::Failed {
-            self.suspended = Some(id);
-        }
-        if self.landing.take_if(|job| job.id == id).is_none() {
-            if let Some(mut lead) = self.delivery.clone() {
-                self.unload(&mut lead, 0);
-            }
-            self.advance(id);
-        }
-        assert!(self.deliveries().all(|job| job.id != id));
-    }
-
-    fn alight(&mut self, id: u64) {
-        assert!(self.open_fixes().any(|job| job.id == id));
-        for lead in self.landing.iter_mut().chain(&mut self.delivery) {
-            lead.riders.retain(|rider| rider.id != id);
-        }
-        assert!(self.open_fixes().all(|job| job.id != id));
-    }
-
-    pub(crate) fn enqueue(&mut self, job: Delivery) {
-        assert!(self.open_fixes().all(|open| open.id != job.id));
-        assert!(!self.waiting.contains(job.id));
-        assert!(self.queue.len() < crate::state::HISTORY_MAX);
-        if self.delivery.is_none() {
-            self.delivery = Some(job);
-        } else {
-            self.queue.push(job);
-        }
-    }
-
-    fn advance(&mut self, id: u64) {
-        assert_eq!(self.delivery.as_ref().map(|j| j.id), Some(id));
-        let next = self.queue.first().map(|j| j.id);
-        let waiting = self.queue.len();
-        self.delivery = if self.queue.is_empty() {
-            None
-        } else {
-            Some(self.queue.remove(0))
-        };
-        assert_eq!(self.delivery.as_ref().map(|j| j.id), next);
-        assert_eq!(
-            self.queue.len() + usize::from(self.delivery.is_some()),
-            waiting
-        );
-        assert!(self.queue.iter().all(|job| job.id != id));
     }
 }

@@ -23,7 +23,7 @@ impl Repo {
         if gate != Gate::Passed {
             return Ok(None);
         }
-        state.suspended = None;
+        state.release();
         self.save(&state)?;
         assert!(self.state()?.suspended.is_none());
         Ok(Some(id))
@@ -46,14 +46,11 @@ impl Repo {
     pub(super) fn explain(&self, state: &mut State, run: &Ticket, reason: &str) -> Result<()> {
         assert!(!reason.is_empty());
         assert!(state.deliveries().all(|job| job.id != run.id));
-        assert!(state.proven.iter().filter(|b| b.id == run.id).count() <= 1);
-        let reason = Some(crate::round::clipped(reason, PROVEN_FAILURE_BYTES_MAX));
-        if let Some(bug) = state.proven.iter_mut().find(|bug| bug.id == run.id) {
-            bug.last_failure.clone_from(&reason);
-        }
+        let reason = crate::round::clipped(reason, PROVEN_FAILURE_BYTES_MAX);
+        state.explain_proven(run.id, &reason);
         self.update_trace(run, |trace| {
             let last = trace.stages.last_mut().context("missing stage")?;
-            last.meter.summary = reason;
+            last.meter.summary = Some(reason);
             Ok(())
         })?;
         self.save(state)

@@ -49,7 +49,7 @@ impl Repo {
             aboard.push(reach);
             bundles.push(bundle);
         }
-        state.queue.retain(|job| !lead.riders.contains(job));
+        state.depart(&lead.riders);
         assert!(lead.riders.len() < TRAIN_MAX);
         assert!(lead.riders.iter().all(|rider| rider.base == lead.base));
         Ok(bundles)
@@ -73,7 +73,7 @@ impl Repo {
             if !self.rebase_delivery(&mut job, base)? {
                 return Ok(None);
             }
-            state.queue[index] = job.clone();
+            state.renew(index, &job);
             self.save(state)?;
         }
         assert_eq!(job.base, base);
@@ -167,27 +167,5 @@ impl Repo {
         assert_eq!(lead.phase, Phase::Preparing);
         let receipt = self.settle(state, &rider, outcome, gate)?;
         Ok(json!({"id":id,"outcome":outcome,"delivery":receipt}))
-    }
-}
-
-impl State {
-    pub(super) fn unload(&mut self, lead: &mut Delivery, tries: u32) {
-        assert!(tries < TRIES_MAX);
-        assert_eq!(self.delivery.as_ref().map(|job| job.id), Some(lead.id));
-        let waiting = self.queue.len() + lead.riders.len();
-        let riders = lead.riders.drain(..).map(|rider| Delivery {
-            phase: Phase::Preparing,
-            tries,
-            ..rider
-        });
-        self.queue.splice(0..0, riders);
-        assert_eq!(self.queue.len(), waiting);
-        assert!(lead.riders.is_empty());
-        lead.stacked = None;
-        if let Phase::Checking(head) | Phase::Publishing(head) = &lead.phase {
-            lead.refused = Some(head.clone());
-            lead.phase = Phase::Preparing;
-        }
-        self.delivery = Some(lead.clone());
     }
 }
