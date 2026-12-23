@@ -1,7 +1,7 @@
 pub const WAIT_SECS_MAX: u64 = 900;
 const REFUSALS_MAX: u64 = 41;
 const CAPACITY_RETRIES_MAX: u64 = 2;
-const UNCHARGED_RETRIES_MAX: u64 = 2;
+const LOST_RETRIES_MAX: u64 = 2;
 const RETRY_STEP_SECS: u64 = 2;
 pub const PATIENCE_MS: u64 = 45_000;
 const READ_BYTES_PER_MS: usize = 10;
@@ -9,7 +9,7 @@ const MS_PER_BYTE: u64 = 20;
 const LAG_MS_MAX: u64 = 30_000;
 const LAG_MS_RESTING: u64 = 15_000;
 const MS_PER_LAG_MS: u64 = 20;
-pub const ATTEMPTS_MAX: u64 = 1 + REFUSALS_MAX + CAPACITY_RETRIES_MAX + UNCHARGED_RETRIES_MAX + 1;
+pub const ATTEMPTS_MAX: u64 = 1 + REFUSALS_MAX + CAPACITY_RETRIES_MAX + LOST_RETRIES_MAX + 1;
 const _: () = {
     assert!(REFUSALS_MAX * (REFUSALS_MAX + 1) / 2 <= WAIT_SECS_MAX);
     assert!((REFUSALS_MAX + 1) * (REFUSALS_MAX + 2) / 2 > WAIT_SECS_MAX);
@@ -17,8 +17,7 @@ const _: () = {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fault {
-    Unknown,
-    Uncharged,
+    Lost,
     Capacity,
     RateLimited(u64),
     UnsupportedHistory,
@@ -27,7 +26,6 @@ pub enum Fault {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Decision {
-    Hold,
     Stop,
     RetryAfter(u64),
     RemoveHistory,
@@ -91,19 +89,17 @@ pub struct Attempts {
     refused: u64,
     waited_secs: u64,
     capacity: u64,
-    uncharged: u64,
+    lost: u64,
     stripped: bool,
-    terminal: Option<Decision>,
+    stopped: bool,
 }
 
 impl Attempts {
     pub fn decide(&mut self, fault: Fault) -> Decision {
-        if let Some(decision) = self.terminal {
-            assert!(matches!(decision, Decision::Stop | Decision::Hold));
-            return decision;
+        if self.stopped {
+            return Decision::Stop;
         }
         let decision = match fault {
-            Fault::Unknown => Decision::Hold,
             Fault::Rejected => Decision::Stop,
             Fault::UnsupportedHistory if !self.stripped => {
                 self.stripped = true;
@@ -112,14 +108,14 @@ impl Attempts {
             Fault::UnsupportedHistory => Decision::Stop,
             Fault::RateLimited(seconds) => self.limited(seconds),
             Fault::Capacity => delayed(&mut self.capacity, CAPACITY_RETRIES_MAX),
-            Fault::Uncharged => delayed(&mut self.uncharged, UNCHARGED_RETRIES_MAX),
+            Fault::Lost => delayed(&mut self.lost, LOST_RETRIES_MAX),
         };
         match decision {
-            Decision::Hold | Decision::Stop => self.terminal = Some(decision),
+            Decision::Stop => self.stopped = true,
             Decision::RetryAfter(seconds) => assert!((1..=WAIT_SECS_MAX).contains(&seconds)),
             Decision::RemoveHistory => assert!(self.stripped),
         }
-        assert_eq!(decision == Decision::Hold, fault == Fault::Unknown);
+        assert_eq!(self.stopped, decision == Decision::Stop);
         decision
     }
 

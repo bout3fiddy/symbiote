@@ -94,17 +94,7 @@ fn suites() {
 }
 
 fn dispatch() {
-    let mut held = Attempts::default();
-    assert_eq!(held.decide(Fault::Unknown), Decision::Hold);
-    for fault in [
-        Fault::Rejected,
-        Fault::Uncharged,
-        Fault::UnsupportedHistory,
-        Fault::Capacity,
-    ] {
-        assert_eq!(held.decide(fault), Decision::Hold);
-    }
-    for fault in [Fault::Uncharged, Fault::Capacity] {
+    for fault in [Fault::Lost, Fault::Capacity] {
         let mut attempts = Attempts::default();
         assert_eq!(attempts.decide(fault), Decision::RetryAfter(2));
         assert_eq!(attempts.decide(fault), Decision::RetryAfter(4));
@@ -196,11 +186,4 @@ fn rate_limits() {
         assert_eq!(delays.iter().sum::<u64>(), waited_secs, "{why}");
         assert_eq!(attempts.decide(Fault::RateLimited(0)), Decision::Stop);
     }
-    let mut unknown = Attempts::default();
-    assert_eq!(
-        unknown.decide(Fault::RateLimited(0)),
-        Decision::RetryAfter(1)
-    );
-    assert_eq!(unknown.decide(Fault::Unknown), Decision::Hold);
-    assert_eq!(unknown.decide(Fault::RateLimited(5)), Decision::Hold);
 }

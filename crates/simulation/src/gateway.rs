@@ -97,10 +97,7 @@ fn events() -> Result<()> {
     for body in [truncated, errored] {
         let failure = parse_sse(body.as_bytes(), |_| false).expect_err("invalid stream accepted");
         assert!(failure.is::<symbiote_engine::StreamFailure>());
-        let held = symbiote_engine::BudgetStop::unconfirmed(failure);
-        assert!(held.is::<symbiote_engine::StreamFailure>());
-        assert!(symbiote_engine::BudgetStop::is_unknown(&held));
-        assert!(format!("{held:#}").contains("Boundless stream"));
+        assert!(!failure.is::<symbiote_engine::BudgetStop>());
     }
 
     Ok(())

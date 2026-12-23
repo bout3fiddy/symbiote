@@ -261,12 +261,12 @@ impl<'a> Boundless<'a> {
     }
 
     fn send(&mut self, request: Request<'_>) -> Result<Response> {
-        self.failure_usage = None;
         let mut payload = encode(request)?;
         prepare_stream(&mut payload)?;
         let mut attempts = Attempts::default();
         let asked = Instant::now();
         for _ in 0..ATTEMPTS_MAX {
+            self.failure_usage = None;
             let before = self.reserve()?;
             let mut call = Call::new(request.profile, &payload, asked)?;
             let (fault, error) = match self.post(&payload, &call) {
@@ -288,14 +288,10 @@ impl<'a> Boundless<'a> {
                     }
                 }
                 Ok(response) => self
-                    .reject(before, response)
+                    .reject(before, response, call)
                     .map_err(|_| BudgetStop::unknown())?,
             };
             match attempts.decide(fault) {
-                Decision::Hold => {
-                    assert_eq!(fault, Fault::Unknown);
-                    return Err(BudgetStop::unconfirmed(error));
-                }
                 Decision::Stop => return Err(error),
                 Decision::RemoveHistory => {
                     assert_eq!(fault, Fault::UnsupportedHistory);
@@ -304,11 +300,9 @@ impl<'a> Boundless<'a> {
                     }
                 }
                 Decision::RetryAfter(seconds) => {
-                    assert_ne!(fault, Fault::Unknown);
                     assert_ne!(fault, Fault::Rejected);
-                    if error.is::<BudgetStop>() && !matches!(fault, Fault::RateLimited(..)) {
-                        return Err(error);
-                    }
+                    let is_limit = matches!(fault, Fault::RateLimited(_));
+                    assert_eq!(error.is::<BudgetStop>(), is_limit);
                     self.sleep_secs(seconds)?;
                 }
             }
@@ -320,6 +314,7 @@ impl<'a> Boundless<'a> {
         &mut self,
         before: Account,
         mut response: HttpReply,
+        call: Call,
     ) -> Result<(Fault, anyhow::Error)> {
         let code = response.status().as_u16();
         assert!(!response.status().is_success());
@@ -329,8 +324,9 @@ impl<'a> Boundless<'a> {
             return Ok((Fault::RateLimited(seconds), BudgetStop("HTTP 429").into()));
         }
         if !matches!(code, 400..=405 | 413 | 415 | 422) {
-            let fault = self.reconcile(before, inference_id(&response))?;
-            return Ok((fault, anyhow::anyhow!("Boundless HTTP {code}")));
+            assert_eq!(call.received_bytes, 0);
+            let error = anyhow::anyhow!("Boundless HTTP {code}");
+            return self.unfinished(before, inference_id(&response), call, error);
         }
         assert!(response.status().is_client_error());
         self.settle(before, None)?;
@@ -355,12 +351,12 @@ impl<'a> Boundless<'a> {
         Ok((fault, anyhow::anyhow!("Boundless HTTP {code}{details}")))
     }
 
-    fn reconcile(&mut self, before: Account, identifier: Option<String>) -> Result<Fault> {
+    fn reconcile(&mut self, before: Account, identifier: Option<String>) -> Result<bool> {
         let Some(identifier) = identifier else {
-            return Ok(Fault::Unknown);
+            return Ok(false);
         };
         let Some(info) = self.lookup(&identifier) else {
-            return Ok(Fault::Unknown);
+            return Ok(false);
         };
         if info.get("inference_id").is_some_and(|id| id != &identifier)
             || !matches!(
@@ -368,23 +364,24 @@ impl<'a> Boundless<'a> {
                 Some("completed" | "succeeded" | "throttled" | "failed")
             )
         {
-            return Ok(Fault::Unknown);
+            return Ok(false);
         }
         let charge = info["cost"].as_f64().or_else(|| info["cost_usd"].as_f64());
         if let Some(cost) = charge.filter(|cost| (0.0..=RECONCILE_COST_USD_MAX).contains(cost)) {
             assert!(self.failure_usage.is_none());
+            self.settle(before, Some(cost))?;
             self.failure_usage = Some(Usage {
                 reported_usd: Some(cost),
                 ..Default::default()
             });
-            self.settle(before, Some(cost))?;
-            return Ok(Fault::Rejected);
+            return Ok(true);
         }
-        if info["status"] == "throttled" && info["cost"].is_null() && info["cost_usd"].is_null() {
+        let is_free =
+            info["status"] == "throttled" && info["cost"].is_null() && info["cost_usd"].is_null();
+        if is_free {
             self.settle(before, None)?;
-            return Ok(Fault::Uncharged);
         }
-        Ok(Fault::Unknown)
+        Ok(is_free)
     }
 
     fn lookup(&self, identifier: &str) -> Option<Value> {
@@ -464,7 +461,7 @@ impl<'a> Boundless<'a> {
             self.settle(before, Some(cost))?;
             return Ok(measured);
         }
-        if self.reconcile(before, identifier)? == Fault::Unknown {
+        if !self.reconcile(before, identifier)? {
             return Err(BudgetStop::unknown());
         }
         assert!(measured.reported_usd.is_none());
@@ -485,14 +482,9 @@ impl<'a> Boundless<'a> {
     ) -> Result<(Fault, anyhow::Error)> {
         let is_cancelled = self.cancelled();
         let stalled = call.stalled() && !is_cancelled;
-        let known = self.reconcile(before, identifier);
-        let fault = known.unwrap_or(Fault::Unknown);
-        if !stalled && (fault != Fault::Unknown || !is_cancelled) {
-            return Ok((fault, error));
-        }
         let partial = abandoned(call.profile, call.sent_bytes, call.received_bytes);
         let partial = call.timed(partial.context("unpriced partial reply")?);
-        if fault == Fault::Unknown {
+        if !self.reconcile(before, identifier).unwrap_or(false) {
             assert!(self.failure_usage.is_none());
             let nano = partial.estimated_nano_usd.unwrap_or_default();
             self.settle(before, Some(nano as f64 / 1e9))?;
@@ -508,7 +500,15 @@ impl<'a> Boundless<'a> {
         } else {
             error
         };
-        Ok((Fault::Rejected, error))
+        let is_over = stalled || is_cancelled;
+        Ok((
+            if is_over {
+                Fault::Rejected
+            } else {
+                Fault::Lost
+            },
+            error,
+        ))
     }
 
     fn settle(&self, before: Account, charge: Option<f64>) -> Result<()> {

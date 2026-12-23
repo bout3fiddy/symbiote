@@ -68,12 +68,6 @@ impl BudgetStop {
         anyhow::Error::new(Self("unconfirmed inference")).context(UnknownCharge)
     }
 
-    pub fn unconfirmed(error: anyhow::Error) -> anyhow::Error {
-        error
-            .context(Self("unconfirmed inference"))
-            .context(UnknownCharge)
-    }
-
     pub fn is_unknown(error: &anyhow::Error) -> bool {
         error.is::<UnknownCharge>()
     }
