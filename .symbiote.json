@@ -1,0 +1,7 @@
+{
+  "runtime": "rust",
+  "checks": [
+    ["cargo", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"],
+    ["./tiger"]
+  ]
+}

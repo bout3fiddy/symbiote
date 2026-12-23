@@ -28,3 +28,5 @@ Before you open a pull request, run every check on Linux. It needs Rust with rus
 cargo fetch --locked
 ./tiger
 ```
+
+Symbiote checks its own fixes the same way, so running it on this repository needs a [sandbox image](docs/profiles.md#sandbox-image) with these tools.
