@@ -1,7 +1,8 @@
 # Tiger Style
 
 This document adapts [TigerStyle](https://tigerstyle.dev/) and the original TigerBeetle
-[guide](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md) for Symbiote.
+[guide](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/TIGER_STYLE.md), which is under
+the Apache License 2.0, for Symbiote.
 Use these rules to design and review changes. Existing code may still violate them.
 
 Decide in order of **safety, performance, then developer experience**. Never trade correctness

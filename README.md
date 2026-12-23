@@ -103,3 +103,7 @@ Everything it learns stays in `.git/symbiote`, including code and failure detail
 - [Policy and learning](docs/learning.md)
 - [Dashboard](docs/app.md)
 - [Security](SECURITY.md) and [contributing](CONTRIBUTING.md)
+
+## License
+
+Symbiote is under the [Apache License 2.0](LICENSE). The fonts and libraries in `crates/app/dist` keep their own licenses, which are beside them.
