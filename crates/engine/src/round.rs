@@ -319,7 +319,9 @@ impl Round {
                 Ok(())
             })?;
         }
-        if let Some(next) = revise {
+        if let Some(next) = revise
+            && !(matches!(next, Step::Repair(_)) && self.is_overspent(repo)?)
+        {
             assert!(matches!(next, Step::Hunt | Step::Repair(_)));
             assert!(result.is_ok());
             return Ok(next);
@@ -336,6 +338,14 @@ impl Round {
         }
         self.evidence(repo, &next)?;
         Ok(next)
+    }
+
+    fn is_overspent(&self, repo: &Repo) -> Result<bool> {
+        let run = repo.trace(self.ticket.id)?.context("missing run")?;
+        let bug = run.fingerprint.context("repair without a bug")?;
+        assert!(!run.stages.is_empty());
+        assert_eq!(run.run.target, self.ticket.target);
+        Ok(repo.overspent()?.contains(&bug))
     }
 
     fn observe(

@@ -8,7 +8,7 @@ pub mod lockfiles;
 pub mod mutant;
 mod report;
 mod round;
-pub use journal::{Also, Check, Meter, Trace};
+pub use journal::{Also, BUG_NANO_USD_MAX, Check, Meter, Trace};
 pub use learning::{Guidance, bounded};
 mod remote;
 pub use remote::{Access, Connection, attached, connect, storage_home};

@@ -47,6 +47,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
         assert_eq!(why, (outcome == Refuted).then_some(verdict));
     }
     outgrown_probe(case)?;
+    costly_bug(case)?;
     kept_side(case)?;
     unsigned_verdict(case)
 }
@@ -61,6 +62,46 @@ fn kept_side(case: Sample) -> Result<()> {
     assert_eq!(finish(&repo, case, "supported", false)?.0, Outcome::Ready);
     let run = repo.inspect(2, false)?;
     assert_eq!(run["trial"], origin["trial"], "a run changed sides");
+    Ok(())
+}
+
+fn costly_bug(case: Sample) -> Result<()> {
+    let wrong = Sample {
+        after: "Math.max.bind(null, 50)",
+        ..case
+    };
+    let limit = symbiote_engine::BUG_NANO_USD_MAX;
+    let charge = |meter: &mut Value, nano_usd: u64| {
+        (meter["input_tokens"], meter["output_tokens"]) = (json!(1), json!(1));
+        meter["estimated_nano_usd"] = json!(nano_usd);
+    };
+    for (spent, first, repairs) in [
+        (0, Action::Prove, 3),
+        (limit - 1, Action::Prove, 1),
+        (limit, Action::Hunt, 1),
+    ] {
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        interrupt(&repo, case, Action::Repair, false)?;
+        let mut run = repo.inspect(1, false)?;
+        let other = json!("0".repeat(64));
+        for (id, bug, bill) in [(2, other, limit), (1, run["fingerprint"].clone(), spent)] {
+            (run["run"]["id"], run["fingerprint"]) = (json!(id), bug);
+            run["prior_attempts"] = json!([run["stages"][1]]);
+            charge(&mut run["stages"][0]["meter"]["calls"][0], bill / 2);
+            charge(&mut run["prior_attempts"][0]["meter"], bill - bill / 2);
+            let path = format!("runs/{id}.json");
+            fs::write(repo.state_dir.join(path), run.to_string())?;
+        }
+        let mut state = repo.state()?;
+        state.sequence = 2;
+        repo.save(&state)?;
+        let (run, actions) = next_round(&repo, wrong, "supported")?;
+        assert_eq!(run.outcome, Outcome::NoRepair);
+        assert_eq!(actions.first(), Some(&first), "{spent} spent");
+        let tries = actions.iter().filter(|action| **action == Action::Repair);
+        assert_eq!(tries.count(), repairs, "{spent} spent: {actions:?}");
+    }
     Ok(())
 }
 
@@ -167,12 +208,30 @@ fn finish(
     verdict: &'static str,
     is_mended: bool,
 ) -> Result<(Outcome, Action)> {
-    let mut actions = Vec::new();
     let mut state = repo.state()?;
     state.changes = vec![case.path.to_owned()];
     state.changes_break.clone_from(&state.changes);
     let waiting = (state.changes.clone(), state.changes_break.clone());
     repo.save(&state)?;
+    let (run, actions) = next_round(repo, case, verdict)?;
+    assert_eq!(actions.first(), Some(&Action::Prove));
+    assert_eq!(actions.contains(&Action::Hunt), is_mended, "{actions:?}");
+    let state = repo.state()?;
+    let still = (state.changes, state.changes_break);
+    assert_eq!(still, waiting, "a run without a hunt crossed its file off");
+    let known = state.proven;
+    let is_open = run.outcome == Outcome::NoRepair;
+    assert_eq!(known.len(), usize::from(is_open), "known bug never settles");
+    assert!(known.iter().all(|bug| bug.attempts == 4), "{known:?}");
+    Ok((run.outcome, *actions.last().context("no stage ran")?))
+}
+
+fn next_round(
+    repo: &Repo,
+    case: Sample,
+    verdict: &'static str,
+) -> Result<(symbiote_engine::Record, Vec<Action>)> {
+    let mut actions = Vec::new();
     let mut team = Team {
         model: AnyStage(case, verdict),
         sandbox: Disposable::new(case)?,
@@ -191,17 +250,8 @@ fn finish(
         },
     }
     .round(&mut team)?
-    .context("missing resumed run")?;
-    assert_eq!(actions.first(), Some(&Action::Prove));
-    assert_eq!(actions.contains(&Action::Hunt), is_mended, "{actions:?}");
-    let state = repo.state()?;
-    let still = (state.changes, state.changes_break);
-    assert_eq!(still, waiting, "a run without a hunt crossed its file off");
-    let known = state.proven;
-    let is_open = run.outcome == Outcome::NoRepair;
-    assert_eq!(known.len(), usize::from(is_open), "known bug never settles");
-    assert!(known.iter().all(|bug| bug.attempts == 4), "{known:?}");
-    Ok((run.outcome, *actions.last().context("no stage ran")?))
+    .context("missing next run")?;
+    Ok((run, actions))
 }
 
 struct Interrupt<'a> {
@@ -242,9 +292,11 @@ impl Model for AnyStage {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
             let stage = q["messages"].to_string();
-            Ok(response(if stage.contains("Fix ONLY the single proven") {
-                self.0.fix()
-            } else if stage.contains("SKEPTICAL REFUTATION") {
+            if stage.contains("Fix ONLY the single proven") {
+                let usage = json!({"input_tokens":10,"output_tokens":5});
+                return Ok(metered_response(self.0.fix(), usage));
+            }
+            Ok(response(if stage.contains("SKEPTICAL REFUTATION") {
                 assert_ne!(self.1, "", "approved bug judged again");
                 json!({"approve":self.1 == "supported","reason":self.1})
             } else if stage.contains("RAW PROPOSED") {

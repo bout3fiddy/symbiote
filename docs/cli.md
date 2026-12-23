@@ -54,7 +54,7 @@ Symbiote pauses by itself:
 - when the allowance is used up, until it refills or the day ends
 - when a service fails, for up to ten minutes at a time
 
-A bug that was already proven when its round was cut off is kept for a later round.
+A bug that was already proven when its round was cut off is kept for a later round. Once $1.50 has gone into one bug, Symbiote stops trying to fix it.
 
 ## next and done
 

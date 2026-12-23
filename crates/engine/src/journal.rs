@@ -1,6 +1,6 @@
 use crate::{
     Plan, Repo, Ticket,
-    learning::{Advice, bounded},
+    learning::{Advice, TRAINING_RUNS, bounded},
     state::atomic,
 };
 use anyhow::{Context, Result, ensure};
@@ -8,12 +8,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, atomic::AtomicBool},
     time::{SystemTime, UNIX_EPOCH},
 };
 use symbiote_core::{Action, Feedback, Observation, Outcome, Reply};
 
 pub(crate) const STAGES_MAX: usize = 24;
+pub const BUG_NANO_USD_MAX: u64 = 1_500_000_000;
 const TRACE_BYTES_MAX: usize = 512 * 1024;
 const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
 const READ_CHARS_MAX: usize = 120;
@@ -296,6 +298,17 @@ impl Meter {
             .push(label.chars().take(READ_CHARS_MAX).collect());
     }
 
+    pub(crate) fn nano_usd(&self) -> u64 {
+        let bills = match &self.calls[..] {
+            [] => std::slice::from_ref(self),
+            calls => calls,
+        };
+        assert!(!bills.is_empty());
+        assert!(bills.iter().all(|bill| bill.calls.is_empty()));
+        let billed = bills.iter().filter_map(|bill| bill.estimated_nano_usd);
+        billed.fold(0, u64::saturating_add)
+    }
+
     fn valid_usage(&self) -> bool {
         self.cached_tokens
             .is_none_or(|n| self.input_tokens.is_some_and(|input| n <= input))
@@ -323,6 +336,14 @@ impl Meter {
 }
 
 impl Trace {
+    pub(crate) fn nano_usd(&self) -> u64 {
+        assert!(self.stages.len() <= STAGES_MAX);
+        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        let stages = self.stages.iter().chain(&self.prior_attempts);
+        let spent = stages.map(|stage| stage.meter.nano_usd());
+        spent.fold(0, u64::saturating_add)
+    }
+
     pub(crate) fn approval(&self) -> Option<Meter> {
         let vote = |meter: &Meter| Meter {
             model: meter.model.clone(),
@@ -633,6 +654,22 @@ impl Repo {
         assert!(traces.windows(2).all(|w| w[0].run.id > w[1].run.id));
         assert!(traces.iter().all(|t| t.run.id > end.saturating_sub(last)));
         Ok(traces)
+    }
+
+    pub(crate) fn overspent(&self) -> Result<BTreeSet<String>> {
+        let mut spent = BTreeMap::<String, u64>::new();
+        for run in self.traces(TRAINING_RUNS)? {
+            let nano_usd = run.nano_usd();
+            let Some(bug) = run.fingerprint else {
+                continue;
+            };
+            assert_eq!(bug.len(), 64);
+            let total = spent.entry(bug).or_default();
+            *total = total.saturating_add(nano_usd);
+        }
+        assert!(spent.len() as u64 <= TRAINING_RUNS);
+        spent.retain(|_, nano_usd| *nano_usd >= BUG_NANO_USD_MAX);
+        Ok(spent.into_keys().collect())
     }
 
     pub(crate) fn update_trace(

@@ -353,17 +353,7 @@ impl Period {
                 self.confirmed += 1;
                 add(&mut self.confirmed_by_target, &trace.run.target);
             }
-            let m = &stage.meter;
-            let detail = if m.calls.is_empty() {
-                std::slice::from_ref(m)
-            } else {
-                &m.calls
-            };
-            for bill in detail {
-                self.estimated_nano_usd = self
-                    .estimated_nano_usd
-                    .saturating_add(bill.estimated_nano_usd.unwrap_or_default());
-            }
         }
+        self.estimated_nano_usd = self.estimated_nano_usd.saturating_add(trace.nano_usd());
     }
 }

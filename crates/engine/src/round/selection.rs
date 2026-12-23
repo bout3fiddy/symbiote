@@ -192,6 +192,9 @@ impl Selection {
         assert!(self.claim.is_none());
         assert!(self.seed.is_none());
         let runtime = plan.recipe.runtime;
+        let Ok(overspent) = repo.overspent() else {
+            return;
+        };
         for saved in &state.proven {
             if saved.runtime != runtime
                 || saved.base.branch != plan.base.branch
@@ -199,6 +202,7 @@ impl Selection {
                 || state.jobs.iter().any(|j| j.ticket.target == saved.target)
                 || pending_paths.contains(&saved.target)
                 || plan.blocked.contains_key(&saved.fingerprint)
+                || overspent.contains(&saved.fingerprint)
                 || !plan.editable.contains_key(&saved.target)
             {
                 continue;
