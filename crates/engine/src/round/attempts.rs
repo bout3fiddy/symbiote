@@ -21,6 +21,7 @@ pub(super) struct Attempts {
     pub(super) approval: Option<Meter>,
     approved_patch: Option<String>,
     thread: Option<(String, Value)>,
+    panel: Vec<(String, Value)>,
     continued: bool,
     resumed_proven: Option<String>,
 }
@@ -93,8 +94,13 @@ impl Attempts {
         let thread = self.thread.take_if(|_| matches!(step, Step::Repair(_)));
         assert!(thread.is_none() || self.correction.is_some());
         self.continued |= thread.is_some();
+        let panel = match step {
+            Step::Repair(_) | Step::Review(_) => self.panel.clone(),
+            _ => vec![],
+        };
         Meter {
             thread,
+            panel,
             correction: self.correction.take(),
             exclude_models,
             baseline_before,
@@ -114,6 +120,9 @@ impl Attempts {
         }
         if matches!(step, Step::Repair(_)) {
             self.thread = meter.thread.take().filter(|_| !self.continued);
+        }
+        if matches!(step, Step::Review(_)) {
+            self.panel = std::mem::take(&mut meter.panel);
         }
         if matches!(step, Step::Review(_))
             && matches!(result, Ok(Reply::Review(true)))

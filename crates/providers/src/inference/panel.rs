@@ -40,8 +40,13 @@ pub(super) fn evaluate(
     assert!(is_review || matches!(step, Step::Judge(_)));
     assert_ne!(voters[0], voters[1]);
     let mut ballot = Ballot::default();
-    let mut first = Meter::default();
-    let mut second = Meter::default();
+    let mut earlier = std::mem::take(&mut meter.panel);
+    let mut seat = |voter: &str| Meter {
+        thread: earlier.extract_if(.., |(id, _)| id == voter).next(),
+        ..Default::default()
+    };
+    let mut first = seat(voters[0]);
+    let mut second = seat(voters[1]);
     let (left, right) = model.run_parallel(
         |worker| vote(worker, task, voters[0], stage, &mut first),
         |worker| vote(worker, task, voters[1], stage, &mut second),
@@ -66,7 +71,7 @@ pub(super) fn evaluate(
         }
         let mut payload = stage.clone();
         ballot.dispute(&task.plan.target, &mut payload);
-        let mut local = Meter::default();
+        let mut local = seat(voter);
         let vote = vote(model, task, voter, &payload, &mut local).flatten();
         ballot.record(is_review, voter, vote, local, meter)?;
     }
@@ -147,6 +152,7 @@ impl Ballot {
         assert!(self.recorded.len() < VOTERS_MAX);
         let start = meter.calls.len();
         meter.calls.extend(local.calls);
+        meter.panel.extend(local.thread);
         let last = meter.calls[start..].last_mut();
         let vote = match outcome {
             Ok(v) => v,

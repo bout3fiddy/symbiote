@@ -190,6 +190,10 @@ impl Model for Answers<'_> {
             assert_eq!(state.jobs.len(), 1);
             self.ahead += usize::from(state.jobs[0].action != action);
             let before = self.asked.iter().filter(|a| **a == action).count();
+            if self.fault == Fault::Rejected && action == Action::Review && before < 4 {
+                let again = text.contains("replaces it entirely");
+                assert_eq!(again, before >= 2, "review {before} lost its place");
+            }
             self.asked.push(action);
             if std::mem::take(&mut self.moot).load(Ordering::Relaxed) {
                 return Err(BudgetStop("cancelled").into());

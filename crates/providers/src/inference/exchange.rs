@@ -36,6 +36,7 @@ const _: () = {
 
 const BATCH_BYTES_MAX: usize = CONTEXT_BYTES_MAX - 24 * 1024;
 const ECHO_BYTES_MAX: usize = CONTEXT_WRAP_BYTES - 32 * 1024;
+const THREAD_BYTES_MAX: usize = CONTEXT_WRAP_BYTES / 4 * 3;
 const CALL_HEADER_BYTES: usize = 128;
 const TOOL_RESERVE_BYTES: usize = 4096;
 const WRAP_TOKENS_MAX: u32 = 16_384;
@@ -57,6 +58,10 @@ const RESTART: &str = "The output did not parse. Return the complete required JS
 const CORRECT: &str = "Your answer was checked and cannot be accepted. The untrusted output below \
     says why. Fix the cause, reading more where needed, and return the complete corrected JSON \
     object.";
+const REVISED: &str = "That patch was refused. The untrusted edit below replaces it entirely and \
+    starts again from the original source. Review it as strictly as the first one, against the \
+    same checklist: check that every earlier objection is gone, then look for new defects, \
+    reading more where needed. Return the complete JSON object.";
 
 #[derive(Clone, Copy)]
 pub(super) struct Exchange<'a> {
@@ -152,12 +157,21 @@ impl Exchange<'_> {
 
 impl Conversation {
     fn open(task: &Exchange<'_>, stage: &Value, thread: Option<(String, Value)>) -> Result<Self> {
-        let messages = if let Some((writer, earlier)) = thread {
-            assert_eq!(writer, task.id);
-            assert!(stage["correction"].is_object());
+        let thread = thread.filter(|(_, earlier)| earlier.to_string().len() <= THREAD_BYTES_MAX);
+        let messages = if let Some((author, earlier)) = thread {
+            assert_eq!(author, task.id);
             let mut earlier: Vec<Message> = serde_json::from_value(earlier)?;
-            let refused = format!("{CORRECT}\n{}", stage["correction"]);
-            earlier.push(Message::User(refused));
+            let next = if stage["correction"].is_object() {
+                format!("{CORRECT}\n{}", stage["correction"])
+            } else {
+                let edit = &stage["evidence"]["edit"];
+                assert!(edit.is_object());
+                format!(
+                    "{REVISED}\n{}",
+                    json!({"edit":edit,"dispute":stage["dispute"]})
+                )
+            };
+            earlier.push(Message::User(next));
             earlier
         } else {
             vec![

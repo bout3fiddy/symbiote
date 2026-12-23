@@ -72,6 +72,15 @@ impl Model for CheckRetry {
                     _ => bail!("unexpected check diagnostic turn {turn}"),
                 }
             } else {
+                let earlier = ["special-cased inputs", "missing general fix"]
+                    .map(|verdict| q["messages"].to_string().contains(verdict));
+                let expected = match turn {
+                    7 => [true, false],
+                    8 | 11 => [false, true],
+                    6 | 9 => [true; 2],
+                    _ => [false; 2],
+                };
+                assert_eq!(earlier, expected, "turn {turn} has the wrong conversation");
                 match turn {
                     0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
                     1 | 2 | 10 | 11 => json!({"approve":true,"reason":"supported"}),

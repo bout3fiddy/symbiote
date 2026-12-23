@@ -75,6 +75,7 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     assert!(author.is_some());
     let mut review = Meter {
         exclude_models: meter.exclude_models.iter().cloned().chain(author).collect(),
+        panel: std::mem::take(&mut meter.panel),
         fast: true,
         ..Default::default()
     };
