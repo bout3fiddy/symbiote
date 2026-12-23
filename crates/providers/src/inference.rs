@@ -4,9 +4,9 @@ mod panel;
 mod tools;
 
 use crate::{
-    catalog::{ERGO, FIXER, HUNTER, HUNTERS_GUARDS, SECOND, resolve},
+    catalog::{ERGO, FIXER, HUNTER, HUNTERS_GUARDS, resolve},
     model::{
-        Finish, Message, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request,
+        Effort, Finish, Message, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request,
         Response, Tools,
     },
 };
@@ -51,10 +51,18 @@ pub fn ask<M: ModelProvider>(
 
     let (id, mut message) = context::prepare(step, plan, meter, is_mend)?;
     let prefix = context::prefix(plan, snapshot)?;
+    let knobs = plan.knobs;
     let task = Exchange {
         id,
         prefix: &prefix,
         max_turns: TURNS_MAX,
+        effort: match step {
+            Step::Judge(_) => [knobs.judge; 2],
+            Step::Review(_) => [knobs.review; 2],
+            Step::Repair(_) if message["correction"].is_null() => knobs.repair,
+            Step::Repair(_) => [knobs.repair[1]; 2],
+            _ => [knobs.hunt; 2],
+        },
         spares: HUNTERS_GUARDS,
         plan,
         snapshot,
@@ -102,6 +110,7 @@ pub fn leads(
         id: hunter.as_deref().unwrap_or_default(),
         prefix: "",
         max_turns: LEAD_TURNS_MAX,
+        effort: [plan.knobs.hunt; 2],
         spares: &[],
         plan,
         snapshot,
@@ -442,7 +451,7 @@ pub fn choose(
     ];
     let request = Request {
         profile,
-        effort: profile.effort(true, false),
+        effort: profile.effort(Effort::Low, false),
         max_tokens: MAX_TOKENS_DISCOVER,
         messages: &messages,
         tools: Tools::Unavailable,
@@ -498,6 +507,7 @@ pub fn check_reachability(
         id: FIXER,
         prefix: &prefix,
         max_turns: TURNS_MAX,
+        effort: [Effort::High; 2],
         spares: HUNTERS_GUARDS,
         plan,
         snapshot,

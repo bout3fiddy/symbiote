@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use symbiote_core::knobs::{Trial, Turn};
 
 const PATCH_BYTES_MAX: usize = 32 * 1024;
 
@@ -10,6 +11,7 @@ pub(super) struct Selection {
     pub(super) known: Option<Known>,
     pub(super) seed: Option<u64>,
     pub(super) finder: Option<String>,
+    pub(super) turn: Option<Turn>,
 }
 
 pub(super) struct Known {
@@ -83,6 +85,18 @@ impl Selection {
         }
         selected
     }
+
+    pub(super) fn join(&self, trial: Trial, repo: &Repo, plan: &mut Plan) -> Result<()> {
+        assert!(plan.turn.is_none());
+        assert!(self.turn.is_none() || self.claim.is_some());
+        let runs = repo.traces(learning::TRAINING_RUNS)?;
+        let earlier: Vec<_> = runs.into_iter().filter_map(|run| run.trial).collect();
+        let turn = trial.turn(plan.hunter_model.as_deref(), self.turn.as_ref(), &earlier);
+        plan.knobs = trial.knobs(turn.side);
+        plan.turn = Some(turn);
+        Ok(())
+    }
+
     fn baseline(&mut self, repo: &Repo, state: &State, plan: &mut Plan) {
         if let Some(entry) = state.baseline_entry(&plan.key()) {
             for [path, title] in &entry.failures {
@@ -212,7 +226,8 @@ impl Selection {
             if fingerprint != saved.fingerprint {
                 continue;
             }
-            let saved_lens = repo.trace(saved.id).ok().flatten().and_then(|t| t.lens);
+            let origin = repo.trace(saved.id).ok().flatten();
+            let saved_lens = origin.as_ref().and_then(|t| t.lens);
             if let Ok(inv) = repo.discover(Some(runtime))
                 && let Ok(focused) =
                     repo.plan_for_target(inv, runtime, &saved.target, saved_lens, None)
@@ -221,6 +236,7 @@ impl Selection {
                 assert_eq!(plan.target, saved.target);
                 assert!(!pending_paths.contains(&plan.target));
                 self.known = Known::new(repo, saved, reasons).ok();
+                self.turn = origin.and_then(|t| t.trial);
                 self.claim = Some(claim);
                 break;
             }

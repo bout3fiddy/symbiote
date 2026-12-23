@@ -1,6 +1,6 @@
 use super::*;
 use symbiote_engine::BudgetStop;
-use symbiote_providers::catalog::{ERGO, FIXER, SECOND};
+use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND};
 
 pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     let dir = tempdir()?;
@@ -145,7 +145,8 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         3,
         "a refused claim needs a second and third judge"
     );
-    assert_eq!(jmeter.calls[0].model.as_deref(), Some("glm-5.3"));
+    let asked = jmeter.calls.iter().filter_map(|call| call.model.as_deref());
+    assert!(asked.eq([HUNTER, FIXER, ERGO]), "the wrong judges");
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 0);
     let review = Step::Review(symbiote_core::Candidate {
         proof: proof.clone(),
@@ -155,10 +156,10 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let vreply = team.execute(&review, plan, snap, &mut vmeter)?;
     assert!(vreply == Reply::Review(true));
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(
-        vmeter.calls.len(),
-        3,
-        "parallel review split+tie-break failed"
+    let asked = vmeter.calls.iter().filter_map(|call| call.model.as_deref());
+    assert!(
+        asked.eq([ERGO, SECOND, HUNTER]),
+        "the strict reviewers go first"
     );
     interrupted_panel(team.model.clone(), plan, snap, &review)?;
     let judge = Step::Judge(proof.clone());
@@ -199,7 +200,7 @@ fn interrupted_panel(
         assert_eq!(stopped.model.as_deref(), Some("amazon/ergo"));
         assert_eq!(stopped.reason.as_deref(), Some("provider_failure"));
         let sibling = &meter.calls[1];
-        assert_eq!(sibling.model.as_deref(), Some("glm-5.3"));
+        assert_eq!(sibling.model.as_deref(), Some(SECOND));
         if matches!(faults, Faults::FirstUnknown) {
             assert_eq!(sibling.input_tokens, Some(100));
             assert_eq!(sibling.output_tokens, Some(20));
@@ -228,16 +229,23 @@ fn resting_panel(
     snap: &Snapshot,
     steps: [&Step; 2],
 ) -> Result<()> {
-    model.faults = Faults::Resting;
-    let mut team = Team {
-        model,
-        sandbox: Disposable::new(sample(Runtime::Bun))?,
-    };
-    for (step, voters) in steps.into_iter().zip([&[SECOND][..], &[ERGO, SECOND]]) {
-        let mut meter = symbiote_engine::Meter::default();
-        team.execute(step, plan, snap, &mut meter)?;
-        let asked = meter.calls.iter().filter_map(|call| call.model.as_deref());
-        assert!(asked.eq(voters.iter().copied()), "asked a resting voter");
+    for (resting, judge, reviewers) in [
+        (&[FIXER][..], HUNTER, [ERGO, SECOND]),
+        (&[SECOND], HUNTER, [ERGO, HUNTER]),
+        (&[SECOND, HUNTER], FIXER, [ERGO, FIXER]),
+        (&[FIXER, SECOND, HUNTER], ERGO, [ERGO, SECOND]),
+    ] {
+        model.faults = Faults::Resting(resting);
+        let mut team = Team {
+            model: model.clone(),
+            sandbox: Disposable::new(sample(Runtime::Bun))?,
+        };
+        for (step, voters) in steps.into_iter().zip([&[judge][..], &reviewers]) {
+            let mut meter = symbiote_engine::Meter::default();
+            team.execute(step, plan, snap, &mut meter)?;
+            let asked = meter.calls.iter().filter_map(|call| call.model.as_deref());
+            assert!(asked.eq(voters.iter().copied()), "asked a resting voter");
+        }
     }
     Ok(())
 }
@@ -245,7 +253,7 @@ fn resting_panel(
 #[derive(Clone, Copy, PartialEq)]
 enum Faults {
     None,
-    Resting,
+    Resting(&'static [&'static str]),
     Garbled,
     FirstUnknown,
     BudgetThenUnknown,
@@ -260,14 +268,14 @@ struct ParallelPanelModel {
 
 impl Model for ParallelPanelModel {
     fn is_resting(&self, model: &str) -> bool {
-        self.faults == Faults::Resting && model == FIXER
+        matches!(self.faults, Faults::Resting(models) if models.contains(&model))
     }
 
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |request| {
             let model = request["model"].as_str().unwrap_or("");
             match (self.faults, model) {
-                (Faults::FirstUnknown, "amazon/ergo") | (Faults::BudgetThenUnknown, "glm-5.3") => {
+                (Faults::FirstUnknown, ERGO) | (Faults::BudgetThenUnknown, SECOND) => {
                     return Err(BudgetStop::unknown());
                 }
                 (Faults::BudgetThenUnknown, "amazon/ergo") => {
@@ -290,20 +298,23 @@ impl Model for ParallelPanelModel {
                 ));
             }
             let garbled = matches!(self.faults, Faults::Garbled);
-            let reply = if model == "amazon/ergo" {
-                json!({"approve": true, "reason": "supported", "summary": "verified race"})
-            } else if model == "glm-5.3" {
+            let agreed = matches!(self.faults, Faults::Resting(_));
+            let reviewing = instr.contains("PROPOSED REPLACEMENTS");
+            let (refuses, decides) = if reviewing {
+                (SECOND, HUNTER)
+            } else {
+                (HUNTER, ERGO)
+            };
+            assert_eq!(
+                stage_val.get("dispute").is_some(),
+                self.faults == Faults::None && model == decides,
+                "only the tie-breaker hears of the dispute"
+            );
+            let reply = if !agreed && model == refuses {
                 let reason = if garbled { "unsure" } else { "ambiguous" };
                 json!({"approve": false, "reason": reason, "summary": "unclear"})
             } else {
-                assert_eq!(
-                    stage_val.get("dispute").is_some(),
-                    self.faults == Faults::None,
-                    "tie-breaker missing dispute after parallel split"
-                );
-                json!({
-                    "approve": true, "reason": "supported", "summary": "confirmed after dispute"
-                })
+                json!({"approve": true, "reason": "supported", "summary": "verified race"})
             };
             Ok(metered_response(reply, usage))
         })

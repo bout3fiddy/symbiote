@@ -249,9 +249,6 @@ impl Repo {
         while let Some(intent) = state.active.take().or_else(|| state.jobs.pop()) {
             let id = intent.ticket.id;
             ensure!(intent.ticket.proposal.is_none(), "unexpected proposal");
-            if !intent.ticket.target.is_empty() && !state.changes.contains(&intent.ticket.target) {
-                state.changes.push(intent.ticket.target.clone());
-            }
             state.finish_inner(self, intent.ticket, Outcome::Interrupted, true)?;
             assert!(!closed.contains(&id));
             closed.push(id);

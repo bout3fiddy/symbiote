@@ -1,7 +1,7 @@
 use super::*;
 use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND};
 
-const ASKED: [&str; 9] = [ERGO, ERGO, FIXER, SECOND, ERGO, ERGO, FIXER, ERGO, SECOND];
+const ASKED: [&str; 9] = [ERGO, ERGO, FIXER, HUNTER, ERGO, ERGO, FIXER, ERGO, SECOND];
 
 pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     let case = sample(Runtime::Bun);
@@ -88,13 +88,32 @@ fn tiny_file_waits() -> Result<()> {
     let repo = init(dir.path(), sample(Runtime::Bun))?;
     let choose = || repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0);
     assert_eq!(choose()?.target, "range.ts");
-    for (name, bytes) in [("tiny.ts", 10), ("wide.ts", 6_000)] {
-        let source = format!("export const pad = '{}'\n", "x".repeat(bytes));
-        fs::write(dir.path().join(name), source)?;
+    let line = "export const pad = 'xxxxxxxxxxxx'\n";
+    let wide = format!("export const pad = '{}'\n", "x".repeat(12_000));
+    for (files, next, why) in [
+        (
+            [("tiny.ts", line.to_owned()), ("wide.ts", wide.clone())],
+            "wide.ts",
+            "a tiny file was hunted first",
+        ),
+        (
+            [("wide.ts", wide + line), ("worn.ts", line.repeat(300))],
+            "worn.ts",
+            "much fresh code waited behind little",
+        ),
+        (
+            [("vast.ts", line.repeat(900)), ("worn.ts", line.repeat(301))],
+            "worn.ts",
+            "a vast change hid a file that keeps changing",
+        ),
+    ] {
+        for (name, source) in files {
+            fs::write(dir.path().join(name), source)?;
+            repo.git(&["add", name])?;
+        }
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", next])?;
+        assert_eq!(choose()?.target, next, "{why}");
     }
-    repo.git(&["add", "tiny.ts", "wide.ts"])?;
-    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "sizes"])?;
-    assert_eq!(choose()?.target, "wide.ts", "a tiny file was hunted first");
     Ok(())
 }
 

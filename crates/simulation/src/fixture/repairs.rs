@@ -1,29 +1,57 @@
 use super::*;
+use symbiote_core::knobs::{Effort, KNOBS, Knobs, Trial, Writer};
+use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND, author};
+
+pub(super) const TRIAL: Trial = Trial {
+    name: "fixture",
+    b: Knobs {
+        repair: [Effort::Low, Effort::High],
+        writers: [Writer::Kimi, Writer::Ergo],
+        ..KNOBS
+    },
+};
 
 pub(super) fn revision_replay() -> Result<()> {
+    revise(None)?;
+    revise(Some(TRIAL))
+}
+
+fn revise(trial: Option<Trial>) -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let policy = dir.path().join(".git/policy.json");
     fs::write(&policy, r#"{"retain_regression":true,"max_files":8}"#)?;
     repo.policy(Some(&policy))?;
+    let mut earlier = durability::interrupted(&repo.base()?, 1, ERGO, "http_429");
+    earlier["trial"] = json!({"trial":TRIAL.name,"side":"a","hunter":ERGO});
+    fs::create_dir_all(repo.state_dir.join("runs"))?;
+    fs::write(repo.state_dir.join("runs/1.json"), earlier.to_string())?;
+    let mut state = repo.state()?;
+    state.sequence = 1;
+    repo.save(&state)?;
+    let knobs = trial.map_or(KNOBS, |trial| trial.b);
     let mut team = Team {
-        model: Repair(0, case),
+        model: Repair(0, case, knobs),
         sandbox: Disposable::new(case)?,
     };
     let mut ctl = Controller {
         repo: &repo,
-        options: options(),
+        options: Options { trial, ..options() },
         emit: &mut |_| {},
     };
     let r = ctl.round(&mut team)?.context("no repair")?;
     assert!(r.outcome == Outcome::Ready);
-    assert!(
-        team.model.0 == 18,
-        "revision failed {:?}",
-        repo.inspect(1, false)?["stages"]
-    );
-    let review = repo.review(1)?;
+    let run = repo.inspect(2, false)?;
+    assert!(team.model.0 == 18, "revision failed {:?}", run["stages"]);
+    assert_eq!(run["knobs"], json!(knobs), "the record hides its settings");
+    let side = trial.map(|_| "b");
+    assert_eq!(run["trial"]["side"].as_str(), side, "wrong side");
+    let shares = &repo.report(8)?["trials"][TRIAL.name];
+    let counts = |i: usize| ["hunts", "confirmed"].map(|key| shares[i][key].as_u64());
+    let own = trial.map_or(0, |_| 1);
+    assert_eq!([counts(0), counts(1)], [[Some(1), Some(0)], [Some(own); 2]]);
+    let review = repo.review(2)?;
     assert!(
         review["files"].as_array().is_some_and(|a| a.len() == 2),
         "missing durable test"
@@ -31,7 +59,7 @@ pub(super) fn revision_replay() -> Result<()> {
     Ok(())
 }
 
-struct Repair(usize, Sample);
+struct Repair(usize, Sample, Knobs);
 impl Model for Repair {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
@@ -71,7 +99,7 @@ impl Model for Repair {
                 4 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
 
                 5..=7 => dispute(turn, &q)?,
-                8..=17 => rewrite(turn, &q, c)?,
+                8..=17 => rewrite(turn, &q, c, self.2)?,
                 _ => bail!("unexpected extra turn"),
             };
             Ok(response(answer))
@@ -82,7 +110,7 @@ impl Model for Repair {
 fn dispute(turn: usize, q: &Value) -> Result<Value> {
     Ok(match turn {
         5 => {
-            assert!(q["model"] == "glm-5.3");
+            assert!(q["model"] == "deepseek/deepseek-v4.1-flash-1214");
             assert!(
                 q["messages"][2]["content"]
                     .as_str()
@@ -92,7 +120,7 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
             json!({"approve":false,"reason":"ambiguous","summary":"verify upper bound contract"})
         }
         6 => {
-            assert!(q["model"] == "moonshotai/kimi-k3.1-pro");
+            assert!(q["model"] == "glm-5.3");
             assert!(
                 q["messages"][2]["content"]
                     .as_str()
@@ -108,13 +136,13 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
         7 => {
             let payload = merge_payload(q)?;
             let dispute = payload["dispute"].to_string();
-            assert!(q["model"] == "deepseek/deepseek-v4.1-flash-1214");
+            assert!(q["model"] == "moonshotai/kimi-k3.1-pro");
             assert!(dispute.contains("line 1 uses Math.max instead of Math.min"));
             assert!(dispute.contains("verify upper bound contract"));
             assert!(!dispute.contains("amazon/ergo"));
             assert!(!dispute.contains("glm-5.3"));
             assert!(
-                !dispute.contains("kimi"),
+                !dispute.contains("deepseek"),
                 "missing anonymized dispute brief: {dispute}"
             );
             json!({"approve":true,"reason":"supported"})
@@ -124,10 +152,13 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
     })
 }
 
-fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
+fn rewrite(turn: usize, q: &Value, c: Sample, knobs: Knobs) -> Result<Value> {
+    let [writer, next] = knobs.writers.map(author);
+    let corrected = |q, draft, problem| corrected_by(writer, q, draft, problem);
     Ok(match turn {
         8 => {
-            assert_eq!(q["model"], "amazon/ergo", "wrong first writer");
+            assert_eq!(q["model"], writer, "wrong first writer");
+            assert_eq!(q["reasoning_effort"], json!(knobs.repair[0]));
             edits(&[[c.path, c.before, "Math.max.bind(null, 30)"]])
         }
         9 => {
@@ -157,15 +188,15 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
         15 => {
             let payload = merge_payload(q)?;
             let refused = &payload["correction"]["prior"]["replace_patch"];
-            assert_eq!(
-                q["model"], "moonshotai/kimi-k3.1-pro",
-                "a refused writer went on"
-            );
+            assert_eq!(q["model"], next, "a refused writer went on");
+            assert_eq!(q["reasoning_effort"], json!(knobs.repair[1]));
             assert_eq!(refused["edits"].as_array().map(Vec::len), Some(4));
             edits(&[[c.path, "Math.max.bind(null, 60)", c.after]])
         }
         16 | 17 => {
-            let models = ["glm-5.3", "deepseek/deepseek-v4.1-flash-1214"];
+            let models = [ERGO, SECOND, HUNTER, FIXER];
+            let independent = |model: &&str| ![ERGO, next].contains(model);
+            let models: Vec<_> = models.into_iter().filter(independent).collect();
             assert_eq!(q["model"], models[turn - 16], "wrong reviewer");
             json!({"approve":true,"reason":"supported"})
         }
@@ -175,7 +206,11 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
 }
 
 pub(super) fn corrected(q: &Value, draft: &str, problem: &str) -> Result<()> {
-    assert_eq!(q["model"], "amazon/ergo", "correction changed the writer");
+    corrected_by(ERGO, q, draft, problem)
+}
+
+fn corrected_by(writer: &str, q: &Value, draft: &str, problem: &str) -> Result<()> {
+    assert_eq!(q["model"], writer, "correction changed the writer");
     assert_eq!(q["reasoning_effort"], "high");
     assert_ne!(q["tool_choice"], "none");
     let messages = q["messages"].as_array().context("missing messages")?;

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use symbiote_core::knobs::{Effort, KNOBS, Knobs, Side, Trial};
 use symbiote_core::{
     BanditChoice, BanditRun, BanditTarget, FILE_HALF_LIFE_MS, HARNESS_EPOCH, Lens, pick_ucb,
 };
@@ -10,6 +11,8 @@ const NOW_MS: u64 = 100 * FILE_HALF_LIFE_MS as u64;
 
 pub(super) fn replay() -> Result<()> {
     files()?;
+    lenses()?;
+    sides();
     hunters()
 }
 
@@ -32,6 +35,7 @@ fn hunt(target: &str, lens: Lens, model: &str, confirmed: bool) -> BanditRun {
         ended_ms: Some(NOW_MS - 1000),
         in_flight: false,
         epoch: HARNESS_EPOCH,
+        missed: false,
     }
 }
 
@@ -40,9 +44,11 @@ fn pick(targets: &[BanditTarget], runs: &[BanditRun]) -> Result<BanditChoice> {
 }
 
 fn files() -> Result<()> {
-    let even = [file("a.ts", 1.0), file("b.ts", 1.0)];
-    let cold = pick(&even, &[])?;
-    assert_eq!((cold.target.as_str(), cold.lens), ("a.ts", Lens::Guards));
+    let even = ["a.ts", "b.ts"].map(|target| BanditTarget {
+        changed: true,
+        ..file(target, 1.0)
+    });
+    assert_eq!(pick(&even, &[])?.target, "a.ts");
     let heavy = pick(&[file("a.ts", 1.0), file("b.ts", 3.0)], &[])?;
     assert_eq!(heavy.target, "b.ts", "area weight failed");
     let flying = BanditRun {
@@ -52,19 +58,68 @@ fn files() -> Result<()> {
     };
     let spread = pick(&even, &[flying])?;
     assert_eq!(spread.target, "b.ts", "parallel hunts met in one file");
-    let mut once = Vec::new();
-    for target in ["a.ts", "b.ts"] {
-        for lens in [Lens::Break, Lens::Guards] {
-            once.push(hunt(target, lens, ERGO, false));
-        }
-    }
+    let missed = BanditRun {
+        missed: true,
+        ..hunt("a.ts", Lens::Guards, ERGO, false)
+    };
+    let again = pick(&even, &[missed])?;
+    assert_eq!(again.target, "a.ts", "a hunt without an answer was a look");
+    assert_eq!(again.model, FIXER, "the same hunter failed one file twice");
+    let mut once = ["a.ts", "b.ts"].map(|target| hunt(target, Lens::Guards, ERGO, false));
     assert_eq!(pick(&even, &once)?.target, "a.ts");
-    once[3].confirmed = true;
+    once[1].confirmed = true;
     assert_eq!(pick(&even, &once)?.target, "b.ts", "a fruitful file waited");
-    once[3].confirmed = false;
-    once[3].ended_ms = Some(NOW_MS - 5 * FILE_HALF_LIFE_MS as u64);
+    once[1].confirmed = false;
+    once[1].ended_ms = Some(NOW_MS - 5 * FILE_HALF_LIFE_MS as u64);
     assert_eq!(pick(&even, &once)?.target, "b.ts", "half-life decay failed");
     Ok(())
+}
+
+fn lenses() -> Result<()> {
+    let even = [file("a.ts", 1.0), file("b.ts", 1.0)];
+    assert_eq!(pick(&even, &[])?.lens, Lens::Guards);
+    for (better, worse) in [(Lens::Break, Lens::Guards), (Lens::Guards, Lens::Break)] {
+        let mut runs = Vec::new();
+        for turn in 0..10 {
+            runs.push(hunt("old.ts", worse, ERGO, turn == 0));
+            runs.push(hunt("old.ts", better, ERGO, turn % 3 == 0));
+        }
+        let mut led = Vec::new();
+        for _ in 0..8 {
+            let next = pick(&even, &runs)?;
+            runs.push(hunt(&next.target, next.lens, ERGO, false));
+            led.push(next.lens);
+        }
+        assert_eq!(led[..2], [better; 2], "a poor lens led");
+        assert!(led.contains(&worse), "a lens was given up");
+    }
+    Ok(())
+}
+
+fn sides() {
+    let b = Knobs {
+        review: Effort::Low,
+        ..KNOBS
+    };
+    let trial = Trial { name: "now", b };
+    let mut turns = Vec::new();
+    for (hunter, side) in [
+        (ERGO, Side::A),
+        (FIXER, Side::A),
+        (ERGO, Side::B),
+        (ERGO, Side::A),
+        (FIXER, Side::B),
+    ] {
+        let turn = trial.turn(Some(hunter), None, &turns);
+        assert_eq!(turn.side, side, "one side got the better hunters");
+        turns.push(turn);
+    }
+    let kept = trial.turn(None, Some(&turns[2]), &turns);
+    assert_eq!(kept, turns[2], "a run changed sides on the way");
+    let next = Trial { name: "next", b };
+    let fresh = next.turn(Some(ERGO), Some(&turns[2]), &turns[..1]);
+    assert_eq!(fresh.side, Side::A, "an earlier trial still counts");
+    assert_eq!([Side::A, Side::B].map(|side| trial.knobs(side)), [KNOBS, b]);
 }
 
 fn hunters() -> Result<()> {

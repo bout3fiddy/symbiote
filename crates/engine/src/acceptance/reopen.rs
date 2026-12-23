@@ -1,4 +1,5 @@
 use super::*;
+use crate::learning::FREE_MISSES_MAX;
 use crate::state::{
     HISTORY_MAX, PROVEN_ATTEMPT, PROVEN_ATTEMPTS_MAX, PROVEN_FAILURE_BYTES_MAX, ProvenBug,
 };
@@ -68,8 +69,8 @@ impl Repo {
         assert!(state.jobs.iter().all(|job| job.ticket.id != run.id));
         let trace = self.trace(run.id)?.context("missing trace")?;
         let known = |key: &String| state.proven.iter().any(|bug| bug.fingerprint == *key);
-        if trace.hunting() && !trace.fingerprint.as_ref().is_some_and(known) {
-            return Ok(());
+        if trace.unanswered() && !trace.fingerprint.as_ref().is_some_and(known) {
+            return self.look_again(state, &trace);
         }
         let (Some(runtime), Some(title), Some(fingerprint)) =
             (trace.runtime, trace.title, trace.fingerprint)
@@ -101,6 +102,26 @@ impl Repo {
             last_failure,
         });
         assert!(state.proven.iter().any(|bug| bug.id == run.id));
+        Ok(())
+    }
+
+    fn look_again(&self, state: &mut State, missed: &crate::Trace) -> Result<()> {
+        let target = &missed.run.target;
+        let misses = self.traces(HISTORY_MAX as u64)?;
+        let misses = misses.iter().filter(|t| {
+            t.outcome == Some(Outcome::Interrupted)
+                && t.unanswered()
+                && (&t.run.target, t.lens) == (target, missed.lens)
+        });
+        let files = match missed.lens {
+            Some(symbiote_core::Lens::Guards) => &mut state.changes,
+            _ => &mut state.changes_break,
+        };
+        assert!(files.len() <= crate::project::FILES_MAX);
+        assert_eq!(missed.outcome, Some(Outcome::Interrupted));
+        if misses.count() <= FREE_MISSES_MAX && !target.is_empty() && !files.contains(target) {
+            files.push(target.clone());
+        }
         Ok(())
     }
 }

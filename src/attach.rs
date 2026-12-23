@@ -161,6 +161,7 @@ fn dispatch(
         runtime: args.runtime,
         stop: || STOP.load(Ordering::Relaxed),
         agent: args.agent.as_deref(),
+        trial: symbiote_core::knobs::TRIAL,
         rounds_per_day: args.rounds_per_day,
         day: day()?,
     };

@@ -17,6 +17,7 @@ pub(super) fn recovery() -> Result<()> {
         },
         emit: &mut |_| {},
     };
+    let mut waiting = Vec::new();
     for kind in ["length", "stop", "transport", "timeout"] {
         let mut team = Team {
             model: Fault(kind),
@@ -24,7 +25,9 @@ pub(super) fn recovery() -> Result<()> {
         };
         let run = ctl.round(&mut team)?.context("missing error")?;
         assert!(run.outcome == Outcome::Interrupted);
-        assert!(repo.state()?.active.is_none(), "stuck after {kind}");
+        let state = repo.state()?;
+        assert!(state.active.is_none(), "stuck after {kind}");
+        waiting.push((state.changes.len(), state.changes_break.len()));
         let data = repo.inspect(run.ticket.id, false)?;
         let stage = data["stages"]
             .as_array()
@@ -40,6 +43,11 @@ pub(super) fn recovery() -> Result<()> {
             );
         }
     }
+    let twice = [(1, 0), (1, 0), (0, 0), (0, 0)];
+    assert_eq!(
+        waiting, twice,
+        "a file without an answer gets two more looks"
+    );
     let mut recover_team = Team {
         model: RecoverNext {
             case,
@@ -48,25 +56,12 @@ pub(super) fn recovery() -> Result<()> {
         },
         sandbox: Disposable::new(case)?,
     };
-    let prev = (1..=4)
-        .map(|id| repo.inspect(id, false))
-        .collect::<Result<Vec<_>>>()?;
     let next = ctl.round(&mut recover_team)?.context("no next job")?;
-    assert!(
-        next.outcome == Outcome::Ready,
-        "next job stalled: outcome={:?} hunter={} prev={:?}",
+    let hunter = &recover_team.model.hunter;
+    assert_eq!(
         next.outcome,
-        recover_team.model.hunter,
-        prev.iter()
-            .map(|v| (
-                v["run"]["id"].as_u64(),
-                v["lens"].as_str(),
-                v["stages"]
-                    .as_array()
-                    .and_then(|a| a.last())
-                    .map(|s| (s["meter"]["model"].as_str(), s["meter"]["reason"].as_str()))
-            ))
-            .collect::<Vec<_>>()
+        Outcome::Ready,
+        "next job stalled with {hunter}"
     );
     Ok(())
 }
@@ -108,8 +103,8 @@ impl Model for RecoverNext {
                 0 => {
                     self.hunter = model.to_owned();
                     assert!(
-                        model == "glm-5.3",
-                        "expected glm-5.3 after Ergo failure, got {model}"
+                        model == "moonshotai/kimi-k3.1-pro",
+                        "expected Kimi after Ergo and GLM failed, got {model}"
                     );
                     json!({
                         "finding":{

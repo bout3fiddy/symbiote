@@ -2,6 +2,7 @@ pub mod accept;
 pub mod advisory;
 pub mod device;
 pub mod dispatch;
+pub mod knobs;
 mod learning;
 pub mod pace;
 mod policy;

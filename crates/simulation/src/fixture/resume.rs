@@ -47,7 +47,21 @@ pub(super) fn interrupted_replay() -> Result<()> {
         assert_eq!(why, (outcome == Refuted).then_some(verdict));
     }
     outgrown_probe(case)?;
+    kept_side(case)?;
     unsigned_verdict(case)
+}
+
+fn kept_side(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    interrupt(&repo, case, Action::Repair, false)?;
+    let mut origin = repo.inspect(1, false)?;
+    origin["trial"] = json!({"trial":repairs::TRIAL.name,"side":"b","hunter":null});
+    fs::write(repo.state_dir.join("runs/1.json"), origin.to_string())?;
+    assert_eq!(finish(&repo, case, "supported", false)?.0, Outcome::Ready);
+    let run = repo.inspect(2, false)?;
+    assert_eq!(run["trial"], origin["trial"], "a run changed sides");
+    Ok(())
 }
 
 fn outgrown_probe(case: Sample) -> Result<()> {
@@ -154,6 +168,11 @@ fn finish(
     is_mended: bool,
 ) -> Result<(Outcome, Action)> {
     let mut actions = Vec::new();
+    let mut state = repo.state()?;
+    state.changes = vec![case.path.to_owned()];
+    state.changes_break.clone_from(&state.changes);
+    let waiting = (state.changes.clone(), state.changes_break.clone());
+    repo.save(&state)?;
     let mut team = Team {
         model: AnyStage(case, verdict),
         sandbox: Disposable::new(case)?,
@@ -162,6 +181,7 @@ fn finish(
         repo,
         options: Options {
             github: Some(crate::delivery::preflight(repo)?),
+            trial: Some(repairs::TRIAL),
             ..options()
         },
         emit: &mut |event| {
@@ -174,7 +194,10 @@ fn finish(
     .context("missing resumed run")?;
     assert_eq!(actions.first(), Some(&Action::Prove));
     assert_eq!(actions.contains(&Action::Hunt), is_mended, "{actions:?}");
-    let known = repo.state()?.proven;
+    let state = repo.state()?;
+    let still = (state.changes, state.changes_break);
+    assert_eq!(still, waiting, "a run without a hunt crossed its file off");
+    let known = state.proven;
     let is_open = run.outcome == Outcome::NoRepair;
     assert_eq!(known.len(), usize::from(is_open), "known bug never settles");
     assert!(known.iter().all(|bug| bug.attempts == 4), "{known:?}");

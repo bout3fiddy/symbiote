@@ -4,7 +4,7 @@ use super::{
     extract_json,
 };
 use crate::catalog::{CONTEXT_BYTES_MAX, PANEL, PAYLOAD_BYTES_MAX, Profile, resolve};
-use crate::model::{Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall, Tools};
+use crate::model::{Effort, Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall, Tools};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt::Display};
@@ -81,6 +81,7 @@ pub(super) struct Exchange<'a> {
     pub id: &'a str,
     pub prefix: &'a str,
     pub max_turns: usize,
+    pub effort: [Effort; 2],
     pub spares: &'a [&'static str],
     pub plan: &'a Plan,
     pub snapshot: &'a Snapshot,
@@ -253,7 +254,8 @@ impl Conversation {
             self.prompt(WARN);
         }
         let wrapping = self.wrapping;
-        let effort = profile.effort(false, wrapping);
+        let effort = task.effort[usize::from(self.corrections > 0)];
+        let effort = profile.effort(effort, wrapping);
         let tools = profile.tools_for(wrapping);
         assert!(!self.forced || tools != Tools::Enabled);
         assert!(turn < max_turns || self.forced);

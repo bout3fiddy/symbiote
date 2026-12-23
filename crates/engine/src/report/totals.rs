@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Trace, journal::Stage};
+use symbiote_core::knobs::{KNOBS, SOURCES, Side};
 
 #[derive(Default)]
 pub(super) struct Totals<'a> {
@@ -25,6 +26,15 @@ pub(super) struct Totals<'a> {
     confirmed: u64,
     usage: UsageTotals,
     errors: Errors,
+    trials: BTreeMap<&'a String, [Share; 2]>,
+}
+
+#[derive(Default, Serialize)]
+struct Share {
+    hunts: u64,
+    confirmed: u64,
+    landed: u64,
+    usd: f64,
 }
 
 #[derive(Default)]
@@ -59,11 +69,20 @@ impl<'a> Totals<'a> {
     pub(super) fn aggregate(runs: &'a [Trace], now: u64) -> Self {
         let mut totals = Self::default();
         for trace in runs.iter().rev() {
+            let (confirmed, usd) = (totals.confirmed, totals.usage.total_usd);
             totals.record(trace, now);
             totals.findings(trace);
             for stage in trace.stages.iter().chain(&trace.prior_attempts) {
                 totals.errors.record(stage);
                 totals.usage.record(stage);
+            }
+            if let Some(turn) = &trace.trial {
+                let sides = totals.trials.entry(&turn.trial).or_default();
+                let share = &mut sides[usize::from(turn.side == Side::B)];
+                share.hunts += u64::from(trace.stages.iter().any(|s| s.action == Action::Hunt));
+                share.confirmed += totals.confirmed - confirmed;
+                share.landed += u64::from(trace.outcome == Some(Outcome::Landed));
+                share.usd += totals.usage.total_usd - usd;
             }
         }
         let count = runs.len() as u64;
@@ -321,7 +340,8 @@ impl<'a> Totals<'a> {
             "baseline_cache_hits":self.cached,"worker_errors":self.errors.failures,
             "sandbox_dispatches":usage.sandbox_calls,"sandbox_wall_ms":usage.sandbox_ms,
             "check_failures":usage.checks,"stages":usage.stages,
-            "models":usage.models,"targets":self.files
+            "models":usage.models,"targets":self.files,
+            "knobs":KNOBS,"knob_sources":BTreeMap::from(SOURCES),"trials":self.trials
         })
     }
 }
