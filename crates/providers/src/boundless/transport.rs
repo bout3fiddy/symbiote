@@ -17,10 +17,9 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use symbiote_core::dispatch::{
-    ATTEMPTS_MAX, Attempts, CONCURRENCY_RETRIES_MAX, Decision, Fault, Flow, PATIENCE_MS,
-    WAIT_SECS_MAX, is_resting, lag_ms,
+    ATTEMPTS_MAX, Attempts, Decision, Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX, is_resting, lag_ms,
 };
-use symbiote_core::pace::{Account, Refusal};
+use symbiote_core::pace::Account;
 use symbiote_engine::{BudgetStop, StreamFailure, now_ms};
 
 type HttpReply = ureq::http::Response<ureq::Body>;
@@ -41,7 +40,7 @@ const _: () = {
     assert!(CONNECT_SECS * 1000 < PATIENCE_MS);
     assert!(PATIENCE_MS + REQUEST_BYTES_MAX as u64 / 10 < TIMEOUT_SECS * 1000);
     assert!(RECONCILE_TIMEOUT_SECS < CONNECT_SECS);
-    assert!(ATTEMPTS_MAX > CONCURRENCY_RETRIES_MAX);
+    assert!(WAIT_SECS_MAX < TIMEOUT_SECS);
     assert!(ERROR_CODE_BYTES_MAX as u64 <= REFUSAL_BYTES_MAX);
     assert!((IDENTIFIER_BYTES_MAX as u64) < RECONCILE_BYTES_MAX);
     assert!(REFUSAL_BYTES_MAX <= RECONCILE_BYTES_MAX);
@@ -173,10 +172,8 @@ impl<'a> Boundless<'a> {
     }
 
     fn reserve(&mut self) -> Result<Account> {
-        for _ in 0..=CONCURRENCY_RETRIES_MAX {
-            if self.cancelled() {
-                return Err(BudgetStop("cancelled").into());
-            }
+        let mut waited_secs = 0;
+        while !self.cancelled() {
             let outcome = self.pace.change(|account, now| {
                 let wait = account.call_wait_ms(now);
                 if wait > 0 {
@@ -191,27 +188,26 @@ impl<'a> Boundless<'a> {
                 assert_eq!(account.today.estimated_usd, before.today.estimated_usd);
                 Ok(Ok(before))
             })?;
-            match outcome {
+            let secs = match outcome {
                 Ok(before) => return Ok(before),
-                Err(wait_ms) => {
-                    let secs = wait_ms.div_ceil(1000);
-                    if secs > WAIT_SECS_MAX {
-                        return Err(BudgetStop("inference limit").into());
-                    }
-                    assert!(secs * 1000 >= wait_ms);
-                    assert!(secs * 1000 - wait_ms < 1000);
-                    self.sleep_secs(secs.max(1))?;
-                }
+                Err(wait_ms) => wait_ms.div_ceil(1000),
+            };
+            assert!(secs > 0);
+            waited_secs += secs;
+            assert!(waited_secs >= secs);
+            if waited_secs > WAIT_SECS_MAX {
+                return Err(BudgetStop("inference limit").into());
             }
+            self.sleep_secs(secs)?;
         }
-        Err(BudgetStop("inference limit").into())
+        Err(BudgetStop("cancelled").into())
     }
 
     fn refused(
         &mut self,
         before: Account,
         response: &mut ureq::http::Response<ureq::Body>,
-    ) -> Result<(Refusal, u64)> {
+    ) -> Result<u64> {
         let seconds = response
             .headers()
             .get("retry-after")
@@ -241,7 +237,7 @@ impl<'a> Boundless<'a> {
             assert!(account.retry_ms >= now);
             Ok(())
         })?;
-        Ok((kind, wait))
+        Ok(wait)
     }
 
     fn post(&self, payload: &Value, call: &Call) -> Result<HttpReply> {
@@ -324,12 +320,9 @@ impl<'a> Boundless<'a> {
         let code = response.status().as_u16();
         assert!(!response.status().is_success());
         if code == 429 {
-            let (kind, seconds) = self.refused(before, &mut response)?;
+            let seconds = self.refused(before, &mut response)?;
             assert!(seconds > 0);
-            return Ok((
-                Fault::RateLimited(kind, seconds),
-                BudgetStop("HTTP 429").into(),
-            ));
+            return Ok((Fault::RateLimited(seconds), BudgetStop("HTTP 429").into()));
         }
         if !matches!(code, 400..=405 | 413 | 415 | 422) {
             let fault = self.reconcile(before, inference_id(&response))?;

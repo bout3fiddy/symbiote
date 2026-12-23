@@ -3,7 +3,6 @@ use symbiote_core::{
     accept::may_rerun,
     clean_suite,
     dispatch::{Attempts, Decision, Fault, Flow, is_resting, lag_ms},
-    pace::Refusal,
     reproduced,
 };
 
@@ -160,13 +159,28 @@ fn flow() {
 }
 
 fn rate_limits() {
-    let mut attempts = Attempts::default();
-    let fault = |seconds| Fault::RateLimited(Refusal::Concurrency, seconds);
-    assert_eq!(attempts.decide(fault(901)), Decision::Stop);
-    assert_eq!(attempts.decide(fault(0)), Decision::Stop);
-    let mut allowed = Attempts::default();
-    assert_eq!(allowed.decide(fault(0)), Decision::RetryAfter(1));
-    assert_eq!(allowed.decide(fault(900)), Decision::RetryAfter(900));
-    assert_eq!(allowed.decide(Fault::Unknown), Decision::Hold);
-    assert_eq!(allowed.decide(fault(5)), Decision::Hold);
+    for (asked_secs, retries, waited_secs, why) in [
+        (0, 41, 861, "dropped paid work over a short refusal"),
+        (30, 22, 891, "gave up before the wait was used"),
+        (900, 1, 900, "refused the longest wait"),
+        (901, 0, 0, "waited longer than allowed"),
+        (u64::MAX, 0, 0, "waited forever"),
+    ] {
+        let mut attempts = Attempts::default();
+        let mut delays = Vec::new();
+        while let Decision::RetryAfter(secs) = attempts.decide(Fault::RateLimited(asked_secs)) {
+            delays.push(secs);
+        }
+        assert!(delays.is_sorted_by(|a, b| a < b), "kept knocking");
+        assert_eq!(delays.len(), retries, "{why}");
+        assert_eq!(delays.iter().sum::<u64>(), waited_secs, "{why}");
+        assert_eq!(attempts.decide(Fault::RateLimited(0)), Decision::Stop);
+    }
+    let mut unknown = Attempts::default();
+    assert_eq!(
+        unknown.decide(Fault::RateLimited(0)),
+        Decision::RetryAfter(1)
+    );
+    assert_eq!(unknown.decide(Fault::Unknown), Decision::Hold);
+    assert_eq!(unknown.decide(Fault::RateLimited(5)), Decision::Hold);
 }

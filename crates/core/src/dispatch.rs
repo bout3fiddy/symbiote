@@ -1,8 +1,5 @@
-use crate::pace::Refusal;
-
-pub const CONCURRENCY_RETRIES_MAX: u64 = 6;
 pub const WAIT_SECS_MAX: u64 = 900;
-const ALLOWANCE_RETRIES_MAX: u64 = 3;
+const REFUSALS_MAX: u64 = 41;
 const CAPACITY_RETRIES_MAX: u64 = 2;
 const UNCHARGED_RETRIES_MAX: u64 = 2;
 const RETRY_STEP_SECS: u64 = 2;
@@ -12,19 +9,18 @@ const MS_PER_BYTE: u64 = 20;
 const LAG_MS_MAX: u64 = 30_000;
 const LAG_MS_RESTING: u64 = 15_000;
 const MS_PER_LAG_MS: u64 = 20;
-pub const ATTEMPTS_MAX: u64 = 1
-    + CONCURRENCY_RETRIES_MAX
-    + ALLOWANCE_RETRIES_MAX
-    + CAPACITY_RETRIES_MAX
-    + UNCHARGED_RETRIES_MAX
-    + 1;
+pub const ATTEMPTS_MAX: u64 = 1 + REFUSALS_MAX + CAPACITY_RETRIES_MAX + UNCHARGED_RETRIES_MAX + 1;
+const _: () = {
+    assert!(REFUSALS_MAX * (REFUSALS_MAX + 1) / 2 <= WAIT_SECS_MAX);
+    assert!((REFUSALS_MAX + 1) * (REFUSALS_MAX + 2) / 2 > WAIT_SECS_MAX);
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Fault {
     Unknown,
     Uncharged,
     Capacity,
-    RateLimited(Refusal, u64),
+    RateLimited(u64),
     UnsupportedHistory,
     Rejected,
 }
@@ -88,8 +84,8 @@ pub fn is_resting(clear_ms: u64, now_ms: u64) -> bool {
 
 #[derive(Default)]
 pub struct Attempts {
-    concurrency: u64,
-    allowance: u64,
+    refused: u64,
+    waited_secs: u64,
     capacity: u64,
     uncharged: u64,
     stripped: bool,
@@ -110,7 +106,7 @@ impl Attempts {
                 Decision::RemoveHistory
             }
             Fault::UnsupportedHistory => Decision::Stop,
-            Fault::RateLimited(kind, seconds) => self.limited(kind, seconds),
+            Fault::RateLimited(seconds) => self.limited(seconds),
             Fault::Capacity => delayed(&mut self.capacity, CAPACITY_RETRIES_MAX),
             Fault::Uncharged => delayed(&mut self.uncharged, UNCHARGED_RETRIES_MAX),
         };
@@ -123,21 +119,15 @@ impl Attempts {
         decision
     }
 
-    fn limited(&mut self, kind: Refusal, seconds: u64) -> Decision {
-        if seconds > WAIT_SECS_MAX {
+    fn limited(&mut self, seconds: u64) -> Decision {
+        let delay = seconds.max(1).saturating_add(self.refused);
+        if delay > WAIT_SECS_MAX - self.waited_secs {
             return Decision::Stop;
         }
-        let (counter, limit) = match kind {
-            Refusal::Concurrency => (&mut self.concurrency, CONCURRENCY_RETRIES_MAX),
-            _ => (&mut self.allowance, ALLOWANCE_RETRIES_MAX),
-        };
-        assert!(*counter <= limit);
-        if *counter == limit {
-            return Decision::Stop;
-        }
-        let delay = (seconds.max(1) + *counter).min(WAIT_SECS_MAX);
-        assert!(delay >= seconds);
-        *counter += 1;
+        self.refused += 1;
+        self.waited_secs += delay;
+        assert!(self.refused <= REFUSALS_MAX);
+        assert!(self.waited_secs <= WAIT_SECS_MAX);
         Decision::RetryAfter(delay)
     }
 }
