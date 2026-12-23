@@ -4,7 +4,6 @@ use crate::{State, learning::History};
 pub(super) struct Changes {
     pub(super) changed: BTreeSet<String>,
     pub(super) changed_break: BTreeSet<String>,
-    pub(super) external_range: Option<String>,
     pub(super) removed_checks: Option<Vec<String>>,
 }
 
@@ -30,7 +29,6 @@ impl Changes {
         let mut changes = Self {
             changed: state.changes.iter().cloned().collect(),
             changed_break: state.changes_break.iter().cloned().collect(),
-            external_range: None,
             removed_checks: None,
         };
         let current = format!("{}:{runtime:?}", base.head);
@@ -44,18 +42,16 @@ impl Changes {
             let range = format!("{head}..{}", base.head);
             if let Ok(revisions) = repo.git(&["rev-list", "--max-count=64", &range]) {
                 let mut removed = Vec::new();
+                let mut external = false;
                 for sha in revisions
                     .lines()
                     .filter(|sha| !sha.is_empty() && !history.our_commits.contains(*sha))
                 {
-                    changes.external_range = Some(range.clone());
+                    external = true;
                     changes.observe(repo, sha, inventory, runtime, &mut removed);
                 }
-                if changes.external_range.is_some() {
-                    changes.removed_checks = Some(removed);
-                }
+                changes.removed_checks = external.then_some(removed);
             } else if let Ok(paths) = repo.git(&["diff", "--name-only", "-z", head, &base.head]) {
-                changes.external_range = Some(range);
                 changes.include(&paths);
             }
         } else if !history.our_commits.contains(&base.head) {
@@ -63,7 +59,6 @@ impl Changes {
                 .changed
                 .extend(recent.split_terminator('\0').map(str::to_owned));
         }
-        assert!(changes.removed_checks.is_none() || changes.external_range.is_some());
         assert!(
             changes
                 .removed_checks
@@ -130,34 +125,17 @@ impl Changes {
         assert!(removed.len() <= crate::state::REMOVED_CHECKS_MAX);
     }
 
-    pub(super) fn excerpt(&self, repo: &Repo, base: &Base, primary: &str) -> Option<String> {
-        let diff_text = if let Some(range) = &self.external_range {
-            repo.git(&["diff", "--no-color", "-U3", range, "--", primary])
-                .ok()
-        } else {
-            repo.git(&[
-                "show",
-                "--no-color",
-                "--format=",
-                "-U3",
-                &base.head,
-                "--",
-                primary,
-            ])
-            .ok()
-        };
-        diff_text.and_then(|s| {
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            let mut len = CHANGE_DIFF_BYTES_MAX.min(trimmed.len());
-            while !trimmed.is_char_boundary(len) {
-                len -= 1;
-            }
-            assert!(len <= CHANGE_DIFF_BYTES_MAX);
-            assert!(len == trimmed.len() || len + 4 > CHANGE_DIFF_BYTES_MAX);
-            Some(trimmed[..len].to_owned())
-        })
+    pub(super) fn excerpt(repo: &Repo, head: &str, path: &str) -> Option<String> {
+        assert!(matches!(head.len(), 40 | 64));
+        let log = ["log", "-n8", "-p", "--diff-filter=M", "--format=%s"];
+        let diff = repo.git(&[&log[..], &[head, "--", path]].concat()).ok()?;
+        let diff = diff.trim();
+        let mut len = CHANGE_DIFF_BYTES_MAX.min(diff.len());
+        while !diff.is_char_boundary(len) {
+            len -= 1;
+        }
+        assert!(len <= CHANGE_DIFF_BYTES_MAX);
+        assert!(len == diff.len() || len + 4 > CHANGE_DIFF_BYTES_MAX);
+        (len > 0).then(|| diff[..len].to_owned())
     }
 }

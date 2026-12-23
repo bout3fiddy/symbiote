@@ -186,11 +186,7 @@ impl Planning<'_> {
         };
         self.repo
             .populate_episodic(&self.history, &self.state, base, focus, &mut advice);
-        let change_diff = if advice.changed {
-            self.changes.excerpt(self.repo, base, primary)
-        } else {
-            None
-        };
+        let change_diff = Changes::excerpt(self.repo, &base.head, primary);
         let editable = targets
             .iter()
             .map(|f| (f.path.clone(), f.mode.clone()))

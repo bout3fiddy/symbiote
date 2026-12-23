@@ -97,6 +97,8 @@ fn touch_range(repo: &Repo, case: Sample) -> Result<()> {
     )?;
     repo.git(&["add", "range.ts", "range.test.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "ext-edit"])?;
+    fs::write(repo.root.join("AGENTS.md"), "# Rules\nKeep it short.\n")?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "newer"])?;
 
     Ok(())
 }
@@ -209,11 +211,8 @@ impl HandoffModel {
         {
             self.saw_source_size = true;
         }
-        if payload["change_diff"]
+        self.saw_change_diff = payload["change_diff"]
             .as_str()
-            .is_some_and(|d| d.contains("Math.max"))
-        {
-            self.saw_change_diff = true;
-        }
+            .is_some_and(|d| d.starts_with("ext-edit\n") && d.contains("+export const extra = 1"));
     }
 }
