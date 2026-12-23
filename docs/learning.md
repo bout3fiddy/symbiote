@@ -44,6 +44,8 @@ The first command stores a policy in `.git/symbiote`, the second shows what appl
 
 A rule or focus can be up to 320 bytes. Short and concrete works best, with what must hold and how someone could break it.
 
+A rule can also name a test that starts your real server. Hunters then copy its setup and attack from outside, as a stranger or a guest would.
+
 To share a policy with everyone who works on the project, commit it as the `guidance` object in `.symbiote.json`. A stored policy then replaces it, except that `exclude` and `rules` add up and the stricter `learning` and `proposals_only` win.
 
 On its own code Symbiote only proposes. No policy or option changes that.
