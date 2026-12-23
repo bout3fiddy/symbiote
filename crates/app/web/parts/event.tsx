@@ -12,6 +12,7 @@ const paint: Record<string, string> = {
 export default function Event({
   title = 'A new test failed 3 out of 3 times, which proves the bug',
   body = 'The upload wrote over a newer picture with the same size.',
+  children,
   when = '14:02',
   took = '48 s',
   tone = 'bug',
@@ -19,6 +20,7 @@ export default function Event({
 }: {
   title?: string
   body?: string
+  children?: JSX.Element
   when?: string
   took?: string
   tone?: 'bug' | 'good' | 'work' | 'dim'
@@ -33,6 +35,7 @@ export default function Event({
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-xs)', flex: '1 1 0', minWidth: 0, paddingBottom: last ? 0 : 'var(--spacing-m)' }}>
         <Words firm>{title}</Words>
         {body !== '' && <Words kind="small" tone="quiet">{body}</Words>}
+        {children}
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', flexShrink: 0 }}>
         <Words kind="small" tone="quiet">{when}</Words>

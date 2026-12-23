@@ -35,6 +35,8 @@ Files that pull on each other most become an area, nine at most. An area takes i
 
 Each block is a file, sized by its lines of code. Blue is being worked on and names its stage, orange has an open bug, green is checked, and grain is not checked yet. An arrow points from an area to the one or two areas it imports from most, and a thicker arrow means more imports. When two areas import from each other, the arrow follows the larger number.
 
+Text is shown the way it was written: bold, lists and code blocks are formatted, and names from the code are set as code even without marks. Code is coloured by its language. Behind a line, orange means trouble or taken out, and green means added or right. The words that changed within a line are bold.
+
 ## Design
 
 `crates/app/web/tokens.json` holds every colour, size, and time. Each file in `crates/app/web/parts` is one component, used both by the app and by the Paper design file, so nothing is drawn twice. `design_components.json` lists them.

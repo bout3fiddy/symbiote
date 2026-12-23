@@ -8,7 +8,7 @@
       "file": "parts/words.tsx",
       "uses": [],
       "paper": "Ca1",
-      "sent": "8235435255042297535"
+      "sent": "12484075057691424147"
     },
     {
       "name": "Mark",
@@ -229,13 +229,24 @@
     },
     {
       "name": "Code",
-      "about": "Lines of code, with the ones that matter marked.",
+      "about": "Lines of code in colour. Orange behind a line means trouble or taken out, green means added or right.",
       "file": "parts/code.tsx",
       "uses": [
         "Words"
       ],
       "paper": "CaF",
-      "sent": "4541291280343296009"
+      "sent": "4586164169553738878"
+    },
+    {
+      "name": "Prose",
+      "about": "Text as it was meant to look: paragraphs, lists, headings and code.",
+      "file": "parts/prose.tsx",
+      "uses": [
+        "Code",
+        "Words"
+      ],
+      "paper": "CaX",
+      "sent": "10278233708453267159"
     },
     {
       "name": "Event",
@@ -245,7 +256,7 @@
         "Words"
       ],
       "paper": "CaG",
-      "sent": "11543759938882438700"
+      "sent": "18406606165855995391"
     },
     {
       "name": "Empty",

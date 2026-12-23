@@ -3,7 +3,7 @@ import type { Facts } from '../facts'
 import { base, clock, ending, money, span, spent, time, track } from '../facts'
 import { Head } from '../head'
 import { to_file } from '../links'
-import { Choice, Empty, Event, Figure, Panel, Steps } from '../parts'
+import { Choice, Empty, Event, Figure, Panel, Prose, Steps } from '../parts'
 import { useClock } from '../store'
 import { event } from '../story'
 import { CodeOf, use_told } from './shared'
@@ -32,13 +32,13 @@ export function RunView({ facts, id }: { facts: Facts; id: number }) {
         <Panel title="What happened" note={`Run ${run.id}, started at ${time(run.started_ms)}.`}>
           <div>{run.steps.map((step, k) => {
             const said = event(run, step, k, told ?? null)
-            return <Event key={k} title={said.title} body={said.body} tone={said.tone} when={time(step.started_ms)} took={step.ms === null ? clock(now - step.started_ms) : span(step.ms)} last={k === run.steps.length - 1} />
+            return <Event key={k} title={said.title} body="" tone={said.tone} when={time(step.started_ms)} took={step.ms === null ? clock(now - step.started_ms) : span(step.ms)} last={k === run.steps.length - 1}>{said.body.length > 0 ? <Prose kind="small" tone="quiet" blocks={said.body} /> : <></>}</Event>
           })}</div>
         </Panel>
       </div>
       {run.title && told && (
         <div class="half">
-          <Panel title="Proof" note="Marked lines are the ones that matter.">
+          <Panel title="Proof" note="">
             <div onClick={(e) => {
               const name = (e.target as Element).closest('a')?.getAttribute('layer-name')
               if (name) turn(name)

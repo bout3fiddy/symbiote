@@ -3,9 +3,10 @@ import type { Facts } from '../facts'
 import { ago, base, ending, many, money, span, spent, track } from '../facts'
 import { Head } from '../head'
 import { to_file, to_run, to_view } from '../links'
-import { Choice, Columns, Empty, Figure, Panel, Row, State, Steps, Words } from '../parts'
+import { Choice, Columns, Empty, Figure, Panel, Prose, Row, State, Steps, Words } from '../parts'
 import { Probe } from '../probe'
-import { proof_of, short } from '../story'
+import { proof_of } from '../story'
+import { told as prose } from '../text'
 import { BugRows, CodeOf, day_name, use_told } from './shared'
 
 const lists = [['open', 'Open'], ['ready', 'Fix ready'], ['fixed', 'Fixed'], ['quiet', 'Dismissed']] as const
@@ -56,7 +57,7 @@ export function BugView({ facts, id, now }: { facts: Facts; id: number; now: num
     <div class="grid">
       <div class="full">
         <State kind={bug.kind} word={bug.word} />
-        <div class="read"><Words>{short(full || bug.story, 420)}</Words></div>
+        <div class="read"><Prose blocks={prose(full || bug.story, 420)} /></div>
         <div class="figures">
           <Figure value={bug.kind === 'fixed' ? span(bug.fixed_ms - bug.first_ms) : span(now - bug.first_ms)} label={bug.kind === 'fixed' ? 'from found to fixed' : 'since found'} />
           <Figure value={String(bug.runs.length)} label={bug.runs.length === 1 ? 'try' : 'tries'} />
@@ -65,7 +66,7 @@ export function BugView({ facts, id, now }: { facts: Facts; id: number; now: num
         </div>
       </div>
       <div class="wide">
-        <Panel title="Proof" note="Marked lines are the ones that matter.">
+        <Panel title="Proof" note="">
           <div onClick={(e) => {
             const name = (e.target as Element).closest('a')?.getAttribute('layer-name')
             if (name) turn(name)

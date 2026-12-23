@@ -51,7 +51,7 @@ export function track(run: Run, going: boolean): string[] {
     const end = run.steps.findLast((s) => s.action === action)
     if (!end) return k < reached ? 'done' : going && k === 0 && reached < 0 ? 'now' : 'wait'
     if (end.ms === null) return going ? 'now' : 'fail'
-    return won(end) ? 'done' : 'fail'
+    return won(end) && !(action === 'publish' && run.outcome === 'rejected') ? 'done' : 'fail'
   })
 }
 

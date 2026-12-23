@@ -2,8 +2,9 @@ import type { Facts } from '../facts'
 import { ago, base, ending, many, money, spent, stage_of, why_near } from '../facts'
 import { Head } from '../head'
 import { to_area, to_file, to_run } from '../links'
-import { Bars, Columns, Empty, Figure, Lines, Panel, Row, Uses, Words } from '../parts'
+import { Bars, Columns, Empty, Figure, Lines, Panel, Prose, Row, Uses, Words } from '../parts'
 import { Probe } from '../probe'
+import { told as prose } from '../text'
 import { BugRows, FileState, day_name, use_past, use_told } from './shared'
 
 export function FileView({ facts, path, now }: { facts: Facts; path: string; now: number }) {
@@ -45,7 +46,7 @@ export function FileView({ facts, path, now }: { facts: Facts; path: string; now
       </div>
       <div class="half">
         <Panel title="What Symbiote knows" note={noted ? `Its own notes from the check ${ago(noted.finished_ms ?? noted.started_ms, now)}.` : ''}>
-          {!noted ? <Empty title="No notes yet" body="Symbiote writes down what it looked at each time it reads a file and finds nothing wrong." /> : told === undefined ? <div class="wait" /> : <div class="read"><Words>{told?.run.covered ?? ''}</Words></div>}
+          {!noted ? <Empty title="No notes yet" body="Symbiote writes down what it looked at each time it reads a file and finds nothing wrong." /> : told === undefined ? <div class="wait" /> : <div class="read"><Prose blocks={prose(told?.run.covered ?? '', 2000)} /></div>}
         </Panel>
         <Panel title="Bugs" note="Newest first.">
           {bugs.length ? <BugRows bugs={bugs} now={now} area_of={() => ''} /> : <Empty title="No bug found here" body={file?.checks ? `Checked ${ago(file.checked_ms, now)}.` : 'Symbiote has not read this file yet.'} />}

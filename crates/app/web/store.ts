@@ -128,23 +128,33 @@ export const now_ms = () => Date.now() + ahead
 
 const kept = new Map<string, Promise<unknown>>()
 
-export function useAnswer<T>(url: string): T | null | undefined {
-  const [held, hold] = useState<{ url: string; value: T | null } | null>(null)
+function answer(url: string): Promise<unknown> {
+  const going = kept.get(url) ?? fetch(url).then((reply) => (reply.ok ? reply.json() : null))
+  kept.set(url, going)
+  if (kept.size > 200) kept.delete(kept.keys().next().value!)
+  return going.catch(() => {
+    kept.delete(url)
+    return null
+  })
+}
+
+export function useAnswers<T>(urls: string[]): (T | null)[] | undefined {
+  const key = urls.join('\n')
+  const [held, hold] = useState<{ key: string; values: unknown[] } | null>(null)
   useEffect(() => {
-    if (!url) return
+    if (!key) return
     let gone = false
-    const ask = kept.get(url) ?? fetch(url).then((reply) => (reply.ok ? reply.json() : null))
-    kept.set(url, ask)
-    if (kept.size > 200) kept.delete(kept.keys().next().value!)
-    ask.then((value) => !gone && hold({ url, value: value as T | null }), () => {
-      kept.delete(url)
-      if (!gone) hold({ url, value: null })
-    })
+    void Promise.all(key.split('\n').map(answer)).then((values) => !gone && hold({ key, values }))
     return () => {
       gone = true
     }
-  }, [url])
-  return held?.url === url ? held.value : undefined
+  }, [key])
+  return !key ? [] : held?.key === key ? held.values as (T | null)[] : undefined
+}
+
+export function useAnswer<T>(url: string): T | null | undefined {
+  const all = useAnswers<T>(url ? [url] : [])
+  return url ? all && all[0]! : undefined
 }
 
 export function useClock(on: boolean): number {
