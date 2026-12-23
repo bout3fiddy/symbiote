@@ -149,7 +149,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
             .context("mend turns and patch error fixture")?;
         handoff::episodic_handoff_and_diff_replay().context("episodic handoff and diff fixture")?;
         pipeline::pipelining_and_recovery_replay().context("pipelining and recovery fixture")?;
-        siblings::sota_sibling_and_mutant_replay().context("sota sibling and mutant fixture")?;
+        siblings::sota_sibling_replay().context("sota sibling fixture")?;
         panel::efficiency_pool_and_panel_replay().context("efficiency pool and panel fixture")?;
         durability::north_star_durability_replay().context("north star durability fixture")?;
         early::early_replay().context("early step fixture")?;

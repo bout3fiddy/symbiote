@@ -37,7 +37,6 @@ DOWNLOAD_BYTES_MAX = 128 * 1024 * 1024
 EXECUTABLE_BYTES_MAX = 256 * 1024 * 1024
 PATCHED_SOURCE_BYTES_MAX = 1024 * 1024
 DOWNLOAD_TIMEOUT_SECS = 60
-MUTANTS_MAX = 3
 OUTPUT_BYTES_MAX = 12 * 1024
 DIAGNOSTIC_BYTES_MAX = 16 * 1024
 DIAGNOSTIC_HEAD_BYTES = 4 * 1024
@@ -590,51 +589,13 @@ def seeds(first, count, template, mutant=False):
     return {"failed": failed, "steps": lo}
 
 
-def run_mutant_probe(text):
-    if config.get("existing"):
-        return replay(True)
-    path = Path(RECIPE["probe_path"])
-    text = probe_source(text)
-    if text is None:
-        return {"code": 2, "output": ""}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8") as file:
-        file.write(text)
-    try:
-        return replay(False)
-    finally:
-        path.unlink(missing_ok=True)
-
-
-def run_mutations():
-    mutant_total = 0
-    mutant_kills = 0
-    for item in (config.get("mutants") or [])[:MUTANTS_MAX]:
-        mpath = Path(item["path"])
-        if not mpath.is_file():
-            continue
-        saved_bytes = source_bytes(mpath)
-        try:
-            mpath.write_text(item["contents"], encoding="utf-8")
-            res = run_mutant_probe(config["probe"])
-            mutant_total += 1
-            if res["code"] != 0:
-                mutant_kills += 1
-        finally:
-            mpath.write_bytes(saved_bytes)
-    unchanged()
-    return mutant_total, mutant_kills
-
-
-def emit_results(checks, probes, guards, mutant_total, mutant_kills):
+def emit_results(checks, probes, guards):
     print(
         "SYMBIOTE_RESULT="
         + json.dumps(
             {
                 "checks": checks,
                 "suite_only_fail": SUITE_ONLY_FAIL[0],
-                "mutant_total": mutant_total,
-                "mutant_kills": mutant_kills,
                 "probes": probes,
                 "timings": TIMINGS,
                 "guards": guards,
@@ -688,12 +649,11 @@ def main():
         else:
             checks = ready and (not run_suite or group("check", RECIPE["checks"], CHECK_SECS))
         unchanged()
-        mutant_total, mutant_kills = run_mutations() if checks else (0, 0)
         guards = []
         if ready and (guards_only or (run_suite and (checks or SUITE_ONLY_FAIL[0]))):
             for index, text in enumerate(config["guards"]):
                 guards.extend(probe_runs(text, 1, index))
-    emit_results(checks, probes, guards, mutant_total, mutant_kills)
+    emit_results(checks, probes, guards)
 
 
 main()

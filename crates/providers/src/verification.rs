@@ -34,10 +34,6 @@ struct ResultSet {
     failed_tests: Vec<[String; 2]>,
     #[serde(default)]
     suite_only_fail: bool,
-    #[serde(default)]
-    mutant_total: u32,
-    #[serde(default)]
-    mutant_kills: u32,
     checks: bool,
     probes: Vec<Probe>,
     timings: Vec<symbiote_engine::Check>,
@@ -79,14 +75,6 @@ fn results(output: Vec<u8>) -> Result<ResultSet> {
                 "setup" | "check" | "probe" | "guard"
             ) && c.index < TIMING_SLOTS_MAX),
         "invalid sandbox timing"
-    );
-    ensure!(
-        verdict.mutant_total as usize <= MUTANTS_MAX,
-        "unexpected mutant count"
-    );
-    ensure!(
-        verdict.mutant_kills <= verdict.mutant_total,
-        "inconsistent mutant count"
     );
     ensure!(verdict.probes.len() <= REPLAYS, "too many probe runs");
     Ok(verdict)
@@ -219,11 +207,9 @@ fn restore_snapshot(
 }
 
 const NEIGHBORS_MAX: usize = 8;
-const MUTANTS_MAX: usize = 3;
 const _: () = {
     assert!(REPLAYS <= TIMING_SLOTS_MAX);
     assert!(TIMING_SLOTS_MAX <= TIMINGS_MAX);
-    assert!(MUTANTS_MAX <= TIMING_SLOTS_MAX);
     assert!(NEIGHBORS_MAX <= TIMING_SLOTS_MAX);
     assert!(include_str!("runner.py").len() + 64 < RUNNER_BYTES_MAX);
     assert!(RESULT.len() < OUTPUT_BYTES_MAX);

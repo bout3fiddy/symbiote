@@ -84,9 +84,7 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     let (tried, reply) = model.run_parallel(
         |_| {
             let tried = verification::trial(sandbox, (plan, &spare), &candidate, meter);
-            let settled = matches!(tried, Ok(None))
-                && meter.verified.is_some()
-                && meter.mutant_warning.is_none();
+            let settled = matches!(tried, Ok(None)) && meter.verified.is_some();
             moot.store(!settled, Ordering::Relaxed);
             problem = tried?;
             Ok(None)

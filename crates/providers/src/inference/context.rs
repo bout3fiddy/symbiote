@@ -134,12 +134,6 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, meter: &mut 
     {
         obj.insert("judge_reasons".into(), json!(proof.judge_reasons));
     }
-    if matches!(step, Step::Review(_))
-        && let Some(warning) = meter.mutant_warning.as_deref()
-        && let Some(obj) = stage.as_object_mut()
-    {
-        obj.insert("mutant_warning".into(), json!(warning));
-    }
 
     assert_eq!(stage["evidence"].is_null(), matches!(step, Step::Hunt));
     assert!(meter.correction.is_none());

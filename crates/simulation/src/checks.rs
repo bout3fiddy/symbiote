@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 
 pub(super) fn replay() -> Result<()> {
     advisory_sweep()?;
-    mutant_sweep()?;
+    symbol_sweep()?;
     credential_store_sweep()?;
     assert!(symbiote_core::model_family("glm-5.3") == "glm");
     assert!(symbiote_core::model_family("glm-5.3-flash") == "glm");
@@ -103,18 +103,8 @@ fn classification(pkg: &symbiote_core::advisory::LockedPackage) -> Result<()> {
     Ok(())
 }
 
-fn mutant_sweep() -> Result<()> {
-    use symbiote_engine::mutant::{added_line_mutants, extract_diff_symbols, normalized_text};
-    let orig = "export const clamp = (n: number, max: number) => {\n  if (n > \
-        max) return n\n  return n\n}\n";
-    let patched = "export const clamp = (n: number, max: number) => {\n  if (n >= \
-        max && max > 0) return max\n  return n\n}\n";
-    let mutants = added_line_mutants(orig, patched, 3);
-    assert!(!mutants.is_empty());
-    assert!(
-        mutants.iter().all(|m| m != patched && m != orig),
-        "added_line_mutants failed: {mutants:?}"
-    );
+fn symbol_sweep() -> Result<()> {
+    use symbiote_engine::mutant::{extract_diff_symbols, normalized_text};
     let syms = extract_diff_symbols(
         "const ok = check_guest_token(req)\n",
         "const ok = check_guest_token(req) && verify_board_scope(req)\n",

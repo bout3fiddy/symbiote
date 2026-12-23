@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn sota_sibling_and_mutant_replay() -> Result<()> {
+pub(super) fn sota_sibling_replay() -> Result<()> {
     let case = Sample {
         metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
         ..sample(Runtime::Bun)
@@ -12,8 +12,6 @@ pub(super) fn sota_sibling_and_mutant_replay() -> Result<()> {
     let mut team = Team {
         model: SotaModel {
             phase: 0,
-            repair_turn: 0,
-            saw_mutant_warning: false,
             saw_sibling_seed: false,
             case,
         },
@@ -30,16 +28,14 @@ pub(super) fn sota_sibling_and_mutant_replay() -> Result<()> {
     .round(&mut team)?
     .context("missing sota round 0")?;
     assert!(r0.outcome == Outcome::Ready);
-    assert!(team.model.saw_mutant_warning);
     assert!(
         repo.state()?
             .sibling_seeds
             .iter()
             .any(|s| s.source_target == "range.ts"
                 && s.rule_id.as_deref() == Some("upper_bound_clamp")),
-        "sota mutant_warning or sibling_seed recording failed: outcome={:?} warn={} seeds={:?}",
+        "sibling_seed recording failed: outcome={:?} seeds={:?}",
         r0.outcome,
-        team.model.saw_mutant_warning,
         repo.state()?.sibling_seeds
     );
     team.model.phase = 1;
@@ -91,8 +87,6 @@ fn commit_sibling(repo: &Repo) -> Result<()> {
 
 struct SotaModel {
     phase: usize,
-    repair_turn: usize,
-    saw_mutant_warning: bool,
     saw_sibling_seed: bool,
     case: Sample,
 }
@@ -119,12 +113,6 @@ impl Model for SotaModel {
                 ));
             }
             if inst.contains("Audit the RAW PROPOSED") {
-                if payload["mutant_warning"]
-                    .as_str()
-                    .is_some_and(|w| w.contains("added-line"))
-                {
-                    self.saw_mutant_warning = true;
-                }
                 return Ok(metered_response(
                     json!({
                         "approve": true,
@@ -136,20 +124,11 @@ impl Model for SotaModel {
                 ));
             }
             if inst.contains("Fix ONLY the single proven") {
-                self.repair_turn += 1;
-                let answer = if self.repair_turn == 1 {
-                    json!({
-                        "invariant": "Clamp output must not exceed limit",
-                        "before": "Math.max(n, limit)",
-                        "after": "(n < -99999 ? limit : Math.min(n, limit))"
-                    })
-                } else {
-                    json!({
-                        "invariant": "Clamp output must not exceed limit",
-                        "before": "Math.max(n, limit)",
-                        "after": "Math.min(n, limit)"
-                    })
-                };
+                let answer = json!({
+                    "invariant": "Clamp output must not exceed limit",
+                    "before": "Math.max(n, limit)",
+                    "after": "Math.min(n, limit)"
+                });
                 return Ok(metered_response(answer, usage));
             }
             Ok(metered_response(

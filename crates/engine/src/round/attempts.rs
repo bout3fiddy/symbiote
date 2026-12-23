@@ -14,7 +14,6 @@ pub(super) struct Attempts {
     finder: Option<String>,
     author: Option<String>,
     approved_proof: Option<Proof>,
-    mutant_warning: Option<String>,
     failed_edit_hashes: BTreeSet<String>,
     last_edit_hash: Option<String>,
     last_sibling_seed: Option<SiblingSeed>,
@@ -99,11 +98,6 @@ impl Attempts {
             correction: self.correction.take(),
             exclude_models,
             baseline_before,
-            mutant_warning: if matches!(step, Step::Review(_)) {
-                self.mutant_warning.clone()
-            } else {
-                None
-            },
             ..Default::default()
         }
     }
@@ -321,7 +315,6 @@ impl Round {
         }
         self.attempts.author = meter.model.clone();
         self.attempts.last_edit_hash = Some(digest);
-        self.attempts.mutant_warning = meter.mutant_warning.take();
         self.attempts.last_sibling_seed = Some(SiblingSeed {
             source_target: self.plan.target.clone(),
             title: proof.claim.title.clone(),

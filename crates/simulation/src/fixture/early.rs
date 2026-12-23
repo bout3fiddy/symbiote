@@ -20,7 +20,6 @@ enum Fault {
     Sandbox,
     Trial,
     Late,
-    Doubt,
     Rejected,
     Resumed,
 }
@@ -36,7 +35,6 @@ pub(super) fn early_replay() -> Result<()> {
         (Fault::Sandbox, Outcome::Interrupted, [1, 0], [0, 0]),
         (Fault::Trial, Outcome::Ready, [4, 2], [0, 0]),
         (Fault::Late, Outcome::Ready, [6, 4], [2, 2]),
-        (Fault::Doubt, Outcome::Ready, [1, 0], [0, 0]),
         (Fault::Rejected, Outcome::Rejected, [7, 6], [0, 0]),
         (Fault::Resumed, Outcome::Ready, [2, 2], [0, 0]),
     ] {
@@ -197,11 +195,7 @@ impl Model for Answers<'_> {
                 return Err(BudgetStop("cancelled").into());
             }
             let usage = json!({"input_tokens":100,"output_tokens":20});
-            let warned = text.contains("added-line mutations");
-            Ok(metered_response(
-                self.answer(action, before, warned)?,
-                usage,
-            ))
+            Ok(metered_response(self.answer(action, before)?, usage))
         })
     }
 
@@ -226,7 +220,7 @@ impl Model for Answers<'_> {
 }
 
 impl Answers<'_> {
-    fn answer(&self, action: Action, before: usize, warned: bool) -> Result<Value> {
+    fn answer(&self, action: Action, before: usize) -> Result<Value> {
         let vote = |approve| {
             let reason = if approve { "supported" } else { "ambiguous" };
             json!({"approve":approve,"reason":reason})
@@ -246,14 +240,7 @@ impl Answers<'_> {
                 json!({"before":self.case.before,"after":after})
             }
             Action::Judge => vote(!judge_faulty),
-            Action::Review => {
-                assert_eq!(
-                    warned,
-                    self.fault == Fault::Doubt,
-                    "reviewed without the warning"
-                );
-                vote(self.fault != Fault::Rejected)
-            }
+            Action::Review => vote(self.fault != Fault::Rejected),
             _ => json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
         })
     }
@@ -288,7 +275,6 @@ impl Sandbox for Checks {
             "probes":[probe, probe, probe],
             "timings":if suite { vec![check] } else { vec![] },
             "guards":[],
-            "mutant_total":u8::from(suite && self.fault == Fault::Doubt),
         });
         Ok(format!("SYMBIOTE_RESULT={result}\n").into_bytes())
     }

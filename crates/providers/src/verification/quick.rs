@@ -1,10 +1,9 @@
 use super::verify::{Scope, examine};
-use super::{MUTANTS_MAX, NEIGHBORS_MAX, ResultSet, Sandbox};
+use super::{NEIGHBORS_MAX, Sandbox};
 use anyhow::Result;
 use serde_json::{Value, json};
 use symbiote_core::{Candidate, Step};
-use symbiote_engine::Patch;
-use symbiote_engine::{Meter, Plan, SOURCE_BYTES_MAX, Snapshot, bounded};
+use symbiote_engine::{Meter, Plan, Snapshot};
 
 pub fn trial(
     sandbox: &mut impl Sandbox,
@@ -25,55 +24,10 @@ pub fn trial(
         return Ok(Some(evidence));
     }
     assert!(verified.correction.is_none());
-    meter.mutant_warning = verified.mutant_warning.take();
     if verified.checks.iter().any(|check| check.phase == "check") {
         meter.verified = Some(Box::new((reply, verified)));
     }
     Ok(None)
-}
-
-pub(super) fn unexercised(verdict: &ResultSet) -> Option<String> {
-    assert!(verdict.checks);
-    assert!(verdict.mutant_kills <= verdict.mutant_total);
-    (verdict.mutant_total > 0 && verdict.mutant_kills == 0).then(|| {
-        format!(
-            "0 of {} added-line mutations were detected by the probe; verify the patch logic is \
-                exercised and not overfitted",
-            verdict.mutant_total
-        )
-    })
-}
-
-pub(super) fn mutants(
-    plan: &Plan,
-    snapshot: &Snapshot,
-    changes: &[Patch],
-) -> Vec<serde_json::Value> {
-    let mut quick_mutants: Vec<serde_json::Value> = Vec::new();
-    for patch in changes {
-        if quick_mutants.len() >= MUTANTS_MAX || !plan.editable.contains_key(&patch.path) {
-            continue;
-        }
-        if let Ok(bytes) = bounded(&snapshot.path().join(&patch.path), SOURCE_BYTES_MAX)
-            && let Ok(orig) = String::from_utf8(bytes)
-        {
-            let need = MUTANTS_MAX - quick_mutants.len();
-            for mutated in symbiote_engine::mutant::added_line_mutants(&orig, &patch.contents, need)
-            {
-                assert!(quick_mutants.len() < MUTANTS_MAX);
-                assert!(mutated != patch.contents);
-                quick_mutants.push(json!({"path": patch.path, "contents": mutated}));
-            }
-        }
-    }
-
-    assert!(quick_mutants.len() <= MUTANTS_MAX);
-    assert!(quick_mutants.iter().all(|m| {
-        m["path"]
-            .as_str()
-            .is_some_and(|p| plan.editable.contains_key(p))
-    }));
-    quick_mutants
 }
 
 pub(super) fn neighbors(plan: &Plan, snapshot: &Snapshot, paths: &[String]) -> Vec<String> {

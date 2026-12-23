@@ -38,8 +38,6 @@ pub struct Meter {
     #[serde(skip)]
     pub judge_summaries: Vec<String>,
     #[serde(skip)]
-    pub mutant_warning: Option<String>,
-    #[serde(skip)]
     pub fast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
