@@ -101,6 +101,8 @@ pub struct Delivery {
     commit: String,
     tree: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    proven_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     verified_tree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused: Option<String>,
@@ -164,6 +166,7 @@ impl Delivery {
             branch: p.branch.clone(),
             commit: p.commit.clone(),
             tree: repo.git(&["rev-parse", &format!("{}^{{tree}}", p.commit)])?,
+            proven_on: None,
             verified_tree: None,
             refused: None,
             tries: 0,
@@ -185,6 +188,7 @@ impl Delivery {
                 && sha(&self.base)
                 && sha(&self.commit)
                 && sha(&self.tree)
+                && self.proven_on.as_deref().is_none_or(sha)
                 && self.verified_tree.as_deref().is_none_or(sha)
                 && self.refused.as_deref().is_none_or(sha)
                 && self.tries < TRIES_MAX
@@ -492,14 +496,11 @@ impl Repo {
     }
 }
 
-enum RebaseOutcome {
-    Rebased,
-    Rejected,
-    Stale,
-}
-
 impl State {
     fn held(&self) -> bool {
+        let merged = |job: &Delivery| matches!(job.phase, Phase::Monitoring(_));
+        assert!(self.landing.as_ref().is_none_or(merged));
+        assert!(self.suspended.is_none_or(|id| id <= self.sequence));
         self.landing.is_some() || self.suspended.is_some()
     }
 

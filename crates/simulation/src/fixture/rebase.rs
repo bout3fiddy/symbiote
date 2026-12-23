@@ -18,6 +18,7 @@ enum Change {
     RedMain,
     AlreadyFixed,
     Conflict,
+    Moot,
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -40,6 +41,7 @@ fn moved_base(case: Sample) -> Result<()> {
         Change::RedMain,
         Change::AlreadyFixed,
         Change::Conflict,
+        Change::Moot,
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
@@ -63,19 +65,23 @@ fn moved_base(case: Sample) -> Result<()> {
             reopened::check_reopened(&repo, id)?;
             continue;
         }
-        assert_eq!(rebaser.verify_calls, 1);
-        assert_eq!(rebaser.verify_fast, Some(true));
-        check_history(&repo, id, mode, &original, rebaser.inner.model.reviews)?;
-        if mode == Change::RejectedReview {
-            assert_eq!(host.merges, 0);
-            assert!(host.branch.is_none());
-            assert_eq!(first["outcome"], "rejected");
-            reopened::check_reopened(&repo, id)?;
-            continue;
-        }
         assert_eq!(first["pending"]["base"], moved_head);
         assert_eq!(first["pending"]["phase"], "preparing");
-        let mut settled = first;
+        repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+        assert!(host.branch.is_some());
+        assert_eq!(rebaser.dispatches, 0, "checked again before the push");
+        let mut settled = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+        let refused = matches!(mode, Change::RejectedReview | Change::Moot);
+        if refused {
+            check_refused(&repo, id, mode, &settled, (&rebaser, &host))?;
+        }
+        if mode != Change::Moot {
+            assert_eq!(rebaser.verify_fast, Some(true));
+            check_history(&repo, id, mode, &original, rebaser.inner.model.reviews)?;
+        }
+        if refused {
+            continue;
+        }
         for _ in 0..SETTLE_STEPS_MAX {
             if settled.get("outcome").is_some() {
                 break;
@@ -95,6 +101,21 @@ fn moved_base(case: Sample) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn check_refused(
+    repo: &Repo,
+    id: u64,
+    mode: Change,
+    reply: &Value,
+    (rebaser, host): (&RebaseProbe, &MemHost),
+) -> Result<()> {
+    let moot = mode == Change::Moot;
+    assert_eq!(reply["outcome"], if moot { "stale" } else { "rejected" });
+    assert_eq!(rebaser.verify_calls, u32::from(!moot));
+    assert_eq!(host.merges, 0, "{mode:?} merged");
+    assert!(host.branch.is_none());
+    reopened::check_reopened(repo, id)
 }
 
 fn refused(case: Sample, moved: bool) -> Result<()> {
@@ -244,6 +265,16 @@ fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
                 repo.root.join("range.ts"),
                 case.source.replace(case.before, case.after),
             )?;
+            repo.git(&["add", "range.ts"])?;
+        }
+        Change::Moot => {
+            let renamed = case
+                .source
+                .replace("export const clampToMaximum", "export const old");
+            assert_ne!(renamed, case.source);
+            let sound = "export const clampToMaximum = (n: number, limit: number) => \
+                Math.min(n, limit)\n";
+            fs::write(repo.root.join("range.ts"), format!("{renamed}{sound}"))?;
             repo.git(&["add", "range.ts"])?;
         }
         Change::Conflict => {

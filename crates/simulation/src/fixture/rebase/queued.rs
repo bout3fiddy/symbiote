@@ -64,6 +64,7 @@ fn burst(case: Sample, main: Main) -> Result<()> {
         let held = run.step(first)?;
         assert_eq!(held["pending"]["phase"]["monitoring"], run.host.main);
     }
+    assert_eq!(run.probe.verify_calls, 1, "left the re-check for later");
     let mut state = run.repo.state()?;
     if let Some(job) = &mut state.delivery {
         job.phase = Phase::Merging(run.host.candidate.clone());

@@ -26,7 +26,12 @@ pub(super) fn red_main(repo: &Repo, id: u64, case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn settle(repo: &Repo, id: u64, case: Sample, host: &mut MemHost) -> Result<RebaseProbe> {
+pub(super) fn settle(
+    repo: &Repo,
+    id: u64,
+    case: Sample,
+    host: &mut MemHost,
+) -> Result<RebaseProbe> {
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
     for _ in 0..SETTLE_STEPS_MAX {
         let step = repo.accept_with(id, || Ok(&mut *host), Some(&mut probe))?;

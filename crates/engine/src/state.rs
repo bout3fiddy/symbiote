@@ -255,6 +255,9 @@ impl Repo {
             closed.push(id);
             assert_eq!(closed.len() + state.jobs.len(), outstanding);
         }
+        for job in state.deliveries() {
+            self.close_recheck(job.id)?;
+        }
         assert_eq!(closed.len(), outstanding);
         assert!(state.active.is_none());
         assert!(state.jobs.is_empty());

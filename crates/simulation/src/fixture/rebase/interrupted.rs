@@ -1,7 +1,5 @@
 use super::*;
 
-use symbiote_engine::BudgetStop;
-
 pub(super) const USD: f64 = 0.125;
 
 pub(super) fn replay(case: Sample) -> Result<()> {
@@ -16,10 +14,13 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Interrupted)?;
-    let error = repo
-        .accept_with(id, || Ok(&mut host), Some(&mut probe))
-        .expect_err("review with unknown cost was accepted");
-    assert!(BudgetStop::is_unknown(&error));
+    let mut step = || repo.accept_with(id, || Ok(&mut host), Some(&mut probe));
+    for _ in 0..2 {
+        step()?;
+    }
+    let closed = step()?;
+    assert_eq!(closed["outcome"], "stale", "waits for ever");
+    assert_eq!(step()?, closed, "unreconciled review was retried");
     assert_eq!(probe.dispatches, 3);
     assert_eq!(probe.verify_fast, Some(true));
     assert_eq!(probe.inner.model.reviews, 2);
@@ -28,16 +29,9 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     check_history(&stopped)?;
     let charged = cost(&repo)?;
     assert!((charged - initial_cost - USD).abs() < 1e-12);
-
-    let retry = repo.accept_with(id, || Ok(&mut host), Some(&mut probe));
-    assert!(retry.is_err(), "unreconciled review was retried");
-    assert_eq!(probe.dispatches, 3);
-    assert_eq!(repo.inspect(id, false)?, stopped);
-    assert_eq!(cost(&repo)?, charged);
     assert_eq!(host.merges, 0);
     assert!(host.branch.is_none());
-    assert!(host.candidate.is_empty());
-    Ok(())
+    reopened::check_reopened(&repo, id)
 }
 
 fn cost(repo: &Repo) -> Result<f64> {

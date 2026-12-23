@@ -11,43 +11,64 @@ struct Rebase {
 }
 
 impl Repo {
-    pub(super) fn rebase_delivery(
+    pub(super) fn rebase_delivery(&self, job: &mut Delivery, current: &str) -> Result<bool> {
+        assert!(matches!(job.phase, Phase::Preparing | Phase::Checking(_)));
+        assert_ne!(job.base, current);
+        if self.base()?.head != current && self.upstream.is_some() && self.clean()? {
+            self.refresh()?;
+        }
+        if self.base()?.head != current {
+            return Ok(false);
+        }
+        let trace = self.trace(job.id)?.context("missing trace")?;
+        ensure!(job.matches_run(&trace.run), "stale queue identity");
+        let Some(rebase) = self.prepare_rebase(&trace)? else {
+            return Ok(false);
+        };
+        rebase.publish(self, job, &trace)?;
+        assert_eq!(job.base, current);
+        Ok(true)
+    }
+
+    pub(super) fn recheck_delivery(
         &self,
         lock: &File,
         state: &mut State,
         job: &mut Delivery,
-        current: &str,
-        policy: &Policy,
-        workers: &mut dyn crate::Workers,
-    ) -> Result<RebaseOutcome> {
-        assert!(matches!(job.phase, Phase::Preparing | Phase::Checking(_)));
-        assert_eq!(&job.policy, policy);
-        if self.base()?.head != current {
-            if self.upstream.is_some() && self.clean()? {
-                self.refresh()?;
-            }
-            if self.base()?.head != current {
-                return Ok(RebaseOutcome::Stale);
-            }
+        workers: &mut dyn Workers,
+    ) -> Result<Option<Outcome>> {
+        assert!(matches!(job.phase, Phase::Checking(_)));
+        let Some(earlier) = job.proven_on.clone() else {
+            return Ok(None);
+        };
+        if self.base()?.head != job.base {
+            return Ok(None);
         }
         let trace = self.trace(job.id)?.context("missing trace")?;
-        ensure!(job.matches_run(&trace.run), "stale queue identity");
         trace.rebase_resolved()?;
-        assert!(!trace.clean_suite() || job.base != current);
-        let Some(mut pending) = self.prepare_rebase(&trace)? else {
-            return Ok(RebaseOutcome::Stale);
+        let Some(mut rebase) = self.prepare_rebase(&trace)? else {
+            return Ok(Some(Outcome::Stale));
         };
-        let overlaps = pending.overlaps(self, &trace, current)?;
+        assert_ne!(earlier, job.base);
+        ensure!(rebase.tree == job.tree, "rebased tree changed");
+        let overlaps = rebase.overlaps(self, &trace, &earlier)?;
         let attempts = if overlaps { 3 } else { 2 };
         if trace.prior_attempts.len() + attempts > STAGES_MAX {
-            return Ok(RebaseOutcome::Stale);
+            return Ok(Some(Outcome::Stale));
         }
-        let recheck = || pending.recheck(self, &trace, workers, overlaps);
+        let recheck = || match rebase.recheck(self, &trace, workers, overlaps) {
+            Err(error) if BudgetStop::is_unknown(&error) => Ok(Some(Outcome::Stale)),
+            settled => settled,
+        };
         let held = self.unlocked(lock, state, job, recheck)?;
-        if let Some(held) = held {
-            return Ok(held);
+        if held.is_none() {
+            let start = trace.prior_attempts.len();
+            rebase.record(self, &trace.run, |t| replace_evidence(t, start, overlaps))?;
+            job.proven_on = None;
+            self.save_job(state, job)?;
         }
-        pending.publish(self, job, current, policy, trace, overlaps)
+        assert!(held.is_some() || job.proven_on.is_none());
+        Ok(held)
     }
 
     fn prepare_rebase(&self, trace: &Trace) -> Result<Option<Rebase>> {
@@ -101,17 +122,17 @@ impl Rebase {
         trace: &Trace,
         workers: &mut dyn Workers,
         overlaps: bool,
-    ) -> Result<Option<RebaseOutcome>> {
+    ) -> Result<Option<Outcome>> {
         assert!(sha(&self.tree));
         assert!(!self.paths.is_empty());
         let ticket = &trace.run;
         let mut step = Step::Prove(self.candidate.proof.claim.clone());
         let reply = self.attempt(repo, ticket, workers, &step, Meter::default())?;
         let Reply::Prove(probes) = reply.reply else {
-            return Ok(Some(RebaseOutcome::Stale));
+            return Ok(Some(Outcome::Stale));
         };
         let Some(failure) = reproduced(&probes) else {
-            return Ok(Some(RebaseOutcome::Stale));
+            return Ok(Some(Outcome::Stale));
         };
         self.candidate.proof.failure = failure.to_owned();
         step = Step::Verify(self.candidate.clone());
@@ -121,7 +142,7 @@ impl Rebase {
         }
         step = Step::Review(self.candidate.clone());
         let reply = self.attempt(repo, ticket, workers, &step, review_meter(trace))?;
-        Ok((!matches!(reply.reply, Reply::Review(true))).then_some(RebaseOutcome::Rejected))
+        Ok((!matches!(reply.reply, Reply::Review(true))).then_some(Outcome::Rejected))
     }
 
     fn attempt(
@@ -192,7 +213,7 @@ impl Rebase {
         ticket: &Ticket,
         workers: &mut dyn Workers,
         step: &Step,
-    ) -> Result<Option<RebaseOutcome>> {
+    ) -> Result<Option<Outcome>> {
         assert!(matches!(step, Step::Verify(_)));
         let meter = Meter {
             fast: true,
@@ -204,19 +225,19 @@ impl Rebase {
         let passed = matches!(observed.reply, Reply::Verify { .. })
             && !observed.reply.repair_failed()
             && observed.clean_suite;
-        Ok((!passed).then_some(RebaseOutcome::Stale))
+        Ok((!passed).then_some(Outcome::Stale))
     }
 
-    fn overlaps(&self, repo: &Repo, trace: &Trace, current: &str) -> Result<bool> {
+    fn overlaps(&self, repo: &Repo, trace: &Trace, earlier: &str) -> Result<bool> {
         assert_eq!(self.plan.target, trace.run.target);
-        assert!(sha(current));
+        assert!(sha(earlier));
         let diff = repo.git(&[
             "diff",
             "--name-only",
             "--no-renames",
             "-z",
-            &trace.run.base.head,
-            current,
+            earlier,
+            &self.plan.base.head,
         ])?;
         let moved: std::collections::BTreeSet<&str> = diff.split_terminator('\0').collect();
         Ok(self.paths.iter().any(|path| moved.contains(path.as_str()))
@@ -224,71 +245,59 @@ impl Rebase {
             || moved.contains(trace.run.target.as_str()))
     }
 
-    fn publish(
-        self,
-        repo: &Repo,
-        job: &mut Delivery,
-        current: &str,
-        policy: &Policy,
-        trace: Trace,
-        overlaps: bool,
-    ) -> Result<RebaseOutcome> {
-        let Self {
-            plan,
-            candidate,
-            paths,
-            tree,
-            ..
-        } = self;
+    fn publish(self, repo: &Repo, job: &mut Delivery, trace: &Trace) -> Result<()> {
         assert_eq!(job.id, trace.run.id);
-        assert_eq!(trace.run.target, plan.target);
+        assert_eq!(trace.run.target, self.plan.target);
+        let base = &self.plan.base;
+        let (branch, commit) = repo.publish_tree(base, &self.tree, &self.paths[0], job.id)?;
         ensure!(
-            plan.base.head == current && repo.base()? == plan.base,
-            "base changed during rebase"
-        );
-        ensure!(repo.binding()? == *policy, "policy changed during rebase");
-        let (new_branch, new_commit) = if job.base == current && job.tree == tree {
-            (job.branch.clone(), job.commit.clone())
-        } else {
-            repo.publish_tree(&plan.base, &tree, &paths[0], job.id)?
-        };
-        let new_tree = repo.git(&["rev-parse", &format!("{new_commit}^{{tree}}")])?;
-        assert_eq!(new_tree, tree);
-        ensure!(
-            repo.base()? == plan.base && repo.binding()? == *policy,
+            repo.base()? == *base && repo.binding()? == job.policy,
             "base or policy changed"
         );
-        let mut new_ticket = trace.run.clone();
-        new_ticket.base = plan.base.clone();
-        new_ticket.proposal = Some(crate::Proposal {
-            title: candidate.proof.claim.title.clone(),
-            branch: new_branch.clone(),
-            commit: new_commit.clone(),
+        let mut ticket = trace.run.clone();
+        ticket.base = base.clone();
+        ticket.proposal = Some(crate::Proposal {
+            title: self.candidate.proof.claim.title.clone(),
+            branch: branch.clone(),
+            commit: commit.clone(),
         });
-        crate::atomic(
-            &repo.state_dir,
-            &format!("proof-{}.json", job.id),
-            &serde_json::to_vec_pretty(&json!({"run": new_ticket, "candidate": candidate}))?,
-        )?;
-        repo.update_trace(&new_ticket, |t| {
-            t.run = new_ticket.clone();
-            t.changed = paths;
-            t.companions = plan.companions.iter().map(|c| c.path.clone()).collect();
-            replace_evidence(t, trace.prior_attempts.len(), overlaps)?;
-            t.outcome = Some(Outcome::Ready);
-            t.seal = Some(seal(&new_ticket, &candidate, t)?);
+        self.record(repo, &ticket, |t| {
+            t.run = ticket.clone();
+            t.changed.clone_from(&self.paths);
+            t.companions = self
+                .plan
+                .companions
+                .iter()
+                .map(|c| c.path.clone())
+                .collect();
             Ok(())
         })?;
-        job.base = current.to_owned();
-        job.commit = new_commit;
+        let earlier = std::mem::replace(&mut job.base, base.head.clone());
+        job.proven_on.get_or_insert(earlier);
+        (job.commit, job.branch, job.tree) = (commit, branch, self.tree);
         job.verified_tree = None;
-        job.tree = new_tree;
-        job.branch = new_branch;
         job.phase = Phase::Preparing;
-        assert!(job.verified_tree().is_none());
-        assert_eq!(job.base, new_ticket.base.head);
-        assert!(job.phase.sha().is_none());
-        Ok(RebaseOutcome::Rebased)
+        assert!(job.matches_run(&ticket));
+        assert_ne!(job.proven_on.as_ref(), Some(&job.base));
+        Ok(())
+    }
+
+    fn record(
+        &self,
+        repo: &Repo,
+        ticket: &Ticket,
+        update: impl FnOnce(&mut Trace) -> Result<()>,
+    ) -> Result<()> {
+        assert_eq!(ticket.base, self.plan.base);
+        assert!(ticket.proposal.is_some());
+        let proof = json!({"run": ticket, "candidate": self.candidate});
+        let name = format!("proof-{}.json", ticket.id);
+        crate::atomic(&repo.state_dir, &name, &serde_json::to_vec_pretty(&proof)?)?;
+        repo.update_trace(ticket, |t| {
+            update(t)?;
+            t.seal = Some(seal(ticket, &self.candidate, t)?);
+            Ok(())
+        })
     }
 }
 

@@ -605,6 +605,21 @@ impl Repo {
         atomic(&dir, &format!("{}.json", run.id), &bytes)
     }
 
+    pub(crate) fn close_recheck(&self, id: u64) -> Result<()> {
+        assert!(id > 0);
+        let trace = self.trace(id)?.context("missing trace")?;
+        let last = trace.prior_attempts.last();
+        if last.is_none_or(|stage| stage.duration_ms.is_some()) {
+            return Ok(());
+        }
+        self.update_trace(&trace.run, |t| {
+            let last = t.prior_attempts.last_mut().context("missing re-check")?;
+            assert_eq!(last.result, "pending");
+            last.finish("interrupted", now()?.saturating_sub(last.started_ms));
+            t.rebase_resolved()
+        })
+    }
+
     pub(crate) fn dispatch(&self, run: &Ticket, action: Action) -> Result<()> {
         self.update_trace(run, |trace| {
             trace.close("completed")?;

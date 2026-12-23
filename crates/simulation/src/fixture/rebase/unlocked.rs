@@ -65,13 +65,17 @@ fn check(case: Sample, event: Meanwhile) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
-    let base = repo.base()?.head;
-    let branches = repo.git(&["branch", "--list", "symbiote/*"])?;
     advance(&repo, case, Change::Disjoint)?;
     let mut host = MemHost {
         main: repo.base()?.head,
+        main_running: true,
         ..Default::default()
     };
+    for _ in 0..2 {
+        let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
+        repo.accept_with(id, || Ok(&mut host), Some(&mut idle))?;
+        assert_eq!(idle.dispatches, 0);
+    }
     let mut team = Open {
         repo: &repo,
         inner: RebaseProbe::new(case, Verdict::Approve)?,
@@ -90,7 +94,6 @@ fn check(case: Sample, event: Meanwhile) -> Result<()> {
     });
     assert_eq!(result.is_err(), event == Meanwhile::Crash);
     assert_eq!(host.merges, 0);
-    assert!(host.branch.is_none());
     let state = repo.state()?;
     if event == Meanwhile::Worker {
         let reply = result.map_err(|_| anyhow::anyhow!("panic"))??;
@@ -99,9 +102,13 @@ fn check(case: Sample, event: Meanwhile) -> Result<()> {
         return Ok(());
     }
     assert!(!matches!(result, Ok(Ok(_))), "stale re-check was kept");
-    assert_eq!(repo.git(&["branch", "--list", "symbiote/*"])?, branches);
     assert_eq!(state.delivery.is_none(), event == Meanwhile::Withdraw);
-    assert!(state.delivery.is_none_or(|job| job.base() == base));
+    if event == Meanwhile::Crash {
+        host.main_running = false;
+        let repo = Repo::open(&repo.root)?;
+        assert!(repo.recover_workers()?.is_empty());
+        reopened::settle(&repo, id, case, &mut host)?;
+    }
     drop(repo.lock()?);
     Ok(())
 }
