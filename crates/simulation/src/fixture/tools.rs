@@ -15,6 +15,7 @@ pub(super) fn replay_models(repo: &Repo) -> Result<()> {
     check_pieces(&ds_plan, &ds_snap)?;
     check_context(&ds_plan, &ds_snap)?;
     check_parallel(&ds_plan, &ds_snap)?;
+    check_pages(&ds_plan, &ds_snap)?;
     ds_plan.hunter_model = Some("amazon/ergo".into());
     let mut ergo_team = Team {
         model: ErgoToolsModel { saw_tools: false },
@@ -197,6 +198,47 @@ fn check_parallel(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
     );
 
     Ok(())
+}
+
+fn check_pages(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+    let file = snapshot.path().join(&plan.context[0]);
+    let kept = fixture_text(&file)?;
+    fs::write(&file, "x".repeat(40 * 1024))?;
+    let mut team = Team {
+        model: PagesModel(vec![]),
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    };
+    let mut meter = symbiote_engine::Meter::default();
+    let reply = team.execute(&Step::Hunt, plan, snapshot, &mut meter)?;
+    assert_eq!(reply, Reply::Hunt(None));
+    let ends = [32 * 1024, 100 + 8 * 1024];
+    assert_eq!(team.model.0, ends, "a look into the middle of a file grew");
+    fs::write(&file, kept)?;
+    Ok(())
+}
+
+struct PagesModel(Vec<u64>);
+
+impl Model for PagesModel {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let messages = request["messages"].as_array().context("missing messages")?;
+            for page in messages.iter().filter(|m| m["role"] == "tool") {
+                let page: Value = serde_json::from_str(page["content"].as_str().unwrap_or(""))?;
+                self.0.extend(page["next_byte"].as_u64());
+            }
+            if !self.0.is_empty() {
+                return Ok(response(json!({"finding":null,"covered":"ok"})));
+            }
+            let calls = [0, 100].map(|offset| {
+                let arguments = json!({"read":0,"offset":offset}).to_string();
+                json!({"id":format!("at_{offset}"),"type":"function",
+                    "function":{"name":"read_page","arguments":arguments}})
+            });
+            Ok(json!({"choices":[{"finish_reason":"tool_calls",
+                "message":{"content":"","tool_calls":calls}}]}))
+        })
+    }
 }
 
 struct LengthWrapModel {

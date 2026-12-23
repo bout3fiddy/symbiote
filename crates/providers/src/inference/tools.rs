@@ -6,6 +6,7 @@ use symbiote_engine::{Plan, Snapshot};
 
 const FILE_BYTES_MAX: u64 = symbiote_engine::SOURCE_BYTES_MAX as u64;
 const PAGE_BYTES: usize = 32 * 1024;
+const PART_BYTES: usize = PAGE_BYTES / 4;
 const SEARCH_QUERY_BYTES_MAX: usize = 128;
 const SEARCH_PREFIX_BYTES_MAX: usize = 256;
 const SEARCH_SKIP_MAX: usize = 1000;
@@ -38,9 +39,10 @@ pub(super) fn page(text: &str, offset: usize) -> Result<&str> {
     ensure!(offset <= text.len(), "invalid page offset");
     let start = character_start(text, offset);
     let tail = text.get(start..).context("invalid page offset")?;
-    let len = character_start(tail, PAGE_BYTES.min(tail.len()));
+    let limit = if offset == 0 { PAGE_BYTES } else { PART_BYTES };
+    let len = character_start(tail, limit.min(tail.len()));
     assert!(start <= offset);
-    assert!(len <= PAGE_BYTES);
+    assert!(len <= limit);
     assert!(tail.is_char_boundary(len));
     Ok(&tail[..len])
 }

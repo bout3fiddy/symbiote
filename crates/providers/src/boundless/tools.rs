@@ -6,7 +6,10 @@ pub(super) fn tools_schema() -> Value {
             "type": "function",
             "function": {
                 "name": "read_page",
-                "description": "Read a 32 KiB UTF-8 page from a catalog file by slot index.",
+                "description": concat!(
+                    "Read a catalog file by slot index: 32 KiB from its start, ",
+                    "or 8 KiB from a byte offset, such as one found by search_code."
+                ),
                 "parameters": {
                     "type": "object",
                     "properties": {
