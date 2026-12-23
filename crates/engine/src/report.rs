@@ -183,9 +183,6 @@ impl Repo {
             attention.insert("worker_stopped");
         }
         let seeds = self.read_status("simulation.json")?;
-        if seeds["pending"] == true && !self.running()? {
-            attention.insert("simulation_interrupted");
-        }
         if seeds["failure"].is_object() {
             attention.insert("simulator_failure");
         }
@@ -253,8 +250,6 @@ fn suggestions(attention: &BTreeSet<&'static str>) -> BTreeMap<&'static str, &'s
                 "Reconcile the merged revision and its failed checks before the next delivery.",
             "simulator_failure"=>
                 "Repeat the saved seed at its shortest failing step count.",
-            "simulation_interrupted"=>
-                "Reconcile the unfinished seed range and its VM time.",
             "simulator_gap"=>
                 "Add a check for the surviving mutation and rerun it.",
             "recurring_rule"=>

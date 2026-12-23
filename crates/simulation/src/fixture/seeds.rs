@@ -1,5 +1,13 @@
 use super::*;
 
+struct Cut;
+
+impl Sandbox for Cut {
+    fn run(&mut self, _: &Path) -> Result<Vec<u8>> {
+        panic!("killed during simulation")
+    }
+}
+
 pub(super) fn simulator_seeds_replay() -> Result<()> {
     let case = sample(Runtime::Python);
     let dir = tempdir()?;
@@ -36,9 +44,13 @@ pub(super) fn simulator_seeds_replay() -> Result<()> {
         repo.state_dir.join("simulation.json"),
         serde_json::to_vec(&sim_cfg)?,
     )?;
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        symbiote_providers::seeds::slice_on(&repo, &mut Cut, true)
+    }));
+    assert!(cut.is_err(), "the cut slice finished");
     let mut vm = Disposable::new(case)?;
     let ran = symbiote_providers::seeds::slice_on(&repo, &mut vm, true)?;
-    assert!(ran, "simulator slice did not run");
+    assert!(ran, "a slice cut short was never run again");
     let st = repo.state()?;
     assert!(st.sim_claims.len() == 1);
     assert!(st.sim_claims[0].seed == 1005);

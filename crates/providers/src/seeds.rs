@@ -48,7 +48,6 @@ struct Progress {
     skipped: u64,
     head: String,
     failure: Option<Value>,
-    pending: bool,
     mutants: Vec<String>,
     support_roots: Vec<String>,
     cursor: usize,
@@ -94,7 +93,6 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
     validate(&p)?;
     let mut state = repo.state()?;
     if !p.enabled
-        || p.pending
         || state.suspended.is_some()
         || state.deliveries().next().is_some()
         || !state.jobs.is_empty()
@@ -115,6 +113,7 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
         .map(|(path, _)| path.to_string())
         .collect();
     let plan = repo.plan(inv, runtime, &state.revision, state.cursor)?;
+    assert_eq!(plan.recipe.runtime, runtime);
     let snapshot = repo.snapshot(&plan)?;
     let root = snapshot.path();
     let command = runtime.seed_command(root, p.command.as_deref())?;
@@ -126,11 +125,7 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
     };
     ensure!(first <= u32::MAX as u64 - count, "seed space exhausted");
 
-    assert!(!p.pending);
-    p.pending = true;
-    save(repo, &p)?;
     let result = dispatch(vm, root, &plan, &command, first, count, mutation.is_some());
-    p.pending = false;
     p.head = plan.base.head.clone();
     let slice = Slice {
         repo,
@@ -340,7 +335,6 @@ impl Slice<'_> {
         result: Result<SeedResult>,
         mutation: Option<String>,
     ) -> Result<()> {
-        assert!(!p.pending);
         assert_eq!(p.head, self.plan.base.head);
         let first = self.first;
         match (result, mutation) {
