@@ -21,6 +21,7 @@ enum Fault {
     Stop,
     Cancelled,
     Doubted,
+    Overruled,
     Sandbox,
     Trial,
     Late,
@@ -37,6 +38,7 @@ pub(super) fn early_replay() -> Result<()> {
         (Fault::Stop, Outcome::Ready, [3, 2], [0, 0]),
         (Fault::Cancelled, Outcome::Refuted, [1, 0], [1, 0]),
         (Fault::Doubted, Outcome::Ready, [3, 2], [1, 0]),
+        (Fault::Overruled, Outcome::Ready, [3, 2], [0, 0]),
         (Fault::Sandbox, Outcome::Interrupted, [1, 0], [0, 0]),
         (Fault::Trial, Outcome::Ready, [4, 2], [0, 0]),
         (Fault::Late, Outcome::Ready, [6, 4], [2, 2]),
@@ -226,7 +228,8 @@ impl Model for Answers<'_> {
         first: impl FnOnce(&mut Self) -> Result<T> + Send,
         second: impl FnOnce(&mut Self) -> Result<T> + Send,
     ) -> (Result<T>, Option<Result<T>>) {
-        if self.fault == Fault::Late {
+        let is_outer = self.asked.last() == Some(&Action::Hunt);
+        if self.fault == Fault::Late || self.fault == Fault::Overruled && is_outer {
             let ahead = second(self);
             return (first(self), Some(ahead));
         }
@@ -255,7 +258,10 @@ impl Answers<'_> {
                 let after = format!("{}{}", " ".repeat(before), self.case.after);
                 edits(&[[self.case.path, self.case.before, &after]])
             }
-            Action::Judge => vote(!judge_faulty && (self.fault != Fault::Doubted || before > 0)),
+            Action::Judge => {
+                let doubted = matches!(self.fault, Fault::Doubted | Fault::Overruled);
+                vote(!judge_faulty && (!doubted || before > 0))
+            }
             Action::Review => vote(self.fault != Fault::Rejected),
             _ => json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
         })

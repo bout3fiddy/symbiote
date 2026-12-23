@@ -200,6 +200,7 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         );
         meter.calls.append(&mut more.calls);
         meter.leads = more.leads;
-        (verdict, ahead.filter(|_| !moot.load(Ordering::Relaxed)))
+        let stopped = moot.load(Ordering::Relaxed);
+        (verdict, ahead.filter(|reply| reply.is_ok() || !stopped))
     }
 }
