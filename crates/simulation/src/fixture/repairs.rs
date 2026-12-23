@@ -16,6 +16,19 @@ pub(super) fn revision_replay() -> Result<()> {
     revise(Some(TRIAL))
 }
 
+pub(super) fn take_side_a(repo: &Repo) -> Result<()> {
+    let mut run = durability::interrupted(&repo.base()?, 1, ERGO, "http_429");
+    run["trial"] = json!({"trial":TRIAL.name,"side":"a","hunter":ERGO});
+    let mut judged = run["stages"][0].clone();
+    (judged["action"], judged["result"]) = ("judge".into(), "approved".into());
+    run["stages"] = json!([run["stages"][0], judged]);
+    fs::create_dir_all(repo.state_dir.join("runs"))?;
+    fs::write(repo.state_dir.join("runs/1.json"), run.to_string())?;
+    let mut state = repo.state()?;
+    state.sequence = 1;
+    repo.save(&state)
+}
+
 fn revise(trial: Option<Trial>) -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
@@ -23,13 +36,7 @@ fn revise(trial: Option<Trial>) -> Result<()> {
     let policy = dir.path().join(".git/policy.json");
     fs::write(&policy, r#"{"retain_regression":true,"max_files":8}"#)?;
     repo.policy(Some(&policy))?;
-    let mut earlier = durability::interrupted(&repo.base()?, 1, ERGO, "http_429");
-    earlier["trial"] = json!({"trial":TRIAL.name,"side":"a","hunter":ERGO});
-    fs::create_dir_all(repo.state_dir.join("runs"))?;
-    fs::write(repo.state_dir.join("runs/1.json"), earlier.to_string())?;
-    let mut state = repo.state()?;
-    state.sequence = 1;
-    repo.save(&state)?;
+    take_side_a(&repo)?;
     let knobs = trial.map_or(KNOBS, |trial| trial.b);
     let mut team = Team {
         model: Repair(0, case, knobs),
@@ -50,7 +57,7 @@ fn revise(trial: Option<Trial>) -> Result<()> {
     let shares = &repo.report(8)?["trials"][TRIAL.name];
     let counts = |i: usize| ["hunts", "confirmed"].map(|key| shares[i][key].as_u64());
     let own = trial.map_or(0, |_| 1);
-    assert_eq!([counts(0), counts(1)], [[Some(1), Some(0)], [Some(own); 2]]);
+    assert_eq!([counts(0), counts(1)], [[Some(1); 2], [Some(own); 2]]);
     let review = repo.review(2)?;
     assert!(
         review["files"].as_array().is_some_and(|a| a.len() == 2),

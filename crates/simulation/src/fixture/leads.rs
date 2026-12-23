@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_core::knobs::Trial;
 use symbiote_engine::acceptance::Preflight;
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::{ERGO, FIXER};
@@ -19,9 +20,11 @@ fn lead(is_cut: bool) -> Result<()> {
     };
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    repairs::take_side_a(&repo)?;
     let mut team = Team {
         model: LeadsModel {
             is_cut,
+            trial: is_cut.then_some(repairs::TRIAL),
             asked: 0,
             finder: Value::Null,
         },
@@ -57,6 +60,7 @@ fn round(
         repo,
         options: Options {
             github: Some(ready.clone()),
+            trial: team.model.trial,
             ..options()
         },
         emit: &mut |event| {
@@ -72,6 +76,7 @@ fn round(
 
 struct LeadsModel {
     is_cut: bool,
+    trial: Option<Trial>,
     asked: usize,
     finder: Value,
 }
@@ -94,7 +99,7 @@ impl Model for LeadsModel {
         } else if stage.contains("RAW PROPOSED") {
             json!({"approve":true,"reason":"supported"})
         } else if stage.contains("Fix ONLY the single proven") {
-            let is_own = self.finder == ERGO;
+            let is_own = self.finder == ERGO && self.trial.is_none();
             let before_last = messages[messages.len() - 2]["content"].to_string();
             let is_continued = before_last.contains("so it is proven");
             assert_eq!(is_continued, is_own, "the finder read it all again");
