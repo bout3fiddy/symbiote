@@ -109,15 +109,15 @@ impl Script {
         let usr = request["messages"][1]["content"]
             .as_str()
             .context("missing prefix")?;
-        let is_judge = self.calls == 1;
+        let is_vote = matches!(self.calls, 1 | 3 | 4);
         for part in ["catalog", "companions"] {
             assert_eq!(
                 payload[part].is_null(),
-                is_judge,
+                is_vote,
                 "{part} in the wrong place"
             );
         }
-        let kept = &mut self.prefix_user[usize::from(is_judge)];
+        let kept = &mut self.prefix_user[usize::from(is_vote)];
         if self.prefix_system.is_empty() {
             self.prefix_system = sys.to_owned();
         }

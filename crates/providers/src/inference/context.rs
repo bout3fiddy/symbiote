@@ -160,7 +160,7 @@ pub(super) fn catalog(plan: &Plan) -> BTreeMap<&str, String> {
     folders
 }
 
-pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, is_judge: bool) -> Result<String> {
+pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, is_vote: bool) -> Result<String> {
     let source_page = page(&snapshot.source, 0)?;
     let mut prefix_val = json!({
         "path": plan.target,
@@ -174,7 +174,7 @@ pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, is_judge: bool) -> Result
         "neighbor": snapshot.neighbor.as_deref().map(|s| page(s, 0)).transpose()?,
         "max_files": plan.max_files,
     });
-    if !is_judge {
+    if !is_vote {
         prefix_val["catalog"] = json!(catalog(plan));
         prefix_val["companions"] = json!(companions(snapshot)?);
     }
