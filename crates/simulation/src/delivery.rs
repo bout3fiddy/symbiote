@@ -149,35 +149,18 @@ fn configure(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-pub fn preflight(repo: &Repo) -> Result<symbiote_engine::acceptance::Preflight> {
+pub fn preflight(repo: &Repo) -> Result<Policy> {
     configure(repo)?;
+    assert!(repo.start_work()?.is_none(), "merged without permission");
     let path = repo.state_dir.join("github.json");
     let mut policy: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
     policy["automatic"] = json!(true);
     policy["default_checks"] = json!(["default"]);
     fs::write(&path, serde_json::to_vec(&policy)?)?;
-    assert!(repo.automatic()?);
-    let parsed: Policy = serde_json::from_value(policy)?;
-    assert!(parsed.required("main") == ["default"]);
-    assert!(parsed.required("proposal") == ["tests"]);
-    let mut remote = host(repo.base()?.head, String::new());
-    let before = repo.state()?.budget;
-    for gate in [Gate::Missing, Gate::Running, Gate::Failed] {
-        remote.gate = gate;
-        let error = repo
-            .github_ready(|| Ok(&mut remote))
-            .err()
-            .context("missing gate hold")?;
-        assert!(
-            error
-                .downcast_ref::<symbiote_engine::acceptance::GateHold>()
-                .is_some_and(|hold| hold.0 == gate)
-        );
-        assert!(repo.state()?.budget == before);
-        assert!(remote.publishes == 0);
-    }
-    remote.gate = Gate::Passed;
-    repo.github_ready(|| Ok(&mut remote))
+    let policy = repo.start_work()?.context("missing policy")?;
+    assert!(policy.required("main") == ["default"]);
+    assert!(policy.required("proposal") == ["tests"]);
+    Ok(policy)
 }
 
 pub(super) fn reject_unclean(repo: &Repo, id: u64) -> Result<()> {
@@ -219,10 +202,7 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
     fs::write(&policy, br#"{"proposals_only":true}"#)?;
     assert!(repo.accept(id, || Ok(&mut host)).is_err());
     assert!(host.publishes == 0, "proposal-only write");
-    let refused = repo.github_ready(|| Ok(&mut host)).is_err();
     fs::remove_file(policy)?;
-    repo.github_ready(|| Ok(&mut host))?;
-    assert!(refused, "proposal-only project ready to deliver");
     let reset = || -> Result<()> {
         repo.save(&state)?;
         fs::write(&trace, &raw)?;
@@ -409,7 +389,9 @@ fn reject_failed_delivery(
     repo.withdraw(id)?;
     reset()?;
     let mut red = failed.clone();
+    assert!(repo.state()?.waiting.contains(id));
     repo.accept(id, || Ok(&mut red))?;
+    assert!(repo.state()?.waiting.is_empty(), "two would merge one fix");
     red.changed = true;
     assert!(repo.accept(id, || Ok(&mut red)).is_err());
     assert!(red.merges == 0);
@@ -422,7 +404,6 @@ fn reject_failed_delivery(
     red.gate = Gate::Failed;
     assert!(repo.accept(id, || Ok(&mut red))?["delivery"]["gate"] == "failed");
     assert!(repo.inbox(8)?["items"][0]["reason"] == "post_merge_failed");
-    assert!(repo.github_ready(|| Ok(&mut red)).is_err());
     reset()?;
     repo.accept(id, || Ok(&mut failed))?;
     for (gate, outcome) in [

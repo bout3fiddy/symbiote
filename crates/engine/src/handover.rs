@@ -1,25 +1,22 @@
 use crate::acceptance::{Receipt, sha, validate};
-use crate::{Record, Repo, journal::now, round::clipped};
+use crate::{Record, Repo, round::clipped};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use symbiote_core::{Outcome, accept::Gate};
 
-const LEASE_MS: u64 = 2 * 3_600_000;
 const NOTE_BYTES_MAX: usize = 1200;
 const ATTACHED: &str = "pass the path or URL it is attached to, often the origin URL";
 
 impl Repo {
-    pub fn next(&self) -> Result<Option<Value>> {
+    pub fn next(&self, now_ms: u64) -> Result<Option<Value>> {
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
         ensure!(state.sequence > 0, "Symbiote never hunted here, {ATTACHED}");
-        let now = now()?;
-        let mut waiting = state.waiting.iter_mut();
-        let free = waiting.find(|(_, taken_ms)| now.saturating_sub(**taken_ms) >= LEASE_MS);
-        let Some((&id, taken_ms)) = free else {
+        let Some(id) = state.waiting.take(now_ms) else {
             return Ok(None);
         };
-        *taken_ms = now;
+        assert!(state.waiting.contains(id));
+        assert!(state.open_fixes().all(|job| job.id != id));
         self.save(&state)?;
         let run = self.inspect(id, true)?;
         let candidate = &run["evidence"]["candidate"];
@@ -34,10 +31,18 @@ impl Repo {
         })))
     }
 
+    pub fn land_latest(&self) -> Result<Option<Record>> {
+        let latest = self.state()?.waiting.ids().next_back();
+        let landed = latest.map(|id| self.land_run(id)).transpose()?;
+        assert_eq!(landed.as_ref().map(|run| run.ticket.id), latest);
+        Ok(landed)
+    }
+
     pub fn done(&self, id: u64, merged: Option<&str>, why: Option<&str>) -> Result<Record> {
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
-        ensure!(state.waiting.contains_key(&id), "fix {id} is not waiting");
+        ensure!(state.waiting.contains(id), "fix {id} is not waiting");
+        assert!(state.open_fixes().all(|job| job.id != id));
         if let Some(commit) = merged {
             ensure!(sha(commit), "expected a full commit id");
             self.refresh()?;
@@ -66,7 +71,7 @@ impl Repo {
             Ok(())
         })?;
         let record = state.finish(self, ticket, outcome)?;
-        assert!(!state.waiting.contains_key(&id));
+        assert!(!state.waiting.contains(id));
         assert_eq!(record.outcome, outcome);
         Ok(record)
     }

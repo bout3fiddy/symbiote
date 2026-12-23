@@ -53,7 +53,7 @@ pub(super) fn existing_test_history() -> Result<()> {
         sandbox: Disposable::new(case)?,
     };
     let (run, actions) = run_one(&repo, &mut team)?;
-    assert_eq!(run.outcome, Outcome::Landed);
+    land(&repo, Some(run.clone()))?;
     assert!(!actions.contains(&Action::Hunt));
     let next = plan()?;
     assert!(next.guards.is_empty());
@@ -87,11 +87,6 @@ test("third", () => expect(thirdClamp(12, 9)).toBe(9))"#;
     };
     let base = repo.base()?;
     let (first, actions) = run_one(&repo, &mut team)?;
-    assert_eq!(
-        repo.base()?,
-        base,
-        "automatic landing despite existing failures"
-    );
     let refusal = repo
         .land_run(first.ticket.id)
         .err()
@@ -194,10 +189,7 @@ fn run_one(
     let mut actions = Vec::new();
     let record = Controller {
         repo,
-        options: Options {
-            auto_land: true,
-            ..options()
-        },
+        options: Options { ..options() },
         emit: &mut |event| {
             if let Event::Dispatch { action, .. } = event {
                 actions.push(action)
@@ -275,11 +267,11 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
             suite_calls: 0,
         },
     };
-    let github = delivered.then(|| crate::delivery::preflight(&repo));
+    let delivery = delivered.then(|| crate::delivery::preflight(&repo));
     let mut ctl = Controller {
         repo: &repo,
         options: Options {
-            github: github.transpose()?,
+            delivery: delivery.transpose()?,
             ..options()
         },
         emit: &mut |_| {},

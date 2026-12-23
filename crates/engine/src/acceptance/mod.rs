@@ -126,23 +126,6 @@ pub struct Refusal {
     pub text: String,
 }
 
-#[derive(Clone)]
-pub struct Preflight {
-    pub(crate) head: String,
-    pub(crate) policy: Option<Policy>,
-}
-
-#[derive(Debug)]
-pub struct GateHold(pub Gate);
-
-impl std::fmt::Display for GateHold {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "default branch checks have not passed ({:?})", self.0)
-    }
-}
-
-impl std::error::Error for GateHold {}
-
 #[derive(Debug)]
 struct Unfit(u64);
 
@@ -385,7 +368,7 @@ impl Repo {
         Ok(p)
     }
 
-    pub fn work_base(&self) -> Result<Preflight> {
+    pub fn start_work(&self) -> Result<Option<Policy>> {
         let _lock = self.lock()?;
         let state = self.state()?;
         ensure!(
@@ -404,42 +387,10 @@ impl Repo {
         let base = self.base()?;
         let fits = policy.as_ref().is_none_or(|p| p.branch == base.branch);
         ensure!(fits, "wrong branch");
-        Ok(Preflight {
-            policy,
-            head: base.head,
-        })
+        Ok(policy)
     }
     pub fn github_policy(&self) -> Result<Policy> {
         self.binding()
-    }
-    pub fn github_ready<R: Remote>(&self, open: impl FnOnce() -> Result<R>) -> Result<Preflight> {
-        let _lock = self.lock()?;
-        self.state()?.idle()?;
-        let local = self.discover(None)?;
-        ensure!(
-            !local.guidance.proposals_only,
-            "policy requires proposals only"
-        );
-        let policy = self.binding()?;
-        ensure!(
-            local.base.branch == policy.branch && self.clean()?,
-            "expected a clean configured branch"
-        );
-        self.refresh()?;
-        let mut remote = open()?;
-        let head = remote.current(&policy)?;
-        ensure!(
-            head == self.base()?.head,
-            "sync the checkout with the protected branch first"
-        );
-        let gate = remote.checks(&policy, &policy.branch, &head)?;
-        if gate != Gate::Passed {
-            return Err(GateHold(gate).into());
-        }
-        Ok(Preflight {
-            head,
-            policy: Some(policy),
-        })
     }
 
     pub fn withdraw(&self, id: u64) -> Result<Value> {
@@ -640,6 +591,17 @@ impl State {
             lead.riders.retain(|rider| rider.id != id);
         }
         assert!(self.open_fixes().all(|job| job.id != id));
+    }
+
+    pub(crate) fn enqueue(&mut self, job: Delivery) {
+        assert!(self.open_fixes().all(|open| open.id != job.id));
+        assert!(!self.waiting.contains(job.id));
+        assert!(self.queue.len() < crate::state::HISTORY_MAX);
+        if self.delivery.is_none() {
+            self.delivery = Some(job);
+        } else {
+            self.queue.push(job);
+        }
     }
 
     fn advance(&mut self, id: u64) {

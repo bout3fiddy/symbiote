@@ -36,9 +36,9 @@ symbiote attach . --rounds-per-day 4 --interval 900
 - `--runtime NAME` overrides ambiguous detection (`bun`, `node`, `python`, `rust`, `go`, `zig`). Committed `.symbiote.json` must agree.
 - `--interval SECONDS` waits after each batch (default `0`, up to `86400`).
 - `--rounds-per-day N` caps starts per UTC day and checkout (no cap by default). Rounds consume a slot before dispatch with no refund or automatic replay.
-- `--auto-land` fast-forwards a clean original branch at the base commit to each checked fix, one round at a time.
+- `--auto-land` fast-forwards a clean original branch at the base commit to each checked fix, one round at a time. A fix that no longer fits stays in the queue.
 
-Otherwise, verified commits stay on `symbiote/<id>-<short-commit>` and wait for [next](#next-and-done). Proposals and auto-land never push. `Ctrl-C` stops the loop. A failed baseline waits for a new commit, and provider errors are tried again after a growing delay of at most 10 minutes. A round cut off by a crash is closed at the next start. With `--auto-land`, a failed baseline stops the loop, and interrupted work locks out new rounds until acknowledged.
+Otherwise, verified commits stay on `symbiote/<id>-<short-commit>` and wait for [next](#next-and-done). Proposals and auto-land never push. `Ctrl-C` stops the loop. A failed baseline waits for a new commit, and provider errors are tried again after a growing delay of at most 10 minutes. A round cut off by a crash is closed at the next start.
 
 ## Runtimes and verification
 

@@ -98,10 +98,9 @@ pub trait Workers {
 }
 
 pub struct Options {
-    pub github: Option<acceptance::Preflight>,
+    pub delivery: Option<acceptance::Policy>,
     pub day: u64,
     pub rounds_per_day: u32,
-    pub auto_land: bool,
     pub runtime: Option<Runtime>,
     pub trial: Option<symbiote_core::knobs::Trial>,
     pub stop: fn() -> bool,
@@ -147,12 +146,12 @@ impl Controller<'_> {
 
     fn publish(
         &mut self,
-        state: &mut State,
+        state: &State,
         ticket: &mut Ticket,
         plan: &Plan,
         snapshot: &Snapshot,
         candidate: &Candidate,
-    ) -> Result<Outcome> {
+    ) -> Result<()> {
         assert!(ticket.proposal.is_none());
         assert_eq!(ticket.target, plan.target);
         assert_eq!(ticket.base, plan.base);
@@ -173,33 +172,12 @@ impl Controller<'_> {
         ticket.proposal = Some(Proposal {
             title: candidate.proof.claim.title.clone(),
             branch,
-            commit: commit.clone(),
+            commit,
         });
-        let mut clean_suite = false;
         self.repo.update_trace(ticket, |trace| {
-            clean_suite = trace.clean_suite();
             trace.changed = paths;
             trace.seal = Some(acceptance::seal(ticket, candidate, trace)?);
             Ok(())
-        })?;
-        if plan.proposals_only || !clean_suite || (self.options.stop)() || !self.options.auto_land {
-            return Ok(Outcome::Ready);
-        }
-        if self.repo.base()? != plan.base || !self.repo.upstream_current()? {
-            return Ok(Outcome::Stale);
-        }
-        if !self.repo.clean()? {
-            return Ok(Outcome::Ready);
-        }
-        assert!(self.options.auto_land && self.options.github.is_none());
-        assert!(clean_suite);
-        assert!(!plan.proposals_only);
-        self.intent(state, ticket, Action::Land)?;
-        let result = self.repo.land(&plan.base, &commit);
-        self.repo
-            .measured(ticket, Meter::default(), result.as_ref().map(|_| None))?;
-        result?;
-        let _ = self.repo.record_simulation_mutant(&commit);
-        Ok(Outcome::Landed)
+        })
     }
 }

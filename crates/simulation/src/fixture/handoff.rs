@@ -20,7 +20,6 @@ pub(super) fn episodic_handoff_and_diff_replay() -> Result<()> {
             saw_docs: false,
             saw_source_size: false,
             saw_covered_note: false,
-            saw_judge_reasons: false,
             saw_change_diff: false,
             case,
         },
@@ -49,17 +48,15 @@ pub(super) fn episodic_handoff_and_diff_replay() -> Result<()> {
     assert!(team.model.saw_docs);
     assert!(team.model.saw_source_size);
     assert!(team.model.saw_covered_note);
-    assert!(team.model.saw_judge_reasons);
     assert!(
         team.model.saw_change_diff,
-        "run={:?} changes={:?}/{:?} docs={} size={} covered={} reasons={} diff={}",
+        "run={:?} changes={:?}/{:?} docs={} size={} covered={} diff={}",
         r2.outcome,
         st2.changes,
         st2.changes_break,
         team.model.saw_docs,
         team.model.saw_source_size,
         team.model.saw_covered_note,
-        team.model.saw_judge_reasons,
         team.model.saw_change_diff
     );
     Ok(())
@@ -138,7 +135,6 @@ struct HandoffModel {
     saw_docs: bool,
     saw_source_size: bool,
     saw_covered_note: bool,
-    saw_judge_reasons: bool,
     saw_change_diff: bool,
     case: Sample,
 }
@@ -172,21 +168,9 @@ impl Model for HandoffModel {
                 self.saw_covered_note = true;
             }
             if inst.contains("SKEPTICAL REFUTATION") {
-                return Ok(response(json!({
-                    "approve": true,
-                    "reason": "supported",
-                    "summary": "range.ts line 1 uses Math.max instead of Math.min"
-                })));
+                return Ok(response(json!({"approve": true, "reason": "supported"})));
             }
             if inst.contains("Fix ONLY the single proven") {
-                if payload["judge_reasons"].as_array().is_some_and(|a| {
-                    a.iter().any(|v| {
-                        v.as_str()
-                            .is_some_and(|s| s.contains("Math.max instead of Math.min"))
-                    })
-                }) {
-                    self.saw_judge_reasons = true;
-                }
                 return Ok(response(self.case.fix()));
             }
             if inst.contains("Audit the RAW PROPOSED") {

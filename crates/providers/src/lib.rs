@@ -57,10 +57,7 @@ fn execute_with<M: ModelProvider, S: Sandbox>(
             proof: proof.clone(),
             edit: edit.clone(),
         };
-        if meter.fast {
-            return reviewed_trial(model, sandbox, (plan, snapshot), candidate, meter);
-        }
-        verification::trial(sandbox, (plan, snapshot), &candidate, meter)
+        reviewed_trial(model, sandbox, (plan, snapshot), candidate, meter)
     })
 }
 

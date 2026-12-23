@@ -147,6 +147,7 @@ impl Repo {
         ensure!(state.delivery.is_none(), "another proposal is pending");
         let job = Delivery::prepare(self, run, self.binding()?)?;
         self.write_allowed(&job)?;
+        state.waiting.settle(run.id);
         self.save_job(state, &job)?;
         assert_eq!(job.id, run.id);
         assert_eq!(job.base, run.base.head);

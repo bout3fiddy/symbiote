@@ -1,6 +1,6 @@
 use super::*;
 use symbiote_core::accept::Phase;
-use symbiote_engine::acceptance::Preflight;
+use symbiote_engine::acceptance::Policy;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Main {
@@ -282,7 +282,7 @@ pub(super) fn another(case: Sample, name: &str) -> Sample {
     }
 }
 
-pub(super) fn fill(repo: &Repo, more: &[Sample]) -> Result<Preflight> {
+pub(super) fn fill(repo: &Repo, more: &[Sample]) -> Result<Policy> {
     for case in more {
         fs::write(repo.root.join(case.path), case.source)?;
         repo.git(&["add", case.path])?;
@@ -291,11 +291,11 @@ pub(super) fn fill(repo: &Repo, more: &[Sample]) -> Result<Preflight> {
     counted_preflight(repo)
 }
 
-pub(super) fn propose(repo: &Repo, case: Sample, ready: &Preflight) -> Result<u64> {
+pub(super) fn propose(repo: &Repo, case: Sample, ready: &Policy) -> Result<u64> {
     let mut ctl = Controller {
         repo,
         options: Options {
-            github: Some(ready.clone()),
+            delivery: Some(ready.clone()),
             ..options()
         },
         emit: &mut |_| {},

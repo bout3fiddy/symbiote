@@ -145,13 +145,13 @@ pub(super) fn queue_replay() -> Result<()> {
             let (release, gate) = mpsc::sync_channel(1);
             let mut worker = Wait(tx.clone(), gate);
             releases.push(release);
-            let github = Some(base.clone());
+            let delivery = Some(base.clone());
             let project = &repo;
             jobs.push(scope.spawn(move || {
                 Controller {
                     repo: project,
                     options: Options {
-                        github,
+                        delivery,
                         ..options()
                     },
                     emit: &mut |_| {},

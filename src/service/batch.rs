@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use symbiote_core::schedule::{
     Batch, Completion, READY_QUEUE_MAX, RESUME_SECS, WORKERS_MAX, sync_due,
 };
-use symbiote_engine::acceptance::Preflight;
+use symbiote_engine::acceptance::Policy;
 
 const STAGGER_MS: u64 = 500;
 const STAGGER_MS_MAX: u64 = 3_000;
@@ -179,7 +179,7 @@ struct Pool<'a> {
 
 struct Flight {
     delivery: bool,
-    ready: Preflight,
+    policy: Option<Policy>,
     ramp_baseline: symbiote_core::pace::Account,
     last_ramp: Instant,
 }
@@ -190,7 +190,7 @@ impl Flight {
         assert!(!pool.args.dry_run);
         Ok(Self {
             delivery,
-            ready: pool.repo.work_base()?,
+            policy: pool.repo.start_work()?,
             ramp_baseline: pool.pace.account_snapshot(),
             last_ramp: Instant::now(),
         })
@@ -239,15 +239,21 @@ impl Flight {
 impl Pool<'_> {
     fn run(&self, watch: &mut Watch, active: bool, head: String) -> Result<Next> {
         assert!(!head.is_empty());
-        assert!(!self.args.auto_land);
         let mut flight = Flight::new(self, active)?;
         let result = self.execute(watch, &mut flight);
         self.pace.finish()?;
+        if self.args.auto_land {
+            match self.repo.land_latest() {
+                Ok(run) => report(json!({"event":"landed","run":run}), self.json),
+                Err(error) => eprintln!("Left the fix in the queue: {error:#}"),
+            }
+        }
         Ok(watch.complete(head, self.args.interval, flight.delivery, result?))
     }
 
     fn execute(&self, watch: &mut Watch, flight: &mut Flight) -> Result<Option<Completion>> {
-        let initial = if self.args.once { 1 } else { self.pace.width() };
+        let is_single = self.args.once || self.args.auto_land;
+        let initial = if is_single { 1 } else { self.pace.width() };
         ensure!((1..=WORKERS_MAX).contains(&initial), "invalid allowance");
         mark(self.repo, "working", 0, self.json)?;
         let mut batch = Batch::default();
@@ -255,11 +261,11 @@ impl Pool<'_> {
         std::thread::scope(|scope| -> Result<()> {
             let (sender, receiver) =
                 mpsc::sync_channel::<std::thread::Result<WorkerResult>>(WORKERS_MAX);
-            let spawn = |ready: Preflight, stagger_ms: u64| {
+            let spawn = |policy: Option<Policy>, stagger_ms: u64| {
                 let sender = sender.clone();
                 scope.spawn(move || {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        self.worker(ready, stagger_ms)
+                        self.worker(policy, stagger_ms)
                     }));
                     if let Err(mpsc::SendError(Err(panic))) = sender.send(result) {
                         std::panic::resume_unwind(panic);
@@ -271,12 +277,12 @@ impl Pool<'_> {
                 let admitted = batch.start(initial);
                 assert!(admitted);
                 spawn(
-                    flight.ready.clone(),
+                    flight.policy.clone(),
                     (index as u64 * STAGGER_MS).min(STAGGER_MS_MAX),
                 );
             }
             assert_eq!(batch.active(), initial);
-            if self.args.once {
+            if is_single {
                 assert_eq!(initial, 1);
                 batch.drain();
             }
@@ -295,9 +301,9 @@ impl Pool<'_> {
                     }
                 };
                 while !stopped() && batch.start(width) {
-                    assert!(!self.args.once);
+                    assert!(!is_single);
                     assert!(!batch.draining());
-                    spawn(flight.ready.clone(), 0);
+                    spawn(flight.policy.clone(), 0);
                 }
             }
             Ok(())
@@ -308,7 +314,7 @@ impl Pool<'_> {
         }
     }
 
-    fn worker(&self, github: Preflight, stagger_ms: u64) -> WorkerResult {
+    fn worker(&self, delivery: Option<Policy>, stagger_ms: u64) -> WorkerResult {
         assert!(stagger_ms <= STAGGER_MS_MAX);
         assert!(self.args.rounds_per_day > 0);
         let mut left = stagger_ms;
@@ -327,10 +333,9 @@ impl Pool<'_> {
         let mut controller = Controller {
             repo: self.repo,
             options: Options {
-                github: Some(github),
+                delivery,
                 day: day()?,
                 rounds_per_day: self.args.rounds_per_day,
-                auto_land: false,
                 runtime: self.args.runtime,
                 trial: symbiote_core::knobs::TRIAL,
                 stop: stopped,

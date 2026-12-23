@@ -70,7 +70,7 @@ fn main() -> Result<()> {
             withdraw,
         } => review(&run, withdraw, apply, json)?,
         Cmd::Next(project) => {
-            let fix = project.repo()?.next()?;
+            let fix = project.repo()?.next(symbiote_engine::now_ms()?)?;
             report(json!({"fix":fix,"how":help::HOW}), json);
         }
         Cmd::Done(answer) => done(&answer, json)?,

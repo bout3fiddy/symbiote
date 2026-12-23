@@ -2,6 +2,7 @@ mod attempts;
 mod selection;
 
 use super::*;
+use acceptance::Delivery;
 use attempts::Attempts;
 pub(crate) use attempts::clipped;
 use selection::{Known, Selection};
@@ -22,14 +23,12 @@ struct Round {
 
 impl Controller<'_> {
     pub fn round(&mut self, workers: &mut impl Workers) -> Result<Option<Record>> {
-        let parallel = self.options.github.is_some();
-        let lock = self.repo.transaction(parallel)?;
+        let lock = self.repo.transaction(true)?;
         let mut state = self.repo.state()?;
         if !self.reserve(&mut state)? {
             return Ok(None);
         }
         assert!(state.active.is_none());
-        assert!(parallel || state.jobs.is_empty());
         let inventory = self.inventory()?;
         state.sequence = state.sequence.checked_add(1).context("run id exhausted")?;
         let id = state.sequence;
@@ -92,17 +91,13 @@ impl Controller<'_> {
     }
 
     fn reserve(&mut self, state: &mut State) -> Result<bool> {
-        if self.options.github.is_some() {
-            ensure!(state.active.is_none(), "unfinished operation");
-            if state.queue.len() + state.jobs.len() >= state::HISTORY_MAX {
-                return Ok(false);
-            }
-        } else {
-            state.idle()?;
+        ensure!(state.active.is_none(), "unfinished operation");
+        if state.queue.len() + state.jobs.len() >= state::HISTORY_MAX {
+            return Ok(false);
         }
         ensure!(
-            !self.repo.automatic()? || self.options.github.is_some(),
-            "GitHub preflight required"
+            self.repo.automatic()? == self.options.delivery.is_some(),
+            "the delivery policy changed"
         );
         let day = self.options.day;
         match state.budget.reserve(day, self.options.rounds_per_day) {
@@ -124,26 +119,15 @@ impl Controller<'_> {
     }
 
     fn inventory(&self) -> Result<Inventory> {
-        if self.options.github.is_none() {
-            self.repo.refresh()?;
-        }
         let inventory = self.repo.discover(self.options.runtime)?;
-        if let Some(ready) = &self.options.github
-            && let Some(policy) = &ready.policy
-        {
+        if let Some(policy) = &self.options.delivery {
             ensure!(
-                !self.options.auto_land
-                    && !inventory.guidance.proposals_only
-                    && (policy.automatic || inventory.base.head == ready.head)
+                !inventory.guidance.proposals_only
                     && inventory.base.branch == policy.branch
                     && self.repo.clean()?,
                 "GitHub preflight changed"
             );
         }
-        ensure!(
-            !(self.options.auto_land && inventory.guidance.proposals_only),
-            "policy requires proposals only"
-        );
         Ok(inventory)
     }
 }
@@ -233,34 +217,21 @@ impl Round {
             if !settled && (controller.options.stop)() {
                 return Ok(Outcome::Interrupted);
             }
-            let parallel = controller.options.github.is_some();
-            if !parallel && controller.repo.base()? != self.plan.base {
-                return Ok(Outcome::Stale);
-            }
             let action = step.action().context("terminal step")?;
             controller.intent(&mut self.state, &self.ticket, action)?;
             if let Step::Publish(candidate) = step {
-                return controller.publish(
-                    &mut self.state,
-                    &mut self.ticket,
-                    &self.plan,
-                    &self.snapshot,
-                    &candidate,
-                );
+                let (plan, snapshot) = (&self.plan, &self.snapshot);
+                controller.publish(&self.state, &mut self.ticket, plan, snapshot, &candidate)?;
+                return Ok(Outcome::Ready);
             }
-            let (result, mut meter) = if let Some(done) = self.early.take() {
-                done
-            } else if parallel {
-                self.dispatch(controller.repo, workers, &step, action)?
-            } else {
-                let mut meter = self.attempts.meter(&step, &self.state, &self.plan);
-                let result = workers.execute(&step, &self.plan, &self.snapshot, &mut meter);
-                (result, meter)
+            let is_gated = controller.options.delivery.is_some();
+            let (result, mut meter) = match self.early.take() {
+                Some(done) => done,
+                None => self.dispatch(controller.repo, workers, &step, is_gated)?,
             };
-            let verified = meter.verified.take().filter(|_| parallel);
+            let verified = meter.verified.take().filter(|_| is_gated);
             if action == Action::Repair {
                 self.reviewed = meter.reviewed.take();
-                assert!(self.reviewed.is_none() || parallel && verified.is_some());
             }
             step = self.record(controller.repo, step, result, meter)?;
             let known = match step {
@@ -286,10 +257,11 @@ impl Round {
         repo: &Repo,
         workers: &mut impl Workers,
         step: &Step,
-        action: Action,
+        is_gated: bool,
     ) -> Result<(Result<Reply>, Meter)> {
+        let action = step.action().context("terminal step")?;
         let mut meter = self.attempts.meter(step, &self.state, &self.plan);
-        meter.fast = true;
+        meter.fast = is_gated;
         self.suspend(repo)?;
         assert!(self.lock.is_none());
         assert!(self.state.active.is_none());
@@ -316,7 +288,6 @@ impl Round {
         let spare = repo.snapshot(&self.plan)?;
         let repair = Step::Repair(proof.clone());
         let mut spent = self.attempts.meter(&repair, &self.state, &self.plan);
-        spent.fast = true;
         assert!(spent.correction.is_none());
         let (result, early) = workers.execute_both(
             &self.plan,
@@ -525,25 +496,15 @@ impl Round {
         }
         self.attempts.finish(state, &ticket, &self.plan, outcome);
 
-        let ready = controller.options.github.as_ref();
-        let ready = ready.filter(|_| outcome == Outcome::Ready);
-        if ready.is_some_and(|ready| ready.policy.is_none()) {
-            state.waiting.insert(ticket.id, 0);
-        } else if !self.plan.proposals_only
-            && let Some(policy) = ready.and_then(|ready| ready.policy.clone())
-            && controller
-                .repo
-                .trace(ticket.id)?
-                .is_some_and(|t| t.clean_suite())
-        {
-            let job = acceptance::Delivery::prepare(controller.repo, &ticket, policy)?;
-            assert!(state.queue.len() < state::HISTORY_MAX);
-            assert!(state.queue.iter().all(|j| j.id != ticket.id));
-            if state.delivery.is_none() {
-                state.delivery = Some(job);
-            } else {
-                state.queue.push(job);
+        let trace = controller.repo.trace(ticket.id)?;
+        match &controller.options.delivery {
+            _ if outcome != Outcome::Ready => {}
+            None => state.waiting.offer(ticket.id),
+            Some(policy) if trace.is_some_and(|run| run.clean_suite()) => {
+                let policy = policy.clone();
+                state.enqueue(Delivery::prepare(controller.repo, &ticket, policy)?);
             }
+            Some(_) => {}
         }
         let record = state.finish(controller.repo, ticket, outcome)?;
         (controller.emit)(Event::Finished {

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
-use symbiote_core::{Action, Budget, Outcome, accept::Phase};
+use symbiote_core::{Action, Budget, Outcome, accept::Phase, handover::Handover};
 use tempfile::NamedTempFile;
 
 pub(crate) const HISTORY_MAX: usize = 50;
@@ -141,8 +141,8 @@ pub struct State {
     pub jobs: Vec<Intent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<Delivery>,
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub waiting: std::collections::BTreeMap<u64, u64>,
+    #[serde(default, skip_serializing_if = "Handover::is_empty")]
+    pub waiting: Handover,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -443,7 +443,7 @@ impl State {
             self.jobs.len() <= WORKERS_MAX
                 && self.queue.len().saturating_add(self.jobs.len()) <= HISTORY_MAX
                 && self.waiting.len() <= HISTORY_MAX
-                && self.waiting.keys().all(|id| *id <= self.sequence)
+                && self.waiting.ids().all(|id| id <= self.sequence)
                 && self.changes.len() <= crate::project::FILES_MAX
                 && self.changes_break.len() <= crate::project::FILES_MAX
                 && self.removed_checks.len() <= REMOVED_CHECKS_MAX
@@ -806,7 +806,7 @@ impl State {
         repo.complete(&ticket, outcome, reconciled)?;
         self.active = None;
         if outcome != Outcome::Ready {
-            self.waiting.remove(&ticket.id);
+            self.waiting.settle(ticket.id);
         }
         if outcome == Outcome::Interrupted {
             repo.reopen(self, &ticket, outcome)?;

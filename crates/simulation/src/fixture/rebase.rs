@@ -220,7 +220,7 @@ fn proposal(repo: &Repo, case: Sample, mode: Change) -> Result<symbiote_engine::
     let mut ctl = Controller {
         repo,
         options: Options {
-            github: Some(pre),
+            delivery: Some(pre),
             ..options()
         },
         emit: &mut |_| {},
@@ -372,7 +372,7 @@ impl Workers for RebaseProbe {
     }
 }
 
-fn counted_preflight(repo: &Repo) -> Result<symbiote_engine::acceptance::Preflight> {
+fn counted_preflight(repo: &Repo) -> Result<symbiote_engine::acceptance::Policy> {
     const SCRIPT: &str = "cat >/dev/null\n\
         echo \"$1\" >> verify-count\n\
         test ! -f fail-verify || exit 1\n\
@@ -385,11 +385,7 @@ fn counted_preflight(repo: &Repo) -> Result<symbiote_engine::acceptance::Preflig
     let mut config: Value = serde_json::from_slice(&fixture_bytes(&policy)?)?;
     config["verifier_sha256"] = json!(DIGEST);
     fs::write(policy, serde_json::to_vec(&config)?)?;
-    let mut remote = MemHost {
-        main: repo.base()?.head,
-        ..Default::default()
-    };
-    repo.github_ready(|| Ok(&mut remote))
+    repo.start_work()?.context("missing policy")
 }
 
 fn verifier_calls(repo: &Repo) -> Result<usize> {

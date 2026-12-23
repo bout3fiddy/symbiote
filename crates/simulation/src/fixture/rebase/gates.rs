@@ -144,7 +144,7 @@ fn mended(case: Sample) -> Result<()> {
     let mut ctl = Controller {
         repo: &repo,
         options: Options {
-            github: Some(crate::delivery::preflight(&repo)?),
+            delivery: Some(crate::delivery::preflight(&repo)?),
             ..options()
         },
         emit: &mut |_| {},

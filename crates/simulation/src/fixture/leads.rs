@@ -1,6 +1,6 @@
 use super::*;
 use symbiote_core::knobs::Trial;
-use symbiote_engine::acceptance::Preflight;
+use symbiote_engine::acceptance::Policy;
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::{ERGO, FIXER};
 
@@ -60,13 +60,13 @@ fn lead(is_cut: bool) -> Result<()> {
 fn round(
     repo: &Repo,
     team: &mut Team<LeadsModel<'_>, Disposable>,
-    ready: &Preflight,
+    ready: &Policy,
 ) -> Result<(Outcome, Option<Action>)> {
     let mut first = None;
     let run = Controller {
         repo,
         options: Options {
-            github: Some(ready.clone()),
+            delivery: Some(ready.clone()),
             trial: team.model.trial,
             ..options()
         },

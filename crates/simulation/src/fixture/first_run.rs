@@ -12,21 +12,17 @@ pub(super) fn own_code() -> Result<()> {
     repo.git(&["add", "."])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "own code"])?;
     let mut workers = script(case)?;
-    let mut round = |auto_land| {
-        let options = Options {
-            runtime: Some(Runtime::Python),
-            auto_land,
-            ..options()
-        };
-        let mut controller = Controller {
-            repo: &repo,
-            options,
-            emit: &mut |_| {},
-        };
-        controller.round(&mut workers)
+    let options = Options {
+        runtime: Some(Runtime::Python),
+        ..options()
     };
-    assert!(round(true).is_err(), "allowed to land its own code");
-    let record = round(false)?.context("refused its own code")?;
+    let mut controller = Controller {
+        repo: &repo,
+        options,
+        emit: &mut |_| {},
+    };
+    let record = controller.round(&mut workers)?;
+    let record = record.context("refused its own code")?;
     assert_eq!(record.outcome, Outcome::Ready);
     let landed = repo.land_run(record.ticket.id);
     assert!(landed.is_err(), "landed its own code");
@@ -47,7 +43,6 @@ pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
         repo,
         options: Options {
             rounds_per_day: 2,
-            auto_land: true,
             ..options()
         },
         emit: &mut emit,
@@ -70,6 +65,7 @@ pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
     assert!(ctl.round(&mut workers)?.is_none(), "budget overflow");
     assert!(repo.base()? == base);
     assert!(workers.model.calls == 5, "dirty checkout modified");
+    assert!(repo.land_run(2).is_err(), "landed over unsaved work");
     fs::remove_file(root.join(".env"))?;
     repo.git(&["switch", "-qc", "other"])?;
     assert!(repo.land_run(2).is_err());
@@ -89,7 +85,7 @@ pub(super) fn check_handoff(case: Sample) -> Result<()> {
     let mut automatic = Controller {
         repo: &checkout,
         options: Options {
-            github: Some(crate::delivery::preflight(&checkout)?),
+            delivery: Some(crate::delivery::preflight(&checkout)?),
             rounds_per_day: 1,
             ..options()
         },

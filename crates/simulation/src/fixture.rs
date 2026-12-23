@@ -229,14 +229,20 @@ fn check_runtime(runtime: Runtime) -> Result<()> {
 
 fn options() -> Options {
     Options {
-        github: None,
+        delivery: None,
         day: 1,
         rounds_per_day: 10,
         runtime: None,
-        auto_land: false,
         trial: None,
         stop: || false,
     }
+}
+
+fn land(repo: &Repo, run: Option<symbiote_engine::Record>) -> Result<symbiote_engine::Record> {
+    let run = run.context("missing round")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    assert!(repo.state()?.waiting.contains(run.ticket.id));
+    repo.land_latest()?.context("nothing landed")
 }
 
 fn fixture_repo(root: &Path) -> Result<Repo> {

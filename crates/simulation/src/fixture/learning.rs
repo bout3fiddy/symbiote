@@ -77,20 +77,14 @@ fn land_initial(repo: &Repo, case: Sample, policy: &Path) -> Result<String> {
         options: Options {
             day: 7,
             rounds_per_day: 4,
-            auto_land: true,
             ..options()
         },
         emit: &mut |_| {},
     };
-    fs::write(policy, r#"{"proposals_only":true,"max_files":2}"#)?;
-    repo.policy(Some(policy))?;
     let mut initial = script(case)?;
-    assert!(ctl.round(&mut initial).is_err());
-    assert!(repo.state()?.sequence == 0);
-    assert!(initial.model.calls == 0, "policy allowed auto land");
     fs::write(policy, r#"{"max_files":2}"#)?;
     repo.policy(Some(policy))?;
-    let first = ctl.round(&mut initial)?.context("missing initial repair")?;
+    let first = land(repo, ctl.round(&mut initial)?)?;
     assert!(first.outcome == Outcome::Landed);
     assert!(repo.clean()?, "repair failed");
     for path in [case.path, "limit.py"] {
@@ -117,7 +111,6 @@ fn reintroduce(repo: &Repo, case: Sample, first: String) -> Result<()> {
         options: Options {
             day: 7,
             rounds_per_day: 4,
-            auto_land: true,
             ..options()
         },
         emit: &mut |_| {},
@@ -133,7 +126,7 @@ fn reintroduce(repo: &Repo, case: Sample, first: String) -> Result<()> {
     let mut retry = script(case)?;
     retry.model.calls = 1;
     retry.model.first = first;
-    let second = ctl.round(&mut retry)?.context("missing recurrence")?;
+    let second = land(repo, ctl.round(&mut retry)?)?;
     assert!(second.outcome == Outcome::Landed, "missed recurrence");
     let trace = repo.inspect(2, false)?;
     assert!(trace["stages"][0]["result"] == "recurrence");

@@ -136,7 +136,7 @@ fn stopped(
     Controller {
         repo,
         options: Options {
-            github: Some(crate::delivery::preflight(repo)?),
+            delivery: Some(crate::delivery::preflight(repo)?),
             ..options()
         },
         emit: &mut |_| {},
@@ -180,7 +180,7 @@ fn finish(
     let run = Controller {
         repo,
         options: Options {
-            github: Some(crate::delivery::preflight(repo)?),
+            delivery: Some(crate::delivery::preflight(repo)?),
             trial: Some(repairs::TRIAL),
             ..options()
         },

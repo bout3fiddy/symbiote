@@ -61,18 +61,20 @@ fn run_phase(
 ) -> Result<symbiote_engine::Record> {
     team.model.phase = phase;
     team.model.turn = 0;
-    Controller {
+    let run = Controller {
         repo,
         options: Options {
             rounds_per_day: 20,
             runtime: Some(Runtime::Bun),
-            auto_land: true,
             ..options()
         },
         emit: &mut |_| {},
     }
-    .round(team)?
-    .context("missing round")
+    .round(team)?;
+    match run {
+        Some(run) if run.outcome != Outcome::Ready => Ok(run),
+        _ => land(repo, run),
+    }
 }
 
 fn check_first(repo: &Repo) -> Result<()> {

@@ -59,11 +59,10 @@ fn land_repair(repo: &Repo, case: Sample) -> Result<()> {
     let mut team = script(case)?;
     team.model.calls = 1;
     let mut actions = Vec::new();
-    let landed = Controller {
+    let run = Controller {
         repo,
         options: Options {
             runtime: Some(Runtime::Python),
-            auto_land: true,
             ..options()
         },
         emit: &mut |event| {
@@ -72,8 +71,8 @@ fn land_repair(repo: &Repo, case: Sample) -> Result<()> {
             }
         },
     }
-    .round(&mut team)?
-    .context("missing simulator repair")?;
+    .round(&mut team)?;
+    let landed = land(repo, run)?;
     assert!(landed.outcome == Outcome::Landed);
     assert!(!actions.contains(&Action::Hunt));
     assert!(

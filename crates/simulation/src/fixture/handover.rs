@@ -1,22 +1,28 @@
 use super::*;
+use symbiote_core::handover::LEASE_MS;
 
 pub(super) fn replay() -> Result<()> {
-    let case = sample(Runtime::Bun);
+    let case = Sample {
+        metadata: r#"{"packageManager":"bun@1.3.5",
+            "scripts":{"typecheck":"true","test":"bun test"}}"#,
+        ..sample(Runtime::Bun)
+    };
     for is_merged in [true, false] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
+        let far = "import { test } from 'bun:test'\ntest('far from the change', () => {})\n";
+        fs::write(dir.path().join("other.test.ts"), far)?;
+        repo.git(&["add", "other.test.ts"])?;
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "suite"])?;
         let rules = dir.path().join("rules.json");
         fs::write(&rules, json!({"proposals_only": !is_merged}).to_string())?;
         repo.policy(Some(&rules))?;
         assert!(!repo.clean()?, "expected unsaved work in the checkout");
-        assert!(repo.next().is_err(), "an unknown project looks empty");
-        let options = Options {
-            github: Some(repo.work_base()?),
-            ..options()
-        };
+        assert!(repo.next(1).is_err(), "an unknown project looks empty");
+        assert!(repo.start_work()?.is_none());
         let mut controller = Controller {
             repo: &repo,
-            options,
+            options: options(),
             emit: &mut |_| {},
         };
         for outcome in [Outcome::Ready, Outcome::Duplicate] {
@@ -24,14 +30,14 @@ pub(super) fn replay() -> Result<()> {
             assert_eq!(run.context("missing run")?.outcome, outcome);
             assert_eq!(repo.state()?.waiting.len(), 1);
         }
-        let fix = repo.next()?.context("a finished fix was not handed out")?;
+        let fix = repo.next(1)?;
+        let fix = fix.context("a finished fix was not handed out")?;
         assert_eq!(fix["id"], 1);
+        assert_eq!(suite_checks(&repo)?, 2, "queued without its whole suite");
         assert_eq!(fix["proof"]["claim"]["probe"], case.probe);
-        assert!(repo.next()?.is_none(), "handed out twice");
-        let mut state = repo.state()?;
-        assert!(state.waiting.insert(1, 1) > Some(1));
-        repo.save(&state)?;
-        assert_eq!(repo.next()?, Some(fix.clone()), "an abandoned fix is stuck");
+        assert!(repo.next(LEASE_MS)?.is_none(), "handed out twice");
+        let again = repo.next(1 + LEASE_MS)?;
+        assert_eq!(again, Some(fix.clone()), "an abandoned fix is stuck");
         let commit = fix["proposal"]["commit"].as_str();
         assert!(commit.is_some());
         assert!(
@@ -47,6 +53,15 @@ pub(super) fn replay() -> Result<()> {
         assert!(repo.done(1, commit, None).is_err(), "answered twice");
     }
     Ok(())
+}
+
+fn suite_checks(repo: &Repo) -> Result<usize> {
+    let run = repo.inspect(1, false)?;
+    let stages = run["stages"].as_array().context("missing stages")?;
+    let verified = stages.iter().rfind(|stage| stage["action"] == "verify");
+    let checks = &verified.context("never verified")?["meter"]["checks"];
+    let checks = checks.as_array().context("missing checks")?;
+    Ok(checks.iter().filter(|c| c["phase"] == "check").count())
 }
 
 fn settle(repo: &Repo, commit: Option<&str>) -> Result<()> {

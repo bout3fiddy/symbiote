@@ -105,7 +105,7 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
     let run = Controller {
         repo,
         options: Options {
-            github: Some(crate::delivery::preflight(repo)?),
+            delivery: Some(crate::delivery::preflight(repo)?),
             stop: || STOP.load(Ordering::Relaxed),
             ..options()
         },
