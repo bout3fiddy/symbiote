@@ -21,6 +21,7 @@ mod durability;
 mod early;
 mod first_run;
 mod handoff;
+mod handover;
 mod hardening;
 mod leads;
 mod learning;
@@ -177,6 +178,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         leads::replay().context("leads fixture")?;
         coverage::replay().context("neglected file fixture")?;
         first_run::own_code().context("own code fixture")?;
+        handover::replay().context("handed over fixture")?;
     }
     if runtime != Runtime::Custom {
         hardening::retain_regression_replay(runtime).context("retain regression fixture")?;

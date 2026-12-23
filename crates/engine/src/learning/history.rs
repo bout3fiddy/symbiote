@@ -169,15 +169,17 @@ impl History {
         {
             self.open.push((trace.run.target.clone(), title.clone()));
         }
-        if outcome == Outcome::Refuted
+        let note = trace.delivery.as_ref().and_then(|d| d.note.clone());
+        if (outcome == Outcome::Refuted || outcome == Outcome::Declined && note.is_some())
             && let Some(title) = &trace.title
         {
             let judge = trace
                 .stages
                 .iter()
                 .rfind(|s| matches!(s.action, Action::Judge | Action::Review));
-            let reason =
-                judge.and_then(|s| s.meter.summary.clone().or_else(|| s.meter.reason.clone()));
+            let reason = note.or_else(|| {
+                judge.and_then(|s| s.meter.summary.clone().or_else(|| s.meter.reason.clone()))
+            });
             self.refuted.push((
                 trace.run.target.clone(),
                 RefutedNote {

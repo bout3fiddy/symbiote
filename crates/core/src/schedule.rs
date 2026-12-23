@@ -88,9 +88,9 @@ impl Batch {
         self.completed
     }
 
-    pub fn full(&self, suspended: bool, queued: Option<usize>, remaining: u32) -> bool {
+    pub fn full(&self, suspended: bool, queued: usize, remaining: u32) -> bool {
         let active = u32::try_from(self.active).expect("worker count fits u32");
-        suspended || active >= remaining || queued.is_some_and(|depth| depth >= READY_QUEUE_MAX)
+        suspended || active >= remaining || queued >= READY_QUEUE_MAX
     }
 }
 

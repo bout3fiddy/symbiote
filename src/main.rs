@@ -69,6 +69,11 @@ fn main() -> Result<()> {
             apply,
             withdraw,
         } => review(&run, withdraw, apply, json)?,
+        Cmd::Next(project) => {
+            let fix = project.repo()?.next()?;
+            report(json!({"fix":fix,"how":help::HOW}), json);
+        }
+        Cmd::Done(answer) => done(&answer, json)?,
         Cmd::Land(run) => report(json!(run.repo()?.land_run(run.id)?), json),
         Cmd::Acknowledge(run) => report(json!(run.repo()?.acknowledge(run.id)?), json),
         Cmd::Simulate {
@@ -147,6 +152,17 @@ impl Run {
         assert!(self.id > 0);
         self.project.repo()
     }
+}
+
+fn done(answer: &Answer, json: bool) -> Result<()> {
+    assert!(answer.merged.is_none() || answer.declined.is_none());
+    let repo = answer.run.repo()?;
+    let merged = answer.merged.as_deref();
+    let record = repo.done(answer.run.id, merged, answer.declined.as_deref())?;
+    assert_eq!(record.ticket.id, answer.run.id);
+    let _ = service::notify(&repo);
+    report(json!(record), json);
+    Ok(())
 }
 
 fn review(run: &Run, withdraw: bool, apply: bool, json: bool) -> Result<()> {
@@ -329,6 +345,10 @@ enum Cmd {
         )]
         withdraw: bool,
     },
+    #[command(about=help::NEXT)]
+    Next(Project),
+    #[command(about=help::DONE)]
+    Done(Answer),
     #[command(about=help::LAND)]
     Land(Run),
     #[command(about=help::ACKNOWLEDGE)]
@@ -376,6 +396,17 @@ struct Run {
     id: u64,
     #[command(flatten)]
     project: Project,
+}
+
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("answer").required(true).args(["merged","declined"])))]
+struct Answer {
+    #[command(flatten)]
+    run: Run,
+    #[arg(long,value_name="COMMIT",help=help::MERGED)]
+    merged: Option<String>,
+    #[arg(long,value_name="WHY",help=help::DECLINED)]
+    declined: Option<String>,
 }
 
 #[derive(Args)]
@@ -524,6 +555,7 @@ fn status(path: &Path, json: bool) -> Result<()> {
             "checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,
             "active":state.active,"running":repo.running()?,"jobs":state.jobs,
             "queue":state.queue,"changes":state.changes,"proven":state.proven,
+            "waiting":state.waiting,
             "delivery_paused":state.suspended,"controller":service::status(&repo)?,
             "automatic":repo.automatic()?,"landing":state.landing,
             "delivery":state.delivery,"recent":state.recent}),

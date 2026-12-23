@@ -27,7 +27,7 @@ pub(super) fn run(mut args: Attach, json: bool) -> Result<()> {
         "configured GitHub delivery conflicts with local landing or an external agent"
     );
     let _lease = repo.lease()?;
-    if automatic {
+    if automatic || !(args.github || args.auto_land || args.agent.is_some()) {
         return service::run(repo, &args, json);
     }
 

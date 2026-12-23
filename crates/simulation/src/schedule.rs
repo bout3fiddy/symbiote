@@ -7,13 +7,13 @@ pub(super) fn replay() {
     let mut batch = Batch::default();
     assert!(!batch.start(0));
     assert!(!batch.start(WORKERS_MAX + 1));
-    assert!(batch.full(true, None, u32::MAX));
-    assert!(batch.full(false, Some(READY_QUEUE_MAX), 1));
-    assert!(!batch.full(false, Some(READY_QUEUE_MAX - 1), 1));
+    assert!(batch.full(true, 0, u32::MAX));
+    assert!(batch.full(false, READY_QUEUE_MAX, 1));
+    assert!(!batch.full(false, READY_QUEUE_MAX - 1, 1));
     for pending in 1..=WORKERS_MAX {
         assert!(batch.start(WORKERS_MAX));
         assert_eq!(batch.active(), pending);
-        assert!(batch.full(false, None, pending as u32));
+        assert!(batch.full(false, 0, pending as u32));
         assert!(!batch.start(pending));
     }
     batch.finish(Some(Outcome::Interrupted));

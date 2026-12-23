@@ -31,7 +31,7 @@ const _: () = {
     assert!(crate::SOURCE_BYTES_MAX <= ARCHIVE_BYTES_MAX);
 };
 
-fn sha(value: &str) -> bool {
+pub(crate) fn sha(value: &str) -> bool {
     value.len() == 40 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -129,7 +129,7 @@ pub struct Refusal {
 #[derive(Clone)]
 pub struct Preflight {
     pub(crate) head: String,
-    pub(crate) policy: Policy,
+    pub(crate) policy: Option<Policy>,
 }
 
 #[derive(Debug)]
@@ -281,6 +281,8 @@ pub struct Receipt {
     pub merged: Option<String>,
     pub gate: Gate,
     pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 pub trait Remote {
@@ -390,16 +392,17 @@ impl Repo {
             state.active.is_none() && state.jobs.is_empty(),
             "outstanding work"
         );
-        let policy = self.binding()?;
-        ensure!(
-            policy.automatic && self.clean()?,
-            "automatic policy or clean checkout required"
-        );
+        let policy = match self.automatic()? {
+            true => Some(self.binding()?),
+            false => None,
+        };
+        ensure!(policy.is_none() || self.clean()?, "clean checkout required");
         if state.delivery.is_none() {
             self.refresh()?;
         }
         let base = self.base()?;
-        ensure!(base.branch == policy.branch, "wrong branch");
+        let fits = policy.as_ref().is_none_or(|p| p.branch == base.branch);
+        ensure!(fits, "wrong branch");
         Ok(Preflight {
             policy,
             head: base.head,
@@ -432,7 +435,10 @@ impl Repo {
         if gate != Gate::Passed {
             return Err(GateHold(gate).into());
         }
-        Ok(Preflight { head, policy })
+        Ok(Preflight {
+            head,
+            policy: Some(policy),
+        })
     }
 
     pub fn withdraw(&self, id: u64) -> Result<Value> {
@@ -565,6 +571,7 @@ impl Repo {
                 None
             },
             gate,
+            note: None,
         };
         assert_eq!(receipt.merged.is_some(), outcome == Outcome::Landed);
         self.update_trace(&run, |t| {

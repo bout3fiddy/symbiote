@@ -49,6 +49,9 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
     if active && after.queue.len() >= READY_QUEUE_MAX {
         return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
     }
+    if after.waiting.len() >= READY_QUEUE_MAX {
+        return Ok(("fixes_waiting", watch.delay(REMOTE_WAKE_SECS, active)));
+    }
     if !active && watch.can_sync() {
         sync_remote_head(repo, args, &mut watch.access)?;
         watch.last_sync = Some(Instant::now());
@@ -218,7 +221,7 @@ impl Flight {
         assert!(remaining <= limit);
         if batch.full(
             state.suspended.is_some(),
-            active.then_some(state.queue.len()),
+            state.queue.len() + state.waiting.len(),
             remaining,
         ) {
             return Ok(0);

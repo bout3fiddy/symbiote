@@ -128,13 +128,15 @@ impl Controller<'_> {
             self.repo.refresh()?;
         }
         let inventory = self.repo.discover(self.options.runtime)?;
-        if let Some(ready) = &self.options.github {
+        if let Some(ready) = &self.options.github
+            && let Some(policy) = &ready.policy
+        {
             ensure!(
                 !self.options.auto_land
                     && self.options.agent.is_none()
                     && !inventory.guidance.proposals_only
-                    && (ready.policy.automatic || inventory.base.head == ready.head)
-                    && inventory.base.branch == ready.policy.branch
+                    && (policy.automatic || inventory.base.head == ready.head)
+                    && inventory.base.branch == policy.branch
                     && self.repo.clean()?,
                 "GitHub preflight changed"
             );
@@ -527,16 +529,18 @@ impl Round {
         }
         self.attempts.finish(state, &ticket, &self.plan, outcome);
 
-        if outcome == Outcome::Ready
-            && !self.plan.proposals_only
-            && let Some(ready) = &controller.options.github
+        let ready = controller.options.github.as_ref();
+        let ready = ready.filter(|_| outcome == Outcome::Ready);
+        if ready.is_some_and(|ready| ready.policy.is_none()) {
+            state.waiting.insert(ticket.id, 0);
+        } else if !self.plan.proposals_only
+            && let Some(policy) = ready.and_then(|ready| ready.policy.clone())
             && controller
                 .repo
                 .trace(ticket.id)?
                 .is_some_and(|t| t.clean_suite())
         {
-            let job =
-                acceptance::Delivery::prepare(controller.repo, &ticket, ready.policy.clone())?;
+            let job = acceptance::Delivery::prepare(controller.repo, &ticket, policy)?;
             assert!(state.queue.len() < state::HISTORY_MAX);
             assert!(state.queue.iter().all(|j| j.id != ticket.id));
             if state.delivery.is_none() {

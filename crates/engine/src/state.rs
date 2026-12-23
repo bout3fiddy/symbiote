@@ -141,6 +141,8 @@ pub struct State {
     pub jobs: Vec<Intent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<Delivery>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub waiting: std::collections::BTreeMap<u64, u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -443,6 +445,8 @@ impl State {
         ensure!(
             self.jobs.len() <= WORKERS_MAX
                 && self.queue.len().saturating_add(self.jobs.len()) <= HISTORY_MAX
+                && self.waiting.len() <= HISTORY_MAX
+                && self.waiting.keys().all(|id| *id <= self.sequence)
                 && self.changes.len() <= crate::project::FILES_MAX
                 && self.changes_break.len() <= crate::project::FILES_MAX
                 && self.removed_checks.len() <= REMOVED_CHECKS_MAX
@@ -807,6 +811,9 @@ impl State {
         );
         repo.complete(&ticket, outcome, reconciled)?;
         self.active = None;
+        if outcome != Outcome::Ready {
+            self.waiting.remove(&ticket.id);
+        }
         if outcome == Outcome::Interrupted {
             repo.reopen(self, &ticket, outcome)?;
         }

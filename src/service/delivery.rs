@@ -255,6 +255,9 @@ fn attempt(
 }
 
 pub(super) fn sync_remote_head(repo: &Repo, args: &Attach, access: &mut Login) -> Result<()> {
+    if !repo.automatic()? {
+        return repo.refresh();
+    }
     let policy = repo.github_policy()?;
     let Some(mut client) = access.open(repo, args.once)? else {
         return Ok(());
