@@ -121,16 +121,7 @@ fn classification(pkg: &symbiote_core::advisory::LockedPackage) -> Result<()> {
 }
 
 fn symbol_sweep() -> Result<()> {
-    use symbiote_engine::mutant::{extract_diff_symbols, normalized_text};
-    let syms = extract_diff_symbols(
-        "const ok = check_guest_token(req)\n",
-        "const ok = check_guest_token(req) && verify_board_scope(req)\n",
-        8,
-    );
-    assert!(
-        syms.iter().any(|s| s == "verify_board_scope"),
-        "extract_diff_symbols missed domain symbol: {syms:?}"
-    );
+    use symbiote_engine::mutant::normalized_text;
     assert!(
         normalized_text("  a()\n\n    b()\n") == normalized_text("a()\nb()\n"),
         "normalized_text failed"

@@ -191,20 +191,6 @@ impl Planning<'_> {
         bandit_runs
     }
 
-    fn sibling(&self, path: &str) -> bool {
-        let state = &self.state;
-        let guidance = &self.inventory.guidance;
-        let history = &self.history;
-        state.sibling_seeds.iter().any(|seed| {
-            seed.source_target != path
-                && (Path::new(path).parent() == Path::new(&seed.source_target).parent()
-                    || guidance.related(path, &seed.source_target)
-                    || history.groups.iter().any(|g| {
-                        g.iter().any(|x| x == path) && g.iter().any(|x| x == &seed.source_target)
-                    }))
-        })
-    }
-
     fn targets(&self, targets: &[&File], interrupted: &BTreeSet<&str>) -> Vec<BanditTarget> {
         let state = &self.state;
         let guidance = &self.inventory.guidance;
@@ -244,12 +230,10 @@ impl Planning<'_> {
                         .unwrap_or(0)
                         .min(4),
                 ) * 0.25;
-                let sibling_boost = if self.sibling(&f.path) { 1.5 } else { 0.0 };
                 let size = (f.bytes as f64 / FULL_WEIGHT_BYTES).clamp(0.25, 1.0);
                 let interest = guidance.area_weight(&f.path)
                     + churn_boost
                     + cochange_boost
-                    + sibling_boost
                     + f64::from(adv.signal.prior_fixes.min(8)) * 0.25
                     + f64::from(adv.signal.regressions.min(4)) * 6.0
                     + f64::from(adv.signal.useful.min(4)) * 0.5

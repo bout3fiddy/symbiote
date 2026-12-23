@@ -11,7 +11,6 @@ impl Planning<'_> {
     ) -> Vec<Source> {
         let history = &self.history;
         let guidance = &self.inventory.guidance;
-        let state = &self.state;
         let base = &self.inventory.base;
         for trace in history.landed.iter().filter(|t| t.run.target == *primary) {
             if let Some(rule) = trace.rule_id()
@@ -39,21 +38,6 @@ impl Planning<'_> {
             )
             .ok()
             .and_then(|b| String::from_utf8(b).ok());
-        if let Some(seed) = state.sibling_seeds.iter().rev().find(|seed| {
-            seed.source_target != *primary
-                && (Path::new(primary).parent() == Path::new(&seed.source_target).parent()
-                    || guidance.related(primary, &seed.source_target)
-                    || related.contains_key(seed.source_target.as_str())
-                    || primary_text.as_deref().is_some_and(|txt| {
-                        seed.symbols
-                            .iter()
-                            .filter(|sym| txt.contains(sym.as_str()))
-                            .count()
-                            >= 2
-                    }))
-        }) {
-            advice.sibling_seed = Some(seed.clone());
-        }
         let imported: BTreeSet<String> = if guidance.max_files > 1 {
             let candidates: BTreeSet<&str> = targets.iter().map(|f| f.path.as_str()).collect();
             primary_text

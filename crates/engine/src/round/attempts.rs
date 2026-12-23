@@ -17,7 +17,6 @@ pub(super) struct Attempts {
     approved_proof: Option<Proof>,
     failed_edit_hashes: BTreeSet<String>,
     last_edit_hash: Option<String>,
-    last_sibling_seed: Option<SiblingSeed>,
     pub(super) consumed_seed: Option<u64>,
     pub(super) approval: Option<Meter>,
     approved_patch: Option<String>,
@@ -141,20 +140,6 @@ impl Attempts {
         }
         if matches!(step, Step::Review(_)) {
             self.panel = std::mem::take(&mut meter.panel);
-        }
-        if matches!(step, Step::Review(_))
-            && matches!(result, Ok(Reply::Review(true)))
-            && let Some(seed) = self.last_sibling_seed.as_mut()
-        {
-            if seed.rule_id.is_none() {
-                seed.rule_id = meter.rule_id.clone();
-            }
-            if seed.summary.is_none() {
-                seed.summary = meter
-                    .summary
-                    .as_deref()
-                    .map(|s| clipped(s, state::SIBLING_SUMMARY_BYTES_MAX));
-            }
         }
         if let (Step::Judge(proof), Ok(Reply::Judge(true))) = (step, &result) {
             assert!(self.approved_proof.is_none());
@@ -308,13 +293,6 @@ impl Attempts {
         {
             state.clear_proven(&fp);
         }
-        if matches!(outcome, Outcome::Ready | Outcome::Landed)
-            && let Some(seed) = self.last_sibling_seed
-        {
-            assert_eq!(seed.source_target, ticket.target);
-            assert!(ticket.proposal.is_some());
-            state.record_sibling_seed(seed);
-        }
     }
 }
 
@@ -325,7 +303,7 @@ impl Round {
         result: &mut Result<Reply>,
         meter: &mut Meter,
     ) -> Option<Vec<String>> {
-        let (Step::Repair(proof), Ok(Reply::Repair(Some(edit)))) = (step, &result) else {
+        let (Step::Repair(_), Ok(Reply::Repair(Some(edit)))) = (step, &result) else {
             return None;
         };
         let patches = self.snapshot.patched(&self.plan, edit)?;
@@ -342,42 +320,7 @@ impl Round {
         }
         self.attempts.author = meter.model.clone();
         self.attempts.last_edit_hash = Some(digest);
-        self.attempts.last_sibling_seed = Some(SiblingSeed {
-            source_target: self.plan.target.clone(),
-            title: proof.claim.title.clone(),
-            rule_id: None,
-            summary: edit
-                .invariant
-                .as_deref()
-                .map(|s| clipped(s, state::SIBLING_SUMMARY_BYTES_MAX)),
-            lens: self.plan.lens,
-            symbols: self.symbols(&patches),
-        });
         Some(patches.into_iter().map(|p| p.path).collect())
-    }
-
-    fn symbols(&self, patches: &[Patch]) -> Vec<String> {
-        let mut symbols = Vec::new();
-        for patch in patches {
-            let path = self.snapshot.path().join(&patch.path);
-            if let Ok(bytes) = bounded(&path, SOURCE_BYTES_MAX)
-                && let Ok(original) = String::from_utf8(bytes)
-            {
-                let names = mutant::extract_diff_symbols(
-                    &original,
-                    &patch.contents,
-                    state::SIBLING_SYMBOLS_MAX,
-                );
-                for name in names {
-                    if !symbols.contains(&name) && symbols.len() < state::SIBLING_SYMBOLS_MAX {
-                        symbols.push(name);
-                    }
-                }
-            }
-        }
-        assert!(symbols.len() <= state::SIBLING_SYMBOLS_MAX);
-        assert_eq!(symbols.iter().collect::<BTreeSet<_>>().len(), symbols.len());
-        symbols
     }
 }
 

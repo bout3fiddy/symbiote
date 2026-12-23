@@ -219,7 +219,6 @@ impl Guidance {
             covered_rules: vec![],
             covered_notes: vec![],
             open_findings: vec![],
-            sibling_seed: None,
             expectations: self
                 .rules
                 .iter()
@@ -277,8 +276,6 @@ pub struct Advice {
     pub covered_notes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_findings: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sibling_seed: Option<crate::state::SiblingSeed>,
 }
 
 #[derive(Serialize, Deserialize, Default)]

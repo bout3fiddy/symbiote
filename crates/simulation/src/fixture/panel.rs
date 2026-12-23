@@ -7,20 +7,8 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
 
     install_panel_project(dir.path())?;
     let repo = fixture_repo(dir.path())?;
-    let mut st = repo.state()?;
-    st.sibling_seeds.push(symbiote_engine::SiblingSeed {
-        source_target: "src/server/a.ts".into(),
-        title: "retry race".into(),
-        rule_id: Some("retry_race".into()),
-        summary: Some("preserve retry state".into()),
-        lens: symbiote_core::Lens::Break,
-        symbols: vec!["session".into(), "journal_retry".into()],
-    });
     fs::create_dir_all(&repo.state_dir)?;
     symbiote_engine::atomic(&repo.state_dir, "policy.json", br#"{"max_files":6}"#)?;
-    symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&st)?)?;
-
-    check_siblings(&repo)?;
     let mut plan = repo.plan_for_target(
         repo.discover(Some(Runtime::Bun))?,
         Runtime::Bun,
@@ -44,7 +32,6 @@ fn install_panel_project(root: &Path) -> Result<()> {
         r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
     )?;
     fs::create_dir_all(root.join("src/server"))?;
-    fs::create_dir_all(root.join("src/client"))?;
     fs::write(
         root.join("src/server/a.ts"),
         "import { b } from './b'\nimport { c } from './c'\n\
@@ -63,46 +50,6 @@ fn install_panel_project(root: &Path) -> Result<()> {
         root.join("src/server/d.ts"),
         "export function d(n: number) { return n + 3 }\n",
     )?;
-    fs::write(
-        root.join("src/client/one_sym.ts"),
-        "export function view(session: string) { return session }\n",
-    )?;
-    fs::write(
-        root.join("src/client/two_sym.ts"),
-        "export function view(session: string, journal_retry: \
-            Set<string>) { return journal_retry.has(session) }\n",
-    )?;
-
-    Ok(())
-}
-
-fn check_siblings(repo: &Repo) -> Result<()> {
-    let p_one = repo.plan_for_target(
-        repo.discover(Some(Runtime::Bun))?,
-        Runtime::Bun,
-        "src/client/one_sym.ts",
-        None,
-        None,
-    )?;
-    assert!(
-        p_one.advice.sibling_seed.is_none(),
-        "single generic symbol leaked sibling_seed across directories"
-    );
-    let p_two = repo.plan_for_target(
-        repo.discover(Some(Runtime::Bun))?,
-        Runtime::Bun,
-        "src/client/two_sym.ts",
-        None,
-        None,
-    )?;
-    assert!(
-        p_two
-            .advice
-            .sibling_seed
-            .as_ref()
-            .is_some_and(|s| s.source_target == "src/server/a.ts"),
-        "two shared symbols failed to attach cross-directory sibling_seed"
-    );
 
     Ok(())
 }
@@ -133,13 +80,8 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         judge_reasons: vec![],
     };
     let mut jmeter = symbiote_engine::Meter::default();
-    let jreply = team.execute(
-        &symbiote_core::Step::Judge(proof.clone()),
-        plan,
-        snap,
-        &mut jmeter,
-    )?;
-    assert!(jreply == symbiote_core::Reply::Judge(true));
+    let jreply = team.execute(&Step::Judge(proof.clone()), plan, snap, &mut jmeter)?;
+    assert!(jreply == Reply::Judge(true));
     assert_eq!(
         jmeter.calls.len(),
         3,
@@ -161,6 +103,8 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         asked.eq([ERGO, SECOND, HUNTER]),
         "the strict reviewers go first"
     );
+    let rules = [&jmeter, &vmeter].map(|meter| meter.rule_id.as_deref());
+    assert_eq!(rules, [None, Some("retry_race")], "the fix lost its rule");
     interrupted_panel(team.model.clone(), plan, snap, &review)?;
     let judge = Step::Judge(proof.clone());
     resting_panel(team.model.clone(), plan, snap, [&judge, &review])?;
@@ -314,7 +258,8 @@ impl Model for ParallelPanelModel {
                 let reason = if garbled { "unsure" } else { "ambiguous" };
                 json!({"approve": false, "reason": reason, "summary": "unclear"})
             } else {
-                json!({"approve": true, "reason": "supported", "summary": "verified race"})
+                let rule = "retry_race";
+                json!({"approve":true,"reason":"supported","summary":"a race","rule_id":rule})
             };
             Ok(metered_response(reply, usage))
         })

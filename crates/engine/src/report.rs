@@ -152,7 +152,7 @@ impl Repo {
             "attention":attention,"simulation":seeds,"sim_claims":state.sim_claims.len(),
             "jobs":state.jobs,"landing":state.landing,
             "delivery":state.delivery,"queue":state.queue,"waiting":state.waiting,
-            "proven":state.proven,"sibling_seeds":state.sibling_seeds,
+            "proven":state.proven,
             "targets_last_50_landings":locations,"imported":self.seed_overview()?,
             "window":{"requested":last,"traced":runs.len(),
                 "untraced":state.sequence.min(last).saturating_sub(runs.len() as u64),
