@@ -15,6 +15,7 @@ pub fn replay() -> Result<()> {
     classify_refusal()?;
     settle_parallel()?;
     reserve_overnight()?;
+    keep_limit();
     pace_month()?;
     ramp()
 }
@@ -140,6 +141,30 @@ fn reserve_overnight() -> Result<()> {
     Ok(())
 }
 
+fn keep_limit() {
+    let mut account = Account::new(DAY_MS);
+    account.day_usd = 5.0;
+    for (spent, runs, call) in [
+        (0.0, 5, true),
+        (3.9, 2, true),
+        (4.5, 1, true),
+        (4.6, 0, true),
+        (4.8, 0, false),
+        (9.0, 0, false),
+    ] {
+        account.today.estimated_usd = spent;
+        account.advance(DAY_MS);
+        assert_eq!(account.width(), runs, "wrong width after ${spent}");
+        assert_eq!(account.call_wait_ms(DAY_MS) == 0, call, "after ${spent}");
+        let wait = if runs == 0 { DAY_MS } else { 0 };
+        assert_eq!(account.hunt_wait_ms(DAY_MS), wait, "after ${spent}");
+    }
+    account.advance(DAY_MS * 2);
+    assert_eq!(account.width(), 5, "limit outlived its day");
+    account.day_usd = 72.5;
+    assert!(!account.valid(), "accepted an unpaid limit");
+}
+
 fn pace_month() -> Result<()> {
     let mut month = Month {
         hours: 558.0,
@@ -214,6 +239,8 @@ pub struct MonthReport {
 pub fn simulate_month(seed: u64) -> Result<MonthReport> {
     let mut stream = super::Stream(seed);
     let mut account = Account::new(0);
+    let limit = [USD_DAY, 20.0, 5.0][(seed % 3) as usize];
+    account.day_usd = limit;
     let mut plan = Month {
         hours: 558.0,
         left: 558.0,
@@ -253,7 +280,7 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
         plan.left -= duration as f64 / HOUR_MS as f64;
 
         charged += transaction(&mut stream, &mut account, &mut report, now);
-        assert!(charged <= USD_DAY);
+        assert!(charged <= limit);
         assert!(
             close(
                 charged,
@@ -265,6 +292,7 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
         account.finish(plan, now);
         if stream.next().is_multiple_of(3) {
             account = serde_json::from_slice(&serde_json::to_vec(&account)?)?;
+            account.day_usd = limit;
         }
         assert!(account.valid());
         assert!(plan.left >= 0.0, "invalid state after restart");

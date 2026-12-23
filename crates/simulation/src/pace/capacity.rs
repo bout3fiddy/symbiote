@@ -17,6 +17,7 @@ use tempfile::tempdir;
 pub(crate) fn replay() -> Result<()> {
     independent_capacity()?;
     ledger_compatibility()?;
+    daily_limit()?;
     failed_refresh()?;
     monthly_rate();
     Ok(())
@@ -155,6 +156,27 @@ fn ledger_compatibility() -> Result<()> {
     old["today"]["unconfirmed_calls"] = json!(u32::MAX);
     fs::write(&path, serde_json::to_vec(&old)?)?;
     assert!(Pace::acquire_in(dir.path(), None).is_err());
+    Ok(())
+}
+
+fn daily_limit() -> Result<()> {
+    let dir = tempdir()?;
+    let limit = || Pace::acquire_in(dir.path(), None).map(|pace| pace.account_snapshot().day_usd);
+    assert_eq!(limit()?, 5.0, "spends freely before anyone set a limit");
+    for (text, expected) in [
+        (r#"{"usd_per_day":72}"#, Some(72.0)),
+        (r#"{"usd_per_day":0.5}"#, Some(0.5)),
+        ("{}", Some(5.0)),
+        (r#"{"usd_per_day":72.5}"#, None),
+        (r#"{"usd_per_day":0.4}"#, None),
+        (r#"{"usd_per_hour":1}"#, None),
+        ("5", None),
+    ] {
+        fs::write(dir.path().join("budget.json"), text)?;
+        assert_eq!(limit().ok(), expected, "misread {text}");
+    }
+    fs::write(dir.path().join("budget.json"), " ".repeat(4097))?;
+    assert!(limit().is_err(), "read an oversized limit");
     Ok(())
 }
 

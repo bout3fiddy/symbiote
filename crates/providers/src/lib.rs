@@ -10,6 +10,7 @@ mod inference;
 pub mod model;
 pub mod sandbox;
 pub mod seeds;
+mod settings;
 mod verification;
 
 pub use inference::extract_json;

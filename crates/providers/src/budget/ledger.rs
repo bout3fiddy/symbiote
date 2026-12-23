@@ -1,14 +1,19 @@
+use crate::settings;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
-use symbiote_core::pace::{Account, Daily, Jar, RUN_USD, Refusal};
+use symbiote_core::pace::{Account, Daily, Jar, RUN_USD, Refusal, USD_DAY};
 use symbiote_engine::atomic;
 
 const LEDGER: &str = "pace.json";
 const LEDGER_BYTES_MAX: u64 = 4096;
+const LIMIT: &str = "budget.json";
+const DAY_USD: f64 = 5.0;
 const _: () = {
+    assert!(DAY_USD >= RUN_USD);
+    assert!(DAY_USD <= USD_DAY);
     assert!(LEDGER_BYTES_MAX < u64::MAX);
     assert!(LEDGER_BYTES_MAX <= usize::MAX as u64);
 };
@@ -28,6 +33,12 @@ pub(super) fn read(home: &Path, now: u64) -> Result<Account> {
         Err(e) if e.kind() == ErrorKind::NotFound => Account::new(now),
         Err(e) => return Err(e.into()),
     };
+    let limit: Limit = settings::read(home, LIMIT)?;
+    account.day_usd = limit.usd_per_day.unwrap_or(DAY_USD);
+    ensure!(
+        (RUN_USD..=USD_DAY).contains(&account.day_usd),
+        "usd_per_day in {LIMIT} must be {RUN_USD} to {USD_DAY}"
+    );
     ensure!(account.valid(), "invalid budget state");
     let saved_ms = account.jar.at_ms;
     account.advance(now);
@@ -48,6 +59,12 @@ pub(super) fn save(home: &Path, account: &Account) -> Result<()> {
     atomic(home, LEDGER, &data)
 }
 
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Limit {
+    usd_per_day: Option<f64>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(transparent)]
 struct Ledger(#[serde(with = "Fields")] Account);
@@ -66,6 +83,8 @@ struct Fields {
     #[serde(rename = "boat_resume_ms", alias = "sandbox_resume_ms")]
     sandbox_resume_ms: u64,
     last_refusal: Option<Refusal>,
+    #[serde(skip, default = "symbiote_core::pace::full_day")]
+    day_usd: f64,
 }
 
 fn initial_flights() -> u32 {

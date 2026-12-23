@@ -5,13 +5,14 @@ use crate::boundless::{Boundless, check_key};
 use crate::budget::{self, Pace};
 use crate::e2b::E2b;
 use crate::sandbox::{Availability, Capacity, Sandbox, Unavailable};
-use anyhow::{Context, Result, bail, ensure};
+use crate::settings;
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;
 use symbiote_core::advisory::AdvisoryRecord;
 use symbiote_engine::advisory::{AdvisoryLedger, Reachability, Verdict, scan};
-use symbiote_engine::{Plan, Repo, Runtime, Snapshot, Workers, bounded, storage_home};
+use symbiote_engine::{Plan, Repo, Runtime, Snapshot, Workers, storage_home};
 
 pub const ADVISORIES_HELP: &str =
     "Scan locked dependencies against OSV advisories (cached by lockfile hash)";
@@ -19,14 +20,6 @@ pub const REFRESH_HELP: &str = "Bypass lockfile hash cache and re-query OSV";
 pub const LOGIN_HELP: &str =
     "Check that BOUNDLESS_API_KEY is set and log in to the sandbox provider";
 pub const BUDGET_HELP: &str = "Show estimated model allowance and sandbox provider capacity";
-
-const SANDBOX_CONFIG_FILE: &str = "sandbox.json";
-const SANDBOX_CONFIG_BYTES_MAX: usize = 4096;
-
-const _: () = {
-    assert!(!SANDBOX_CONFIG_FILE.is_empty());
-    assert!(SANDBOX_CONFIG_BYTES_MAX > 0);
-};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -117,7 +110,7 @@ pub fn budget() -> Result<Value> {
 }
 
 fn selected_sandbox() -> Result<SelectedSandbox> {
-    let mut config = read_sandbox_config()?;
+    let mut config: SandboxConfig = settings::read(&storage_home()?, "sandbox.json")?;
     if let Ok(value) = std::env::var("SYMBIOTE_SANDBOX")
         && !value.is_empty()
     {
@@ -144,17 +137,6 @@ fn selected_sandbox() -> Result<SelectedSandbox> {
         "boat" => Ok(SelectedSandbox::Boat(Boat)),
         other => bail!("unsupported sandbox provider {other}"),
     }
-}
-
-fn read_sandbox_config() -> Result<SandboxConfig> {
-    let path = storage_home()?.join(SANDBOX_CONFIG_FILE);
-    if !path.try_exists()? {
-        return Ok(SandboxConfig::default());
-    }
-    ensure!(path.symlink_metadata()?.is_file(), "invalid sandbox config");
-    let raw = bounded(&path, SANDBOX_CONFIG_BYTES_MAX).context("oversized sandbox config")?;
-    assert!(raw.len() <= SANDBOX_CONFIG_BYTES_MAX);
-    serde_json::from_slice(&raw).context("invalid sandbox config")
 }
 
 pub fn advisories(

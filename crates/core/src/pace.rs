@@ -177,6 +177,8 @@ pub struct Account {
     pub retry_ms: u64,
     pub sandbox_resume_ms: u64,
     pub last_refusal: Option<Refusal>,
+    #[serde(skip, default = "full_day")]
+    pub day_usd: f64,
 }
 
 const FLIGHTS_START: u32 = 5;
@@ -186,15 +188,27 @@ fn initial_flights() -> u32 {
     FLIGHTS_START
 }
 
+pub fn full_day() -> f64 {
+    USD_DAY
+}
+
 impl Account {
     pub fn width(&self) -> usize {
-        if self.resting {
-            return 0;
-        }
-        let width = (self.flights as usize).min((self.jar.left_usd / RUN_USD) as usize);
+        let width = (1..=self.flights)
+            .take_while(|runs| self.can_spend(f64::from(*runs) * RUN_USD))
+            .count();
         assert!(width <= self.flights as usize);
         assert!(width as f64 * RUN_USD <= self.jar.left_usd.max(0.0));
+        assert!(width as f64 * RUN_USD <= self.day_left_usd().max(0.0));
         width
+    }
+
+    pub fn day_left_usd(&self) -> f64 {
+        self.day_usd - self.today.estimated_usd - self.today.reserved_usd()
+    }
+
+    fn can_spend(&self, usd: f64) -> bool {
+        self.jar.left_usd.min(self.day_left_usd()) >= usd
     }
 
     pub fn release(&mut self, reservation: &Self, now: u64) {
@@ -267,6 +281,7 @@ impl Account {
             retry_ms: 0,
             sandbox_resume_ms: 0,
             last_refusal: None,
+            day_usd: USD_DAY,
         };
         assert!(account.valid());
         assert!(account.width() > 0);
@@ -280,6 +295,7 @@ impl Account {
             && (-MAX_DEBIT_USD..=self.jar.cap_usd).contains(&self.jar.left_usd)
             && (0.0..=MAX_DEBIT_USD).contains(&self.today.estimated_usd)
             && self.today.reserved_usd() <= USD_DAY
+            && (RUN_USD..=USD_DAY).contains(&self.day_usd)
             && self.retry_ms <= self.jar.at_ms.saturating_add(DAY_MS)
             && self.sandbox_resume_ms <= self.jar.at_ms.saturating_add(MAX_PERIOD_MS)
     }
@@ -289,20 +305,24 @@ impl Account {
             self.today = Daily::default();
         }
         self.jar.refill(now);
-        self.resting = self.jar.left_usd < RUN_USD;
+        self.resting = !self.can_spend(RUN_USD);
         assert_eq!(self.resting, self.width() == 0);
     }
 
     pub fn call_wait_ms(&self, now: u64) -> u64 {
+        self.wait_ms(HUNT_USD, now)
+    }
+
+    fn wait_ms(&self, usd: f64, now: u64) -> u64 {
         let mut until = self.retry_ms.max(self.jar.at_ms);
-        if self.today.estimated_usd + self.today.reserved_usd() + HUNT_USD > USD_DAY {
+        if self.day_left_usd() < usd {
             until = until.max(self.jar.at_ms.saturating_add(DAY_MS) / DAY_MS * DAY_MS);
         }
         until.saturating_sub(now)
     }
 
     pub fn inference_wait_ms(&self, now: u64) -> u64 {
-        let delay = self.call_wait_ms(now).max(self.jar.refill_ms(RUN_USD));
+        let delay = self.wait_ms(RUN_USD, now).max(self.jar.refill_ms(RUN_USD));
         assert!(delay > 0 || !self.resting);
         assert!(now.saturating_add(delay) >= self.jar.at_ms);
         delay
