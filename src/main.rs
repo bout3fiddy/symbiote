@@ -17,6 +17,7 @@ use symbiote_simulation::{replay, simulate};
 static STOP: AtomicBool = AtomicBool::new(false);
 const DAY_SECS: u64 = symbiote_core::pace::DAY_MS / 1000;
 const RUNS_MAX: i64 = 1_000_000;
+const APP_PORT: u16 = 7420;
 const DEFAULT_RUNS: u32 = 1_000;
 const INBOX_RECORDS: u64 = 256;
 const REPORT_RECORDS: u64 = 50;
@@ -42,6 +43,7 @@ fn main() -> Result<()> {
         Cmd::Attach(args) => attach::run(args, json)?,
         Cmd::Notify(p) => service::notify(&p.repo()?)?,
         Cmd::Budget => report(factory::budget()?, json),
+        Cmd::App { project, port } => app(&project, port, json)?,
         Cmd::Status(p) => status(&p.path, json)?,
         Cmd::Verify(p) => report(p.repo()?.validate_project()?, json),
         Cmd::Coverage { project, runtime } => report(project.repo()?.coverage(runtime)?, json),
@@ -88,6 +90,22 @@ fn main() -> Result<()> {
         Cmd::Replay(args) => replay::run(args, json)?,
     }
     Ok(())
+}
+
+fn app(project: &Project, port: u16, json: bool) -> Result<()> {
+    let repo = project.repo()?;
+    assert!(repo.state_dir.is_absolute());
+    assert_ne!(repo.root, repo.state_dir);
+    ctrlc::set_handler(|| STOP.store(true, Ordering::Release))?;
+    let budget = factory::budget;
+    let options = symbiote_app::Options { port, budget };
+    symbiote_app::run(repo, options, &STOP, |url| {
+        if json {
+            println!("{}", json!({"url": url}));
+        } else {
+            println!("Symbiote is at {url}, press Ctrl C to stop");
+        }
+    })
 }
 
 fn prepare(project: &Project, runtime: Option<Runtime>, json: bool) -> Result<()> {
@@ -202,6 +220,13 @@ enum Cmd {
     Notify(Project),
     #[command(about = factory::BUDGET_HELP)]
     Budget,
+    #[command(about=help::APP)]
+    App {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long,default_value_t=APP_PORT,help=help::PORT)]
+        port: u16,
+    },
     #[command(about=help::STATUS)]
     Status(Project),
     #[command(about = "Run the local delivery verifier on the committed default branch")]

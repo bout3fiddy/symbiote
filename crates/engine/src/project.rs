@@ -34,6 +34,7 @@ const HARDENING_ADDED_BYTES_MAX: usize = 6 * 1024;
 const PROD_NET_DELETED_LINES_MAX: usize = 40;
 pub const RUNNER: &str = ".symbiote-run.py";
 const IMPORTS_MAX: usize = 8;
+const LINKS_MAX: usize = 64;
 const _: () = {
     assert!(FILES_MAX * 65 <= TREE_BYTES_MAX);
     assert!(SNAPSHOT_BYTES_MAX.checked_add(TREE_BYTES_MAX).is_some());
@@ -391,6 +392,11 @@ impl Inventory {
                 (f.path.as_str(), reason)
             })
             .collect()
+    }
+    pub fn imports(path: &str, text: &str, among: &BTreeSet<&str>) -> Vec<String> {
+        assert!(!path.is_empty());
+        assert!(text.len() <= SOURCE_BYTES_MAX);
+        local_imports(path, text, among, LINKS_MAX)
     }
     pub fn selection(&self, state: &crate::State) -> Option<Runtime> {
         self.choices

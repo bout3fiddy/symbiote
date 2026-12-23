@@ -1,0 +1,250 @@
+use crate::Budget;
+use crate::code::{self, Code};
+use crate::map::{self, Map};
+use crate::runs::{Run, Runs};
+use anyhow::Result;
+use serde::Serialize;
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+use symbiote_engine::{Repo, now_ms};
+
+const BEAT: Duration = Duration::from_millis(700);
+const HEAD_BEAT: Duration = Duration::from_secs(20);
+const BUDGET_BEAT: Duration = Duration::from_secs(45);
+const FOLLOWERS_MAX: usize = 48;
+const _: () = {
+    assert!(BEAT.as_millis() < HEAD_BEAT.as_millis());
+    assert!(HEAD_BEAT.as_secs() < BUDGET_BEAT.as_secs());
+};
+
+pub enum Ask {
+    Yard {
+        boot: u64,
+        since: u64,
+        reply: mpsc::SyncSender<Vec<u8>>,
+    },
+    Follow(mpsc::SyncSender<u64>),
+    Code(Option<Box<Code>>),
+    Budget(Option<Value>),
+}
+
+#[derive(Serialize)]
+struct Sheet<'a> {
+    boot: u64,
+    version: u64,
+    now_ms: u64,
+    project: &'a str,
+    branch: &'a str,
+    reading: bool,
+    active: &'a [u64],
+    budget: &'a Value,
+    runs: Vec<&'a Run>,
+    code: Option<&'a Code>,
+    map: Option<&'a Map>,
+}
+
+pub struct Yard {
+    repo: Arc<Repo>,
+    asks: mpsc::SyncSender<Ask>,
+    budget_of: Budget,
+    boot: u64,
+    version: u64,
+    project: String,
+    branch: String,
+    runs: Runs,
+    code: Code,
+    code_version: u64,
+    map: Map,
+    map_version: u64,
+    map_of: Option<(String, usize)>,
+    budget: Value,
+    followers: Vec<mpsc::SyncSender<u64>>,
+    reading: bool,
+    asking: bool,
+    head_at: Option<Instant>,
+    budget_at: Option<Instant>,
+}
+
+fn due(at: Option<Instant>, beat: Duration) -> bool {
+    assert!(!beat.is_zero());
+    assert!(beat < Duration::from_secs(3600));
+    at.is_none_or(|at| at.elapsed() >= beat)
+}
+
+impl Yard {
+    pub fn new(repo: Arc<Repo>, asks: mpsc::SyncSender<Ask>, budget_of: Budget) -> Result<Self> {
+        let base = repo.base()?;
+        let origin = repo.git(&["remote", "get-url", "origin"]);
+        let place = origin.unwrap_or_else(|_| repo.root.to_string_lossy().into_owned());
+        let name = place.trim_end_matches('/').rsplit(['/', ':']).next();
+        let project = name
+            .unwrap_or("project")
+            .trim_end_matches(".git")
+            .to_owned();
+        assert!(!base.branch.is_empty());
+        assert!(repo.state_dir.is_absolute());
+        Ok(Self {
+            repo,
+            asks,
+            budget_of,
+            boot: now_ms()?,
+            version: 1,
+            project,
+            branch: base.branch,
+            runs: Runs::default(),
+            code: Code::default(),
+            code_version: 0,
+            map: Map::default(),
+            map_version: 0,
+            map_of: None,
+            budget: Value::Null,
+            followers: vec![],
+            reading: false,
+            asking: false,
+            head_at: None,
+            budget_at: None,
+        })
+    }
+
+    pub fn serve(mut self, inbox: &mpsc::Receiver<Ask>, stop: &AtomicBool) {
+        let mut beat = Instant::now();
+        self.poll();
+        while !stop.load(Ordering::Acquire) {
+            match inbox.recv_timeout(BEAT.saturating_sub(beat.elapsed())) {
+                Ok(ask) => self.hear(ask),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if beat.elapsed() >= BEAT {
+                beat = Instant::now();
+                self.poll();
+            }
+            assert!(self.version > 0);
+            assert!(self.followers.len() <= FOLLOWERS_MAX);
+        }
+    }
+
+    fn step(&mut self) {
+        let before = self.version;
+        self.version = self.version.saturating_add(1);
+        assert!(self.version > before);
+        let version = self.version;
+        self.followers.retain(|news| {
+            !matches!(
+                news.try_send(version),
+                Err(mpsc::TrySendError::Disconnected(_))
+            )
+        });
+        assert!(self.followers.len() <= FOLLOWERS_MAX);
+    }
+
+    fn hear(&mut self, ask: Ask) {
+        assert!(self.code_version <= self.version);
+        match ask {
+            Ask::Yard { boot, since, reply } => {
+                let since = if boot == self.boot { since } else { 0 };
+                let _ = reply.try_send(self.sheet(since));
+            }
+            Ask::Follow(news) => {
+                if self.followers.len() == FOLLOWERS_MAX {
+                    self.followers.remove(0);
+                }
+                let _ = news.try_send(self.version);
+                self.followers.push(news);
+            }
+            Ask::Code(found) => {
+                self.reading = false;
+                if let Some(code) = found {
+                    self.code = *code;
+                    self.code_version = self.version + 1;
+                    self.redraw();
+                }
+                self.step();
+            }
+            Ask::Budget(found) => {
+                self.asking = false;
+                if let Some(budget) = found.filter(|new| *new != self.budget) {
+                    self.budget = budget;
+                    self.step();
+                }
+            }
+        }
+        assert!(self.followers.len() <= FOLLOWERS_MAX);
+    }
+
+    fn redraw(&mut self) {
+        assert!(self.map_version <= self.version + 1);
+        let runs = || self.runs.kept.values().map(|(_, run)| run);
+        let ended = runs().filter(|run| run.finished_ms.is_some()).count();
+        let key = Some((self.code.head.clone(), ended));
+        if self.code.head.is_empty() || key == self.map_of {
+            return;
+        }
+        self.map = map::draw(&self.code, runs().filter(|run| run.finished_ms.is_some()));
+        self.map_version = self.version + 1;
+        self.map_of = key;
+        assert_eq!(self.map.of.len(), self.code.files.len());
+    }
+
+    fn sheet(&self, since: u64) -> Vec<u8> {
+        assert!(self.version > 0);
+        let runs = self.runs.kept.values();
+        let sheet = Sheet {
+            boot: self.boot,
+            version: self.version,
+            now_ms: now_ms().unwrap_or(self.boot),
+            project: &self.project,
+            branch: &self.branch,
+            reading: self.reading,
+            active: &self.runs.active,
+            budget: &self.budget,
+            runs: runs
+                .filter(|(at, _)| *at > since)
+                .map(|(_, run)| run)
+                .collect(),
+            code: (self.code_version > since).then_some(&self.code),
+            map: (self.map_version > since).then_some(&self.map),
+        };
+        assert!(sheet.runs.len() <= self.runs.kept.len());
+        serde_json::to_vec(&sheet).unwrap_or_default()
+    }
+
+    fn poll(&mut self) {
+        assert!(self.version > 0);
+        if self.runs.poll(&self.repo.state_dir, self.version + 1) {
+            self.redraw();
+            self.step();
+        }
+        if !self.reading && due(self.head_at, HEAD_BEAT) {
+            self.head_at = Some(Instant::now());
+            self.read_code();
+        }
+        let watched = !self.followers.is_empty() || self.budget_at.is_none();
+        if !self.asking && watched && due(self.budget_at, BUDGET_BEAT) {
+            self.budget_at = Some(Instant::now());
+            self.asking = true;
+            let (asks, budget_of) = (self.asks.clone(), self.budget_of);
+            thread::spawn(move || asks.send(Ask::Budget(budget_of().ok())));
+        }
+        assert!(self.code_version <= self.version);
+    }
+
+    fn read_code(&mut self) {
+        assert!(!self.reading);
+        let head = self.repo.git(&["rev-parse", "HEAD"]).unwrap_or_default();
+        if head.is_empty() || head == self.code.head {
+            return;
+        }
+        self.reading = true;
+        assert!(self.code.head != head);
+        let (asks, repo) = (self.asks.clone(), Arc::clone(&self.repo));
+        thread::spawn(move || {
+            let reader = thread::spawn(move || code::read(&repo, now_ms()?));
+            let found = reader.join().ok().and_then(Result::ok).map(Box::new);
+            asks.send(Ask::Code(found))
+        });
+    }
+}

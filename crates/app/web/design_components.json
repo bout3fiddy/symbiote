@@ -1,0 +1,230 @@
+{
+  "about": "The parts the app is built from. Each file in parts is also the component in Paper: tools/paper.ts sends it there.",
+  "paper_file": "00000000000000000000000000",
+  "components": [
+    {
+      "name": "Words",
+      "about": "Every word and number. The only place a size, weight and face are put together.",
+      "file": "parts/words.tsx",
+      "uses": [],
+      "paper": "Ca1",
+      "sent": "2356715196743666817"
+    },
+    {
+      "name": "Mark",
+      "about": "The Symbiote mark, with its name when there is room. The core breathes while Symbiote works.",
+      "file": "parts/mark.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca3",
+      "sent": "5601767356574473182"
+    },
+    {
+      "name": "Hull",
+      "about": "The project as a ship, one plate for each file, held by Symbiote. Areas are sections, and arms hold the files being worked on.",
+      "file": "parts/hull.tsx",
+      "uses": [],
+      "paper": "Ca2",
+      "sent": "6206371130566510837"
+    },
+    {
+      "name": "Panel",
+      "about": "One topic with its title and a line on how to read it.",
+      "file": "parts/panel.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca4",
+      "sent": "6430706236536223066"
+    },
+    {
+      "name": "Figure",
+      "about": "One number and what it counts.",
+      "file": "parts/figure.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca5",
+      "sent": "3120831428933436960"
+    },
+    {
+      "name": "State",
+      "about": "What is known about a file or a bug, as a mark and a word.",
+      "file": "parts/state.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca6",
+      "sent": "237249057460242006"
+    },
+    {
+      "name": "Key",
+      "about": "What the marks on the ship mean.",
+      "file": "parts/key.tsx",
+      "uses": [
+        "State"
+      ],
+      "paper": "CaI",
+      "sent": "4491030820388000824"
+    },
+    {
+      "name": "Row",
+      "about": "One thing in a list, pressed to open it.",
+      "file": "parts/row.tsx",
+      "uses": [
+        "Words",
+        "State"
+      ],
+      "paper": "CaJ",
+      "sent": "2911546201283473478"
+    },
+    {
+      "name": "Steps",
+      "about": "The seven steps of a run.",
+      "file": "parts/steps.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca7",
+      "sent": "17747482595002122848"
+    },
+    {
+      "name": "Job",
+      "about": "A run going now.",
+      "file": "parts/job.tsx",
+      "uses": [
+        "Words",
+        "Steps"
+      ],
+      "paper": "CaK",
+      "sent": "14077925925428641758"
+    },
+    {
+      "name": "Meter",
+      "about": "How much of a limit is used.",
+      "file": "parts/meter.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca8",
+      "sent": "966845962567242651"
+    },
+    {
+      "name": "Choice",
+      "about": "Shows one of a few lists.",
+      "file": "parts/choice.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca9",
+      "sent": "15789361545876815956"
+    },
+    {
+      "name": "Field",
+      "about": "Narrows a list as you type.",
+      "file": "parts/field.tsx",
+      "uses": [],
+      "paper": "CaL",
+      "sent": "781573387255196508"
+    },
+    {
+      "name": "Back",
+      "about": "Goes up to the list a page came from.",
+      "file": "parts/back.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaM",
+      "sent": "14959044133223503348"
+    },
+    {
+      "name": "Tabs",
+      "about": "The four views. Below on a phone, above on anything wider.",
+      "file": "parts/tabs.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaA",
+      "sent": "6483756893501580716"
+    },
+    {
+      "name": "Lines",
+      "about": "A number over time. Small, it sits at the end of a row.",
+      "file": "parts/lines.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaB",
+      "sent": "14545019889765098207"
+    },
+    {
+      "name": "Scatter",
+      "about": "Every file by two measures.",
+      "file": "parts/scatter.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaC",
+      "sent": "17354761730120094889"
+    },
+    {
+      "name": "Chart",
+      "about": "How files and areas fit together. Lines are links, brighter when Symbiote has traced them.",
+      "file": "parts/chart.tsx",
+      "uses": [],
+      "paper": "CaN",
+      "sent": "15855187992506180993"
+    },
+    {
+      "name": "Bars",
+      "about": "Amounts side by side.",
+      "file": "parts/bars.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaD",
+      "sent": "10373000646643295711"
+    },
+    {
+      "name": "Columns",
+      "about": "Amounts by the hour or the day.",
+      "file": "parts/columns.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaE",
+      "sent": "5358972112952300332"
+    },
+    {
+      "name": "Code",
+      "about": "Lines of code, with the ones that matter marked.",
+      "file": "parts/code.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaF",
+      "sent": "8523391141589463043"
+    },
+    {
+      "name": "Event",
+      "about": "One finished step in the story of a run.",
+      "file": "parts/event.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaG",
+      "sent": "13604467772935221090"
+    },
+    {
+      "name": "Empty",
+      "about": "Said when a list has nothing in it.",
+      "file": "parts/empty.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaH",
+      "sent": "2574192571956783206"
+    }
+  ]
+}

@@ -41,6 +41,8 @@ Symbiote stores repair history under Git's private symbiote directory, typically
 
 [Learning from repairs](docs/learning.md)
 
+`symbiote app` opens a [live dashboard](docs/app.md) of the project and of Symbiote's work on it.
+
 ## Live runs
 
 Symbiote uploads the full tracked committed snapshot to the configured sandbox provider (E2B by default, or Boat), and path excludes do not redact that snapshot. Boundless receives the target file, an optional test file, up to 2 related source files, relevant rule text, outcome counts, and evidence. Both services can incur charges. Use only trusted code approved for sharing.

@@ -1,0 +1,291 @@
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+const RUNS_MAX: usize = 16 * 1024;
+const RECORD_BYTES_MAX: u64 = 8 * 1024 * 1024;
+const STEPS_MAX: usize = 128;
+const SHORT_CHARS_MAX: usize = 320;
+const NOTE_CHARS_MAX: usize = 2400;
+const NEAR_MAX: usize = 64;
+const _: () = {
+    assert!(STEPS_MAX < RUNS_MAX);
+    assert!(SHORT_CHARS_MAX > 80);
+};
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Step {
+    pub action: String,
+    pub started_ms: u64,
+    pub ms: Option<u64>,
+    pub result: String,
+    pub reason: Option<String>,
+    pub model: Option<String>,
+    pub usd: f64,
+    pub tokens: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Run {
+    pub id: u64,
+    pub file: String,
+    pub home: String,
+    pub lens: String,
+    pub started_ms: u64,
+    pub finished_ms: Option<u64>,
+    pub outcome: Option<String>,
+    pub title: Option<String>,
+    pub severity: Option<String>,
+    pub story: Option<String>,
+    pub steps: Vec<Step>,
+    pub noted: bool,
+    #[serde(skip)]
+    pub note: Option<String>,
+    #[serde(skip)]
+    pub near: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct Runs {
+    seen: BTreeMap<u64, SystemTime>,
+    pub kept: BTreeMap<u64, (u64, Run)>,
+    pub active: Vec<u64>,
+}
+
+fn load(path: &Path) -> Result<Value> {
+    assert!(path.is_absolute());
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(RECORD_BYTES_MAX + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= RECORD_BYTES_MAX, "record too large");
+    assert!(!path.as_os_str().is_empty());
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+fn text(value: &Value) -> Option<String> {
+    let found = value.as_str().filter(|text| !text.is_empty())?;
+    let short: String = found.chars().take(SHORT_CHARS_MAX).collect();
+    assert!(!short.is_empty());
+    assert!(short.len() <= found.len());
+    Some(short)
+}
+
+fn spent(meter: &Value) -> f64 {
+    let own = |m: &Value| {
+        m["reported_usd"]
+            .as_f64()
+            .or_else(|| m["estimated_nano_usd"].as_f64().map(|nano| nano / 1e9))
+    };
+    let calls = meter["calls"].as_array();
+    let usd = calls
+        .filter(|calls| !calls.is_empty())
+        .map_or_else(
+            || own(meter),
+            |calls| Some(calls.iter().filter_map(own).sum::<f64>()),
+        )
+        .unwrap_or(0.0);
+    assert!(usd.is_finite());
+    assert!(usd >= 0.0);
+    usd
+}
+
+fn tokens(meter: &Value) -> u64 {
+    let own = |m: &Value| {
+        m["input_tokens"].as_u64().unwrap_or(0) + m["output_tokens"].as_u64().unwrap_or(0)
+    };
+    let calls: u64 = meter["calls"]
+        .as_array()
+        .map_or(0, |calls| calls.iter().map(own).sum());
+    let all = calls.max(own(meter));
+    assert!(all >= calls);
+    assert!(all >= own(meter));
+    all
+}
+
+fn step(stage: &Value) -> Step {
+    let meter = &stage["meter"];
+    let model = text(&meter["model"]).or_else(|| {
+        meter["calls"]
+            .as_array()
+            .and_then(|calls| calls.iter().find_map(|call| text(&call["model"])))
+    });
+    let step = Step {
+        action: text(&stage["action"]).unwrap_or_default(),
+        started_ms: stage["started_ms"].as_u64().unwrap_or(0),
+        ms: stage["duration_ms"].as_u64(),
+        result: text(&stage["result"]).unwrap_or_default(),
+        reason: text(&meter["reason"]),
+        model,
+        usd: spent(meter),
+        tokens: tokens(meter),
+    };
+    assert!(step.usd >= 0.0);
+    assert!(step.action.len() <= SHORT_CHARS_MAX * 4);
+    step
+}
+
+fn home(target: &str, changed: &Value, evidence: &str) -> String {
+    assert!(!target.is_empty());
+    let odd = |c: char| !c.is_alphanumeric() && !matches!(c, '_' | '.' | '/' | '-');
+    let cited: Vec<&str> = evidence
+        .split(odd)
+        .map(|word| word.trim_end_matches('.'))
+        .filter(|word| word.contains('/') && word.contains('.'))
+        .collect();
+    let changed = changed.as_array();
+    let fixed = cited
+        .iter()
+        .find(|word| changed.is_some_and(|list| list.iter().any(|each| each == **word)));
+    let found = fixed.copied().unwrap_or(if cited.contains(&target) {
+        target
+    } else {
+        cited.first().copied().unwrap_or(target)
+    });
+    assert!(!found.is_empty());
+    found.to_owned()
+}
+
+fn near(trace: &Value) -> Vec<String> {
+    let stages = trace["stages"].as_array();
+    let reads = |meter: &Value| meter["reads"].as_array().cloned().unwrap_or_default();
+    let mut out: Vec<String> = stages
+        .into_iter()
+        .flatten()
+        .flat_map(|stage| {
+            let calls = stage["meter"]["calls"].as_array();
+            let calls = calls.into_iter().flatten().flat_map(reads);
+            calls.chain(reads(&stage["meter"])).collect::<Vec<_>>()
+        })
+        .chain(trace["changed"].as_array().cloned().unwrap_or_default())
+        .filter_map(|read| {
+            let read = read.as_str()?;
+            let path = read.split('@').next().unwrap_or(read);
+            (!path.is_empty() && !path.starts_with('?')).then(|| path.to_owned())
+        })
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out.truncate(NEAR_MAX);
+    assert!(out.len() <= NEAR_MAX);
+    assert!(out.iter().all(|path| !path.is_empty()));
+    out
+}
+
+#[derive(Deserialize)]
+struct Head {
+    id: u64,
+    target: String,
+}
+
+fn summary(state_dir: &Path, trace: &Value) -> Result<Run> {
+    let head = Head::deserialize(&trace["run"])?;
+    ensure!(!head.target.is_empty(), "run without a file");
+    let title = text(&trace["title"]);
+    let proof = title
+        .as_ref()
+        .and_then(|_| load(&state_dir.join(format!("proof-{}.json", head.id))).ok())
+        .unwrap_or(Value::Null);
+    let claim = [
+        &proof["candidate"]["proof"]["claim"],
+        &proof["proof"]["claim"],
+    ]
+    .into_iter()
+    .find(|claim| claim.is_object())
+    .unwrap_or(&Value::Null);
+    let steps: Vec<Step> = trace["stages"]
+        .as_array()
+        .map(|stages| stages.iter().take(STEPS_MAX).map(step).collect())
+        .unwrap_or_default();
+    assert!(steps.len() <= STEPS_MAX);
+    assert!(head.id < u64::MAX);
+    let note: Option<String> = trace["covered"]
+        .as_str()
+        .filter(|note| !note.is_empty())
+        .map(|note| note.chars().take(NOTE_CHARS_MAX).collect());
+    let evidence = claim["evidence"].as_str().unwrap_or_default();
+    Ok(Run {
+        id: head.id,
+        home: home(&head.target, &trace["changed"], evidence),
+        file: head.target,
+        lens: text(&trace["lens"]).unwrap_or_default(),
+        started_ms: trace["started_ms"].as_u64().unwrap_or(0),
+        finished_ms: trace["finished_ms"].as_u64(),
+        outcome: text(&trace["outcome"]),
+        title,
+        severity: text(&claim["severity"]),
+        story: text(&claim["claim"]),
+        steps,
+        noted: note.is_some(),
+        note,
+        near: near(trace),
+    })
+}
+
+impl Runs {
+    fn changed(&mut self, state_dir: &Path) -> Vec<PathBuf> {
+        assert!(state_dir.is_absolute());
+        let Ok(entries) = fs::read_dir(state_dir.join("runs")) else {
+            return vec![];
+        };
+        let mut out = vec![];
+        for entry in entries.take(RUNS_MAX).flatten() {
+            let path = entry.path();
+            let id = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(|stem| stem.parse::<u64>().ok());
+            let when = entry.metadata().and_then(|facts| facts.modified());
+            let (Some(id), Ok(when)) = (id, when) else {
+                continue;
+            };
+            if self.seen.insert(id, when) != Some(when) {
+                out.push(path);
+            }
+        }
+        assert!(self.seen.len() <= RUNS_MAX * 2);
+        out
+    }
+
+    fn working(state_dir: &Path) -> Option<Vec<u64>> {
+        assert!(state_dir.is_absolute());
+        let state = load(&state_dir.join("state.json")).ok()?;
+        let mut ids: Vec<u64> = state["jobs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain([&state["active"]])
+            .filter_map(|job| job["id"].as_u64())
+            .take(STEPS_MAX)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert!(ids.len() <= STEPS_MAX);
+        Some(ids)
+    }
+
+    pub fn poll(&mut self, state_dir: &Path, version: u64) -> bool {
+        let mut moved = false;
+        for path in self.changed(state_dir) {
+            let read = load(&path).and_then(|trace| summary(state_dir, &trace));
+            if let Ok(run) = read {
+                self.kept.insert(run.id, (version, run));
+                moved = true;
+            }
+        }
+        if let Some(active) = Self::working(state_dir)
+            && active != self.active
+        {
+            self.active = active;
+            moved = true;
+        }
+        assert!(self.active.len() <= STEPS_MAX);
+        assert!(self.kept.len() <= self.seen.len());
+        moved
+    }
+}
