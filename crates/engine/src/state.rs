@@ -387,6 +387,16 @@ impl Repo {
         }
         let raw = crate::learning::bounded(&path, SIM_LEDGER_BYTES_MAX)?;
         let mut doc: serde_json::Value = serde_json::from_slice(&raw)?;
+        let roots = doc["support_roots"].as_array().cloned().unwrap_or_default();
+        let parent = format!("{sha}^");
+        let files = self.git(&["diff", "--no-renames", "--name-only", "-z", &parent, sha])?;
+        let is_covered = files.split_terminator('\0').any(|file| {
+            let mut roots = roots.iter().filter_map(serde_json::Value::as_str);
+            roots.any(|root| root.ends_with('/') && file.starts_with(root))
+        });
+        if !roots.is_empty() && !is_covered {
+            return Ok(());
+        }
         let Some(obj) = doc.as_object_mut() else {
             return Ok(());
         };

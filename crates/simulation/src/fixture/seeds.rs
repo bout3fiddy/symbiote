@@ -120,6 +120,7 @@ fn record_escape(repo: &Repo, vm: &mut Disposable, head: &str) -> Result<()> {
         repo.state_dir.join("simulation.json"),
         serde_json::to_vec(&ledger)?,
     )?;
+    record_covered(repo, &mut ledger)?;
     let mut_ran = symbiote_providers::seeds::slice_on(repo, vm, true)?;
     assert!(mut_ran, "contextual mutation slice did not run");
     let inbox = repo.inbox(16)?;
@@ -140,6 +141,26 @@ fn record_escape(repo: &Repo, vm: &mut Disposable, head: &str) -> Result<()> {
         "surviving contextual mutant escape not surfaced: inbox={inbox}"
     );
 
+    Ok(())
+}
+
+fn record_covered(repo: &Repo, ledger: &mut Value) -> Result<()> {
+    let path = repo.state_dir.join("simulation.json");
+    let kept = fixture_bytes(&path)?;
+    ledger["support_roots"] = json!(["sim/"]);
+    fs::write(&path, serde_json::to_vec(ledger)?)?;
+    let plain = repo.base()?.head;
+    repo.record_simulation_mutant(&plain)?;
+    fs::create_dir(repo.root.join("sim"))?;
+    fs::write(repo.root.join("sim/check.py"), "LIMIT = 9\n")?;
+    repo.git(&["add", "sim/check.py"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "sim check"])?;
+    let covered = repo.base()?.head;
+    repo.record_simulation_mutant(&covered)?;
+    let known = fixture_text(&path)?;
+    assert!(!known.contains(&plain), "blamed for a file it never runs");
+    assert!(known.contains(&covered), "forgot a fix it covers");
+    fs::write(path, kept)?;
     Ok(())
 }
 
