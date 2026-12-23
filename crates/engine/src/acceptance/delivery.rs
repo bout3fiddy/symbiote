@@ -8,16 +8,13 @@ struct Observation {
 }
 
 impl Observation {
-    fn early(current: String, gate: Gate, next: Next) -> Result<Self> {
-        ensure!(sha(&current), "invalid default branch head");
-        assert_eq!(gate == Gate::Running, next == Next::Wait);
-        assert_eq!(gate == Gate::Missing, next == Next::Rebase);
-        Ok(Self {
-            current,
+    fn waiting(job: &Delivery) -> Self {
+        Self {
+            current: job.base.clone(),
             branch: None,
-            gate,
-            next,
-        })
+            gate: Gate::Running,
+            next: Next::Wait,
+        }
     }
 }
 
@@ -60,18 +57,13 @@ impl Repo {
         }
         let job = self.delivery_job(&mut state, &run)?;
         let settled = matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_));
-        let recheck = !clean_suite && workers.is_some() && job.phase == Phase::Preparing;
-        if !clean_suite && !settled && !recheck {
+        if !clean_suite && !settled {
             return self.end_job(&mut state, &job, run, Outcome::Stale, Gate::Missing);
         }
         let mut remote = open()?;
-        let observed = if recheck {
-            Observation::early(remote.current(&job.policy)?, Gate::Missing, Next::Rebase)?
-        } else {
-            self.observe(&job, state.landing.is_some(), &mut remote)?
-        };
+        let observed = self.observe(&job, state.landing.is_some(), &mut remote)?;
         if matches!(observed.next, Next::Publish | Next::Merge | Next::Rebase) {
-            assert!(clean_suite || recheck);
+            assert!(clean_suite);
             assert!(state.suspended.is_none());
         }
         if observed.next == Next::Rebase
@@ -168,7 +160,7 @@ impl Repo {
             _ => Gate::Missing,
         };
         if own == Gate::Running {
-            return Observation::early(job.base.clone(), own, Next::Wait);
+            return Ok(Observation::waiting(job));
         }
         let current = remote.current(policy)?;
         ensure!(sha(&current), "invalid default branch head");

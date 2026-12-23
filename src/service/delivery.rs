@@ -146,9 +146,6 @@ pub(super) fn poll_delivery(
     last_delivery_check: &mut Option<(DeliveryCheck, Instant)>,
     shared_pace: Option<&budget::Pace>,
 ) -> Result<bool> {
-    if repo.unpark()?.is_some() {
-        *last_delivery_check = None;
-    }
     for index in 0..DELIVERY_STEPS_MAX {
         let state = repo.state()?;
         let landing = state.landing.as_ref().filter(|_| index == 0);

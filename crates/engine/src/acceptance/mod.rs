@@ -1,7 +1,7 @@
 mod delivery;
 mod evidence;
-mod parked;
 mod rebase;
+mod reopen;
 pub use evidence::Bundle;
 pub(crate) use evidence::{seal, validate};
 
@@ -318,13 +318,6 @@ impl Repo {
     }
     pub fn github_policy(&self) -> Result<Policy> {
         self.binding()
-    }
-    pub fn cached(&self, ready: &Preflight) -> Result<bool> {
-        Ok(self
-            .state()?
-            .baseline
-            .split_once(':')
-            .is_some_and(|(head, _)| head == ready.head))
     }
     pub fn github_ready<R: Remote>(&self, open: impl FnOnce() -> Result<R>) -> Result<Preflight> {
         let _lock = self.lock()?;

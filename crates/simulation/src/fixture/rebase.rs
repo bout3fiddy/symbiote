@@ -2,8 +2,8 @@ use super::*;
 
 mod gates;
 mod interrupted;
-mod parked;
 mod queued;
+mod reopened;
 mod unlocked;
 
 const SETTLE_STEPS_MAX: usize = 5;
@@ -28,7 +28,6 @@ pub(super) fn replay() -> Result<()> {
     failing_verifier_skips_sandbox(case)?;
     refused(case, false)?;
     refused(case, true)?;
-    parked::same_revision(case)?;
     queued::replay(case)?;
     unlocked::replay(case)
 }
@@ -49,7 +48,7 @@ fn moved_base(case: Sample) -> Result<()> {
         let original = repo.inspect(id, false)?;
         advance(&repo, case, mode)?;
         if mode == Change::RedMain {
-            parked::red_main(&repo, id, case)?;
+            reopened::red_main(&repo, id, case)?;
             continue;
         }
         let moved_head = repo.base()?.head;
@@ -62,7 +61,7 @@ fn moved_base(case: Sample) -> Result<()> {
         if matches!(mode, Change::AlreadyFixed | Change::Conflict) {
             assert!(first["outcome"] == "stale");
             assert!(host.merges == 0, "{mode:?} should close stale: {first}");
-            parked::check_reopened(&repo, id)?;
+            reopened::check_reopened(&repo, id)?;
             continue;
         }
         assert_eq!(rebaser.verify_calls, 1);
@@ -72,7 +71,7 @@ fn moved_base(case: Sample) -> Result<()> {
             assert_eq!(host.merges, 0);
             assert!(host.branch.is_none());
             assert_eq!(first["outcome"], "rejected");
-            parked::check_reopened(&repo, id)?;
+            reopened::check_reopened(&repo, id)?;
             continue;
         }
         assert_eq!(first["pending"]["base"], moved_head);
@@ -156,7 +155,7 @@ fn refused(case: Sample, moved: bool) -> Result<()> {
     assert_eq!(rebaser.dispatches, 0);
     assert_eq!(host.merges, 0);
     assert!(host.branch.is_none());
-    parked::check_reopened(&repo, id)?;
+    reopened::check_reopened(&repo, id)?;
     let state = repo.state()?;
     assert_eq!(
         state.proven[0].last_failure.as_deref(),
