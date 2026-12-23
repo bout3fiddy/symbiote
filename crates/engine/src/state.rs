@@ -321,7 +321,7 @@ impl Repo {
         state.idle()?;
         let inventory = self.discover(None)?;
         ensure!(
-            !inventory.is_harness && !inventory.guidance.proposals_only,
+            !inventory.guidance.proposals_only,
             "policy requires proposals only"
         );
         let ticket = self.land_ticket(id, &inventory)?;

@@ -96,6 +96,40 @@ fn check_duplicate(repo: &Repo, case: Sample, commit: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn own_code() -> Result<()> {
+    let dir = tempdir()?;
+    let case = sample(Runtime::Python);
+    let repo = init(dir.path(), case)?;
+    for manifest in ["", "crates/engine", "crates/providers"] {
+        let owner = dir.path().join(manifest);
+        fs::create_dir_all(&owner)?;
+        fs::write(owner.join("Cargo.toml"), "symbiote-engine = {}\n")?;
+    }
+    repo.git(&["add", "."])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "own code"])?;
+    let mut workers = script(case)?;
+    let mut round = |auto_land| {
+        let options = Options {
+            runtime: Some(Runtime::Python),
+            auto_land,
+            ..options()
+        };
+        let mut controller = Controller {
+            repo: &repo,
+            options,
+            emit: &mut |_| {},
+        };
+        controller.round(&mut workers)
+    };
+    assert!(round(true).is_err(), "allowed to land its own code");
+    let record = round(false)?.context("refused its own code")?;
+    assert_eq!(record.outcome, Outcome::Ready);
+    let landed = repo.land_run(record.ticket.id);
+    assert!(landed.is_err(), "landed its own code");
+    assert_eq!(repo.base()?, record.ticket.base);
+    Ok(())
+}
+
 pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
     let root = &repo.root;
     let base = repo.base()?;

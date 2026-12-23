@@ -174,7 +174,6 @@ fn source(file: &File) -> bool {
 
 pub struct Inventory {
     pub(crate) guidance: Guidance,
-    pub(crate) is_harness: bool,
     pub base: Base,
     pub choices: Vec<Choice>,
     pub bytes: usize,
@@ -243,7 +242,8 @@ impl Repo {
         } else {
             serde_json::Value::Null
         };
-        let guidance = self.guidance(config.guidance.as_ref())?;
+        let mut guidance = self.guidance(config.guidance.as_ref())?;
+        guidance.proposals_only |= is_harness;
         let count = |rt| {
             files
                 .iter()
@@ -253,7 +253,6 @@ impl Repo {
         let choices = choices(has, count, &package, selected.or(config.runtime))?;
         assert!(choices.iter().all(|c| c.sources <= files.len()));
         Ok(Inventory {
-            is_harness,
             base,
             choices,
             bytes,

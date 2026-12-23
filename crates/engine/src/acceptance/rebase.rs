@@ -95,7 +95,7 @@ impl Repo {
             serde_json::from_value(info["evidence"]["candidate"].clone())
                 .context("missing candidate")?;
         let full_inv = self.discover(Some(runtime))?;
-        if full_inv.is_harness || full_inv.guidance.proposals_only {
+        if full_inv.guidance.proposals_only {
             return Ok(None);
         }
         let Ok(mut plan) = self.plan_for_target(full_inv, runtime, &trace.run.target, None, None)

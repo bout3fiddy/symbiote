@@ -1,8 +1,8 @@
 # Learning from repairs
 
-Symbiote watches a local Git checkout or Git URL in the foreground, proposes repairs on a local branch without pushing, and never edits its own code. It targets one source file per round and can include up to 2 related eligible sources from past fixes that changed files together or explicit policy file groups. `max_files` defaults to 1 with a hard cap of 3 files total, and each edited file receives one exact replacement with no redesign.
+Symbiote watches a local Git checkout or Git URL in the foreground, proposes repairs on a local branch without pushing, and never lands changes to its own code. It targets one source file per round and can include up to 2 related eligible sources from past fixes that changed files together or explicit policy file groups. `max_files` defaults to 1 with a hard cap of 3 files total, and each edited file receives one exact replacement with no redesign.
 
-Symbiote blocks live rounds targeting its own Rust workspace, and feedback and project guidance cannot edit its source or verification commands.
+On its own Rust workspace Symbiote only proposes. No policy or flag makes it land or deliver there, and feedback and project guidance cannot change its verification commands.
 
 ## Preparing targets and policy
 

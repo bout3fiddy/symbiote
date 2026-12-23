@@ -140,10 +140,6 @@ impl Controller<'_> {
             );
         }
         ensure!(
-            !inventory.is_harness,
-            "self-repair of the harness is disabled"
-        );
-        ensure!(
             !(self.options.auto_land && inventory.guidance.proposals_only),
             "policy requires proposals only"
         );

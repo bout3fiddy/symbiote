@@ -202,10 +202,7 @@ impl Repo {
         let trace = self.trace(id)?.context("unknown run")?;
         assert_eq!(trace.run.id, id);
         let inventory = self.discover(trace.runtime)?;
-        ensure!(
-            !inventory.is_harness && inventory.base == trace.run.base,
-            "invalid target or stale base"
-        );
+        ensure!(inventory.base == trace.run.base, "stale base");
         self.gather(trace, &inventory).context(super::Unfit(id))
     }
 

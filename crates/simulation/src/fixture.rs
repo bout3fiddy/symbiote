@@ -176,6 +176,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         early::early_replay().context("early step fixture")?;
         leads::replay().context("leads fixture")?;
         coverage::replay().context("neglected file fixture")?;
+        first_run::own_code().context("own code fixture")?;
     }
     if runtime != Runtime::Custom {
         hardening::retain_regression_replay(runtime).context("retain regression fixture")?;

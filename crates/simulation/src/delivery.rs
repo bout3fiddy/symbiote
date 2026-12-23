@@ -219,7 +219,10 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
     fs::write(&policy, br#"{"proposals_only":true}"#)?;
     assert!(repo.accept(id, || Ok(&mut host)).is_err());
     assert!(host.publishes == 0, "proposal-only write");
+    let refused = repo.github_ready(|| Ok(&mut host)).is_err();
     fs::remove_file(policy)?;
+    repo.github_ready(|| Ok(&mut host))?;
+    assert!(refused, "proposal-only project ready to deliver");
     let reset = || -> Result<()> {
         repo.save(&state)?;
         fs::write(&trace, &raw)?;

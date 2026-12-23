@@ -413,7 +413,7 @@ impl Repo {
         self.state()?.idle()?;
         let local = self.discover(None)?;
         ensure!(
-            !local.is_harness && !local.guidance.proposals_only,
+            !local.guidance.proposals_only,
             "policy requires proposals only"
         );
         let policy = self.binding()?;

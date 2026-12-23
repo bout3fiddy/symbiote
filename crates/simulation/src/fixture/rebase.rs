@@ -21,6 +21,7 @@ enum Change {
     AlreadyFixed,
     Conflict,
     Moot,
+    Withheld,
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -46,6 +47,7 @@ fn moved_base(case: Sample) -> Result<()> {
         Change::AlreadyFixed,
         Change::Conflict,
         Change::Moot,
+        Change::Withheld,
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
@@ -63,7 +65,8 @@ fn moved_base(case: Sample) -> Result<()> {
         };
         let mut rebaser = RebaseProbe::new(case, mode.verdict())?;
         let first = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
-        if matches!(mode, Change::AlreadyFixed | Change::Conflict) {
+        let dropped = [Change::AlreadyFixed, Change::Conflict, Change::Withheld];
+        if dropped.contains(&mode) {
             assert!(first["outcome"] == "stale");
             assert!(host.merges == 0, "{mode:?} should close stale: {first}");
             reopened::check_reopened(&repo, id)?;
@@ -237,9 +240,13 @@ fn proposal(repo: &Repo, case: Sample, mode: Change) -> Result<symbiote_engine::
 
 fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
     match mode {
-        Change::Disjoint | Change::CatalogShift => {
+        Change::Disjoint | Change::CatalogShift | Change::Withheld => {
             fs::write(repo.root.join("other.ts"), "export const extra = 1\n")?;
             repo.git(&["add", "other.ts"])?;
+            if mode == Change::Withheld {
+                let policy = repo.state_dir.join("policy.json");
+                fs::write(policy, r#"{"proposals_only":true}"#)?;
+            }
         }
         Change::Overlap | Change::RejectedReview => {
             fs::write(
