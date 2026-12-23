@@ -141,10 +141,17 @@ impl Model for RecoveryModel {
             let usage = json!({"input_tokens":10,"output_tokens":5});
             if stage.contains("SKEPTICAL REFUTATION") {
                 self.judge_calls += 1;
-                if self.judge_calls == 1 || self.judge_calls == 2 {
+                let last = q["messages"]
+                    .as_array()
+                    .and_then(|all| all.last())
+                    .and_then(|message| message["content"].as_str())
+                    .unwrap_or("");
+                if self.judge_calls <= 3 {
+                    assert!(!last.contains("out of turns"), "gave up reading too early");
                     return Ok(metered_response(json!({"read":9999}), usage));
                 }
-                if self.judge_calls == 3 {
+                if self.judge_calls == 4 {
+                    assert!(last.contains("out of turns"), "endless failed reads");
                     let message =
                         "Based on view.tsx line 3, max + 1 exceeds the cap so this is supported.";
                     return Ok(json!({
@@ -152,9 +159,12 @@ impl Model for RecoveryModel {
                     "choices":[{"finish_reason":"stop","message":{"content":message}}]
                     }));
                 }
-                if self.judge_calls == 4 {
-                    if q["reasoning_effort"] == "minimal"
-                        && q["max_tokens"].as_u64().unwrap_or(99999) <= 16_384
+                if self.judge_calls == 5 {
+                    assert!(last.contains("Parser: expected value"), "no parse error");
+                    if matches!(
+                        q["reasoning_effort"].as_str(),
+                        Some("none" | "minimal" | "low")
+                    ) && q["max_tokens"].as_u64().unwrap_or(99999) <= 16_384
                     {
                         self.saw_low_recovery = true;
                     }

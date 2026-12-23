@@ -340,7 +340,7 @@ impl Workers for RebaseProbe {
     ) -> Result<Reply> {
         self.dispatches += 1;
         if matches!(step, Step::Verify(_)) {
-            self.verify_fast = Some(meter.fast_rebase);
+            self.verify_fast = Some(meter.fast);
             self.verify_calls += 1;
         }
         self.inner.execute(step, plan, snapshot, meter)

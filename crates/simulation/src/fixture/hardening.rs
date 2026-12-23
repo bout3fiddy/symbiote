@@ -178,15 +178,7 @@ impl Model for HardenModel {
                     ]
                 }),
                 4 => {
-                    let diag = payload["correction"]["check_diagnostic"]
-                        .as_str()
-                        .unwrap_or("");
-                    assert!(q["model"] == "glm-5.3");
-                    assert!(
-                        diag.contains("reverted"),
-                        "missing mutant-kill rejection diagnostic: {}",
-                        payload["correction"]
-                    );
+                    repairs::corrected(&q, "expect(1).toBe(1)", "reverted")?;
                     json!({
                         "before": "Math.max",
                         "after": "Math.min",

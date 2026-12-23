@@ -111,7 +111,7 @@ impl<'a> Rules<'a> {
         if word == "ureq" && !(self.model || self.sandbox || self.github || self.advisory) {
             return Some("HTTP belongs in an adapter");
         }
-        if matches!(word, "Team" | "TriagedTeam") && self.path.starts_with("src/") {
+        if word == "Team" && self.path.starts_with("src/") {
             return Some("construct workers through the factory");
         }
         if word == "factory" && self.path.starts_with("crates/providers/") {

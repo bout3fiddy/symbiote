@@ -29,22 +29,41 @@ pub fn check(
     step: &Step,
     plan: &Plan,
     snapshot: &Snapshot,
-    meter: &mut symbiote_engine::Meter,
+    meter: &mut Meter,
 ) -> Result<Reply> {
-    let hardening = match step {
+    let scope = if matches!(step, Step::Verify(_)) && meter.fast {
+        Scope::Fast
+    } else {
+        Scope::Full
+    };
+    examine(sandbox, step, (plan, snapshot), scope, meter)
+}
+
+pub(super) fn examine(
+    sandbox: &mut impl Sandbox,
+    step: &Step,
+    (plan, snapshot): (&Plan, &Snapshot),
+    scope: Scope,
+    meter: &mut Meter,
+) -> Result<Reply> {
+    let mut hardening = match step {
         Step::Verify(candidate) => snapshot
             .patched(plan, &candidate.edit)
-            .context("invalid edit")?
-            .into_iter()
-            .filter(|patch| plan.hardening.contains_key(&patch.path))
-            .collect::<Vec<_>>(),
+            .context("invalid edit")?,
         _ => Vec::new(),
     };
+    let mutants = if scope == Scope::Trial {
+        quick::mutants(plan, snapshot, &hardening)
+    } else {
+        Vec::new()
+    };
+    hardening.retain(|patch| plan.hardening.contains_key(&patch.path));
     assert!(hardening.is_empty() || matches!(step, Step::Verify(_)));
     assert!(hardening.len() <= plan.hardening.len());
     let options = Checks {
         hardening: !hardening.is_empty(),
-        fast_rebase: matches!(step, Step::Verify(_)) && meter.fast_rebase,
+        scope,
+        mutants,
     };
     let mut verdict = run(sandbox, step, plan, snapshot, options)?;
     meter.checks = std::mem::take(&mut verdict.timings);
@@ -60,7 +79,7 @@ pub fn check(
                 candidate,
                 hardening,
             };
-            context.finish(sandbox, verdict, guards, meter)
+            context.finish(sandbox, verdict, guards, scope, meter)
         }
         _ => bail!("unsupported sandbox action"),
     }
@@ -100,22 +119,33 @@ fn run(
     outcome
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Full,
+    Fast,
+    Trial,
+}
+
 struct Checks {
     hardening: bool,
-    fast_rebase: bool,
+    scope: Scope,
+    mutants: Vec<serde_json::Value>,
 }
 
 impl Checks {
     fn recipe(
-        self,
+        &self,
         plan: &Plan,
         snapshot: &Snapshot,
         paths: &[String],
         existing: bool,
     ) -> symbiote_engine::Recipe {
         let mut recipe = plan.recipe.clone();
-        if self.fast_rebase {
-            recipe.checks.truncate(1);
+        let trial = self.scope == Scope::Trial;
+        if self.scope != Scope::Full {
+            recipe
+                .checks
+                .truncate(usize::from(!trial || recipe.checks.len() > 1));
             let neighbors = if existing {
                 Vec::new()
             } else {
@@ -138,11 +168,13 @@ impl Checks {
         {
             recipe.checks.push(command.clone());
         }
-        if !self.fast_rebase {
+        if self.scope == Scope::Full {
             assert!(recipe.checks.starts_with(&plan.recipe.checks));
             assert!(recipe.checks.len() <= plan.recipe.checks.len() + 1);
         }
-        if let Some(first) = plan.recipe.checks.first() {
+        if let Some(first) = plan.recipe.checks.first()
+            && !trial
+        {
             assert_eq!(recipe.checks.first(), Some(first));
         }
         if self.hardening
@@ -165,7 +197,8 @@ fn configuration(
 ) -> Result<serde_json::Value> {
     assert_eq!(probe.is_none(), matches!(step, Step::Baseline));
     assert!(!options.hardening || matches!(step, Step::Verify(_)));
-    assert!(!options.fast_rebase || matches!(step, Step::Verify(_)));
+    assert!(options.mutants.is_empty() || options.scope == Scope::Trial);
+    assert!(options.scope == Scope::Full || matches!(step, Step::Verify(_)));
     let claim = match step {
         Step::Prove(claim) => Some(claim),
         Step::Verify(c) => Some(&c.proof.claim),
@@ -189,6 +222,7 @@ fn configuration(
         "existing": existing,
         "guards": plan.guards.iter().map(|(_, c)| &c.probe).collect::<Vec<_>>(),
         "guards_only": guards_only,
+        "mutants": options.mutants,
         "named_failure_checks": verify_recipe.named_failure_checks(),
         "recipe": verify_recipe,
         "suite": !matches!(step, Step::Prove(_)) && !guards_only,
@@ -322,6 +356,7 @@ impl Verification<'_> {
         sandbox: &mut impl Sandbox,
         mut verdict: ResultSet,
         guards: Guards<'_>,
+        scope: Scope,
         meter: &mut Meter,
     ) -> Result<Reply> {
         let Self {
@@ -339,8 +374,11 @@ impl Verification<'_> {
         let probes = verdict.observations(&candidate.proof.claim, plan)?;
         let passed = probes.iter().all(|p| *p == Observation::Pass);
         let mut checks = verdict.checks && guards.passed();
+        if checks && passed {
+            meter.mutant_warning = quick::unexercised(&verdict);
+        }
         let mut failures = Differential::from_verdict(verdict, checks);
-        if !checks && failures.suite_only && guards.passed() && passed && !meter.fast_rebase {
+        if !checks && failures.suite_only && guards.passed() && passed && scope == Scope::Full {
             checks = failures.confirm(sandbox, plan, snapshot, candidate, meter)?;
             if checks {
                 meter.differential_pass = true;

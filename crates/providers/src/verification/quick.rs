@@ -1,116 +1,59 @@
-use super::{
-    MUTANTS_MAX, NEIGHBORS_MAX, ResultSet, Sandbox, apply_patches, existing_test, hashes,
-    restore_files, run_once,
-};
-use crate::Probe;
-use anyhow::{Context, Result, ensure};
-use serde_json::json;
-use sha2::{Digest, Sha256};
-use symbiote_core::REPLAYS;
+use super::verify::{Scope, examine};
+use super::{MUTANTS_MAX, NEIGHBORS_MAX, ResultSet, Sandbox};
+use anyhow::Result;
+use serde_json::{Value, json};
+use symbiote_core::{Candidate, Edit, Proof, Step};
 use symbiote_engine::Patch;
-use symbiote_engine::{Plan, SOURCE_BYTES_MAX, Snapshot, bounded};
+use symbiote_engine::{Meter, Plan, SOURCE_BYTES_MAX, Snapshot, bounded};
 
-pub fn quick_check(
+pub fn trial(
     sandbox: &mut impl Sandbox,
     plan: &Plan,
     snapshot: &Snapshot,
-    proof: &symbiote_core::Proof,
-    edit: &symbiote_core::Edit,
-    meter: &mut symbiote_engine::Meter,
-) -> Result<Option<serde_json::Value>> {
-    let changes = snapshot.patched(plan, edit).context("invalid edit")?;
-
-    let existing = existing_test(plan, snapshot, Some(&proof.claim))?;
-    if let Some(test) = &existing {
-        ensure!(
-            !changes.iter().any(|change| change.path == test.path),
-            "changed original test"
-        );
-    }
-    let quick_mutants = mutants(plan, snapshot, &changes);
-    let (paths, originals) = apply_patches(snapshot, changes)?;
-    assert_eq!(paths.len(), originals.len());
-    let mut expected = match hashes(snapshot, &paths) {
-        Ok(expected) => expected,
-        Err(error) => {
-            restore_files(snapshot, originals)?;
-            return Err(error);
-        }
-    };
-    if let Some(test) = &existing {
-        expected.insert(
-            test.path.to_owned(),
-            format!("{:x}", Sha256::digest(&proof.claim.probe)),
-        );
-    }
-
-    let neighbor_paths = if existing.is_none() {
-        neighbors(plan, snapshot, &paths)
-    } else {
-        Vec::new()
-    };
-    assert!(existing.is_none() || neighbor_paths.is_empty());
-    assert!(quick_mutants.len() <= MUTANTS_MAX);
-    let config = json!({
-        "expected": expected,
-        "existing":existing,
-        "guards": [],
-        "guards_only": false,
-        "quick_check": true,
-        "mutants": quick_mutants,
-        "recipe": quick_recipe(plan,&neighbor_paths),
-        "suite": false,
-        "replays": REPLAYS,
-        "probe": &proof.claim.probe,
-        "probe_path": snapshot.probe_path,
-        "target": plan.target,
+    (proof, edit): (&Proof, &Edit),
+    meter: &mut Meter,
+) -> Result<Option<Value>> {
+    let step = Step::Verify(Candidate {
+        proof: proof.clone(),
+        edit: edit.clone(),
     });
-    let outcome = run_once(sandbox, snapshot, &config);
-    restore_files(snapshot, originals)?;
-    diagnose(outcome?, proof, plan, edit, meter)
-}
-
-fn diagnose(
-    mut verdict: ResultSet,
-    proof: &symbiote_core::Proof,
-    plan: &Plan,
-    edit: &symbiote_core::Edit,
-    meter: &mut symbiote_engine::Meter,
-) -> Result<Option<serde_json::Value>> {
-    let probe_output = verdict
-        .probes
-        .first()
-        .map(Probe::diagnostic)
-        .filter(|s| !s.is_empty());
-
-    ensure!(verdict.guards.is_empty(), "unexpected quick-check guard");
-    let probes = verdict.observations(&proof.claim, plan)?;
-    let passed = verdict.checks
-        && probes
-            .iter()
-            .all(|p| *p == symbiote_core::Observation::Pass);
-    if passed {
-        if verdict.mutant_total > 0 && verdict.mutant_kills == 0 {
-            meter.mutant_warning = Some(format!(
-                "0 of {} added-line mutations were detected by the probe; verify the patch logic \
-                    is exercised and not overfitted",
-                verdict.mutant_total
-            ));
-        }
-        assert!(!probes.contains(&symbiote_core::Observation::Other));
-        return Ok(None);
+    let mut verified = Meter {
+        fast: true,
+        ..Default::default()
+    };
+    let place = (plan, snapshot);
+    let reply = examine(sandbox, &step, place, Scope::Trial, &mut verified)?;
+    if reply.repair_failed() {
+        let evidence = verified.correction.take();
+        let evidence = evidence.unwrap_or_else(|| json!({"probe": "the probe still fails"}));
+        assert!(evidence.is_object());
+        return Ok(Some(evidence));
     }
-    Ok(Some(json!({
-        "prior": {"replace_patch": edit},
-        "quick_check": true,
-        "checks": verdict.timings,
-        "probe_output": probe_output,
-        "check_diagnostic": verdict.check_diagnostic,
-        "failed_tests": verdict.failed_tests,
-    })))
+    assert!(verified.correction.is_none());
+    meter.mutant_warning = verified.mutant_warning.take();
+    if verified.checks.iter().any(|check| check.phase == "check") {
+        meter.verified = Some(Box::new((reply, verified)));
+    }
+    Ok(None)
 }
 
-fn mutants(plan: &Plan, snapshot: &Snapshot, changes: &[Patch]) -> Vec<serde_json::Value> {
+pub(super) fn unexercised(verdict: &ResultSet) -> Option<String> {
+    assert!(verdict.checks);
+    assert!(verdict.mutant_kills <= verdict.mutant_total);
+    (verdict.mutant_total > 0 && verdict.mutant_kills == 0).then(|| {
+        format!(
+            "0 of {} added-line mutations were detected by the probe; verify the patch logic is \
+                exercised and not overfitted",
+            verdict.mutant_total
+        )
+    })
+}
+
+pub(super) fn mutants(
+    plan: &Plan,
+    snapshot: &Snapshot,
+    changes: &[Patch],
+) -> Vec<serde_json::Value> {
     let mut quick_mutants: Vec<serde_json::Value> = Vec::new();
     for patch in changes {
         if quick_mutants.len() >= MUTANTS_MAX || !plan.editable.contains_key(&patch.path) {
@@ -136,22 +79,6 @@ fn mutants(plan: &Plan, snapshot: &Snapshot, changes: &[Patch]) -> Vec<serde_jso
             .is_some_and(|p| plan.editable.contains_key(p))
     }));
     quick_mutants
-}
-
-fn quick_recipe(plan: &Plan, neighbors: &[String]) -> symbiote_engine::Recipe {
-    let mut recipe = plan.recipe.clone();
-    recipe.checks.truncate(usize::from(recipe.checks.len() > 1));
-    for path in neighbors {
-        if let Some(command) = recipe.test_command(path, None)
-            && !recipe.checks.contains(&command)
-        {
-            recipe.checks.push(command);
-        }
-    }
-    assert!(recipe.checks.len() <= 1 + NEIGHBORS_MAX);
-    assert_eq!(recipe.probe_command, plan.recipe.probe_command);
-    assert!(recipe.checks.iter().all(|args| !args.is_empty()));
-    recipe
 }
 
 pub(super) fn neighbors(plan: &Plan, snapshot: &Snapshot, paths: &[String]) -> Vec<String> {

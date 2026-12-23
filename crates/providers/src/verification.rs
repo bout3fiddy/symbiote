@@ -5,13 +5,13 @@ mod verify;
 use crate::Probe;
 use crate::sandbox::{OUTPUT_BYTES_MAX, Sandbox};
 use anyhow::{Context, Result, ensure};
-pub use quick::quick_check;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs;
 use symbiote_core::REPLAYS;
 use symbiote_engine::{Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded};
 
+pub use quick::trial;
 pub use verify::check;
 
 const RESULT: &str = "SYMBIOTE_RESULT=";

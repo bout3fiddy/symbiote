@@ -39,7 +39,9 @@ pub struct Meter {
     #[serde(skip)]
     pub mutant_warning: Option<String>,
     #[serde(skip)]
-    pub fast_rebase: bool,
+    pub fast: bool,
+    #[serde(skip)]
+    pub verified: Option<Box<(Reply, Meter)>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub differential_pass: bool,
     pub model: Option<String>,

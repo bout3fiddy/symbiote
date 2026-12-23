@@ -254,6 +254,11 @@ pub(super) fn flake_and_lru_replay() -> Result<()> {
         metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
         ..sample(Runtime::Bun)
     };
+    flaky_round(case, false)?;
+    flaky_round(case, true)
+}
+
+fn flaky_round(case: Sample, delivered: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let test = r#"import { test, expect } from "bun:test"
@@ -270,23 +275,33 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
             suite_calls: 0,
         },
     };
+    let github = delivered.then(|| crate::delivery::preflight(&repo));
     let mut ctl = Controller {
         repo: &repo,
         options: Options {
-            github: Some(crate::delivery::preflight(&repo)?),
+            github: github.transpose()?,
             ..options()
         },
         emit: &mut |_| {},
     };
     let run = ctl.round(&mut team)?.context("missing flake run")?;
     assert!(run.outcome == Outcome::Ready);
-    assert!(
-        team.sandbox.suite_calls == 3,
-        "flake recheck did not rescue transient failure: {:?} calls={}",
-        run.outcome,
-        team.sandbox.suite_calls
-    );
-    differential_proposal(&repo, run.ticket.id)
+    let calls = team.sandbox.suite_calls;
+    if !delivered {
+        assert_eq!(calls, 4, "flake recheck did not rescue transient failure");
+        return differential_proposal(&repo, run.ticket.id);
+    }
+    assert_eq!(calls, 1, "a passed trial was verified again");
+    let state = repo.state()?;
+    assert!(state.baseline_cache.is_empty(), "a trial is no baseline");
+    assert_eq!(state.delivery.map(|job| job.id), Some(run.ticket.id));
+    let trace = repo.inspect(run.ticket.id, false)?;
+    let stages = trace["stages"].as_array().context("missing stages")?;
+    let verify = stages.iter().find(|stage| stage["action"] == "verify");
+    let verify = verify.context("missing verification")?;
+    assert_eq!(verify["result"], "passed");
+    assert_eq!(verify["meter"]["replays"], json!(["pass", "pass", "pass"]));
+    Ok(())
 }
 
 fn baseline_cache() {
@@ -360,7 +375,7 @@ impl Sandbox for FlakySandbox {
         let is_suite = runner.contains(r#"\"suite\":true"#);
         if is_suite {
             self.suite_calls += 1;
-            if self.suite_calls == 1 {
+            if self.suite_calls == 2 {
                 let passed = json!({
                     "code": 0,
                     "output": "bun test v1.3.5\n(pass) limit\n 1 pass\n 0 fail\n 3 expect() calls\n"

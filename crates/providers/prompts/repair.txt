@@ -10,7 +10,7 @@ WORKFLOW:
 3. Produce minimal exact replacements preserving existing formatting and house rules in repo_docs or any repo docs present in the catalog.
 4. Inspect your proposed edit to strip any debug residue or unrelated changes.
 5. When hardening_slots is non-empty, you may optionally include strictly additive checks in those slots alongside the production fix (keep hardening minimal and scoped strictly to this bug: at most 2 files and <= 80 added lines per file); never remove features, never delete or weaken existing tests/assertions, and ensure any added check fails if the production fix is reverted.
-6. When correction is present, fix the reported patch_error, check_diagnostic, failed_tests, probe_output, failed_guard, triage_veto, or review_rejection from the prior attempt.
+6. When correction is present, fix the reported patch_error, check_diagnostic, failed_tests, probe_output, failed_guard, or review_rejection from the prior attempt.
 
 OUTPUT:
 Return raw double-quoted JSON only with no Markdown, with optional "invariant":"one-sentence root-cause invariant and preserved contract" plus either a primary edit {"invariant":"...","before":"exact unique substring","after":"replacement text"} or catalog file edits {"invariant":"...","files":[{"catalog_slot":index,"before":"...","after":"..."}]} (or both) touching 1 to max_files eligible catalog_slot entries from editable_slots.

@@ -673,8 +673,7 @@ def main():
             raise RuntimeError("git add")
         ready = prepare(Path(work))
         guards_only = bool(config.get("guards_only"))
-        quick = bool(config.get("quick_check"))
-        run_suite = bool(config["suite"]) and not guards_only and not quick
+        run_suite = bool(config["suite"]) and not guards_only
         probes = []
         probe_passed = True
         if config["probe"] is not None:
@@ -684,17 +683,12 @@ def main():
                 else [{"code": 2, "output": ""}] * config["replays"]
             )
             probe_passed = all(p["code"] == 0 for p in probes)
-        if quick:
-            checks = ready and probe_passed and group("check", RECIPE["checks"], PROBE_SECS)
-        elif run_suite and config["probe"] is not None and not probe_passed:
+        if run_suite and config["probe"] is not None and not probe_passed:
             checks = False
         else:
             checks = ready and (not run_suite or group("check", RECIPE["checks"], CHECK_SECS))
         unchanged()
-        mutant_total = 0
-        mutant_kills = 0
-        if quick and checks and probe_passed and config.get("probe") is not None:
-            mutant_total, mutant_kills = run_mutations()
+        mutant_total, mutant_kills = run_mutations() if checks else (0, 0)
         guards = []
         if ready and (guards_only or (run_suite and (checks or SUITE_ONLY_FAIL[0]))):
             for index, text in enumerate(config["guards"]):

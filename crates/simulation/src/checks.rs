@@ -3,7 +3,6 @@ use anyhow::{Context, Result};
 pub(super) fn replay() -> Result<()> {
     advisory_sweep()?;
     mutant_sweep()?;
-    triage_sweep()?;
     credential_store_sweep()?;
     assert!(symbiote_core::model_family("glm-5.3") == "glm");
     assert!(symbiote_core::model_family("glm-5.3-flash") == "glm");
@@ -179,75 +178,5 @@ fn credential_store_sweep() -> Result<()> {
     store_forget(&file)?;
     assert!(store_load(&file)?.is_none(), "store_forget left file");
     store_forget(&file)?;
-    Ok(())
-}
-
-fn triage_sweep() -> Result<()> {
-    use symbiote_core::triage::{
-        PatchScores, ProbeScores, RepairTier, route_repair, select_context_and_effort, veto_patch,
-        veto_probe,
-    };
-    assert!(
-        veto_probe(ProbeScores {
-            mocks_target: 7500,
-            no_production_call: 0,
-            internal_only: 0
-        }) == Some("mocks_target")
-    );
-    assert!(
-        veto_probe(ProbeScores {
-            mocks_target: 7499,
-            no_production_call: 8000,
-            internal_only: 0
-        }) == Some("no_production_call")
-    );
-    assert!(
-        veto_probe(ProbeScores {
-            mocks_target: 0,
-            no_production_call: 0,
-            internal_only: 9000
-        }) == Some("internal_only")
-    );
-    assert!(
-        veto_probe(ProbeScores::default()).is_none(),
-        "veto_probe threshold mismatch"
-    );
-    assert!(
-        veto_patch(PatchScores {
-            ux_or_cli_drift: 7500,
-            overfits_literal: 0,
-            weakens_contract: 0
-        }) == Some("ux_or_cli_drift")
-    );
-    assert!(
-        veto_patch(PatchScores {
-            ux_or_cli_drift: 0,
-            overfits_literal: 8000,
-            weakens_contract: 0
-        }) == Some("overfits_literal")
-    );
-    assert!(
-        veto_patch(PatchScores {
-            ux_or_cli_drift: 0,
-            overfits_literal: 0,
-            weakens_contract: 7500
-        }) == Some("weakens_contract")
-    );
-    assert!(
-        veto_patch(PatchScores::default()).is_none(),
-        "veto_patch threshold mismatch"
-    );
-    assert!(route_repair(6499, 6499) == RepairTier::Standard);
-    assert!(route_repair(6500, 0) == RepairTier::Heavy);
-    assert!(
-        route_repair(0, 6500) == RepairTier::Heavy,
-        "route_repair threshold mismatch"
-    );
-    let (ranked, high) = select_context_and_effort(&[(0, 2000), (1, 9000), (2, 5000)], 2, 4999);
-    assert!(ranked == vec![1, 2]);
-    assert!(!high, "select_context_and_effort low mismatch");
-    let (ranked2, high2) = select_context_and_effort(&[(0, 2000), (1, 9000)], 2, 5000);
-    assert!(ranked2 == vec![1, 0]);
-    assert!(high2, "select_context_and_effort high mismatch");
     Ok(())
 }

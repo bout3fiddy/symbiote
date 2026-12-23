@@ -245,7 +245,7 @@ impl Rebase {
             action,
             Action::Prove | Action::Verify | Action::Review
         ));
-        assert!(!meter.fast_rebase || action == Action::Verify);
+        assert!(!meter.fast || action == Action::Verify);
         assert!(meter.baseline_before.is_none());
         assert_eq!(ticket.target, self.plan.target);
         let started_ms = crate::now_ms()?;
@@ -299,7 +299,7 @@ impl Rebase {
     ) -> Result<Option<RebaseOutcome>> {
         assert!(matches!(step, Step::Verify(_)));
         let meter = Meter {
-            fast_rebase: true,
+            fast: true,
             ..Default::default()
         };
         let observed = self.attempt(repo, ticket, workers, step, meter)?;

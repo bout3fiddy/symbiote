@@ -15,6 +15,7 @@ struct Round {
     plan: Plan,
     snapshot: Snapshot,
     attempts: Attempts,
+    early: Option<(Result<Reply>, Meter)>,
 }
 
 impl Controller<'_> {
@@ -76,6 +77,7 @@ impl Controller<'_> {
             plan,
             snapshot,
             attempts: Attempts::default(),
+            early: None,
         };
         let step = round.start(self, selection)?;
         let outcome = round.run(self, workers, step)?;
@@ -240,17 +242,27 @@ impl Round {
                     &candidate,
                 );
             }
-            let mut meter = self.attempts.meter(&step, &self.state, &self.plan);
-            if parallel {
-                self.suspend(controller.repo)?;
-            }
-            assert_eq!(self.lock.is_none(), parallel);
-            assert_eq!(self.state.active.is_none(), parallel);
-            let result = workers.execute(&step, &self.plan, &self.snapshot, &mut meter);
-            if parallel {
-                self.resume(controller.repo, action)?;
-            }
+            let (result, mut meter) = if let Some(done) = self.early.take() {
+                done
+            } else {
+                let mut meter = self.attempts.meter(&step, &self.state, &self.plan);
+                meter.fast = parallel;
+                if parallel {
+                    self.suspend(controller.repo)?;
+                }
+                assert_eq!(self.lock.is_none(), parallel);
+                assert_eq!(self.state.active.is_none(), parallel);
+                let result = workers.execute(&step, &self.plan, &self.snapshot, &mut meter);
+                if parallel {
+                    self.resume(controller.repo, action)?;
+                }
+                (result, meter)
+            };
+            let verified = meter.verified.take().filter(|_| parallel);
             step = self.record(controller.repo, step, result, meter)?;
+            if matches!(step, Step::Verify(_)) {
+                self.early = verified.map(|done| (Ok(done.0), done.1));
+            }
         }
         anyhow::bail!("round exceeded stage limit")
     }
@@ -320,7 +332,7 @@ impl Round {
         self.attempts
             .observe(&step, &mut result, &mut meter, &self.plan);
         let revise = self.attempts.retry(&step, &result, &meter);
-        let differential = meter.differential_pass;
+        let partial = meter.differential_pass || meter.fast;
         repo.measured(&self.ticket, meter, result.as_ref().map(Some))?;
         if let Some(paths) = paths {
             assert!(matches!(step, Step::Repair(_)));
@@ -339,7 +351,7 @@ impl Round {
         let Ok(reply) = result else {
             return Ok(Step::Stop(Outcome::Interrupted));
         };
-        self.cache_baseline(repo, &reply, differential)?;
+        self.cache_baseline(repo, &reply, partial)?;
         let mut next = step
             .advance(reply)
             .map_err(|_| anyhow::anyhow!("reply belongs to another stage"))?;
@@ -386,16 +398,16 @@ impl Round {
         Ok(())
     }
 
-    fn cache_baseline(&mut self, repo: &Repo, reply: &Reply, differential: bool) -> Result<()> {
+    fn cache_baseline(&mut self, repo: &Repo, reply: &Reply, partial: bool) -> Result<()> {
         let record = match reply {
             Reply::Verify { checks: true, .. } => {
-                !differential && self.state.baseline != self.plan.key()
+                !partial && self.state.baseline != self.plan.key()
             }
             Reply::Baseline(true) => self.plan.guards.is_empty(),
             _ => false,
         };
         if record {
-            assert!(!matches!(reply, Reply::Verify { .. }) || !differential);
+            assert!(!matches!(reply, Reply::Verify { .. }) || !partial);
             self.state.record_baseline(self.plan.key(), vec![], false);
             assert_eq!(self.state.baseline, self.plan.key());
             assert!(self.state.baseline_entry(&self.plan.key()).is_some());

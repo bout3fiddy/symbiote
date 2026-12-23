@@ -34,7 +34,12 @@ pub(super) const PROFILE: Profile = Profile {
 
 fn test_command(recipe: &Recipe, path: &str, title: Option<&str>) -> Vec<String> {
     assert_eq!(recipe.runtime, Runtime::Python);
-    let mut args = argv("python3 -m pytest -q");
+    let tested = recipe.checks.iter().flatten().any(|arg| arg == "pytest");
+    let mut args = argv(if tested {
+        "python3 -m pytest -q"
+    } else {
+        "python3 -m compileall -q"
+    });
     args.push(format!("./{path}"));
     if let Some(title) = title {
         args.extend(["-k".into(), title.into()]);

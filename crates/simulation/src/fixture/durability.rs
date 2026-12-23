@@ -201,8 +201,9 @@ impl Model for SchemaFixModel {
             let reply = if self.calls == 1 {
                 json!({"title": "bad probe", "probe": "console.log(1)", "extra": true})
             } else {
-                let stage_txt = request["messages"][2]["content"].as_str().unwrap_or("");
-                if stage_txt.contains("schema_error") {
+                let messages = request["messages"].as_array().context("missing messages")?;
+                let evidence = messages.last().and_then(|m| m["content"].as_str());
+                if evidence.is_some_and(|said| said.contains("invalid claim: unknown field")) {
                     self.saw_schema_error = true;
                 }
                 json!({

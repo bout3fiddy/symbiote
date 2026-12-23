@@ -193,34 +193,34 @@ impl EpisodicModel {
                 json!({"finding":{"title":"f1 returns max","probe":probe(1)}})
             }
             1 | 2 => json!({"approve":true,"reason":"supported"}),
-            3 | 4 => {
+            3..=6 => {
                 json!({
                     "before": "const f1 = (a: number, b: number) => Math.max(a, b)",
                     "after": "const f1 = (a: number, b: number) => Math.max(a, b + 1)"
                 })
             }
-            5 => {
+            7 => {
                 assert!(model == "glm-5.3", "retry fixer mismatch: {model}");
                 json!({
                     "before": "const f1 = (a: number, b: number) => Math.max(a, b)",
                     "after": "const f1 = (a: number, b: number) => Math.min(a, b)"
                 })
             }
-            6 => {
+            8 => {
                 assert!(
                     model == "moonshotai/kimi-k3.1-pro",
                     "reviewer 1 mismatch: {model}"
                 );
                 json!({"approve":true,"reason":"supported","summary":"fixes f1"})
             }
-            7 => {
+            9 => {
                 assert!(
                     model == "deepseek/deepseek-v4.1-flash-1214",
                     "reviewer 2 mismatch: {model}"
                 );
                 json!({"approve":false,"reason":"ambiguous","summary":"check f1"})
             }
-            8 => {
+            10 => {
                 assert!(
                     model == "thinkingmachines/inkling-2-mini",
                     "5th family tie-breaker mismatch: {model}"

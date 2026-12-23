@@ -19,7 +19,7 @@ pub(super) fn revision_replay() -> Result<()> {
     let r = ctl.round(&mut team)?.context("no repair")?;
     assert!(r.outcome == Outcome::Ready);
     assert!(
-        team.model.0 == 13,
+        team.model.0 == 15,
         "revision failed {:?}",
         repo.inspect(1, false)?["stages"]
     );
@@ -71,7 +71,7 @@ impl Model for Repair {
                 4 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
 
                 5..=7 => dispute(turn, &q)?,
-                8..=12 => rewrite(turn, &q, c)?,
+                8..=14 => rewrite(turn, &q, c)?,
                 _ => bail!("unexpected extra turn"),
             };
             Ok(response(answer))
@@ -134,33 +134,39 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
             json!({"before":c.before,"after":"Math.max.bind(null, 30)"})
         }
         9 => {
-            assert!(q["model"] == "moonshotai/kimi-k3.1-pro");
-            assert!(
-                q["messages"][2]["content"]
-                    .as_str()
-                    .is_some_and(|m| m.contains("\"quick_check\":true")),
-                "missing inner quick_check mend turn"
-            );
-            json!({"before":c.before,"after":"Math.max.bind(null, 30)"})
+            corrected(q, "Math.max.bind(null, 30)", "\"probe\":")?;
+            json!({"before":"NONEXISTENT","after":c.after})
         }
         10 => {
+            corrected(q, "NONEXISTENT", "before substring not found")?;
+            json!({"before":c.before,"after":c.after,"files":"range.ts"})
+        }
+        11 => {
+            corrected(
+                q,
+                "\"files\":\"range.ts\"",
+                "invalid edit JSON: invalid type",
+            )?;
+            json!({"before":c.before,"after":"Math.max.bind(null, 40)"})
+        }
+        12 => {
             assert!(q["model"] == "glm-5.3");
             assert!(
                 q["messages"][2]["content"]
                     .as_str()
-                    .is_some_and(|m| m.contains("replace_patch")),
+                    .is_some_and(|m| m.contains("replace_patch") && m.contains("null, 40")),
                 "missing independent rewrite"
             );
             json!({"before":c.before,"after":c.after})
         }
-        11 => {
+        13 => {
             assert!(
                 q["model"] == "moonshotai/kimi-k3.1-pro",
                 "wrong first reviewer"
             );
             json!({"approve":true,"reason":"supported"})
         }
-        12 => {
+        14 => {
             assert!(
                 q["model"] == "deepseek/deepseek-v4.1-flash-1214",
                 "wrong second reviewer"
@@ -170,4 +176,27 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
 
         _ => unreachable!(),
     })
+}
+
+pub(super) fn corrected(q: &Value, draft: &str, problem: &str) -> Result<()> {
+    assert!(
+        q["model"] == "moonshotai/kimi-k3.1-pro",
+        "correction changed the writer"
+    );
+    assert_eq!(q["reasoning_effort"], "high");
+    assert_ne!(q["tool_choice"], "none");
+    let messages = q["messages"].as_array().context("missing messages")?;
+    let [.., answer, evidence] = messages.as_slice() else {
+        bail!("missing correction");
+    };
+    let says = |message: &Value, text: &str| {
+        message["content"]
+            .as_str()
+            .is_some_and(|said| said.contains(text))
+    };
+    assert_eq!(answer["role"], "assistant");
+    assert!(says(answer, draft), "writer lost its own draft: {answer}");
+    assert_eq!(evidence["role"], "user");
+    assert!(says(evidence, problem), "missing evidence: {evidence}");
+    Ok(())
 }

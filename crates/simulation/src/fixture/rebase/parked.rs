@@ -26,7 +26,15 @@ pub(super) fn same_revision(case: Sample) -> Result<()> {
     )?;
     repo.git(&["add", "package.json", "range.test.ts", "other.test.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "need a tool"])?;
-    let run = proposal(&repo, case, Change::Overlap)?;
+    let mut local = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let run = local.round(&mut script(case)?)?;
+    let run = run.context("missing candidate")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    crate::delivery::preflight(&repo)?;
     let id = run.ticket.id;
     let commit = run.ticket.proposal.context("missing proposal")?.commit;
     check_parked(&repo, id)?;

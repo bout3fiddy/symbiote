@@ -9,13 +9,11 @@ use crate::{
         Finish, Message, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request,
         Response, Tools,
     },
-    triage::Triage,
 };
 use anyhow::{Context, Result, bail, ensure};
 use exchange::Exchange;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use symbiote_core::triage::veto_probe;
 use symbiote_core::{Claim, Edit, Reply, Step};
 use symbiote_engine::{Choice, Meter, PROBE_BYTES_MAX, Plan, Runtime, Snapshot};
 
@@ -31,7 +29,7 @@ const MAX_TOKENS_HUNT_REPAIR: u32 = crate::catalog::TOKENS_MAX;
 const MAX_TOKENS_MEND: u32 = 16_384;
 const MAX_TOKENS_PANEL: u32 = 12_288;
 const MAX_TOKENS_DISCOVER: u32 = 1024;
-const DRAFT_PROJECTION_CHARS_MAX: usize = 4096;
+const DRAFT_PROJECTION_CHARS_MAX: usize = 16 * 1024;
 const JSON_OBJECT_TRIES_MAX: usize = 64;
 const JSON_TEXT_BYTES_MAX: usize = 2 * REPLY_BYTES_MAX as usize;
 const _: () = {
@@ -46,13 +44,13 @@ const _: () = {
     assert!(DRAFT_PROJECTION_CHARS_MAX * 4 <= REASONING_ECHO_BYTES_MAX);
 };
 
-pub fn ask_with_triage(
+pub fn ask(
     model: &mut impl ModelProvider,
-    triage: &mut impl Triage,
     step: &Step,
     plan: &Plan,
     snapshot: &Snapshot,
     meter: &mut Meter,
+    trial: impl FnMut(&Edit, &mut Meter) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     let is_mend = matches!(step, Step::Hunt)
         && meter
@@ -65,13 +63,11 @@ pub fn ask_with_triage(
         mut message,
         turns,
         tokens,
-    } = context::prepare(step, plan, meter, triage, is_mend)?;
-    let (companions, low_first_turn) = context::companions(step, plan, snapshot, triage)?;
-    let prefix = context::prefix(plan, snapshot, companions)?;
+    } = context::prepare(step, plan, meter, is_mend)?;
+    let prefix = context::prefix(plan, snapshot)?;
     let task = Exchange {
         id,
         prefix: &prefix,
-        low_first_turn,
         follow_up: !matches!(step, Step::Hunt) || is_mend,
         max_turns: turns,
         max_tokens: tokens,
@@ -83,139 +79,86 @@ pub fn ask_with_triage(
         assert!(!is_mend);
         return panel::evaluate(model, step, task, &message, meter);
     }
-    let model_id = if matches!(step, Step::Repair(_))
-        && let Some(pinned) = meter.model.as_deref()
-        && !pinned.is_empty()
-    {
-        pinned.to_owned()
-    } else {
-        meter.model = Some(id.into());
-        id.to_owned()
-    };
-    let profile = resolve(&model_id).context("unregistered model")?;
-    if let Some(obj) = message.as_object_mut() {
-        obj.insert("model_discipline".into(), json!(profile.discipline()));
-    }
-
-    let task = Exchange {
-        id: &model_id,
-        ..task
-    };
-    assert_eq!(meter.model.as_deref(), Some(model_id.as_str()));
+    let profile = resolve(id).context("unregistered model")?;
+    meter.model = Some(id.to_owned());
+    message["model_discipline"] = json!(profile.discipline());
     assert_eq!(task.follow_up, matches!(step, Step::Repair(_)) || is_mend);
     assert!(message["model_discipline"].is_string());
-    let data = task.run(model, &message, meter)?;
     match step {
-        Step::Hunt => hunt(model, triage, task, &message, data, meter),
-        Step::Repair(_) => repair(data, plan, snapshot, meter),
+        Step::Hunt => hunt(model, task, &message, meter),
+        Step::Repair(_) => repair(model, task, &message, meter, trial),
         _ => bail!("invalid response stage"),
     }
 }
 
 fn hunt(
     model: &mut impl ModelProvider,
-    triage: &mut impl Triage,
     task: Exchange<'_>,
     stage: &Value,
-    data: Value,
     meter: &mut Meter,
 ) -> Result<Reply> {
-    let plan = task.plan;
-    if let Some(note) = clean_summary(data["covered"].as_str().map(str::to_owned)) {
-        meter.covered = Some(note);
-    }
-    let found = match finding(plan.recipe.runtime, data.clone()) {
-        Ok(found) => found,
-        Err(why) => {
-            let fix_stage = schema_correction(stage, data, why);
-            let repaired = Exchange {
-                low_first_turn: true,
-                follow_up: true,
-                max_turns: 0,
-                max_tokens: MAX_TOKENS_MEND,
-                ..task
-            }
-            .run(model, &fix_stage, meter)?;
-            if let Some(note) = clean_summary(repaired["covered"].as_str().map(str::to_owned)) {
-                meter.covered = Some(note);
-            }
-            finding(plan.recipe.runtime, repaired)?
+    let runtime = task.plan.recipe.runtime;
+    let found = task.checked(model, stage, meter, |data, meter| {
+        let note = clean_summary(data["covered"].as_str().map(str::to_owned));
+        meter.covered = note.or(meter.covered.take());
+        Ok(finding(runtime, data))
+    })?;
+    Ok(Reply::Hunt(found?))
+}
+
+fn repair(
+    model: &mut impl ModelProvider,
+    task: Exchange<'_>,
+    stage: &Value,
+    meter: &mut Meter,
+    mut trial: impl FnMut(&Edit, &mut Meter) -> Result<Option<Value>>,
+) -> Result<Reply> {
+    let mut tried: Option<(Edit, Value)> = None;
+    let outcome = task.checked(model, stage, meter, |data, meter| {
+        let edit = match proposal(data, task.plan, task.snapshot) {
+            Ok(edit) => edit,
+            Err(why) => return Ok(Err(json!({"patch_error": why}))),
+        };
+        if let Some((last, evidence)) = &tried
+            && *last == edit
+        {
+            return Ok(Err(evidence.clone()));
         }
+        let Some(evidence) = trial(&edit, meter)? else {
+            return Ok(Ok(edit));
+        };
+        tried = Some((edit, evidence.clone()));
+        Ok(Err(evidence))
+    })?;
+    let mut problem = match outcome {
+        Ok(edit) => return Ok(Reply::Repair(Some(edit))),
+        Err(problem) => problem,
     };
-    if let Some(claim) = &found
-        && let Some(scores) = triage.screen_probe(&plan.target, &claim.probe)
-        && let Some(veto) = veto_probe(scores)
-    {
-        let mut retry_stage = stage.clone();
-        if let Some(obj) = retry_stage.as_object_mut() {
-            obj.insert(
-                "correction".into(),
-                json!({"triage_veto": veto, "prior_probe": claim.probe}),
-            );
+    assert!(problem.is_object());
+    let unusable = problem.get("patch_error").is_some();
+    meter.reason = Some(
+        if unusable {
+            "invalid_edit"
+        } else {
+            "failed_trial"
         }
-
-        let mended = Exchange {
-            low_first_turn: false,
-            follow_up: true,
-            max_turns: MEND_TURNS_MAX,
-            max_tokens: MAX_TOKENS_MEND,
-            ..task
-        }
-        .run(model, &retry_stage, meter)?;
-        if let Some(note) = clean_summary(mended["covered"].as_str().map(str::to_owned)) {
-            meter.covered = Some(note);
-        }
-        return Ok(Reply::Hunt(finding(plan.recipe.runtime, mended)?));
+        .into(),
+    );
+    if let Some((edit, _)) = tried {
+        problem["prior"] = json!({"replace_patch": edit});
     }
-    Ok(Reply::Hunt(found))
+    meter.correction = Some(problem);
+    Ok(Reply::Repair(None))
 }
 
-fn schema_correction(stage: &Value, data: Value, why: anyhow::Error) -> Value {
-    let prior: String = data
-        .to_string()
-        .chars()
-        .take(DRAFT_PROJECTION_CHARS_MAX)
-        .collect();
-    let mut fix_stage = stage.clone();
-    if let Some(obj) = fix_stage.as_object_mut() {
-        obj.insert(
-            "correction".into(),
-            json!({
-                "schema_error": format!("{why}"),
-                "prior_reply": prior,
-                "instruction": "Re-emit ONLY valid JSON: \
-                    {\"finding\":null,\"covered\":\"...\"} or \
-                    {\"finding\":{\"title\":\"...\",\"probe\":\"...\"},\
-                    \"covered\":\"...\"} matching probe_format."
-            }),
-        );
-    }
-
-    assert!(prior.len() <= DRAFT_PROJECTION_CHARS_MAX * 4);
-    assert!(fix_stage["correction"]["schema_error"].is_string());
-    fix_stage
-}
-
-fn repair(data: Value, plan: &Plan, snapshot: &Snapshot, meter: &mut Meter) -> Result<Reply> {
-    match serde_json::from_value::<Edit>(data) {
-        Ok(mut edit) => {
-            edit.invariant =
-                clean_summary(edit.invariant.take()).map(|s| s.chars().take(400).collect());
-            match snapshot.try_patched(plan, &edit) {
-                Ok(_) => Ok(Reply::Repair(Some(edit))),
-                Err(why) => {
-                    meter.reason = Some("invalid_edit".into());
-                    meter.correction = Some(json!({"patch_error": why}));
-                    Ok(Reply::Repair(None))
-                }
-            }
-        }
-        Err(_) => {
-            meter.reason = Some("invalid_edit".into());
-            meter.correction = Some(json!({"patch_error": "invalid edit JSON schema"}));
-            Ok(Reply::Repair(None))
-        }
-    }
+fn proposal(data: Value, plan: &Plan, snapshot: &Snapshot) -> Result<Edit, String> {
+    let mut edit: Edit =
+        serde_json::from_value(data).map_err(|why| format!("invalid edit JSON: {why}"))?;
+    edit.invariant = clean_summary(edit.invariant.take()).map(|s| s.chars().take(400).collect());
+    let patches = snapshot.try_patched(plan, &edit)?;
+    assert!(!patches.is_empty());
+    assert!(patches.len() <= plan.max_files);
+    Ok(edit)
 }
 
 fn clean_text(text: Option<String>, max: usize) -> Option<String> {
@@ -250,13 +193,13 @@ fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
         } else if obj.contains_key("title") && obj.contains_key("probe") {
             data
         } else {
-            bail!("invalid finding");
+            bail!("invalid finding: expected finding or title and probe");
         }
     } else {
-        bail!("invalid finding");
+        bail!("invalid finding: expected an object");
     };
     let mut claim: Claim =
-        serde_json::from_value(raw).map_err(|_| anyhow::anyhow!("invalid claim"))?;
+        serde_json::from_value(raw).map_err(|why| anyhow::anyhow!("invalid claim: {why}"))?;
     claim.claim = clean_text(claim.claim.take(), CLAIM_TEXT_CHARS_MAX);
     claim.evidence = clean_text(claim.evidence.take(), CLAIM_TEXT_CHARS_MAX);
     ensure!(
@@ -264,14 +207,14 @@ fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
             && !claim.title.trim().is_empty()
             && claim.title.len() <= TITLE_BYTES_MAX
             && !claim.title.chars().any(char::is_control),
-        "invalid title"
+        "invalid title: expected one line of 1 to {TITLE_BYTES_MAX} bytes"
     );
     ensure!(
         claim.probe.len() <= PROBE_BYTES_MAX
             && !claim.probe.trim().is_empty()
             && runtime.matches_probe(&claim.probe)
             && !claim.probe.contains('\0'),
-        "invalid probe"
+        "invalid probe: expected one runnable probe of 1 to {PROBE_BYTES_MAX} bytes"
     );
     Ok(Some(claim))
 }
@@ -508,7 +451,6 @@ pub fn check_reachability(
     let data = Exchange {
         id: FIXER,
         prefix: &prefix,
-        low_first_turn: false,
         follow_up: true,
         max_turns: JUDGE_TURNS_MAX,
         max_tokens: MAX_TOKENS_PANEL,

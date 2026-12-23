@@ -165,14 +165,15 @@ impl Attempts {
         if matches!(revise, Step::Repair(_)) {
             assert!(self.approved_proof.is_some());
         }
+        let details = meter.correction.as_ref().unwrap_or(&Value::Null);
         let prior = match step {
             Step::Prove(claim) => json!({"repair_probe":claim}),
             Step::Review(candidate) | Step::Verify(candidate) => {
                 json!({"replace_patch":candidate.edit})
             }
+            _ if details["prior"].is_object() => details["prior"].clone(),
             _ => json!({"invalid_edit":true}),
         };
-        let details = meter.correction.as_ref().unwrap_or(&Value::Null);
         let probe_output = if details.is_object() {
             &details["probe"]
         } else {

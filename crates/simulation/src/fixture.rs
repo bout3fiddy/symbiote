@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use symbiote_core::{Action, Outcome, Reply, Step};
 use symbiote_engine::{Controller, Event, Options, Plan, RUNNER, Repo, Snapshot, Workers, process};
-use symbiote_providers::{Model, Request, Response, Sandbox, Team, Triage, TriagedTeam};
+use symbiote_providers::{Model, Request, Response, Sandbox, Team};
 use tempfile::tempdir;
 
 use crate::samples::{Sample, sample};
@@ -27,6 +27,7 @@ mod panel;
 mod pipeline;
 mod rebase;
 mod recovery;
+mod redaction;
 mod remote;
 mod repairs;
 mod resume;
@@ -34,7 +35,6 @@ mod script;
 mod seeds;
 mod siblings;
 mod tools;
-mod triage;
 
 use script::{Disposable, script};
 
@@ -142,8 +142,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         hardening::hardening_replay().context("hardening fixture")?;
         seeds::simulator_seeds_replay().context("simulator seeds fixture")?;
         memory::ucb_memory_guards_replay().context("ucb memory guards fixture")?;
-        triage::secret_redaction_replay().context("secret redaction fixture")?;
-        triage::triage_replay().context("triage fixture")?;
+        redaction::replay().context("secret redaction fixture")?;
         bandit::bandit_and_rollover_replay().context("bandit and rollover fixture")?;
         bandit::mend_turns_and_patch_error_replay()
             .context("mend turns and patch error fixture")?;

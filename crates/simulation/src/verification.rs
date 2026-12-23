@@ -113,8 +113,8 @@ fn check_runtime(case: Sample, path: &str, command: &str) -> Result<()> {
     plan.retain_regression = false;
     existing_probe(&mut sandbox, &plan, &snapshot, path)?;
     assert_eq!(sandbox.calls, 1);
-    plan.recipe.checks = vec![vec!["typecheck".into()], vec!["full".into()]];
-    fast_rebase(&mut sandbox, &plan, &snapshot, case)?;
+    plan.recipe.checks.insert(0, vec!["typecheck".into()]);
+    fast_verify(&mut sandbox, &plan, &snapshot, case)?;
     assert_eq!(sandbox.calls, 2);
     assert_eq!(sandbox.request["named_failure_checks"], json!([]));
     assert_eq!(
@@ -163,7 +163,7 @@ fn existing_probe(
     Ok(())
 }
 
-fn fast_rebase(
+fn fast_verify(
     sandbox: &mut Capture,
     plan: &Plan,
     snapshot: &Snapshot,
@@ -178,7 +178,7 @@ fn fast_rebase(
     };
     let step = Step::Verify(Candidate { proof, edit });
     let mut meter = Meter {
-        fast_rebase: true,
+        fast: true,
         ..Default::default()
     };
     let result = check_sandbox(sandbox, &step, plan, snapshot, &mut meter)?;

@@ -258,11 +258,7 @@ impl Model for DynamicModel {
                         })
                     }
                     3 => {
-                        assert!(q["model"] == "moonshotai/kimi-k3.1-pro");
-                        assert!(
-                            payload["correction"]["quick_check"] == true,
-                            "expected same-writer fast quick_check mend"
-                        );
+                        repairs::corrected(&q, "Math.max.bind(null, 50)", "\"probe\":")?;
                         json!({
                             "files": [{
                                 "catalog_slot": helper_slot,
@@ -302,7 +298,7 @@ impl DynamicModel {
                 json!({"finding":{"title":"helper uses max","probe":self.probe}})
             }
             3 | 4 => json!({"approve":true,"reason":"supported"}),
-            5 | 6 => json!({"files":[{"catalog_slot":999,"before":"x","after":"y"}]}),
+            5..=12 => json!({"files":[{"catalog_slot":999,"before":"x","after":"y"}]}),
             _ => bail!("unexpected fail-round turn {turn}"),
         })
     }

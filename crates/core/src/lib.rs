@@ -6,7 +6,6 @@ mod learning;
 pub mod pace;
 mod policy;
 pub mod schedule;
-pub mod triage;
 pub use learning::*;
 pub use policy::*;
 
