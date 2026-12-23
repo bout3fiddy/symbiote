@@ -1,0 +1,160 @@
+use super::*;
+use resume::AnyStage;
+use symbiote_providers::boundless::{decode, encode};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Second {
+    Found,
+    Nothing,
+    Cut,
+    Changed,
+}
+
+pub(super) fn replay() -> Result<()> {
+    for (has_bug, second) in [
+        (false, Second::Found),
+        (false, Second::Nothing),
+        (false, Second::Cut),
+        (false, Second::Changed),
+        (true, Second::Found),
+        (true, Second::Cut),
+    ] {
+        both(has_bug, second).with_context(|| format!("bug {has_bug}, then {second:?}"))?;
+    }
+    Ok(())
+}
+
+fn both(has_bug: bool, second: Second) -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    fs::create_dir_all(&repo.state_dir)?;
+    let mut state = repo.state()?;
+    state.changes = vec![case.path.to_owned()];
+    state.changes_break.clone_from(&state.changes);
+    repo.save(&state)?;
+    let mut team = Team {
+        model: BothKinds {
+            repo: &repo,
+            case,
+            has_bug,
+            second,
+            hunts: vec![],
+        },
+        sandbox: Disposable::new(case)?,
+    };
+    let run = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    }
+    .round(&mut team)?
+    .context("missing run")?;
+    let expected = [Outcome::NoFinding, Outcome::Ready][usize::from(has_bug)];
+    assert_eq!(run.outcome, expected);
+    let hunts = team.model.hunts;
+    let is_asked = second != Second::Changed;
+    assert_eq!(hunts.len(), 1 + usize::from(is_asked), "{hunts:?}");
+    let trace = repo.inspect(run.ticket.id, false)?;
+    assert_eq!(trace["lens"], hunts[0]);
+    let is_answered = matches!(second, Second::Found | Second::Nothing);
+    let is_found = second == Second::Found;
+    let state = repo.state()?;
+    let left = state.changes.len() + state.changes_break.len();
+    assert_eq!(left, usize::from(!is_answered), "lost or repeated a file");
+    assert_eq!(state.sim_claims.len(), usize::from(is_found));
+    if !is_answered {
+        assert!(trace["also"].is_null(), "{}", trace["also"]);
+        return Ok(());
+    }
+    let also = json!({"lens":hunts[1],"found":is_found,"covered":"checked minimums"});
+    assert_eq!(trace["also"], also);
+    let stages = trace["stages"].as_array().context("missing stages")?;
+    let asked = stages
+        .iter()
+        .rfind(|s| s["action"] == "hunt" || s["action"] == "judge");
+    let calls = asked.and_then(|stage| stage["meter"]["calls"].as_array());
+    assert!(
+        calls.is_some_and(|calls| calls.len() >= 2),
+        "hid what it cost"
+    );
+    if has_bug {
+        land(&repo, Some(run))?;
+        return Ok(());
+    }
+    looked_twice(&repo, case, &hunts, is_found)
+}
+
+fn looked_twice(repo: &Repo, case: Sample, hunts: &[&str], is_found: bool) -> Result<()> {
+    let state = repo.state()?;
+    let inventory = || repo.discover(Some(Runtime::Bun));
+    if !is_found {
+        let next = repo.plan(inventory()?, Runtime::Bun, &state.revision, state.cursor)?;
+        assert_eq!(json!(next.lens), hunts[0], "that kind was just looked at");
+    }
+    for (kind, note) in hunts.iter().zip(["checked limits", "checked minimums"]) {
+        let lens = Some(serde_json::from_value(json!(kind))?);
+        let plan = repo.plan_for_target(inventory()?, Runtime::Bun, case.path, lens, None)?;
+        assert_eq!(plan.advice.covered_notes, [note]);
+    }
+    Ok(())
+}
+
+struct BothKinds<'a> {
+    repo: &'a Repo,
+    case: Sample,
+    has_bug: bool,
+    second: Second,
+    hunts: Vec<&'static str>,
+}
+
+impl Model for BothKinds<'_> {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let request = encode(input)?;
+        let stage: Value = serde_json::from_str(stage_text(&request))?;
+        let told = stage["instructions"].as_str().context("missing words")?;
+        let messages = request["messages"].as_array().context("no messages")?;
+        let is_more = |m: &Value| m["content"].to_string().contains("finding is recorded.");
+        let kind = match told {
+            _ if messages.last().is_some_and(is_more) => return decode(input.profile, nothing("")),
+            text if text.contains("permission race gaps") => "guards",
+            text if text.contains("amnesia or torn state") => "break",
+            _ => return AnyStage(self.case, "supported").complete(input),
+        };
+        assert!(!self.hunts.contains(&kind), "asked for {kind} twice");
+        self.hunts.push(kind);
+        let title = json!({"title":"upper bound","probe":self.case.probe});
+        if let [_] = self.hunts[..] {
+            assert!(
+                !messages
+                    .iter()
+                    .any(|m| m["content"].to_string().contains("hunt is over"))
+            );
+            if self.second == Second::Changed {
+                let source = format!("{}\nexport const more = 1\n", self.case.source);
+                fs::write(self.repo.root.join(self.case.path), source)?;
+                let commit = ["-c", "commit.gpgSign=false", "commit", "-qam", "newer"];
+                self.repo.git(&commit)?;
+            }
+            let finding = if self.has_bug { title } else { Value::Null };
+            let answer = json!({"finding":finding,"covered":"checked limits"});
+            return decode(input.profile, response(answer));
+        }
+        let before = messages[messages.len() - 2]["content"].to_string();
+        assert!(
+            before.contains("hunt is over"),
+            "started a new conversation"
+        );
+        assert!(stage["guidance"]["covered_notes"].is_null());
+        ensure!(self.second != Second::Cut, "Boundless HTTP 400");
+        if self.second == Second::Nothing {
+            return decode(input.profile, nothing("checked minimums"));
+        }
+        let answer = json!({"finding":title,"covered":"checked minimums"});
+        decode(input.profile, response(answer))
+    }
+}
+
+fn nothing(covered: &str) -> Value {
+    response(json!({"finding":null,"covered":covered}))
+}

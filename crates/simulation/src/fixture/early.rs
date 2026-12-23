@@ -177,8 +177,14 @@ impl Workers for Pair<'_> {
         self.team.sandbox.readers = vec![now.1.path().to_owned(), next.1.path().to_owned()];
         self.team.execute_both(plan, now, next)
     }
-    fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, meter: &mut symbiote_engine::Meter) {
-        self.team.ask_on(plan, snapshot, meter);
+    fn ask_on(
+        &mut self,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        meter: &mut symbiote_engine::Meter,
+        asked: symbiote_engine::Questions,
+    ) {
+        self.team.ask_on(plan, snapshot, meter, asked);
     }
 }
 

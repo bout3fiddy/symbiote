@@ -15,7 +15,9 @@ use exchange::Exchange;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use symbiote_core::{Claim, Edit, Reply, Step};
-use symbiote_engine::{Choice, Meter, PROBE_BYTES_MAX, Plan, Runtime, Snapshot, now_ms};
+use symbiote_engine::{
+    Also, Choice, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Snapshot, now_ms,
+};
 
 const TURNS_MAX: usize = 60;
 const TRIALS_MAX: usize = 4;
@@ -76,7 +78,7 @@ pub fn ask<M: ModelProvider>(
     message["model_discipline"] = json!(profile.discipline());
     assert!(message["model_discipline"].is_string());
     match step {
-        Step::Hunt => hunt(model, task, &message, meter),
+        Step::Hunt => hunt(model, task, &message, meter).map(Reply::Hunt),
         Step::Repair(_) => repair(model, task, &message, meter, trial),
         _ => bail!("invalid response stage"),
     }
@@ -87,7 +89,7 @@ fn hunt(
     task: Exchange<'_>,
     stage: &Value,
     meter: &mut Meter,
-) -> Result<Reply> {
+) -> Result<Option<Claim>> {
     let runtime = task.plan.recipe.runtime;
     let found = task.checked(model, stage, meter, |_, data, meter: &mut Meter| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
@@ -95,19 +97,21 @@ fn hunt(
         Ok(finding(runtime, data))
     })??;
     meter.thread.take_if(|_| !stage["correction"].is_null());
-    Ok(Reply::Hunt(found))
+    Ok(found)
 }
 
 pub fn leads(
     model: &mut impl ModelProvider,
-    plan: &Plan,
-    snapshot: &Snapshot,
+    (plan, snapshot): (&Plan, &Snapshot),
     meter: &mut Meter,
+    asked: Questions,
 ) -> Result<()> {
     assert!(meter.leads.is_empty());
-    let hunter = meter.thread.as_ref().map(|(id, _)| id.clone());
+    assert!(asked.more || asked.other.is_some());
+    let (hunter, _) = meter.thread.as_ref().context("missing conversation")?;
+    let hunter = resolve(hunter).context("unregistered model")?;
     let task = Exchange {
-        id: hunter.as_deref().unwrap_or_default(),
+        id: hunter.id,
         prefix: "",
         max_turns: LEAD_TURNS_MAX,
         effort: [plan.knobs.hunt; 2],
@@ -116,13 +120,28 @@ pub fn leads(
         snapshot,
     };
     let check = |_: &mut _, data, _: &mut _| Ok(finding(plan.recipe.runtime, data));
-    while meter.thread.is_some()
+    while asked.more
         && meter.leads.len() < LEADS_MAX
         && let Some(claim) = task.checked(model, &json!({"more":true}), meter, check)??
     {
         meter.leads.push(claim);
     }
     assert!(meter.leads.len() <= LEADS_MAX);
+    if let Some(lens) = asked.other {
+        let mut stage = context::hunt(plan, lens, meter);
+        stage["model_discipline"] = json!(hunter.discipline());
+        let task = Exchange {
+            max_turns: TURNS_MAX,
+            ..task
+        };
+        let claim = hunt(model, task, &stage, meter)?;
+        meter.also = Some(Also {
+            lens,
+            found: claim.is_some(),
+            covered: meter.covered.take(),
+        });
+        meter.leads.extend(claim);
+    }
     Ok(())
 }
 

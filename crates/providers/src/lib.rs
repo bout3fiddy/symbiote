@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 use symbiote_core::{Candidate, Edit, Reply, Step};
-use symbiote_engine::{BudgetStop, Meter, Plan, Snapshot, Work, Workers};
+use symbiote_engine::{BudgetStop, Meter, Plan, Questions, Snapshot, Work, Workers};
 
 type AtomicFlag = Arc<AtomicBool>;
 
@@ -187,9 +187,9 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         let stopped = moot.load(Ordering::Relaxed);
         (verdict, ahead.filter(|reply| reply.is_ok() || !stopped))
     }
-    fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, meter: &mut Meter) {
+    fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, meter: &mut Meter, asked: Questions) {
         assert!(meter.model.is_some());
         assert!(meter.calls.is_empty());
-        let _ = inference::leads(&mut self.model, plan, snapshot, meter);
+        let _ = inference::leads(&mut self.model, (plan, snapshot), meter, asked);
     }
 }

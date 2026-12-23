@@ -28,6 +28,17 @@ pub enum Lens {
     Guards,
 }
 
+impl Lens {
+    pub fn other(self) -> Self {
+        let other = match self {
+            Self::Break => Self::Guards,
+            Self::Guards => Self::Break,
+        };
+        assert_ne!(self, other);
+        other
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BanditTarget {
     pub target: String,

@@ -113,14 +113,9 @@ impl Repo {
                 && t.unanswered()
                 && (&t.run.target, t.lens) == (target, missed.lens)
         });
-        let files = match missed.lens {
-            Some(symbiote_core::Lens::Guards) => &mut state.changes,
-            _ => &mut state.changes_break,
-        };
-        assert!(files.len() <= crate::project::FILES_MAX);
         assert_eq!(missed.outcome, Some(Outcome::Interrupted));
-        if misses.count() <= FREE_MISSES_MAX && !target.is_empty() && !files.contains(target) {
-            files.push(target.clone());
+        if misses.count() <= FREE_MISSES_MAX && !target.is_empty() {
+            state.put_back(missed.lens.unwrap_or_default(), target);
         }
         Ok(())
     }

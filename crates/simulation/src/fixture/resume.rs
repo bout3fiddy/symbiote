@@ -237,7 +237,7 @@ impl Workers for Interrupt<'_> {
     }
 }
 
-struct AnyStage(Sample, &'static str);
+pub(super) struct AnyStage(pub(super) Sample, pub(super) &'static str);
 impl Model for AnyStage {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {

@@ -21,7 +21,7 @@ pub(super) struct Attempts {
     pub(super) consumed_seed: Option<u64>,
     pub(super) approval: Option<Meter>,
     approved_patch: Option<String>,
-    thread: Option<(String, Value)>,
+    pub(super) thread: Option<(String, Value)>,
     panel: Vec<(String, Value)>,
     continued: bool,
     resumed_proven: Option<String>,

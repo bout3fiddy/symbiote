@@ -660,6 +660,25 @@ impl State {
         assert!(self.proven.iter().all(|b| b.fingerprint != fingerprint));
     }
 
+    pub(crate) fn due(&mut self, lens: symbiote_core::Lens) -> &mut Vec<String> {
+        let files = match lens {
+            symbiote_core::Lens::Guards => &mut self.changes,
+            symbiote_core::Lens::Break => &mut self.changes_break,
+        };
+        assert!(files.len() <= crate::project::FILES_MAX);
+        assert!(!files.iter().any(String::is_empty));
+        files
+    }
+
+    pub(crate) fn put_back(&mut self, lens: symbiote_core::Lens, target: &str) {
+        let files = self.due(lens);
+        if !files.iter().any(|path| path == target) {
+            files.push(target.to_owned());
+        }
+        assert!(!target.is_empty());
+        assert!(files.len() <= crate::project::FILES_MAX);
+    }
+
     pub fn push_sim_claim(&mut self, item: SimClaim) {
         self.sim_claims
             .retain(|existing| !(existing.seed == item.seed && existing.runtime == item.runtime));

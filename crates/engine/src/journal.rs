@@ -41,6 +41,8 @@ pub struct Meter {
     #[serde(skip)]
     pub leads: Vec<symbiote_core::Claim>,
     #[serde(skip)]
+    pub also: Option<Also>,
+    #[serde(skip)]
     pub judge_summaries: Vec<String>,
     #[serde(skip)]
     pub fast: bool,
@@ -141,6 +143,14 @@ fn is_zero_u32(v: &u32) -> bool {
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
+pub struct Also {
+    pub lens: symbiote_core::Lens,
+    pub found: bool,
+    pub covered: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct Trace {
     pub version: u8,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
@@ -163,6 +173,8 @@ pub struct Trace {
     pub fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covered: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also: Option<Also>,
     pub stages: Vec<Stage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prior_attempts: Vec<Stage>,
@@ -408,6 +420,18 @@ impl Trace {
             .as_ref()
     }
 
+    pub(crate) fn notes(&self) -> impl Iterator<Item = (symbiote_core::Lens, &String)> {
+        let own = self
+            .covered
+            .iter()
+            .map(|note| (self.lens.unwrap_or_default(), note));
+        let also = self
+            .also
+            .iter()
+            .filter_map(|also| Some((also.lens, also.covered.as_ref()?)));
+        own.chain(also)
+    }
+
     fn validate(&self, id: u64) -> Result<()> {
         ensure!(
             id != 0 && self.run.id == id && self.version == 1,
@@ -418,7 +442,7 @@ impl Trace {
                 && self.prior_attempts.len() <= STAGES_MAX
                 && self.changed.len() <= crate::learning::FILES_PER_REPAIR + 1
                 && self.companions.len() < crate::learning::FILES_PER_REPAIR
-                && self.covered.as_ref().is_none_or(|c| c.len() <= 2400),
+                && self.notes().all(|(_, note)| note.len() <= 2400),
             "bad run limits"
         );
         ensure!(
@@ -483,6 +507,7 @@ impl Trace {
             title: None,
             fingerprint: None,
             covered: None,
+            also: None,
             stages: vec![],
             prior_attempts: vec![],
             outcome: None,

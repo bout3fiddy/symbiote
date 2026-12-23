@@ -103,8 +103,8 @@ fn touch_range(repo: &Repo, case: Sample) -> Result<()> {
 fn check_duplicate(repo: &Repo) -> Result<()> {
     let st1 = repo.state()?;
     assert!(
-        st1.changes.len() + st1.changes_break.len() == 1,
-        "external change must retain the second lens after first hunt: {:?} / {:?}",
+        st1.changes.is_empty() && st1.changes_break.is_empty(),
+        "the second kind was not looked for in the same conversation: {:?} / {:?}",
         st1.changes,
         st1.changes_break
     );
@@ -147,9 +147,7 @@ impl Model for HandoffModel {
 
             self.observe_context(&payload);
             if self.phase == 0 {
-                return Ok(response(
-                    json!({"finding":null,"covered":"checked clamp negative paths"}),
-                ));
+                return Ok(response(json!({"finding":null,"covered":model::NOTE})));
             }
             if self.phase == 1 {
                 if inst.contains("SKEPTICAL REFUTATION") {
@@ -157,13 +155,12 @@ impl Model for HandoffModel {
                         json!({"approve":false,"reason":"duplicate","summary":"already tracked"}),
                     ));
                 }
-                return Ok(response(
-                    json!({"finding":{"title":"dup bug","probe":self.case.probe}}),
-                ));
+                let finding = json!({"title":"dup bug","probe":self.case.probe});
+                return Ok(response(json!({"finding":finding,"covered":model::NOTE})));
             }
             if payload["guidance"]["covered_notes"]
                 .as_array()
-                .is_some_and(|a| a.iter().any(|v| v == "checked clamp negative paths"))
+                .is_some_and(|a| a.iter().any(|v| v == model::NOTE))
             {
                 self.saw_covered_note = true;
             }

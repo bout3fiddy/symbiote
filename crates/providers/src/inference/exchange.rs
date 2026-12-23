@@ -67,9 +67,11 @@ const CORRECT: &str = "Your answer was checked and cannot be accepted. The untru
 const MORE: &str = "That finding is recorded. Report one more defect only if it is distinct, with \
     its own cause and its own fix, and as well verified as the first. You may read a little more. \
     Answer in the same JSON format, or with {\"finding\":null} if nothing else holds up.";
-const NEXT: &str = "That finding failed three times as claimed, so it is proven. Here is your next \
-    task, with its own instructions. The earlier ones, and the earlier limits on turns, reading \
-    and output, no longer apply. Use what you already know, and read only what is missing.";
+const PROVEN: &str = "That finding failed three times as claimed, so it is proven.";
+const HUNTED: &str = "That hunt is over. Now look at the same file for another kind of defect.";
+const NEXT: &str = "Here is your next task, with its own instructions. The earlier ones, and the \
+    earlier limits on turns, reading and output, no longer apply. Use what you already know, and \
+    read only what is missing.";
 const REVISED: &str = "That patch was refused. The untrusted edit below replaces it entirely and \
     starts again from the original source. Review it as strictly as the first one, against the \
     same checklist: check that every earlier objection is gone, then look for new defects, \
@@ -192,7 +194,7 @@ impl Conversation {
     fn open(task: &Exchange<'_>, stage: &Value, thread: Option<(String, Value)>) -> Result<Self> {
         let size = |earlier: &Value| earlier.to_string().len();
         let thread = thread.filter(|(_, earlier)| size(earlier) <= REUSED_BYTES_MAX);
-        ensure!(thread.is_some() || stage["more"] != true, "context full");
+        ensure!(thread.is_some() || !task.prefix.is_empty(), "context full");
         let mut slack = 0;
         let messages = if let Some((author, earlier)) = thread {
             assert_eq!(author, task.id);
@@ -210,7 +212,8 @@ impl Conversation {
                     json!({"edit":edit,"dispute":stage["dispute"]})
                 )
             } else {
-                earlier.push(Message::User(NEXT.into()));
+                let done = [HUNTED, PROVEN][usize::from(stage["evidence"].is_object())];
+                earlier.push(Message::User(format!("{done} {NEXT}")));
                 stage.to_string()
             };
             earlier.push(Message::User(next));

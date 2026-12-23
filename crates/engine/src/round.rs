@@ -154,10 +154,7 @@ impl Round {
             state.removed_checks = removed;
         }
         if red_claim.is_none() {
-            let waiting = match plan.lens {
-                symbiote_core::Lens::Guards => &mut state.changes,
-                symbiote_core::Lens::Break => &mut state.changes_break,
-            };
+            let waiting = state.due(plan.lens);
             waiting.retain(|p| p != &plan.target);
             assert!(!waiting.contains(&plan.target));
             if plan.reset_visits {
@@ -285,7 +282,6 @@ impl Round {
         proof: &Proof,
         meter: &mut Meter,
     ) -> Result<Reply> {
-        self.hunted = meter.thread.clone();
         let spare = repo.snapshot(&self.plan)?;
         let repair = Step::Repair(proof.clone());
         let mut spent = self.attempts.meter(&repair, &self.state, &self.plan);
@@ -367,6 +363,9 @@ impl Round {
         let paths = self.patch(&step, &mut result, &mut meter);
         self.attempts
             .observe(&step, &mut result, &mut meter, &self.plan);
+        if matches!(step, Step::Hunt) {
+            self.hunted.clone_from(&self.attempts.thread);
+        }
         let revise = self.attempts.retry(&step, &result, &meter);
         let partial = meter.differential_pass || meter.fast;
         repo.measured(&self.ticket, meter, result.as_ref().map(Some))?;
@@ -483,12 +482,38 @@ impl Round {
         Ok(())
     }
 
+    fn follow_up(&mut self, repo: &Repo, outcome: Outcome) -> Option<(Meter, Questions)> {
+        use Outcome::{Duplicate, Interrupted, NoFinding, Unproven};
+        let thread = self.hunted.take().filter(|_| outcome != Interrupted)?;
+        let finder = self.attempts.finder.as_ref();
+        assert!(finder.is_none_or(|model| *model == thread.0));
+        let more = !matches!(outcome, NoFinding | Duplicate | Unproven);
+        let (lens, target) = (self.plan.lens.other(), &self.plan.target);
+        let base = &self.plan.base.head;
+        let is_same = repo
+            .git(&["diff", "--quiet", base, "HEAD", "--", target])
+            .is_ok();
+        let files = self.state.due(lens);
+        let is_due = is_same && files.contains(target);
+        files.retain(|path| !is_due || path != target);
+        let other = is_due.then_some(lens);
+        let meter = Meter {
+            model: Some(thread.0.clone()),
+            thread: Some(thread),
+            ..Default::default()
+        };
+        assert!(meter.calls.is_empty());
+        assert_ne!(other, Some(self.plan.lens));
+        (more || is_due).then_some((meter, Questions { more, other }))
+    }
+
     fn finish(
         mut self,
         controller: &mut Controller<'_>,
         workers: &mut impl Workers,
         outcome: Outcome,
     ) -> Result<Record> {
+        let follow_up = self.follow_up(controller.repo, outcome);
         let state = &mut self.state;
         let ticket = self.ticket;
         assert!(self.lock.is_some());
@@ -513,24 +538,26 @@ impl Round {
             run: record.clone(),
         });
         drop(self.lock);
-        if let Some(thread) = self.hunted.filter(|_| outcome != Outcome::Interrupted) {
-            let mut meter = Meter {
-                model: Some(thread.0.clone()),
-                thread: Some(thread),
-                ..Default::default()
-            };
-            workers.ask_on(&self.plan, &self.snapshot, &mut meter);
+        if let Some((mut meter, asked)) = follow_up {
+            workers.ask_on(&self.plan, &self.snapshot, &mut meter, asked);
             controller
                 .repo
-                .found_more(&record.ticket, &self.plan, meter)?;
+                .found_more(&record.ticket, &self.plan, meter, asked.other)?;
         }
         Ok(record)
     }
 }
 
 impl Repo {
-    fn found_more(&self, ticket: &Ticket, plan: &Plan, mut meter: Meter) -> Result<()> {
+    fn found_more(
+        &self,
+        ticket: &Ticket,
+        plan: &Plan,
+        mut meter: Meter,
+        other: Option<symbiote_core::Lens>,
+    ) -> Result<()> {
         assert_eq!(ticket.target, plan.target);
+        assert!(meter.also.iter().all(|also| Some(also.lens) == other));
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
         for claim in meter.leads.drain(..) {
@@ -544,14 +571,19 @@ impl Repo {
                 finder: meter.model.clone(),
             });
         }
+        if let Some(lens) = other.filter(|_| meter.also.is_none()) {
+            state.put_back(lens, &plan.target);
+        }
         self.save(&state)?;
         let proof = self.inspect(ticket.id, true)?;
         let candidate = &proof["evidence"]["candidate"];
         self.update_trace(ticket, |trace| {
             let mut stages = trace.stages.iter_mut();
-            let judged = stages.rfind(|stage| stage.action == Action::Judge);
-            let judged = judged.context("missing judge")?;
-            judged.meter.calls.append(&mut meter.calls);
+            let asked =
+                |stage: &&mut journal::Stage| matches!(stage.action, Action::Hunt | Action::Judge);
+            let asked = stages.rfind(asked).context("missing hunt")?;
+            asked.meter.calls.append(&mut meter.calls);
+            trace.also = meter.also.take();
             assert!(trace.finished_ms.is_some());
             if trace.seal.is_some() {
                 trace.seal = Some(acceptance::seal(&trace.run, candidate, trace)?);

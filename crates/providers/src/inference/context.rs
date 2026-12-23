@@ -3,7 +3,7 @@ use crate::catalog::{author, resolve};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use symbiote_core::{Step, knobs::Writer};
+use symbiote_core::{Lens, Step, knobs::Writer};
 use symbiote_engine::{Meter, Plan, Snapshot};
 
 const COMPANION_CHARS_MAX: usize = 64000;
@@ -21,10 +21,10 @@ pub(super) fn prepare<'a>(
     let (id, system, evidence) = match step {
         Step::Hunt => (
             plan.hunter_model.as_deref().unwrap_or(spare),
-            match plan.lens {
-                _ if is_mend => include_str!("../../prompts/hunt_mend.txt"),
-                symbiote_core::Lens::Break => include_str!("../../prompts/hunt_break.txt"),
-                symbiote_core::Lens::Guards => include_str!("../../prompts/hunt_guards.txt"),
+            if is_mend {
+                include_str!("../../prompts/hunt_mend.txt")
+            } else {
+                hunting(plan.lens)
             },
             Value::Null,
         ),
@@ -48,6 +48,21 @@ pub(super) fn prepare<'a>(
         matches!(step, Step::Judge(_) | Step::Review(_))
     );
     Ok((id, message(step, plan, system, evidence, meter)))
+}
+
+fn hunting(lens: Lens) -> &'static str {
+    match lens {
+        Lens::Break => include_str!("../../prompts/hunt_break.txt"),
+        Lens::Guards => include_str!("../../prompts/hunt_guards.txt"),
+    }
+}
+
+pub(super) fn hunt(plan: &Plan, lens: Lens, meter: &mut Meter) -> Value {
+    assert_ne!(plan.lens, lens);
+    let mut stage = message(&Step::Hunt, plan, hunting(lens), Value::Null, meter);
+    assert!(stage["correction"].is_null());
+    stage["guidance"]["covered_notes"] = Value::Null;
+    stage
 }
 
 fn writer(writers: [Writer; 2], meter: &Meter) -> &'static str {

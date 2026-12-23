@@ -23,6 +23,7 @@ mod first_run;
 mod handoff;
 mod handover;
 mod hardening;
+mod kinds;
 mod leads;
 mod learning;
 mod memory;
@@ -174,6 +175,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         durability::north_star_durability_replay().context("north star durability fixture")?;
         early::early_replay().context("early step fixture")?;
         leads::replay().context("leads fixture")?;
+        kinds::replay().context("both kinds of hunt fixture")?;
         coverage::replay().context("neglected file fixture")?;
         first_run::own_code().context("own code fixture")?;
         handover::replay().context("handed over fixture")?;

@@ -8,7 +8,7 @@ pub mod lockfiles;
 pub mod mutant;
 mod report;
 mod round;
-pub use journal::{Check, Meter, Trace};
+pub use journal::{Also, Check, Meter, Trace};
 pub use learning::{Guidance, bounded};
 mod remote;
 pub use remote::{Access, Connection, attached, connect, storage_home};
@@ -94,7 +94,13 @@ pub trait Workers {
     ) -> (Result<Reply>, Option<Result<Reply>>) {
         (self.execute(step, plan, snapshot, meter), None)
     }
-    fn ask_on(&mut self, _: &Plan, _: &Snapshot, _: &mut Meter) {}
+    fn ask_on(&mut self, _: &Plan, _: &Snapshot, _: &mut Meter, _: Questions) {}
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Questions {
+    pub more: bool,
+    pub other: Option<symbiote_core::Lens>,
 }
 
 pub struct Options {

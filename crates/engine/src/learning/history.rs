@@ -32,9 +32,9 @@ impl Repo {
             }
         }
         assert!(trace_count as u64 <= TRAINING_RUNS);
-        assert!(history.runs.len() <= trace_count);
+        assert!(history.runs.len() <= 2 * trace_count);
         assert!(history.landed.len() + history.open.len() + history.refuted.len() <= trace_count);
-        assert!(history.covered.len() <= trace_count);
+        assert!(history.covered.len() <= 2 * trace_count);
         assert!(history.refusals.len() <= trace_count);
         assert!(history.blocked.len() <= trace_count);
         assert_eq!(history.groups.len(), seed_count + history.landed.len());
@@ -138,7 +138,7 @@ impl History {
                 |r: &&symbiote_core::BanditRun| r.target == trace.run.target && r.lens == lens;
             let misses = self.runs.iter().filter(cell).filter(|r| r.missed).count();
             assert!(misses <= FREE_MISSES_MAX);
-            self.runs.push(symbiote_core::BanditRun {
+            let run = symbiote_core::BanditRun {
                 target: trace.run.target.clone(),
                 lens,
                 model: model.clone(),
@@ -147,20 +147,24 @@ impl History {
                 in_flight: false,
                 epoch: trace.harness_epoch,
                 missed: self_failed && misses < FREE_MISSES_MAX,
+            };
+            let also = trace.also.iter().map(|also| symbiote_core::BanditRun {
+                lens: also.lens,
+                confirmed: also.found,
+                missed: false,
+                ..run.clone()
             });
+            assert!(also.clone().all(|other| other.lens != lens));
+            self.runs.extend(also);
+            self.runs.push(run);
         }
     }
 
     fn notes(&mut self, trace: Trace, outcome: Outcome) {
-        if let Some(note) = &trace.covered
-            && !note.trim().is_empty()
-        {
-            self.covered.push((
-                trace.run.target.clone(),
-                trace.lens.unwrap_or(symbiote_core::Lens::Break),
-                note.clone(),
-            ));
-        }
+        let notes = trace.notes().filter(|(_, note)| !note.trim().is_empty());
+        let target = &trace.run.target;
+        self.covered
+            .extend(notes.map(|(lens, note)| (target.clone(), lens, note.clone())));
         if matches!(
             outcome,
             Outcome::Ready | Outcome::NoRepair | Outcome::Regression | Outcome::Rejected
