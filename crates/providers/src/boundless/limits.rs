@@ -63,16 +63,13 @@ pub fn parse_ratelimit(policy: Option<&str>, limit: Option<&str>) -> RateHints {
     hints
 }
 
-pub fn refusal(seconds: u64, limited: bool, message: &str, left: f64) -> Refusal {
+pub fn refusal(seconds: u64, limited: bool, message: &str) -> Refusal {
     let said = message.to_ascii_lowercase();
-    if limited
-        || ["concurren", "in-flight", "in flight", "burst"]
-            .iter()
-            .any(|w| said.contains(w))
-        || (seconds == 1 && left > 0.5)
-    {
+    let reason = said.split("need more").next().unwrap_or_default();
+    let names = |words: &[&str]| words.iter().any(|word| reason.contains(word));
+    if limited || names(&["at once", "concurren", "in-flight", "in flight"]) {
         Refusal::Concurrency
-    } else if seconds > 0 {
+    } else if seconds > 1 && !names(&["per second", "burst", "capacity"]) {
         Refusal::Allowance
     } else {
         Refusal::Other

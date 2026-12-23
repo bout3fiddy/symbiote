@@ -228,7 +228,7 @@ impl<'a> Boundless<'a> {
         let wait = seconds.max(hints.reset_secs.unwrap_or_default()).max(1);
         assert!(wait >= seconds);
         assert!(wait >= hints.reset_secs.unwrap_or_default());
-        let kind = refusal(seconds, limited, &message, before.jar.left_usd);
+        let kind = refusal(seconds, limited, &message);
         self.pace.change(|account, now| {
             account.release(&before, now);
             account.observe_limits(hints, now);

@@ -56,17 +56,29 @@ fn classify_refusal() -> Result<()> {
     jar.refused(60, 0);
     assert!(close(jar.cap_usd, 4.0));
     assert!(close(jar.left_usd, -0.05), "refusal drift");
-    for (seconds, limited, text, left, expected) in [
-        (1, false, "capacity", 0.51, Refusal::Concurrency),
-        (1, false, "capacity", 0.5, Refusal::Allowance),
-        (20, true, "", 3.0, Refusal::Concurrency),
-        (20, false, "IN FLIGHT", 3.0, Refusal::Concurrency),
-        (0, false, "", 0.0, Refusal::Other),
+    let crowded = "You've reached your plan's limit of 8 requests at once - retry when one ends.";
+    let rushed = "You're starting requests faster than your plan's 2 per second - retry soon.";
+    let spent = "You've used your plan's $3 per hour. Need more? Get 24 requests at once.";
+    for (seconds, limited, text, expected) in [
+        (1, false, crowded, Refusal::Concurrency),
+        (20, false, crowded, Refusal::Concurrency),
+        (1, false, rushed, Refusal::Other),
+        (20, false, rushed, Refusal::Other),
+        (20, false, spent, Refusal::Allowance),
+        (
+            20,
+            false,
+            "The gateway is briefly at capacity",
+            Refusal::Other,
+        ),
+        (20, true, "", Refusal::Concurrency),
+        (20, false, "IN FLIGHT", Refusal::Concurrency),
+        (20, false, "", Refusal::Allowance),
+        (1, false, "", Refusal::Other),
+        (0, false, "", Refusal::Other),
     ] {
-        assert!(
-            refusal(seconds, limited, text, left) == expected,
-            "wrong refusal"
-        );
+        let read = refusal(seconds, limited, text);
+        assert_eq!(read, expected, "misread {text:?} after {seconds} s");
     }
     let mut account = Account::new(0);
     account.refused(Refusal::Concurrency, 1, 0);
