@@ -167,9 +167,12 @@ impl Rebase {
         let _lock = repo.transaction(true)?;
         repo.update_trace(ticket, |trace| {
             let label = match &reply {
-                Ok(value @ (Reply::Prove(_) | Reply::Verify { .. } | Reply::Review(_))) => {
-                    trace.reply(value, &mut meter)
-                }
+                Ok(
+                    value @ (Reply::Prove(_)
+                    | Reply::Verify { .. }
+                    | Reply::Review(_)
+                    | Reply::InvalidProbe),
+                ) => trace.reply(value, &mut meter),
                 Ok(_) => "unexpected_reply",
                 Err(error) if BudgetStop::is_unknown(error) => "unknown",
                 Err(_) => "error",

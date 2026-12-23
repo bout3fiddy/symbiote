@@ -528,6 +528,7 @@ impl Trace {
             }
             Reply::Hunt(None) => "no_finding",
             Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",
+            Reply::InvalidProbe => "invalid_probe",
             Reply::Baseline(true) => "passed",
             Reply::Baseline(false) => "failed",
             Reply::Judge(true) | Reply::Review(true) => "approved",

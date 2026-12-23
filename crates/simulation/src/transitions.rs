@@ -46,6 +46,7 @@ fn repair() {
     assert!(Reply::Review(false).repair_failed());
     assert!(!Reply::Review(true).repair_failed());
     assert!(!Reply::Judge(false).repair_failed());
+    assert!(!Reply::InvalidProbe.repair_failed());
     let passes = || std::array::from_fn(|_| Observation::Pass);
     assert!(
         !Reply::Verify {

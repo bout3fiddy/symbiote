@@ -129,6 +129,7 @@ impl Vote {
                     | "regression"
                     | "incomplete"
                     | "duplicate"
+                    | "invalid_probe"
             )
         }
     }
@@ -253,16 +254,15 @@ impl Ballot {
         } else if matches!(step, Step::Review(_)) && !approved && !majority_summaries.is_empty() {
             meter.correction = Some(json!({"review_summary": majority_summaries}));
         }
-        let duplicate_reject = matches!(step, Step::Judge(_))
-            && !approved
-            && recorded
-                .iter()
-                .filter(|(ok, reason, _)| !ok && reason.as_deref() == Some("duplicate"))
-                .count()
-                >= 2;
-        Ok(if matches!(step, Step::Review(_)) {
+        let agreed = |word: &str| {
+            let votes = recorded.iter().filter(|(ok, _, _)| !ok);
+            votes.filter(|v| v.1.as_deref() == Some(word)).count() >= MAJORITY
+        };
+        Ok(if agreed("invalid_probe") {
+            Reply::InvalidProbe
+        } else if matches!(step, Step::Review(_)) {
             Reply::Review(approved)
-        } else if duplicate_reject {
+        } else if agreed("duplicate") {
             Reply::JudgeDuplicate
         } else {
             Reply::Judge(approved)

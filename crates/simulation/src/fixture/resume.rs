@@ -20,22 +20,26 @@ pub(super) fn interrupted_replay() -> Result<()> {
                 assert_eq!(state.proven[0].id, attempts);
                 assert_eq!(u64::from(state.proven[0].attempts), attempts);
             }
-            assert_eq!(finish(&repo, case, verdict)?, Outcome::Ready);
+            assert_eq!(finish(&repo, case, verdict)?.0, Outcome::Ready);
         }
     }
-    for (is_fixed, verdict, outcome) in [
-        (true, "", Outcome::Unproven),
-        (false, "duplicate", Outcome::Duplicate),
+    use Action::{Judge, Prove, Repair, Review};
+    use Outcome::{Duplicate, Unproven};
+    for (at, is_fixed, verdict, outcome, last) in [
+        (Judge, true, "", Unproven, Prove),
+        (Judge, false, "duplicate", Duplicate, Judge),
+        (Judge, false, "invalid_probe", Unproven, Judge),
+        (Repair, false, "invalid_probe", Unproven, Review),
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
-        interrupt(&repo, case, Action::Judge, false)?;
+        interrupt(&repo, case, at, false)?;
         if is_fixed {
             let source = case.source.replace(case.before, case.after);
             fs::write(dir.path().join(case.path), source)?;
             repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "fixed"])?;
         }
-        assert_eq!(finish(&repo, case, verdict)?, outcome);
+        assert_eq!(finish(&repo, case, verdict)?, (outcome, last));
     }
     Ok(())
 }
@@ -64,7 +68,7 @@ fn interrupt(repo: &Repo, case: Sample, at: Action, restart: bool) -> Result<()>
     Ok(())
 }
 
-fn finish(repo: &Repo, case: Sample, verdict: &'static str) -> Result<Outcome> {
+fn finish(repo: &Repo, case: Sample, verdict: &'static str) -> Result<(Outcome, Action)> {
     let mut actions = Vec::new();
     let mut team = Team {
         model: AnyStage(case, verdict),
@@ -87,7 +91,7 @@ fn finish(repo: &Repo, case: Sample, verdict: &'static str) -> Result<Outcome> {
     assert_eq!(actions.first(), Some(&Action::Prove));
     assert!(!actions.contains(&Action::Hunt), "known bug hunted again");
     assert!(repo.state()?.proven.is_empty(), "known bug never settles");
-    Ok(run.outcome)
+    Ok((run.outcome, *actions.last().context("no stage ran")?))
 }
 
 struct Interrupt<'a> {
@@ -125,7 +129,8 @@ impl Model for AnyStage {
                 assert_ne!(self.1, "", "approved bug judged again");
                 json!({"approve":self.1 == "supported","reason":self.1})
             } else if stage.contains("RAW PROPOSED") {
-                json!({"approve":true,"reason":"supported"})
+                let reason = Some(self.1).filter(|v| *v == "invalid_probe");
+                json!({"approve":reason.is_none(),"reason":reason.unwrap_or("supported")})
             } else {
                 json!({"finding":{"title":"upper bound","probe":self.0.probe}})
             }))
