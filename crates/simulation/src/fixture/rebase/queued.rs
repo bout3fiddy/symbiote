@@ -1,50 +1,140 @@
 use super::*;
 use symbiote_core::accept::Phase;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Main {
+    Passes,
+    Fails,
+    OldState,
+}
+
+struct Burst {
+    repo: Repo,
+    host: MemHost,
+    probe: RebaseProbe,
+}
+
+impl Burst {
+    fn step(&mut self, id: u64) -> Result<Value> {
+        self.repo
+            .accept_with(id, || Ok(&mut self.host), Some(&mut self.probe))
+    }
+}
+
 pub(super) fn replay(case: Sample) -> Result<()> {
+    for main in [Main::Passes, Main::Fails, Main::OldState] {
+        burst(case, main).with_context(|| format!("second fix while main {main:?}"))?;
+    }
+    Ok(())
+}
+
+fn burst(case: Sample, main: Main) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    let (active, queued) = proposals(&repo, case)?;
-    let mut host = MemHost {
-        main: repo.base()?.head,
-        ..Default::default()
+    let (first, second) = proposals(&repo, case)?;
+    let mut run = Burst {
+        host: MemHost {
+            main: repo.base()?.head,
+            ..Default::default()
+        },
+        probe: RebaseProbe::new(case, Verdict::Approve)?,
+        repo,
     };
-    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
-    assert!(repo.pre_rebase_next(&mut probe)?.is_none());
-    assert_eq!(probe.verify_calls, 0);
-    repo.accept_with(active, || Ok(&mut host), Some(&mut probe))?;
-    repo.accept_with(active, || Ok(&mut host), Some(&mut probe))?;
-    let job = repo.state()?.delivery.context("missing active job")?;
-    let Phase::Monitoring(merged) = job.phase else {
-        bail!("missing monitoring phase");
-    };
-    assert_eq!(job.id, active);
-    assert_eq!(merged, host.main);
-    repo.git(&["reset", "--hard", &merged])?;
-    let result = repo
-        .pre_rebase_next(&mut probe)?
-        .context("missing queued rebase")?;
-    assert_eq!(result["pre_rebased"], queued);
-    assert_eq!(result["base"], merged);
-    assert_eq!(probe.verify_calls, 1);
-    assert_eq!(probe.verify_fast, Some(true));
-    assert_eq!(probe.inner.model.reviews, 0);
-    assert!(repo.pre_rebase_next(&mut probe)?.is_none());
-    let state = repo.state()?;
-    let pending = state
-        .queue
-        .first()
-        .context("missing pre-rebased proposal")?;
-    assert_eq!(pending.id, queued);
-    assert_eq!(pending.base(), merged);
-    assert!(pending.verified_tree().is_some());
-    let calls = verifier_calls(&repo)?;
-    let landed = repo.accept_with(active, || Ok(&mut host), Some(&mut probe))?;
+    run.step(first)?;
+    run.step(first)?;
+    assert_eq!(run.host.merges, 1);
+    run.host.main_running = true;
+    run.repo.git(&["reset", "--hard", &run.host.main])?;
+    if main == Main::OldState {
+        return old_state(run, first, second);
+    }
+    run.repo = Repo::open(&run.repo.root)?;
+    assert!(run.repo.recover_workers()?.is_empty());
+    let state = run.repo.state()?;
+    assert_eq!(state.landing.map(|job| job.id), Some(first));
+    assert_eq!(state.delivery.map(|job| job.id), Some(second));
+    assert!(state.queue.is_empty());
+
+    let rebuilt = run.step(second)?;
+    assert_eq!(rebuilt["pending"]["base"], run.host.main);
+    for _ in 0..2 {
+        let waiting = run.step(second)?;
+        assert!(waiting["pending"]["phase"]["checking"].is_string());
+        assert!(run.host.branch.is_some(), "not pushed beside main");
+        let held = run.step(first)?;
+        assert_eq!(held["pending"]["phase"]["monitoring"], run.host.main);
+    }
+    let mut state = run.repo.state()?;
+    if let Some(job) = &mut state.delivery {
+        job.phase = Phase::Merging(run.host.candidate.clone());
+    }
+    assert!(run.repo.save(&state).is_err(), "saved two unsettled merges");
+    run.host.main_running = false;
+    run.step(second)?;
+    assert_eq!(run.host.merges, 1, "merged before the last one settled");
+    if main == Main::Fails {
+        return fails(run, first, second);
+    }
+    passes(run, first, second)
+}
+
+fn passes(mut run: Burst, first: u64, second: u64) -> Result<()> {
+    let before = run.repo.state()?;
+    let landed = run.step(first)?;
     assert_eq!(landed["outcome"], "landed");
-    let published = repo.accept_with(queued, || Ok(&mut host), Some(&mut probe))?;
-    assert!(published["pending"]["phase"]["checking"].is_string());
-    assert_eq!(probe.verify_calls, 1);
-    assert_eq!(verifier_calls(&repo)?, calls);
+    assert_eq!(landed["delivery"]["gate"], "passed");
+    assert!(run.host.branch.is_some(), "deleted the next fix's branch");
+    run.repo.save(&before)?;
+    let again = run.repo.accept(first, || -> Result<&mut MemHost> {
+        bail!("settled twice on GitHub")
+    })?;
+    assert_eq!(again, landed);
+
+    run.step(second)?;
+    assert_eq!(run.host.merges, 2);
+    assert!(run.repo.unpark()?.is_none(), "queued a merged fix again");
+    assert!(run.repo.state()?.idle().is_err());
+    assert_eq!(run.step(second)?["outcome"], "landed");
+    assert_eq!(run.probe.verify_calls, 1);
+    run.repo.state()?.idle()?;
+    let saved = fixture_text(run.repo.state_dir.join("state.json"))?;
+    assert!(!saved.contains("\"landing\""));
+    Ok(())
+}
+
+fn fails(mut run: Burst, first: u64, second: u64) -> Result<()> {
+    run.host.red = true;
+    assert!(run.step(second)?["pending"].is_object());
+    assert_eq!(run.host.reruns, 0, "blamed the next fix for a broken main");
+    assert_eq!(run.step(first)?["rerun"], true);
+    let failed = run.step(first)?;
+    assert_eq!(failed["outcome"], "landed");
+    assert_eq!(failed["delivery"]["gate"], "failed");
+    assert_eq!(run.repo.state()?.suspended, Some(first));
+    assert!(run.step(second).is_err(), "delivered onto a broken main");
+    assert_eq!(run.host.merges, 1);
+    run.host.red = false;
+    assert_eq!(run.repo.resume(|| Ok(&mut run.host))?, Some(first));
+    run.step(second)?;
+    assert_eq!(run.host.merges, 2);
+    Ok(())
+}
+
+fn old_state(mut run: Burst, first: u64, second: u64) -> Result<()> {
+    let path = run.repo.state_dir.join("state.json");
+    let mut saved: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
+    let fields = saved.as_object_mut().context("invalid state")?;
+    let merged = fields.remove("landing").context("missing landing")?;
+    let waiting = fields.insert("delivery".into(), merged);
+    fields.insert("queue".into(), json!([waiting]));
+    fs::write(&path, serde_json::to_vec(&saved)?)?;
+    let held = run.step(first)?;
+    assert_eq!(held["pending"]["phase"]["monitoring"], run.host.main);
+    run.host.main_running = false;
+    assert_eq!(run.step(first)?["outcome"], "landed");
+    let state = run.repo.state()?;
+    assert_eq!(state.delivery.map(|job| job.id), Some(second));
+    assert!(state.landing.is_none());
     Ok(())
 }
 

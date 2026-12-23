@@ -40,7 +40,8 @@ impl Repo {
         let clean_suite = trace.clean_suite();
         let run = trace.run;
         if let Some(receipt) = trace.delivery {
-            if let Some(job) = state.delivery.as_ref().filter(|j| j.id == id) {
+            let job = state.deliveries().find(|j| j.id == id).cloned();
+            if let Some(job) = job {
                 ensure!(
                     job.policy.repository == receipt.repository
                         && receipt.merged.as_deref()
@@ -65,7 +66,7 @@ impl Repo {
         let observed = if recheck {
             Observation::recheck(remote.current(&job.policy)?)?
         } else {
-            self.observe(&job, &mut remote)?
+            self.observe(&job, state.landing.is_some(), &mut remote)?
         };
         if matches!(observed.next, Next::Publish | Next::Merge | Next::Rebase) {
             assert!(clean_suite || recheck);
@@ -89,6 +90,7 @@ impl Repo {
         workers: &mut dyn crate::Workers,
     ) -> Result<Value> {
         let Observation { current, gate, .. } = observed;
+        assert_eq!(state.delivery.as_ref(), Some(&job));
         assert_eq!(job.id, run.id);
         assert_eq!(job.base, run.base.head);
         let policy = job.policy.clone();
@@ -115,22 +117,18 @@ impl Repo {
     }
 
     fn delivery_job(&self, state: &mut State, run: &Ticket) -> Result<Delivery> {
-        let id = run.id;
-        let job = if let Some(job) = state.delivery.clone() {
-            ensure!(job.id == id, "another proposal is pending");
-            ensure!(job.matches_run(run), "pending identity mismatch");
-            job
-        } else {
-            Delivery::prepare(self, run, self.binding()?)?
-        };
         ensure!(
             state.suspended.is_none(),
             "delivery paused after failed main checks"
         );
-        if state.delivery.is_none() {
-            self.write_allowed(&job)?;
-            self.save_job(state, &job)?;
+        if let Some(job) = state.deliveries().find(|j| j.id == run.id) {
+            ensure!(job.matches_run(run), "pending identity mismatch");
+            return Ok(job.clone());
         }
+        ensure!(state.delivery.is_none(), "another proposal is pending");
+        let job = Delivery::prepare(self, run, self.binding()?)?;
+        self.write_allowed(&job)?;
+        self.save_job(state, &job)?;
         assert_eq!(job.id, run.id);
         assert_eq!(job.base, run.base.head);
         assert_eq!(state.delivery.as_ref().map(|j| j.id), Some(run.id));
@@ -151,7 +149,12 @@ impl Repo {
         Ok(bundle)
     }
 
-    fn observe(&self, job: &Delivery, remote: &mut impl Remote) -> Result<Observation> {
+    fn observe(
+        &self,
+        job: &Delivery,
+        landing: bool,
+        remote: &mut impl Remote,
+    ) -> Result<Observation> {
         let policy = &job.policy;
         let current = remote.current(policy)?;
         ensure!(sha(&current), "invalid default branch head");
@@ -171,7 +174,11 @@ impl Repo {
         };
         let gate = match &job.phase {
             Phase::Checking(head) if current == job.base && branch.as_ref() == Some(head) => {
-                let own = remote.checks(policy, &job.branch, head)?;
+                let own = if landing {
+                    Gate::Running
+                } else {
+                    remote.checks(policy, &job.branch, head)?
+                };
                 if own == Gate::Passed
                     && remote.checks(policy, &policy.branch, &job.base)? != Gate::Passed
                 {
@@ -191,6 +198,7 @@ impl Repo {
             .decide(&job.base, &current, branch.as_deref(), gate, ancestor);
         assert!(next != Next::Publish || current == job.base);
         assert!(next != Next::Merge || gate == Gate::Passed);
+        assert!(next != Next::Merge || !landing);
         if next == Next::Check {
             assert!(matches!(job.phase, Phase::Publishing(_)));
             assert_eq!(job.phase.sha(), branch.as_deref());
@@ -305,6 +313,7 @@ impl Repo {
         remote: &mut impl Remote,
         head: String,
     ) -> Result<()> {
+        assert!(state.landing.is_none());
         assert!(matches!(job.phase, Phase::Checking(_)));
         assert_eq!(job.phase.sha(), Some(head.as_str()));
         let policy = job.policy.clone();

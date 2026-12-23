@@ -151,9 +151,9 @@ pub(super) fn poll_delivery(
     }
     for index in 0..DELIVERY_STEPS_MAX {
         let state = repo.state()?;
-        let Some(job) = &state.delivery else {
-            *last_delivery_check = None;
-            return Ok((false, false));
+        let landing = state.landing.as_ref().filter(|_| index == 0);
+        let Some(job) = landing.or(state.delivery.as_ref()) else {
+            break;
         };
         if index == 0
             && !args.once
@@ -166,7 +166,11 @@ pub(super) fn poll_delivery(
         assert!(job.id <= state.sequence);
         assert!(!args.once || index == 0);
         let result = attempt(repo, job.id, args.once, json, access, shared_pace);
-        *last_delivery_check = Some((DeliveryCheck::record(job.id, &result), Instant::now()));
+        let updated = repo.state()?;
+        *last_delivery_check = updated
+            .deliveries()
+            .next()
+            .map(|next| (DeliveryCheck::record(next.id, &result), Instant::now()));
         match result {
             Ok(answer) => report(answer, json),
             Err(error) => {
@@ -185,9 +189,7 @@ pub(super) fn poll_delivery(
                 break;
             }
         }
-        let updated = repo.state()?;
         let Some(next) = &updated.delivery else {
-            *last_delivery_check = None;
             break;
         };
         if args.once || stopped() || updated.suspended.is_some() {
@@ -200,10 +202,7 @@ pub(super) fn poll_delivery(
         assert!(next.id != job.id || preparing);
         assert!(next.id != job.id || next.base() != job.base());
     }
-    if !had_error && !args.once && !stopped() {
-        pre_rebase(repo, json, last_delivery_check, shared_pace)?;
-    }
-    Ok((repo.state()?.delivery.is_some(), had_error))
+    Ok((repo.state()?.deliveries().next().is_some(), had_error))
 }
 
 pub(super) fn resumed(repo: &Repo, once: bool, json: bool, access: &mut Login) -> Result<bool> {
@@ -221,33 +220,6 @@ pub(super) fn resumed(repo: &Repo, once: bool, json: bool, access: &mut Login) -
     assert!(id > 0);
     report(json!({"event":"delivery_resumed","id":id}), json);
     Ok(true)
-}
-
-fn pre_rebase(
-    repo: &Repo,
-    json: bool,
-    checked: &mut Option<(DeliveryCheck, Instant)>,
-    shared_pace: Option<&budget::Pace>,
-) -> Result<()> {
-    let state = repo.state()?;
-    let Some(active) = &state.delivery else {
-        return Ok(());
-    };
-    if state.suspended.is_some() || state.queue.is_empty() {
-        return Ok(());
-    }
-    if matches!(active.phase, Phase::Monitoring(_)) {
-        assert_ne!(active.id, state.queue[0].id);
-        ensure!(
-            state.queue[0].phase == Phase::Preparing,
-            "invalid waiting delivery"
-        );
-        if let Some(result) = repo.pre_rebase_next(&mut RebaseTeam(shared_pace))? {
-            report(result, json);
-            *checked = None;
-        }
-    }
-    Ok(())
 }
 
 fn attempt(

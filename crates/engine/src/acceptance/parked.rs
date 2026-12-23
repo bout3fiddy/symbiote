@@ -12,8 +12,7 @@ impl State {
             record.outcome == Outcome::Ready
                 && record.ticket.proposal.is_some()
                 && self
-                    .delivery
-                    .iter()
+                    .deliveries()
                     .chain(&self.queue)
                     .all(|job| job.id != record.ticket.id)
         })

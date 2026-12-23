@@ -402,7 +402,7 @@ impl Model for ReviewCounter {
 #[derive(Default)]
 struct MemHost {
     main: String,
-    branch: Option<String>,
+    branch: Option<(String, String)>,
     candidate: String,
     red: bool,
     main_running: bool,
@@ -435,18 +435,20 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     fn publish(
         &mut self,
         _: &symbiote_engine::acceptance::Policy,
-        _: &str,
+        name: &str,
         head: &str,
     ) -> Result<()> {
-        self.branch = Some(head.to_owned());
+        assert!(self.branch.is_none());
+        self.branch = Some((name.to_owned(), head.to_owned()));
         Ok(())
     }
     fn branch(
         &mut self,
         _: &symbiote_engine::acceptance::Policy,
-        _: &str,
+        name: &str,
     ) -> Result<Option<String>> {
-        Ok(self.branch.clone())
+        let found = self.branch.as_ref().filter(|(open, _)| open == name);
+        Ok(found.map(|(_, head)| head.clone()))
     }
     fn checks(
         &mut self,
@@ -496,8 +498,8 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         self.failures = self.failures.saturating_sub(1);
         Ok(self.reruns == 1)
     }
-    fn delete_branch(&mut self, _: &symbiote_engine::acceptance::Policy, _: &str) -> Result<()> {
-        self.branch = None;
+    fn delete_branch(&mut self, _: &symbiote_engine::acceptance::Policy, name: &str) -> Result<()> {
+        self.branch.take_if(|(open, _)| open == name);
         self.deletes += 1;
         Ok(())
     }

@@ -486,7 +486,8 @@ fn status(path: &Path, json: bool) -> Result<()> {
             "active":state.active,"running":repo.running()?,"jobs":state.jobs,
             "queue":state.queue,"changes":state.changes,"proven":state.proven,
             "delivery_paused":state.suspended,"controller":service::status(&repo)?,
-            "automatic":repo.automatic()?,"delivery":state.delivery,"recent":state.recent}),
+            "automatic":repo.automatic()?,"landing":state.landing,
+            "delivery":state.delivery,"recent":state.recent}),
         json,
     );
     Ok(())

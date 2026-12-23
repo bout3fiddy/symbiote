@@ -84,8 +84,8 @@ pub fn status(repo: &Repo) -> Result<Value> {
     if let Some(review) = read_notice(repo, REVIEW)?
         && repo
             .state()?
-            .delivery
-            .is_some_and(|job| Some(job.id) == review["id"].as_u64())
+            .deliveries()
+            .any(|job| Some(job.id) == review["id"].as_u64())
     {
         value["review"] = review;
     }

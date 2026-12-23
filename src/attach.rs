@@ -44,7 +44,7 @@ pub(super) fn run(mut args: Attach, json: bool) -> Result<()> {
     let mut access = github::Access::default();
     while !STOP.load(Ordering::Relaxed) {
         let state = repo.state()?;
-        let delay = if delivery && let Some(delivery) = &state.delivery {
+        let delay = if delivery && let Some(delivery) = state.deliveries().next() {
             let result = repo.accept(delivery.id, || access.open())?;
             let failed = result["delivery"]["gate"] == "failed" && result["outcome"] == "landed";
             report(result, json);

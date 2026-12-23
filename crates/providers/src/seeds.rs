@@ -96,7 +96,7 @@ pub fn slice_on(repo: &Repo, vm: &mut impl Sandbox, resting: bool) -> Result<boo
     if !p.enabled
         || p.pending
         || state.suspended.is_some()
-        || state.delivery.is_some()
+        || state.deliveries().next().is_some()
         || !state.jobs.is_empty()
         || state.active.is_some()
     {

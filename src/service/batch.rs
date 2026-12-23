@@ -35,7 +35,7 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
         &mut watch.last_delivery_check,
         None,
     )?;
-    if state.delivery.is_some() && (args.once || stopped()) {
+    if state.deliveries().next().is_some() && (args.once || stopped()) {
         return Ok(("delivery", 0));
     }
     let after = repo.state()?;

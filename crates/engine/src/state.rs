@@ -1,10 +1,11 @@
+use crate::acceptance::Delivery;
 use crate::git::{Base, Repo};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
-use symbiote_core::{Action, Budget, Outcome};
+use symbiote_core::{Action, Budget, Outcome, accept::Phase};
 use tempfile::NamedTempFile;
 
 pub(crate) const HISTORY_MAX: usize = 50;
@@ -135,7 +136,7 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<Intent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub queue: Vec<crate::acceptance::Delivery>,
+    pub queue: Vec<Delivery>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -151,7 +152,9 @@ pub struct State {
     #[serde(default)]
     pub suspended: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery: Option<crate::acceptance::Delivery>,
+    pub landing: Option<Delivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<Delivery>,
     pub recent: Vec<Record>,
 }
 
@@ -415,18 +418,18 @@ impl State {
     }
 
     fn validate_jobs(&self) -> Result<()> {
-        if let Some(job) = &self.delivery {
-            ensure!(
-                self.active.as_ref().is_none_or(|a| a.ticket.id != job.id)
-                    && job.id <= self.sequence,
-                "conflicting operations"
-            );
-            job.validate()?;
-        }
         ensure!(
             self.delivery.is_some() || self.queue.is_empty(),
             "orphaned queue"
         );
+        if let Some(job) = &self.landing {
+            let next = self.delivery.as_ref().map(|next| &next.phase);
+            ensure!(
+                matches!(job.phase, Phase::Monitoring(_))
+                    && !matches!(next, Some(Phase::Merging(_) | Phase::Monitoring(_))),
+                "two unsettled merges"
+            );
+        }
         let mut ids = std::collections::BTreeSet::new();
         if let Some(active) = &self.active {
             ids.insert(active.ticket.id);
@@ -439,7 +442,7 @@ impl State {
                 && self.removed_checks.len() <= REMOVED_CHECKS_MAX,
             "invalid queue size"
         );
-        for job in self.delivery.iter().chain(&self.queue) {
+        for job in self.deliveries().chain(&self.queue) {
             job.validate()?;
             ensure!(
                 job.id <= self.sequence && ids.insert(job.id),
@@ -691,12 +694,22 @@ impl State {
         );
     }
 
+    pub fn deliveries(&self) -> impl Iterator<Item = &Delivery> {
+        assert!(
+            self.landing
+                .as_ref()
+                .is_none_or(|job| matches!(job.phase, Phase::Monitoring(_)))
+        );
+        assert!(self.delivery.is_some() || self.queue.is_empty());
+        self.landing.iter().chain(&self.delivery)
+    }
+
     pub fn idle(&self) -> Result<()> {
         ensure!(
             self.jobs.is_empty() && self.queue.is_empty(),
             "work pending"
         );
-        if let Some(job) = &self.delivery {
+        if let Some(job) = self.deliveries().next() {
             anyhow::bail!(
                 "GitHub review {} pending, resume it with review --apply",
                 job.id

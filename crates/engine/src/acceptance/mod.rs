@@ -371,7 +371,7 @@ impl Repo {
     pub fn review(&self, id: u64) -> Result<Value> {
         let _lock = self.lock()?;
         let state = self.state()?;
-        if let Some(job) = state.delivery.filter(|j| j.id == id) {
+        if let Some(job) = state.deliveries().find(|j| j.id == id) {
             return Ok(json!({"pending":job}));
         }
         let trace = self.trace(id)?.context("unknown run")?;
@@ -399,7 +399,7 @@ impl Repo {
         let base = self.base()?;
         assert!(state.active.is_none());
         assert!(state.suspended.is_none());
-        assert!(state.delivery.iter().chain(&state.queue).any(|j| j == job));
+        assert_eq!(state.delivery.as_ref(), Some(job));
         lock.unlock()?;
         let result = work();
         lock.lock()?;
@@ -408,7 +408,7 @@ impl Repo {
         ensure!(
             state.suspended.is_none()
                 && state.active.is_none()
-                && state.delivery.iter().chain(&state.queue).any(|j| j == job)
+                && state.delivery.as_ref() == Some(job)
                 && self.binding()? == job.policy
                 && self.base()? == base
                 && self.clean()?,
@@ -423,6 +423,12 @@ impl Repo {
         assert!(state.queue.iter().all(|queued| queued.id != job.id));
         assert!(state.active.is_none());
         state.delivery = Some(job.clone());
+        if matches!(job.phase, Phase::Monitoring(_)) {
+            assert!(state.landing.is_none());
+            state.landing = state.delivery.clone();
+            state.advance(job.id);
+        }
+        assert!(state.deliveries().any(|open| open.id == job.id));
         self.save(state)
     }
 
@@ -435,7 +441,7 @@ impl Repo {
         gate: Gate,
     ) -> Result<Value> {
         assert_eq!(run.id, job.id);
-        assert_eq!(state.delivery.as_ref().map(|j| j.id), Some(job.id));
+        assert!(state.deliveries().any(|open| open.id == job.id));
         assert!(matches!(
             outcome,
             Outcome::Landed | Outcome::Stale | Outcome::Declined | Outcome::Rejected
@@ -468,7 +474,7 @@ impl Repo {
             let _ = self.record_simulation_mutant(merged);
         }
         state.finish(self, run, outcome)?;
-        assert!(state.delivery.as_ref().is_none_or(|next| next.id != job.id));
+        assert!(state.deliveries().all(|open| open.id != job.id));
         assert!(state.recent.first().is_some_and(|r| r.ticket.id == job.id));
         Ok(json!({"id":job.id,"outcome":outcome,"delivery":receipt}))
     }
@@ -486,7 +492,10 @@ impl State {
         if outcome == Outcome::Landed && gate == Gate::Failed {
             self.suspended = Some(id);
         }
-        self.advance(id);
+        if self.landing.take_if(|job| job.id == id).is_none() {
+            self.advance(id);
+        }
+        assert!(self.deliveries().all(|job| job.id != id));
     }
 
     fn advance(&mut self, id: u64) {
