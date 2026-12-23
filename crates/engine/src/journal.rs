@@ -36,6 +36,8 @@ pub struct Meter {
     #[serde(skip)]
     pub covered: Option<String>,
     #[serde(skip)]
+    pub leads: Vec<symbiote_core::Claim>,
+    #[serde(skip)]
     pub judge_summaries: Vec<String>,
     #[serde(skip)]
     pub fast: bool,

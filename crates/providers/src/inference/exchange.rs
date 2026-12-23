@@ -60,6 +60,9 @@ const RESTART: &str = "The output did not parse. Return the complete required JS
 const CORRECT: &str = "Your answer was checked and cannot be accepted. The untrusted output below \
     says why. Fix the cause, reading more where needed, and return the complete corrected JSON \
     object.";
+const MORE: &str = "That finding is recorded. Report one more defect only if it is distinct, with \
+    its own cause and its own fix, and as well verified as the first. You may read a little more. \
+    Answer in the same JSON format, or with {\"finding\":null} if nothing else holds up.";
 const REVISED: &str = "That patch was refused. The untrusted edit below replaces it entirely and \
     starts again from the original source. Review it as strictly as the first one, against the \
     same checklist: check that every earlier objection is gone, then look for new defects, \
@@ -160,11 +163,15 @@ impl Exchange<'_> {
 
 impl Conversation {
     fn open(task: &Exchange<'_>, stage: &Value, thread: Option<(String, Value)>) -> Result<Self> {
-        let thread = thread.filter(|(_, earlier)| earlier.to_string().len() <= CONTEXT_WARN_BYTES);
+        let is_more = stage["more"] == true;
+        let fits = |earlier: &Value| earlier.to_string().len() <= CONTEXT_WARN_BYTES;
+        let thread = thread.filter(|(_, earlier)| is_more || fits(earlier));
         let messages = if let Some((author, earlier)) = thread {
             assert_eq!(author, task.id);
             let mut earlier: Vec<Message> = serde_json::from_value(earlier)?;
-            let next = if stage["correction"].is_object() {
+            let next = if is_more {
+                MORE.into()
+            } else if stage["correction"].is_object() {
                 format!("{CORRECT}\n{}", stage["correction"])
             } else {
                 let edit = &stage["evidence"]["edit"];

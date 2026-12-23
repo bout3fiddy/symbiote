@@ -83,8 +83,8 @@ fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     };
     let mut meter = symbiote_engine::Meter::default();
     let reply = team.execute(&symbiote_core::Step::Hunt, plan, snapshot, &mut meter)?;
-    assert_eq!(reply, symbiote_core::Reply::Hunt(None));
-    assert_eq!(team.model.calls, 6);
+    assert!(matches!(reply, symbiote_core::Reply::Hunt(Some(_))));
+    assert_eq!(team.model.calls, 6, "started over to look for more");
     Ok(())
 }
 
@@ -107,7 +107,10 @@ impl Model for LongThoughtModel {
             assert_eq!(is_forced, self.calls >= 5, "cut off unwarned");
             match self.calls {
                 5 => return Ok(response(json!({"finding":{"title":"","probe":"x"}}))),
-                6 => return Ok(response(json!({"finding":null,"covered":"ok"}))),
+                6 => {
+                    let probe = sample(Runtime::Bun).probe;
+                    return Ok(response(json!({"finding":{"title":"x","probe":probe}})));
+                }
                 _ => {}
             }
             let long = "s".repeat(if is_warned { 60 * 1024 } else { 9 });
@@ -179,7 +182,7 @@ impl Model for LengthWrapModel {
                 }));
             }
             if request["reasoning_effort"] == "none"
-                && request["max_tokens"].as_u64().unwrap_or(0) >= 16_384
+                && request["max_tokens"].as_u64().unwrap_or(0) >= 24_576
             {
                 self.saw_none_recovery = true;
             }

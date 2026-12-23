@@ -430,6 +430,7 @@ impl Slice<'_> {
                         )),
                         evidence: None,
                     },
+                    finder: None,
                 });
                 repo.save(state)?;
             }

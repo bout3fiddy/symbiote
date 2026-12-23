@@ -11,7 +11,7 @@ pub(super) struct Attempts {
     retries: Retries,
     correction: Option<Value>,
     pub(super) failures: Vec<String>,
-    finder: Option<String>,
+    pub(super) finder: Option<String>,
     author: Option<String>,
     approved_proof: Option<Proof>,
     failed_edit_hashes: BTreeSet<String>,

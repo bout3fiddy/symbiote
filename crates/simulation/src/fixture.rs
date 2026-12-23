@@ -21,6 +21,7 @@ mod early;
 mod first_run;
 mod handoff;
 mod hardening;
+mod leads;
 mod learning;
 mod memory;
 mod model;
@@ -165,6 +166,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         panel::efficiency_pool_and_panel_replay().context("efficiency pool and panel fixture")?;
         durability::north_star_durability_replay().context("north star durability fixture")?;
         early::early_replay().context("early step fixture")?;
+        leads::replay().context("leads fixture")?;
     }
     if runtime != Runtime::Custom {
         hardening::retain_regression_replay(runtime).context("retain regression fixture")?;

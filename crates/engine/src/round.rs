@@ -153,6 +153,7 @@ impl Round {
         let state = &mut self.state;
         let red_claim = selection.claim;
         self.attempts.consumed_seed = selection.seed;
+        self.attempts.finder = selection.finder;
         if let Some(known) = selection.known {
             self.attempts.resume(known);
         }
@@ -451,6 +452,17 @@ impl Round {
                 meter.reason = Some("unknown_test_owner".to_owned());
                 *result = Ok(Reply::Baseline(false));
             }
+        }
+        for claim in meter.leads.drain(..) {
+            let key = journal::fingerprint(&self.plan.target, &claim.probe);
+            self.state.push_sim_claim(state::SimClaim {
+                seed: u64::from_str_radix(&key[..16], 16)?,
+                steps: 1,
+                runtime: self.plan.recipe.runtime,
+                target: self.plan.target.clone(),
+                claim,
+                finder: meter.model.clone(),
+            });
         }
         if matches!(result, Ok(Reply::Hunt(Some(_))))
             && let Some(known) = self.attempts.replace_known()

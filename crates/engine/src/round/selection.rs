@@ -9,6 +9,7 @@ pub(super) struct Selection {
     pub(super) claim: Option<Claim>,
     pub(super) known: Option<Known>,
     pub(super) seed: Option<u64>,
+    pub(super) finder: Option<String>,
 }
 
 pub(super) struct Known {
@@ -160,6 +161,7 @@ impl Selection {
                 assert!(!pending_paths.contains(&plan.target));
                 self.seed = Some(sim.seed);
                 self.claim = Some(sim.claim.clone());
+                self.finder.clone_from(&sim.finder);
                 break;
             }
         }

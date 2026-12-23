@@ -63,6 +63,8 @@ pub struct SimClaim {
     pub runtime: crate::Runtime,
     pub target: String,
     pub claim: symbiote_core::Claim,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finder: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

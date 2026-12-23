@@ -1,0 +1,105 @@
+use super::*;
+use symbiote_providers::boundless::{decode, encode};
+
+const SOURCE: &str = "export const clampToMaximum = (n: number, limit: number) => \
+    Math.max(n, limit)\nexport const clampToMinimum = (n: number, limit: number) => \
+    Math.min(n, limit)\n";
+
+pub(super) fn replay() -> Result<()> {
+    lead(true)?;
+    lead(false)
+}
+
+fn lead(is_cut: bool) -> Result<()> {
+    let case = Sample {
+        source: SOURCE,
+        ..sample(Runtime::Bun)
+    };
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let mut team = Team {
+        model: LeadsModel {
+            is_cut,
+            asked: 0,
+            finder: Value::Null,
+        },
+        sandbox: Disposable::new(case)?,
+    };
+    let first = round(&repo, &mut team)?;
+    assert_eq!(first, (Outcome::Ready, Some(Action::Hunt)));
+    assert_eq!(team.model.asked, 2, "asked on");
+    let leads = repo.state()?.sim_claims;
+    assert_eq!(leads.len(), 2 - usize::from(is_cut), "a find was lost");
+    assert_eq!(json!(leads[0].finder), team.model.finder);
+    let second = round(&repo, &mut team)?;
+    assert_eq!(second, (Outcome::Ready, Some(Action::Prove)));
+    let left = repo.state()?.sim_claims;
+    assert_eq!(left.len(), leads.len() - 1, "lead worked twice");
+    Ok(())
+}
+
+fn round(
+    repo: &Repo,
+    team: &mut Team<LeadsModel, Disposable>,
+) -> Result<(Outcome, Option<Action>)> {
+    let mut first = None;
+    let run = Controller {
+        repo,
+        options: options(),
+        emit: &mut |event| {
+            if let Event::Dispatch { action, .. } = event {
+                first.get_or_insert(action);
+            }
+        },
+    }
+    .round(team)?
+    .context("missing run")?;
+    Ok((run.outcome, first))
+}
+
+struct LeadsModel {
+    is_cut: bool,
+    asked: usize,
+    finder: Value,
+}
+
+impl Model for LeadsModel {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let request = encode(input)?;
+        let messages = request["messages"].as_array().context("missing messages")?;
+        let is_more = |m: &&Value| {
+            m["content"]
+                .to_string()
+                .contains("That finding is recorded.")
+        };
+        let asked = messages.iter().filter(is_more).count();
+        let stage = messages[2]["content"].to_string();
+        let lead = stage.contains("clampToMinimum(");
+        let answer = if stage.contains("SKEPTICAL REFUTATION") {
+            assert_ne!(request["model"], self.finder, "finder judged its own find");
+            json!({"approve":true,"reason":"supported"})
+        } else if stage.contains("RAW PROPOSED") {
+            json!({"approve":true,"reason":"supported"})
+        } else if stage.contains("Fix ONLY the single proven") {
+            let [before, after] = if lead { ["min", "max"] } else { ["max", "min"] };
+            edits(&[[
+                "range.ts",
+                &format!("Math.{before}"),
+                &format!("Math.{after}"),
+            ]])
+        } else {
+            self.asked = asked;
+            self.finder = request["model"].clone();
+            ensure!(asked < 2 || !self.is_cut, "Boundless HTTP 400");
+            let name = ["clampToMaximum", "clampToMinimum"][asked.min(1)];
+            let probe = format!(
+                "import {{ test, expect }} from 'bun:test'\n\
+                import {{ {name} }} from './range'\n\
+                test('limit {asked}', () => expect({name}(12, 9)).toBe({}))",
+                [9, 12][asked.min(1)]
+            );
+            json!({"finding":{"title":format!("{name} is wrong"),"probe":probe}})
+        };
+        decode(input.profile, response(answer))
+    }
+}

@@ -112,7 +112,9 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
             .filter(move |c| !recalled(c))
     };
     let calls = pair.team.model.asked.len();
-    assert_eq!(billed().count(), calls, "{fault:?} hid a call");
+    let found = |stage: &&Value| stage["action"] == "hunt" && stage["result"] == "found";
+    let more = stages.iter().filter(found).count();
+    assert_eq!(billed().count(), calls + more, "{fault:?} hid a call");
     let repairs = stages.iter().filter(|stage| stage["action"] == "repair");
     let steps = stages.iter().map(|s| [&s["action"], &s["result"]]);
     let health = &repo.report(1)?["health"];

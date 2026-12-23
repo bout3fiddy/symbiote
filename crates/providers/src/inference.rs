@@ -23,6 +23,8 @@ const JUDGE_TURNS_MAX: usize = 18;
 const REPAIR_TURNS_MAX: usize = 60;
 const REVIEW_TURNS_MAX: usize = 18;
 const TRIALS_MAX: usize = 4;
+const LEADS_MAX: usize = 2;
+const LEAD_TURNS_MAX: usize = 8;
 const TITLE_BYTES_MAX: usize = 160;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
@@ -39,6 +41,7 @@ const _: () = {
     assert!(MAX_TOKENS_PANEL <= MAX_TOKENS_HUNT_REPAIR);
     assert!(MAX_TOKENS_MEND <= MAX_TOKENS_HUNT_REPAIR);
     assert!(MEND_TURNS_MAX <= HUNT_TURNS_MAX);
+    assert!(LEAD_TURNS_MAX <= MEND_TURNS_MAX);
     assert!(JUDGE_TURNS_MAX <= HUNT_TURNS_MAX);
     assert!(REVIEW_TURNS_MAX <= HUNT_TURNS_MAX);
     assert!(REPAIR_TURNS_MAX <= HUNT_TURNS_MAX);
@@ -96,12 +99,24 @@ fn hunt(
     meter: &mut Meter,
 ) -> Result<Reply> {
     let runtime = task.plan.recipe.runtime;
-    let found = task.checked(model, stage, meter, |_, data, meter| {
+    let check = |_: &mut _, data: Value, meter: &mut Meter| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
         meter.covered = note.or(meter.covered.take());
         Ok(finding(runtime, data))
-    })?;
-    Ok(Reply::Hunt(found?))
+    };
+    let found = task.checked(model, stage, meter, check)??;
+    let more = Exchange {
+        max_turns: LEAD_TURNS_MAX,
+        ..task
+    };
+    let limit = usize::from(found.is_some() && stage["correction"].is_null()) * LEADS_MAX;
+    while meter.leads.len() < limit
+        && let Ok(Ok(Some(claim))) = more.checked(model, &json!({"more":true}), meter, check)
+    {
+        meter.leads.push(claim);
+    }
+    assert!(meter.leads.len() <= limit);
+    Ok(Reply::Hunt(found))
 }
 
 fn repair<M: ModelProvider>(
