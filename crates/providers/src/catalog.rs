@@ -28,6 +28,7 @@ const _: () = {
 
 pub const TOKENS_MAX: u32 = 24_576;
 pub const CONTEXT_BYTES_MAX: usize = 512 * 1024;
+pub const PAYLOAD_BYTES_MAX: usize = 904 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Profile {
@@ -89,7 +90,7 @@ pub fn resolve(id: &str) -> Option<Profile> {
         cached_hundredths,
         output_nano,
         tokens_max: TOKENS_MAX,
-        context_bytes_max: CONTEXT_BYTES_MAX,
+        context_bytes_max: PAYLOAD_BYTES_MAX,
     })
 }
 

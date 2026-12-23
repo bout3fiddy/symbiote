@@ -83,8 +83,18 @@ fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     };
     let mut meter = symbiote_engine::Meter::default();
     let reply = team.execute(&symbiote_core::Step::Hunt, plan, snapshot, &mut meter)?;
-    assert!(matches!(reply, symbiote_core::Reply::Hunt(Some(_))));
     assert_eq!(team.model.calls, 6, "started over to look for more");
+    let symbiote_core::Reply::Hunt(Some(claim)) = reply else {
+        bail!("missing find");
+    };
+    let repair = Step::Repair(symbiote_core::Proof {
+        claim,
+        failure: "x".into(),
+        judge_reasons: vec![],
+    });
+    meter.calls.clear();
+    assert!(team.execute(&repair, plan, snapshot, &mut meter).is_err());
+    assert_eq!(team.model.calls, 8, "a long hunt left the repair no room");
     Ok(())
 }
 
@@ -104,13 +114,15 @@ impl Model for LongThoughtModel {
             });
             assert_eq!(is_warned, self.calls >= 4, "call {}", self.calls);
             let is_forced = request["tool_choice"] == "none";
-            assert_eq!(is_forced, self.calls >= 5, "cut off unwarned");
+            let is_ending = matches!(self.calls, 5 | 6);
+            assert_eq!(is_forced, is_ending, "wrong limit at call {}", self.calls);
             match self.calls {
                 5 => return Ok(response(json!({"finding":{"title":"","probe":"x"}}))),
                 6 => {
                     let probe = sample(Runtime::Bun).probe;
                     return Ok(response(json!({"finding":{"title":"x","probe":probe}})));
                 }
+                8 => bail!("seen enough"),
                 _ => {}
             }
             let long = "s".repeat(if is_warned { 60 * 1024 } else { 9 });

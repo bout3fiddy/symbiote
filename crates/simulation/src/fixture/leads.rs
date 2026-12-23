@@ -1,7 +1,7 @@
 use super::*;
 use symbiote_engine::acceptance::Preflight;
 use symbiote_providers::boundless::{decode, encode};
-use symbiote_providers::catalog::FIXER;
+use symbiote_providers::catalog::{ERGO, FIXER};
 
 const SOURCE: &str = "export const clampToMaximum = (n: number, limit: number) => \
     Math.max(n, limit)\nexport const clampToMinimum = (n: number, limit: number) => \
@@ -86,7 +86,7 @@ impl Model for LeadsModel {
                 .contains("That finding is recorded.")
         };
         let asked = messages.iter().filter(is_more).count();
-        let stage = messages[2]["content"].to_string();
+        let stage = stage_text(&request);
         let lead = stage.contains("clampToMinimum(");
         let answer = if stage.contains("SKEPTICAL REFUTATION") {
             assert_ne!(request["model"], self.finder, "finder judged its own find");
@@ -94,6 +94,10 @@ impl Model for LeadsModel {
         } else if stage.contains("RAW PROPOSED") {
             json!({"approve":true,"reason":"supported"})
         } else if stage.contains("Fix ONLY the single proven") {
+            let is_own = self.finder == ERGO;
+            let before_last = messages[messages.len() - 2]["content"].to_string();
+            let is_continued = before_last.contains("so it is proven");
+            assert_eq!(is_continued, is_own, "the finder read it all again");
             let [before, after] = if lead { ["min", "max"] } else { ["max", "min"] };
             edits(&[[
                 "range.ts",

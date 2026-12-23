@@ -3,7 +3,7 @@ use super::{
     DRAFT_PROJECTION_CHARS_MAX, HUNT_TURNS_MAX, MAX_TOKENS_HUNT_REPAIR, ModelProvider,
     clean_summary, complete, content, extract_json,
 };
-use crate::catalog::{CONTEXT_BYTES_MAX, Profile, resolve};
+use crate::catalog::{CONTEXT_BYTES_MAX, PAYLOAD_BYTES_MAX, Profile, resolve};
 use crate::model::{Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall, Tools};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -34,11 +34,16 @@ const _: () = {
     assert!(CONTEXT_WRAP_BYTES < CONTEXT_BYTES_MAX);
     assert!(CORRECTIONS_MAX > ANSWERLESS_MAX && CORRECTIONS_MAX < HUNT_TURNS_MAX);
     assert!(READ_FAILURES_MAX > 1 && READ_FAILURES_MAX < HUNT_TURNS_MAX);
+    assert!(ROOM_BYTES < CONTEXT_WRAP_BYTES);
+    let slack_max = REUSED_BYTES_MAX - (CONTEXT_WRAP_BYTES - ROOM_BYTES);
+    assert!(CONTEXT_BYTES_MAX + slack_max <= PAYLOAD_BYTES_MAX);
 };
 
 const BATCH_BYTES_MAX: usize = CONTEXT_BYTES_MAX - 24 * 1024;
 const ECHO_BYTES_MAX: usize = CONTEXT_WRAP_BYTES - 32 * 1024;
 const CONTEXT_WARN_BYTES: usize = CONTEXT_WRAP_BYTES / 4 * 3;
+const REUSED_BYTES_MAX: usize = 640 * 1024;
+const ROOM_BYTES: usize = 192 * 1024;
 const CALL_HEADER_BYTES: usize = 128;
 const TOOL_RESERVE_BYTES: usize = 4096;
 const TOOL_FAILURE: &str = "Use the excerpts already returned. Choose an unread catalog entry, a \
@@ -63,6 +68,9 @@ const CORRECT: &str = "Your answer was checked and cannot be accepted. The untru
 const MORE: &str = "That finding is recorded. Report one more defect only if it is distinct, with \
     its own cause and its own fix, and as well verified as the first. You may read a little more. \
     Answer in the same JSON format, or with {\"finding\":null} if nothing else holds up.";
+const NEXT: &str = "That finding failed three times as claimed, so it is proven. Here is your next \
+    task, with its own instructions. The earlier ones, and the earlier limits on turns, reading \
+    and output, no longer apply. Use what you already know, and read only what is missing.";
 const REVISED: &str = "That patch was refused. The untrusted edit below replaces it entirely and \
     starts again from the original source. Review it as strictly as the first one, against the \
     same checklist: check that every earlier objection is gone, then look for new defects, \
@@ -82,6 +90,7 @@ pub(super) struct Exchange<'a> {
 struct Conversation {
     messages: Vec<Message>,
     partial: String,
+    slack: usize,
     read: BTreeSet<(usize, usize)>,
     searched: BTreeSet<SearchKey>,
     read_failures: usize,
@@ -123,12 +132,9 @@ impl Exchange<'_> {
         for index in 0..=self.max_turns + CORRECTIONS_MAX {
             let turn = Turn {
                 index,
-                message_bytes: model.context_bytes(&chat.messages)?,
+                message_bytes: chat.bytes(model)?,
             };
-            ensure!(
-                turn.message_bytes <= profile.context_bytes_max,
-                "context full"
-            );
+            ensure!(turn.message_bytes <= CONTEXT_BYTES_MAX, "context full");
             let request = chat.request(&self, &turn, profile);
             let mut call = Meter {
                 model: Some(self.id.to_owned()),
@@ -168,23 +174,28 @@ impl Exchange<'_> {
 
 impl Conversation {
     fn open(task: &Exchange<'_>, stage: &Value, thread: Option<(String, Value)>) -> Result<Self> {
-        let is_more = stage["more"] == true;
-        let fits = |earlier: &Value| earlier.to_string().len() <= CONTEXT_WARN_BYTES;
-        let thread = thread.filter(|(_, earlier)| is_more || fits(earlier));
+        let size = |earlier: &Value| earlier.to_string().len();
+        let thread = thread.filter(|(_, earlier)| size(earlier) <= REUSED_BYTES_MAX);
+        ensure!(thread.is_some() || stage["more"] != true, "context full");
+        let mut slack = 0;
         let messages = if let Some((author, earlier)) = thread {
             assert_eq!(author, task.id);
+            slack = size(&earlier).saturating_sub(CONTEXT_WRAP_BYTES - ROOM_BYTES);
             let mut earlier: Vec<Message> = serde_json::from_value(earlier)?;
-            let next = if is_more {
+            assert!(matches!(earlier.last(), Some(Message::Assistant(_))));
+            let edit = &stage["evidence"]["edit"];
+            let next = if stage["more"] == true {
                 MORE.into()
             } else if stage["correction"].is_object() {
                 format!("{CORRECT}\n{}", stage["correction"])
-            } else {
-                let edit = &stage["evidence"]["edit"];
-                assert!(edit.is_object());
+            } else if edit.is_object() {
                 format!(
                     "{REVISED}\n{}",
                     json!({"edit":edit,"dispute":stage["dispute"]})
                 )
+            } else {
+                earlier.push(Message::User(NEXT.into()));
+                stage.to_string()
             };
             earlier.push(Message::User(next));
             earlier
@@ -197,8 +208,16 @@ impl Conversation {
         };
         Ok(Self {
             messages,
+            slack,
             ..Default::default()
         })
+    }
+
+    fn bytes(&self, model: &impl ModelProvider) -> Result<usize> {
+        assert!(!self.messages.is_empty());
+        let bytes = model.context_bytes(&self.messages)?;
+        assert!(bytes > self.slack);
+        Ok(bytes - self.slack)
     }
 
     fn request<'a>(&'a mut self, task: &Exchange<'_>, at: &Turn, profile: Profile) -> Request<'a> {
@@ -292,7 +311,7 @@ impl Conversation {
                 return Ok(answer);
             }
             let parsed = self.add_tools(calls, text, reasoning, turn);
-            let used = model.context_bytes(&self.messages)?;
+            let used = self.bytes(model)?;
             ensure!(used <= CONTEXT_BYTES_MAX, "context full");
             self.execute_tools(parsed, used, task, meter)?;
             return Ok(None);
