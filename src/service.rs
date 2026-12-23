@@ -32,11 +32,12 @@ const _: () = {
     assert!(ATTENTION_RECORDS_MAX <= super::RECORDS_MAX);
 };
 
-#[derive(Default)]
 struct Watch {
+    signal: UnixDatagram,
     access: Login,
     failed_baseline_head: Option<String>,
     last_delivery_check: Option<(DeliveryCheck, Instant)>,
+    last_sync: Option<Instant>,
 }
 
 fn stopped() -> bool {
@@ -141,7 +142,13 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
         );
         std::fs::remove_file(&socket_path)?;
     }
-    let signal = UnixDatagram::bind(&socket_path)?;
+    let mut watch = Watch {
+        signal: UnixDatagram::bind(&socket_path)?,
+        access: Login::default(),
+        failed_baseline_head: None,
+        last_delivery_check: None,
+        last_sync: None,
+    };
     let wake = socket_path.clone();
     ctrlc::set_handler(move || {
         STOP.store(true, Ordering::Relaxed);
@@ -152,7 +159,6 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
         }
     })?;
 
-    let mut watch = Watch::default();
     let mut backoff = Backoff::default();
     let closed = repo.recover_workers()?;
     if !closed.is_empty() {
@@ -163,7 +169,7 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
     }
 
     while !stopped() {
-        watch.drain_signals(&signal)?;
+        watch.drain_signals()?;
         let (reason, delay) = match batch::run(repo, args, json, &mut watch) {
             Ok(next) => next,
             Err(error) if args.once => return Err(error),
@@ -179,8 +185,9 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
             break;
         }
         if delay > 0 {
-            signal.set_read_timeout(Some(Duration::from_secs(delay)))?;
-            watch.receive(&signal)?;
+            let wait = Some(Duration::from_secs(delay));
+            watch.signal.set_read_timeout(wait)?;
+            watch.receive()?;
         }
     }
     std::fs::remove_file(socket_path)?;
@@ -198,26 +205,27 @@ fn failure_reason(error: &anyhow::Error) -> &'static str {
 }
 
 impl Watch {
-    fn drain_signals(&mut self, signal: &UnixDatagram) -> Result<()> {
-        signal.set_nonblocking(true)?;
+    fn drain_signals(&mut self) -> Result<()> {
+        self.signal.set_nonblocking(true)?;
         for _ in 0..SIGNALS_PER_TICK_MAX {
-            if !self.receive(signal)? {
+            if !self.receive()? {
                 break;
             }
         }
-        signal.set_nonblocking(false)?;
+        self.signal.set_nonblocking(false)?;
         Ok(())
     }
 
-    fn receive(&mut self, signal: &UnixDatagram) -> Result<bool> {
+    fn receive(&mut self) -> Result<bool> {
         use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
         let mut bytes = [0u8; SIGNAL_BYTES_MAX + 1];
-        match signal.recv(&mut bytes) {
+        match self.signal.recv(&mut bytes) {
             Ok(n) => {
                 if &bytes[..n] == WORK {
                     self.access.resume();
                     self.failed_baseline_head = None;
                     self.last_delivery_check = None;
+                    self.last_sync = None;
                 }
                 Ok(true)
             }

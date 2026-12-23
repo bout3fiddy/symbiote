@@ -1,7 +1,9 @@
 use super::*;
 use delivery::{poll_delivery, resumed, sync_remote_head};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use symbiote_core::schedule::{Batch, Completion, READY_QUEUE_MAX, WORKERS_MAX};
+use symbiote_core::schedule::{
+    Batch, Completion, READY_QUEUE_MAX, RESUME_SECS, WORKERS_MAX, sync_due,
+};
 use symbiote_engine::acceptance::Preflight;
 
 const STAGGER_MS: u64 = 500;
@@ -27,7 +29,7 @@ type WorkerResult = Result<Option<Outcome>>;
 pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> Result<Next> {
     let state = repo.state()?;
     if state.suspended.is_some() && !resumed(repo, args.once, json, &mut watch.access)? {
-        return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
+        return Ok(("delivery_suspended", RESUME_SECS));
     }
     let active = poll_delivery(
         repo,
@@ -42,13 +44,14 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
     }
     let after = repo.state()?;
     if after.suspended.is_some() {
-        return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
+        return Ok(("delivery_suspended", RESUME_SECS));
     }
     if active && after.queue.len() >= READY_QUEUE_MAX {
         return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
     }
     if !active && watch.can_sync() {
         sync_remote_head(repo, args, &mut watch.access)?;
+        watch.last_sync = Some(Instant::now());
     }
     let head = repo.base()?.head;
     if watch.failed_baseline_head.as_ref() == Some(&head) {
@@ -163,7 +166,6 @@ struct Flight {
     ready: Preflight,
     ramp_baseline: symbiote_core::pace::Account,
     last_ramp: Instant,
-    last_sync: Instant,
 }
 
 impl Flight {
@@ -175,26 +177,30 @@ impl Flight {
             ready: pool.repo.work_base()?,
             ramp_baseline: pool.pace.account_snapshot(),
             last_ramp: Instant::now(),
-            last_sync: Instant::now(),
         })
     }
 
     fn tick(&mut self, pool: &Pool<'_>, watch: &mut Watch, batch: &mut Batch) -> Result<usize> {
-        let active = poll_delivery(
-            pool.repo,
-            pool.args,
-            pool.json,
-            &mut watch.access,
-            &mut watch.last_delivery_check,
-            Some(pool.pace),
-        )?;
+        watch.drain_signals()?;
+        let paused = pool.repo.state()?.suspended.is_some();
+        let active = paused
+            || poll_delivery(
+                pool.repo,
+                pool.args,
+                pool.json,
+                &mut watch.access,
+                &mut watch.last_delivery_check,
+                Some(pool.pace),
+            )?;
         self.delivery = active;
-        if !active
-            && watch.can_sync()
-            && self.last_sync.elapsed() >= Duration::from_secs(REMOTE_WAKE_SECS)
-        {
-            sync_remote_head(pool.repo, pool.args, &mut watch.access)?;
-            self.last_sync = Instant::now();
+        let elapsed_secs = watch.last_sync.map(|at| at.elapsed().as_secs());
+        if (paused || watch.can_sync()) && sync_due(paused, active, elapsed_secs) {
+            watch.last_sync = Some(Instant::now());
+            if paused {
+                resumed(pool.repo, pool.args.once, pool.json, &mut watch.access)?;
+            } else {
+                sync_remote_head(pool.repo, pool.args, &mut watch.access)?;
+            }
         }
         if batch.draining() {
             return Ok(0);

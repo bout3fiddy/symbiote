@@ -74,7 +74,14 @@ pub(super) fn delivery() {
 }
 
 fn delivery_retry() {
-    use symbiote_core::schedule::{DELIVERY_WAIT_SECS, DeliveryCheck};
+    use symbiote_core::schedule::{DELIVERY_WAIT_SECS, DeliveryCheck, RESUME_SECS, sync_due};
+    assert!(
+        sync_due(true, true, Some(RESUME_SECS)),
+        "a paused main waits"
+    );
+    assert!(!sync_due(true, true, Some(RESUME_SECS - 1)));
+    assert!(sync_due(false, false, None) && !sync_due(false, false, Some(RESUME_SECS)));
+    assert!(!sync_due(false, true, None), "a delivery syncs by itself");
     let failed = DeliveryCheck::record(1, &Err::<(), _>("unavailable"));
     assert_eq!(failed, DeliveryCheck::Failed(1));
     for elapsed in 0..DELIVERY_WAIT_SECS {
