@@ -29,7 +29,11 @@ pub(super) fn replay() -> Result<()> {
 
 fn linked_files(repo: &Repo, case: Sample) -> Result<()> {
     std::os::unix::fs::symlink("/etc/passwd", repo.root.join("leak.ts"))?;
-    repo.git(&["add", "--", "leak.ts"])?;
+    fs::create_dir_all(repo.root.join("demo/node_modules"))?;
+    for path in ["demo/node_modules/x.ts", "test.ts"] {
+        fs::write(repo.root.join(path), case.source)?;
+    }
+    repo.git(&["add", "-f", "--", "leak.ts", "demo", "test.ts"])?;
     let nested = format!("160000,{},nested", repo.base()?.head);
     repo.git(&["update-index", "--add", "--cacheinfo", &nested])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "links"])?;
@@ -37,8 +41,9 @@ fn linked_files(repo: &Repo, case: Sample) -> Result<()> {
         .discover(Some(Runtime::Bun))
         .context("refused a link")?;
     let plan = repo.plan(inventory, Runtime::Bun, "", 0)?;
+    assert_eq!(plan.targets, 1, "hunts in a test, a link or a package");
     let snapshot = repo.snapshot(&plan)?;
-    for path in ["leak.ts", "nested"] {
+    for path in ["leak.ts", "nested", "demo"] {
         let copied = snapshot.path().join(path).symlink_metadata();
         assert!(copied.is_err(), "copied {path}");
     }
@@ -48,8 +53,8 @@ fn linked_files(repo: &Repo, case: Sample) -> Result<()> {
         contents: String::new(),
     };
     let (_, commit) = repo.publish(&plan.base, vec![fix], 1)?;
-    let kept = repo.git(&["ls-tree", &commit, "leak.ts", "nested"])?;
-    assert_eq!(kept.lines().count(), 2, "a fix dropped a link");
+    let kept = repo.git(&["ls-tree", &commit, "leak.ts", "nested", "demo"])?;
+    assert_eq!(kept.lines().count(), 3, "a fix dropped what was left out");
     Ok(())
 }
 

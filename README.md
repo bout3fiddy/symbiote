@@ -31,8 +31,17 @@ The program goes to `~/.cargo/bin`. Add that folder to your `PATH` if your shell
 **1. Look, free of charge.** A dry run shows which file would come first and which checks would run. It calls no service and changes nothing.
 
 ```sh
-symbiote attach . --dry-run
 symbiote attach https://github.com/owner/project.git --dry-run
+symbiote attach . --dry-run
+```
+
+```
+First file  src/parser.rs, one of 84
+Runtime     rust
+Setup       none
+Checks      cargo test --quiet --locked --workspace
+Sandbox     gets 2.03 MB of files
+Nothing was sent or changed. Add --json for every detail.
 ```
 
 **2. Connect two services.** Models run on [Boundless](https://inference.boundless.network/), which has to offer you the models listed in [catalog.rs](crates/providers/src/catalog.rs). Sandboxes run on [E2B](https://e2b.dev/).

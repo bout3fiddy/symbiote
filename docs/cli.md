@@ -1,6 +1,6 @@
 # Command reference
 
-Most commands take a `TARGET`, the path of a local checkout (default `.`) or a Git URL. They print JSON. With `--json` every object is one line, which is easier for programs. Errors go to stderr.
+Most commands take a `TARGET`, the path of a local checkout (default `.`) or a Git URL. `attach`, `login` and `app` print short lines of text, the others JSON. With `--json` everything is one object on each line, which is easier for programs. Errors go to stderr.
 
 | Command | What it does |
 | --- | --- |

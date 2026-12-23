@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use symbiote_engine::{Access, Event, Repo, Runtime, attached, connect};
+use symbiote_engine::{Access, Event, Plan, Repo, Runtime, attached, connect};
 use symbiote_providers::{factory, github::Github};
 use symbiote_simulation::{replay, simulate};
 
@@ -490,11 +490,39 @@ fn describe(event: Event, json: bool) {
     }
 }
 
+fn outline(plan: &Plan) {
+    assert!(plan.targets > 0);
+    let steps = |commands: &[Vec<String>]| {
+        let lines: Vec<_> = commands.iter().map(|words| words.join(" ")).collect();
+        if lines.is_empty() {
+            return "none".to_owned();
+        }
+        lines.join("\n            ")
+    };
+    println!("First file  {}, one of {}", plan.target, plan.targets);
+    println!("Runtime     {}", plan.recipe.runtime.name());
+    println!("Setup       {}", steps(&plan.recipe.setup));
+    println!("Checks      {}", steps(&plan.recipe.checks));
+    println!(
+        "Sandbox     gets {:.2} MB of files",
+        plan.bytes as f64 / 1e6
+    );
+    println!("Nothing was sent or changed. Add --json for every detail.");
+}
+
 fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
     let state = repo.state()?;
     let inventory = repo.discover(runtime)?;
     let Some(runtime) = inventory.selection(&state) else {
         assert_ne!(inventory.choices.len(), 1);
+        if !json {
+            let names: Vec<_> = inventory.choices.iter().map(|c| c.runtime.name()).collect();
+            println!(
+                "Several runtimes fit, pick one with --runtime: {}",
+                names.join(", ")
+            );
+            return Ok(());
+        }
         report(
             json!({
               "base": inventory.base, "choices": inventory.choices,
@@ -524,6 +552,10 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
         snapshot.neighbor_path.is_some()
     );
     assert!(snapshot.source.len() <= plan.bytes);
+    if !json {
+        outline(&plan);
+        return Ok(());
+    }
     report(
         json!({
             "checkout":repo.root,"runtime":runtime,"base":plan.base,"target":plan.target,

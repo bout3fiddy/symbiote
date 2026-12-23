@@ -17,7 +17,7 @@ When several runtimes fit, pin one with `--runtime rust` or in `.symbiote.json`.
 
 Node runs TypeScript directly, which only works with syntax it can erase. Use Node 22.18 or newer.
 
-A project can have up to 25,000 files with 128 MB in all, and a source file up to 512 KiB. Tests, config and generated files are never picked as targets. Symbolic links and submodules stay out of the sandbox. A fix leaves them as they are.
+A project can have up to 25,000 files with 128 MB in all, and a source file up to 512 KiB. Tests, config and generated files are never picked as targets. Symbolic links, submodules and committed `node_modules` folders stay out of the sandbox. A fix leaves them as they are.
 
 ## What counts as passing
 

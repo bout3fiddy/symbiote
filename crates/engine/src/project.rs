@@ -109,7 +109,8 @@ fn entry(line: &[u8]) -> Result<Option<File>> {
         .context("invalid tree")?;
     let mut fields = meta.split_whitespace();
     let mode = fields.next().context("missing mode")?;
-    if matches!(mode, "120000" | "160000") {
+    let is_installed = path.split('/').any(|part| part == "node_modules");
+    if is_installed || matches!(mode, "120000" | "160000") {
         return Ok(None);
     }
     ensure!(
@@ -157,7 +158,9 @@ fn source(file: &File) -> bool {
         "venv",
         "__pycache__",
     ];
+    let name = path.rsplit('/').next().unwrap_or(path);
     (1..=SOURCE_BYTES_MAX).contains(&file.bytes)
+        && !["test.", "tests."].iter().any(|s| name.starts_with(s))
         && !path
             .split('/')
             .any(|p| p.starts_with('.') || ignored.contains(&p))
