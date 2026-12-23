@@ -38,7 +38,7 @@ const _: () = {
 
 const BATCH_BYTES_MAX: usize = CONTEXT_BYTES_MAX - 24 * 1024;
 const ECHO_BYTES_MAX: usize = CONTEXT_WRAP_BYTES - 32 * 1024;
-const THREAD_BYTES_MAX: usize = CONTEXT_WRAP_BYTES / 4 * 3;
+const CONTEXT_WARN_BYTES: usize = CONTEXT_WRAP_BYTES / 4 * 3;
 const CALL_HEADER_BYTES: usize = 128;
 const TOOL_RESERVE_BYTES: usize = 4096;
 const WRAP_TOKENS_MAX: u32 = 16_384;
@@ -48,10 +48,11 @@ const CONTEXT_FULL: &str =
     "Context budget is nearly full. Reply with your final required JSON answer now.";
 const FINISH: &str = "You are out of turns or context. Reply now with ONLY the final required \
     JSON object from what you already know. Do not issue read or search requests.";
-const WARN: &str = "You are nearly out of turns. Stop broad exploration and prepare your final \
-    required JSON answer.";
-const ABSTAIN: &str = "Thinking exhausted the token limit. Reply now with ONLY the final required \
-    raw JSON object. Abstain if unsure.";
+const WARN: &str = "You are nearly out of turns or context. Stop broad exploration and prepare \
+    your final required JSON answer.";
+const ABSTAIN: &str = "Thinking exhausted the token limit. Do not start over: conclude from what \
+    you worked out above. Reply now with ONLY the final required raw JSON object. Abstain if \
+    unsure.";
 const CONTINUE: &str =
     "Continue the interrupted JSON from the next character, no restart or commentary.";
 const REPAIR_DRAFT: &str = "Extract your conclusion from the draft above into ONLY the single \
@@ -160,7 +161,7 @@ impl Exchange<'_> {
 
 impl Conversation {
     fn open(task: &Exchange<'_>, stage: &Value, thread: Option<(String, Value)>) -> Result<Self> {
-        let thread = thread.filter(|(_, earlier)| earlier.to_string().len() <= THREAD_BYTES_MAX);
+        let thread = thread.filter(|(_, earlier)| earlier.to_string().len() <= CONTEXT_WARN_BYTES);
         let messages = if let Some((author, earlier)) = thread {
             assert_eq!(author, task.id);
             let mut earlier: Vec<Message> = serde_json::from_value(earlier)?;
@@ -203,7 +204,9 @@ impl Conversation {
         assert!(turn <= max_turns + CORRECTIONS_MAX);
         if !self.forced && (turn >= max_turns || msg_bytes >= CONTEXT_WRAP_BYTES) {
             self.finish();
-        } else if !self.warned && max_turns >= 4 && turn >= (max_turns * 3) / 4 {
+        } else if !self.warned
+            && (msg_bytes >= CONTEXT_WARN_BYTES || max_turns >= 4 && turn >= (max_turns * 3) / 4)
+        {
             self.warned = true;
             self.prompt(WARN);
         }
@@ -272,7 +275,7 @@ impl Conversation {
             ..
         } = reply;
         if finish == Finish::Length {
-            self.continue_partial(&text)?;
+            self.continue_partial(&text, &reasoning.unwrap_or_default())?;
             return Ok(None);
         }
         if !calls.is_empty() {
@@ -320,7 +323,7 @@ impl Conversation {
         Ok(None)
     }
 
-    fn continue_partial(&mut self, text: &str) -> Result<()> {
+    fn continue_partial(&mut self, text: &str, thinking: &str) -> Result<()> {
         ensure!(
             self.partial.len() + text.len() < CONTEXT_BYTES_MAX,
             "incomplete inference"
@@ -332,7 +335,10 @@ impl Conversation {
                 "incomplete inference"
             );
             self.partial.clear();
-            self.correct("", ABSTAIN.into(), true);
+            let count = thinking.chars().count();
+            let cut = count.saturating_sub(DRAFT_PROJECTION_CHARS_MAX);
+            let end: String = thinking.chars().skip(cut).collect();
+            self.correct(&end, ABSTAIN.into(), true);
         } else {
             ensure!(!self.partial.ends_with(text), "incomplete inference");
             self.partial.push_str(text);

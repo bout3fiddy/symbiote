@@ -12,6 +12,7 @@ pub(super) fn replay_models(repo: &Repo) -> Result<()> {
     let ds_snap = repo.snapshot(&ds_plan)?;
 
     check_length(&ds_plan, &ds_snap)?;
+    check_context(&ds_plan, &ds_snap)?;
     check_parallel(&ds_plan, &ds_snap)?;
     ds_plan.hunter_model = Some("amazon/ergo".into());
     let mut ergo_team = Team {
@@ -75,6 +76,51 @@ fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
     Ok(())
 }
 
+fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+    let mut team = Team {
+        model: LongThoughtModel { calls: 0 },
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    };
+    let mut meter = symbiote_engine::Meter::default();
+    let reply = team.execute(&symbiote_core::Step::Hunt, plan, snapshot, &mut meter)?;
+    assert_eq!(reply, symbiote_core::Reply::Hunt(None));
+    assert_eq!(team.model.calls, 4);
+    Ok(())
+}
+
+struct LongThoughtModel {
+    calls: usize,
+}
+
+impl Model for LongThoughtModel {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            self.calls += 1;
+            let messages = request["messages"].as_array().context("missing messages")?;
+            let is_warned = messages.iter().any(|m| {
+                m["content"]
+                    .as_str()
+                    .is_some_and(|s| s.contains("nearly out of turns or context"))
+            });
+            assert_eq!(is_warned, self.calls == 4, "call {}", self.calls);
+            assert!(request.get("tool_choice").is_none(), "cut off unwarned");
+            if is_warned {
+                return Ok(response(json!({"finding":null,"covered":"ok"})));
+            }
+            let search = json!({"search":format!("name_{}", self.calls)}).to_string();
+            Ok(json!({"choices":[{"finish_reason":"tool_calls","message":{
+                "content":"",
+                "reasoning_content":"t".repeat(120 * 1024),
+                "tool_calls":[{
+                    "id":"call_s",
+                    "type":"function",
+                    "function":{"name":"search_code","arguments":search}
+                }]
+            }}]}))
+        })
+    }
+}
+
 fn check_parallel(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
     let mut pt_team = Team {
         model: ParallelToolsModel {
@@ -108,6 +154,11 @@ struct LengthWrapModel {
 impl Model for LengthWrapModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |request| {
+            let messages = request["messages"].as_array().context("missing messages")?;
+            let kept = messages[messages.len() - 2]["content"].as_str();
+            let end = format!("so far {}", self.calls);
+            let is_kept = kept.is_some_and(|s| s.ends_with(&end) && s.len() <= 16_384);
+            assert_eq!(is_kept, self.calls > 0, "thinking thrown away");
             self.calls += 1;
             let usage = json!({"input_tokens": 100, "output_tokens": 20});
             if self.calls <= self.answerless {
@@ -116,7 +167,10 @@ impl Model for LengthWrapModel {
                 }
                 return Ok(json!({
                     "usage": usage,
-                    "choices": [{"finish_reason": "length", "message": {"content": ""}}]
+                    "choices": [{"finish_reason": "length", "message": {
+                        "content": "",
+                        "reasoning_content": format!("{}so far {}", "t".repeat(99_999), self.calls)
+                    }}]
                 }));
             }
             if request["reasoning_effort"] == "none"

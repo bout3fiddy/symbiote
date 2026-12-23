@@ -5,7 +5,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use symbiote_engine::{BudgetStop, Meter};
 
 pub const REPLY_BYTES_MAX: u64 = 512 * 1024;
-pub const REASONING_ECHO_BYTES_MAX: usize = 64 * 1024;
+pub const REASONING_ECHO_BYTES_MAX: usize = 128 * 1024;
 pub const TOOL_CALLS_MAX: usize = 16;
 pub const TOOL_ARGS_BYTES_MAX: usize = 64 * 1024;
 pub const TOOL_NAME_BYTES_MAX: usize = 128;
