@@ -109,9 +109,12 @@ fn entry(line: &[u8]) -> Result<Option<File>> {
         .context("invalid tree")?;
     let mut fields = meta.split_whitespace();
     let mode = fields.next().context("missing mode")?;
+    if matches!(mode, "120000" | "160000") {
+        return Ok(None);
+    }
     ensure!(
         matches!(mode, "100644" | "100755") && fields.next() == Some("blob"),
-        "unsupported Git entry {path:?} (link or submodule)"
+        "unsupported Git entry {path:?}"
     );
     ensure!(
         safe_path(path),

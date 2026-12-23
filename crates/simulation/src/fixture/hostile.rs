@@ -1,5 +1,6 @@
 use super::*;
 use std::ffi::OsStr;
+use symbiote_engine::Patch;
 
 pub(super) fn replay() -> Result<()> {
     let dir = tempdir()?;
@@ -10,7 +11,7 @@ pub(super) fn replay() -> Result<()> {
         fs::create_dir_all(hidden.join(folder))?;
     }
     fs::write(hidden.join("HEAD"), "ref: refs/heads/main\n")?;
-    let config = "[core]\n\tbare = false\n\tworktree = .\n";
+    let config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n";
     fs::write(hidden.join("config"), config)?;
     assert!(Repo::open(&hidden).is_err(), "obeyed a hidden repository");
     let path = OsStr::new("./bin::/usr/bin:node_modules/.bin:.:/bin");
@@ -22,7 +23,34 @@ pub(super) fn replay() -> Result<()> {
     let mut git = Command::new("git");
     let mut set = process::guarded(&mut git).get_envs();
     assert!(set.any(|(name, _)| name == "PATH"), "keeps the search path");
-    converted_history(&repo, case)
+    converted_history(&repo, case)?;
+    linked_files(&repo, case)
+}
+
+fn linked_files(repo: &Repo, case: Sample) -> Result<()> {
+    std::os::unix::fs::symlink("/etc/passwd", repo.root.join("leak.ts"))?;
+    repo.git(&["add", "--", "leak.ts"])?;
+    let nested = format!("160000,{},nested", repo.base()?.head);
+    repo.git(&["update-index", "--add", "--cacheinfo", &nested])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "links"])?;
+    let inventory = repo
+        .discover(Some(Runtime::Bun))
+        .context("refused a link")?;
+    let plan = repo.plan(inventory, Runtime::Bun, "", 0)?;
+    let snapshot = repo.snapshot(&plan)?;
+    for path in ["leak.ts", "nested"] {
+        let copied = snapshot.path().join(path).symlink_metadata();
+        assert!(copied.is_err(), "copied {path}");
+    }
+    let fix = Patch {
+        path: case.path.into(),
+        mode: "100644".into(),
+        contents: String::new(),
+    };
+    let (_, commit) = repo.publish(&plan.base, vec![fix], 1)?;
+    let kept = repo.git(&["ls-tree", &commit, "leak.ts", "nested"])?;
+    assert_eq!(kept.lines().count(), 2, "a fix dropped a link");
+    Ok(())
 }
 
 fn converted_history(repo: &Repo, case: Sample) -> Result<()> {
