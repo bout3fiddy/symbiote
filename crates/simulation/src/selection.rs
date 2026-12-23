@@ -1,392 +1,126 @@
 use anyhow::{Context, Result};
 use symbiote_core::{
-    BanditRun, BanditTarget, HARNESS_EPOCH, Lens, UCB_HALF_LIFE_MS, UCB_PROBATION_RUNS,
-    UCB_PROBE_INTERVAL, UCB_PROBE_WINDOW_MS, pick_ucb, pick_ucb_epoch,
+    BanditChoice, BanditRun, BanditTarget, FILE_HALF_LIFE_MS, HARNESS_EPOCH, Lens, pick_ucb,
 };
-const BREAK_MODELS: [&str; 4] = [
-    "deepseek/deepseek-v4.1-flash-1214",
-    "glm-5.3",
-    "moonshotai/kimi-k3.1-pro",
-    "amazon/ergo",
-];
-const GUARD_MODELS: [&str; 4] = [
-    "amazon/ergo",
-    "glm-5.3",
-    "moonshotai/kimi-k3.1-pro",
-    "deepseek/deepseek-v4.1-flash-1214",
-];
+use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND};
+
+const BREAK_MODELS: [&str; 4] = [HUNTER, FIXER, SECOND, ERGO];
+const GUARD_MODELS: [&str; 4] = [ERGO, FIXER, SECOND, HUNTER];
+const NOW_MS: u64 = 100 * FILE_HALF_LIFE_MS as u64;
 
 pub(super) fn replay() -> Result<()> {
-    let now = 100 * (UCB_HALF_LIFE_MS as u64);
-    let targets = vec![
-        BanditTarget {
-            target: "a.ts".into(),
-            weight: 1.0,
-            changed: false,
-            changed_break: false,
-            interrupted: false,
-        },
-        BanditTarget {
-            target: "b.ts".into(),
-            weight: 1.0,
-            changed: false,
-            changed_break: false,
-            interrupted: false,
-        },
-    ];
-
-    cold_start(&targets, now)?;
-    cost(&targets, now)?;
-    decay(&targets, now)?;
-    selection(&targets, now)?;
-    probation(now)
+    files()?;
+    hunters()
 }
 
-fn cold_start(targets: &[BanditTarget], now: u64) -> Result<()> {
-    let cold =
-        pick_ucb(targets, &[], &BREAK_MODELS, &GUARD_MODELS, now).context("missing cold pick")?;
-    assert!(cold.target == "a.ts");
-    assert!(cold.lens == Lens::Guards);
-    assert!(
-        cold.model == "amazon/ergo",
-        "guards 2x cold start failed: {cold:?}"
-    );
-    let mut weighted = targets.to_vec();
-    weighted[1].weight = 3.0;
-    let wpick = pick_ucb(&weighted, &[], &BREAK_MODELS, &GUARD_MODELS, now)
-        .context("missing weighted pick")?;
-    assert!(wpick.target == "b.ts");
-    assert!(wpick.lens == Lens::Guards, "area weight failed: {wpick:?}");
-    let inflight = vec![BanditRun {
-        target: "a.ts".into(),
-        lens: Lens::Guards,
-        model: "amazon/ergo".into(),
-        confirmed: false,
-        usd: 0.0,
-        ended_ms: None,
-        in_flight: true,
-        epoch: 0,
-    }];
-    let spread = pick_ucb(targets, &inflight, &BREAK_MODELS, &GUARD_MODELS, now)
-        .context("missing spread pick")?;
-    assert!(spread.target == "b.ts");
-    assert!(
-        spread.lens == Lens::Guards,
-        "virtual loss did not spread parallel worker: {spread:?}"
-    );
-
-    Ok(())
-}
-
-fn cost(targets: &[BanditTarget], now: u64) -> Result<()> {
-    let yield_runs = vec![
-        BanditRun {
-            target: "a.ts".into(),
-            lens: Lens::Break,
-            model: "deepseek/deepseek-v4.1-flash-1214".into(),
-            confirmed: true,
-            usd: 0.05,
-            ended_ms: Some(now - 1000),
-            in_flight: false,
-            epoch: 0,
-        },
-        BanditRun {
-            target: "a.ts".into(),
-            lens: Lens::Guards,
-            model: "amazon/ergo".into(),
-            confirmed: false,
-            usd: 1.0,
-            ended_ms: Some(now - 1000),
-            in_flight: false,
-            epoch: 0,
-        },
-        BanditRun {
-            target: "b.ts".into(),
-            lens: Lens::Break,
-            model: "deepseek/deepseek-v4.1-flash-1214".into(),
-            confirmed: false,
-            usd: 1.0,
-            ended_ms: Some(now - 1000),
-            in_flight: false,
-            epoch: 0,
-        },
-        BanditRun {
-            target: "b.ts".into(),
-            lens: Lens::Guards,
-            model: "amazon/ergo".into(),
-            confirmed: false,
-            usd: 1.0,
-            ended_ms: Some(now - 1000),
-            in_flight: false,
-            epoch: 0,
-        },
-    ];
-    let ypick = pick_ucb(targets, &yield_runs, &BREAK_MODELS, &GUARD_MODELS, now)
-        .context("missing yield pick")?;
-    assert!(ypick.target == "a.ts");
-    assert!(
-        ypick.lens == Lens::Break,
-        "higher yield-per-dollar did not win: {ypick:?}"
-    );
-
-    Ok(())
-}
-
-fn decay(targets: &[BanditTarget], now: u64) -> Result<()> {
-    let decay_runs = vec![
-        BanditRun {
-            target: "a.ts".into(),
-            lens: Lens::Guards,
-            model: "amazon/ergo".into(),
-            confirmed: false,
-            usd: 2.0,
-            ended_ms: Some(now - 5 * (UCB_HALF_LIFE_MS as u64)),
-            in_flight: false,
-            epoch: 0,
-        },
-        BanditRun {
-            target: "b.ts".into(),
-            lens: Lens::Guards,
-            model: "amazon/ergo".into(),
-            confirmed: false,
-            usd: 2.0,
-            ended_ms: Some(now - 1000),
-            in_flight: false,
-            epoch: 0,
-        },
-        BanditRun {
-            target: "a.ts".into(),
-            lens: Lens::Break,
-            model: "deepseek/deepseek-v4.1-flash-1214".into(),
-            confirmed: false,
-            usd: 2.0,
-            ended_ms: Some(now - 1000),
-            in_flight: false,
-            epoch: 0,
-        },
-        BanditRun {
-            target: "b.ts".into(),
-            lens: Lens::Break,
-            model: "deepseek/deepseek-v4.1-flash-1214".into(),
-            confirmed: false,
-            usd: 2.0,
-            ended_ms: Some(now - 1000),
-            in_flight: false,
-            epoch: 0,
-        },
-    ];
-    let dpick = pick_ucb(targets, &decay_runs, &BREAK_MODELS, &GUARD_MODELS, now)
-        .context("missing decay pick")?;
-    assert!(dpick.target == "a.ts");
-    assert!(
-        dpick.lens == Lens::Guards,
-        "half-life decay failed: {dpick:?}"
-    );
-
-    Ok(())
-}
-
-fn selection(targets: &[BanditTarget], now: u64) -> Result<()> {
-    let model_runs = vec![
-        BanditRun {
-            target: "a.ts".into(),
-            lens: Lens::Guards,
-            model: "amazon/ergo".into(),
-            confirmed: false,
-            usd: 2.0,
-            ended_ms: Some(now - 1000),
-            in_flight: false,
-            epoch: 0,
-        },
-        BanditRun {
-            target: "a.ts".into(),
-            lens: Lens::Break,
-            model: "deepseek/deepseek-v4.1-flash-1214".into(),
-            confirmed: false,
-            usd: 2.0,
-            ended_ms: Some(now - 1000),
-            in_flight: false,
-            epoch: 0,
-        },
-        BanditRun {
-            target: "b.ts".into(),
-            lens: Lens::Guards,
-            model: "moonshotai/kimi-k3.1-pro".into(),
-            confirmed: true,
-            usd: 0.05,
-            ended_ms: Some(now - 1000),
-            in_flight: false,
-            epoch: 0,
-        },
-    ];
-    let mpick = pick_ucb(
-        &targets[..1],
-        &model_runs,
-        &BREAK_MODELS,
-        &GUARD_MODELS,
-        now,
-    )
-    .context("missing model pick")?;
-    assert!(mpick.lens == Lens::Guards);
-    assert!(
-        mpick.model == "moonshotai/kimi-k3.1-pro",
-        "adaptive hunter model selection failed: {mpick:?}"
-    );
-
-    Ok(())
-}
-
-fn epoch_history(now: u64) -> Vec<BanditRun> {
-    let mut epoch_runs = Vec::new();
-    for i in 0..20u64 {
-        epoch_runs.push(BanditRun {
-            target: format!("old{i}.ts"),
-            lens: Lens::Guards,
-            model: "amazon/ergo".into(),
-            confirmed: false,
-            usd: 0.1,
-            ended_ms: Some(now - 3_600_000),
-            in_flight: false,
-            epoch: 0,
-        });
-    }
-    for i in 0..30u64 {
-        let model = match i % 3 {
-            0 => "deepseek/deepseek-v4.1-flash-1214",
-            1 => "glm-5.3",
-            _ => "moonshotai/kimi-k3.1-pro",
-        };
-        epoch_runs.push(BanditRun {
-            target: format!("cur{i}.ts"),
-            lens: Lens::Guards,
-            model: model.into(),
-            confirmed: i % 5 == 0,
-            usd: 0.05,
-            ended_ms: Some(now - 60_000 + i * 1000),
-            in_flight: false,
-            epoch: HARNESS_EPOCH,
-        });
-    }
-
-    epoch_runs
-}
-
-fn probation(now: u64) -> Result<()> {
-    let mut epoch_runs = epoch_history(now);
-    let fresh = vec![BanditTarget {
-        target: "fresh.ts".into(),
-        weight: 1.0,
+fn file(target: &str, weight: f64) -> BanditTarget {
+    BanditTarget {
+        target: target.into(),
+        weight,
         changed: false,
         changed_break: false,
         interrupted: false,
-    }];
-    probation_start(&fresh, &mut epoch_runs, now)?;
-    for i in 0..UCB_PROBATION_RUNS {
-        epoch_runs.push(BanditRun {
-            target: format!("prob{i}.ts"),
-            lens: Lens::Guards,
-            model: "amazon/ergo".into(),
-            confirmed: false,
-            usd: 0.5,
-            ended_ms: Some(now - 10_000 + i as u64 * 1000),
-            in_flight: false,
-            epoch: HARNESS_EPOCH,
-        });
     }
-    let benched_again = pick_ucb_epoch(
-        &fresh,
-        &epoch_runs,
-        &BREAK_MODELS,
-        &GUARD_MODELS,
-        now,
-        HARNESS_EPOCH,
-    )
-    .context("missing post-probation pick")?;
-    assert!(
-        benched_again.model != "amazon/ergo",
-        "model that failed all probation runs was not re-benched: {benched_again:?}"
-    );
-
-    periodic(&fresh, epoch_runs, now)
 }
 
-fn periodic(fresh: &[BanditTarget], mut epoch_runs: Vec<BanditRun>, now: u64) -> Result<()> {
-    let later = now + UCB_PROBE_WINDOW_MS + 60_000;
-    for i in 0..UCB_PROBE_INTERVAL {
-        let model = match i % 3 {
-            0 => "deepseek/deepseek-v4.1-flash-1214",
-            1 => "glm-5.3",
-            _ => "moonshotai/kimi-k3.1-pro",
-        };
-        epoch_runs.push(BanditRun {
-            target: format!("later{i}.ts"),
-            lens: Lens::Guards,
-            model: model.into(),
-            confirmed: i % 4 == 0,
-            usd: 0.05,
-            ended_ms: Some(later - 60_000 + i as u64 * 1000),
-            in_flight: false,
-            epoch: HARNESS_EPOCH,
-        });
+fn hunt(target: &str, lens: Lens, model: &str, confirmed: bool) -> BanditRun {
+    BanditRun {
+        target: target.into(),
+        lens,
+        model: model.into(),
+        confirmed,
+        ended_ms: Some(NOW_MS - 1000),
+        in_flight: false,
+        epoch: HARNESS_EPOCH,
     }
-    let periodic = pick_ucb_epoch(
-        fresh,
-        &epoch_runs,
-        &BREAK_MODELS,
-        &GUARD_MODELS,
-        later,
-        HARNESS_EPOCH,
-    )
-    .context("missing periodic unbench pick")?;
-    assert!(
-        periodic.model == "amazon/ergo",
-        "benched model did not get 24h periodic probe: {periodic:?}"
-    );
+}
+
+fn pick(targets: &[BanditTarget], runs: &[BanditRun]) -> Result<BanditChoice> {
+    pick_ucb(targets, runs, &BREAK_MODELS, &GUARD_MODELS, NOW_MS).context("missing pick")
+}
+
+fn files() -> Result<()> {
+    let even = [file("a.ts", 1.0), file("b.ts", 1.0)];
+    let cold = pick(&even, &[])?;
+    assert_eq!((cold.target.as_str(), cold.lens), ("a.ts", Lens::Guards));
+    let heavy = pick(&[file("a.ts", 1.0), file("b.ts", 3.0)], &[])?;
+    assert_eq!(heavy.target, "b.ts", "area weight failed");
+    let flying = BanditRun {
+        ended_ms: None,
+        in_flight: true,
+        ..hunt("a.ts", Lens::Guards, ERGO, false)
+    };
+    let spread = pick(&even, &[flying])?;
+    assert_eq!(spread.target, "b.ts", "parallel hunts met in one file");
+    let mut once = Vec::new();
+    for target in ["a.ts", "b.ts"] {
+        for lens in [Lens::Break, Lens::Guards] {
+            once.push(hunt(target, lens, ERGO, false));
+        }
+    }
+    assert_eq!(pick(&even, &once)?.target, "a.ts");
+    once[3].confirmed = true;
+    assert_eq!(pick(&even, &once)?.target, "b.ts", "a fruitful file waited");
+    once[3].confirmed = false;
+    once[3].ended_ms = Some(NOW_MS - 5 * FILE_HALF_LIFE_MS as u64);
+    assert_eq!(pick(&even, &once)?.target, "b.ts", "half-life decay failed");
     Ok(())
 }
 
-fn probation_start(
-    fresh: &[BanditTarget],
-    epoch_runs: &mut Vec<BanditRun>,
-    now: u64,
-) -> Result<()> {
-    let epick = pick_ucb_epoch(
-        fresh,
-        epoch_runs,
-        &BREAK_MODELS,
-        &GUARD_MODELS,
-        now,
-        HARNESS_EPOCH,
-    )
-    .context("missing epoch probation pick")?;
-    assert!(
-        epick.model == "amazon/ergo",
-        "benched model did not get harness-epoch probation: {epick:?}"
+fn hunters() -> Result<()> {
+    let fresh = [BanditTarget {
+        changed: true,
+        ..file("fresh.ts", 1.0)
+    }];
+    let mut runs = Vec::new();
+    for model in GUARD_MODELS {
+        let next = pick(&fresh, &runs)?.model;
+        assert_eq!(next, model, "a hunter missed its first turn");
+        runs.push(hunt("old.ts", Lens::Guards, &next, false));
+    }
+    assert_eq!(pick(&fresh, &runs)?.model, ERGO);
+    runs[0].target = "fresh.ts".into();
+    assert_eq!(
+        pick(&fresh, &runs)?.model,
+        FIXER,
+        "a file met one hunter twice"
     );
-    epoch_runs.push(BanditRun {
-        target: "fresh.ts".into(),
-        lens: Lens::Guards,
-        model: "amazon/ergo".into(),
-        confirmed: false,
-        usd: 0.0,
-        ended_ms: None,
-        in_flight: true,
-        epoch: HARNESS_EPOCH,
-    });
-    let parallel_pick = pick_ucb_epoch(
-        fresh,
-        epoch_runs,
-        &BREAK_MODELS,
-        &GUARD_MODELS,
-        now,
-        HARNESS_EPOCH,
-    )
-    .context("missing parallel pick")?;
-    assert!(
-        parallel_pick.model != "amazon/ergo",
-        "probation stampeded parallel workers with duplicate ergo probe: {parallel_pick:?}"
+    for turn in 0..8 {
+        for model in GUARD_MODELS {
+            runs.push(hunt(
+                "old.ts",
+                Lens::Guards,
+                model,
+                model == SECOND && turn > 3,
+            ));
+        }
+    }
+    assert_eq!(pick(&fresh, &runs)?.model, SECOND, "the best hunter waited");
+    let mut stale = runs.clone();
+    for run in stale.iter_mut().filter(|run| run.model == HUNTER) {
+        run.epoch = HARNESS_EPOCH - 1;
+    }
+    let again = pick(&fresh, &stale)?.model;
+    assert_eq!(
+        again, HUNTER,
+        "an older harness still counts against a hunter"
     );
-    epoch_runs.pop();
-
+    let mut turns = [0; GUARD_MODELS.len()];
+    for turn in 0..216 {
+        for run in &mut runs {
+            run.ended_ms = run.ended_ms.map(|ms| ms - 20 * 60_000);
+        }
+        let next = pick(&fresh, &runs)?.model;
+        let index = GUARD_MODELS.iter().position(|model| *model == next);
+        turns[index.context("unknown hunter")?] += 1;
+        runs.push(hunt(
+            "old.ts",
+            Lens::Guards,
+            &next,
+            next == SECOND && turn % 2 == 0,
+        ));
+    }
+    assert!(turns[2] > 108, "the best hunter waited: {turns:?}");
+    assert!(turns.iter().all(|t| *t > 2), "a hunter waited: {turns:?}");
     Ok(())
 }

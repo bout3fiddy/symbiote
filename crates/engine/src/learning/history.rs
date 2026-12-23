@@ -1,6 +1,5 @@
 use super::*;
 use crate::{Base, Trace};
-use symbiote_core::accept;
 use symbiote_core::{Action, Feedback, Outcome};
 
 impl Repo {
@@ -25,16 +24,11 @@ impl Repo {
                 .windows(2)
                 .all(|pair| pair[0].run.id > pair[1].run.id)
         );
-        let returned = recurrences(&traces, &base);
         for trace in traces {
             if trace.run.base.branch == base.branch
                 && let Some(outcome) = trace.outcome
             {
-                let came_back = trace
-                    .fingerprint
-                    .as_ref()
-                    .is_some_and(|fp| returned.contains(fp));
-                history.record(trace, outcome, &base, came_back);
+                history.record(trace, outcome, &base);
             }
         }
         assert!(trace_count as u64 <= TRAINING_RUNS);
@@ -47,41 +41,6 @@ impl Repo {
         assert!(history.our_commits.len() <= 2 * history.landed.len());
         Ok(history)
     }
-}
-
-fn recurrences(traces: &[Trace], base: &Base) -> BTreeSet<String> {
-    let mut landed_keys = BTreeSet::new();
-    let mut came_back_keys = BTreeSet::new();
-    for trace in traces.iter().rev() {
-        if trace.run.base.branch != base.branch {
-            continue;
-        }
-        if let Some(fp) = &trace.fingerprint {
-            let key = fp.clone();
-            if trace
-                .stages
-                .iter()
-                .any(|s| s.action == Action::Prove && s.result == "reproduced")
-                && landed_keys.contains(&key)
-            {
-                came_back_keys.insert(key.clone());
-            }
-            if trace.outcome == Some(Outcome::Landed) {
-                if trace.feedback == Some(Feedback::Regressed)
-                    || trace
-                        .delivery
-                        .as_ref()
-                        .is_some_and(|d| d.gate == accept::Gate::Failed && d.merged.is_some())
-                {
-                    came_back_keys.insert(key.clone());
-                }
-                landed_keys.insert(key);
-            }
-        }
-    }
-    assert!(came_back_keys.is_subset(&landed_keys));
-    assert!(landed_keys.len() <= traces.len());
-    came_back_keys
 }
 
 fn model_self_failure(trace: &Trace) -> bool {
@@ -120,10 +79,9 @@ fn model_self_failure(trace: &Trace) -> bool {
 }
 
 impl History {
-    fn record(&mut self, trace: Trace, outcome: Outcome, base: &Base, returned: bool) {
+    fn record(&mut self, trace: Trace, outcome: Outcome, base: &Base) {
         assert_eq!(trace.run.base.branch, base.branch);
         assert_eq!(trace.outcome, Some(outcome));
-        assert!(!returned || trace.fingerprint.is_some());
         if trace.run.base == *base
             && (trace.feedback == Some(Feedback::FalsePositive)
                 || matches!(outcome, Outcome::Ready | Outcome::Declined))
@@ -146,14 +104,16 @@ impl History {
         } else {
             signal.record(trace.run.base == *base, outcome, trace.feedback);
         }
-        self.hunt(&trace, outcome, returned || post_merge_failed);
+        self.hunt(&trace, outcome);
         if !post_merge_failed || trace.feedback.is_some() {
             self.notes(trace, outcome)
         }
     }
 
-    fn hunt(&mut self, trace: &Trace, outcome: Outcome, returned: bool) {
-        let hunt_stage = trace.stages.iter().find(|s| s.action == Action::Hunt);
+    fn hunt(&mut self, trace: &Trace, outcome: Outcome) {
+        let mut stages = trace.stages.iter();
+        let first = stages.find(|s| matches!(s.action, Action::Hunt | Action::Prove));
+        let hunt_stage = first.filter(|s| s.action == Action::Hunt);
         let self_failed = outcome == Outcome::Interrupted && model_self_failure(trace);
         if let Some(hunt) = hunt_stage
             && let Some(model) = &hunt.meter.model
@@ -162,17 +122,13 @@ impl History {
                 Outcome::Interrupted | Outcome::BaselineFailed | Outcome::Stale
             ) || self_failed)
         {
-            let came_back = trace.feedback == Some(Feedback::Regressed) || returned;
             let confirmed = !self_failed
                 && trace
                     .stages
                     .iter()
                     .any(|s| s.action == Action::Judge && s.result == "approved")
                 && trace.feedback != Some(Feedback::FalsePositive)
-                && outcome != Outcome::Declined
-                && !came_back;
-            let usd = hunt_cost(trace);
-            assert!(!confirmed || !came_back);
+                && outcome != Outcome::Declined;
             assert!(!confirmed || !self_failed);
             assert!(!confirmed || trace.feedback != Some(Feedback::FalsePositive));
             assert!(!confirmed || outcome != Outcome::Declined);
@@ -182,7 +138,6 @@ impl History {
                 lens: trace.lens.unwrap_or(symbiote_core::Lens::Break),
                 model: model.clone(),
                 confirmed,
-                usd,
                 ended_ms: trace.finished_ms,
                 in_flight: false,
                 epoch: trace.harness_epoch,
@@ -270,22 +225,4 @@ impl History {
         assert!(advice.open_findings.len() <= OPEN_FINDINGS_MAX);
         assert!(advice.open_findings.len() <= state.proven.len() + self.open.len());
     }
-}
-
-fn hunt_cost(trace: &Trace) -> f64 {
-    let mut usd = 0.0_f64;
-    for s in trace.stages.iter().filter(|s| s.action == Action::Hunt) {
-        let calls = if s.meter.calls.is_empty() {
-            std::slice::from_ref(&s.meter)
-        } else {
-            s.meter.calls.as_slice()
-        };
-        for c in calls {
-            usd += c
-                .reported_usd
-                .or_else(|| c.estimated_nano_usd.map(|n| n as f64 / 1e9))
-                .unwrap_or(0.0);
-        }
-    }
-    usd
 }

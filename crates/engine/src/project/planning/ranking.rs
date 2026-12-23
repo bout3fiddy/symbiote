@@ -112,13 +112,12 @@ impl Planning<'_> {
         } else {
             let bandit_runs = self.runs();
             let bandit_targets = self.targets(targets, interrupted);
-            if let Some(choice) = symbiote_core::pick_ucb_epoch(
+            if let Some(choice) = symbiote_core::pick_ucb(
                 &bandit_targets,
                 &bandit_runs,
                 hunters_break,
                 hunters_guards,
                 now_ms,
-                symbiote_core::HARNESS_EPOCH,
             ) && let Some(pos) = targets.iter().position(|f| f.path == choice.target)
             {
                 let model = (!choice.model.is_empty()).then_some(choice.model);
@@ -187,7 +186,6 @@ impl Planning<'_> {
                     lens: job.lens.unwrap_or(symbiote_core::Lens::Break),
                     model: job.model.clone().unwrap_or_default(),
                     confirmed: false,
-                    usd: 0.0,
                     ended_ms: None,
                     in_flight: true,
                     epoch: symbiote_core::HARNESS_EPOCH,

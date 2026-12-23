@@ -294,6 +294,7 @@ fn reject_spec_changes(gplan: &Plan, gsnap: &Snapshot) -> Result<()> {
 fn interrupted(base: &symbiote_engine::Base, id: u64, model: &str, reason: &str) -> Value {
     json!({
         "version": 1,
+        "harness_epoch": symbiote_core::HARNESS_EPOCH,
         "run": {
             "id": id,
             "base": { "head": base.head, "branch": base.branch },
@@ -303,7 +304,7 @@ fn interrupted(base: &symbiote_engine::Base, id: u64, model: &str, reason: &str)
         "started_ms": 1_700_000_000_000u64 + id * 1000,
         "finished_ms": 1_700_000_000_500u64 + id * 1000,
         "runtime": "bun",
-        "lens": "break",
+        "lens": if id.is_multiple_of(2) { "break" } else { "guards" },
         "cached": true,
         "advice": null,
         "companions": [],
@@ -333,40 +334,44 @@ fn interrupted(base: &symbiote_engine::Base, id: u64, model: &str, reason: &str)
     })
 }
 
+const HUNTERS: [&str; 2] = ["deepseek/deepseek-v4.1-flash-1214", "glm-5.3"];
+
 fn interrupted_history(repo: &Repo, runs_dir: &Path, base: &symbiote_engine::Base) -> Result<()> {
     for id in 4..=10u64 {
         fs::write(
             runs_dir.join(format!("{id}.json")),
-            serde_json::to_vec(&interrupted(
-                base,
-                id,
-                "deepseek/deepseek-v4.1-flash-1214",
-                "expected_json",
-            ))?,
+            serde_json::to_vec(&interrupted(base, id, HUNTERS[0], "expected_json"))?,
         )?;
     }
     fs::write(
         runs_dir.join("11.json"),
         serde_json::to_vec(&interrupted(base, 11, "glm-5.3", "http_429"))?,
     )?;
+    for id in 12..=20u64 {
+        let mut retest = interrupted(base, id, "glm-5.3", "expected_json");
+        let mut prove = retest["stages"][0].clone();
+        prove["action"] = "prove".into();
+        retest["stages"] = json!([prove, retest["stages"][0]]);
+        fs::write(
+            runs_dir.join(format!("{id}.json")),
+            serde_json::to_vec(&retest)?,
+        )?;
+    }
     let mut st2 = repo.state()?;
-    st2.sequence = 11;
+    st2.sequence = 20;
     symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&st2)?)?;
     let picked = repo.plan_with_hunters(
         repo.discover(Some(Runtime::Bun))?,
         Runtime::Bun,
         "",
         0,
-        (
-            &["deepseek/deepseek-v4.1-flash-1214", "glm-5.3"],
-            &["amazon/ergo", "glm-5.3"],
-        ),
+        (&HUNTERS, &HUNTERS),
         1_700_000_020_000,
     )?;
-    assert!(
-        picked.hunter_model.as_deref() != Some("deepseek/deepseek-v4.1-flash-1214"),
-        "bandit did not penalize repeated expected_json self-failures: {:?}",
-        picked.hunter_model
+    assert_eq!(
+        picked.hunter_model.as_deref(),
+        Some("glm-5.3"),
+        "failed hunts must count and tests of a known bug must not"
     );
 
     Ok(())
