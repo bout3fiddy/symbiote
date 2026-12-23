@@ -17,6 +17,7 @@ enum Fault {
     JudgeAndRepair,
     Stop,
     Cancelled,
+    Doubted,
     Sandbox,
     Trial,
     Late,
@@ -32,6 +33,7 @@ pub(super) fn early_replay() -> Result<()> {
         (Fault::JudgeAndRepair, Outcome::Refuted, [1, 0], [1, 0]),
         (Fault::Stop, Outcome::Ready, [3, 2], [0, 0]),
         (Fault::Cancelled, Outcome::Refuted, [1, 0], [1, 0]),
+        (Fault::Doubted, Outcome::Ready, [3, 2], [1, 0]),
         (Fault::Sandbox, Outcome::Interrupted, [1, 0], [0, 0]),
         (Fault::Trial, Outcome::Ready, [4, 2], [0, 0]),
         (Fault::Late, Outcome::Ready, [6, 4], [2, 2]),
@@ -206,7 +208,7 @@ impl Model for Answers<'_> {
     }
 
     fn cancel_on(&mut self, moot: Arc<AtomicBool>) {
-        if self.fault == Fault::Cancelled {
+        if matches!(self.fault, Fault::Cancelled | Fault::Doubted) {
             self.moot = moot;
         }
     }
@@ -245,7 +247,7 @@ impl Answers<'_> {
                 let after = format!("{}{}", " ".repeat(before), self.case.after);
                 edits(&[[self.case.path, self.case.before, &after]])
             }
-            Action::Judge => vote(!judge_faulty),
+            Action::Judge => vote(!judge_faulty && (self.fault != Fault::Doubted || before > 0)),
             Action::Review => vote(self.fault != Fault::Rejected),
             _ => json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
         })

@@ -321,10 +321,11 @@ impl Round {
             (step, &self.snapshot, meter),
             (&repair, &spare, &mut spent),
         );
-        if matches!(result, Ok(Reply::Judge(true))) {
-            self.early = early.map(|reply| (reply, spent));
-        } else {
-            meter.discard(spent);
+        match early {
+            Some(reply) if matches!(result, Ok(Reply::Judge(true))) => {
+                self.early = Some((reply, spent));
+            }
+            _ => meter.discard(spent),
         }
         assert!(self.early.is_none() || result.is_ok());
         result

@@ -3,6 +3,7 @@ use crate::catalog::{ERGO, panel, resolve};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::atomic::Ordering;
 use symbiote_core::{Reply, Step};
 use symbiote_engine::{BudgetStop, Meter};
 
@@ -204,6 +205,9 @@ impl Ballot {
         let summary = clean_summary(v.summary);
         self.recorded.push((v.approve, v.reason, summary));
         self.votes[usize::from(v.approve)] += 1;
+        if let Some(moot) = &meter.moot {
+            moot.fetch_or(!v.approve, Ordering::Relaxed);
+        }
 
         assert_eq!(self.votes.iter().sum::<usize>(), self.recorded.len());
         assert!(self.votes.iter().all(|count| *count <= MAJORITY));

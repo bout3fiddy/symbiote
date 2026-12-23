@@ -156,12 +156,13 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         assert_ne!(source.path(), spare.path());
         let moot = AtomicFlag::default();
         let sandbox = &mut self.sandbox;
-        self.model.run_parallel(
+        meter.moot = Some(moot.clone());
+        let (verdict, ahead) = self.model.run_parallel(
             |model| {
                 let ask = |m: &mut Meter| inference::ask(model, judge, plan, source, m, untried);
                 let reply = timed(meter, ask);
                 let approved = matches!(reply, Ok(Reply::Judge(true)));
-                moot.store(!approved, Ordering::Relaxed);
+                moot.fetch_or(!approved, Ordering::Relaxed);
                 reply
             },
             |model| {
@@ -170,6 +171,7 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
                     execute_with(model, sandbox, repair, plan, spare, m)
                 })
             },
-        )
+        );
+        (verdict, ahead.filter(|_| !moot.load(Ordering::Relaxed)))
     }
 }

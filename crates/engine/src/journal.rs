@@ -7,7 +7,10 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::{SystemTime, UNIX_EPOCH},
+};
 use symbiote_core::{Action, Feedback, Observation, Outcome, Reply};
 
 pub(crate) const STAGES_MAX: usize = 24;
@@ -41,6 +44,8 @@ pub struct Meter {
     pub judge_summaries: Vec<String>,
     #[serde(skip)]
     pub fast: bool,
+    #[serde(skip)]
+    pub moot: Option<Arc<AtomicBool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
