@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::symlink;
 use symbiote_engine::Meter;
 use symbiote_providers::check_sandbox;
 
@@ -141,6 +142,11 @@ fn observed(runtime: Runtime, output: &str, code: u8) -> Result<String> {
     let snapshot = repo.snapshot(&plan)?;
     let mut meter = Meter::default();
     let mut sandbox = Disposable::new(case)?;
+    let bin = sandbox.cache.path().join("bin");
+    fs::create_dir(&bin)?;
+    for program in ["bun", "cargo", "go", "node", "npm", "zig"] {
+        symlink("/usr/bin/true", bin.join(program))?;
+    }
     let reply = check_sandbox(&mut sandbox, &Step::Baseline, &plan, &snapshot, &mut meter)?;
     assert!(matches!(reply, Reply::Baseline(false)));
     let (names, is_unclear) = meter.baseline_observed.context("missing baseline")?;

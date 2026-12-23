@@ -177,7 +177,7 @@ impl Script {
 
 pub(super) struct Disposable {
     case: Sample,
-    cache: tempfile::TempDir,
+    pub(super) cache: tempfile::TempDir,
     pub(super) trips: usize,
 }
 
@@ -223,7 +223,9 @@ impl Sandbox for Disposable {
         if root.join("limit.py").is_file() {
             fs::copy(root.join("limit.py"), fresh.path().join("limit.py"))?;
         }
-        let path = std::env::var_os("PATH").context("PATH missing")?;
+        let mut path = self.cache.path().join("bin").into_os_string();
+        path.push(":");
+        path.push(std::env::var_os("PATH").context("PATH missing")?);
         let rustup = std::env::var_os("RUSTUP_HOME")
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| {
