@@ -94,19 +94,20 @@ fn burst(case: Sample, main: Main) -> Result<()> {
     }
 }
 
+fn twin(job: &Value, id: u64) -> Value {
+    let mut other = job.clone();
+    let commit = job["commit"].as_str().unwrap_or_default();
+    other["branch"] = json!(format!("symbiote/{id}-{}", &commit[..12]));
+    other["id"] = json!(id);
+    other
+}
+
 fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result<()> {
     run.host.branch_running = false;
     let state = run.repo.state()?;
     let mut full: Value = serde_json::to_value(&state)?;
     let merged = full["landing"].clone();
-    let extra = (100..107).map(|id| {
-        let mut rider = merged.clone();
-        let commit = rider["commit"].as_str().unwrap_or_default();
-        rider["branch"] = json!(format!("symbiote/{id}-{}", &commit[..12]));
-        rider["id"] = json!(id);
-        rider
-    });
-    full["landing"]["riders"] = extra.collect();
+    full["landing"]["riders"] = (100..107).map(|id| twin(&merged, id)).collect();
     full["sequence"] = json!(200);
     run.repo.save(&serde_json::from_value(full.clone())?)?;
     run.step(second)?;
@@ -241,8 +242,12 @@ fn old_state(mut run: Burst, first: u64, second: u64) -> Result<()> {
     let mut saved: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
     let fields = saved.as_object_mut().context("invalid state")?;
     let merged = fields.remove("landing").context("missing landing")?;
-    let waiting = fields.insert("delivery".into(), merged);
-    fields.insert("queue".into(), json!([waiting]));
+    let waiting = fields
+        .insert("delivery".into(), merged)
+        .context("no next")?;
+    let last = twin(&waiting, 100);
+    fields.insert("queue".into(), json!([waiting, last]));
+    fields.insert("sequence".into(), json!(100));
     fields.insert("visited".into(), json!([0]));
     fs::write(&path, serde_json::to_vec(&saved)?)?;
     let held = run.step(first)?;
@@ -251,6 +256,7 @@ fn old_state(mut run: Burst, first: u64, second: u64) -> Result<()> {
     assert_eq!(run.step(first)?["outcome"], "landed");
     let state = run.repo.state()?;
     assert_eq!(state.delivery.map(|job| job.id), Some(second));
+    assert_eq!(state.queue.len(), 1, "skipped the line");
     assert!(state.landing.is_none());
     Ok(())
 }
