@@ -182,8 +182,12 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
     assert!(team.model.saw_near);
     assert!(team.model.saw_forced);
     assert!(team.model.saw_patch_error);
-    let trace = repo.inspect(run.ticket.id, false)?.to_string();
-    assert!(trace.contains("before substring not found"), "refusal lost");
+    let trace = repo.inspect(run.ticket.id, false)?;
+    let stages = trace["stages"].as_array().context("missing stages")?;
+    let calls = stages.iter().map(|stage| &stage["meter"]["calls"]);
+    let why = calls.filter_map(Value::as_array).flatten();
+    let told = |call: &Value| call["summary"].to_string().contains("not found");
+    assert!(why.into_iter().any(told), "refusal lost");
     assert!(
         team.model.saw_skip,
         "outcome={:?} mend={} near={} forced={} patch_error={} skip={}",
