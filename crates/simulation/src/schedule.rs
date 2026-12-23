@@ -1,9 +1,10 @@
 use symbiote_core::Outcome;
-use symbiote_core::schedule::{Backoff, Batch, Completion, READY_QUEUE_MAX, WORKERS_MAX};
+use symbiote_core::schedule::{Backoff, Batch, Completion, Pause, READY_QUEUE_MAX, WORKERS_MAX};
 
 pub(super) fn replay() {
     delivery();
     delivery_retry();
+    held();
     let mut batch = Batch::default();
     assert!(!batch.start(0));
     assert!(!batch.start(WORKERS_MAX + 1));
@@ -47,10 +48,10 @@ pub(super) fn replay() {
 
     let mut backoff = Backoff::default();
     for seconds in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 600, 600] {
-        assert_eq!(backoff.delay(true, 1), seconds);
+        assert_eq!(backoff.delay(Pause::Retry), seconds);
     }
-    assert_eq!(backoff.delay(false, 900), 900);
-    assert_eq!(backoff.delay(true, 1), 1);
+    assert_eq!(backoff.delay(Pause::Secs(900)), 900);
+    assert_eq!(backoff.delay(Pause::Retry), 1);
 }
 
 pub(super) fn delivery() {
@@ -71,6 +72,19 @@ pub(super) fn delivery() {
             );
         }
     }
+}
+
+fn held() {
+    use symbiote_core::schedule::hold;
+    let full = READY_QUEUE_MAX;
+    let reason = |suspended, delivering, queued, waiting| {
+        hold(suspended, delivering, queued, waiting).map(|(reason, _)| reason)
+    };
+    assert_eq!(reason(true, true, full, full), Some("delivery_suspended"));
+    assert_eq!(reason(false, true, full, 0), Some("delivery_waiting"));
+    assert_eq!(reason(false, false, full, 0), None);
+    assert_eq!(reason(false, false, 0, full), Some("fixes_waiting"));
+    assert_eq!(reason(false, true, full - 1, full - 1), None);
 }
 
 fn delivery_retry() {

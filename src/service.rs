@@ -7,7 +7,9 @@ use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use symbiote_core::Outcome;
-use symbiote_core::schedule::{Backoff, DELIVERY_WAIT_SECS, DeliveryCheck, REMOTE_WAKE_SECS};
+use symbiote_core::schedule::{
+    Backoff, DELIVERY_WAIT_SECS, DeliveryCheck, Pause, REMOTE_WAKE_SECS,
+};
 use symbiote_engine::{Controller, Options, Repo, atomic, now_ms, storage_home};
 use symbiote_providers::github::Github;
 use symbiote_providers::{budget, factory, github::Access, sandbox};
@@ -168,16 +170,15 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
 
     while !stopped() {
         watch.drain_signals()?;
-        let (reason, delay) = match batch::run(repo, args, json, &mut watch) {
+        let (reason, pause) = match batch::run(repo, args, json, &mut watch) {
             Ok(next) => next,
             Err(error) if args.once => return Err(error),
             Err(error) => {
                 repo.recover_workers()?;
-                (failure_reason(&error), 1)
+                (failure_reason(&error), Pause::Retry)
             }
         };
-        let retry = delay == 1 && !matches!(reason, "complete" | "provider_budget");
-        let delay = backoff.delay(retry, delay);
+        let delay = backoff.delay(pause);
         mark(repo, reason, delay, json)?;
         if args.once || stopped() {
             break;

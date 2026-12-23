@@ -73,6 +73,8 @@ See [next and done](docs/cli.md#next-and-done).
 
 Symbiote prioritizes files unvisited at the current revision first, guided by recent changes, Git repair history, feedback, and outcomes. Each selection takes one main file up to 48 KiB and at most two companion files up to 48 KiB each. Passing baseline checks are cached by HEAD and runtime, except when replaying past repairs for the current target. Symbiote reproduces a native probe failure 3 times on original code. When runtimes are ambiguous, a live round may ask Boundless to choose among detected runtimes using manifest names and file counts, never shell commands.
 
+Each hunt looks for one kind of defect, broken behavior or a security gap. When its file still waits for the other kind, the same conversation looks for that next, and whatever it finds becomes a later round.
+
 An independent model judges the original defect. Symbiote applies one exact replacement per edited file, runs checks in the sandbox, passes the probe 3 times on the patch, and reviews it with a different model than the author.
 
 Pass `--auto-land` for a closed loop on a local checkout. It fast-forwards a clean original branch at the base commit to each checked fix, one round at a time. Local proposals and auto-land never push, even when attached to a URL.

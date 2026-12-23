@@ -94,14 +94,20 @@ impl Batch {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Pause {
+    Secs(u64),
+    Retry,
+}
+
 #[derive(Default)]
 pub struct Backoff {
     next_secs: u64,
 }
 
 impl Backoff {
-    pub fn delay(&mut self, retry: bool, seconds: u64) -> u64 {
-        if !retry {
+    pub fn delay(&mut self, pause: Pause) -> u64 {
+        if let Pause::Secs(seconds) = pause {
             self.next_secs = 0;
             return seconds;
         }
@@ -147,6 +153,23 @@ impl DeliveryCheck {
         assert!(previous > 0);
         assert!(id > 0);
         previous == id && elapsed_secs < DELIVERY_WAIT_SECS
+    }
+}
+
+pub fn hold(
+    suspended: bool,
+    delivering: bool,
+    queued: usize,
+    waiting: usize,
+) -> Option<(&'static str, u64)> {
+    if suspended {
+        Some(("delivery_suspended", RESUME_SECS))
+    } else if delivering && queued >= READY_QUEUE_MAX {
+        Some(("delivery_waiting", DELIVERY_WAIT_SECS))
+    } else if waiting >= READY_QUEUE_MAX {
+        Some(("fixes_waiting", REMOTE_WAKE_SECS))
+    } else {
+        None
     }
 }
 

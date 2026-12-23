@@ -1,9 +1,7 @@
 use super::*;
 use delivery::{poll_delivery, resumed, sync_remote_head};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use symbiote_core::schedule::{
-    Batch, Completion, READY_QUEUE_MAX, RESUME_SECS, WORKERS_MAX, sync_due,
-};
+use symbiote_core::schedule::{Batch, Completion, WORKERS_MAX, hold, sync_due};
 use symbiote_engine::acceptance::Policy;
 
 const STAGGER_MS: u64 = 500;
@@ -23,7 +21,7 @@ const _: () = {
     assert!(DELIVERY_WAIT_SECS <= RAMP_SECS);
 };
 
-type Next = (&'static str, u64);
+type Next = (&'static str, Pause);
 type WorkerResult = Result<Option<Outcome>>;
 
 pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> Result<Next> {
@@ -40,17 +38,12 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
         None,
     )?;
     if state.deliveries().next().is_some() && (args.once || stopped()) {
-        return Ok(("delivery", 0));
+        return Ok(("delivery", Pause::Secs(0)));
     }
     let after = repo.state()?;
-    if after.suspended.is_some() {
-        return Ok(("delivery_suspended", watch.delay(RESUME_SECS, active)));
-    }
-    if active && after.queue.len() >= READY_QUEUE_MAX {
-        return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
-    }
-    if after.waiting.len() >= READY_QUEUE_MAX {
-        return Ok(("fixes_waiting", watch.delay(REMOTE_WAKE_SECS, active)));
+    let (queued, waiting) = (after.queue.len(), after.waiting.len());
+    if let Some((reason, secs)) = hold(after.suspended.is_some(), active, queued, waiting) {
+        return Ok((reason, watch.delay(secs, active)));
     }
     if !active && watch.can_sync() {
         sync_remote_head(repo, args, &mut watch.access)?;
@@ -73,7 +66,7 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
         match symbiote_providers::seeds::slice(repo, &pace, &mut factory::sandbox()) {
             Ok(true) => {
                 pace.finish()?;
-                return Ok(("simulation", 0));
+                return Ok(("simulation", Pause::Secs(0)));
             }
             Ok(false) => {}
             Err(_) => mark(repo, "simulation_error", 0, json)?,
@@ -95,13 +88,13 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
 }
 
 impl Watch {
-    fn delay(&self, seconds: u64, active: bool) -> u64 {
+    fn delay(&self, seconds: u64, active: bool) -> Pause {
         let delay =
             symbiote_core::schedule::delay(seconds, active, self.last_delivery_check.is_none());
         assert!(delay <= seconds);
         assert!(!active || delay <= DELIVERY_WAIT_SECS);
         assert!(active || delay == seconds);
-        delay
+        Pause::Secs(delay)
     }
 
     fn receive_result(
@@ -163,9 +156,9 @@ impl Watch {
                 self.failed_baseline_head = Some(head);
                 ("baseline_failed", self.delay(REMOTE_WAKE_SECS, active))
             }
-            Some(Completion::Ready) => ("ready", 0),
+            Some(Completion::Ready) => ("ready", Pause::Secs(0)),
             Some(Completion::Complete) => ("complete", self.delay(interval, active)),
-            None | Some(Completion::Interrupted) => ("interrupted", 1),
+            None | Some(Completion::Interrupted) => ("interrupted", Pause::Retry),
         }
     }
 }
