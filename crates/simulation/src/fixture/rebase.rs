@@ -420,7 +420,7 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         self.staged.push(sha.clone());
         self.candidate = sha;
         if earlier > 0 {
-            self.failures -= 1;
+            self.failures = self.failures.saturating_sub(1);
             self.candidate = format!("{earlier:040x}");
         }
         Ok(self.candidate.clone())

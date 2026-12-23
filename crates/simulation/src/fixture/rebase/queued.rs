@@ -103,16 +103,24 @@ fn passes(mut run: Burst, first: u64, second: u64) -> Result<()> {
 
 fn fails(mut run: Burst, first: u64, second: u64) -> Result<()> {
     run.host.red = true;
-    assert!(run.step(second)?["pending"].is_object());
-    assert_eq!(run.host.reruns, 0, "blamed the next fix for a broken main");
+    for _ in 0..3 {
+        let tried = run.step(second)?;
+        assert!(tried["pending"].is_object(), "blamed for a broken main");
+    }
+    assert_eq!(run.host.reruns, 2, "left the next fix waiting for main");
     assert_eq!(run.step(first)?["rerun"], true);
     let failed = run.step(first)?;
     assert_eq!(failed["outcome"], "landed");
     assert_eq!(failed["delivery"]["gate"], "failed");
     assert_eq!(run.repo.state()?.suspended, Some(first));
-    assert!(run.step(second).is_err(), "delivered onto a broken main");
-    assert_eq!(run.host.merges, 1);
+    let held = run.step(second)?;
+    assert_eq!(held["pending"]["phase"], "preparing", "built on a red main");
     run.host.red = false;
+    for _ in 0..3 {
+        let checked = run.step(second)?;
+        assert!(checked["pending"]["phase"]["checking"].is_string());
+        assert_eq!(run.host.merges, 1, "merged before main was known to pass");
+    }
     assert_eq!(run.repo.resume(|| Ok(&mut run.host))?, Some(first));
     run.step(second)?;
     assert_eq!(run.host.merges, 2);

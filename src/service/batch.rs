@@ -28,8 +28,8 @@ type WorkerResult = Result<Option<Outcome>>;
 
 pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> Result<Next> {
     let state = repo.state()?;
-    if state.suspended.is_some() && !resumed(repo, args.once, json, &mut watch.access)? {
-        return Ok(("delivery_suspended", RESUME_SECS));
+    if state.suspended.is_some() {
+        watch.sync(repo, args, json, true)?;
     }
     let active = poll_delivery(
         repo,
@@ -44,7 +44,7 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
     }
     let after = repo.state()?;
     if after.suspended.is_some() {
-        return Ok(("delivery_suspended", RESUME_SECS));
+        return Ok(("delivery_suspended", watch.delay(RESUME_SECS, active)));
     }
     if active && after.queue.len() >= READY_QUEUE_MAX {
         return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
@@ -133,6 +133,19 @@ impl Watch {
         !self.access.paused && self.access.waiting.is_none()
     }
 
+    fn sync(&mut self, repo: &Repo, args: &Attach, json: bool, active: bool) -> Result<()> {
+        let paused = repo.state()?.suspended.is_some();
+        let elapsed_secs = self.last_sync.map(|at| at.elapsed().as_secs());
+        if !(paused || self.can_sync()) || !sync_due(paused, active, elapsed_secs) {
+            return Ok(());
+        }
+        self.last_sync = Some(Instant::now());
+        if paused {
+            return resumed(repo, args.once, json, &mut self.access);
+        }
+        sync_remote_head(repo, args, &mut self.access)
+    }
+
     fn complete(
         &mut self,
         head: String,
@@ -182,26 +195,16 @@ impl Flight {
 
     fn tick(&mut self, pool: &Pool<'_>, watch: &mut Watch, batch: &mut Batch) -> Result<usize> {
         watch.drain_signals()?;
-        let paused = pool.repo.state()?.suspended.is_some();
-        let active = paused
-            || poll_delivery(
-                pool.repo,
-                pool.args,
-                pool.json,
-                &mut watch.access,
-                &mut watch.last_delivery_check,
-                Some(pool.pace),
-            )?;
+        let active = poll_delivery(
+            pool.repo,
+            pool.args,
+            pool.json,
+            &mut watch.access,
+            &mut watch.last_delivery_check,
+            Some(pool.pace),
+        )?;
         self.delivery = active;
-        let elapsed_secs = watch.last_sync.map(|at| at.elapsed().as_secs());
-        if (paused || watch.can_sync()) && sync_due(paused, active, elapsed_secs) {
-            watch.last_sync = Some(Instant::now());
-            if paused {
-                resumed(pool.repo, pool.args.once, pool.json, &mut watch.access)?;
-            } else {
-                sync_remote_head(pool.repo, pool.args, &mut watch.access)?;
-            }
-        }
+        watch.sync(pool.repo, pool.args, pool.json, active)?;
         if batch.draining() {
             return Ok(0);
         }

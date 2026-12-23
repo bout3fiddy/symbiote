@@ -54,14 +54,23 @@ pub fn may_rerun(attempts: u64, is_main: bool) -> bool {
     attempts < limit
 }
 
-pub fn is_refused(failed: &[String], earlier: &[String], flaky: &[String], tries: u32) -> bool {
+pub fn is_refused(
+    failed: &[String],
+    earlier: &[String],
+    flaky: &[String],
+    tries: u32,
+    held: bool,
+) -> bool {
     assert!(tries < TRIES_MAX);
     assert!(tries > 0 || earlier.is_empty());
-    if failed.is_empty() || tries + 1 == TRIES_MAX {
-        return tries > 0;
+    if tries + 1 == TRIES_MAX {
+        return true;
+    }
+    if failed.is_empty() {
+        return tries > 0 && !held;
     }
     let repeated = |test| earlier.contains(test) && !flaky.contains(test);
-    failed.iter().any(repeated)
+    !held && failed.iter().any(repeated)
 }
 
 impl Phase {

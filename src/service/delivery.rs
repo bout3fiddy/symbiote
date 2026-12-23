@@ -188,7 +188,7 @@ pub(super) fn poll_delivery(
         let Some(next) = &updated.delivery else {
             break;
         };
-        if args.once || stopped() || updated.suspended.is_some() {
+        if args.once || stopped() {
             break;
         }
         let preparing = next.phase == Phase::Preparing;
@@ -201,21 +201,20 @@ pub(super) fn poll_delivery(
     Ok(repo.state()?.deliveries().next().is_some())
 }
 
-pub(super) fn resumed(repo: &Repo, once: bool, json: bool, access: &mut Login) -> Result<bool> {
+pub(super) fn resumed(repo: &Repo, once: bool, json: bool, access: &mut Login) -> Result<()> {
     let Some(client) = access.open(repo, once)? else {
-        return Ok(false);
+        return Ok(());
     };
     assert!(!access.paused);
     let answer = repo.resume(|| Ok(client));
     if answer.is_err() {
         access.invalidate();
     }
-    let Some(id) = answer? else {
-        return Ok(false);
-    };
-    assert!(id > 0);
-    report(json!({"event":"delivery_resumed","id":id}), json);
-    Ok(true)
+    if let Some(id) = answer? {
+        assert!(id > 0);
+        report(json!({"event":"delivery_resumed","id":id}), json);
+    }
+    Ok(())
 }
 
 fn attempt(

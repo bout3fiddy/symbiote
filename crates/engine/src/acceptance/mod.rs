@@ -412,7 +412,6 @@ impl Repo {
     ) -> Result<T> {
         let base = self.base()?;
         assert!(state.active.is_none());
-        assert!(state.suspended.is_none());
         assert_eq!(state.delivery.as_ref(), Some(job));
         lock.unlock()?;
         let result = work();
@@ -420,8 +419,7 @@ impl Repo {
         *state = self.state()?;
         let value = result?;
         ensure!(
-            state.suspended.is_none()
-                && state.active.is_none()
+            state.active.is_none()
                 && state.delivery.as_ref() == Some(job)
                 && self.binding()? == job.policy
                 && self.base()? == base
@@ -501,6 +499,10 @@ enum RebaseOutcome {
 }
 
 impl State {
+    fn held(&self) -> bool {
+        self.landing.is_some() || self.suspended.is_some()
+    }
+
     fn receipt(&mut self, id: u64, outcome: Outcome, gate: Gate) {
         if outcome == Outcome::Landed && gate == Gate::Failed {
             self.suspended = Some(id);

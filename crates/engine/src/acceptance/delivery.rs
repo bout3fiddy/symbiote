@@ -61,10 +61,10 @@ impl Repo {
             return self.end_job(&mut state, &job, run, Outcome::Stale, Gate::Missing);
         }
         let mut remote = open()?;
-        let observed = self.observe(&job, state.landing.is_some(), &mut remote)?;
+        let observed = self.observe(&job, state.held(), &mut remote)?;
         if matches!(observed.next, Next::Publish | Next::Merge | Next::Rebase) {
             assert!(clean_suite);
-            assert!(state.suspended.is_none());
+            assert!(observed.next != Next::Merge || !state.held());
         }
         if observed.next == Next::Rebase
             && let Some(workers) = workers
@@ -111,10 +111,6 @@ impl Repo {
     }
 
     fn delivery_job(&self, state: &mut State, run: &Ticket) -> Result<Delivery> {
-        ensure!(
-            state.suspended.is_none(),
-            "delivery paused after failed main checks"
-        );
         if let Some(job) = state.deliveries().find(|j| j.id == run.id) {
             ensure!(job.matches_run(run), "pending identity mismatch");
             return Ok(job.clone());
@@ -143,20 +139,15 @@ impl Repo {
         Ok(bundle)
     }
 
-    fn observe(
-        &self,
-        job: &Delivery,
-        landing: bool,
-        remote: &mut impl Remote,
-    ) -> Result<Observation> {
+    fn observe(&self, job: &Delivery, held: bool, remote: &mut impl Remote) -> Result<Observation> {
         let policy = &job.policy;
         let own = match &job.phase {
-            Phase::Checking(_) if landing => Gate::Running,
             Phase::Checking(head) => remote.checks(policy, &job.branch, head)?,
             Phase::Monitoring(head) => remote.checks(policy, &policy.branch, head)?,
             _ => Gate::Missing,
         };
-        if own == Gate::Running {
+        let passed = own == Gate::Passed && matches!(job.phase, Phase::Checking(_));
+        if own == Gate::Running || held && passed {
             return Ok(Observation::waiting(job));
         }
         let current = remote.current(policy)?;
@@ -195,7 +186,7 @@ impl Repo {
             .decide(&job.base, &current, branch.as_deref(), gate, ancestor);
         assert!(next != Next::Publish || current == job.base);
         assert!(next != Next::Merge || gate == Gate::Passed);
-        assert!(next != Next::Merge || !landing);
+        assert!(next != Next::Merge || !held);
         if next == Next::Check {
             assert!(matches!(job.phase, Phase::Publishing(_)));
             assert_eq!(job.phase.sha(), branch.as_deref());
@@ -283,7 +274,8 @@ impl Repo {
         assert_ne!(head, job.base);
         let ask = || Ok(remote.failure(&job.policy, &job.branch, &head));
         let told = self.unlocked(lock, state, &job, ask)?.unwrap_or_default();
-        let is_final = is_refused(&told.tests, &job.failed, &state.flaky, job.tries);
+        let (flaky, held) = (&state.flaky, state.held());
+        let is_final = is_refused(&told.tests, &job.failed, flaky, job.tries, held);
         if !told.tests.is_empty() {
             let earlier = std::mem::replace(&mut job.failed, told.tests);
             let passed = earlier
@@ -368,7 +360,7 @@ impl Repo {
         remote: &mut impl Remote,
         head: String,
     ) -> Result<()> {
-        assert!(state.landing.is_none());
+        assert!(!state.held());
         assert!(matches!(job.phase, Phase::Checking(_)));
         assert_eq!(job.phase.sha(), Some(head.as_str()));
         assert_eq!(job.verified_tree(), Some(job.tree.as_str()));

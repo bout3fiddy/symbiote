@@ -8,7 +8,6 @@ const KEY: &str = "worker:Bun";
 enum Meanwhile {
     Worker,
     Withdraw,
-    Suspend,
     Policy,
     Crash,
 }
@@ -33,7 +32,6 @@ impl Workers for Open<'_> {
             let mut state = self.repo.state()?;
             match self.event {
                 Meanwhile::Worker => state.record_baseline(KEY.into(), vec![], false),
-                Meanwhile::Suspend => state.suspended = Some(self.id),
                 Meanwhile::Policy => {
                     fs::remove_file(self.repo.state_dir.join("github.json"))?;
                 }
@@ -55,7 +53,6 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     for event in [
         Meanwhile::Worker,
         Meanwhile::Withdraw,
-        Meanwhile::Suspend,
         Meanwhile::Policy,
         Meanwhile::Crash,
     ] {
