@@ -160,34 +160,25 @@ impl Script {
                         },
                     "wrong judge {model} for hunter {hunter}"
                 ),
-                2 => assert!(model == "moonshotai/kimi-k3.1-pro", "wrong fixer"),
-                3 => assert!(
-                    model
-                        == if hunter == "amazon/ergo" {
-                            "glm-5.3"
-                        } else {
-                            "amazon/ergo"
-                        },
-                    "wrong first reviewer {model} for hunter {hunter}"
-                ),
-                4 => assert!(
-                    model == "deepseek/deepseek-v4.1-flash-1214",
-                    "wrong second reviewer"
-                ),
+                2 => assert_eq!(model, "amazon/ergo", "wrong fixer"),
+                3 | 4 => {
+                    let models = [
+                        "glm-5.3",
+                        "moonshotai/kimi-k3.1-pro",
+                        "deepseek/deepseek-v4.1-flash-1214",
+                    ];
+                    let skipped = usize::from(hunter == "glm-5.3");
+                    let expected = models[self.calls - 3 + skipped];
+                    assert_eq!(model, expected, "wrong reviewer for hunter {hunter}");
+                }
                 _ => bail!("duplicate call"),
             }
         } else {
             match self.calls {
                 1 => assert!(model == "glm-5.3", "wrong judge"),
-                2 => assert!(
-                    model == "moonshotai/kimi-k3.1-pro" || model == "glm-5.3",
-                    "wrong fixer"
-                ),
-                3 => assert!(model == "amazon/ergo", "wrong first reviewer"),
-                4 => assert!(
-                    model == "glm-5.3" || model == "moonshotai/kimi-k3.1-pro",
-                    "wrong second reviewer"
-                ),
+                2 => assert_eq!(model, "amazon/ergo", "wrong fixer"),
+                3 => assert_eq!(model, "glm-5.3", "wrong first reviewer"),
+                4 => assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong second reviewer"),
                 _ => bail!("duplicate call"),
             }
         }

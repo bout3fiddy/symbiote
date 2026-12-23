@@ -127,10 +127,7 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
 fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
     Ok(match turn {
         8 => {
-            assert!(
-                q["model"] == "moonshotai/kimi-k3.1-pro",
-                "first guards repair must use kimi"
-            );
+            assert_eq!(q["model"], "amazon/ergo", "wrong first writer");
             edits(&[[c.path, c.before, "Math.max.bind(null, 30)"]])
         }
         9 => {
@@ -160,15 +157,15 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
         15 => {
             let payload = merge_payload(q)?;
             let refused = &payload["correction"]["prior"]["replace_patch"];
-            assert_eq!(q["model"], "glm-5.3", "a refused writer went on");
+            assert_eq!(
+                q["model"], "moonshotai/kimi-k3.1-pro",
+                "a refused writer went on"
+            );
             assert_eq!(refused["edits"].as_array().map(Vec::len), Some(4));
             edits(&[[c.path, "Math.max.bind(null, 60)", c.after]])
         }
         16 | 17 => {
-            let models = [
-                "moonshotai/kimi-k3.1-pro",
-                "deepseek/deepseek-v4.1-flash-1214",
-            ];
+            let models = ["glm-5.3", "deepseek/deepseek-v4.1-flash-1214"];
             assert_eq!(q["model"], models[turn - 16], "wrong reviewer");
             json!({"approve":true,"reason":"supported"})
         }
@@ -178,10 +175,7 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
 }
 
 pub(super) fn corrected(q: &Value, draft: &str, problem: &str) -> Result<()> {
-    assert!(
-        q["model"] == "moonshotai/kimi-k3.1-pro",
-        "correction changed the writer"
-    );
+    assert_eq!(q["model"], "amazon/ergo", "correction changed the writer");
     assert_eq!(q["reasoning_effort"], "high");
     assert_ne!(q["tool_choice"], "none");
     let messages = q["messages"].as_array().context("missing messages")?;

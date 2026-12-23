@@ -4,7 +4,7 @@ mod panel;
 mod tools;
 
 use crate::{
-    catalog::{FIXER, HUNTER, SECOND, resolve},
+    catalog::{ERGO, FIXER, HUNTER, SECOND, resolve},
     model::{
         Finish, Message, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request,
         Response, Tools,

@@ -1,5 +1,5 @@
 use super::{
-    FIXER, HUNT_TURNS_MAX, HUNTER, JUDGE_TURNS_MAX, MAX_TOKENS_HUNT_REPAIR, MAX_TOKENS_MEND,
+    ERGO, HUNT_TURNS_MAX, HUNTER, JUDGE_TURNS_MAX, MAX_TOKENS_HUNT_REPAIR, MAX_TOKENS_MEND,
     MAX_TOKENS_PANEL, MEND_TURNS_MAX, REPAIR_TURNS_MAX, REVIEW_TURNS_MAX, SECOND, tools::page,
 };
 use crate::catalog::resolve;
@@ -58,7 +58,7 @@ pub(super) fn prepare<'a>(
             MAX_TOKENS_PANEL,
         ),
         Step::Repair(proof) => (
-            writer(plan, meter),
+            writer(meter),
             include_str!("../../prompts/repair.txt"),
             json!(proof),
             REPAIR_TURNS_MAX,
@@ -88,21 +88,18 @@ pub(super) fn prepare<'a>(
     })
 }
 
-fn writer(plan: &Plan, meter: &Meter) -> &'static str {
+fn writer(meter: &Meter) -> &'static str {
     if let Some((author, _)) = &meter.thread {
         return resolve(author).expect("registered writer").id;
     }
-    let retry = |c: &Value| c["retry"].as_u64();
-    let is_retry = meter.correction.as_ref().and_then(retry).unwrap_or(0) % 2 == 1;
-    let alternate_first =
-        plan.lens == symbiote_core::Lens::Guards || plan.advice.prior_rules.len() >= 2;
-    let writer = if alternate_first == is_retry {
-        FIXER
+    let retries = meter.correction.as_ref().and_then(|c| c["retry"].as_u64());
+    let writer = if retries.unwrap_or(0) == 0 {
+        ERGO
     } else {
         SECOND
     };
-    assert_ne!(FIXER, SECOND);
-    assert_eq!(writer == SECOND, alternate_first != is_retry);
+    assert_ne!(ERGO, SECOND);
+    assert!(resolve(writer).is_some());
     writer
 }
 

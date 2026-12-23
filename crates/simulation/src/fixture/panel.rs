@@ -165,8 +165,8 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     assert!(matches!(repair, Reply::Repair(_)));
     assert!(glm_repair.load(std::sync::atomic::Ordering::SeqCst) == 1);
     assert!(
-        rmeter.model.as_deref() == Some("glm-5.3"),
-        "Break repair with >=3 companions did not route to glm-5.3 first: {:?}",
+        rmeter.model.as_deref() == Some("amazon/ergo"),
+        "wrong first writer: {:?}",
         rmeter.model
     );
 
@@ -252,7 +252,7 @@ impl Model for ParallelPanelModel {
             let instr = stage_val["instructions"].as_str().unwrap_or("");
             let usage = json!({"input_tokens": 100, "output_tokens": 20});
             if instr.contains("Fix ONLY the single proven") {
-                if model == "glm-5.3" {
+                if model == "amazon/ergo" {
                     self.repair_model
                         .store(1, std::sync::atomic::Ordering::SeqCst);
                 }

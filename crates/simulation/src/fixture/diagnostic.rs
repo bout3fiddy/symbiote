@@ -73,8 +73,8 @@ impl Model for CheckRetry {
                 let earlier = ["special-cased inputs", "missing general fix"]
                     .map(|verdict| q["messages"].to_string().contains(verdict));
                 let expected = match turn {
-                    7 => [true, false],
-                    8 | 11 => [false, true],
+                    7 | 10 => [true, false],
+                    8 => [false, true],
                     6 | 9 => [true; 2],
                     _ => [false; 2],
                 };
@@ -93,7 +93,8 @@ impl Model for CheckRetry {
                         let corr = if turn == 6 {
                             continued(&q, c.after)?
                         } else {
-                            assert_eq!(q["model"], "glm-5.3", "second rejection kept its writer");
+                            let writer = "moonshotai/kimi-k3.1-pro";
+                            assert_eq!(q["model"], writer, "second rejection kept its writer");
                             assert_eq!(q["messages"].as_array().map(Vec::len), Some(3));
                             payload["correction"].clone()
                         };

@@ -312,10 +312,7 @@ impl Model for DynamicModel {
                         let earlier = &payload["correction"]["earlier_failures"];
                         assert_eq!(earlier.as_array().map(Vec::len), Some(1), "{earlier}");
                         assert_eq!(payload["judge_reasons"], json!(["mechanism holds"]));
-                        assert!(
-                            q["model"] == "moonshotai/kimi-k3.1-pro",
-                            "expected kimi on guards"
-                        );
+                        assert_eq!(q["model"], "amazon/ergo");
                         edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]])
                     }
                     1 => {
