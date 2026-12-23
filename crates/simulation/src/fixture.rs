@@ -66,6 +66,18 @@ fn merge_payload(q: &Value) -> Result<Value> {
     Ok(base)
 }
 
+fn catalog_slot(payload: &Value, path: &str) -> Result<u64> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let files = payload["catalog"][folder].as_str();
+    let mut words = files.context("missing folder in catalog")?.split(' ');
+    while let (Some(slot), Some(file)) = (words.next(), words.next()) {
+        if file == name {
+            return Ok(slot.parse()?);
+        }
+    }
+    bail!("missing {path} in catalog")
+}
+
 struct Cut;
 impl Workers for Cut {
     fn execute(

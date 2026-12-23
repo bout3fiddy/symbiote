@@ -293,12 +293,7 @@ impl Model for DynamicModel {
         model::scripted(input, |q| {
             let messages = q["messages"].as_array().context("missing messages")?;
             let payload = merge_payload(&q)?;
-            let catalog = payload["catalog"].as_array().context("missing catalog")?;
-            let helper_slot = catalog
-                .iter()
-                .find(|entry| entry[1] == "helper.ts")
-                .and_then(|entry| entry[0].as_u64())
-                .context("missing helper.ts in catalog")?;
+            let helper_slot = catalog_slot(&payload, "helper.ts")?;
             let turn = self.turn;
             self.turn += 1;
             let answer = if self.fail_first_round {

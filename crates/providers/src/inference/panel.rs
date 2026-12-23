@@ -268,7 +268,7 @@ impl Ballot {
             meter.summary = Some(joined);
         }
         ensure!(settled, "unresolved panel");
-        assert!(votes[usize::from(approved)] >= 1 + usize::from(is_review || !approved));
+        assert!(votes[usize::from(approved)] > usize::from(is_review || !approved));
         if !is_review && approved {
             meter.judge_summaries = majority_summaries;
         } else if is_review && !approved && !majority_summaries.is_empty() {

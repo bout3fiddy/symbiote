@@ -5,6 +5,7 @@ use super::{
 use crate::catalog::resolve;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use symbiote_core::Step;
 use symbiote_engine::{Meter, Plan, Snapshot};
 
@@ -128,11 +129,12 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, meter: &mut 
         "evidence": evidence,
         "correction": meter.correction.take(),
     });
-    if let Step::Repair(proof) = step
-        && !proof.judge_reasons.is_empty()
-        && let Some(obj) = stage.as_object_mut()
-    {
-        obj.insert("judge_reasons".into(), json!(proof.judge_reasons));
+    if let Step::Repair(proof) = step {
+        stage["editable_slots"] = json!(slots(plan, &plan.editable));
+        stage["hardening_slots"] = json!(slots(plan, &plan.hardening));
+        if !proof.judge_reasons.is_empty() {
+            stage["judge_reasons"] = json!(proof.judge_reasons);
+        }
     }
 
     assert_eq!(stage["evidence"].is_null(), matches!(step, Step::Hunt));
@@ -162,21 +164,29 @@ fn companions(snapshot: &Snapshot) -> Result<Vec<Value>> {
     Ok(companions)
 }
 
+fn slots(plan: &Plan, chosen: &BTreeMap<String, String>) -> Vec<usize> {
+    let paths = plan.context.iter().enumerate();
+    let picked = paths.filter(|(_, path)| chosen.contains_key(*path));
+    let slots: Vec<usize> = picked.map(|(slot, _)| slot).collect();
+    assert!(slots.len() <= plan.context.len());
+    assert!(slots.len() <= chosen.len());
+    slots
+}
+
+pub(super) fn catalog(plan: &Plan) -> BTreeMap<&str, String> {
+    let mut folders = BTreeMap::<&str, String>::new();
+    for (slot, path) in plan.context.iter().enumerate() {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        assert!(!name.is_empty() && !name.contains('/'));
+        let files = folders.entry(folder).or_default();
+        let gap = if files.is_empty() { "" } else { " " };
+        *files += &format!("{gap}{slot} {name}");
+    }
+    assert!(folders.len() <= plan.context.len());
+    folders
+}
+
 pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot) -> Result<String> {
-    let editable_slots: Vec<usize> = plan
-        .context
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| plan.editable.contains_key(p.as_str()))
-        .map(|(i, _)| i)
-        .collect();
-    let hardening_slots: Vec<usize> = plan
-        .context
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| plan.hardening.contains_key(p.as_str()))
-        .map(|(i, _)| i)
-        .collect();
     let source_page = page(&snapshot.source, 0)?;
     let mut prefix_val = json!({
         "path": plan.target,
@@ -189,10 +199,8 @@ pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot) -> Result<String> {
         "source_next_byte": source_page.len(),
         "companions": companions(snapshot)?,
         "neighbor": snapshot.neighbor.as_deref().map(|s| page(s, 0)).transpose()?,
-        "catalog": plan.context.iter().enumerate().collect::<Vec<_>>(),
+        "catalog": catalog(plan),
         "max_files": plan.max_files,
-        "editable_slots": editable_slots,
-        "hardening_slots": hardening_slots,
     });
     if let Some(diff) = &plan.change_diff
         && let Some(obj) = prefix_val.as_object_mut()
@@ -216,7 +224,5 @@ pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot) -> Result<String> {
     }
 
     assert!(source_page.len() <= snapshot.source.len());
-    assert!(editable_slots.len() <= plan.context.len());
-    assert!(hardening_slots.len() <= plan.context.len());
     Ok(prefix_val.to_string())
 }

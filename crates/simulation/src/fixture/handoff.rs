@@ -203,10 +203,7 @@ impl Model for HandoffModel {
 
 impl HandoffModel {
     fn observe_context(&mut self, payload: &Value) {
-        if payload["catalog"]
-            .as_array()
-            .is_some_and(|c| c.iter().any(|e| e[1] == "AGENTS.md"))
-        {
+        if catalog_slot(payload, "AGENTS.md").is_ok() {
             self.saw_docs = true;
         }
         if payload["source_size"].as_u64().is_some_and(|n| n > 0)

@@ -549,12 +549,12 @@ impl Model for CatalogShiftModel {
                 }
                 1 | 2 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
                 3 => {
-                    let catalog = payload["catalog"].as_array().context("missing catalog")?;
-                    let slot = catalog
-                        .iter()
-                        .find(|entry| entry[1] == self.case.path)
-                        .and_then(|entry| entry[0].as_u64())
-                        .context("missing target in catalog")?;
+                    let slot = catalog_slot(&payload, self.case.path)?;
+                    assert!(
+                        payload["editable_slots"]
+                            .to_string()
+                            .contains(&slot.to_string())
+                    );
                     json!({
                         "files": [{
                             "catalog_slot": slot,

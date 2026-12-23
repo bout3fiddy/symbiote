@@ -424,7 +424,7 @@ pub fn check_reachability(
 ) -> Result<(bool, Option<String>)> {
     let prefix = json!({
         "runtime": plan.recipe.runtime,
-        "catalog": plan.context.iter().enumerate().collect::<Vec<_>>(),
+        "catalog": context::catalog(plan),
     })
     .to_string();
     let advisory_text = format!(

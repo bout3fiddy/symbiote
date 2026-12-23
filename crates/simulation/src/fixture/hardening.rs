@@ -152,15 +152,8 @@ impl Model for HardenModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
             let payload = merge_payload(&q)?;
-            let catalog = payload["catalog"].as_array().context("missing catalog")?;
-            let slot_of = |name: &str| {
-                catalog
-                    .iter()
-                    .find(|e| e[1] == name)
-                    .and_then(|e| e[0].as_u64())
-            };
-            let test_slot = slot_of("range.test.ts").context("missing test slot")?;
-            let spec_slot = slot_of("spec/invariant.txt").context("missing spec slot")?;
+            let test_slot = catalog_slot(&payload, "range.test.ts")?;
+            let spec_slot = catalog_slot(&payload, "spec/invariant.txt")?;
             let turn = self.turn;
             self.turn += 1;
             let answer = match turn {
