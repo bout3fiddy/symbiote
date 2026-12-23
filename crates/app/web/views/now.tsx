@@ -1,34 +1,51 @@
 import { useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { ago, answered, base, clock, limits, many, money, time, track } from '../facts'
+import { action_of, ago, answered, base, limits, many, money, order, since, span, stage_means, stage_of, step_names, time, track } from '../facts'
+import { Head } from '../head'
 import { to_area, to_bug, to_file, to_run } from '../links'
-import { Columns, Empty, Event, Figure, Hull, Job, Key, Meter, Panel, Row, State, Words } from '../parts'
+import { Area, Columns, Empty, Event, Figure, Job, Key, Meter, Panel, Row, Stage, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { useClock } from '../store'
-import { doing, event } from '../story'
+import { event } from '../story'
+import { files_in, Whole, Wide } from '../whole'
+import { FileState } from './shared'
 
-const kinds: Record<string, 'open' | 'fixed' | 'checked' | 'bare' | 'working'> = { open: 'open', fixed: 'fixed', checked: 'checked', bare: 'bare', working: 'working' }
-
-function Going({ facts }: { facts: Facts }) {
+function Going({ facts, area }: { facts: Facts; area: string }) {
   const now = useClock(facts.going.length > 0)
-  if (facts.going.length === 0) return <Empty title="Symbiote is between files" body="The next run shows here as soon as it starts." />
+  const place = (file: string) => order.indexOf(action_of(facts.going.find((r) => r.file === file)!))
+  const shown = facts.going.filter((r) => !area || facts.by_path.get(r.file)?.area === area).sort((a, b) => place(b.file) - place(a.file) || a.id - b.id)
+  if (shown.length === 0) return <Empty title={area ? 'No file here is being worked on' : 'No file is being worked on'} body="The next one shows here as soon as it starts." />
+  return <div>{shown.map((run) => <Job key={run.id} href={to_run(run.id)} file={base(run.file)} stage={stage_of(run)} time={span(now - since(run))} states={track(run, true)} />)}</div>
+}
+
+function Top({ facts, area, open, wide }: { facts: Facts; area: string; open: number; wide: boolean }) {
+  const { going, yard } = facts
+  const busy = area ? going.filter((r) => facts.by_path.get(r.file)?.area === area).length : going.length
+  const seats = limits(yard).machines_max
+  const idle = !area && seats > going.length ? `, ${seats - going.length} idle` : ''
+  const live = order.map((action) => going.filter((r) => action_of(r) === action).length)
   return (
-    <div class="stack">
-      {facts.going.map((run) => (
-        <Job key={run.id} href={to_run(run.id)} file={base(run.file)} area={facts.by_path.get(run.file)?.area ?? 'the project'} doing={doing(run)} time={clock(now - (run.steps.at(-1)?.started_ms ?? run.started_ms))} states={track(run, true)} />
-      ))}
-    </div>
+    <Head title={area || `${yard.project}, live`} back={area ? 'Everything' : ''} to="#/now" note={`${busy ? many(busy, 'file') : 'No file'} being worked on${idle}`} bugs={open ? many(open, 'open bug') : 'No open bugs'}>
+      {wide && !area && <div class="stages">{order.map((action, k) => <Stage key={action} name={step_names[action]!} means={stage_means[action]!} count={live[k]!} follows={k > 0 && (live[k]! > 0) === (live[k - 1]! > 0)} />)}</div>}
+    </Head>
   )
 }
 
-export function Now({ facts, focus, narrow }: { facts: Facts; focus: string; narrow: boolean }) {
+function Linked({ facts, area }: { facts: Facts; area: string }) {
+  const kind = (name: string) => (facts.stations.find((s) => s.name === name)?.open ? 'open' : 'checked')
+  const item = (name: string, count: number) => ({ name, note: many(count, 'link'), state: kind(name), href: to_area('now', name) })
+  const before = facts.uses.filter((u) => u.to === area).slice(0, 5).map((u) => item(u.from, u.count))
+  const after = facts.uses.filter((u) => u.from === area).slice(0, 5).map((u) => item(u.to, u.count))
+  return <Uses name={area} before={before} after={after} stacked />
+}
+
+export function Now({ facts, focus, size }: { facts: Facts; focus: string; size: number }) {
   const [chosen, choose] = useState('')
   const now = useClock(false)
+  const narrow = size < 700
   const { files, bugs, runs, yard, areas } = facts
   const area = areas.includes(focus) ? focus : ''
-  const plates = areas.flatMap((name) => files.filter((f) => f.area === name)).map((f) => ({ id: f.path, name: base(f.path), area: f.area, size: Math.max(12, f.lines), state: f.state === 'working' ? (f.checks ? 'checked' : 'bare') : f.state }))
   const picked = facts.by_path.get(chosen)
-  const wired = (facts.near.get(chosen) ?? []).slice(0, 10).map((n) => n.path)
   const open = bugs.filter((b) => b.kind === 'open' || b.kind === 'ready')
   const fixed = bugs.filter((b) => b.kind === 'fixed')
   const seen = files.filter((f) => f.checks > 0).length
@@ -38,45 +55,41 @@ export function Now({ facts, focus, narrow }: { facts: Facts; focus: string; nar
     const from = day + k * 3_600_000
     const ended = runs.filter((r) => r.finished_ms && r.finished_ms >= from && r.finished_ms < from + 3_600_000)
     const within = (ms: number) => ms >= from && ms < from + 3_600_000
-    return { name: time(from), parts: [{ value: ended.filter((r) => r.outcome === 'no_finding').length, tone: 'hull-dim' }, { value: real.filter((b) => within(b.first_ms)).length, tone: 'breach' }, { value: fixed.filter((b) => within(b.fixed_ms)).length, tone: 'sealed' }] }
+    return { name: time(from), parts: [{ value: ended.filter((r) => r.outcome === 'no_finding').length, tone: 'dim' }, { value: real.filter((b) => within(b.first_ms)).length, tone: 'bug' }, { value: fixed.filter((b) => within(b.fixed_ms)).length, tone: 'good' }] }
   })
   const purse = limits(yard)
   const latest = runs.flatMap((run) => run.steps.map((step, k) => ({ run, step, k, at: step.started_ms + (step.ms ?? 0) })))
     .filter((e) => e.step.ms !== null && e.step.action !== 'baseline' && !['error', 'interrupted', 'reconciled'].includes(e.step.result)).sort((a, b) => b.at - a.at).slice(0, 5)
   const pick = (e: MouseEvent) => {
     const at = e.target as Element
-    const plate = at.closest('[data-plate]')?.getAttribute('data-plate')
-    const name = at.closest('[data-area]')?.getAttribute('data-area')
-    if (name) location.hash = to_area('now', name === area ? '' : name)
-    else if (plate) choose(plate === chosen ? '' : plate)
+    const file = at.closest('[data-file]')?.getAttribute('data-file') ?? ''
+    const name = at.closest('[data-area]')?.getAttribute('data-area') ?? facts.by_path.get(file)?.area ?? ''
+    if (narrow && !area && name) location.hash = to_area('now', name)
+    else if (file) choose(file === chosen ? '' : file)
+    else if (name && name !== area) location.hash = to_area('now', name)
   }
+  const here = open.filter((b) => !area || facts.by_path.get(b.file)?.area === area).length
   return (
+    <>
+    <Top facts={facts} area={area} open={here} wide={size >= 1100} />
     <div class="grid">
-      <div class="full">
-        <Panel
-          title={area || yard.project} bare
-          note={area ? 'Each plate is a file. Tap one to see what is known about it.' : 'Each plate is a file, sized by its lines of code. Tap a plate or an area.'}
-          end={area ? <a class="link" href="#/now"><Words kind="small" firm>Whole ship</Words></a> : undefined}
-        >
-          {files.length > 0 ? (
-            <div class="ship" onClick={pick}><Hull turn={narrow ? 'up' : 'across'} plates={plates} held={facts.going.map((r) => r.file)} working={facts.going.length > 0} focus={area} chosen={chosen} wires={wired} text={narrow ? 13 : Math.max(13, (13 * 1120) / (Math.min(innerWidth, 1440) - 48))} /></div>
-          ) : (
-            <Empty title="Reading the code" body="The ship is drawn once every file has been measured." />
-          )}
-          {picked ? (
-            <div class="picked"><Panel title="" note=""><Row last href={to_file(picked.path)} title={base(picked.path)} note={`${many(picked.lines, 'line')} in ${picked.area}, ${picked.checks ? `checked ${ago(picked.checked_ms, now)}` : 'not checked yet'}${wired.length ? `, cabled to the ${wired.length === 1 ? 'file' : `${wired.length} files`} it works with most` : ''}`} end={<State kind={kinds[picked.state] ?? 'bare'} word={picked.state === 'open' ? many(picked.open, 'open bug') : ''} />} /></Panel></div>
-          ) : (
-            <Key />
-          )}
-        </Panel>
+      <div class="map">
+        {files.length > 0 ? (
+          <div class="tiles" onClick={pick}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} chosen={chosen} /> : <Whole facts={facts} wide={wide} chosen={chosen} />}</Wide></div>
+        ) : (
+          <Empty title="Reading the code" body="The map is drawn once every file has been measured." />
+        )}
+        {picked && <div class="picked"><Panel title="" note=""><Row last href={to_file(picked.path)} title={base(picked.path)} note={`${many(picked.lines, 'line')} in ${picked.area}, ${picked.checks ? `checked ${ago(picked.checked_ms, now)}` : 'not checked yet'}`} end={<FileState file={picked} />} /></Panel></div>}
+        <div class="under"><Key />{!area && !narrow && <Words kind="small" tone="quiet">Each block is a file. An arrow points to what an area uses most.</Words>}</div>
       </div>
-      <div class="half">
-        <Panel title="Working now" note="The seven steps a file goes through, from reading to merging a fix."><Going facts={facts} /></Panel>
+      <div class="beside">
+        <Panel bare title="Being worked on" note="The bar shows how far each file has come."><Going facts={facts} area={area} /></Panel>
+        {area && <Panel bare title="How it connects" note="A link is one file using another."><Linked facts={facts} area={area} /></Panel>}
       </div>
-      <div class="half">
+      <div class="third">
         <Panel title="So far" note="Bugs are counted once each, however often Symbiote meets them.">
           <div class="figures">
-            <Figure hero tone="breach" value={String(open.length)} label="bugs open" href="#/bugs/open" />
+            <Figure hero tone="bug" value={String(open.length)} label="bugs open" href="#/bugs/open" />
             <Figure hero value={String(fixed.length)} label="bugs fixed" href="#/bugs/fixed" />
             <Figure hero value={files.length ? `${Math.round((100 * seen) / files.length)}%` : ''} label="of files checked" href="#/code" />
           </div>
@@ -84,12 +97,12 @@ export function Now({ facts, focus, narrow }: { facts: Facts; focus: string; nar
           {purse.machines_max > 0 && <Meter label="Test machines running" value={`${purse.machines} of ${purse.machines_max}`} share={purse.machines / purse.machines_max} />}
         </Panel>
       </div>
-      <div class="half">
+      <div class="third">
         <Panel title="Last 24 hours" note="For each hour: files read with nothing found, new bugs, and bugs fixed.">
-          <Probe count={24}>{(at) => <Columns columns={hours} at={at} height={narrow ? 150 : 230} names={[{ name: 'Nothing found', tone: 'hull-dim' }, { name: 'New bugs', tone: 'breach' }, { name: 'Bugs fixed', tone: 'sealed' }]} />}</Probe>
+          <Probe count={24}>{(at) => <Columns columns={hours} at={at} height={narrow ? 150 : 200} names={[{ name: 'Nothing found', tone: 'dim' }, { name: 'New bugs', tone: 'bug' }, { name: 'Bugs fixed', tone: 'good' }]} />}</Probe>
         </Panel>
       </div>
-      <div class="half">
+      <div class="third">
         <Panel title="Latest" note="Newest first. Tap one for the whole run.">
           <div>
             {latest.map((e, k) => {
@@ -101,5 +114,6 @@ export function Now({ facts, focus, narrow }: { facts: Facts; focus: string; nar
         </Panel>
       </div>
     </div>
+    </>
   )
 }

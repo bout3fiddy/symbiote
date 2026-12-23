@@ -33,7 +33,7 @@ export function short(text: string, most = 220): string {
   return kept.length > most + 80 ? `${kept.slice(0, most).replace(/\s\S*$/, '')}…` : kept
 }
 
-type Tone = 'breach' | 'sealed' | 'core' | 'hull-dim'
+type Tone = 'bug' | 'good' | 'work' | 'dim'
 
 export function event(run: Run, step: Step, k: number, told: Told | null): { title: string; body: string; tone: Tone } {
   const stage = told?.run.stages[k]
@@ -42,30 +42,30 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
   const failed = tests.filter((c) => c.code !== 0).length
   const extra = told ? proof_of(told) : null
   const found: Record<string, [string, string, Tone]> = {
-    'baseline passed': ['The project’s tests passed before starting', '', 'hull-dim'],
-    'baseline failed': ['The project’s own tests were already failing', said, 'breach'],
-    'hunt found': [`Suspected a bug: ${run.title ?? 'no name given'}`, short(run.story ?? ''), 'breach'],
-    'hunt no_finding': [`Read ${base(run.file)} and found nothing wrong`, short(told?.run.covered ?? ''), 'sealed'],
-    'prove reproduced': [tests.length ? `A new test failed ${failed} out of ${tests.length} times, which proves the bug` : 'A new test failed, which proves the bug', '', 'breach'],
-    'prove did_not_fail': ['The new test passed, so the bug was not proved', '', 'hull-dim'],
-    'prove invalid_probe': ['The new test did not run properly', '', 'hull-dim'],
-    'judge approved': ['A second model agreed that the bug is real', said, 'breach'],
-    'judge rejected': ['A second model said this is not a bug', said, 'hull-dim'],
-    'judge duplicate': ['The same bug was already known', said, 'hull-dim'],
-    'repair proposed': ['Wrote a fix', short(extra?.edit?.invariant ?? ''), 'sealed'],
-    'repair no_valid_edit': ['Could not write a fix that fits the code', said, 'breach'],
-    'verify passed': ['The fix works and every other test still passes', '', 'sealed'],
-    'verify checks_failed': ['The fix broke another test', said, 'breach'],
-    'review approved': ['A reviewer accepted the fix', said, 'sealed'],
-    'review rejected': ['A reviewer turned the fix down', said, 'breach'],
-    'publish completed': ['Sent the fix to be merged', '', 'sealed'],
+    'baseline passed': ['The project’s tests passed before starting', '', 'dim'],
+    'baseline failed': ['The project’s own tests were already failing', said, 'bug'],
+    'hunt found': [`Suspected a bug: ${run.title ?? 'no name given'}`, short(run.story ?? ''), 'bug'],
+    'hunt no_finding': [`Read ${base(run.file)} and found nothing wrong`, short(told?.run.covered ?? ''), 'good'],
+    'prove reproduced': [tests.length ? `A new test failed ${failed} out of ${tests.length} times, which proves the bug` : 'A new test failed, which proves the bug', '', 'bug'],
+    'prove did_not_fail': ['The new test passed, so the bug was not proved', '', 'dim'],
+    'prove invalid_probe': ['The new test did not run properly', '', 'dim'],
+    'judge approved': ['A second model agreed that the bug is real', said, 'bug'],
+    'judge rejected': ['A second model said this is not a bug', said, 'dim'],
+    'judge duplicate': ['The same bug was already known', said, 'dim'],
+    'repair proposed': ['Wrote a fix', short(extra?.edit?.invariant ?? ''), 'good'],
+    'repair no_valid_edit': ['Could not write a fix that fits the code', said, 'bug'],
+    'verify passed': ['The fix works and every other test still passes', '', 'good'],
+    'verify checks_failed': ['The fix broke another test', said, 'bug'],
+    'review approved': ['A reviewer accepted the fix', said, 'good'],
+    'review rejected': ['A reviewer turned the fix down', said, 'bug'],
+    'publish completed': ['Sent the fix to be merged', '', 'good'],
   }
   const known = found[`${step.action} ${step.result}`]
   if (known) return { title: known[0], body: known[1], tone: known[2] }
-  if (step.ms === null) return { title: doing(run), body: '', tone: 'core' }
+  if (step.ms === null) return { title: doing(run), body: '', tone: 'work' }
   const name = { baseline: 'Testing the project', hunt: 'Reading the file', prove: 'Proving the bug', judge: 'Checking the bug', repair: 'Writing the fix', verify: 'Testing the fix', review: 'Reviewing the fix', publish: 'Merging the fix' }[step.action] ?? 'This step'
   const why = { expected_json: 'The model’s reply could not be read.', incomplete_inference: 'The model’s reply was cut off.', provider_budget_paused: 'The budget for models had run out.', http_429: 'The model service asked for a pause.' }[step.reason ?? '']
-  return { title: `${name} did not finish`, body: why ?? '', tone: 'hull-dim' }
+  return { title: `${name} did not finish`, body: why ?? '', tone: 'dim' }
 }
 
 export type Cite = { file: string; line: number; end: number }

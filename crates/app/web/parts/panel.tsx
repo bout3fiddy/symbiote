@@ -24,8 +24,8 @@ export default function Panel({
         minWidth: 0,
         width: '100%',
         padding: bare ? 0 : 'var(--spacing-m)',
-        backgroundColor: bare ? 'transparent' : 'var(--color-dock)',
-        borderRadius: 'var(--radius-plate)',
+        backgroundColor: bare ? 'transparent' : 'var(--color-sheet)',
+        border: bare ? 'none' : 'var(--spacing-hair) solid var(--color-line)',
       }}
     >
       {title !== '' && (

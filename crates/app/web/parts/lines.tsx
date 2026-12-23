@@ -1,17 +1,18 @@
 import Words from './words'
 
 const paint: Record<string, string> = {
-  hull: 'var(--color-hull)',
-  'hull-dim': 'var(--color-hull-dim)',
-  breach: 'var(--color-breach)',
-  sealed: 'var(--color-sealed)',
-  core: 'var(--color-core)',
+  plain: 'var(--color-iron)',
+  dim: 'var(--color-pipe)',
+  bare: 'var(--color-grain)',
+  bug: 'var(--color-bug)',
+  good: 'var(--color-good)',
+  work: 'var(--color-work)',
 }
 
 export default function Lines({
   series = [
-    { name: 'Code', tone: 'hull', values: [8, 14, 22, 31, 45, 52, 66, 78, 84, 97, 104] },
-    { name: 'Tests', tone: 'hull-dim', values: [1, 3, 7, 12, 18, 26, 31, 38, 44, 51, 58] },
+    { name: 'Code', tone: 'plain', values: [8, 14, 22, 31, 45, 52, 66, 78, 84, 97, 104] },
+    { name: 'Tests', tone: 'dim', values: [1, 3, 7, 12, 18, 26, 31, 38, 44, 51, 58] },
   ],
   labels = ['1 Dec', '2 Dec', '3 Dec', '4 Dec', '5 Dec', '6 Dec', '7 Dec', '8 Dec', '9 Dec', '10 Dec', '11 Dec'],
   unit = 'thousand lines',
@@ -35,16 +36,16 @@ export default function Lines({
     values.map((v, k) => (v === null ? '' : `${k === 0 || values[k - 1] === null || values[k - 1] === undefined ? 'M' : 'L'}${place(v, k)}`)).join('')
   const said = (v: number | null | undefined) => (v === null || v === undefined ? 'none' : v.toLocaleString('en-GB', { maximumFractionDigits: 1 }))
   const plot = (
-    <div layer-name="Plot" style={{ display: 'flex', position: 'relative', height: tall, borderBottom: small ? 'none' : 'var(--spacing-hair) solid var(--color-seam)' }}>
+    <div layer-name="Plot" style={{ display: 'flex', position: 'relative', height: tall, borderBottom: small ? 'none' : 'var(--spacing-hair) solid var(--color-line)' }}>
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{ display: 'block', width: '100%', height: '100%', overflow: 'visible' }}>
-        {!small && <path d="M0 6H100M0 53H100" style={{ vectorEffect: 'non-scaling-stroke', fill: 'none', stroke: 'var(--color-deck)', strokeWidth: 1 }} />}
+        {!small && <path d="M0 6H100M0 53H100" style={{ vectorEffect: 'non-scaling-stroke', fill: 'none', stroke: 'var(--color-wash)', strokeWidth: 1 }} />}
         {series.map((s, k) => (
           <g key={s.name}>
             {k === 0 && <path d={`${path(s.values)}L100 100L0 100Z`} style={{ fill: paint[s.tone], opacity: 0.12 }} />}
             <path d={path(s.values)} style={{ vectorEffect: 'non-scaling-stroke', fill: 'none', stroke: paint[s.tone], strokeWidth: 2, strokeLinejoin: 'round' }} />
           </g>
         ))}
-        {at >= 0 && <path d={`M${(shown / count) * 100} 0V100`} style={{ vectorEffect: 'non-scaling-stroke', stroke: 'var(--color-text)', strokeWidth: 1 }} />}
+        {at >= 0 && <path d={`M${(shown / count) * 100} 0V100`} style={{ vectorEffect: 'non-scaling-stroke', stroke: 'var(--color-ink)', strokeWidth: 1 }} />}
       </svg>
     </div>
   )

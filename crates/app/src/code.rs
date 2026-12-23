@@ -1,4 +1,4 @@
-use crate::map::{Ties, pair};
+use crate::map::{FIRST_USES, SECOND_USES, Ties, pair};
 use crate::measure::{Function, family, measure};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -292,8 +292,9 @@ fn ties(files: &[(String, String)], texts: &[Vec<u8>], together: &[Vec<String>])
     for ((path, _), text) in files.iter().zip(texts) {
         let text = std::str::from_utf8(text).unwrap_or_default();
         for other in Inventory::imports(path, text, &among) {
-            let ends = pair(at[path.as_str()], at[other.as_str()]);
-            out.entry(ends).or_default().imports = true;
+            let (from, to) = (at[path.as_str()], at[other.as_str()]);
+            let way = if from < to { FIRST_USES } else { SECOND_USES };
+            out.entry(pair(from, to)).or_default().imports |= way;
         }
     }
     for changed in together {

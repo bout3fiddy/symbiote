@@ -1,8 +1,9 @@
 import { useState } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { base, clock, ending, money, span, spent, time, track } from '../facts'
+import { Head } from '../head'
 import { to_file } from '../links'
-import { Back, Choice, Empty, Event, Figure, Panel, Steps, Words } from '../parts'
+import { Choice, Empty, Event, Figure, Panel, Steps } from '../parts'
 import { useClock } from '../store'
 import { event } from '../story'
 import { CodeOf, use_told } from './shared'
@@ -16,11 +17,10 @@ export function RunView({ facts, id }: { facts: Facts; id: number }) {
   if (!run) return <Empty title="That run is not here" body="Symbiote no longer keeps its record." />
   const end = run.finished_ms ?? now
   return (
+    <>
+    <Head title={going ? `Working on ${base(run.file)}` : ending(run, false)} back={base(run.file)} to={to_file(run.file)} live={going} note={run.title && run.outcome !== 'no_finding' ? run.title : `Run ${run.id}`} />
     <div class="grid">
-      <div class="full head">
-        <Back to={base(run.file)} href={to_file(run.file)} />
-        <div class="title"><Words kind="figure">{going ? `Working on ${base(run.file)}` : ending(run, false)}</Words></div>
-        {run.title && run.outcome !== 'no_finding' && <div class="read"><Words>{run.title}</Words></div>}
+      <div class="full">
         <div class="figures">
           <Figure value={going ? clock(end - run.started_ms) : span(end - run.started_ms)} label={going ? 'so far' : 'from start to end'} />
           <Figure value={money(spent(run))} label="spent" />
@@ -48,5 +48,6 @@ export function RunView({ facts, id }: { facts: Facts; id: number }) {
         </div>
       )}
     </div>
+    </>
   )
 }

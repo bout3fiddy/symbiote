@@ -4,8 +4,8 @@ export type BugKind = 'open' | 'ready' | 'fixed' | 'quiet'
 export type Bug = { id: number; title: string; file: string; kind: BugKind; word: string; story: string; severity: string; runs: Run[]; first_ms: number; last_ms: number; fixed_ms: number }
 export type Rated = File & { area: string; open: number; fixed: number; checks: number; checked_ms: number; risk: number; why: string; state: string }
 
-export type Near = { path: string; imports: boolean; edits: number; traced: number; pull: number }
-export type Road = { from: string; to: string; pull: number; traced: number }
+export type Near = { path: string; uses: boolean; used: boolean; edits: number; traced: number; pull: number }
+export type Use = { from: string; to: string; count: number }
 export type Station = { name: string; words: string[]; lines: number; files: number; open: number; checked: number; lines_checked: number }
 
 const day = 86_400_000
@@ -38,9 +38,16 @@ export const answered = (run: Run) => run.steps.some((s) => ['found', 'no_findin
 export const order = ['hunt', 'prove', 'judge', 'repair', 'verify', 'review', 'publish']
 export const step_names: Record<string, string> = { hunt: 'Read', prove: 'Prove', judge: 'Check', repair: 'Fix', verify: 'Test', review: 'Review', publish: 'Merge', baseline: 'Tests before' }
 
+export const stage_means: Record<string, string> = { hunt: 'Look for a bug', prove: 'Write a failing test', judge: 'Ask a second model', repair: 'Write the change', verify: 'Run every test', review: 'Review the fix', publish: 'Add it to the project' }
+export const action_of = (run: Run) => (order.includes(run.steps.at(-1)?.action ?? '') ? run.steps.at(-1)!.action : 'hunt')
+export const stage_of = (run: Run) => step_names[action_of(run)]!
+export const since = (run: Run) => run.steps.at(-1)?.started_ms ?? run.started_ms
+
 export function track(run: Run, going: boolean): string[] {
   const reached = Math.max(-1, ...run.steps.map((s) => order.indexOf(s.action)))
+  const last = order.indexOf(action_of(run))
   return order.map((action, k) => {
+    if (going && k === last) return 'now'
     const end = run.steps.findLast((s) => s.action === action)
     if (!end) return k < reached ? 'done' : going && k === 0 && reached < 0 ? 'now' : 'wait'
     if (end.ms === null) return going ? 'now' : 'fail'
@@ -132,29 +139,31 @@ export function ending(run: Run, going: boolean): string {
   return 'Stopped early'
 }
 
-export type Facts = { yard: Yard; runs: Run[]; bugs: Bug[]; files: Rated[]; areas: string[]; by_path: Map<string, Rated>; going: Run[]; near: Map<string, Near[]>; stations: Station[]; roads: Road[] }
+export type Facts = { yard: Yard; runs: Run[]; bugs: Bug[]; files: Rated[]; areas: string[]; by_path: Map<string, Rated>; going: Run[]; near: Map<string, Near[]>; stations: Station[]; uses: Use[] }
 
-function links_of(map: Atlas | null, files: Rated[]): { near: Map<string, Near[]>; roads: Road[] } {
+function links_of(map: Atlas | null, files: Rated[]): { near: Map<string, Near[]>; uses: Use[] } {
   const near = new Map<string, Near[]>()
-  const roads = new Map<string, Road>()
+  const uses = new Map<string, Use>()
   for (const [a, b, imports, edits, traced] of map?.links ?? []) {
     const [from, to] = [files[a], files[b]]
     if (!from || !to) continue
-    const pull = 2 * traced + imports + Math.min(3, edits / 4)
-    const both = { imports: imports > 0, edits, traced, pull }
-    near.set(from.path, [...(near.get(from.path) ?? []), { path: to.path, ...both }])
-    near.set(to.path, [...(near.get(to.path) ?? []), { path: from.path, ...both }])
+    const [first, second] = [(imports & 1) > 0, (imports & 2) > 0]
+    const both = { edits, traced, pull: 2 * traced + Number(imports > 0) + Math.min(3, edits / 4) }
+    near.set(from.path, [...(near.get(from.path) ?? []), { path: to.path, uses: first, used: second, ...both }])
+    near.set(to.path, [...(near.get(to.path) ?? []), { path: from.path, uses: second, used: first, ...both }])
     if (from.area === to.area) continue
-    const [one, two] = [from.area, to.area].sort() as [string, string]
-    const road = roads.get(`${one}\n${two}`) ?? { from: one, to: two, pull: 0, traced: 0 }
-    roads.set(`${one}\n${two}`, { ...road, pull: road.pull + pull, traced: road.traced + traced })
+    for (const [one, two, on] of [[from.area, to.area, first], [to.area, from.area, second]] as const) {
+      if (!on) continue
+      const key = `${one}\n${two}`
+      uses.set(key, { from: one, to: two, count: (uses.get(key)?.count ?? 0) + 1 })
+    }
   }
   for (const list of near.values()) list.sort((a, b) => b.pull - a.pull || (a.path < b.path ? -1 : 1))
-  return { near, roads: [...roads.values()].sort((a, b) => b.pull - a.pull) }
+  return { near, uses: [...uses.values()].sort((a, b) => b.count - a.count || (a.from + a.to < b.from + b.to ? -1 : 1)) }
 }
 
 export function why_near(n: Near): string {
-  const parts = [n.traced ? `traced together ${n.traced === 1 ? 'once' : `${n.traced} times`}` : '', n.imports ? 'one imports the other' : '', n.edits ? `edited together ${n.edits === 1 ? 'once' : `${n.edits} times`}` : '']
+  const parts = [n.traced ? `traced together ${n.traced === 1 ? 'once' : `${n.traced} times`}` : '', n.uses ? 'this file uses it' : '', n.used ? 'it uses this file' : '', n.edits ? `edited together ${n.edits === 1 ? 'once' : `${n.edits} times`}` : '']
   const said = parts.filter(Boolean).join(', ')
   return said.charAt(0).toUpperCase() + said.slice(1)
 }

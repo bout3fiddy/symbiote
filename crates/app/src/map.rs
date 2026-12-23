@@ -5,6 +5,8 @@ use crate::runs::Run;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub const FIRST_USES: u8 = 1;
+pub const SECOND_USES: u8 = 2;
 const AREAS_MAX: usize = 9;
 const LINKS_MAX: usize = 16 * 1024;
 const EDITS_LEAST: u32 = 2;
@@ -14,13 +16,14 @@ const TRACE_WEIGHT: f64 = 0.6;
 const TRACES_MAX: u32 = 3;
 const _: () = {
     assert!(AREAS_MAX > 1);
+    assert!(FIRST_USES & SECOND_USES == 0);
     assert!(EDITS_LEAST > 1);
     assert!(LINKS_MAX > AREAS_MAX);
 };
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Tie {
-    pub imports: bool,
+    pub imports: u8,
     pub edits: u32,
     pub closeness: f64,
 }
@@ -108,14 +111,14 @@ fn pulls(count: usize, ties: &Ties, learned: &Learned) -> Pairs {
     let mut edited = vec![0.0f64; count];
     for ((a, b), tie) in ties {
         for end in [*a, *b] {
-            imported[end] += f64::from(u8::from(tie.imports));
+            imported[end] += f64::from(u8::from(tie.imports > 0));
             edited[end] += tie.closeness;
         }
     }
     let mut out = Pairs::new();
     for ((a, b), tie) in ties {
         let busiest = imported[*a].max(imported[*b]);
-        let mut pull = f64::from(u8::from(tie.imports)) / (1.0 + busiest / IMPORT_REST).sqrt();
+        let mut pull = f64::from(u8::from(tie.imports > 0)) / (1.0 + busiest / IMPORT_REST).sqrt();
         if tie.closeness > 0.0 {
             pull += EDIT_WEIGHT * tie.closeness / (edited[*a] * edited[*b]).sqrt();
         }
@@ -146,7 +149,7 @@ pub fn draw<'a>(code: &'a Code, runs: impl Iterator<Item = &'a Run>) -> Map {
         }
     }
     let mut ends: BTreeSet<(usize, usize)> = learned.traced.keys().copied().collect();
-    let shown = |tie: &Tie| tie.imports || tie.edits >= EDITS_LEAST;
+    let shown = |tie: &Tie| tie.imports > 0 || tie.edits >= EDITS_LEAST;
     ends.extend(
         code.ties
             .iter()

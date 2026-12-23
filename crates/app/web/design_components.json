@@ -8,25 +8,66 @@
       "file": "parts/words.tsx",
       "uses": [],
       "paper": "Ca1",
-      "sent": "2356715196743666817"
+      "sent": "4375818752791864533"
     },
     {
       "name": "Mark",
-      "about": "The Symbiote mark, with its name when there is room. The core breathes while Symbiote works.",
+      "about": "The Symbiote mark with its name. The core is blue while a file is being worked on.",
       "file": "parts/mark.tsx",
       "uses": [
         "Words"
       ],
       "paper": "Ca3",
-      "sent": "5601767356574473182"
+      "sent": "17311440091321010666"
     },
     {
-      "name": "Hull",
-      "about": "The project as a ship, one plate for each file, held by Symbiote. Areas are sections, and arms hold the files being worked on.",
-      "file": "parts/hull.tsx",
+      "name": "Band",
+      "about": "The top of every page. Stone at rest, blue on the page of a file being worked on.",
+      "file": "parts/band.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaO",
+      "sent": "9718243957980328730"
+    },
+    {
+      "name": "Stage",
+      "about": "One of the seven stages in the band. Blue only while a file is in it.",
+      "file": "parts/stage.tsx",
+      "uses": [
+        "Words",
+        "Band"
+      ],
+      "paper": "CaQ",
+      "sent": "11159719413367125604"
+    },
+    {
+      "name": "Area",
+      "about": "One area of the code, a block for each file. The colour says what is known, and a file being worked on says its stage.",
+      "file": "parts/area.tsx",
       "uses": [],
       "paper": "Ca2",
-      "sent": "6206371130566510837"
+      "sent": "1665472189050141150"
+    },
+    {
+      "name": "Diagram",
+      "about": "The whole project. An arrow points to what an area uses most, and the most used area sits lowest.",
+      "file": "parts/diagram.tsx",
+      "uses": [
+        "Area"
+      ],
+      "paper": "CaN",
+      "sent": "13837514071667032386"
+    },
+    {
+      "name": "Uses",
+      "about": "What uses a file or an area, and what it uses. Arrows always point to what is used.",
+      "file": "parts/uses.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaP",
+      "sent": "9411159117364354821"
     },
     {
       "name": "Panel",
@@ -36,7 +77,7 @@
         "Words"
       ],
       "paper": "Ca4",
-      "sent": "6430706236536223066"
+      "sent": "902275512739669232"
     },
     {
       "name": "Figure",
@@ -46,27 +87,27 @@
         "Words"
       ],
       "paper": "Ca5",
-      "sent": "3120831428933436960"
+      "sent": "390627121142382700"
     },
     {
       "name": "State",
-      "about": "What is known about a file or a bug, as a mark and a word.",
+      "about": "What is known about a file or a bug, as a square and a word.",
       "file": "parts/state.tsx",
       "uses": [
         "Words"
       ],
       "paper": "Ca6",
-      "sent": "237249057460242006"
+      "sent": "4984103840172022909"
     },
     {
       "name": "Key",
-      "about": "What the marks on the ship mean.",
+      "about": "What the colours on the map mean.",
       "file": "parts/key.tsx",
       "uses": [
         "State"
       ],
       "paper": "CaI",
-      "sent": "4491030820388000824"
+      "sent": "1476964450487420597"
     },
     {
       "name": "Row",
@@ -77,28 +118,28 @@
         "State"
       ],
       "paper": "CaJ",
-      "sent": "2911546201283473478"
+      "sent": "4531218915829942561"
     },
     {
       "name": "Steps",
-      "about": "The seven steps of a run.",
+      "about": "The seven stages a file goes through. Blue is now, pale blue is done, grain is still to come.",
       "file": "parts/steps.tsx",
       "uses": [
         "Words"
       ],
       "paper": "Ca7",
-      "sent": "17747482595002122848"
+      "sent": "2524179003301756926"
     },
     {
       "name": "Job",
-      "about": "A run going now.",
+      "about": "A file being worked on: its stage, and how long it has been there.",
       "file": "parts/job.tsx",
       "uses": [
         "Words",
         "Steps"
       ],
       "paper": "CaK",
-      "sent": "14077925925428641758"
+      "sent": "6840894597240878814"
     },
     {
       "name": "Meter",
@@ -108,7 +149,7 @@
         "Words"
       ],
       "paper": "Ca8",
-      "sent": "966845962567242651"
+      "sent": "13779132455939801883"
     },
     {
       "name": "Choice",
@@ -118,7 +159,7 @@
         "Words"
       ],
       "paper": "Ca9",
-      "sent": "15789361545876815956"
+      "sent": "15717935217891365287"
     },
     {
       "name": "Field",
@@ -126,7 +167,7 @@
       "file": "parts/field.tsx",
       "uses": [],
       "paper": "CaL",
-      "sent": "781573387255196508"
+      "sent": "11531993189028247280"
     },
     {
       "name": "Back",
@@ -136,7 +177,7 @@
         "Words"
       ],
       "paper": "CaM",
-      "sent": "14959044133223503348"
+      "sent": "17893177879947631042"
     },
     {
       "name": "Tabs",
@@ -146,7 +187,7 @@
         "Words"
       ],
       "paper": "CaA",
-      "sent": "6483756893501580716"
+      "sent": "11369955872770049862"
     },
     {
       "name": "Lines",
@@ -156,7 +197,7 @@
         "Words"
       ],
       "paper": "CaB",
-      "sent": "14545019889765098207"
+      "sent": "8859652272943364695"
     },
     {
       "name": "Scatter",
@@ -166,15 +207,7 @@
         "Words"
       ],
       "paper": "CaC",
-      "sent": "17354761730120094889"
-    },
-    {
-      "name": "Chart",
-      "about": "How files and areas fit together. Lines are links, brighter when Symbiote has traced them.",
-      "file": "parts/chart.tsx",
-      "uses": [],
-      "paper": "CaN",
-      "sent": "15855187992506180993"
+      "sent": "17599389596693176854"
     },
     {
       "name": "Bars",
@@ -184,7 +217,7 @@
         "Words"
       ],
       "paper": "CaD",
-      "sent": "10373000646643295711"
+      "sent": "7897135326412969506"
     },
     {
       "name": "Columns",
@@ -194,7 +227,7 @@
         "Words"
       ],
       "paper": "CaE",
-      "sent": "5358972112952300332"
+      "sent": "5731676189062120775"
     },
     {
       "name": "Code",
@@ -204,7 +237,7 @@
         "Words"
       ],
       "paper": "CaF",
-      "sent": "8523391141589463043"
+      "sent": "16334077267859276696"
     },
     {
       "name": "Event",
@@ -214,7 +247,7 @@
         "Words"
       ],
       "paper": "CaG",
-      "sent": "13604467772935221090"
+      "sent": "11543759938882438700"
     },
     {
       "name": "Empty",
@@ -224,7 +257,7 @@
         "Words"
       ],
       "paper": "CaH",
-      "sent": "2574192571956783206"
+      "sent": "1863872465716696734"
     }
   ]
 }

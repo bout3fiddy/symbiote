@@ -18,17 +18,17 @@ export default function Mark({
       <svg layer-name="Symbiote" viewBox="-152 -272 304 544" width={height * 0.56} height={height} style={{ display: 'block', flexShrink: 0 }}>
         <style>{'@keyframes mark-breath{0%,100%{opacity:1}50%{opacity:.82}}@media(prefers-reduced-motion:reduce){.mark-live{animation:none!important}}'}</style>
         <g transform="rotate(8)">
-          <path layer-name="Body" d={beast} style={{ fill: 'var(--color-text)' }} />
+          <path layer-name="Body" d={beast} style={{ fill: 'var(--color-ink)' }} />
           <g transform="rotate(180)">
-            <path layer-name="Armour" d={armour} style={{ fill: 'var(--color-text)' }} />
-            <path layer-name="Rivets" d={rivets} style={{ fill: 'var(--color-yard)' }} />
-            <circle cx="40" cy="-84.9" r="13" style={{ fill: 'var(--color-yard)', stroke: 'var(--color-text)', strokeWidth: 8 }} />
+            <path layer-name="Armour" d={armour} style={{ fill: 'var(--color-ink)' }} />
+            <path layer-name="Rivets" d={rivets} style={{ fill: 'var(--color-paper)' }} />
+            <circle cx="40" cy="-84.9" r="13" style={{ fill: 'var(--color-paper)', stroke: 'var(--color-ink)', strokeWidth: 8 }} />
           </g>
-          <circle r="33" style={{ fill: 'var(--color-yard)' }} />
-          <circle layer-name="Core" className="mark-live" r="25" style={{ fill: 'var(--color-core)', animation: working ? 'mark-breath var(--time-breath) ease-in-out infinite' : 'none' }} />
+          <circle r="33" style={{ fill: 'var(--color-paper)' }} />
+          <circle layer-name="Core" className="mark-live" r="25" style={{ fill: 'var(--color-work)', opacity: working ? 1 : 0.35, animation: working ? 'mark-breath var(--time-breath) ease-in-out infinite' : 'none' }} />
         </g>
       </svg>
-      {word && <Words kind="title">symbiote</Words>}
+      {word && <Words firm plate>symbiote</Words>}
     </span>
   )
 }

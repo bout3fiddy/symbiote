@@ -35,8 +35,8 @@ export function FileRow({ file, last }: { file: Rated; last: boolean }) {
   return (
     <Row
       href={to_file(file.path)} title={base(file.path)} note={file.why || `${file.lines} lines`} last={last}
-      lead={<Lines small series={[{ name: 'Hardest function', tone: 'hull', values: values.length > 1 ? values : [...values, ...values, 0].slice(0, 2) }]} labels={values.length > 1 ? values.map(String) : ['', '']} />}
-      end={<Words kind="title" tone={file.risk >= 70 ? 'breach' : 'text'}>{String(file.risk)}</Words>}
+      lead={<Lines small series={[{ name: 'Hardest function', tone: 'plain', values: values.length > 1 ? values : [...values, ...values, 0].slice(0, 2) }]} labels={values.length > 1 ? values.map(String) : ['', '']} />}
+      end={<Words kind="title" tone={file.risk >= 70 ? 'bug' : 'ink'}>{String(file.risk)}</Words>}
     />
   )
 }

@@ -1,19 +1,20 @@
 import Words from './words'
 
 const paint: Record<string, string> = {
-  hull: 'var(--color-hull)',
-  'hull-dim': 'var(--color-hull-dim)',
-  breach: 'var(--color-breach)',
-  sealed: 'var(--color-sealed)',
-  core: 'var(--color-core)',
+  plain: 'var(--color-iron)',
+  dim: 'var(--color-pipe)',
+  bare: 'var(--color-grain)',
+  bug: 'var(--color-bug)',
+  good: 'var(--color-good)',
+  work: 'var(--color-work)',
 }
 
 export default function Bars({
   rows = [
-    { name: 'Nothing found', said: '218', href: '', parts: [{ share: 1, tone: 'hull' }] },
-    { name: 'Bug fixed', said: '64', href: '', parts: [{ share: 0.3, tone: 'sealed' }] },
-    { name: 'Fix failed', said: '52', href: '', parts: [{ share: 0.24, tone: 'breach' }] },
-    { name: 'Reply cut off', said: '40', href: '', parts: [{ share: 0.18, tone: 'hull-dim' }] },
+    { name: 'Nothing found', said: '218', href: '', parts: [{ share: 1, tone: 'plain' }] },
+    { name: 'Bug fixed', said: '64', href: '', parts: [{ share: 0.3, tone: 'good' }] },
+    { name: 'Fix failed', said: '52', href: '', parts: [{ share: 0.24, tone: 'bug' }] },
+    { name: 'Reply cut off', said: '40', href: '', parts: [{ share: 0.18, tone: 'dim' }] },
   ],
 }: {
   rows?: { name: string; said: string; href: string; parts: { share: number; tone: string }[] }[]

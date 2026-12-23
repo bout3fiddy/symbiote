@@ -1,10 +1,11 @@
 import type { Facts } from '../facts'
 import { ending, many, money, order, span, spent, step_names, useful } from '../facts'
+import { Head } from '../head'
 import { Bars, Columns, Figure, Panel } from '../parts'
 import { Probe } from '../probe'
 import { day_name } from './shared'
 
-const tones: Record<string, string> = { 'Nothing found': 'hull', 'Bug fixed': 'sealed', 'False alarm': 'hull', 'Fix failed': 'breach', 'Tests already failing': 'hull-dim', 'Unusable reply': 'hull-dim', 'Reply cut off': 'hull-dim', 'Out of budget': 'hull-dim', 'Stopped early': 'hull-dim' }
+const tones: Record<string, string> = { 'Nothing found': 'plain', 'Bug fixed': 'good', 'False alarm': 'plain', 'Fix failed': 'bug', 'Tests already failing': 'dim', 'Unusable reply': 'dim', 'Reply cut off': 'dim', 'Out of budget': 'dim', 'Stopped early': 'dim' }
 const lost = new Set(['Unusable reply', 'Reply cut off', 'Out of budget', 'Stopped early', 'Tests already failing'])
 
 export function Performance({ facts, now }: { facts: Facts; now: number }) {
@@ -38,42 +39,45 @@ export function Performance({ facts, now }: { facts: Facts; now: number }) {
   const dear = Math.max(0.01, ...[...models.values()].map((m) => m.usd))
   const slow = Math.max(1, ...steps.map((s) => s.middle))
   return (
+    <>
+    <Head title="Performance" note="How well Symbiote itself runs. Costs are estimates from its own price list." />
     <div class="grid">
       <div class="full">
-        <Panel title="Symbiote itself" note="How well the machine runs, apart from the state of the code. Costs are estimates from its own price list.">
+        <Panel title="" note="">
           <div class="figures">
             <Figure hero value={fixed ? money(total / fixed) : 'none yet'} label="for each bug fixed" />
             <Figure hero value={real ? money(total / real) : 'none yet'} label="for each real bug" />
-            <Figure hero tone="breach" value={`${Math.round((100 * wasted.length) / Math.max(1, runs.length))}%`} label="of runs gave no answer" />
+            <Figure hero tone="bug" value={`${Math.round((100 * wasted.length) / Math.max(1, runs.length))}%`} label="of runs gave no answer" />
             <Figure hero value={money(total)} label={`over ${many(runs.length, 'run')}`} />
           </div>
         </Panel>
       </div>
       <div class="half">
-        <Panel title="How runs end" note="Dim ones gave no answer, so their cost was lost.">
-          <Bars rows={[...ends].sort((a, b) => b[1] - a[1]).map(([name, n]) => ({ name, said: `${n}, ${money(runs.filter((r) => ending(r, false) === name).reduce((sum, r) => sum + spent(r), 0))}`, href: '', parts: [{ share: n / most, tone: tones[name] ?? 'hull-dim' }] }))} />
+        <Panel title="How runs end" note="Pale ones gave no answer, so their cost was lost.">
+          <Bars rows={[...ends].sort((a, b) => b[1] - a[1]).map(([name, n]) => ({ name, said: `${n}, ${money(runs.filter((r) => ending(r, false) === name).reduce((sum, r) => sum + spent(r), 0))}`, href: '', parts: [{ share: n / most, tone: tones[name] ?? 'dim' }] }))} />
         </Panel>
       </div>
       <div class="half">
-        <Panel title="Steps that give no answer" note="Amber is how often the reply was unreadable, cut off or out of budget. Pale is a usable answer, good or bad.">
-          <Bars rows={steps.map((s) => ({ name: s.name, said: `${Math.round(100 * s.share)}% of ${s.count}`, href: '', parts: [{ share: s.share * 0.99, tone: 'hull' }, { share: (1 - s.share) * 0.99, tone: 'breach' }] }))} />
+        <Panel title="Steps that give no answer" note="Orange is how often the reply was unreadable, cut off or out of budget. Grey is a usable answer, good or bad.">
+          <Bars rows={steps.map((s) => ({ name: s.name, said: `${Math.round(100 * s.share)}% of ${s.count}`, href: '', parts: [{ share: s.share * 0.99, tone: 'plain' }, { share: (1 - s.share) * 0.99, tone: 'bug' }] }))} />
         </Panel>
       </div>
       <div class="half">
         <Panel title="Spent by day" note="On reading files, and on proving and fixing what was found.">
-          <Probe count={count}>{(at) => <Columns money at={at} height={180} names={[{ name: 'Reading', tone: 'hull-dim' }, { name: 'Proving and fixing', tone: 'sealed' }]} columns={days.map((d) => ({ name: day_name(d), parts: [{ value: paid.get(d)!.read, tone: 'hull-dim' }, { value: paid.get(d)!.rest, tone: 'sealed' }] }))} />}</Probe>
+          <Probe count={count}>{(at) => <Columns money at={at} height={180} names={[{ name: 'Reading', tone: 'dim' }, { name: 'Proving and fixing', tone: 'plain' }]} columns={days.map((d) => ({ name: day_name(d), parts: [{ value: paid.get(d)!.read, tone: 'dim' }, { value: paid.get(d)!.rest, tone: 'plain' }] }))} />}</Probe>
         </Panel>
       </div>
       <div class="half">
         <Panel title="Time for each step" note="The usual time, with half of them faster.">
-          <Bars rows={steps.map((s) => ({ name: s.name, said: s.middle ? span(s.middle) : 'none', href: '', parts: [{ share: s.middle / slow, tone: 'hull' }] }))} />
+          <Bars rows={steps.map((s) => ({ name: s.name, said: s.middle ? span(s.middle) : 'none', href: '', parts: [{ share: s.middle / slow, tone: 'plain' }] }))} />
         </Panel>
       </div>
       <div class="full">
         <Panel title="Models" note="What each one has cost, and how often its answer was usable.">
-          <Bars rows={[...models].sort((a, b) => b[1].usd - a[1].usd).map(([name, m]) => ({ name: name.slice(name.lastIndexOf('/') + 1), said: `${money(m.usd)}, ${Math.round((100 * m.good) / m.steps)}% of ${many(m.steps, 'step')}`, href: '', parts: [{ share: m.usd / dear, tone: 'hull' }] }))} />
+          <Bars rows={[...models].sort((a, b) => b[1].usd - a[1].usd).map(([name, m]) => ({ name: name.slice(name.lastIndexOf('/') + 1), said: `${money(m.usd)}, ${Math.round((100 * m.good) / m.steps)}% of ${many(m.steps, 'step')}`, href: '', parts: [{ share: m.usd / dear, tone: 'plain' }] }))} />
         </Panel>
       </div>
     </div>
+    </>
   )
 }

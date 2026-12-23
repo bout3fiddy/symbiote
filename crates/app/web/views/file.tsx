@@ -1,11 +1,9 @@
-import type { Spot } from '../chart'
-import { sky_of_one } from '../chart'
 import type { Facts } from '../facts'
-import { ago, base, ending, many, money, spent, why_near } from '../facts'
+import { ago, base, ending, many, money, spent, stage_of, why_near } from '../facts'
+import { Head } from '../head'
 import { to_area, to_file, to_run } from '../links'
-import { Back, Bars, Columns, Empty, Figure, Lines, Panel, Row, State, Words } from '../parts'
+import { Bars, Columns, Empty, Figure, Lines, Panel, Row, Uses, Words } from '../parts'
 import { Probe } from '../probe'
-import { SkyOf } from '../sky'
 import { BugRows, FileState, day_name, use_past, use_told } from './shared'
 
 export function FileView({ facts, path, now }: { facts: Facts; path: string; now: number }) {
@@ -18,20 +16,21 @@ export function FileView({ facts, path, now }: { facts: Facts; path: string; now
   const noted = runs.find((r) => r.noted)
   const told = use_told(noted)
   const near = facts.near.get(path) ?? []
-  const go = (node: Spot | undefined) => {
-    if (node?.href) location.hash = node.href
-  }
   const top = Math.max(1, ...(past?.functions ?? []).map((f) => f.branches))
-  const kind = !file || file.state === 'working' ? 'working' : (file.state as 'open' | 'fixed' | 'checked' | 'bare')
+  const going = facts.going.find((r) => r.file === path)
+  const item = (n: { path: string }) => ({ name: base(n.path), note: facts.by_path.get(n.path)?.area ?? '', state: facts.by_path.get(n.path)?.state ?? 'bare', href: to_file(n.path) })
+  const before = near.filter((n) => n.used)
+  const after = near.filter((n) => n.uses)
+  const beside = near.filter((n) => !n.used && !n.uses).slice(0, 4)
+  const known = !file ? '' : file.checks ? `checked ${ago(file.checked_ms, now)}` : 'not checked yet'
   return (
+    <>
+    <Head title={base(path)} back={file?.area ?? 'Code'} to={to_area('code', file?.area ?? '')} live={Boolean(going)} note={going ? `Being worked on, ${stage_of(going).toLowerCase()} stage` : `In ${path.slice(0, path.lastIndexOf('/')) || 'the top folder'}, ${known}`} bugs={file?.open ? many(file.open, 'open bug') : ''} />
     <div class="grid">
-      <div class="full head">
-        <Back to={file?.area ?? 'Code'} href={to_area('code', file?.area ?? '')} />
-        <div class="title"><Words kind="figure">{base(path)}</Words>{file && <State kind={kind} />}</div>
-        <Words kind="small" tone="quiet">{path}</Words>
+      <div class="full">
         {file && (
           <div class="figures">
-            <Figure value={String(file.risk)} label="risk out of 100" tone={file.risk >= 70 ? 'breach' : 'text'} />
+            <Figure value={String(file.risk)} label="risk out of 100" tone={file.risk >= 70 ? 'bug' : 'ink'} />
             <Figure value={file.lines.toLocaleString('en-GB')} label="lines of code" />
             <Figure value={String(file.month)} label="edits this month" />
             <Figure value={String(file.checks)} label={file.checks === 1 ? 'check' : 'checks'} />
@@ -39,9 +38,9 @@ export function FileView({ facts, path, now }: { facts: Facts; path: string; now
         )}
       </div>
       <div class="half">
-        <Panel title="Works with" note="The files closest to this one. Brighter lines are links Symbiote traced itself.">
-          {near.length ? <SkyOf make={(wide) => sky_of_one(facts, path, near, wide, 330)} on={[facts.yard.map, path]} chosen="" choose={go} /> : <Empty title="No link found yet" body="Nothing imports this file, and it has not changed or been traced together with another." />}
-          <div class="list">{near.slice(0, 4).map((n, k) => <Row key={n.path} href={to_file(n.path)} title={base(n.path)} note={why_near(n)} end={<FileState file={facts.by_path.get(n.path)} />} last={k === Math.min(4, near.length) - 1} />)}</div>
+        <Panel title="How it connects" note={`${many(before.length, 'file')} ${before.length === 1 ? 'uses' : 'use'} it, and it uses ${many(after.length, 'file')}.${before.length > 5 || after.length > 5 ? ' The closest ones are shown.' : ''}`}>
+          <Uses name={base(path)} before={before.slice(0, 5).map(item)} after={after.slice(0, 5).map(item)} stacked={innerWidth < 700} />
+          {beside.length > 0 && <div class="list"><Words kind="small" firm>Often changed or read together with it</Words>{beside.map((n, k) => <Row key={n.path} href={to_file(n.path)} title={base(n.path)} note={why_near(n)} end={<FileState file={facts.by_path.get(n.path)} />} last={k === beside.length - 1} />)}</div>}
         </Panel>
       </div>
       <div class="half">
@@ -54,17 +53,17 @@ export function FileView({ facts, path, now }: { facts: Facts; path: string; now
       </div>
       <div class="half">
         <Panel title="Hardest function" note="Ways through the most tangled function in the file, day by day. Above 20 is hard to test.">
-          {days.length > 1 ? <Probe count={days.length}>{(at) => <Lines at={at} height={150} unit="paths" labels={labels} series={[{ name: 'Paths', tone: 'hull', values: days.map((d) => d.hardest) }]} />}</Probe> : past === undefined ? <div class="wait" /> : <Empty title="No history yet" body="The file has only ever changed on one day." />}
+          {days.length > 1 ? <Probe count={days.length}>{(at) => <Lines at={at} height={150} unit="paths" labels={labels} series={[{ name: 'Paths', tone: 'plain', values: days.map((d) => d.hardest) }]} />}</Probe> : past === undefined ? <div class="wait" /> : <Empty title="No history yet" body="The file has only ever changed on one day." />}
         </Panel>
       </div>
       <div class="half">
-        <Panel title="Edits" note="Each day the file changed. Blue marks fixes.">
-          {days.length > 0 ? <Probe count={days.length}>{(at) => <Columns at={at} height={150} names={[{ name: 'Edits', tone: 'hull-dim' }, { name: 'Fixes', tone: 'sealed' }]} columns={days.map((d, k) => ({ name: labels[k]!, parts: [{ value: d.edits - d.fixes, tone: 'hull-dim' }, { value: d.fixes, tone: 'sealed' }] }))} />}</Probe> : <div class="wait" />}
+        <Panel title="Edits" note="Each day the file changed. Green marks fixes.">
+          {days.length > 0 ? <Probe count={days.length}>{(at) => <Columns at={at} height={150} names={[{ name: 'Edits', tone: 'dim' }, { name: 'Fixes', tone: 'good' }]} columns={days.map((d, k) => ({ name: labels[k]!, parts: [{ value: d.edits - d.fixes, tone: 'dim' }, { value: d.fixes, tone: 'good' }] }))} />}</Probe> : <div class="wait" />}
         </Panel>
       </div>
       <div class="half">
         <Panel title="Functions" note="The most tangled ones, by ways through them.">
-          {past?.functions.length ? <Bars rows={past.functions.slice(0, 8).map((f) => ({ name: f.name, said: `${f.branches} paths, line ${f.line}`, href: '', parts: [{ share: f.branches / top, tone: f.branches > 20 ? 'breach' : 'hull' }] }))} /> : <div class="wait" />}
+          {past?.functions.length ? <Bars rows={past.functions.slice(0, 8).map((f) => ({ name: f.name, said: `${f.branches} paths, line ${f.line}`, href: '', parts: [{ share: f.branches / top, tone: f.branches > 20 ? 'bug' : 'plain' }] }))} /> : <div class="wait" />}
         </Panel>
       </div>
       {runs.length > 0 && (
@@ -75,5 +74,6 @@ export function FileView({ facts, path, now }: { facts: Facts; path: string; now
         </div>
       )}
     </div>
+    </>
   )
 }

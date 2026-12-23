@@ -3,7 +3,7 @@ import State from './state'
 
 export default function Row({
   title = 'A resumed upload can overwrite a newer picture',
-  note = 'http_blob.ts in Storage',
+  note = 'http_blob.ts in Server',
   end = <State kind="open" />,
   lead,
   href = '',
@@ -30,9 +30,9 @@ export default function Row({
         minHeight: 'var(--spacing-bar)',
         paddingTop: 'var(--spacing-s)',
         paddingBottom: 'var(--spacing-s)',
-        borderBottom: last ? 'none' : 'var(--spacing-hair) solid var(--color-seam)',
-        backgroundColor: chosen ? 'var(--color-deck)' : undefined,
-        boxShadow: chosen ? '-8px 0 0 var(--color-deck), 8px 0 0 var(--color-deck)' : undefined,
+        borderBottom: last ? 'none' : 'var(--spacing-hair) solid var(--color-line)',
+        backgroundColor: chosen ? 'var(--color-wash)' : undefined,
+        boxShadow: chosen ? '-8px 0 0 var(--color-wash), 8px 0 0 var(--color-wash)' : undefined,
         color: 'inherit',
         textDecoration: 'none',
       }}

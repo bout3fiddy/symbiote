@@ -51,20 +51,21 @@ function useRoute(): [string, string] {
   return at
 }
 
-function useNarrow(): boolean {
-  const [narrow, set] = useState(innerWidth < 700)
+function useSize(): number {
+  const [size, set] = useState(innerWidth)
   useEffect(() => {
-    const read = () => set(innerWidth < 700)
+    const read = () => set(innerWidth)
     addEventListener('resize', read)
     return () => removeEventListener('resize', read)
   }, [])
-  return narrow
+  return size
 }
 
 function App() {
   const { yard, here } = useYard()
   const [view, rest] = useRoute()
-  const narrow = useNarrow()
+  const size = useSize()
+  const narrow = size < 700
   const facts = useMemo(() => (yard ? facts_of(yard) : null), [yard])
   const now = Date.now() + (yard?.ahead_ms ?? 0)
   const tab = tab_of[view] ?? 'Now'
@@ -79,14 +80,14 @@ function App() {
         <span class="state"><State kind={!here ? 'open' : facts?.going.length ? 'working' : 'quiet'} word={!here ? 'Not connected' : facts?.going.length ? 'Working' : 'Waiting'} /></span>
       </header>
       <main>
-        {!facts ? <Empty title={here ? 'Opening the yard' : 'Symbiote cannot be reached'} body={here ? 'Reading every run so far.' : 'Start it with symbiote app, then this page fills in by itself.'} />
+        {!facts ? <Empty title={here ? 'Opening the project' : 'Symbiote cannot be reached'} body={here ? 'Reading every run so far.' : 'Start it with symbiote app, then this page fills in by itself.'} />
           : view === 'code' ? <CodeView facts={facts} area={rest} key={rest} />
           : view === 'file' ? <FileView facts={facts} path={rest} now={now} key={rest} />
           : view === 'bugs' ? <Bugs facts={facts} kind={rest} now={now} key={rest} />
           : view === 'bug' ? <BugView facts={facts} id={Number(rest)} now={now} key={rest} />
           : view === 'run' ? <RunView facts={facts} id={Number(rest)} key={rest} />
           : view === 'performance' ? <Performance facts={facts} now={now} />
-          : <Now facts={facts} focus={rest} narrow={narrow} />}
+          : <Now facts={facts} focus={rest} size={size} />}
       </main>
       {narrow && <footer class="tabs"><Tabs view={tab} /></footer>}
     </>

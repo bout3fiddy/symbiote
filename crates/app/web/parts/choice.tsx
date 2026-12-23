@@ -12,7 +12,7 @@ export default function Choice({
   counts?: number[]
 }) {
   return (
-    <nav layer-name="Choice" style={{ display: 'flex', gap: 'var(--spacing-m)', borderBottom: 'var(--spacing-hair) solid var(--color-seam)', overflowX: 'auto' }}>
+    <nav layer-name="Choice" style={{ display: 'flex', gap: 'var(--spacing-m)', borderBottom: 'var(--spacing-hair) solid var(--color-line)', overflowX: 'auto' }}>
       {options.map((name, k) => (
         <a
           key={name}
@@ -27,10 +27,10 @@ export default function Choice({
             minHeight: 'var(--spacing-target)',
             flexShrink: 0,
             textDecoration: 'none',
-            boxShadow: name === value ? 'inset 0 -2px 0 var(--color-text)' : 'none',
+            boxShadow: name === value ? 'inset 0 -3px 0 var(--color-ink)' : 'none',
           }}
         >
-          <Words kind="small" firm tone={name === value ? 'text' : 'quiet'}>{name}</Words>
+          <Words kind="small" firm tone={name === value ? 'ink' : 'quiet'}>{name}</Words>
           {counts[k] !== undefined && <Words kind="small" tone="quiet">{String(counts[k])}</Words>}
         </a>
       ))}

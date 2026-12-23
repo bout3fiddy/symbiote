@@ -36,10 +36,13 @@ export async function hello(): Promise<void> {
   await post('initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'symbiote-design', version: '1' } })
 }
 
-const moves = new Map((JSON.parse(readFileSync(path.join(web, 'tokens.json'), 'utf8')) as { tokens: string[][] }).tokens.map((each) => [each[1]!, each[2]!]))
+const values = new Map((JSON.parse(readFileSync(path.join(web, 'tokens.json'), 'utf8')) as { tokens: string[][] }).tokens.map((each) => [each[1]!, each[2]!]))
 
 function source(part: Part): string {
-  const text = readFileSync(path.join(web, part.file), 'utf8').replace(/var\((--(?:time|ease)-\w+)\)/g, (_, name: string) => moves.get(name) ?? '0ms')
+  const plain = (inside: string, names: RegExp) => inside.replace(names, (_, name: string) => values.get(name) ?? '0ms')
+  const text = plain(readFileSync(path.join(web, part.file), 'utf8'), /var\((--(?:time|ease)-\w+)\)/g)
+    .replace(/<pattern[^]*?<\/pattern>/g, (inside) => plain(inside, /var\((--color-[\w-]+)\)/g))
+    .replace(/<text[^]*?<\/text>/g, (inside) => plain(inside, /var\((--(?:font|weight)-\w+)\)/g))
   return text.replace(/from '\.\/(\w+)'/g, (_, stem: string) => {
     const found = book.components.find((each) => each.file === `parts/${stem}.tsx`)
     if (!found?.paper) throw new Error(`${part.name} needs ${stem} in Paper first`)

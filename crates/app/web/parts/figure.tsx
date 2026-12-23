@@ -3,13 +3,13 @@ import Words from './words'
 export default function Figure({
   value = '51',
   label = 'open bugs',
-  tone = 'text',
+  tone = 'ink',
   hero = false,
   href = '',
 }: {
   value?: string
   label?: string
-  tone?: 'text' | 'breach' | 'sealed' | 'core'
+  tone?: 'ink' | 'bug' | 'good' | 'work'
   hero?: boolean
   href?: string
 }) {

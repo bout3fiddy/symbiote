@@ -20,6 +20,8 @@ Nothing about a project is written down by hand. The files are the ones Symbiote
 
 Files that pull on each other most become an area, nine at most. An area takes its name from the words its file names, folders, and notes share and other areas lack. The map is drawn again after every finished run and every new commit, so it sharpens as Symbiote works, at no cost. The same code and runs always give the same map.
 
+Each block is a file, sized by its lines of code. Blue is being worked on and names its stage, orange has an open bug, green is checked, and grain is not checked yet. An arrow points from an area to the one or two areas it imports from most, and a thicker arrow means more imports. When two areas import from each other, the arrow follows the larger number.
+
 ## Design
 
 `crates/app/web/tokens.json` holds every colour, size, and time. Each file in `crates/app/web/parts` is one component, used both by the app and by the Paper design file, so nothing is drawn twice. `design_components.json` lists them.

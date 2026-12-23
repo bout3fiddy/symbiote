@@ -1,10 +1,12 @@
 import Words from './words'
 
 const paint: Record<string, string> = {
-  breach: 'var(--color-breach)',
-  sealed: 'var(--color-sealed)',
-  core: 'var(--color-core)',
-  'hull-dim': 'var(--color-hull-dim)',
+  plain: 'var(--color-iron)',
+  dim: 'var(--color-pipe)',
+  bare: 'var(--color-grain)',
+  bug: 'var(--color-bug)',
+  good: 'var(--color-good)',
+  work: 'var(--color-work)',
 }
 
 export default function Event({
@@ -12,24 +14,21 @@ export default function Event({
   body = 'The upload wrote over a newer picture with the same size.',
   when = '14:02',
   took = '48 s',
-  tone = 'breach',
+  tone = 'bug',
   last = false,
 }: {
   title?: string
   body?: string
   when?: string
   took?: string
-  tone?: 'breach' | 'sealed' | 'core' | 'hull-dim'
+  tone?: 'bug' | 'good' | 'work' | 'dim'
   last?: boolean
 }) {
   return (
     <div layer-name="Event" style={{ display: 'flex', gap: 'var(--spacing-m)', width: '100%' }}>
-      <div layer-name="Rail" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: 14, flexShrink: 0 }}>
-        <svg width="14" height="22" viewBox="0 0 14 22" style={{ flexShrink: 0 }}>
-          <path d="M4 5H10L13 8V14L10 17H4L1 14V8Z" style={{ fill: 'var(--color-armour)', stroke: 'var(--color-rim)', strokeWidth: 1 }} />
-          <path d="M5 9H9V13H5Z" style={{ fill: paint[tone] }} />
-        </svg>
-        {!last && <div style={{ width: 1, flex: '1 1 0', backgroundColor: 'var(--color-seam)' }} />}
+      <div layer-name="Rail" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 'var(--spacing-xs)', width: 12, flexShrink: 0, paddingTop: 4 }}>
+        <div layer-name="Mark" style={{ width: 12, height: 12, flexShrink: 0, backgroundColor: paint[tone] }} />
+        {!last && <div style={{ width: 1, flex: '1 1 0', backgroundColor: 'var(--color-line)' }} />}
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-xs)', flex: '1 1 0', minWidth: 0, paddingBottom: last ? 0 : 'var(--spacing-m)' }}>
         <Words firm>{title}</Words>

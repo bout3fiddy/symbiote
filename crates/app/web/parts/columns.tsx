@@ -1,15 +1,17 @@
 import Words from './words'
 
 const paint: Record<string, string> = {
-  hull: 'var(--color-hull)',
-  'hull-dim': 'var(--color-hull-dim)',
-  breach: 'var(--color-breach)',
-  sealed: 'var(--color-sealed)',
+  plain: 'var(--color-iron)',
+  dim: 'var(--color-pipe)',
+  bare: 'var(--color-grain)',
+  bug: 'var(--color-bug)',
+  good: 'var(--color-good)',
+  work: 'var(--color-work)',
 }
 
 export default function Columns({
-  columns = Array.from({ length: 24 }, (_, k) => ({ name: `${String(k).padStart(2, '0')}:00`, parts: [{ value: (k * 7) % 9, tone: 'hull-dim' }, { value: k % 4 === 1 ? 2 : 0, tone: 'breach' }, { value: k % 5 === 2 ? 3 : 0, tone: 'sealed' }] })),
-  names = [{ name: 'Nothing found', tone: 'hull-dim' }, { name: 'Bug proved', tone: 'breach' }, { name: 'Bug fixed', tone: 'sealed' }],
+  columns = Array.from({ length: 24 }, (_, k) => ({ name: `${String(k).padStart(2, '0')}:00`, parts: [{ value: (k * 7) % 9, tone: 'dim' }, { value: k % 4 === 1 ? 2 : 0, tone: 'bug' }, { value: k % 5 === 2 ? 3 : 0, tone: 'good' }] })),
+  names = [{ name: 'Nothing found', tone: 'dim' }, { name: 'Bug proved', tone: 'bug' }, { name: 'Bug fixed', tone: 'good' }],
   at = -1,
   height = 120,
   money = false,
@@ -36,9 +38,9 @@ export default function Columns({
           </span>
         ))}
       </div>
-      <div layer-name="Plot" style={{ display: 'flex', alignItems: 'flex-end', gap: 2, height, borderBottom: 'var(--spacing-hair) solid var(--color-seam)' }}>
+      <div layer-name="Plot" style={{ display: 'flex', alignItems: 'flex-end', gap: 2, height, borderBottom: 'var(--spacing-hair) solid var(--color-line)' }}>
         {columns.map((c, k) => (
-          <div key={c.name} style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', gap: 1, flex: '1 1 0', height: '100%', minWidth: 0, maxWidth: 56, backgroundColor: k === at ? 'var(--color-deck)' : 'transparent' }}>
+          <div key={c.name} style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', gap: 1, flex: '1 1 0', height: '100%', minWidth: 0, maxWidth: 56, backgroundColor: k === at ? 'var(--color-wash)' : 'transparent' }}>
             {c.parts.filter((p) => p.value > 0).reverse().map((p) => (
               <div key={p.tone} style={{ height: `${(p.value / top) * 96}%`, minHeight: 2, backgroundColor: paint[p.tone], borderRadius: 'var(--radius-plate)', transition: 'height var(--time-move) var(--ease-move)' }} />
             ))}
