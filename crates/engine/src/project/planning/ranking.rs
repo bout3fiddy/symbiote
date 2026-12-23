@@ -9,47 +9,29 @@ type Pick = (usize, Lens, Option<String>);
 
 impl Planning<'_> {
     pub(super) fn select(&self, targets: &mut [&File]) -> Result<Selection> {
-        let Inventory {
-            files,
-            guidance,
-            base,
-            ..
-        } = self.inventory;
         let runtime = self.request.runtime;
-        let current = format!("{}:{runtime:?}", base.head);
-        let state = &self.state;
+        let current = format!("{}:{runtime:?}", self.inventory.base.head);
         let Changes {
             changed,
             changed_break,
             ..
         } = &self.changes;
-        let index: std::collections::BTreeMap<_, _> = files
-            .iter()
-            .enumerate()
-            .map(|(i, f)| (&f.path, i))
-            .collect();
-
         assert!(!targets.is_empty());
         let interrupted = self.interrupted();
-        let changes = targets
+        let changes: Vec<_> = targets
             .iter()
             .filter(|f| changed.contains(f.path.as_str()))
             .map(|f| f.path.clone())
             .collect();
-        let changes_break = targets
+        let changes_break: Vec<_> = targets
             .iter()
             .filter(|f| changed_break.contains(f.path.as_str()))
             .map(|f| f.path.clone())
             .collect();
-        let reset_visits = state.revision != current
-            || targets
-                .iter()
-                .all(|f| state.visited.contains(&index[&f.path]));
         targets.sort_by_cached_key(|file| {
             let advice = self.advice(&file.path);
             (
                 !interrupted.contains(file.path.as_str()),
-                guidance.learning && !reset_visits && state.visited.contains(&index[&file.path]),
                 !advice.changed,
                 std::cmp::Reverse(advice.priority),
                 advice.signal.visits,
@@ -58,16 +40,12 @@ impl Planning<'_> {
         });
         let (cursor, lens, hunter_model) = self.pick(targets, &current, &interrupted)?;
         assert!(cursor < targets.len());
-        let visit = index[&targets[cursor].path];
-        assert!(visit < files.len());
-        assert_eq!(files[visit].path, targets[cursor].path);
-        assert!(reset_visits || state.revision == current);
+        assert!(changes.len() <= changed.len());
+        assert!(changes_break.len() <= changed_break.len());
         Ok(Selection {
             cursor,
             lens,
             hunter_model,
-            visit,
-            reset_visits,
             changes,
             changes_break,
         })

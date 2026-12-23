@@ -243,6 +243,7 @@ fn old_state(mut run: Burst, first: u64, second: u64) -> Result<()> {
     let merged = fields.remove("landing").context("missing landing")?;
     let waiting = fields.insert("delivery".into(), merged);
     fields.insert("queue".into(), json!([waiting]));
+    fields.insert("visited".into(), json!([0]));
     fs::write(&path, serde_json::to_vec(&saved)?)?;
     let held = run.step(first)?;
     assert_eq!(held["pending"]["phase"]["monitoring"], run.host.main);

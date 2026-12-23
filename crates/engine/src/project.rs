@@ -86,8 +86,6 @@ pub struct Plan {
     pub turn: Option<symbiote_core::knobs::Turn>,
     pub targets: usize,
     pub cursor: usize,
-    pub(crate) visit: usize,
-    pub(crate) reset_visits: bool,
     pub recipe: Recipe,
     pub bytes: usize,
     pub mode: String,

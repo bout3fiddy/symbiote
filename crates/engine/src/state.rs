@@ -134,8 +134,8 @@ pub struct State {
     pub baseline_cache: Vec<BaselineCacheEntry>,
     pub revision: String,
     pub cursor: usize,
-    #[serde(default)]
-    pub(crate) visited: std::collections::BTreeSet<usize>,
+    #[serde(default, rename = "visited", skip_serializing)]
+    _visited: serde::de::IgnoredAny,
     pub active: Option<Intent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<Intent>,
@@ -587,12 +587,6 @@ impl State {
 
     fn validate_history(&self) -> Result<()> {
         ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
-        ensure!(
-            self.visited
-                .last()
-                .is_none_or(|i| *i < crate::project::FILES_MAX),
-            "invalid visit index"
-        );
         for ticket in self
             .recent
             .iter()
@@ -788,7 +782,9 @@ impl State {
     pub(crate) fn reserve(&mut self, plan: &crate::Plan, ticket: &Ticket, is_known: bool) {
         assert_eq!(ticket.id, self.sequence);
         assert_eq!(ticket.target, plan.target);
+        assert!(!ticket.target.is_empty());
         assert!(self.active.iter().all(|a| a.ticket.id == ticket.id));
+        assert!(self.jobs.iter().all(|j| j.ticket.id != ticket.id));
         self.changes.clone_from(&plan.changes);
         self.changes_break.clone_from(&plan.changes_break);
         if let Some(removed) = &plan.removed_checks {
@@ -798,14 +794,9 @@ impl State {
             let waiting = self.due(plan.lens);
             waiting.retain(|p| p != &plan.target);
             assert!(!waiting.contains(&plan.target));
-            if plan.reset_visits {
-                self.visited.clear();
-            }
-            self.visited.insert(plan.visit);
             self.revision = plan.key();
             self.cursor = (plan.cursor + 1) % plan.targets;
             assert!(self.cursor < plan.targets);
-            assert!(self.visited.contains(&plan.visit));
         }
         self.active = Some(Intent {
             ticket: ticket.clone(),

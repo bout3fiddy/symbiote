@@ -36,8 +36,6 @@ struct Selection {
     cursor: usize,
     lens: Lens,
     hunter_model: Option<String>,
-    visit: usize,
-    reset_visits: bool,
     changes: Vec<String>,
     changes_break: Vec<String>,
 }
@@ -127,7 +125,7 @@ impl Repo {
         assert_eq!(plan.recipe.runtime, runtime);
         assert_eq!(plan.base, inventory.base);
         assert!(plan.targets <= plan.files.len());
-        assert_eq!(plan.files[plan.visit].path, plan.target);
+        assert!(plan.files.iter().any(|f| f.path == plan.target));
         assert_eq!(plan.editable.get(&plan.target), Some(&plan.mode));
         assert!(
             plan.hardening
@@ -197,8 +195,6 @@ impl Planning<'_> {
         assert!(editable.contains_key(primary));
         assert!(companions.len() < guidance.max_files);
         Ok(Plan {
-            visit: selection.visit,
-            reset_visits: selection.reset_visits,
             changes: selection.changes,
             changes_break: selection.changes_break,
             removed_checks: self.changes.removed_checks,
