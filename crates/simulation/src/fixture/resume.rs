@@ -310,7 +310,12 @@ impl Model for DynamicModel {
                             payload["guidance"]["open_findings"]
                         );
                         let earlier = &payload["correction"]["earlier_failures"];
-                        assert_eq!(earlier.as_array().map(Vec::len), Some(1), "{earlier}");
+                        assert_eq!(earlier.as_array().map(Vec::len), Some(2), "{earlier}");
+                        let trial = earlier[1].to_string();
+                        assert!(
+                            trial.contains("Expected"),
+                            "lost why the trial failed: {trial}"
+                        );
                         assert_eq!(payload["judge_reasons"], json!(["mechanism holds"]));
                         assert_eq!(q["model"], "amazon/ergo");
                         edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]])
@@ -350,7 +355,8 @@ impl DynamicModel {
                 json!({"finding":{"title":"helper uses max","probe":self.probe}})
             }
             3 => json!({"approve":true,"reason":"supported","summary":"mechanism holds"}),
-            4..=24 => edits(&[["missing.ts", "x", "y"]]),
+            4..=23 => edits(&[["missing.ts", "x", "y"]]),
+            24 => edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]]),
             _ => bail!("unexpected fail-round turn {turn}"),
         })
     }

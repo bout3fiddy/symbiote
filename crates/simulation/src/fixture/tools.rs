@@ -51,23 +51,26 @@ pub(super) fn replay_models(repo: &Repo) -> Result<()> {
 }
 
 fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
-    let mut ds_team = Team {
-        model: LengthWrapModel {
-            calls: 0,
-            saw_medium_first: false,
-            saw_none_recovery: false,
-        },
-        sandbox: Disposable::new(sample(Runtime::Bun))?,
-    };
-    let mut ds_meter = symbiote_engine::Meter::default();
-    let ds_reply = ds_team.execute(&symbiote_core::Step::Hunt, ds_plan, ds_snap, &mut ds_meter)?;
-    assert!(ds_reply == symbiote_core::Reply::Hunt(None));
-    assert!(ds_team.model.saw_medium_first);
-    assert!(
-        ds_team.model.saw_none_recovery,
-        "deepseek length recovery failed: reply={ds_reply:?} med={} none={}",
-        ds_team.model.saw_medium_first, ds_team.model.saw_none_recovery
-    );
+    for answerless in 1..=3 {
+        let mut ds_team = Team {
+            model: LengthWrapModel {
+                answerless,
+                calls: 0,
+                saw_medium_first: false,
+                saw_none_recovery: false,
+            },
+            sandbox: Disposable::new(sample(Runtime::Bun))?,
+        };
+        let mut ds_meter = symbiote_engine::Meter::default();
+        let ds_reply = ds_team.execute(&symbiote_core::Step::Hunt, ds_plan, ds_snap, &mut ds_meter);
+        assert!(ds_team.model.saw_medium_first);
+        if answerless == 3 {
+            assert!(ds_reply.is_err() && ds_team.model.calls == 3, "asked on");
+            continue;
+        }
+        assert!(ds_reply? == symbiote_core::Reply::Hunt(None));
+        assert!(ds_team.model.saw_none_recovery, "length recovery failed");
+    }
 
     Ok(())
 }
@@ -96,6 +99,7 @@ fn check_parallel(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
 }
 
 struct LengthWrapModel {
+    answerless: usize,
     calls: usize,
     saw_medium_first: bool,
     saw_none_recovery: bool,
@@ -106,7 +110,7 @@ impl Model for LengthWrapModel {
         model::scripted(input, |request| {
             self.calls += 1;
             let usage = json!({"input_tokens": 100, "output_tokens": 20});
-            if self.calls == 1 {
+            if self.calls <= self.answerless {
                 if request["reasoning_effort"] == "medium" {
                     self.saw_medium_first = true;
                 }

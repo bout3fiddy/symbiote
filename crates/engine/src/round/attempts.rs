@@ -167,8 +167,8 @@ impl Attempts {
             assert!(self.failed_edit_hashes.len() <= journal::STAGES_MAX);
         }
         let detail = |c: &Value| {
-            let found = ["patch_error", "check_diagnostic", "probe"].map(|key| c.get(key).cloned());
-            found.into_iter().flatten().next()
+            let told = ["patch_error", "check_diagnostic", "probe"].map(|key| c.get(key).cloned());
+            told.into_iter().flatten().find(|value| !value.is_null())
         };
         let detail = meter.correction.as_ref().and_then(detail).map(|v| match v {
             Value::String(text) => text,

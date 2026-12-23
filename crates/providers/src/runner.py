@@ -411,7 +411,7 @@ def bun_summary(output):
     output.seek(0)
     summary = bytearray()
     while line := output.readline(OUTPUT_BYTES_MAX + 1):
-        keep = line.startswith((b"error: ", b"(fail) ", b"Unhandled "))
+        keep = re.match(rb"\w*[eE]rror: |\(fail\) |Unhandled |Expected: |Received: ", line)
         if keep or re.fullmatch(rb"\s*\d+ (?:pass|fail|expect\(\) calls?)\s*", line):
             if len(summary) + len(line) > OUTPUT_BYTES_MAX:
                 return b""
