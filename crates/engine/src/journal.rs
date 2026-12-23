@@ -47,6 +47,8 @@ pub struct Meter {
     pub reads: Vec<String>,
     #[serde(skip)]
     pub verified: Option<Box<(Reply, Meter)>>,
+    #[serde(skip)]
+    pub thread: Option<(String, Value)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub differential_pass: bool,
     pub model: Option<String>,

@@ -1,5 +1,6 @@
 use crate::catalog::Profile;
 use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, atomic::AtomicBool};
 use symbiote_engine::{BudgetStop, Meter};
 
@@ -73,6 +74,7 @@ pub struct Request<'a> {
     pub tools: Tools,
 }
 
+#[derive(Serialize, Deserialize)]
 pub enum Message {
     System(String),
     User(String),
@@ -88,7 +90,7 @@ pub enum Message {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,

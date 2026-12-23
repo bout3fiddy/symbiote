@@ -21,6 +21,8 @@ pub(super) struct Attempts {
     pub(super) consumed_seed: Option<u64>,
     pub(super) approval: Option<Meter>,
     approved_patch: Option<String>,
+    thread: Option<(String, Value)>,
+    continued: bool,
     resumed_proven: Option<String>,
 }
 
@@ -89,7 +91,11 @@ impl Attempts {
             );
         }
         assert!(baseline_before.is_none() || matches!(step, Step::Verify(_)));
+        let thread = self.thread.take_if(|_| matches!(step, Step::Repair(_)));
+        assert!(thread.is_none() || self.correction.is_some());
+        self.continued |= thread.is_some();
         Meter {
+            thread,
             correction: self.correction.take(),
             exclude_models,
             baseline_before,
@@ -111,6 +117,9 @@ impl Attempts {
     ) {
         if matches!(step, Step::Hunt) && matches!(result, Ok(Reply::Hunt(Some(_)))) {
             self.finder = meter.model.clone();
+        }
+        if matches!(step, Step::Repair(_)) {
+            self.thread = meter.thread.take().filter(|_| !self.continued);
         }
         if matches!(step, Step::Review(_))
             && matches!(result, Ok(Reply::Review(true)))
@@ -199,7 +208,7 @@ impl Attempts {
             .cloned()
             .unwrap_or_else(|| json!([]));
         self.correction = Some(json!({
-            "retry": self.retries.repairs,
+            "retry": self.retries.repairs - u8::from(self.continued),
             "earlier_failures": self.failures,
             "prior": prior,
             "reason": meter.reason,

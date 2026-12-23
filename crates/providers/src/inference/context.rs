@@ -2,6 +2,7 @@ use super::{
     FIXER, HUNT_TURNS_MAX, HUNTER, JUDGE_TURNS_MAX, MAX_TOKENS_HUNT_REPAIR, MAX_TOKENS_MEND,
     MAX_TOKENS_PANEL, MEND_TURNS_MAX, REPAIR_TURNS_MAX, REVIEW_TURNS_MAX, SECOND, tools::page,
 };
+use crate::catalog::resolve;
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use symbiote_core::Step;
@@ -87,6 +88,9 @@ pub(super) fn prepare<'a>(
 }
 
 fn writer(plan: &Plan, meter: &Meter) -> &'static str {
+    if let Some((author, _)) = &meter.thread {
+        return resolve(author).expect("registered writer").id;
+    }
     let retry = |c: &Value| c["retry"].as_u64();
     let is_retry = meter.correction.as_ref().and_then(retry).unwrap_or(0) % 2 == 1;
     let alternate_first =

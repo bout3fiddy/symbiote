@@ -108,14 +108,7 @@ impl Exchange<'_> {
         assert!(self.max_turns <= HUNT_TURNS_MAX);
         assert!((1..=MAX_TOKENS_HUNT_REPAIR).contains(&self.max_tokens));
         let profile = resolve(self.id).context("unregistered model")?;
-        let mut chat = Conversation {
-            messages: vec![
-                Message::System(SHARED_SYSTEM.into()),
-                Message::User(self.prefix.into()),
-                Message::User(stage.to_string()),
-            ],
-            ..Default::default()
-        };
+        let mut chat = Conversation::open(&self, stage, meter.thread.take())?;
         for index in 0..=self.max_turns + CORRECTIONS_MAX {
             let turn = Turn {
                 index,
@@ -145,7 +138,12 @@ impl Exchange<'_> {
                 {
                     chat.correct(&draft, format!("{CORRECT}\n{problem}"), false);
                 }
-                outcome => return Ok(outcome),
+                Ok(done) => {
+                    chat.messages.push(Message::Assistant(draft));
+                    meter.thread = Some((self.id.to_owned(), json!(chat.messages)));
+                    return Ok(Ok(done));
+                }
+                refused => return Ok(refused),
             }
         }
         bail!("incomplete inference")
@@ -153,6 +151,27 @@ impl Exchange<'_> {
 }
 
 impl Conversation {
+    fn open(task: &Exchange<'_>, stage: &Value, thread: Option<(String, Value)>) -> Result<Self> {
+        let messages = if let Some((writer, earlier)) = thread {
+            assert_eq!(writer, task.id);
+            assert!(stage["correction"].is_object());
+            let mut earlier: Vec<Message> = serde_json::from_value(earlier)?;
+            let refused = format!("{CORRECT}\n{}", stage["correction"]);
+            earlier.push(Message::User(refused));
+            earlier
+        } else {
+            vec![
+                Message::System(SHARED_SYSTEM.into()),
+                Message::User(task.prefix.into()),
+                Message::User(stage.to_string()),
+            ]
+        };
+        Ok(Self {
+            messages,
+            ..Default::default()
+        })
+    }
+
     fn request<'a>(&'a mut self, task: &Exchange<'_>, at: &Turn, profile: Profile) -> Request<'a> {
         let Exchange {
             max_turns,

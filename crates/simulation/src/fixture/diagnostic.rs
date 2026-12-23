@@ -32,7 +32,7 @@ test("preserves equal five", () => {
             emit: &mut |_| {},
         };
         let r = ctl.round(&mut team)?.context("missing diagnostic run")?;
-        let expected_turns = if reject_review { 9 } else { 7 };
+        let expected_turns = if reject_review { 12 } else { 7 };
         assert!(r.outcome == Outcome::Ready);
         assert!(
             team.model.turn == expected_turns,
@@ -66,7 +66,7 @@ impl Model for CheckRetry {
                         })
                     }
                     4 => {
-                        check_diagnostic(&q, &payload)?;
+                        check_diagnostic(&continued(&q, "n === 5 ? 99")?)?;
                         json!({"before":c.before,"after":c.after})
                     }
                     _ => bail!("unexpected check diagnostic turn {turn}"),
@@ -74,17 +74,22 @@ impl Model for CheckRetry {
             } else {
                 match turn {
                     0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                    1 | 2 | 7 | 8 => json!({"approve":true,"reason":"supported"}),
+                    1 | 2 | 10 | 11 => json!({"approve":true,"reason":"supported"}),
                     3 => json!({"before":c.before,"after":c.after}),
-                    4 => {
+                    4 | 7 => {
                         json!({"approve":false,"reason":"overfit","summary":"special-cased inputs"})
                     }
-                    5 => {
+                    5 | 8 => {
                         json!({"approve":false,"reason":"overfit","summary":"missing general fix"})
                     }
-                    6 => {
-                        let corr = &payload["correction"];
-                        assert!(q["model"] == "glm-5.3");
+                    6 | 9 => {
+                        let corr = if turn == 6 {
+                            continued(&q, c.after)?
+                        } else {
+                            assert_eq!(q["model"], "glm-5.3", "second rejection kept its writer");
+                            assert_eq!(q["messages"].as_array().map(Vec::len), Some(3));
+                            payload["correction"].clone()
+                        };
                         assert!(corr["prior"]["replace_patch"]["after"] == c.after);
                         assert!(corr["review_rejection"] == "overfit");
                         assert!(corr["reason"] == "overfit");
@@ -104,15 +109,22 @@ impl Model for CheckRetry {
     }
 }
 
-fn check_diagnostic(q: &Value, payload: &Value) -> Result<()> {
-    let corr = &payload["correction"];
+fn continued(q: &Value, draft: &str) -> Result<Value> {
+    repairs::corrected(q, draft, "\"retry\":1")?;
+    let messages = q["messages"].as_array().context("missing messages")?;
+    assert!(messages.len() > 4, "writer lost its conversation");
+    let refused = messages.last().and_then(|m| m["content"].as_str());
+    let (_, evidence) = refused.and_then(|s| s.split_once('\n')).context("bare")?;
+    Ok(serde_json::from_str(evidence)?)
+}
+
+fn check_diagnostic(corr: &Value) -> Result<()> {
     let diag = corr["check_diagnostic"]
         .as_str()
         .context("missing check_diagnostic")?;
     let failed = corr["failed_tests"]
         .as_array()
         .context("missing failed_tests")?;
-    assert!(q["model"] == "glm-5.3");
     assert!(
         corr["prior"]["replace_patch"]["after"]
             .as_str()
