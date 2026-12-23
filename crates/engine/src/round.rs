@@ -17,6 +17,7 @@ struct Round {
     attempts: Attempts,
     early: Option<(Result<Reply>, Meter)>,
     reviewed: Option<Box<(Reply, Meter)>>,
+    hunted: Option<(String, serde_json::Value)>,
 }
 
 impl Controller<'_> {
@@ -83,10 +84,11 @@ impl Controller<'_> {
             attempts: Attempts::default(),
             early: None,
             reviewed: None,
+            hunted: None,
         };
         let step = round.start(self, selection)?;
         let outcome = round.run(self, workers, step)?;
-        round.finish(self, outcome).map(Some)
+        round.finish(self, workers, outcome).map(Some)
     }
 
     fn reserve(&mut self, state: &mut State) -> Result<bool> {
@@ -313,6 +315,7 @@ impl Round {
         proof: &Proof,
         meter: &mut Meter,
     ) -> Result<Reply> {
+        self.hunted = meter.thread.clone();
         let spare = repo.snapshot(&self.plan)?;
         let repair = Step::Repair(proof.clone());
         let mut spent = self.attempts.meter(&repair, &self.state, &self.plan);
@@ -456,17 +459,6 @@ impl Round {
                 *result = Ok(Reply::Baseline(false));
             }
         }
-        for claim in meter.leads.drain(..) {
-            let key = journal::fingerprint(&self.plan.target, &claim.probe);
-            self.state.push_sim_claim(state::SimClaim {
-                seed: u64::from_str_radix(&key[..16], 16)?,
-                steps: 1,
-                runtime: self.plan.recipe.runtime,
-                target: self.plan.target.clone(),
-                claim,
-                finder: self.attempts.finder.clone(),
-            });
-        }
         if matches!(result, Ok(Reply::Hunt(Some(_))))
             && let Some(known) = self.attempts.replace_known()
         {
@@ -524,7 +516,12 @@ impl Round {
         Ok(())
     }
 
-    fn finish(mut self, controller: &mut Controller<'_>, outcome: Outcome) -> Result<Record> {
+    fn finish(
+        mut self,
+        controller: &mut Controller<'_>,
+        workers: &mut impl Workers,
+        outcome: Outcome,
+    ) -> Result<Record> {
         let state = &mut self.state;
         let ticket = self.ticket;
         assert!(self.lock.is_some());
@@ -556,6 +553,51 @@ impl Round {
         (controller.emit)(Event::Finished {
             run: record.clone(),
         });
+        drop(self.lock);
+        if let Some(thread) = self.hunted.filter(|_| outcome != Outcome::Interrupted) {
+            let mut meter = Meter {
+                model: Some(thread.0.clone()),
+                thread: Some(thread),
+                ..Default::default()
+            };
+            workers.ask_on(&self.plan, &self.snapshot, &mut meter);
+            controller
+                .repo
+                .found_more(&record.ticket, &self.plan, meter)?;
+        }
         Ok(record)
+    }
+}
+
+impl Repo {
+    fn found_more(&self, ticket: &Ticket, plan: &Plan, mut meter: Meter) -> Result<()> {
+        assert_eq!(ticket.target, plan.target);
+        let _lock = self.transaction(true)?;
+        let mut state = self.state()?;
+        for claim in meter.leads.drain(..) {
+            let key = journal::fingerprint(&plan.target, &claim.probe);
+            state.push_sim_claim(state::SimClaim {
+                seed: u64::from_str_radix(&key[..16], 16)?,
+                steps: 1,
+                runtime: plan.recipe.runtime,
+                target: plan.target.clone(),
+                claim,
+                finder: meter.model.clone(),
+            });
+        }
+        self.save(&state)?;
+        let proof = self.inspect(ticket.id, true)?;
+        let candidate = &proof["evidence"]["candidate"];
+        self.update_trace(ticket, |trace| {
+            let mut stages = trace.stages.iter_mut();
+            let judged = stages.rfind(|stage| stage.action == Action::Judge);
+            let judged = judged.context("missing judge")?;
+            judged.meter.calls.append(&mut meter.calls);
+            assert!(trace.finished_ms.is_some());
+            if trace.seal.is_some() {
+                trace.seal = Some(acceptance::seal(&trace.run, candidate, trace)?);
+            }
+            Ok(())
+        })
     }
 }

@@ -103,7 +103,7 @@ pub fn leads(
     plan: &Plan,
     snapshot: &Snapshot,
     meter: &mut Meter,
-) -> Result<Reply> {
+) -> Result<()> {
     assert!(meter.leads.is_empty());
     let hunter = meter.thread.as_ref().map(|(id, _)| id.clone());
     let task = Exchange {
@@ -123,7 +123,7 @@ pub fn leads(
         meter.leads.push(claim);
     }
     assert!(meter.leads.len() <= LEADS_MAX);
-    Ok(Reply::Hunt(None))
+    Ok(())
 }
 
 fn repair<M: ModelProvider>(

@@ -173,34 +173,27 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         let moot = AtomicFlag::default();
         let sandbox = &mut self.sandbox;
         meter.moot = Some(moot.clone());
-        let mut more = Meter {
-            thread: meter.thread.take(),
-            ..Default::default()
-        };
         let own = |(hunter, _): &(String, Value)| hunter == catalog::author(plan.knobs.writers[0]);
-        spent.thread = more.thread.clone().filter(own);
-        let mut verdict = |model: &mut M| {
+        spent.thread = meter.thread.take().filter(own);
+        let verdict = |model: &mut M| {
             let ask = |m: &mut Meter| inference::ask(model, judge, plan, source, m, untried);
             let reply = timed(meter, ask);
             let approved = matches!(reply, Ok(Reply::Judge(true)));
             moot.fetch_or(!approved, Ordering::Relaxed);
             reply
         };
-        let (verdict, ahead) = self.model.run_parallel(
-            |model| {
-                let leads = |model: &mut M| inference::leads(model, plan, source, &mut more);
-                model.run_parallel(&mut verdict, leads).0
-            },
-            |model| {
-                model.cancel_on(moot.clone());
-                timed(spent, |m| {
-                    execute_with(model, sandbox, repair, plan, spare, m)
-                })
-            },
-        );
-        meter.calls.append(&mut more.calls);
-        meter.leads = more.leads;
+        let (verdict, ahead) = self.model.run_parallel(verdict, |model| {
+            model.cancel_on(moot.clone());
+            timed(spent, |m| {
+                execute_with(model, sandbox, repair, plan, spare, m)
+            })
+        });
         let stopped = moot.load(Ordering::Relaxed);
         (verdict, ahead.filter(|reply| reply.is_ok() || !stopped))
+    }
+    fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, meter: &mut Meter) {
+        assert!(meter.model.is_some());
+        assert!(meter.calls.is_empty());
+        let _ = inference::leads(&mut self.model, plan, snapshot, meter);
     }
 }

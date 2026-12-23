@@ -97,6 +97,7 @@ pub trait Workers {
     ) -> (Result<Reply>, Option<Result<Reply>>) {
         (self.execute(step, plan, snapshot, meter), None)
     }
+    fn ask_on(&mut self, _: &Plan, _: &Snapshot, _: &mut Meter) {}
 }
 
 pub struct Options<'a> {

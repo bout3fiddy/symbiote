@@ -27,6 +27,7 @@ fn lead(is_cut: bool) -> Result<()> {
             trial: is_cut.then_some(repairs::TRIAL),
             asked: 0,
             finder: Value::Null,
+            repo: &repo,
         },
         sandbox: Disposable::new(case)?,
     };
@@ -34,6 +35,12 @@ fn lead(is_cut: bool) -> Result<()> {
     let first = round(&repo, &mut team, &ready)?;
     assert_eq!(first, (Outcome::Ready, Some(Action::Hunt)));
     assert_eq!(team.model.asked, 2, "asked on");
+    let run = repo.inspect(2, false)?;
+    let judged = run["stages"].as_array().context("missing stages")?;
+    let judged = judged.iter().find(|stage| stage["action"] == "judge");
+    let calls = judged.context("missing judge")?["meter"]["calls"].to_string();
+    let finder = team.model.finder.to_string();
+    assert_eq!(calls.matches(&finder).count(), 2, "hid what it cost");
     let mut state = repo.state()?;
     let leads = &mut state.sim_claims;
     let count = leads.len();
@@ -52,7 +59,7 @@ fn lead(is_cut: bool) -> Result<()> {
 
 fn round(
     repo: &Repo,
-    team: &mut Team<LeadsModel, Disposable>,
+    team: &mut Team<LeadsModel<'_>, Disposable>,
     ready: &Preflight,
 ) -> Result<(Outcome, Option<Action>)> {
     let mut first = None;
@@ -74,14 +81,15 @@ fn round(
     Ok((run.outcome, first))
 }
 
-struct LeadsModel {
+struct LeadsModel<'a> {
+    repo: &'a Repo,
     is_cut: bool,
     trial: Option<Trial>,
     asked: usize,
     finder: Value,
 }
 
-impl Model for LeadsModel {
+impl Model for LeadsModel<'_> {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let request = encode(input)?;
         let messages = request["messages"].as_array().context("missing messages")?;
@@ -110,6 +118,8 @@ impl Model for LeadsModel {
                 &format!("Math.{after}"),
             ]])
         } else {
+            let is_handed_over = self.repo.state()?.delivery.is_some();
+            assert_eq!(is_handed_over, asked > 0, "held up a fix");
             self.asked = asked;
             self.finder = request["model"].clone();
             ensure!(asked < 2 || !self.is_cut, "Boundless HTTP 400");
