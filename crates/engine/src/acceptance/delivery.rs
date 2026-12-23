@@ -121,11 +121,7 @@ impl Repo {
             ensure!(job.matches_run(run), "pending identity mismatch");
             return Ok(job.clone());
         }
-        let is_open = state.open_fixes().any(|job| job.id == run.id);
-        ensure!(
-            state.delivery.is_none() && !is_open,
-            "another proposal is pending"
-        );
+        ensure!(state.delivery.is_none(), "another proposal is pending");
         let job = Delivery::prepare(self, run, self.binding()?)?;
         self.write_allowed(&job)?;
         self.save_job(state, &job)?;
