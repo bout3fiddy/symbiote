@@ -46,16 +46,10 @@ impl Script {
         self.check_model(model)?;
         let answer = match self.calls {
             0 => {
-                let needle = if model == "amazon/ergo" {
-                    "raw JSON object"
-                } else {
-                    "leading constraints"
-                };
-                assert!(
-                    payload["model_discipline"]
-                        .as_str()
-                        .is_some_and(|s| s.contains(needle)),
-                    "missing model discipline overlay for {model}"
+                let hunter = symbiote_providers::catalog::resolve(model);
+                assert_eq!(
+                    payload["model_discipline"],
+                    hunter.context("unknown hunter")?.discipline()
                 );
                 json!({
                     "finding":{
@@ -134,31 +128,24 @@ impl Script {
     fn check_model(&self, model: &str) -> Result<()> {
         if self.hunted {
             let hunter = self.first.as_str();
+            let panel = [
+                "glm-5.3",
+                "moonshotai/kimi-k3.1-pro",
+                "deepseek/deepseek-v4.1-flash-1214",
+            ];
+            let mut voters = panel.into_iter().filter(|voter| *voter != hunter);
             match self.calls {
                 0 => assert!(
-                    hunter == "amazon/ergo" || hunter == "glm-5.3",
+                    hunter == "amazon/ergo" || panel.contains(&hunter),
                     "unexpected hunter {hunter}"
                 ),
-                1 => assert!(
-                    model
-                        == if hunter == "amazon/ergo" {
-                            "glm-5.3"
-                        } else {
-                            "moonshotai/kimi-k3.1-pro"
-                        },
-                    "wrong judge {model} for hunter {hunter}"
-                ),
+                1 => assert_eq!(voters.next(), Some(model), "wrong judge for {hunter}"),
                 2 => assert_eq!(model, "amazon/ergo", "wrong fixer"),
-                3 | 4 => {
-                    let models = [
-                        "glm-5.3",
-                        "moonshotai/kimi-k3.1-pro",
-                        "deepseek/deepseek-v4.1-flash-1214",
-                    ];
-                    let skipped = usize::from(hunter == "glm-5.3");
-                    let expected = models[self.calls - 3 + skipped];
-                    assert_eq!(model, expected, "wrong reviewer for hunter {hunter}");
-                }
+                3 | 4 => assert_eq!(
+                    voters.nth(self.calls - 3),
+                    Some(model),
+                    "wrong reviewer for {hunter}"
+                ),
                 _ => bail!("duplicate call"),
             }
         } else {
