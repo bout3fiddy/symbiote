@@ -419,7 +419,7 @@ fn pid_alive(pid: u32) -> bool {
     assert!(pid > 0);
     assert_ne!(pid, std::process::id());
     process::run(
-        Command::new("/bin/kill").args(["-0", &pid.to_string()]),
+        Command::new("/bin/ps").args(["-o", "pid=", "-p", &pid.to_string()]),
         vec![],
         64,
         PROBE_TIMEOUT_SECS,

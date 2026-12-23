@@ -9,12 +9,12 @@ Most commands take a `TARGET`, the path of a local checkout (default `.`) or a G
 | `status` | Running rounds, waiting fixes and the 50 latest rounds |
 | `inbox`, `inspect`, `report` | What needs you, one round in detail, and the numbers |
 | `app` | The [dashboard](app.md) |
-| `budget` | Model money left today, and free sandboxes |
-| `login` | Checks the model key and signs in to the sandbox service |
+| `budget` | Model money left now and today, and free sandboxes |
+| `login` | Checks that the model key is set, not that it works, and signs in to the sandbox service |
 | `policy`, `learn`, `feedback`, `coverage` | [What to look at, and what to learn from](learning.md) |
 | [`land`, `acknowledge`](#land-and-acknowledge) | Fast-forward to a fix, and close a round that was cut off |
-| `prepare` | Clones a URL ahead of time and prints the plan, free of charge |
-| `advisories` | Checks locked dependencies against [OSV](https://osv.dev/) |
+| `prepare` | Clones a URL ahead of time and prints the plan, free of charge. Needs a moment when no round is running. |
+| [`advisories`](#advisories) | Checks locked dependencies for known security holes |
 | [`simulate`](#simulate) | Tests Symbiote itself, offline |
 | `replay` | Runs one paid hunt on a file at an old commit, to compare models |
 | `connect`, `review`, `verify`, `notify` | [Delivery to GitHub](#delivery-to-github) |
@@ -44,7 +44,7 @@ symbiote attach https://github.com/owner/project.git --rounds-per-day 4
 | `--interval SECONDS` | Waits this long after a batch without a ready fix. |
 | `--auto-land` | Fast-forwards your branch to each checked fix, one round at a time. |
 
-`--auto-land` moves the branch only while your checkout is clean and still at the commit the fix was made for. Otherwise the fix stays in the queue. Nobody reads the fix first, so use it only where you trust the project's tests and dependencies. Symbiote never lands changes to its own code.
+`--auto-land` moves the branch only while your checkout is clean, still at the commit the fix was made for, and every check passed. Otherwise the fix stays in the queue. Use it with a local path: with a URL it moves only Symbiote's own clone, and the next commit on the remote then stops `attach`. Nobody reads the fix first, so use it only where you trust the project's tests and dependencies. Symbiote never lands changes to its own code.
 
 Neither proposals nor `--auto-land` push anything.
 
@@ -75,7 +75,7 @@ Models wrote the proof and its test. Treat both as untrusted text, and read the 
 
 ## land and acknowledge
 
-`land ID` fast-forwards a clean checkout to a waiting fix whose whole test suite was clean. It never pushes.
+`land ID` fast-forwards a clean checkout to a waiting fix whose whole test suite was clean, while the branch is still at the commit the fix was made for. It never pushes, and it needs a moment when no round is running, so stop `attach` first.
 
 `acknowledge ID` closes a round that was cut off while it published or landed. `attach` closes all others itself. Look at `status` first to be sure that nothing is still running.
 
@@ -96,6 +96,14 @@ A running `attach` reads both files again before every batch. When it sleeps bec
 To use [Boat](https://boat.dev/) for sandboxes instead of E2B, install its `boat` program and set the provider to `boat`.
 
 A project's own records are in `.git/symbiote`. They hold code and failure details, so keep them private. Symbiote does not delete old records or `symbiote/…` branches.
+
+## advisories
+
+```sh
+symbiote advisories . --json
+```
+
+`advisories` sends the names and versions of up to 2,048 packages to [OSV](https://osv.dev/) and lists the security holes known there. It reads `Cargo.lock`, `package-lock.json`, `bun.lock`, `uv.lock` and `go.sum` and skips every other lockfile. With `--check-reachability` a paid model also judges whether your code can reach them.
 
 ## simulate
 

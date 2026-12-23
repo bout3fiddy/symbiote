@@ -8,7 +8,8 @@ It knows Bun, Node.js, Python, Rust, Go and Zig, and takes other stacks through 
 
 ## Know this first
 
-- **Your code leaves this computer.** The sandbox service gets every committed file. The model service gets the file being checked with its recent Git history, the names of your source files, and any source or test file a model asks to read. Files named like secrets, such as `.env` or `*.pem`, stay out, but a secret inside an ordinary file is sent. Attach only code you may share with both.
+- **Your code leaves this computer.** The sandbox service gets the committed files. The model service gets the file being checked with its recent Git history, its imports and nearest test, the start of `AGENTS.md` and `CLAUDE.md`, your policy, notes from earlier rounds, test output, the names of all files models may read, and any of those files a model asks for.
+- **Secrets stay here only if their file name says so**, such as `.env`, `*.pem` or `secrets.yml`. The [whole list](crates/engine/src/project/paths.rs) is fixed, and the dry run below names what it finds. A secret in any other file is sent. Attach only code you may share with both services.
 - **It spends money.** Models may use up to $5 a day until you [change that](#spending). The sandbox service bills its machines separately.
 - **Your project runs in throwaway sandboxes**, not on this computer. They can reach the internet.
 
@@ -16,7 +17,7 @@ It knows Bun, Node.js, Python, Rust, Go and Zig, and takes other stacks through 
 
 ## Install
 
-You need macOS or Linux, Git 2.38 or newer, Rust 1.90 or newer and a C compiler. The build takes about a minute on a machine with 4 GB of memory. 512 MB is not enough.
+You need macOS or Linux, Git 2.38 or newer, Rust 1.90 or newer, a C compiler, and npm for the sandbox service's sign-in. The build takes about a minute on a machine with 4 GB of memory. 512 MB is not enough.
 
 ```sh
 git clone https://github.com/bout3fiddy/symbiote.git
@@ -39,8 +40,9 @@ symbiote attach . --dry-run
 First file  src/parser.rs, one of 84
 Runtime     rust
 Setup       none
-Checks      cargo test --quiet --locked --workspace
+Checks      cargo test --quiet --locked --workspace --no-fail-fast
 Sandbox     gets 2.03 MB of files
+Stays here  config/prod.env, named like a secret
 Nothing was sent or changed. Add --json for every detail.
 ```
 
@@ -76,7 +78,7 @@ Set your own limit in `~/.symbiote/budget.json`, from 0.5 to 72 dollars a day. I
 {"usd_per_day": 20}
 ```
 
-Symbiote counts with the prices in its code and sends no more requests once the limit is reached. Requests already under way can go slightly over it. Within the day it spends about $3 an hour at most. `symbiote budget` shows what is left.
+Symbiote counts with the prices in its code and sends no more requests once the limit is reached. Requests already under way can go slightly over it. It starts with $3 and gets $3 more each hour, so a small daily limit can be used up within the first hours. `symbiote budget` shows what is left today.
 
 As a guide from our own use, a round that finds nothing costs about $0.12 and one that ends in a merged fix about $0.40. All rounds together come to about $0.90 for each merged fix.
 
@@ -94,7 +96,7 @@ As a guide from our own use, a round that finds nothing costs about $0.12 and on
 
 Up to ten rounds run side by side. Symbiote picks files by what changed lately, by how often a file had bugs before, and by what you tell it in a [policy](docs/learning.md). A reported outcome teaches it, so please use `symbiote done`.
 
-Everything it learns stays in `.git/symbiote`, including code and failure details. Nothing there is pushed.
+Everything it learns stays in `.git/symbiote`, including code and failure details. Nothing there is pushed, but later rounds send parts of it to the model service.
 
 ## More
 

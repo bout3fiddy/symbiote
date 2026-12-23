@@ -23,7 +23,7 @@ pub const PATH: &str = "Local directory path or remote Git URL";
 pub const ID: &str = "Specify a positive run number from status";
 pub const ONCE: &str = "Stop after one round";
 pub const DRY_RUN: &str = "Preview without calling providers, using a temporary clone for Git URLs";
-pub const INTERVAL: &str = "Optional idle seconds between batches, default 0";
+pub const INTERVAL: &str = "Seconds to wait after a batch without a ready fix, default 0";
 pub const ROUNDS_PER_DAY: &str =
     "Start at most this many rounds per UTC day, without a limit by default";
 pub const JSON: &str = "Emit machine-readable JSON with one object per event";

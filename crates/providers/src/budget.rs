@@ -255,6 +255,7 @@ pub fn status(capacity: &impl Capacity, model_name: &str) -> Result<Value> {
             "source":"local_rate_card",
             "estimated_left_usd":account.jar.left_usd,"cap_usd":account.jar.cap_usd,
             "refill_usd_per_hour":USD_HOUR,"daily_limit_usd":account.day_usd,
+            "left_today_usd":account.day_left_usd().max(0.0),
             "full_in_ms":account.jar.refill_ms(account.jar.cap_usd),"run_usd":RUN_USD,
             "resting":account.resting,"retry_in_ms":account.retry_ms.saturating_sub(now),
             "last_refusal":account.last_refusal,"today_utc":account.today,

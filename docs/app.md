@@ -1,6 +1,6 @@
 # The app
 
-`symbiote app [PATH] --port 7420` serves a live dashboard on this computer and prints its address. It shows every project attached by URL, up to 16. A project attached by path only shows up when you give that path. If the app is already open on that port, the command prints its address and ends. The app finds projects when it starts, so start it again after attaching a new one.
+`symbiote app [PATH] --port 7420` serves a live dashboard on this computer and prints its address. It shows every project attached by URL, up to 16. A project attached by path only shows up when you give that path, or when no project is attached by URL and you start the app in its folder. If the app is already open on that port, the command prints its address and ends. The app finds projects when it starts, so start it again after attaching a new one.
 
 It cannot start, stop, or land anything, and it runs beside `attach` without touching it. While a page is open, it asks the sandbox service every 45 seconds how much room is left. That also clears away sandboxes that a crashed Symbiote left behind on this computer.
 
