@@ -97,11 +97,18 @@ fn independent_capacity() -> Result<()> {
     assert_eq!(pace.wait_ms, 0);
     assert_eq!(pace.width(), 2);
     assert!(pace.spare(now_ms()?));
-    assert!(Pace::acquire_in(dir.path(), None).is_err());
+    let other = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
+    assert_eq!(other.width(), 2, "one project blocks another");
     let mut baseline = pace.account_snapshot();
     assert_eq!(pace.live_width(&mut baseline, true)?, 2);
-    pace.finish()?;
-    drop(pace);
+    let mut spent = Account::new(now_ms()?);
+    spent.debit(Some(2.4), spent.jar.at_ms);
+    fs::write(dir.path().join("pace.json"), serde_json::to_vec(&spent)?)?;
+    for project in [&pace, &other] {
+        let width = project.live_width(&mut baseline, true)?;
+        assert_eq!(width, 1, "ignores what another project spent");
+        project.finish()?;
+    }
     let inference = Pace::acquire_in(dir.path(), None)?;
     assert_eq!(inference.wait_ms, 0);
     assert_eq!(inference.width(), 0);

@@ -1,7 +1,7 @@
 mod ledger;
 
 use crate::sandbox::{Availability, Capacity};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -27,7 +27,6 @@ struct SandboxBudget {
 }
 
 pub struct Pace {
-    _lock: File,
     home: PathBuf,
     account: Account,
     sandbox: Option<SandboxBudget>,
@@ -45,13 +44,6 @@ impl Pace {
 
     pub fn acquire_in(home: &Path, capacity: Option<Box<dyn Capacity>>) -> Result<Self> {
         fs::create_dir_all(home)?;
-        let lock = File::options()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .open(home.join("pace.lock"))?;
-        lock.try_lock()
-            .context("another round owns the provider budget")?;
         let sandbox = if let Some(source) = capacity {
             let report = Availability::observe(source.as_ref())?;
             Some(SandboxBudget { source, report })
@@ -87,7 +79,6 @@ impl Pace {
             assert!(account.width() > 0);
         }
         Ok(Self {
-            _lock: lock,
             home: home.to_owned(),
             account,
             sandbox,
