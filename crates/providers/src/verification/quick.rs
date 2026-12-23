@@ -82,10 +82,10 @@ pub(super) fn mutants(
 }
 
 pub(super) fn neighbors(plan: &Plan, snapshot: &Snapshot, paths: &[String]) -> Vec<String> {
-    let mut neighbor_paths: Vec<String> = Vec::new();
-    if let Some(np) = snapshot.neighbor_path.as_deref() {
-        neighbor_paths.push(np.to_owned());
-    }
+    let mut neighbor_paths = plan.missed_tests.clone();
+    assert!(neighbor_paths.len() < NEIGHBORS_MAX);
+    let nearest = snapshot.neighbor_path.iter().cloned();
+    neighbor_paths.extend(nearest.filter(|path| !plan.missed_tests.contains(path)));
     for p in paths {
         if neighbor_paths.len() >= NEIGHBORS_MAX {
             break;

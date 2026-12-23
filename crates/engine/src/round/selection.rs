@@ -2,6 +2,8 @@ use super::*;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+const PATCH_BYTES_MAX: usize = 32 * 1024;
+
 #[derive(Default)]
 pub(super) struct Selection {
     pub(super) claim: Option<Claim>,
@@ -13,6 +15,7 @@ pub(super) struct Known {
     pub(super) fingerprint: String,
     pub(super) failures: Vec<String>,
     pub(super) approval: Option<Meter>,
+    pub(super) patch: Option<String>,
 }
 
 impl Known {
@@ -20,11 +23,24 @@ impl Known {
         assert!(saved.attempts < state::PROVEN_ATTEMPTS_MAX);
         assert_eq!(saved.fingerprint.len(), 64);
         let mut failures = Vec::new();
+        let mut patch = None;
         for trace in repo.traces(learning::TRAINING_RUNS)?.iter().rev() {
-            if trace.fingerprint.as_ref() == Some(&saved.fingerprint) {
-                failures.extend(trace.objections().cloned());
+            if trace.fingerprint.as_ref() != Some(&saved.fingerprint) {
+                continue;
+            }
+            failures.extend(trace.objections().cloned());
+            if let (Some(_), Some(made)) = (&trace.delivery, &trace.run.proposal) {
+                let from = &trace.run.base.head;
+                let args = ["diff", "--no-ext-diff", "--no-color", from, &made.commit];
+                let diff = repo.bytes(&args, vec![], PATCH_BYTES_MAX).ok();
+                patch = diff.and_then(|bytes| String::from_utf8(bytes).ok());
             }
         }
+        assert!(
+            patch
+                .as_ref()
+                .is_none_or(|diff| diff.len() <= PATCH_BYTES_MAX)
+        );
         failures.extend(saved.last_failure.clone());
         let mut approval = repo.trace(saved.id)?.and_then(|t| t.approval());
         if let Some(meter) = &mut approval {
@@ -34,6 +50,7 @@ impl Known {
             fingerprint: saved.fingerprint.clone(),
             failures,
             approval,
+            patch,
         })
     }
 }

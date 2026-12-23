@@ -9,6 +9,8 @@ use crate::{
 use std::collections::BTreeMap;
 use symbiote_core::Lens;
 
+const MISSED_TESTS_MAX: usize = 3;
+
 type Forced<'a> = (&'a str, Option<Lens>, Option<&'a str>);
 type Hunters<'a> = (&'a [&'a str], &'a [&'a str]);
 
@@ -193,6 +195,8 @@ impl Planning<'_> {
             .iter()
             .map(|f| (f.path.clone(), f.mode.clone()))
             .collect();
+        let context = context_paths(files, guidance, config, runtime);
+        let missed_tests = self.missed_tests(&context);
         let hardening = self.hardening(&editable);
         assert!(editable.contains_key(primary));
         assert!(companions.len() < guidance.max_files);
@@ -209,7 +213,8 @@ impl Planning<'_> {
             hardening,
             mutation_verify: guidance.mutation_verify.clone(),
             max_files: guidance.max_files,
-            context: context_paths(files, guidance, config, runtime),
+            missed_tests,
+            context,
             blocked: self.history.blocked,
             proposals_only: guidance.proposals_only,
             guards,
@@ -226,6 +231,18 @@ impl Planning<'_> {
             mode: target.mode.clone(),
             files: Vec::new(),
         })
+    }
+
+    fn missed_tests(&self, context: &[String]) -> Vec<String> {
+        let named = |path: &&String| {
+            let refusals = &self.history.refusals;
+            self.request.runtime.is_test(path) && refusals.iter().any(|r| r.contains(*path))
+        };
+        let missed = context.iter().filter(named).take(MISSED_TESTS_MAX);
+        let missed: Vec<String> = missed.cloned().collect();
+        assert!(missed.len() <= MISSED_TESTS_MAX);
+        assert!(missed.is_empty() || !self.history.refusals.is_empty());
+        missed
     }
 
     fn hardening(&self, editable: &BTreeMap<String, String>) -> BTreeMap<String, String> {

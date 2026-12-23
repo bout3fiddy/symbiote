@@ -1,6 +1,7 @@
 use super::{CLIENT_ID, RECONNECT, failure, now};
 use anyhow::{Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use symbiote_core::device::{Failure, Grant, Waiting};
 
@@ -44,12 +45,21 @@ struct User {
 #[derive(Deserialize)]
 struct Installations {
     total_count: u64,
+    installations: Vec<Installation>,
+}
+
+#[derive(Deserialize)]
+struct Installation {
+    html_url: String,
+    permissions: BTreeMap<String, String>,
 }
 
 #[derive(Serialize)]
 pub struct Identity {
     pub login: String,
     pub installations: u64,
+    pub settings: Option<String>,
+    pub permissions: BTreeMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -191,6 +201,8 @@ impl Api {
         let user: User = read(get("https://api.github.com/user"))?;
         let apps: Installations =
             read(get("https://api.github.com/user/installations?per_page=1"))?;
+        assert!(apps.installations.len() <= 1);
+        let app = apps.installations.into_iter().next();
         ensure!(
             !user.login.is_empty()
                 && user
@@ -206,6 +218,8 @@ impl Api {
         Ok(Identity {
             login: user.login,
             installations: apps.total_count,
+            settings: app.as_ref().map(|app| app.html_url.clone()),
+            permissions: app.map(|app| app.permissions).unwrap_or_default(),
         })
     }
 }

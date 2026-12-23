@@ -218,7 +218,7 @@ fn restore_snapshot(
     Ok(())
 }
 
-const NEIGHBORS_MAX: usize = 6;
+const NEIGHBORS_MAX: usize = 8;
 const MUTANTS_MAX: usize = 3;
 const _: () = {
     assert!(REPLAYS <= TIMING_SLOTS_MAX);

@@ -297,6 +297,7 @@ pub(crate) struct History {
     pub runs: Vec<symbiote_core::BanditRun>,
     pub signals: BTreeMap<String, Signals>,
     pub groups: Vec<Vec<String>>,
+    pub refusals: Vec<String>,
 }
 
 pub fn bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {

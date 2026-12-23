@@ -132,18 +132,45 @@ fn parallel_tools() -> Result<()> {
     Ok(())
 }
 fn failed_job() {
-    let log = "2026-01-02T03:04:05Z Received 36 of 36 (100.0%)\n\
-        2026-01-02T03:04:06Z   \u{1b}[31m✘\u{1b}[39m  2 tests/a.ts:7 › keeps focus (3.0s)\n\
-        2026-01-02T03:04:07Z     Expected: \u{1b}[32mtrue\u{1b}[39m\n\
-        2026-01-02T03:04:08Z     Expected: true\n\
-        2026-01-02T03:04:09Z ##[error]Process completed with exit code 1.\n";
-    let told = symbiote_providers::github::symptoms(log);
+    let told = |log: &str| symbiote_providers::github::symptoms(log).join("|");
+    let stamped = |lines: &[&str]| {
+        let line = |text| format!("2026-01-02T03:04:05.6Z {text}\n");
+        lines.iter().map(line).collect::<String>()
+    };
+    let unit = stamped(&[
+        "error: disk full",
+        "(pass) keeps a full disk [1.00ms]",
+        "\u{1b}[31m+ \"wide.ts:7 (118)\"\u{1b}[39m",
+        "at /ci/work/short.test.ts:4:1",
+        "(fail) short lines [2.00ms]",
+        "(pass) last",
+        "1 tests failed:",
+        "(fail) short lines [2.00ms]",
+    ]);
     assert_eq!(
-        told,
-        ["✘  2 tests/a.ts:7 › keeps focus (3.0s)", "Expected: true"]
+        told(&unit),
+        "(fail) short lines [2.00ms]|+ \"wide.ts:7 (118)\"|at /ci/work/short.test.ts:4:1"
     );
-    let flood: String = (0..99).map(|n| format!("error: {n}\n")).collect();
-    assert_eq!(symbiote_providers::github::symptoms(&flood).len(), 8);
+    let browser = stamped(&[
+        "  ✘  2 a.ts:7 › keeps focus",
+        "  ✓  3 b.ts:9 › opens",
+        "  1) a.ts:7 › keeps focus",
+        "    Expected: true",
+        "    attachment #1: trace",
+    ]);
+    assert_eq!(told(&browser), "1) a.ts:7 › keeps focus|Expected: true");
+    let other = stamped(&[
+        "ok",
+        "src/a.ts(3,4): error TS2322: no",
+        "##[error]exit code 2",
+    ]);
+    assert_eq!(
+        told(&other),
+        "src/a.ts(3,4): error TS2322: no|##[error]exit code 2"
+    );
+    let flood: String = (0..99).map(|n| format!("(fail) {n}\n")).collect();
+    assert_eq!(symbiote_providers::github::symptoms(&flood).len(), 24);
+    assert_eq!(told(""), "");
 }
 
 fn parser_sweep() -> Result<()> {

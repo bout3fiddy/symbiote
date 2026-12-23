@@ -7,6 +7,7 @@ mod queued;
 mod unlocked;
 
 const SETTLE_STEPS_MAX: usize = 5;
+const REFUSAL: &str = "unit:\n(fail) short lines\nat /ci/work/other.test.ts:4:1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Change {
@@ -506,7 +507,7 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     ) -> Result<Option<String>> {
         let open = Some((name.to_owned(), head.to_owned()));
         assert_eq!(self.branch, open, "asked about another fix");
-        Ok(Some("browser: focus lost".into()))
+        Ok(Some(REFUSAL.into()))
     }
     fn delete_branch(&mut self, _: &symbiote_engine::acceptance::Policy, name: &str) -> Result<()> {
         self.branch.take_if(|(open, _)| open == name);

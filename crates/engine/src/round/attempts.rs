@@ -20,6 +20,7 @@ pub(super) struct Attempts {
     last_sibling_seed: Option<SiblingSeed>,
     pub(super) consumed_seed: Option<u64>,
     pub(super) approval: Option<Meter>,
+    approved_patch: Option<String>,
     resumed_proven: Option<String>,
 }
 
@@ -40,6 +41,7 @@ impl Attempts {
         self.retries.known = true;
         self.resumed_proven = Some(known.fingerprint);
         self.approval = known.approval;
+        self.approved_patch = known.patch.filter(|diff| !diff.is_empty());
         for failure in &known.failures {
             self.remember(failure);
         }
@@ -222,7 +224,9 @@ impl Attempts {
         if !self.failures.is_empty() {
             assert!(self.resumed_proven.is_some());
             assert!(self.correction.is_none());
-            self.correction = Some(json!({"earlier_failures":self.failures}));
+            let approved = self.approved_patch.take();
+            let prior = approved.map(|diff| json!({"approved_patch":diff}));
+            self.correction = Some(json!({"earlier_failures":self.failures,"prior":prior}));
         }
     }
 

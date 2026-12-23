@@ -63,6 +63,7 @@ pub struct Plan {
     pub guards: Vec<(u64, symbiote_core::Claim)>,
     pub companions: Vec<Source>,
     pub context: Vec<String>,
+    pub missed_tests: Vec<String>,
     pub editable: std::collections::BTreeMap<String, String>,
     pub hardening: std::collections::BTreeMap<String, String>,
     pub mutation_verify: Option<Vec<String>>,

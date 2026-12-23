@@ -41,6 +41,7 @@ impl Repo {
         assert!(history.runs.len() <= trace_count);
         assert!(history.landed.len() + history.open.len() + history.refuted.len() <= trace_count);
         assert!(history.covered.len() <= trace_count);
+        assert!(history.refusals.len() <= trace_count);
         assert!(history.blocked.len() <= trace_count);
         assert_eq!(history.groups.len(), seed_count + history.landed.len());
         assert!(history.our_commits.len() <= 2 * history.landed.len());
@@ -130,6 +131,10 @@ impl History {
         {
             let most_recent = self.blocked.entry(key.clone()).or_insert(trace.run.id);
             assert!(*most_recent >= trace.run.id);
+        }
+        let refused = |d: &crate::acceptance::Receipt| d.outcome == Outcome::Rejected;
+        if trace.delivery.as_ref().is_some_and(refused) {
+            self.refusals.extend(trace.objections().last().cloned());
         }
         let signal = self.signals.entry(trace.run.target.clone()).or_default();
         let post_merge_failed = trace

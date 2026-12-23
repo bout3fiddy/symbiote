@@ -1,7 +1,14 @@
 use super::*;
 
+const LONG_FIX: &str = "Math                                                                  .min";
+const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
+    import { readFileSync } from 'node:fs'\n\
+    const lines = readFileSync('range.ts', 'utf8').split('\\n')\n\
+    test('short lines', () => expect(lines.filter((l) => l.length > 100)).toEqual([]))\n";
+
 pub(super) fn replay(case: Sample) -> Result<()> {
     beside_main(case)?;
+    mended(case)?;
     for merged in [false, true] {
         for failures in [1, 2] {
             flaky(case, merged, failures)?;
@@ -43,7 +50,7 @@ fn flaky(case: Sample, merged: bool, failures: u32) -> Result<()> {
         resumes(&repo, id, &mut host)?;
     }
     if !landed {
-        let told = Some("browser: focus lost");
+        let told = Some(REFUSAL);
         assert_eq!(repo.state()?.proven[0].last_failure.as_deref(), told);
         let trace = repo.inspect(id, false)?;
         let last = trace["stages"].as_array().and_then(|stages| stages.last());
@@ -53,6 +60,95 @@ fn flaky(case: Sample, merged: bool, failures: u32) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn mended(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    for (name, text) in [
+        (
+            "package.json",
+            r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+        ),
+        (
+            "range.test.ts",
+            "import { test } from 'bun:test'\ntest('loads', () => import('./range'))\n",
+        ),
+        ("other.test.ts", WIDE_RULE),
+    ] {
+        fs::write(repo.root.join(name), text)?;
+        repo.git(&["add", name])?;
+    }
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "short lines"])?;
+    let long = Sample {
+        after: LONG_FIX,
+        ..case
+    };
+    let id = proposal(&repo, long, Change::Overlap)?.ticket.id;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        failures: 2,
+        ..Default::default()
+    };
+    let mut last = Value::Null;
+    for _ in 0..SETTLE_STEPS_MAX {
+        last = repo.accept_with(id, || Ok(&mut host), None)?;
+        if last.get("outcome").is_some() {
+            break;
+        }
+    }
+    assert_eq!(last["outcome"], "rejected");
+    let mut team = Team {
+        model: Mender { case, turn: 0 },
+        sandbox: Disposable::new(case)?,
+    };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options {
+            github: Some(crate::delivery::preflight(&repo)?),
+            ..options()
+        },
+        emit: &mut |_| {},
+    };
+    let run = ctl.round(&mut team)?.context("missing mended run")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    assert_eq!(
+        team.model.turn, 4,
+        "mended without the test that refused it"
+    );
+    Ok(())
+}
+
+struct Mender {
+    case: Sample,
+    turn: usize,
+}
+
+impl Model for Mender {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            self.turn += 1;
+            let edit = |after: &str| json!({"before":self.case.before,"after":after});
+            Ok(response(match self.turn {
+                1 => {
+                    let told = &payload["correction"];
+                    let patch = told["prior"]["approved_patch"].as_str();
+                    assert!(patch.is_some_and(|diff| diff.contains(LONG_FIX)), "{told}");
+                    assert_eq!(told["earlier_failures"], json!([REFUSAL]));
+                    edit(LONG_FIX)
+                }
+                2 => {
+                    let asked = q["messages"].as_array().and_then(|all| all.last());
+                    let asked = asked.context("missing evidence")?.to_string();
+                    assert!(asked.contains("short lines"), "untold: {asked}");
+                    edit(self.case.after)
+                }
+                3 | 4 => json!({"approve":true,"reason":"supported"}),
+                turn => bail!("unexpected call {turn}"),
+            }))
+        })
+    }
 }
 
 fn resumes(repo: &Repo, id: u64, host: &mut MemHost) -> Result<()> {

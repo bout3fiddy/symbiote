@@ -10,16 +10,17 @@ use symbiote_engine::acceptance::{Bundle, Policy, Remote};
 
 const SUITES_MAX: usize = 8;
 const FAILED_JOBS_MAX: usize = 3;
-const SYMPTOMS_MAX: usize = 8;
-const SYMPTOMS: [&str; 8] = [
-    "✘",
+const SYMPTOMS_MAX: usize = 24;
+const SYMPTOM_CHARS_MAX: usize = 200;
+const FAILURE_HEADS: [&str; 4] = ["not ok", "--- FAIL", "FAILED ", "thread '"];
+const BLOCK_ENDS: [&str; 7] = [
+    "(pass)",
     "(fail)",
-    "not ok",
-    "Error:",
-    "error:",
-    "Expected:",
-    "Received:",
-    "panicked",
+    "(skip)",
+    "✓",
+    "##[",
+    "attachment",
+    "Usage:",
 ];
 const PAGE_MAX: usize = 100;
 const ATTEMPTS_MAX: u64 = 2;
@@ -104,28 +105,52 @@ fn failed(list: &Value) -> impl Iterator<Item = &Value> {
     list.as_array().into_iter().flatten().filter(failed)
 }
 
+fn plain(line: &str) -> String {
+    let mut parts = line.split('\u{1b}');
+    let mut text = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        text += part.split_once('m').map_or("", |(_, rest)| rest);
+    }
+    let stamped = text.split_once("Z ").filter(|(at, _)| !at.contains(' '));
+    let text = stamped.map_or(text.as_str(), |(_, rest)| rest);
+    let text: String = text.trim().chars().take(SYMPTOM_CHARS_MAX).collect();
+    assert!(!text.contains('\u{1b}'));
+    text
+}
+
 pub fn symptoms(log: &str) -> Vec<String> {
     assert!(log.len() as u64 <= super::wire::RESPONSE_BYTES_MAX);
-    let mut found = Vec::new();
-    for line in log.lines() {
-        let mut parts = line.split('\u{1b}');
-        let mut text = parts.next().unwrap_or_default().to_owned();
-        for part in parts {
-            text += part.split_once('m').map_or("", |(_, rest)| rest);
-        }
-        let text = text
-            .split_once("Z ")
-            .map_or(text.as_str(), |(_, rest)| rest);
-        let text = text.trim().to_owned();
-        if SYMPTOMS.iter().any(|mark| text.contains(mark)) && !found.contains(&text) {
-            found.push(text);
-        }
-        if found.len() == SYMPTOMS_MAX {
-            break;
+    let lines: Vec<String> = log.lines().map(plain).filter(|l| !l.is_empty()).collect();
+    let ends = |line: &String| BLOCK_ENDS.iter().any(|end| line.starts_with(end));
+    let heads = |line: &str| {
+        let number = line.split_once(") ").map_or("", |(number, _)| number);
+        FAILURE_HEADS.iter().any(|head| line.starts_with(head))
+            || !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+    };
+    let mut told: Vec<&String> = Vec::new();
+    for (at, line) in lines.iter().enumerate() {
+        let block = if line.starts_with("(fail)") {
+            let start = lines[..at].iter().rposition(ends).map_or(0, |end| end + 1);
+            &lines[start.max(at.saturating_sub(SYMPTOMS_MAX))..at]
+        } else if heads(line) {
+            let rest = &lines[at + 1..];
+            &rest[..rest.iter().position(ends).unwrap_or(rest.len())]
+        } else {
+            continue;
+        };
+        if !told.contains(&line) {
+            told.push(line);
+            told.extend(block);
         }
     }
-    assert!(found.len() <= SYMPTOMS_MAX);
-    found
+    if told.is_empty() {
+        let errors = lines.iter().filter(|l| l.to_lowercase().contains("error"));
+        told = errors.rev().take(SYMPTOMS_MAX / 2).collect();
+        told.reverse();
+    }
+    told.truncate(SYMPTOMS_MAX);
+    assert!(told.len() <= lines.len());
+    told.into_iter().cloned().collect()
 }
 
 fn page<'a>(v: &'a Value, name: &str) -> Result<&'a [Value]> {
@@ -500,13 +525,13 @@ impl Remote for Github {
             for job in failed(&self.get(p, &jobs)?["jobs"]).take(FAILED_JOBS_MAX) {
                 let log = self.log(p, job["id"].as_u64().context("missing job id")?)?;
                 found.push(format!(
-                    "{}: {}",
+                    "{}:\n{}",
                     field(job, "name")?,
-                    symptoms(&log).join("; ")
+                    symptoms(&log).join("\n")
                 ));
             }
         }
-        Ok((!found.is_empty()).then(|| found.join("\n")))
+        Ok((!found.is_empty()).then(|| found.join("\n\n")))
     }
 
     fn delete_branch(&mut self, p: &Policy, branch: &str) -> Result<()> {
