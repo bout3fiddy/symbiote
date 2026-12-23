@@ -144,7 +144,7 @@ impl Attempts {
         }
     }
 
-    fn failure(&mut self, step: &Step, meter: &Meter) {
+    fn failure(&mut self, step: &Step, meter: &mut Meter) {
         if matches!(step, Step::Verify(_))
             && let Some(h) = self.last_edit_hash.take()
         {
@@ -160,9 +160,9 @@ impl Attempts {
             Value::String(text) => text,
             other => other.to_string(),
         });
-        let reviewed = meter.summary.clone().or_else(|| meter.reason.clone());
-        if let Some(failure) = detail.or(reviewed) {
+        if let Some(failure) = detail.or(meter.summary.take()).or(meter.reason.clone()) {
             self.remember(&failure);
+            meter.summary = self.failures.last().cloned();
         }
     }
 

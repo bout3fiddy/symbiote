@@ -260,7 +260,17 @@ impl Repo {
                 let _ = remote.delete_branch(&policy, &job.branch);
                 return self.end_job(state, &job, run, Outcome::Landed, gate);
             }
-            Next::Reject => return self.end_job(state, &job, run, Outcome::Rejected, gate),
+            Next::Reject => {
+                let head = job.phase.sha().context("missing checked revision")?;
+                let ask = || Ok(remote.failure(&policy, &job.branch, head));
+                let reason = self.unlocked(lock, state, &job, ask)?;
+                let closed = self.end_job(state, &job, run.clone(), Outcome::Rejected, gate)?;
+                if let Ok(Some(reason)) = reason {
+                    self.explain(state, &run, &reason)?;
+                }
+                assert_eq!(closed["outcome"], "rejected");
+                return Ok(closed);
+            }
             Next::Rebase | Next::Stale => {
                 return self.end_job(state, &job, run, Outcome::Stale, gate);
             }

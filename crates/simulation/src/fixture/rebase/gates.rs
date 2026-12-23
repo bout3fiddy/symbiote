@@ -42,6 +42,16 @@ fn flaky(case: Sample, merged: bool, failures: u32) -> Result<()> {
     if merged && failures > 1 {
         resumes(&repo, id, &mut host)?;
     }
+    if !landed {
+        let told = Some("browser: focus lost");
+        assert_eq!(repo.state()?.proven[0].last_failure.as_deref(), told);
+        let trace = repo.inspect(id, false)?;
+        let last = trace["stages"].as_array().and_then(|stages| stages.last());
+        assert_eq!(
+            last.map(|stage| &stage["meter"]["summary"]),
+            Some(&json!(told))
+        );
+    }
     Ok(())
 }
 

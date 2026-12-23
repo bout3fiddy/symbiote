@@ -498,6 +498,16 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         self.failures = self.failures.saturating_sub(1);
         Ok(self.reruns == 1)
     }
+    fn failure(
+        &mut self,
+        _: &symbiote_engine::acceptance::Policy,
+        name: &str,
+        head: &str,
+    ) -> Result<Option<String>> {
+        let open = Some((name.to_owned(), head.to_owned()));
+        assert_eq!(self.branch, open, "asked about another fix");
+        Ok(Some("browser: focus lost".into()))
+    }
     fn delete_branch(&mut self, _: &symbiote_engine::acceptance::Policy, name: &str) -> Result<()> {
         self.branch.take_if(|(open, _)| open == name);
         self.deletes += 1;

@@ -22,7 +22,7 @@ impl Known {
         let mut failures = Vec::new();
         for trace in repo.traces(learning::TRAINING_RUNS)?.iter().rev() {
             if trace.fingerprint.as_ref() == Some(&saved.fingerprint) {
-                failures.extend(trace.rejections().cloned());
+                failures.extend(trace.objections().cloned());
             }
         }
         failures.extend(saved.last_failure.clone());

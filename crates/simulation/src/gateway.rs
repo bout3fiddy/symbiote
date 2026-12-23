@@ -131,7 +131,23 @@ fn parallel_tools() -> Result<()> {
 
     Ok(())
 }
+fn failed_job() {
+    let log = "2026-01-02T03:04:05Z Received 36 of 36 (100.0%)\n\
+        2026-01-02T03:04:06Z   \u{1b}[31m✘\u{1b}[39m  2 tests/a.ts:7 › keeps focus (3.0s)\n\
+        2026-01-02T03:04:07Z     Expected: \u{1b}[32mtrue\u{1b}[39m\n\
+        2026-01-02T03:04:08Z     Expected: true\n\
+        2026-01-02T03:04:09Z ##[error]Process completed with exit code 1.\n";
+    let told = symbiote_providers::github::symptoms(log);
+    assert_eq!(
+        told,
+        ["✘  2 tests/a.ts:7 › keeps focus (3.0s)", "Expected: true"]
+    );
+    let flood: String = (0..99).map(|n| format!("error: {n}\n")).collect();
+    assert_eq!(symbiote_providers::github::symptoms(&flood).len(), 8);
+}
+
 fn parser_sweep() -> Result<()> {
+    failed_job();
     let prose = "Note {ignored} text\n{\"finding\":{\"title\":\"ok\",\"probe\":\"const x = '}'\"}}";
     let parsed = symbiote_providers::extract_json(prose).context("prose json failed")?;
     assert!(parsed["finding"]["title"] == "ok");

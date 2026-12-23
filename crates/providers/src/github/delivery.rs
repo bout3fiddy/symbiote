@@ -9,6 +9,18 @@ use symbiote_core::accept::{Gate, Merge};
 use symbiote_engine::acceptance::{Bundle, Policy, Remote};
 
 const SUITES_MAX: usize = 8;
+const FAILED_JOBS_MAX: usize = 3;
+const SYMPTOMS_MAX: usize = 8;
+const SYMPTOMS: [&str; 8] = [
+    "✘",
+    "(fail)",
+    "not ok",
+    "Error:",
+    "error:",
+    "Expected:",
+    "Received:",
+    "panicked",
+];
 const PAGE_MAX: usize = 100;
 const ATTEMPTS_MAX: u64 = 2;
 const ETAG_BYTES_MAX: usize = 256;
@@ -85,6 +97,35 @@ fn matches_commit(commit: &Value, tree: &str, base: &str) -> Result<()> {
         "incorrect staged tree or parent"
     );
     Ok(())
+}
+
+fn failed(list: &Value) -> impl Iterator<Item = &Value> {
+    let failed = |item: &&Value| item["conclusion"] == "failure";
+    list.as_array().into_iter().flatten().filter(failed)
+}
+
+pub fn symptoms(log: &str) -> Vec<String> {
+    assert!(log.len() as u64 <= super::wire::RESPONSE_BYTES_MAX);
+    let mut found = Vec::new();
+    for line in log.lines() {
+        let mut parts = line.split('\u{1b}');
+        let mut text = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            text += part.split_once('m').map_or("", |(_, rest)| rest);
+        }
+        let text = text
+            .split_once("Z ")
+            .map_or(text.as_str(), |(_, rest)| rest);
+        let text = text.trim().to_owned();
+        if SYMPTOMS.iter().any(|mark| text.contains(mark)) && !found.contains(&text) {
+            found.push(text);
+        }
+        if found.len() == SYMPTOMS_MAX {
+            break;
+        }
+    }
+    assert!(found.len() <= SYMPTOMS_MAX);
+    found
 }
 
 fn page<'a>(v: &'a Value, name: &str) -> Result<&'a [Value]> {
@@ -167,6 +208,25 @@ impl Github {
                 .header("Authorization", format!("Bearer {}", self.token))
                 .call(),
         )
+    }
+
+    fn log(&self, policy: &Policy, job: u64) -> Result<String> {
+        assert!(job > 0);
+        let link = self
+            .api
+            .0
+            .get(endpoint(policy, &format!("actions/jobs/{job}/logs"))?)
+            .header("Authorization", format!("Bearer {}", self.token))
+            .call()?;
+        let link = link.headers().get("location").context("missing job log")?;
+        let link = link.to_str()?;
+        ensure!(link.starts_with("https://"), "invalid job log address");
+        let mut log = self.api.0.get(link).call()?;
+        assert!(log.status().is_success());
+        let body = log.body_mut().with_config();
+        Ok(body
+            .limit(super::wire::RESPONSE_BYTES_MAX)
+            .read_to_string()?)
     }
 
     fn post(&self, policy: &Policy, path: &str, body: Value) -> Result<Value> {
@@ -427,6 +487,26 @@ impl Remote for Github {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    fn failure(&mut self, p: &Policy, branch: &str, head: &str) -> Result<Option<String>> {
+        revision(head)?;
+        candidate_ref(p, branch)?;
+        let query = format!("actions/runs?head_sha={head}&branch={branch}&per_page={SUITES_MAX}");
+        let mut found = Vec::new();
+        for run in failed(&self.get(p, &query)?["workflow_runs"]) {
+            let id = run["id"].as_u64().context("missing run id")?;
+            let jobs = format!("actions/runs/{id}/jobs?filter=latest&per_page={PAGE_MAX}");
+            for job in failed(&self.get(p, &jobs)?["jobs"]).take(FAILED_JOBS_MAX) {
+                let log = self.log(p, job["id"].as_u64().context("missing job id")?)?;
+                found.push(format!(
+                    "{}: {}",
+                    field(job, "name")?,
+                    symptoms(&log).join("; ")
+                ));
+            }
+        }
+        Ok((!found.is_empty()).then(|| found.join("\n")))
     }
 
     fn delete_branch(&mut self, p: &Policy, branch: &str) -> Result<()> {

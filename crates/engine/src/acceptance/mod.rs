@@ -202,6 +202,9 @@ pub trait Remote {
     fn rerun(&mut self, _policy: &Policy, _branch: &str, _head: &str) -> Result<bool> {
         Ok(false)
     }
+    fn failure(&mut self, _: &Policy, _branch: &str, _head: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
     fn delete_branch(&mut self, _policy: &Policy, _branch: &str) -> Result<()> {
         Ok(())
     }

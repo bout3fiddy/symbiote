@@ -85,17 +85,24 @@ impl Repo {
         reason: &str,
     ) -> Result<Value> {
         assert_eq!(job.phase, Phase::Preparing);
-        let closed = self.end_job(state, job, run, Outcome::Stale, gate)?;
-        self.explain(state, job.id, reason)?;
+        let closed = self.end_job(state, job, run.clone(), Outcome::Stale, gate)?;
+        self.explain(state, &run, reason)?;
         Ok(closed)
     }
 
-    pub(super) fn explain(&self, state: &mut State, id: u64, reason: &str) -> Result<()> {
+    pub(super) fn explain(&self, state: &mut State, run: &Ticket, reason: &str) -> Result<()> {
         assert!(!reason.is_empty());
-        assert!(state.delivery.as_ref().is_none_or(|job| job.id != id));
-        if let Some(bug) = state.proven.iter_mut().find(|bug| bug.id == id) {
-            bug.last_failure = Some(crate::round::clipped(reason, PROVEN_FAILURE_BYTES_MAX));
+        assert!(state.deliveries().all(|job| job.id != run.id));
+        assert!(state.proven.iter().filter(|b| b.id == run.id).count() <= 1);
+        let reason = Some(crate::round::clipped(reason, PROVEN_FAILURE_BYTES_MAX));
+        if let Some(bug) = state.proven.iter_mut().find(|bug| bug.id == run.id) {
+            bug.last_failure.clone_from(&reason);
         }
+        self.update_trace(run, |trace| {
+            let last = trace.stages.last_mut().context("missing stage")?;
+            last.meter.summary = reason;
+            Ok(())
+        })?;
         self.save(state)
     }
 
