@@ -39,6 +39,20 @@ pub enum Merge {
     Refused,
 }
 
+const BRANCH_ATTEMPTS_MAX: u64 = 2;
+const MAIN_ATTEMPTS_MAX: u64 = 4;
+
+pub fn may_rerun(attempts: u64, is_main: bool) -> bool {
+    const { assert!(BRANCH_ATTEMPTS_MAX < MAIN_ATTEMPTS_MAX) };
+    assert!(attempts > 0);
+    let limit = if is_main {
+        MAIN_ATTEMPTS_MAX
+    } else {
+        BRANCH_ATTEMPTS_MAX
+    };
+    attempts < limit
+}
+
 impl Phase {
     pub fn sha(&self) -> Option<&str> {
         match self {

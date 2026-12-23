@@ -5,7 +5,7 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use symbiote_core::accept::{Gate, Merge};
+use symbiote_core::accept::{Gate, Merge, may_rerun};
 use symbiote_engine::acceptance::{Bundle, Policy, Remote};
 
 const SUITES_MAX: usize = 8;
@@ -23,7 +23,6 @@ const BLOCK_ENDS: [&str; 7] = [
     "Usage:",
 ];
 const PAGE_MAX: usize = 100;
-const ATTEMPTS_MAX: u64 = 2;
 const SHA_BYTES: usize = 40;
 const BRANCH_SUFFIX_BYTES: usize = 12;
 const _: () = {
@@ -435,10 +434,9 @@ impl Remote for Github {
             if matches!(run["conclusion"].as_str(), Some("success" | "skipped")) {
                 continue;
             }
-            if run["run_attempt"]
-                .as_u64()
-                .is_none_or(|n| n >= ATTEMPTS_MAX)
-            {
+            let attempts = run["run_attempt"].as_u64().filter(|&n| n > 0);
+            let attempts = attempts.context("missing attempt")?;
+            if !may_rerun(attempts, branch == p.branch) {
                 return Ok(false);
             }
             let id = run["id"].as_u64().context("missing run id")?;

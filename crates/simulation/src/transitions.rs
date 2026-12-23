@@ -1,5 +1,6 @@
 use super::{Observation, REPLAYS, Reply, Step, sample_claim};
 use symbiote_core::{
+    accept::may_rerun,
     clean_suite,
     dispatch::{Attempts, Decision, Fault},
     pace::Refusal,
@@ -13,6 +14,8 @@ pub(super) fn replay() {
     suites();
     dispatch();
     rate_limits();
+    let reruns = |is_main| (1..=9).filter(|&n| may_rerun(n, is_main)).count();
+    assert_eq!([false, true].map(reruns), [1, 3], "main gave up too early");
 }
 
 fn start() {
