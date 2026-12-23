@@ -73,6 +73,10 @@ impl Flow {
     }
 }
 
+pub fn is_cut(stopped: bool, moot: bool, is_followup: bool) -> bool {
+    stopped || moot && !is_followup
+}
+
 pub fn lag_ms(clear_ms: u64, now_ms: u64) -> u64 {
     let lag_ms = clear_ms.saturating_sub(now_ms) / MS_PER_LAG_MS;
     lag_ms.min(LAG_MS_MAX)

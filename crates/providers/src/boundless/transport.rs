@@ -17,7 +17,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use symbiote_core::dispatch::{
-    ATTEMPTS_MAX, Attempts, Decision, Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX, is_resting, lag_ms,
+    ATTEMPTS_MAX, Attempts, Decision, Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX, is_cut, is_resting,
+    lag_ms,
 };
 use symbiote_core::pace::Account;
 use symbiote_engine::{BudgetStop, StreamFailure, now_ms};
@@ -69,6 +70,7 @@ pub(crate) struct Boundless<'a> {
 
 struct Call {
     profile: Profile,
+    is_followup: bool,
     sent_bytes: usize,
     received_bytes: usize,
     wait_ms: u64,
@@ -88,8 +90,10 @@ impl Call {
         let flow = Flow::new(sent_bytes, lag_ms(clear_ms, started_ms));
         assert!(flow.first_ms.is_none());
         assert!(flow.until_ms < TIMEOUT_SECS * 1000);
+        let mut messages = payload["messages"].as_array().into_iter().flatten();
         Ok(Self {
             profile,
+            is_followup: messages.any(|message| message["role"] == "assistant"),
             sent_bytes,
             received_bytes: 0,
             wait_ms: started.duration_since(asked).as_millis() as u64,
@@ -432,10 +436,11 @@ impl<'a> Boundless<'a> {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("event-stream"));
         if is_sse {
+            let moot = || self.moot.iter().any(|flag| flag.load(Ordering::Relaxed));
             let reader = BufReader::new(response.into_body().into_reader());
             parse_sse(reader, |bytes| {
                 call.received_bytes = bytes;
-                call.stalled() || self.cancelled()
+                call.stalled() || is_cut((self.stop)(), moot(), call.is_followup)
             })
         } else {
             response

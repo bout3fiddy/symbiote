@@ -2,7 +2,7 @@ use super::{Observation, REPLAYS, Reply, Step, sample_claim};
 use symbiote_core::{
     accept::may_rerun,
     clean_suite,
-    dispatch::{Attempts, Decision, Fault, Flow, is_resting, lag_ms},
+    dispatch::{Attempts, Decision, Fault, Flow, is_cut, is_resting, lag_ms},
     reproduced,
 };
 
@@ -139,6 +139,26 @@ fn flow() {
         });
         assert!(flow.first_ms.is_none_or(|first| first >= first_ms));
         assert_eq!(at.map(|ms| ms / 1_000), cut, "{why}");
+    }
+    for (stopped, moot, is_followup, cut, why) in [
+        (false, false, false, false, "cut an answer still wanted"),
+        (
+            false,
+            true,
+            false,
+            true,
+            "waited for an answer nobody needs",
+        ),
+        (
+            false,
+            true,
+            true,
+            false,
+            "paid the full price to cut a conversation",
+        ),
+        (true, false, true, true, "held up a stop"),
+    ] {
+        assert_eq!(is_cut(stopped, moot, is_followup), cut, "{why}");
     }
     let mut silent = Flow::new(0, 0);
     assert!(!silent.stalled(90_000, 20_000));
