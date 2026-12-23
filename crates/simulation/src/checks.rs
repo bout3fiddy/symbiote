@@ -121,7 +121,7 @@ fn classification(pkg: &symbiote_core::advisory::LockedPackage) -> Result<()> {
 }
 
 fn symbol_sweep() -> Result<()> {
-    use symbiote_engine::mutant::normalized_text;
+    use symbiote_engine::normalized_text;
     assert!(
         normalized_text("  a()\n\n    b()\n") == normalized_text("a()\nb()\n"),
         "normalized_text failed"

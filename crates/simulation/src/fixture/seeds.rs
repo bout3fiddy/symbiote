@@ -8,6 +8,32 @@ impl Sandbox for Cut {
     }
 }
 
+struct Says(&'static str);
+
+impl Sandbox for Says {
+    fn run(&mut self, _: &Path) -> Result<Vec<u8>> {
+        Ok(self.0.into())
+    }
+}
+
+fn odd_answers(repo: &Repo) -> Result<()> {
+    let path = repo.state_dir.join("simulation.json");
+    let kept = fixture_bytes(&path)?;
+    let ledger = || Ok::<Value, anyhow::Error>(serde_json::from_slice(&fixture_bytes(&path)?)?);
+    let first = &ledger()?["next"];
+    let mut skips = Says("SEEDS={\"skipped\":true}");
+    assert!(symbiote_providers::seeds::slice_on(repo, &mut skips, true)?);
+    let skipped = ledger()?;
+    let counts = json!([skipped["next"], skipped["skipped"], skipped["slices"]]);
+    assert_eq!(counts, json!([first, 1, 1]), "moved past skipped seeds");
+    assert!(symbiote_providers::seeds::slice_on(repo, &mut Says("SEEDS={}"), true).is_err());
+    let broken = ledger()?;
+    assert_eq!(broken["failure"]["error"], "unconfirmed_simulation");
+    assert_eq!(broken["slices"], 1, "counted a broken slice");
+    fs::write(path, kept)?;
+    Ok(())
+}
+
 pub(super) fn simulator_seeds_replay() -> Result<()> {
     let case = sample(Runtime::Python);
     let dir = tempdir()?;
@@ -48,6 +74,7 @@ pub(super) fn simulator_seeds_replay() -> Result<()> {
         symbiote_providers::seeds::slice_on(&repo, &mut Cut, true)
     }));
     assert!(cut.is_err(), "the cut slice finished");
+    odd_answers(&repo)?;
     let mut vm = Disposable::new(case)?;
     let ran = symbiote_providers::seeds::slice_on(&repo, &mut vm, true)?;
     assert!(ran, "a slice cut short was never run again");

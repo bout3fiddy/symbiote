@@ -1,5 +1,5 @@
 use super::*;
-use crate::mutant;
+use crate::normalized_text;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::Retries;
@@ -332,7 +332,7 @@ fn patch_digest(patches: &[Patch]) -> String {
     for patch in patches {
         hash.update(patch.path.as_bytes());
         hash.update(b"\0");
-        hash.update(mutant::normalized_text(&patch.contents).as_bytes());
+        hash.update(normalized_text(&patch.contents).as_bytes());
         hash.update(b"\0");
     }
     format!("{:x}", hash.finalize())

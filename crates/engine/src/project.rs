@@ -6,6 +6,7 @@ mod snapshot;
 
 pub use crate::profile::probe_isolates_suite;
 pub(crate) use crate::profile::{regression_contents, regression_path};
+pub use patch::normalized_text;
 use paths::{
     context_paths, local_imports, matches_source_stem, safe_path, secret_path, secret_paths,
 };

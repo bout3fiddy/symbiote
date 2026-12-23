@@ -5,9 +5,9 @@ mod handover;
 mod journal;
 mod learning;
 pub mod lockfiles;
-pub mod mutant;
 mod report;
 mod round;
+pub mod simulator;
 pub use journal::{Also, BUG_NANO_USD_MAX, Check, Meter, Trace};
 pub use learning::{Guidance, bounded};
 mod remote;
@@ -22,7 +22,7 @@ mod state;
 
 pub use git::{Base, Repo, command as git_command};
 pub use journal::now as now_ms;
-pub use project::{Patch, Plan, RUNNER, Snapshot, probe_isolates_suite};
+pub use project::{Patch, Plan, RUNNER, Snapshot, normalized_text, probe_isolates_suite};
 pub use state::{Proposal, ProvenBug, Record, SimClaim, State, Ticket, atomic};
 
 use anyhow::{Context, Result, ensure};

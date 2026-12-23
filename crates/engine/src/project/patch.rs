@@ -258,3 +258,18 @@ fn replace_lines(path: &str, source: &str, before: &str, after: &str) -> Result<
     assert!(rebuilt.ends_with(&source[byte_start + byte_len..]));
     Ok(rebuilt)
 }
+
+pub fn normalized_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        out.push_str(trimmed);
+        out.push('\n');
+    }
+    assert!(out.len() <= text.len().saturating_add(1));
+    assert!(out.is_empty() || out.ends_with('\n'));
+    out
+}
