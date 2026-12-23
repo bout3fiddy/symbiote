@@ -8,17 +8,15 @@
       "file": "parts/words.tsx",
       "uses": [],
       "paper": "Ca1",
-      "sent": "4375818752791864533"
+      "sent": "8235435255042297535"
     },
     {
       "name": "Mark",
-      "about": "The Symbiote mark with its name. The core is blue while a file is being worked on.",
+      "about": "The Symbiote logo: a solid mushroom, with or without the name. One colour, and it never moves.",
       "file": "parts/mark.tsx",
-      "uses": [
-        "Words"
-      ],
+      "uses": [],
       "paper": "Ca3",
-      "sent": "17311440091321010666"
+      "sent": "15899650122746743758"
     },
     {
       "name": "Band",

@@ -75,7 +75,7 @@ function App() {
   return (
     <>
       <header class="top">
-        <a class="plain" href="#/now" aria-label="Symbiote"><Mark height={32} working={(facts?.going.length ?? 0) > 0} /></a>
+        <a class="plain" href="#/now" aria-label="Symbiote"><Mark /></a>
         {!narrow && <Tabs place="top" view={tab} />}
         <span class="state"><State kind={!here ? 'open' : facts?.going.length ? 'working' : 'quiet'} word={!here ? 'Not connected' : facts?.going.length ? 'Working' : 'Waiting'} /></span>
       </header>

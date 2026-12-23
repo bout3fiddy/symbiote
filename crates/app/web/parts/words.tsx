@@ -7,14 +7,12 @@ export default function Words({
   tone = 'ink',
   firm = false,
   cut = false,
-  plate = false,
   children = 'Words on the page',
 }: {
   kind?: 'small' | 'body' | 'title' | 'figure' | 'hero'
   tone?: 'ink' | 'quiet' | 'bug' | 'good' | 'work' | 'light'
   firm?: boolean
   cut?: boolean
-  plate?: boolean
   children?: string
 }) {
   const large = kind === 'figure' || kind === 'hero'
@@ -23,7 +21,7 @@ export default function Words({
       layer-name="Words"
       style={{
         color: paint[tone],
-        fontFamily: large || plate ? 'var(--font-plate)' : 'var(--font-read)',
+        fontFamily: large ? 'var(--font-plate)' : 'var(--font-read)',
         fontSize: sizes[kind],
         lineHeight: leads[kind],
         fontWeight: large ? 'var(--weight-loud)' : firm || kind === 'title' ? 'var(--weight-firm)' : 'var(--weight-read)',
