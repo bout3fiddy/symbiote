@@ -100,9 +100,11 @@ impl Attempts {
             );
         }
         assert!(baseline_before.is_none() || matches!(step, Step::Verify(_)));
-        let thread = self.thread.take_if(|_| matches!(step, Step::Repair(_)));
-        assert!(thread.is_none() || self.correction.is_some());
-        self.continued |= thread.is_some();
+        let is_repair = matches!(step, Step::Repair(_));
+        let is_judge = matches!(step, Step::Judge(_));
+        let thread = self.thread.take_if(|_| is_repair || is_judge);
+        assert!(thread.is_none() || is_judge || self.correction.is_some());
+        self.continued |= is_repair && thread.is_some();
         let panel = match step {
             Step::Repair(_) | Step::Review(_) => self.panel.clone(),
             _ => vec![],
@@ -127,7 +129,7 @@ impl Attempts {
         if matches!(step, Step::Hunt) && matches!(result, Ok(Reply::Hunt(Some(_)))) {
             self.finder = meter.model.clone();
         }
-        if matches!(step, Step::Repair(_)) {
+        if matches!(step, Step::Hunt | Step::Repair(_)) {
             self.thread = meter.thread.take().filter(|_| !self.continued);
         }
         if matches!(step, Step::Review(_)) {

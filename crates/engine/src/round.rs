@@ -462,7 +462,7 @@ impl Round {
                 runtime: self.plan.recipe.runtime,
                 target: self.plan.target.clone(),
                 claim,
-                finder: meter.model.clone(),
+                finder: self.attempts.finder.clone(),
             });
         }
         if matches!(result, Ok(Reply::Hunt(Some(_))))

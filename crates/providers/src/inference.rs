@@ -99,24 +99,40 @@ fn hunt(
     meter: &mut Meter,
 ) -> Result<Reply> {
     let runtime = task.plan.recipe.runtime;
-    let check = |_: &mut _, data: Value, meter: &mut Meter| {
+    let found = task.checked(model, stage, meter, |_, data, meter: &mut Meter| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
         meter.covered = note.or(meter.covered.take());
         Ok(finding(runtime, data))
-    };
-    let found = task.checked(model, stage, meter, check)??;
-    let more = Exchange {
+    })??;
+    meter.thread.take_if(|_| !stage["correction"].is_null());
+    Ok(Reply::Hunt(found))
+}
+
+pub fn leads(
+    model: &mut impl ModelProvider,
+    plan: &Plan,
+    snapshot: &Snapshot,
+    meter: &mut Meter,
+) -> Result<Reply> {
+    assert!(meter.leads.is_empty());
+    let hunter = meter.thread.as_ref().map(|(id, _)| id.clone());
+    let task = Exchange {
+        id: hunter.as_deref().unwrap_or_default(),
+        prefix: "",
         max_turns: LEAD_TURNS_MAX,
-        ..task
+        max_tokens: MAX_TOKENS_HUNT_REPAIR,
+        plan,
+        snapshot,
     };
-    let limit = usize::from(found.is_some() && stage["correction"].is_null()) * LEADS_MAX;
-    while meter.leads.len() < limit
-        && let Ok(Ok(Some(claim))) = more.checked(model, &json!({"more":true}), meter, check)
+    let check = |_: &mut _, data, _: &mut _| Ok(finding(plan.recipe.runtime, data));
+    while meter.thread.is_some()
+        && meter.leads.len() < LEADS_MAX
+        && let Some(claim) = task.checked(model, &json!({"more":true}), meter, check)??
     {
         meter.leads.push(claim);
     }
-    assert!(meter.leads.len() <= limit);
-    Ok(Reply::Hunt(found))
+    assert!(meter.leads.len() <= LEADS_MAX);
+    Ok(Reply::Hunt(None))
 }
 
 fn repair<M: ModelProvider>(

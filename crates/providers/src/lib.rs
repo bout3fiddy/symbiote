@@ -157,13 +157,21 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         let moot = AtomicFlag::default();
         let sandbox = &mut self.sandbox;
         meter.moot = Some(moot.clone());
+        let mut more = Meter {
+            thread: meter.thread.take(),
+            ..Default::default()
+        };
+        let mut verdict = |model: &mut M| {
+            let ask = |m: &mut Meter| inference::ask(model, judge, plan, source, m, untried);
+            let reply = timed(meter, ask);
+            let approved = matches!(reply, Ok(Reply::Judge(true)));
+            moot.fetch_or(!approved, Ordering::Relaxed);
+            reply
+        };
         let (verdict, ahead) = self.model.run_parallel(
             |model| {
-                let ask = |m: &mut Meter| inference::ask(model, judge, plan, source, m, untried);
-                let reply = timed(meter, ask);
-                let approved = matches!(reply, Ok(Reply::Judge(true)));
-                moot.fetch_or(!approved, Ordering::Relaxed);
-                reply
+                let leads = |model: &mut M| inference::leads(model, plan, source, &mut more);
+                model.run_parallel(&mut verdict, leads).0
             },
             |model| {
                 model.cancel_on(moot.clone());
@@ -172,6 +180,8 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
                 })
             },
         );
+        meter.calls.append(&mut more.calls);
+        meter.leads = more.leads;
         (verdict, ahead.filter(|_| !moot.load(Ordering::Relaxed)))
     }
 }

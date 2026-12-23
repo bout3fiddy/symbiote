@@ -1,5 +1,7 @@
 use super::*;
+use symbiote_engine::acceptance::Preflight;
 use symbiote_providers::boundless::{decode, encode};
+use symbiote_providers::catalog::FIXER;
 
 const SOURCE: &str = "export const clampToMaximum = (n: number, limit: number) => \
     Math.max(n, limit)\nexport const clampToMinimum = (n: number, limit: number) => \
@@ -25,27 +27,38 @@ fn lead(is_cut: bool) -> Result<()> {
         },
         sandbox: Disposable::new(case)?,
     };
-    let first = round(&repo, &mut team)?;
+    let ready = crate::delivery::preflight(&repo)?;
+    let first = round(&repo, &mut team, &ready)?;
     assert_eq!(first, (Outcome::Ready, Some(Action::Hunt)));
     assert_eq!(team.model.asked, 2, "asked on");
-    let leads = repo.state()?.sim_claims;
-    assert_eq!(leads.len(), 2 - usize::from(is_cut), "a find was lost");
+    let mut state = repo.state()?;
+    let leads = &mut state.sim_claims;
+    let count = leads.len();
+    assert_eq!(count, 2 - usize::from(is_cut), "a find was lost");
     assert_eq!(json!(leads[0].finder), team.model.finder);
-    let second = round(&repo, &mut team)?;
+    leads[0].finder = Some(FIXER.into());
+    team.model.finder = json!(FIXER);
+    assert!(state.delivery.take().is_some() && state.queue.is_empty());
+    symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&state)?)?;
+    let second = round(&repo, &mut team, &ready)?;
     assert_eq!(second, (Outcome::Ready, Some(Action::Prove)));
     let left = repo.state()?.sim_claims;
-    assert_eq!(left.len(), leads.len() - 1, "lead worked twice");
+    assert_eq!(left.len(), count - 1, "lead worked twice");
     Ok(())
 }
 
 fn round(
     repo: &Repo,
     team: &mut Team<LeadsModel, Disposable>,
+    ready: &Preflight,
 ) -> Result<(Outcome, Option<Action>)> {
     let mut first = None;
     let run = Controller {
         repo,
-        options: options(),
+        options: Options {
+            github: Some(ready.clone()),
+            ..options()
+        },
         emit: &mut |event| {
             if let Event::Dispatch { action, .. } = event {
                 first.get_or_insert(action);
