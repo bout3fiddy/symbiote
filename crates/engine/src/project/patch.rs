@@ -106,6 +106,28 @@ impl Edits {
         }
         assert!(hardening_touched <= HARDENING_FILES_MAX);
         assert!(hardening_touched <= files.len());
+        self.check_growth(plan)
+    }
+
+    fn check_growth(&self, plan: &Plan) -> Result<(), String> {
+        assert!(!self.files.is_empty());
+        assert_eq!(self.files.len(), self.originals.len());
+        let files = self.files.iter();
+        let fixed = files.filter(|file| !plan.hardening.contains_key(&file.path));
+        let (before, after) = fixed.fold((0, 0), |(before, after), file| {
+            let original = &self.originals[&file.path];
+            (
+                before + nonempty(original),
+                after + nonempty(&file.contents),
+            )
+        });
+        let added = after.saturating_sub(before);
+        if added > PROD_NET_ADDED_LINES_MAX {
+            return Err(format!(
+                "edit adds {added} lines net (max {PROD_NET_ADDED_LINES_MAX}); correct or call \
+                 what exists instead of copying or rebuilding it"
+            ));
+        }
         Ok(())
     }
 }

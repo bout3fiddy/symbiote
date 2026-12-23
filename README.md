@@ -89,7 +89,7 @@ As a guide from our own use, a round that finds nothing costs about $0.12 and on
 | Hunt | A model reads one file, follows it into others, and claims a bug with a test that shows it. |
 | Prove | The test runs three times in a sandbox and has to fail the same way each time. |
 | Judge | A model from another family decides whether the bug is real and worth fixing. |
-| Repair | A model writes the smallest fix and tries it in the sandbox. |
+| Repair | A model writes the smallest fix, at most 100 lines longer than before, and tries it in the sandbox. |
 | Verify | The test has to pass three times, and no check of your project may break. |
 | Review | Two models, neither from the finder's nor the author's family, have to approve. |
 | Hand over | The fix is committed to a `symbiote/…` branch and joins the queue. |

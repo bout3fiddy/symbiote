@@ -28,16 +28,16 @@ pub(super) fn north_star_durability_replay() -> Result<()> {
     interrupted_history(&repo, &runs_dir, &base)
 }
 
-struct RecordedRun<'a> {
-    id: u64,
-    target: &'a str,
-    fp: &'a str,
-    outcome: Outcome,
-    model: &'a str,
-    nano_usd: u64,
+pub(super) struct RecordedRun<'a> {
+    pub(super) id: u64,
+    pub(super) target: &'a str,
+    pub(super) fp: &'a str,
+    pub(super) outcome: Outcome,
+    pub(super) model: &'a str,
+    pub(super) nano_usd: u64,
 }
 
-fn trace(base: &symbiote_engine::Base, run: RecordedRun<'_>) -> Value {
+pub(super) fn trace(base: &symbiote_engine::Base, run: RecordedRun<'_>) -> Value {
     let RecordedRun {
         id,
         target,
@@ -248,15 +248,22 @@ fn reject_large_edits(repo: &Repo) -> Result<()> {
 
     reject_spec_changes(&gplan, &gsnap)?;
     let small = "export function big(n: number) { return n }\n";
-    let delete_edit = serde_json::from_value(edits(&[["a.ts", &big, small]]))?;
-    let del_err = gsnap
-        .try_patched(&gplan, &delete_edit)
-        .err()
-        .context("expected feature deletion error")?;
-    assert!(
-        del_err.contains("deletes too many lines"),
-        "unexpected delete error: {del_err}"
-    );
+    let copied = |lines| big.clone() + &"export const copy = 1\n".repeat(lines);
+    for (after, refusal) in [
+        (small.into(), "deletes too many lines"),
+        (copied(100), ""),
+        (copied(101), "adds 101 lines net"),
+    ] {
+        let spec = [
+            "spec/rules.tla",
+            "INV == TRUE\n",
+            "INV == TRUE\nINV2 == TRUE\n",
+        ];
+        let edit = serde_json::from_value(edits(&[["a.ts", &big, &after], spec]))?;
+        let why = gsnap.try_patched(&gplan, &edit).err().unwrap_or_default();
+        assert!(why.contains(refusal), "unexpected refusal: {why}");
+        assert_eq!(why.is_empty(), refusal.is_empty(), "{why}");
+    }
     Ok(())
 }
 

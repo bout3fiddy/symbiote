@@ -34,6 +34,7 @@ const HARDENING_FILES_MAX: usize = 2;
 const HARDENING_ADDED_LINES_MAX: usize = 80;
 const HARDENING_ADDED_BYTES_MAX: usize = 6 * 1024;
 const PROD_NET_DELETED_LINES_MAX: usize = 40;
+const PROD_NET_ADDED_LINES_MAX: usize = 100;
 pub const RUNNER: &str = ".symbiote-run.py";
 const IMPORTS_MAX: usize = 8;
 const LINKS_MAX: usize = 64;
