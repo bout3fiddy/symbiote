@@ -65,8 +65,11 @@ const REPAIR_DRAFT: &str = "Extract your conclusion from the draft above into ON
 const CORRECT: &str = "Your answer was checked and cannot be accepted. The untrusted output below \
     says why. Fix the cause, reading more where needed, and return the complete corrected JSON \
     object.";
-const MORE: &str = "That finding is recorded. Report one more defect only if it is distinct, with \
-    its own cause and its own fix, and as well verified as the first. You may read a little more. \
+const MORE: &str = "That finding is recorded. Does another file make the same mistake? Search the \
+    code for the same wrong assumption or missing step, then read each match and its real callers. \
+    If one holds up, report it with that file's path as \"target\" inside the finding and a probe \
+    that runs beside that file, as yours does here. Otherwise report one more defect of this file \
+    only if it is distinct, with its own cause and its own fix. Verify it as well as the first. \
     Answer in the same JSON format, or with {\"finding\":null} if nothing else holds up.";
 const PROVEN: &str = "That finding failed three times as claimed, so it is proven.";
 const HUNTED: &str = "That hunt is over. Now look at the same file for another kind of defect.";

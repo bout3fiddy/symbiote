@@ -21,8 +21,8 @@ use symbiote_engine::{
 
 const TURNS_MAX: usize = 60;
 const TRIALS_MAX: usize = 4;
-const LEADS_MAX: usize = 2;
-const LEAD_TURNS_MAX: usize = 8;
+const LEADS_MAX: usize = 4;
+const LEAD_TURNS_MAX: usize = 16;
 const TITLE_BYTES_MAX: usize = 160;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
@@ -120,12 +120,12 @@ pub fn leads(
         plan,
         snapshot,
     };
-    let check = |_: &mut _, data, _: &mut _| Ok(finding(plan.recipe.runtime, data));
+    let check = |_: &mut _, data, _: &mut _| Ok(lead(plan, data));
     while asked.more
         && meter.leads.len() < LEADS_MAX
-        && let Some(claim) = task.checked(model, &json!({"more":true}), meter, check)??
+        && let Some(lead) = task.checked(model, &json!({"more":true}), meter, check)??
     {
-        meter.leads.push(claim);
+        meter.leads.push(lead);
     }
     assert!(meter.leads.len() <= LEADS_MAX);
     if let Some(lens) = asked.other {
@@ -141,9 +141,26 @@ pub fn leads(
             found: claim.is_some(),
             covered: meter.covered.take(),
         });
-        meter.leads.extend(claim);
+        meter
+            .leads
+            .extend(claim.map(|claim| (plan.target.clone(), claim)));
     }
     Ok(())
+}
+
+fn lead(plan: &Plan, mut data: Value) -> Result<Option<(String, Claim)>> {
+    assert!(plan.editable.contains_key(&plan.target));
+    let found = data.get_mut("finding").and_then(Value::as_object_mut);
+    let target = match found.and_then(|found| found.remove("target")) {
+        Some(Value::String(path)) => path,
+        _ => plan.target.clone(),
+    };
+    ensure!(
+        plan.editable.contains_key(&target),
+        "invalid target: {target:.200} cannot be repaired here, take another file"
+    );
+    let claim = finding(plan.recipe.runtime, data)?;
+    Ok(claim.map(|claim| (target, claim)))
 }
 
 fn repair<M: ModelProvider>(

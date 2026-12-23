@@ -4,9 +4,10 @@ use symbiote_engine::acceptance::Policy;
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::{ERGO, FIXER};
 
-const SOURCE: &str = "export const clampToMaximum = (n: number, limit: number) => \
-    Math.max(n, limit)\nexport const clampToMinimum = (n: number, limit: number) => \
-    Math.min(n, limit)\n";
+const FILES: [[&str; 4]; 2] = [
+    ["range.ts", "clampToMaximum", "max", "9"],
+    ["other.ts", "clampToMinimum", "min", "12"],
+];
 
 pub(super) fn replay() -> Result<()> {
     lead(true)?;
@@ -14,12 +15,14 @@ pub(super) fn replay() -> Result<()> {
 }
 
 fn lead(is_cut: bool) -> Result<()> {
-    let case = Sample {
-        source: SOURCE,
-        ..sample(Runtime::Bun)
-    };
+    let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    let [path, name, wrong, _] = FILES[1];
+    let source = format!("export const {name} = (n: number, m: number) => Math.{wrong}(n, m)\n");
+    fs::write(dir.path().join(path), source)?;
+    repo.git(&["add", path])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
     repairs::take_side_a(&repo)?;
     let mut team = Team {
         model: LeadsModel {
@@ -34,24 +37,32 @@ fn lead(is_cut: bool) -> Result<()> {
     let ready = crate::delivery::preflight(&repo)?;
     let first = round(&repo, &mut team, &ready)?;
     assert_eq!(first, (Outcome::Ready, Some(Action::Hunt)));
-    assert_eq!(team.model.asked, 2, "asked on");
+    let asked = 3 - usize::from(is_cut);
+    assert_eq!(team.model.asked, asked, "asked on");
     let run = repo.inspect(2, false)?;
     let judged = run["stages"].as_array().context("missing stages")?;
     let judged = judged.iter().find(|stage| stage["action"] == "judge");
     let calls = judged.context("missing judge")?["meter"]["calls"].to_string();
     let finder = team.model.finder.to_string();
-    assert_eq!(calls.matches(&finder).count(), 2, "hid what it cost");
+    assert_eq!(
+        calls.matches(&finder).count(),
+        asked + 1,
+        "hid what it cost"
+    );
     let mut state = repo.state()?;
     let leads = &mut state.sim_claims;
     let count = leads.len();
     assert_eq!(count, 2 - usize::from(is_cut), "a find was lost");
     assert_eq!(json!(leads[0].finder), team.model.finder);
+    let elsewhere = leads[0].target.clone();
+    assert!(run["run"]["target"] != *elsewhere, "never left the file");
     leads[0].finder = Some(FIXER.into());
     team.model.finder = json!(FIXER);
     assert!(state.delivery.take().is_some() && state.queue.is_empty());
     symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&state)?)?;
     let second = round(&repo, &mut team, &ready)?;
     assert_eq!(second, (Outcome::Ready, Some(Action::Prove)));
+    assert_eq!(repo.inspect(3, false)?["run"]["target"], *elsewhere);
     let left = repo.state()?.sim_claims;
     assert_eq!(left.len(), count - 1, "lead worked twice");
     Ok(())
@@ -99,8 +110,8 @@ impl Model for LeadsModel<'_> {
                 .contains("That finding is recorded.")
         };
         let asked = messages.iter().filter(is_more).count();
+        let own = usize::from(merge_payload(&request)?["path"] == FILES[1][0]);
         let stage = stage_text(&request);
-        let lead = stage.contains("clampToMinimum(");
         let answer = if stage.contains("SKEPTICAL REFUTATION") {
             assert_ne!(request["model"], self.finder, "finder judged its own find");
             json!({"approve":true,"reason":"supported"})
@@ -111,26 +122,26 @@ impl Model for LeadsModel<'_> {
             let before_last = messages[messages.len() - 2]["content"].to_string();
             let is_continued = before_last.contains("so it is proven");
             assert_eq!(is_continued, is_own, "the finder read it all again");
-            let [before, after] = if lead { ["min", "max"] } else { ["max", "min"] };
-            edits(&[[
-                "range.ts",
-                &format!("Math.{before}"),
-                &format!("Math.{after}"),
-            ]])
+            let ([path, _, wrong, _], [_, _, right, _]) = (FILES[own], FILES[1 - own]);
+            edits(&[[path, &format!("Math.{wrong}"), &format!("Math.{right}")]])
         } else {
             let is_handed_over = self.repo.state()?.delivery.is_some();
             assert_eq!(is_handed_over, asked > 0, "held up a fix");
             self.asked = asked;
             self.finder = request["model"].clone();
             ensure!(asked < 2 || !self.is_cut, "Boundless HTTP 400");
-            let name = ["clampToMaximum", "clampToMinimum"][asked.min(1)];
+            let [path, name, _, limit] = FILES[own ^ asked.min(1)];
             let probe = format!(
                 "import {{ test, expect }} from 'bun:test'\n\
-                import {{ {name} }} from './range'\n\
-                test('limit {asked}', () => expect({name}(12, 9)).toBe({}))",
-                [9, 12][asked.min(1)]
+                import {{ {name} }} from './{path}'\n\
+                test('limit {asked}', () => expect({name}(12, 9)).toBe({limit}))"
             );
-            json!({"finding":{"title":format!("{name} is wrong"),"probe":probe}})
+            let mut found = json!({"title":format!("{name} is wrong"),"probe":probe});
+            if asked > 0 {
+                let is_told = request["messages"].to_string().contains("invalid target");
+                found["target"] = json!(if is_told { path } else { "package.json" });
+            }
+            json!({"finding":if asked < 3 { found } else { Value::Null }})
         };
         decode(input.profile, response(answer))
     }

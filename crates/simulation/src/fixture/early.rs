@@ -125,7 +125,7 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
     };
     let calls = pair.team.model.asked.len();
     let found = |stage: &&Value| stage["action"] == "hunt" && stage["result"] == "found";
-    let is_over = run.outcome != Outcome::Interrupted;
+    let is_over = !matches!(run.outcome, Outcome::Interrupted | Outcome::Refuted);
     let more = usize::from(is_over && stages.iter().any(|s| found(&s)));
     assert_eq!(billed().count(), calls + more, "{fault:?} hid a call");
     let repairs = stages.iter().filter(|stage| stage["action"] == "repair");

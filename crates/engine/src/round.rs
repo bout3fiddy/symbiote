@@ -434,11 +434,11 @@ impl Round {
     }
 
     fn follow_up(&mut self, repo: &Repo, outcome: Outcome) -> Option<(Meter, Questions)> {
-        use Outcome::{Duplicate, Interrupted, NoFinding, Unproven};
+        use Outcome::{Duplicate, Interrupted, NoFinding, Refuted, Unproven};
         let thread = self.hunted.take().filter(|_| outcome != Interrupted)?;
         let finder = self.attempts.finder.as_ref();
         assert!(finder.is_none_or(|model| *model == thread.0));
-        let more = !matches!(outcome, NoFinding | Duplicate | Unproven);
+        let more = !matches!(outcome, NoFinding | Duplicate | Refuted | Unproven);
         let (lens, target) = (self.plan.lens.other(), &self.plan.target);
         let base = &self.plan.base.head;
         let is_same = repo
@@ -511,13 +511,13 @@ impl Repo {
         assert!(meter.also.iter().all(|also| Some(also.lens) == other));
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
-        for claim in meter.leads.drain(..) {
-            let key = journal::fingerprint(&plan.target, &claim.probe);
+        for (target, claim) in meter.leads.drain(..) {
+            let key = journal::fingerprint(&target, &claim.probe);
             state.push_sim_claim(state::SimClaim {
                 seed: u64::from_str_radix(&key[..16], 16)?,
                 steps: 1,
                 runtime: plan.recipe.runtime,
-                target: plan.target.clone(),
+                target,
                 claim,
                 finder: meter.model.clone(),
             });
