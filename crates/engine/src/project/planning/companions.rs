@@ -59,7 +59,7 @@ impl Planning<'_> {
             primary_text
                 .as_deref()
                 .map(|text| {
-                    local_imports(primary, text, &candidates)
+                    local_imports(primary, text, &candidates, IMPORTS_MAX)
                         .into_iter()
                         .collect()
                 })

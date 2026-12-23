@@ -829,11 +829,22 @@ dependencies = [
  "ctrlc",
  "proc-macro2",
  "serde_json",
+ "symbiote-app",
  "symbiote-core",
  "symbiote-engine",
  "symbiote-providers",
  "symbiote-simulation",
  "syn",
+]
+
+[[package]]
+name = "symbiote-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "symbiote-engine",
 ]
 
 [[package]]

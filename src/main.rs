@@ -10,13 +10,14 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use symbiote_engine::{Access, Event, Repo, Runtime, connect};
+use symbiote_engine::{Access, Event, Repo, Runtime, attached, connect};
 use symbiote_providers::{factory, github::Github};
 use symbiote_simulation::{replay, simulate};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 const DAY_SECS: u64 = symbiote_core::pace::DAY_MS / 1000;
 const RUNS_MAX: i64 = 1_000_000;
+const APP_PORT: u16 = 7420;
 const DEFAULT_RUNS: u32 = 1_000;
 const INBOX_RECORDS: u64 = 256;
 const REPORT_RECORDS: u64 = 50;
@@ -42,6 +43,7 @@ fn main() -> Result<()> {
         Cmd::Attach(args) => attach::run(args, json)?,
         Cmd::Notify(p) => service::notify(&p.repo()?)?,
         Cmd::Budget => report(factory::budget()?, json),
+        Cmd::App { path, port } => app(path, port, json)?,
         Cmd::Status(p) => status(&p.path, json)?,
         Cmd::Verify(p) => report(p.repo()?.validate_project()?, json),
         Cmd::Coverage { project, runtime } => report(project.repo()?.coverage(runtime)?, json),
@@ -88,6 +90,36 @@ fn main() -> Result<()> {
         Cmd::Replay(args) => replay::run(args, json)?,
     }
     Ok(())
+}
+
+fn app(path: Option<PathBuf>, port: u16, json: bool) -> Result<()> {
+    if let Some(url) = symbiote_app::open_at(port) {
+        if json {
+            println!("{}", json!({"url": url}));
+        } else {
+            println!("Symbiote is already open at {url}");
+        }
+        return Ok(());
+    }
+    let mut repos = attached()?;
+    if path.is_some() || repos.is_empty() {
+        let path = path.unwrap_or_else(|| PathBuf::from("."));
+        let repo = Project { path }.repo()?;
+        assert!(repo.state_dir.is_absolute());
+        repos.retain(|each| each.state_dir != repo.state_dir);
+        repos.insert(0, repo);
+    }
+    assert!(!repos.is_empty());
+    ctrlc::set_handler(|| STOP.store(true, Ordering::Release))?;
+    let budget = factory::budget;
+    let options = symbiote_app::Options { port, budget };
+    symbiote_app::run(repos, options, &STOP, |url| {
+        if json {
+            println!("{}", json!({"url": url}));
+        } else {
+            println!("Symbiote is at {url}, press Ctrl C to stop");
+        }
+    })
 }
 
 fn prepare(project: &Project, runtime: Option<Runtime>, json: bool) -> Result<()> {
@@ -202,6 +234,13 @@ enum Cmd {
     Notify(Project),
     #[command(about = factory::BUDGET_HELP)]
     Budget,
+    #[command(about=help::APP)]
+    App {
+        #[arg(help=help::APP_PATH)]
+        path: Option<PathBuf>,
+        #[arg(long,default_value_t=APP_PORT,help=help::PORT)]
+        port: u16,
+    },
     #[command(about=help::STATUS)]
     Status(Project),
     #[command(about = "Run the local delivery verifier on the committed default branch")]

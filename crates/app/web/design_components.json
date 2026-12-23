@@ -1,0 +1,336 @@
+{
+  "about": "The parts the app is built from. Each file in parts is also the component in Paper: tools/paper.ts sends it there.",
+  "paper_file": "00000000000000000000000000",
+  "components": [
+    {
+      "name": "Words",
+      "about": "Every word and number. The only place a size, weight and face are put together.",
+      "file": "parts/words.tsx",
+      "uses": [],
+      "paper": "Ca1",
+      "sent": "12484075057691424147"
+    },
+    {
+      "name": "Mark",
+      "about": "The Symbiote logo: a solid mushroom, with or without the name. One colour, and it never moves.",
+      "file": "parts/mark.tsx",
+      "uses": [],
+      "paper": "Ca3",
+      "sent": "15899650122746743758"
+    },
+    {
+      "name": "Band",
+      "about": "The top of every page. Stone at rest, blue on the page of a file being worked on.",
+      "file": "parts/band.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaO",
+      "sent": "9718243957980328730"
+    },
+    {
+      "name": "Stage",
+      "about": "One of the seven stages in the band. Blue only while a file is in it.",
+      "file": "parts/stage.tsx",
+      "uses": [
+        "Band",
+        "Tally"
+      ],
+      "paper": "CaQ",
+      "sent": "13923283995128728870"
+    },
+    {
+      "name": "Area",
+      "about": "One area of the code, a block for each file. The colour says what is known, and a file being worked on says its stage.",
+      "file": "parts/area.tsx",
+      "uses": [],
+      "paper": "Ca2",
+      "sent": "1665472189050141150"
+    },
+    {
+      "name": "Diagram",
+      "about": "The whole project. An arrow points to what an area uses most, and the most used area sits lowest.",
+      "file": "parts/diagram.tsx",
+      "uses": [
+        "Area"
+      ],
+      "paper": "CaN",
+      "sent": "13837514071667032386"
+    },
+    {
+      "name": "Uses",
+      "about": "What uses a file or an area, and what it uses. Arrows always point to what is used.",
+      "file": "parts/uses.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaP",
+      "sent": "9411159117364354821"
+    },
+    {
+      "name": "Panel",
+      "about": "One topic with its title and a line on how to read it.",
+      "file": "parts/panel.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca4",
+      "sent": "10912946502807019311"
+    },
+    {
+      "name": "Figure",
+      "about": "One number and what it counts.",
+      "file": "parts/figure.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca5",
+      "sent": "390627121142382700"
+    },
+    {
+      "name": "State",
+      "about": "What is known about a file or a bug, as a square and a word.",
+      "file": "parts/state.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca6",
+      "sent": "4984103840172022909"
+    },
+    {
+      "name": "Key",
+      "about": "What the colours on the map mean.",
+      "file": "parts/key.tsx",
+      "uses": [
+        "State"
+      ],
+      "paper": "CaI",
+      "sent": "1476964450487420597"
+    },
+    {
+      "name": "Row",
+      "about": "One thing in a list, pressed to open it.",
+      "file": "parts/row.tsx",
+      "uses": [
+        "Words",
+        "State"
+      ],
+      "paper": "CaJ",
+      "sent": "1651474522886004925"
+    },
+    {
+      "name": "Steps",
+      "about": "The seven stages a file goes through. Blue is now, pale blue is done, grain is still to come.",
+      "file": "parts/steps.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca7",
+      "sent": "2524179003301756926"
+    },
+    {
+      "name": "Job",
+      "about": "A file being worked on: its stage, and how long it has been there.",
+      "file": "parts/job.tsx",
+      "uses": [
+        "Words",
+        "Steps"
+      ],
+      "paper": "CaK",
+      "sent": "7006847113700190860"
+    },
+    {
+      "name": "Meter",
+      "about": "How much of a limit is used.",
+      "file": "parts/meter.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca8",
+      "sent": "13779132455939801883"
+    },
+    {
+      "name": "Choice",
+      "about": "Shows one of a few lists.",
+      "file": "parts/choice.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "Ca9",
+      "sent": "17181671946001334042"
+    },
+    {
+      "name": "Field",
+      "about": "Narrows a list as you type.",
+      "file": "parts/field.tsx",
+      "uses": [],
+      "paper": "CaL",
+      "sent": "11531993189028247280"
+    },
+    {
+      "name": "Back",
+      "about": "Goes up to the list a page came from.",
+      "file": "parts/back.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaM",
+      "sent": "17893177879947631042"
+    },
+    {
+      "name": "Tabs",
+      "about": "The views of one project. Below on a phone, above on anything wider.",
+      "file": "parts/tabs.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaA",
+      "sent": "11906337274178845165"
+    },
+    {
+      "name": "Lines",
+      "about": "A number over time. Small, it sits at the end of a row.",
+      "file": "parts/lines.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaB",
+      "sent": "1396033868236772144"
+    },
+    {
+      "name": "Scatter",
+      "about": "Every file by two measures.",
+      "file": "parts/scatter.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaC",
+      "sent": "793226428494792718"
+    },
+    {
+      "name": "Bars",
+      "about": "Amounts side by side.",
+      "file": "parts/bars.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaD",
+      "sent": "7897135326412969506"
+    },
+    {
+      "name": "Columns",
+      "about": "Amounts by the hour or the day.",
+      "file": "parts/columns.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaE",
+      "sent": "2751419801894955054"
+    },
+    {
+      "name": "Code",
+      "about": "Lines of code in colour. Orange behind a line means trouble or taken out, green means added or right.",
+      "file": "parts/code.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaF",
+      "sent": "4586164169553738878"
+    },
+    {
+      "name": "Prose",
+      "about": "Text as it was meant to look: paragraphs, lists, headings and code.",
+      "file": "parts/prose.tsx",
+      "uses": [
+        "Code",
+        "Words"
+      ],
+      "paper": "CaX",
+      "sent": "10278233708453267159"
+    },
+    {
+      "name": "Event",
+      "about": "One finished step in the story of a run.",
+      "file": "parts/event.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaG",
+      "sent": "18406606165855995391"
+    },
+    {
+      "name": "Empty",
+      "about": "Said when a list has nothing in it.",
+      "file": "parts/empty.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaH",
+      "sent": "290282531243016028"
+    },
+    {
+      "name": "Tally",
+      "about": "A number in the band at the top of a page, with what it counts.",
+      "file": "parts/tally.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaR",
+      "sent": "7839866078524895882"
+    },
+    {
+      "name": "Tries",
+      "about": "Each attempt at one bug, in order. Orange failed.",
+      "file": "parts/tries.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaS",
+      "sent": "16428621723423311447"
+    },
+    {
+      "name": "Names",
+      "about": "A short list of titles that belong to one point.",
+      "file": "parts/names.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaT",
+      "sent": "8755258734266961887"
+    },
+    {
+      "name": "Focus",
+      "about": "One thing to look at first: a number, what it is, its proof and where to go. Orange is trouble, green is likely good news.",
+      "file": "parts/focus.tsx",
+      "uses": [
+        "Tries",
+        "Words"
+      ],
+      "paper": "CaV",
+      "sent": "17708429582067942999"
+    },
+    {
+      "name": "Project",
+      "about": "One project: what Symbiote is doing there, every file, and what needs a person.",
+      "file": "parts/project.tsx",
+      "uses": [
+        "Area",
+        "Figure",
+        "State",
+        "Words"
+      ],
+      "paper": "CaW",
+      "sent": "3412870542446527718"
+    },
+    {
+      "name": "Switch",
+      "about": "The open project, in the top bar. Pressing it shows every project.",
+      "file": "parts/switch.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaU",
+      "sent": "13895012766655163909"
+    }
+  ]
+}

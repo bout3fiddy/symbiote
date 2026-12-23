@@ -1,0 +1,119 @@
+import { useState } from 'preact/hooks'
+import type { Facts } from '../facts'
+import { action_of, ago, answered, base, limits, many, money, order, since, span, stage_means, stage_of, step_names, time, track } from '../facts'
+import { Head } from '../head'
+import { to_area, to_bug, to_file, to_run, to_view } from '../links'
+import { Area, Columns, Empty, Event, Figure, Job, Key, Meter, Panel, Row, Stage, Uses, Words } from '../parts'
+import { Probe } from '../probe'
+import { useClock } from '../store'
+import { event } from '../story'
+import { files_in, Whole, Wide } from '../whole'
+import { FileState } from './shared'
+
+function Going({ facts, area }: { facts: Facts; area: string }) {
+  const now = useClock(facts.going.length > 0)
+  const place = (file: string) => order.indexOf(action_of(facts.going.find((r) => r.file === file)!))
+  const shown = facts.going.filter((r) => !area || facts.by_path.get(r.file)?.area === area).sort((a, b) => place(b.file) - place(a.file) || a.id - b.id)
+  if (shown.length === 0) return <Empty title={area ? 'No file here is being worked on' : 'No file is being worked on'} body="The next one shows here as soon as it starts." />
+  return <div>{shown.map((run) => <Job key={run.id} href={to_run(run.id)} file={base(run.file)} stage={stage_of(run)} time={span(now - since(run))} states={track(run, true)} />)}</div>
+}
+
+function Top({ facts, area, open, wide }: { facts: Facts; area: string; open: number; wide: boolean }) {
+  const { going, yard } = facts
+  const busy = area ? going.filter((r) => facts.by_path.get(r.file)?.area === area).length : going.length
+  const seats = limits(yard).machines_max
+  const idle = !area && seats > going.length ? `, ${seats - going.length} idle` : ''
+  const live = order.map((action) => going.filter((r) => action_of(r) === action).length)
+  return (
+    <Head title={area || `${yard.project}, live`} back={area ? 'Everything' : ''} to={to_view('now')} note={`${busy ? many(busy, 'file') : 'No file'} being worked on${idle}`} bugs={open ? many(open, 'open bug') : 'No open bugs'}>
+      {wide && !area && <div class="stages">{order.map((action, k) => <Stage key={action} name={step_names[action]!} means={stage_means[action]!} count={live[k]!} follows={k > 0 && (live[k]! > 0) === (live[k - 1]! > 0)} />)}</div>}
+    </Head>
+  )
+}
+
+function Linked({ facts, area }: { facts: Facts; area: string }) {
+  const kind = (name: string) => (facts.stations.find((s) => s.name === name)?.open ? 'open' : 'checked')
+  const item = (name: string, count: number) => ({ name, note: many(count, 'link'), state: kind(name), href: to_area('now', name) })
+  const before = facts.uses.filter((u) => u.to === area).slice(0, 5).map((u) => item(u.from, u.count))
+  const after = facts.uses.filter((u) => u.from === area).slice(0, 5).map((u) => item(u.to, u.count))
+  return <Uses name={area} before={before} after={after} stacked />
+}
+
+export function Now({ facts, focus, size }: { facts: Facts; focus: string; size: number }) {
+  const [chosen, choose] = useState('')
+  const now = useClock(false)
+  const narrow = size < 700
+  const { files, bugs, runs, yard, areas } = facts
+  const area = areas.includes(focus) ? focus : ''
+  const picked = facts.by_path.get(chosen)
+  const open = bugs.filter((b) => b.kind === 'open' || b.kind === 'ready')
+  const fixed = bugs.filter((b) => b.kind === 'fixed')
+  const seen = files.filter((f) => f.checks > 0).length
+  const real = bugs.filter((b) => b.kind !== 'quiet')
+  const day = now - 86_400_000
+  const hours = Array.from({ length: 24 }, (_, k) => {
+    const from = day + k * 3_600_000
+    const ended = runs.filter((r) => r.finished_ms && r.finished_ms >= from && r.finished_ms < from + 3_600_000)
+    const within = (ms: number) => ms >= from && ms < from + 3_600_000
+    return { name: time(from), parts: [{ value: ended.filter((r) => r.outcome === 'no_finding').length, tone: 'dim' }, { value: real.filter((b) => within(b.first_ms)).length, tone: 'bug' }, { value: fixed.filter((b) => within(b.fixed_ms)).length, tone: 'good' }] }
+  })
+  const purse = limits(yard)
+  const latest = runs.flatMap((run) => run.steps.map((step, k) => ({ run, step, k, at: step.started_ms + (step.ms ?? 0) })))
+    .filter((e) => e.step.ms !== null && e.step.action !== 'baseline' && !['error', 'interrupted', 'reconciled'].includes(e.step.result)).sort((a, b) => b.at - a.at).slice(0, 5)
+  const pick = (e: MouseEvent) => {
+    const at = e.target as Element
+    const file = at.closest('[data-file]')?.getAttribute('data-file') ?? ''
+    const name = at.closest('[data-area]')?.getAttribute('data-area') ?? facts.by_path.get(file)?.area ?? ''
+    if (narrow && !area && name) location.hash = to_area('now', name)
+    else if (file) choose(file === chosen ? '' : file)
+    else if (name && name !== area) location.hash = to_area('now', name)
+  }
+  const here = open.filter((b) => !area || facts.by_path.get(b.file)?.area === area).length
+  return (
+    <>
+    <Top facts={facts} area={area} open={here} wide={size >= 1100} />
+    <div class="grid">
+      <div class="map">
+        {files.length > 0 ? (
+          <div class="tiles" onClick={pick}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={files_in(facts, area)} wide={wide} tall={narrow ? 380 : 560} chosen={chosen} /> : <Whole facts={facts} wide={wide} chosen={chosen} />}</Wide></div>
+        ) : (
+          <Empty title="Reading the code" body="The map is drawn once every file has been measured." />
+        )}
+        {picked && <div class="picked"><Panel title="" note=""><Row last href={to_file(picked.path)} title={base(picked.path)} note={`${many(picked.lines, 'line')} in ${picked.area}, ${picked.checks ? `checked ${ago(picked.checked_ms, now)}` : 'not checked yet'}`} end={<FileState file={picked} />} /></Panel></div>}
+        <div class="under"><Key />{!area && !narrow && <Words kind="small" tone="quiet">Each block is a file. An arrow points to what an area uses most.</Words>}</div>
+      </div>
+      <div class="beside">
+        <Panel bare title="Being worked on" note="The bar shows how far each file has come."><Going facts={facts} area={area} /></Panel>
+        {area && <Panel bare title="How it connects" note="A link is one file using another."><Linked facts={facts} area={area} /></Panel>}
+      </div>
+      <div class="third">
+        <Panel title="So far" note="Bugs are counted once each, however often Symbiote meets them.">
+          <div class="figures">
+            <Figure hero tone="bug" value={String(open.length)} label="bugs open" href={to_view('bugs/open')} />
+            <Figure hero value={String(fixed.length)} label="bugs fixed" href={to_view('bugs/fixed')} />
+            <Figure hero value={files.length ? `${Math.round((100 * seen) / files.length)}%` : ''} label="of files checked" href={to_view('code')} />
+          </div>
+          {purse.cap > 0 && <Meter label="Spent on models today" value={`${money(purse.spent)} of ${money(purse.cap)}`} share={purse.spent / purse.cap} />}
+          {purse.machines_max > 0 && <Meter label="Test machines running" value={`${purse.machines} of ${purse.machines_max}`} share={purse.machines / purse.machines_max} />}
+        </Panel>
+      </div>
+      <div class="third">
+        <Panel title="Last 24 hours" note="For each hour: files read with nothing found, new bugs, and bugs fixed.">
+          <Probe count={24}>{(at) => <Columns columns={hours} at={at} height={narrow ? 150 : 200} names={[{ name: 'Nothing found', tone: 'dim' }, { name: 'New bugs', tone: 'bug' }, { name: 'Bugs fixed', tone: 'good' }]} />}</Probe>
+        </Panel>
+      </div>
+      <div class="third">
+        <Panel title="Latest" note="Newest first. Tap one for the whole run.">
+          <div>
+            {latest.map((e, k) => {
+              const said = event(e.run, e.step, e.k, null)
+              const bug = bugs.find((b) => b.runs.includes(e.run))
+              return <a key={`${e.run.id}-${e.k}`} class="plain" data-press="" href={bug && answered(e.run) ? to_bug(bug.id) : to_run(e.run.id)}><Event title={said.title} body={e.step.action === 'hunt' && e.step.result === 'no_finding' ? '' : base(e.run.file)} tone={said.tone} when={time(e.at)} took="" last={k === latest.length - 1} /></a>
+            })}
+          </div>
+        </Panel>
+      </div>
+    </div>
+    </>
+  )
+}

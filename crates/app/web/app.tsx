@@ -1,0 +1,124 @@
+import { render } from 'preact'
+import { flushSync } from 'preact/compat'
+import { useEffect, useMemo, useState } from 'preact/hooks'
+import type { Facts } from './facts'
+import { facts_of } from './facts'
+import { doing } from './focus'
+import { enter, root_of } from './links'
+import { Empty, Mark, State, Switch, Tabs } from './parts'
+import { now_ms, start, useYards, want } from './store'
+import { Bugs, BugView } from './views/bugs'
+import { CodeView } from './views/code'
+import { FileView } from './views/file'
+import { Home } from './views/home'
+import { Now } from './views/now'
+import { Performance } from './views/performance'
+import { Projects } from './views/projects'
+import { RunView } from './views/run'
+
+type Tab = 'Home' | 'Now' | 'Code' | 'Bugs' | 'Performance'
+type Place = [project: string, view: string, rest: string]
+
+const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', code: 'Code', file: 'Code', bugs: 'Bugs', bug: 'Bugs', run: 'Now', performance: 'Performance' }
+
+function read(): Place {
+  const [, project = '', view = '', rest = ''] = location.hash.split('/')
+  try {
+    return [decodeURIComponent(project), view || 'home', decodeURIComponent(rest)]
+  } catch {
+    return ['', 'home', '']
+  }
+}
+
+const calm = matchMedia('(prefers-reduced-motion: reduce)')
+
+function useRoute(): Place {
+  const [at, go] = useState(read)
+  useEffect(() => {
+    let last = read()
+    const spots = new Map<string, number>()
+    let hash = location.hash
+    const turn = () => {
+      spots.set(hash, scrollY)
+      hash = location.hash
+      const next = read()
+      const change = () => {
+        flushSync(() => go(next))
+        if (next[0] !== last[0] || next[1] !== last[1] || next[1] !== 'now') scrollTo(0, spots.get(hash) ?? 0)
+        last = next
+      }
+      if (document.startViewTransition && !calm.matches && document.visibilityState === 'visible') document.startViewTransition(change)
+      else change()
+    }
+    history.scrollRestoration = 'manual'
+    addEventListener('hashchange', turn)
+    return () => removeEventListener('hashchange', turn)
+  }, [])
+  return at
+}
+
+function useSize(): number {
+  const [size, set] = useState(innerWidth)
+  useEffect(() => {
+    const read = () => set(innerWidth)
+    addEventListener('resize', read)
+    return () => removeEventListener('resize', read)
+  }, [])
+  return size
+}
+
+function Body({ facts, view, rest, now, size }: { facts: Facts; view: string; rest: string; now: number; size: number }) {
+  switch (view) {
+    case 'now': return <Now facts={facts} focus={rest} size={size} />
+    case 'code': return <CodeView facts={facts} area={rest} key={rest} />
+    case 'file': return <FileView facts={facts} path={rest} now={now} key={rest} />
+    case 'bugs': return <Bugs facts={facts} kind={rest} now={now} key={rest} />
+    case 'bug': return <BugView facts={facts} id={Number(rest)} now={now} key={rest} />
+    case 'run': return <RunView facts={facts} id={Number(rest)} key={rest} />
+    case 'performance': return <Performance facts={facts} now={now} />
+  }
+  return <Home facts={facts} size={size} />
+}
+
+function App() {
+  const { names, yards, here } = useYards()
+  const [asked, view, rest] = useRoute()
+  const size = useSize()
+  const narrow = size < 700
+  const only = names?.length === 1 ? names[0]! : ''
+  const project = asked || only
+  const known = project !== '' && (names?.includes(project) ?? false)
+  const yard = known ? yards.get(project) : undefined
+  const facts = useMemo(() => (yard ? facts_of(yard) : null), [yard])
+  const now = now_ms()
+  const shown = (names ?? []).flatMap((name) => yards.get(name) ?? [])
+  const busy = project ? (facts ? doing(facts, now) : null) : shown.some((y) => y.active.length > 0) ? { kind: 'working' as const, word: 'Working' } : null
+  const tab = narrow && view === 'performance' ? 'Home' : tab_of[view] ?? 'Home'
+  enter(project)
+  useEffect(() => {
+    document.title = project ? `${project}, Symbiote` : 'Symbiote'
+    if (names && asked && !names.includes(asked) && tab_of[asked]) location.replace(`${root_of(names[0]!)}${location.hash.slice(1)}`)
+    else if (names) want(project ? [project] : names)
+  }, [project, names])
+  const tabs = known && <Tabs place={narrow ? 'bottom' : 'top'} view={tab} root={root_of(project)} />
+  return (
+    <>
+      <header class="top">
+        <a class="plain" href="#/" aria-label="Symbiote, all projects"><Mark word={!known || size >= 1000} /></a>
+        {known && <Switch name={project} href="#/" />}
+        {!narrow && tabs}
+        <span class="state">{!here ? <State kind="open" word="Not connected" /> : busy && <State kind={busy.kind} word={busy.word} />}</span>
+      </header>
+      <main>
+        {!names || (known && !facts) ? <Empty title={here ? 'Opening the project' : 'Symbiote cannot be reached'} body={here ? 'Reading every run so far.' : 'Start it with symbiote app, then this page fills in by itself.'} />
+          : !project ? <Projects yards={shown} count={names.length} size={size} />
+          : facts ? <Body facts={facts} view={view} rest={rest} now={now} size={size} />
+          : <Empty title={`${project} is not here`} body="Press the logo for every project Symbiote is attached to." />}
+      </main>
+      {narrow && tabs && <footer class="tabs">{tabs}</footer>}
+    </>
+  )
+}
+
+start()
+render(<App />, document.getElementById('app')!)

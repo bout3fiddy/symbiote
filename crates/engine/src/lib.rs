@@ -10,7 +10,7 @@ mod round;
 pub use journal::{Check, Meter, Trace};
 pub use learning::{Guidance, bounded};
 mod remote;
-pub use remote::{Access, Connection, connect, storage_home};
+pub use remote::{Access, Connection, attached, connect, storage_home};
 pub mod process;
 mod profile;
 mod project;

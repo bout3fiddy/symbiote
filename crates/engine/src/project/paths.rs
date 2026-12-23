@@ -1,7 +1,4 @@
-use super::{
-    BTreeSet, Config, FILES_MAX, File, Guidance, IMPORTS_MAX, Path, RUNNER, Runtime,
-    SOURCE_BYTES_MAX,
-};
+use super::{BTreeSet, Config, FILES_MAX, File, Guidance, Path, RUNNER, Runtime, SOURCE_BYTES_MAX};
 use std::path::Component;
 
 const IMPORT_LINES_MAX: usize = 240;
@@ -106,11 +103,16 @@ fn match_local_target(stem: &str, candidates: &BTreeSet<&str>) -> Option<String>
     None
 }
 
-pub(super) fn local_imports(target: &str, text: &str, candidates: &BTreeSet<&str>) -> Vec<String> {
+pub(super) fn local_imports(
+    target: &str,
+    text: &str,
+    candidates: &BTreeSet<&str>,
+    most: usize,
+) -> Vec<String> {
     let base_dir = target.rsplit_once('/').map_or("", |(d, _)| d);
     let mut out = Vec::new();
     let mut push_rel = |rel: &str| {
-        if out.len() >= IMPORTS_MAX {
+        if out.len() >= most {
             return;
         }
         if let Some(norm) = normalize_rel(base_dir, rel)
@@ -158,7 +160,7 @@ pub(super) fn local_imports(target: &str, text: &str, candidates: &BTreeSet<&str
             push_rel(&format!("./{name}"));
         }
     }
-    assert!(out.len() <= IMPORTS_MAX);
+    assert!(out.len() <= most);
     assert!(
         out.iter()
             .all(|p| p != target && candidates.contains(p.as_str()))

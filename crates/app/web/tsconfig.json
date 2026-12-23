@@ -1,0 +1,10 @@
+{
+  "compilerOptions": {
+    "target": "ES2023", "lib": ["ES2023", "DOM", "DOM.Iterable"], "module": "ESNext", "moduleResolution": "bundler",
+    "jsx": "react-jsx", "jsxImportSource": "preact", "strict": true, "noUncheckedIndexedAccess": true, "noUnusedLocals": true,
+    "noEmit": true, "skipLibCheck": true, "types": [],
+    "baseUrl": ".",
+    "paths": { "preact": ["../../../target/web/node_modules/preact"], "preact/*": ["../../../target/web/node_modules/preact/*"] }
+  },
+  "include": ["**/*.tsx", "**/*.ts"], "exclude": ["tools"]
+}

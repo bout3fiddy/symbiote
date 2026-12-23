@@ -1,0 +1,29 @@
+import Words from './words'
+import Steps from './steps'
+
+export default function Job({
+  file = 'board_events.ts',
+  stage = 'Fix',
+  time = '3 min',
+  states = ['done', 'done', 'done', 'now', 'wait', 'wait', 'wait'],
+  href = '',
+}: {
+  file?: string
+  stage?: string
+  time?: string
+  states?: string[]
+  href?: string
+}) {
+  return (
+    <a layer-name="Job" {...(href ? { href, 'data-press': '' } : {})} style={{ display: 'flex', flexDirection: 'column', gap: 'var(--spacing-xs)', paddingTop: 12, paddingBottom: 12, borderTop: 'var(--spacing-hair) solid var(--color-line)', color: 'inherit', textDecoration: 'none' }}>
+      <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 'var(--spacing-m)' }}>
+        <Words firm cut>{file}</Words>
+        <span style={{ display: 'flex', flexShrink: 0 }}><Words kind="small" tone="quiet">{time}</Words></span>
+      </span>
+      <span style={{ display: 'flex', alignItems: 'center', gap: 'var(--spacing-m)' }}>
+        <Steps states={states} words={false} />
+        <span layer-name="Stage name" style={{ display: 'flex', justifyContent: 'flex-end', width: 52, flexShrink: 0 }}><Words firm tone="work">{stage}</Words></span>
+      </span>
+    </a>
+  )
+}

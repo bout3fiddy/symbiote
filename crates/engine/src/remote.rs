@@ -8,6 +8,7 @@ use tempfile::{TempDir, tempdir};
 
 const CLONE_SECS: u64 = 300;
 const OUTPUT_BYTES: usize = 8192;
+const ATTACHED_MAX: usize = 16;
 const LOCAL_PREFIX: &str = "refs/heads/";
 const TRACKING_PREFIX: &str = "refs/remotes/origin/";
 
@@ -56,6 +57,29 @@ pub fn storage_home() -> Result<PathBuf> {
         .context("set SYMBIOTE_HOME")?;
     ensure!(path.is_absolute(), "SYMBIOTE_HOME must be absolute");
     Ok(path)
+}
+
+pub fn attached() -> Result<Vec<Repo>> {
+    let root = storage_home()?.join("repos");
+    assert!(root.is_absolute());
+    if !root.try_exists()? {
+        return Ok(vec![]);
+    }
+    let mut dirs = fs::read_dir(&root)?
+        .take(ATTACHED_MAX * 4)
+        .map(|entry| Ok(entry?.path()))
+        .collect::<Result<Vec<_>>>()?;
+    dirs.sort_unstable();
+    let named = |dir: &PathBuf| dir.file_name().is_some_and(|name| name.len() == 64);
+    let repos: Vec<Repo> = dirs
+        .iter()
+        .filter(|dir| named(dir))
+        .filter_map(|dir| Repo::open(dir).ok())
+        .take(ATTACHED_MAX)
+        .collect();
+    assert!(repos.len() <= ATTACHED_MAX);
+    assert!(repos.iter().all(|repo| repo.state_dir.is_absolute()));
+    Ok(repos)
 }
 
 fn clone_into(source: &str, root: &Path, dest: &Path) -> Result<()> {
