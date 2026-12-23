@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_providers::catalog::{ERGO, FIXER, SECOND};
+use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND};
 
 const ASKED: [&str; 9] = [ERGO, ERGO, FIXER, SECOND, ERGO, ERGO, FIXER, ERGO, SECOND];
 
@@ -18,6 +18,7 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
             phase: 0,
             turn: 0,
             messages: 0,
+            resting: &[],
         },
         sandbox: Disposable::new(case)?,
     };
@@ -37,21 +38,18 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
         .context("missing phase 0 round")?;
     assert!(r1.outcome == Outcome::Ready);
     assert_eq!(team.model.turn, ASKED.len());
-    let trace = repo.inspect(r1.ticket.id, false)?;
-    let stages = trace["stages"].as_array().context("missing stages")?;
-    for (action, model) in [("hunt", FIXER), ("judge", ERGO), ("repair", FIXER)] {
-        let stage = stages.iter().find(|stage| stage["action"] == action);
-        let meter = &stage.context("missing stage")?["meter"];
-        assert_eq!(meter["model"], model, "credited the wrong {action} model");
-    }
+    let credits = [("hunt", FIXER), ("judge", ERGO), ("repair", FIXER)];
+    credited(&repo, r1.ticket.id, &credits)?;
     fs::write(&policy, r#"{"include":["other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
     team.model.phase = 1;
     team.model.turn = 0;
+    team.model.resting = &[ERGO, FIXER, HUNTER];
     let r2 = controller
         .round(&mut team)?
         .context("missing phase 1 round")?;
     assert!(r2.outcome == Outcome::NoFinding, "expected no finding");
+    credited(&repo, r2.ticket.id, &[("hunt", SECOND)])?;
     fs::write(&policy, r#"{"include":["range.ts","other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
     let (hb, hg) = team.hunters();
@@ -74,6 +72,17 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     tiny_file_waits()
 }
 
+fn credited(repo: &Repo, run: u64, credits: &[(&str, &str)]) -> Result<()> {
+    let trace = repo.inspect(run, false)?;
+    let stages = trace["stages"].as_array().context("missing stages")?;
+    for (action, model) in credits {
+        let stage = stages.iter().find(|stage| stage["action"] == *action);
+        let meter = &stage.context("missing stage")?["meter"];
+        assert_eq!(meter["model"], *model, "credited the wrong {action} model");
+    }
+    Ok(())
+}
+
 fn tiny_file_waits() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
@@ -93,9 +102,14 @@ struct RolloverModel {
     phase: usize,
     turn: usize,
     messages: usize,
+    resting: &'static [&'static str],
 }
 
 impl Model for RolloverModel {
+    fn is_resting(&self, model: &str) -> bool {
+        self.resting.contains(&model)
+    }
+
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
             let turn = self.turn;

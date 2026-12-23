@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     budget::Pace,
-    catalog::{PAYLOAD_BYTES_MAX, Profile},
+    catalog::{PANEL, PAYLOAD_BYTES_MAX, Profile},
     model::{Message, ModelProvider, REPLY_BYTES_MAX, Request, Response, Usage},
 };
 use anyhow::{Context, Result, ensure};
@@ -13,15 +13,15 @@ use serde_json::{Value, json};
 use std::io::BufReader;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 use symbiote_core::dispatch::{
     ATTEMPTS_MAX, Attempts, CONCURRENCY_RETRIES_MAX, Decision, Fault, Flow, PATIENCE_MS,
-    WAIT_SECS_MAX,
+    WAIT_SECS_MAX, is_resting, lag_ms,
 };
 use symbiote_core::pace::{Account, Refusal};
-use symbiote_engine::{BudgetStop, StreamFailure};
+use symbiote_engine::{BudgetStop, StreamFailure, now_ms};
 
 type HttpReply = ureq::http::Response<ureq::Body>;
 
@@ -49,6 +49,15 @@ const _: () = {
     assert!(RECONCILE_BYTES_MAX <= REPLY_BYTES_MAX);
 };
 
+static CLEAR_MS: [AtomicU64; PANEL.len() + 1] = [const { AtomicU64::new(0) }; PANEL.len() + 1];
+
+fn clear_ms(model: &str) -> &'static AtomicU64 {
+    assert!(!model.is_empty());
+    let seat = PANEL.iter().position(|id| *id == model);
+    assert!(seat.is_none_or(|seat| seat < PANEL.len()));
+    &CLEAR_MS[seat.unwrap_or(PANEL.len())]
+}
+
 #[derive(Clone)]
 pub(crate) struct Boundless<'a> {
     pace: &'a Pace,
@@ -64,24 +73,31 @@ struct Call {
     sent_bytes: usize,
     received_bytes: usize,
     wait_ms: u64,
+    started_ms: u64,
     started: Instant,
     flow: Flow,
 }
 
 impl Call {
-    fn new(profile: Profile, payload: &Value, asked: Instant) -> Self {
+    fn new(profile: Profile, payload: &Value, asked: Instant) -> Result<Self> {
         let sent_bytes = payload.to_string().len();
         assert!(sent_bytes <= REQUEST_BYTES_MAX);
         let started = Instant::now();
         assert!(started >= asked);
-        Self {
+        let started_ms = now_ms()?;
+        let clear_ms = clear_ms(profile.id).load(Ordering::Relaxed);
+        let flow = Flow::new(sent_bytes, lag_ms(clear_ms, started_ms));
+        assert!(flow.first_ms.is_none());
+        assert!(flow.until_ms < TIMEOUT_SECS * 1000);
+        Ok(Self {
             profile,
             sent_bytes,
             received_bytes: 0,
             wait_ms: started.duration_since(asked).as_millis() as u64,
+            started_ms,
             started,
-            flow: Flow::new(sent_bytes),
-        }
+            flow,
+        })
     }
 
     fn stalled(&mut self) -> bool {
@@ -93,6 +109,10 @@ impl Call {
     fn timed(&self, usage: Usage) -> Usage {
         assert!(usage.wait_ms.is_none());
         assert_eq!(self.flow.first_ms.is_some(), self.received_bytes > 0);
+        let spent_ms = self.started.elapsed().as_millis() as u64;
+        assert!(self.flow.first_ms <= Some(spent_ms));
+        let clear = self.flow.clear_ms(spent_ms, self.started_ms + spent_ms);
+        clear_ms(self.profile.id).store(clear, Ordering::Relaxed);
         Usage {
             wait_ms: Some(self.wait_ms),
             first_ms: self.flow.first_ms,
@@ -248,7 +268,7 @@ impl<'a> Boundless<'a> {
         let asked = Instant::now();
         for _ in 0..ATTEMPTS_MAX {
             let before = self.reserve()?;
-            let mut call = Call::new(request.profile, &payload, asked);
+            let mut call = Call::new(request.profile, &payload, asked)?;
             let (fault, error) = match self.post(&payload, &call) {
                 Err(error) => self.unfinished(before, None, call, error)?,
                 Ok(response) if response.status().is_success() => {
@@ -602,6 +622,11 @@ impl ModelProvider for Boundless<'_> {
 
     fn cancel_on(&mut self, moot: Arc<AtomicBool>) {
         self.moot.push(moot);
+    }
+
+    fn is_resting(&self, model: &str) -> bool {
+        let clear_ms = clear_ms(model).load(Ordering::Relaxed);
+        now_ms().is_ok_and(|now_ms| is_resting(clear_ms, now_ms))
     }
 
     fn run_parallel<T: Send>(

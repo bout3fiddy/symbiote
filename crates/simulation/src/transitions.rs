@@ -2,7 +2,7 @@ use super::{Observation, REPLAYS, Reply, Step, sample_claim};
 use symbiote_core::{
     accept::may_rerun,
     clean_suite,
-    dispatch::{Attempts, Decision, Fault, Flow},
+    dispatch::{Attempts, Decision, Fault, Flow, is_resting, lag_ms},
     pace::Refusal,
     reproduced,
 };
@@ -124,41 +124,39 @@ fn dispatch() {
 }
 
 fn flow() {
-    let broken_off = |sent_bytes: usize, first_ms: u64, tokens_per_sec: usize| {
-        let mut flow = Flow::new(sent_bytes);
+    for (sent_bytes, lag_ms, first_ms, tokens_per_sec, cut, why) in [
+        (0, 0, 140_000, 11, Some(45), "waited for a stalled model"),
+        (0, 0, 40_000, 11, Some(62), "waited for a slow answer"),
+        (0, 0, 40_000, 24, None, "took a working model's place"),
+        (900_000, 0, 100_000, 200, None, "gave no time to read"),
+        (900_000, 0, 200_000, 200, Some(135), "gave too long to read"),
+        (0, 30_000, 16_000, 200, Some(15), "forgot an earlier wait"),
+        (0, 30_000, 14_000, 24, None, "gave a late model no chance"),
+    ] {
+        let mut flow = Flow::new(sent_bytes, lag_ms);
         let at = (0..=600_000).step_by(1_000).find(|&now: &u64| {
             let secs = now.saturating_sub(first_ms) as usize / 1_000;
             flow.stalled(secs * tokens_per_sec * 7 / 2, now)
         });
         assert!(flow.first_ms.is_none_or(|first| first >= first_ms));
-        at.map(|ms| ms / 1_000)
-    };
-    assert_eq!(
-        broken_off(0, 140_000, 11),
-        Some(45),
-        "waited for a stalled model"
-    );
-    assert_eq!(
-        broken_off(0, 40_000, 11),
-        Some(86),
-        "waited for a slow answer"
-    );
-    assert_eq!(
-        broken_off(0, 40_000, 24),
-        None,
-        "took a working model's place"
-    );
-    assert_eq!(
-        broken_off(900_000, 100_000, 200),
-        None,
-        "gave no time to read"
-    );
-    assert_eq!(broken_off(900_000, 200_000, 200), Some(135));
-    let mut silent = Flow::new(0);
+        assert_eq!(at.map(|ms| ms / 1_000), cut, "{why}");
+    }
+    let mut silent = Flow::new(0, 0);
     assert!(!silent.stalled(90_000, 20_000));
-    assert!(!silent.stalled(90_010, 64_999));
-    assert!(silent.stalled(90_010, 65_000), "sat through a silence");
+    assert!(!silent.stalled(90_010, 65_199));
+    assert!(silent.stalled(90_010, 65_200), "sat through a silence");
     assert_eq!(silent.first_ms, Some(20_000));
+    let mut limping = Flow::new(0, 0);
+    assert!(!limping.stalled(350, 44_000));
+    let clear_ms = limping.clear_ms(47_000, 1_000_000);
+    let later = [0, 300_000, 300_020, 600_000].map(|ms| 1_000_000 + ms);
+    let lags = later.map(|now_ms| lag_ms(clear_ms, now_ms));
+    assert_eq!(lags, [30_000, 15_000, 14_999, 0]);
+    let resting = later.map(|now_ms| is_resting(clear_ms, now_ms));
+    assert_eq!(resting, [true, true, false, false], "left out too long");
+    let mut recovered = Flow::new(0, 30_000);
+    assert!(!recovered.stalled(3_000, 2_000));
+    assert_eq!(recovered.clear_ms(2_000, 9), 9, "held a lag against it");
 }
 
 fn rate_limits() {

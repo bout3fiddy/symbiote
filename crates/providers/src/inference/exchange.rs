@@ -3,7 +3,7 @@ use super::{
     DRAFT_PROJECTION_CHARS_MAX, ModelProvider, TURNS_MAX, clean_summary, complete, content,
     extract_json,
 };
-use crate::catalog::{CONTEXT_BYTES_MAX, PAYLOAD_BYTES_MAX, Profile, resolve};
+use crate::catalog::{CONTEXT_BYTES_MAX, PANEL, PAYLOAD_BYTES_MAX, Profile, resolve};
 use crate::model::{Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall, Tools};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -127,12 +127,16 @@ impl Exchange<'_> {
         assert!(!self.id.is_empty());
         assert!(self.max_turns <= TURNS_MAX);
         let mut profile = resolve(self.id).context("unregistered model")?;
-        let mut spares = self
-            .spares
-            .iter()
-            .filter(move |spare| **spare != profile.id);
+        let mut line = self.spares.to_vec();
+        line.retain(|spare| *spare != self.id);
         let mut chat = Conversation::open(&self, stage, meter.thread.take())?;
         for index in 0..=self.max_turns + CORRECTIONS_MAX {
+            assert!(!line.contains(&self.id));
+            if model.is_resting(self.id)
+                && let Some(next) = chat.hand_over(&mut line, model, meter, false)
+            {
+                (self.id, profile) = (next.id, next);
+            }
             let turn = Turn {
                 index,
                 message_bytes: chat.bytes(model)?,
@@ -150,11 +154,9 @@ impl Exchange<'_> {
                 Ok(reply) => reply,
                 Err(error) if error.is::<BudgetStop>() => return Err(error),
                 Err(error) => {
-                    self.id = spares.next().ok_or(error)?;
-                    profile = resolve(self.id).context("unregistered stand-in")?;
-                    assert_ne!(meter.calls[asked].model.as_deref(), Some(self.id));
-                    meter.model = meter.model.take().map(|_| self.id.into());
-                    chat.prompt(profile.discipline());
+                    let next = chat.hand_over(&mut line, model, meter, true);
+                    profile = next.ok_or(error)?;
+                    self.id = profile.id;
                     continue;
                 }
             };
@@ -268,6 +270,23 @@ impl Conversation {
         assert!(!text.is_empty());
         assert!(!self.messages.is_empty());
         self.messages.push(Message::User(text.into()));
+    }
+
+    fn hand_over(
+        &mut self,
+        line: &mut Vec<&'static str>,
+        model: &impl ModelProvider,
+        meter: &mut Meter,
+        forced: bool,
+    ) -> Option<Profile> {
+        assert!(line.len() <= PANEL.len());
+        let healthy = line.iter().position(|id| !model.is_resting(id));
+        let next = line.remove(healthy.or((forced && !line.is_empty()).then_some(0))?);
+        assert_ne!(meter.model.as_deref(), Some(next));
+        meter.model = meter.model.take().map(|_| next.into());
+        let profile = resolve(next).expect("registered stand-in");
+        self.prompt(profile.discipline());
+        Some(profile)
     }
 
     fn finish(&mut self) {

@@ -14,7 +14,7 @@ pub const ALTERNATE: &str = "mimo-v2.6-flash";
 pub const HUNTERS_BREAK: &[&str] = &[HUNTER, FIXER, SECOND, ERGO];
 pub const HUNTERS_GUARDS: &[&str] = &[ERGO, FIXER, SECOND, HUNTER];
 
-const PANEL: &[&str] = &[ERGO, FIXER, SECOND, HUNTER, INKLING, TIE, ALTERNATE];
+pub(crate) const PANEL: &[&str] = &[ERGO, FIXER, SECOND, HUNTER, INKLING, TIE, ALTERNATE];
 
 const RATE_NANO_USD_MAX: u64 = 4_000;
 const HUNDREDTHS_PER_NANO: u64 = 100;

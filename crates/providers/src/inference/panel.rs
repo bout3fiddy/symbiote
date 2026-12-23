@@ -1,5 +1,5 @@
 use super::{Exchange, ModelProvider, SUMMARY_CHARS_MAX, clean_summary};
-use crate::catalog::{ERGO, panel, resolve};
+use crate::catalog::{ERGO, HUNTERS_GUARDS, panel, resolve};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -39,7 +39,9 @@ pub(super) fn evaluate(
     ensure!(voters.len() >= VOTERS_MAX, "insufficient independent panel");
     let is_review = matches!(step, Step::Review(_));
     assert!(is_review || matches!(step, Step::Judge(_)));
-    if !is_review && voters[0] == ERGO {
+    voters.sort_by_cached_key(|id| (!HUNTERS_GUARDS.contains(id), model.is_resting(id)));
+    assert!(voters.is_sorted_by_key(|id| !HUNTERS_GUARDS.contains(id)));
+    if !is_review && voters[0] == ERGO && !model.is_resting(voters[1]) {
         voters.swap(0, 1);
     }
     assert_ne!(voters[0], voters[1]);

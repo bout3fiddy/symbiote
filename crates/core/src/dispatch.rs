@@ -8,7 +8,10 @@ const UNCHARGED_RETRIES_MAX: u64 = 2;
 const RETRY_STEP_SECS: u64 = 2;
 pub const PATIENCE_MS: u64 = 45_000;
 const READ_BYTES_PER_MS: usize = 10;
-const FLOW_BYTES: usize = 2_250;
+const MS_PER_BYTE: u64 = 20;
+const LAG_MS_MAX: u64 = 30_000;
+const LAG_MS_RESTING: u64 = 15_000;
+const MS_PER_LAG_MS: u64 = 20;
 pub const ATTEMPTS_MAX: u64 = 1
     + CONCURRENCY_RETRIES_MAX
     + ALLOWANCE_RETRIES_MAX
@@ -42,9 +45,10 @@ pub struct Flow {
 }
 
 impl Flow {
-    pub fn new(sent_bytes: usize) -> Self {
-        let until_ms = PATIENCE_MS + (sent_bytes / READ_BYTES_PER_MS) as u64;
-        assert!(until_ms >= PATIENCE_MS);
+    pub fn new(sent_bytes: usize, lag_ms: u64) -> Self {
+        assert!(lag_ms <= LAG_MS_MAX);
+        let until_ms = PATIENCE_MS - lag_ms + (sent_bytes / READ_BYTES_PER_MS) as u64;
+        assert!(until_ms >= PATIENCE_MS - LAG_MS_MAX);
         Self {
             first_ms: None,
             until_ms,
@@ -54,15 +58,32 @@ impl Flow {
 
     pub fn stalled(&mut self, bytes: usize, now_ms: u64) -> bool {
         assert!(bytes >= self.bytes);
-        let is_first = bytes > 0 && self.first_ms.is_none();
-        if is_first || bytes - self.bytes >= FLOW_BYTES {
+        if bytes > self.bytes {
+            let earned_ms = (bytes - self.bytes) as u64 * MS_PER_BYTE;
             self.first_ms = self.first_ms.or(Some(now_ms));
-            self.until_ms = now_ms + PATIENCE_MS;
+            self.until_ms = (self.until_ms + earned_ms).min(now_ms + PATIENCE_MS);
             self.bytes = bytes;
         }
         assert_eq!(self.first_ms.is_some(), self.bytes > 0);
         now_ms >= self.until_ms
     }
+
+    pub fn clear_ms(&self, spent_ms: u64, now_ms: u64) -> u64 {
+        let lag_ms = (spent_ms + PATIENCE_MS).saturating_sub(self.until_ms);
+        let clear_ms = now_ms + lag_ms.min(LAG_MS_MAX) * MS_PER_LAG_MS;
+        assert!(clear_ms >= now_ms);
+        assert!(self::lag_ms(clear_ms, now_ms) <= lag_ms);
+        clear_ms
+    }
+}
+
+pub fn lag_ms(clear_ms: u64, now_ms: u64) -> u64 {
+    let lag_ms = clear_ms.saturating_sub(now_ms) / MS_PER_LAG_MS;
+    lag_ms.min(LAG_MS_MAX)
+}
+
+pub fn is_resting(clear_ms: u64, now_ms: u64) -> bool {
+    lag_ms(clear_ms, now_ms) >= LAG_MS_RESTING
 }
 
 #[derive(Default)]
