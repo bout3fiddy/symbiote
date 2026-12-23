@@ -207,14 +207,11 @@ impl EpisodicModel {
                 ]])
             }
             8 => {
-                assert_eq!(model, "glm-5.3", "wrong first reviewer");
+                assert_eq!(model, "deepseek/deepseek-v4.1-flash-1214", "wrong reviewer");
                 json!({"approve":true,"reason":"supported","summary":"fixes f1"})
             }
             9 => {
-                assert!(
-                    model == "deepseek/deepseek-v4.1-flash-1214",
-                    "reviewer 2 mismatch: {model}"
-                );
+                assert!(model == "glm-5.3", "reviewer 2 mismatch: {model}");
                 json!({"approve":false,"reason":"ambiguous","summary":"check f1"})
             }
             10 => {

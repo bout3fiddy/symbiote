@@ -133,16 +133,19 @@ impl Script {
                 "moonshotai/kimi-k3.1-pro",
                 "deepseek/deepseek-v4.1-flash-1214",
             ];
-            let mut voters = panel.into_iter().filter(|voter| *voter != hunter);
+            let voter = |first: usize, seat: usize| {
+                let mut order = panel.into_iter().cycle().skip(first).take(3);
+                order.by_ref().filter(|id| *id != hunter).nth(seat)
+            };
             match self.calls {
                 0 => assert!(
                     hunter == "amazon/ergo" || panel.contains(&hunter),
                     "unexpected hunter {hunter}"
                 ),
-                1 => assert_eq!(voters.next(), Some(model), "wrong judge for {hunter}"),
+                1 => assert_eq!(voter(0, 0), Some(model), "wrong judge for {hunter}"),
                 2 => assert_eq!(model, "amazon/ergo", "wrong fixer"),
                 3 | 4 => assert_eq!(
-                    voters.nth(self.calls - 3),
+                    voter(1, self.calls - 3),
                     Some(model),
                     "wrong reviewer for {hunter}"
                 ),
@@ -152,8 +155,11 @@ impl Script {
             match self.calls {
                 1 => assert!(model == "glm-5.3", "wrong judge"),
                 2 => assert_eq!(model, "amazon/ergo", "wrong fixer"),
-                3 => assert_eq!(model, "glm-5.3", "wrong first reviewer"),
-                4 => assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong second reviewer"),
+                3 => assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong first reviewer"),
+                4 => assert_eq!(
+                    model, "deepseek/deepseek-v4.1-flash-1214",
+                    "wrong second reviewer"
+                ),
                 _ => bail!("duplicate call"),
             }
         }

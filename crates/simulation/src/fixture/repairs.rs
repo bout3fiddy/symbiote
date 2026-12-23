@@ -165,7 +165,7 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
             edits(&[[c.path, "Math.max.bind(null, 60)", c.after]])
         }
         16 | 17 => {
-            let models = ["glm-5.3", "deepseek/deepseek-v4.1-flash-1214"];
+            let models = ["deepseek/deepseek-v4.1-flash-1214", "glm-5.3"];
             assert_eq!(q["model"], models[turn - 16], "wrong reviewer");
             json!({"approve":true,"reason":"supported"})
         }

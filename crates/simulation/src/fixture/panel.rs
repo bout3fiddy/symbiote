@@ -155,10 +155,10 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let vreply = team.execute(&review, plan, snap, &mut vmeter)?;
     assert!(vreply == Reply::Review(true));
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(
-        vmeter.calls.len(),
-        3,
-        "parallel review split+tie-break failed"
+    let asked = vmeter.calls.iter().filter_map(|call| call.model.as_deref());
+    assert!(
+        asked.eq([ERGO, SECOND, HUNTER]),
+        "the strict reviewers go first"
     );
     interrupted_panel(team.model.clone(), plan, snap, &review)?;
     let judge = Step::Judge(proof.clone());
@@ -199,7 +199,7 @@ fn interrupted_panel(
         assert_eq!(stopped.model.as_deref(), Some("amazon/ergo"));
         assert_eq!(stopped.reason.as_deref(), Some("provider_failure"));
         let sibling = &meter.calls[1];
-        assert_eq!(sibling.model.as_deref(), Some("glm-5.3"));
+        assert_eq!(sibling.model.as_deref(), Some(SECOND));
         if matches!(faults, Faults::FirstUnknown) {
             assert_eq!(sibling.input_tokens, Some(100));
             assert_eq!(sibling.output_tokens, Some(20));
@@ -229,15 +229,17 @@ fn resting_panel(
     steps: [&Step; 2],
 ) -> Result<()> {
     for (resting, judge, reviewers) in [
-        (&[FIXER][..], SECOND, &[ERGO, SECOND][..]),
-        (&[FIXER, SECOND, HUNTER], ERGO, &[ERGO, FIXER, SECOND]),
+        (&[FIXER][..], SECOND, [ERGO, SECOND]),
+        (&[SECOND], FIXER, [ERGO, HUNTER]),
+        (&[SECOND, HUNTER], FIXER, [ERGO, FIXER]),
+        (&[FIXER, SECOND, HUNTER], ERGO, [ERGO, SECOND]),
     ] {
         model.faults = Faults::Resting(resting);
         let mut team = Team {
             model: model.clone(),
             sandbox: Disposable::new(sample(Runtime::Bun))?,
         };
-        for (step, voters) in steps.into_iter().zip([&[judge][..], reviewers]) {
+        for (step, voters) in steps.into_iter().zip([&[judge][..], &reviewers]) {
             let mut meter = symbiote_engine::Meter::default();
             team.execute(step, plan, snap, &mut meter)?;
             let asked = meter.calls.iter().filter_map(|call| call.model.as_deref());
@@ -272,7 +274,7 @@ impl Model for ParallelPanelModel {
         model::scripted(input, |request| {
             let model = request["model"].as_str().unwrap_or("");
             match (self.faults, model) {
-                (Faults::FirstUnknown, "amazon/ergo") | (Faults::BudgetThenUnknown, "glm-5.3") => {
+                (Faults::FirstUnknown, ERGO) | (Faults::BudgetThenUnknown, SECOND) => {
                     return Err(BudgetStop::unknown());
                 }
                 (Faults::BudgetThenUnknown, "amazon/ergo") => {
@@ -295,19 +297,17 @@ impl Model for ParallelPanelModel {
                 ));
             }
             let garbled = matches!(self.faults, Faults::Garbled);
-            let reply = if model == "amazon/ergo" {
+            let agreed = matches!(self.faults, Faults::Resting(_));
+            let reviewing = instr.contains("PROPOSED REPLACEMENTS");
+            let reply = if model == ERGO {
                 json!({"approve": true, "reason": "supported", "summary": "verified race"})
-            } else if model == "glm-5.3" {
+            } else if !agreed && model == if reviewing { SECOND } else { FIXER } {
                 let reason = if garbled { "unsure" } else { "ambiguous" };
                 json!({"approve": false, "reason": reason, "summary": "unclear"})
             } else {
-                let split = match self.faults {
-                    Faults::Resting(models) => models.len() > 1,
-                    faults => faults == Faults::None,
-                };
                 assert_eq!(
                     stage_val.get("dispute").is_some(),
-                    split,
+                    self.faults == Faults::None,
                     "tie-breaker missing dispute after parallel split"
                 );
                 json!({

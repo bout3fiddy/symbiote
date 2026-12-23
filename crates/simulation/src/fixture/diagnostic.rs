@@ -73,8 +73,8 @@ impl Model for CheckRetry {
                 let earlier = ["special-cased inputs", "missing general fix"]
                     .map(|verdict| q["messages"].to_string().contains(verdict));
                 let expected = match turn {
-                    7 | 10 => [true, false],
-                    8 => [false, true],
+                    7 => [true, false],
+                    8 | 10 => [false, true],
                     6 | 9 => [true; 2],
                     _ => [false; 2],
                 };
