@@ -81,7 +81,7 @@ fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
 fn check_pieces(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let start = "{\"finding\":null,\"covered\":\"two";
     let whole = "{\"finding\":null,\"covered\":\"two words\"}";
-    for pieces in [[start, " words\"}"], [whole, "\n"]] {
+    for pieces in [&[start, " words", "\"}"][..], &[whole, "\n"]] {
         let mut team = Team {
             model: PiecesModel(pieces.to_vec()),
             sandbox: Disposable::new(sample(Runtime::Bun))?,
