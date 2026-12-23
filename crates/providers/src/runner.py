@@ -67,8 +67,16 @@ SUITE_FAILED = {
     "python": r"ERROR ([^\s:]+)(?: - .*)?",
     "rust": r"error: (?:doc)?test failed, to rerun pass `(.+)`"
     r"|\s+process didn't exit successfully: .+ \((.+)\)",
-    "zig": r"error: the following command failed with (\d+ compilation errors?).*"
-    r"|(\d+ tests leaked memory)\.",
+    "zig": r"error: the following command (.+?):?|(\d+ tests leaked memory)\.",
+}
+SUITE_ENDED = {
+    "bun": r"Ran \d+ tests? across \d+ files?\..*",
+    "go": r"FAIL",
+    "node": r"[ℹ#] fail \d+|\s+Test Files .*\d+ failed.*|Test Suites: .*\d+ failed.*"
+    r"|\s+\d+ failing",
+    "python": r".*\d+ (?:failed|errors?)\b.* in [\d.]+s.*",
+    "rust": r"error: \d+ targets? failed:",
+    "zig": r"Build Summary: .*|\d+ passed; \d+ skipped; \d+ failed\.",
 }
 
 
@@ -181,7 +189,7 @@ def extract_failures(log, runtime):
     names = []
     suites = []
     seen = {}
-    is_whole = runtime != "rust"
+    has_ended = False
 
     def add(items, first, second):
         count = seen[first, second] = seen.get((first, second), 0) + 1
@@ -208,13 +216,12 @@ def extract_failures(log, runtime):
                 continue
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
             line = re.sub(r"\x1b\[[\d;]*m", "", line)
+            has_ended = has_ended or bool(re.fullmatch(SUITE_ENDED[runtime], line))
             if match := re.fullmatch(SUITE_FAILED[runtime], line):
                 add(suites, runtime, match[match.lastindex])
             elif runtime != "bun":
                 if match := re.fullmatch(TEST_FAILED[runtime], line):
                     add(names, *[runtime, *filter(None, match.groups())][-2:])
-                elif re.fullmatch(r"error: \d+ targets? failed:", line):
-                    is_whole = True
             elif re.fullmatch(r"\d+ tests? (failed|skipped):", line):
                 summary = True
             elif re.fullmatch(r"[^:\s]+\.(?:test|spec)\.[cm]?[jt]sx?:", line):
@@ -226,7 +233,7 @@ def extract_failures(log, runtime):
     if not names:
         return [], False
     found = names + suites
-    return found[:FAILED_TESTS_MAX], is_whole and len(found) < FAILED_TESTS_MAX
+    return found[:FAILED_TESTS_MAX], has_ended and len(found) < FAILED_TESTS_MAX
 
 
 def measured(phase, index, function):
