@@ -518,6 +518,9 @@ impl State {
     }
 
     pub fn record_proven(&mut self, mut bug: ProvenBug) {
+        self.sim_claims.retain(|lead| {
+            crate::journal::fingerprint(&lead.target, &lead.claim.probe) != bug.fingerprint
+        });
         if let Some(pos) = self
             .proven
             .iter()

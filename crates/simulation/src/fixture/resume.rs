@@ -12,10 +12,15 @@ pub(super) fn interrupted_replay() -> Result<()> {
         for restart in [false, true] {
             let dir = tempdir()?;
             let repo = init(dir.path(), case)?;
+            if !restart {
+                queue(&repo, case)?;
+            }
             for (attempts, at) in (1..).zip(stages) {
                 interrupt(&repo, case, at, restart)?;
                 let state = repo.state()?;
                 assert!(state.jobs.is_empty());
+                let left = state.sim_claims.iter().map(|lead| lead.target.as_str());
+                assert!(left.eq((!restart).then_some("other")), "{at:?} queue");
                 assert_eq!(state.proven.len(), 1, "{at:?} lost its bug");
                 assert_eq!(state.proven[0].id, attempts);
                 assert_eq!(u64::from(state.proven[0].attempts), attempts);
@@ -50,6 +55,17 @@ pub(super) fn interrupted_replay() -> Result<()> {
     costly_bug(case)?;
     kept_side(case)?;
     unsigned_verdict(case)
+}
+
+fn queue(repo: &Repo, case: Sample) -> Result<()> {
+    let claim = json!({"title":"limit","probe":case.probe});
+    let _lock = repo.lock()?;
+    let mut state = repo.state()?;
+    for (seed, target) in [(7, case.path), (8, "other")] {
+        let lead = json!({"seed":seed,"steps":1,"runtime":"bun","target":target,"claim":claim});
+        state.push_sim_claim(serde_json::from_value(lead)?);
+    }
+    repo.save(&state)
 }
 
 fn kept_side(case: Sample) -> Result<()> {
