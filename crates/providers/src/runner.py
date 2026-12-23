@@ -51,6 +51,25 @@ PROBE_SECS = 120
 RECORDING_SECS = 30
 RECORDING_BYTES_MAX = 8 * 1024
 RECIPE = config["recipe"]
+TEST_FAILED = {
+    "go": r"\s*--- FAIL: (\S+) .*",
+    "node": r"\s*not ok \d+ - (.+)|\s*✖ (.+) \([\d.]+ms\)|\s*FAIL +(.+?)(?: \([\d.]+ m?s\))?"
+    r"|\s+● (?!Console$)(.+)|\s+\d+\) (.+?):?",
+    "python": r"(?:FAILED|ERROR) ([^\s:]+)::(.+?(?:\[.*?\])?)(?: - .*)?",
+    "rust": r"(?:test )?(.+?)(?: \(line \d+\))? (?:\.\.\.|---) FAILED",
+    "zig": r"\d+/\d+ (.+?)\.\.\.(?!OK$|SKIP$).*|error: (?:while executing test )?'(.+?)'"
+    r"(?:, the following command terminated| failed:| leaked:| logged errors:).*",
+}
+SUITE_FAILED = {
+    "bun": r" (\d+ errors?)",
+    "go": r"FAIL\t(\S+(?: \[.+\])?)(?:\t[\d.]+s)?",
+    "node": r"\s+Errors +(\d+ errors?)",
+    "python": r"ERROR ([^\s:]+)(?: - .*)?",
+    "rust": r"error: (?:doc)?test failed, to rerun pass `(.+)`"
+    r"|\s+process didn't exit successfully: .+ \((.+)\)",
+    "zig": r"error: the following command failed with (\d+ compilation errors?).*"
+    r"|(\d+ tests leaked memory)\.",
+}
 
 
 def command(args, seconds):
@@ -130,11 +149,15 @@ def diagnostic_excerpt(log):
                         "actual:",
                         "expected:",
                         "not ok ",
+                        "assertion `",
+                        "left: ",
+                        "right: ",
                     )
                 )
                 or "error TS" in line
                 or "error[E" in line
-                or " ... FAILED" in line
+                or " panicked at " in line
+                or re.fullmatch(TEST_FAILED.get(RECIPE["runtime"], "(?!)"), line)
             ):
                 item = clip_bytes(line, 320)
                 if item == last_signal:
@@ -155,16 +178,19 @@ def diagnostic_excerpt(log):
 
 
 def extract_failures(log, runtime):
-    found = []
-    seen = set()
+    names = []
+    suites = []
+    seen = {}
+    is_whole = runtime != "rust"
 
-    def add(first, second):
-        a = clean_field(first)
-        b = clean_field(second)
-        if a and b and (a, b) not in seen and len(found) < FAILED_TESTS_MAX:
-            seen.add((a, b))
-            found.append([a, b])
+    def add(items, first, second):
+        count = seen[first, second] = seen.get((first, second), 0) + 1
+        item = [clean_field(first), clean_field(second if count == 1 else f"#{count} {second}")]
+        if all(item) and len(items) < FAILED_TESTS_MAX:
+            items.append(item)
 
+    if runtime not in SUITE_FAILED:
+        return [], False
     size = log.seek(0, os.SEEK_END)
     for start, end in scan_ranges(size):
         log.seek(start)
@@ -172,7 +198,7 @@ def extract_failures(log, runtime):
             log.readline(OUTPUT_BYTES_MAX)
         path = None
         summary = False
-        while log.tell() < end and len(found) < FAILED_TESTS_MAX:
+        while log.tell() < end and len(names) < FAILED_TESTS_MAX:
             raw = log.readline(OUTPUT_BYTES_MAX)
             if not raw:
                 break
@@ -181,31 +207,26 @@ def extract_failures(log, runtime):
                     raw = log.readline(OUTPUT_BYTES_MAX)
                 continue
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
-            if runtime == "bun":
-                if re.fullmatch(r"\d+ tests? (failed|skipped):", line):
-                    summary = True
-                elif re.fullmatch(r"[^:\s]+\.(?:test|spec)\.[cm]?[jt]sx?:", line):
-                    path = line[:-1].removeprefix("./")
-                    summary = False
-                elif not summary and line.startswith("(fail) "):
-                    title = re.sub(r" \[[\d.]+ms\]$", "", line[7:])
-                    add(path or "bun:test", title)
-            elif runtime == "node":
-                if match := re.match(r"^\s*not ok \d+ - (.+)$", line):
-                    add("node:test", match[1])
-            elif runtime == "python":
-                if match := re.match(r"^FAILED ([^\s:]+)::(.+?)(?: - .*)?$", line):
-                    add(match[1], match[2])
-            elif runtime == "rust":
-                if match := re.match(r"^test (\S+) \.\.\. FAILED$", line):
-                    add("cargo", match[1])
-            elif runtime == "go":
-                if match := re.match(r"^--- FAIL: (\S+)", line):
-                    add("go", match[1])
-            elif runtime == "zig":
-                if match := re.match(r"^\d+/\d+ ([^.]+\.[^.]+\.[^.\s]+)\.\.\.FAIL", line):
-                    add("zig", match[1])
-    return found
+            line = re.sub(r"\x1b\[[\d;]*m", "", line)
+            if match := re.fullmatch(SUITE_FAILED[runtime], line):
+                add(suites, runtime, match[match.lastindex])
+            elif runtime != "bun":
+                if match := re.fullmatch(TEST_FAILED[runtime], line):
+                    add(names, *[runtime, *filter(None, match.groups())][-2:])
+                elif re.fullmatch(r"error: \d+ targets? failed:", line):
+                    is_whole = True
+            elif re.fullmatch(r"\d+ tests? (failed|skipped):", line):
+                summary = True
+            elif re.fullmatch(r"[^:\s]+\.(?:test|spec)\.[cm]?[jt]sx?:", line):
+                path = line[:-1].removeprefix("./")
+                summary = False
+            elif not summary and line.startswith("(fail) "):
+                title = re.sub(r" \[[\d.]+ms\]$", "", line[7:])
+                add(names, path or "bun:test", title)
+    if not names:
+        return [], False
+    found = names + suites
+    return found[:FAILED_TESTS_MAX], is_whole and len(found) < FAILED_TESTS_MAX
 
 
 def measured(phase, index, function):
@@ -305,15 +326,17 @@ def group(phase, commands, timeout):
                             note = f"{phase}[{index}] timed out after {timeout}s"
                         if note:
                             CHECK_DIAGNOSTIC.append(note)
-                    extracted = extract_failures(log, RECIPE["runtime"])
+                    extracted, is_clear = extract_failures(log, RECIPE["runtime"])
+                    if not extracted and RECIPE["runtime"] == "bun":
+                        extracted, is_clear = extract_failures(log, "node")
                     for item in extracted:
                         if item not in FAILED_TESTS and len(FAILED_TESTS) < FAILED_TESTS_MAX:
                             FAILED_TESTS.append(item)
                     if (
                         phase == "check"
                         and index + 1 == len(commands)
-                        and code not in (124, 127)
-                        and extracted
+                        and 0 < code < 124
+                        and is_clear
                     ):
                         SUITE_ONLY_FAIL[0] = True
                 return code

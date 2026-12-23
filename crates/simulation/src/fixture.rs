@@ -19,6 +19,7 @@ mod coverage;
 mod diagnostic;
 mod durability;
 mod early;
+mod failures;
 mod first_run;
 mod handoff;
 mod handover;
@@ -158,6 +159,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         checks::failing_suite().context("existing assertion fixture")?;
         repairs::revision_replay().context("rewrite fixture")?;
         diagnostic::diagnostic_replay().context("diagnostic fixture")?;
+        failures::replay().context("failing test names fixture")?;
         checks::flake_and_lru_replay().context("flake and lru fixture")?;
         resume::search_dynamic_proven_replay().context("search dynamic proven fixture")?;
         resume::interrupted_replay().context("interrupted bug fixture")?;

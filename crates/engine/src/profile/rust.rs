@@ -72,7 +72,7 @@ fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
     recipe.package = Some(manifest.clone());
     let mut cmd = cargo_test(has("Cargo.lock"));
     let mut suite = cmd.clone();
-    suite.push("--workspace".into());
+    suite.extend(argv("--workspace --no-fail-fast"));
     recipe.checks.push(suite);
     cmd.extend(["--manifest-path".into(), manifest.clone()]);
     cmd.extend(argv(

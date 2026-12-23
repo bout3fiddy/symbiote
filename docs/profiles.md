@@ -12,7 +12,7 @@ When several runtimes fit, pin one with `--runtime rust` or in `.symbiote.json`.
 | `node` | `package.json`, a lockfile, `tsconfig.json`, or plain JS and TS files, without signs of Bun | `npm ci`, pnpm or Yarn through Corepack, else `npm install` | `typecheck` if there is one, then `test` or `node --test` | `node:test` file |
 | `python` | `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg`, `pytest.ini`, `uv.lock`, or `.py` files | `uv sync --frozen` with `uv.lock`, else pip | `pytest` if there are tests, else `compileall` | Script beside the project |
 | `go` | `go.mod` at the root | None | `go test -count=1 ./...` | `TestSymbiote` beside the source |
-| `rust` | `Cargo.toml` at the root | None | `cargo test --workspace`, with `--locked` if there is a `Cargo.lock` | File in the nearest crate's `tests/` |
+| `rust` | `Cargo.toml` at the root | None | `cargo test --workspace --no-fail-fast`, with `--locked` if there is a `Cargo.lock` | File in the nearest crate's `tests/` |
 | `zig` | `build.zig`, `build.zig.zon`, or `.zig` files | None | `zig build test`, or `zig test` on an entry point | `zig test` beside the source |
 
 Node runs TypeScript directly, which only works with syntax it can erase. Use Node 22.18 or newer.
@@ -23,7 +23,13 @@ A project can have up to 25,000 files with 128 MB in all, and a source file up t
 
 A new test has to fail three times with the same message on the original code. On the fixed code it has to pass three times, and then your checks run.
 
-If a check fails there, Symbiote runs it on the original code too. Only tests that broke with the fix, and fail again on a second try, block it. This needs readable test names, so it works for the last check of a built-in runtime. A type check that already fails on your main branch blocks every fix, and so does any failing check of a `custom` project. Get those clean first.
+If a check fails there, Symbiote runs it on the original code too. Only what broke with the fix, and fails again on a second try, blocks it. For that it has to know the failures by name. It does for the last check of a built-in runtime, with fewer than 32 failures, in the output of:
+
+- `bun test`, `node --test`, Vitest, Jest and Mocha
+- `pytest`, `go test`, `zig test` and `zig build test`
+- `cargo test` with `--no-fail-fast`, which the built-in check has
+
+Any other check that already fails on your main branch blocks every fix: a type check, another test runner, and everything in a `custom` project. Get those clean first, since each blocked fix still costs money. A runner that stops at its first failure also hides what it would have run next.
 
 ## Sandbox image
 
@@ -54,7 +60,7 @@ For a built-in runtime, `setup` and `checks` replace the defaults. Each command 
   "runtime": "rust",
   "checks": [
     ["cargo", "check", "--workspace"],
-    ["cargo", "test", "--workspace"]
+    ["cargo", "test", "--workspace", "--no-fail-fast"]
   ]
 }
 ```
@@ -73,4 +79,4 @@ For any other stack, set `runtime` to `custom` and bring the tools in through th
 }
 ```
 
-A custom test prints `SYMBIOTE_PASS` on a line of its own and exits with 0, or prints `SYMBIOTE_FAIL` with what it expected and got and exits with 1.
+A custom test prints nothing but `SYMBIOTE_PASS` and exits with 0, or nothing but one line `SYMBIOTE_FAIL <expected and got>` and exits with 1. Any other output, errors and warnings included, makes it invalid.
