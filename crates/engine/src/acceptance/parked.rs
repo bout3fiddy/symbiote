@@ -55,6 +55,26 @@ impl Repo {
         Ok(None)
     }
 
+    pub fn resume<R: Remote>(&self, open: impl FnOnce() -> Result<R>) -> Result<Option<u64>> {
+        let _lock = self.transaction(true)?;
+        let mut state = self.state()?;
+        let Some(id) = state.suspended else {
+            return Ok(None);
+        };
+        assert!(id <= state.sequence);
+        let policy = self.binding()?;
+        let mut remote = open()?;
+        let head = remote.current(&policy)?;
+        ensure!(sha(&head), "invalid default branch head");
+        if remote.checks(&policy, &policy.branch, &head)? != Gate::Passed {
+            return Ok(None);
+        }
+        state.suspended = None;
+        self.save(&state)?;
+        assert!(self.state()?.suspended.is_none());
+        Ok(Some(id))
+    }
+
     pub(super) fn refuse(
         &self,
         state: &mut State,

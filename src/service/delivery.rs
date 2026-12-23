@@ -206,6 +206,23 @@ pub(super) fn poll_delivery(
     Ok((repo.state()?.delivery.is_some(), had_error))
 }
 
+pub(super) fn resumed(repo: &Repo, once: bool, json: bool, access: &mut Login) -> Result<bool> {
+    let Some(client) = access.open(repo, once)? else {
+        return Ok(false);
+    };
+    assert!(!access.paused);
+    let answer = repo.resume(|| Ok(client));
+    if answer.is_err() {
+        access.invalidate();
+    }
+    let Some(id) = answer? else {
+        return Ok(false);
+    };
+    assert!(id > 0);
+    report(json!({"event":"delivery_resumed","id":id}), json);
+    Ok(true)
+}
+
 fn pre_rebase(
     repo: &Repo,
     json: bool,

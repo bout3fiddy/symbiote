@@ -1,5 +1,5 @@
 use super::*;
-use delivery::{poll_delivery, sync_remote_head};
+use delivery::{poll_delivery, resumed, sync_remote_head};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use symbiote_core::schedule::{Batch, Completion, READY_QUEUE_MAX, WORKERS_MAX};
 use symbiote_engine::acceptance::Preflight;
@@ -24,7 +24,7 @@ type WorkerResult = Result<Option<Outcome>>;
 
 pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> Result<Next> {
     let state = repo.state()?;
-    if state.suspended.is_some() {
+    if state.suspended.is_some() && !resumed(repo, args.once, json, &mut watch.access)? {
         return Ok(("delivery_suspended", REMOTE_WAKE_SECS));
     }
     let (active, error) = poll_delivery(

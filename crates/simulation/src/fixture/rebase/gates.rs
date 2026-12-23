@@ -39,6 +39,31 @@ fn flaky(case: Sample, merged: bool, failures: u32) -> Result<()> {
     assert_eq!(host.reruns, failures);
     let gate = if failures == 1 { "passed" } else { "failed" };
     assert_eq!(last["delivery"]["gate"], gate);
+    if merged && failures > 1 {
+        resumes(&repo, id, &mut host)?;
+    }
+    Ok(())
+}
+
+fn resumes(repo: &Repo, id: u64, host: &mut MemHost) -> Result<()> {
+    assert_eq!(repo.state()?.suspended, Some(id));
+    let writes = (host.merges, host.reruns, host.deletes);
+    host.failures = 1;
+    assert_eq!(repo.resume(|| Ok(&mut *host))?, None);
+    host.failures = 0;
+    host.main_running = true;
+    assert_eq!(repo.resume(|| Ok(&mut *host))?, None);
+    assert_eq!(
+        repo.state()?.suspended,
+        Some(id),
+        "resumed before main passed"
+    );
+    host.main_running = false;
+    assert_eq!(repo.resume(|| Ok(&mut *host))?, Some(id));
+    assert_eq!(repo.state()?.suspended, None);
+    let again = repo.resume(|| -> Result<&mut MemHost> { anyhow::bail!("asked GitHub again") })?;
+    assert_eq!(again, None);
+    assert_eq!((host.merges, host.reruns, host.deletes), writes);
     Ok(())
 }
 
