@@ -86,7 +86,7 @@ As a guide from our own use, a round that finds nothing costs about $0.12 and on
 
 | Step | What happens |
 | --- | --- |
-| Hunt | A model reads one file, follows it into others, and claims a bug with a test that shows it. |
+| Hunt | A model reads one file, follows it into others, tries things out in the sandbox, and claims a bug with a test that shows it. |
 | Prove | The test runs three times in a sandbox and has to fail the same way each time. |
 | Judge | A model from another family decides whether the bug is real and worth fixing. |
 | Repair | A model writes the smallest fix, at most 100 lines longer than before, and tries it in the sandbox. |

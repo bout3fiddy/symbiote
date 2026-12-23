@@ -291,7 +291,8 @@ impl Meter {
         };
         let label = match (&found["path"], &found["query"]) {
             (Value::String(path), _) => format!("{path}@{}", found["next_byte"]),
-            (_, query) => format!("?{}", query.as_str().unwrap_or_default()),
+            (_, Value::String(query)) => format!("?{query}"),
+            _ => format!("!{}", found["code"]),
         };
         assert!(label.len() > 1);
         call.reads

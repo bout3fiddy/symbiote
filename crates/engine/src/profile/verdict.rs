@@ -1,5 +1,5 @@
 use super::Runtime;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use symbiote_core::Observation;
 
 const DIAGNOSTIC_BYTES_MAX: usize = 2500;
@@ -13,7 +13,7 @@ const _: () = {
     assert!(LINE_CHARS_MAX * 4 <= EXISTING_FAILURE_BYTES_MAX);
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Probe {
     pub(super) code: i32,

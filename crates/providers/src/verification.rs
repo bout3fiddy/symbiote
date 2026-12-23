@@ -12,7 +12,7 @@ use symbiote_core::REPLAYS;
 use symbiote_engine::{Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded};
 
 pub use quick::trial;
-pub use verify::check;
+pub use verify::{check, experiment};
 
 const RESULT: &str = "SYMBIOTE_RESULT=";
 const CHECK_DIAGNOSTIC_BYTES_MAX: usize = 16 * 1024;

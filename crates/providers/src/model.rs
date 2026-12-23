@@ -67,6 +67,7 @@ pub struct Request<'a> {
     pub max_tokens: u32,
     pub messages: &'a [Message],
     pub tools: Tools,
+    pub can_test: bool,
 }
 
 #[derive(Serialize, Deserialize)]

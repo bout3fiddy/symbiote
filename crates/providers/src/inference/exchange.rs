@@ -1,14 +1,15 @@
 use super::tools::{SearchKey, read_page, run_tool_call, search_context};
 use super::{
-    DRAFT_PROJECTION_CHARS_MAX, ModelProvider, TURNS_MAX, clean_summary, complete, content,
-    extract_json,
+    Bench, DRAFT_PROJECTION_CHARS_MAX, ModelProvider, TESTS_MAX, TURNS_MAX, clean_summary,
+    complete, content, extract_json,
 };
 use crate::catalog::{CONTEXT_BYTES_MAX, PANEL, PAYLOAD_BYTES_MAX, Profile, resolve};
 use crate::model::{Effort, Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall, Tools};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt::Display};
-use symbiote_engine::{BudgetStop, Meter, Plan, Snapshot};
+use symbiote_core::Claim;
+use symbiote_engine::{BudgetStop, Meter, PROBE_BYTES_MAX, Plan, Snapshot};
 
 const CONTEXT_WRAP_BYTES: usize = 880 * 1024;
 const TOOL_BATCH_MAX: usize = 8;
@@ -49,6 +50,7 @@ const CALL_HEADER_BYTES: usize = 128;
 const TOOL_RESERVE_BYTES: usize = 4096;
 const TOOL_FAILURE: &str = "Use the excerpts already returned. Choose an unread catalog entry, a \
     new search query, or give the final answer now.";
+const TEST_FAILURE: &str = "No test ran. Go on by reading, or give the final answer now.";
 const CONTEXT_FULL: &str =
     "Context budget is nearly full. Reply with your final required JSON answer now.";
 const FINISH: &str = "You are out of turns or context. Reply now with ONLY the final required \
@@ -93,12 +95,14 @@ pub(super) struct Exchange<'a> {
 }
 
 #[derive(Default)]
-struct Conversation {
+struct Conversation<'a> {
+    bench: Option<&'a Bench<'a>>,
     messages: Vec<Message>,
     partial: String,
     slack: usize,
     read: BTreeSet<(usize, usize)>,
     searched: BTreeSet<SearchKey>,
+    tests: usize,
     read_failures: usize,
     corrections: usize,
     answerless: usize,
@@ -119,7 +123,9 @@ impl Exchange<'_> {
         stage: &Value,
         meter: &mut Meter,
     ) -> Result<Value> {
-        let answer = self.checked(model, stage, meter, |_, data, _| Ok(Ok::<_, &str>(data)))?;
+        let answer = self.checked(model, stage, meter, None, |_, data, _| {
+            Ok(Ok::<_, &str>(data))
+        })?;
         answer.map_err(anyhow::Error::msg)
     }
 
@@ -128,6 +134,7 @@ impl Exchange<'_> {
         model: &mut M,
         stage: &Value,
         meter: &mut Meter,
+        bench: Option<&Bench<'_>>,
         mut check: impl FnMut(&mut M, Value, &mut Meter) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
         assert!(!self.id.is_empty());
@@ -135,7 +142,7 @@ impl Exchange<'_> {
         let mut profile = resolve(self.id).context("unregistered model")?;
         let mut line = self.spares.to_vec();
         line.retain(|spare| *spare != self.id);
-        let mut chat = Conversation::open(&self, stage, meter.thread.take())?;
+        let mut chat = Conversation::open(&self, stage, meter.thread.take(), bench)?;
         for index in 0..=self.max_turns + CORRECTIONS_MAX {
             assert!(!line.contains(&self.id));
             if model.is_resting(self.id)
@@ -194,8 +201,13 @@ impl Exchange<'_> {
     }
 }
 
-impl Conversation {
-    fn open(task: &Exchange<'_>, stage: &Value, thread: Option<(String, Value)>) -> Result<Self> {
+impl<'a> Conversation<'a> {
+    fn open(
+        task: &Exchange<'_>,
+        stage: &Value,
+        thread: Option<(String, Value)>,
+        bench: Option<&'a Bench<'a>>,
+    ) -> Result<Self> {
         let size = |earlier: &Value| earlier.to_string().len();
         let thread = thread.filter(|(_, earlier)| size(earlier) <= REUSED_BYTES_MAX);
         ensure!(thread.is_some() || !task.prefix.is_empty(), "context full");
@@ -230,6 +242,7 @@ impl Conversation {
             ]
         };
         Ok(Self {
+            bench,
             messages,
             slack,
             ..Default::default()
@@ -243,7 +256,7 @@ impl Conversation {
         Ok(bytes - self.slack)
     }
 
-    fn request<'a>(&'a mut self, task: &Exchange<'_>, at: &Turn, profile: Profile) -> Request<'a> {
+    fn request(&mut self, task: &Exchange<'_>, at: &Turn, profile: Profile) -> Request<'_> {
         let max_turns = task.max_turns;
         let Turn {
             index: turn,
@@ -271,6 +284,7 @@ impl Conversation {
             max_tokens: profile.tokens_max,
             tools,
             messages: &self.messages,
+            can_test: self.bench.is_some(),
         }
     }
 
@@ -469,6 +483,9 @@ impl Conversation {
                 Err(("batch_limit", "At most 8 tool calls per turn."))
             } else if running_bytes + TOOL_RESERVE_BYTES >= BATCH_BYTES_MAX {
                 Err(("context_budget", CONTEXT_FULL))
+            } else if tool.name == "run_test" {
+                self.run_test(&tool.arguments)
+                    .map_err(|why| (why, TEST_FAILURE))
             } else {
                 run_tool_call(
                     &tool.name,
@@ -512,6 +529,24 @@ impl Conversation {
             self.failed_read(meter, reason)?;
         }
         Ok(())
+    }
+
+    fn run_test(&mut self, args: &str) -> Result<Value, &'static str> {
+        assert!(!self.wrapping);
+        let bench = self.bench.ok_or("unknown tool")?;
+        let args: Value = serde_json::from_str(args).unwrap_or_default();
+        let claim: Option<Claim> =
+            serde_json::from_value(json!({"title":"experiment","probe":args["source"]})).ok();
+        let claim = claim
+            .filter(|claim| (1..=PROBE_BYTES_MAX).contains(&claim.probe.trim().len()))
+            .filter(|claim| !claim.probe.contains('\0'))
+            .ok_or("invalid test file")?;
+        if self.tests == TESTS_MAX {
+            return Err("no test runs left");
+        }
+        self.tests += 1;
+        assert!(self.tests <= TESTS_MAX);
+        bench(claim).map_err(|_| "sandbox unavailable")
     }
 
     fn failed_read(&mut self, meter: &mut Meter, reason: &str) -> Result<()> {

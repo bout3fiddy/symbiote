@@ -22,12 +22,13 @@ pub use verification::check as check_sandbox;
 
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
-use symbiote_core::{Candidate, Edit, Reply, Step};
+use symbiote_core::{Candidate, Claim, Edit, Reply, Step};
 use symbiote_engine::{BudgetStop, Meter, Plan, Questions, Snapshot, Work, Workers};
 
 type AtomicFlag = Arc<AtomicBool>;
@@ -50,16 +51,29 @@ fn execute_with<M: ModelProvider, S: Sandbox>(
     if matches!(step, Step::Baseline | Step::Prove(_) | Step::Verify(_)) {
         return verification::check(sandbox, step, plan, snapshot, meter);
     }
+    let place = (plan, snapshot);
+    let sandbox = RefCell::new(sandbox);
+    let bench = bench(&sandbox, place);
     let Step::Repair(proof) = step else {
-        return inference::ask(model, step, plan, snapshot, meter, untried);
+        return inference::ask(model, step, place, meter, Some(&bench), untried);
     };
-    inference::ask(model, step, plan, snapshot, meter, |model, edit, meter| {
+    let trial = |model: &mut M, edit: &Edit, meter: &mut Meter| {
         let candidate = Candidate {
             proof: proof.clone(),
             edit: edit.clone(),
         };
-        reviewed_trial(model, sandbox, (plan, snapshot), candidate, meter)
-    })
+        reviewed_trial(model, *sandbox.borrow_mut(), place, candidate, meter)
+    };
+    inference::ask(model, step, place, meter, Some(&bench), trial)
+}
+
+fn bench<'a, S: Sandbox>(
+    sandbox: &'a RefCell<&mut S>,
+    place: (&'a Plan, &'a Snapshot),
+) -> impl Fn(Claim) -> Result<Value> + 'a {
+    assert!(!place.0.target.is_empty());
+    assert_eq!(place.0.recipe.probe_path, place.1.probe_path);
+    move |claim| verification::experiment(*sandbox.borrow_mut(), place, claim)
 }
 
 fn untried<M>(_: &mut M, _: &Edit, _: &mut Meter) -> Result<Option<Value>> {
@@ -99,7 +113,8 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
         |model| {
             model.cancel_on(moot.clone());
             ensure!(outlived(trial, patience, &moot), BudgetStop("cancelled"));
-            let ask = |m: &mut Meter| inference::ask(model, &step, plan, snapshot, m, untried);
+            let ask =
+                |m: &mut Meter| inference::ask(model, &step, (plan, snapshot), m, None, untried);
             timed(&mut review, ask).map(Some)
         },
     );
@@ -173,7 +188,8 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         let own = |(hunter, _): &(String, Value)| hunter == catalog::author(plan.knobs.writers[0]);
         spent.thread = meter.thread.take().filter(own);
         let verdict = |model: &mut M| {
-            let ask = |m: &mut Meter| inference::ask(model, judge, plan, source, m, untried);
+            let ask =
+                |m: &mut Meter| inference::ask(model, judge, (plan, source), m, None, untried);
             let reply = timed(meter, ask);
             let approved = matches!(reply, Ok(Reply::Judge(true)));
             moot.fetch_or(!approved, Ordering::Relaxed);
@@ -191,6 +207,14 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
     fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, meter: &mut Meter, asked: Questions) {
         assert!(meter.model.is_some());
         assert!(meter.calls.is_empty());
-        let _ = inference::leads(&mut self.model, (plan, snapshot), meter, asked);
+        let sandbox = RefCell::new(&mut self.sandbox);
+        let bench = bench(&sandbox, (plan, snapshot));
+        let _ = inference::leads(
+            &mut self.model,
+            (plan, snapshot),
+            meter,
+            Some(&bench),
+            asked,
+        );
     }
 }

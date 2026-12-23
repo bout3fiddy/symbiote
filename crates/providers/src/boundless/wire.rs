@@ -77,7 +77,7 @@ pub fn encode(request: Request<'_>) -> Result<Value> {
         "context full"
     );
     if request.tools != Tools::Unavailable {
-        payload["tools"] = tools_schema();
+        payload["tools"] = tools_schema(request.can_test);
         if request.tools == Tools::Disabled {
             payload["tool_choice"] = json!("none");
         }

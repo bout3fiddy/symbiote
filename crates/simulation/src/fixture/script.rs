@@ -110,6 +110,8 @@ impl Script {
             .as_str()
             .context("missing prefix")?;
         let is_vote = matches!(self.calls, 1 | 3 | 4);
+        let tools = request["tools"].as_array().context("missing tools")?;
+        assert_eq!(tools.len(), 3 - usize::from(is_vote), "wrong tools");
         for part in ["catalog", "companions"] {
             assert_eq!(
                 payload[part].is_null(),

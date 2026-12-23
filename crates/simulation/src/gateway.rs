@@ -22,6 +22,7 @@ fn context_policy() -> Result<()> {
         effort: profile.effort(symbiote_providers::model::Effort::High, false),
         max_tokens: profile.tokens_max,
         tools: Tools::Unavailable,
+        can_test: false,
     };
     let encoded = encode(request)?;
     assert_eq!(encoded["messages"][0]["content"], "small");

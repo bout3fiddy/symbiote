@@ -129,6 +129,8 @@ impl Model for LeadsModel<'_> {
             assert_eq!(is_handed_over, asked > 0, "held up a fix");
             self.asked = asked;
             self.finder = request["model"].clone();
+            let tools = request["tools"].as_array().map(Vec::len);
+            assert_eq!(tools, Some(3), "lost its test bench");
             ensure!(asked < 2 || !self.is_cut, "Boundless HTTP 400");
             let [path, name, _, limit] = FILES[own ^ asked.min(1)];
             let probe = format!(

@@ -307,7 +307,7 @@ impl Model for ParallelToolsModel {
 
 impl ParallelToolsModel {
     fn start(&mut self, request: Value, usage: Value) -> Result<Value> {
-        assert!(request["tools"].as_array().is_some_and(|t| t.len() == 2));
+        assert!(request["tools"].as_array().is_some_and(|t| t.len() == 3));
         assert!(request.get("tool_choice").is_none());
         assert!(
             request["reasoning_effort"] == "high",
@@ -413,7 +413,7 @@ impl Model for ErgoToolsModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |request| {
             assert!(request["model"] == "amazon/ergo");
-            assert!(request["tools"].as_array().is_some_and(|t| t.len() == 2));
+            assert!(request["tools"].as_array().is_some_and(|t| t.len() == 3));
             assert!(
                 request.get("tool_choice").is_none(),
                 "amazon/ergo should receive native tools: {request}"

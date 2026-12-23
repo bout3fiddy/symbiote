@@ -1,6 +1,15 @@
 use serde_json::{Value, json};
 
-pub(super) fn tools_schema() -> Value {
+pub(super) fn tools_schema(can_test: bool) -> Value {
+    let mut tools = reading();
+    let listed = tools.as_array_mut().expect("tool list");
+    listed.extend(can_test.then(run_test));
+    assert_eq!(listed.len(), 2 + usize::from(can_test));
+    assert!(listed.iter().all(|tool| tool["type"] == "function"));
+    tools
+}
+
+fn reading() -> Value {
     json!([
         {
             "type": "function",
@@ -68,4 +77,28 @@ pub(super) fn tools_schema() -> Value {
             }
         }
     ])
+}
+
+fn run_test() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "run_test",
+            "description": concat!(
+                "Run one complete test file at probe_path against the unchanged code, in the ",
+                "project's own sandbox. Returns its exit code and up to 12 KiB of output."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "source": {
+                        "type": "string",
+                        "description": "Complete source of the test file, as probe_format asks."
+                    }
+                },
+                "required": ["source"],
+                "additionalProperties": false
+            }
+        }
+    })
 }

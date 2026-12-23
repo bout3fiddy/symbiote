@@ -21,6 +21,7 @@ use symbiote_engine::{
 
 const TURNS_MAX: usize = 60;
 const TRIALS_MAX: usize = 4;
+const TESTS_MAX: usize = 8;
 const LEADS_MAX: usize = 4;
 const LEAD_TURNS_MAX: usize = 16;
 const TITLE_BYTES_MAX: usize = 160;
@@ -34,15 +35,18 @@ const _: () = {
     assert!(CLAIM_TEXT_CHARS_MAX >= SUMMARY_CHARS_MAX);
     assert!(MAX_TOKENS_DISCOVER <= crate::catalog::TOKENS_MAX);
     assert!(LEAD_TURNS_MAX <= TURNS_MAX);
+    assert!(TESTS_MAX < LEAD_TURNS_MAX);
     assert!(DRAFT_PROJECTION_CHARS_MAX * 4 <= REASONING_ECHO_BYTES_MAX);
 };
+
+pub type Bench<'a> = dyn Fn(Claim) -> Result<Value> + 'a;
 
 pub fn ask<M: ModelProvider>(
     model: &mut M,
     step: &Step,
-    plan: &Plan,
-    snapshot: &Snapshot,
+    (plan, snapshot): (&Plan, &Snapshot),
     meter: &mut Meter,
+    bench: Option<&Bench<'_>>,
     trial: impl FnMut(&mut M, &Edit, &mut Meter) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     let is_mend = matches!(step, Step::Hunt)
@@ -79,8 +83,8 @@ pub fn ask<M: ModelProvider>(
     message["model_discipline"] = json!(profile.discipline());
     assert!(message["model_discipline"].is_string());
     match step {
-        Step::Hunt => hunt(model, task, &message, meter).map(Reply::Hunt),
-        Step::Repair(_) => repair(model, task, &message, meter, trial),
+        Step::Hunt => hunt(model, task, &message, meter, bench).map(Reply::Hunt),
+        Step::Repair(_) => repair(model, task, &message, meter, bench, trial),
         _ => bail!("invalid response stage"),
     }
 }
@@ -90,9 +94,10 @@ fn hunt(
     task: Exchange<'_>,
     stage: &Value,
     meter: &mut Meter,
+    bench: Option<&Bench<'_>>,
 ) -> Result<Option<Claim>> {
     let runtime = task.plan.recipe.runtime;
-    let found = task.checked(model, stage, meter, |_, data, meter: &mut Meter| {
+    let found = task.checked(model, stage, meter, bench, |_, data, meter: &mut Meter| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
         meter.covered = note.or(meter.covered.take());
         Ok(finding(runtime, data))
@@ -105,6 +110,7 @@ pub fn leads(
     model: &mut impl ModelProvider,
     (plan, snapshot): (&Plan, &Snapshot),
     meter: &mut Meter,
+    bench: Option<&Bench<'_>>,
     asked: Questions,
 ) -> Result<()> {
     assert!(meter.leads.is_empty());
@@ -123,7 +129,7 @@ pub fn leads(
     let check = |_: &mut _, data, _: &mut _| Ok(lead(plan, data));
     while asked.more
         && meter.leads.len() < LEADS_MAX
-        && let Some(lead) = task.checked(model, &json!({"more":true}), meter, check)??
+        && let Some(lead) = task.checked(model, &json!({"more":true}), meter, bench, check)??
     {
         meter.leads.push(lead);
     }
@@ -135,7 +141,7 @@ pub fn leads(
             max_turns: TURNS_MAX,
             ..task
         };
-        let claim = hunt(model, task, &stage, meter)?;
+        let claim = hunt(model, task, &stage, meter, bench)?;
         meter.also = Some(Also {
             lens,
             found: claim.is_some(),
@@ -168,13 +174,14 @@ fn repair<M: ModelProvider>(
     task: Exchange<'_>,
     stage: &Value,
     meter: &mut Meter,
+    bench: Option<&Bench<'_>>,
     mut trial: impl FnMut(&mut M, &Edit, &mut Meter) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     let refused = &stage["correction"]["prior"]["replace_patch"];
     let refused: Option<Edit> = serde_json::from_value(refused.clone()).ok();
     let mut tried: Option<(Edit, Value)> = None;
     let mut trials = 0;
-    let outcome = task.checked(model, stage, meter, |model, data, meter| {
+    let outcome = task.checked(model, stage, meter, bench, |model, data, meter| {
         let last = tried.as_ref().map(|(edit, _)| edit).or(refused.as_ref());
         let edit = match proposal(data, task.plan, task.snapshot, last) {
             Ok(edit) => edit,
@@ -492,6 +499,7 @@ pub fn choose(
         max_tokens: MAX_TOKENS_DISCOVER,
         messages: &messages,
         tools: Tools::Unavailable,
+        can_test: false,
     };
     let reply = complete(model, request, meter)?;
     let parsed: Selection = serde_json::from_value(content(&reply.text, &reply.finish)?)

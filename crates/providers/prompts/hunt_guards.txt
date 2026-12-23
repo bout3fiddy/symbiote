@@ -24,7 +24,8 @@ VERIFICATION METHOD:
 4. Inspect guidance.fixed_here, guidance.refuted_claims, guidance.covered_rules, guidance.covered_notes, and guidance.open_findings: never repeat refuted or open findings; for fixed_here, report only if your probe proves an unclosed gap left by that fix.
 5. When change_diff is present, it holds the latest changes to path, newest first, each under its title: new code is where most defects are. Check first what those lines, and whatever relies on them, could get wrong.
 6. Attack from the outside wherever a test can: start the program's real server on a free local port as its own tests do, or call its request handler, message handler, command, or public API, as the caller role you name, and assert what that caller gets. That settles reachability. Probe an inner function alone only when no entry point can show the defect.
-7. Follow the trusted probe_format instruction strictly and exercise actual production code deterministically.
+7. When reading leaves a step open, try it out instead of dropping it: run_test runs a test file you write against the unchanged code and returns its output, so print what you need to see. One run can try thousands of inputs: for a parser, a check or a calculation, loop over generated values and print the first one that breaks what the code promises. You have 8 runs. Your final probe runs right after your answer, so try it here first only when it needs a setup of its own, such as a page, a server or a fake device.
+8. Follow the trusted probe_format instruction strictly and exercise actual production code deterministically.
 
 OUTPUT:
 If nothing holds up, return {"finding":null,"covered":"what you inspected and ruled out in at most 3 sentences"} (a clean abstain beats a weak claim). Otherwise return raw double-quoted JSON only with no Markdown:

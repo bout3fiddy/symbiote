@@ -232,6 +232,30 @@ fn configuration(
     Ok(config)
 }
 
+pub fn experiment(
+    sandbox: &mut impl Sandbox,
+    (plan, snapshot): (&Plan, &Snapshot),
+    claim: Claim,
+) -> Result<serde_json::Value> {
+    assert!(claim.existing.is_none());
+    assert!(!claim.probe.is_empty());
+    let options = Checks {
+        hardening: false,
+        scope: Scope::Full,
+    };
+    let (paths, probe) = ([plan.target.clone()], claim.probe.clone());
+    let step = Step::Prove(claim);
+    let mut config = configuration(plan, snapshot, &step, &paths, Some(&probe), options)?;
+    config["replays"] = json!(1);
+    config["recorder"] = serde_json::Value::Null;
+    let mut verdict = run_once(sandbox, snapshot, &config)?;
+    ensure!(verdict.checks, "sandbox preparation failed");
+    let ran = verdict.probes.pop().context("missing test run")?;
+    ensure!(verdict.probes.is_empty(), "wrong replay count");
+    assert_eq!(config["suite"], false);
+    Ok(json!(ran))
+}
+
 fn guard_results<'a>(
     plan: &'a Plan,
     step: &Step,

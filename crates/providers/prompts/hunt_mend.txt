@@ -10,6 +10,7 @@ Inspect correction.prior.repair_probe, correction.probe_output, and correction.c
 - If the probe had a syntax, import, or setup error, fix only the probe while preserving the real caller path.
 - If more than one test failed, keep the one that shows the defect. Correct each other test until it passes on unmodified code, or drop it.
 - If the probe passed on unmodified code because the defect does not actually hold, withdraw cleanly.
+- This is the last try. Run the mended probe with run_test, and answer once it fails on the assertion you mean and nowhere else.
 
 OUTPUT:
 Return raw double-quoted JSON only with no Markdown: {"finding":null} to withdraw, or {"finding":{"title":"short single line","kind":"security|bug","severity":"critical|high|medium|low","claim":"...","evidence":"...","probe":"complete mended probe source"}} when the probe now fails deterministically on an assertion.
