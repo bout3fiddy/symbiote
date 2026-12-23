@@ -77,20 +77,20 @@ fn events() -> Result<()> {
         "sse reconstruction mismatch: {parsed}"
     );
     let mut received = 0;
-    let stopped = parse_sse(sse.as_bytes(), |chunks| {
-        received = chunks;
-        chunks == 2
+    let stopped = parse_sse(sse.as_bytes(), |bytes| {
+        received = bytes;
+        bytes >= 16
     });
     let stopped = stopped.expect_err("kept reading an answer nobody needs");
     assert!(stopped.is::<symbiote_engine::BudgetStop>());
     assert!(!symbiote_engine::BudgetStop::is_unknown(&stopped));
-    assert_eq!(received, 2);
+    assert_eq!(received, 16);
     let profile = catalog::resolve(catalog::FIXER).context("missing model")?;
     let spent = abandoned(profile, 4_000, received).context("unpriced partial answer")?;
     assert_eq!(spent.input_tokens, Some(1_000));
     assert_eq!(
         spent.estimated_nano_usd,
-        profile.estimate_nano_usd(1_000, 0, 2)
+        profile.estimate_nano_usd(1_000, 0, 4)
     );
     let truncated = "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n";
     let errored = "data: {\"error\":{\"message\":\"boom\"}}\n";
@@ -180,6 +180,25 @@ fn failed_job() {
     ]);
     assert_eq!(told(&browser), "1) a.ts:7 › keeps focus|Expected: true");
     assert_eq!(tests(&browser), ") a.ts: › keeps focus");
+    let retried = stamped(&[
+        "  1) [web] › a.ts:7 › keeps focus ─────",
+        "    Expected: true",
+        "    Retry #1 ─────",
+        "  12) [web] › b.ts:9 › opens ────",
+        "    Expected: 3",
+        "  1 failed",
+        "    [web] › a.ts:7 › keeps focus ────────",
+        "  1 flaky",
+        "    [web] › b.ts:9 › opens ────────",
+        "  26 passed (1.3m)",
+    ]);
+    assert_eq!(
+        told(&retried),
+        "1) [web] › a.ts:7 › keeps focus ─────|Expected: true|Retry #1 ─────"
+    );
+    assert_eq!(tests(&retried), ") [web] › a.ts: › keeps focus");
+    let both = retried.replace("1 flaky", "1 skipped");
+    assert_eq!(tests(&both).split('|').count(), 2, "lost a failed test");
     let other = stamped(&[
         "ok",
         "src/a.ts(3,4): error TS2322: no",
@@ -248,16 +267,18 @@ fn parser_sweep() -> Result<()> {
     );
     let big_reason = "r".repeat(16_384);
     let mut sse = String::new();
-    for _ in 0..17 {
+    for _ in 0..31 {
         sse.push_str(&format!(
             "data: {{\"choices\":[{{\"delta\":{{\"reasoning_content\":\"{big_reason}\"}}}}]}}\n\n"
         ));
     }
-    let parsed_sse =
-        parse_sse(sse.as_bytes(), |_| false).context("runaway reasoning SSE guard failed")?;
-    assert!(
-        parsed_sse["choices"][0]["finish_reason"] == "length",
-        "runaway reasoning did not finish as length: {parsed_sse}"
+    sse.push_str("data: [DONE]\n");
+    let long = parse_sse(sse.as_bytes(), |_| false)?;
+    let thought = long["choices"][0]["message"]["reasoning_content"].as_str();
+    assert_eq!(
+        thought.map(str::len),
+        Some(31 * 16_384),
+        "threw a long thought away"
     );
     Ok(())
 }

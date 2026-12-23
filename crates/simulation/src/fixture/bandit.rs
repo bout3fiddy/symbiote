@@ -1,4 +1,7 @@
 use super::*;
+use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND};
+
+const ASKED: [&str; 9] = [ERGO, ERGO, FIXER, SECOND, ERGO, ERGO, FIXER, ERGO, SECOND];
 
 pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     let case = sample(Runtime::Bun);
@@ -14,7 +17,8 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
         model: RolloverModel {
             phase: 0,
             turn: 0,
-            rolled_over: false,
+            messages: 0,
+            resting: &[],
         },
         sandbox: Disposable::new(case)?,
     };
@@ -33,19 +37,19 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
         .round(&mut team)?
         .context("missing phase 0 round")?;
     assert!(r1.outcome == Outcome::Ready);
-    assert!(
-        team.model.rolled_over,
-        "502 judge rollover failed: {:?}",
-        r1.outcome
-    );
+    assert_eq!(team.model.turn, ASKED.len());
+    let credits = [("hunt", FIXER), ("judge", ERGO), ("repair", FIXER)];
+    credited(&repo, r1.ticket.id, &credits)?;
     fs::write(&policy, r#"{"include":["other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
     team.model.phase = 1;
     team.model.turn = 0;
+    team.model.resting = &[ERGO, FIXER, HUNTER];
     let r2 = controller
         .round(&mut team)?
         .context("missing phase 1 round")?;
     assert!(r2.outcome == Outcome::NoFinding, "expected no finding");
+    credited(&repo, r2.ticket.id, &[("hunt", SECOND)])?;
     fs::write(&policy, r#"{"include":["range.ts","other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
     let (hb, hg) = team.hunters();
@@ -68,6 +72,17 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     tiny_file_waits()
 }
 
+fn credited(repo: &Repo, run: u64, credits: &[(&str, &str)]) -> Result<()> {
+    let trace = repo.inspect(run, false)?;
+    let stages = trace["stages"].as_array().context("missing stages")?;
+    for (action, model) in credits {
+        let stage = stages.iter().find(|stage| stage["action"] == *action);
+        let meter = &stage.context("missing stage")?["meter"];
+        assert_eq!(meter["model"], *model, "credited the wrong {action} model");
+    }
+    Ok(())
+}
+
 fn tiny_file_waits() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
@@ -86,10 +101,15 @@ fn tiny_file_waits() -> Result<()> {
 struct RolloverModel {
     phase: usize,
     turn: usize,
-    rolled_over: bool,
+    messages: usize,
+    resting: &'static [&'static str],
 }
 
 impl Model for RolloverModel {
+    fn is_resting(&self, model: &str) -> bool {
+        self.resting.contains(&model)
+    }
+
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
             let turn = self.turn;
@@ -98,25 +118,23 @@ impl Model for RolloverModel {
             import { clampToMaximum } from './range'\n\
             test('r', () => expect(clampToMaximum(12, 9)).toBe(9))";
             if self.phase == 0 {
-                if turn == 1 {
-                    bail!("Boundless HTTP 502");
-                }
+                assert_eq!(q["model"], ASKED[turn], "wrong model at turn {turn}");
+                let messages = q["messages"].as_array().map_or(0, Vec::len);
+                let went_on = std::mem::replace(&mut self.messages, messages) + 1 == messages;
+                assert_eq!(
+                    went_on,
+                    matches!(turn, 2 | 6),
+                    "started over at turn {turn}"
+                );
                 let (answer, cost) = match turn {
-                    0 => (
+                    0 => (json!({"search":"clampToMaximum"}), 0.01),
+                    1 | 3 | 5 => bail!("Boundless HTTP 502"),
+                    2 => (
                         json!({"finding":{"title":"upper bound","probe":probe}}),
-                        0.05,
+                        0.04,
                     ),
-                    2 => {
-                        assert!(
-                            q["model"] == "moonshotai/kimi-k3.1-pro",
-                            "judge did not roll over past 502 voter"
-                        );
-                        self.rolled_over = true;
-                        (json!({"approve":true,"reason":"supported"}), 1.5)
-                    }
-                    3 => (sample(Runtime::Bun).fix(), 5.0),
-                    4 | 5 => (json!({"approve":true,"reason":"supported"}), 1.5),
-                    _ => bail!("unexpected phase 0 turn {turn}"),
+                    6 => (sample(Runtime::Bun).fix(), 5.0),
+                    _ => (json!({"approve":true,"reason":"supported"}), 1.5),
                 };
                 return Ok(json!({
                     "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":cost},
@@ -158,8 +176,6 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
         model: MendTurnsModel {
             stage_calls: 0,
             saw_mend: false,
-            saw_near: false,
-            saw_forced: false,
             saw_patch_error: false,
             saw_skip: false,
             judge_turns: 0,
@@ -179,8 +195,7 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
     .context("missing mend/turns run")?;
     assert!(run.outcome == Outcome::Ready);
     assert!(team.model.saw_mend);
-    assert!(team.model.saw_near);
-    assert!(team.model.saw_forced);
+    assert_eq!(team.model.judge_turns, 60, "a judge got fewer turns");
     assert!(team.model.saw_patch_error);
     let trace = repo.inspect(run.ticket.id, false)?;
     let stages = trace["stages"].as_array().context("missing stages")?;
@@ -190,13 +205,8 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
     assert!(why.into_iter().any(told), "refusal lost");
     assert!(
         team.model.saw_skip,
-        "outcome={:?} mend={} near={} forced={} patch_error={} skip={}",
-        run.outcome,
-        team.model.saw_mend,
-        team.model.saw_near,
-        team.model.saw_forced,
-        team.model.saw_patch_error,
-        team.model.saw_skip
+        "outcome={:?} mend={} patch_error={} skip={}",
+        run.outcome, team.model.saw_mend, team.model.saw_patch_error, team.model.saw_skip
     );
     Ok(())
 }
@@ -204,8 +214,6 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
 struct MendTurnsModel {
     stage_calls: usize,
     saw_mend: bool,
-    saw_near: bool,
-    saw_forced: bool,
     saw_patch_error: bool,
     saw_skip: bool,
     judge_turns: usize,
@@ -264,16 +272,19 @@ impl Model for MendTurnsModel {
 
 impl MendTurnsModel {
     fn judge(&mut self, msgs: &[Value]) -> Result<Value> {
-        if self.judge_turns < 18 {
-            let t = self.judge_turns;
+        let told = |text: &str| {
+            let mut texts = msgs.iter().filter_map(|m| m["content"].as_str());
+            texts.any(|s| s.contains(text))
+        };
+        let t = self.judge_turns;
+        assert_eq!(
+            told("You are nearly out of turns"),
+            t >= 45,
+            "warned at {t}"
+        );
+        assert_eq!(told("You are out of turns"), t >= 60, "stopped at {t}");
+        if t < 60 {
             self.judge_turns += 1;
-            if msgs.iter().any(|m| {
-                m["content"]
-                    .as_str()
-                    .is_some_and(|s| s.contains("nearly out of turns"))
-            }) {
-                self.saw_near = true;
-            }
             if t == 1 {
                 if let Some(last) = msgs.last().and_then(|m| m["content"].as_str())
                     && last.contains("next_skip")
@@ -289,14 +300,6 @@ impl MendTurnsModel {
             }
             return Ok(response(json!({"search":format!("probe_sym_{t}")})));
         }
-        if msgs.iter().any(|m| {
-            m["content"]
-                .as_str()
-                .is_some_and(|s| s.contains("out of turns or context"))
-        }) {
-            self.saw_forced = true;
-        }
-
         Ok(response(
             json!({"approve":true,"reason":"supported","summary":"line 1 uses Math.max"}),
         ))

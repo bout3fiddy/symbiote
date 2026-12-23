@@ -57,14 +57,14 @@ fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
             model: LengthWrapModel {
                 answerless,
                 calls: 0,
-                saw_medium_first: false,
+                saw_high_first: false,
                 saw_none_recovery: false,
             },
             sandbox: Disposable::new(sample(Runtime::Bun))?,
         };
         let mut ds_meter = symbiote_engine::Meter::default();
         let ds_reply = ds_team.execute(&symbiote_core::Step::Hunt, ds_plan, ds_snap, &mut ds_meter);
-        assert!(ds_team.model.saw_medium_first);
+        assert!(ds_team.model.saw_high_first);
         if answerless == 3 {
             assert!(ds_reply.is_err() && ds_team.model.calls == 3, "asked on");
             continue;
@@ -83,8 +83,22 @@ fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     };
     let mut meter = symbiote_engine::Meter::default();
     let reply = team.execute(&symbiote_core::Step::Hunt, plan, snapshot, &mut meter)?;
-    assert!(matches!(reply, symbiote_core::Reply::Hunt(Some(_))));
-    assert_eq!(team.model.calls, 6, "started over to look for more");
+    assert_eq!(team.model.calls, 10, "started over to look for more");
+    let symbiote_core::Reply::Hunt(Some(claim)) = reply else {
+        bail!("missing find");
+    };
+    let repair = Step::Repair(symbiote_core::Proof {
+        claim,
+        failure: "x".into(),
+        judge_reasons: vec![],
+    });
+    meter.calls.clear();
+    assert!(team.execute(&repair, plan, snapshot, &mut meter).is_err());
+    assert_eq!(
+        team.model.calls,
+        12 + 3,
+        "a long hunt left the repair no room"
+    );
     Ok(())
 }
 
@@ -102,19 +116,21 @@ impl Model for LongThoughtModel {
                     .as_str()
                     .is_some_and(|s| s.contains("nearly out of turns or context"))
             });
-            assert_eq!(is_warned, self.calls >= 4, "call {}", self.calls);
+            assert_eq!(is_warned, self.calls >= 7, "call {}", self.calls);
             let is_forced = request["tool_choice"] == "none";
-            assert_eq!(is_forced, self.calls >= 5, "cut off unwarned");
+            let is_ending = matches!(self.calls, 9 | 10);
+            assert_eq!(is_forced, is_ending, "wrong limit at call {}", self.calls);
             match self.calls {
-                5 => return Ok(response(json!({"finding":{"title":"","probe":"x"}}))),
-                6 => {
+                9 => return Ok(response(json!({"finding":{"title":"","probe":"x"}}))),
+                10 => {
                     let probe = sample(Runtime::Bun).probe;
                     return Ok(response(json!({"finding":{"title":"x","probe":probe}})));
                 }
+                12.. => bail!("seen enough"),
                 _ => {}
             }
             let long = "s".repeat(if is_warned { 60 * 1024 } else { 9 });
-            let thought = "t".repeat(if is_warned { 20 } else { 120 } * 1024);
+            let thought = "t".repeat(if matches!(self.calls, 7 | 8) { 20 } else { 120 } * 1024);
             let search = json!({"search":format!("{long}_{}", self.calls)}).to_string();
             Ok(json!({"choices":[{"finish_reason":"tool_calls","message":{
                 "content":"",
@@ -155,7 +171,7 @@ fn check_parallel(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
 struct LengthWrapModel {
     answerless: usize,
     calls: usize,
-    saw_medium_first: bool,
+    saw_high_first: bool,
     saw_none_recovery: bool,
 }
 
@@ -170,8 +186,8 @@ impl Model for LengthWrapModel {
             self.calls += 1;
             let usage = json!({"input_tokens": 100, "output_tokens": 20});
             if self.calls <= self.answerless {
-                if request["reasoning_effort"] == "medium" {
-                    self.saw_medium_first = true;
+                if request["reasoning_effort"] == "high" {
+                    self.saw_high_first = true;
                 }
                 return Ok(json!({
                     "usage": usage,
@@ -181,9 +197,7 @@ impl Model for LengthWrapModel {
                     }}]
                 }));
             }
-            if request["reasoning_effort"] == "none"
-                && request["max_tokens"].as_u64().unwrap_or(0) >= 24_576
-            {
+            if request["reasoning_effort"] == "none" && request["max_tokens"] == 131_072 {
                 self.saw_none_recovery = true;
             }
             Ok(metered_response(
@@ -222,7 +236,7 @@ impl ParallelToolsModel {
         assert!(request["tools"].as_array().is_some_and(|t| t.len() == 2));
         assert!(request.get("tool_choice").is_none());
         assert!(
-            request["reasoning_effort"] == "medium",
+            request["reasoning_effort"] == "high",
             "expected tools without tool_choice on deepseek turn 0: {request}"
         );
         self.tools_turn0 = request["tools"].clone();

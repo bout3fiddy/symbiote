@@ -1,3 +1,4 @@
+use crate::catalog::TOKENS_MAX;
 use crate::model::{
     REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, TOOL_ARGS_BYTES_MAX, TOOL_CALLS_MAX,
     TOOL_NAME_BYTES_MAX,
@@ -8,13 +9,12 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Read};
 use symbiote_engine::{BudgetStop, StreamFailure};
 
-const SSE_BYTES_MAX: usize = 4 * 1024 * 1024;
+const SSE_BYTES_MAX: usize = 48 * 1024 * 1024;
 const SSE_LINE_MAX: usize = 256 * 1024;
-const REASONING_BYTES_MAX: usize = 256 * 1024;
 
 const _: () = {
     assert!(SSE_LINE_MAX < SSE_BYTES_MAX);
-    assert!(REASONING_ECHO_BYTES_MAX <= REASONING_BYTES_MAX);
+    assert!(SSE_BYTES_MAX / 256 >= TOKENS_MAX as usize);
     assert!(TOOL_ARGS_BYTES_MAX <= SSE_LINE_MAX);
 };
 
@@ -29,14 +29,13 @@ struct Response {
     usage_val: Value,
 }
 
-pub fn parse_sse(mut reader: impl BufRead, mut stop: impl FnMut(u32) -> bool) -> Result<Value> {
+pub fn parse_sse(mut reader: impl BufRead, mut stop: impl FnMut(usize) -> bool) -> Result<Value> {
     let mut response = Response::default();
     let mut saw_done = false;
     let mut total_bytes = 0usize;
-    let mut chunks = 0u32;
     let mut line = String::new();
     loop {
-        if stop(chunks) {
+        if stop(response.bytes()) {
             return Err(BudgetStop("cancelled").into());
         }
         line.clear();
@@ -67,7 +66,6 @@ pub fn parse_sse(mut reader: impl BufRead, mut stop: impl FnMut(u32) -> bool) ->
             saw_done = true;
             break;
         }
-        chunks += 1;
         let chunk: Value =
             serde_json::from_str(data).map_err(|_| anyhow::anyhow!("malformed SSE chunk"))?;
         if chunk.get("error").is_some_and(|e| !e.is_null()) {
@@ -76,10 +74,8 @@ pub fn parse_sse(mut reader: impl BufRead, mut stop: impl FnMut(u32) -> bool) ->
         if let Some(u) = chunk.get("usage").filter(|v| v.is_object()) {
             response.usage_val = u.clone();
         }
-        if let Some(choice) = chunk["choices"].as_array().and_then(|a| a.first())
-            && response.append(choice)?
-        {
-            break;
+        if let Some(choice) = chunk["choices"].as_array().and_then(|a| a.first()) {
+            response.append(choice)?;
         }
     }
     if !saw_done && response.finish_reason.is_none() {
@@ -90,7 +86,13 @@ pub fn parse_sse(mut reader: impl BufRead, mut stop: impl FnMut(u32) -> bool) ->
 }
 
 impl Response {
-    fn append(&mut self, choice: &Value) -> Result<bool> {
+    fn bytes(&self) -> usize {
+        assert!(self.content.len() as u64 <= REPLY_BYTES_MAX);
+        assert!(self.tool_args_bytes == 0 || !self.tool_calls.is_empty());
+        self.content.len() + self.reasoning_bytes + self.tool_args_bytes
+    }
+
+    fn append(&mut self, choice: &Value) -> Result<()> {
         if let Some(delta) = choice["delta"]["content"].as_str() {
             ensure!(
                 (self.content.len() + delta.len()) as u64 <= REPLY_BYTES_MAX,
@@ -108,13 +110,6 @@ impl Response {
             } else if !self.reasoning_content.is_empty() {
                 self.reasoning_content.clear();
             }
-            if self.content.is_empty()
-                && self.tool_calls.is_empty()
-                && self.reasoning_bytes > REASONING_BYTES_MAX
-            {
-                self.finish_reason = Some("length".into());
-                return Ok(true);
-            }
         }
         if let Some(fragments) = choice["delta"]["tool_calls"].as_array() {
             self.fragments(fragments)?;
@@ -127,7 +122,7 @@ impl Response {
 
         assert!(self.reasoning_content.len() <= REASONING_ECHO_BYTES_MAX);
         assert!(self.reasoning_bytes >= self.reasoning_content.len());
-        Ok(false)
+        Ok(())
     }
 
     fn fragments(&mut self, fragments: &[Value]) -> Result<()> {

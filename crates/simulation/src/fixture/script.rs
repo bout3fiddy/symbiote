@@ -107,20 +107,8 @@ impl Script {
     }
 
     fn check_prefix(&mut self, request: &Value, payload: &Value, model: &str) -> Result<()> {
-        let expected_max = match self.calls {
-            1 | 3 | 4 => 12_288,
-            _ => 24_576,
-        };
-        let expected_effort = if model == "deepseek/deepseek-v4.1-flash-1214" {
-            "medium"
-        } else {
-            "high"
-        };
-        assert!(request["reasoning_effort"] == expected_effort);
-        assert!(
-            request["max_tokens"] == expected_max,
-            "missing stage reasoning_effort or max_tokens"
-        );
+        assert_eq!(request["reasoning_effort"], "high", "{model} held back");
+        assert_eq!(request["max_tokens"], 131_072, "{model} cut short");
         let sys = request["messages"][0]["content"]
             .as_str()
             .context("missing system")?;

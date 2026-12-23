@@ -14,7 +14,7 @@ pub const ALTERNATE: &str = "mimo-v2.6-flash";
 pub const HUNTERS_BREAK: &[&str] = &[HUNTER, FIXER, SECOND, ERGO];
 pub const HUNTERS_GUARDS: &[&str] = &[ERGO, FIXER, SECOND, HUNTER];
 
-const PANEL: &[&str] = &[ERGO, FIXER, SECOND, HUNTER, INKLING, TIE, ALTERNATE];
+pub(crate) const PANEL: &[&str] = &[ERGO, FIXER, SECOND, HUNTER, INKLING, TIE, ALTERNATE];
 
 const RATE_NANO_USD_MAX: u64 = 4_000;
 const HUNDREDTHS_PER_NANO: u64 = 100;
@@ -26,8 +26,9 @@ const _: () = {
     assert!(u32::MAX as u64 <= u64::MAX / RATE_NANO_USD_MAX / 2);
 };
 
-pub const TOKENS_MAX: u32 = 24_576;
-pub const CONTEXT_BYTES_MAX: usize = 512 * 1024;
+pub const TOKENS_MAX: u32 = 131_072;
+pub const CONTEXT_BYTES_MAX: usize = 1024 * 1024;
+pub const PAYLOAD_BYTES_MAX: usize = 1808 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Profile {
@@ -36,7 +37,6 @@ pub struct Profile {
     pub tools: bool,
     pub tokens_max: u32,
     pub context_bytes_max: usize,
-    standard: Effort,
     wrap: Effort,
     input_nano: u64,
     cached_hundredths: u64,
@@ -44,30 +44,16 @@ pub struct Profile {
 }
 
 pub fn resolve(id: &str) -> Option<Profile> {
-    use Effort::{High, Low, Medium, Minimal};
-    let (id, family, tools, standard, wrap, rates) = match id {
-        HUNTER => (
-            HUNTER,
-            "deepseek",
-            true,
-            Medium,
-            Effort::None,
-            [98, 200, 290],
-        ),
-        FIXER => (FIXER, "glm", true, High, Minimal, [393, 7300, 1236]),
-        ERGO => (ERGO, "ergo", true, High, Low, [765, 2550, 2295]),
-        JUDGE_FLASH => (JUDGE_FLASH, "glm", false, High, Minimal, [65, 1300, 217]),
-        SECOND => (SECOND, "kimi", true, High, Effort::None, [788, 9300, 3940]),
-        INKLING => (INKLING, "inkling", true, High, Minimal, [34, 680, 135]),
-        TIE => (TIE, "qwen", false, High, Effort::None, [48, 240, 288]),
-        ALTERNATE => (
-            ALTERNATE,
-            "mimo",
-            false,
-            High,
-            Effort::None,
-            [112, 224, 224],
-        ),
+    use Effort::{Low, Minimal};
+    let (id, family, tools, wrap, rates) = match id {
+        HUNTER => (HUNTER, "deepseek", true, Effort::None, [98, 200, 290]),
+        FIXER => (FIXER, "glm", true, Minimal, [393, 7300, 1236]),
+        ERGO => (ERGO, "ergo", true, Low, [765, 2550, 2295]),
+        JUDGE_FLASH => (JUDGE_FLASH, "glm", false, Minimal, [65, 1300, 217]),
+        SECOND => (SECOND, "kimi", true, Effort::None, [788, 9300, 3940]),
+        INKLING => (INKLING, "inkling", true, Minimal, [34, 680, 135]),
+        TIE => (TIE, "qwen", false, Effort::None, [48, 240, 288]),
+        ALTERNATE => (ALTERNATE, "mimo", false, Effort::None, [112, 224, 224]),
         _ => return None,
     };
     let [input_nano, cached_hundredths, output_nano] = rates;
@@ -83,13 +69,12 @@ pub fn resolve(id: &str) -> Option<Profile> {
         id,
         family,
         tools,
-        standard,
         wrap,
         input_nano,
         cached_hundredths,
         output_nano,
         tokens_max: TOKENS_MAX,
-        context_bytes_max: CONTEXT_BYTES_MAX,
+        context_bytes_max: PAYLOAD_BYTES_MAX,
     })
 }
 
@@ -110,11 +95,11 @@ impl Profile {
         } else if low {
             Effort::Low
         } else {
-            self.standard
+            Effort::High
         };
         assert!(self.allows(effort));
         assert!(!wrapping || !matches!(effort, Effort::High | Effort::ExtraHigh | Effort::Max));
-        assert!(wrapping || low || matches!(effort, Effort::Medium | Effort::High));
+        assert!(wrapping || low || effort == Effort::High);
         effort
     }
 

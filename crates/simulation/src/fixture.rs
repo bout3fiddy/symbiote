@@ -50,14 +50,21 @@ fn fixture_text(path: impl AsRef<Path>) -> Result<String> {
     Ok(String::from_utf8(fixture_bytes(path)?)?)
 }
 
+fn stage_text(q: &Value) -> &str {
+    let messages = q["messages"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut texts = messages.iter().filter_map(|m| m["content"].as_str());
+    texts
+        .rfind(|text| text.contains("\"instructions\":"))
+        .unwrap_or_default()
+}
+
 fn merge_payload(q: &Value) -> Result<Value> {
     let mut base: Value = serde_json::from_str(
         q["messages"][1]["content"]
             .as_str()
             .context("missing payload")?,
     )?;
-    if let Some(stage_str) = q["messages"].get(2).and_then(|m| m["content"].as_str())
-        && let Ok(Value::Object(stage)) = serde_json::from_str::<Value>(stage_str)
+    if let Ok(Value::Object(stage)) = serde_json::from_str::<Value>(stage_text(q))
         && let Some(obj) = base.as_object_mut()
     {
         for (k, v) in stage {

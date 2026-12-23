@@ -21,12 +21,17 @@ pub use verification::check as check_sandbox;
 
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 use symbiote_core::{Candidate, Edit, Reply, Step};
 use symbiote_engine::{BudgetStop, Meter, Plan, Snapshot, Work, Workers};
 
 type AtomicFlag = Arc<AtomicBool>;
+
+const PATIENCE_MAX: Duration = Duration::from_secs(60);
 
 pub struct Team<M, S> {
     pub model: M,
@@ -71,6 +76,7 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     meter: &mut Meter,
 ) -> Result<Option<Value>> {
     let spare = snapshot.twin(plan)?;
+    assert_ne!(spare.path(), snapshot.path());
     let author = meter.model.clone();
     assert!(author.is_some());
     let mut review = Meter {
@@ -81,18 +87,21 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     };
     let moot = AtomicFlag::default();
     let step = Step::Review(candidate.clone());
+    let patience = sandbox.patience();
+    let (running, trial) = mpsc::sync_channel(1);
     let mut problem = None;
     let (tried, reply) = model.run_parallel(
         |_| {
             let tried = verification::trial(sandbox, (plan, &spare), &candidate, meter);
             let settled = matches!(tried, Ok(None)) && meter.verified.is_some();
             moot.store(!settled, Ordering::Relaxed);
+            drop(running);
             problem = tried?;
             Ok(None)
         },
         |model| {
             model.cancel_on(moot.clone());
-            ensure!(!moot.load(Ordering::Relaxed), BudgetStop("cancelled"));
+            ensure!(outlived(trial, patience, &moot), BudgetStop("cancelled"));
             let ask = |m: &mut Meter| inference::ask(model, &step, plan, snapshot, m, untried);
             timed(&mut review, ask).map(Some)
         },
@@ -107,6 +116,13 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     tried?;
     assert!(problem.is_none() || meter.reviewed.is_none());
     Ok(problem)
+}
+
+fn outlived(trial: Receiver<Infallible>, patience: Duration, moot: &AtomicBool) -> bool {
+    assert!(patience <= PATIENCE_MAX);
+    let news = trial.recv_timeout(patience);
+    assert!(news.is_err());
+    !moot.load(Ordering::Relaxed)
 }
 
 fn timed(meter: &mut Meter, work: impl FnOnce(&mut Meter) -> Result<Reply>) -> Result<Reply> {
@@ -161,6 +177,8 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
             thread: meter.thread.take(),
             ..Default::default()
         };
+        let own = |(hunter, _): &(String, Value)| hunter == catalog::ERGO;
+        spent.thread = more.thread.clone().filter(own);
         let mut verdict = |model: &mut M| {
             let ask = |m: &mut Meter| inference::ask(model, judge, plan, source, m, untried);
             let reply = timed(meter, ask);
@@ -182,6 +200,7 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         );
         meter.calls.append(&mut more.calls);
         meter.leads = more.leads;
-        (verdict, ahead.filter(|_| !moot.load(Ordering::Relaxed)))
+        let stopped = moot.load(Ordering::Relaxed);
+        (verdict, ahead.filter(|reply| reply.is_ok() || !stopped))
     }
 }

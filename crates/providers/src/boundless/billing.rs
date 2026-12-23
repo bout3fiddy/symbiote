@@ -17,13 +17,15 @@ pub(super) fn usage(profile: Profile, reply: &Value) -> Usage {
     usage
 }
 
-pub fn abandoned(profile: Profile, sent_bytes: usize, received: u32) -> Option<Usage> {
+pub fn abandoned(profile: Profile, sent_bytes: usize, received_bytes: usize) -> Option<Usage> {
     let input = u32::try_from(sent_bytes / TOKEN_BYTES).ok()?;
-    let spent = profile.estimate_nano_usd(input, 0, received)?;
+    let output = u32::try_from(received_bytes / TOKEN_BYTES).ok()?;
+    assert!(input as usize <= sent_bytes);
+    let spent = profile.estimate_nano_usd(input, 0, output)?;
     assert!(spent > 0 || input == 0);
     Some(Usage {
         input_tokens: Some(input),
-        output_tokens: Some(received),
+        output_tokens: Some(output),
         cached_tokens: Some(0),
         estimated_nano_usd: Some(spent),
         ..Default::default()

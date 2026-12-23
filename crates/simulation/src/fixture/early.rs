@@ -4,9 +4,12 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Duration;
 use symbiote_engine::{BudgetStop, Work};
 
 const REPAIR_MS: u64 = 40;
+const LATE_MS: u64 = 100;
+const PATIENCE_MS: u64 = 8_000;
 static STOP: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -18,6 +21,7 @@ enum Fault {
     Stop,
     Cancelled,
     Doubted,
+    Overruled,
     Sandbox,
     Trial,
     Late,
@@ -34,6 +38,7 @@ pub(super) fn early_replay() -> Result<()> {
         (Fault::Stop, Outcome::Ready, [3, 2], [0, 0]),
         (Fault::Cancelled, Outcome::Refuted, [1, 0], [1, 0]),
         (Fault::Doubted, Outcome::Ready, [3, 2], [1, 0]),
+        (Fault::Overruled, Outcome::Ready, [3, 2], [0, 0]),
         (Fault::Sandbox, Outcome::Interrupted, [1, 0], [0, 0]),
         (Fault::Trial, Outcome::Ready, [4, 2], [0, 0]),
         (Fault::Late, Outcome::Ready, [6, 4], [2, 2]),
@@ -48,7 +53,12 @@ pub(super) fn early_replay() -> Result<()> {
         assert_eq!([early.discarded, plain.discarded], discarded, "{fault:?}");
         let kept = |run: &Attempt| run.calls - run.discarded;
         assert_eq!(kept(&early), kept(&plain), "{fault:?} repeated");
-        assert!(early.repair_ms >= REPAIR_MS, "{fault:?} hid its duration");
+        let held = if fault == Fault::Late { 2 * LATE_MS } else { 0 };
+        let expected = REPAIR_MS + held..PATIENCE_MS;
+        assert!(
+            expected.contains(&early.repair_ms),
+            "{fault:?} waited wrongly"
+        );
     }
     Ok(())
 }
@@ -218,7 +228,8 @@ impl Model for Answers<'_> {
         first: impl FnOnce(&mut Self) -> Result<T> + Send,
         second: impl FnOnce(&mut Self) -> Result<T> + Send,
     ) -> (Result<T>, Option<Result<T>>) {
-        if self.fault == Fault::Late {
+        let is_outer = self.asked.last() == Some(&Action::Hunt);
+        if self.fault == Fault::Late || self.fault == Fault::Overruled && is_outer {
             let ahead = second(self);
             return (first(self), Some(ahead));
         }
@@ -239,7 +250,7 @@ impl Answers<'_> {
         );
         Ok(match action {
             Action::Repair => {
-                std::thread::sleep(std::time::Duration::from_millis(REPAIR_MS));
+                std::thread::sleep(Duration::from_millis(REPAIR_MS));
                 if matches!(self.fault, Fault::Repair | Fault::JudgeAndRepair) {
                     return Err(BudgetStop::unknown());
                 }
@@ -247,7 +258,10 @@ impl Answers<'_> {
                 let after = format!("{}{}", " ".repeat(before), self.case.after);
                 edits(&[[self.case.path, self.case.before, &after]])
             }
-            Action::Judge => vote(!judge_faulty && (self.fault != Fault::Doubted || before > 0)),
+            Action::Judge => {
+                let doubted = matches!(self.fault, Fault::Doubted | Fault::Overruled);
+                vote(!judge_faulty && (!doubted || before > 0))
+            }
             Action::Review => vote(self.fault != Fault::Rejected),
             _ => json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
         })
@@ -262,6 +276,10 @@ struct Checks {
 }
 
 impl Sandbox for Checks {
+    fn patience(&self) -> Duration {
+        let late = self.fault == Fault::Late;
+        Duration::from_millis(if late { LATE_MS } else { PATIENCE_MS })
+    }
     fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
         let source = |dir: &Path| fixture_text(dir.join(self.case.path));
         for reader in &self.readers {
