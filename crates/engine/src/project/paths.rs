@@ -3,7 +3,7 @@ use std::path::Component;
 
 const IMPORT_LINES_MAX: usize = 240;
 const IMPORT_BYTES_MAX: usize = 200;
-const SECRET_ENDINGS: [&str; 9] = [
+const SECRET_ENDINGS: [&str; 15] = [
     ".pem",
     ".key",
     ".p12",
@@ -13,6 +13,24 @@ const SECRET_ENDINGS: [&str; 9] = [
     ".keystore",
     ".kdbx",
     ".tfstate",
+    ".tfstate.backup",
+    ".tfvars",
+    ".tfvars.json",
+    ".env",
+    ".p8",
+    ".ovpn",
+];
+const DATA_ENDINGS: [&str; 10] = [
+    "json",
+    "yaml",
+    "yml",
+    "toml",
+    "ini",
+    "txt",
+    "xml",
+    "conf",
+    "cfg",
+    "properties",
 ];
 
 pub(super) fn context_paths(
@@ -230,28 +248,64 @@ pub(super) fn safe_path(path: &str) -> bool {
     })
 }
 
+pub(super) fn secret_paths(tree: &[u8]) -> Vec<String> {
+    let lines = tree
+        .split(|&b| b == 0)
+        .filter_map(|s| std::str::from_utf8(s).ok());
+    let paths = lines.filter_map(|line| Some(line.split_once('\t')?.1));
+    let kept: Vec<_> = paths
+        .filter(|p| secret_path(p))
+        .map(str::to_owned)
+        .collect();
+    assert!(kept.len() <= tree.len());
+    assert!(kept.iter().all(|path| !path.is_empty()));
+    kept
+}
+
+fn secret_data(name: &str) -> bool {
+    let (stem, ending) = name.rsplit_once('.').unwrap_or((name, ""));
+    let first = stem.split('.').next().unwrap_or(stem);
+    assert!(stem.len() <= name.len());
+    assert!(first.len() <= stem.len());
+    let is_named = matches!(first, "secret" | "secrets" | "credential" | "credentials")
+        || [
+            "client_secret",
+            "service-account",
+            "service_account",
+            "firebase-adminsdk",
+        ]
+        .iter()
+        .any(|part| stem.contains(part));
+    is_named && DATA_ENDINGS.contains(&ending)
+}
+
 pub(super) fn secret_path(path: &str) -> bool {
-    Path::new(path).components().any(|part| {
-        let Component::Normal(name) = part else {
-            return false;
-        };
-        let name = name.to_string_lossy().to_lowercase();
-        matches!(
-            name.as_str(),
-            ".ssh"
-                | ".aws"
-                | ".kube"
-                | ".gnupg"
-                | ".netrc"
-                | ".npmrc"
-                | ".pypirc"
-                | ".git-credentials"
-                | "id_rsa"
-                | "id_dsa"
-                | "id_ecdsa"
-                | "id_ed25519"
-                | "credentials.json"
-        ) || name.starts_with(".env")
-            || SECRET_ENDINGS.iter().any(|end| name.ends_with(end))
-    })
+    path.to_lowercase().ends_with(".docker/config.json")
+        || Path::new(path).components().any(|part| {
+            let Component::Normal(name) = part else {
+                return false;
+            };
+            let name = name.to_string_lossy().to_lowercase();
+            matches!(
+                name.as_str(),
+                ".ssh"
+                    | ".aws"
+                    | ".kube"
+                    | ".gnupg"
+                    | ".netrc"
+                    | ".npmrc"
+                    | ".pypirc"
+                    | ".git-credentials"
+                    | "id_rsa"
+                    | "id_dsa"
+                    | "id_ecdsa"
+                    | "id_ed25519"
+                    | ".dockercfg"
+                    | ".pgpass"
+                    | ".htpasswd"
+                    | "kubeconfig"
+            ) || name.starts_with(".env")
+                || secret_data(&name)
+                || SECRET_ENDINGS.iter().any(|end| name.ends_with(end))
+        })
 }

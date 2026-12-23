@@ -490,8 +490,9 @@ fn describe(event: Event, json: bool) {
     }
 }
 
-fn outline(plan: &Plan) {
+fn outline(plan: &Plan, kept: &[String]) {
     assert!(plan.targets > 0);
+    assert!(kept.iter().all(|path| !path.is_empty()));
     let steps = |commands: &[Vec<String>]| {
         let lines: Vec<_> = commands.iter().map(|words| words.join(" ")).collect();
         if lines.is_empty() {
@@ -507,6 +508,12 @@ fn outline(plan: &Plan) {
         "Sandbox     gets {:.2} MB of files",
         plan.bytes as f64 / 1e6
     );
+    let rest = match kept.len() {
+        0 => "nothing, no file is named like a secret".to_owned(),
+        1 => format!("{}, named like a secret", kept[0]),
+        n => format!("{} and {} more named like secrets", kept[0], n - 1),
+    };
+    println!("Stays here  {rest}");
     println!("Nothing was sent or changed. Add --json for every detail.");
 }
 
@@ -539,6 +546,7 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
             .any(|choice| choice.runtime == runtime)
     );
     let bytes = inventory.bytes;
+    let kept = inventory.kept.clone();
     let base = inventory.base.clone();
     let plan = repo.plan(inventory, runtime, &state.revision, state.cursor)?;
     assert_eq!(plan.base, base);
@@ -553,14 +561,14 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
     );
     assert!(snapshot.source.len() <= plan.bytes);
     if !json {
-        outline(&plan);
+        outline(&plan, &kept);
         return Ok(());
     }
     report(
         json!({
             "checkout":repo.root,"runtime":runtime,"base":plan.base,"target":plan.target,
             "sources":plan.targets,
-            "snapshot_bytes":plan.bytes,"neighbor":snapshot.neighbor.is_some(),
+            "snapshot_bytes":plan.bytes,"kept_here":kept,"neighbor":snapshot.neighbor.is_some(),
             "proposals_only":plan.proposals_only,"advice":plan.advice,
             "companions":snapshot.companions.iter().map(|c|&c.path).collect::<Vec<_>>(),
             "verification":plan.recipe,

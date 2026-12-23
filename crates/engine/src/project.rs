@@ -6,7 +6,9 @@ mod snapshot;
 
 pub use crate::profile::probe_isolates_suite;
 pub(crate) use crate::profile::{regression_contents, regression_path};
-use paths::{context_paths, local_imports, matches_source_stem, safe_path, secret_path};
+use paths::{
+    context_paths, local_imports, matches_source_stem, safe_path, secret_path, secret_paths,
+};
 pub use snapshot::Snapshot;
 use snapshot::snapshot_source;
 
@@ -183,6 +185,7 @@ pub struct Inventory {
     pub base: Base,
     pub choices: Vec<Choice>,
     pub bytes: usize,
+    pub kept: Vec<String>,
     package: serde_json::Value,
     config: Config,
     files: Vec<File>,
@@ -262,6 +265,7 @@ impl Repo {
             base,
             choices,
             bytes,
+            kept: secret_paths(&tree),
             files,
             config,
             guidance,

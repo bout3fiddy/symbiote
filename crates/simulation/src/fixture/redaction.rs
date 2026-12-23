@@ -12,42 +12,45 @@ fn unnamed_archive(root: &Path) -> Result<()> {
     Ok(())
 }
 
+const KEPT: [&str; 11] = [
+    ".aws/credentials",
+    ".docker/config.json",
+    ".env.example",
+    "config/secrets.prod.yml",
+    "credentials.json",
+    "deploy/prod.env",
+    "fixtures/cert.pem",
+    "live.tfstate",
+    "my-service-account.json",
+    "prod.tfvars",
+    "secrets/private.key",
+];
+const SENT: [&str; 4] = [
+    "config/secrets.yml.erb",
+    "credentials/list.json",
+    "secret_santa.json",
+    "secrets.py",
+];
+
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    fs::write(dir.path().join(".env.example"), "API_KEY=example\n")?;
-    fs::create_dir_all(dir.path().join("fixtures"))?;
-    fs::write(dir.path().join("fixtures/cert.pem"), "CERTDATA\n")?;
-    fs::create_dir_all(dir.path().join("secrets"))?;
-    fs::write(dir.path().join("secrets/private.key"), "KEYDATA\n")?;
-    fs::create_dir_all(dir.path().join(".aws"))?;
-    fs::write(dir.path().join(".aws/credentials"), "ACCESS\n")?;
-    fs::write(dir.path().join("live.tfstate"), "{}\n")?;
+    for path in KEPT.iter().chain(&SENT) {
+        let file = dir.path().join(path);
+        fs::create_dir_all(file.parent().context("folder")?)?;
+        fs::write(file, "{}\n")?;
+    }
     fs::write(dir.path().join("clip.mp4"), [0; 256 * 1024])?;
     fs::write(dir.path().join("film.mp4"), [0; 256 * 1024 + 1])?;
-    repo.git(&[
-        "add",
-        "-f",
-        ".env.example",
-        "fixtures/cert.pem",
-        "secrets/private.key",
-        ".aws/credentials",
-        "live.tfstate",
-        "clip.mp4",
-        "film.mp4",
-    ])?;
+    repo.git(&["add", "-f", "."])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "secrets"])?;
     let inv = repo.discover(Some(Runtime::Bun))?;
+    assert_eq!(inv.kept, KEPT, "the first look names the wrong files");
     let plan = repo.plan(inv, Runtime::Bun, "", 0)?;
     let snap = repo.snapshot(&plan)?;
-    for secret in [
-        ".env.example",
-        "fixtures/cert.pem",
-        "secrets/private.key",
-        ".aws/credentials",
-        "live.tfstate",
-    ] {
+    assert!(SENT.iter().all(|path| snap.path().join(path).is_file()));
+    for secret in KEPT {
         assert!(!plan.context.iter().any(|p| p == secret));
         assert!(
             !snap.path().join(secret).exists(),
