@@ -48,7 +48,7 @@ fn days(text: &str) -> BTreeMap<String, Day> {
 
 fn hard(mut functions: Vec<Function>) -> Vec<Function> {
     let before = functions.len();
-    functions.sort_by(|a, b| b.branches.cmp(&a.branches));
+    functions.sort_by_key(|each| std::cmp::Reverse(each.branches));
     functions.retain(|f| !f.name.is_empty());
     functions.truncate(HARD_MAX);
     assert!(functions.len() <= before);

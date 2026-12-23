@@ -2,11 +2,15 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::fmt;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 use symbiote_core::pace::{Account, DAY_MS, MAX_PERIOD_MS, Month};
 use symbiote_core::schedule::WORKERS_MAX;
+use symbiote_engine::process;
 
 pub(crate) const OUTPUT_BYTES_MAX: usize = 256 * 1024;
+pub const ARCHIVE_BYTES_MAX: usize = 128 * 1024 * 1024;
+const ARCHIVE_TIMEOUT_SECS: u64 = 120;
 const PROOF_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug)]
@@ -114,4 +118,22 @@ impl Availability {
         }
         Ok(())
     }
+}
+
+pub fn archive(root: &Path) -> Result<Vec<u8>> {
+    ensure!(root.is_dir(), "missing snapshot directory");
+    let archive = process::run(
+        Command::new("tar")
+            .env("COPYFILE_DISABLE", "1")
+            .args(["--numeric-owner", "-czf", "-", "-C"])
+            .arg(root)
+            .arg("."),
+        vec![],
+        ARCHIVE_BYTES_MAX,
+        ARCHIVE_TIMEOUT_SECS,
+    )
+    .context("cannot archive snapshot")?;
+    assert!(archive.len() <= ARCHIVE_BYTES_MAX);
+    ensure!(!archive.is_empty(), "empty snapshot archive");
+    Ok(archive)
 }

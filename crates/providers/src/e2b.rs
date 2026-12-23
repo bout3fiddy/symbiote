@@ -1,18 +1,18 @@
 mod auth;
 
 use self::auth::{Auth, Credentials, validate_domain};
-use crate::sandbox::{Availability, Capacity, OUTPUT_BYTES_MAX, Sandbox, Unavailable};
+use crate::sandbox::{
+    ARCHIVE_BYTES_MAX, Availability, Capacity, OUTPUT_BYTES_MAX, Sandbox, Unavailable, archive,
+};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use symbiote_core::schedule::WORKERS_MAX;
-use symbiote_engine::{RUNNER, bounded, now_ms, process};
+use symbiote_engine::{RUNNER, now_ms, process};
 
 const DEFAULT_TEMPLATE: &str = "base";
 const TEMPLATE_BYTES_MAX: usize = 64;
@@ -25,9 +25,6 @@ const LOGIN_POLL_MS: u64 = 200;
 const TIMEOUT_SECS: u64 = 1200;
 const STARTUP_SECS: u64 = 180;
 const RUN_SECS: u64 = TIMEOUT_SECS + STARTUP_SECS;
-const ARCHIVE_TIMEOUT_SECS: u64 = 120;
-const ARCHIVE_BYTES_MAX: usize = 128 * 1024 * 1024;
-const ARCHIVE_OUTPUT_MAX: usize = 64 * 1024;
 const API_TIMEOUT_SECS: u64 = 30;
 const UPLOAD_TIMEOUT_SECS: u64 = 180;
 const KILL_TIMEOUT_SECS: u64 = 15;
@@ -57,7 +54,6 @@ const _: () = {
     assert!(WORKERS_MAX > 0);
 };
 
-static ARCHIVE_COUNTER: AtomicU64 = AtomicU64::new(0);
 static HOST_TAG: OnceLock<String> = OnceLock::new();
 
 #[derive(Clone)]
@@ -73,14 +69,6 @@ struct CreatedSandbox {
     #[serde(rename = "envdAccessToken")]
     envd_access_token: Option<String>,
     domain: Option<String>,
-}
-
-struct TempArchive(PathBuf);
-
-impl Drop for TempArchive {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }
 
 struct ActiveSandbox {
@@ -164,9 +152,7 @@ impl E2b {
         assert!(Path::new(RUNNER).is_relative());
         assert_eq!(Path::new(RUNNER).components().count(), 1);
         let creds = auth::load()?;
-        let archive = pack_snapshot(root)?;
-        let bytes = bounded(&archive.0, ARCHIVE_BYTES_MAX).context("oversized snapshot archive")?;
-        let mut sandbox = prepare_sandbox(&creds, &self.template, &bytes)?;
+        let mut sandbox = prepare_sandbox(&creds, &self.template, &archive(root)?)?;
         let remote = format!(
             "(sudo -n ip address add {PRIVATE_ADDRESS} dev dummy0 \
              && sudo -n ip link set dummy0 up) >/dev/null 2>&1; \
@@ -256,37 +242,6 @@ fn with_auth<B>(req: ureq::RequestBuilder<B>, auth: &Auth) -> ureq::RequestBuild
                 .header("X-Team-ID", team_id)
         }
     }
-}
-
-fn pack_snapshot(root: &Path) -> Result<TempArchive> {
-    ensure!(root.is_dir(), "missing snapshot directory");
-    let seq = ARCHIVE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let stamp = now_ms()?;
-    let path = std::env::temp_dir().join(format!(
-        "symbiote-e2b-{}-{stamp}-{seq}.tar.gz",
-        std::process::id()
-    ));
-    let archive = TempArchive(path);
-    let output = process::run(
-        Command::new("tar")
-            .env("COPYFILE_DISABLE", "1")
-            .args(["-czf"])
-            .arg(&archive.0)
-            .arg("-C")
-            .arg(root)
-            .arg("."),
-        vec![],
-        ARCHIVE_OUTPUT_MAX,
-        ARCHIVE_TIMEOUT_SECS,
-    )
-    .context("cannot archive snapshot")?;
-    assert!(output.len() <= ARCHIVE_OUTPUT_MAX);
-    let bytes = fs::metadata(&archive.0)?.len();
-    ensure!(
-        bytes > 0 && bytes <= ARCHIVE_BYTES_MAX as u64,
-        "snapshot archive out of bounds"
-    );
-    Ok(archive)
 }
 
 fn prepare_sandbox(creds: &Credentials, template: &str, bytes: &[u8]) -> Result<ActiveSandbox> {

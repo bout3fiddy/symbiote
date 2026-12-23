@@ -1,4 +1,16 @@
 use super::*;
+use symbiote_providers::sandbox::{ARCHIVE_BYTES_MAX, archive};
+
+fn unnamed_archive(root: &Path) -> Result<()> {
+    let packed = archive(root)?;
+    let mut unzip = Command::new("gzip");
+    let raw = process::run(unzip.arg("-dc"), packed, ARCHIVE_BYTES_MAX, 10)?;
+    let first = raw.get(..512).context("empty archive")?;
+    assert!(first.starts_with(b"./\0"), "archive names its folder");
+    let owner = &first[265..329];
+    assert!(owner.iter().all(|b| *b == 0), "archive names the account");
+    Ok(())
+}
 
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
@@ -40,5 +52,5 @@ pub(super) fn replay() -> Result<()> {
         !snap.path().join("film.mp4").exists(),
         "large video sent to every sandbox"
     );
-    Ok(())
+    unnamed_archive(snap.path())
 }
