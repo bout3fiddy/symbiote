@@ -46,26 +46,60 @@ pub(super) fn interrupted_replay() -> Result<()> {
         let why = told.and_then(|claim| claim.reason.as_deref());
         assert_eq!(why, (outcome == Refuted).then_some(verdict));
     }
+    unsigned_verdict(case)
+}
+
+fn unsigned_verdict(case: Sample) -> Result<()> {
+    for (at, unsigned) in [
+        (Action::Repair, Action::Judge),
+        (Action::Land, Action::Judge),
+        (Action::Land, Action::Review),
+    ] {
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        let run = stopped(&repo, case, at, None, Some(unsigned))?.context("missing run")?;
+        if at == Action::Repair {
+            assert_eq!(run.outcome, Outcome::Interrupted);
+            assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
+            continue;
+        }
+        let mut state = repo.state()?;
+        assert!(state.delivery.take().is_some());
+        repo.save(&state)?;
+        let refusal = repo.review(1).expect_err("merged without a vote");
+        assert_eq!(refusal.to_string(), "panel incomplete", "{unsigned:?}");
+    }
     Ok(())
 }
 
-fn interrupt(repo: &Repo, case: Sample, at: Action, restart: bool) -> Result<()> {
-    let mut ctl = Controller {
+fn stopped(
+    repo: &Repo,
+    case: Sample,
+    at: Action,
+    restart: Option<&Repo>,
+    unsigned: Option<Action>,
+) -> Result<Option<symbiote_engine::Record>> {
+    Controller {
         repo,
         options: Options {
             github: Some(crate::delivery::preflight(repo)?),
             ..options()
         },
         emit: &mut |_| {},
-    };
-    let run = ctl.round(&mut Interrupt {
+    }
+    .round(&mut Interrupt {
         inner: Team {
             model: AnyStage(case, "supported"),
             sandbox: Disposable::new(case)?,
         },
-        restart: restart.then_some(repo),
+        restart,
         at,
-    });
+        unsigned,
+    })
+}
+
+fn interrupt(repo: &Repo, case: Sample, at: Action, restart: bool) -> Result<()> {
+    let run = stopped(repo, case, at, restart.then_some(repo), None);
     assert_eq!(run.is_err(), restart);
     if let Ok(run) = run {
         assert!(run.is_some_and(|run| run.outcome == Outcome::Interrupted));
@@ -103,6 +137,7 @@ struct Interrupt<'a> {
     inner: Team<AnyStage, Disposable>,
     restart: Option<&'a Repo>,
     at: Action,
+    unsigned: Option<Action>,
 }
 
 impl Workers for Interrupt<'_> {
@@ -114,7 +149,15 @@ impl Workers for Interrupt<'_> {
         meter: &mut symbiote_engine::Meter,
     ) -> Result<Reply> {
         if step.action() != Some(self.at) {
-            return self.inner.execute(step, plan, snapshot, meter);
+            let reply = self.inner.execute(step, plan, snapshot, meter);
+            let (action, votes) = match &mut meter.reviewed {
+                Some(done) => (Some(Action::Review), &mut done.1.calls),
+                None => (step.action(), &mut meter.calls),
+            };
+            if action == self.unsigned {
+                votes.pop();
+            }
+            return reply;
         }
         if let Some(repo) = self.restart {
             assert_eq!(repo.recover_workers()?.len(), 1);

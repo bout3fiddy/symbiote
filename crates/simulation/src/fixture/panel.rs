@@ -206,12 +206,23 @@ fn interrupted_panel(
             assert!(sibling.estimated_nano_usd.is_none());
         }
     }
+    model.faults = Faults::Garbled;
+    let mut team = Team {
+        model,
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    };
+    let mut meter = symbiote_engine::Meter::default();
+    assert!(team.execute(review, plan, snap, &mut meter)? == Reply::Review(true));
+    let votes = meter.calls.iter().map(|call| call.reason.as_deref());
+    let expected = ["approved", "invalid_vote", "approved"].map(Some);
+    assert!(votes.eq(expected), "one reviewer decided alone");
     Ok(())
 }
 
 #[derive(Clone, Copy)]
 enum Faults {
     None,
+    Garbled,
     FirstUnknown,
     BudgetThenUnknown,
 }
@@ -250,13 +261,16 @@ impl Model for ParallelPanelModel {
                     usage,
                 ));
             }
+            let garbled = matches!(self.faults, Faults::Garbled);
             let reply = if model == "amazon/ergo" {
                 json!({"approve": true, "reason": "supported", "summary": "verified race"})
             } else if model == "glm-5.3" {
-                json!({"approve": false, "reason": "ambiguous", "summary": "unclear"})
+                let reason = if garbled { "unsure" } else { "ambiguous" };
+                json!({"approve": false, "reason": reason, "summary": "unclear"})
             } else {
-                assert!(
+                assert_ne!(
                     stage_val.get("dispute").is_some(),
+                    garbled,
                     "tie-breaker missing dispute after parallel split"
                 );
                 json!({
