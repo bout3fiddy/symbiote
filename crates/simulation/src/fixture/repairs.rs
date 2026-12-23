@@ -82,7 +82,7 @@ impl Model for Repair {
 fn dispute(turn: usize, q: &Value) -> Result<Value> {
     Ok(match turn {
         5 => {
-            assert!(q["model"] == "glm-5.3");
+            assert!(q["model"] == "deepseek/deepseek-v4.1-flash-1214");
             assert!(
                 q["messages"][2]["content"]
                     .as_str()
@@ -92,7 +92,7 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
             json!({"approve":false,"reason":"ambiguous","summary":"verify upper bound contract"})
         }
         6 => {
-            assert!(q["model"] == "moonshotai/kimi-k3.1-pro");
+            assert!(q["model"] == "glm-5.3");
             assert!(
                 q["messages"][2]["content"]
                     .as_str()
@@ -108,13 +108,13 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
         7 => {
             let payload = merge_payload(q)?;
             let dispute = payload["dispute"].to_string();
-            assert!(q["model"] == "deepseek/deepseek-v4.1-flash-1214");
+            assert!(q["model"] == "moonshotai/kimi-k3.1-pro");
             assert!(dispute.contains("line 1 uses Math.max instead of Math.min"));
             assert!(dispute.contains("verify upper bound contract"));
             assert!(!dispute.contains("amazon/ergo"));
             assert!(!dispute.contains("glm-5.3"));
             assert!(
-                !dispute.contains("kimi"),
+                !dispute.contains("deepseek"),
                 "missing anonymized dispute brief: {dispute}"
             );
             json!({"approve":true,"reason":"supported"})

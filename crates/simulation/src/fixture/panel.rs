@@ -145,7 +145,8 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         3,
         "a refused claim needs a second and third judge"
     );
-    assert_eq!(jmeter.calls[0].model.as_deref(), Some("glm-5.3"));
+    let asked = jmeter.calls.iter().filter_map(|call| call.model.as_deref());
+    assert!(asked.eq([HUNTER, FIXER, ERGO]), "the wrong judges");
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 0);
     let review = Step::Review(symbiote_core::Candidate {
         proof: proof.clone(),
@@ -229,8 +230,8 @@ fn resting_panel(
     steps: [&Step; 2],
 ) -> Result<()> {
     for (resting, judge, reviewers) in [
-        (&[FIXER][..], SECOND, [ERGO, SECOND]),
-        (&[SECOND], FIXER, [ERGO, HUNTER]),
+        (&[FIXER][..], HUNTER, [ERGO, SECOND]),
+        (&[SECOND], HUNTER, [ERGO, HUNTER]),
         (&[SECOND, HUNTER], FIXER, [ERGO, FIXER]),
         (&[FIXER, SECOND, HUNTER], ERGO, [ERGO, SECOND]),
     ] {
@@ -299,20 +300,21 @@ impl Model for ParallelPanelModel {
             let garbled = matches!(self.faults, Faults::Garbled);
             let agreed = matches!(self.faults, Faults::Resting(_));
             let reviewing = instr.contains("PROPOSED REPLACEMENTS");
-            let reply = if model == ERGO {
-                json!({"approve": true, "reason": "supported", "summary": "verified race"})
-            } else if !agreed && model == if reviewing { SECOND } else { FIXER } {
+            let (refuses, decides) = if reviewing {
+                (SECOND, HUNTER)
+            } else {
+                (HUNTER, ERGO)
+            };
+            assert_eq!(
+                stage_val.get("dispute").is_some(),
+                self.faults == Faults::None && model == decides,
+                "only the tie-breaker hears of the dispute"
+            );
+            let reply = if !agreed && model == refuses {
                 let reason = if garbled { "unsure" } else { "ambiguous" };
                 json!({"approve": false, "reason": reason, "summary": "unclear"})
             } else {
-                assert_eq!(
-                    stage_val.get("dispute").is_some(),
-                    self.faults == Faults::None,
-                    "tie-breaker missing dispute after parallel split"
-                );
-                json!({
-                    "approve": true, "reason": "supported", "summary": "confirmed after dispute"
-                })
+                json!({"approve": true, "reason": "supported", "summary": "verified race"})
             };
             Ok(metered_response(reply, usage))
         })

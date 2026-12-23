@@ -142,7 +142,7 @@ impl Script {
                     hunter == "amazon/ergo" || panel.contains(&hunter),
                     "unexpected hunter {hunter}"
                 ),
-                1 => assert_eq!(voter(0, 0), Some(model), "wrong judge for {hunter}"),
+                1 => assert_eq!(voter(2, 0), Some(model), "wrong judge for {hunter}"),
                 2 => assert_eq!(model, "amazon/ergo", "wrong fixer"),
                 3 | 4 => assert_eq!(
                     voter(1, self.calls - 3),
@@ -153,7 +153,7 @@ impl Script {
             }
         } else {
             match self.calls {
-                1 => assert!(model == "glm-5.3", "wrong judge"),
+                1 => assert_eq!(model, "deepseek/deepseek-v4.1-flash-1214", "wrong judge"),
                 2 => assert_eq!(model, "amazon/ergo", "wrong fixer"),
                 3 => assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong first reviewer"),
                 4 => assert_eq!(

@@ -1,7 +1,7 @@
 use super::*;
 use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND};
 
-const ASKED: [&str; 9] = [ERGO, ERGO, FIXER, SECOND, ERGO, ERGO, FIXER, ERGO, SECOND];
+const ASKED: [&str; 9] = [ERGO, ERGO, FIXER, HUNTER, ERGO, ERGO, FIXER, ERGO, SECOND];
 
 pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     let case = sample(Runtime::Bun);

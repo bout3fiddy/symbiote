@@ -13,6 +13,8 @@ pub const ALTERNATE: &str = "mimo-v2.6-flash";
 
 pub const HUNTERS_BREAK: &[&str] = &[HUNTER, FIXER, SECOND, ERGO];
 pub const HUNTERS_GUARDS: &[&str] = &[ERGO, FIXER, SECOND, HUNTER];
+pub(crate) const JUDGES: &[&str] = &[HUNTER, FIXER, ERGO, SECOND];
+pub(crate) const REVIEWERS: &[&str] = &[ERGO, SECOND, HUNTER, FIXER];
 
 pub(crate) const PANEL: &[&str] = &[ERGO, FIXER, SECOND, HUNTER, INKLING, TIE, ALTERNATE];
 
@@ -21,6 +23,7 @@ const HUNDREDTHS_PER_NANO: u64 = 100;
 const _: () = {
     assert!(!HUNTERS_BREAK.is_empty());
     assert!(HUNTERS_BREAK.len() == HUNTERS_GUARDS.len());
+    assert!(JUDGES.len() == REVIEWERS.len());
     assert!(PANEL.len() >= HUNTERS_BREAK.len() + 3);
     assert!(u32::MAX as u64 <= u64::MAX / RATE_NANO_USD_MAX / HUNDREDTHS_PER_NANO);
     assert!(u32::MAX as u64 <= u64::MAX / RATE_NANO_USD_MAX / 2);
