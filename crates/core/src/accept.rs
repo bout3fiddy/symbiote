@@ -30,7 +30,7 @@ pub enum Next {
     Reject,
     Rebase,
     Stale,
-    Uncertain,
+    Retry,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -69,7 +69,7 @@ pub fn is_refused(
         return true;
     }
     if failed.is_empty() {
-        return tries > 0 && !held;
+        return tries > 1 && !held;
     }
     let repeated = |test| earlier.contains(test) && !flaky.contains(test);
     !held && failed.iter().any(repeated)
@@ -128,10 +128,10 @@ impl Phase {
             Rebase => {
                 assert_ne!(base, current);
                 assert_ne!(gate, Gate::Failed);
-                assert!(!matches!(self, Self::Merging(_) | Self::Monitoring(_)));
+                assert!(matches!(self, Self::Preparing | Self::Checking(_)));
             }
             Monitor => {
-                assert!(matches!(self, Self::Merging(_)));
+                assert!(matches!(self, Self::Merging(_) | Self::Checking(_)));
                 assert!(ancestor || self.sha() == Some(current));
             }
             Learn => {
@@ -142,7 +142,7 @@ impl Phase {
                 assert_eq!(gate, Gate::Failed);
                 assert!(matches!(self, Self::Checking(_)));
             }
-            Uncertain => assert!(matches!(self, Self::Publishing(_) | Self::Merging(_))),
+            Retry => assert!(matches!(self, Self::Publishing(_) | Self::Merging(_))),
             Wait | Stale => {}
         }
         next
@@ -163,28 +163,17 @@ impl Phase {
                 _ => Wait,
             };
         }
-        if let Self::Merging(sha) = self {
-            return if current == sha || ancestor {
-                Monitor
-            } else if current != base {
-                Stale
-            } else {
-                Uncertain
-            };
+        if let Self::Merging(sha) | Self::Checking(sha) = self
+            && (current == sha || ancestor)
+        {
+            return Monitor;
+        }
+        if let Self::Publishing(sha) | Self::Merging(sha) = self {
+            let arrived = matches!(self, Self::Publishing(_)) && Some(sha.as_str()) == branch;
+            return if arrived { Check } else { Retry };
         }
         if current != base {
-            return match self {
-                Self::Preparing | Self::Checking(_) if gate == Gate::Failed => Wait,
-                Self::Preparing | Self::Checking(_) => Rebase,
-                _ => Stale,
-            };
-        }
-        if let Self::Publishing(sha) = self {
-            return if Some(sha.as_str()) == branch {
-                Check
-            } else {
-                Uncertain
-            };
+            return if gate == Gate::Failed { Wait } else { Rebase };
         }
         if let Self::Checking(sha) = self
             && Some(sha.as_str()) != branch

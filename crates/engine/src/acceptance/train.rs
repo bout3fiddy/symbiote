@@ -33,53 +33,69 @@ impl Repo {
         Ok(Reach { changed, read })
     }
 
-    pub(super) fn board(&self, state: &mut State, lead: &mut Delivery) -> Result<()> {
+    pub(super) fn board(&self, state: &mut State, lead: &mut Delivery) -> Result<Vec<Bundle>> {
         assert_eq!(lead.phase, Phase::Preparing);
         assert!(lead.tries > 0 || lead.riders.is_empty());
         let mut aboard = vec![self.reach(lead.id)?];
+        let mut bundles = vec![];
         for index in 0..state.queue.len() {
             if !may_ride(lead.tries, state.queue[index].tries, aboard.len()) {
                 continue;
             }
-            let next = self.reach(state.queue[index].id)?;
-            if aboard.iter().any(|other| other.meets(&next))
-                || !self.catch_up(state, index, &lead.base)?
-            {
+            let Ok(Some((reach, bundle))) = self.embark(state, index, &lead.base, &aboard) else {
                 continue;
-            }
+            };
             lead.riders.push(state.queue[index].clone());
-            aboard.push(next);
+            aboard.push(reach);
+            bundles.push(bundle);
         }
         state.queue.retain(|job| !lead.riders.contains(job));
         assert!(lead.riders.len() < TRAIN_MAX);
         assert!(lead.riders.iter().all(|rider| rider.base == lead.base));
-        Ok(())
+        Ok(bundles)
     }
 
-    fn catch_up(&self, state: &mut State, index: usize, base: &str) -> Result<bool> {
+    fn embark(
+        &self,
+        state: &mut State,
+        index: usize,
+        base: &str,
+        aboard: &[Reach],
+    ) -> Result<Option<(Reach, Bundle)>> {
+        assert!((1..TRAIN_MAX).contains(&aboard.len()));
         let mut job = state.queue[index].clone();
         assert_eq!(job.phase, Phase::Preparing);
-        if job.base == base {
-            return Ok(true);
+        let reach = self.reach(job.id)?;
+        if aboard.iter().any(|other| other.meets(&reach)) {
+            return Ok(None);
         }
-        if !self.rebase_delivery(&mut job, base)? {
-            return Ok(false);
+        if job.base != base {
+            if !self.rebase_delivery(&mut job, base)? {
+                return Ok(None);
+            }
+            state.queue[index] = job.clone();
+            self.save(state)?;
         }
         assert_eq!(job.base, base);
-        state.queue[index] = job;
-        self.save(state)?;
-        Ok(true)
+        Ok(Some((reach, self.write_allowed(&job)?)))
     }
 
-    pub(super) fn couple(&self, lead: &mut Delivery, remote: &mut impl Remote) -> Result<String> {
+    pub(super) fn couple(
+        &self,
+        lead: &mut Delivery,
+        bundles: Vec<Bundle>,
+        remote: &mut impl Remote,
+    ) -> Result<String> {
         assert!(lead.phase == Phase::Preparing && lead.riders.len() < TRAIN_MAX);
+        assert_eq!(lead.riders.len(), bundles.len());
         let mut below = None;
-        for index in 0..lead.riders.len() {
-            let link = self.link(&lead.riders[index], below.as_ref(), remote)?;
-            lead.riders[index].phase = Phase::Checking(link.head.clone());
+        for (rider, bundle) in lead.riders.iter_mut().zip(bundles) {
+            let link = self.link(&lead.policy, bundle, below.as_ref(), remote)?;
+            rider.phase = Phase::Checking(link.head.clone());
             below = Some(link);
         }
-        let tip = self.link(lead, below.as_ref(), remote)?;
+        let bundle = self.write_allowed(lead)?;
+        let tip = self.link(&lead.policy, bundle, below.as_ref(), remote)?;
         ensure!(
             lead.refused.as_ref() != Some(&tip.head),
             "same refused revision"
@@ -89,10 +105,16 @@ impl Repo {
         Ok(tip.head)
     }
 
-    fn link(&self, job: &Delivery, below: Option<&Link>, remote: &mut impl Remote) -> Result<Link> {
-        let mut bundle = self.write_allowed(job)?;
-        assert_eq!(bundle.tree, job.tree);
+    fn link(
+        &self,
+        policy: &Policy,
+        mut bundle: Bundle,
+        below: Option<&Link>,
+        remote: &mut impl Remote,
+    ) -> Result<Link> {
+        assert!(sha(&bundle.tree) && sha(&bundle.base_tree));
         if let Some(below) = below {
+            let alone = bundle.tree.clone();
             let names = ["diff", "--name-only", "-z", &bundle.base_tree, &below.tree];
             let earlier = self.git(&names)?;
             let taken = |path: &str| earlier.split_terminator('\0').any(|name| name == path);
@@ -103,9 +125,9 @@ impl Repo {
             bundle.tree = self.stage_tree(&below.tree, &bundle.files)?;
             bundle.base_tree.clone_from(&below.tree);
             bundle.ticket.base.head.clone_from(&below.head);
-            assert_ne!(bundle.tree, job.tree);
+            assert_ne!(bundle.tree, alone);
         }
-        let head = remote.stage(&job.policy, &bundle)?;
+        let head = remote.stage(policy, &bundle)?;
         ensure!(
             sha(&head) && head != bundle.ticket.base.head,
             "invalid staged revision"
@@ -162,7 +184,7 @@ impl State {
         assert_eq!(self.queue.len(), waiting);
         assert!(lead.riders.is_empty());
         lead.stacked = None;
-        if let Phase::Checking(head) = &lead.phase {
+        if let Phase::Checking(head) | Phase::Publishing(head) = &lead.phase {
             lead.refused = Some(head.clone());
             lead.phase = Phase::Preparing;
         }

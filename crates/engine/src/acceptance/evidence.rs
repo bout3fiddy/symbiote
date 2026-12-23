@@ -200,12 +200,21 @@ struct Regression {
 impl Repo {
     pub(super) fn bundle(&self, id: u64) -> Result<Bundle> {
         let trace = self.trace(id)?.context("unknown run")?;
-        let info = self.inspect(id, true)?;
+        assert_eq!(trace.run.id, id);
+        let inventory = self.discover(trace.runtime)?;
+        ensure!(
+            !inventory.is_harness && inventory.base == trace.run.base,
+            "invalid target or stale base"
+        );
+        self.gather(trace, &inventory).context(super::Unfit(id))
+    }
+
+    fn gather(&self, trace: Trace, inventory: &crate::Inventory) -> Result<Bundle> {
+        let info = self.inspect(trace.run.id, true)?;
         validate(&trace, &info["evidence"]["candidate"])?;
         let runtime = trace.runtime.context("missing runtime")?;
-        let inventory = self.discover(Some(runtime))?;
-        self.validate_proposal(&trace.run, &inventory)?;
-        let regression = self.regression(&trace, &inventory, runtime, &info)?;
+        self.validate_proposal(&trace.run)?;
+        let regression = self.regression(&trace, inventory, runtime, &info)?;
         let clean_suite = trace.clean_suite();
         let ticket = trace.run;
         let base = &ticket.base.head;
@@ -239,7 +248,7 @@ impl Repo {
         })
     }
 
-    fn validate_proposal(&self, ticket: &Ticket, inventory: &crate::Inventory) -> Result<()> {
+    fn validate_proposal(&self, ticket: &Ticket) -> Result<()> {
         let id = ticket.id;
         let proposal = ticket.proposal.as_ref().context("missing proposal")?;
         let base = &ticket.base.head;
@@ -258,10 +267,6 @@ impl Repo {
             ])? == *commit
                 && self.git(&["show", "-s", "--format=%P", commit])? == *base,
             "changed proposal or parent"
-        );
-        ensure!(
-            !inventory.is_harness && inventory.base == ticket.base,
-            "invalid target or stale base"
         );
         Ok(())
     }

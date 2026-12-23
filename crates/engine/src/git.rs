@@ -218,7 +218,7 @@ impl Repo {
         let branch = format!("symbiote/{id}-{}", &commit[..BRANCH_PREFIX_LENGTH]);
         assert!(branch.starts_with("symbiote/"));
         assert!(!branch.contains(".."));
-        self.git(&["update-ref", &format!("refs/heads/{branch}"), &commit, ""])?;
+        self.git(&["update-ref", &format!("refs/heads/{branch}"), &commit])?;
         Ok((branch, commit))
     }
 

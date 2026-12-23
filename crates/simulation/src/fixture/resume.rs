@@ -104,7 +104,8 @@ fn unsigned_verdict(case: Sample) -> Result<()> {
         let mut state = repo.state()?;
         assert!(state.delivery.take().is_some());
         repo.save(&state)?;
-        let refusal = repo.review(state.sequence).err().map(|e| e.to_string());
+        let refusal = repo.review(state.sequence).err();
+        let refusal = refusal.map(|error| error.root_cause().to_string());
         let expected = (!is_resumed).then_some("panel incomplete");
         assert_eq!(refusal.as_deref(), expected, "{unsigned:?}");
     }

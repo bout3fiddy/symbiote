@@ -7,9 +7,11 @@ pub(super) fn red_main(repo: &Repo, id: u64, case: Sample) -> Result<()> {
         ..Default::default()
     };
     let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
+    host.denied = true;
     let held = repo.accept_with(id, || Ok(&mut host), Some(&mut idle))?;
     assert_eq!(held["gate"], "failed");
     assert_ne!(held["pending"]["base"], host.main);
+    assert_eq!(host.rerun.as_ref(), Some(&host.main), "left main red");
     assert_eq!(idle.dispatches, 0, "rebuilt on a broken main");
     assert!(host.branch.is_none());
     fs::write(

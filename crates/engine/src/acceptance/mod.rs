@@ -143,6 +143,18 @@ impl std::fmt::Display for GateHold {
 
 impl std::error::Error for GateHold {}
 
+#[derive(Debug)]
+struct Unfit(u64);
+
+impl std::fmt::Display for Unfit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        assert!(self.0 > 0);
+        write!(f, "the evidence of run {} no longer holds", self.0)
+    }
+}
+
+impl std::error::Error for Unfit {}
+
 impl Delivery {
     fn matches_run(&self, run: &Ticket) -> bool {
         self.id == run.id
@@ -582,12 +594,23 @@ impl State {
         self.suspended.is_some() || aboard > 0 && !may_merge(unsettled, aboard)
     }
 
-    fn trusts(&self, base: &str, gate: Gate) -> bool {
-        assert!(sha(base));
+    fn main_gate(&self, policy: &Policy, head: &str, remote: &mut impl Remote) -> Result<Gate> {
+        assert!(sha(head));
+        assert!(!policy.branch.starts_with("symbiote/"));
+        let gate = remote.checks(policy, &policy.branch, head)?;
+        if gate != Gate::Failed || self.landing.is_some() {
+            return Ok(gate);
+        }
+        let is_again = remote.rerun(policy, &policy.branch, head)?;
+        Ok(if is_again { Gate::Running } else { gate })
+    }
+
+    fn trusts(&self, job: &Delivery, remote: &mut impl Remote) -> Result<bool> {
         let landing = self.landing.as_ref().map(|last| &last.phase);
         assert!(landing.is_none_or(|phase| matches!(phase, Phase::Monitoring(_))));
-        let merged = landing.and_then(Phase::sha);
-        gate == Gate::Passed || gate != Gate::Failed && merged == Some(base)
+        let is_ours = landing.and_then(Phase::sha) == Some(&job.base);
+        let gate = self.main_gate(&job.policy, &job.base, remote)?;
+        Ok(gate == Gate::Passed || gate != Gate::Failed && is_ours)
     }
 
     fn receipt(&mut self, id: u64, outcome: Outcome, gate: Gate) {

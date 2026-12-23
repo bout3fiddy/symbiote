@@ -29,16 +29,16 @@ pub fn sweep() -> Result<()> {
             (Phase::Preparing.decide("base", "base", None, gate, false) == Next::Publish)
                 == (gate != Gate::Failed)
         );
-        assert!(
-            Phase::Publishing("patch".into()).decide("base", "base", None, gate, false)
-                == Next::Uncertain
-        );
-        assert!(
-            Phase::Merging("patch".into()).decide("base", "base", None, gate, false)
-                == Next::Uncertain
-        );
         let merging = Phase::Merging("patch".into());
-        assert!(merging.decide("base", "later", None, gate, false) == Next::Stale);
+        let publishing = Phase::Publishing("patch".into());
+        for current in ["base", "later"] {
+            for phase in [&merging, &publishing] {
+                assert!(phase.decide("base", current, None, gate, false) == Next::Retry);
+            }
+            let arrived = publishing.decide("base", current, Some("patch"), gate, false);
+            assert!(arrived == Next::Check);
+        }
+        assert!(phase.decide("base", "patch", None, gate, false) == Next::Monitor);
         assert!(merging.decide("base", "later", None, gate, true) == Next::Monitor);
     }
     Ok(())
@@ -72,7 +72,7 @@ impl Remote for &mut Host {
             stage_head = proposal.commit.clone();
         }
         if self.publishes > 0 {
-            stage_head = "f".repeat(40);
+            stage_head = format!("{:040x}", self.publishes);
         }
         self.candidate = stage_head.clone();
         Ok(stage_head)
@@ -423,6 +423,8 @@ fn reject_failed_delivery(
     reset()?;
     repo.accept(id, || Ok(&mut failed))?;
     for (gate, outcome) in [
+        (Gate::Failed, json!(null)),
+        (Gate::Passed, json!(null)),
         (Gate::Failed, json!(null)),
         (Gate::Passed, json!(null)),
         (Gate::Failed, json!("rejected")),

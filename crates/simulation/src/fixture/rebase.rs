@@ -2,6 +2,7 @@ use super::*;
 
 mod gates;
 mod interrupted;
+mod patient;
 mod queued;
 mod reopened;
 mod shared;
@@ -25,6 +26,7 @@ enum Change {
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
     interrupted::replay(case)?;
+    patient::replay(case)?;
     gates::replay(case)?;
     moved_base(case)?;
     refused(case, false)?;
@@ -315,6 +317,7 @@ impl Change {
 }
 
 struct RebaseProbe {
+    down: u32,
     dispatches: u32,
     inner: Team<ReviewCounter, Disposable>,
     verify_fast: Option<bool>,
@@ -331,6 +334,7 @@ impl RebaseProbe {
                 },
                 sandbox: Disposable::new(case)?,
             },
+            down: 0,
             dispatches: 0,
             verify_calls: 0,
             verify_fast: None,
@@ -346,6 +350,10 @@ impl Workers for RebaseProbe {
         snapshot: &Snapshot,
         meter: &mut symbiote_engine::Meter,
     ) -> Result<Reply> {
+        if self.down > 0 {
+            self.down -= 1;
+            bail!("sandbox unavailable");
+        }
         self.dispatches += 1;
         if matches!(step, Step::Verify(_)) {
             self.verify_fast = Some(meter.fast);
@@ -430,12 +438,20 @@ struct MemHost {
     branch_running: bool,
     failures: u32,
     naming: Naming,
+    lost_writes: u32,
     staged: Vec<String>,
     denied: bool,
     rerun: Option<String>,
     reruns: u32,
     merges: u32,
     deletes: u32,
+}
+
+impl MemHost {
+    fn lose(&mut self, turn: u32) -> Result<()> {
+        ensure!(self.lost_writes != turn, "GitHub transport failed");
+        Ok(())
+    }
 }
 
 impl symbiote_engine::acceptance::Remote for &mut MemHost {
@@ -473,6 +489,7 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     ) -> Result<()> {
         assert!(self.branch.is_none());
         assert_eq!(self.candidate, head, "published below the tip");
+        self.lose(2)?;
         self.branch = Some((name.to_owned(), head.to_owned()));
         if self.published.iter().any(|old| old == name) {
             self.failures = self.failures.saturating_sub(1);
@@ -528,6 +545,7 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         _: &symbiote_engine::acceptance::Policy,
         head: &str,
     ) -> Result<symbiote_core::accept::Merge> {
+        self.lose(1)?;
         self.merges += 1;
         self.main = head.to_owned();
         Ok(symbiote_core::accept::Merge::Confirmed)

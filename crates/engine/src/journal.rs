@@ -333,6 +333,9 @@ impl Trace {
 
     pub(crate) fn begin_rebase_stage(&mut self, action: Action, started_ms: u64) -> Result<()> {
         self.rebase_resolved()?;
+        self.prior_attempts.pop_if(|last| {
+            matches!(last.result.as_str(), "error" | "interrupted") && last.meter.calls.is_empty()
+        });
         ensure!(
             self.prior_attempts.len() < STAGES_MAX,
             "rebase history full"

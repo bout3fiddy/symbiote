@@ -17,9 +17,10 @@ impl Repo {
         if self.base()?.head != current && self.upstream.is_some() && self.clean()? {
             self.refresh()?;
         }
-        if self.base()?.head != current {
-            return Ok(false);
-        }
+        ensure!(
+            self.base()?.head == current,
+            "the default branch moved again"
+        );
         let trace = self.trace(job.id)?.context("missing trace")?;
         ensure!(job.matches_run(&trace.run), "stale queue identity");
         let Some(rebase) = self.prepare_rebase(&trace)? else {
@@ -62,7 +63,7 @@ impl Repo {
             return stale;
         };
         assert_ne!(earlier, job.base);
-        ensure!(rebase.tree == tree, "rebased tree changed");
+        ensure!(rebase.tree == tree, Unfit(id));
         let overlaps = rebase.overlaps(self, &trace, &earlier)?;
         let attempts = if overlaps { 3 } else { 2 };
         if trace.prior_attempts.len() + attempts > STAGES_MAX {
@@ -74,8 +75,7 @@ impl Repo {
         };
         let held = self.unlocked(lock, state, job, recheck)?;
         if held.is_none() {
-            let start = trace.prior_attempts.len();
-            rebase.record(self, &trace.run, |t| replace_evidence(t, start, overlaps))?;
+            rebase.record(self, &trace.run, |t| replace_evidence(t, overlaps))?;
             let member = match index {
                 Some(index) => &mut job.riders[index],
                 None => &mut *job,
@@ -90,7 +90,7 @@ impl Repo {
     fn prepare_rebase(&self, trace: &Trace) -> Result<Option<Rebase>> {
         let runtime = trace.runtime.context("missing runtime")?;
         let info = self.inspect(trace.run.id, true)?;
-        validate(trace, &info["evidence"]["candidate"])?;
+        validate(trace, &info["evidence"]["candidate"]).context(Unfit(trace.run.id))?;
         let candidate: symbiote_core::Candidate =
             serde_json::from_value(info["evidence"]["candidate"].clone())
                 .context("missing candidate")?;
@@ -289,7 +289,8 @@ impl Rebase {
             Ok(())
         })?;
         let earlier = std::mem::replace(&mut job.base, base.head.clone());
-        job.proven_on.get_or_insert(earlier);
+        let earlier = job.proven_on.take().or(Some(earlier));
+        job.proven_on = earlier.filter(|on| *on != job.base);
         (job.commit, job.branch, job.tree) = (commit, branch, self.tree);
         job.verified_tree = None;
         job.phase = Phase::Preparing;
@@ -336,13 +337,11 @@ fn review_meter(trace: &Trace) -> Meter {
     }
 }
 
-fn replace_evidence(trace: &mut Trace, start: usize, overlaps: bool) -> Result<()> {
+fn replace_evidence(trace: &mut Trace, overlaps: bool) -> Result<()> {
     let active = trace.stages.len();
     let count = if overlaps { 3 } else { 2 };
-    ensure!(
-        trace.prior_attempts.len() == start + count,
-        "unexpected rebase history"
-    );
+    let start = trace.prior_attempts.len().checked_sub(count);
+    let start = start.context("unexpected rebase history")?;
     for (offset, action) in [Action::Prove, Action::Verify, Action::Review]
         .into_iter()
         .take(count)

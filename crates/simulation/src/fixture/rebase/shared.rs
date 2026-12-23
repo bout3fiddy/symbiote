@@ -11,6 +11,13 @@ enum Event {
     BadProof,
     FailTwice,
     FailAlone,
+    RefusedAlone,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Harm {
+    Proof,
+    Crash,
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
@@ -23,8 +30,14 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         Event::BadProof,
         Event::FailTwice,
         Event::FailAlone,
+        Event::RefusedAlone,
     ] {
         ride(case, event).with_context(|| format!("shared round, {event:?}"))?;
+    }
+    for harm in [Harm::Proof, Harm::Crash] {
+        for index in 0..2 {
+            unfit(case, harm, index).with_context(|| format!("{harm:?} of fix {index}"))?;
+        }
     }
     apart(case).context("fixes that touch the same file")
 }
@@ -78,7 +91,7 @@ fn ride(case: Sample, event: Event) -> Result<()> {
         Event::BadProof => fs::write(&refuse, "1")?,
         Event::FailTwice => run.host.failures = 2,
         Event::FailAlone => run.host.failures = 4,
-        Event::Pass | Event::MainMoves | Event::LeadConflicts => {}
+        _ => {}
     }
     for _ in 0..=usize::from(matches!(event, Event::LeadGone | Event::RiderGone)) {
         run.step(lead)?;
@@ -95,6 +108,12 @@ fn ride(case: Sample, event: Event) -> Result<()> {
             run.step(lead)?;
             fs::remove_file(refuse)?;
         }
+        Event::RefusedAlone => {
+            part(&mut run, lead)?;
+            fs::write(&refuse, "1")?;
+            assert_eq!(run.step(lead)?["outcome"], "stale");
+            fs::remove_file(refuse)?;
+        }
         _ => {}
     }
     settle(&mut run)?;
@@ -106,6 +125,7 @@ fn ride(case: Sample, event: Event) -> Result<()> {
         Event::BadProof => (2, 3, 3, None),
         Event::FailTwice => (2, 3, 2, None),
         Event::FailAlone => (1, 3, 1, Some(lead)),
+        Event::RefusedAlone => (1, 3, 3, Some(lead)),
     };
     assert_eq!(run.host.merges, merges);
     assert_eq!(run.host.published.len(), pushes);
@@ -127,6 +147,56 @@ fn ride(case: Sample, event: Event) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn part(run: &mut Burst, lead: u64) -> Result<()> {
+    run.host.branch_running = true;
+    run.step(lead)?;
+    assert_eq!(verifier_calls(&run.repo)?, 1);
+    (run.host.branch_running, run.host.failures) = (false, 2);
+    for _ in 0..3 {
+        run.step(lead)?;
+    }
+    assert_eq!(run.host.published.len(), 2, "not tried alone");
+    Ok(())
+}
+
+fn unfit(case: Sample, harm: Harm, index: usize) -> Result<()> {
+    let dir = tempdir()?;
+    let samples = [another(case, "other"), case];
+    let (mut run, ids) = start(dir.path(), case, &samples[..1])?;
+    let policy = run.repo.state_dir.join("policy.json");
+    let kept = fixture_text(&policy)?;
+    fs::write(&policy, "{")?;
+    assert!(run.step(ids[0]).is_err());
+    fs::write(&policy, kept)?;
+    assert_eq!(run.repo.state()?.open_fixes().count(), 2, "blamed a fix");
+    match harm {
+        Harm::Proof => {
+            let name = format!("proof-{}.json", ids[index]);
+            let path = run.repo.state_dir.join(name);
+            let mut proof: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
+            proof["candidate"]["proof"]["failure"] = json!("another failure");
+            fs::write(path, serde_json::to_vec(&proof)?)?;
+        }
+        Harm::Crash => {
+            move_main(&mut run, "notes.md", "someone else was here\n")?;
+            for _ in 0..index {
+                run.step(ids[0])?;
+            }
+            let before = run.repo.state()?;
+            run.step(ids[0])?;
+            run.repo.save(&before)?;
+            run.host.branch = None;
+        }
+    }
+    settle(&mut run)?;
+    assert_eq!(run.host.merges, 1, "one broken fix held the other up");
+    let state = run.repo.state()?;
+    state.idle()?;
+    let reopened: Vec<u64> = state.proven.iter().map(|bug| bug.id).collect();
+    assert_eq!(reopened, [ids[index]]);
+    check_landed(&run, ids[1 - index], samples[1 - index])
 }
 
 fn sound(case: Sample) -> String {

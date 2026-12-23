@@ -21,8 +21,8 @@ pub(super) fn replay(case: Sample) -> Result<()> {
             (Naming::Same, true, 5, false),
             (Naming::Each, false, 4, true),
             (Naming::Each, false, 5, false),
-            (Naming::Nothing, false, 1, true),
-            (Naming::Nothing, false, 2, false),
+            (Naming::Nothing, false, 2, true),
+            (Naming::Nothing, false, 3, false),
         ] {
             flaky(case, false, denied, failures, (naming, known, passes))?;
         }
