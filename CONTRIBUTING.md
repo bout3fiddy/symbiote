@@ -29,4 +29,8 @@ cargo fetch --locked
 ./tiger
 ```
 
-Symbiote checks its own fixes the same way, so running it on this repository needs a [sandbox image](docs/profiles.md#sandbox-image) with these tools.
+Symbiote checks its own fixes the same way. To run it on this repository, build a [sandbox image](docs/profiles.md#sandbox-image) with these tools first:
+
+```sh
+e2b template create symbiote-rust --dockerfile examples/symbiote.Dockerfile --cpu-count 4 --memory-mb 4096
+```
