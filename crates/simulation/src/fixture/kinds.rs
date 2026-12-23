@@ -29,10 +29,6 @@ fn both(has_bug: bool, second: Second) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     fs::create_dir_all(&repo.state_dir)?;
-    let mut state = repo.state()?;
-    state.changes = vec![case.path.to_owned()];
-    state.changes_break.clone_from(&state.changes);
-    repo.save(&state)?;
     let mut team = Team {
         model: BothKinds {
             repo: &repo,
@@ -43,13 +39,10 @@ fn both(has_bug: bool, second: Second) -> Result<()> {
         },
         sandbox: Disposable::new(case)?,
     };
-    let run = Controller {
-        repo: &repo,
-        options: options(),
-        emit: &mut |_| {},
+    if second == Second::Nothing {
+        round(&repo, &mut team)?;
     }
-    .round(&mut team)?
-    .context("missing run")?;
+    let run = round(&repo, &mut team)?;
     let expected = [Outcome::NoFinding, Outcome::Ready][usize::from(has_bug)];
     assert_eq!(run.outcome, expected);
     let hunts = team.model.hunts;
@@ -85,6 +78,23 @@ fn both(has_bug: bool, second: Second) -> Result<()> {
     looked_twice(&repo, case, &hunts, is_found)
 }
 
+fn round(
+    repo: &Repo,
+    team: &mut Team<BothKinds<'_>, Disposable>,
+) -> Result<symbiote_engine::Record> {
+    let mut state = repo.state()?;
+    state.changes = vec![team.model.case.path.to_owned()];
+    state.changes_break.clone_from(&state.changes);
+    repo.save(&state)?;
+    team.model.hunts.clear();
+    let mut controller = Controller {
+        repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    controller.round(team)?.context("missing run")
+}
+
 fn looked_twice(repo: &Repo, case: Sample, hunts: &[&str], is_found: bool) -> Result<()> {
     let state = repo.state()?;
     let inventory = || repo.discover(Some(Runtime::Bun));
@@ -116,7 +126,10 @@ impl Model for BothKinds<'_> {
         let messages = request["messages"].as_array().context("no messages")?;
         let is_more = |m: &Value| m["content"].to_string().contains("finding is recorded.");
         let kind = match told {
-            _ if messages.last().is_some_and(is_more) => return decode(input.profile, nothing("")),
+            _ if messages.last().is_some_and(is_more) => {
+                assert!(self.has_bug, "asked for more after nothing was found");
+                return decode(input.profile, nothing(""));
+            }
             text if text.contains("permission race gaps") => "guards",
             text if text.contains("amnesia or torn state") => "break",
             _ => return AnyStage(self.case, "supported").complete(input),
