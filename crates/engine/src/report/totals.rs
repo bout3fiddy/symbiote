@@ -329,6 +329,7 @@ impl<'a> Totals<'a> {
 impl Errors {
     fn record(&mut self, step: &Stage) {
         if step.result == "error" {
+            let own = |c: &&crate::Meter| c.reason.as_deref() != Some("discarded");
             self.failures += 1;
             self.failed_duration_ms = self
                 .failed_duration_ms
@@ -339,6 +340,7 @@ impl Errors {
                 step.meter
                     .calls
                     .iter()
+                    .filter(own)
                     .filter(|c| c.input_tokens.is_some())
                     .count()
             };
@@ -357,7 +359,7 @@ impl Errors {
                 .meter
                 .model
                 .as_deref()
-                .or_else(|| step.meter.calls.last().and_then(|c| c.model.as_deref()))
+                .or_else(|| step.meter.calls.iter().rfind(own)?.model.as_deref())
             {
                 *self.failed_by_model.entry(m.to_owned()).or_default() += 1;
             }

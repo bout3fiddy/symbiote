@@ -20,8 +20,10 @@ pub use symbiote_engine::Probe;
 pub use verification::check as check_sandbox;
 
 use anyhow::{Result, bail};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::{Reply, Step};
-use symbiote_engine::{Meter, Plan, Snapshot, Workers};
+use symbiote_engine::{Meter, Plan, Snapshot, Work, Workers};
 
 pub struct Team<M, S> {
     pub model: M,
@@ -45,6 +47,15 @@ fn execute_with<M: ModelProvider, S: Sandbox>(
         };
         verification::trial(sandbox, plan, snapshot, (proof, edit), meter)
     })
+}
+
+fn timed(meter: &mut Meter, work: impl FnOnce(&mut Meter) -> Result<Reply>) -> Result<Reply> {
+    assert!(meter.duration_ms.is_none());
+    let started = std::time::Instant::now();
+    let reply = work(meter);
+    meter.duration_ms = u64::try_from(started.elapsed().as_millis()).ok();
+    assert!(meter.duration_ms.is_some());
+    reply
 }
 
 impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
@@ -72,6 +83,34 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
             plan,
             snapshot,
             meter,
+        )
+    }
+    fn execute_both(
+        &mut self,
+        plan: &Plan,
+        (judge, source, meter): Work<'_>,
+        (repair, spare, spent): Work<'_>,
+    ) -> (Result<Reply>, Option<Result<Reply>>) {
+        assert!(matches!(judge, Step::Judge(_)));
+        assert!(matches!(repair, Step::Repair(_)));
+        assert_ne!(source.path(), spare.path());
+        let moot = Arc::new(AtomicBool::new(false));
+        let sandbox = &mut self.sandbox;
+        self.model.run_parallel(
+            |model| {
+                let untried = |_: &_, _: &mut _| bail!("only a repair is tried");
+                let ask = |m: &mut Meter| inference::ask(model, judge, plan, source, m, untried);
+                let reply = timed(meter, ask);
+                let approved = matches!(reply, Ok(Reply::Judge(true)));
+                moot.store(!approved, Ordering::Relaxed);
+                reply
+            },
+            |model| {
+                model.cancel_on(moot.clone());
+                timed(spent, |m| {
+                    execute_with(model, sandbox, repair, plan, spare, m)
+                })
+            },
         )
     }
 }

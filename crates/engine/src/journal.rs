@@ -41,6 +41,8 @@ pub struct Meter {
     #[serde(skip)]
     pub fast: bool,
     #[serde(skip)]
+    pub duration_ms: Option<u64>,
+    #[serde(skip)]
     pub verified: Option<Box<(Reply, Meter)>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub differential_pass: bool,
@@ -628,6 +630,7 @@ impl Repo {
             let last = trace.stages.last_mut().context("missing dispatch")?;
             assert_eq!(last.result, label);
             assert!(last.duration_ms.is_some());
+            last.duration_ms = meter.duration_ms.or(last.duration_ms);
             last.meter = meter;
             Ok(())
         })

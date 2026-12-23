@@ -6,7 +6,7 @@ use attempts::Attempts;
 pub(crate) use attempts::clipped;
 use selection::{Known, Selection};
 use std::fs::File;
-use symbiote_core::Claim;
+use symbiote_core::{Claim, Proof};
 
 struct Round {
     lock: Option<File>,
@@ -15,7 +15,7 @@ struct Round {
     plan: Plan,
     snapshot: Snapshot,
     attempts: Attempts,
-    early: Option<(Reply, Meter)>,
+    early: Option<(Result<Reply>, Meter)>,
 }
 
 impl Controller<'_> {
@@ -225,7 +225,7 @@ impl Round {
             if let Step::Stop(outcome) = step {
                 return Ok(outcome);
             }
-            if (controller.options.stop)() {
+            if self.early.is_none() && (controller.options.stop)() {
                 return Ok(Outcome::Interrupted);
             }
             let parallel = controller.options.github.is_some();
@@ -243,25 +243,18 @@ impl Round {
                     &candidate,
                 );
             }
-            let (result, mut meter) = if let Some((reply, meter)) = self.early.take() {
-                (Ok(reply), meter)
+            let (result, mut meter) = if let Some(done) = self.early.take() {
+                done
+            } else if parallel {
+                self.dispatch(controller.repo, workers, &step, action)?
             } else {
                 let mut meter = self.attempts.meter(&step, &self.state, &self.plan);
-                meter.fast = parallel;
-                if parallel {
-                    self.suspend(controller.repo)?;
-                }
-                assert_eq!(self.lock.is_none(), parallel);
-                assert_eq!(self.state.active.is_none(), parallel);
                 let result = workers.execute(&step, &self.plan, &self.snapshot, &mut meter);
-                if parallel {
-                    self.resume(controller.repo, action)?;
-                }
                 (result, meter)
             };
             let verified = meter.verified.take().filter(|_| parallel);
             step = self.record(controller.repo, step, result, meter)?;
-            self.early = match step {
+            let known = match step {
                 Step::Judge(_) => self
                     .attempts
                     .approval
@@ -270,8 +263,66 @@ impl Round {
                 Step::Verify(_) => verified.map(|done| *done),
                 _ => None,
             };
+            if let Some((reply, meter)) = known {
+                assert!(self.early.is_none());
+                self.early = Some((Ok(reply), meter));
+            }
         }
         anyhow::bail!("round exceeded stage limit")
+    }
+
+    fn dispatch(
+        &mut self,
+        repo: &Repo,
+        workers: &mut impl Workers,
+        step: &Step,
+        action: Action,
+    ) -> Result<(Result<Reply>, Meter)> {
+        let mut meter = self.attempts.meter(step, &self.state, &self.plan);
+        meter.fast = true;
+        self.suspend(repo)?;
+        assert!(self.lock.is_none());
+        assert!(self.state.active.is_none());
+        assert!(self.early.is_none());
+        let result = match step {
+            Step::Judge(proof) if self.attempts.failures.is_empty() => {
+                self.judge(repo, workers, step, proof, &mut meter)
+            }
+            _ => workers.execute(step, &self.plan, &self.snapshot, &mut meter),
+        };
+        self.resume(repo, action)?;
+        Ok((result, meter))
+    }
+
+    fn judge(
+        &mut self,
+        repo: &Repo,
+        workers: &mut impl Workers,
+        step: &Step,
+        proof: &Proof,
+        meter: &mut Meter,
+    ) -> Result<Reply> {
+        let spare = repo.snapshot(&self.plan)?;
+        let repair = Step::Repair(proof.clone());
+        let mut spent = self.attempts.meter(&repair, &self.state, &self.plan);
+        spent.fast = true;
+        assert!(spent.correction.is_none());
+        assert!(spent.exclude_models.is_empty());
+        let (result, early) = workers.execute_both(
+            &self.plan,
+            (step, &self.snapshot, meter),
+            (&repair, &spare, &mut spent),
+        );
+        if matches!(result, Ok(Reply::Judge(true))) {
+            self.early = early.map(|reply| (reply, spent));
+        } else {
+            for call in &mut spent.calls {
+                call.reason = Some("discarded".into());
+            }
+            meter.calls.extend(spent.calls);
+        }
+        assert!(self.early.is_none() || result.is_ok());
+        result
     }
 
     fn suspend(&mut self, repo: &Repo) -> Result<()> {

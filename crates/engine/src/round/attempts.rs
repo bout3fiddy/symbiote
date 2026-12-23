@@ -2,7 +2,7 @@ use super::*;
 use crate::mutant;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use symbiote_core::{Proof, Retries};
+use symbiote_core::Retries;
 
 const FAILURES_MAX: usize = 8;
 
@@ -10,7 +10,7 @@ const FAILURES_MAX: usize = 8;
 pub(super) struct Attempts {
     retries: Retries,
     correction: Option<Value>,
-    failures: Vec<String>,
+    pub(super) failures: Vec<String>,
     finder: Option<String>,
     author: Option<String>,
     approved_proof: Option<Proof>,

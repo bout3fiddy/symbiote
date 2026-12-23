@@ -1,5 +1,6 @@
 use crate::catalog::Profile;
 use anyhow::{Result, ensure};
+use std::sync::{Arc, atomic::AtomicBool};
 use symbiote_engine::{BudgetStop, Meter};
 
 pub const REPLY_BYTES_MAX: u64 = 512 * 1024;
@@ -23,6 +24,8 @@ pub trait ModelProvider {
     fn take_failure_usage(&mut self) -> Option<Usage> {
         None
     }
+
+    fn cancel_on(&mut self, _: Arc<AtomicBool>) {}
 
     fn run_parallel<T: Send>(
         &mut self,

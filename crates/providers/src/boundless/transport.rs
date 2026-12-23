@@ -10,6 +10,10 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::io::BufReader;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use symbiote_core::dispatch::{
     ATTEMPTS_MAX, Attempts, CONCURRENCY_RETRIES_MAX, Decision, Fault, WAIT_SECS_MAX,
@@ -49,6 +53,7 @@ pub(crate) struct Boundless<'a> {
     agent: ureq::Agent,
     key: String,
     stop: fn() -> bool,
+    moot: Arc<AtomicBool>,
     failure_usage: Option<Usage>,
 }
 
@@ -84,6 +89,7 @@ impl<'a> Boundless<'a> {
             agent: ureq::Agent::new_with_config(config),
             key: key()?,
             stop,
+            moot: Arc::default(),
             failure_usage: None,
         })
     }
@@ -92,7 +98,7 @@ impl<'a> Boundless<'a> {
         assert!(secs > 0);
         assert!(secs <= WAIT_SECS_MAX);
         for _ in 0..secs {
-            if (self.stop)() {
+            if (self.stop)() || self.moot.load(Ordering::Relaxed) {
                 return Err(BudgetStop("cancelled").into());
             }
             std::thread::sleep(Duration::from_secs(1));
@@ -102,7 +108,7 @@ impl<'a> Boundless<'a> {
 
     fn reserve(&mut self) -> Result<Account> {
         for _ in 0..=CONCURRENCY_RETRIES_MAX {
-            if (self.stop)() {
+            if (self.stop)() || self.moot.load(Ordering::Relaxed) {
                 return Err(BudgetStop("cancelled").into());
             }
             let outcome = self.pace.change(|account, now| {
@@ -505,6 +511,10 @@ impl ModelProvider for Boundless<'_> {
 
     fn take_failure_usage(&mut self) -> Option<Usage> {
         self.failure_usage.take()
+    }
+
+    fn cancel_on(&mut self, moot: Arc<AtomicBool>) {
+        self.moot = moot;
     }
 
     fn run_parallel<T: Send>(

@@ -1,0 +1,262 @@
+use super::*;
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use symbiote_engine::{BudgetStop, Work};
+
+const REPAIR_MS: u64 = 40;
+static STOP: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fault {
+    None,
+    Judge,
+    Repair,
+    JudgeAndRepair,
+    Stop,
+    Cancelled,
+    Sandbox,
+    Trial,
+    Rejected,
+    Resumed,
+}
+
+pub(super) fn early_replay() -> Result<()> {
+    for (fault, outcome, ahead, discarded) in [
+        (Fault::None, Outcome::Ready, 1, 0),
+        (Fault::Judge, Outcome::Refuted, 1, 1),
+        (Fault::Repair, Outcome::Interrupted, 1, 0),
+        (Fault::JudgeAndRepair, Outcome::Refuted, 1, 1),
+        (Fault::Stop, Outcome::Interrupted, 1, 0),
+        (Fault::Cancelled, Outcome::Refuted, 1, 1),
+        (Fault::Sandbox, Outcome::Interrupted, 1, 0),
+        (Fault::Trial, Outcome::Ready, 2, 0),
+        (Fault::Rejected, Outcome::Rejected, 1, 0),
+        (Fault::Resumed, Outcome::Ready, 0, 0),
+    ] {
+        let early = replay(fault, true)?;
+        let plain = replay(fault, false)?;
+        assert_eq!(early.path["outcome"], json!(outcome), "{fault:?}");
+        assert_eq!(early.path, plain.path, "{fault:?} left the usual path");
+        assert_eq!([early.ahead, plain.ahead], [ahead, 0], "{fault:?}");
+        assert_eq!([early.discarded, plain.discarded], [discarded, 0]);
+        assert_eq!(early.calls, plain.calls + discarded, "{fault:?} repeated");
+        assert!(early.repair_ms >= REPAIR_MS, "{fault:?} hid its duration");
+    }
+    Ok(())
+}
+
+struct Attempt {
+    path: Value,
+    calls: usize,
+    ahead: usize,
+    discarded: usize,
+    repair_ms: u64,
+}
+
+fn replay(fault: Fault, early: bool) -> Result<Attempt> {
+    let case = sample(Runtime::Python);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    if fault == Fault::Resumed {
+        let rejected = attempt(&repo, case, Fault::Rejected, early)?;
+        assert_eq!(rejected.path["kept"], 1);
+    }
+    attempt(&repo, case, fault, early)
+}
+
+fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attempt> {
+    STOP.store(false, Ordering::Relaxed);
+    let model = Answers {
+        repo,
+        case,
+        fault,
+        asked: vec![],
+        ahead: 0,
+        moot: Arc::default(),
+    };
+    let sandbox = Checks {
+        case,
+        fault,
+        suites: 0,
+        reader: PathBuf::new(),
+    };
+    let mut pair = Pair {
+        team: Team { model, sandbox },
+        early,
+    };
+    let run = Controller {
+        repo,
+        options: Options {
+            github: Some(crate::delivery::preflight(repo)?),
+            stop: || STOP.load(Ordering::Relaxed),
+            ..options()
+        },
+        emit: &mut |_| {},
+    }
+    .round(&mut pair)?
+    .context("missing round")?;
+    let trace = repo.inspect(run.ticket.id, false)?;
+    let stages = trace["stages"].as_array().context("missing stages")?;
+    let billed = || {
+        let calls = stages.iter().map(|stage| &stage["meter"]["calls"]);
+        let recalled = |c: &&Value| c["reason"] == "approved" && c["input_tokens"].is_null();
+        calls
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter(move |c| !recalled(c))
+    };
+    let calls = pair.team.model.asked.len();
+    assert_eq!(billed().count(), calls, "{fault:?} hid a call");
+    let repairs = stages.iter().filter(|stage| stage["action"] == "repair");
+    let steps = stages.iter().map(|s| [&s["action"], &s["result"]]);
+    let health = &repo.report(1)?["health"];
+    Ok(Attempt {
+        path: json!({
+            "outcome":run.outcome,
+            "steps":steps.collect::<Vec<_>>(),
+            "kept":repo.state()?.proven.len(),
+            "blamed":[health["failed_by_model"], health["no_call"]],
+        }),
+        calls,
+        ahead: pair.team.model.ahead,
+        discarded: billed().filter(|c| c["reason"] == "discarded").count(),
+        repair_ms: repairs
+            .filter_map(|stage| stage["duration_ms"].as_u64())
+            .min()
+            .unwrap_or(REPAIR_MS),
+    })
+}
+
+struct Pair<'a> {
+    team: Team<Answers<'a>, Checks>,
+    early: bool,
+}
+
+impl Workers for Pair<'_> {
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        meter: &mut symbiote_engine::Meter,
+    ) -> Result<Reply> {
+        self.team.execute(step, plan, snapshot, meter)
+    }
+    fn execute_both(
+        &mut self,
+        plan: &Plan,
+        now: Work<'_>,
+        next: Work<'_>,
+    ) -> (Result<Reply>, Option<Result<Reply>>) {
+        if !self.early {
+            return (self.execute(now.0, plan, now.1, now.2), None);
+        }
+        self.team.sandbox.reader = now.1.path().to_owned();
+        self.team.execute_both(plan, now, next)
+    }
+}
+
+struct Answers<'a> {
+    repo: &'a Repo,
+    case: Sample,
+    fault: Fault,
+    asked: Vec<Action>,
+    ahead: usize,
+    moot: Arc<AtomicBool>,
+}
+
+impl Model for Answers<'_> {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let text = request["messages"].to_string();
+            let action = if text.contains("Fix ONLY the single proven") {
+                Action::Repair
+            } else if text.contains("SKEPTICAL REFUTATION") {
+                Action::Judge
+            } else if text.contains("RAW PROPOSED") {
+                Action::Review
+            } else {
+                Action::Hunt
+            };
+            let state = self.repo.state()?;
+            assert_eq!(state.jobs.len(), 1);
+            self.ahead += usize::from(state.jobs[0].action != action);
+            let before = self.asked.iter().filter(|a| **a == action).count();
+            self.asked.push(action);
+            if std::mem::take(&mut self.moot).load(Ordering::Relaxed) {
+                return Err(BudgetStop("cancelled").into());
+            }
+            let usage = json!({"input_tokens":100,"output_tokens":20});
+            Ok(metered_response(self.answer(action, before)?, usage))
+        })
+    }
+
+    fn cancel_on(&mut self, moot: Arc<AtomicBool>) {
+        if self.fault == Fault::Cancelled {
+            self.moot = moot;
+        }
+    }
+}
+
+impl Answers<'_> {
+    fn answer(&self, action: Action, before: usize) -> Result<Value> {
+        let vote = |approve| {
+            let reason = if approve { "supported" } else { "ambiguous" };
+            json!({"approve":approve,"reason":reason})
+        };
+        let judge_faulty = matches!(
+            self.fault,
+            Fault::Judge | Fault::JudgeAndRepair | Fault::Cancelled
+        );
+        Ok(match action {
+            Action::Repair => {
+                std::thread::sleep(std::time::Duration::from_millis(REPAIR_MS));
+                if matches!(self.fault, Fault::Repair | Fault::JudgeAndRepair) {
+                    return Err(BudgetStop::unknown());
+                }
+                STOP.store(self.fault == Fault::Stop, Ordering::Relaxed);
+                let after = format!("{}{}", " ".repeat(before), self.case.after);
+                json!({"before":self.case.before,"after":after})
+            }
+            Action::Judge => vote(!judge_faulty),
+            Action::Review => vote(self.fault != Fault::Rejected),
+            _ => json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
+        })
+    }
+}
+
+struct Checks {
+    case: Sample,
+    fault: Fault,
+    suites: usize,
+    reader: PathBuf,
+}
+
+impl Sandbox for Checks {
+    fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+        let source = |dir: &Path| fixture_text(dir.join(self.case.path));
+        if self.reader.is_dir() && root != self.reader {
+            assert_eq!(source(&self.reader)?, self.case.source, "shared snapshot");
+        }
+        let probe = if source(root)? == self.case.source {
+            json!({"code":1,"output":"AssertionError: 12 != 9"})
+        } else {
+            json!({"code":0,"output":"SYMBIOTE_PASS"})
+        };
+        let suite = fixture_text(root.join(RUNNER))?.contains(r#"\"suite\":true"#);
+        self.suites += usize::from(suite);
+        ensure!(!suite || self.fault != Fault::Sandbox, "sandbox lost");
+        let checks = !(suite && self.suites == 1 && self.fault == Fault::Trial);
+        let check = json!({"phase":"check","index":0,"code":u8::from(!checks),"duration_ms":1});
+        let result = json!({
+            "checks":checks,
+            "probes":[probe, probe, probe],
+            "timings":if suite { vec![check] } else { vec![] },
+            "guards":[],
+        });
+        Ok(format!("SYMBIOTE_RESULT={result}\n").into_bytes())
+    }
+}

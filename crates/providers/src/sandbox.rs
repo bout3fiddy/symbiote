@@ -24,7 +24,7 @@ impl fmt::Display for Unavailable {
 
 impl std::error::Error for Unavailable {}
 
-pub trait Sandbox {
+pub trait Sandbox: Send {
     fn run(&mut self, root: &Path) -> Result<Vec<u8>>;
 }
 

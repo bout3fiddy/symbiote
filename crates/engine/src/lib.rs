@@ -79,6 +79,8 @@ impl BudgetStop {
     }
 }
 
+pub type Work<'a> = (&'a Step, &'a Snapshot, &'a mut Meter);
+
 pub trait Workers {
     fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
         (&[], &[])
@@ -93,6 +95,14 @@ pub trait Workers {
         snapshot: &Snapshot,
         meter: &mut Meter,
     ) -> Result<Reply>;
+    fn execute_both(
+        &mut self,
+        plan: &Plan,
+        (step, snapshot, meter): Work<'_>,
+        _: Work<'_>,
+    ) -> (Result<Reply>, Option<Result<Reply>>) {
+        (self.execute(step, plan, snapshot, meter), None)
+    }
 }
 
 pub struct Options<'a> {

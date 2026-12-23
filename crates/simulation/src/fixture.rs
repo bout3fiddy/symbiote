@@ -17,6 +17,7 @@ mod bandit;
 mod checks;
 mod diagnostic;
 mod durability;
+mod early;
 mod first_run;
 mod handoff;
 mod hardening;
@@ -151,6 +152,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         siblings::sota_sibling_and_mutant_replay().context("sota sibling and mutant fixture")?;
         panel::efficiency_pool_and_panel_replay().context("efficiency pool and panel fixture")?;
         durability::north_star_durability_replay().context("north star durability fixture")?;
+        early::early_replay().context("early step fixture")?;
     }
     if runtime != Runtime::Custom {
         hardening::retain_regression_replay(runtime).context("retain regression fixture")?;
