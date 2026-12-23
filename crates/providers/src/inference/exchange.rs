@@ -1,7 +1,7 @@
 use super::tools::{SearchKey, read_page, run_tool_call, search_context};
 use super::{
-    DRAFT_PROJECTION_CHARS_MAX, HUNT_TURNS_MAX, MAX_TOKENS_HUNT_REPAIR, ModelProvider, complete,
-    content, extract_json,
+    DRAFT_PROJECTION_CHARS_MAX, HUNT_TURNS_MAX, MAX_TOKENS_HUNT_REPAIR, ModelProvider,
+    clean_summary, complete, content, extract_json,
 };
 use crate::catalog::{CONTEXT_BYTES_MAX, Profile, resolve};
 use crate::model::{Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall, Tools};
@@ -135,6 +135,7 @@ impl Exchange<'_> {
                 ..Default::default()
             };
             let answer = complete(model, request, &mut call);
+            let asked = meter.calls.len();
             meter.calls.push(call);
             let reply = answer?;
             let Some(data) = chat.accept(model, reply, &turn, &self, meter)? else {
@@ -142,7 +143,11 @@ impl Exchange<'_> {
             };
             assert!(conclusive(&data));
             let draft = data.to_string();
-            match check(model, data, meter)? {
+            let checked = check(model, data, meter)?;
+            if let Err(problem) = &checked {
+                meter.calls[asked].summary = clean_summary(Some(problem.to_string()));
+            }
+            match checked {
                 Err(problem)
                     if chat.corrections < CORRECTIONS_MAX
                         && turn.message_bytes + draft.len() < BATCH_BYTES_MAX =>
