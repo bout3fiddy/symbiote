@@ -99,9 +99,8 @@ impl Model for RolloverModel {
                         self.rolled_over = true;
                         (json!({"approve":true,"reason":"supported"}), 1.5)
                     }
-                    3 => (json!({"approve":true,"reason":"supported"}), 1.5),
-                    4 => (json!({"before":"Math.max","after":"Math.min"}), 5.0),
-                    5 | 6 => (json!({"approve":true,"reason":"supported"}), 1.5),
+                    3 => (json!({"before":"Math.max","after":"Math.min"}), 5.0),
+                    4 | 5 => (json!({"approve":true,"reason":"supported"}), 1.5),
                     _ => bail!("unexpected phase 0 turn {turn}"),
                 };
                 return Ok(json!({

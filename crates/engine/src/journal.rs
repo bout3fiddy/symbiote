@@ -303,7 +303,7 @@ impl Trace {
         let calls: Vec<_> = judge.calls.iter().filter(approved).map(vote).collect();
         assert!(calls.len() <= judge.calls.len());
         assert!(calls.iter().all(|call| call.estimated_nano_usd.is_none()));
-        (calls.len() > 1).then(|| Meter {
+        (!calls.is_empty()).then(|| Meter {
             calls,
             ..vote(judge)
         })

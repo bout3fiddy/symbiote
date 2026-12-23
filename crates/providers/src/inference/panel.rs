@@ -1,5 +1,5 @@
 use super::{Exchange, ModelProvider, SUMMARY_CHARS_MAX, clean_summary};
-use crate::catalog::{panel, resolve};
+use crate::catalog::{ERGO, panel, resolve};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,10 +34,13 @@ pub(super) fn evaluate(
     stage: &Value,
     meter: &mut Meter,
 ) -> Result<Reply> {
-    let voters = panel(&meter.exclude_models);
+    let mut voters = panel(&meter.exclude_models);
     ensure!(voters.len() >= VOTERS_MAX, "insufficient independent panel");
     let is_review = matches!(step, Step::Review(_));
     assert!(is_review || matches!(step, Step::Judge(_)));
+    if !is_review && voters[0] == ERGO {
+        voters.swap(0, 1);
+    }
     assert_ne!(voters[0], voters[1]);
     let mut ballot = Ballot::default();
     let mut earlier = std::mem::take(&mut meter.panel);
@@ -47,10 +50,14 @@ pub(super) fn evaluate(
     };
     let mut first = seat(voters[0]);
     let mut second = seat(voters[1]);
-    let (left, right) = model.run_parallel(
-        |worker| vote(worker, task, voters[0], stage, &mut first),
-        |worker| vote(worker, task, voters[1], stage, &mut second),
-    );
+    let (left, right) = if is_review {
+        model.run_parallel(
+            |worker| vote(worker, task, voters[0], stage, &mut first),
+            |worker| vote(worker, task, voters[1], stage, &mut second),
+        )
+    } else {
+        (vote(model, task, voters[0], stage, &mut first), None)
+    };
     assert!(right.is_some() || second.calls.is_empty());
     let expected = meter.calls.len() + first.calls.len() + second.calls.len();
     let result = ballot.record(is_review, voters[0], left.flatten(), first, meter);
@@ -65,8 +72,8 @@ pub(super) fn evaluate(
         return Err(error);
     }
     result?;
-    for &voter in &voters[2..] {
-        if ballot.recorded.len() >= VOTERS_MAX || ballot.votes.contains(&MAJORITY) {
+    for &voter in &voters[1 + usize::from(is_review)..] {
+        if ballot.recorded.len() >= VOTERS_MAX || ballot.settled(is_review) {
             break;
         }
         let mut payload = stage.clone();
@@ -141,6 +148,10 @@ impl Vote {
 }
 
 impl Ballot {
+    fn settled(&self, is_review: bool) -> bool {
+        self.votes.contains(&MAJORITY) || !is_review && self.votes == [0, 1]
+    }
+
     fn record(
         &mut self,
         is_review: bool,
@@ -233,6 +244,8 @@ impl Ballot {
     }
 
     fn conclude(self, step: &Step, meter: &mut Meter) -> Result<Reply> {
+        let is_review = matches!(step, Step::Review(_));
+        let settled = self.settled(is_review);
         let Self { votes, recorded } = self;
         assert!(recorded.len() <= VOTERS_MAX);
         let approved = votes[1] > votes[0];
@@ -254,10 +267,11 @@ impl Ballot {
                 .collect();
             meter.summary = Some(joined);
         }
-        ensure!(votes[usize::from(approved)] >= 2, "unresolved panel");
-        if matches!(step, Step::Judge(_)) && approved {
+        ensure!(settled, "unresolved panel");
+        assert!(votes[usize::from(approved)] >= 1 + usize::from(is_review || !approved));
+        if !is_review && approved {
             meter.judge_summaries = majority_summaries;
-        } else if matches!(step, Step::Review(_)) && !approved && !majority_summaries.is_empty() {
+        } else if is_review && !approved && !majority_summaries.is_empty() {
             meter.correction = Some(json!({"review_summary": majority_summaries}));
         }
         let agreed = |word: &str| {
@@ -266,12 +280,12 @@ impl Ballot {
         };
         Ok(if agreed("invalid_probe") {
             Reply::InvalidProbe
-        } else if matches!(step, Step::Review(_)) {
-            Reply::Review(approved)
-        } else if agreed("duplicate") {
+        } else if !is_review && agreed("duplicate") {
             Reply::JudgeDuplicate
-        } else {
+        } else if !is_review || agreed("wrong_behavior") {
             Reply::Judge(approved)
+        } else {
+            Reply::Review(approved)
         })
     }
 }

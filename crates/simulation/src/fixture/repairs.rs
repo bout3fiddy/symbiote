@@ -89,11 +89,7 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
                     .is_some_and(|m| !m.contains("\"dispute\"")),
                 "unexpected first judge"
             );
-            json!({
-                "approve": true,
-                "reason": "supported",
-                "summary": "line 1 uses Math.max instead of Math.min"
-            })
+            json!({"approve":false,"reason":"ambiguous","summary":"verify upper bound contract"})
         }
         6 => {
             assert!(q["model"] == "moonshotai/kimi-k3.1-pro");
@@ -103,7 +99,11 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
                     .is_some_and(|m| !m.contains("\"dispute\"")),
                 "unexpected second judge"
             );
-            json!({"approve":false,"reason":"ambiguous","summary":"verify upper bound contract"})
+            json!({
+                "approve": true,
+                "reason": "supported",
+                "summary": "line 1 uses Math.max instead of Math.min"
+            })
         }
         7 => {
             let payload = merge_payload(q)?;

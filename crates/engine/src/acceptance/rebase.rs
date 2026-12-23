@@ -171,6 +171,7 @@ impl Rebase {
                     value @ (Reply::Prove(_)
                     | Reply::Verify { .. }
                     | Reply::Review(_)
+                    | Reply::Judge(false)
                     | Reply::InvalidProbe),
                 ) => trace.reply(value, &mut meter),
                 Ok(_) => "unexpected_reply",

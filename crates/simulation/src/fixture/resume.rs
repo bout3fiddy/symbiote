@@ -24,12 +24,13 @@ pub(super) fn interrupted_replay() -> Result<()> {
         }
     }
     use Action::{Judge, Prove, Repair, Review};
-    use Outcome::{Duplicate, Unproven};
+    use Outcome::{Duplicate, Refuted, Unproven};
     for (at, is_fixed, verdict, outcome, last) in [
         (Judge, true, "", Unproven, Prove),
         (Judge, false, "duplicate", Duplicate, Judge),
         (Judge, false, "invalid_probe", Unproven, Judge),
         (Repair, false, "invalid_probe", Unproven, Review),
+        (Repair, false, "wrong_behavior", Refuted, Review),
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
@@ -40,6 +41,10 @@ pub(super) fn interrupted_replay() -> Result<()> {
             repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "fixed"])?;
         }
         assert_eq!(finish(&repo, case, verdict)?, (outcome, last));
+        let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0)?;
+        let told = plan.advice.refuted_claims.first();
+        let why = told.and_then(|claim| claim.reason.as_deref());
+        assert_eq!(why, (outcome == Refuted).then_some(verdict));
     }
     Ok(())
 }
@@ -129,7 +134,7 @@ impl Model for AnyStage {
                 assert_ne!(self.1, "", "approved bug judged again");
                 json!({"approve":self.1 == "supported","reason":self.1})
             } else if stage.contains("RAW PROPOSED") {
-                let reason = Some(self.1).filter(|v| *v == "invalid_probe");
+                let reason = Some(self.1).filter(|v| !matches!(*v, "" | "supported"));
                 json!({"approve":reason.is_none(),"reason":reason.unwrap_or("supported")})
             } else {
                 json!({"finding":{"title":"upper bound","probe":self.0.probe}})
@@ -268,10 +273,7 @@ impl Model for DynamicModel {
                         );
                         let earlier = &payload["correction"]["earlier_failures"];
                         assert_eq!(earlier.as_array().map(Vec::len), Some(1), "{earlier}");
-                        assert_eq!(
-                            payload["judge_reasons"],
-                            json!(["mechanism holds", "mechanism holds"])
-                        );
+                        assert_eq!(payload["judge_reasons"], json!(["mechanism holds"]));
                         assert!(
                             q["model"] == "moonshotai/kimi-k3.1-pro",
                             "expected kimi on guards"
@@ -324,8 +326,8 @@ impl DynamicModel {
                 );
                 json!({"finding":{"title":"helper uses max","probe":self.probe}})
             }
-            3 | 4 => json!({"approve":true,"reason":"supported","summary":"mechanism holds"}),
-            5..=16 => json!({"files":[{"catalog_slot":999,"before":"x","after":"y"}]}),
+            3 => json!({"approve":true,"reason":"supported","summary":"mechanism holds"}),
+            4..=15 => json!({"files":[{"catalog_slot":999,"before":"x","after":"y"}]}),
             _ => bail!("unexpected fail-round turn {turn}"),
         })
     }

@@ -69,13 +69,13 @@ impl Script {
                     "covered": "checked clamp bounds"
                 })
             }
-            1 | 2 | 4 | 5 => json!({"approve":true}),
-            3 if payload["companions"][0]["path"] == "limit.py" => json!({
+            1 | 3 | 4 => json!({"approve":true}),
+            2 if payload["companions"][0]["path"] == "limit.py" => json!({
                 "before":self.case.before,"after":self.case.after,"companions":[
                     {"slot":1,"before":"max(","after":"min("}
                 ]
             }),
-            3 => json!({"before":self.case.before,"after":self.case.after}),
+            2 => json!({"before":self.case.before,"after":self.case.after}),
             _ => bail!("duplicate call"),
         };
         let usage = if model == self.first {
@@ -109,7 +109,7 @@ impl Script {
 
     fn check_prefix(&mut self, request: &Value, payload: &Value, model: &str) -> Result<()> {
         let expected_max = match self.calls {
-            1 | 2 | 4 | 5 => 12_288,
+            1 | 3 | 4 => 12_288,
             _ => 24_576,
         };
         let expected_effort = if model == "deepseek/deepseek-v4.1-flash-1214" {
@@ -157,16 +157,12 @@ impl Script {
                         == if hunter == "amazon/ergo" {
                             "glm-5.3"
                         } else {
-                            "amazon/ergo"
+                            "moonshotai/kimi-k3.1-pro"
                         },
-                    "wrong first judge {model} for hunter {hunter}"
+                    "wrong judge {model} for hunter {hunter}"
                 ),
-                2 => assert!(
-                    model == "moonshotai/kimi-k3.1-pro",
-                    "wrong second judge {model} for hunter {hunter}"
-                ),
-                3 => assert!(model == "moonshotai/kimi-k3.1-pro", "wrong fixer"),
-                4 => assert!(
+                2 => assert!(model == "moonshotai/kimi-k3.1-pro", "wrong fixer"),
+                3 => assert!(
                     model
                         == if hunter == "amazon/ergo" {
                             "glm-5.3"
@@ -175,7 +171,7 @@ impl Script {
                         },
                     "wrong first reviewer {model} for hunter {hunter}"
                 ),
-                5 => assert!(
+                4 => assert!(
                     model == "deepseek/deepseek-v4.1-flash-1214",
                     "wrong second reviewer"
                 ),
@@ -183,14 +179,13 @@ impl Script {
             }
         } else {
             match self.calls {
-                1 => assert!(model == "amazon/ergo", "wrong first judge"),
-                2 => assert!(model == "glm-5.3", "wrong second judge"),
-                3 => assert!(
+                1 => assert!(model == "glm-5.3", "wrong judge"),
+                2 => assert!(
                     model == "moonshotai/kimi-k3.1-pro" || model == "glm-5.3",
                     "wrong fixer"
                 ),
-                4 => assert!(model == "amazon/ergo", "wrong first reviewer"),
-                5 => assert!(
+                3 => assert!(model == "amazon/ergo", "wrong first reviewer"),
+                4 => assert!(
                     model == "glm-5.3" || model == "moonshotai/kimi-k3.1-pro",
                     "wrong second reviewer"
                 ),

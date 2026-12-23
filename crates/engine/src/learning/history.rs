@@ -214,8 +214,7 @@ impl History {
             let judge = trace
                 .stages
                 .iter()
-                .rev()
-                .find(|s| s.action == Action::Judge);
+                .rfind(|s| matches!(s.action, Action::Judge | Action::Review));
             let reason =
                 judge.and_then(|s| s.meter.summary.clone().or_else(|| s.meter.reason.clone()));
             self.refuted.push((

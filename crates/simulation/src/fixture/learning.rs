@@ -205,7 +205,7 @@ fn check_report(repo: &Repo) -> Result<()> {
             .values()
             .map(|u| u["metered_calls"].as_u64().unwrap_or_default())
             .sum::<u64>()
-            == 11),
+            == 9),
         "wrong history totals"
     );
 

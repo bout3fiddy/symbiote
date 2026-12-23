@@ -131,7 +131,7 @@ pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
     );
     assert!(ctl.round(&mut workers)?.is_none(), "budget overflow");
     assert!(repo.base()? == base);
-    assert!(workers.model.calls == 6, "dirty checkout modified");
+    assert!(workers.model.calls == 5, "dirty checkout modified");
     fs::remove_file(root.join(".env"))?;
     repo.git(&["switch", "-qc", "other"])?;
     assert!(repo.land_run(2).is_err());

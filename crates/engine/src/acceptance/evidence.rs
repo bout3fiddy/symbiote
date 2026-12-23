@@ -149,7 +149,7 @@ fn validate_review(
         Ok(families.len())
     };
     ensure!(
-        distinct_approvals(judge, false)? >= 2 && distinct_approvals(reviewer, true)? >= 2,
+        distinct_approvals(judge, false)? >= 1 && distinct_approvals(reviewer, true)? >= 2,
         "panel incomplete"
     );
     Ok(())

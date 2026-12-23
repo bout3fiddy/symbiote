@@ -139,14 +139,27 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         &mut jmeter,
     )?;
     assert!(jreply == symbiote_core::Reply::Judge(true));
-    assert!(par_count.load(std::sync::atomic::Ordering::SeqCst) == 1);
-    assert!(
-        jmeter.calls.len() == 3,
-        "parallel judge split+tie-break failed: reply={jreply:?} par={} calls={}",
-        par_count.load(std::sync::atomic::Ordering::SeqCst),
-        jmeter.calls.len()
+    assert_eq!(
+        jmeter.calls.len(),
+        3,
+        "a refused claim needs a second and third judge"
     );
-    interrupted_panel(team.model.clone(), plan, snap, &proof)?;
+    assert_eq!(jmeter.calls[0].model.as_deref(), Some("glm-5.3"));
+    assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let review = Step::Review(symbiote_core::Candidate {
+        proof: proof.clone(),
+        edit: serde_json::from_value(json!({"before":"b(n) + c(n)","after":"b(n)"}))?,
+    });
+    let mut vmeter = symbiote_engine::Meter::default();
+    let vreply = team.execute(&review, plan, snap, &mut vmeter)?;
+    assert!(vreply == Reply::Review(true));
+    assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        vmeter.calls.len(),
+        3,
+        "parallel review split+tie-break failed"
+    );
+    interrupted_panel(team.model.clone(), plan, snap, &review)?;
     let mut rmeter = symbiote_engine::Meter::default();
     let repair = team.execute(&Step::Repair(proof), plan, snap, &mut rmeter)?;
     assert!(matches!(repair, Reply::Repair(_)));
@@ -164,7 +177,7 @@ fn interrupted_panel(
     mut model: ParallelPanelModel,
     plan: &Plan,
     snap: &Snapshot,
-    proof: &symbiote_core::Proof,
+    review: &Step,
 ) -> Result<()> {
     for faults in [Faults::FirstUnknown, Faults::BudgetThenUnknown] {
         model.faults = faults;
@@ -174,7 +187,7 @@ fn interrupted_panel(
         };
         let mut meter = symbiote_engine::Meter::default();
         let fault = team
-            .execute(&Step::Judge(proof.clone()), plan, snap, &mut meter)
+            .execute(review, plan, snap, &mut meter)
             .expect_err("lost budget stop during parallel vote");
         assert!(fault.is::<BudgetStop>());
         assert!(BudgetStop::is_unknown(&fault));
@@ -227,7 +240,7 @@ impl Model for ParallelPanelModel {
             let stage_val: Value = serde_json::from_str(stage_txt).unwrap_or(Value::Null);
             let instr = stage_val["instructions"].as_str().unwrap_or("");
             let usage = json!({"input_tokens": 100, "output_tokens": 20});
-            if instr.contains("before") && instr.contains("after") {
+            if instr.contains("Fix ONLY the single proven") {
                 if model == "glm-5.3" {
                     self.repair_model
                         .store(1, std::sync::atomic::Ordering::SeqCst);
