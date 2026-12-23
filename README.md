@@ -1,6 +1,6 @@
 # Symbiote
 
-Symbiote is a private Rust CLI that watches a local Git checkout or Git URL in the foreground and proposes focused repairs on a local branch. It never lands changes to its own code. Each round targets one source file plus up to 2 related eligible files, applying one exact replacement per edited file with no redesign, while keeping policy, run traces, private probes, and failure evidence locally under Git's private symbiote directory.
+Symbiote is a private Rust CLI that watches a local Git checkout or Git URL in the foreground and proposes focused repairs on a local branch. By default it never merges a fix itself. Each checked fix waits in a queue for your own coding agent, which merges it the way your project does and reports back. It never lands changes to its own code. Each round targets one source file plus up to 2 related eligible files, applying one exact replacement per edited file with no redesign, while keeping policy, run traces, private probes, and failure evidence locally under Git's private symbiote directory.
 
 It discovers Bun, Node.js (JavaScript and TypeScript), Python, Rust, Go, and Zig automatically, and supports committed `.symbiote.json` for custom projects. See [verification profiles](docs/profiles.md).
 
@@ -59,7 +59,15 @@ symbiote attach https://github.com/owner/project.git
 
 Local paths use current `HEAD` without fetching. URL runs create or reuse a managed clone under `~/.symbiote/repos/` keyed by exact URL (override base with an absolute `SYMBIOTE_HOME`), fetching and fast-forwarding only before rounds without discarding changes or divergence.
 
-The watcher waits 15 minutes after each round, caps starts at 6 per UTC day per checkout, and stops on `Ctrl-C`, failed baselines, or provider errors. Interrupted work locks out new rounds until acknowledged.
+The watcher works round after round while the provider allowance lasts, with up to 10 rounds side by side. It pauses while 12 fixes wait in the queue, waits for a new commit after a failed baseline, tries again after provider errors, and stops on `Ctrl-C`. A round cut off by a crash is closed at the next start, and a bug it had already proven is kept for a later round.
+
+## Merge queue
+
+Give your agent one sentence, with the path or URL Symbiote is attached to.
+
+> Run `symbiote next https://github.com/owner/project.git`, merge that fix the way this project merges, then report back with `symbiote done`.
+
+See [next and done](docs/cli.md#next-and-done).
 
 ## Round lifecycle
 
@@ -67,7 +75,7 @@ Symbiote prioritizes files unvisited at the current revision first, guided by re
 
 An independent model judges the original defect. Symbiote applies one exact replacement per edited file, runs checks in the sandbox, passes the probe 3 times on the patch, and reviews it with a different model than the author.
 
-Pass `--agent` to delegate landing, or `--auto-land` to fast-forward a clean original branch at the base commit (with `--agent`, the agent must also reply `land`). Local proposals and auto-land never push, even when attached to a URL.
+Pass `--auto-land` for a closed loop on a local checkout. It fast-forwards a clean original branch at the base commit to each checked fix, one round at a time. Local proposals and auto-land never push, even when attached to a URL.
 
 ## Docs
 

@@ -9,7 +9,7 @@ pub(super) fn replay() -> Result<()> {
         fs::write(&rules, json!({"proposals_only": !is_merged}).to_string())?;
         repo.policy(Some(&rules))?;
         assert!(!repo.clean()?, "expected unsaved work in the checkout");
-        assert!(repo.next()?.is_none());
+        assert!(repo.next().is_err(), "an unknown project looks empty");
         let options = Options {
             github: Some(repo.work_base()?),
             ..options()

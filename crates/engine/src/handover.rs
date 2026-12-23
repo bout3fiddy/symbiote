@@ -6,11 +6,13 @@ use symbiote_core::{Outcome, accept::Gate};
 
 const LEASE_MS: u64 = 2 * 3_600_000;
 const NOTE_BYTES_MAX: usize = 1200;
+const ATTACHED: &str = "pass the path or URL it is attached to, often the origin URL";
 
 impl Repo {
     pub fn next(&self) -> Result<Option<Value>> {
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
+        ensure!(state.sequence > 0, "Symbiote never hunted here, {ATTACHED}");
         let now = now()?;
         let mut waiting = state.waiting.iter_mut();
         let free = waiting.find(|(_, taken_ms)| now.saturating_sub(**taken_ms) >= LEASE_MS);

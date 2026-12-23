@@ -28,7 +28,7 @@ A standalone JSON policy file contains no commands or secrets.
 }
 ```
 
-Local policy stored under `.git` overrides the group list and `max_files`. It preserves committed exclusions, rules, and any stricter `learning` off or `proposals_only` setting from an optional `guidance` object in `.symbiote.json`. Setting `proposals_only` to `true` blocks both manual land and `--auto-land`. A local `--agent` hook command remains subject to policy.
+Local policy stored under `.git` overrides the group list and `max_files`. It preserves committed exclusions, rules, and any stricter `learning` off or `proposals_only` setting from an optional `guidance` object in `.symbiote.json`. Setting `proposals_only` to `true` blocks both manual land and `--auto-land`.
 
 ## Importing history and replaying probes
 
@@ -54,6 +54,6 @@ symbiote inspect 7 . --evidence
 symbiote report . --last 100 --json
 ```
 
-Record feedback with `symbiote feedback 7 useful .` or `false-positive`, and use `regressed` only if the repair landed. List recent actionable proposals grouped by identical probe per branch with `symbiote inbox .`, which defaults to 256 runs. Inspect per-step details with `symbiote inspect 7 .` or `symbiote inspect 7 . --evidence`.
+Record feedback with `symbiote feedback 7 useful .` or `false-positive`, and use `regressed` only if the repair landed. The reason given with `symbiote done 7 . --declined` is told to later hunts nearby. List recent actionable proposals grouped by identical probe per branch with `symbiote inbox .`, which defaults to 256 runs. Inspect per-step details with `symbiote inspect 7 .` or `symbiote inspect 7 . --evidence`.
 
 `symbiote report . --last 100 --json` summarizes run metrics. `report` defaults to 50 runs, and both `inbox` and `report` allow 1 to 4096. Report numbers include outcomes, repeated exact probes after landing, times, per-stage totals, check failures, reported tokens, known provider costs (`known_usd` from `usage.cost_usd`), targets, and proposal count. Missing costs stay unknown. Sandbox time measures elapsed time. Runs from before tracing are absent from measurements.

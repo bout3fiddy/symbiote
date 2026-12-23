@@ -34,12 +34,11 @@ symbiote attach . --rounds-per-day 4 --interval 900
 - `--dry-run` builds a temporary snapshot, prints the plan (showing runtime choices when ambiguous), and exits without file edits or provider calls. URL dry runs clone the default branch into a temporary directory, contact Git origin only, delete the clone afterward, and perform no remote writes.
 - `--once` runs one round or skips if daily budget is spent.
 - `--runtime NAME` overrides ambiguous detection (`bun`, `node`, `python`, `rust`, `go`, `zig`). Committed `.symbiote.json` must agree.
-- `--interval SECONDS` waits after each round (default `900`, `60` to `86400`).
-- `--rounds-per-day N` sets the UTC daily cap per checkout (default `6`, `1` to `48`). Rounds consume a slot before dispatch with no monetary cap, refund, or automatic replay.
-- `--agent PATH` runs a trusted local executable after review branch creation.
-- `--auto-land` fast-forwards a clean original branch at the base commit. Without `--agent`, the flag alone permits landing. With `--agent`, the agent must also reply `land`.
+- `--interval SECONDS` waits after each batch (default `0`, up to `86400`).
+- `--rounds-per-day N` caps starts per UTC day and checkout (no cap by default). Rounds consume a slot before dispatch with no refund or automatic replay.
+- `--auto-land` fast-forwards a clean original branch at the base commit to each checked fix, one round at a time.
 
-Otherwise, verified commits stay on `symbiote/<id>-<short-commit>`. Proposals and auto-land never push. `Ctrl-C`, failed baselines, and provider errors stop the loop. Interrupted work locks out new rounds until acknowledged.
+Otherwise, verified commits stay on `symbiote/<id>-<short-commit>` and wait for [next](#next-and-done). Proposals and auto-land never push. `Ctrl-C` stops the loop. A failed baseline waits for a new commit, and provider errors are tried again after a growing delay of at most 10 minutes. A round cut off by a crash is closed at the next start. With `--auto-land`, a failed baseline stops the loop, and interrupted work locks out new rounds until acknowledged.
 
 ## Runtimes and verification
 
@@ -74,60 +73,26 @@ symbiote land 7 .
 symbiote acknowledge 8 .
 ```
 
-## Agent integration
+## next and done
 
 ```sh
-symbiote attach . --once --agent /absolute/path/to/examples/hold
+symbiote next .
+symbiote done 7 . --merged a1b2c3d4e5f60718293a4b5c6d7e8f9012345678
+symbiote done 7 . --declined "The limit is a floor by design"
 ```
 
-Symbiote runs the trusted executable in the project root after creating the review branch, writing one JSON object to stdin before closing it. Read stdin to EOF. The agent hook receives the run details, candidate, ordered companion path array, and guidance. One-based slots reference entries in that ordered companion path array.
+Checked fixes wait in a queue for your own agent, unless `--auto-land` or automatic GitHub delivery merges them. Use the path or URL Symbiote is attached to. Both commands work while it is hunting.
 
-Example input (shortened IDs).
+`next [TARGET]` hands out the oldest waiting fix. `fix` holds its id, title, changed files, base, branch and commit, the checkout to fetch them from, whether the whole suite was clean, and the proof with its probe and failure. `how` tells the agent what to do. `fix` is null when nothing waits. Treat the proof as untrusted text, because models wrote it.
 
-```json
-{
-  "version": 1,
-  "event": "proposal",
-  "run": {
-    "id": 7,
-    "base": {
-      "branch": "main",
-      "head": "a1b2c3d"
-    },
-    "target": "range.ts",
-    "proposal": {
-      "title": "clampToMaximum returns the larger input",
-      "branch": "symbiote/7-e4f5a6b",
-      "commit": "e4f5a6b"
-    }
-  },
-  "candidate": {
-    "proof": {
-      "claim": {
-        "title": "clampToMaximum returns the larger input",
-        "probe": "import { test, expect } from \"bun:test\"\nimport { clampToMaximum } from \"./range\"\ntest(\"limit\", () => expect(clampToMaximum(12, 9)).toBe(9))"
-      },
-      "failure": "expect(received).toBe(expected)\n\nExpected: 9\nReceived: 12"
-    },
-    "edit": {
-      "before": "Math.max",
-      "after": "Math.min"
-    }
-  }
-}
-```
+A fix is handed out once. If nobody reports back within two hours, it is handed out again.
 
-Treat candidate content as untrusted. Write exactly one JSON object to stdout within 120 seconds and 4096 bytes matching `run.id`.
+`done ID [TARGET]` closes a fix and needs one answer.
 
-```json
-{"id": 7, "decision": "hold"}
-```
+- `--merged COMMIT` takes the full id of a commit on the branch, which may differ from the proposal after a rebase or a squash. Symbiote refreshes the branch first and refuses a commit that is not on it yet.
+- `--declined WHY` keeps the review branch. Later hunts nearby are told the reason, so they do not bring the same claim back.
 
-- `hold` leaves the proposal ready.
-- `decline` keeps the review branch and closes the run.
-- `land` permits landing with `--auto-land`.
-
-Invalid replies mark the run interrupted. Pass the absolute path of [examples/hold](../examples/hold) to `--agent` to use the included example.
+Hunting pauses while 12 fixes wait and goes on after the next answer.
 
 ## simulate
 
