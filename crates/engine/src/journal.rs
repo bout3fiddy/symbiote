@@ -13,6 +13,7 @@ use symbiote_core::{Action, Feedback, Observation, Outcome, Reply};
 pub(crate) const STAGES_MAX: usize = 24;
 const TRACE_BYTES_MAX: usize = 512 * 1024;
 const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
+const READ_CHARS_MAX: usize = 120;
 pub const WINDOW_MAX: u64 = 4096;
 const _: () = {
     assert!(STAGES_MAX >= 2 * symbiote_core::REPLAYS);
@@ -40,8 +41,10 @@ pub struct Meter {
     pub mutant_warning: Option<String>,
     #[serde(skip)]
     pub fast: bool,
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<String>,
     #[serde(skip)]
     pub verified: Option<Box<(Reply, Meter)>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -235,6 +238,19 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
 }
 
 impl Meter {
+    pub fn note_read(&mut self, found: &Value) {
+        let Some(call) = self.calls.last_mut() else {
+            return;
+        };
+        let label = match (&found["path"], &found["query"]) {
+            (Value::String(path), _) => format!("{path}@{}", found["next_byte"]),
+            (_, query) => format!("?{}", query.as_str().unwrap_or_default()),
+        };
+        assert!(label.len() > 1);
+        call.reads
+            .push(label.chars().take(READ_CHARS_MAX).collect());
+    }
+
     fn valid_usage(&self) -> bool {
         self.cached_tokens
             .is_none_or(|n| self.input_tokens.is_some_and(|input| n <= input))

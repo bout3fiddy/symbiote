@@ -351,7 +351,9 @@ fn complete(
     assert_eq!(meter.model.as_deref(), Some(request.profile.id));
     assert!(request.profile.allows(request.effort));
     assert!((1..=request.profile.tokens_max).contains(&request.max_tokens));
+    let started = std::time::Instant::now();
     let answer = model.complete(request);
+    meter.duration_ms = u64::try_from(started.elapsed().as_millis()).ok();
     let usage = match &answer {
         Ok(value) => Some(value.usage),
         Err(_) => model.take_failure_usage(),

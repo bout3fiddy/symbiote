@@ -371,6 +371,7 @@ impl Conversation {
             let response = match result {
                 Ok(data) => {
                     any_ok = true;
+                    meter.note_read(&data);
                     let output = data.to_string();
                     if running_bytes + output.len() + 2 * CALL_HEADER_BYTES > BATCH_BYTES_MAX {
                         json!({"error":"context_budget","instruction":CONTEXT_FULL}).to_string()
@@ -425,6 +426,7 @@ impl Conversation {
             read_page(&data, plan, snapshot, &mut self.read)
         };
         let failed = outcome.as_ref().err().copied();
+        outcome.iter().for_each(|data| meter.note_read(data));
         let response =
             outcome.unwrap_or_else(|reason| json!({"error":reason,"instruction":TOOL_FAILURE}));
         self.messages.push(Message::Assistant(data.to_string()));
