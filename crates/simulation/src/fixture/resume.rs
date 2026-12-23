@@ -58,16 +58,17 @@ fn unsigned_verdict(case: Sample) -> Result<()> {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         let run = stopped(&repo, case, at, None, Some(unsigned))?.context("missing run")?;
-        if at == Action::Repair {
-            assert_eq!(run.outcome, Outcome::Interrupted);
+        let is_resumed = run.outcome == Outcome::Interrupted;
+        assert_eq!(is_resumed, at == Action::Repair);
+        if is_resumed {
             assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
-            continue;
         }
         let mut state = repo.state()?;
         assert!(state.delivery.take().is_some());
         repo.save(&state)?;
-        let refusal = repo.review(1).expect_err("merged without a vote");
-        assert_eq!(refusal.to_string(), "panel incomplete", "{unsigned:?}");
+        let refusal = repo.review(state.sequence).err().map(|e| e.to_string());
+        let expected = (!is_resumed).then_some("panel incomplete");
+        assert_eq!(refusal.as_deref(), expected, "{unsigned:?}");
     }
     Ok(())
 }
