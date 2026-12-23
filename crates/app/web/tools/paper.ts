@@ -8,7 +8,7 @@ type Answer = { result?: { content?: { type: string; text?: string }[]; isError?
 const web = path.resolve(import.meta.dir, '..')
 const server = 'http://127.0.0.1:29979/mcp'
 const manifest = path.join(web, 'design_components.json')
-const book = JSON.parse(readFileSync(manifest, 'utf8')) as { about: string; paper_file: string; components: Part[] }
+const book = JSON.parse(readFileSync(manifest, 'utf8')) as { about: string; components: Part[] }
 let session = ''
 let turn = 0
 
@@ -84,15 +84,17 @@ function check(): void {
 }
 
 async function send(): Promise<void> {
+  const fileId = process.env.PAPER_FILE
+  if (!fileId) throw new Error('PAPER_FILE is not set: it names the design file in Paper')
   await hello()
   for (const part of ordered()) {
     const jsx = source(part)
     const mark = String(Bun.hash(jsx))
     if (part.paper && part.sent === mark) continue
-    const said = await call('write_jsx_component', { fileId: book.paper_file, jsx, ...(part.paper ? { componentId: part.paper } : {}) })
+    const said = await call('write_jsx_component', { fileId, jsx, ...(part.paper ? { componentId: part.paper } : {}) })
     const id = said.match(/"id":\s*"(C[\w]+)"/)?.[1] ?? part.paper
     if (!id) throw new Error(`no component id for ${part.name}: ${said.slice(0, 400)}`)
-    if (!part.paper) await call('set_component_link', { fileId: book.paper_file, componentId: id, link: { exportName: 'default', filePath: `crates/app/web/${part.file}` } })
+    if (!part.paper) await call('set_component_link', { fileId, componentId: id, link: { exportName: 'default', filePath: `crates/app/web/${part.file}` } })
     part.paper = id
     part.sent = mark
     writeFileSync(manifest, `${JSON.stringify(book, null, 2)}\n`)

@@ -50,4 +50,4 @@ bun crates/app/web/tools/build.ts
 bun crates/app/web/tools/paper.ts
 ```
 
-The first writes `crates/app/dist`, which the binary carries. Install its tools first: copy `crates/app/web/tools/package.json` to `target/web` and run `bun install` there. The second sends changed parts to the design file in [Paper](https://paper.design/) and needs its desktop app and write access to that file. `./tiger` fails when parts, tokens, Paper, and `dist` disagree. Without access, open the pull request anyway and say so. A maintainer will update the design file.
+The first writes `crates/app/dist`, which the binary carries. Install its tools first: copy `crates/app/web/tools/package.json` to `target/web` and run `bun install` there. The second sends changed parts to the design file in [Paper](https://paper.design/) and needs its desktop app, write access to that file, and the file's ID in `PAPER_FILE`. `./tiger` fails when parts, tokens, Paper, and `dist` disagree. Without access, open the pull request anyway and say so. A maintainer will update the design file.

@@ -1,6 +1,5 @@
 {
   "about": "The parts the app is built from. Each file in parts is also the component in Paper: tools/paper.ts sends it there.",
-  "paper_file": "00000000000000000000000000",
   "components": [
     {
       "name": "Words",
