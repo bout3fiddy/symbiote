@@ -93,6 +93,14 @@ fn main() -> Result<()> {
 }
 
 fn app(path: Option<PathBuf>, port: u16, json: bool) -> Result<()> {
+    if let Some(url) = symbiote_app::open_at(port) {
+        if json {
+            println!("{}", json!({"url": url}));
+        } else {
+            println!("Symbiote is already open at {url}");
+        }
+        return Ok(());
+    }
     let mut repos = attached()?;
     if path.is_some() || repos.is_empty() {
         let path = path.unwrap_or_else(|| PathBuf::from("."));

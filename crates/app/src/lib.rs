@@ -11,7 +11,8 @@ mod yard;
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
-use std::net::{Ipv4Addr, TcpListener};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -22,6 +23,8 @@ const CONNECTIONS_MAX: usize = 64;
 const ASKS_MAX: usize = 256;
 const PROJECTS_MAX: usize = 17;
 const ACCEPT_REST: Duration = Duration::from_millis(8);
+const ANSWER_REST: Duration = Duration::from_secs(1);
+const ANSWER_BYTES: u64 = 4096;
 const _: () = {
     assert!(CONNECTIONS_MAX < ASKS_MAX);
     assert!(PROJECTS_MAX < CONNECTIONS_MAX);
@@ -92,6 +95,33 @@ fn key_of(repo: &Repo, taken: &[Project]) -> String {
     assert!(!key.contains([' ', '/']));
     assert!(!same(&key));
     key
+}
+
+fn asked(address: SocketAddr) -> std::io::Result<String> {
+    assert!(address.ip().is_loopback());
+    assert!(address.port() > 0);
+    let mut stream = TcpStream::connect_timeout(&address, ANSWER_REST)?;
+    stream.set_read_timeout(Some(ANSWER_REST))?;
+    stream.set_write_timeout(Some(ANSWER_REST))?;
+    write!(
+        stream,
+        "GET /api/projects HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+    )?;
+    let mut reply = String::new();
+    stream.take(ANSWER_BYTES).read_to_string(&mut reply)?;
+    Ok(reply)
+}
+
+pub fn open_at(port: u16) -> Option<String> {
+    if port == 0 {
+        return None;
+    }
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    assert!(address.ip().is_loopback());
+    assert_eq!(address.port(), port);
+    let reply = asked(address).ok()?;
+    let own = reply.starts_with("HTTP/1.1 200 ") && reply.contains(http::POLICY);
+    own.then(|| format!("http://{address}"))
 }
 
 pub fn run(

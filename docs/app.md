@@ -1,6 +1,6 @@
 # The app
 
-`symbiote app [PATH] --port 7420` serves a live dashboard of every attached project on this computer and prints its address. `PATH` adds a checkout that is not attached, or puts an attached Git URL first. The app finds projects when it starts, so start it again after attaching a new one. It only reads: it cannot start, stop, or land anything, and it runs beside a controller without touching it.
+`symbiote app [PATH] --port 7420` serves a live dashboard of every attached project on this computer and prints its address. `PATH` adds a checkout that is not attached, or puts an attached Git URL first. If the app is already open on that port, the command prints its address and ends. The app finds projects when it starts, so start it again after attaching a new one. It only reads: it cannot start, stop, or land anything, and it runs beside a controller without touching it.
 
 It listens on `127.0.0.1` and answers only requests addressed to `localhost`, `127.0.0.1`, or a `ts.net` name. To open it on a phone, share the port inside your own tailnet:
 
