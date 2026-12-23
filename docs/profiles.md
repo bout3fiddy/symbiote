@@ -23,7 +23,7 @@ Bun targets JSX and TSX too. Native Node TypeScript supports erasable syntax onl
 
 Python uses `uv sync --frozen` for `uv.lock`, else pip requirements or project install, and runs `pytest` for detected tests or `compileall` otherwise. Probes are top-level scripts with one final assertion, a stable message, and repo root and `src` on `PYTHONPATH`.
 
-Rust adds `--locked` with `Cargo.lock` and puts integration probes under `tests/` in the nearest crate using the public library API. Binary-only code without a usable public API may need a custom profile. Without `build.zig`, Zig tries `zig test` on a common entry point or target.
+Rust adds `--locked` with `Cargo.lock` and puts integration probes under `tests/` in the nearest crate, using the public library API or, for private code, its source file compiled into the test. Without `build.zig`, Zig tries `zig test` on a common entry point or target.
 
 ## Sandbox execution
 
