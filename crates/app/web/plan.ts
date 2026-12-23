@@ -127,11 +127,13 @@ function runs_of(seats: Seat[], uses: Use[], wide: number): Run[] {
 }
 
 const turn_of = (run: Run) => (run.side < 0 ? run.x : run.side)
+const jogs = (runs: Run[], lane: number, down: boolean) => Number(runs.some((r) => r.side >= 0 && r.side !== r.x && r.down === down && r.to.row === (down ? lane + 1 : lane)))
 const flat = (run: Run) => run.out.length === 1 && Math.abs(run.out[0]!.x - run.x) < 1
 const span = (run: Run) => [Math.min(turn_of(run), ...run.out.map((o) => o.x)), Math.max(turn_of(run), ...run.out.map((o) => o.x))] as const
 
 function tracks(runs: Run[], lane: number): Map<Run, number> {
-  const list = runs.filter((r) => r.lane === lane && !flat(r)).slice(0, 6)
+  const every = runs.filter((r) => r.lane === lane && !flat(r)).sort((a, b) => b.count - a.count)
+  const [list, rest] = [every.slice(0, 6), every.slice(6)]
   const cost = (order: Run[]) => {
     let sum = 0
     order.forEach((a, high) => order.forEach((b, low) => {
@@ -148,7 +150,7 @@ function tracks(runs: Run[], lane: number): Map<Run, number> {
     if (cost(order) < cost(best)) best = order
   }
   const held = new Map<Run, number>()
-  for (const run of best) {
+  for (const run of [...best, ...rest]) {
     const [from, to] = span(run)
     const above = [...held].filter(([each]) => span(each)[0] < to + 20 && span(each)[1] > from - 20).map(([, k]) => k)
     held.set(run, Math.max(-1, ...above) + 1)
@@ -168,7 +170,7 @@ function drawn(runs: Run[], track: Map<Run, number>, seats: Seat[], thick: (n: n
     const back = run.down ? -1 : 1
     const size = Math.max(6, width / 2 + 4.5)
     heads.push(`M${(run.x - size).toFixed(1)} ${(end + back * size * 1.25).toFixed(1)}H${(run.x + size).toFixed(1)}L${run.x.toFixed(1)} ${end.toFixed(1)}Z`)
-    const y = foot(run.lane) + step * (1 + (track.get(run) ?? 0))
+    const y = foot(run.lane) + step * (1 + jogs(runs, run.lane, false) + (track.get(run) ?? 0))
     for (const o of run.out) stems.push({ x: o.x, from: run.lane === o.seat.row ? o.seat.y + o.seat.h : o.seat.y, to: flat(run) ? end + back * 6 : y, width: thick(o.count), run })
     if (flat(run)) continue
     const [from, to] = span(run)
@@ -194,7 +196,7 @@ export function plan_of(areas: Size[], all: Use[], wide: number, tall: number): 
   const runs = runs_of(seats, uses, wide)
   const lanes = rows.slice(1).map((_, k) => tracks(runs, k))
   const last = tracks(runs, rows.length - 1)
-  const heights = lanes.map((lane) => 24 + step * Math.max(1, ...[...lane.values()].map((k) => k + 1)))
+  const heights = lanes.map((lane, k) => 24 + step * (Math.max(1, ...[...lane.values()].map((each) => each + 1)) + jogs(runs, k, true) + jogs(runs, k, false)))
   const under = last.size ? 12 + step * Math.max(...[...last.values()].map((k) => k + 1)) : 0
   const room = tall - heights.reduce((sum, h) => sum + h, 0) - under
   const whole = areas.reduce((sum, a) => sum + a.lines, 0) || 1
