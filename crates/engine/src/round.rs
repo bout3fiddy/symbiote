@@ -167,14 +167,13 @@ impl Round {
         if let Some(removed) = plan.removed_checks.clone() {
             state.removed_checks = removed;
         }
-        if plan.lens == symbiote_core::Lens::Guards {
-            state.changes.retain(|p| p != &plan.target);
-            assert!(!state.changes.contains(&plan.target));
-        } else {
-            state.changes_break.retain(|p| p != &plan.target);
-            assert!(!state.changes_break.contains(&plan.target));
-        }
         if red_claim.is_none() {
+            let waiting = match plan.lens {
+                symbiote_core::Lens::Guards => &mut state.changes,
+                symbiote_core::Lens::Break => &mut state.changes_break,
+            };
+            waiting.retain(|p| p != &plan.target);
+            assert!(!waiting.contains(&plan.target));
             if plan.reset_visits {
                 state.visited.clear();
             }

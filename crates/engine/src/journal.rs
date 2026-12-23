@@ -385,11 +385,11 @@ impl Trace {
             && stage.meter.clean_suite()
     }
 
-    pub(crate) fn hunting(&self) -> bool {
+    pub(crate) fn unanswered(&self) -> bool {
         assert!(self.stages.len() <= STAGES_MAX);
-        self.stages
-            .last()
-            .is_some_and(|s| s.action == Action::Hunt && s.result != "found")
+        let last = self.stages.last();
+        self.fingerprint.is_none()
+            || last.is_some_and(|s| s.action == Action::Hunt && s.result != "found")
     }
 
     pub(crate) fn rule_id(&self) -> Option<&String> {

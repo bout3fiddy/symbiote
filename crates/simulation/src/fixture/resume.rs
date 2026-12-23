@@ -154,6 +154,11 @@ fn finish(
     is_mended: bool,
 ) -> Result<(Outcome, Action)> {
     let mut actions = Vec::new();
+    let mut state = repo.state()?;
+    state.changes = vec![case.path.to_owned()];
+    state.changes_break.clone_from(&state.changes);
+    let waiting = (state.changes.clone(), state.changes_break.clone());
+    repo.save(&state)?;
     let mut team = Team {
         model: AnyStage(case, verdict),
         sandbox: Disposable::new(case)?,
@@ -174,7 +179,10 @@ fn finish(
     .context("missing resumed run")?;
     assert_eq!(actions.first(), Some(&Action::Prove));
     assert_eq!(actions.contains(&Action::Hunt), is_mended, "{actions:?}");
-    let known = repo.state()?.proven;
+    let state = repo.state()?;
+    let still = (state.changes, state.changes_break);
+    assert_eq!(still, waiting, "a run without a hunt crossed its file off");
+    let known = state.proven;
     let is_open = run.outcome == Outcome::NoRepair;
     assert_eq!(known.len(), usize::from(is_open), "known bug never settles");
     assert!(known.iter().all(|bug| bug.attempts == 4), "{known:?}");

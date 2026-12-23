@@ -133,14 +133,20 @@ impl History {
             assert!(!confirmed || trace.feedback != Some(Feedback::FalsePositive));
             assert!(!confirmed || outcome != Outcome::Declined);
             assert!(trace.finished_ms.is_some());
+            let lens = trace.lens.unwrap_or(symbiote_core::Lens::Break);
+            let cell =
+                |r: &&symbiote_core::BanditRun| r.target == trace.run.target && r.lens == lens;
+            let misses = self.runs.iter().filter(cell).filter(|r| r.missed).count();
+            assert!(misses <= FREE_MISSES_MAX);
             self.runs.push(symbiote_core::BanditRun {
                 target: trace.run.target.clone(),
-                lens: trace.lens.unwrap_or(symbiote_core::Lens::Break),
+                lens,
                 model: model.clone(),
                 confirmed,
                 ended_ms: trace.finished_ms,
                 in_flight: false,
                 epoch: trace.harness_epoch,
+                missed: self_failed && misses < FREE_MISSES_MAX,
             });
         }
     }

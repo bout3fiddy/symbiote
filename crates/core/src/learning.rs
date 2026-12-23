@@ -46,6 +46,7 @@ pub struct BanditRun {
     pub ended_ms: Option<u64>,
     pub in_flight: bool,
     pub epoch: u32,
+    pub missed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,12 +140,14 @@ pub fn pick_ucb(
     if targets.is_empty() {
         return None;
     }
-    let total_n = (hunts(runs.iter(), now_ms, FILE_HALF_LIFE_MS).0 + 1.0).max(2.0);
+    let looks = || runs.iter().filter(|r| !r.missed);
+    assert!(runs.iter().all(|r| !(r.missed && r.confirmed)));
+    let total_n = (hunts(looks(), now_ms, FILE_HALF_LIFE_MS).0 + 1.0).max(2.0);
     let log_total = total_n.ln();
     assert!(log_total.is_finite());
     assert!(log_total > 0.0);
     let lenses = [Lens::Break, Lens::Guards].map(|lens| {
-        let hunted = runs.iter().filter(|r| r.lens == lens);
+        let hunted = looks().filter(|r| r.lens == lens);
         (lens, hunts(hunted, now_ms, FILE_HALF_LIFE_MS).1)
     });
     let has_interrupted = targets.iter().any(|t| t.interrupted);
@@ -166,9 +169,7 @@ pub fn pick_ucb(
                 Lens::Break => hunters_break,
                 Lens::Guards => hunters_guards,
             };
-            let cell = runs
-                .iter()
-                .filter(|r| r.target == item.target && r.lens == lens);
+            let cell = looks().filter(|r| r.target == item.target && r.lens == lens);
             let (cell_n, bugs_per_hunt) = hunts(cell, now_ms, FILE_HALF_LIFE_MS);
             assert!(cell_n <= total_n);
             let worth = if lens == Lens::Guards { 2.0 } else { 1.0 };

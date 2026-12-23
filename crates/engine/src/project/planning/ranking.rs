@@ -3,6 +3,7 @@ use symbiote_core::{BanditRun, BanditTarget};
 
 const FULL_WEIGHT_BYTES: f64 = 5_000.0;
 const FRESH_LINES_MAX: u32 = 300;
+const SWEEP_EVERY: u64 = 4;
 
 type Pick = (usize, Lens, Option<String>);
 
@@ -194,6 +195,7 @@ impl Planning<'_> {
                     ended_ms: None,
                     in_flight: true,
                     epoch: symbiote_core::HARNESS_EPOCH,
+                    missed: false,
                 });
             }
         }
@@ -227,6 +229,14 @@ impl Planning<'_> {
             changed_break,
             ..
         } = &self.changes;
+        let sweep = (state.sequence + 1).is_multiple_of(SWEEP_EVERY);
+        let candidate = |f: &File, weight| BanditTarget {
+            target: f.path.clone(),
+            weight,
+            changed: !sweep && changed.contains(f.path.as_str()),
+            changed_break: !sweep && changed_break.contains(f.path.as_str()),
+            interrupted: !sweep && interrupted.contains(f.path.as_str()),
+        };
         let recent_churn = self.churn();
         let cochange_buggy = self.cochanges();
         let mut active_targets: BTreeSet<String> =
@@ -241,7 +251,8 @@ impl Planning<'_> {
                 let adv = self.advice(&f.path);
                 let (commits, lines) = recent_churn.get(&f.path).copied().unwrap_or_default();
                 let churn_boost = f64::from(commits.min(6)) * 0.15;
-                let fresh = 1.0 + f64::from(lines.min(FRESH_LINES_MAX)) / 100.0;
+                let fresh_lines = if sweep { 0 } else { lines.min(FRESH_LINES_MAX) };
+                let fresh = 1.0 + f64::from(fresh_lines) / 100.0;
                 let cochange_boost = f64::from(
                     cochange_buggy
                         .get(f.path.as_str())
@@ -262,25 +273,13 @@ impl Planning<'_> {
                 let weight = (interest * size * fresh).max(0.25);
                 assert!(weight.is_finite());
                 assert!(weight >= 0.25);
-                BanditTarget {
-                    target: f.path.clone(),
-                    weight,
-                    changed: changed.contains(f.path.as_str()),
-                    changed_break: changed_break.contains(f.path.as_str()),
-                    interrupted: interrupted.contains(f.path.as_str()),
-                }
+                candidate(f, weight)
             })
             .collect();
         if bandit_targets.is_empty() {
             bandit_targets = targets
                 .iter()
-                .map(|f| BanditTarget {
-                    target: f.path.clone(),
-                    weight: guidance.area_weight(&f.path),
-                    changed: changed.contains(f.path.as_str()),
-                    changed_break: changed_break.contains(f.path.as_str()),
-                    interrupted: interrupted.contains(f.path.as_str()),
-                })
+                .map(|f| candidate(f, guidance.area_weight(&f.path)))
                 .collect();
         }
         assert!(!bandit_targets.is_empty());

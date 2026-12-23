@@ -33,6 +33,7 @@ fn hunt(target: &str, lens: Lens, model: &str, confirmed: bool) -> BanditRun {
         ended_ms: Some(NOW_MS - 1000),
         in_flight: false,
         epoch: HARNESS_EPOCH,
+        missed: false,
     }
 }
 
@@ -55,6 +56,13 @@ fn files() -> Result<()> {
     };
     let spread = pick(&even, &[flying])?;
     assert_eq!(spread.target, "b.ts", "parallel hunts met in one file");
+    let missed = BanditRun {
+        missed: true,
+        ..hunt("a.ts", Lens::Guards, ERGO, false)
+    };
+    let again = pick(&even, &[missed])?;
+    assert_eq!(again.target, "a.ts", "a hunt without an answer was a look");
+    assert_eq!(again.model, FIXER, "the same hunter failed one file twice");
     let mut once = ["a.ts", "b.ts"].map(|target| hunt(target, Lens::Guards, ERGO, false));
     assert_eq!(pick(&even, &once)?.target, "a.ts");
     once[1].confirmed = true;

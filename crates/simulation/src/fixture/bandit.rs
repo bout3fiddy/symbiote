@@ -88,22 +88,26 @@ fn tiny_file_waits() -> Result<()> {
     let repo = init(dir.path(), sample(Runtime::Bun))?;
     let choose = || repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0);
     assert_eq!(choose()?.target, "range.ts");
-    let wide = format!("export const pad = '{}'\n", "x".repeat(6_000));
-    let worn = "export const pad = 1\n".repeat(300);
-    let tiny = "export const pad = 'x'\n".to_owned();
-    for (added, next, why) in [
+    let line = "export const pad = 'xxxxxxxxxxxx'\n";
+    let wide = format!("export const pad = '{}'\n", "x".repeat(12_000));
+    for (files, next, why) in [
         (
-            vec![("tiny.ts", tiny), ("wide.ts", wide)],
+            [("tiny.ts", line.to_owned()), ("wide.ts", wide.clone())],
             "wide.ts",
             "a tiny file was hunted first",
         ),
         (
-            vec![("worn.ts", worn)],
+            [("wide.ts", wide + line), ("worn.ts", line.repeat(300))],
             "worn.ts",
             "much fresh code waited behind little",
         ),
+        (
+            [("vast.ts", line.repeat(900)), ("worn.ts", line.repeat(301))],
+            "worn.ts",
+            "a vast change hid a file that keeps changing",
+        ),
     ] {
-        for (name, source) in added {
+        for (name, source) in files {
             fs::write(dir.path().join(name), source)?;
             repo.git(&["add", name])?;
         }

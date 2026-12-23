@@ -15,6 +15,7 @@ use symbiote_engine::{Access, Runtime, connect};
 mod advisory;
 mod bandit;
 mod checks;
+mod coverage;
 mod diagnostic;
 mod durability;
 mod early;
@@ -174,6 +175,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         durability::north_star_durability_replay().context("north star durability fixture")?;
         early::early_replay().context("early step fixture")?;
         leads::replay().context("leads fixture")?;
+        coverage::replay().context("neglected file fixture")?;
     }
     if runtime != Runtime::Custom {
         hardening::retain_regression_replay(runtime).context("retain regression fixture")?;

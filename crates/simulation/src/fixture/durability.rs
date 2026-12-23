@@ -291,7 +291,12 @@ fn reject_spec_changes(gplan: &Plan, gsnap: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-fn interrupted(base: &symbiote_engine::Base, id: u64, model: &str, reason: &str) -> Value {
+pub(super) fn interrupted(
+    base: &symbiote_engine::Base,
+    id: u64,
+    model: &str,
+    reason: &str,
+) -> Value {
     json!({
         "version": 1,
         "harness_epoch": symbiote_core::HARNESS_EPOCH,
