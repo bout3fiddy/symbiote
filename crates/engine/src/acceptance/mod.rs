@@ -484,7 +484,6 @@ enum RebaseOutcome {
     Rebased,
     Rejected,
     Stale,
-    Refused(String),
 }
 
 impl State {

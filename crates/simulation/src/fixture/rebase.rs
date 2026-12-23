@@ -25,7 +25,6 @@ pub(super) fn replay() -> Result<()> {
     interrupted::replay(case)?;
     gates::replay(case)?;
     moved_base(case)?;
-    failing_verifier_skips_sandbox(case)?;
     refused(case, false)?;
     refused(case, true)?;
     queued::replay(case)?;
@@ -98,41 +97,6 @@ fn moved_base(case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn failing_verifier_skips_sandbox(case: Sample) -> Result<()> {
-    let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
-    let branches_before = repo.git(&["branch", "--list", "symbiote/*"])?;
-    advance(&repo, case, Change::Disjoint)?;
-    fs::write(repo.state_dir.join("fail-verify"), "1")?;
-    let mut host = MemHost {
-        main: repo.base()?.head,
-        ..Default::default()
-    };
-    let mut rebaser = RebaseProbe::new(case, Verdict::Approve)?;
-    let error = repo
-        .accept_with(id, || Ok(&mut host), Some(&mut rebaser))
-        .expect_err("failing project verifier");
-    assert!(error.to_string().contains("project verification failed"));
-    assert_eq!(verifier_calls(&repo)?, 1);
-    assert_eq!(rebaser.dispatches, 0);
-    assert!(host.branch.is_none());
-    assert!(repo.inspect(id, false)?.get("prior_attempts").is_none());
-    assert_eq!(
-        repo.git(&["branch", "--list", "symbiote/*"])?,
-        branches_before
-    );
-    fs::remove_file(repo.state_dir.join("fail-verify"))?;
-    let retry = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
-    assert_eq!(retry["pending"]["phase"], "preparing");
-    assert_eq!(rebaser.dispatches, 2);
-    let trees = fixture_text(repo.state_dir.join("verify-count"))?;
-    let job = repo.state()?.delivery.context("missing retry")?;
-    let tree = job.verified_tree().context("unverified retry")?;
-    assert_eq!(trees.lines().collect::<Vec<_>>(), [tree; 2]);
-    Ok(())
-}
-
 fn refused(case: Sample, moved: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
@@ -140,19 +104,26 @@ fn refused(case: Sample, moved: bool) -> Result<()> {
     if moved {
         advance(&repo, case, Change::Disjoint)?;
     }
-    fs::write(repo.state_dir.join("reject-verify"), "1")?;
+    for fault in ["fail-verify", "reject-verify"] {
+        fs::write(repo.state_dir.join(fault), "1")?;
+    }
     let mut host = MemHost {
         main: repo.base()?.head,
         ..Default::default()
     };
     let mut rebaser = RebaseProbe::new(case, Verdict::Approve)?;
-    let mut closed = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
-    if !moved {
-        assert!(host.branch.is_some(), "verified before publishing");
-        closed = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+    let mut step = || repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser));
+    for _ in 0..=usize::from(moved) {
+        step()?;
     }
-    assert_eq!(closed["outcome"], "stale");
-    assert_eq!(rebaser.dispatches, 0);
+    let calls = repo.state_dir.join("verify-count");
+    assert!(!calls.exists(), "verified before publishing");
+    let fault = step().expect_err("failing project verifier");
+    assert!(fault.to_string().contains("project verification failed"));
+    fs::remove_file(repo.state_dir.join("fail-verify"))?;
+    assert_eq!(step()?["outcome"], "stale");
+    assert_eq!(verifier_calls(&repo)?, 2);
+    assert_eq!(rebaser.dispatches, if moved { 2 } else { 0 });
     assert_eq!(host.merges, 0);
     assert!(host.branch.is_none());
     reopened::check_reopened(&repo, id)?;

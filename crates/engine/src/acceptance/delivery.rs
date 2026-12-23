@@ -106,9 +106,6 @@ impl Repo {
                 }
                 RebaseOutcome::Rejected => Outcome::Rejected,
                 RebaseOutcome::Stale => Outcome::Stale,
-                RebaseOutcome::Refused(reason) => {
-                    return self.refuse(state, &job, run, gate, &reason);
-                }
             };
         self.end_job(state, &job, run, outcome, gate)
     }

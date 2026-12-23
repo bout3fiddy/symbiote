@@ -42,12 +42,8 @@ impl Repo {
         if trace.prior_attempts.len() + attempts > STAGES_MAX {
             return Ok(RebaseOutcome::Stale);
         }
-        let held = self.unlocked(lock, state, job, || {
-            if let Some(reason) = self.verify_project(policy, &pending.tree)? {
-                return Ok(Some(RebaseOutcome::Refused(reason)));
-            }
-            pending.recheck(self, &trace, workers, overlaps)
-        })?;
+        let recheck = || pending.recheck(self, &trace, workers, overlaps);
+        let held = self.unlocked(lock, state, job, recheck)?;
         if let Some(held) = held {
             return Ok(held);
         }
@@ -296,11 +292,11 @@ impl Rebase {
         })?;
         job.base = current.to_owned();
         job.commit = new_commit;
-        job.verified_tree = Some(new_tree.clone());
+        job.verified_tree = None;
         job.tree = new_tree;
         job.branch = new_branch;
         job.phase = Phase::Preparing;
-        assert_eq!(job.verified_tree(), Some(job.tree.as_str()));
+        assert!(job.verified_tree().is_none());
         assert_eq!(job.base, new_ticket.base.head);
         assert!(job.phase.sha().is_none());
         Ok(RebaseOutcome::Rebased)
