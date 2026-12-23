@@ -22,6 +22,7 @@ use symbiote_core::Edit;
 const TREE_BYTES_MAX: usize = 8 * 1024 * 1024;
 pub(crate) const FILES_MAX: usize = 25_000;
 const SNAPSHOT_BYTES_MAX: usize = 128 * 1024 * 1024;
+const VIDEO_BYTES_MAX: usize = 256 * 1024;
 pub const SOURCE_BYTES_MAX: usize = 512 * 1024;
 const EDIT_BYTES_MAX: usize = SOURCE_BYTES_MAX;
 const MANIFEST_BYTES_MAX: usize = 1024 * 1024;
@@ -122,12 +123,15 @@ fn entry(line: &[u8]) -> Result<Option<File>> {
         matches!(oid.len(), 40 | 64) && oid.bytes().all(|c| c.is_ascii_hexdigit()),
         "invalid object id"
     );
-    Ok(Some(File {
+    let file = File {
         mode: mode.to_owned(),
         oid: oid.to_owned(),
         bytes: fields.next().context("missing size")?.parse()?,
         path: path.to_owned(),
-    }))
+    };
+    let videos = [".mp4", ".mov", ".webm", ".mkv"];
+    let is_video = videos.iter().any(|end| path.ends_with(end));
+    Ok(Some(file).filter(|f| !is_video || f.bytes <= VIDEO_BYTES_MAX))
 }
 
 fn source(file: &File) -> bool {

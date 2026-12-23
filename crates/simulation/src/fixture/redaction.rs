@@ -9,12 +9,16 @@ pub(super) fn replay() -> Result<()> {
     fs::write(dir.path().join("fixtures/cert.pem"), "CERTDATA\n")?;
     fs::create_dir_all(dir.path().join("secrets"))?;
     fs::write(dir.path().join("secrets/private.key"), "KEYDATA\n")?;
+    fs::write(dir.path().join("clip.mp4"), [0; 256 * 1024])?;
+    fs::write(dir.path().join("film.mp4"), [0; 256 * 1024 + 1])?;
     repo.git(&[
         "add",
         "-f",
         ".env.example",
         "fixtures/cert.pem",
         "secrets/private.key",
+        "clip.mp4",
+        "film.mp4",
     ])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "secrets"])?;
     let inv = repo.discover(Some(Runtime::Bun))?;
@@ -30,6 +34,11 @@ pub(super) fn replay() -> Result<()> {
     assert!(
         snap.path().join(case.path).is_file(),
         "normal source missing after redaction"
+    );
+    assert!(snap.path().join("clip.mp4").is_file());
+    assert!(
+        !snap.path().join("film.mp4").exists(),
+        "large video sent to every sandbox"
     );
     Ok(())
 }
