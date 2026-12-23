@@ -176,7 +176,6 @@ pub enum Action {
     Verify,
     Review,
     Publish,
-    Consult,
     Land,
 }
 

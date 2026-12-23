@@ -241,10 +241,7 @@ impl Repo {
         let mut closed = Vec::with_capacity(outstanding);
         if let Some(intent) = &state.active {
             ensure!(
-                !matches!(
-                    intent.action,
-                    Action::Publish | Action::Consult | Action::Land
-                ),
+                !matches!(intent.action, Action::Publish | Action::Land),
                 "reconcile uncertain write before restart"
             );
         }
@@ -464,10 +461,8 @@ impl State {
         }
         for task in &self.jobs {
             ensure!(
-                !matches!(
-                    task.action,
-                    Action::Publish | Action::Consult | Action::Land
-                ) && ids.insert(task.ticket.id),
+                !matches!(task.action, Action::Publish | Action::Land)
+                    && ids.insert(task.ticket.id),
                 "invalid worker"
             );
         }
@@ -772,7 +767,6 @@ impl State {
         );
         assert!(self.jobs.iter().all(|j| j.ticket.id != ticket.id));
         assert!(action != Action::Land || ticket.proposal.is_some());
-        assert!(action != Action::Consult || ticket.proposal.is_some());
         self.active = Some(Intent {
             ticket: ticket.clone(),
             action,

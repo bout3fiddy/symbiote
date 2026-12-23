@@ -142,8 +142,6 @@ pub struct Replay {
     remote_refresh: bool,
     learning: Value,
     github: Value,
-    #[cfg(unix)]
-    agent_decisions: usize,
     landed: bool,
 }
 
@@ -201,8 +199,6 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         stale_blocked: true,
         remote_refresh: remote::remote_scenario()?,
         learning: learning::learning_scenario()?,
-        #[cfg(unix)]
-        agent_decisions: first_run::consultation()?,
         landed: true,
     })
 }
@@ -231,14 +227,13 @@ fn check_runtime(runtime: Runtime) -> Result<()> {
     Ok(())
 }
 
-fn options<'a>() -> Options<'a> {
+fn options() -> Options {
     Options {
         github: None,
         day: 1,
         rounds_per_day: 10,
         runtime: None,
         auto_land: false,
-        agent: None,
         trial: None,
         stop: || false,
     }

@@ -27,11 +27,7 @@ pub use state::{Proposal, ProvenBug, Record, SiblingSeed, SimClaim, State, Ticke
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
-use std::process::Command;
-use symbiote_core::{
-    Action, Candidate, Decision, Disposition, Limit, Outcome, Reply, Step, decide,
-};
+use symbiote_core::{Action, Candidate, Limit, Outcome, Reply, Step};
 
 #[derive(Debug)]
 pub struct StreamFailure;
@@ -101,13 +97,12 @@ pub trait Workers {
     fn ask_on(&mut self, _: &Plan, _: &Snapshot, _: &mut Meter) {}
 }
 
-pub struct Options<'a> {
+pub struct Options {
     pub github: Option<acceptance::Preflight>,
     pub day: u64,
     pub rounds_per_day: u32,
     pub auto_land: bool,
     pub runtime: Option<Runtime>,
-    pub agent: Option<&'a Path>,
     pub trial: Option<symbiote_core::knobs::Trial>,
     pub stop: fn() -> bool,
 }
@@ -121,43 +116,9 @@ pub enum Event {
     Budget { day: u64, rounds: u32 },
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Answer {
-    id: u64,
-    decision: Decision,
-}
-
-fn consult(
-    root: &Path,
-    exe: &Path,
-    ticket: &Ticket,
-    candidate: &Candidate,
-    plan: &Plan,
-) -> Result<Decision> {
-    assert!(ticket.proposal.is_some());
-    assert_eq!(ticket.base, plan.base);
-    assert_eq!(ticket.target, plan.target);
-    let payload = serde_json::json!({
-        "version":1,"event":"proposal","run":ticket,"candidate":candidate,
-        "companions":plan.companions.iter().map(|f|&f.path).collect::<Vec<_>>(),
-        "guidance":plan.advice
-    });
-    let bytes = process::run(
-        process::untrusted(Command::new(exe).current_dir(root)),
-        serde_json::to_vec(&payload)?,
-        4096,
-        120,
-    )?;
-    let answer: Answer = serde_json::from_slice(&bytes)
-        .context("expected {\"id\":number,\"decision\":\"land|hold|decline\"}")?;
-    ensure!(answer.id == ticket.id, "agent returned the wrong run id");
-    Ok(answer.decision)
-}
-
 pub struct Controller<'a> {
     pub repo: &'a Repo,
-    pub options: Options<'a>,
+    pub options: Options,
     pub emit: &'a mut dyn FnMut(Event),
 }
 
@@ -221,61 +182,24 @@ impl Controller<'_> {
             trace.seal = Some(acceptance::seal(ticket, candidate, trace)?);
             Ok(())
         })?;
-        if plan.proposals_only
-            || !clean_suite
-            || (self.options.stop)()
-            || self.options.github.is_some()
-        {
+        if plan.proposals_only || !clean_suite || (self.options.stop)() || !self.options.auto_land {
             return Ok(Outcome::Ready);
         }
-        let answer = self.consult_agent(state, ticket, plan, candidate)?;
-        let live = self.repo.base()? == plan.base && self.repo.upstream_current()?;
-        let clean = self.options.auto_land && !(self.options.stop)() && self.repo.clean()?;
-        Ok(match decide(self.options.auto_land, answer, live, clean) {
-            Disposition::Branch => Outcome::Ready,
-            Disposition::Decline => Outcome::Declined,
-            Disposition::Stale => Outcome::Stale,
-            Disposition::FastForward => {
-                assert!(self.options.auto_land);
-                assert!(clean_suite);
-                assert!(!plan.proposals_only);
-                assert!(live);
-                assert!(clean);
-                self.intent(state, ticket, Action::Land)?;
-                let result = self.repo.land(&plan.base, &commit);
-                self.repo
-                    .measured(ticket, Meter::default(), result.as_ref().map(|_| None))?;
-                result?;
-                let _ = self.repo.record_simulation_mutant(&commit);
-                Outcome::Landed
-            }
-        })
-    }
-
-    fn consult_agent(
-        &mut self,
-        state: &mut State,
-        ticket: &Ticket,
-        plan: &Plan,
-        candidate: &Candidate,
-    ) -> Result<Option<Decision>> {
-        assert!(self.options.github.is_none());
-        assert!(ticket.proposal.is_some());
-        if let Some(exe) = self.options.agent {
-            self.intent(state, ticket, Action::Consult)?;
-            let answer = consult(&self.repo.root, exe, ticket, candidate, plan);
-            let meter = Meter {
-                reason: answer
-                    .as_ref()
-                    .ok()
-                    .map(|d| format!("{d:?}").to_lowercase()),
-                ..Default::default()
-            };
-            self.repo
-                .measured(ticket, meter, answer.as_ref().map(|_| None))?;
-            answer.map(Some)
-        } else {
-            Ok(None)
+        if self.repo.base()? != plan.base || !self.repo.upstream_current()? {
+            return Ok(Outcome::Stale);
         }
+        if !self.repo.clean()? {
+            return Ok(Outcome::Ready);
+        }
+        assert!(self.options.auto_land && self.options.github.is_none());
+        assert!(clean_suite);
+        assert!(!plan.proposals_only);
+        self.intent(state, ticket, Action::Land)?;
+        let result = self.repo.land(&plan.base, &commit);
+        self.repo
+            .measured(ticket, Meter::default(), result.as_ref().map(|_| None))?;
+        result?;
+        let _ = self.repo.record_simulation_mutant(&commit);
+        Ok(Outcome::Landed)
     }
 }

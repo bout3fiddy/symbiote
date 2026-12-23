@@ -133,7 +133,6 @@ impl Controller<'_> {
         {
             ensure!(
                 !self.options.auto_land
-                    && self.options.agent.is_none()
                     && !inventory.guidance.proposals_only
                     && (policy.automatic || inventory.base.head == ready.head)
                     && inventory.base.branch == policy.branch
@@ -338,10 +337,7 @@ impl Round {
         let intent = self.state.active.take().context("missing worker intent")?;
         assert_eq!(intent.ticket.id, self.ticket.id);
         assert!(self.lock.is_some());
-        assert!(!matches!(
-            intent.action,
-            Action::Publish | Action::Land | Action::Consult
-        ));
+        assert!(!matches!(intent.action, Action::Publish | Action::Land));
         assert!(
             self.state
                 .jobs

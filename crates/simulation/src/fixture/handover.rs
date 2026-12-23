@@ -19,8 +19,11 @@ pub(super) fn replay() -> Result<()> {
             options,
             emit: &mut |_| {},
         };
-        let run = controller.round(&mut script(case)?)?;
-        assert_eq!(run.context("missing run")?.outcome, Outcome::Ready);
+        for outcome in [Outcome::Ready, Outcome::Duplicate] {
+            let run = controller.round(&mut script(case)?)?;
+            assert_eq!(run.context("missing run")?.outcome, outcome);
+            assert_eq!(repo.state()?.waiting.len(), 1);
+        }
         let fix = repo.next()?.context("a finished fix was not handed out")?;
         assert_eq!(fix["id"], 1);
         assert_eq!(fix["proof"]["claim"]["probe"], case.probe);

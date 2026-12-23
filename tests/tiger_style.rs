@@ -142,7 +142,6 @@ fn sources(root: &Path) -> Result<Vec<PathBuf>> {
                 || path.ends_with("Cargo.toml")
                 || path.ends_with("install")
                 || path.ends_with("tiger")
-                || path.ends_with("examples/hold")
             {
                 ensure!(info.is_file(), "not a regular source file");
                 ensure!(

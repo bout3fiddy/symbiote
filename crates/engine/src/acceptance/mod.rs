@@ -396,6 +396,7 @@ impl Repo {
             true => Some(self.binding()?),
             false => None,
         };
+        assert!(policy.as_ref().is_none_or(|p| p.automatic));
         ensure!(policy.is_none() || self.clean()?, "clean checkout required");
         if state.delivery.is_none() {
             self.refresh()?;

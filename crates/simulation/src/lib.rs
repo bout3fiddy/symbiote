@@ -13,10 +13,7 @@ mod verification;
 use anyhow::{Result, bail};
 pub use fixture::replay;
 use serde::Serialize;
-use symbiote_core::{
-    Budget, Claim, Decision, Disposition, Edit, Limit, Observation, Outcome, REPLAYS, Reply, Step,
-    decide,
-};
+use symbiote_core::{Budget, Claim, Edit, Limit, Observation, Outcome, REPLAYS, Reply, Step};
 
 pub const DEFAULT_FIXTURE: symbiote_engine::Runtime = symbiote_engine::Runtime::Python;
 
@@ -29,7 +26,6 @@ pub struct Report {
     pub mutations_caught: usize,
     pub budget_blocks: u32,
     pub provider_month: pace::MonthReport,
-    pub policy_cases: usize,
 }
 
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
@@ -98,7 +94,6 @@ pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
         mutations_caught,
         budget_blocks,
         provider_month: pace::simulate_month(seed)?,
-        policy_cases: policy_sweep()?,
     })
 }
 struct Stream(u64);
@@ -203,32 +198,6 @@ fn trace(fault: Fault, index: usize) -> Result<Outcome> {
         Step::Stop(outcome) => Ok(outcome),
         _ => bail!("incomplete trace"),
     }
-}
-
-fn policy_sweep() -> Result<usize> {
-    let mut count = 0;
-    for bits in 0..8 {
-        for agent in [
-            None,
-            Some(Decision::Hold),
-            Some(Decision::Land),
-            Some(Decision::Decline),
-        ] {
-            let actual = decide(bits & 1 != 0, agent, bits & 2 != 0, bits & 4 != 0);
-            let expected = match (bits, agent) {
-                (0 | 1 | 4 | 5, _) => Disposition::Stale,
-                (_, Some(Decision::Decline)) => Disposition::Decline,
-                (7, None | Some(Decision::Land)) => Disposition::FastForward,
-                _ => Disposition::Branch,
-            };
-            assert!(
-                actual == expected,
-                "landing policy diverged at {bits} {agent:?}"
-            );
-            count += 1;
-        }
-    }
-    Ok(count)
 }
 
 fn sample_claim() -> Claim {

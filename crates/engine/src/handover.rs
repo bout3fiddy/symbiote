@@ -51,6 +51,8 @@ impl Repo {
             Outcome::Declined
         };
         let ticket = self.trace(id)?.context("missing trace")?.run;
+        assert_eq!(ticket.id, id);
+        assert!(ticket.proposal.is_some());
         self.update_trace(&ticket, |trace| {
             trace.delivery = Some(Receipt {
                 repository: self.root.display().to_string(),

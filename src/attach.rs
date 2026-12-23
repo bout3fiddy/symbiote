@@ -1,13 +1,13 @@
 use super::{
     Access, Attach, DAY_SECS, Event, Repo, STOP, connect, day, describe, preview, report, service,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use symbiote_engine::{Controller, Options, State};
 use symbiote_providers::{budget, factory, github};
 
-pub(super) fn run(mut args: Attach, json: bool) -> Result<()> {
+pub(super) fn run(args: Attach, json: bool) -> Result<()> {
     let connection = connect(
         &args.project.path,
         if args.dry_run {
@@ -23,23 +23,14 @@ pub(super) fn run(mut args: Attach, json: bool) -> Result<()> {
     let automatic = repo.automatic()?;
     let delivery = args.github || automatic;
     ensure!(
-        !delivery || !(args.auto_land || args.agent.is_some()),
-        "configured GitHub delivery conflicts with local landing or an external agent"
+        !(delivery && args.auto_land),
+        "configured GitHub delivery conflicts with local landing"
     );
     let _lease = repo.lease()?;
-    if automatic || !(args.github || args.auto_land || args.agent.is_some()) {
+    if automatic || !(args.github || args.auto_land) {
         return service::run(repo, &args, json);
     }
 
-    args.agent = args
-        .agent
-        .take()
-        .map(|p| p.canonicalize())
-        .transpose()
-        .context("cannot find agent")?;
-    if let Some(path) = &args.agent {
-        ensure!(path.is_file(), "expected an agent executable");
-    }
     ctrlc::set_handler(|| STOP.store(true, Ordering::Relaxed))?;
     let mut access = github::Access::default();
     while !STOP.load(Ordering::Relaxed) {
@@ -149,7 +140,6 @@ fn dispatch(
 ) -> Result<Option<symbiote_engine::Record>> {
     assert_eq!(args.github, github.is_some());
     assert!(!args.github || !args.auto_land);
-    assert!(!args.github || args.agent.is_none());
     assert!(!args.dry_run);
     assert_eq!(pace.wait_ms, 0);
     let mut emit = |event| describe(event, json);
@@ -160,7 +150,6 @@ fn dispatch(
         auto_land: args.auto_land,
         runtime: args.runtime,
         stop: || STOP.load(Ordering::Relaxed),
-        agent: args.agent.as_deref(),
         trial: symbiote_core::knobs::TRIAL,
         rounds_per_day: args.rounds_per_day,
         day: day()?,

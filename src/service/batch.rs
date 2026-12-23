@@ -240,7 +240,6 @@ impl Pool<'_> {
     fn run(&self, watch: &mut Watch, active: bool, head: String) -> Result<Next> {
         assert!(!head.is_empty());
         assert!(!self.args.auto_land);
-        assert!(self.args.agent.is_none());
         let mut flight = Flight::new(self, active)?;
         let result = self.execute(watch, &mut flight);
         self.pace.finish()?;
@@ -333,7 +332,6 @@ impl Pool<'_> {
                 rounds_per_day: self.args.rounds_per_day,
                 auto_land: false,
                 runtime: self.args.runtime,
-                agent: None,
                 trial: symbiote_core::knobs::TRIAL,
                 stop: stopped,
             },

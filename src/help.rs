@@ -25,13 +25,10 @@ pub const ONCE: &str = "Stop after one round";
 pub const DRY_RUN: &str = "Preview without calling providers, using a temporary clone for Git URLs";
 pub const INTERVAL: &str = "Optional idle seconds between batches, default 0";
 pub const ROUNDS_PER_DAY: &str = "Optional daily start limit, otherwise use provider allowance";
-pub const AGENT: &str =
-    "Specify an executable that reads verified proposals over JSON stdin and returns a decision";
 pub const JSON: &str = "Emit machine-readable JSON with one object per event";
 pub const SEED: &str = "Choose a repeatable simulation seed";
 pub const RUNS: &str = "Set the number of simulated rounds";
-pub const AUTO_LAND: &str = "Allow automatic local fast-forward only on a clean original branch \
-    when no agent runs or the agent says land";
+pub const AUTO_LAND: &str = "Fast-forward each checked fix on a clean original branch";
 pub const FIXTURE: &str =
     "Run an offline disposable replay using the selected runtime, Git, and Python 3";
 pub const RUNTIME: &str = "Select a verification runtime for ambiguous projects";

@@ -196,7 +196,6 @@ fn simulation(
     assert_eq!(result.rejected.checked_add(result.verified), Some(runs));
     assert!(result.budget_blocks <= runs);
     assert!(result.mutations_caught > 0);
-    assert!(result.policy_cases > 0);
     let mut value = json!(result);
     if fixture {
         let selected = runtime.unwrap_or(symbiote_simulation::DEFAULT_FIXTURE);
@@ -434,14 +433,13 @@ struct Attach {
     )]
     rounds_per_day: u32,
     #[arg(
-        long, conflicts_with_all=["auto_land","agent"],
-        help="Advance one verified GitHub repair per round under local policy"
+        long,
+        conflicts_with = "auto_land",
+        help = "Advance one verified GitHub repair per round under local policy"
     )]
     github: bool,
     #[arg(long,help=help::AUTO_LAND)]
     auto_land: bool,
-    #[arg(long,help=help::AGENT)]
-    agent: Option<PathBuf>,
 }
 
 fn day() -> Result<u64> {

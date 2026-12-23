@@ -130,7 +130,6 @@ fn mark(repo: &Repo, event: &str, delay: u64, json: bool) -> Result<()> {
 
 pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
     assert!(!args.dry_run);
-    assert!(args.agent.is_none());
     assert!(!args.auto_land);
     std::fs::create_dir_all(storage_home()?)?;
     let socket_path = socket(repo)?;
