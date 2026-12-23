@@ -4,7 +4,7 @@ import { stamp } from './stamp'
 
 const web = path.resolve(import.meta.dir, '..')
 const dist = path.resolve(web, '../dist')
-const kit = path.resolve(web, '../../../target/web/node_modules/@fontsource-variable')
+const kit = path.resolve(web, '../../../target/web/node_modules')
 const tokens = (JSON.parse(readFileSync(path.join(web, 'tokens.json'), 'utf8')) as { tokens: string[][] }).tokens
 const root = `:root{${tokens.map(([, name, value]) => `${name}:${value}`).join(';')}}\n`
 
@@ -24,7 +24,9 @@ const pack = (name: string, text: string) => {
 pack('app.js', await made.outputs[0]!.text())
 pack('app.css', root + (await style.outputs[0]!.text()))
 pack('index.html', readFileSync(path.join(web, 'index.html'), 'utf8'))
-cpSync(path.join(kit, 'martian-mono/files/martian-mono-latin-wght-normal.woff2'), path.join(dist, 'plate.woff2'))
-cpSync(path.join(kit, 'archivo/files/archivo-latin-wght-normal.woff2'), path.join(dist, 'read.woff2'))
+cpSync(path.join(kit, '@fontsource-variable/martian-mono/files/martian-mono-latin-wght-normal.woff2'), path.join(dist, 'plate.woff2'))
+cpSync(path.join(kit, '@fontsource-variable/archivo/files/archivo-latin-wght-normal.woff2'), path.join(dist, 'read.woff2'))
+for (const [from, name] of [['@fontsource-variable/archivo', 'archivo'], ['@fontsource-variable/martian-mono', 'martian-mono'], ['preact', 'preact']])
+  cpSync(path.join(kit, from!, 'LICENSE'), path.join(dist, `${name}-license.txt`))
 for (const name of ['icon.svg', 'icon.png', 'app.webmanifest']) cpSync(path.join(web, 'icons', name), path.join(dist, name))
 writeFileSync(path.join(dist, 'stamp'), stamp())

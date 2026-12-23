@@ -15,7 +15,7 @@ export CARGO_TARGET_DIR="$PWD/target"
 cargo build --locked --release --bin symbiote
 cp "$CARGO_TARGET_DIR/release/symbiote" "$stage/symbiote"
 chmod 700 "$stage/symbiote"
-if [ "${1-}" = --local ]; then
+if [ "${1-}" != --sign ]; then
     old_sha=""
     if [ -f "$bin/symbiote" ]; then
         old_sha=$(/usr/bin/shasum -a 256 "$bin/symbiote" | awk '{print $1}')
