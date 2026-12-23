@@ -23,16 +23,13 @@ const PROVEN_TITLE_BYTES_MAX: usize = 160;
 pub(crate) const PROVEN_FAILURE_BYTES_MAX: usize = 2400;
 pub(crate) const SIBLING_SUMMARY_BYTES_MAX: usize = 400;
 pub(crate) const SIBLING_SYMBOLS_MAX: usize = 8;
-const MUTANTS_MAX: usize = 128;
 const FLAKY_MAX: usize = 64;
-const SIM_LEDGER_BYTES_MAX: usize = 65536;
 const STATE_BYTES_MAX: u64 = 2 * 1024 * 1024;
 const WORKERS_MAX: usize = 16;
 const SAVED_ATTEMPTS_MAX: u32 = 16;
 const _: () = {
     assert!(WORKERS_MAX <= HISTORY_MAX);
     assert!(PROVEN_ATTEMPTS_MAX <= SAVED_ATTEMPTS_MAX);
-    assert!(MUTANTS_MAX * 43 < SIM_LEDGER_BYTES_MAX);
     assert!(SIM_CLAIMS_MAX * crate::PROBE_BYTES_MAX < STATE_BYTES_MAX as usize);
     assert!(
         BASELINE_CACHE_MAX * SUITE_FAILURES_MAX * 2 * SUITE_FIELD_BYTES_MAX
@@ -308,118 +305,6 @@ impl Repo {
         assert_eq!(outcome == Outcome::Interrupted, ticket.proposal.is_none());
         assert!(outcome != Outcome::Landed || active.action == Action::Land);
         state.finish_inner(self, ticket, outcome, true)
-    }
-
-    pub fn land_run(&self, id: u64) -> Result<Record> {
-        let _lock = self.lock()?;
-        ensure!(
-            !self.automatic()?,
-            "automatic GitHub delivery requires the configured checks"
-        );
-        let mut state = self.state()?;
-        state.idle()?;
-        let inventory = self.discover(None)?;
-        ensure!(
-            !inventory.guidance.proposals_only,
-            "policy requires proposals only"
-        );
-        let ticket = self.land_ticket(id, &inventory)?;
-        assert_eq!(ticket.id, id);
-        let commit = &ticket.proposal.as_ref().context("missing proposal")?.commit;
-        ensure!(
-            self.base()? == ticket.base,
-            "base changed, leaving the proposal on its branch"
-        );
-        ensure!(self.clean()?, "checkout has local changes");
-        ensure!(self.upstream_current()?, "remote branch changed");
-        ensure!(ticket.id <= state.sequence, "run outside history");
-        state.begin(self, &ticket, Action::Land)?;
-        assert_eq!(state.active.as_ref().map(|j| j.action), Some(Action::Land));
-        assert!(state.delivery.is_none());
-        let result = self.land(&ticket.base, commit);
-        self.measured(&ticket, Default::default(), result.as_ref().map(|_| None))?;
-        result?;
-        let _ = self.record_simulation_mutant(commit);
-        state.finish(self, ticket, Outcome::Landed)
-    }
-
-    fn land_ticket(&self, id: u64, inventory: &crate::Inventory) -> Result<Ticket> {
-        let run = self.trace(id)?.context("missing trace")?;
-        let info = self.inspect(id, true)?;
-        crate::acceptance::validate(&run, &info["evidence"]["candidate"])?;
-        ensure!(run.clean_suite(), "clean project checks required to land");
-        let regression = inventory.guidance.retain_regression
-            && run
-                .runtime
-                .zip(run.fingerprint.as_deref())
-                .is_some_and(|(rt, hash)| {
-                    inventory
-                        .regression_path(rt, &run.run.target, hash)
-                        .is_some_and(|expected| run.changed.last() == Some(&expected))
-                });
-        ensure!(
-            !run.changed.is_empty()
-                && run.changed.len() <= inventory.guidance.max_files + usize::from(regression)
-                && run
-                    .changed
-                    .iter()
-                    .enumerate()
-                    .all(|(index, p)| inventory.guidance.selected(p)
-                        || inventory.guidance.is_hardening(p)
-                        || (!inventory.guidance.hardening_paths.is_empty()
-                            && run.runtime.is_some_and(|rt| inventory.is_test_path(rt, p))
-                            && inventory.guidance.readable(p))
-                        || (regression
-                            && index + 1 == run.changed.len()
-                            && inventory.guidance.permits(p))),
-            "repair outside current policy"
-        );
-        Ok(run.run)
-    }
-
-    pub fn record_simulation_mutant(&self, sha: &str) -> Result<()> {
-        if !(sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())) {
-            return Ok(());
-        }
-        let path = self.state_dir.join("simulation.json");
-        if !path.try_exists()? || !path.symlink_metadata()?.is_file() {
-            return Ok(());
-        }
-        let raw = crate::learning::bounded(&path, SIM_LEDGER_BYTES_MAX)?;
-        let mut doc: serde_json::Value = serde_json::from_slice(&raw)?;
-        let roots = doc["support_roots"].as_array().cloned().unwrap_or_default();
-        let parent = format!("{sha}^");
-        let files = self.git(&["diff", "--no-renames", "--name-only", "-z", &parent, sha])?;
-        let is_covered = files.split_terminator('\0').any(|file| {
-            let mut roots = roots.iter().filter_map(serde_json::Value::as_str);
-            roots.any(|root| root.ends_with('/') && file.starts_with(root))
-        });
-        if !roots.is_empty() && !is_covered {
-            return Ok(());
-        }
-        let Some(obj) = doc.as_object_mut() else {
-            return Ok(());
-        };
-        let entry = obj
-            .entry("mutants".to_owned())
-            .or_insert_with(|| serde_json::json!([]));
-        let Some(list) = entry.as_array_mut() else {
-            return Ok(());
-        };
-        if list.iter().any(|v| v.as_str() == Some(sha)) {
-            return Ok(());
-        }
-        list.push(serde_json::Value::String(sha.to_owned()));
-        while list.len() > MUTANTS_MAX {
-            list.remove(0);
-        }
-        assert!(list.len() <= MUTANTS_MAX);
-        assert_eq!(list.last().and_then(|v| v.as_str()), Some(sha));
-        let bytes = serde_json::to_vec(&doc)?;
-        if bytes.len() <= SIM_LEDGER_BYTES_MAX {
-            atomic(&self.state_dir, "simulation.json", &bytes)?;
-        }
-        Ok(())
     }
 }
 
