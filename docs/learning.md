@@ -40,6 +40,14 @@ Over the last 256 run ids, outcomes, `regressed`, `useful`, or `false-positive` 
 
 When learning is enabled, an exact probe for the same file, branch, and revision after a ready, declined, or false-positive result within the last 256 runs receives a duplicate outcome before a new proof starts.
 
+## Recording a failing probe
+
+When Prove reproduces a defect, the sandbox can run the probe once more with a recorder. It lists the project's own calls, indented by caller, with arguments, results and file:line, in at most 8 KiB. A passing control test is listed beside it. Only Repair receives the recording, and losing one never affects the proof. It covers top-level functions and class methods, not nested functions.
+
+A runtime adds a recorder through the `recorder` field of its profile. Bun is the only one so far.
+
+This is the `recording` knob, on trial as `repair_recording`. Every second hunt by the same model gets it, and `symbiote report . --json` compares both sides under `trials`, including `repairs` and `repair_usd`. Recordings hold probe values and stay in the private run files.
+
 ## Feedback, inbox, and reports
 
 Symbiote stores the latest 50 runs in `state.json`, per-run traces in `runs/<id>.json`, and `proof-<id>.json` when evidence is present, with no external issue tracker. Private proof files contain source edits, probe text, and failure text, so keep them private. Raw model transcripts and keys are not logged.

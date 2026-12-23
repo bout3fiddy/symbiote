@@ -66,6 +66,8 @@ pub struct Meter {
     pub thread: Option<(String, Value)>,
     #[serde(skip)]
     pub panel: Vec<(String, Value)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub differential_pass: bool,
     pub model: Option<String>,

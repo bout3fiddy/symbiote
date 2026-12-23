@@ -80,6 +80,14 @@ pub struct Recipe {
     pub package: Option<String>,
 }
 
+#[derive(Serialize)]
+pub struct Recorder {
+    name: &'static str,
+    source: &'static str,
+    command: Vec<String>,
+}
+
+const RECORDER_PATH: &str = "{recorder}";
 const SETUP_COMMANDS_MAX: usize = 6;
 const CHECK_COMMANDS_MAX: usize = 8;
 const ARGUMENTS_MAX: usize = 64;
@@ -256,6 +264,13 @@ impl Recipe {
                     .any(|arg| { arg.strip_prefix("./") == Some(self.probe_path.as_str()) })
             );
         }
+    }
+
+    pub fn recorder(&self) -> Option<Recorder> {
+        let recorder = (self.runtime.profile().recorder?)(self);
+        assert!(!recorder.source.is_empty());
+        assert!(recorder.command.iter().any(|arg| arg == RECORDER_PATH));
+        valid_arglist(&recorder.command).then_some(recorder)
     }
 
     pub fn test_command(&self, path: &str, title: Option<&str>) -> Option<Vec<String>> {

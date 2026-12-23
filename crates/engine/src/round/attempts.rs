@@ -10,6 +10,7 @@ const FAILURES_MAX: usize = 8;
 pub(super) struct Attempts {
     retries: Retries,
     correction: Option<Value>,
+    recording: Option<String>,
     pub(super) failures: Vec<String>,
     pub(super) finder: Option<String>,
     author: Option<String>,
@@ -85,6 +86,7 @@ impl Attempts {
             _ => None,
         };
         assert!(exclude_models.len() <= 2);
+        assert!(self.recording.is_none() || plan.knobs.recording);
         if matches!(step, Step::Judge(_) | Step::Review(_)) {
             assert!(
                 self.finder
@@ -114,6 +116,7 @@ impl Attempts {
             thread,
             panel,
             correction: self.correction.take(),
+            recording: self.recording.clone().filter(|_| is_repair),
             exclude_models,
             baseline_before,
             ..Default::default()
@@ -129,6 +132,9 @@ impl Attempts {
     ) {
         if matches!(step, Step::Hunt) && matches!(result, Ok(Reply::Hunt(Some(_)))) {
             self.finder = meter.model.clone();
+        }
+        if matches!(step, Step::Prove(_)) {
+            self.recording.clone_from(&meter.recording);
         }
         if matches!(step, Step::Hunt | Step::Repair(_)) {
             self.thread = meter.thread.take().filter(|_| !self.continued);

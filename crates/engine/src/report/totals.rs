@@ -35,6 +35,8 @@ struct Share {
     confirmed: u64,
     landed: u64,
     usd: f64,
+    repairs: u64,
+    repair_usd: f64,
 }
 
 #[derive(Default)]
@@ -72,9 +74,15 @@ impl<'a> Totals<'a> {
             let (confirmed, usd) = (totals.confirmed, totals.usage.total_usd);
             totals.record(trace, now);
             totals.findings(trace);
+            let (mut repairs, mut repair_usd) = (0, 0.0);
             for stage in trace.stages.iter().chain(&trace.prior_attempts) {
+                let spent = totals.usage.total_usd;
                 totals.errors.record(stage);
                 totals.usage.record(stage);
+                if stage.action == Action::Repair {
+                    repairs += 1;
+                    repair_usd += totals.usage.total_usd - spent;
+                }
             }
             if let Some(turn) = &trace.trial {
                 let sides = totals.trials.entry(&turn.trial).or_default();
@@ -83,6 +91,8 @@ impl<'a> Totals<'a> {
                 share.confirmed += totals.confirmed - confirmed;
                 share.landed += u64::from(trace.outcome == Some(Outcome::Landed));
                 share.usd += totals.usage.total_usd - usd;
+                share.repairs += repairs;
+                share.repair_usd += repair_usd;
             }
         }
         let count = runs.len() as u64;

@@ -48,6 +48,8 @@ FAILED_FIELD_BYTES_MAX = 256
 SETUP_SECS = 240
 CHECK_SECS = 720
 PROBE_SECS = 120
+RECORDING_SECS = 30
+RECORDING_BYTES_MAX = 8 * 1024
 RECIPE = config["recipe"]
 
 
@@ -63,6 +65,7 @@ FAILURES = []
 CHECK_DIAGNOSTIC = []
 FAILED_TESTS = []
 SUITE_ONLY_FAIL = [False]
+RECORDING = []
 
 
 def clip_bytes(text, limit):
@@ -510,6 +513,23 @@ def probe_source(text):
     return text
 
 
+def record_calls(recorder):
+    with tempfile.TemporaryDirectory() as work:
+        source = Path(work) / recorder["name"]
+        source.write_text(recorder["source"], encoding="utf-8")
+        calls = Path(work) / "calls.txt"
+        args = [part.replace("{recorder}", str(source)) for part in recorder["command"]]
+        os.environ["SYMBIOTE_RECORDING"] = str(calls)
+        try:
+            command(args, RECORDING_SECS)
+        except (subprocess.TimeoutExpired, OSError):
+            return
+        finally:
+            os.environ.pop("SYMBIOTE_RECORDING")
+        if calls.is_file() and 0 < calls.stat().st_size <= RECORDING_BYTES_MAX:
+            RECORDING.append(calls.read_text(encoding="utf-8", errors="replace"))
+
+
 def probe_runs(text, count, guard=None):
     if guard is None and config.get("existing"):
         probes = []
@@ -533,6 +553,9 @@ def probe_runs(text, count, guard=None):
         unchanged()
         if source_bytes(path) != text.encode():
             raise ValueError("replay changed input")
+    if config.get("recorder") and all(probe["code"] == 1 for probe in probes):
+        record_calls(config["recorder"])
+        unchanged()
     path.unlink()
     return probes
 
@@ -596,6 +619,7 @@ def emit_results(checks, probes, guards):
             {
                 "checks": checks,
                 "suite_only_fail": SUITE_ONLY_FAIL[0],
+                "recording": RECORDING[0] if RECORDING else None,
                 "probes": probes,
                 "timings": TIMINGS,
                 "guards": guards,

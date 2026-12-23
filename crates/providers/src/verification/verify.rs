@@ -209,7 +209,9 @@ fn configuration(
         expected.len(),
         paths.len() + usize::from(existing.is_some())
     );
+    let is_recorded = plan.knobs.recording && matches!(step, Step::Prove(_)) && existing.is_none();
     let config = json!({
+        "recorder": is_recorded.then(|| plan.recipe.recorder()).flatten(),
         "expected": expected,
         "existing": existing,
         "guards": plan.guards.iter().map(|(_, c)| &c.probe).collect::<Vec<_>>(),
@@ -321,6 +323,7 @@ fn prove(plan: &Plan, claim: &Claim, mut verdict: ResultSet, meter: &mut Meter) 
 
     assert!(verdict.guards.is_empty());
     assert!(verdict.timings.is_empty());
+    meter.recording = verdict.recording.take();
     let probes = verdict.observations(claim, plan)?;
     if probe_output.is_some() || verdict.check_diagnostic.is_some() {
         meter.correction = Some(json!({

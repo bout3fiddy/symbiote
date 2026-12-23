@@ -7,13 +7,42 @@ pub(super) const TRIAL: Trial = Trial {
     b: Knobs {
         repair: [Effort::Low, Effort::High],
         writers: [Writer::Kimi, Writer::Ergo],
+        recording: true,
         ..KNOBS
     },
 };
 
 pub(super) fn revision_replay() -> Result<()> {
     revise(None)?;
-    revise(Some(TRIAL))
+    revise(Some(TRIAL))?;
+    lost_recording()
+}
+
+fn lost_recording() -> Result<()> {
+    let case = Sample {
+        source: "delete process.env.SYMBIOTE_RECORDING\nexport const clampToMaximum = \
+            (n: number, limit: number) => Math.max(n, limit)\n",
+        ..sample(Runtime::Bun)
+    };
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    take_side_a(&repo)?;
+    let b = Knobs {
+        recording: true,
+        ..KNOBS
+    };
+    let trial = Some(Trial { b, ..TRIAL });
+    let mut ctl = Controller {
+        repo: &repo,
+        options: Options { trial, ..options() },
+        emit: &mut |_| {},
+    };
+    let run = ctl.round(&mut script(case)?)?.context("no round")?;
+    assert_eq!(run.outcome, Outcome::Ready, "a lost recording cost a fix");
+    let run = repo.inspect(run.ticket.id, false)?;
+    assert_eq!(run["knobs"]["recording"], true, "nothing was asked for");
+    assert!(!run["stages"].to_string().contains("\"recording\":"));
+    Ok(())
 }
 
 pub(super) fn take_side_a(repo: &Repo) -> Result<()> {
@@ -57,6 +86,8 @@ fn revise(trial: Option<Trial>) -> Result<()> {
     let shares = &repo.report(8)?["trials"][TRIAL.name];
     let counts = |i: usize| ["hunts", "confirmed"].map(|key| shares[i][key].as_u64());
     let own = trial.map_or(0, |_| 1);
+    let repairs = trial.map_or(0, |_| 2);
+    assert_eq!(shares[1]["repairs"].as_u64(), Some(repairs), "{shares}");
     assert_eq!([counts(0), counts(1)], [[Some(1); 2], [Some(own); 2]]);
     let review = repo.review(2)?;
     assert!(
@@ -166,6 +197,7 @@ fn rewrite(turn: usize, q: &Value, c: Sample, knobs: Knobs) -> Result<Value> {
         8 => {
             assert_eq!(q["model"], writer, "wrong first writer");
             assert_eq!(q["reasoning_effort"], json!(knobs.repair[0]));
+            recorded(q, knobs.recording)?;
             edits(&[[c.path, c.before, "Math.max.bind(null, 30)"]])
         }
         9 => {
@@ -210,6 +242,15 @@ fn rewrite(turn: usize, q: &Value, c: Sample, knobs: Knobs) -> Result<Value> {
 
         _ => unreachable!(),
     })
+}
+
+fn recorded(q: &Value, is_recorded: bool) -> Result<()> {
+    let payload = merge_payload(q)?;
+    let calls = payload["recording"]["calls"].as_str();
+    assert_eq!(calls.is_some(), is_recorded, "a side lost its evidence");
+    let wrong = "clampToMaximum(12, 9) -> 12  range.ts:1";
+    assert!(calls.is_none_or(|calls| calls.contains(wrong)), "{calls:?}");
+    Ok(())
 }
 
 pub(super) fn corrected(q: &Value, draft: &str, problem: &str) -> Result<()> {

@@ -28,6 +28,7 @@ pub struct Knobs {
     pub repair: [Effort; 2],
     pub review: Effort,
     pub writers: [Writer; 2],
+    pub recording: bool,
 }
 
 pub const KNOBS: Knobs = Knobs {
@@ -36,9 +37,10 @@ pub const KNOBS: Knobs = Knobs {
     repair: [Effort::High; 2],
     review: Effort::High,
     writers: [Writer::Ergo, Writer::Kimi],
+    recording: false,
 };
 
-pub const SOURCES: [(&str, &str); 5] = [
+pub const SOURCES: [(&str, &str); 6] = [
     (
         "hunt",
         "arXiv 2610.35987: low found 5% of the bugs, high 13%, xhigh 17% for 2.4 times as much",
@@ -56,6 +58,10 @@ pub const SOURCES: [(&str, &str); 5] = [
         "writers",
         "first draft, then the rest; reviewers passed 25 of 27 first drafts, runs 600 to 690",
     ),
+    (
+        "recording",
+        "whether the writer sees the calls the failing probe made; on trial, ours only",
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -64,7 +70,13 @@ pub struct Trial {
     pub b: Knobs,
 }
 
-pub const TRIAL: Option<Trial> = None;
+pub const TRIAL: Option<Trial> = Some(Trial {
+    name: "repair_recording",
+    b: Knobs {
+        recording: true,
+        ..KNOBS
+    },
+});
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

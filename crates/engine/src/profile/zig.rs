@@ -10,6 +10,7 @@ pub(super) const PROFILE: Profile = Profile {
     test: |name, _| matches!(name, "test.zig" | "tests.zig") || name.ends_with("_test.zig"),
     test_command: Some(test_command),
     probe_format: include_str!("zig.txt"),
+    recorder: None,
     matches_probe: |probe| probe.contains("symbiote_probe") && probe.contains("expectEqual("),
     passed: |probe| {
         probe.exact("All 1 tests passed.") && probe.output.contains(".symbiote_probe...OK")

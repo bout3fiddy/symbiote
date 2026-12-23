@@ -21,6 +21,7 @@ pub(super) const PROFILE: Profile = Profile {
     },
     test_command: Some(test_command),
     probe_format: include_str!("python.txt"),
+    recorder: None,
     matches_probe: |probe| probe.lines().any(|line| line.starts_with("assert ")),
     passed: |probe| probe.output.trim() == "SYMBIOTE_PASS",
     assertion_exit: 1,

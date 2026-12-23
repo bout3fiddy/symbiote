@@ -10,6 +10,7 @@ pub(super) const PROFILE: Profile = Profile {
     test: |name, path| name == "tests.rs" || path.split('/').any(|p| p == "tests"),
     test_command: Some(test_command),
     probe_format: include_str!("rust.txt"),
+    recorder: None,
     matches_probe: |probe| probe.contains("symbiote_probe") && probe.contains("assert_eq!"),
     passed: |probe| probe.output.contains("test result: ok. 1 passed; 0 failed"),
     assertion_exit: 101,

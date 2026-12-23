@@ -86,6 +86,10 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, meter: &mut 
     });
     if let Step::Repair(proof) = step {
         stage["editable_slots"] = json!(slots(plan, &plan.editable));
+        if let Some(calls) = meter.recording.take() {
+            let about = include_str!("../../prompts/recording.txt");
+            stage["recording"] = json!({"about": about, "calls": calls});
+        }
         stage["hardening_slots"] = json!(slots(plan, &plan.hardening));
         if !proof.judge_reasons.is_empty() {
             stage["judge_reasons"] = json!(proof.judge_reasons);
@@ -94,6 +98,7 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, meter: &mut 
 
     assert_eq!(stage["evidence"].is_null(), matches!(step, Step::Hunt));
     assert!(meter.correction.is_none());
+    assert!(meter.recording.is_none());
     stage
 }
 

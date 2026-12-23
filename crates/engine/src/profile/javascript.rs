@@ -21,6 +21,7 @@ pub(super) const BUN: Profile = Profile {
     test: is_test,
     test_command: Some(test_command),
     probe_format: include_str!("bun.txt"),
+    recorder: Some(recorder),
     matches_probe: |probe| probe.contains("bun:test") && probe.contains("expect("),
     passed: |probe| {
         probe.bun_ran()
@@ -50,6 +51,7 @@ pub(super) const NODE: Profile = Profile {
     test: is_test,
     test_command: Some(test_command),
     probe_format: include_str!("node.txt"),
+    recorder: None,
     matches_probe: |probe| {
         probe.contains("node:test")
             && probe.contains("strictEqual")
@@ -102,6 +104,17 @@ fn test_command(recipe: &Recipe, path: &str, title: Option<&str>) -> Vec<String>
             .is_some_and(|s| s.strip_prefix("./") == Some(path))
     );
     args
+}
+
+fn recorder(recipe: &Recipe) -> Recorder {
+    let mut command = recipe.probe_command.clone();
+    assert_eq!(command[..2], ["bun", "test"]);
+    command.splice(2..2, ["--preload".into(), RECORDER_PATH.into()]);
+    Recorder {
+        name: "recorder.ts",
+        source: include_str!("bun_recorder.ts"),
+        command,
+    }
 }
 
 pub(super) fn node_suffix(ext: &str) -> &'static str {

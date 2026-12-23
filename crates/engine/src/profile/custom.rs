@@ -10,6 +10,7 @@ pub(super) const PROFILE: Profile = Profile {
     test: |_, _| false,
     test_command: None,
     probe_format: include_str!("custom.txt"),
+    recorder: None,
     matches_probe: |_| true,
     passed: |probe| probe.output.trim() == "SYMBIOTE_PASS",
     assertion_exit: 1,
