@@ -9,7 +9,7 @@ export type Use = { from: string; to: string; count: number }
 export type Station = { name: string; words: string[]; lines: number; files: number; open: number; checked: number; lines_checked: number }
 
 const day = 86_400_000
-const proving = new Set(['ready', 'landed', 'merged', 'stale', 'rejected', 'regression', 'no_repair'])
+const proving = new Set(['ready', 'landed', 'merged', 'declined', 'stale', 'rejected', 'regression', 'no_repair'])
 const deciding = new Set([...proving, 'refuted', 'duplicate', 'unproven'])
 const open_words: Record<string, string> = { regression: 'Fix broke a test', rejected: 'Fix turned down', stale: 'Fix outdated', no_repair: 'No fix yet' }
 
@@ -71,6 +71,7 @@ export function bugs_of(runs: Iterable<Run>): Bug[] {
       ? ['fixed', 'Fixed']
       : last === 'refuted' ? ['quiet', 'Not a bug']
       : last === 'duplicate' ? ['quiet', 'Known already']
+      : last === 'declined' ? ['quiet', 'Declined']
       : !proved ? ['quiet', 'Not proved']
       : last === 'ready' ? ['ready', 'Fix ready']
       : ['open', open_words[last] ?? 'Open']
@@ -136,7 +137,9 @@ const garbled = new Set(['expected_json', 'repeated_page', 'incomplete'])
 export function ending(run: Run, going: boolean): string {
   switch (run.outcome) {
     case 'no_finding': return 'Nothing found'
-    case 'ready': case 'landed': case 'merged': return 'Bug fixed'
+    case 'ready': return 'Fix ready'
+    case 'landed': case 'merged': return 'Bug fixed'
+    case 'declined': return 'Fix declined'
     case 'refuted': case 'unproven': case 'duplicate': return 'False alarm'
     case 'no_repair': case 'regression': case 'rejected': case 'stale': return 'Fix failed'
     case 'baseline_failed': return 'Tests already failing'

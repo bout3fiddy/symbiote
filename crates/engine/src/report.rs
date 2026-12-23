@@ -151,7 +151,7 @@ impl Repo {
             "advisories":advisories,"partial_history":partial,
             "attention":attention,"simulation":seeds,"sim_claims":state.sim_claims.len(),
             "jobs":state.jobs,"landing":state.landing,
-            "delivery":state.delivery,"queue":state.queue,
+            "delivery":state.delivery,"queue":state.queue,"waiting":state.waiting,
             "proven":state.proven,"sibling_seeds":state.sibling_seeds,
             "targets_last_50_landings":locations,"imported":self.seed_overview()?,
             "window":{"requested":last,"traced":runs.len(),

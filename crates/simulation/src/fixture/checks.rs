@@ -121,8 +121,11 @@ test("third", () => expect(thirdClamp(12, 9)).toBe(9))"#;
 }
 
 fn repair_existing(repo: &Repo, team: &mut Team<MultiRed, Disposable>) -> Result<String> {
+    let before = team.sandbox.trips;
     let (run, actions) = run_one(repo, team)?;
     assert_eq!(run.outcome, Outcome::Ready);
+    let trips = team.sandbox.trips - before;
+    assert_eq!(trips, 2, "measured the failures from before again");
     assert!(matches!(
         run.ticket.target.as_str(),
         "range.ts" | "other.ts"
@@ -265,6 +268,7 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
         sandbox: FlakySandbox {
             inner: Disposable::new(case)?,
             suite_calls: 0,
+            flaky_call: 1 + usize::from(delivered),
         },
     };
     let delivery = delivered.then(|| crate::delivery::preflight(&repo));
@@ -280,7 +284,7 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
     assert!(run.outcome == Outcome::Ready);
     let calls = team.sandbox.suite_calls;
     if !delivered {
-        assert_eq!(calls, 4, "flake recheck did not rescue transient failure");
+        assert_eq!(calls, 3, "flake recheck did not rescue transient failure");
         return differential_proposal(&repo, run.ticket.id);
     }
     assert_eq!(calls, 1, "a passed trial was verified again");
@@ -359,6 +363,7 @@ fn differential_proposal(repo: &Repo, id: u64) -> Result<()> {
 struct FlakySandbox {
     inner: Disposable,
     suite_calls: usize,
+    flaky_call: usize,
 }
 
 impl Sandbox for FlakySandbox {
@@ -367,7 +372,7 @@ impl Sandbox for FlakySandbox {
         let is_suite = runner.contains(r#"\"suite\":true"#);
         if is_suite {
             self.suite_calls += 1;
-            if self.suite_calls == 2 {
+            if self.suite_calls == self.flaky_call {
                 let passed = json!({
                     "code": 0,
                     "output": "bun test v1.3.5\n(pass) limit\n 1 pass\n 0 fail\n 3 expect() calls\n"

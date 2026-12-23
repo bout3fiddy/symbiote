@@ -6,7 +6,7 @@ mod train;
 pub use evidence::Bundle;
 pub(crate) use evidence::{seal, validate};
 
-use crate::{Repo, State, Ticket, learning::bounded};
+use crate::{Record, Repo, State, Ticket, learning::bounded};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -512,35 +512,37 @@ impl Repo {
         outcome: Outcome,
         gate: Gate,
     ) -> Result<Receipt> {
-        assert!(state.open_fixes().all(|open| open.id != job.id));
-        let run = self.trace(job.id)?.context("missing trace")?.run;
+        let merged = job.phase.sha().filter(|_| outcome == Outcome::Landed);
         let receipt = Receipt {
             repository: job.policy.repository.clone(),
             outcome,
-            merged: if outcome == Outcome::Landed {
-                job.phase.sha().map(str::to_owned)
-            } else {
-                None
-            },
+            merged: merged.map(str::to_owned),
             gate,
             note: None,
         };
-        assert_eq!(receipt.merged.is_some(), outcome == Outcome::Landed);
-        self.update_trace(&run, |t| {
-            t.delivery = Some(receipt.clone());
+        self.close(state, job.id, &receipt)?;
+        Ok(receipt)
+    }
+
+    pub(crate) fn close(&self, state: &mut State, id: u64, receipt: &Receipt) -> Result<Record> {
+        assert!(state.open_fixes().all(|open| open.id != id));
+        assert_eq!(receipt.merged.is_some(), receipt.outcome == Outcome::Landed);
+        let run = self.trace(id)?.context("missing trace")?.run;
+        assert_eq!(run.id, id);
+        self.update_trace(&run, |trace| {
+            trace.delivery = Some(receipt.clone());
             Ok(())
         })?;
-        self.reopen(state, &run, outcome)?;
-        if outcome == Outcome::Landed
-            && gate == Gate::Passed
+        self.reopen(state, &run, receipt.outcome)?;
+        if receipt.gate != Gate::Failed
             && let Some(merged) = &receipt.merged
         {
             let _ = self.record_simulation_mutant(merged);
         }
-        state.finish(self, run, outcome)?;
-        assert!(state.open_fixes().all(|open| open.id != job.id));
-        assert!(state.recent.first().is_some_and(|r| r.ticket.id == job.id));
-        Ok(receipt)
+        let record = state.finish(self, run, receipt.outcome)?;
+        assert!(!state.waiting.contains(id));
+        assert_eq!(state.recent.first().map(|run| run.ticket.id), Some(id));
+        Ok(record)
     }
 }
 

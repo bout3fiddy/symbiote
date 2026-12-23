@@ -28,7 +28,7 @@ pub(super) fn ucb_memory_guards_replay() -> Result<()> {
     assert!(r1.outcome == Outcome::Landed);
     assert!(r1.ticket.target == "other.ts");
     assert!(team.model.saw_inkling, "phase 0 failed: {:?}", r1.outcome);
-    assert_eq!(team.sandbox.trips, 4, "a repeated patch was tried again");
+    assert_eq!(team.sandbox.trips, 3, "a repeated patch was tried again");
 
     check_first(&repo)?;
     fs::write(

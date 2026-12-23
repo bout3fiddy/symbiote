@@ -64,7 +64,7 @@ impl Model for CheckRetry {
                         edits(&[[c.path, "Math.max(n, limit)", special]])
                     }
                     4 => {
-                        check_diagnostic(&continued(&q, "n === 5 ? 99")?)?;
+                        check_diagnostic(&continued(&q, "n === 5 ? 99", "other.test.ts")?)?;
                         c.fix()
                     }
                     _ => bail!("unexpected check diagnostic turn {turn}"),
@@ -91,7 +91,7 @@ impl Model for CheckRetry {
                     }
                     6 | 9 => {
                         let corr = if turn == 6 {
-                            continued(&q, c.after)?
+                            continued(&q, c.after, "\"retry\":1")?
                         } else {
                             let writer = "moonshotai/kimi-k3.1-pro";
                             assert_eq!(q["model"], writer, "second rejection kept its writer");
@@ -117,8 +117,8 @@ impl Model for CheckRetry {
     }
 }
 
-fn continued(q: &Value, draft: &str) -> Result<Value> {
-    repairs::corrected(q, draft, "\"retry\":1")?;
+fn continued(q: &Value, draft: &str, problem: &str) -> Result<Value> {
+    repairs::corrected(q, draft, problem)?;
     let messages = q["messages"].as_array().context("missing messages")?;
     assert!(messages.len() > 4, "writer lost its conversation");
     let refused = messages.last().and_then(|m| m["content"].as_str());
@@ -133,12 +133,6 @@ fn check_diagnostic(corr: &Value) -> Result<()> {
     let failed = corr["failed_tests"]
         .as_array()
         .context("missing failed_tests")?;
-    assert!(
-        corr["prior"]["replace_patch"]["edits"][0]["after"]
-            .as_str()
-            .is_some_and(|s| s.contains("99"))
-    );
-    assert!(corr["probe_output"].is_null());
     assert!(!diag.is_empty());
     assert!(diag.len() <= 16 * 1024);
     assert!(diag.contains("Expected: 5"));

@@ -57,21 +57,15 @@ impl Repo {
         } else {
             Outcome::Declined
         };
-        let ticket = self.trace(id)?.context("missing trace")?.run;
-        assert_eq!(ticket.id, id);
-        assert!(ticket.proposal.is_some());
-        self.update_trace(&ticket, |trace| {
-            trace.delivery = Some(Receipt {
-                repository: self.root.display().to_string(),
-                merged: merged.map(str::to_owned),
-                gate: Gate::Missing,
-                outcome,
-                note,
-            });
-            Ok(())
-        })?;
-        let record = state.finish(self, ticket, outcome)?;
-        assert!(!state.waiting.contains(id));
+        let receipt = Receipt {
+            repository: self.root.display().to_string(),
+            merged: merged.map(str::to_owned),
+            gate: Gate::Missing,
+            outcome,
+            note,
+        };
+        let record = self.close(&mut state, id, &receipt)?;
+        assert!(record.ticket.proposal.is_some());
         assert_eq!(record.outcome, outcome);
         Ok(record)
     }

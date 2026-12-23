@@ -78,7 +78,7 @@ impl Attempts {
             _ => vec![],
         };
         let baseline_before = match &step {
-            Step::Verify(_) => state
+            Step::Verify(_) | Step::Repair(_) => state
                 .baseline_entry(&plan.key())
                 .filter(|entry| !entry.unparsed)
                 .map(|entry| entry.failures.clone()),
@@ -99,7 +99,8 @@ impl Attempts {
                     .is_none_or(|m| exclude_models.contains(m))
             );
         }
-        assert!(baseline_before.is_none() || matches!(step, Step::Verify(_)));
+        let is_checked = matches!(step, Step::Verify(_) | Step::Repair(_));
+        assert!(baseline_before.is_none() || is_checked);
         let is_repair = matches!(step, Step::Repair(_));
         let is_judge = matches!(step, Step::Judge(_));
         let thread = self.thread.take_if(|_| is_repair || is_judge);

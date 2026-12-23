@@ -314,8 +314,11 @@ impl Repo {
 
     pub(crate) fn pending_delivery_paths(&self, state: &crate::State) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
-        for job in state.open_fixes() {
-            if let Ok(Some(trace)) = self.trace(job.id) {
+        let delivered = state.open_fixes().map(|job| job.id);
+        let open: Vec<u64> = delivered.chain(state.waiting.ids()).collect();
+        assert!(open.iter().all(|id| *id <= state.sequence));
+        for id in &open {
+            if let Ok(Some(trace)) = self.trace(*id) {
                 if !trace.run.target.is_empty() {
                     out.insert(trace.run.target);
                 }
@@ -324,9 +327,8 @@ impl Repo {
                 }
             }
         }
-        let jobs = state.open_fixes().count();
-        assert!(out.len() <= jobs * (crate::learning::FILES_PER_REPAIR + 2));
-        assert!(jobs != 0 || out.is_empty());
+        assert!(out.len() <= open.len() * (crate::learning::FILES_PER_REPAIR + 2));
+        assert!(!open.is_empty() || out.is_empty());
         out
     }
 

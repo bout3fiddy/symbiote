@@ -13,10 +13,16 @@ pub fn trial(
 ) -> Result<Option<Value>> {
     let step = Step::Verify(candidate.clone());
     let mut verified = Meter {
-        fast: true,
+        fast: meter.fast,
+        baseline_before: meter.baseline_before.clone(),
         ..Default::default()
     };
-    let reply = examine(sandbox, &step, place, Scope::Trial, &mut verified)?;
+    let scope = [Scope::Full, Scope::Trial][usize::from(meter.fast)];
+    let reply = examine(sandbox, &step, place, scope, &mut verified)?;
+    if let Some((failures, unknown)) = verified.baseline_observed.take() {
+        meter.baseline_before = (!unknown).then(|| failures.clone());
+        meter.baseline_observed = Some((failures, unknown));
+    }
     if reply.repair_failed() {
         let evidence = verified.correction.take();
         let evidence = evidence.unwrap_or_else(|| json!({"probe": "the probe still fails"}));

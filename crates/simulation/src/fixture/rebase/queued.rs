@@ -133,15 +133,19 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
     let waiting = run.step(second)?;
     assert_eq!(waiting["pending"]["phase"]["monitoring"], run.host.main);
     (run.host.main_running, run.host.red) = (false, fails);
+    let ledger = run.repo.state_dir.join("simulation.json");
+    fs::write(&ledger, "{}")?;
     for _ in 0..=u32::from(fails) {
         run.step(second)?;
     }
+    let ledger = fixture_text(ledger)?;
     let state = run.repo.state()?;
     assert_eq!(state.suspended, fails.then_some(second));
     assert!(state.deliveries().next().is_none());
     for (id, merged) in [(first, earlier), (second, run.host.main)] {
         let receipt = run.repo.inspect(id, false)?["delivery"].clone();
         assert_eq!(receipt["outcome"], "landed");
+        assert_eq!(ledger.contains(&merged), !fails, "a bad fix is a model");
         assert_eq!(receipt["merged"], merged);
         assert_eq!(receipt["gate"], if fails { "failed" } else { "passed" });
     }

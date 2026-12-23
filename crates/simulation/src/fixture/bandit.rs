@@ -40,6 +40,7 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     assert_eq!(team.model.turn, ASKED.len());
     let credits = [("hunt", FIXER), ("judge", ERGO), ("repair", FIXER)];
     credited(&repo, r1.ticket.id, &credits)?;
+    land(&repo, Some(r1))?;
     fs::write(&policy, r#"{"include":["other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
     team.model.phase = 1;

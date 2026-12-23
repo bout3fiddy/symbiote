@@ -229,9 +229,10 @@ impl Round {
                 Some(done) => done,
                 None => self.dispatch(controller.repo, workers, &step, is_gated)?,
             };
-            let verified = meter.verified.take().filter(|_| is_gated);
+            let verified = meter.verified.take();
             if action == Action::Repair {
                 self.reviewed = meter.reviewed.take();
+                assert!(self.reviewed.is_none() || verified.is_some());
             }
             step = self.record(controller.repo, step, result, meter)?;
             let known = match step {
@@ -288,6 +289,7 @@ impl Round {
         let spare = repo.snapshot(&self.plan)?;
         let repair = Step::Repair(proof.clone());
         let mut spent = self.attempts.meter(&repair, &self.state, &self.plan);
+        spent.fast = meter.fast;
         assert!(spent.correction.is_none());
         let (result, early) = workers.execute_both(
             &self.plan,
