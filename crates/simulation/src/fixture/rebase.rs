@@ -37,18 +37,20 @@ pub(super) fn replay() -> Result<()> {
     unlocked::replay(case)
 }
 
+const MOVES: [Change; 9] = [
+    Change::Disjoint,
+    Change::CatalogShift,
+    Change::Overlap,
+    Change::RejectedReview,
+    Change::RedMain,
+    Change::AlreadyFixed,
+    Change::Conflict,
+    Change::Moot,
+    Change::Withheld,
+];
+
 fn moved_base(case: Sample) -> Result<()> {
-    for mode in [
-        Change::Disjoint,
-        Change::CatalogShift,
-        Change::Overlap,
-        Change::RejectedReview,
-        Change::RedMain,
-        Change::AlreadyFixed,
-        Change::Conflict,
-        Change::Moot,
-        Change::Withheld,
-    ] {
+    for mode in MOVES {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         let id = proposal(&repo, case, mode)?.ticket.id;

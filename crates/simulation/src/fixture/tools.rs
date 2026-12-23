@@ -12,6 +12,7 @@ pub(super) fn replay_models(repo: &Repo) -> Result<()> {
     let ds_snap = repo.snapshot(&ds_plan)?;
 
     check_length(&ds_plan, &ds_snap)?;
+    check_pieces(&ds_plan, &ds_snap)?;
     check_context(&ds_plan, &ds_snap)?;
     check_parallel(&ds_plan, &ds_snap)?;
     ds_plan.hunter_model = Some("amazon/ergo".into());
@@ -52,10 +53,11 @@ pub(super) fn replay_models(repo: &Repo) -> Result<()> {
 }
 
 fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
-    for answerless in 1..=3 {
+    for (answerless, finish) in [(1, "stop"), (1, "length"), (2, "stop"), (3, "length")] {
         let mut ds_team = Team {
             model: LengthWrapModel {
                 answerless,
+                finish,
                 calls: 0,
                 saw_high_first: false,
                 saw_none_recovery: false,
@@ -74,6 +76,35 @@ fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
     }
 
     Ok(())
+}
+
+fn check_pieces(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+    let start = "{\"finding\":null,\"covered\":\"two";
+    let whole = "{\"finding\":null,\"covered\":\"two words\"}";
+    for pieces in [[start, " words\"}"], [whole, "\n"]] {
+        let mut team = Team {
+            model: PiecesModel(pieces.to_vec()),
+            sandbox: Disposable::new(sample(Runtime::Bun))?,
+        };
+        let mut meter = symbiote_engine::Meter::default();
+        let reply = team.execute(&Step::Hunt, plan, snapshot, &mut meter)?;
+        assert_eq!(reply, Reply::Hunt(None));
+        assert_eq!(meter.covered.as_deref(), Some("two words"));
+    }
+    Ok(())
+}
+
+struct PiecesModel(Vec<&'static str>);
+
+impl Model for PiecesModel {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |_| {
+            assert!(!self.0.is_empty(), "asked again for an answer it had");
+            let text = self.0.remove(0);
+            let finish = if self.0.is_empty() { "stop" } else { "length" };
+            Ok(json!({"choices":[{"finish_reason":finish,"message":{"content":text}}]}))
+        })
+    }
 }
 
 fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
@@ -170,6 +201,7 @@ fn check_parallel(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
 
 struct LengthWrapModel {
     answerless: usize,
+    finish: &'static str,
     calls: usize,
     saw_high_first: bool,
     saw_none_recovery: bool,
@@ -191,8 +223,8 @@ impl Model for LengthWrapModel {
                 }
                 return Ok(json!({
                     "usage": usage,
-                    "choices": [{"finish_reason": "length", "message": {
-                        "content": "",
+                    "choices": [{"finish_reason": self.finish, "message": {
+                        "content": if self.calls == 1 { "\n" } else { "" },
                         "reasoning_content": format!("{}so far {}", "t".repeat(99_999), self.calls)
                     }}]
                 }));

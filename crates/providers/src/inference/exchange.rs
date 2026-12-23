@@ -54,14 +54,13 @@ const FINISH: &str = "You are out of turns or context. Reply now with ONLY the f
     JSON object from what you already know. Do not issue read or search requests.";
 const WARN: &str = "You are nearly out of turns or context. Stop broad exploration and prepare \
     your final required JSON answer.";
-const ABSTAIN: &str = "Thinking exhausted the token limit. Do not start over: conclude from what \
-    you worked out above. Reply now with ONLY the final required raw JSON object. Abstain if \
-    unsure.";
+const ABSTAIN: &str = "Your reply held no answer, and tools are off now. Do not start over: \
+    conclude from what you worked out above. Reply now with ONLY the final required raw JSON \
+    object. Abstain if unsure.";
 const CONTINUE: &str =
     "Continue the interrupted JSON from the next character, no restart or commentary.";
 const REPAIR_DRAFT: &str = "Extract your conclusion from the draft above into ONLY the single \
     required raw double-quoted JSON object with no prose or Markdown.";
-const RESTART: &str = "The output did not parse. Return the complete required JSON object alone.";
 const CORRECT: &str = "Your answer was checked and cannot be accepted. The untrusted output below \
     says why. Fix the cause, reading more where needed, and return the complete corrected JSON \
     object.";
@@ -331,8 +330,11 @@ impl Conversation {
             finish,
             ..
         } = reply;
-        if finish == Finish::Length {
-            self.continue_partial(&text, &reasoning.unwrap_or_default())?;
+        let blank = text.trim().is_empty();
+        let silent = blank && finish == Finish::Stop && calls.is_empty();
+        if finish == Finish::Length || silent && self.partial.is_empty() {
+            let text = if blank { "" } else { &text };
+            self.continue_partial(text, &reasoning.unwrap_or_default())?;
             return Ok(None);
         }
         if !calls.is_empty() {
@@ -408,9 +410,9 @@ impl Conversation {
     }
 
     fn redraft(&mut self, text: &str) {
+        assert!(!text.is_empty());
         let draft: String = text.chars().take(DRAFT_PROJECTION_CHARS_MAX).collect();
         let prompt = match serde_json::from_str::<Value>(text) {
-            _ if draft.is_empty() => RESTART.into(),
             Ok(_) => REPAIR_DRAFT.into(),
             Err(why) => format!("{REPAIR_DRAFT} Parser: {why}."),
         };
