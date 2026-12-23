@@ -109,7 +109,8 @@ impl Request {
         assert!(self.host.len() <= HEAD_BYTES_MAX);
         let name = self.host.rsplit_once(':').map_or(&*self.host, |(n, _)| n);
         let known = matches!(name, "localhost" | "127.0.0.1") || name.ends_with(".ts.net");
-        known && matches!(&*self.site, "" | "same-origin" | "none")
+        let shell = self.path == "/";
+        known && (shell || matches!(&*self.site, "" | "same-origin" | "none"))
     }
 }
 
