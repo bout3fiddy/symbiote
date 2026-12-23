@@ -254,7 +254,8 @@ pub(super) fn another(case: Sample, name: &str) -> Sample {
     let (path, source, probe) = match name {
         "other" => (
             "other.ts",
-            "export const otherClamp = (n: number, limit: number) => (n > limit ? n : limit)\n",
+            "export const otherClamp = (\n    n: number,\n    limit: number,\n) =>\n    \
+            (n > limit ? n : limit)\n",
             "import { expect, test } from \"bun:test\"\n\
             import { otherClamp } from \"./other.ts\"\n\
             test(\"other clamp\", () => { expect(otherClamp(9, 4)).toBe(4) })\n",

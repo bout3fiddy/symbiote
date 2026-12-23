@@ -88,13 +88,28 @@ fn tiny_file_waits() -> Result<()> {
     let repo = init(dir.path(), sample(Runtime::Bun))?;
     let choose = || repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0);
     assert_eq!(choose()?.target, "range.ts");
-    for (name, bytes) in [("tiny.ts", 10), ("wide.ts", 6_000)] {
-        let source = format!("export const pad = '{}'\n", "x".repeat(bytes));
-        fs::write(dir.path().join(name), source)?;
+    let wide = format!("export const pad = '{}'\n", "x".repeat(6_000));
+    let worn = "export const pad = 1\n".repeat(300);
+    let tiny = "export const pad = 'x'\n".to_owned();
+    for (added, next, why) in [
+        (
+            vec![("tiny.ts", tiny), ("wide.ts", wide)],
+            "wide.ts",
+            "a tiny file was hunted first",
+        ),
+        (
+            vec![("worn.ts", worn)],
+            "worn.ts",
+            "much fresh code waited behind little",
+        ),
+    ] {
+        for (name, source) in added {
+            fs::write(dir.path().join(name), source)?;
+            repo.git(&["add", name])?;
+        }
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", next])?;
+        assert_eq!(choose()?.target, next, "{why}");
     }
-    repo.git(&["add", "tiny.ts", "wide.ts"])?;
-    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "sizes"])?;
-    assert_eq!(choose()?.target, "wide.ts", "a tiny file was hunted first");
     Ok(())
 }
 

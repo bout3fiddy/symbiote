@@ -2,6 +2,7 @@ use super::*;
 use symbiote_core::{BanditRun, BanditTarget};
 
 const FULL_WEIGHT_BYTES: f64 = 5_000.0;
+const FRESH_LINES_MAX: u32 = 300;
 
 type Pick = (usize, Lens, Option<String>);
 
@@ -132,28 +133,32 @@ impl Planning<'_> {
         })
     }
 
-    fn churn(&self) -> BTreeMap<String, u32> {
-        let base = &self.inventory.base;
-        let mut recent_churn = std::collections::BTreeMap::<String, u32>::new();
-        if let Ok(log) = self.repo.git(&[
+    fn churn(&self) -> BTreeMap<String, (u32, u32)> {
+        let head = &self.inventory.base.head;
+        let mut recent = BTreeMap::<String, (u32, u32)>::new();
+        let log = [
             "log",
             "--no-merges",
+            "--no-renames",
             "-n",
             "64",
             "--format=",
-            "--name-only",
-            &base.head,
-        ]) {
-            for line in log.lines() {
-                let p = line.trim();
-                if !p.is_empty() {
-                    *recent_churn.entry(p.to_owned()).or_default() += 1;
-                }
+            "--numstat",
+            head,
+        ];
+        for line in self.repo.git(&log).unwrap_or_default().lines() {
+            let mut fields = line.splitn(3, '\t');
+            let mut count = || fields.next().and_then(|n| n.parse().ok()).unwrap_or(0_u32);
+            let lines = count().saturating_add(count());
+            if let Some(path) = fields.next() {
+                let (commits, changed) = recent.entry(path.to_owned()).or_default();
+                *commits += 1;
+                *changed = changed.saturating_add(lines);
             }
         }
-        assert!(recent_churn.values().all(|count| *count > 0));
-        assert!(!recent_churn.contains_key(""));
-        recent_churn
+        assert!(recent.values().all(|(commits, _)| *commits > 0));
+        assert!(!recent.contains_key(""));
+        recent
     }
 
     fn cochanges(&self) -> BTreeMap<&str, u32> {
@@ -234,8 +239,9 @@ impl Planning<'_> {
             .filter(|f| !active_targets.contains(f.path.as_str()))
             .map(|f| {
                 let adv = self.advice(&f.path);
-                let churn_boost =
-                    f64::from(recent_churn.get(&f.path).copied().unwrap_or(0).min(6)) * 0.15;
+                let (commits, lines) = recent_churn.get(&f.path).copied().unwrap_or_default();
+                let churn_boost = f64::from(commits.min(6)) * 0.15;
+                let fresh = 1.0 + f64::from(lines.min(FRESH_LINES_MAX)) / 100.0;
                 let cochange_boost = f64::from(
                     cochange_buggy
                         .get(f.path.as_str())
@@ -253,7 +259,7 @@ impl Planning<'_> {
                     + f64::from(adv.signal.regressions.min(4)) * 6.0
                     + f64::from(adv.signal.useful.min(4)) * 0.5
                     - f64::from(adv.signal.false_positives.min(4)) * 0.5;
-                let weight = (interest * size).max(0.25);
+                let weight = (interest * size * fresh).max(0.25);
                 assert!(weight.is_finite());
                 assert!(weight >= 0.25);
                 BanditTarget {
