@@ -65,6 +65,21 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
         plan.target,
         plan.lens
     );
+    tiny_file_waits()
+}
+
+fn tiny_file_waits() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let choose = || repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0);
+    assert_eq!(choose()?.target, "range.ts");
+    for (name, bytes) in [("tiny.ts", 10), ("wide.ts", 6_000)] {
+        let source = format!("export const pad = '{}'\n", "x".repeat(bytes));
+        fs::write(dir.path().join(name), source)?;
+    }
+    repo.git(&["add", "tiny.ts", "wide.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "sizes"])?;
+    assert_eq!(choose()?.target, "wide.ts", "a tiny file was hunted first");
     Ok(())
 }
 

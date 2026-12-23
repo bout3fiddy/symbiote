@@ -1,6 +1,8 @@
 use super::*;
 use symbiote_core::{BanditRun, BanditTarget};
 
+const FULL_WEIGHT_BYTES: f64 = 5_000.0;
+
 type Pick = (usize, Lens, Option<String>);
 
 impl Planning<'_> {
@@ -244,15 +246,16 @@ impl Planning<'_> {
                         .min(4),
                 ) * 0.25;
                 let sibling_boost = if self.sibling(&f.path) { 1.5 } else { 0.0 };
-                let weight = (guidance.area_weight(&f.path)
+                let size = (f.bytes as f64 / FULL_WEIGHT_BYTES).clamp(0.25, 1.0);
+                let interest = guidance.area_weight(&f.path)
                     + churn_boost
                     + cochange_boost
                     + sibling_boost
                     + f64::from(adv.signal.prior_fixes.min(8)) * 0.25
                     + f64::from(adv.signal.regressions.min(4)) * 6.0
                     + f64::from(adv.signal.useful.min(4)) * 0.5
-                    - f64::from(adv.signal.false_positives.min(4)) * 0.5)
-                    .max(0.25);
+                    - f64::from(adv.signal.false_positives.min(4)) * 0.5;
+                let weight = (interest * size).max(0.25);
                 assert!(weight.is_finite());
                 assert!(weight >= 0.25);
                 BanditTarget {
