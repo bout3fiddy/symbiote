@@ -2,16 +2,17 @@ use super::*;
 
 pub(super) fn interrupted_replay() -> Result<()> {
     let case = sample(Runtime::Bun);
-    for (at, verdict) in [
-        (Action::Prove, "supported"),
-        (Action::Judge, "supported"),
-        (Action::Repair, ""),
-        (Action::Verify, ""),
+    for (stages, verdict) in [
+        ([Action::Prove, Action::Prove], "supported"),
+        ([Action::Judge, Action::Judge], "supported"),
+        ([Action::Repair, Action::Repair], ""),
+        ([Action::Verify, Action::Verify], ""),
+        ([Action::Repair, Action::Prove], ""),
     ] {
         for restart in [false, true] {
             let dir = tempdir()?;
             let repo = init(dir.path(), case)?;
-            for attempts in 1..=2 {
+            for (attempts, at) in (1..).zip(stages) {
                 interrupt(&repo, case, at, restart)?;
                 let state = repo.state()?;
                 assert!(state.jobs.is_empty());

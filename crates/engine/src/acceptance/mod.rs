@@ -102,6 +102,8 @@ pub struct Delivery {
     tree: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verified_tree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refused: Option<String>,
     pub phase: Phase,
 }
 
@@ -153,6 +155,7 @@ impl Delivery {
             commit: p.commit.clone(),
             tree: repo.git(&["rev-parse", &format!("{}^{{tree}}", p.commit)])?,
             verified_tree: None,
+            refused: None,
             policy,
             phase: Phase::Preparing,
         };
@@ -171,6 +174,7 @@ impl Delivery {
                 && sha(&self.commit)
                 && sha(&self.tree)
                 && self.verified_tree.as_deref().is_none_or(sha)
+                && self.refused.as_deref().is_none_or(sha)
                 && self
                     .phase
                     .sha()

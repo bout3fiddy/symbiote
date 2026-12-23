@@ -313,7 +313,7 @@ impl Remote for Github {
             tree["sha"] == bundle.tree,
             "remote tree differs from verified tree"
         );
-        let actor = json!({"name":"Symbiote","email":"symbiote@localhost","date":bundle.date});
+        let actor = json!({"name":"Symbiote","email":"symbiote@localhost"});
         let body = json!({
             "message":format!("Verified repair {}",bundle.ticket.id),
             "tree":bundle.tree, "parents":[bundle.ticket.base.head],

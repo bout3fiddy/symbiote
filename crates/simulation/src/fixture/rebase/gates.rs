@@ -10,19 +10,22 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     beside_main(case)?;
     mended(case)?;
     for merged in [false, true] {
-        for failures in [1, 2] {
-            flaky(case, merged, failures)?;
+        for denied in [false, true] {
+            for failures in [1, 2] {
+                flaky(case, merged, denied, failures)?;
+            }
         }
     }
     Ok(())
 }
 
-fn flaky(case: Sample, merged: bool, failures: u32) -> Result<()> {
+fn flaky(case: Sample, merged: bool, denied: bool, failures: u32) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
     let mut host = MemHost {
         main: repo.base()?.head,
+        denied,
         ..Default::default()
     };
     for _ in 0..if merged { 2 } else { 1 } {
@@ -30,23 +33,25 @@ fn flaky(case: Sample, merged: bool, failures: u32) -> Result<()> {
     }
     assert_eq!(host.merges, u32::from(merged));
     host.failures = failures;
-    let again = repo.accept_with(id, || Ok(&mut host), None)?;
-    assert_eq!(again["rerun"], true);
-    assert!(again["pending"].is_object());
-    let mut last = again;
+    let (mut last, mut retries) = (Value::Null, 0);
     for _ in 0..SETTLE_STEPS_MAX {
+        last = repo.accept_with(id, || Ok(&mut host), None)?;
         if last.get("outcome").is_some() {
             break;
         }
-        last = repo.accept_with(id, || Ok(&mut host), None)?;
+        assert!(last["pending"].is_object());
+        retries += u32::from(last["rerun"] == true);
     }
-    let landed = merged || failures == 1;
+    let again = !merged || !denied;
+    let passed = again && failures == 1;
+    let landed = merged || passed;
     assert_eq!(last["outcome"], if landed { "landed" } else { "rejected" });
-    assert_eq!(host.merges, u32::from(landed));
-    assert_eq!(host.reruns, failures);
-    let gate = if failures == 1 { "passed" } else { "failed" };
+    assert_eq!([host.merges, retries], [landed, again].map(u32::from));
+    assert_eq!(host.reruns, if again { failures } else { 1 });
+    assert!(host.branch.is_none(), "left a branch behind");
+    let gate = if passed { "passed" } else { "failed" };
     assert_eq!(last["delivery"]["gate"], gate);
-    if merged && failures > 1 {
+    if merged && !passed {
         resumes(&repo, id, &mut host)?;
     }
     if !landed {

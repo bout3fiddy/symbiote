@@ -23,12 +23,13 @@ impl Known {
         assert!(saved.attempts < state::PROVEN_ATTEMPTS_MAX);
         assert_eq!(saved.fingerprint.len(), 64);
         let mut failures = Vec::new();
-        let mut patch = None;
+        let (mut approval, mut patch) = (None, None);
         for trace in repo.traces(learning::TRAINING_RUNS)?.iter().rev() {
             if trace.fingerprint.as_ref() != Some(&saved.fingerprint) {
                 continue;
             }
             failures.extend(trace.objections().cloned());
+            approval = trace.approval().or(approval);
             if let (Some(_), Some(made)) = (&trace.delivery, &trace.run.proposal) {
                 let from = &trace.run.base.head;
                 let args = ["diff", "--no-ext-diff", "--no-color", from, &made.commit];
@@ -42,7 +43,6 @@ impl Known {
                 .is_none_or(|diff| diff.len() <= PATCH_BYTES_MAX)
         );
         failures.extend(saved.last_failure.clone());
-        let mut approval = repo.trace(saved.id)?.and_then(|t| t.approval());
         if let Some(meter) = &mut approval {
             meter.judge_summaries = serde_json::from_value(reasons.clone()).unwrap_or_default();
         }

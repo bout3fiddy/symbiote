@@ -75,6 +75,9 @@ impl Repo {
         if observed.next == Next::Rebase
             && let Some(workers) = workers
         {
+            if job.phase.sha().is_some() {
+                let _ = remote.delete_branch(&job.policy, &job.branch);
+            }
             return self.advance_rebase(&lock, &mut state, run, job, observed, workers);
         }
         self.advance_delivery(&lock, &mut state, run, job, &mut remote, observed)
@@ -231,20 +234,21 @@ impl Repo {
         assert_eq!(job.id, run.id);
         assert_eq!(job.base, run.base.head);
         let pending = |job: &Delivery| json!({"pending":job,"gate":gate});
-        if gate == Gate::Failed && matches!(next, Next::Reject | Next::Learn) {
-            let merged = next == Next::Learn;
-            let name = if merged { &policy.branch } else { &job.branch };
-            let head = job.phase.sha().context("missing checked revision")?;
-            if remote.rerun(&policy, name, head)? {
-                return Ok(json!({"pending":job,"gate":Gate::Running,"rerun":true}));
-            }
+        if gate == Gate::Failed
+            && matches!(next, Next::Reject | Next::Learn)
+            && self.try_again(state, &mut job, remote)?
+        {
+            return Ok(json!({"pending":job,"gate":Gate::Running,"rerun":true}));
+        }
+        if matches!(next, Next::Wait | Next::Merge)
+            && matches!(job.phase, Phase::Checking(_))
+            && let Some(reason) = self.refusal(lock, state, &mut job)?
+        {
+            let _ = remote.delete_branch(&policy, &job.branch);
+            return self.refuse(state, &job, run, gate, &reason);
         }
         match next {
-            Next::Publish => {
-                if let Some(reason) = self.publish_candidate(lock, state, &mut job, remote)? {
-                    return self.refuse(state, &job, run, gate, &reason);
-                }
-            }
+            Next::Publish => self.publish_candidate(state, &mut job, remote)?,
             Next::Check => job.phase = Phase::Checking(branch.context("missing branch")?),
             Next::Merge => {
                 let head = branch.context("missing candidate")?;
@@ -264,6 +268,7 @@ impl Repo {
                 let head = job.phase.sha().context("missing checked revision")?;
                 let ask = || Ok(remote.failure(&policy, &job.branch, head));
                 let reason = self.unlocked(lock, state, &job, ask)?;
+                let _ = remote.delete_branch(&policy, &job.branch);
                 let closed = self.end_job(state, &job, run.clone(), Outcome::Rejected, gate)?;
                 if let Ok(Some(reason)) = reason {
                     self.explain(state, &run, &reason)?;
@@ -281,28 +286,70 @@ impl Repo {
         Ok(pending(&job))
     }
 
-    fn publish_candidate(
+    fn try_again(
+        &self,
+        state: &mut State,
+        job: &mut Delivery,
+        remote: &mut impl Remote,
+    ) -> Result<bool> {
+        let merged = matches!(job.phase, Phase::Monitoring(_));
+        let head = job
+            .phase
+            .sha()
+            .context("missing checked revision")?
+            .to_owned();
+        let name = if merged {
+            &job.policy.branch
+        } else {
+            &job.branch
+        };
+        let rerun = remote.rerun(&job.policy, name, &head)?;
+        if merged || job.refused.is_some() {
+            return Ok(rerun);
+        }
+        job.refused = Some(head);
+        if !rerun {
+            job.phase = Phase::Preparing;
+        }
+        self.save_job(state, job)?;
+        Ok(true)
+    }
+
+    fn refusal(
         &self,
         lock: &File,
         state: &mut State,
         job: &mut Delivery,
-        remote: &mut impl Remote,
     ) -> Result<Option<String>> {
-        assert!(matches!(job.phase, Phase::Preparing));
-        let policy = job.policy.clone();
-        if job.verified_tree() != Some(job.tree.as_str()) {
-            let refused =
-                self.unlocked(lock, state, job, || self.verify_project(&policy, &job.tree))?;
-            if refused.is_some() {
-                return Ok(refused);
-            }
+        assert!(matches!(job.phase, Phase::Checking(_)));
+        if job.verified_tree() == Some(job.tree.as_str()) {
+            return Ok(None);
+        }
+        let verify = || self.verify_project(&job.policy, &job.tree);
+        let refused = self.unlocked(lock, state, job, verify)?;
+        if refused.is_none() {
             job.verified_tree = Some(job.tree.clone());
             self.save_job(state, job)?;
         }
-        assert_eq!(job.verified_tree(), Some(job.tree.as_str()));
+        Ok(refused)
+    }
+
+    fn publish_candidate(
+        &self,
+        state: &mut State,
+        job: &mut Delivery,
+        remote: &mut impl Remote,
+    ) -> Result<()> {
+        assert!(matches!(job.phase, Phase::Preparing));
+        let policy = job.policy.clone();
         let bundle = self.write_allowed(job)?;
+        let mut open = remote.branch(&policy, &job.branch)?;
+        if open.is_some() && open == job.refused {
+            remote.delete_branch(&policy, &job.branch)?;
+            open = None;
+        }
         ensure!(
-            remote.current(&policy)? == job.base && remote.branch(&policy, &job.branch)?.is_none(),
+            remote.current(&policy)? == job.base && open.is_none(),
             "base moved or remote branch already exists"
         );
         let head = remote.stage(&policy, &bundle)?;
@@ -313,7 +360,7 @@ impl Repo {
         assert_eq!(job.phase.sha(), Some(head.as_str()));
         remote.publish(&policy, &job.branch, &head)?;
         job.phase = Phase::Checking(head);
-        Ok(None)
+        Ok(())
     }
 
     fn merge_candidate(
@@ -326,6 +373,7 @@ impl Repo {
         assert!(state.landing.is_none());
         assert!(matches!(job.phase, Phase::Checking(_)));
         assert_eq!(job.phase.sha(), Some(head.as_str()));
+        assert_eq!(job.verified_tree(), Some(job.tree.as_str()));
         let policy = job.policy.clone();
         remote.verify(&policy, &head, &job.tree, &job.base)?;
         ensure!(

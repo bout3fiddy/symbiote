@@ -147,7 +147,11 @@ fn refused(case: Sample, moved: bool) -> Result<()> {
         ..Default::default()
     };
     let mut rebaser = RebaseProbe::new(case, Verdict::Approve)?;
-    let closed = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+    let mut closed = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+    if !moved {
+        assert!(host.branch.is_some(), "verified before publishing");
+        closed = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+    }
     assert_eq!(closed["outcome"], "stale");
     assert_eq!(rebaser.dispatches, 0);
     assert_eq!(host.merges, 0);
@@ -408,6 +412,7 @@ struct MemHost {
     red: bool,
     main_running: bool,
     failures: u32,
+    denied: bool,
     reruns: u32,
     merges: u32,
     deletes: u32,
@@ -430,8 +435,10 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
             .context("missing proposal")?
             .commit
             .clone();
-        self.candidate = sha.clone();
-        Ok(sha)
+        let again = self.candidate == sha;
+        self.failures -= u32::from(again);
+        self.candidate = if again { "f".repeat(40) } else { sha };
+        Ok(self.candidate.clone())
     }
     fn publish(
         &mut self,
@@ -496,8 +503,9 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     }
     fn rerun(&mut self, _: &symbiote_engine::acceptance::Policy, _: &str, _: &str) -> Result<bool> {
         self.reruns += 1;
-        self.failures = self.failures.saturating_sub(1);
-        Ok(self.reruns == 1)
+        let allowed = !self.denied && self.reruns == 1;
+        self.failures = self.failures.saturating_sub(allowed.into());
+        Ok(allowed)
     }
     fn failure(
         &mut self,

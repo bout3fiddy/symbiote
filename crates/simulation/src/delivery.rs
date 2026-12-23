@@ -110,6 +110,10 @@ impl Remote for &mut Host {
         }
         Ok(Merge::Confirmed)
     }
+    fn delete_branch(&mut self, _: &Policy, _: &str) -> Result<()> {
+        self.branch = None;
+        Ok(())
+    }
 }
 
 fn host(main: String, candidate: String) -> Host {
@@ -218,7 +222,7 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
         Ok(())
     };
 
-    check_verifier(repo, id, &mut host)?;
+    check_verifier(repo, id, host.clone())?;
     reset()?;
     configure(repo)?;
 
@@ -365,7 +369,8 @@ fn check_panel(repo: &Repo, id: u64, trace: &std::path::Path, raw: &[u8]) -> Res
     Ok(())
 }
 
-fn check_verifier(repo: &Repo, id: u64, host: &mut Host) -> Result<()> {
+fn check_verifier(repo: &Repo, id: u64, mut host: Host) -> Result<()> {
+    host.disconnect = false;
     let dir = &repo.state_dir;
     let config = dir.join("github.json");
     let mut wrong: Value = serde_json::from_slice(&fixture_bytes(&config)?)?;
@@ -373,8 +378,9 @@ fn check_verifier(repo: &Repo, id: u64, host: &mut Host) -> Result<()> {
     fs::write(&config, serde_json::to_vec(&wrong)?)?;
     let verifier = dir.join("verify");
     fs::write(&verifier, "echo verified")?;
-    assert!(repo.accept(id, || Ok(&mut *host)).is_err());
-    assert!(host.publishes == 0, "changed verifier allowed");
+    repo.accept(id, || Ok(&mut host))?;
+    assert!(repo.accept(id, || Ok(&mut host)).is_err());
+    assert!(host.merges == 0, "changed verifier allowed");
     fs::remove_file(verifier)?;
 
     Ok(())
@@ -412,8 +418,14 @@ fn reject_failed_delivery(
     assert!(repo.github_ready(|| Ok(&mut red)).is_err());
     reset()?;
     repo.accept(id, || Ok(&mut failed))?;
-    failed.gate = Gate::Failed;
-    assert!(repo.accept(id, || Ok(&mut failed))?["outcome"] == "rejected");
+    for (gate, outcome) in [
+        (Gate::Failed, json!(null)),
+        (Gate::Passed, json!(null)),
+        (Gate::Failed, json!("rejected")),
+    ] {
+        failed.gate = gate;
+        assert!(repo.accept(id, || Ok(&mut failed))?["outcome"] == outcome);
+    }
     assert!(failed.merges == 0);
     reset()?;
 

@@ -186,7 +186,6 @@ fn validate_checks(prove: &crate::Meter, verify: &crate::Meter, failure: &str) -
 
 pub struct Bundle {
     pub ticket: Ticket,
-    pub date: String,
     pub tree: String,
     pub base_tree: String,
     pub files: Vec<crate::project::Patch>,
@@ -227,7 +226,6 @@ impl Repo {
         assert_eq!(files.len(), actual.split_terminator('\0').count());
         assert!(!files.is_empty());
         Ok(Bundle {
-            date: self.git(&["show", "-s", "--format=%aI", commit])?,
             tree: self.git(&["rev-parse", &format!("{commit}^{{tree}}")])?,
             base_tree: self.git(&["rev-parse", &format!("{base}^{{tree}}")])?,
             ticket,
