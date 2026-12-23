@@ -125,22 +125,27 @@ pub fn symptoms(log: &str) -> [Vec<String>; 2] {
         FAILURE_HEADS.iter().any(|head| line.starts_with(head))
             || !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
     };
+    let bare = |line: &str| line.trim_end_matches(['─', ' ']).to_owned();
+    let retried = lines.iter().skip_while(|line| !line.ends_with(" flaky"));
+    let retried = retried.skip(1).take_while(|line| line.contains(" › "));
+    let flaky: Vec<String> = retried.map(|line| bare(line)).collect();
     let mut told: Vec<&String> = Vec::new();
     let mut tests: Vec<String> = Vec::new();
     for (at, line) in lines.iter().enumerate() {
         let block = if line.starts_with("(fail)") {
             let start = lines[..at].iter().rposition(ends).map_or(0, |end| end + 1);
             &lines[start.max(at.saturating_sub(SYMPTOMS_MAX))..at]
-        } else if heads(line) {
+        } else if heads(line) && !flaky.iter().any(|name| line.contains(name)) {
             let rest = &lines[at + 1..];
-            &rest[..rest.iter().position(ends).unwrap_or(rest.len())]
+            let next = rest.iter().position(|line| ends(line) || heads(line));
+            &rest[..next.unwrap_or(rest.len())]
         } else {
             continue;
         };
         if !told.contains(&line) {
             told.push(line);
             told.extend(block);
-            tests.push(line.chars().filter(|c| !c.is_ascii_digit()).collect());
+            tests.push(bare(line).replace(|c: char| c.is_ascii_digit(), ""));
         }
     }
     if told.is_empty() {

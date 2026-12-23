@@ -13,8 +13,8 @@ import zipfile
 
 ARCHIVES = {
     "bun": (
-        "https://github.com/oven-sh/bun/releases/download/bun-v1.3.5/bun-linux-x64.zip",
-        "7051d86a924aefea3e0b96213b5fd8f79c0793f9cae6534233e627e5c3db4669",
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip",
+        "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e",
     ),
     "go": (
         "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",

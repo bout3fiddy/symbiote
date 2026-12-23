@@ -180,6 +180,25 @@ fn failed_job() {
     ]);
     assert_eq!(told(&browser), "1) a.ts:7 › keeps focus|Expected: true");
     assert_eq!(tests(&browser), ") a.ts: › keeps focus");
+    let retried = stamped(&[
+        "  1) [web] › a.ts:7 › keeps focus ─────",
+        "    Expected: true",
+        "    Retry #1 ─────",
+        "  12) [web] › b.ts:9 › opens ────",
+        "    Expected: 3",
+        "  1 failed",
+        "    [web] › a.ts:7 › keeps focus ────────",
+        "  1 flaky",
+        "    [web] › b.ts:9 › opens ────────",
+        "  26 passed (1.3m)",
+    ]);
+    assert_eq!(
+        told(&retried),
+        "1) [web] › a.ts:7 › keeps focus ─────|Expected: true|Retry #1 ─────"
+    );
+    assert_eq!(tests(&retried), ") [web] › a.ts: › keeps focus");
+    let both = retried.replace("1 flaky", "1 skipped");
+    assert_eq!(tests(&both).split('|').count(), 2, "lost a failed test");
     let other = stamped(&[
         "ok",
         "src/a.ts(3,4): error TS2322: no",
