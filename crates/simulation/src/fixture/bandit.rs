@@ -162,8 +162,6 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
         model: MendTurnsModel {
             stage_calls: 0,
             saw_mend: false,
-            saw_near: false,
-            saw_forced: false,
             saw_patch_error: false,
             saw_skip: false,
             judge_turns: 0,
@@ -183,8 +181,7 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
     .context("missing mend/turns run")?;
     assert!(run.outcome == Outcome::Ready);
     assert!(team.model.saw_mend);
-    assert!(team.model.saw_near);
-    assert!(team.model.saw_forced);
+    assert_eq!(team.model.judge_turns, 60, "a judge got fewer turns");
     assert!(team.model.saw_patch_error);
     let trace = repo.inspect(run.ticket.id, false)?;
     let stages = trace["stages"].as_array().context("missing stages")?;
@@ -194,13 +191,8 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
     assert!(why.into_iter().any(told), "refusal lost");
     assert!(
         team.model.saw_skip,
-        "outcome={:?} mend={} near={} forced={} patch_error={} skip={}",
-        run.outcome,
-        team.model.saw_mend,
-        team.model.saw_near,
-        team.model.saw_forced,
-        team.model.saw_patch_error,
-        team.model.saw_skip
+        "outcome={:?} mend={} patch_error={} skip={}",
+        run.outcome, team.model.saw_mend, team.model.saw_patch_error, team.model.saw_skip
     );
     Ok(())
 }
@@ -208,8 +200,6 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
 struct MendTurnsModel {
     stage_calls: usize,
     saw_mend: bool,
-    saw_near: bool,
-    saw_forced: bool,
     saw_patch_error: bool,
     saw_skip: bool,
     judge_turns: usize,
@@ -268,16 +258,19 @@ impl Model for MendTurnsModel {
 
 impl MendTurnsModel {
     fn judge(&mut self, msgs: &[Value]) -> Result<Value> {
-        if self.judge_turns < 60 {
-            let t = self.judge_turns;
+        let told = |text: &str| {
+            let mut texts = msgs.iter().filter_map(|m| m["content"].as_str());
+            texts.any(|s| s.contains(text))
+        };
+        let t = self.judge_turns;
+        assert_eq!(
+            told("You are nearly out of turns"),
+            t >= 45,
+            "warned at {t}"
+        );
+        assert_eq!(told("You are out of turns"), t >= 60, "stopped at {t}");
+        if t < 60 {
             self.judge_turns += 1;
-            if msgs.iter().any(|m| {
-                m["content"]
-                    .as_str()
-                    .is_some_and(|s| s.contains("nearly out of turns"))
-            }) {
-                self.saw_near = true;
-            }
             if t == 1 {
                 if let Some(last) = msgs.last().and_then(|m| m["content"].as_str())
                     && last.contains("next_skip")
@@ -293,14 +286,6 @@ impl MendTurnsModel {
             }
             return Ok(response(json!({"search":format!("probe_sym_{t}")})));
         }
-        if msgs.iter().any(|m| {
-            m["content"]
-                .as_str()
-                .is_some_and(|s| s.contains("out of turns or context"))
-        }) {
-            self.saw_forced = true;
-        }
-
         Ok(response(
             json!({"approve":true,"reason":"supported","summary":"line 1 uses Math.max"}),
         ))
