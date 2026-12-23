@@ -41,7 +41,6 @@ const ECHO_BYTES_MAX: usize = CONTEXT_WRAP_BYTES - 32 * 1024;
 const CONTEXT_WARN_BYTES: usize = CONTEXT_WRAP_BYTES / 4 * 3;
 const CALL_HEADER_BYTES: usize = 128;
 const TOOL_RESERVE_BYTES: usize = 4096;
-const WRAP_TOKENS_MAX: u32 = 16_384;
 const TOOL_FAILURE: &str = "Use the excerpts already returned. Choose an unread catalog entry, a \
     new search query, or give the final answer now.";
 const CONTEXT_FULL: &str =
@@ -143,7 +142,7 @@ impl Exchange<'_> {
             match check(model, data, meter)? {
                 Err(problem)
                     if chat.corrections < CORRECTIONS_MAX
-                        && turn.message_bytes < CONTEXT_WRAP_BYTES =>
+                        && turn.message_bytes + draft.len() < BATCH_BYTES_MAX =>
                 {
                     chat.correct(&draft, format!("{CORRECT}\n{problem}"), false);
                 }
@@ -212,19 +211,13 @@ impl Conversation {
         }
         let wrapping = self.wrapping;
         let effort = profile.effort(false, wrapping);
-        let tokens = if wrapping {
-            max_tokens.min(WRAP_TOKENS_MAX)
-        } else {
-            max_tokens
-        };
         let tools = profile.tools_for(wrapping);
-        assert!(tokens <= max_tokens);
         assert!(!self.forced || tools != Tools::Enabled);
         assert!(turn < max_turns || self.forced);
         Request {
             profile,
             effort,
-            max_tokens: tokens.min(profile.tokens_max),
+            max_tokens: max_tokens.min(profile.tokens_max),
             tools,
             messages: &self.messages,
         }

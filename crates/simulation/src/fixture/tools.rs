@@ -84,7 +84,7 @@ fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let mut meter = symbiote_engine::Meter::default();
     let reply = team.execute(&symbiote_core::Step::Hunt, plan, snapshot, &mut meter)?;
     assert_eq!(reply, symbiote_core::Reply::Hunt(None));
-    assert_eq!(team.model.calls, 4);
+    assert_eq!(team.model.calls, 6);
     Ok(())
 }
 
@@ -102,15 +102,20 @@ impl Model for LongThoughtModel {
                     .as_str()
                     .is_some_and(|s| s.contains("nearly out of turns or context"))
             });
-            assert_eq!(is_warned, self.calls == 4, "call {}", self.calls);
-            assert!(request.get("tool_choice").is_none(), "cut off unwarned");
-            if is_warned {
-                return Ok(response(json!({"finding":null,"covered":"ok"})));
+            assert_eq!(is_warned, self.calls >= 4, "call {}", self.calls);
+            let is_forced = request["tool_choice"] == "none";
+            assert_eq!(is_forced, self.calls >= 5, "cut off unwarned");
+            match self.calls {
+                5 => return Ok(response(json!({"finding":{"title":"","probe":"x"}}))),
+                6 => return Ok(response(json!({"finding":null,"covered":"ok"}))),
+                _ => {}
             }
-            let search = json!({"search":format!("name_{}", self.calls)}).to_string();
+            let long = "s".repeat(if is_warned { 60 * 1024 } else { 9 });
+            let thought = "t".repeat(if is_warned { 20 } else { 120 } * 1024);
+            let search = json!({"search":format!("{long}_{}", self.calls)}).to_string();
             Ok(json!({"choices":[{"finish_reason":"tool_calls","message":{
                 "content":"",
-                "reasoning_content":"t".repeat(120 * 1024),
+                "reasoning_content":thought,
                 "tool_calls":[{
                     "id":"call_s",
                     "type":"function",
