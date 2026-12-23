@@ -24,7 +24,6 @@ const BLOCK_ENDS: [&str; 7] = [
 ];
 const PAGE_MAX: usize = 100;
 const ATTEMPTS_MAX: u64 = 2;
-const ETAG_BYTES_MAX: usize = 256;
 const SHA_BYTES: usize = 40;
 const BRANCH_SUFFIX_BYTES: usize = 12;
 const _: () = {
@@ -166,61 +165,6 @@ fn page<'a>(v: &'a Value, name: &str) -> Result<&'a [Value]> {
 impl Github {
     pub fn open() -> Result<Self> {
         Access::default().open()
-    }
-
-    pub fn branch_changed(
-        &self,
-        policy: &Policy,
-        etag: &mut Option<String>,
-    ) -> Result<Option<String>> {
-        assert!(self.token.starts_with("ghu_"));
-        let mut req = self
-            .api
-            .0
-            .get(endpoint(policy, &format!("branches/{}", policy.branch))?)
-            .header("Authorization", format!("Bearer {}", self.token));
-        if let Some(tag) = etag.as_deref()
-            && !tag.is_empty()
-            && tag.len() <= ETAG_BYTES_MAX
-            && !tag.chars().any(char::is_control)
-        {
-            req = req.header("If-None-Match", tag);
-        }
-        let response = req.call();
-        if matches!(response, Err(ureq::Error::StatusCode(304))) {
-            return Ok(None);
-        }
-        let mut response = response.map_err(|error| match error {
-            ureq::Error::StatusCode(401) => anyhow::anyhow!("GitHub authorization revoked"),
-            ureq::Error::StatusCode(code) => anyhow::anyhow!("GitHub HTTP {code}"),
-            _ => anyhow::anyhow!("GitHub transport failed"),
-        })?;
-        if response.status().as_u16() == 304 {
-            return Ok(None);
-        }
-        ensure!(response.status().is_success(), "unexpected GitHub response");
-        let tag = response
-            .headers()
-            .get("etag")
-            .and_then(|v| v.to_str().ok())
-            .filter(|s| {
-                !s.is_empty() && s.len() <= ETAG_BYTES_MAX && !s.chars().any(char::is_control)
-            })
-            .map(str::to_owned);
-        let branch: Value = response
-            .body_mut()
-            .with_config()
-            .limit(super::wire::RESPONSE_BYTES_MAX)
-            .read_json()
-            .map_err(|_| anyhow::anyhow!("malformed or oversized GitHub response"))?;
-        ensure!(branch["name"] == policy.branch, "unexpected branch");
-        let head = revision(field(&branch["commit"], "sha")?)?;
-        *etag = tag;
-        assert!(
-            etag.as_ref()
-                .is_none_or(|value| value.len() <= ETAG_BYTES_MAX)
-        );
-        Ok(Some(head.into()))
     }
 
     fn get(&self, policy: &Policy, path: &str) -> Result<Value> {

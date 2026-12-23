@@ -158,10 +158,10 @@ impl Model for Mender {
 
 fn resumes(repo: &Repo, id: u64, host: &mut MemHost) -> Result<()> {
     assert_eq!(repo.state()?.suspended, Some(id));
-    let writes = (host.merges, host.reruns, host.deletes);
-    host.failures = 1;
+    let writes = (host.merges, host.deletes);
+    (host.denied, host.reruns, host.failures) = (false, 0, 1);
     assert_eq!(repo.resume(|| Ok(&mut *host))?, None);
-    host.failures = 0;
+    assert_eq!((host.reruns, host.failures), (1, 0), "left main unchecked");
     host.main_running = true;
     assert_eq!(repo.resume(|| Ok(&mut *host))?, None);
     assert_eq!(
@@ -174,7 +174,7 @@ fn resumes(repo: &Repo, id: u64, host: &mut MemHost) -> Result<()> {
     assert_eq!(repo.state()?.suspended, None);
     let again = repo.resume(|| -> Result<&mut MemHost> { anyhow::bail!("asked GitHub again") })?;
     assert_eq!(again, None);
-    assert_eq!((host.merges, host.reruns, host.deletes), writes);
+    assert_eq!((host.merges, host.deletes), writes);
     Ok(())
 }
 

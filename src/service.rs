@@ -35,7 +35,6 @@ const _: () = {
 #[derive(Default)]
 struct Watch {
     access: Login,
-    branch_etag: Option<String>,
     failed_baseline_head: Option<String>,
     last_delivery_check: Option<(DeliveryCheck, Instant)>,
 }

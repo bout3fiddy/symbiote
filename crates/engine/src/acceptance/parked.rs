@@ -67,7 +67,11 @@ impl Repo {
         let mut remote = open()?;
         let head = remote.current(&policy)?;
         ensure!(sha(&head), "invalid default branch head");
-        if remote.checks(&policy, &policy.branch, &head)? != Gate::Passed {
+        let gate = remote.checks(&policy, &policy.branch, &head)?;
+        if gate == Gate::Failed {
+            remote.rerun(&policy, &policy.branch, &head)?;
+        }
+        if gate != Gate::Passed {
             return Ok(None);
         }
         state.suspended = None;

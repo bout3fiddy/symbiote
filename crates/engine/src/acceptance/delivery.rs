@@ -8,13 +8,15 @@ struct Observation {
 }
 
 impl Observation {
-    fn recheck(current: String) -> Result<Self> {
+    fn early(current: String, gate: Gate, next: Next) -> Result<Self> {
         ensure!(sha(&current), "invalid default branch head");
+        assert_eq!(gate == Gate::Running, next == Next::Wait);
+        assert_eq!(gate == Gate::Missing, next == Next::Rebase);
         Ok(Self {
             current,
             branch: None,
-            gate: Gate::Missing,
-            next: Next::Rebase,
+            gate,
+            next,
         })
     }
 }
@@ -64,7 +66,7 @@ impl Repo {
         }
         let mut remote = open()?;
         let observed = if recheck {
-            Observation::recheck(remote.current(&job.policy)?)?
+            Observation::early(remote.current(&job.policy)?, Gate::Missing, Next::Rebase)?
         } else {
             self.observe(&job, state.landing.is_some(), &mut remote)?
         };
@@ -159,6 +161,15 @@ impl Repo {
         remote: &mut impl Remote,
     ) -> Result<Observation> {
         let policy = &job.policy;
+        let own = match &job.phase {
+            Phase::Checking(_) if landing => Gate::Running,
+            Phase::Checking(head) => remote.checks(policy, &job.branch, head)?,
+            Phase::Monitoring(head) => remote.checks(policy, &policy.branch, head)?,
+            _ => Gate::Missing,
+        };
+        if own == Gate::Running {
+            return Observation::early(job.base.clone(), own, Next::Wait);
+        }
         let current = remote.current(policy)?;
         ensure!(sha(&current), "invalid default branch head");
         if !matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_)) && current == job.base {
@@ -177,11 +188,6 @@ impl Repo {
         };
         let gate = match &job.phase {
             Phase::Checking(head) if current == job.base && branch.as_ref() == Some(head) => {
-                let own = if landing {
-                    Gate::Running
-                } else {
-                    remote.checks(policy, &job.branch, head)?
-                };
                 if own == Gate::Passed
                     && remote.checks(policy, &policy.branch, &job.base)? != Gate::Passed
                 {
@@ -193,8 +199,7 @@ impl Repo {
             Phase::Preparing | Phase::Checking(_) => {
                 remote.checks(policy, &policy.branch, &current)?
             }
-            Phase::Monitoring(head) => remote.checks(policy, &policy.branch, head)?,
-            _ => Gate::Missing,
+            _ => own,
         };
         let next = job
             .phase
@@ -293,11 +298,13 @@ impl Repo {
         remote: &mut impl Remote,
     ) -> Result<bool> {
         let merged = matches!(job.phase, Phase::Monitoring(_));
+        assert!(merged || matches!(job.phase, Phase::Checking(_)));
         let head = job
             .phase
             .sha()
             .context("missing checked revision")?
             .to_owned();
+        assert_ne!(head, job.base);
         let name = if merged {
             &job.policy.branch
         } else {
@@ -312,6 +319,8 @@ impl Repo {
             job.phase = Phase::Preparing;
         }
         self.save_job(state, job)?;
+        assert!(job.refused.is_some());
+        assert!(rerun == job.phase.sha().is_some());
         Ok(true)
     }
 
@@ -331,6 +340,8 @@ impl Repo {
             job.verified_tree = Some(job.tree.clone());
             self.save_job(state, job)?;
         }
+        assert!(refused.is_none() || job.verified_tree().is_none());
+        assert!(refused.is_some() || job.verified_tree() == Some(job.tree.as_str()));
         Ok(refused)
     }
 
@@ -354,6 +365,7 @@ impl Repo {
         );
         let head = remote.stage(&policy, &bundle)?;
         ensure!(sha(&head) && head != job.base, "invalid staged revision");
+        ensure!(job.refused.as_ref() != Some(&head), "same refused revision");
         job.phase = Phase::Publishing(head.clone());
         self.save_job(state, job)?;
         assert_eq!(state.delivery.as_ref().map(|j| &j.phase), Some(&job.phase));

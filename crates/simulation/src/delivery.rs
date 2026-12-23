@@ -71,6 +71,9 @@ impl Remote for &mut Host {
         if let Some(proposal) = &bundle.ticket.proposal {
             stage_head = proposal.commit.clone();
         }
+        if self.publishes > 0 {
+            stage_head = "f".repeat(40);
+        }
         self.candidate = stage_head.clone();
         Ok(stage_head)
     }

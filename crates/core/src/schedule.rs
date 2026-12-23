@@ -113,7 +113,7 @@ impl Backoff {
     }
 }
 
-pub const DELIVERY_WAIT_SECS: u64 = 15;
+pub const DELIVERY_WAIT_SECS: u64 = 5;
 pub const DELIVERY_STEPS_MAX: usize = 4;
 pub const REMOTE_WAKE_SECS: u64 = 300;
 

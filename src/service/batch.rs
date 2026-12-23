@@ -8,6 +8,7 @@ const STAGGER_MS: u64 = 500;
 const STAGGER_MS_MAX: u64 = 3_000;
 const STOP_POLL_MS: u64 = 250;
 const TICK_SECS: u64 = 1;
+const RAMP_SECS: u64 = 15;
 
 const _: () = {
     assert!(STOP_POLL_MS > 0);
@@ -17,6 +18,7 @@ const _: () = {
     assert!(STAGGER_MS_MAX < DELIVERY_WAIT_SECS * 1000);
     assert!(TICK_SECS > 0);
     assert!(TICK_SECS <= DELIVERY_WAIT_SECS);
+    assert!(DELIVERY_WAIT_SECS <= RAMP_SECS);
 };
 
 type Next = (&'static str, u64);
@@ -46,7 +48,7 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
         return Ok(("delivery_waiting", DELIVERY_WAIT_SECS));
     }
     if !active && watch.can_sync() {
-        sync_remote_head(repo, args, &mut watch.access, &mut watch.branch_etag)?;
+        sync_remote_head(repo, args, &mut watch.access)?;
     }
     let head = repo.base()?.head;
     if watch.failed_baseline_head.as_ref() == Some(&head) {
@@ -191,12 +193,7 @@ impl Flight {
             && watch.can_sync()
             && self.last_sync.elapsed() >= Duration::from_secs(REMOTE_WAKE_SECS)
         {
-            sync_remote_head(
-                pool.repo,
-                pool.args,
-                &mut watch.access,
-                &mut watch.branch_etag,
-            )?;
+            sync_remote_head(pool.repo, pool.args, &mut watch.access)?;
             self.last_sync = Instant::now();
         }
         if batch.draining() {
@@ -217,7 +214,7 @@ impl Flight {
         ) {
             return Ok(0);
         }
-        let ramp = self.last_ramp.elapsed() >= Duration::from_secs(DELIVERY_WAIT_SECS);
+        let ramp = self.last_ramp.elapsed() >= Duration::from_secs(RAMP_SECS);
         let width = pool.pace.live_width(&mut self.ramp_baseline, ramp)?;
         if ramp {
             self.last_ramp = Instant::now();

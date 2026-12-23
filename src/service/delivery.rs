@@ -1,6 +1,7 @@
 use super::*;
 use symbiote_core::accept::Phase;
 use symbiote_core::schedule::{DELIVERY_STEPS_MAX, advance_delivery};
+use symbiote_engine::acceptance::Remote;
 
 const LOGIN_POLLS_MAX: usize = 5;
 const LOGIN_POLL_MS: u64 = 50;
@@ -257,27 +258,19 @@ fn attempt(
     result
 }
 
-pub(super) fn sync_remote_head(
-    repo: &Repo,
-    args: &Attach,
-    access: &mut Login,
-    etag: &mut Option<String>,
-) -> Result<()> {
+pub(super) fn sync_remote_head(repo: &Repo, args: &Attach, access: &mut Login) -> Result<()> {
     let policy = repo.github_policy()?;
-    let Some(client) = access.open(repo, args.once)? else {
+    let Some(mut client) = access.open(repo, args.once)? else {
         return Ok(());
     };
     assert!(!access.paused);
     assert!(access.waiting.is_none());
-    let mut next = etag.clone();
-    match client.branch_changed(&policy, &mut next) {
-        Ok(Some(head)) if repo.base()?.head != head => repo.refresh()?,
-        Ok(_) => {}
-        Err(error) => {
-            access.invalidate();
-            return Err(error);
-        }
+    let head = client.current(&policy);
+    if head.is_err() {
+        access.invalidate();
     }
-    *etag = next;
+    if head? != repo.base()?.head {
+        repo.refresh()?;
+    }
     Ok(())
 }
