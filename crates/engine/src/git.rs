@@ -137,14 +137,14 @@ impl Repo {
         id: u64,
     ) -> Result<(String, String)> {
         let path = changes.first().context("missing edit")?.path.clone();
-        let tree = self.stage_tree(base, changes)?;
+        let tree = self.stage_tree(&base.head, &changes)?;
         self.publish_tree(base, &tree, &path, id)
     }
 
     pub(crate) fn stage_tree(
         &self,
-        base: &Base,
-        changes: Vec<crate::project::Patch>,
+        onto: &str,
+        changes: &[crate::project::Patch],
     ) -> Result<String> {
         assert!(!changes.is_empty());
         let dir = tempdir()?;
@@ -163,11 +163,11 @@ impl Repo {
             }));
             text(&mut cmd, vec![])
         };
-        stage(&["read-tree", &base.head])?;
+        stage(&["read-tree", onto])?;
         for change in changes {
             let blob = text(
                 command(&self.root).args(["hash-object", "-w", "--stdin"]),
-                change.contents.into_bytes(),
+                change.contents.clone().into_bytes(),
             )?;
             stage(&[
                 "update-index",
@@ -180,7 +180,7 @@ impl Repo {
         }
         let tree = stage(&["write-tree"])?;
         ensure!(
-            tree.len() == base.head.len() && tree.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            tree.len() == onto.len() && tree.bytes().all(|byte| byte.is_ascii_hexdigit()),
             "invalid write-tree response"
         );
         Ok(tree)

@@ -255,7 +255,7 @@ impl Repo {
             closed.push(id);
             assert_eq!(closed.len() + state.jobs.len(), outstanding);
         }
-        for job in state.deliveries() {
+        for job in state.open_fixes() {
             self.close_recheck(job.id)?;
         }
         assert_eq!(closed.len(), outstanding);
@@ -452,6 +452,8 @@ impl State {
         );
         for job in self.deliveries().chain(&self.queue) {
             job.validate()?;
+        }
+        for job in self.open_fixes() {
             ensure!(
                 job.id <= self.sequence && ids.insert(job.id),
                 "duplicate delivery"
@@ -719,6 +721,11 @@ impl State {
         );
         assert!(self.delivery.is_some() || self.queue.is_empty());
         self.landing.iter().chain(&self.delivery)
+    }
+
+    pub fn open_fixes(&self) -> impl Iterator<Item = &Delivery> {
+        let queued = self.queue.iter();
+        self.deliveries().chain(queued).flat_map(Delivery::members)
     }
 
     pub fn idle(&self) -> Result<()> {

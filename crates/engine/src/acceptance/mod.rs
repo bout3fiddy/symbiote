@@ -2,6 +2,7 @@ mod delivery;
 mod evidence;
 mod rebase;
 mod reopen;
+mod train;
 pub use evidence::Bundle;
 pub(crate) use evidence::{seal, validate};
 
@@ -14,7 +15,7 @@ use std::fs::File;
 use std::process::Command;
 use symbiote_core::{
     Outcome,
-    accept::{Gate, Merge, Next, Phase, TRIES_MAX, is_refused},
+    accept::{Gate, Merge, Next, Phase, TRAIN_MAX, TRIES_MAX, is_refused},
 };
 
 const POLICY_BYTES_MAX: usize = 16384;
@@ -110,6 +111,10 @@ pub struct Delivery {
     tries: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     failed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stacked: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    riders: Vec<Delivery>,
     pub phase: Phase,
 }
 
@@ -154,6 +159,32 @@ impl Delivery {
         self.verified_tree.as_deref()
     }
 
+    pub fn members(&self) -> impl Iterator<Item = &Delivery> {
+        assert!(self.riders.len() < TRAIN_MAX);
+        assert!(self.riders.iter().all(|rider| rider.riders.is_empty()));
+        self.riders.iter().chain([self])
+    }
+
+    fn tip_tree(&self) -> &str {
+        assert!(self.riders.is_empty() || self.stacked.is_some());
+        self.stacked.as_deref().unwrap_or(&self.tree)
+    }
+
+    fn tip_parent(&self) -> &str {
+        let below = self.riders.last().map(|rider| rider.phase.sha());
+        assert_ne!(below, Some(None), "a rider without its commit");
+        assert_ne!(below.flatten(), self.phase.sha());
+        below.flatten().unwrap_or(&self.base)
+    }
+
+    fn is_proven(&self) -> bool {
+        assert!(
+            self.members()
+                .all(|job| job.proven_on.as_ref() != Some(&job.base))
+        );
+        self.members().all(|job| job.proven_on.is_none())
+    }
+
     pub(crate) fn prepare(repo: &Repo, run: &Ticket, policy: Policy) -> Result<Self> {
         let p = run.proposal.as_ref().context("missing proposal")?;
         ensure!(
@@ -171,6 +202,8 @@ impl Delivery {
             refused: None,
             tries: 0,
             failed: vec![],
+            stacked: None,
+            riders: vec![],
             policy,
             phase: Phase::Preparing,
         };
@@ -182,6 +215,20 @@ impl Delivery {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(
+            self.riders.len() < TRAIN_MAX
+                && self.stacked.as_deref().is_none_or(sha)
+                && self
+                    .riders
+                    .iter()
+                    .all(|rider| rider.riders.is_empty() && rider.base == self.base)
+                && (self.riders.is_empty() || self.stacked.is_some()),
+            "invalid train"
+        );
+        self.members().try_for_each(Self::validate_member)
+    }
+
+    fn validate_member(&self) -> Result<()> {
         self.policy.validate()?;
         ensure!(
             self.id > 0
@@ -377,19 +424,13 @@ impl Repo {
             trace.delivery.is_none(),
             "delivery complete, resume with review --apply"
         );
-        self.end_job(
-            &mut state,
-            &job,
-            trace.run,
-            Outcome::Declined,
-            Gate::Missing,
-        )
+        self.end_job(&mut state, &job, Outcome::Declined, Gate::Missing)
     }
 
     pub fn review(&self, id: u64) -> Result<Value> {
         let _lock = self.lock()?;
         let state = self.state()?;
-        if let Some(job) = state.deliveries().find(|j| j.id == id) {
+        if let Some(job) = state.open_fixes().find(|j| j.id == id) {
             return Ok(json!({"pending":job}));
         }
         let trace = self.trace(id)?.context("unknown run")?;
@@ -436,7 +477,12 @@ impl Repo {
 
     fn save_job(&self, state: &mut State, job: &Delivery) -> Result<()> {
         assert!(state.delivery.as_ref().is_none_or(|old| old.id == job.id));
-        assert!(state.queue.iter().all(|queued| queued.id != job.id));
+        assert!(
+            state
+                .queue
+                .iter()
+                .all(|queued| job.members().all(|j| j.id != queued.id))
+        );
         assert!(state.active.is_none());
         state.delivery = Some(job.clone());
         if matches!(job.phase, Phase::Monitoring(_)) {
@@ -452,11 +498,9 @@ impl Repo {
         &self,
         state: &mut State,
         job: &Delivery,
-        run: Ticket,
         outcome: Outcome,
         gate: Gate,
     ) -> Result<Value> {
-        assert_eq!(run.id, job.id);
         assert!(state.deliveries().any(|open| open.id == job.id));
         assert!(matches!(
             outcome,
@@ -465,7 +509,26 @@ impl Repo {
         if outcome == Outcome::Landed {
             assert!(matches!(job.phase, Phase::Monitoring(_)));
             assert!(matches!(gate, Gate::Passed | Gate::Failed));
+            for rider in &job.riders {
+                assert_ne!(rider.phase.sha(), job.phase.sha());
+                state.alight(rider.id);
+                self.settle(state, rider, outcome, gate)?;
+            }
         }
+        state.receipt(job.id, outcome, gate);
+        let receipt = self.settle(state, job, outcome, gate)?;
+        Ok(json!({"id":job.id,"outcome":outcome,"delivery":receipt}))
+    }
+
+    fn settle(
+        &self,
+        state: &mut State,
+        job: &Delivery,
+        outcome: Outcome,
+        gate: Gate,
+    ) -> Result<Receipt> {
+        assert!(state.open_fixes().all(|open| open.id != job.id));
+        let run = self.trace(job.id)?.context("missing trace")?.run;
         let receipt = Receipt {
             repository: job.policy.repository.clone(),
             outcome,
@@ -481,7 +544,6 @@ impl Repo {
             t.delivery = Some(receipt.clone());
             Ok(())
         })?;
-        state.receipt(job.id, outcome, gate);
         self.reopen(state, &run, outcome)?;
         if outcome == Outcome::Landed
             && gate == Gate::Passed
@@ -490,9 +552,9 @@ impl Repo {
             let _ = self.record_simulation_mutant(merged);
         }
         state.finish(self, run, outcome)?;
-        assert!(state.deliveries().all(|open| open.id != job.id));
+        assert!(state.open_fixes().all(|open| open.id != job.id));
         assert!(state.recent.first().is_some_and(|r| r.ticket.id == job.id));
-        Ok(json!({"id":job.id,"outcome":outcome,"delivery":receipt}))
+        Ok(receipt)
     }
 }
 
@@ -509,9 +571,20 @@ impl State {
             self.suspended = Some(id);
         }
         if self.landing.take_if(|job| job.id == id).is_none() {
+            if let Some(mut lead) = self.delivery.clone() {
+                self.unload(&mut lead, 0);
+            }
             self.advance(id);
         }
         assert!(self.deliveries().all(|job| job.id != id));
+    }
+
+    fn alight(&mut self, id: u64) {
+        assert!(self.open_fixes().any(|job| job.id == id));
+        for lead in self.landing.iter_mut().chain(&mut self.delivery) {
+            lead.riders.retain(|rider| rider.id != id);
+        }
+        assert!(self.open_fixes().all(|job| job.id != id));
     }
 
     fn advance(&mut self, id: u64) {

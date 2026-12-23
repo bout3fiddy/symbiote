@@ -36,25 +36,37 @@ impl Repo {
         state: &mut State,
         job: &mut Delivery,
         workers: &mut dyn Workers,
-    ) -> Result<Option<Outcome>> {
+    ) -> Result<Option<(u64, Outcome)>> {
         assert!(matches!(job.phase, Phase::Checking(_)));
-        let Some(earlier) = job.proven_on.clone() else {
+        let index = job
+            .riders
+            .iter()
+            .position(|rider| rider.proven_on.is_some());
+        let member = index.map_or(&*job, |index| &job.riders[index]);
+        assert!(member.id == job.id || member.base == job.base);
+        assert_eq!(
+            index.is_none() && member.proven_on.is_none(),
+            job.is_proven()
+        );
+        let (id, tree) = (member.id, member.tree.clone());
+        let Some(earlier) = member.proven_on.clone() else {
             return Ok(None);
         };
         if self.base()?.head != job.base {
             return Ok(None);
         }
-        let trace = self.trace(job.id)?.context("missing trace")?;
+        let stale = Ok(Some((id, Outcome::Stale)));
+        let trace = self.trace(id)?.context("missing trace")?;
         trace.rebase_resolved()?;
         let Some(mut rebase) = self.prepare_rebase(&trace)? else {
-            return Ok(Some(Outcome::Stale));
+            return stale;
         };
         assert_ne!(earlier, job.base);
-        ensure!(rebase.tree == job.tree, "rebased tree changed");
+        ensure!(rebase.tree == tree, "rebased tree changed");
         let overlaps = rebase.overlaps(self, &trace, &earlier)?;
         let attempts = if overlaps { 3 } else { 2 };
         if trace.prior_attempts.len() + attempts > STAGES_MAX {
-            return Ok(Some(Outcome::Stale));
+            return stale;
         }
         let recheck = || match rebase.recheck(self, &trace, workers, overlaps) {
             Err(error) if BudgetStop::is_unknown(&error) => Ok(Some(Outcome::Stale)),
@@ -64,11 +76,15 @@ impl Repo {
         if held.is_none() {
             let start = trace.prior_attempts.len();
             rebase.record(self, &trace.run, |t| replace_evidence(t, start, overlaps))?;
-            job.proven_on = None;
+            let member = match index {
+                Some(index) => &mut job.riders[index],
+                None => &mut *job,
+            };
+            assert_eq!(member.id, id);
+            member.proven_on = None;
             self.save_job(state, job)?;
         }
-        assert!(held.is_some() || job.proven_on.is_none());
-        Ok(held)
+        Ok(held.map(|outcome| (id, outcome)))
     }
 
     fn prepare_rebase(&self, trace: &Trace) -> Result<Option<Rebase>> {
@@ -99,7 +115,7 @@ impl Repo {
         assert!(!changes.is_empty());
         assert!(changes.len() <= plan.max_files + usize::from(plan.retain_regression));
         let paths = changes.iter().map(|patch| patch.path.clone()).collect();
-        let tree = self.stage_tree(&plan.base, changes)?;
+        let tree = self.stage_tree(&plan.base.head, &changes)?;
         Ok(Some(Rebase {
             plan,
             snapshot,

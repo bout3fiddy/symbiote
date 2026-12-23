@@ -42,6 +42,7 @@ pub enum Merge {
 const BRANCH_ATTEMPTS_MAX: u64 = 2;
 const MAIN_ATTEMPTS_MAX: u64 = 4;
 pub const TRIES_MAX: u32 = 5;
+pub const TRAIN_MAX: usize = 4;
 
 pub fn may_rerun(attempts: u64, is_main: bool) -> bool {
     const { assert!(BRANCH_ATTEMPTS_MAX < MAIN_ATTEMPTS_MAX) };
@@ -71,6 +72,13 @@ pub fn is_refused(
     }
     let repeated = |test| earlier.contains(test) && !flaky.contains(test);
     !held && failed.iter().any(repeated)
+}
+
+pub fn may_ride(lead_tries: u32, tries: u32, aboard: usize) -> bool {
+    const { assert!(TRAIN_MAX > 1) };
+    assert!((1..=TRAIN_MAX).contains(&aboard));
+    assert!(lead_tries < TRIES_MAX && tries < TRIES_MAX);
+    lead_tries == 0 && tries == 0 && aboard < TRAIN_MAX
 }
 
 impl Phase {

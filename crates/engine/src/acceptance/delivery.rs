@@ -63,7 +63,7 @@ impl Repo {
         let mut job = self.delivery_job(&mut state, &run)?;
         let settled = matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_));
         if !clean_suite && !settled {
-            return self.end_job(&mut state, &job, run, Outcome::Stale, Gate::Missing);
+            return self.end_job(&mut state, &job, Outcome::Stale, Gate::Missing);
         }
         let mut remote = open()?;
         let observed = self.observe(&job, state.held(), &mut remote)?;
@@ -76,13 +76,17 @@ impl Repo {
                 if job.phase.sha().is_some() {
                     let _ = remote.delete_branch(&job.policy, &job.branch);
                 }
-                return self.advance_rebase(&mut state, run, job, observed);
+                return self.advance_rebase(&mut state, job, observed);
             }
             if observed.settling(&job)
-                && let Some(held) = self.recheck_delivery(&lock, &mut state, &mut job, workers)?
+                && let Some((id, held)) =
+                    self.recheck_delivery(&lock, &mut state, &mut job, workers)?
             {
                 let _ = remote.delete_branch(&job.policy, &job.branch);
-                return self.end_job(&mut state, &job, run, held, observed.gate);
+                return self.turn_away(&mut state, job, id, held, observed.gate);
+            }
+            if observed.next == Next::Merge && !job.is_proven() {
+                return Ok(json!({"pending":job,"gate":observed.gate}));
             }
         }
         self.advance_delivery(&lock, &mut state, run, job, &mut remote, observed)
@@ -91,20 +95,20 @@ impl Repo {
     fn advance_rebase(
         &self,
         state: &mut State,
-        run: Ticket,
         mut job: Delivery,
         observed: Observation,
     ) -> Result<Value> {
         let Observation { current, gate, .. } = observed;
         assert_eq!(state.delivery.as_ref(), Some(&job));
-        assert_eq!(job.id, run.id);
-        assert_eq!(job.base, run.base.head);
         ensure!(
             self.binding()? == job.policy && self.clean()?,
             "policy or checkout changed"
         );
+        state.unload(&mut job, 0);
+        assert!(job.riders.is_empty() && job.stacked.is_none());
+        assert_ne!(job.base, current);
         if !self.rebase_delivery(&mut job, &current)? {
-            return self.end_job(state, &job, run, Outcome::Stale, gate);
+            return self.end_job(state, &job, Outcome::Stale, gate);
         }
         assert_eq!(job.phase, Phase::Preparing);
         self.write_allowed(&job)?;
@@ -128,7 +132,7 @@ impl Repo {
         Ok(job)
     }
 
-    fn write_allowed(&self, job: &Delivery) -> Result<Bundle> {
+    pub(super) fn write_allowed(&self, job: &Delivery) -> Result<Bundle> {
         let id = job.id;
         let bundle = self.bundle(id)?;
         ensure!(
@@ -230,6 +234,9 @@ impl Repo {
         }
         if settling && let Some(reason) = self.refusal(lock, state, &mut job)? {
             let _ = remote.delete_branch(&policy, &job.branch);
+            if !job.riders.is_empty() {
+                return self.part(state, job);
+            }
             return self.refuse(state, &job, run, gate, &reason);
         }
         match next {
@@ -247,11 +254,11 @@ impl Repo {
                 assert!(matches!(job.phase, Phase::Monitoring(_)));
                 assert!(matches!(gate, Gate::Passed | Gate::Failed));
                 let _ = remote.delete_branch(&policy, &job.branch);
-                return self.end_job(state, &job, run, Outcome::Landed, gate);
+                return self.end_job(state, &job, Outcome::Landed, gate);
             }
             Next::Reject => return self.settle_failure(lock, state, run, job, remote),
             Next::Rebase | Next::Stale => {
-                return self.end_job(state, &job, run, Outcome::Stale, gate);
+                return self.end_job(state, &job, Outcome::Stale, gate);
             }
             Next::Uncertain => bail!("uncertain GitHub write, inspect the remote before resuming"),
             Next::Wait => return Ok(pending(&job)),
@@ -285,7 +292,10 @@ impl Repo {
         }
         if is_final {
             let _ = remote.delete_branch(&job.policy, &job.branch);
-            let closed = self.end_job(state, &job, run.clone(), Outcome::Rejected, Gate::Failed)?;
+            if !job.riders.is_empty() {
+                return self.part(state, job);
+            }
+            let closed = self.end_job(state, &job, Outcome::Rejected, Gate::Failed)?;
             if !told.text.is_empty() {
                 self.explain(state, &run, &told.text)?;
             }
@@ -309,17 +319,17 @@ impl Repo {
         job: &mut Delivery,
     ) -> Result<Option<String>> {
         assert!(matches!(job.phase, Phase::Checking(_)));
-        if job.verified_tree() == Some(job.tree.as_str()) {
+        if job.verified_tree() == Some(job.tip_tree()) {
             return Ok(None);
         }
-        let verify = || self.verify_project(&job.policy, &job.tree);
+        let verify = || self.verify_project(&job.policy, job.tip_tree());
         let refused = self.unlocked(lock, state, job, verify)?;
         if refused.is_none() {
-            job.verified_tree = Some(job.tree.clone());
+            job.verified_tree = Some(job.tip_tree().to_owned());
             self.save_job(state, job)?;
         }
         assert!(refused.is_none() || job.verified_tree().is_none());
-        assert!(refused.is_some() || job.verified_tree() == Some(job.tree.as_str()));
+        assert!(refused.is_some() || job.verified_tree() == Some(job.tip_tree()));
         Ok(refused)
     }
 
@@ -331,7 +341,6 @@ impl Repo {
     ) -> Result<()> {
         assert!(matches!(job.phase, Phase::Preparing));
         let policy = job.policy.clone();
-        let bundle = self.write_allowed(job)?;
         let mut open = remote.branch(&policy, &job.branch)?;
         if open.is_some() && open == job.refused {
             remote.delete_branch(&policy, &job.branch)?;
@@ -341,9 +350,8 @@ impl Repo {
             remote.current(&policy)? == job.base && open.is_none(),
             "base moved or remote branch already exists"
         );
-        let head = remote.stage(&policy, &bundle)?;
-        ensure!(sha(&head) && head != job.base, "invalid staged revision");
-        ensure!(job.refused.as_ref() != Some(&head), "same refused revision");
+        self.board(state, job)?;
+        let head = self.couple(job, remote)?;
         job.phase = Phase::Publishing(head.clone());
         self.save_job(state, job)?;
         assert_eq!(state.delivery.as_ref().map(|j| &j.phase), Some(&job.phase));
@@ -363,15 +371,17 @@ impl Repo {
         assert!(!state.held());
         assert!(matches!(job.phase, Phase::Checking(_)));
         assert_eq!(job.phase.sha(), Some(head.as_str()));
-        assert_eq!(job.verified_tree(), Some(job.tree.as_str()));
-        ensure!(job.proven_on.is_none(), "the moved fix is not proven yet");
+        assert_eq!(job.verified_tree(), Some(job.tip_tree()));
+        ensure!(job.is_proven(), "a moved fix is not proven yet");
         let policy = job.policy.clone();
-        remote.verify(&policy, &head, &job.tree, &job.base)?;
+        remote.verify(&policy, &head, job.tip_tree(), job.tip_parent())?;
         ensure!(
             remote.checks(&policy, &policy.branch, &job.base)? == Gate::Passed,
             "default branch checks changed"
         );
-        self.write_allowed(job)?;
+        for member in job.members() {
+            self.write_allowed(member)?;
+        }
         ensure!(
             remote.current(&policy)? == job.base
                 && remote.branch(&policy, &job.branch)?.as_ref() == Some(&head),

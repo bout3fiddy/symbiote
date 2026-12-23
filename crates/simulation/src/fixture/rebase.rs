@@ -4,6 +4,7 @@ mod gates;
 mod interrupted;
 mod queued;
 mod reopened;
+mod shared;
 mod unlocked;
 
 const SETTLE_STEPS_MAX: usize = 16;
@@ -29,6 +30,7 @@ pub(super) fn replay() -> Result<()> {
     refused(case, false)?;
     refused(case, true)?;
     queued::replay(case)?;
+    shared::replay(case)?;
     unlocked::replay(case)
 }
 
@@ -416,8 +418,12 @@ enum Naming {
 #[derive(Default)]
 struct MemHost {
     main: String,
+    real: Option<Repo>,
     branch: Option<(String, String)>,
+    published: Vec<String>,
     candidate: String,
+    parent: String,
+    tree: String,
     red: bool,
     main_running: bool,
     failures: u32,
@@ -439,21 +445,22 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         _: &symbiote_engine::acceptance::Policy,
         bundle: &symbiote_engine::acceptance::Bundle,
     ) -> Result<String> {
-        ensure!(bundle.ticket.base.head == self.main);
-        let sha = bundle
-            .ticket
-            .proposal
-            .as_ref()
-            .context("missing proposal")?
-            .commit
-            .clone();
-        let earlier = self.staged.iter().filter(|old| **old == sha).count();
+        let parent = &bundle.ticket.base.head;
+        ensure!(*parent == self.main || *parent == self.candidate);
+        let proposal = bundle.ticket.proposal.as_ref();
+        let sha = &proposal.context("missing proposal")?.commit;
+        let count = self.staged.len();
+        self.candidate = if let Some(repo) = &self.real {
+            let message = format!("commit {count}");
+            repo.git(&["commit-tree", &bundle.tree, "-p", parent, "-m", &message])?
+        } else if self.staged.contains(sha) {
+            format!("{count:040x}")
+        } else {
+            sha.clone()
+        };
         self.staged.push(sha.clone());
-        self.candidate = sha;
-        if earlier > 0 {
-            self.failures = self.failures.saturating_sub(1);
-            self.candidate = format!("{earlier:040x}");
-        }
+        self.parent.clone_from(parent);
+        self.tree.clone_from(&bundle.tree);
         Ok(self.candidate.clone())
     }
     fn publish(
@@ -463,7 +470,12 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         head: &str,
     ) -> Result<()> {
         assert!(self.branch.is_none());
+        assert_eq!(self.candidate, head, "published below the tip");
         self.branch = Some((name.to_owned(), head.to_owned()));
+        if self.published.iter().any(|old| old == name) {
+            self.failures = self.failures.saturating_sub(1);
+        }
+        self.published.push(name.to_owned());
         Ok(())
     }
     fn branch(
@@ -494,10 +506,10 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         &mut self,
         _: &symbiote_engine::acceptance::Policy,
         head: &str,
-        _: &str,
+        tree: &str,
         base: &str,
     ) -> Result<()> {
-        ensure!(self.candidate == head && self.main == base);
+        ensure!(self.candidate == head && self.tree == tree && self.parent == base);
         Ok(())
     }
     fn contains(

@@ -1,5 +1,6 @@
 use super::*;
 use symbiote_core::accept::Phase;
+use symbiote_engine::acceptance::Preflight;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Main {
@@ -8,14 +9,14 @@ enum Main {
     OldState,
 }
 
-struct Burst {
-    repo: Repo,
-    host: MemHost,
-    probe: RebaseProbe,
+pub(super) struct Burst {
+    pub(super) repo: Repo,
+    pub(super) host: MemHost,
+    pub(super) probe: RebaseProbe,
 }
 
 impl Burst {
-    fn step(&mut self, id: u64) -> Result<Value> {
+    pub(super) fn step(&mut self, id: u64) -> Result<Value> {
         self.repo
             .accept_with(id, || Ok(&mut self.host), Some(&mut self.probe))
     }
@@ -31,7 +32,8 @@ pub(super) fn replay(case: Sample) -> Result<()> {
 fn burst(case: Sample, main: Main) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    let (first, second) = proposals(&repo, case)?;
+    let ready = fill(&repo, &[another(case, "other")])?;
+    let first = propose(&repo, another(case, "other"), &ready)?;
     let mut run = Burst {
         host: MemHost {
             main: repo.base()?.head,
@@ -41,6 +43,7 @@ fn burst(case: Sample, main: Main) -> Result<()> {
         repo,
     };
     run.step(first)?;
+    let second = propose(&run.repo, case, &ready)?;
     run.step(first)?;
     assert_eq!(run.host.merges, 1);
     run.host.main_running = true;
@@ -146,42 +149,61 @@ fn old_state(mut run: Burst, first: u64, second: u64) -> Result<()> {
     Ok(())
 }
 
-fn proposals(repo: &Repo, case: Sample) -> Result<(u64, u64)> {
-    let other = Sample {
-        path: "other.ts",
-        source: "export const otherClamp = (n: number, limit: number) => (n > limit ? n : limit)\n",
-        before: "n > limit ? n : limit",
-        after: "n > limit ? limit : n",
-        probe: "import { expect, test } from \"bun:test\"\n\
+pub(super) fn another(case: Sample, name: &str) -> Sample {
+    let (path, source, probe) = match name {
+        "other" => (
+            "other.ts",
+            "export const otherClamp = (n: number, limit: number) => (n > limit ? n : limit)\n",
+            "import { expect, test } from \"bun:test\"\n\
             import { otherClamp } from \"./other.ts\"\n\
             test(\"other clamp\", () => { expect(otherClamp(9, 4)).toBe(4) })\n",
-        ..case
+        ),
+        _ => (
+            "third.ts",
+            "import { otherClamp } from './other.ts'\n\
+            export const thirdClamp = (n: number, limit: number) =>\n    \
+            otherClamp(0, 0) + (n > limit ? n : limit)\n",
+            "import { expect, test } from \"bun:test\"\n\
+            import { thirdClamp } from \"./third.ts\"\n\
+            test(\"third clamp\", () => { expect(thirdClamp(9, 4)).toBe(4) })\n",
+        ),
     };
-    fs::write(repo.root.join(other.path), other.source)?;
-    repo.git(&["add", other.path])?;
-    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "add other"])?;
+    let (before, after) = ("n > limit ? n : limit", "n > limit ? limit : n");
+    assert!(source.contains(before));
+    Sample {
+        path,
+        source,
+        probe,
+        before,
+        after,
+        ..case
+    }
+}
+
+pub(super) fn fill(repo: &Repo, more: &[Sample]) -> Result<Preflight> {
+    for case in more {
+        fs::write(repo.root.join(case.path), case.source)?;
+        repo.git(&["add", case.path])?;
+    }
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "add more"])?;
+    counted_preflight(repo)
+}
+
+pub(super) fn propose(repo: &Repo, case: Sample, ready: &Preflight) -> Result<u64> {
     let mut ctl = Controller {
         repo,
         options: Options {
-            github: Some(counted_preflight(repo)?),
+            github: Some(ready.clone()),
             ..options()
         },
         emit: &mut |_| {},
     };
-    let first = ctl
-        .round(&mut script(other)?)?
-        .context("missing first candidate")?;
-    let second = ctl
+    let run = ctl
         .round(&mut script(case)?)?
-        .context("missing second candidate")?;
-    assert_eq!(first.outcome, Outcome::Ready);
-    assert_eq!(second.outcome, Outcome::Ready);
+        .context("missing candidate")?;
+    assert_eq!(run.outcome, Outcome::Ready);
     let state = repo.state()?;
-    assert_eq!(
-        state.delivery.context("missing active delivery")?.id,
-        first.ticket.id
-    );
-    assert_eq!(state.queue.len(), 1);
-    assert_eq!(state.queue[0].id, second.ticket.id);
-    Ok((first.ticket.id, second.ticket.id))
+    let last = state.queue.last().or(state.delivery.as_ref());
+    assert_eq!(last.map(|job| job.id), Some(run.ticket.id));
+    Ok(run.ticket.id)
 }

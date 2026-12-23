@@ -37,7 +37,7 @@ impl Repo {
         reason: &str,
     ) -> Result<Value> {
         assert!(matches!(job.phase, Phase::Preparing | Phase::Checking(_)));
-        let closed = self.end_job(state, job, run.clone(), Outcome::Stale, gate)?;
+        let closed = self.end_job(state, job, Outcome::Stale, gate)?;
         self.explain(state, &run, reason)?;
         Ok(closed)
     }
