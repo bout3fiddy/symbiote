@@ -433,8 +433,8 @@ impl State {
             let next = self.delivery.as_ref().map(|next| &next.phase);
             ensure!(
                 matches!(job.phase, Phase::Monitoring(_))
-                    && !matches!(next, Some(Phase::Merging(_) | Phase::Monitoring(_))),
-                "two unsettled merges"
+                    && !matches!(next, Some(Phase::Monitoring(_))),
+                "two landings"
             );
         }
         let mut ids = std::collections::BTreeSet::new();

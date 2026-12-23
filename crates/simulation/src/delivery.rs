@@ -91,7 +91,8 @@ impl Remote for &mut Host {
     }
     fn checks(&mut self, _: &Policy, _: &str, head: &str) -> Result<Gate> {
         ensure!(head == self.main || head == self.candidate);
-        Ok(self.gate)
+        let is_base = head != self.candidate && self.branch.is_some();
+        Ok(if is_base { Gate::Passed } else { self.gate })
     }
     fn verify(&mut self, _: &Policy, head: &str, _: &str, base: &str) -> Result<()> {
         ensure!(!self.changed && self.candidate == head && base == self.main);

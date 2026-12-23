@@ -5,7 +5,11 @@ use symbiote_engine::acceptance::Preflight;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Main {
     Passes,
+    PassesLate,
     Fails,
+    FailsLate,
+    Cancelled,
+    Blames,
     OldState,
 }
 
@@ -23,7 +27,15 @@ impl Burst {
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for main in [Main::Passes, Main::Fails, Main::OldState] {
+    for main in [
+        Main::Passes,
+        Main::PassesLate,
+        Main::Fails,
+        Main::FailsLate,
+        Main::Cancelled,
+        Main::Blames,
+        Main::OldState,
+    ] {
         burst(case, main).with_context(|| format!("second fix while main {main:?}"))?;
     }
     Ok(())
@@ -46,7 +58,7 @@ fn burst(case: Sample, main: Main) -> Result<()> {
     let second = propose(&run.repo, case, &ready)?;
     run.step(first)?;
     assert_eq!(run.host.merges, 1);
-    run.host.main_running = true;
+    (run.host.main_running, run.host.branch_running) = (true, true);
     run.repo.git(&["reset", "--hard", &run.host.main])?;
     if main == Main::OldState {
         return old_state(run, first, second);
@@ -70,19 +82,106 @@ fn burst(case: Sample, main: Main) -> Result<()> {
     assert_eq!(run.probe.verify_calls, 1, "left the re-check for later");
     let mut state = run.repo.state()?;
     if let Some(job) = &mut state.delivery {
-        job.phase = Phase::Merging(run.host.candidate.clone());
+        job.phase = Phase::Monitoring(run.host.candidate.clone());
     }
-    assert!(run.repo.save(&state).is_err(), "saved two unsettled merges");
-    run.host.main_running = false;
+    assert!(run.repo.save(&state).is_err(), "saved two landings");
+    match main {
+        Main::Passes => passes(run, first, second),
+        Main::Fails => fails(run, first, second),
+        Main::Cancelled => cancelled(run, first),
+        Main::Blames => blames(run, second),
+        _ => overtakes(run, (first, second), main == Main::FailsLate),
+    }
+}
+
+fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result<()> {
+    run.host.branch_running = false;
+    let state = run.repo.state()?;
+    let mut full: Value = serde_json::to_value(&state)?;
+    let merged = full["landing"].clone();
+    let extra = (100..107).map(|id| {
+        let mut rider = merged.clone();
+        let commit = rider["commit"].as_str().unwrap_or_default();
+        rider["branch"] = json!(format!("symbiote/{id}-{}", &commit[..12]));
+        rider["id"] = json!(id);
+        rider
+    });
+    full["landing"]["riders"] = extra.collect();
+    full["sequence"] = json!(200);
+    run.repo.save(&serde_json::from_value(full.clone())?)?;
     run.step(second)?;
-    assert_eq!(run.host.merges, 1, "merged before the last one settled");
-    if main == Main::Fails {
-        return fails(run, first, second);
+    assert_eq!(run.host.merges, 1, "too many fixes left unchecked");
+    let riders = full["landing"]["riders"].as_array_mut();
+    riders.context("no riders")?.truncate(1);
+    run.repo.save(&serde_json::from_value(full)?)?;
+    (run.host.main_running, run.host.failures) = (false, 1);
+    run.step(second)?;
+    assert_eq!(run.host.merges, 1, "merged on a main that failed");
+    (run.host.main_running, run.host.failures) = (true, 0);
+    let earlier = run.host.main.clone();
+    run.step(second)?;
+    assert_eq!(run.host.merges, 2, "waited for main to finish");
+    let state = run.repo.state()?;
+    let landing = state.landing.as_ref().context("nothing landing")?;
+    let members: Vec<u64> = landing.members().map(|job| job.id).collect();
+    assert_eq!(members, [100, first, second]);
+    let mut known: Value = serde_json::to_value(&state)?;
+    let riders = known["landing"]["riders"].as_array_mut();
+    riders.context("no riders")?.remove(0);
+    run.repo.save(&serde_json::from_value(known)?)?;
+    assert!(run.step(first).is_err(), "started a merged fix again");
+    let waiting = run.step(second)?;
+    assert_eq!(waiting["pending"]["phase"]["monitoring"], run.host.main);
+    (run.host.main_running, run.host.red) = (false, fails);
+    for _ in 0..=u32::from(fails) {
+        run.step(second)?;
     }
-    passes(run, first, second)
+    let state = run.repo.state()?;
+    assert_eq!(state.suspended, fails.then_some(second));
+    assert!(state.deliveries().next().is_none());
+    for (id, merged) in [(first, earlier), (second, run.host.main)] {
+        let receipt = run.repo.inspect(id, false)?["delivery"].clone();
+        assert_eq!(receipt["outcome"], "landed");
+        assert_eq!(receipt["merged"], merged);
+        assert_eq!(receipt["gate"], if fails { "failed" } else { "passed" });
+    }
+    Ok(())
+}
+
+fn cancelled(mut run: Burst, first: u64) -> Result<()> {
+    let ours = run.host.main.clone();
+    let newer = "c".repeat(40);
+    (run.host.cancelled, run.host.main) = (Some(ours.clone()), newer.clone());
+    let waiting = run.step(first)?;
+    assert_eq!(waiting["pending"]["phase"]["monitoring"], ours);
+    assert_eq!(
+        run.host.reruns, 0,
+        "pushed the newer commit out of the queue"
+    );
+    (run.host.main_running, run.host.failures) = (false, 1);
+    assert_eq!(run.step(first)?["rerun"], true);
+    assert_eq!(run.host.rerun, Some(newer));
+    let landed = run.step(first)?;
+    assert_eq!(landed["delivery"]["gate"], "passed");
+    assert_eq!(landed["delivery"]["merged"], ours);
+    assert!(run.repo.state()?.suspended.is_none());
+    Ok(())
+}
+
+fn blames(mut run: Burst, second: u64) -> Result<()> {
+    (run.host.branch_running, run.host.red) = (false, true);
+    assert_eq!(run.step(second)?["rerun"], true);
+    let closed = run.step(second)?;
+    assert_eq!(
+        closed["outcome"], "rejected",
+        "a bad fix holds the others up"
+    );
+    assert!(run.repo.state()?.landing.is_some());
+    Ok(())
 }
 
 fn passes(mut run: Burst, first: u64, second: u64) -> Result<()> {
+    run.host.main_running = false;
     let before = run.repo.state()?;
     let landed = run.step(first)?;
     assert_eq!(landed["outcome"], "landed");
@@ -94,6 +193,7 @@ fn passes(mut run: Burst, first: u64, second: u64) -> Result<()> {
     })?;
     assert_eq!(again, landed);
 
+    run.host.branch_running = false;
     run.step(second)?;
     assert_eq!(run.host.merges, 2);
     assert!(run.repo.state()?.idle().is_err());
@@ -106,6 +206,7 @@ fn passes(mut run: Burst, first: u64, second: u64) -> Result<()> {
 }
 
 fn fails(mut run: Burst, first: u64, second: u64) -> Result<()> {
+    (run.host.main_running, run.host.branch_running) = (false, false);
     run.host.red = true;
     for _ in 0..3 {
         let tried = run.step(second)?;

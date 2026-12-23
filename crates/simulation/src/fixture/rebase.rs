@@ -425,7 +425,9 @@ struct MemHost {
     parent: String,
     tree: String,
     red: bool,
+    cancelled: Option<String>,
     main_running: bool,
+    branch_running: bool,
     failures: u32,
     naming: Naming,
     staged: Vec<String>,
@@ -490,13 +492,14 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         &mut self,
         policy: &symbiote_engine::acceptance::Policy,
         branch: &str,
-        _: &str,
+        head: &str,
     ) -> Result<symbiote_core::accept::Gate> {
-        Ok(if self.red {
+        let is_main = branch == policy.branch;
+        Ok(if self.cancelled.as_deref() == Some(head) {
             symbiote_core::accept::Gate::Failed
-        } else if self.main_running && branch == policy.branch {
+        } else if is_main && self.main_running || !is_main && self.branch_running {
             symbiote_core::accept::Gate::Running
-        } else if self.failures > 0 && (branch == policy.branch) == (self.merges > 0) {
+        } else if self.red || self.failures > 0 && is_main == (self.merges > 0) {
             symbiote_core::accept::Gate::Failed
         } else {
             symbiote_core::accept::Gate::Passed

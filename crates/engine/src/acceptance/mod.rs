@@ -15,7 +15,9 @@ use std::fs::File;
 use std::process::Command;
 use symbiote_core::{
     Outcome,
-    accept::{Gate, Merge, Next, Phase, TRAIN_MAX, TRIES_MAX, is_refused},
+    accept::{
+        Gate, Merge, Next, Phase, TRAIN_MAX, TRIES_MAX, UNSETTLED_MAX, is_refused, may_merge,
+    },
 };
 
 const POLICY_BYTES_MAX: usize = 16384;
@@ -160,7 +162,7 @@ impl Delivery {
     }
 
     pub fn members(&self) -> impl Iterator<Item = &Delivery> {
-        assert!(self.riders.len() < TRAIN_MAX);
+        assert!(self.riders.len() < UNSETTLED_MAX);
         assert!(self.riders.iter().all(|rider| rider.riders.is_empty()));
         self.riders.iter().chain([self])
     }
@@ -175,6 +177,16 @@ impl Delivery {
         assert_ne!(below, Some(None), "a rider without its commit");
         assert_ne!(below.flatten(), self.phase.sha());
         below.flatten().unwrap_or(&self.base)
+    }
+
+    fn absorb(&mut self, mut earlier: Delivery) {
+        assert!(matches!(self.phase, Phase::Monitoring(_)));
+        assert!(matches!(earlier.phase, Phase::Monitoring(_)));
+        let mut riders = std::mem::take(&mut earlier.riders);
+        riders.push(earlier);
+        riders.append(&mut self.riders);
+        self.riders = riders;
+        assert!(self.members().count() <= UNSETTLED_MAX);
     }
 
     fn is_proven(&self) -> bool {
@@ -215,14 +227,14 @@ impl Delivery {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
+        let merged = matches!(self.phase, Phase::Monitoring(_));
+        let limit = if merged { UNSETTLED_MAX } else { TRAIN_MAX };
+        let fits = |rider: &Self| rider.riders.is_empty() && (merged || rider.base == self.base);
         ensure!(
-            self.riders.len() < TRAIN_MAX
+            self.riders.len() < limit
+                && self.riders.iter().all(fits)
                 && self.stacked.as_deref().is_none_or(sha)
-                && self
-                    .riders
-                    .iter()
-                    .all(|rider| rider.riders.is_empty() && rider.base == self.base)
-                && (self.riders.is_empty() || self.stacked.is_some()),
+                && (merged || self.riders.is_empty() || self.stacked.is_some()),
             "invalid train"
         );
         self.members().try_for_each(Self::validate_member)
@@ -486,8 +498,11 @@ impl Repo {
         assert!(state.active.is_none());
         state.delivery = Some(job.clone());
         if matches!(job.phase, Phase::Monitoring(_)) {
-            assert!(state.landing.is_none());
-            state.landing = state.delivery.clone();
+            let mut landing = job.clone();
+            if let Some(earlier) = state.landing.take() {
+                landing.absorb(earlier);
+            }
+            state.landing = Some(landing);
             state.advance(job.id);
         }
         assert!(state.deliveries().any(|open| open.id == job.id));
@@ -559,11 +574,20 @@ impl Repo {
 }
 
 impl State {
-    fn held(&self) -> bool {
-        let merged = |job: &Delivery| matches!(job.phase, Phase::Monitoring(_));
-        assert!(self.landing.as_ref().is_none_or(merged));
+    fn is_held(&self) -> bool {
+        let count = |job: &Option<Delivery>| job.as_ref().map_or(0, |job| job.members().count());
+        let (unsettled, aboard) = (count(&self.landing), count(&self.delivery));
+        assert!(self.delivery.is_some() || self.queue.is_empty());
         assert!(self.suspended.is_none_or(|id| id <= self.sequence));
-        self.landing.is_some() || self.suspended.is_some()
+        self.suspended.is_some() || aboard > 0 && !may_merge(unsettled, aboard)
+    }
+
+    fn trusts(&self, base: &str, gate: Gate) -> bool {
+        assert!(sha(base));
+        let landing = self.landing.as_ref().map(|last| &last.phase);
+        assert!(landing.is_none_or(|phase| matches!(phase, Phase::Monitoring(_))));
+        let merged = landing.and_then(Phase::sha);
+        gate == Gate::Passed || gate != Gate::Failed && merged == Some(base)
     }
 
     fn receipt(&mut self, id: u64, outcome: Outcome, gate: Gate) {
