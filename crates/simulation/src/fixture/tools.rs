@@ -205,7 +205,7 @@ fn check_pages(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let kept = fixture_text(&file)?;
     fs::write(&file, "x".repeat(40 * 1024))?;
     let mut team = Team {
-        model: PagesModel(vec![]),
+        model: PagesModel(vec![], plan.context[0].clone()),
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
     let mut meter = symbiote_engine::Meter::default();
@@ -217,7 +217,7 @@ fn check_pages(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     Ok(())
 }
 
-struct PagesModel(Vec<u64>);
+struct PagesModel(Vec<u64>, String);
 
 impl Model for PagesModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
@@ -230,8 +230,8 @@ impl Model for PagesModel {
             if !self.0.is_empty() {
                 return Ok(response(json!({"finding":null,"covered":"ok"})));
             }
-            let calls = [0, 100].map(|offset| {
-                let arguments = json!({"read":0,"offset":offset}).to_string();
+            let calls = [(0, "0"), (100, &self.1)].map(|(offset, file)| {
+                let arguments = json!({"read":file,"offset":offset}).to_string();
                 json!({"id":format!("at_{offset}"),"type":"function",
                     "function":{"name":"read_page","arguments":arguments}})
             });

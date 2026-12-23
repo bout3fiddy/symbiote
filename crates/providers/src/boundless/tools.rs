@@ -7,16 +7,15 @@ pub(super) fn tools_schema() -> Value {
             "function": {
                 "name": "read_page",
                 "description": concat!(
-                    "Read a catalog file by slot index: 32 KiB from its start, ",
+                    "Read a file by its path or catalog slot index: 32 KiB from its start, ",
                     "or 8 KiB from a byte offset, such as one found by search_code."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "read": {
-                            "type": "integer",
-                            "minimum": 0,
-                            "description": "Catalog slot index from catalog."
+                            "type": "string",
+                            "description": "Path of the file, or its catalog slot index."
                         },
                         "offset": {
                             "type": "integer",

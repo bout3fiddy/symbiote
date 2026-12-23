@@ -13,7 +13,7 @@ pub(super) struct Script {
     hunted: bool,
     pub(super) first: String,
     prefix_system: String,
-    prefix_user: String,
+    prefix_user: [String; 2],
 }
 
 impl Model for Script {
@@ -96,7 +96,7 @@ impl Script {
             hunted: false,
             first: String::new(),
             prefix_system: String::new(),
-            prefix_user: String::new(),
+            prefix_user: Default::default(),
         }
     }
 
@@ -109,16 +109,23 @@ impl Script {
         let usr = request["messages"][1]["content"]
             .as_str()
             .context("missing prefix")?;
-        if self.prefix_system.is_empty() {
-            self.prefix_system = sys.to_owned();
-            self.prefix_user = usr.to_owned();
-        } else {
-            assert!(self.prefix_system == sys);
-            assert!(
-                self.prefix_user == usr,
-                "prefix cache invalidated across stages"
+        let is_judge = self.calls == 1;
+        for part in ["catalog", "companions"] {
+            assert_eq!(
+                payload[part].is_null(),
+                is_judge,
+                "{part} in the wrong place"
             );
         }
+        let kept = &mut self.prefix_user[usize::from(is_judge)];
+        if self.prefix_system.is_empty() {
+            self.prefix_system = sys.to_owned();
+        }
+        if kept.is_empty() {
+            usr.clone_into(kept);
+        }
+        assert!(self.prefix_system == sys);
+        assert!(kept == usr, "prefix cache invalidated across stages");
         assert!(payload["runtime"] == json!(self.case.runtime));
         assert!(payload["path"] == self.case.path, "wrong discovery");
 

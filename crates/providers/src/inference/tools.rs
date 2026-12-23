@@ -58,9 +58,9 @@ pub(super) fn read_page(
         s
     } else if let Some(p) = request["read"].as_str() {
         let clean = p.trim().trim_start_matches("./");
-        plan.context
-            .iter()
-            .position(|entry| entry == clean)
+        let named = plan.context.iter().position(|entry| entry == clean);
+        named
+            .or_else(|| clean.parse().ok())
             .ok_or("invalid context slot")?
     } else {
         return Err("invalid context slot");

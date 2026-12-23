@@ -52,7 +52,8 @@ pub fn ask<M: ModelProvider>(
             .is_some_and(|c| c.get("prior").and_then(|p| p.get("repair_probe")).is_some());
 
     let (id, mut message) = context::prepare(step, plan, meter, is_mend)?;
-    let prefix = context::prefix(plan, snapshot)?;
+    let is_judge = matches!(step, Step::Judge(_));
+    let prefix = context::prefix(plan, snapshot, is_judge)?;
     let knobs = plan.knobs;
     let task = Exchange {
         id,
@@ -69,7 +70,7 @@ pub fn ask<M: ModelProvider>(
         plan,
         snapshot,
     };
-    if matches!(step, Step::Judge(_) | Step::Review(_)) {
+    if is_judge || matches!(step, Step::Review(_)) {
         assert!(!is_mend);
         return panel::evaluate(model, step, task, &message, meter);
     }
