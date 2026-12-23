@@ -29,13 +29,14 @@ struct Response {
     usage_val: Value,
 }
 
-pub fn parse_sse(mut reader: impl BufRead, stop: fn() -> bool) -> Result<Value> {
+pub fn parse_sse(mut reader: impl BufRead, mut stop: impl FnMut(u32) -> bool) -> Result<Value> {
     let mut response = Response::default();
     let mut saw_done = false;
     let mut total_bytes = 0usize;
+    let mut chunks = 0u32;
     let mut line = String::new();
     loop {
-        if stop() {
+        if stop(chunks) {
             return Err(BudgetStop("cancelled").into());
         }
         line.clear();
@@ -66,6 +67,7 @@ pub fn parse_sse(mut reader: impl BufRead, stop: fn() -> bool) -> Result<Value> 
             saw_done = true;
             break;
         }
+        chunks += 1;
         let chunk: Value =
             serde_json::from_str(data).map_err(|_| anyhow::anyhow!("malformed SSE chunk"))?;
         if chunk.get("error").is_some_and(|e| !e.is_null()) {

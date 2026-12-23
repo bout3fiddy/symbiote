@@ -53,6 +53,27 @@ impl Snapshot {
         self.dir.path()
     }
 
+    pub fn twin(&self, plan: &Plan) -> Result<Self> {
+        let dir = tempdir()?;
+        for file in &plan.files {
+            let path = dir.path().join(&file.path);
+            assert!(path.starts_with(dir.path()));
+            fs::create_dir_all(path.parent().context("missing parent")?)?;
+            fs::copy(self.path().join(&file.path), path)?;
+        }
+        assert_ne!(dir.path(), self.path());
+        Ok(Self {
+            companions: self.companions.clone(),
+            dir,
+            source: self.source.clone(),
+            neighbor: self.neighbor.clone(),
+            neighbor_path: self.neighbor_path.clone(),
+            repo_docs: self.repo_docs.clone(),
+            package: self.package.clone(),
+            probe_path: self.probe_path.clone(),
+        })
+    }
+
     pub fn patched(&self, plan: &Plan, edit: &Edit) -> Option<Vec<Patch>> {
         self.try_patched(plan, edit).ok()
     }

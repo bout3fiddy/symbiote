@@ -88,7 +88,7 @@ pub struct Plan {
     files: Vec<File>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Companion {
     pub slot: usize,
     pub path: String,

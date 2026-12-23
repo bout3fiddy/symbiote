@@ -93,16 +93,16 @@ impl Exchange<'_> {
         stage: &Value,
         meter: &mut Meter,
     ) -> Result<Value> {
-        let answer = self.checked(model, stage, meter, |data, _| Ok(Ok::<_, &str>(data)))?;
+        let answer = self.checked(model, stage, meter, |_, data, _| Ok(Ok::<_, &str>(data)))?;
         answer.map_err(anyhow::Error::msg)
     }
 
-    pub(super) fn checked<T, E: Display>(
+    pub(super) fn checked<M: ModelProvider, T, E: Display>(
         self,
-        model: &mut impl ModelProvider,
+        model: &mut M,
         stage: &Value,
         meter: &mut Meter,
-        mut check: impl FnMut(Value, &mut Meter) -> Result<Result<T, E>>,
+        mut check: impl FnMut(&mut M, Value, &mut Meter) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
         assert!(!self.id.is_empty());
         assert!(self.max_turns <= HUNT_TURNS_MAX);
@@ -131,7 +131,7 @@ impl Exchange<'_> {
             };
             assert!(conclusive(&data));
             let draft = data.to_string();
-            match check(data, meter)? {
+            match check(model, data, meter)? {
                 Err(problem)
                     if chat.corrections < CORRECTIONS_MAX
                         && turn.message_bytes < CONTEXT_WRAP_BYTES =>

@@ -48,6 +48,8 @@ pub struct Meter {
     #[serde(skip)]
     pub verified: Option<Box<(Reply, Meter)>>,
     #[serde(skip)]
+    pub reviewed: Option<Box<(Reply, Meter)>>,
+    #[serde(skip)]
     pub thread: Option<(String, Value)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub differential_pass: bool,
@@ -240,6 +242,14 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
 }
 
 impl Meter {
+    pub fn discard(&mut self, spent: Meter) {
+        let review = spent.reviewed.map_or_else(Vec::new, |done| done.1.calls);
+        for mut call in spent.calls.into_iter().chain(review) {
+            call.reason = Some("discarded".into());
+            self.calls.push(call);
+        }
+    }
+
     pub fn note_read(&mut self, found: &Value) {
         let Some(call) = self.calls.last_mut() else {
             return;

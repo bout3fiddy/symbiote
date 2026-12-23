@@ -19,30 +19,35 @@ enum Fault {
     Cancelled,
     Sandbox,
     Trial,
+    Late,
+    Doubt,
     Rejected,
     Resumed,
 }
 
 pub(super) fn early_replay() -> Result<()> {
     for (fault, outcome, ahead, discarded) in [
-        (Fault::None, Outcome::Ready, 1, 0),
-        (Fault::Judge, Outcome::Refuted, 1, 1),
-        (Fault::Repair, Outcome::Interrupted, 1, 0),
-        (Fault::JudgeAndRepair, Outcome::Refuted, 1, 1),
-        (Fault::Stop, Outcome::Interrupted, 1, 0),
-        (Fault::Cancelled, Outcome::Refuted, 1, 1),
-        (Fault::Sandbox, Outcome::Interrupted, 1, 0),
-        (Fault::Trial, Outcome::Ready, 2, 0),
-        (Fault::Rejected, Outcome::Rejected, 1, 0),
-        (Fault::Resumed, Outcome::Ready, 0, 0),
+        (Fault::None, Outcome::Ready, [3, 2], [0, 0]),
+        (Fault::Judge, Outcome::Refuted, [3, 0], [3, 0]),
+        (Fault::Repair, Outcome::Interrupted, [1, 0], [0, 0]),
+        (Fault::JudgeAndRepair, Outcome::Refuted, [1, 0], [1, 0]),
+        (Fault::Stop, Outcome::Ready, [3, 2], [0, 0]),
+        (Fault::Cancelled, Outcome::Refuted, [1, 0], [1, 0]),
+        (Fault::Sandbox, Outcome::Interrupted, [1, 0], [0, 0]),
+        (Fault::Trial, Outcome::Ready, [4, 2], [0, 0]),
+        (Fault::Late, Outcome::Ready, [6, 4], [2, 2]),
+        (Fault::Doubt, Outcome::Ready, [1, 0], [0, 0]),
+        (Fault::Rejected, Outcome::Rejected, [7, 6], [0, 0]),
+        (Fault::Resumed, Outcome::Ready, [2, 2], [0, 0]),
     ] {
         let early = replay(fault, true)?;
         let plain = replay(fault, false)?;
         assert_eq!(early.path["outcome"], json!(outcome), "{fault:?}");
         assert_eq!(early.path, plain.path, "{fault:?} left the usual path");
-        assert_eq!([early.ahead, plain.ahead], [ahead, 0], "{fault:?}");
-        assert_eq!([early.discarded, plain.discarded], [discarded, 0]);
-        assert_eq!(early.calls, plain.calls + discarded, "{fault:?} repeated");
+        assert_eq!([early.ahead, plain.ahead], ahead, "{fault:?}");
+        assert_eq!([early.discarded, plain.discarded], discarded, "{fault:?}");
+        let kept = |run: &Attempt| run.calls - run.discarded;
+        assert_eq!(kept(&early), kept(&plain), "{fault:?} repeated");
         assert!(early.repair_ms >= REPAIR_MS, "{fault:?} hid its duration");
     }
     Ok(())
@@ -81,7 +86,7 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
         case,
         fault,
         suites: 0,
-        reader: PathBuf::new(),
+        readers: vec![],
     };
     let mut pair = Pair {
         team: Team { model, sandbox },
@@ -143,6 +148,8 @@ impl Workers for Pair<'_> {
         snapshot: &Snapshot,
         meter: &mut symbiote_engine::Meter,
     ) -> Result<Reply> {
+        let read = matches!(step, Step::Repair(_)).then(|| snapshot.path().to_owned());
+        self.team.sandbox.readers = read.into_iter().collect();
         self.team.execute(step, plan, snapshot, meter)
     }
     fn execute_both(
@@ -154,7 +161,7 @@ impl Workers for Pair<'_> {
         if !self.early {
             return (self.execute(now.0, plan, now.1, now.2), None);
         }
-        self.team.sandbox.reader = now.1.path().to_owned();
+        self.team.sandbox.readers = vec![now.1.path().to_owned(), next.1.path().to_owned()];
         self.team.execute_both(plan, now, next)
     }
 }
@@ -190,7 +197,11 @@ impl Model for Answers<'_> {
                 return Err(BudgetStop("cancelled").into());
             }
             let usage = json!({"input_tokens":100,"output_tokens":20});
-            Ok(metered_response(self.answer(action, before)?, usage))
+            let warned = text.contains("added-line mutations");
+            Ok(metered_response(
+                self.answer(action, before, warned)?,
+                usage,
+            ))
         })
     }
 
@@ -199,10 +210,23 @@ impl Model for Answers<'_> {
             self.moot = moot;
         }
     }
+
+    fn run_parallel<T: Send>(
+        &mut self,
+        first: impl FnOnce(&mut Self) -> Result<T> + Send,
+        second: impl FnOnce(&mut Self) -> Result<T> + Send,
+    ) -> (Result<T>, Option<Result<T>>) {
+        if self.fault == Fault::Late {
+            let ahead = second(self);
+            return (first(self), Some(ahead));
+        }
+        let answer = first(self);
+        (answer, Some(second(self)))
+    }
 }
 
 impl Answers<'_> {
-    fn answer(&self, action: Action, before: usize) -> Result<Value> {
+    fn answer(&self, action: Action, before: usize, warned: bool) -> Result<Value> {
         let vote = |approve| {
             let reason = if approve { "supported" } else { "ambiguous" };
             json!({"approve":approve,"reason":reason})
@@ -222,7 +246,14 @@ impl Answers<'_> {
                 json!({"before":self.case.before,"after":after})
             }
             Action::Judge => vote(!judge_faulty),
-            Action::Review => vote(self.fault != Fault::Rejected),
+            Action::Review => {
+                assert_eq!(
+                    warned,
+                    self.fault == Fault::Doubt,
+                    "reviewed without the warning"
+                );
+                vote(self.fault != Fault::Rejected)
+            }
             _ => json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
         })
     }
@@ -232,14 +263,14 @@ struct Checks {
     case: Sample,
     fault: Fault,
     suites: usize,
-    reader: PathBuf,
+    readers: Vec<PathBuf>,
 }
 
 impl Sandbox for Checks {
     fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
         let source = |dir: &Path| fixture_text(dir.join(self.case.path));
-        if self.reader.is_dir() && root != self.reader {
-            assert_eq!(source(&self.reader)?, self.case.source, "shared snapshot");
+        for reader in &self.readers {
+            assert_eq!(source(reader)?, self.case.source, "shared snapshot");
         }
         let probe = if source(root)? == self.case.source {
             json!({"code":1,"output":"AssertionError: 12 != 9"})
@@ -249,13 +280,15 @@ impl Sandbox for Checks {
         let suite = fixture_text(root.join(RUNNER))?.contains(r#"\"suite\":true"#);
         self.suites += usize::from(suite);
         ensure!(!suite || self.fault != Fault::Sandbox, "sandbox lost");
-        let checks = !(suite && self.suites == 1 && self.fault == Fault::Trial);
+        let faulty = matches!(self.fault, Fault::Trial | Fault::Late);
+        let checks = !(suite && self.suites == 1 && faulty);
         let check = json!({"phase":"check","index":0,"code":u8::from(!checks),"duration_ms":1});
         let result = json!({
             "checks":checks,
             "probes":[probe, probe, probe],
             "timings":if suite { vec![check] } else { vec![] },
             "guards":[],
+            "mutant_total":u8::from(suite && self.fault == Fault::Doubt),
         });
         Ok(format!("SYMBIOTE_RESULT={result}\n").into_bytes())
     }

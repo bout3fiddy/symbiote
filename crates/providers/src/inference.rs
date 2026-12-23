@@ -44,13 +44,13 @@ const _: () = {
     assert!(DRAFT_PROJECTION_CHARS_MAX * 4 <= REASONING_ECHO_BYTES_MAX);
 };
 
-pub fn ask(
-    model: &mut impl ModelProvider,
+pub fn ask<M: ModelProvider>(
+    model: &mut M,
     step: &Step,
     plan: &Plan,
     snapshot: &Snapshot,
     meter: &mut Meter,
-    trial: impl FnMut(&Edit, &mut Meter) -> Result<Option<Value>>,
+    trial: impl FnMut(&mut M, &Edit, &mut Meter) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     let is_mend = matches!(step, Step::Hunt)
         && meter
@@ -95,7 +95,7 @@ fn hunt(
     meter: &mut Meter,
 ) -> Result<Reply> {
     let runtime = task.plan.recipe.runtime;
-    let found = task.checked(model, stage, meter, |data, meter| {
+    let found = task.checked(model, stage, meter, |_, data, meter| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
         meter.covered = note.or(meter.covered.take());
         Ok(finding(runtime, data))
@@ -103,15 +103,15 @@ fn hunt(
     Ok(Reply::Hunt(found?))
 }
 
-fn repair(
-    model: &mut impl ModelProvider,
+fn repair<M: ModelProvider>(
+    model: &mut M,
     task: Exchange<'_>,
     stage: &Value,
     meter: &mut Meter,
-    mut trial: impl FnMut(&Edit, &mut Meter) -> Result<Option<Value>>,
+    mut trial: impl FnMut(&mut M, &Edit, &mut Meter) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     let mut tried: Option<(Edit, Value)> = None;
-    let outcome = task.checked(model, stage, meter, |data, meter| {
+    let outcome = task.checked(model, stage, meter, |model, data, meter| {
         let edit = match proposal(data, task.plan, task.snapshot) {
             Ok(edit) => edit,
             Err(why) => return Ok(Err(json!({"patch_error": why}))),
@@ -121,7 +121,7 @@ fn repair(
         {
             return Ok(Err(evidence.clone()));
         }
-        let Some(evidence) = trial(&edit, meter)? else {
+        let Some(evidence) = trial(model, &edit, meter)? else {
             return Ok(Ok(edit));
         };
         tried = Some((edit, evidence.clone()));

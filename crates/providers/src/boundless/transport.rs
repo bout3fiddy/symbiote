@@ -1,5 +1,5 @@
 use super::{
-    billing::usage,
+    billing::{abandoned, usage},
     encode, parse_ratelimit, parse_sse, refusal, request_allowed,
     wire::{context_bytes, decode_measured},
 };
@@ -53,7 +53,7 @@ pub(crate) struct Boundless<'a> {
     agent: ureq::Agent,
     key: String,
     stop: fn() -> bool,
-    moot: Arc<AtomicBool>,
+    moot: Vec<Arc<AtomicBool>>,
     failure_usage: Option<Usage>,
 }
 
@@ -89,16 +89,20 @@ impl<'a> Boundless<'a> {
             agent: ureq::Agent::new_with_config(config),
             key: key()?,
             stop,
-            moot: Arc::default(),
+            moot: Vec::new(),
             failure_usage: None,
         })
+    }
+
+    fn cancelled(&self) -> bool {
+        (self.stop)() || self.moot.iter().any(|flag| flag.load(Ordering::Relaxed))
     }
 
     fn sleep_secs(&self, secs: u64) -> Result<()> {
         assert!(secs > 0);
         assert!(secs <= WAIT_SECS_MAX);
         for _ in 0..secs {
-            if (self.stop)() || self.moot.load(Ordering::Relaxed) {
+            if self.cancelled() {
                 return Err(BudgetStop("cancelled").into());
             }
             std::thread::sleep(Duration::from_secs(1));
@@ -108,7 +112,7 @@ impl<'a> Boundless<'a> {
 
     fn reserve(&mut self) -> Result<Account> {
         for _ in 0..=CONCURRENCY_RETRIES_MAX {
-            if (self.stop)() || self.moot.load(Ordering::Relaxed) {
+            if self.cancelled() {
                 return Err(BudgetStop("cancelled").into());
             }
             let outcome = self.pace.change(|account, now| {
@@ -200,7 +204,8 @@ impl<'a> Boundless<'a> {
                     let identifier = inference_id(&response);
                     self.observe_limits(&response)
                         .map_err(|_| BudgetStop::unknown())?;
-                    match self.read_reply(response) {
+                    let mut received = 0;
+                    match self.read_reply(response, &mut received) {
                         Ok(reply) => {
                             let measured = usage(request.profile, &reply);
                             let settled = self
@@ -210,9 +215,9 @@ impl<'a> Boundless<'a> {
                                 .inspect_err(|_| self.failure_usage = Some(settled));
                         }
                         Err(error) => {
-                            let fault =
-                                self.reconcile(before, identifier).unwrap_or(Fault::Unknown);
-                            (fault, error)
+                            let sent = payload.to_string().len();
+                            let partial = abandoned(request.profile, sent, received);
+                            (self.unfinished(before, identifier, partial)?, error)
                         }
                     }
                 }
@@ -360,7 +365,7 @@ impl<'a> Boundless<'a> {
         Ok(())
     }
 
-    fn read_reply(&self, mut response: HttpReply) -> Result<Value> {
+    fn read_reply(&self, mut response: HttpReply, received: &mut u32) -> Result<Value> {
         assert!(response.status().is_success());
         let is_sse = response
             .headers()
@@ -368,10 +373,11 @@ impl<'a> Boundless<'a> {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("event-stream"));
         if is_sse {
-            parse_sse(
-                BufReader::new(response.into_body().into_reader()),
-                self.stop,
-            )
+            let reader = BufReader::new(response.into_body().into_reader());
+            parse_sse(reader, |chunks| {
+                *received = chunks;
+                self.cancelled()
+            })
         } else {
             response
                 .body_mut()
@@ -404,6 +410,25 @@ impl<'a> Boundless<'a> {
             measured.reported_usd = reconciled.reported_usd;
         }
         Ok(measured)
+    }
+
+    fn unfinished(
+        &mut self,
+        before: Account,
+        identifier: Option<String>,
+        partial: Option<Usage>,
+    ) -> Result<Fault> {
+        let known = self.reconcile(before, identifier);
+        let fault = known.unwrap_or(Fault::Unknown);
+        if fault != Fault::Unknown || !self.cancelled() {
+            return Ok(fault);
+        }
+        assert!(self.failure_usage.is_none());
+        let spent = partial.and_then(|usage| usage.estimated_nano_usd);
+        let nano = spent.context("unpriced partial reply")?;
+        self.failure_usage = partial;
+        self.settle(before, Some(nano as f64 / 1e9))?;
+        Ok(Fault::Rejected)
     }
 
     fn settle(&self, before: Account, charge: Option<f64>) -> Result<()> {
@@ -514,7 +539,7 @@ impl ModelProvider for Boundless<'_> {
     }
 
     fn cancel_on(&mut self, moot: Arc<AtomicBool>) {
-        self.moot = moot;
+        self.moot.push(moot);
     }
 
     fn run_parallel<T: Send>(

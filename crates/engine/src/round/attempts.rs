@@ -64,7 +64,7 @@ impl Attempts {
         assert!(!matches!(step, Step::Stop(_) | Step::Publish(_)));
         assert!(self.correction.is_none() || matches!(step, Step::Hunt | Step::Repair(_)));
         let exclude_models = match step {
-            Step::Judge(_) => self.finder.iter().cloned().collect(),
+            Step::Judge(_) | Step::Repair(_) => self.finder.iter().cloned().collect(),
             Step::Review(_) => self.finder.iter().chain(&self.author).cloned().collect(),
             _ => vec![],
         };

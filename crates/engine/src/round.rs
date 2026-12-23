@@ -16,6 +16,7 @@ struct Round {
     snapshot: Snapshot,
     attempts: Attempts,
     early: Option<(Result<Reply>, Meter)>,
+    reviewed: Option<Box<(Reply, Meter)>>,
 }
 
 impl Controller<'_> {
@@ -78,6 +79,7 @@ impl Controller<'_> {
             snapshot,
             attempts: Attempts::default(),
             early: None,
+            reviewed: None,
         };
         let step = round.start(self, selection)?;
         let outcome = round.run(self, workers, step)?;
@@ -225,7 +227,8 @@ impl Round {
             if let Step::Stop(outcome) = step {
                 return Ok(outcome);
             }
-            if self.early.is_none() && (controller.options.stop)() {
+            let settled = self.early.is_some() || matches!(step, Step::Publish(_));
+            if !settled && (controller.options.stop)() {
                 return Ok(Outcome::Interrupted);
             }
             let parallel = controller.options.github.is_some();
@@ -253,6 +256,10 @@ impl Round {
                 (result, meter)
             };
             let verified = meter.verified.take().filter(|_| parallel);
+            if action == Action::Repair {
+                self.reviewed = meter.reviewed.take();
+                assert!(self.reviewed.is_none() || parallel && verified.is_some());
+            }
             step = self.record(controller.repo, step, result, meter)?;
             let known = match step {
                 Step::Judge(_) => self
@@ -261,6 +268,7 @@ impl Round {
                     .take()
                     .map(|m| (Reply::Judge(true), m)),
                 Step::Verify(_) => verified.map(|done| *done),
+                Step::Review(_) => self.reviewed.take().map(|done| *done),
                 _ => None,
             };
             if let Some((reply, meter)) = known {
@@ -307,7 +315,6 @@ impl Round {
         let mut spent = self.attempts.meter(&repair, &self.state, &self.plan);
         spent.fast = true;
         assert!(spent.correction.is_none());
-        assert!(spent.exclude_models.is_empty());
         let (result, early) = workers.execute_both(
             &self.plan,
             (step, &self.snapshot, meter),
@@ -316,10 +323,7 @@ impl Round {
         if matches!(result, Ok(Reply::Judge(true))) {
             self.early = early.map(|reply| (reply, spent));
         } else {
-            for call in &mut spent.calls {
-                call.reason = Some("discarded".into());
-            }
-            meter.calls.extend(spent.calls);
+            meter.discard(spent);
         }
         assert!(self.early.is_none() || result.is_ok());
         result

@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use serde_json::json;
-use symbiote_providers::boundless::{parse_sse, request_allowed};
+use symbiote_providers::boundless::{abandoned, parse_sse, request_allowed};
+use symbiote_providers::catalog;
 
 pub(super) fn replay() -> Result<()> {
     events()?;
@@ -68,17 +69,33 @@ fn events() -> Result<()> {
         "\n",
         "data: [DONE]\n"
     );
-    let parsed = parse_sse(std::io::Cursor::new(sse.as_bytes()), || false)?;
+    let parsed = parse_sse(std::io::Cursor::new(sse.as_bytes()), |_| false)?;
     assert!(parsed["choices"][0]["finish_reason"] == "stop");
     assert!(parsed["choices"][0]["message"]["content"] == "{\"approve\":true}");
     assert!(
         parsed["usage"]["output_tokens_details"]["reasoning_tokens"] == 12,
         "sse reconstruction mismatch: {parsed}"
     );
+    let mut received = 0;
+    let stopped = parse_sse(sse.as_bytes(), |chunks| {
+        received = chunks;
+        chunks == 2
+    });
+    let stopped = stopped.expect_err("kept reading an answer nobody needs");
+    assert!(stopped.is::<symbiote_engine::BudgetStop>());
+    assert!(!symbiote_engine::BudgetStop::is_unknown(&stopped));
+    assert_eq!(received, 2);
+    let profile = catalog::resolve(catalog::FIXER).context("missing model")?;
+    let spent = abandoned(profile, 4_000, received).context("unpriced partial answer")?;
+    assert_eq!(spent.input_tokens, Some(1_000));
+    assert_eq!(
+        spent.estimated_nano_usd,
+        profile.estimate_nano_usd(1_000, 0, 2)
+    );
     let truncated = "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n";
     let errored = "data: {\"error\":{\"message\":\"boom\"}}\n";
     for body in [truncated, errored] {
-        let failure = parse_sse(body.as_bytes(), || false).expect_err("invalid stream accepted");
+        let failure = parse_sse(body.as_bytes(), |_| false).expect_err("invalid stream accepted");
         assert!(failure.is::<symbiote_engine::StreamFailure>());
         let held = symbiote_engine::BudgetStop::unconfirmed(failure);
         assert!(held.is::<symbiote_engine::StreamFailure>());
@@ -108,7 +125,7 @@ fn parallel_tools() -> Result<()> {
         "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":40}}\n\n",
         "data: [DONE]\n"
     );
-    let parsed_tools = parse_sse(std::io::Cursor::new(tool_sse.as_bytes()), || false)?;
+    let parsed_tools = parse_sse(std::io::Cursor::new(tool_sse.as_bytes()), |_| false)?;
     assert!(parsed_tools["choices"][0]["finish_reason"] == "tool_calls");
     assert!(
         parsed_tools["choices"][0]["message"]["reasoning_content"] == "inspect caller and helper"
@@ -228,7 +245,7 @@ fn parser_sweep() -> Result<()> {
         ));
     }
     let parsed_sse =
-        parse_sse(sse.as_bytes(), || false).context("runaway reasoning SSE guard failed")?;
+        parse_sse(sse.as_bytes(), |_| false).context("runaway reasoning SSE guard failed")?;
     assert!(
         parsed_sse["choices"][0]["finish_reason"] == "length",
         "runaway reasoning did not finish as length: {parsed_sse}"

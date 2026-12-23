@@ -2,26 +2,21 @@ use super::verify::{Scope, examine};
 use super::{MUTANTS_MAX, NEIGHBORS_MAX, ResultSet, Sandbox};
 use anyhow::Result;
 use serde_json::{Value, json};
-use symbiote_core::{Candidate, Edit, Proof, Step};
+use symbiote_core::{Candidate, Step};
 use symbiote_engine::Patch;
 use symbiote_engine::{Meter, Plan, SOURCE_BYTES_MAX, Snapshot, bounded};
 
 pub fn trial(
     sandbox: &mut impl Sandbox,
-    plan: &Plan,
-    snapshot: &Snapshot,
-    (proof, edit): (&Proof, &Edit),
+    place: (&Plan, &Snapshot),
+    candidate: &Candidate,
     meter: &mut Meter,
 ) -> Result<Option<Value>> {
-    let step = Step::Verify(Candidate {
-        proof: proof.clone(),
-        edit: edit.clone(),
-    });
+    let step = Step::Verify(candidate.clone());
     let mut verified = Meter {
         fast: true,
         ..Default::default()
     };
-    let place = (plan, snapshot);
     let reply = examine(sandbox, &step, place, Scope::Trial, &mut verified)?;
     if reply.repair_failed() {
         let evidence = verified.correction.take();

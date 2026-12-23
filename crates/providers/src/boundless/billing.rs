@@ -1,6 +1,8 @@
 use crate::{catalog::Profile, model::Usage};
 use serde_json::Value;
 
+const TOKEN_BYTES: usize = 4;
+
 pub(super) fn usage(profile: Profile, reply: &Value) -> Usage {
     let mut usage = Usage::default();
     usage.estimated_nano_usd = populate(profile, reply, &mut usage);
@@ -13,6 +15,19 @@ pub(super) fn usage(profile: Profile, reply: &Value) -> Usage {
         assert!(usage.output_tokens.is_some());
     }
     usage
+}
+
+pub fn abandoned(profile: Profile, sent_bytes: usize, received: u32) -> Option<Usage> {
+    let input = u32::try_from(sent_bytes / TOKEN_BYTES).ok()?;
+    let spent = profile.estimate_nano_usd(input, 0, received)?;
+    assert!(spent > 0 || input == 0);
+    Some(Usage {
+        input_tokens: Some(input),
+        output_tokens: Some(received),
+        cached_tokens: Some(0),
+        estimated_nano_usd: Some(spent),
+        ..Default::default()
+    })
 }
 
 fn count(value: &Value) -> Option<u32> {
