@@ -151,7 +151,6 @@ fn companions(snapshot: &Snapshot) -> Result<Vec<Value>> {
             let excerpt: String = page(&c.source, 0)?.chars().take(share).collect();
             let next_byte = excerpt.len();
             Ok(json!({
-                "slot": c.slot,
                 "path": c.path,
                 "size": c.source.len(),
                 "next_byte": next_byte,

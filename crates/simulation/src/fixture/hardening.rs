@@ -1,5 +1,9 @@
 use super::*;
 
+const FIX: [&str; 3] = ["range.ts", "Math.max", "Math.min"];
+const TEST: &str = "range.test.ts";
+const EQUAL: &str = "expect(clampToMaximum(5, 5)).toBe(5)";
+
 pub(super) fn retain_regression_replay(runtime: Runtime) -> Result<()> {
     let case = sample(runtime);
     let dir = tempdir()?;
@@ -118,23 +122,8 @@ fn install_checks(repo: &Repo) -> Result<()> {
 fn reject_weakened(repo: &Repo) -> Result<()> {
     let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0)?;
     let snapshot = repo.snapshot(&plan)?;
-    let test_slot = plan
-        .context
-        .iter()
-        .position(|p| p == "range.test.ts")
-        .context("missing test slot")?;
-    let weakened = symbiote_core::Edit {
-        invariant: None,
-        before: "Math.max".into(),
-        after: "Math.min".into(),
-        companions: vec![],
-        additional: vec![],
-        files: vec![symbiote_core::FileEdit {
-            catalog_slot: test_slot,
-            before: "expect(clampToMaximum(5, 5)).toBe(5)".into(),
-            after: "expect(clampToMaximum(5, 5)).toBeDefined()".into(),
-        }],
-    };
+    let weaker = "expect(clampToMaximum(5, 5)).toBeDefined()";
+    let weakened = serde_json::from_value(edits(&[FIX, [TEST, EQUAL, weaker]]))?;
     assert!(
         snapshot.patched(&plan, &weakened).is_none(),
         "weakening hardening edit was accepted"
@@ -151,44 +140,24 @@ struct HardenModel {
 impl Model for HardenModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
-            let payload = merge_payload(&q)?;
-            let test_slot = catalog_slot(&payload, "range.test.ts")?;
-            let spec_slot = catalog_slot(&payload, "spec/invariant.txt")?;
             let turn = self.turn;
             self.turn += 1;
             let answer = match turn {
                 0 => json!({"finding":{"title":"upper bound","probe":self.probe}}),
                 1 | 2 | 5 | 6 => json!({"approve":true,"reason":"supported"}),
-                3 => json!({
-                    "before": "Math.max",
-                    "after": "Math.min",
-                    "files": [
-                        {
-                            "catalog_slot": test_slot,
-                            "before": "expect(clampToMaximum(5, 5)).toBe(5)",
-                            "after": "expect(clampToMaximum(5, 5)).toBe(5)\n  expect(1).toBe(1)"
-                        }
-                    ]
-                }),
+                3 => {
+                    let idle = format!("{EQUAL}\n  expect(1).toBe(1)");
+                    edits(&[FIX, [TEST, EQUAL, &idle]])
+                }
                 4 => {
                     repairs::corrected(&q, "expect(1).toBe(1)", "reverted")?;
-                    json!({
-                        "before": "Math.max",
-                        "after": "Math.min",
-                        "files": [
-                            {
-                                "catalog_slot": test_slot,
-                                "before": "expect(clampToMaximum(5, 5)).toBe(5)",
-                                "after": "expect(clampToMaximum(5, 5)).toBe(5)\n  \
-                                    expect(clampToMaximum(20, 10)).toBe(10)"
-                            },
-                            {
-                                "catalog_slot": spec_slot,
-                                "before": "INVARIANT: base",
-                                "after": "INVARIANT: base\nINVARIANT: clamp_min"
-                            }
-                        ]
-                    })
+                    let bound = format!("{EQUAL}\n  expect(clampToMaximum(20, 10)).toBe(10)");
+                    let spec = "INVARIANT: base\nINVARIANT: clamp_min";
+                    edits(&[
+                        FIX,
+                        [TEST, EQUAL, &bound],
+                        ["spec/invariant.txt", "INVARIANT: base", spec],
+                    ])
                 }
                 _ => bail!("unexpected hardening turn {turn}"),
             };

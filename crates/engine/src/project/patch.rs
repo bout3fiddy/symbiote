@@ -9,17 +9,11 @@ struct Edits {
 
 impl Snapshot {
     pub fn try_patched(&self, plan: &Plan, edit: &Edit) -> Result<Vec<Patch>, String> {
-        if edit.companions.len() >= plan.max_files
-            || plan.max_files > crate::learning::FILES_PER_REPAIR
-        {
-            return Err("invalid companion count or file limit".into());
-        }
+        assert!(plan.max_files <= crate::learning::FILES_PER_REPAIR);
         let mut edits = Edits::default();
-        edits.primary(self, plan, edit)?;
-        for change in &edit.files {
-            edits.catalog(self, plan, change)?;
+        for change in &edit.edits {
+            edits.apply(self, plan, change)?;
         }
-        edits.additional(plan, edit)?;
         edits.validate(plan)?;
         assert!(!edits.files.is_empty());
         assert!(edits.files.len() <= plan.max_files);
@@ -41,143 +35,28 @@ impl Snapshot {
 }
 
 impl Edits {
-    fn primary(&mut self, snapshot: &Snapshot, plan: &Plan, edit: &Edit) -> Result<(), String> {
-        assert!(self.files.is_empty());
-        assert!(self.originals.is_empty());
-        if edit.companions.len() > snapshot.companions.len() {
-            return Err("too many companion edits".into());
-        }
-        if !edit.before.is_empty() || !edit.after.is_empty() {
-            self.originals
-                .insert(plan.target.clone(), snapshot.source.clone());
-            self.files.push(Patch {
-                path: plan.target.clone(),
-                mode: plan.mode.clone(),
-                contents: replace(&plan.target, &snapshot.source, &edit.before, &edit.after)?,
-            });
-        }
-        let mut seen = BTreeSet::new();
-        for change in &edit.companions {
-            if !seen.insert(change.slot) {
-                return Err(format!("duplicate companion slot {}", change.slot));
-            }
-            let i = change
-                .slot
-                .checked_sub(1)
-                .ok_or_else(|| "companion slot must be >= 1".to_owned())?;
-            let companion = snapshot
-                .companions
-                .get(i)
-                .ok_or_else(|| format!("invalid companion slot {}", change.slot))?;
-            let original = plan
-                .companions
-                .get(i)
-                .ok_or_else(|| format!("invalid companion slot {}", change.slot))?;
-            if companion.path != original.path || self.originals.contains_key(&original.path) {
-                return Err(format!("mismatched companion slot {}", change.slot));
-            }
-            self.originals
-                .insert(original.path.clone(), companion.source.clone());
-            self.files.push(Patch {
-                path: original.path.clone(),
-                mode: original.mode.clone(),
-                contents: replace(
-                    &original.path,
-                    &companion.source,
-                    &change.before,
-                    &change.after,
-                )?,
-            });
-        }
-        Ok(())
-    }
-
-    fn catalog(
-        &mut self,
-        snapshot: &Snapshot,
-        plan: &Plan,
-        change: &symbiote_core::FileEdit,
-    ) -> Result<(), String> {
-        let path = plan
-            .context
-            .get(change.catalog_slot)
-            .ok_or_else(|| format!("catalog_slot {} out of range", change.catalog_slot))?;
-        let (mode, additive_only) = if let Some(m) = plan.editable.get(path) {
-            (m, false)
-        } else if let Some(m) = plan.hardening.get(path) {
-            (m, true)
-        } else {
-            return Err(format!(
-                "catalog_slot {} ({path}) is not editable or hardening",
-                change.catalog_slot
-            ));
-        };
-        if additive_only && !symbiote_core::is_strictly_additive(&change.before, &change.after) {
-            return Err(format!(
-                "hardening edit in {path} must be strictly additive"
-            ));
-        }
-        if let Some(existing) = self.files.iter_mut().find(|f| f.path == *path) {
-            let updated = replace(path, &existing.contents, &change.before, &change.after)?;
-            if additive_only
-                && self
-                    .originals
-                    .get(path)
-                    .is_none_or(|orig| !symbiote_core::is_strictly_additive(orig, &updated))
-            {
-                return Err(format!(
-                    "hardening edit in {path} must be strictly additive"
-                ));
-            }
-            existing.contents = updated;
-        } else {
-            if self.files.len() >= plan.max_files {
-                return Err(format!("edit exceeds max_files {}", plan.max_files));
-            }
-            let raw = snapshot_source(snapshot.path(), path)
-                .map_err(|_| format!("unreadable catalog file {path}"))?;
-            if raw.contains('\0') || raw.len() > SOURCE_BYTES_MAX {
-                return Err(format!("catalog file {path} binary or oversized"));
-            }
-            let updated = replace(path, &raw, &change.before, &change.after)?;
-            if additive_only && !symbiote_core::is_strictly_additive(&raw, &updated) {
-                return Err(format!(
-                    "hardening edit in {path} must be strictly additive"
-                ));
-            }
-            assert!(!self.originals.contains_key(path));
-            self.originals.insert(path.clone(), raw);
+    fn apply(&mut self, snapshot: &Snapshot, plan: &Plan, change: &FileEdit) -> Result<(), String> {
+        let path = &change.path;
+        let mode = plan.editable.get(path).or_else(|| plan.hardening.get(path));
+        let mode =
+            mode.ok_or_else(|| format!("{path:.200} is not an editable or hardening path"))?;
+        if !self.originals.contains_key(path) {
+            let contents = snapshot_source(snapshot.path(), path)
+                .ok()
+                .filter(|source| !source.contains('\0') && source.len() <= SOURCE_BYTES_MAX)
+                .ok_or_else(|| format!("unreadable, binary or oversized file {path}"))?;
+            self.originals.insert(path.clone(), contents.clone());
             self.files.push(Patch {
                 path: path.clone(),
                 mode: mode.clone(),
-                contents: updated,
+                contents,
             });
         }
-        Ok(())
-    }
-
-    fn additional(&mut self, plan: &Plan, edit: &Edit) -> Result<(), String> {
-        let count = self.files.len();
-        for change in &edit.additional {
-            let path = if change.slot == 0 {
-                &plan.target
-            } else {
-                &plan
-                    .companions
-                    .get(change.slot - 1)
-                    .ok_or_else(|| format!("invalid additional slot {}", change.slot))?
-                    .path
-            };
-            let file = self
-                .files
-                .iter_mut()
-                .find(|f| f.path == *path)
-                .ok_or_else(|| format!("additional edit targets untouched file {path}"))?;
-            assert!(self.originals.contains_key(path));
-            file.contents = replace(path, &file.contents, &change.before, &change.after)?;
-        }
-        assert_eq!(self.files.len(), count);
         assert_eq!(self.files.len(), self.originals.len());
+        let file = self.files.iter_mut().find(|file| file.path == *path);
+        let file = file.expect("an opened file");
+        file.contents = replace(path, &file.contents, &change.before, &change.after)?;
+        assert!(!file.contents.is_empty());
         Ok(())
     }
 

@@ -18,7 +18,7 @@ ADVERSARIAL CHECKLIST (EVALUATE EVERY EDITED FILE):
 - Position A and Position B are anonymized competing assessments. Locate the exact factual divergence point, verify every cited file and line directly in code, and decide strictly from verified code semantics.
 
 EDIT FORMAT CONTEXT:
-Slot zero is the primary file; "companions" reference numbered companion slots; "additional" applies sequential edits to slot 0 or a companion slot; "files" references eligible catalog_slot entries.
+"edits" apply in order to the original source, each replacing the one occurrence of "before" with "after" in the file at "path".
 
 OUTPUT:
 Approve ONLY if the claim holds and all 5 checks pass with zero blocking defects. Return raw double-quoted JSON only with no Markdown or free text:

@@ -70,12 +70,11 @@ impl Script {
                 })
             }
             1 | 3 | 4 => json!({"approve":true}),
-            2 if payload["companions"][0]["path"] == "limit.py" => json!({
-                "before":self.case.before,"after":self.case.after,"companions":[
-                    {"slot":1,"before":"max(","after":"min("}
-                ]
-            }),
-            2 => json!({"before":self.case.before,"after":self.case.after}),
+            2 if payload["companions"][0]["path"] == "limit.py" => edits(&[
+                [self.case.path, self.case.before, self.case.after],
+                ["limit.py", "max(", "min("],
+            ]),
+            2 => self.case.fix(),
             _ => bail!("duplicate call"),
         };
         let usage = if model == self.first {
@@ -200,6 +199,7 @@ impl Script {
 pub(super) struct Disposable {
     case: Sample,
     cache: tempfile::TempDir,
+    pub(super) trips: usize,
 }
 
 impl Disposable {
@@ -207,6 +207,7 @@ impl Disposable {
         Ok(Self {
             case,
             cache: tempdir()?,
+            trips: 0,
         })
     }
 }
@@ -215,6 +216,7 @@ impl Sandbox for Disposable {
     fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
         const OUTPUT_BYTES_MAX: usize = 128 * 1024;
         const TIMEOUT_SECONDS: u64 = 180;
+        self.trips += 1;
         let fresh = tempdir()?;
         assert!(!root.join(".env").exists(), "untracked input copied");
         for name in [self.case.path, self.case.manifest, RUNNER] {

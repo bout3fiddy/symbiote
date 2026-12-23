@@ -232,13 +232,13 @@ impl Model for MultiRed {
                 1 | 2 | 4 | 5 | 6 | 7 | 9 | 10 | 11 | 12 | 14 | 15 => {
                     json!({"approve":true,"reason":"supported"})
                 }
-                3 => json!({"before":"Math.max","after":"Math.min"}),
+                3 => edits(&[[target, "Math.max", "Math.min"]]),
                 8 | 13 => {
                     assert!(
                         target == "range.ts" || target == "other.ts",
                         "unexpected red repair target {target}"
                     );
-                    json!({"before":"Math.max","after":"Math.min"})
+                    edits(&[[target, "Math.max", "Math.min"]])
                 }
                 _ => bail!("unexpected multi-red step {}", self.step),
             };

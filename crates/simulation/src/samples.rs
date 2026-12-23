@@ -1,3 +1,4 @@
+use serde_json::{Value, json};
 use symbiote_engine::Runtime;
 
 #[derive(Clone, Copy)]
@@ -10,6 +11,22 @@ pub struct Sample {
     pub probe: &'static str,
     pub before: &'static str,
     pub after: &'static str,
+}
+
+impl Sample {
+    pub fn fix(&self) -> Value {
+        edits(&[[self.path, self.before, self.after]])
+    }
+}
+
+pub fn edits(all: &[[&str; 3]]) -> Value {
+    assert!(!all.is_empty());
+    let edits = all
+        .iter()
+        .map(|[path, before, after]| json!({"path":path,"before":before,"after":after}))
+        .collect::<Value>();
+    assert_eq!(edits.as_array().map(Vec::len), Some(all.len()));
+    json!({ "edits": edits })
 }
 
 pub fn sample(runtime: Runtime) -> Sample {

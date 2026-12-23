@@ -173,7 +173,7 @@ impl Model for AnyStage {
         model::scripted(input, |q| {
             let stage = q["messages"].to_string();
             Ok(response(if stage.contains("Fix ONLY the single proven") {
-                json!({"before":self.0.before,"after":self.0.after})
+                self.0.fix()
             } else if stage.contains("SKEPTICAL REFUTATION") {
                 assert_ne!(self.1, "", "approved bug judged again");
                 json!({"approve":self.1 == "supported","reason":self.1})
@@ -294,7 +294,6 @@ impl Model for DynamicModel {
         model::scripted(input, |q| {
             let messages = q["messages"].as_array().context("missing messages")?;
             let payload = merge_payload(&q)?;
-            let helper_slot = catalog_slot(&payload, "helper.ts")?;
             let turn = self.turn;
             self.turn += 1;
             let answer = if self.fail_first_round {
@@ -317,23 +316,11 @@ impl Model for DynamicModel {
                             q["model"] == "moonshotai/kimi-k3.1-pro",
                             "expected kimi on guards"
                         );
-                        json!({
-                            "files": [{
-                                "catalog_slot": helper_slot,
-                                "before": "Math.max",
-                                "after": "Math.max.bind(null, 50)"
-                            }]
-                        })
+                        edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]])
                     }
                     1 => {
                         repairs::corrected(&q, "Math.max.bind(null, 50)", "\"probe\":")?;
-                        json!({
-                            "files": [{
-                                "catalog_slot": helper_slot,
-                                "before": "Math.max",
-                                "after": "Math.min"
-                            }]
-                        })
+                        edits(&[["helper.ts", "Math.max", "Math.min"]])
                     }
                     _ => bail!("unexpected resume-round turn {turn}"),
                 }
@@ -366,7 +353,7 @@ impl DynamicModel {
                 json!({"finding":{"title":"helper uses max","probe":self.probe}})
             }
             3 => json!({"approve":true,"reason":"supported","summary":"mechanism holds"}),
-            4..=15 => json!({"files":[{"catalog_slot":999,"before":"x","after":"y"}]}),
+            4..=24 => edits(&[["missing.ts", "x", "y"]]),
             _ => bail!("unexpected fail-round turn {turn}"),
         })
     }

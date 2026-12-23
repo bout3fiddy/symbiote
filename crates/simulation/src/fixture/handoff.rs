@@ -185,9 +185,7 @@ impl Model for HandoffModel {
                 }) {
                     self.saw_judge_reasons = true;
                 }
-                return Ok(response(
-                    json!({"before":self.case.before,"after":self.case.after}),
-                ));
+                return Ok(response(self.case.fix()));
             }
             if inst.contains("Audit the RAW PROPOSED") {
                 return Ok(response(

@@ -489,22 +489,13 @@ impl Trace {
 
     fn edited_paths(&mut self, edit: &symbiote_core::Edit) {
         self.changed.clear();
-        if !edit.before.is_empty() || !edit.after.is_empty() {
-            self.changed.push(self.run.target.clone());
-        }
-        for e in &edit.companions {
-            if let Some(p) = e.slot.checked_sub(1).and_then(|i| self.companions.get(i))
-                && !self.changed.contains(p)
-            {
-                self.changed.push(p.clone());
+        for change in &edit.edits {
+            if !self.changed.contains(&change.path) {
+                self.changed.push(change.path.clone());
             }
         }
-        assert!(self.changed.len() <= self.companions.len() + 1);
-        assert!(
-            self.changed
-                .iter()
-                .all(|p| p == &self.run.target || self.companions.contains(p))
-        );
+        assert!(self.changed.len() <= edit.edits.len());
+        assert!(self.changed.len() <= crate::learning::FILES_PER_REPAIR);
     }
 
     pub(crate) fn reply(&mut self, reply: &Reply, meter: &mut Meter) -> &'static str {

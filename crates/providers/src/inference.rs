@@ -22,6 +22,7 @@ const MEND_TURNS_MAX: usize = 15;
 const JUDGE_TURNS_MAX: usize = 18;
 const REPAIR_TURNS_MAX: usize = 60;
 const REVIEW_TURNS_MAX: usize = 18;
+const TRIALS_MAX: usize = 4;
 const TITLE_BYTES_MAX: usize = 160;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
@@ -110,26 +111,39 @@ fn repair<M: ModelProvider>(
     meter: &mut Meter,
     mut trial: impl FnMut(&mut M, &Edit, &mut Meter) -> Result<Option<Value>>,
 ) -> Result<Reply> {
+    let refused = &stage["correction"]["prior"]["replace_patch"];
+    let refused: Option<Edit> = serde_json::from_value(refused.clone()).ok();
     let mut tried: Option<(Edit, Value)> = None;
+    let mut trials = 0;
     let outcome = task.checked(model, stage, meter, |model, data, meter| {
-        let edit = match proposal(data, task.plan, task.snapshot) {
+        let last = tried.as_ref().map(|(edit, _)| edit).or(refused.as_ref());
+        let edit = match proposal(data, task.plan, task.snapshot, last) {
             Ok(edit) => edit,
             Err(why) => return Ok(Err(json!({"patch_error": why}))),
         };
-        if let Some((last, evidence)) = &tried
-            && *last == edit
-        {
-            return Ok(Err(evidence.clone()));
-        }
-        let Some(evidence) = trial(model, &edit, meter)? else {
-            return Ok(Ok(edit));
+        let evidence = match &tried {
+            Some((last, evidence)) if *last == edit => evidence.clone(),
+            _ => match trial(model, &edit, meter)? {
+                Some(evidence) => evidence,
+                None => return Ok(Ok(Some(edit))),
+            },
         };
+        trials += 1;
+        assert!(trials <= TRIALS_MAX);
         tried = Some((edit, evidence.clone()));
-        Ok(Err(evidence))
+        Ok(if trials < TRIALS_MAX {
+            Err(evidence)
+        } else {
+            Ok(None)
+        })
     })?;
-    let mut problem = match outcome {
-        Ok(edit) => return Ok(Reply::Repair(Some(edit))),
-        Err(problem) => problem,
+    let mut problem = match (outcome, &tried) {
+        (Ok(Some(edit)), _) => return Ok(Reply::Repair(Some(edit))),
+        (Err(problem), _) => problem,
+        (Ok(None), last) => {
+            meter.thread = None;
+            last.as_ref().expect("a refused trial").1.clone()
+        }
     };
     assert!(problem.is_object());
     let unusable = problem.get("patch_error").is_some();
@@ -148,11 +162,29 @@ fn repair<M: ModelProvider>(
     Ok(Reply::Repair(None))
 }
 
-fn proposal(data: Value, plan: &Plan, snapshot: &Snapshot) -> Result<Edit, String> {
+fn proposal(
+    data: Value,
+    plan: &Plan,
+    snapshot: &Snapshot,
+    last: Option<&Edit>,
+) -> Result<Edit, String> {
     let mut edit: Edit =
         serde_json::from_value(data).map_err(|why| format!("invalid edit JSON: {why}"))?;
     edit.invariant = clean_summary(edit.invariant.take()).map(|s| s.chars().take(400).collect());
-    let patches = snapshot.try_patched(plan, &edit)?;
+    let mut fits = snapshot.try_patched(plan, &edit);
+    if fits.is_err()
+        && let Some(last) = last
+    {
+        let edits = [last.edits.as_slice(), &edit.edits].concat();
+        let whole = Edit {
+            edits,
+            ..edit.clone()
+        };
+        if let Ok(patches) = snapshot.try_patched(plan, &whole) {
+            (edit, fits) = (whole, Ok(patches));
+        }
+    }
+    let patches = fits?;
     assert!(!patches.is_empty());
     assert!(patches.len() <= plan.max_files);
     Ok(edit)

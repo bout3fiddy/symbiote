@@ -170,7 +170,7 @@ fn fast_verify(
     case: Sample,
 ) -> Result<()> {
     let claim: Claim = serde_json::from_value(json!({"title":TEST_NAME,"probe":case.probe}))?;
-    let edit: Edit = serde_json::from_value(json!({"before":case.before,"after":case.after}))?;
+    let edit: Edit = serde_json::from_value(case.fix())?;
     let proof = Proof {
         claim,
         failure: "expected 9".into(),

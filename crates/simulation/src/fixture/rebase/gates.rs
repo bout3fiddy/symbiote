@@ -168,7 +168,7 @@ impl Model for Mender {
         model::scripted(input, |q| {
             let payload = merge_payload(&q)?;
             self.turn += 1;
-            let edit = |after: &str| json!({"before":self.case.before,"after":after});
+            let edit = |after: &str| edits(&[[self.case.path, self.case.before, after]]);
             Ok(response(match self.turn {
                 1 => {
                     let told = &payload["correction"];

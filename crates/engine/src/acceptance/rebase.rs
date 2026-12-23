@@ -54,7 +54,7 @@ impl Repo {
         let runtime = trace.runtime.context("missing runtime")?;
         let info = self.inspect(trace.run.id, true)?;
         validate(trace, &info["evidence"]["candidate"])?;
-        let mut candidate: symbiote_core::Candidate =
+        let candidate: symbiote_core::Candidate =
             serde_json::from_value(info["evidence"]["candidate"].clone())
                 .context("missing candidate")?;
         let full_inv = self.discover(Some(runtime))?;
@@ -67,17 +67,6 @@ impl Repo {
         };
         if candidate.proof.claim.existing.is_some() {
             plan.retain_regression = false;
-        }
-        if !candidate.edit.files.is_empty()
-            || !candidate.edit.companions.is_empty()
-            || !candidate.edit.additional.is_empty()
-        {
-            let Ok(old_context) = self.catalog_at(trace.run.base.clone(), runtime) else {
-                return Ok(None);
-            };
-            if !remap_edit(&mut candidate.edit, &old_context, &trace.companions, &plan) {
-                return Ok(None);
-            }
         }
         assert_eq!(plan.recipe.runtime, runtime);
         assert_eq!(plan.target, trace.run.target);
@@ -354,118 +343,4 @@ fn replace_evidence(trace: &mut Trace, start: usize, overlaps: bool) -> Result<(
     assert_eq!(trace.stages.len(), active);
     assert_eq!(trace.prior_attempts.len() - start, count);
     Ok(())
-}
-
-fn remap_edit(
-    edit: &mut symbiote_core::Edit,
-    old_context: &[String],
-    old_companions: &[String],
-    plan: &crate::Plan,
-) -> bool {
-    let edits = edit.companions.len() + edit.files.len() + edit.additional.len();
-    if !remap_catalog(edit, old_context, plan) {
-        return false;
-    }
-    let mut slot_map = std::collections::BTreeMap::new();
-    let mut promoted = std::collections::BTreeMap::new();
-    let mut kept_companions = Vec::with_capacity(edit.companions.len());
-    let mut promoted_companions = Vec::new();
-    for change in std::mem::take(&mut edit.companions) {
-        let Some(path) = change
-            .slot
-            .checked_sub(1)
-            .and_then(|i| old_companions.get(i))
-        else {
-            return false;
-        };
-        if let Some(i) = plan.companions.iter().position(|c| &c.path == path) {
-            let new_slot = i + 1;
-            slot_map.insert(change.slot, new_slot);
-            kept_companions.push(symbiote_core::CompanionEdit {
-                slot: new_slot,
-                ..change
-            });
-        } else if let Some(cat) = plan.context.iter().position(|p| p == path) {
-            promoted.insert(change.slot, cat);
-            promoted_companions.push(symbiote_core::FileEdit {
-                catalog_slot: cat,
-                before: change.before,
-                after: change.after,
-            });
-        } else {
-            return false;
-        }
-    }
-    let Some(promoted_additional) = remap_additional(edit, &slot_map, &promoted) else {
-        return false;
-    };
-    edit.companions = kept_companions;
-    combine_files(edit, promoted_companions, promoted_additional);
-    assert_eq!(
-        edits,
-        edit.companions.len() + edit.files.len() + edit.additional.len()
-    );
-    assert!(
-        edit.files
-            .iter()
-            .all(|e| e.catalog_slot < plan.context.len())
-    );
-    true
-}
-
-fn remap_additional(
-    edit: &mut symbiote_core::Edit,
-    slots: &std::collections::BTreeMap<usize, usize>,
-    promoted: &std::collections::BTreeMap<usize, usize>,
-) -> Option<Vec<symbiote_core::FileEdit>> {
-    let count = edit.additional.len();
-    let mut kept = Vec::with_capacity(count);
-    let mut extra = Vec::new();
-    for change in std::mem::take(&mut edit.additional) {
-        if change.slot == 0 {
-            kept.push(change);
-        } else if let Some(&slot) = slots.get(&change.slot) {
-            assert_ne!(slot, 0);
-            kept.push(symbiote_core::CompanionEdit { slot, ..change });
-        } else {
-            extra.push(symbiote_core::FileEdit {
-                catalog_slot: *promoted.get(&change.slot)?,
-                before: change.before,
-                after: change.after,
-            });
-        }
-    }
-    assert_eq!(kept.len() + extra.len(), count);
-    edit.additional = kept;
-    Some(extra)
-}
-
-fn remap_catalog(edit: &mut symbiote_core::Edit, old_context: &[String], plan: &Plan) -> bool {
-    for change in &mut edit.files {
-        let Some(path) = old_context.get(change.catalog_slot) else {
-            return false;
-        };
-        let Some(slot) = plan.context.iter().position(|p| p == path) else {
-            return false;
-        };
-        change.catalog_slot = slot;
-        assert_eq!(&plan.context[change.catalog_slot], path);
-    }
-    true
-}
-
-fn combine_files(
-    edit: &mut symbiote_core::Edit,
-    promoted_companions: Vec<symbiote_core::FileEdit>,
-    promoted_additional: Vec<symbiote_core::FileEdit>,
-) {
-    if !promoted_companions.is_empty() || !promoted_additional.is_empty() {
-        let mut combined = Vec::with_capacity(
-            promoted_companions.len() + edit.files.len() + promoted_additional.len(),
-        );
-        combined.extend(promoted_companions);
-        combined.extend(std::mem::take(&mut edit.files));
-        combined.extend(promoted_additional);
-        edit.files = combined;
-    }
 }

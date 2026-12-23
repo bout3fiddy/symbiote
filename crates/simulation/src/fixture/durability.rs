@@ -247,14 +247,8 @@ fn reject_large_edits(repo: &Repo) -> Result<()> {
     let gsnap = repo.snapshot(&gplan)?;
 
     reject_spec_changes(&gplan, &gsnap)?;
-    let delete_edit = symbiote_core::Edit {
-        before: big,
-        after: "export function big(n: number) { return n }\n".into(),
-        invariant: None,
-        companions: vec![],
-        files: vec![],
-        additional: vec![],
-    };
+    let small = "export function big(n: number) { return n }\n";
+    let delete_edit = serde_json::from_value(edits(&[["a.ts", &big, small]]))?;
     let del_err = gsnap
         .try_patched(&gplan, &delete_edit)
         .err()
@@ -267,27 +261,13 @@ fn reject_large_edits(repo: &Repo) -> Result<()> {
 }
 
 fn reject_spec_changes(gplan: &Plan, gsnap: &Snapshot) -> Result<()> {
-    let spec_slot = gplan
-        .context
-        .iter()
-        .position(|p| p == "spec/rules.tla")
-        .context("missing spec slot")?;
+    let fix = ["a.ts", "return v0", "return v0 + 1"];
     let mut bloat = String::from("INV == TRUE\n");
     for i in 0..85 {
         bloat.push_str(&format!("INV{i} == TRUE\n"));
     }
-    let bloat_edit = symbiote_core::Edit {
-        before: "return v0".into(),
-        after: "return v0 + 1".into(),
-        invariant: None,
-        companions: vec![],
-        files: vec![symbiote_core::FileEdit {
-            catalog_slot: spec_slot,
-            before: "INV == TRUE\n".into(),
-            after: bloat,
-        }],
-        additional: vec![],
-    };
+    let bloat = ["spec/rules.tla", "INV == TRUE\n", &bloat];
+    let bloat_edit = serde_json::from_value(edits(&[fix, bloat]))?;
     let bloat_err = gsnap
         .try_patched(gplan, &bloat_edit)
         .err()
@@ -296,18 +276,9 @@ fn reject_spec_changes(gplan: &Plan, gsnap: &Snapshot) -> Result<()> {
         bloat_err.contains("exceeds scope limit"),
         "unexpected bloat error: {bloat_err}"
     );
-    let skip_edit = symbiote_core::Edit {
-        before: "return v0".into(),
-        after: "return v0 + 1".into(),
-        invariant: None,
-        companions: vec![],
-        files: vec![symbiote_core::FileEdit {
-            catalog_slot: spec_slot,
-            before: "INV == TRUE\n".into(),
-            after: "INV == TRUE\ntest.skip('x', () => {})\n".into(),
-        }],
-        additional: vec![],
-    };
+    let skip = "INV == TRUE\ntest.skip('x', () => {})\n";
+    let skip = ["spec/rules.tla", "INV == TRUE\n", skip];
+    let skip_edit = serde_json::from_value(edits(&[fix, skip]))?;
     let skip_err = gsnap
         .try_patched(gplan, &skip_edit)
         .err()

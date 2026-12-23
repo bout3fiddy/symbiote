@@ -241,7 +241,7 @@ impl Answers<'_> {
                 }
                 STOP.store(self.fault == Fault::Stop, Ordering::Relaxed);
                 let after = format!("{}{}", " ".repeat(before), self.case.after);
-                json!({"before":self.case.before,"after":after})
+                edits(&[[self.case.path, self.case.before, &after]])
             }
             Action::Judge => vote(!judge_faulty),
             Action::Review => vote(self.fault != Fault::Rejected),

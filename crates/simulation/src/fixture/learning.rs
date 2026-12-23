@@ -48,7 +48,7 @@ pub(super) fn learning_scenario() -> Result<Value> {
     );
     Ok(json!({
         "files_per_patch": 2,
-        "invalid_slots_blocked": 4,
+        "invalid_paths_blocked": 3,
         "historical_pairs": 1,
         "repeated_probe": true,
         "reported_model_calls": 11
@@ -56,34 +56,15 @@ pub(super) fn learning_scenario() -> Result<Value> {
 }
 
 fn check_pair(repo: &Repo, plan: Plan) -> Result<()> {
-    use symbiote_core::{CompanionEdit, Edit};
     assert!(plan.advice.signal.prior_fixes == 1);
     assert!(plan.advice.expectations.len() == 1);
     assert!(plan.companions.len() == 1, "historical pair not learned");
     let snapshot = repo.snapshot(&plan)?;
-    let mut edit = Edit {
-        invariant: None,
-        before: "max(".into(),
-        after: "min(".into(),
-        companions: vec![],
-        additional: vec![],
-        files: vec![],
-    };
-    for slot in [0, 2, usize::MAX, 1] {
-        let change = CompanionEdit {
-            slot,
-            before: edit.before.clone(),
-            after: edit.after.clone(),
-        };
-        edit.companions = if slot == 1 {
-            vec![change.clone(), change]
-        } else {
-            vec![change]
-        };
-        assert!(
-            snapshot.patched(&plan, &edit).is_none(),
-            "accepted invalid companion"
-        );
+    for path in ["", "missing.py", "../limit.py"] {
+        let edit = edits(&[["clamp.py", "max(", "min("], [path, "max(", "min("]]);
+        let edit = serde_json::from_value(edit)?;
+        let patched = snapshot.patched(&plan, &edit);
+        assert!(patched.is_none(), "accepted an edit of {path:?}");
     }
 
     Ok(())

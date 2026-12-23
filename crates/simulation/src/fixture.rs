@@ -9,7 +9,7 @@ use symbiote_engine::{Controller, Event, Options, Plan, RUNNER, Repo, Snapshot, 
 use symbiote_providers::{Model, Request, Response, Sandbox, Team};
 use tempfile::tempdir;
 
-use crate::samples::{Sample, sample};
+use crate::samples::{Sample, edits, sample};
 use symbiote_engine::{Access, Runtime, connect};
 
 mod advisory;

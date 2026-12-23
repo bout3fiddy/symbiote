@@ -124,11 +124,9 @@ impl Model for SotaModel {
                 ));
             }
             if inst.contains("Fix ONLY the single proven") {
-                let answer = json!({
-                    "invariant": "Clamp output must not exceed limit",
-                    "before": "Math.max(n, limit)",
-                    "after": "Math.min(n, limit)"
-                });
+                let (before, after) = ("Math.max(n, limit)", "Math.min(n, limit)");
+                let mut answer = edits(&[[self.case.path, before, after]]);
+                answer["invariant"] = json!("Clamp output must not exceed limit");
                 return Ok(metered_response(answer, usage));
             }
             Ok(metered_response(

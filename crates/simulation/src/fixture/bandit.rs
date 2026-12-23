@@ -114,7 +114,7 @@ impl Model for RolloverModel {
                         self.rolled_over = true;
                         (json!({"approve":true,"reason":"supported"}), 1.5)
                     }
-                    3 => (json!({"before":"Math.max","after":"Math.min"}), 5.0),
+                    3 => (sample(Runtime::Bun).fix(), 5.0),
                     4 | 5 => (json!({"approve":true,"reason":"supported"}), 1.5),
                     _ => bail!("unexpected phase 0 turn {turn}"),
                 };
@@ -231,13 +231,13 @@ impl Model for MendTurnsModel {
                     .is_some_and(|s| s.contains("before substring not found"))
                 {
                     self.saw_patch_error = true;
-                    return Ok(response(
-                        json!({"before":self.case.before,"after":self.case.after}),
-                    ));
+                    return Ok(response(self.case.fix()));
                 }
-                return Ok(response(
-                    json!({"before":"NONEXISTENT_TOKEN","after":"Math.min"}),
-                ));
+                return Ok(response(edits(&[[
+                    self.case.path,
+                    "NONEXISTENT_TOKEN",
+                    "Math.min",
+                ]])));
             }
             if inst.contains("Audit the RAW PROPOSED") {
                 return Ok(response(

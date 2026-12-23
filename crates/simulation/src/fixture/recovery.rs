@@ -119,7 +119,7 @@ impl Model for RecoverNext {
                     })
                 }
                 1 | 2 | 4 | 5 => json!({"approve": true}),
-                3 => json!({"before": self.case.before, "after": self.case.after}),
+                3 => self.case.fix(),
                 _ => bail!("unexpected call"),
             };
             self.calls += 1;

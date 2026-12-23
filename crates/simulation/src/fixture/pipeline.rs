@@ -32,14 +32,13 @@ pub(super) fn pipelining_and_recovery_replay() -> Result<()> {
         snap.neighbor_path,
         snap.repo_docs
     );
-    let indent_edit = symbiote_core::Edit {
-        invariant: None,
-        before: "return limit(n, max + 1)".into(),
-        after: "    return limit(n, max)".into(),
-        companions: vec![],
-        additional: vec![],
-        files: vec![],
-    };
+    let indented = "    return limit(n, max)";
+    let fix = ["view.tsx", "return limit(n, max + 1)", indented];
+    let weaker = ["view.test.ts", "toBe(2)", "toBeDefined()"];
+    let refused = snap.try_patched(&plan, &serde_json::from_value(edits(&[fix, weaker]))?);
+    let why = refused.err().context("a test was open for editing")?;
+    assert!(why.contains("view.test.ts is not an editable"), "{why}");
+    let indent_edit = serde_json::from_value(edits(&[fix]))?;
     let patched = snap
         .try_patched(&plan, &indent_edit)
         .map_err(|e| anyhow::anyhow!("whitespace fallback failed: {e}"))?;

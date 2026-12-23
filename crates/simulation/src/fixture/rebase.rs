@@ -554,13 +554,7 @@ impl Model for CatalogShiftModel {
                             .to_string()
                             .contains(&slot.to_string())
                     );
-                    json!({
-                        "files": [{
-                            "catalog_slot": slot,
-                            "before": self.case.before,
-                            "after": self.case.after
-                        }]
-                    })
+                    self.case.fix()
                 }
                 _ => bail!("unexpected call {call}"),
             };

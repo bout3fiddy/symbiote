@@ -17,7 +17,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use symbiote_core::Edit;
+use symbiote_core::{Edit, FileEdit};
 
 const TREE_BYTES_MAX: usize = 8 * 1024 * 1024;
 pub(crate) const FILES_MAX: usize = 25_000;
@@ -91,7 +91,6 @@ pub struct Plan {
 
 #[derive(Clone, Serialize)]
 pub struct Companion {
-    pub slot: usize,
     pub path: String,
     pub source: String,
 }
@@ -311,15 +310,6 @@ impl Repo {
         )
     }
 
-    pub(crate) fn catalog_at(&self, base: Base, runtime: Runtime) -> Result<Vec<String>> {
-        let inv = self.discover_base(base, Some(runtime))?;
-        Ok(context_paths(
-            &inv.files,
-            &inv.guidance,
-            &inv.config,
-            runtime,
-        ))
-    }
     pub(crate) fn pending_delivery_paths(&self, state: &crate::State) -> BTreeSet<String> {
         let mut out = BTreeSet::new();
         for job in state.deliveries().chain(&state.queue) {

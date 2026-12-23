@@ -1,5 +1,7 @@
 use super::*;
 
+const ARGUMENTS: &str = "(a: number, b: number)";
+
 pub(super) fn ucb_memory_guards_replay() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
@@ -26,6 +28,7 @@ pub(super) fn ucb_memory_guards_replay() -> Result<()> {
     assert!(r1.outcome == Outcome::Landed);
     assert!(r1.ticket.target == "other.ts");
     assert!(team.model.saw_inkling, "phase 0 failed: {:?}", r1.outcome);
+    assert_eq!(team.sandbox.trips, 4, "a repeated patch was tried again");
 
     check_first(&repo)?;
     fs::write(
@@ -156,14 +159,11 @@ impl Model for EpisodicModel {
                             })
                         }
                         1 | 2 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
-                        3 => json!({
-                            "before":format!(
-                                "const f{k} = (a: number, b: number) => Math.max(a, b)"
-                            ),
-                            "after":format!(
-                                "const f{k} = (a: number, b: number) => Math.min(a, b)"
-                            )
-                        }),
+                        3 => {
+                            let line = |body| format!("const f{k} = {ARGUMENTS} => {body}");
+                            let (before, after) = (line("Math.max(a, b)"), line("Math.min(a, b)"));
+                            edits(&[["other.ts", &before, &after]])
+                        }
                         _ => bail!("unexpected phase {n} turn {turn}"),
                     }
                 }
@@ -193,18 +193,18 @@ impl EpisodicModel {
                 json!({"finding":{"title":"f1 returns max","probe":probe(1)}})
             }
             1 | 2 => json!({"approve":true,"reason":"supported"}),
-            3..=6 => {
-                json!({
-                    "before": "const f1 = (a: number, b: number) => Math.max(a, b)",
-                    "after": "const f1 = (a: number, b: number) => Math.max(a, b + 1)"
-                })
-            }
+            3..=6 => edits(&[[
+                "other.ts",
+                "const f1 = (a: number, b: number) => Math.max(a, b)",
+                "const f1 = (a: number, b: number) => Math.max(a, b + 1)",
+            ]]),
             7 => {
                 assert!(model == "glm-5.3", "retry fixer mismatch: {model}");
-                json!({
-                    "before": "const f1 = (a: number, b: number) => Math.max(a, b)",
-                    "after": "const f1 = (a: number, b: number) => Math.min(a, b)"
-                })
+                edits(&[[
+                    "other.ts",
+                    "const f1 = (a: number, b: number) => Math.max(a, b)",
+                    "const f1 = (a: number, b: number) => Math.min(a, b)",
+                ]])
             }
             8 => {
                 assert!(

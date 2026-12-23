@@ -19,7 +19,7 @@ pub(super) fn revision_replay() -> Result<()> {
     let r = ctl.round(&mut team)?.context("no repair")?;
     assert!(r.outcome == Outcome::Ready);
     assert!(
-        team.model.0 == 15,
+        team.model.0 == 18,
         "revision failed {:?}",
         repo.inspect(1, false)?["stages"]
     );
@@ -71,7 +71,7 @@ impl Model for Repair {
                 4 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
 
                 5..=7 => dispute(turn, &q)?,
-                8..=14 => rewrite(turn, &q, c)?,
+                8..=17 => rewrite(turn, &q, c)?,
                 _ => bail!("unexpected extra turn"),
             };
             Ok(response(answer))
@@ -131,46 +131,45 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
                 q["model"] == "moonshotai/kimi-k3.1-pro",
                 "first guards repair must use kimi"
             );
-            json!({"before":c.before,"after":"Math.max.bind(null, 30)"})
+            edits(&[[c.path, c.before, "Math.max.bind(null, 30)"]])
         }
         9 => {
             corrected(q, "Math.max.bind(null, 30)", "\"probe\":")?;
-            json!({"before":"NONEXISTENT","after":c.after})
+            edits(&[[c.path, "NONEXISTENT", c.after]])
         }
         10 => {
             corrected(q, "NONEXISTENT", "before substring not found")?;
-            json!({"before":c.before,"after":c.after,"files":"range.ts"})
+            json!({"edits":"range.ts"})
         }
         11 => {
-            corrected(
-                q,
-                "\"files\":\"range.ts\"",
-                "invalid edit JSON: invalid type",
-            )?;
-            json!({"before":c.before,"after":"Math.max.bind(null, 40)"})
+            corrected(q, "range.ts", "invalid edit JSON: invalid type")?;
+            edits(&[["other.ts", c.before, c.after]])
         }
         12 => {
-            assert!(q["model"] == "glm-5.3");
-            assert!(
-                q["messages"][2]["content"]
-                    .as_str()
-                    .is_some_and(|m| m.contains("replace_patch") && m.contains("null, 40")),
-                "missing independent rewrite"
-            );
-            json!({"before":c.before,"after":c.after})
+            corrected(q, "other.ts", "not an editable or hardening path")?;
+            edits(&[[c.path, "null, 30", "null, 40"]])
         }
         13 => {
-            assert!(
-                q["model"] == "moonshotai/kimi-k3.1-pro",
-                "wrong first reviewer"
-            );
-            json!({"approve":true,"reason":"supported"})
+            corrected(q, "null, 40", "\"probe\":")?;
+            edits(&[[c.path, "null, 40", "null, 50"]])
         }
         14 => {
-            assert!(
-                q["model"] == "deepseek/deepseek-v4.1-flash-1214",
-                "wrong second reviewer"
-            );
+            corrected(q, "null, 50", "\"probe\":")?;
+            edits(&[[c.path, "null, 50", "null, 60"]])
+        }
+        15 => {
+            let payload = merge_payload(q)?;
+            let refused = &payload["correction"]["prior"]["replace_patch"];
+            assert_eq!(q["model"], "glm-5.3", "a refused writer went on");
+            assert_eq!(refused["edits"].as_array().map(Vec::len), Some(4));
+            edits(&[[c.path, "Math.max.bind(null, 60)", c.after]])
+        }
+        16 | 17 => {
+            let models = [
+                "moonshotai/kimi-k3.1-pro",
+                "deepseek/deepseek-v4.1-flash-1214",
+            ];
+            assert_eq!(q["model"], models[turn - 16], "wrong reviewer");
             json!({"approve":true,"reason":"supported"})
         }
 

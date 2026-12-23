@@ -148,7 +148,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 0);
     let review = Step::Review(symbiote_core::Candidate {
         proof: proof.clone(),
-        edit: serde_json::from_value(json!({"before":"b(n) + c(n)","after":"b(n)"}))?,
+        edit: serde_json::from_value(edits(&[["src/server/a.ts", "b(n) + c(n)", "b(n)"]]))?,
     });
     let mut vmeter = symbiote_engine::Meter::default();
     let vreply = team.execute(&review, plan, snap, &mut vmeter)?;
@@ -257,7 +257,7 @@ impl Model for ParallelPanelModel {
                         .store(1, std::sync::atomic::Ordering::SeqCst);
                 }
                 return Ok(metered_response(
-                    json!({"before": "b(n) + c(n)", "after": "b(n) + c(n)"}),
+                    edits(&[["src/server/a.ts", "b(n) + c(n)", "b(n) + c(n)"]]),
                     usage,
                 ));
             }

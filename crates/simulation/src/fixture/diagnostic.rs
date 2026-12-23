@@ -60,14 +60,12 @@ impl Model for CheckRetry {
                     0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
                     1 | 2 | 5 | 6 => json!({"approve":true,"reason":"supported"}),
                     3 => {
-                        json!({
-                            "before": "Math.max(n, limit)",
-                            "after": "(n > limit ? limit : n === 5 ? 99 : n)"
-                        })
+                        let special = "(n > limit ? limit : n === 5 ? 99 : n)";
+                        edits(&[[c.path, "Math.max(n, limit)", special]])
                     }
                     4 => {
                         check_diagnostic(&continued(&q, "n === 5 ? 99")?)?;
-                        json!({"before":c.before,"after":c.after})
+                        c.fix()
                     }
                     _ => bail!("unexpected check diagnostic turn {turn}"),
                 }
@@ -84,7 +82,7 @@ impl Model for CheckRetry {
                 match turn {
                     0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
                     1 | 2 | 10 | 11 => json!({"approve":true,"reason":"supported"}),
-                    3 => json!({"before":c.before,"after":c.after}),
+                    3 => c.fix(),
                     4 | 7 => {
                         json!({"approve":false,"reason":"overfit","summary":"special-cased inputs"})
                     }
@@ -99,7 +97,7 @@ impl Model for CheckRetry {
                             assert_eq!(q["messages"].as_array().map(Vec::len), Some(3));
                             payload["correction"].clone()
                         };
-                        assert!(corr["prior"]["replace_patch"]["after"] == c.after);
+                        assert!(corr["prior"]["replace_patch"] == c.fix());
                         assert!(corr["review_rejection"] == "overfit");
                         assert!(corr["reason"] == "overfit");
                         assert!(
@@ -108,7 +106,7 @@ impl Model for CheckRetry {
                                 .contains("special-cased inputs"),
                             "missing review rejection correction: {corr}"
                         );
-                        json!({"before":c.before,"after":c.after})
+                        c.fix()
                     }
                     _ => bail!("unexpected review rejection turn {turn}"),
                 }
@@ -135,7 +133,7 @@ fn check_diagnostic(corr: &Value) -> Result<()> {
         .as_array()
         .context("missing failed_tests")?;
     assert!(
-        corr["prior"]["replace_patch"]["after"]
+        corr["prior"]["replace_patch"]["edits"][0]["after"]
             .as_str()
             .is_some_and(|s| s.contains("99"))
     );

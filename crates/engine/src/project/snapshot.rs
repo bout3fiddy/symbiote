@@ -120,12 +120,10 @@ impl Repo {
         let companions = plan
             .companions
             .iter()
-            .enumerate()
-            .map(|(i, f)| -> Result<Companion> {
+            .map(|f| -> Result<Companion> {
                 let source = snapshot_source(dir.path(), &f.path)?;
                 ensure!(!source.contains('\0'), "binary companion");
                 Ok(Companion {
-                    slot: i + 1,
                     path: f.path.clone(),
                     source,
                 })
@@ -138,7 +136,6 @@ impl Repo {
                 .as_ref()
                 .is_none_or(|s| s.len() <= SOURCE_BYTES_MAX)
         );
-        assert!(companions.iter().enumerate().all(|(i, f)| f.slot == i + 1));
         Ok(Snapshot {
             companions,
             package,
