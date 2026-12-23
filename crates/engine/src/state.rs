@@ -777,6 +777,73 @@ impl State {
         Ok(())
     }
 
+    pub(crate) fn next_id(&mut self) -> Result<u64> {
+        self.sequence = self.sequence.checked_add(1).context("run id exhausted")?;
+        assert!(self.sequence > 0);
+        assert!(self.recent.iter().all(|r| r.ticket.id < self.sequence));
+        assert!(self.jobs.iter().all(|j| j.ticket.id < self.sequence));
+        Ok(self.sequence)
+    }
+
+    pub(crate) fn reserve(&mut self, plan: &crate::Plan, ticket: &Ticket, is_known: bool) {
+        assert_eq!(ticket.id, self.sequence);
+        assert_eq!(ticket.target, plan.target);
+        assert!(self.active.iter().all(|a| a.ticket.id == ticket.id));
+        self.changes.clone_from(&plan.changes);
+        self.changes_break.clone_from(&plan.changes_break);
+        if let Some(removed) = &plan.removed_checks {
+            self.removed_checks.clone_from(removed);
+        }
+        if !is_known {
+            let waiting = self.due(plan.lens);
+            waiting.retain(|p| p != &plan.target);
+            assert!(!waiting.contains(&plan.target));
+            if plan.reset_visits {
+                self.visited.clear();
+            }
+            self.visited.insert(plan.visit);
+            self.revision = plan.key();
+            self.cursor = (plan.cursor + 1) % plan.targets;
+            assert!(self.cursor < plan.targets);
+            assert!(self.visited.contains(&plan.visit));
+        }
+        self.active = Some(Intent {
+            ticket: ticket.clone(),
+            action: Action::Plan,
+            lens: Some(plan.lens),
+            model: plan.hunter_model.clone(),
+        });
+    }
+
+    pub(crate) fn park(&mut self, id: u64) -> Result<()> {
+        let intent = self.active.take().context("missing worker intent")?;
+        assert_eq!(intent.ticket.id, id);
+        assert!(!matches!(intent.action, Action::Publish | Action::Land));
+        assert!(self.jobs.iter().all(|j| j.ticket.id != id));
+        self.jobs.push(intent);
+        assert!(self.jobs.len() <= WORKERS_MAX);
+        assert!(self.active.is_none());
+        Ok(())
+    }
+
+    pub(crate) fn unpark(&mut self, ticket: &Ticket, action: Action) -> Result<()> {
+        ensure!(self.active.is_none(), "unexpected pending operation");
+        let is_parked = |j: &Intent| j.ticket.id == ticket.id;
+        let index = self.jobs.iter().position(is_parked).context("lost job")?;
+        ensure!(ticket.id <= self.sequence, "lost worker sequence");
+        let resumed = self.jobs.remove(index);
+        ensure!(
+            resumed.action == action
+                && resumed.ticket.base == ticket.base
+                && resumed.ticket.target == ticket.target,
+            "worker ticket changed"
+        );
+        assert!(self.jobs.iter().all(|j| j.ticket.id != ticket.id));
+        assert!(self.jobs.len() < WORKERS_MAX);
+        self.active = Some(resumed);
+        Ok(())
+    }
+
     pub(crate) fn begin(&mut self, repo: &Repo, ticket: &Ticket, action: Action) -> Result<()> {
         self.begin_with(repo, ticket, action, None, None)
     }

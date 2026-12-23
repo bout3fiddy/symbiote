@@ -1,8 +1,9 @@
 use super::*;
+use std::collections::BTreeSet;
 use std::sync::mpsc;
 use std::time::Duration;
 
-const WORKERS: usize = 2;
+const WORKERS: usize = 3;
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub(super) fn recovery() -> Result<()> {
@@ -127,12 +128,22 @@ impl Model for RecoverNext {
 }
 
 pub(super) fn queue_replay() -> Result<()> {
+    side_by_side(true)?;
+    side_by_side(false)
+}
+
+fn side_by_side(is_learning: bool) -> Result<()> {
     let dir = tempdir()?;
     let case = sample(Runtime::Python);
     let repo = init(dir.path(), case)?;
-    fs::write(dir.path().join("second.py"), case.source)?;
-    repo.git(&["add", "second.py"])?;
+    for name in ["second.py", "third.py"] {
+        fs::write(dir.path().join(name), case.source)?;
+        repo.git(&["add", name])?;
+    }
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "fixture"])?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, json!({"learning": is_learning}).to_string())?;
+    repo.policy(Some(&policy))?;
     let base = crate::delivery::preflight(&repo)?;
     let lease = repo.lease()?;
     assert!(repo.running()?);
@@ -159,13 +170,15 @@ pub(super) fn queue_replay() -> Result<()> {
                 .round(&mut worker)
             }));
         }
-        let first = rx.recv_timeout(QUEUE_TIMEOUT)?;
-        let second = rx.recv_timeout(QUEUE_TIMEOUT)?;
-        assert!(first != second);
-        assert!(
-            repo.state()?.jobs.len() == WORKERS,
-            "duplicate or stalled assignment"
-        );
+        let mut files = BTreeSet::new();
+        for _ in 0..WORKERS {
+            files.insert(rx.recv_timeout(QUEUE_TIMEOUT)?);
+        }
+        assert_eq!(files.len(), WORKERS, "one file hunted twice at once");
+        let hunts = repo.state()?.jobs;
+        assert_eq!(hunts.len(), WORKERS, "duplicate or stalled assignment");
+        let looks: BTreeSet<_> = hunts.iter().map(|h| (h.lens, &h.model)).collect();
+        assert_eq!(looks.len() == WORKERS, is_learning, "two equal hunts");
         for go in releases {
             go.send(())?;
         }
@@ -188,6 +201,10 @@ pub(super) fn queue_replay() -> Result<()> {
 
 struct Wait(mpsc::SyncSender<String>, mpsc::Receiver<()>);
 impl Workers for Wait {
+    fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
+        (&["one", "two"], &["one", "two"])
+    }
+
     fn execute(
         &mut self,
         step: &Step,

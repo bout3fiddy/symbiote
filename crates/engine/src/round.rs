@@ -30,12 +30,8 @@ impl Controller<'_> {
         }
         assert!(state.active.is_none());
         let inventory = self.inventory()?;
-        state.sequence = state.sequence.checked_add(1).context("run id exhausted")?;
-        let id = state.sequence;
-        assert!(id > 0);
-        assert!(state.recent.iter().all(|r| r.ticket.id < id));
         let ticket = Ticket {
-            id,
+            id: state.next_id()?,
             base: inventory.base.clone(),
             target: String::new(),
             proposal: None,
@@ -144,35 +140,11 @@ impl Round {
             self.attempts.resume(known);
         }
         assert!(plan.cursor < plan.targets);
-        assert_eq!(ticket.id, state.sequence);
         assert_eq!(ticket.base, plan.base);
         assert!(ticket.proposal.is_none());
         assert!(plan.editable.contains_key(&plan.target));
-        state.changes = plan.changes.clone();
-        state.changes_break = plan.changes_break.clone();
-        if let Some(removed) = plan.removed_checks.clone() {
-            state.removed_checks = removed;
-        }
-        if red_claim.is_none() {
-            let waiting = state.due(plan.lens);
-            waiting.retain(|p| p != &plan.target);
-            assert!(!waiting.contains(&plan.target));
-            if plan.reset_visits {
-                state.visited.clear();
-            }
-            state.visited.insert(plan.visit);
-            state.revision = plan.key();
-            state.cursor = (plan.cursor + 1) % plan.targets;
-            assert!(state.cursor < plan.targets);
-            assert!(state.visited.contains(&plan.visit));
-        }
         ticket.target.clone_from(&plan.target);
-        state.active = Some(state::Intent {
-            ticket: ticket.clone(),
-            action: Action::Plan,
-            lens: Some(plan.lens),
-            model: plan.hunter_model.clone(),
-        });
+        state.reserve(plan, ticket, red_claim.is_some());
         controller.repo.save(state)?;
         let cached = red_claim.is_some() || plan.guards.is_empty();
         controller.repo.update_trace(ticket, |trace| {
@@ -303,19 +275,12 @@ impl Round {
     }
 
     fn suspend(&mut self, repo: &Repo) -> Result<()> {
-        let intent = self.state.active.take().context("missing worker intent")?;
-        assert_eq!(intent.ticket.id, self.ticket.id);
         assert!(self.lock.is_some());
-        assert!(!matches!(intent.action, Action::Publish | Action::Land));
-        assert!(
-            self.state
-                .jobs
-                .iter()
-                .all(|j| j.ticket.id != intent.ticket.id)
-        );
-        self.state.jobs.push(intent);
+        self.state.park(self.ticket.id)?;
         repo.save(&self.state)?;
         drop(self.lock.take());
+        assert!(self.lock.is_none());
+        assert!(self.state.active.is_none());
         Ok(())
     }
 
@@ -323,31 +288,7 @@ impl Round {
         assert!(self.lock.is_none());
         self.lock = Some(repo.transaction(true)?);
         self.state = repo.state()?;
-        ensure!(self.state.active.is_none(), "unexpected pending operation");
-        let index = self
-            .state
-            .jobs
-            .iter()
-            .position(|j| j.ticket.id == self.ticket.id && j.action == action)
-            .context("lost job")?;
-        ensure!(
-            self.ticket.id <= self.state.sequence,
-            "lost worker sequence"
-        );
-        let resumed = self.state.jobs.remove(index);
-        ensure!(
-            resumed.ticket.base == self.ticket.base && resumed.ticket.target == self.ticket.target,
-            "worker ticket changed"
-        );
-        assert_eq!(resumed.action, action);
-        assert!(
-            self.state
-                .jobs
-                .iter()
-                .all(|j| j.ticket.id != self.ticket.id)
-        );
-        self.state.active = Some(resumed);
-        Ok(())
+        self.state.unpark(&self.ticket, action)
     }
 
     fn record(
