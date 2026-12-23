@@ -1,6 +1,6 @@
 use super::*;
 use symbiote_engine::BudgetStop;
-use symbiote_providers::catalog::{ERGO, FIXER, SECOND};
+use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND};
 
 pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     let dir = tempdir()?;
@@ -228,16 +228,21 @@ fn resting_panel(
     snap: &Snapshot,
     steps: [&Step; 2],
 ) -> Result<()> {
-    model.faults = Faults::Resting;
-    let mut team = Team {
-        model,
-        sandbox: Disposable::new(sample(Runtime::Bun))?,
-    };
-    for (step, voters) in steps.into_iter().zip([&[SECOND][..], &[ERGO, SECOND]]) {
-        let mut meter = symbiote_engine::Meter::default();
-        team.execute(step, plan, snap, &mut meter)?;
-        let asked = meter.calls.iter().filter_map(|call| call.model.as_deref());
-        assert!(asked.eq(voters.iter().copied()), "asked a resting voter");
+    for (resting, judge, reviewers) in [
+        (&[FIXER][..], SECOND, &[ERGO, SECOND][..]),
+        (&[FIXER, SECOND, HUNTER], ERGO, &[ERGO, FIXER, SECOND]),
+    ] {
+        model.faults = Faults::Resting(resting);
+        let mut team = Team {
+            model: model.clone(),
+            sandbox: Disposable::new(sample(Runtime::Bun))?,
+        };
+        for (step, voters) in steps.into_iter().zip([&[judge][..], reviewers]) {
+            let mut meter = symbiote_engine::Meter::default();
+            team.execute(step, plan, snap, &mut meter)?;
+            let asked = meter.calls.iter().filter_map(|call| call.model.as_deref());
+            assert!(asked.eq(voters.iter().copied()), "asked a resting voter");
+        }
     }
     Ok(())
 }
@@ -245,7 +250,7 @@ fn resting_panel(
 #[derive(Clone, Copy, PartialEq)]
 enum Faults {
     None,
-    Resting,
+    Resting(&'static [&'static str]),
     Garbled,
     FirstUnknown,
     BudgetThenUnknown,
@@ -260,7 +265,7 @@ struct ParallelPanelModel {
 
 impl Model for ParallelPanelModel {
     fn is_resting(&self, model: &str) -> bool {
-        self.faults == Faults::Resting && model == FIXER
+        matches!(self.faults, Faults::Resting(models) if models.contains(&model))
     }
 
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
@@ -296,9 +301,13 @@ impl Model for ParallelPanelModel {
                 let reason = if garbled { "unsure" } else { "ambiguous" };
                 json!({"approve": false, "reason": reason, "summary": "unclear"})
             } else {
+                let split = match self.faults {
+                    Faults::Resting(models) => models.len() > 1,
+                    faults => faults == Faults::None,
+                };
                 assert_eq!(
                     stage_val.get("dispute").is_some(),
-                    self.faults == Faults::None,
+                    split,
                     "tie-breaker missing dispute after parallel split"
                 );
                 json!({

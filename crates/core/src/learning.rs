@@ -143,7 +143,10 @@ pub fn pick_ucb(
     let log_total = total_n.ln();
     assert!(log_total.is_finite());
     assert!(log_total > 0.0);
-    let lenses = [Lens::Break, Lens::Guards];
+    let lenses = [Lens::Break, Lens::Guards].map(|lens| {
+        let hunted = runs.iter().filter(|r| r.lens == lens);
+        (lens, hunts(hunted, now_ms, FILE_HALF_LIFE_MS).1)
+    });
     let has_interrupted = targets.iter().any(|t| t.interrupted);
     let has_changed = targets.iter().any(|t| t.changed || t.changed_break);
     let mut best: Option<(BanditChoice, f64)> = None;
@@ -151,7 +154,7 @@ pub fn pick_ucb(
         if has_interrupted && !item.interrupted {
             continue;
         }
-        for lens in lenses {
+        for (lens, yielded) in lenses {
             let lens_changed = match lens {
                 Lens::Guards => item.changed,
                 Lens::Break => item.changed_break,
@@ -168,8 +171,8 @@ pub fn pick_ucb(
                 .filter(|r| r.target == item.target && r.lens == lens);
             let (cell_n, bugs_per_hunt) = hunts(cell, now_ms, FILE_HALF_LIFE_MS);
             assert!(cell_n <= total_n);
-            let lens_weight = if lens == Lens::Guards { 2.0 } else { 1.0 };
-            let pw = item.weight.max(0.25) * lens_weight;
+            let worth = if lens == Lens::Guards { 2.0 } else { 1.0 };
+            let pw = item.weight.max(0.25) * worth * yielded / UCB_PRIOR_BUGS;
             let score =
                 bugs_per_hunt + UCB_CELL_EXPLORE * ((pw * log_total) / (cell_n + 1.0)).sqrt();
             if best.as_ref().is_some_and(|(_, s)| score <= *s + 1e-12) {

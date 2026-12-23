@@ -10,6 +10,7 @@ const NOW_MS: u64 = 100 * FILE_HALF_LIFE_MS as u64;
 
 pub(super) fn replay() -> Result<()> {
     files()?;
+    lenses()?;
     hunters()
 }
 
@@ -40,9 +41,11 @@ fn pick(targets: &[BanditTarget], runs: &[BanditRun]) -> Result<BanditChoice> {
 }
 
 fn files() -> Result<()> {
-    let even = [file("a.ts", 1.0), file("b.ts", 1.0)];
-    let cold = pick(&even, &[])?;
-    assert_eq!((cold.target.as_str(), cold.lens), ("a.ts", Lens::Guards));
+    let even = ["a.ts", "b.ts"].map(|target| BanditTarget {
+        changed: true,
+        ..file(target, 1.0)
+    });
+    assert_eq!(pick(&even, &[])?.target, "a.ts");
     let heavy = pick(&[file("a.ts", 1.0), file("b.ts", 3.0)], &[])?;
     assert_eq!(heavy.target, "b.ts", "area weight failed");
     let flying = BanditRun {
@@ -52,18 +55,34 @@ fn files() -> Result<()> {
     };
     let spread = pick(&even, &[flying])?;
     assert_eq!(spread.target, "b.ts", "parallel hunts met in one file");
-    let mut once = Vec::new();
-    for target in ["a.ts", "b.ts"] {
-        for lens in [Lens::Break, Lens::Guards] {
-            once.push(hunt(target, lens, ERGO, false));
-        }
-    }
+    let mut once = ["a.ts", "b.ts"].map(|target| hunt(target, Lens::Guards, ERGO, false));
     assert_eq!(pick(&even, &once)?.target, "a.ts");
-    once[3].confirmed = true;
+    once[1].confirmed = true;
     assert_eq!(pick(&even, &once)?.target, "b.ts", "a fruitful file waited");
-    once[3].confirmed = false;
-    once[3].ended_ms = Some(NOW_MS - 5 * FILE_HALF_LIFE_MS as u64);
+    once[1].confirmed = false;
+    once[1].ended_ms = Some(NOW_MS - 5 * FILE_HALF_LIFE_MS as u64);
     assert_eq!(pick(&even, &once)?.target, "b.ts", "half-life decay failed");
+    Ok(())
+}
+
+fn lenses() -> Result<()> {
+    let even = [file("a.ts", 1.0), file("b.ts", 1.0)];
+    assert_eq!(pick(&even, &[])?.lens, Lens::Guards);
+    for (better, worse) in [(Lens::Break, Lens::Guards), (Lens::Guards, Lens::Break)] {
+        let mut runs = Vec::new();
+        for turn in 0..10 {
+            runs.push(hunt("old.ts", worse, ERGO, turn == 0));
+            runs.push(hunt("old.ts", better, ERGO, turn % 3 == 0));
+        }
+        let mut led = Vec::new();
+        for _ in 0..8 {
+            let next = pick(&even, &runs)?;
+            runs.push(hunt(&next.target, next.lens, ERGO, false));
+            led.push(next.lens);
+        }
+        assert_eq!(led[..2], [better; 2], "a poor lens led");
+        assert!(led.contains(&worse), "a lens was given up");
+    }
     Ok(())
 }
 
