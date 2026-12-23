@@ -263,7 +263,8 @@ pub(super) fn secret_paths(tree: &[u8]) -> Vec<String> {
 }
 
 fn secret_data(name: &str) -> bool {
-    let (stem, ending) = name.rsplit_once('.').unwrap_or((name, ""));
+    let plain = name.trim_start_matches('.');
+    let (stem, ending) = plain.rsplit_once('.').unwrap_or((plain, ""));
     let first = stem.split('.').next().unwrap_or(stem);
     assert!(stem.len() <= name.len());
     assert!(first.len() <= stem.len());
@@ -276,7 +277,8 @@ fn secret_data(name: &str) -> bool {
         ]
         .iter()
         .any(|part| stem.contains(part));
-    is_named && DATA_ENDINGS.contains(&ending)
+    let is_bare = plain.len() < name.len() && ending.is_empty();
+    is_named && (is_bare || DATA_ENDINGS.contains(&ending))
 }
 
 pub(super) fn secret_path(path: &str) -> bool {
