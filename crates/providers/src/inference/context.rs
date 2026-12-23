@@ -87,10 +87,8 @@ pub(super) fn prepare<'a>(
 }
 
 fn writer(plan: &Plan, meter: &Meter) -> &'static str {
-    let is_retry = meter
-        .correction
-        .as_ref()
-        .is_some_and(|c| c.get("prior").is_some());
+    let retry = |c: &Value| c["retry"].as_u64();
+    let is_retry = meter.correction.as_ref().and_then(retry).unwrap_or(0) % 2 == 1;
     let alternate_first =
         plan.lens == symbiote_core::Lens::Guards || plan.advice.prior_rules.len() >= 2;
     let writer = if alternate_first == is_retry {

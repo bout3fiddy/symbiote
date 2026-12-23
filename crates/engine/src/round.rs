@@ -4,7 +4,7 @@ mod selection;
 use super::*;
 use attempts::Attempts;
 pub(crate) use attempts::clipped;
-use selection::Selection;
+use selection::{Known, Selection};
 use std::fs::File;
 use symbiote_core::Claim;
 
@@ -15,7 +15,7 @@ struct Round {
     plan: Plan,
     snapshot: Snapshot,
     attempts: Attempts,
-    early: Option<(Result<Reply>, Meter)>,
+    early: Option<(Reply, Meter)>,
 }
 
 impl Controller<'_> {
@@ -150,9 +150,10 @@ impl Round {
         let plan = &self.plan;
         let state = &mut self.state;
         let red_claim = selection.claim;
-        self.attempts.resumed_failure = selection.last_failure;
-        self.attempts.resumed_proven = selection.fingerprint;
         self.attempts.consumed_seed = selection.seed;
+        if let Some(known) = selection.known {
+            self.attempts.resume(known);
+        }
         assert!(plan.cursor < plan.targets);
         assert_eq!(ticket.id, state.sequence);
         assert_eq!(ticket.base, plan.base);
@@ -242,8 +243,8 @@ impl Round {
                     &candidate,
                 );
             }
-            let (result, mut meter) = if let Some(done) = self.early.take() {
-                done
+            let (result, mut meter) = if let Some((reply, meter)) = self.early.take() {
+                (Ok(reply), meter)
             } else {
                 let mut meter = self.attempts.meter(&step, &self.state, &self.plan);
                 meter.fast = parallel;
@@ -260,9 +261,15 @@ impl Round {
             };
             let verified = meter.verified.take().filter(|_| parallel);
             step = self.record(controller.repo, step, result, meter)?;
-            if matches!(step, Step::Verify(_)) {
-                self.early = verified.map(|done| (Ok(done.0), done.1));
-            }
+            self.early = match step {
+                Step::Judge(_) => self
+                    .attempts
+                    .approval
+                    .take()
+                    .map(|m| (Reply::Judge(true), m)),
+                Step::Verify(_) => verified.map(|done| *done),
+                _ => None,
+            };
         }
         anyhow::bail!("round exceeded stage limit")
     }
@@ -421,7 +428,9 @@ impl Round {
         let id = ticket.id;
         let evidence = match step {
             Step::Prove(claim) => Some(serde_json::json!({"run":ticket,"claim":claim})),
-            Step::Judge(proof) => Some(serde_json::json!({"run":ticket,"proof":proof})),
+            Step::Judge(proof) | Step::Repair(proof) => {
+                Some(serde_json::json!({"run":ticket,"proof":proof}))
+            }
             Step::Verify(candidate) => {
                 Some(serde_json::json!({"run":ticket,"candidate":candidate}))
             }

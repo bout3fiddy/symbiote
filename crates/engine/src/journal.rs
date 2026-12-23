@@ -260,6 +260,36 @@ impl Meter {
 }
 
 impl Trace {
+    pub(crate) fn approval(&self) -> Option<Meter> {
+        let vote = |meter: &Meter| Meter {
+            model: meter.model.clone(),
+            reason: meter.reason.clone(),
+            summary: meter.summary.clone(),
+            ..Meter::default()
+        };
+        let judged = |s: &&Stage| s.action == Action::Judge && s.result == "approved";
+        let judge = &self.stages.iter().rfind(judged)?.meter;
+        assert!(judge.model.is_some());
+        assert!(!judge.calls.is_empty());
+        let calls = judge.calls.iter();
+        Some(Meter {
+            calls: calls
+                .filter(|c| c.reason.as_deref() == Some("approved"))
+                .map(vote)
+                .collect(),
+            ..vote(judge)
+        })
+    }
+
+    pub(crate) fn rejections(&self) -> impl Iterator<Item = &String> {
+        assert!(self.stages.len() <= STAGES_MAX);
+        assert!(self.fingerprint.is_some());
+        self.stages
+            .iter()
+            .filter(|s| s.action == Action::Review && s.result == "rejected")
+            .filter_map(|s| s.meter.summary.as_ref())
+    }
+
     pub(crate) fn rebase_resolved(&self) -> Result<()> {
         ensure!(
             self.prior_attempts
@@ -376,7 +406,7 @@ impl Trace {
                     && s.meter.guards.len() <= crate::learning::GUARDS_MAX
                     && s.meter.valid_usage()
                     && s.result.len() <= 64
-                    && s.meter.summary.as_ref().is_none_or(|v| v.len() <= 2400),
+                    && s.meter.summary.as_ref().is_none_or(|v| v.len() <= 4800),
                 "invalid stage"
             );
         }

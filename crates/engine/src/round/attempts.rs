@@ -4,13 +4,13 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::{Proof, Retries};
 
-const FAILURE_CHARS_MAX: usize = 600;
+const FAILURES_MAX: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Attempts {
     retries: Retries,
     correction: Option<Value>,
-    last_repair_failure: Option<String>,
+    failures: Vec<String>,
     finder: Option<String>,
     author: Option<String>,
     approved_proof: Option<Proof>,
@@ -19,8 +19,8 @@ pub(super) struct Attempts {
     last_edit_hash: Option<String>,
     last_sibling_seed: Option<SiblingSeed>,
     pub(super) consumed_seed: Option<u64>,
-    pub(super) resumed_proven: Option<String>,
-    pub(super) resumed_failure: Option<String>,
+    pub(super) approval: Option<Meter>,
+    resumed_proven: Option<String>,
 }
 
 pub(crate) fn clipped(text: &str, bytes_max: usize) -> String {
@@ -34,6 +34,28 @@ pub(crate) fn clipped(text: &str, bytes_max: usize) -> String {
 }
 
 impl Attempts {
+    pub(super) fn resume(&mut self, known: Known) {
+        assert!(self.resumed_proven.is_none());
+        assert_eq!(self.retries.repairs, 0);
+        self.retries.known = true;
+        self.resumed_proven = Some(known.fingerprint);
+        self.approval = known.approval;
+        for failure in &known.failures {
+            self.remember(failure);
+        }
+    }
+
+    fn remember(&mut self, failure: &str) {
+        let failure = clipped(failure, state::PROVEN_FAILURE_BYTES_MAX);
+        if !failure.is_empty() && !self.failures.contains(&failure) {
+            self.failures.push(failure);
+        }
+        let excess = self.failures.len().saturating_sub(FAILURES_MAX);
+        self.failures.drain(..excess);
+        assert!(excess <= 1);
+        assert!(self.failures.len() <= FAILURES_MAX);
+    }
+
     pub(super) fn meter(&mut self, step: &Step, state: &State, plan: &Plan) -> Meter {
         assert!(!matches!(step, Step::Stop(_) | Step::Publish(_)));
         assert!(self.correction.is_none() || matches!(step, Step::Hunt | Step::Repair(_)));
@@ -130,26 +152,17 @@ impl Attempts {
             assert!(inserted);
             assert!(self.failed_edit_hashes.len() <= journal::STAGES_MAX);
         }
-        let diag = meter
-            .correction
-            .as_ref()
-            .and_then(|c| {
-                c.get("patch_error")
-                    .or_else(|| c.get("check_diagnostic"))
-                    .or_else(|| c.get("probe"))
-                    .or_else(|| c.get("review_summary"))
-                    .map(|v| match v {
-                        serde_json::Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    })
-            })
-            .or_else(|| meter.reason.clone());
-        if let Some(d) = diag {
-            let message: String = d.chars().take(FAILURE_CHARS_MAX).collect();
-            let clipped = clipped(&message, state::PROVEN_FAILURE_BYTES_MAX);
-            if !clipped.is_empty() {
-                self.last_repair_failure = Some(clipped);
-            }
+        let detail = |c: &Value| {
+            let found = ["patch_error", "check_diagnostic", "probe"].map(|key| c.get(key).cloned());
+            found.into_iter().flatten().next()
+        };
+        let detail = meter.correction.as_ref().and_then(detail).map(|v| match v {
+            Value::String(text) => text,
+            other => other.to_string(),
+        });
+        let reviewed = meter.summary.clone().or_else(|| meter.reason.clone());
+        if let Some(failure) = detail.or(reviewed) {
+            self.remember(&failure);
         }
     }
 
@@ -184,6 +197,8 @@ impl Attempts {
             .cloned()
             .unwrap_or_else(|| json!([]));
         self.correction = Some(json!({
+            "retry": self.retries.repairs,
+            "earlier_failures": self.failures,
             "prior": prior,
             "reason": meter.reason,
             "review_rejection": matches!(step, Step::Review(_)).then_some(&meter.reason),
@@ -204,15 +219,20 @@ impl Attempts {
             assert_eq!(proof.failure, approved.failure);
             proof.judge_reasons.clone_from(&approved.judge_reasons);
         }
-        if let Some(failure) = self.resumed_failure.take()
-            && self.correction.is_none()
-        {
+        if !self.failures.is_empty() {
             assert!(self.resumed_proven.is_some());
-            self.correction = Some(json!({"prior_attempt_failure":failure}));
+            assert!(self.correction.is_none());
+            self.correction = Some(json!({"earlier_failures":self.failures}));
         }
     }
 
-    pub(super) fn finish(self, state: &mut State, ticket: &Ticket, plan: &Plan, outcome: Outcome) {
+    pub(super) fn finish(
+        mut self,
+        state: &mut State,
+        ticket: &Ticket,
+        plan: &Plan,
+        outcome: Outcome,
+    ) {
         assert_eq!(plan.base, ticket.base);
         assert_eq!(plan.target, ticket.target);
         assert!(self.consumed_seed.is_none() || self.resumed_proven.is_none());
@@ -240,8 +260,8 @@ impl Attempts {
                     target: plan.target.clone(),
                     title: proof.claim.title,
                     fingerprint: fp,
-                    attempts: 1,
-                    last_failure: self.last_repair_failure,
+                    attempts: state::PROVEN_ATTEMPT,
+                    last_failure: self.failures.pop(),
                 });
             } else if matches!(
                 outcome,
@@ -250,7 +270,7 @@ impl Attempts {
                 state.clear_proven(&fp);
             }
         } else if let Some(fp) = self.resumed_proven
-            && matches!(outcome, Outcome::Unproven | Outcome::Refuted)
+            && !matches!(outcome, Outcome::Interrupted | Outcome::Stale)
         {
             state.clear_proven(&fp);
         }

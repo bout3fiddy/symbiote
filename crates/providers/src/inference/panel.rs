@@ -244,7 +244,7 @@ impl Ballot {
             let joined: String = majority_summaries
                 .join(" | ")
                 .chars()
-                .take(SUMMARY_CHARS_MAX)
+                .take(MAJORITY * SUMMARY_CHARS_MAX)
                 .collect();
             meter.summary = Some(joined);
         }

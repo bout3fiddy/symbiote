@@ -293,17 +293,23 @@ impl Step {
     }
 }
 
+pub const REPAIRS_MAX: u8 = 3;
+
 #[derive(Default)]
 pub struct Retries {
+    pub known: bool,
+    pub repairs: u8,
     mended: bool,
-    replaced: bool,
 }
 
 impl Retries {
     pub fn correction(&mut self, step: &Step, reply: &Reply) -> Option<Step> {
         let proof = match (step, reply) {
             (Step::Prove(claim), Reply::Prove(values))
-                if claim.existing.is_none() && !self.mended && reproduced(values).is_none() =>
+                if claim.existing.is_none()
+                    && !self.mended
+                    && reproduced(values).is_none()
+                    && !(self.known && values.iter().all(|v| *v == Observation::Pass)) =>
             {
                 self.mended = true;
                 return Some(Step::Hunt);
@@ -320,10 +326,8 @@ impl Retries {
             step.action(),
             Some(Action::Repair | Action::Review | Action::Verify)
         ));
-        if self.replaced {
-            return None;
-        }
-        self.replaced = true;
-        Some(Step::Repair(proof.clone()))
+        self.repairs += 1;
+        assert!(self.repairs <= REPAIRS_MAX);
+        (self.repairs < REPAIRS_MAX).then(|| Step::Repair(proof.clone()))
     }
 }

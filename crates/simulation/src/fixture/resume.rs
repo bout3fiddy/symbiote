@@ -2,7 +2,12 @@ use super::*;
 
 pub(super) fn interrupted_replay() -> Result<()> {
     let case = sample(Runtime::Bun);
-    for at in [Action::Prove, Action::Judge, Action::Verify] {
+    for (at, verdict) in [
+        (Action::Prove, "supported"),
+        (Action::Judge, "supported"),
+        (Action::Repair, ""),
+        (Action::Verify, ""),
+    ] {
         for restart in [false, true] {
             let dir = tempdir()?;
             let repo = init(dir.path(), case)?;
@@ -14,11 +19,22 @@ pub(super) fn interrupted_replay() -> Result<()> {
                 assert_eq!(state.proven[0].id, attempts);
                 assert_eq!(u64::from(state.proven[0].attempts), attempts);
             }
-            let actions = finish(&repo, case)?;
-            assert_eq!(actions.first(), Some(&Action::Prove), "{at:?} hunted again");
-            assert!(!actions.contains(&Action::Hunt));
-            assert!(repo.state()?.proven.is_empty());
+            assert_eq!(finish(&repo, case, verdict)?, Outcome::Ready);
         }
+    }
+    for (is_fixed, verdict, outcome) in [
+        (true, "", Outcome::Unproven),
+        (false, "duplicate", Outcome::Duplicate),
+    ] {
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        interrupt(&repo, case, Action::Judge, false)?;
+        if is_fixed {
+            let source = case.source.replace(case.before, case.after);
+            fs::write(dir.path().join(case.path), source)?;
+            repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "fixed"])?;
+        }
+        assert_eq!(finish(&repo, case, verdict)?, outcome);
     }
     Ok(())
 }
@@ -34,7 +50,7 @@ fn interrupt(repo: &Repo, case: Sample, at: Action, restart: bool) -> Result<()>
     };
     let run = ctl.round(&mut Interrupt {
         inner: Team {
-            model: AnyStage(case),
+            model: AnyStage(case, "supported"),
             sandbox: Disposable::new(case)?,
         },
         restart: restart.then_some(repo),
@@ -47,10 +63,10 @@ fn interrupt(repo: &Repo, case: Sample, at: Action, restart: bool) -> Result<()>
     Ok(())
 }
 
-fn finish(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
+fn finish(repo: &Repo, case: Sample, verdict: &'static str) -> Result<Outcome> {
     let mut actions = Vec::new();
     let mut team = Team {
-        model: AnyStage(case),
+        model: AnyStage(case, verdict),
         sandbox: Disposable::new(case)?,
     };
     let run = Controller {
@@ -67,8 +83,10 @@ fn finish(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
     }
     .round(&mut team)?
     .context("missing resumed run")?;
-    assert!(run.outcome == Outcome::Ready);
-    Ok(actions)
+    assert_eq!(actions.first(), Some(&Action::Prove));
+    assert!(!actions.contains(&Action::Hunt), "known bug hunted again");
+    assert!(repo.state()?.proven.is_empty(), "known bug never settles");
+    Ok(run.outcome)
 }
 
 struct Interrupt<'a> {
@@ -95,14 +113,17 @@ impl Workers for Interrupt<'_> {
     }
 }
 
-struct AnyStage(Sample);
+struct AnyStage(Sample, &'static str);
 impl Model for AnyStage {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
             let stage = q["messages"].to_string();
             Ok(response(if stage.contains("Fix ONLY the single proven") {
                 json!({"before":self.0.before,"after":self.0.after})
-            } else if stage.contains("SKEPTICAL REFUTATION") || stage.contains("RAW PROPOSED") {
+            } else if stage.contains("SKEPTICAL REFUTATION") {
+                assert_ne!(self.1, "", "approved bug judged again");
+                json!({"approve":self.1 == "supported","reason":self.1})
+            } else if stage.contains("RAW PROPOSED") {
                 json!({"approve":true,"reason":"supported"})
             } else {
                 json!({"finding":{"title":"upper bound","probe":self.0.probe}})
@@ -161,12 +182,9 @@ pub(super) fn search_dynamic_proven_replay() -> Result<()> {
     };
     let failed = ctl.round(&mut team1)?.context("missing proven-fail run")?;
     assert!(failed.outcome == Outcome::NoRepair);
-    assert!(
-        repo.state()?.proven.len() == 1,
-        "proven bug not retained: {:?} {:?}",
-        failed.outcome,
-        repo.state()?.proven
-    );
+    let known = repo.state()?.proven;
+    assert_eq!(known.len(), 1, "proven bug not retained");
+    assert_eq!(known[0].attempts, 4);
 
     resume(&repo, case)
 }
@@ -233,7 +251,8 @@ impl Model for DynamicModel {
                 self.failed_search(messages, turn)?
             } else {
                 match turn {
-                    0 | 1 => {
+                    2 | 3 => json!({"approve":true,"reason":"supported"}),
+                    0 => {
                         assert!(
                             !payload["guidance"]["open_findings"]
                                 .to_string()
@@ -241,10 +260,12 @@ impl Model for DynamicModel {
                             "resumed proven bug poisoned open_findings with itself: {}",
                             payload["guidance"]["open_findings"]
                         );
-                        json!({"approve":true,"reason":"supported"})
-                    }
-                    4 | 5 => json!({"approve":true,"reason":"supported"}),
-                    2 => {
+                        let earlier = &payload["correction"]["earlier_failures"];
+                        assert_eq!(earlier.as_array().map(Vec::len), Some(1), "{earlier}");
+                        assert_eq!(
+                            payload["judge_reasons"],
+                            json!(["mechanism holds", "mechanism holds"])
+                        );
                         assert!(
                             q["model"] == "moonshotai/kimi-k3.1-pro",
                             "expected kimi on guards"
@@ -257,7 +278,7 @@ impl Model for DynamicModel {
                             }]
                         })
                     }
-                    3 => {
+                    1 => {
                         repairs::corrected(&q, "Math.max.bind(null, 50)", "\"probe\":")?;
                         json!({
                             "files": [{
@@ -297,8 +318,8 @@ impl DynamicModel {
                 );
                 json!({"finding":{"title":"helper uses max","probe":self.probe}})
             }
-            3 | 4 => json!({"approve":true,"reason":"supported"}),
-            5..=12 => json!({"files":[{"catalog_slot":999,"before":"x","after":"y"}]}),
+            3 | 4 => json!({"approve":true,"reason":"supported","summary":"mechanism holds"}),
+            5..=16 => json!({"files":[{"catalog_slot":999,"before":"x","after":"y"}]}),
             _ => bail!("unexpected fail-round turn {turn}"),
         })
     }

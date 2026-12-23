@@ -13,7 +13,8 @@ pub const BASELINE_CACHE_MAX: usize = 20;
 pub const SUITE_FAILURES_MAX: usize = 32;
 pub const SUITE_FIELD_BYTES_MAX: usize = 256;
 pub const PROVEN_MAX: usize = 32;
-pub const PROVEN_ATTEMPTS_MAX: u32 = 3;
+pub const PROVEN_ATTEMPT: u32 = 4;
+pub const PROVEN_ATTEMPTS_MAX: u32 = 3 * PROVEN_ATTEMPT;
 pub const SIM_CLAIMS_MAX: usize = 16;
 pub const SIBLING_SEEDS_MAX: usize = 16;
 pub const REMOVED_CHECKS_MAX: usize = 32;
@@ -627,7 +628,7 @@ impl State {
             .position(|existing| existing.fingerprint == bug.fingerprint)
         {
             let prior = self.proven.remove(pos);
-            bug.attempts = prior.attempts.saturating_add(1).min(SAVED_ATTEMPTS_MAX);
+            bug.attempts = (prior.attempts + bug.attempts).min(SAVED_ATTEMPTS_MAX);
             assert!(prior.attempts >= SAVED_ATTEMPTS_MAX || bug.attempts > prior.attempts);
         }
         self.proven.push(bug);

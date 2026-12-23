@@ -1,6 +1,8 @@
 use super::*;
 use crate::journal::STAGES_MAX;
-use crate::state::{HISTORY_MAX, PROVEN_ATTEMPTS_MAX, PROVEN_FAILURE_BYTES_MAX, ProvenBug, Record};
+use crate::state::{
+    HISTORY_MAX, PROVEN_ATTEMPT, PROVEN_ATTEMPTS_MAX, PROVEN_FAILURE_BYTES_MAX, ProvenBug, Record,
+};
 use symbiote_core::Feedback;
 
 const RECHECK_STAGES_MAX: usize = 3;
@@ -115,15 +117,15 @@ impl Repo {
             return Ok(());
         };
         let (attempts, last_failure) = if let Some(reason) = reason {
-            let attempts = self
+            let delivered = self
                 .traces(HISTORY_MAX as u64)?
                 .iter()
                 .filter(|t| t.fingerprint.as_ref() == Some(&fingerprint) && t.delivery.is_some())
-                .take(PROVEN_ATTEMPTS_MAX as usize)
                 .count();
-            assert!(attempts <= HISTORY_MAX);
+            assert!(delivered <= HISTORY_MAX);
             state.clear_proven(&fingerprint);
-            (attempts.max(1), Some(reason.to_owned()))
+            let attempts = u32::try_from(delivered.max(1))? * PROVEN_ATTEMPT;
+            (attempts.min(PROVEN_ATTEMPTS_MAX), Some(reason.to_owned()))
         } else {
             let prior = state.proven.iter().find(|b| b.fingerprint == fingerprint);
             (1, prior.and_then(|bug| bug.last_failure.clone()))
@@ -135,7 +137,7 @@ impl Repo {
             target: run.target.clone(),
             title,
             fingerprint,
-            attempts: u32::try_from(attempts)?,
+            attempts,
             last_failure,
         });
         assert!(state.proven.iter().any(|bug| bug.id == run.id));

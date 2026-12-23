@@ -125,7 +125,7 @@ pub(super) fn check_reopened(repo: &Repo, id: u64) -> Result<()> {
         .iter()
         .find(|bug| bug.id == id)
         .context("proven bug was lost")?;
-    assert_eq!(bug.attempts, 1);
+    assert_eq!(bug.attempts, 4);
     assert!(bug.last_failure.is_some());
     Ok(())
 }

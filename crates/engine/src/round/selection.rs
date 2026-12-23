@@ -1,12 +1,41 @@
 use super::*;
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 #[derive(Default)]
 pub(super) struct Selection {
     pub(super) claim: Option<Claim>,
-    pub(super) last_failure: Option<String>,
-    pub(super) fingerprint: Option<String>,
+    pub(super) known: Option<Known>,
     pub(super) seed: Option<u64>,
+}
+
+pub(super) struct Known {
+    pub(super) fingerprint: String,
+    pub(super) failures: Vec<String>,
+    pub(super) approval: Option<Meter>,
+}
+
+impl Known {
+    fn new(repo: &Repo, saved: &state::ProvenBug, reasons: &Value) -> Result<Self> {
+        assert!(saved.attempts < state::PROVEN_ATTEMPTS_MAX);
+        assert_eq!(saved.fingerprint.len(), 64);
+        let mut failures = Vec::new();
+        for trace in repo.traces(learning::TRAINING_RUNS)?.iter().rev() {
+            if trace.fingerprint.as_ref() == Some(&saved.fingerprint) {
+                failures.extend(trace.rejections().cloned());
+            }
+        }
+        failures.extend(saved.last_failure.clone());
+        let mut approval = repo.trace(saved.id)?.and_then(|t| t.approval());
+        if let Some(meter) = &mut approval {
+            meter.judge_summaries = serde_json::from_value(reasons.clone()).unwrap_or_default();
+        }
+        Ok(Self {
+            fingerprint: saved.fingerprint.clone(),
+            failures,
+            approval,
+        })
+    }
 }
 
 impl Selection {
@@ -23,9 +52,8 @@ impl Selection {
         }
         assert_eq!(runtime, plan.recipe.runtime);
         assert!(selected.claim.is_some() || selected.seed.is_none());
-        assert!(selected.claim.is_some() || selected.fingerprint.is_none());
-        assert!(selected.fingerprint.is_none() || selected.seed.is_none());
-        assert!(selected.last_failure.is_none() || selected.fingerprint.is_some());
+        assert!(selected.claim.is_some() || selected.known.is_none());
+        assert!(selected.known.is_none() || selected.seed.is_none());
         if let Some(claim) = &selected.claim {
             assert!(state.jobs.iter().all(|j| j.ticket.target != plan.target));
             assert!(plan.editable.contains_key(&plan.target));
@@ -144,16 +172,16 @@ impl Selection {
             let Ok(info) = repo.inspect(saved.id, true) else {
                 continue;
             };
-            let claim_val = info["evidence"]["candidate"]["proof"]["claim"]
-                .as_object()
-                .or_else(|| info["evidence"]["proof"]["claim"].as_object())
-                .or_else(|| info["evidence"]["claim"].as_object());
-            let Some(obj) = claim_val else {
-                continue;
-            };
-            let Ok(claim) = serde_json::from_value::<symbiote_core::Claim>(
-                serde_json::Value::Object(obj.clone()),
-            ) else {
+            let evidence = &info["evidence"];
+            let proofs = [
+                &evidence["candidate"]["proof"],
+                &evidence["proof"],
+                evidence,
+            ];
+            let proof = proofs.into_iter().find(|p| p["claim"].is_object());
+            let Some(Ok((claim, reasons))) = proof
+                .map(|p| Claim::deserialize(&p["claim"]).map(|claim| (claim, &p["judge_reasons"])))
+            else {
                 continue;
             };
             let fingerprint = journal::claim_fingerprint(
@@ -173,8 +201,7 @@ impl Selection {
                 *plan = focused;
                 assert_eq!(plan.target, saved.target);
                 assert!(!pending_paths.contains(&plan.target));
-                self.fingerprint = Some(saved.fingerprint.clone());
-                self.last_failure = saved.last_failure.clone();
+                self.known = Known::new(repo, saved, reasons).ok();
                 self.claim = Some(claim);
                 break;
             }
