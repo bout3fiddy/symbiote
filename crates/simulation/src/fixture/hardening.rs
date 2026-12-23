@@ -123,11 +123,14 @@ fn reject_weakened(repo: &Repo) -> Result<()> {
     let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0)?;
     let snapshot = repo.snapshot(&plan)?;
     let weaker = "expect(clampToMaximum(5, 5)).toBeDefined()";
-    let weakened = serde_json::from_value(edits(&[FIX, [TEST, EQUAL, weaker]]))?;
-    assert!(
-        snapshot.patched(&plan, &weakened).is_none(),
-        "weakening hardening edit was accepted"
-    );
+    let skipped = format!("expect(clampToMaximum(20, 10)).toBe(10)\n  return\n  {EQUAL}");
+    for after in [weaker, &skipped] {
+        let edit = serde_json::from_value(edits(&[FIX, [TEST, EQUAL, after]]))?;
+        assert!(
+            snapshot.patched(&plan, &edit).is_none(),
+            "weakening hardening edit was accepted: {after}"
+        );
+    }
 
     Ok(())
 }

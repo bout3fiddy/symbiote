@@ -15,16 +15,33 @@ pub(super) fn replay() -> Result<()> {
         symbiote_core::model_family("mimo-v2.6-flash") == "mimo",
         "model family mismatch"
     );
-    assert!(symbiote_core::is_strictly_additive("a\nb\n", "a\nb\nc\n"));
-    assert!(symbiote_core::is_strictly_additive("a\nb\n", "a\nx\nb\n"));
-    assert!(!symbiote_core::is_strictly_additive("a\nb\n", "a\nb\n"));
-    assert!(!symbiote_core::is_strictly_additive("a\nb\n", "a\nc\n"));
-    assert!(
-        !symbiote_core::is_strictly_additive("a\nb\n", "a\n"),
-        "additive hardening check mismatch"
-    );
+    additions();
 
     Ok(())
+}
+fn additions() {
+    let is_additive = symbiote_core::is_strictly_additive;
+    let test = "it(() => {\n  a()\n})\n";
+    assert!(is_additive("a\nb\n", "a\nb\nc\n"));
+    assert!(is_additive("a\r\nb", "a\r\nb\r\nc"));
+    assert!(is_additive(test, "it(() => {\n  a()\n  b()\n})\n"));
+    assert!(is_additive(
+        test,
+        &format!("{test}\nit(() => {{\n  b()\n}})\n")
+    ));
+    for after in [
+        test,
+        "it(() => {\n  b()\n  return\n  a()\n})\n",
+        "it(() => {\n  return\n  a()\n  b()\n})\n",
+        "#[ignore]\nit(() => {\n  a()\n  b()\n})\n",
+        "it(() => {\n  a() || b()\n})\n",
+        "it(() => {\n  a()\n  b()\n",
+        "it(() => {\n  b()\n})\n",
+        "it(() => {\n",
+    ] {
+        assert!(!is_additive(test, after), "taken from a test: {after}");
+    }
+    assert!(!is_additive("a\nb", "a\nbc\nd"));
 }
 fn advisory_sweep() -> Result<()> {
     use symbiote_engine::lockfiles::{

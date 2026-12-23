@@ -128,7 +128,8 @@ fn check_hardening(file: &Patch, orig: &str) -> Result<(), String> {
     }
     if !symbiote_core::is_strictly_additive(orig, &file.contents) {
         return Err(format!(
-            "hardening edit in {} must be strictly additive",
+            "hardening edit in {} must keep every line and add new ones after the last line \
+                     of code, where only closing brackets may follow",
             file.path
         ));
     }

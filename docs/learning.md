@@ -29,7 +29,7 @@ The first command stores a policy in `.git/symbiote`, the second shows what appl
 
 | Setting | Meaning | Default |
 | --- | --- | --- |
-| `include` | Folders and files to hunt in | Everything |
+| `include` | Folders and files to hunt in. A fix may change nothing else, so leave out only what must stay as it is. | Everything |
 | `exclude` | Never hunted, changed or shown to a model. The sandbox still gets them. | None |
 | `references` | Files models may read but not change | None |
 | `rules` | What must hold in a file or folder, up to 64 | None |
@@ -39,7 +39,7 @@ The first command stores a policy in `.git/symbiote`, the second shows what appl
 | `proposals_only` | Blocks `land` and `--auto-land` | `false` |
 | `learning` | `false` turns off everything described under [Learning](#learning), but rounds are still recorded | `true` |
 | `retain_regression` | Commits the test for the bug along with the fix | `false` |
-| `hardening_paths` | Test files and formal specs a fix may add to, but never take from | None |
+| `hardening_paths` | Test files and formal specs a fix may add to, but only after their last line of code | None |
 | `mutation_verify` | A command to run in the sandbox when a fix adds to those files | None |
 
 A rule or focus can be up to 320 bytes. Short and concrete works best, with what must hold and how someone could break it.

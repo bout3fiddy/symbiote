@@ -27,22 +27,20 @@ pub fn model_family(model: &str) -> &str {
 }
 
 pub fn is_strictly_additive(before: &str, after: &str) -> bool {
-    let before_lines: Vec<&str> = before.lines().filter(|l| !l.trim().is_empty()).collect();
-    let after_lines: Vec<&str> = after.lines().filter(|l| !l.trim().is_empty()).collect();
-    if after_lines.len() <= before_lines.len() {
+    let word = before.rfind(char::is_alphanumeric).unwrap_or(0);
+    let line = before[word..].find('\n').unwrap_or(before.len() - word);
+    let (code, closing) = before.split_at(word + line);
+    assert!(!closing.contains(char::is_alphanumeric));
+    let Some(rest) = after.strip_prefix(code) else {
         return false;
-    }
-    let mut cursor = 0usize;
-    for line in &before_lines {
-        let Some(pos) = after_lines[cursor..].iter().position(|l| l == line) else {
-            return false;
-        };
-        let matched = cursor + pos;
-        assert_eq!(after_lines[matched], *line);
-        assert!(cursor <= matched);
-        cursor = matched + 1;
-    }
-    true
+    };
+    assert_eq!(code.len() + rest.len(), after.len());
+    let is_line = |line: &&str| !line.trim().is_empty();
+    let mut closing = closing.lines().filter(is_line).peekable();
+    let added = rest.lines().filter(is_line);
+    let added = added.filter(|line| closing.next_if_eq(line).is_none());
+    let is_added = added.count() > 0;
+    is_added && rest.starts_with(['\n', '\r']) && closing.next().is_none()
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
