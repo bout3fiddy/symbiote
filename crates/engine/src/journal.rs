@@ -149,6 +149,10 @@ pub struct Trace {
     pub runtime: Option<crate::Runtime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lens: Option<symbiote_core::Lens>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub knobs: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<symbiote_core::knobs::Turn>,
     pub cached: bool,
     pub advice: Option<Advice>,
     pub companions: Vec<String>,
@@ -468,6 +472,8 @@ impl Trace {
             finished_ms: None,
             runtime: None,
             lens: None,
+            knobs: None,
+            trial: None,
             cached: false,
             companions: vec![],
             changed: vec![],
@@ -498,6 +504,8 @@ impl Trace {
         self.run = ticket.clone();
         self.runtime = Some(plan.recipe.runtime);
         self.lens = Some(plan.lens);
+        self.knobs = Some(json!(plan.knobs));
+        self.trial = plan.turn.clone();
         self.advice = Some(plan.advice.clone());
         self.cached = cached;
         self.companions = plan.companions.iter().map(|f| f.path.clone()).collect();

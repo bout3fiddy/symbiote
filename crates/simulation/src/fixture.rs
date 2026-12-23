@@ -236,6 +236,7 @@ fn options<'a>() -> Options<'a> {
         runtime: None,
         auto_land: false,
         agent: None,
+        trial: None,
         stop: || false,
     }
 }

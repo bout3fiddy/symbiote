@@ -64,6 +64,9 @@ impl Controller<'_> {
             now_ms()?,
         )?;
         let selection = Selection::resolve(self.repo, &state, &mut plan);
+        if let Some(trial) = self.options.trial {
+            selection.join(trial, self.repo, &mut plan)?;
+        }
         ensure!(ticket.base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
         if selection.claim.is_none() && state.jobs.iter().any(|j| j.ticket.target == plan.target) {

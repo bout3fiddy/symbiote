@@ -47,7 +47,21 @@ pub(super) fn interrupted_replay() -> Result<()> {
         assert_eq!(why, (outcome == Refuted).then_some(verdict));
     }
     outgrown_probe(case)?;
+    kept_side(case)?;
     unsigned_verdict(case)
+}
+
+fn kept_side(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    interrupt(&repo, case, Action::Repair, false)?;
+    let mut origin = repo.inspect(1, false)?;
+    origin["trial"] = json!({"trial":repairs::TRIAL.name,"side":"b","hunter":null});
+    fs::write(repo.state_dir.join("runs/1.json"), origin.to_string())?;
+    assert_eq!(finish(&repo, case, "supported", false)?.0, Outcome::Ready);
+    let run = repo.inspect(2, false)?;
+    assert_eq!(run["trial"], origin["trial"], "a run changed sides");
+    Ok(())
 }
 
 fn outgrown_probe(case: Sample) -> Result<()> {
@@ -167,6 +181,7 @@ fn finish(
         repo,
         options: Options {
             github: Some(crate::delivery::preflight(repo)?),
+            trial: Some(repairs::TRIAL),
             ..options()
         },
         emit: &mut |event| {

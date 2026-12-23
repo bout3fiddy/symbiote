@@ -224,6 +224,8 @@ impl Planning<'_> {
             target: primary.clone(),
             lens,
             hunter_model: selection.hunter_model,
+            knobs: symbiote_core::knobs::KNOBS,
+            turn: None,
             mode: target.mode.clone(),
             files: Vec::new(),
         })

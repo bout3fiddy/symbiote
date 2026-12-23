@@ -1,6 +1,6 @@
 use crate::model::{Effort, Tools};
 use std::collections::BTreeSet;
-use symbiote_core::model_family;
+use symbiote_core::{knobs::Writer, model_family};
 
 pub const HUNTER: &str = "deepseek/deepseek-v4.1-flash-1214";
 pub const FIXER: &str = "glm-5.3";
@@ -44,6 +44,17 @@ pub struct Profile {
     input_nano: u64,
     cached_hundredths: u64,
     output_nano: u64,
+}
+
+pub fn author(writer: Writer) -> &'static str {
+    let id = match writer {
+        Writer::Ergo => ERGO,
+        Writer::Kimi => SECOND,
+        Writer::Glm => FIXER,
+        Writer::Deepseek => HUNTER,
+    };
+    assert!(PANEL.contains(&id));
+    id
 }
 
 pub fn resolve(id: &str) -> Option<Profile> {
@@ -92,17 +103,11 @@ impl Profile {
         }
     }
 
-    pub fn effort(self, low: bool, wrapping: bool) -> Effort {
-        let effort = if wrapping {
-            self.wrap
-        } else if low {
-            Effort::Low
-        } else {
-            Effort::High
-        };
+    pub fn effort(self, wanted: Effort, wrapping: bool) -> Effort {
+        let effort = if wrapping { self.wrap } else { wanted };
         assert!(self.allows(effort));
         assert!(!wrapping || !matches!(effort, Effort::High | Effort::ExtraHigh | Effort::Max));
-        assert!(wrapping || low || effort == Effort::High);
+        assert!(wrapping || effort == wanted);
         effort
     }
 

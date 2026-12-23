@@ -19,7 +19,7 @@ fn context_policy() -> Result<()> {
     let request = Request {
         profile,
         messages: &[Message::User("small".into())],
-        effort: profile.effort(false, false),
+        effort: profile.effort(symbiote_providers::model::Effort::High, false),
         max_tokens: profile.tokens_max,
         tools: Tools::Unavailable,
     };

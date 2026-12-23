@@ -112,6 +112,7 @@ pub struct Options<'a> {
     pub auto_land: bool,
     pub runtime: Option<Runtime>,
     pub agent: Option<&'a Path>,
+    pub trial: Option<symbiote_core::knobs::Trial>,
     pub stop: fn() -> bool,
 }
 

@@ -2,6 +2,7 @@ use crate::catalog::{Profile, TOKENS_MAX};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, atomic::AtomicBool};
+pub use symbiote_core::knobs::Effort;
 use symbiote_engine::{BudgetStop, Meter};
 
 pub const REPLY_BYTES_MAX: u64 = 1024 * 1024;
@@ -50,17 +51,6 @@ pub trait ModelProvider {
         }
         (r1, Some(second(self)))
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Effort {
-    None,
-    Minimal,
-    Low,
-    Medium,
-    High,
-    ExtraHigh,
-    Max,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

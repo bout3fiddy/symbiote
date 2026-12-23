@@ -177,7 +177,7 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
             thread: meter.thread.take(),
             ..Default::default()
         };
-        let own = |(hunter, _): &(String, Value)| hunter == catalog::ERGO;
+        let own = |(hunter, _): &(String, Value)| hunter == catalog::author(plan.knobs.writers[0]);
         spent.thread = more.thread.clone().filter(own);
         let mut verdict = |model: &mut M| {
             let ask = |m: &mut Meter| inference::ask(model, judge, plan, source, m, untried);

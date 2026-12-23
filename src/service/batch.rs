@@ -331,6 +331,7 @@ impl Pool<'_> {
                 auto_land: false,
                 runtime: self.args.runtime,
                 agent: None,
+                trial: symbiote_core::knobs::TRIAL,
                 stop: stopped,
             },
             emit: &mut |event| describe(event, self.json),

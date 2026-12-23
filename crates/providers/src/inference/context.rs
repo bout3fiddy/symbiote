@@ -1,9 +1,9 @@
-use super::{ERGO, HUNTER, SECOND, tools::page};
-use crate::catalog::resolve;
+use super::{ERGO, HUNTER, tools::page};
+use crate::catalog::{author, resolve};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use symbiote_core::Step;
+use symbiote_core::{Step, knobs::Writer};
 use symbiote_engine::{Meter, Plan, Snapshot};
 
 const COMPANION_CHARS_MAX: usize = 64000;
@@ -30,7 +30,7 @@ pub(super) fn prepare<'a>(
         ),
         Step::Judge(proof) => ("", include_str!("../../prompts/judge.txt"), json!(proof)),
         Step::Repair(proof) => (
-            writer(meter),
+            writer(plan.knobs.writers, meter),
             include_str!("../../prompts/repair.txt"),
             json!(proof),
         ),
@@ -50,17 +50,13 @@ pub(super) fn prepare<'a>(
     Ok((id, message(step, plan, system, evidence, meter)))
 }
 
-fn writer(meter: &Meter) -> &'static str {
-    if let Some((author, _)) = &meter.thread {
-        return resolve(author).expect("registered writer").id;
+fn writer(writers: [Writer; 2], meter: &Meter) -> &'static str {
+    if let Some((writer, _)) = &meter.thread {
+        return resolve(writer).expect("registered writer").id;
     }
     let retries = meter.correction.as_ref().and_then(|c| c["retry"].as_u64());
-    let writer = if retries.unwrap_or(0) == 0 {
-        ERGO
-    } else {
-        SECOND
-    };
-    assert_ne!(ERGO, SECOND);
+    let writer = author(writers[usize::from(retries.unwrap_or(0) > 0)]);
+    assert_ne!(writers[0], writers[1]);
     assert!(resolve(writer).is_some());
     writer
 }
