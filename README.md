@@ -1,12 +1,22 @@
 # Symbiote
 
-Symbiote is a private Rust CLI that watches a local Git checkout or Git URL in the foreground and proposes focused repairs on a local branch. By default it never merges a fix itself. Each checked fix waits in a queue for your own coding agent, which merges it the way your project does and reports back. It never lands changes to its own code. Each round targets one source file plus up to 2 related eligible files, applying one exact replacement per edited file with no redesign, while keeping policy, run traces, private probes, and failure evidence locally under Git's private symbiote directory.
+Symbiote finds bugs in a Git repository, proves each one with a failing test, and writes a fix that is ready to merge.
 
-It discovers Bun, Node.js (JavaScript and TypeScript), Python, Rust, Go, and Zig automatically, and supports committed `.symbiote.json` for custom projects. See [verification profiles](docs/profiles.md).
+It takes one file at a time and looks for broken behavior and security gaps. A find only counts once a test has failed three times in a sandbox because of it. Then a second model judges whether the bug matters, a fix is written, your project's own checks run on it, and two more models have to approve it. What passes waits on its own branch, with its proof, until you or your coding agent merge it.
+
+It knows Bun, Node.js, Python, Rust, Go and Zig, and takes other stacks through a [small config file](docs/profiles.md).
+
+## Know this first
+
+- **Your code leaves this computer.** The sandbox service gets every committed file. The model service gets the file being checked with its recent Git history, the names of your source files, and any source or test file a model asks to read. Files named like secrets, such as `.env` or `*.pem`, stay out, but a secret inside an ordinary file is sent. Attach only code you may share with both.
+- **It spends money.** Models may use up to $5 a day until you [change that](#spending). The sandbox service bills its machines separately.
+- **Your project runs in throwaway sandboxes**, not on this computer. They can reach the internet.
+
+[SECURITY.md](SECURITY.md) says what Symbiote guards against and what it does not.
 
 ## Install
 
-Requires Rust 1.90+, a C compiler, CMake, Git, and macOS or Linux.
+You need macOS or Linux, Git 2.38 or newer, Rust 1.90 or newer and a C compiler. The build takes about a minute on a machine with 4 GB of memory. 512 MB is not enough.
 
 ```sh
 git clone https://github.com/bout3fiddy/symbiote.git
@@ -14,71 +24,73 @@ cd symbiote
 ./install
 ```
 
-## Quick start
+The program goes to `~/.cargo/bin`. Add that folder to your `PATH` if your shell cannot find `symbiote`.
 
-Dry-run a local repository or remote URL without provider calls or file edits.
+## First steps
+
+**1. Look, free of charge.** A dry run shows which file would come first and which checks would run. It calls no service and changes nothing.
 
 ```sh
 symbiote attach . --dry-run
 symbiote attach https://github.com/owner/project.git --dry-run
 ```
 
-URLs accept `https://`, `ssh://`, `git@host:path`, or `file:///absolute/path`. Use normal Git credential helpers or SSH keys, and never embed credentials or tokens. A URL dry run clones the default branch into a temporary directory, deletes it afterward, contacts Git origin only, and writes nothing remotely.
-
-Run the offline simulator with scripted replies.
+**2. Connect two services.** Models run on [Boundless](https://inference.boundless.network/), which has to offer you the models listed in [catalog.rs](crates/providers/src/catalog.rs). Sandboxes run on [E2B](https://e2b.dev/).
 
 ```sh
-symbiote simulate --seed 42
-symbiote simulate --fixture
-symbiote simulate --fixture --runtime go
+export BOUNDLESS_API_KEY=...
+npm install -g @e2b/cli
+symbiote login
+symbiote budget
 ```
 
-Default fixture mode uses Python 3 and Git in a disposable folder. Passing `--runtime` adds that profile's local compiler or runtime plus Python 3 and Git, separate from routine live run requirements.
+E2B's standard machine has 512 MB of memory, too little for many test suites. [Build a bigger one](docs/profiles.md#sandbox-image) before the first live round.
 
-## Private repair history
-
-Symbiote stores repair history under Git's private symbiote directory, typically `.git/symbiote`, with no external issue tracker. It keeps the latest 50 runs in `state.json`, per-run traces in `runs/<id>.json`, and `proof-<id>.json` when evidence is present. Keep this data private because evidence includes code and failure details. Run outcomes, feedback, and imported fix commits guide priorities, related file choices, and up to 3 private probes per eligible landed file. Review runs with `symbiote inbox .`, `symbiote report . --last 100 --json`, and `symbiote inspect 7 . --evidence`.
-
-[Learning from repairs](docs/learning.md)
-
-`symbiote app` opens a [live dashboard](docs/app.md) of every attached project and what needs you in each.
-
-## Live runs
-
-Symbiote uploads the full tracked committed snapshot to the configured sandbox provider (E2B by default, or Boat), and path excludes do not redact that snapshot. Boundless receives the target file, an optional test file, up to 2 related source files, relevant rule text, outcome counts, and evidence. Both services can incur charges. Use only trusted code approved for sharing.
-
-Install the `e2b` CLI (or `boat` CLI when using Boat) and set `BOUNDLESS_API_KEY` from [Boundless](https://inference.boundless.network/). Select the sandbox provider in `~/.symbiote/sandbox.json` (`{"provider": "e2b", "template": "base", "concurrency": 10}` or `{"provider": "boat"}`) or via `SYMBIOTE_SANDBOX`, `SYMBIOTE_E2B_TEMPLATE`, and `SYMBIOTE_E2B_CONCURRENCY`. Build an E2B template from [the example Dockerfile](examples/e2b.Dockerfile) when project tests need system tools such as `lsof`. Run `symbiote login` interactively to check the key and log in to the selected sandbox provider, or skip it if already authenticated.
+**3. Run one round, then let it go on.** `Ctrl-C` stops it.
 
 ```sh
-symbiote budget --json
 symbiote attach . --once
-symbiote status .
-symbiote report . --json
-symbiote attach https://github.com/owner/project.git
+symbiote attach .
 ```
 
-Local paths use current `HEAD` without fetching. URL runs create or reuse a managed clone under `~/.symbiote/repos/` keyed by exact URL (override base with an absolute `SYMBIOTE_HOME`), fetching and fast-forwarding only before rounds without discarding changes or divergence.
+**4. Merge what it found.** Give your coding agent one sentence, with the path or URL Symbiote is attached to.
 
-The watcher works round after round while the provider allowance lasts, with up to 10 rounds side by side. It pauses while 12 fixes wait in the queue, waits for a new commit after a failed baseline, tries again after provider errors, and stops on `Ctrl-C`. A round cut off by a crash is closed at the next start, and a bug it had already proven is kept for a later round.
+> Run `symbiote next .`, merge that fix the way this project merges, then report back with `symbiote done`.
 
-## Merge queue
+`symbiote app` opens a [live dashboard](docs/app.md), and the [command reference](docs/cli.md) has the rest.
 
-Give your agent one sentence, with the path or URL Symbiote is attached to.
+## Spending
 
-> Run `symbiote next https://github.com/owner/project.git`, merge that fix the way this project merges, then report back with `symbiote done`.
+Set your own limit in `~/.symbiote/budget.json`, from 0.5 to 72 dollars a day. It covers model use for every project on this computer and starts over at midnight UTC.
 
-See [next and done](docs/cli.md#next-and-done).
+```json
+{"usd_per_day": 20}
+```
 
-## Round lifecycle
+Symbiote counts with the prices in its code and sends no more requests once the limit is reached. Requests already under way can go slightly over it. Within the day it spends about $3 an hour at most. `symbiote budget` shows what is left.
 
-Symbiote prioritizes files unvisited at the current revision first, guided by recent changes, Git repair history, feedback, and outcomes. Each selection takes one main file up to 48 KiB and at most two companion files up to 48 KiB each. Passing baseline checks are cached by HEAD and runtime, except when replaying past repairs for the current target. Symbiote reproduces a native probe failure 3 times on original code. When runtimes are ambiguous, a live round may ask Boundless to choose among detected runtimes using manifest names and file counts, never shell commands.
+As a guide from our own use, a round that finds nothing costs about $0.12 and one that ends in a merged fix about $0.40. All rounds together come to about $0.90 for each merged fix.
 
-Each hunt looks for one kind of defect, broken behavior or a security gap. When its file still waits for the other kind, the same conversation looks for that next, and whatever it finds becomes a later round.
+## How a round works
 
-An independent model judges the original defect. Symbiote applies one exact replacement per edited file, runs checks in the sandbox, passes the probe 3 times on the patch, and reviews it with a different model than the author.
+| Step | What happens |
+| --- | --- |
+| Hunt | A model reads one file, follows it into others, and claims a bug with a test that shows it. |
+| Prove | The test runs three times in a sandbox and has to fail the same way each time. |
+| Judge | A model from another family decides whether the bug is real and worth fixing. |
+| Repair | A model writes the smallest fix and tries it in the sandbox. |
+| Verify | The test has to pass three times, and no check of your project may break. |
+| Review | Two models, neither from the finder's nor the author's family, have to approve. |
+| Hand over | The fix is committed to a `symbiote/…` branch and joins the queue. |
 
-Pass `--auto-land` for a closed loop on a local checkout. It fast-forwards a clean original branch at the base commit to each checked fix, one round at a time. Local proposals and auto-land never push, even when attached to a URL.
+Up to ten rounds run side by side. Symbiote picks files by what changed lately, by how often a file had bugs before, and by what you tell it in a [policy](docs/learning.md). A reported outcome teaches it, so please use `symbiote done`.
 
-## Docs
+Everything it learns stays in `.git/symbiote`, including code and failure details. Nothing there is pushed.
 
-See [verification profiles](docs/profiles.md), the [CLI guide](docs/cli.md), and [Tiger Style](TIGER_STYLE.md).
+## More
+
+- [Command reference](docs/cli.md)
+- [Runtimes, checks and sandbox images](docs/profiles.md)
+- [Policy and learning](docs/learning.md)
+- [Dashboard](docs/app.md)
+- [Security](SECURITY.md) and [contributing](CONTRIBUTING.md)

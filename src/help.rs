@@ -1,8 +1,7 @@
-pub const ABOUT: &str = "Symbiote CLI for finding and repairing functional bugs in Git projects";
-pub const ATTACH: &str =
-    "Watch a local working tree or remote Git repository and propose verified local repairs";
-pub const APP: &str =
-    "Open the live dashboard for every attached project in a local web app, read only";
+pub const ABOUT: &str =
+    "Find bugs and security gaps in a Git project, prove them, and prepare fixes";
+pub const ATTACH: &str = "Hunt for bugs and prepare checked fixes, round after round";
+pub const APP: &str = "Open the live dashboard for every project attached by URL, read only";
 pub const APP_PATH: &str = "A checkout to show as well as the attached projects";
 pub const PORT: &str = "Local port to serve the app on, or 0 for any free port";
 pub const STATUS: &str = "Show recent runs, interrupted work, and reserved rounds for today";
@@ -25,7 +24,8 @@ pub const ID: &str = "Specify a positive run number from status";
 pub const ONCE: &str = "Stop after one round";
 pub const DRY_RUN: &str = "Preview without calling providers, using a temporary clone for Git URLs";
 pub const INTERVAL: &str = "Optional idle seconds between batches, default 0";
-pub const ROUNDS_PER_DAY: &str = "Optional daily start limit, otherwise use provider allowance";
+pub const ROUNDS_PER_DAY: &str =
+    "Start at most this many rounds per UTC day, without a limit by default";
 pub const JSON: &str = "Emit machine-readable JSON with one object per event";
 pub const SEED: &str = "Choose a repeatable simulation seed";
 pub const RUNS: &str = "Set the number of simulated rounds";
@@ -48,4 +48,6 @@ pub const INBOX: &str =
 pub const COVERAGE: &str = "Compare accepted historical changed paths with the \
     current eligible repair scope without calling a provider.";
 pub const REPLAY: &str =
-    "Run an isolated read-only single-target Hunt and Prove benchmark at a historical commit";
+    "Run one paid hunt on a file at an old commit, to compare models, and change nothing";
+pub const LENS: &str = "What to look for, guards for security gaps or break for broken behavior";
+pub const MODEL: &str = "Model that hunts, by its name in the catalog, or the usual choice";

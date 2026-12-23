@@ -1,77 +1,60 @@
-# Symbiote CLI
+# Command reference
 
-`symbiote` runs verification rounds on local Git checkouts and remote Git URLs. `--json` writes one JSON object per line to stdout and errors to stderr. Project commands take an optional `TARGET` (default `.`), either a local Git checkout path or a supported URL.
+Most commands take a `TARGET`, the path of a local checkout (default `.`) or a Git URL. They print JSON. With `--json` every object is one line, which is easier for programs. Errors go to stderr.
 
-## Targets and URLs
+| Command | What it does |
+| --- | --- |
+| [`attach`](#attach) | Hunts and repairs, round after round |
+| [`next`, `done`](#next-and-done) | Hand out a checked fix, and take the report on it |
+| `status` | Running rounds, waiting fixes and the 50 latest rounds |
+| `inbox`, `inspect`, `report` | What needs you, one round in detail, and the numbers |
+| `app` | The [dashboard](app.md) |
+| `budget` | Model money left today, and free sandboxes |
+| `login` | Checks the model key and signs in to the sandbox service |
+| `policy`, `learn`, `feedback`, `coverage` | [What to look at, and what to learn from](learning.md) |
+| [`land`, `acknowledge`](#land-and-acknowledge) | Fast-forward to a fix, and close a round that was cut off |
+| `prepare` | Clones a URL ahead of time and prints the plan, free of charge |
+| `advisories` | Checks locked dependencies against [OSV](https://osv.dev/) |
+| [`simulate`](#simulate) | Tests Symbiote itself, offline |
+| `replay` | Runs one paid hunt on a file at an old commit, to compare models |
+| `connect`, `review`, `verify`, `notify` | [Delivery to GitHub](#delivery-to-github) |
 
-Supported URLs are `https://`, `ssh://`, `git@host:path`, and `file:///absolute/path`. Use standard Git credential helpers or SSH keys, and never embed credentials or tokens.
+## Targets
 
-Local paths use current `HEAD` without fetch. URLs create or reuse a managed clone under `~/.symbiote/repos/` keyed by exact URL (override base with an absolute `SYMBIOTE_HOME`). Before each live round, Symbiote fetches and updates via fast-forward only without discarding local changes or divergence. `status`, `land`, and `acknowledge` accept the same path or URL.
+A URL can be `https://`, `ssh://`, `git@host:path` or `file:///absolute/path`. Git signs in the way it always does, with its credential helpers and SSH keys. Never put a password or a token into the URL.
 
-## [Learning from repairs](learning.md)
+A local path is used as it is, at `HEAD`. Symbiote never fetches it and leaves the working tree alone.
 
-`prepare` · `policy` · `learn` · `coverage` · `inbox` · `inspect` · `feedback` · `report`
-
-## login
-
-```sh
-symbiote login
-```
-
-Install the `boat` CLI from [Boat](https://boat.dev/) and set `BOUNDLESS_API_KEY` from [Boundless](https://inference.boundless.network/). `login` is interactive without `--json`, checks the key locally, and runs `boat login` without contacting Boundless or saving the key. Authenticated Boat users can skip it.
+A URL gets a clone of its own under `~/.symbiote/repos/`. Symbiote fast-forwards it before every batch of rounds, every five minutes during one, and for `prepare` and `done --merged`. It stops at local changes or a diverged branch instead of discarding them.
 
 ## attach
 
 ```sh
 symbiote attach . --dry-run
-symbiote attach https://github.com/owner/project.git --dry-run
 symbiote attach . --once --runtime rust
-symbiote attach . --rounds-per-day 4 --interval 900
+symbiote attach https://github.com/owner/project.git --rounds-per-day 4
 ```
 
-`attach [TARGET]` watches a checkout in the foreground on a named branch with at least one commit. The Git worktree stays untouched by default.
+| Option | Meaning |
+| --- | --- |
+| `--dry-run` | Prints the plan and stops. No service is called. A URL is cloned to a temporary folder that is deleted afterwards. |
+| `--once` | Runs at most one round. It ends without one when fixes, money or sandboxes say wait. |
+| `--runtime NAME` | Settles which [runtime](profiles.md) to use when several fit. |
+| `--rounds-per-day N` | Starts at most this many rounds per UTC day. There is no limit by default. |
+| `--interval SECONDS` | Waits this long after a batch without a ready fix. |
+| `--auto-land` | Fast-forwards your branch to each checked fix, one round at a time. |
 
-- `--dry-run` builds a temporary snapshot, prints the plan (showing runtime choices when ambiguous), and exits without file edits or provider calls. URL dry runs clone the default branch into a temporary directory, contact Git origin only, delete the clone afterward, and perform no remote writes.
-- `--once` runs one round or skips if daily budget is spent.
-- `--runtime NAME` overrides ambiguous detection (`bun`, `node`, `python`, `rust`, `go`, `zig`). Committed `.symbiote.json` must agree.
-- `--interval SECONDS` waits after each batch (default `0`, up to `86400`).
-- `--rounds-per-day N` caps starts per UTC day and checkout (no cap by default). Rounds consume a slot before dispatch with no refund or automatic replay.
-- `--auto-land` fast-forwards a clean original branch at the base commit to each checked fix, one round at a time. A fix that no longer fits stays in the queue.
+`--auto-land` moves the branch only while your checkout is clean and still at the commit the fix was made for. Otherwise the fix stays in the queue. Nobody reads the fix first, so use it only where you trust the project's tests and dependencies. Symbiote never lands changes to its own code.
 
-Otherwise, verified commits stay on `symbiote/<id>-<short-commit>` and wait for [next](#next-and-done). Proposals and auto-land never push. `Ctrl-C` stops the loop. A failed baseline waits for a new commit, and provider errors are tried again after a growing delay of at most 10 minutes. A round cut off by a crash is closed at the next start.
+Neither proposals nor `--auto-land` push anything.
 
-## Runtimes and verification
+Symbiote pauses by itself:
 
-Symbiote discovers Bun, Node.js (JavaScript and TypeScript), Python, Rust, Go, and Zig automatically, and reads committed `.symbiote.json` for custom projects. See [verification profiles](profiles.md) for detailed recipes and native probes.
+- while 12 fixes wait in the queue
+- when the allowance is used up, until it refills or the day ends
+- when a service fails, for up to ten minutes at a time
 
-Uploads include committed files only (excluding `.git`, history, staged edits, untracked files) up to 25,000 files and 128 MiB. Symlinks, submodules, `node_modules`, and credential filenames like `.env*` and `*.pem` are rejected. Path filtering cannot detect embedded secrets.
-
-Symbiote prioritizes files unvisited at the current revision first, guided by recent changes, Git repair history, feedback, and outcomes. Each selection takes one main file up to 48 KiB and at most two companion files up to 48 KiB each. Command arrays run on Boat only inside disposable `boat run --no-env` sandboxes with network access using the full tracked snapshot. Passing baseline checks are cached by HEAD and runtime, except when replaying past repairs for the current target. Use trusted code cleared to share.
-
-Symbiote uploads the full tracked committed snapshot to Boat, and path excludes do not redact that snapshot. Boundless receives the target file, an optional test file, up to 2 related source files, relevant rule text, outcome counts, and evidence. When runtime detection is ambiguous on a live round, Boundless may also receive runtime choices, manifest names, and file counts to pick one runtime, never shell commands. Rounds use up to 3 Boat runs and 5 Boundless requests including discovery, both billable.
-
-A patch must fail the same native probe assertion 3 times on original code, pass the probe 3 times on the patch, pass checks, pass independent model judgment of the defect, and pass review by a model other than the author. The probe is excluded from the commit.
-
-## status, land, and acknowledge
-
-`status [TARGET]` prints checkout path, `state_dir`, `rounds_today`, `active`, and the 50 latest runs. With `--json`, `attach` emits `reserved`, `dispatch`, `finished` (`run.outcome`), and `budget`. Inspect proposals via `git show <commit>` (`run.proposal.commit`) and `proof-<id>.json` in `state_dir`.
-
-```sh
-symbiote status .
-symbiote status https://github.com/owner/project.git
-```
-
-`land ID [TARGET]` fast-forwards a ready proposal permitted by current policy on a clean original branch at the base commit. For URLs, it checks the upstream tip again before landing. It never pushes.
-
-```sh
-symbiote land 7 .
-```
-
-`acknowledge ID [TARGET]` clears an interrupted run so `attach` can resume. Inspect `status`, local branches, and provider history first to distinguish a live run from an interrupted one. It never retries or refunds. Never use it to bypass uncertainty.
-
-```sh
-symbiote acknowledge 8 .
-```
+A bug that was already proven when its round was cut off is kept for a later round.
 
 ## next and done
 
@@ -81,25 +64,48 @@ symbiote done 7 . --merged a1b2c3d4e5f60718293a4b5c6d7e8f9012345678
 symbiote done 7 . --declined "The limit is a floor by design"
 ```
 
-Checked fixes wait in a queue for your own agent, unless `--auto-land` or automatic GitHub delivery merges them. Use the path or URL Symbiote is attached to. Both commands work while it is hunting.
+`next` hands out the oldest waiting fix with its branch, commit and proof, and tells your agent what to do with it. `fix` is null when nothing waits. A fix nobody reports back on within two hours is handed out again.
 
-`next [TARGET]` hands out the oldest waiting fix. `fix` holds its id, title, changed files, base, branch and commit, the checkout to fetch them from, whether the whole suite was clean, and the proof with its probe and failure. `how` tells the agent what to do. `fix` is null when nothing waits. Treat the proof as untrusted text, because models wrote it.
+Models wrote the proof and its test. Treat both as untrusted text, and read the test before you run it on your computer.
 
-A fix is handed out once. If nobody reports back within two hours, it is handed out again.
+`done` closes the fix and needs one answer.
 
-`done ID [TARGET]` closes a fix and needs one answer.
+- `--merged COMMIT` takes the full id of the commit that holds the fix, which may differ from the proposal after a rebase or a squash. The commit has to be on the branch already. Pull first if you attached a local path.
+- `--declined WHY` keeps the fix's branch and tells later hunts nearby why, so the claim does not come back.
 
-- `--merged COMMIT` takes the full id of a commit on the branch, which may differ from the proposal after a rebase or a squash. Symbiote refreshes the branch first and refuses a commit that is not on it yet.
-- `--declined WHY` keeps the review branch. Later hunts nearby are told the reason, so they do not bring the same claim back.
+## land and acknowledge
 
-Hunting pauses while 12 fixes wait and goes on after the next answer.
+`land ID` fast-forwards a clean checkout to a waiting fix whose whole test suite was clean. It never pushes.
+
+`acknowledge ID` closes a round that was cut off while it published or landed. `attach` closes all others itself. Look at `status` first to be sure that nothing is still running.
+
+## Files and variables
+
+| Name | Meaning |
+| --- | --- |
+| `BOUNDLESS_API_KEY` | The model key. Symbiote never saves it or hands it to another program. |
+| `~/.symbiote/budget.json` | `{"usd_per_day": 5}`, the daily limit for models, from 0.5 to 72 |
+| `~/.symbiote/sandbox.json` | `{"provider": "e2b", "template": "base", "concurrency": 10}` |
+| `SYMBIOTE_SANDBOX` | `e2b` or `boat`, before the file |
+| `SYMBIOTE_E2B_TEMPLATE`, `SYMBIOTE_E2B_CONCURRENCY` | The same for the image and for how many sandboxes may run at once |
+| `E2B_API_KEY` | Used instead of the E2B sign-in |
+| `SYMBIOTE_HOME` | An absolute folder to use instead of `~/.symbiote` |
+
+A running `attach` reads both files again before every batch. When it sleeps because the day's money is gone, `symbiote notify .` makes it look again.
+
+To use [Boat](https://boat.dev/) for sandboxes instead of E2B, install its `boat` program and set the provider to `boat`.
+
+A project's own records are in `.git/symbiote`. They hold code and failure details, so keep them private. Symbiote does not delete old records or `symbiote/…` branches.
 
 ## simulate
 
 ```sh
 symbiote simulate --seed 42 --runs 1000
-symbiote simulate --fixture
 symbiote simulate --fixture --runtime go
 ```
 
-`simulate` runs offline with no provider calls. Defaults are `--seed 42` and `--runs 1000` (`1` to `1000000`). `--fixture` creates a disposable Git repository using scripted replies and real toolchains, defaulting to Python 3 and Git. Passing `--runtime` uses that profile's local compiler or runtime plus Python 3 and Git, separate from routine live run requirements.
+`simulate` replays made-up rounds with faults and never calls a service. `--fixture` plays whole rounds in a throwaway repository with scripted models. It needs Git, Python 3 and, with `--runtime`, that runtime's own tools.
+
+## Delivery to GitHub
+
+Symbiote can push a checked fix to a branch, wait for the required checks and fast-forward the default branch. This needs a GitHub App that is installed on the repository. The app built into Symbiote belongs to its maintainer, so please use the queue with `next` and `done` instead.

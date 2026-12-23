@@ -1,0 +1,30 @@
+# Contributing
+
+Small, focused changes are welcome. For anything big, please open an issue first. Security problems go [another way](SECURITY.md).
+
+Read [TIGER_STYLE.md](TIGER_STYLE.md) before you write code. The rules that surprise people most:
+
+- No comments and no unit tests. Names and assertions say what the code means.
+- Every new rule needs a scenario in `crates/simulation` that fails without it.
+- Everything has a limit: loops, queues, reads and waits.
+- Functions stay within 70 lines, and each crate averages two assertions per function.
+- Model names only stand in `crates/providers/src/catalog.rs`.
+- Nothing that belongs to one project, and no key or transcript, goes into the repository.
+
+Where things go:
+
+| Crate | What it holds |
+| --- | --- |
+| `core` | Which step follows which. It never reads the clock or a file. |
+| `engine` | Git, projects, stored state and running programs |
+| `providers` | Models, sandboxes and GitHub |
+| `app` | The dashboard |
+| `simulation` | Made-up rounds with faults, and scripted whole rounds |
+| `src` | The command line |
+
+Before you open a pull request, run every check on Linux. It needs Rust with rustfmt and Clippy, Python 3.11 or newer, Git and [Bun](https://bun.sh/). It uses no network and calls no model.
+
+```sh
+cargo fetch --locked
+./tiger
+```

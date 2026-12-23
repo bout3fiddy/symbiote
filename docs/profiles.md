@@ -1,39 +1,53 @@
-# Verification profiles
+# Runtimes, checks and sandbox images
 
-Symbiote builds the command list from committed files on the current HEAD. Run `symbiote attach . --dry-run` to see the selected commands or runtime choices, and check the [CLI guide](cli.md) for available flags and options.
+Symbiote reads the committed files at `HEAD` and works out how to install, check and test the project. `symbiote attach . --dry-run` shows what it chose.
 
-## Profile selection
+When several runtimes fit, pin one with `--runtime rust` or in `.symbiote.json`. If both are given they have to agree. Without either, a live round asks a model to pick from the names of the manifests and the file counts. A model never supplies a command.
 
-Detection prefers manifests over file extensions. Live Boundless runs can choose among detected runtime IDs using manifest filenames and source counts, and Symbiote never accepts command input from the model. Each round uses one runtime, and repeated runs on the same HEAD reuse that choice.
+## Built-in runtimes
 
-Each round uses one profile and requires at least one eligible source. Targets have a 48 KiB limit, and usual test, config, and generated paths are skipped. Pin a profile with committed `.symbiote.json` or `--runtime rust` for ambiguity. Both must agree when supplied.
-
-## Built-in profiles
-
-| ID | Detection | Setup | Checks | Probe |
+| ID | Found by | Setup | Checks | Test for a bug |
 | --- | --- | --- | --- | --- |
-| `bun` | `package.json` with `bun.lock`, `bun.lockb`, `bunfig.toml`, Bun `packageManager`, or `bun test` | Frozen lock install or Bun install | `typecheck`, then `test` or `bun test` | `bun:test` |
-| `node` | `package.json` without Bun signals | `npm ci`, Corepack pnpm/Yarn, or `npm install` | `typecheck`, then `test` or `node --test` | `node:test` |
-| `python` | `pyproject.toml`, `requirements.txt`, `setup.py`, `uv.lock`, or `.py` | `uv sync --frozen` or pip install | `pytest` or `compileall` | Top-level `.py` script |
-| `go` | Root `go.mod` | None | `go test -count=1 ./...` | Sibling `TestSymbiote` |
-| `rust` | Root `Cargo.toml` | None | `cargo test --workspace` | Crate `tests/` probe |
-| `zig` | `build.zig` or `.zig` | None | `zig build test` or `zig test` | Sibling `zig test` |
+| `bun` | `bun.lock`, `bun.lockb`, `bunfig.toml`, or `package.json` naming Bun | Frozen lockfile install, else `bun install` | `typecheck` if there is one, then `test` or `bun test` | `bun:test` file |
+| `node` | `package.json`, a lockfile, `tsconfig.json`, or plain JS and TS files, without signs of Bun | `npm ci`, pnpm or Yarn through Corepack, else `npm install` | `typecheck` if there is one, then `test` or `node --test` | `node:test` file |
+| `python` | `pyproject.toml`, `requirements.txt`, `setup.py`, `setup.cfg`, `pytest.ini`, `uv.lock`, or `.py` files | `uv sync --frozen` with `uv.lock`, else pip | `pytest` if there are tests, else `compileall` | Script beside the project |
+| `go` | `go.mod` at the root | None | `go test -count=1 ./...` | `TestSymbiote` beside the source |
+| `rust` | `Cargo.toml` at the root | None | `cargo test --workspace`, with `--locked` if there is a `Cargo.lock` | File in the nearest crate's `tests/` |
+| `zig` | `build.zig`, `build.zig.zon`, or `.zig` files | None | `zig build test`, or `zig test` on an entry point | `zig test` beside the source |
 
-Bun targets JSX and TSX too. Native Node TypeScript supports erasable syntax only, with Node 22.18+ recommended. Frozen installs run for lockfiles, using `npm ci` for `package-lock.json` and Corepack for pnpm and Yarn. Bun or `npm install` runs for dependencies without a lockfile. `typecheck` runs when defined.
+Node runs TypeScript directly, which only works with syntax it can erase. Use Node 22.18 or newer.
 
-Python uses `uv sync --frozen` for `uv.lock`, else pip requirements or project install, and runs `pytest` for detected tests or `compileall` otherwise. Probes are top-level scripts with one final assertion, a stable message, and repo root and `src` on `PYTHONPATH`.
+A project can have up to 25,000 files with 128 MB in all, and a source file up to 512 KiB. Tests, config and generated files are never picked as targets. Symbolic links and submodules stay out of the sandbox. A fix leaves them as they are.
 
-Rust adds `--locked` with `Cargo.lock` and puts integration probes under `tests/` in the nearest crate, using the public library API or, for private code, its source file compiled into the test. Without `build.zig`, Zig tries `zig test` on a common entry point or target.
+## What counts as passing
 
-## Sandbox execution
+A new test has to fail three times with the same message on the original code. On the fixed code it has to pass three times, and then your checks run.
 
-Setup, checks, and probes run only in fresh remote Boat sandboxes with network access. Previews never run project commands. Linux x86_64 installers supply missing Bun, Node, Go, Zig, and Rust. Trust code before uploading. A pass requires 3 identical assertion failures, judge approval, checks, 3 passes, and review. Compile failures do not establish a defect.
+If a check fails there, Symbiote runs it on the original code too. Only tests that broke with the fix, and fail again on a second try, block it. This needs readable test names, so it works for the last check of a built-in runtime. A type check that already fails on your main branch blocks every fix, and so does any failing check of a `custom` project. Get those clean first.
 
-## Configuring .symbiote.json
+## Sandbox image
 
-Commit an optional `.symbiote.json` at the repository root. Never put secrets in config. See [Learning from repairs](learning.md) for the optional `guidance` object.
+Setup, checks and tests only run in a fresh sandbox. Missing Bun, Node, Go, Zig or Rust is downloaded at the start of each run, for Linux on x86_64. Each setup command may take 4 minutes, each check 12 and a whole run 20.
 
-For built-in profiles, `setup` and `checks` replace defaults as argv vectors without shell expansion. `setup` is optional with up to 6 commands. `checks` takes 1 to 8 commands.
+E2B's standard image has 2 cores and 512 MB of memory. An image of your own is faster and rarely runs out of memory. Start from [the example](../examples/e2b.Dockerfile), add what your tests need, and build it:
+
+```sh
+e2b template create my-project --dockerfile examples/e2b.Dockerfile --cpu-count 4 --memory-mb 4096
+```
+
+Then name it in `~/.symbiote/sandbox.json`:
+
+```json
+{"provider": "e2b", "template": "my-project"}
+```
+
+The image has to keep `sh`, `tar`, Git, Python 3 and the user `user` from E2B's base image.
+
+## .symbiote.json
+
+Commit this file at the root to change the commands. It can also hold a [`guidance`](learning.md#policy) object. Never put secrets in it.
+
+For a built-in runtime, `setup` and `checks` replace the defaults. Each command is a list of words and no shell expands it. There can be up to 6 setup commands and 1 to 8 checks.
 
 ```json
 {
@@ -45,7 +59,7 @@ For built-in profiles, `setup` and `checks` replace defaults as argv vectors wit
 }
 ```
 
-For other stacks, set `runtime` to `custom` and supply tools through the sandbox image or `setup`. List `extensions` without leading dots. Pass literal `{probe}` as a separate argument in `probe_command` to resolve the sibling probe path.
+For any other stack, set `runtime` to `custom` and bring the tools in through the image or `setup`. List `extensions` without dots. `{probe}` stands for the path of the generated test and has to be a word of its own.
 
 ```json
 {
@@ -59,4 +73,4 @@ For other stacks, set `runtime` to `custom` and supply tools through the sandbox
 }
 ```
 
-Custom probes must print one line `SYMBIOTE_PASS` and exit 0 on pass, or print one line `SYMBIOTE_FAIL <stable expected and actual>` and exit 1 on failure.
+A custom test prints `SYMBIOTE_PASS` on a line of its own and exits with 0, or prints `SYMBIOTE_FAIL` with what it expected and got and exits with 1.

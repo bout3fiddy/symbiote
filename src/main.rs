@@ -429,6 +429,7 @@ struct Attach {
         long,
         help=help::ROUNDS_PER_DAY,
         default_value_t=u32::MAX,
+        hide_default_value=true,
         value_parser=clap::value_parser!(u32).range(1..)
     )]
     rounds_per_day: u32,

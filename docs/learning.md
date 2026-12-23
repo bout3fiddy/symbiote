@@ -1,67 +1,100 @@
-# Learning from repairs
+# Policy and learning
 
-Symbiote watches a local Git checkout or Git URL in the foreground, proposes repairs on a local branch without pushing, and never lands changes to its own code. It targets one source file per round and can include up to 2 related eligible sources from past fixes that changed files together or explicit policy file groups. `max_files` defaults to 1 with a hard cap of 3 files total, and each edited file receives one exact replacement with no redesign.
+You steer Symbiote with a policy. The rest it learns from its own rounds and from what you report back.
 
-On its own Rust workspace Symbiote only proposes. No policy or flag makes it land or deliver there, and feedback and project guidance cannot change its verification commands.
+## Policy
 
-## Preparing targets and policy
+```sh
+symbiote policy . --file policy.json
+symbiote policy .
+```
 
-Run `symbiote prepare TARGET` to create or fast-forward a managed clone for a Git URL and preview the plan with zero provider calls. On an existing clone, you can also run `symbiote policy TARGET --file path`, `symbiote learn TARGET --file path`, and `symbiote prepare TARGET`. On a local checkout, preview with `symbiote attach . --dry-run` and inspect effective settings with `symbiote policy .`.
-
-A standalone JSON policy file contains no commands or secrets.
+The first command stores a policy in `.git/symbiote`, the second shows what applies. Storing one needs a moment when no round is running.
 
 ```json
 {
-  "proposals_only": true,
-  "learning": true,
   "max_files": 2,
-  "groups": [
-    ["src/range.py", "src/limit.py"]
-  ],
-  "exclude": ["dist", "vendor"],
+  "include": ["src"],
+  "references": ["docs/protocol.md"],
+  "exclude": ["src/vendor"],
   "rules": [
-    {
-      "path": "src/range.py",
-      "expectation": "Keep boundary checks for empty inputs"
-    }
-  ]
+    {"path": "src/range.py", "expectation": "An empty input gives an empty range, never an error"}
+  ],
+  "areas": [
+    {"path": "src/auth", "weight": 4, "focus": "Sessions end when a user is removed. Attack: a token that outlives its user."}
+  ],
+  "groups": [["src/range.py", "src/limit.py"]]
 }
 ```
 
-Local policy stored under `.git` overrides the group list and `max_files`. It preserves committed exclusions, rules, and any stricter `learning` off or `proposals_only` setting from an optional `guidance` object in `.symbiote.json`. Setting `proposals_only` to `true` blocks both manual land and `--auto-land`.
+| Setting | Meaning | Default |
+| --- | --- | --- |
+| `include` | Folders and files to hunt in | Everything |
+| `exclude` | Never hunted, changed or shown to a model. The sandbox still gets them. | None |
+| `references` | Files models may read but not change | None |
+| `rules` | What must hold in a file or folder, up to 64 | None |
+| `areas` | `weight` from 1 to 5 brings a file or folder up more often. `focus` tells every model what matters there, and `files` names files that belong to it. | None |
+| `groups` | Files that belong together and may be fixed together | None |
+| `max_files` | How many files one fix may change, up to 64 | 1 |
+| `proposals_only` | Blocks `land` and `--auto-land` | `false` |
+| `learning` | `false` turns off everything described under [Learning](#learning), but rounds are still recorded | `true` |
+| `retain_regression` | Commits the test for the bug along with the fix | `false` |
+| `hardening_paths` | Test files and formal specs a fix may add to, but never take from | None |
+| `mutation_verify` | A command to run in the sandbox when a fix adds to those files | None |
 
-## Importing history and replaying probes
+A rule or focus can be up to 320 bytes. Short and concrete works best, with what must hold and how someone could break it.
 
-Import past accepted fixes with `symbiote learn . --file fixes.txt`. This replaces the imported set with up to 512 accepted non-merge ancestor commit hashes, one per line with 8 or more hex digits, storing ids and changed paths only. Imported files are scheduling signals and are never counted as tool successes.
+To share a policy with everyone who works on the project, commit it as the `guidance` object in `.symbiote.json`. A stored policy then replaces it, except that `exclude` and `rules` add up and the stricter `learning` and `proposals_only` win.
 
-Run `symbiote coverage . --json` to report per-commit and per-file constraints on historical repair paths at current HEAD, classifying paths as missing, excluded, not_source, runtime, or eligible. The report flags commits above `max_files`. A path fit does not demonstrate a fix or identical editing ability, and no historical code runs.
+On its own code Symbiote only proposes. No policy or option changes that.
 
-Over the last 256 run ids, outcomes, `regressed`, `useful`, or `false-positive` feedback, and accepted fixes influence target priorities and related file choices. Eligible landed repairs for a selected file keep up to 3 private probes for sandbox baseline and patch replays. A returning assertion skips discovery of a new claim and still passes through three reproductions, normal judgment, checks, and review. Setting `learning` to `false` disables history ranking and old probes while keeping logging active.
+## Learning
 
-When learning is enabled, an exact probe for the same file, branch, and revision after a ready, declined, or false-positive result within the last 256 runs receives a duplicate outcome before a new proof starts.
+Symbiote looks back over up to 2,048 rounds.
 
-## Recording a failing probe
+- **Where to look.** Changed files come first. After that, files with more bugs per hunt come up more often, and older results fade. Every fourth round ignores recent changes and visits a neglected file.
+- **What to look for.** Each hunt looks for broken behavior or for security gaps. If the file still waits for the other kind, the same conversation goes on to that.
+- **Who looks.** Models that find more real bugs hunt more often.
+- **What is known.** Hunters are told what was fixed here, what was refused and why, and what is still open. The same claim is not brought twice.
+- **What must stay fixed.** The tests of earlier fixes, up to 24 for a file, run again with every new fix there.
 
-When Prove reproduces a defect, the sandbox can run the probe once more with a recorder. It lists the project's own calls, indented by caller, with arguments, results and file:line, in at most 8 KiB. A passing control test is listed beside it. Only Repair receives the recording, and losing one never affects the proof. It covers top-level functions and class methods, not nested functions.
+### Reporting back
 
-A runtime adds a recorder through the `recorder` field of its profile. Bun is the only one so far.
+`symbiote done` is the most useful report. For anything else there is `feedback`:
 
-This is the `recording` knob, on trial as `repair_recording`. Every second hunt by the same model gets it, and `symbiote report . --json` compares both sides under `trials`, including `repairs` and `repair_usd`. Recordings hold probe values and stay in the private run files.
-
-## Feedback, inbox, and reports
-
-Symbiote stores the latest 50 runs in `state.json`, per-run traces in `runs/<id>.json`, and `proof-<id>.json` when evidence is present, with no external issue tracker. Private proof files contain source edits, probe text, and failure text, so keep them private. Raw model transcripts and keys are not logged.
-
-```bash
-symbiote prepare TARGET
-symbiote policy .
-symbiote learn . --file fixes.txt
-symbiote inbox .
+```sh
 symbiote feedback 7 useful .
+symbiote feedback 7 false-positive .
+symbiote feedback 7 regressed .
+```
+
+`regressed` is for a merged fix that broke something.
+
+### Learning from your history
+
+```sh
+symbiote learn . --file fixes.txt
+symbiote coverage . --json
+```
+
+`learn` takes up to 512 commit ids of earlier bug fixes, one on each line, and remembers which files they changed. Files that needed fixes before come up more often. `coverage` shows which of those files Symbiote could work on today and why it could not touch the others. Neither calls a service.
+
+## Records
+
+```sh
+symbiote inbox .
 symbiote inspect 7 . --evidence
 symbiote report . --last 100 --json
 ```
 
-Record feedback with `symbiote feedback 7 useful .` or `false-positive`, and use `regressed` only if the repair landed. The reason given with `symbiote done 7 . --declined` is told to later hunts nearby. List recent actionable proposals grouped by identical probe per branch with `symbiote inbox .`, which defaults to 256 runs. Inspect per-step details with `symbiote inspect 7 .` or `symbiote inspect 7 . --evidence`.
+`inbox` lists what needs you, `inspect` shows one round step by step, and `report` adds up outcomes, times, tokens and cost. Unknown costs stay unknown.
 
-`symbiote report . --last 100 --json` summarizes run metrics. `report` defaults to 50 runs, and both `inbox` and `report` allow 1 to 4096. Report numbers include outcomes, repeated exact probes after landing, times, per-stage totals, check failures, reported tokens, known provider costs (`known_usd` from `usage.cost_usd`), targets, and proposal count. Missing costs stay unknown. Sandbox time measures elapsed time. Runs from before tracing are absent from measurements.
+Everything is in `.git/symbiote`: `state.json` with the 50 latest rounds, one file per round under `runs/`, and `proof-<id>.json` with the test, the failure and the fix. Conversations with models and keys are never written to disk.
+
+### Recorded calls
+
+When a bug is proven, the sandbox can run the test once more and record the project's own calls. The recording lists them indented by caller, with arguments, results and places in the code, in at most 8 KiB. The calls of a case that passes are listed beside them. Only the model that writes the fix sees the recording, and losing one never changes the proof. It covers top-level functions and class methods, but no functions inside functions.
+
+Bun is the only runtime that records so far. Another one gets it through the `recorder` field of its profile.
+
+This is the `recording` knob, on trial as `repair_recording`. Every second hunt by the same model gets a recording, and `symbiote report . --json` compares both sides under `trials`, including `repairs` and `repair_usd`. Recordings hold values from the test and stay in the round's private file.

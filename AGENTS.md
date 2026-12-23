@@ -17,6 +17,7 @@ rustfmt and Clippy. It runs these checks in order.
 - `cargo run --locked -- simulate --seed 42`
 - `cargo run --locked -- simulate --fixture`
 - `cargo run --locked -- simulate --fixture --runtime bun`
+- `bun crates/app/web/tools/paper.ts check`
 
 Repeat affected runtime-specific fixtures after targeted edits.
 

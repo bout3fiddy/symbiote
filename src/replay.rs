@@ -13,9 +13,9 @@ pub(super) struct Args {
     commit: String,
     #[arg(long, help = "Target source path to audit")]
     target: String,
-    #[arg(long, default_value = "guards", value_parser = ["guards", "break"])]
+    #[arg(long, default_value = "guards", value_parser = ["guards", "break"], help = help::LENS)]
     lens: String,
-    #[arg(long, default_value = "")]
+    #[arg(long, default_value = "", hide_default_value = true, help = help::MODEL)]
     model: String,
     #[arg(long,help=help::RUNTIME)]
     runtime: Option<Runtime>,
