@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { action_of, ago, answered, base, limits, many, money, order, since, span, stage_means, stage_of, step_names, time, track } from '../facts'
 import { Head } from '../head'
-import { to_area, to_bug, to_file, to_run } from '../links'
+import { to_area, to_bug, to_file, to_run, to_view } from '../links'
 import { Area, Columns, Empty, Event, Figure, Job, Key, Meter, Panel, Row, Stage, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { useClock } from '../store'
@@ -25,7 +25,7 @@ function Top({ facts, area, open, wide }: { facts: Facts; area: string; open: nu
   const idle = !area && seats > going.length ? `, ${seats - going.length} idle` : ''
   const live = order.map((action) => going.filter((r) => action_of(r) === action).length)
   return (
-    <Head title={area || `${yard.project}, live`} back={area ? 'Everything' : ''} to="#/now" note={`${busy ? many(busy, 'file') : 'No file'} being worked on${idle}`} bugs={open ? many(open, 'open bug') : 'No open bugs'}>
+    <Head title={area || `${yard.project}, live`} back={area ? 'Everything' : ''} to={to_view('now')} note={`${busy ? many(busy, 'file') : 'No file'} being worked on${idle}`} bugs={open ? many(open, 'open bug') : 'No open bugs'}>
       {wide && !area && <div class="stages">{order.map((action, k) => <Stage key={action} name={step_names[action]!} means={stage_means[action]!} count={live[k]!} follows={k > 0 && (live[k]! > 0) === (live[k - 1]! > 0)} />)}</div>}
     </Head>
   )
@@ -89,9 +89,9 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
       <div class="third">
         <Panel title="So far" note="Bugs are counted once each, however often Symbiote meets them.">
           <div class="figures">
-            <Figure hero tone="bug" value={String(open.length)} label="bugs open" href="#/bugs/open" />
-            <Figure hero value={String(fixed.length)} label="bugs fixed" href="#/bugs/fixed" />
-            <Figure hero value={files.length ? `${Math.round((100 * seen) / files.length)}%` : ''} label="of files checked" href="#/code" />
+            <Figure hero tone="bug" value={String(open.length)} label="bugs open" href={to_view('bugs/open')} />
+            <Figure hero value={String(fixed.length)} label="bugs fixed" href={to_view('bugs/fixed')} />
+            <Figure hero value={files.length ? `${Math.round((100 * seen) / files.length)}%` : ''} label="of files checked" href={to_view('code')} />
           </div>
           {purse.cap > 0 && <Meter label="Spent on models today" value={`${money(purse.spent)} of ${money(purse.cap)}`} share={purse.spent / purse.cap} />}
           {purse.machines_max > 0 && <Meter label="Test machines running" value={`${purse.machines} of ${purse.machines_max}`} share={purse.machines / purse.machines_max} />}

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use symbiote_engine::{Access, Event, Repo, Runtime, connect};
+use symbiote_engine::{Access, Event, Repo, Runtime, attached, connect};
 use symbiote_providers::{factory, github::Github};
 use symbiote_simulation::{replay, simulate};
 
@@ -43,7 +43,7 @@ fn main() -> Result<()> {
         Cmd::Attach(args) => attach::run(args, json)?,
         Cmd::Notify(p) => service::notify(&p.repo()?)?,
         Cmd::Budget => report(factory::budget()?, json),
-        Cmd::App { project, port } => app(&project, port, json)?,
+        Cmd::App { path, port } => app(path, port, json)?,
         Cmd::Status(p) => status(&p.path, json)?,
         Cmd::Verify(p) => report(p.repo()?.validate_project()?, json),
         Cmd::Coverage { project, runtime } => report(project.repo()?.coverage(runtime)?, json),
@@ -92,14 +92,20 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn app(project: &Project, port: u16, json: bool) -> Result<()> {
-    let repo = project.repo()?;
-    assert!(repo.state_dir.is_absolute());
-    assert_ne!(repo.root, repo.state_dir);
+fn app(path: Option<PathBuf>, port: u16, json: bool) -> Result<()> {
+    let mut repos = attached()?;
+    if path.is_some() || repos.is_empty() {
+        let path = path.unwrap_or_else(|| PathBuf::from("."));
+        let repo = Project { path }.repo()?;
+        assert!(repo.state_dir.is_absolute());
+        repos.retain(|each| each.state_dir != repo.state_dir);
+        repos.insert(0, repo);
+    }
+    assert!(!repos.is_empty());
     ctrlc::set_handler(|| STOP.store(true, Ordering::Release))?;
     let budget = factory::budget;
     let options = symbiote_app::Options { port, budget };
-    symbiote_app::run(repo, options, &STOP, |url| {
+    symbiote_app::run(repos, options, &STOP, |url| {
         if json {
             println!("{}", json!({"url": url}));
         } else {
@@ -222,8 +228,8 @@ enum Cmd {
     Budget,
     #[command(about=help::APP)]
     App {
-        #[command(flatten)]
-        project: Project,
+        #[arg(help=help::APP_PATH)]
+        path: Option<PathBuf>,
         #[arg(long,default_value_t=APP_PORT,help=help::PORT)]
         port: u16,
     },

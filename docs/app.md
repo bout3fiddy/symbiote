@@ -1,6 +1,6 @@
 # The app
 
-`symbiote app [TARGET] --port 7420` serves a live dashboard of one project on this computer and prints its address. `TARGET` is a checkout or an attached Git URL. The app only reads: it cannot start, stop, or land anything, and it runs beside a controller without touching it.
+`symbiote app [PATH] --port 7420` serves a live dashboard of every attached project on this computer and prints its address. `PATH` adds a checkout that is not attached, or puts an attached Git URL first. The app finds projects when it starts, so start it again after attaching a new one. It only reads: it cannot start, stop, or land anything, and it runs beside a controller without touching it.
 
 It listens on `127.0.0.1` and answers only requests addressed to `localhost`, `127.0.0.1`, or a `ts.net` name. To open it on a phone, share the port inside your own tailnet:
 
@@ -9,6 +9,19 @@ tailscale serve --bg --https=7443 http://127.0.0.1:7420
 ```
 
 Everyone the tailnet lets through can read the code, claims, and proofs shown there. Never use `tailscale funnel` with it.
+
+## Projects and home
+
+The first page lists every project, the one most in need of a person on top. With one project, the app opens its home at once. Home lists what to look at, most important first:
+
+1. Symbiote has stopped.
+2. A bug it cannot fix: two or more fixes were written and none held. The first three are listed one by one.
+3. Fixes that passed every test over an hour ago and are not merged.
+4. Open bugs that may be gone: the newest test passes, or a fix landed in the same file later.
+5. Runs from the last day that stopped when the allowance ran out.
+6. The three riskiest files with over 20 edits this month that nobody has checked.
+
+A line is there only while it is true. The rules are in `crates/app/web/focus.ts`.
 
 ## The map
 

@@ -33,11 +33,11 @@
       "about": "One of the seven stages in the band. Blue only while a file is in it.",
       "file": "parts/stage.tsx",
       "uses": [
-        "Words",
-        "Band"
+        "Band",
+        "Tally"
       ],
       "paper": "CaQ",
-      "sent": "11159719413367125604"
+      "sent": "13923283995128728870"
     },
     {
       "name": "Area",
@@ -75,7 +75,7 @@
         "Words"
       ],
       "paper": "Ca4",
-      "sent": "902275512739669232"
+      "sent": "10912946502807019311"
     },
     {
       "name": "Figure",
@@ -116,7 +116,7 @@
         "State"
       ],
       "paper": "CaJ",
-      "sent": "4531218915829942561"
+      "sent": "1651474522886004925"
     },
     {
       "name": "Steps",
@@ -137,7 +137,7 @@
         "Steps"
       ],
       "paper": "CaK",
-      "sent": "6840894597240878814"
+      "sent": "7006847113700190860"
     },
     {
       "name": "Meter",
@@ -157,7 +157,7 @@
         "Words"
       ],
       "paper": "Ca9",
-      "sent": "15717935217891365287"
+      "sent": "17181671946001334042"
     },
     {
       "name": "Field",
@@ -179,13 +179,13 @@
     },
     {
       "name": "Tabs",
-      "about": "The four views. Below on a phone, above on anything wider.",
+      "about": "The views of one project. Below on a phone, above on anything wider.",
       "file": "parts/tabs.tsx",
       "uses": [
         "Words"
       ],
       "paper": "CaA",
-      "sent": "11369955872770049862"
+      "sent": "11906337274178845165"
     },
     {
       "name": "Lines",
@@ -195,7 +195,7 @@
         "Words"
       ],
       "paper": "CaB",
-      "sent": "8859652272943364695"
+      "sent": "1396033868236772144"
     },
     {
       "name": "Scatter",
@@ -205,7 +205,7 @@
         "Words"
       ],
       "paper": "CaC",
-      "sent": "17599389596693176854"
+      "sent": "793226428494792718"
     },
     {
       "name": "Bars",
@@ -225,7 +225,7 @@
         "Words"
       ],
       "paper": "CaE",
-      "sent": "5731676189062120775"
+      "sent": "2751419801894955054"
     },
     {
       "name": "Code",
@@ -235,7 +235,7 @@
         "Words"
       ],
       "paper": "CaF",
-      "sent": "16334077267859276696"
+      "sent": "4541291280343296009"
     },
     {
       "name": "Event",
@@ -255,7 +255,71 @@
         "Words"
       ],
       "paper": "CaH",
-      "sent": "1863872465716696734"
+      "sent": "290282531243016028"
+    },
+    {
+      "name": "Tally",
+      "about": "A number in the band at the top of a page, with what it counts.",
+      "file": "parts/tally.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaR",
+      "sent": "7839866078524895882"
+    },
+    {
+      "name": "Tries",
+      "about": "Each attempt at one bug, in order. Orange failed.",
+      "file": "parts/tries.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaS",
+      "sent": "16428621723423311447"
+    },
+    {
+      "name": "Names",
+      "about": "A short list of titles that belong to one point.",
+      "file": "parts/names.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaT",
+      "sent": "8755258734266961887"
+    },
+    {
+      "name": "Focus",
+      "about": "One thing to look at first: a number, what it is, its proof and where to go. Orange is trouble, green is likely good news.",
+      "file": "parts/focus.tsx",
+      "uses": [
+        "Tries",
+        "Words"
+      ],
+      "paper": "CaV",
+      "sent": "17708429582067942999"
+    },
+    {
+      "name": "Project",
+      "about": "One project: what Symbiote is doing there, every file, and what needs a person.",
+      "file": "parts/project.tsx",
+      "uses": [
+        "Area",
+        "Figure",
+        "State",
+        "Words"
+      ],
+      "paper": "CaW",
+      "sent": "3412870542446527718"
+    },
+    {
+      "name": "Switch",
+      "about": "The open project, in the top bar. Pressing it shows every project.",
+      "file": "parts/switch.tsx",
+      "uses": [
+        "Words"
+      ],
+      "paper": "CaU",
+      "sent": "13895012766655163909"
     }
   ]
 }

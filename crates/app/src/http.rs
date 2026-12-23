@@ -1,6 +1,7 @@
+use crate::Project;
 use crate::assets::{self, Asset};
 use crate::history;
-use crate::yard::Ask;
+use crate::yard::{Ask, News};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::fs::File;
@@ -21,7 +22,7 @@ const SOURCE_BYTES_MAX: usize = 2 * 1024 * 1024;
 const PATIENCE: Duration = Duration::from_secs(10);
 const ANSWER_WAIT: Duration = Duration::from_secs(60);
 const HEARTBEAT: Duration = Duration::from_secs(15);
-const NEWS_MAX: usize = 8;
+const NEWS_MAX: usize = 128;
 const _: () = {
     assert!(READ_BYTES < HEAD_BYTES_MAX);
     assert!(PATH_BYTES_MAX < HEAD_BYTES_MAX);
@@ -33,8 +34,7 @@ const POLICY: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
     img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
 pub struct Desk {
-    pub repo: Arc<Repo>,
-    pub asks: mpsc::SyncSender<Ask>,
+    pub projects: Arc<[Project]>,
     pub stop: &'static AtomicBool,
 }
 
@@ -227,41 +227,51 @@ impl Desk {
     fn data(&self, request: &Request) -> Result<Vec<u8>> {
         assert!(request.method == "GET");
         assert!(!request.path.is_empty());
+        if request.path == "/api/projects" {
+            let keys: Vec<&str> = self.projects.iter().map(|each| &*each.key).collect();
+            return Ok(serde_json::to_vec(&keys)?);
+        }
+        let named = request.value("project");
+        let found = self.projects.iter().find(|each| each.key == named);
+        let project = found.context("no such project")?;
+        let state_dir = &project.repo.state_dir;
         let value = match request.path.as_str() {
             "/api/yard" => {
                 let since = request.value("since").parse().unwrap_or(0);
                 let boot = request.value("boot").parse().unwrap_or(0);
-                return self.yard(boot, since);
+                return Self::yard(project, boot, since);
             }
             "/api/run" => {
                 let id: u64 = request.value("id").parse()?;
-                let run = record(&self.repo.state_dir.join(format!("runs/{id}.json")))?;
-                let proof = record(&self.repo.state_dir.join(format!("proof-{id}.json")));
+                let run = record(&state_dir.join(format!("runs/{id}.json")))?;
+                let proof = record(&state_dir.join(format!("proof-{id}.json")));
                 json!({"run": run, "proof": proof.unwrap_or(Value::Null)})
             }
-            "/api/file" => history::file(&self.repo, request.value("path"))?,
-            "/api/source" => self.source(request.value("path"), request.value("head"))?,
+            "/api/file" => history::file(&project.repo, request.value("path"))?,
+            "/api/source" => {
+                Self::source(&project.repo, request.value("path"), request.value("head"))?
+            }
             _ => anyhow::bail!("no such page"),
         };
         Ok(serde_json::to_vec(&value)?)
     }
 
-    fn yard(&self, boot: u64, since: u64) -> Result<Vec<u8>> {
+    fn yard(project: &Project, boot: u64, since: u64) -> Result<Vec<u8>> {
         assert!(boot < u64::MAX);
         assert!(since < u64::MAX);
         let (reply, answer) = mpsc::sync_channel(1);
-        self.asks.try_send(Ask::Yard { boot, since, reply })?;
+        project.asks.try_send(Ask::Yard { boot, since, reply })?;
         Ok(answer.recv_timeout(ANSWER_WAIT)?)
     }
 
-    fn source(&self, path: &str, head: &str) -> Result<Value> {
+    fn source(repo: &Repo, path: &str, head: &str) -> Result<Value> {
         ensure!(safe_path(path), "bad path");
         let named = (7..=64).contains(&head.len()) && head.bytes().all(|b| b.is_ascii_hexdigit());
         assert!(!path.starts_with('-'));
         assert!(!named || head.len() >= 7);
         let read = |at: &str| {
             let name = format!("{at}:{path}");
-            self.repo.bytes(&["show", &name], vec![], SOURCE_BYTES_MAX)
+            repo.bytes(&["show", &name], vec![], SOURCE_BYTES_MAX)
         };
         let bytes = if named { read(head) } else { read("HEAD") }.or_else(|_| read("HEAD"))?;
         Ok(json!({"text": String::from_utf8_lossy(&bytes)}))
@@ -269,7 +279,10 @@ impl Desk {
 
     fn live(&self, stream: &mut TcpStream) -> Result<()> {
         let (news, feed) = mpsc::sync_channel(NEWS_MAX);
-        self.asks.try_send(Ask::Follow(news))?;
+        for project in self.projects.iter() {
+            project.asks.try_send(Ask::Follow(news.clone()))?;
+        }
+        drop(news);
         let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
             Cache-Control: no-store\r\nConnection: close\r\n\r\nretry: 2000\n\n";
         assert!(head.ends_with("\n\n"));
@@ -277,7 +290,7 @@ impl Desk {
         stream.write_all(head.as_bytes())?;
         while !self.stop.load(Ordering::Acquire) {
             let line = match feed.recv_timeout(HEARTBEAT) {
-                Ok(version) => format!("data: {version}\n\n"),
+                Ok(News { project, version }) => format!("data: {project} {version}\n\n"),
                 Err(mpsc::RecvTimeoutError::Timeout) => ": here\n\n".to_owned(),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             };

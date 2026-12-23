@@ -1,5 +1,5 @@
-import Words from './words'
 import Band from './band'
+import Tally from './tally'
 
 export default function Stage({
   name = 'Fix',
@@ -13,16 +13,10 @@ export default function Stage({
   follows?: boolean
 }) {
   const on = count > 0
-  const inside = (
-    <div layer-name="Said" style={{ display: 'flex', flexDirection: 'column', boxSizing: 'border-box', gap: 2, height: 140, paddingTop: 32, paddingLeft: 14, paddingRight: 'var(--spacing-xs)', borderLeft: `var(--spacing-hair) solid ${follows ? (on ? 'var(--color-work-soft)' : 'var(--color-pipe)') : 'transparent'}` }}>
-      <Words kind="hero" tone={on ? 'light' : 'quiet'}>{String(count)}</Words>
-      <Words firm tone={on ? 'light' : 'ink'}>{name}</Words>
-      <Words kind="small" tone={on ? 'light' : 'quiet'}>{means}</Words>
-    </div>
-  )
+  const inside = <Tally value={String(count)} name={name} note={means} line={!follows ? 'none' : on ? 'soft' : 'plain'} light={on} />
   return (
     <div layer-name="Stage" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0', minWidth: 0, height: 212 }}>
-      {on ? <Band tone="work" pad={false}>{[<div key="a" style={{ display: 'flex', flexDirection: 'column' }}>{inside}</div>]}</Band> : inside}
+      {on ? <Band tone="work" pad={false}>{[<div key="a" style={{ display: 'flex', height: 140 }}>{inside}</div>]}</Band> : <div style={{ display: 'flex', height: 140 }}>{inside}</div>}
     </div>
   )
 }

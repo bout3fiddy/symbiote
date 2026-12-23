@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { base, many } from '../facts'
 import { Head } from '../head'
-import { to_area, to_file } from '../links'
+import { to_area, to_file, to_view } from '../links'
 import { Bars, Choice, Empty, Field, Lines, Panel, Row, Scatter, Words } from '../parts'
 import { Probe } from '../probe'
 import { day_name, FileRow, FileState } from './shared'
@@ -43,10 +43,10 @@ export function CodeView({ facts, area: asked }: { facts: Facts; area: string })
   const seen = inside.filter((f) => f.checks > 0).length
   return (
     <>
-    <Head title={area || 'Code'} back={area ? 'Code' : ''} to="#/code" note={`${many(inside.length, 'file')}, ${Math.round((100 * seen) / Math.max(1, inside.length))}% checked`} bugs={many(inside.reduce((sum, f) => sum + f.open, 0), 'open bug')} />
+    <Head title={area || 'Code'} back={area ? 'Code' : ''} to={to_view('code')} note={`${many(inside.length, 'file')}, ${Math.round((100 * seen) / Math.max(1, inside.length))}% checked`} bugs={many(inside.reduce((sum, f) => sum + f.open, 0), 'open bug')} />
     <div class="grid">
       <div class="full">
-        <Choice options={['All', ...areas.map((a) => a.name)]} value={area || 'All'} hrefs={['#/code', ...areas.map((a) => to_area('code', a.name))]} />
+        <Choice options={['All', ...areas.map((a) => a.name)]} value={area || 'All'} hrefs={[to_view('code'), ...areas.map((a) => to_area('code', a.name))]} />
       </div>
       <div class="wide">
         <Panel title="Files most likely to break" note="Out of 100: open bugs count 40, the hardest function 30, edits this month 30. The line is the hardest function over time.">

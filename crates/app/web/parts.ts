@@ -1,7 +1,9 @@
 import type { ComponentChildren, ComponentProps, FunctionComponent } from 'preact'
 import band from './parts/band'
+import focus from './parts/focus'
 import key from './parts/key'
 import panel from './parts/panel'
+import project from './parts/project'
 
 type Holds<P> = FunctionComponent<Omit<P, 'children'> & { children?: ComponentChildren }>
 
@@ -28,6 +30,12 @@ export { default as Steps } from './parts/steps'
 export { default as Tabs } from './parts/tabs'
 export { default as Uses } from './parts/uses'
 export { default as Words } from './parts/words'
+export { default as Names } from './parts/names'
+export { default as Switch } from './parts/switch'
+export { default as Tally } from './parts/tally'
+export { default as Tries } from './parts/tries'
 export const Band = band as unknown as Holds<ComponentProps<typeof band>>
+export const Focus = focus as unknown as Holds<ComponentProps<typeof focus>>
 export const Key = key as unknown as Holds<ComponentProps<typeof key>>
 export const Panel = panel as unknown as Holds<ComponentProps<typeof panel>>
+export const Project = project as unknown as Holds<ComponentProps<typeof project>>

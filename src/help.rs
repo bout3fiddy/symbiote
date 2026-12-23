@@ -1,7 +1,9 @@
 pub const ABOUT: &str = "Symbiote CLI for finding and repairing functional bugs in Git projects";
 pub const ATTACH: &str =
     "Watch a local working tree or remote Git repository and propose verified local repairs";
-pub const APP: &str = "Open the live dashboard for a project in a local web app, read only";
+pub const APP: &str =
+    "Open the live dashboard for every attached project in a local web app, read only";
+pub const APP_PATH: &str = "A checkout to show as well as the attached projects";
 pub const PORT: &str = "Local port to serve the app on, or 0 for any free port";
 pub const STATUS: &str = "Show recent runs, interrupted work, and reserved rounds for today";
 pub const LAND: &str = "Fast-forward a clean checkout to the verified local commit for a run";

@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { ago, base, ending, many, money, span, spent, track } from '../facts'
 import { Head } from '../head'
-import { to_file, to_run } from '../links'
+import { to_file, to_run, to_view } from '../links'
 import { Choice, Columns, Empty, Figure, Panel, Row, State, Steps, Words } from '../parts'
 import { Probe } from '../probe'
 import { proof_of, short } from '../story'
@@ -26,7 +26,7 @@ export function Bugs({ facts, kind, now }: { facts: Facts; kind: string; now: nu
     <div class="grid">
       <div class="wide">
         <Panel title="" note="">
-          <Choice options={lists.map(([, name]) => name)} value={at[1]} hrefs={lists.map(([id]) => `#/bugs/${id}`)} counts={lists.map(([id]) => facts.bugs.filter((b) => b.kind === id).length)} />
+          <Choice options={lists.map(([, name]) => name)} value={at[1]} hrefs={lists.map(([id]) => to_view(`bugs/${id}`))} counts={lists.map(([id]) => facts.bugs.filter((b) => b.kind === id).length)} />
           {shown.length ? <BugRows bugs={shown.slice(0, more)} now={now} area_of={(path) => facts.by_path.get(path)?.area ?? ''} /> : <Empty title="None here" body="Bugs move between these lists as Symbiote works on them." />}
           {shown.length > more && <button class="more" onClick={() => grow(more + 20)}><Words kind="small" firm>{`Show more of ${shown.length}`}</Words></button>}
         </Panel>
@@ -52,7 +52,7 @@ export function BugView({ facts, id, now }: { facts: Facts; id: number; now: num
   const full = told ? proof_of(told).proof.claim?.claim ?? '' : ''
   return (
     <>
-    <Head title={bug.title} back="Bugs" to={`#/bugs/${bug.kind}`} live={going} note={`${base(bug.file)}${place ? ` in ${place.area}` : ''}`} />
+    <Head title={bug.title} back="Bugs" to={to_view(`bugs/${bug.kind}`)} live={going} note={`${base(bug.file)}${place ? ` in ${place.area}` : ''}`} />
     <div class="grid">
       <div class="full">
         <State kind={bug.kind} word={bug.word} />

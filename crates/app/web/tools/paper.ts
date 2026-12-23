@@ -40,7 +40,7 @@ const values = new Map((JSON.parse(readFileSync(path.join(web, 'tokens.json'), '
 
 function source(part: Part): string {
   const plain = (inside: string, names: RegExp) => inside.replace(names, (_, name: string) => values.get(name) ?? '0ms')
-  const text = plain(readFileSync(path.join(web, part.file), 'utf8'), /var\((--(?:time|ease)-\w+)\)/g)
+  const text = plain(readFileSync(path.join(web, part.file), 'utf8'), /var\((--(?:time-\w+|ease-\w+|spacing-hair))\)/g)
     .replace(/<pattern[^]*?<\/pattern>/g, (inside) => plain(inside, /var\((--color-[\w-]+)\)/g))
     .replace(/<text[^]*?<\/text>/g, (inside) => plain(inside, /var\((--(?:font|weight)-\w+)\)/g))
   return text.replace(/from '\.\/(\w+)'/g, (_, stem: string) => {

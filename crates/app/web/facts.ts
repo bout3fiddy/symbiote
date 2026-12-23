@@ -1,7 +1,7 @@
 import type { Atlas, Code, File, Run, Step, Yard } from './store'
 
 export type BugKind = 'open' | 'ready' | 'fixed' | 'quiet'
-export type Bug = { id: number; title: string; file: string; kind: BugKind; word: string; story: string; severity: string; runs: Run[]; first_ms: number; last_ms: number; fixed_ms: number }
+export type Bug = { id: number; title: string; file: string; kind: BugKind; word: string; story: string; severity: string; runs: Run[]; first_ms: number; last_ms: number; fixed_ms: number; gone: boolean }
 export type Rated = File & { area: string; open: number; fixed: number; checks: number; checked_ms: number; risk: number; why: string; state: string }
 
 export type Near = { path: string; uses: boolean; used: boolean; edits: number; traced: number; pull: number }
@@ -76,8 +76,19 @@ export function bugs_of(runs: Iterable<Run>): Bug[] {
       : ['open', open_words[last] ?? 'Open']
     return {
       id: group[0]!.id, title: group[0]!.title!, file: said.home, kind, word, story: said.story ?? '', severity: said.severity ?? '', runs: group,
-      first_ms: group[0]!.started_ms, last_ms: Math.max(...group.map((r) => r.finished_ms ?? r.started_ms)), fixed_ms: landed?.finished_ms ?? 0,
+      first_ms: group[0]!.started_ms, last_ms: Math.max(...group.map((r) => r.finished_ms ?? r.started_ms)), fixed_ms: landed?.finished_ms ?? 0, gone: false,
     }
+  })
+}
+
+function past(bugs: Bug[], runs: Run[]): Bug[] {
+  const landed = new Map<string, number>()
+  for (const run of runs) if (run.outcome === 'landed') for (const file of [run.home, run.file]) landed.set(file, Math.max(landed.get(file) ?? 0, run.finished_ms ?? 0))
+  return bugs.map((bug) => {
+    const newest = bug.runs.at(-1)!.steps.at(-1)?.result
+    const later = Math.max(landed.get(bug.file) ?? 0, landed.get(bug.runs[0]!.file) ?? 0)
+    const gone = bug.kind === 'open' && (newest === 'did_not_fail' || later > bug.last_ms)
+    return gone ? { ...bug, gone, word: 'May be fixed' } : bug
   })
 }
 
@@ -170,7 +181,7 @@ export function why_near(n: Near): string {
 
 export function facts_of(yard: Yard): Facts {
   const runs = [...yard.runs.values()].sort((a, b) => a.id - b.id)
-  const bugs = bugs_of(runs)
+  const bugs = past(bugs_of(runs), runs)
   const files = yard.code ? rate(yard.code, yard.map, runs, bugs, yard.active) : []
   const sizes = new Map<string, number>()
   for (const f of files) sizes.set(f.area, (sizes.get(f.area) ?? 0) + f.lines)

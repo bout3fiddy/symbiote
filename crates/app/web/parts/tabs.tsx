@@ -1,6 +1,7 @@
 import Words from './words'
 
 const icons = {
+  Home: 'M3 11L12 4L21 11V20H3ZM9.5 20V14H14.5V20',
   Now: 'M3 4H11V11H3ZM13 4H21V11H13ZM3 14H21V20H3Z',
   Code: 'M8 6L3 12L8 18M16 6L21 12L16 18',
   Bugs: 'M12 3.5L21.5 20H2.5ZM12 10V14.5M12 17V17.6',
@@ -8,22 +9,25 @@ const icons = {
 }
 
 export default function Tabs({
-  view = 'Now',
+  view = 'Home',
   place = 'bottom',
+  root = '#',
 }: {
-  view?: 'Now' | 'Code' | 'Bugs' | 'Performance'
+  view?: 'Home' | 'Now' | 'Code' | 'Bugs' | 'Performance'
   place?: 'bottom' | 'top'
+  root?: string
 }) {
   const low = place === 'bottom'
+  const names = ['Home', 'Now', 'Code', 'Bugs', 'Performance'] as const
   return (
     <nav layer-name="Tabs" style={{ display: 'flex', width: low ? '100%' : 'auto', height: 'var(--spacing-bar)', backgroundColor: low ? 'var(--color-sheet)' : 'transparent', borderTop: low ? 'var(--spacing-hair) solid var(--color-line)' : 'none', boxSizing: 'border-box' }}>
-      {(['Now', 'Code', 'Bugs', 'Performance'] as const).map((name) => {
+      {names.filter((name) => !low || name !== 'Performance').map((name) => {
         const on = name === view
         return (
           <a
             key={name}
             layer-name={name}
-            href={`#/${name.toLowerCase()}`}
+            href={`${root}/${name.toLowerCase()}`}
             data-press=""
             aria-current={on ? 'page' : undefined}
             style={{

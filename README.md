@@ -41,7 +41,7 @@ Symbiote stores repair history under Git's private symbiote directory, typically
 
 [Learning from repairs](docs/learning.md)
 
-`symbiote app` opens a [live dashboard](docs/app.md) of the project and of Symbiote's work on it.
+`symbiote app` opens a [live dashboard](docs/app.md) of every attached project and what needs you in each.
 
 ## Live runs
 

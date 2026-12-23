@@ -20,9 +20,11 @@ use symbiote_engine::Repo;
 
 const CONNECTIONS_MAX: usize = 64;
 const ASKS_MAX: usize = 256;
+const PROJECTS_MAX: usize = 17;
 const ACCEPT_REST: Duration = Duration::from_millis(8);
 const _: () = {
     assert!(CONNECTIONS_MAX < ASKS_MAX);
+    assert!(PROJECTS_MAX < CONNECTIONS_MAX);
     assert!(ACCEPT_REST.as_millis() < 100);
 };
 
@@ -31,6 +33,12 @@ pub type Budget = fn() -> Result<Value>;
 pub struct Options {
     pub port: u16,
     pub budget: Budget,
+}
+
+struct Project {
+    key: String,
+    repo: Arc<Repo>,
+    asks: mpsc::SyncSender<yard::Ask>,
 }
 
 struct Seat(Arc<AtomicUsize>);
@@ -53,27 +61,69 @@ impl Drop for Seat {
     }
 }
 
+fn key_of(repo: &Repo, taken: &[Project]) -> String {
+    assert!(taken.len() < PROJECTS_MAX);
+    let origin = repo.git(&["remote", "get-url", "origin"]);
+    let place = origin.unwrap_or_else(|_| repo.root.to_string_lossy().into_owned());
+    let name = place.trim_end_matches('/').rsplit(['/', ':']).next();
+    let plain: String = name
+        .unwrap_or_default()
+        .trim_end_matches(".git")
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let plain = if plain.is_empty() {
+        "project".to_owned()
+    } else {
+        plain
+    };
+    let same = |key: &str| taken.iter().any(|each| each.key == key);
+    let key = (2..=PROJECTS_MAX + 1)
+        .map(|n| format!("{plain}-{n}"))
+        .find(|key| !same(key))
+        .filter(|_| same(&plain))
+        .unwrap_or(plain);
+    assert!(!key.contains([' ', '/']));
+    assert!(!same(&key));
+    key
+}
+
 pub fn run(
-    repo: Repo,
+    repos: Vec<Repo>,
     options: Options,
     stop: &'static AtomicBool,
     ready: impl FnOnce(&str),
 ) -> Result<()> {
-    ensure!(repo.state_dir.is_absolute(), "expected absolute state");
+    ensure!(!repos.is_empty(), "no project to show, attach one first");
+    ensure!(repos.len() <= PROJECTS_MAX, "too many projects");
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, options.port))
         .with_context(|| format!("port {} is taken, choose another", options.port))?;
     listener.set_nonblocking(true)?;
     let address = listener.local_addr()?;
     assert!(address.ip().is_loopback());
     assert!(address.port() > 0);
-    let repo = Arc::new(repo);
-    let (asks, inbox) = mpsc::sync_channel(ASKS_MAX);
-    let owner = yard::Yard::new(Arc::clone(&repo), asks.clone(), options.budget)?;
-    let owner = thread::spawn(move || owner.serve(&inbox, stop));
+    let mut projects = Vec::with_capacity(repos.len());
+    let mut owners = Vec::with_capacity(repos.len());
+    for repo in repos {
+        let (asks, inbox) = mpsc::sync_channel(ASKS_MAX);
+        let key = key_of(&repo, &projects);
+        let repo = Arc::new(repo);
+        let owner = yard::Yard::new(Arc::clone(&repo), &key, asks.clone(), options.budget)?;
+        owners.push(thread::spawn(move || owner.serve(&inbox, stop)));
+        projects.push(Project { key, repo, asks });
+    }
+    let projects: Arc<[Project]> = projects.into();
     ready(&format!("http://{address}"));
     let seats = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Acquire) {
-        ensure!(!owner.is_finished(), "the app stopped reading its state");
+        let lost = owners.iter().any(thread::JoinHandle::is_finished);
+        ensure!(!lost, "the app stopped reading its state");
         let Ok((stream, peer)) = listener.accept() else {
             thread::sleep(ACCEPT_REST);
             continue;
@@ -83,8 +133,7 @@ pub fn run(
             continue;
         };
         let desk = http::Desk {
-            repo: Arc::clone(&repo),
-            asks: asks.clone(),
+            projects: Arc::clone(&projects),
             stop,
         };
         thread::spawn(move || {
@@ -92,7 +141,9 @@ pub fn run(
             let _ = desk.answer(stream);
         });
     }
-    drop(asks);
-    ensure!(owner.join().is_ok(), "the app stopped badly");
+    drop(projects);
+    for owner in owners {
+        ensure!(owner.join().is_ok(), "the app stopped badly");
+    }
     Ok(())
 }

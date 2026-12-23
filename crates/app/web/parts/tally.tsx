@@ -1,0 +1,24 @@
+import Words from './words'
+
+export default function Tally({
+  value = '44',
+  name = 'Bugs fixed',
+  note = 'in the last day',
+  line = 'plain',
+  light = false,
+}: {
+  value?: string
+  name?: string
+  note?: string
+  line?: 'plain' | 'soft' | 'none'
+  light?: boolean
+}) {
+  const edge = { plain: 'var(--color-pipe)', soft: 'var(--color-work-soft)', none: 'transparent' }[line]
+  return (
+    <div layer-name="Tally" style={{ display: 'flex', flexDirection: 'column', flex: '1 1 0', minWidth: 0, boxSizing: 'border-box', gap: 2, height: 140, paddingTop: 32, paddingLeft: 14, paddingRight: 'var(--spacing-xs)', borderLeft: `var(--spacing-hair) solid ${edge}` }}>
+      <Words kind="hero" tone={light ? 'light' : value === '0' ? 'quiet' : 'ink'}>{value}</Words>
+      <Words firm tone={light ? 'light' : 'ink'}>{name}</Words>
+      <Words kind="small" tone={light ? 'light' : 'quiet'}>{note}</Words>
+    </div>
+  )
+}

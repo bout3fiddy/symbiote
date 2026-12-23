@@ -1,7 +1,7 @@
 import { useMemo } from 'preact/hooks'
 import type { Bug, Rated } from '../facts'
 import { ago, base, many } from '../facts'
-import { to_bug, to_file } from '../links'
+import { api, to_bug, to_file } from '../links'
 import { Code, Empty, Lines, Row, State, Words } from '../parts'
 import type { Run } from '../store'
 import { useAnswer } from '../store'
@@ -10,8 +10,8 @@ import { cites_of, fix_lines, place, proof_of, test_lines } from '../story'
 
 export type Past = { path: string; days: { day: string; lines: number; branches: number; hardest: number; edits: number; fixes: number }[]; functions: { name: string; line: number; lines: number; branches: number }[] }
 
-export const use_past = (path: string) => useAnswer<Past>(path ? `/api/file?path=${encodeURIComponent(path)}` : '')
-export const use_told = (run: Run | undefined) => useAnswer<Told>(run ? `/api/run?id=${run.id}&at=${run.finished_ms ?? `${run.steps.length}-${run.steps.at(-1)?.result}`}` : '')
+export const use_past = (path: string) => useAnswer<Past>(path ? api('file', `path=${encodeURIComponent(path)}`) : '')
+export const use_told = (run: Run | undefined) => useAnswer<Told>(run ? api('run', `id=${run.id}&at=${run.finished_ms ?? `${run.steps.length}-${run.steps.at(-1)?.result}`}`) : '')
 export const day_name = (day: string) => new Date(`${day}T12:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 
 export function BugRows({ bugs, now, area_of }: { bugs: Bug[]; now: number; area_of: (path: string) => string }) {
@@ -47,7 +47,7 @@ export function CodeOf({ run, told, view }: { run: Run; told: Told; view: string
   const cites = useMemo(() => cites_of(told.run.run.target, proof.claim ?? {}), [told])
   const file = cites.find((c) => c.file === run.home)?.file ?? cites[0]?.file ?? run.home
   const homes = [...new Set([...(told.run.changed ?? []), run.home, run.file])].slice(0, 3)
-  const ask = (path: string | undefined) => (path ? `/api/source?head=${head}&path=${encodeURIComponent(path)}` : '')
+  const ask = (path: string | undefined) => (path ? api('source', `head=${head}&path=${encodeURIComponent(path)}`) : '')
   const here = useAnswer<{ text: string }>(view === 'The code' ? ask(file) : '')
   const a = useAnswer<{ text: string }>(view === 'The fix' ? ask(homes[0]) : '')
   const b = useAnswer<{ text: string }>(view === 'The fix' ? ask(homes[1]) : '')

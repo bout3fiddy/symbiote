@@ -26,9 +26,15 @@ pub enum Ask {
         since: u64,
         reply: mpsc::SyncSender<Vec<u8>>,
     },
-    Follow(mpsc::SyncSender<u64>),
+    Follow(mpsc::SyncSender<News>),
     Code(Option<Box<Code>>),
     Budget(Option<Value>),
+}
+
+#[derive(Clone)]
+pub struct News {
+    pub project: String,
+    pub version: u64,
 }
 
 #[derive(Serialize)]
@@ -39,6 +45,7 @@ struct Sheet<'a> {
     project: &'a str,
     branch: &'a str,
     reading: bool,
+    running: bool,
     active: &'a [u64],
     budget: &'a Value,
     runs: Vec<&'a Run>,
@@ -61,8 +68,9 @@ pub struct Yard {
     map_version: u64,
     map_of: Option<(String, usize)>,
     budget: Value,
-    followers: Vec<mpsc::SyncSender<u64>>,
+    followers: Vec<mpsc::SyncSender<News>>,
     reading: bool,
+    running: bool,
     asking: bool,
     head_at: Option<Instant>,
     budget_at: Option<Instant>,
@@ -75,24 +83,23 @@ fn due(at: Option<Instant>, beat: Duration) -> bool {
 }
 
 impl Yard {
-    pub fn new(repo: Arc<Repo>, asks: mpsc::SyncSender<Ask>, budget_of: Budget) -> Result<Self> {
+    pub fn new(
+        repo: Arc<Repo>,
+        key: &str,
+        asks: mpsc::SyncSender<Ask>,
+        budget_of: Budget,
+    ) -> Result<Self> {
         let base = repo.base()?;
-        let origin = repo.git(&["remote", "get-url", "origin"]);
-        let place = origin.unwrap_or_else(|_| repo.root.to_string_lossy().into_owned());
-        let name = place.trim_end_matches('/').rsplit(['/', ':']).next();
-        let project = name
-            .unwrap_or("project")
-            .trim_end_matches(".git")
-            .to_owned();
         assert!(!base.branch.is_empty());
         assert!(repo.state_dir.is_absolute());
+        assert!(!key.is_empty());
         Ok(Self {
             repo,
             asks,
             budget_of,
             boot: now_ms()?,
             version: 1,
-            project,
+            project: key.to_owned(),
             branch: base.branch,
             runs: Runs::default(),
             code: Code::default(),
@@ -103,6 +110,7 @@ impl Yard {
             budget: Value::Null,
             followers: vec![],
             reading: false,
+            running: false,
             asking: false,
             head_at: None,
             budget_at: None,
@@ -131,14 +139,23 @@ impl Yard {
         let before = self.version;
         self.version = self.version.saturating_add(1);
         assert!(self.version > before);
-        let version = self.version;
+        let word = self.news();
         self.followers.retain(|news| {
             !matches!(
-                news.try_send(version),
+                news.try_send(word.clone()),
                 Err(mpsc::TrySendError::Disconnected(_))
             )
         });
         assert!(self.followers.len() <= FOLLOWERS_MAX);
+    }
+
+    fn news(&self) -> News {
+        assert!(self.version > 0);
+        assert!(!self.project.is_empty());
+        News {
+            project: self.project.clone(),
+            version: self.version,
+        }
     }
 
     fn hear(&mut self, ask: Ask) {
@@ -152,7 +169,7 @@ impl Yard {
                 if self.followers.len() == FOLLOWERS_MAX {
                     self.followers.remove(0);
                 }
-                let _ = news.try_send(self.version);
+                let _ = news.try_send(self.news());
                 self.followers.push(news);
             }
             Ask::Code(found) => {
@@ -199,6 +216,7 @@ impl Yard {
             project: &self.project,
             branch: &self.branch,
             reading: self.reading,
+            running: self.running,
             active: &self.runs.active,
             budget: &self.budget,
             runs: runs
@@ -221,9 +239,15 @@ impl Yard {
         if !self.reading && due(self.head_at, HEAD_BEAT) {
             self.head_at = Some(Instant::now());
             self.read_code();
+            let running = self.repo.running().unwrap_or(false);
+            if running != self.running {
+                self.running = running;
+                self.step();
+            }
         }
         let watched = !self.followers.is_empty() || self.budget_at.is_none();
-        if !self.asking && watched && due(self.budget_at, BUDGET_BEAT) {
+        let known = !self.runs.kept.is_empty();
+        if !self.asking && known && watched && due(self.budget_at, BUDGET_BEAT) {
             self.budget_at = Some(Instant::now());
             self.asking = true;
             let (asks, budget_of) = (self.asks.clone(), self.budget_of);
