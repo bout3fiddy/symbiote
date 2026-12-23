@@ -15,7 +15,7 @@ let count = 0
 
 const show = (value: unknown) => {
     if (typeof value === "function") return "fn"
-    const text = Bun.inspect(value, { depth: 2 }).replace(/\s+/g, " ")
+    const text = Bun.inspect(value, { depth: 2 }).replace(/\n\s*/g, " ")
     return text.length > VALUE_CHARS_MAX ? `${text.slice(0, VALUE_CHARS_MAX)}...` : text
 }
 

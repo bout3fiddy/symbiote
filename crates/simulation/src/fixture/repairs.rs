@@ -59,7 +59,14 @@ pub(super) fn take_side_a(repo: &Repo) -> Result<()> {
 }
 
 fn revise(trial: Option<Trial>) -> Result<()> {
-    let case = sample(Runtime::Bun);
+    let case = Sample {
+        probe: r#"import { test, expect } from "bun:test"
+import { clampToMaximum } from "./range"
+test("limit", () => {
+    expect(clampToMaximum(12, 9, "two  spaces\n", { deep: [1] })).toBe(9)
+})"#,
+        ..sample(Runtime::Bun)
+    };
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let policy = dir.path().join(".git/policy.json");
@@ -248,7 +255,7 @@ fn recorded(q: &Value, is_recorded: bool) -> Result<()> {
     let payload = merge_payload(q)?;
     let calls = payload["recording"]["calls"].as_str();
     assert_eq!(calls.is_some(), is_recorded, "a side lost its evidence");
-    let wrong = "clampToMaximum(12, 9) -> 12  range.ts:1";
+    let wrong = r#"clampToMaximum(12, 9, "two  spaces\n", { deep: [ 1 ], }) -> 12  range.ts:1"#;
     assert!(calls.is_none_or(|calls| calls.contains(wrong)), "{calls:?}");
     Ok(())
 }
