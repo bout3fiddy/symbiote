@@ -24,6 +24,7 @@ pub(crate) const PROVEN_FAILURE_BYTES_MAX: usize = 2400;
 pub(crate) const SIBLING_SUMMARY_BYTES_MAX: usize = 400;
 pub(crate) const SIBLING_SYMBOLS_MAX: usize = 8;
 const MUTANTS_MAX: usize = 128;
+const FLAKY_MAX: usize = 64;
 const SIM_LEDGER_BYTES_MAX: usize = 65536;
 const STATE_BYTES_MAX: u64 = 2 * 1024 * 1024;
 const WORKERS_MAX: usize = 16;
@@ -150,6 +151,8 @@ pub struct State {
     pub sim_claims: Vec<SimClaim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sibling_seeds: Vec<SiblingSeed>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flaky: Vec<String>,
     #[serde(default)]
     pub suspended: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -440,7 +443,8 @@ impl State {
                 && self.queue.len().saturating_add(self.jobs.len()) <= HISTORY_MAX
                 && self.changes.len() <= crate::project::FILES_MAX
                 && self.changes_break.len() <= crate::project::FILES_MAX
-                && self.removed_checks.len() <= REMOVED_CHECKS_MAX,
+                && self.removed_checks.len() <= REMOVED_CHECKS_MAX
+                && self.flaky.len() <= FLAKY_MAX,
             "invalid queue size"
         );
         for job in self.deliveries().chain(&self.queue) {
@@ -693,6 +697,15 @@ impl State {
                 .count(),
             1
         );
+    }
+
+    pub fn record_flaky(&mut self, tests: Vec<String>) {
+        self.flaky.retain(|known| !tests.contains(known));
+        self.flaky.extend(tests);
+        let extra = self.flaky.len().saturating_sub(FLAKY_MAX);
+        self.flaky.drain(..extra);
+        assert!(self.flaky.len() <= FLAKY_MAX);
+        assert!(self.flaky.iter().all(|test| !test.is_empty()));
     }
 
     pub fn deliveries(&self) -> impl Iterator<Item = &Delivery> {

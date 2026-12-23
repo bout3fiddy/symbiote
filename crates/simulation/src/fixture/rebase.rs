@@ -6,7 +6,7 @@ mod queued;
 mod reopened;
 mod unlocked;
 
-const SETTLE_STEPS_MAX: usize = 5;
+const SETTLE_STEPS_MAX: usize = 16;
 const REFUSAL: &str = "unit:\n(fail) short lines\nat /ci/work/other.test.ts:4:1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -374,6 +374,14 @@ impl Model for ReviewCounter {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum Naming {
+    #[default]
+    Same,
+    Each,
+    Nothing,
+}
+
 #[derive(Default)]
 struct MemHost {
     main: String,
@@ -382,7 +390,10 @@ struct MemHost {
     red: bool,
     main_running: bool,
     failures: u32,
+    naming: Naming,
+    staged: Vec<String>,
     denied: bool,
+    rerun: Option<String>,
     reruns: u32,
     merges: u32,
     deletes: u32,
@@ -405,9 +416,13 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
             .context("missing proposal")?
             .commit
             .clone();
-        let again = self.candidate == sha;
-        self.failures -= u32::from(again);
-        self.candidate = if again { "f".repeat(40) } else { sha };
+        let earlier = self.staged.iter().filter(|old| **old == sha).count();
+        self.staged.push(sha.clone());
+        self.candidate = sha;
+        if earlier > 0 {
+            self.failures -= 1;
+            self.candidate = format!("{earlier:040x}");
+        }
         Ok(self.candidate.clone())
     }
     fn publish(
@@ -471,9 +486,15 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         self.main = head.to_owned();
         Ok(symbiote_core::accept::Merge::Confirmed)
     }
-    fn rerun(&mut self, _: &symbiote_engine::acceptance::Policy, _: &str, _: &str) -> Result<bool> {
+    fn rerun(
+        &mut self,
+        _: &symbiote_engine::acceptance::Policy,
+        _: &str,
+        head: &str,
+    ) -> Result<bool> {
         self.reruns += 1;
-        let allowed = !self.denied && self.reruns == 1;
+        let last = self.rerun.replace(head.to_owned());
+        let allowed = !self.denied && last.as_deref() != Some(head);
         self.failures = self.failures.saturating_sub(allowed.into());
         Ok(allowed)
     }
@@ -482,10 +503,17 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         _: &symbiote_engine::acceptance::Policy,
         name: &str,
         head: &str,
-    ) -> Result<Option<String>> {
+    ) -> Result<symbiote_engine::acceptance::Refusal> {
         let open = Some((name.to_owned(), head.to_owned()));
         assert_eq!(self.branch, open, "asked about another fix");
-        Ok(Some(REFUSAL.into()))
+        Ok(symbiote_engine::acceptance::Refusal {
+            tests: match self.naming {
+                Naming::Same => vec!["short lines".into()],
+                Naming::Each => vec![format!("slow {}", self.failures)],
+                Naming::Nothing => vec![],
+            },
+            text: REFUSAL.into(),
+        })
     }
     fn delete_branch(&mut self, _: &symbiote_engine::acceptance::Policy, name: &str) -> Result<()> {
         self.branch.take_if(|(open, _)| open == name);

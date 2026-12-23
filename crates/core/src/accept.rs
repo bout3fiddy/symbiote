@@ -41,6 +41,7 @@ pub enum Merge {
 
 const BRANCH_ATTEMPTS_MAX: u64 = 2;
 const MAIN_ATTEMPTS_MAX: u64 = 4;
+pub const TRIES_MAX: u32 = 5;
 
 pub fn may_rerun(attempts: u64, is_main: bool) -> bool {
     const { assert!(BRANCH_ATTEMPTS_MAX < MAIN_ATTEMPTS_MAX) };
@@ -51,6 +52,16 @@ pub fn may_rerun(attempts: u64, is_main: bool) -> bool {
         BRANCH_ATTEMPTS_MAX
     };
     attempts < limit
+}
+
+pub fn is_refused(failed: &[String], earlier: &[String], flaky: &[String], tries: u32) -> bool {
+    assert!(tries < TRIES_MAX);
+    assert!(tries > 0 || earlier.is_empty());
+    if failed.is_empty() || tries + 1 == TRIES_MAX {
+        return tries > 0;
+    }
+    let repeated = |test| earlier.contains(test) && !flaky.contains(test);
+    failed.iter().any(repeated)
 }
 
 impl Phase {

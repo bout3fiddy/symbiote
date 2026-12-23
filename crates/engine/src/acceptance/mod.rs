@@ -14,7 +14,7 @@ use std::fs::File;
 use std::process::Command;
 use symbiote_core::{
     Outcome,
-    accept::{Gate, Merge, Next, Phase},
+    accept::{Gate, Merge, Next, Phase, TRIES_MAX, is_refused},
 };
 
 const POLICY_BYTES_MAX: usize = 16384;
@@ -104,7 +104,17 @@ pub struct Delivery {
     verified_tree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused: Option<String>,
+    #[serde(default)]
+    tries: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failed: Vec<String>,
     pub phase: Phase,
+}
+
+#[derive(Default)]
+pub struct Refusal {
+    pub tests: Vec<String>,
+    pub text: String,
 }
 
 #[derive(Clone)]
@@ -156,6 +166,8 @@ impl Delivery {
             tree: repo.git(&["rev-parse", &format!("{}^{{tree}}", p.commit)])?,
             verified_tree: None,
             refused: None,
+            tries: 0,
+            failed: vec![],
             policy,
             phase: Phase::Preparing,
         };
@@ -175,6 +187,8 @@ impl Delivery {
                 && sha(&self.tree)
                 && self.verified_tree.as_deref().is_none_or(sha)
                 && self.refused.as_deref().is_none_or(sha)
+                && self.tries < TRIES_MAX
+                && (self.tries > 0 || self.failed.is_empty())
                 && self
                     .phase
                     .sha()
@@ -206,8 +220,8 @@ pub trait Remote {
     fn rerun(&mut self, _policy: &Policy, _branch: &str, _head: &str) -> Result<bool> {
         Ok(false)
     }
-    fn failure(&mut self, _: &Policy, _branch: &str, _head: &str) -> Result<Option<String>> {
-        Ok(None)
+    fn failure(&mut self, _: &Policy, _branch: &str, _head: &str) -> Result<Refusal> {
+        Ok(Refusal::default())
     }
     fn delete_branch(&mut self, _policy: &Policy, _branch: &str) -> Result<()> {
         Ok(())

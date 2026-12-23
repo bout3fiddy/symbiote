@@ -228,11 +228,11 @@ impl Repo {
         assert_eq!(job.id, run.id);
         assert_eq!(job.base, run.base.head);
         let pending = |job: &Delivery| json!({"pending":job,"gate":gate});
-        if gate == Gate::Failed
-            && matches!(next, Next::Reject | Next::Learn)
-            && self.try_again(state, &mut job, remote)?
-        {
-            return Ok(json!({"pending":job,"gate":Gate::Running,"rerun":true}));
+        if (gate, next) == (Gate::Failed, Next::Learn) {
+            let head = job.phase.sha().context("missing merged revision")?;
+            if remote.rerun(&policy, &policy.branch, head)? {
+                return Ok(json!({"pending":job,"gate":Gate::Running,"rerun":true}));
+            }
         }
         if matches!(next, Next::Wait | Next::Merge)
             && matches!(job.phase, Phase::Checking(_))
@@ -258,18 +258,7 @@ impl Repo {
                 let _ = remote.delete_branch(&policy, &job.branch);
                 return self.end_job(state, &job, run, Outcome::Landed, gate);
             }
-            Next::Reject => {
-                let head = job.phase.sha().context("missing checked revision")?;
-                let ask = || Ok(remote.failure(&policy, &job.branch, head));
-                let reason = self.unlocked(lock, state, &job, ask)?;
-                let _ = remote.delete_branch(&policy, &job.branch);
-                let closed = self.end_job(state, &job, run.clone(), Outcome::Rejected, gate)?;
-                if let Ok(Some(reason)) = reason {
-                    self.explain(state, &run, &reason)?;
-                }
-                assert_eq!(closed["outcome"], "rejected");
-                return Ok(closed);
-            }
+            Next::Reject => return self.settle_failure(lock, state, run, job, remote),
             Next::Rebase | Next::Stale => {
                 return self.end_job(state, &job, run, Outcome::Stale, gate);
             }
@@ -280,37 +269,45 @@ impl Repo {
         Ok(pending(&job))
     }
 
-    fn try_again(
+    fn settle_failure(
         &self,
+        lock: &File,
         state: &mut State,
-        job: &mut Delivery,
+        run: Ticket,
+        mut job: Delivery,
         remote: &mut impl Remote,
-    ) -> Result<bool> {
-        let merged = matches!(job.phase, Phase::Monitoring(_));
-        assert!(merged || matches!(job.phase, Phase::Checking(_)));
-        let head = job
-            .phase
-            .sha()
-            .context("missing checked revision")?
-            .to_owned();
+    ) -> Result<Value> {
+        assert!(matches!(job.phase, Phase::Checking(_)));
+        let head = job.phase.sha().context("missing checked revision")?;
+        let head = head.to_owned();
         assert_ne!(head, job.base);
-        let name = if merged {
-            &job.policy.branch
-        } else {
-            &job.branch
-        };
-        let rerun = remote.rerun(&job.policy, name, &head)?;
-        if merged || job.refused.is_some() {
-            return Ok(rerun);
+        let ask = || Ok(remote.failure(&job.policy, &job.branch, &head));
+        let told = self.unlocked(lock, state, &job, ask)?.unwrap_or_default();
+        let is_final = is_refused(&told.tests, &job.failed, &state.flaky, job.tries);
+        if !told.tests.is_empty() {
+            let earlier = std::mem::replace(&mut job.failed, told.tests);
+            let passed = earlier
+                .into_iter()
+                .filter(|test| !job.failed.contains(test));
+            state.record_flaky(passed.collect());
         }
-        job.refused = Some(head);
-        if !rerun {
+        if is_final {
+            let _ = remote.delete_branch(&job.policy, &job.branch);
+            let closed = self.end_job(state, &job, run.clone(), Outcome::Rejected, Gate::Failed)?;
+            if !told.text.is_empty() {
+                self.explain(state, &run, &told.text)?;
+            }
+            assert_eq!(closed["outcome"], "rejected");
+            return Ok(closed);
+        }
+        job.tries += 1;
+        if !remote.rerun(&job.policy, &job.branch, &head)? {
             job.phase = Phase::Preparing;
         }
-        self.save_job(state, job)?;
-        assert!(job.refused.is_some());
-        assert!(rerun == job.phase.sha().is_some());
-        Ok(true)
+        job.refused = Some(head);
+        self.save_job(state, &job)?;
+        assert_eq!(state.delivery.as_ref(), Some(&job));
+        Ok(json!({"pending":job,"gate":Gate::Running,"rerun":true}))
     }
 
     fn refusal(
@@ -388,6 +385,7 @@ impl Repo {
             "remote moved"
         );
         job.phase = Phase::Merging(head.clone());
+        state.record_flaky(std::mem::take(&mut job.failed));
         self.save_job(state, job)?;
         assert_eq!(state.delivery.as_ref().map(|j| &j.phase), Some(&job.phase));
         assert!(matches!(job.phase, Phase::Merging(_)));

@@ -9,25 +9,48 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
 pub(super) fn replay(case: Sample) -> Result<()> {
     beside_main(case)?;
     mended(case)?;
-    for merged in [false, true] {
-        for denied in [false, true] {
-            for failures in [1, 2] {
-                flaky(case, merged, denied, failures)?;
-            }
+    for denied in [false, true] {
+        for failures in [1, 2] {
+            let passes = !denied && failures == 1;
+            flaky(case, true, denied, failures, (Naming::Same, false, passes))?;
+        }
+        for (naming, known, failures, passes) in [
+            (Naming::Same, false, 1, true),
+            (Naming::Same, false, 2, false),
+            (Naming::Same, true, 4, true),
+            (Naming::Same, true, 5, false),
+            (Naming::Each, false, 4, true),
+            (Naming::Each, false, 5, false),
+            (Naming::Nothing, false, 1, true),
+            (Naming::Nothing, false, 2, false),
+        ] {
+            flaky(case, false, denied, failures, (naming, known, passes))?;
         }
     }
     Ok(())
 }
 
-fn flaky(case: Sample, merged: bool, denied: bool, failures: u32) -> Result<()> {
+fn flaky(
+    case: Sample,
+    merged: bool,
+    denied: bool,
+    failures: u32,
+    (naming, known, passes): (Naming, bool, bool),
+) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
     let mut host = MemHost {
         main: repo.base()?.head,
+        naming,
         denied,
         ..Default::default()
     };
+    if known {
+        let mut state = repo.state()?;
+        state.record_flaky(vec!["short lines".into()]);
+        repo.save(&state)?;
+    }
     for _ in 0..if merged { 2 } else { 1 } {
         repo.accept_with(id, || Ok(&mut host), None)?;
     }
@@ -42,16 +65,27 @@ fn flaky(case: Sample, merged: bool, denied: bool, failures: u32) -> Result<()> 
         assert!(last["pending"].is_object());
         retries += u32::from(last["rerun"] == true);
     }
-    let again = !merged || !denied;
-    let passed = again && failures == 1;
-    let landed = merged || passed;
+    let landed = merged || passes;
     assert_eq!(last["outcome"], if landed { "landed" } else { "rejected" });
-    assert_eq!([host.merges, retries], [landed, again].map(u32::from));
-    assert_eq!(host.reruns, if again { failures } else { 1 });
+    assert_eq!(host.merges, u32::from(landed));
+    let again = if merged {
+        u32::from(!denied)
+    } else {
+        failures - u32::from(!passes)
+    };
+    assert_eq!(retries, again, "blamed the fix too early or too late");
+    assert_eq!(host.reruns, again + u32::from(merged && !passes));
+    let flaky = match naming {
+        _ if merged => 0,
+        Naming::Same => usize::from(known || passes),
+        Naming::Each => 4,
+        Naming::Nothing => 0,
+    };
+    assert_eq!(repo.state()?.flaky.len(), flaky);
     assert!(host.branch.is_none(), "left a branch behind");
-    let gate = if passed { "passed" } else { "failed" };
+    let gate = if passes { "passed" } else { "failed" };
     assert_eq!(last["delivery"]["gate"], gate);
-    if merged && !passed {
+    if merged && !passes {
         resumes(&repo, id, &mut host)?;
     }
     if !landed {
@@ -160,6 +194,7 @@ fn resumes(repo: &Repo, id: u64, host: &mut MemHost) -> Result<()> {
     assert_eq!(repo.state()?.suspended, Some(id));
     let writes = (host.merges, host.deletes);
     (host.denied, host.reruns, host.failures) = (false, 0, 1);
+    host.rerun = None;
     assert_eq!(repo.resume(|| Ok(&mut *host))?, None);
     assert_eq!((host.reruns, host.failures), (1, 0), "left main unchecked");
     host.main_running = true;

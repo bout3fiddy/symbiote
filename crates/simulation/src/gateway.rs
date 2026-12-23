@@ -149,7 +149,9 @@ fn parallel_tools() -> Result<()> {
     Ok(())
 }
 fn failed_job() {
-    let told = |log: &str| symbiote_providers::github::symptoms(log).join("|");
+    use symbiote_providers::github::symptoms;
+    let told = |log: &str| symptoms(log)[0].join("|");
+    let tests = |log: &str| symptoms(log)[1].join("|");
     let stamped = |lines: &[&str]| {
         let line = |text| format!("2026-01-02T03:04:05.6Z {text}\n");
         lines.iter().map(line).collect::<String>()
@@ -168,6 +170,7 @@ fn failed_job() {
         told(&unit),
         "(fail) short lines [2.00ms]|+ \"wide.ts:7 (118)\"|at /ci/work/short.test.ts:4:1"
     );
+    assert_eq!(tests(&unit), "(fail) short lines [.ms]");
     let browser = stamped(&[
         "  ✘  2 a.ts:7 › keeps focus",
         "  ✓  3 b.ts:9 › opens",
@@ -176,6 +179,7 @@ fn failed_job() {
         "    attachment #1: trace",
     ]);
     assert_eq!(told(&browser), "1) a.ts:7 › keeps focus|Expected: true");
+    assert_eq!(tests(&browser), ") a.ts: › keeps focus");
     let other = stamped(&[
         "ok",
         "src/a.ts(3,4): error TS2322: no",
@@ -185,8 +189,9 @@ fn failed_job() {
         told(&other),
         "src/a.ts(3,4): error TS2322: no|##[error]exit code 2"
     );
+    assert_eq!(tests(&other), "");
     let flood: String = (0..99).map(|n| format!("(fail) {n}\n")).collect();
-    assert_eq!(symbiote_providers::github::symptoms(&flood).len(), 24);
+    assert_eq!(symptoms(&flood).map(|lines| lines.len()), [24, 24]);
     assert_eq!(told(""), "");
 }
 

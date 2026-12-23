@@ -6,13 +6,13 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::accept::{Gate, Merge, may_rerun};
-use symbiote_engine::acceptance::{Bundle, Policy, Remote};
+use symbiote_engine::acceptance::{Bundle, Policy, Refusal, Remote};
 
 const SUITES_MAX: usize = 8;
 const FAILED_JOBS_MAX: usize = 3;
 const SYMPTOMS_MAX: usize = 24;
 const SYMPTOM_CHARS_MAX: usize = 200;
-const FAILURE_HEADS: [&str; 4] = ["not ok", "--- FAIL", "FAILED ", "thread '"];
+const FAILURE_HEADS: [&str; 5] = ["(fail)", "not ok", "--- FAIL", "FAILED ", "thread '"];
 const BLOCK_ENDS: [&str; 7] = [
     "(pass)",
     "(fail)",
@@ -116,7 +116,7 @@ fn plain(line: &str) -> String {
     text
 }
 
-pub fn symptoms(log: &str) -> Vec<String> {
+pub fn symptoms(log: &str) -> [Vec<String>; 2] {
     assert!(log.len() as u64 <= super::wire::RESPONSE_BYTES_MAX);
     let lines: Vec<String> = log.lines().map(plain).filter(|l| !l.is_empty()).collect();
     let ends = |line: &String| BLOCK_ENDS.iter().any(|end| line.starts_with(end));
@@ -126,6 +126,7 @@ pub fn symptoms(log: &str) -> Vec<String> {
             || !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
     };
     let mut told: Vec<&String> = Vec::new();
+    let mut tests: Vec<String> = Vec::new();
     for (at, line) in lines.iter().enumerate() {
         let block = if line.starts_with("(fail)") {
             let start = lines[..at].iter().rposition(ends).map_or(0, |end| end + 1);
@@ -139,6 +140,7 @@ pub fn symptoms(log: &str) -> Vec<String> {
         if !told.contains(&line) {
             told.push(line);
             told.extend(block);
+            tests.push(line.chars().filter(|c| !c.is_ascii_digit()).collect());
         }
     }
     if told.is_empty() {
@@ -147,8 +149,9 @@ pub fn symptoms(log: &str) -> Vec<String> {
         told.reverse();
     }
     told.truncate(SYMPTOMS_MAX);
+    tests.truncate(SYMPTOMS_MAX);
     assert!(told.len() <= lines.len());
-    told.into_iter().cloned().collect()
+    [told.into_iter().cloned().collect(), tests]
 }
 
 fn page<'a>(v: &'a Value, name: &str) -> Result<&'a [Value]> {
@@ -456,24 +459,23 @@ impl Remote for Github {
         Ok(false)
     }
 
-    fn failure(&mut self, p: &Policy, branch: &str, head: &str) -> Result<Option<String>> {
+    fn failure(&mut self, p: &Policy, branch: &str, head: &str) -> Result<Refusal> {
         revision(head)?;
         candidate_ref(p, branch)?;
         let query = format!("actions/runs?head_sha={head}&branch={branch}&per_page={SUITES_MAX}");
-        let mut found = Vec::new();
+        let mut told = Refusal::default();
         for run in failed(&self.get(p, &query)?["workflow_runs"]) {
             let id = run["id"].as_u64().context("missing run id")?;
             let jobs = format!("actions/runs/{id}/jobs?filter=latest&per_page={PAGE_MAX}");
             for job in failed(&self.get(p, &jobs)?["jobs"]).take(FAILED_JOBS_MAX) {
                 let log = self.log(p, job["id"].as_u64().context("missing job id")?)?;
-                found.push(format!(
-                    "{}:\n{}",
-                    field(job, "name")?,
-                    symptoms(&log).join("\n")
-                ));
+                let [lines, tests] = symptoms(&log);
+                told.tests.extend(tests);
+                told.text += &format!("{}:\n{}\n\n", field(job, "name")?, lines.join("\n"));
             }
         }
-        Ok((!found.is_empty()).then(|| found.join("\n\n")))
+        told.text.truncate(told.text.trim_end().len());
+        Ok(told)
     }
 
     fn delete_branch(&mut self, p: &Policy, branch: &str) -> Result<()> {
