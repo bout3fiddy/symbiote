@@ -56,7 +56,7 @@ fn kept_side(case: Sample) -> Result<()> {
     let repo = init(dir.path(), case)?;
     interrupt(&repo, case, Action::Repair, false)?;
     let mut origin = repo.inspect(1, false)?;
-    origin["trial"] = json!({"trial":repairs::TRIAL.name,"side":"b","hunter":null});
+    origin["trial"] = json!({"trial":repairs::TRIAL.name,"side":"a","hunter":null});
     fs::write(repo.state_dir.join("runs/1.json"), origin.to_string())?;
     assert_eq!(finish(&repo, case, "supported", false)?.0, Outcome::Ready);
     let run = repo.inspect(2, false)?;
