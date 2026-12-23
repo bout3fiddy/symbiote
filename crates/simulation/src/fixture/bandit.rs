@@ -115,6 +115,27 @@ fn tiny_file_waits() -> Result<()> {
         repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", next])?;
         assert_eq!(choose()?.target, next, "{why}");
     }
+    let mut state = repo.state()?;
+    fs::create_dir_all(repo.state_dir.join("runs"))?;
+    for (id, commit) in [(1, "HEAD~1"), (2, "HEAD")] {
+        let fixed = durability::RecordedRun {
+            id,
+            target: "range.ts",
+            fp: commit,
+            outcome: Outcome::Landed,
+            model: ERGO,
+            nano_usd: 0,
+        };
+        let mut run = durability::trace(&repo.base()?, fixed);
+        let merged = repo.git(&["rev-parse", commit])?;
+        run["delivery"] = json!({"repository":"own/fix","merged":merged.trim(),
+            "gate":"passed","outcome":"landed"});
+        let file = repo.state_dir.join(format!("runs/{id}.json"));
+        fs::write(file, run.to_string())?;
+    }
+    state.sequence = 2;
+    repo.save(&state)?;
+    assert_eq!(choose()?.target, "wide.ts", "its own fixes drew it back");
     Ok(())
 }
 

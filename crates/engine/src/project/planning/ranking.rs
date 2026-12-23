@@ -121,15 +121,21 @@ impl Planning<'_> {
             "--no-renames",
             "-n",
             "64",
-            "--format=",
+            "--format=%H",
             "--numstat",
             head,
         ];
-        for line in self.repo.git(&log).unwrap_or_default().lines() {
+        let mut is_ours = false;
+        let text = self.repo.git(&log).unwrap_or_default();
+        for line in text.lines().filter(|line| !line.is_empty()) {
             let mut fields = line.splitn(3, '\t');
             let mut count = || fields.next().and_then(|n| n.parse().ok()).unwrap_or(0_u32);
             let lines = count().saturating_add(count());
-            if let Some(path) = fields.next() {
+            let Some(path) = fields.next() else {
+                is_ours = self.history.our_commits.contains(line);
+                continue;
+            };
+            if !is_ours {
                 let (commits, changed) = recent.entry(path.to_owned()).or_default();
                 *commits += 1;
                 *changed = changed.saturating_add(lines);

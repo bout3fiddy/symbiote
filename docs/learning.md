@@ -52,7 +52,7 @@ On its own code Symbiote only proposes. No policy or option changes that.
 
 Symbiote looks back over up to 2,048 rounds.
 
-- **Where to look.** Changed files come first. After that, files with more bugs per hunt come up more often, and older results fade. Every fourth round ignores recent changes and visits a neglected file.
+- **Where to look.** Changed files come first, except where Symbiote's own fixes changed them. After that, files with more bugs per hunt come up more often, and older results fade. Every fourth round ignores recent changes and visits a neglected file.
 - **What to look for.** Each hunt looks for broken behavior or for security gaps. If the file still waits for the other kind, the same conversation goes on to that.
 - **Who looks.** Models that find more real bugs hunt more often.
 - **What is known.** Hunters are told what was fixed here, what was refused and why, and what is still open. The same claim is not brought twice.
