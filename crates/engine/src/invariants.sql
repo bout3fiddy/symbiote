@@ -11,10 +11,10 @@ rule AS MATERIALIZED (
   SELECT
     rule.id, rule.parent, rule.words, rule.body, rule.harm, rule.added_by, rule.added_ms,
     rule.outcome,
+    rule.outcome IS 'stale' OR (up.kind, up.outcome) IS ('behaviour', 'stale') AS is_dropped,
     rule.id IN (SELECT of FROM bug WHERE NOT is_settled) AS is_open
   FROM line AS rule LEFT JOIN line AS up ON up.id = rule.parent
-  WHERE rule.kind = 'invariant' AND rule.outcome IS NOT 'stale'
-    AND (up.kind, up.outcome) IS NOT ('behaviour', 'stale')
+  WHERE rule.kind = 'invariant' AND (is_open OR NOT is_dropped)
 ),
 shown AS MATERIALIZED (SELECT * FROM rule ORDER BY is_open DESC, id DESC LIMIT ?1),
 behaviour AS MATERIALIZED (
@@ -51,6 +51,7 @@ SELECT json_object(
       'added_by', added_by,
       'added_ms', added_ms,
       'outcome', outcome,
+      'is_dropped', json(iif(is_dropped, 'true', 'false')),
       'files', json(coalesce((
         SELECT body ->> '$.files' FROM line
         WHERE parent = rule.id AND kind = 'files' ORDER BY id DESC LIMIT 1

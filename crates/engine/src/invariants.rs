@@ -3,9 +3,10 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 const INVARIANTS: &str = include_str!("invariants.sql");
-const MARK: &str = "SELECT json_array(kind, state, count(*), max(id), sum(tries), max(run))
-    FROM line GROUP BY kind, state";
-const MARK_ROWS_MAX: usize = 24;
+const MARK: &str =
+    "SELECT json_array(kind, state, count(*), max(id), sum(tries), max(run), outcome)
+    FROM line GROUP BY kind, state, outcome";
+const MARK_ROWS_MAX: usize = 128;
 
 impl Repo {
     pub fn invariants(&self, most: u32) -> Result<Value> {

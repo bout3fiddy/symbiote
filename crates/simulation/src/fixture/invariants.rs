@@ -50,11 +50,11 @@ const CASES: [Case; 14] = [
     ),
     (
         "a suspicion was wrong and nothing more is found",
-        "Holds",
+        "No break found",
         &["written", "no_finding"],
         &[("refuted", 2)],
     ),
-    ("nothing is found", "Holds", &["no_finding"], &[]),
+    ("nothing is found", "No break found", &["no_finding"], &[]),
     (
         "nothing was found and new files wait",
         "Not checked yet",
@@ -87,6 +87,21 @@ const CASES: [Case; 14] = [
         "Not checked yet",
         &["empty"],
         &[],
+    ),
+];
+
+const DROPPED: [Case; 2] = [
+    (
+        "its promise is gone and a bug is proved",
+        "Broken, no longer promised",
+        &["written"],
+        &[("waiting", 1)],
+    ),
+    (
+        "its text is gone and a bug waits for its test",
+        "Being tested, no longer promised",
+        &["written", "stale"],
+        &[("waiting", 2)],
     ),
 ];
 
@@ -139,25 +154,12 @@ fn grown(repo: &Repo) -> Result<()> {
     let held = promise("It adds up")?;
     let gone = promise("It is gone")?;
     promise("It says so")?;
-    for (nr, (words, _, looks, bugs)) in CASES.iter().enumerate() {
-        let parent = [Some(spec), Some(held), None][nr % 3];
-        let rule = add(repo, parent, words, invariant())?;
-        let mut first = None;
-        for look in *looks {
-            let files = add(repo, Some(rule), words, files(look))?;
-            first.get_or_insert(files);
-            let end = if *look == "empty" { "no_finding" } else { look };
-            assert_eq!(repo.write(END, (files, end, 3))?, 1);
-        }
-        for (end, run) in *bugs {
-            let bug = add(
-                repo,
-                first,
-                &format!("{words}, {end}"),
-                Body::Bug(Bug::default()),
-            )?;
-            assert_eq!(repo.write(END, (bug, end, run))?, 1);
-        }
+    let [left, dropped] = &DROPPED;
+    lay(repo, Some(gone), left)?;
+    let rule = lay(repo, None, dropped)?;
+    assert_eq!(repo.write(END, (rule, "stale", 3))?, 1);
+    for (nr, case) in CASES.iter().enumerate() {
+        lay(repo, [Some(spec), Some(held), None][nr % 3], case)?;
     }
     add(repo, Some(gone), "it went with its promise", invariant())?;
     repo.write(END, (gone, "stale", 3))?;
@@ -165,6 +167,24 @@ fn grown(repo: &Repo) -> Result<()> {
         WHERE words = 'the list of files is empty' AND kind = 'files'";
     assert_eq!(repo.write(empty, [])?, 1);
     Ok(())
+}
+
+fn lay(repo: &Repo, parent: Option<u64>, (words, _, looks, bugs): &Case) -> Result<u64> {
+    assert_ne!(parent, Some(0));
+    let rule = add(repo, parent, words, invariant())?;
+    let mut first = None;
+    for look in *looks {
+        let files = add(repo, Some(rule), words, files(look))?;
+        first.get_or_insert(files);
+        let end = if *look == "empty" { "no_finding" } else { look };
+        assert_eq!(repo.write(END, (files, end, 3))?, 1);
+    }
+    for (end, run) in *bugs {
+        let words = format!("{words}, {end}");
+        let bug = add(repo, first, &words, Body::Bug(Bug::default()))?;
+        assert_eq!(repo.write(END, (bug, end, run))?, 1);
+    }
+    Ok(rule)
 }
 
 fn invariant() -> Body {
@@ -192,7 +212,7 @@ fn cut(repo: &Repo) -> Result<()> {
         list.filter_map(|each| Some(each["words"].as_str()?.to_owned()))
             .collect()
     };
-    assert_eq!(found["invariants_total"], CASES.len());
+    assert_eq!(found["invariants_total"], CASES.len() + DROPPED.len());
     assert_eq!(words(&found["invariants"]), [CASES[1].0, CASES[0].0]);
     let broken = &found["invariants"][1];
     assert_eq!(broken["bugs_total"], 3);
@@ -200,7 +220,7 @@ fn cut(repo: &Repo) -> Result<()> {
     assert_eq!(words(&broken["bugs"]), bugs, "an open bug is not first");
     assert_eq!(
         (&found["behaviours_total"], &broken["looks_total"]),
-        (&json!(3), &json!(2))
+        (&json!(4), &json!(2))
     );
     let looks = broken["looks"].as_array().context("no looks")?;
     assert_eq!(looks[0]["state"], "waiting", "the newest look is not first");
@@ -218,14 +238,12 @@ fn shown(repo: &Repo) -> Result<()> {
     let line = serde_json::to_vec(&repo.invariants(100)?)?;
     let said = process::run(&mut bun, line, FIXTURE_BYTES_MAX, 20)?;
     let said: Value = serde_json::from_slice(&said)?;
-    for (words, state, ..) in CASES {
-        assert_eq!(said["said"][words], state, "{words}");
+    for (words, state, ..) in CASES.iter().chain(&DROPPED) {
+        assert_eq!(said["said"][words], *state, "{words}");
     }
-    assert_eq!(
-        said["said"].as_object().map(|all| all.len()),
-        Some(CASES.len())
-    );
-    let headings = json!(["It adds up", "Touch wake", "It says so"]);
+    let known = said["said"].as_object().map(|all| all.len());
+    assert_eq!(known, Some(CASES.len() + DROPPED.len()));
+    let headings = json!(["It is gone", "It adds up", "Touch wake", "It says so"]);
     assert_eq!(said["headings"], headings);
     assert_eq!(said["is_newest"], true, "a late answer won");
     Ok(())
@@ -251,5 +269,9 @@ fn marked(repo: &Repo) -> Result<()> {
     let after = repo.line_mark()?;
     assert_eq!(count(&after), count(&before));
     assert_ne!(after, before, "two rows changed places unseen");
+    let outdated = "UPDATE line SET outcome = 'stale' WHERE id = (
+        SELECT min(id) FROM line WHERE kind = 'files' AND outcome = 'no_finding')";
+    assert_eq!(repo.write(outdated, [])?, 1);
+    assert_ne!(repo.line_mark()?, after, "a row went out of date unseen");
     Ok(())
 }

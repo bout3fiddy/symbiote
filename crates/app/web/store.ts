@@ -19,7 +19,7 @@ export type Code = { head: string; files: File[]; days: Day[] }
 export type Atlas = { areas: { name: string; words: string[] }[]; of: number[]; links: [number, number, number, number, number][]; noted: number }
 export type Taken = { run: number | null; state: 'waiting' | 'taken' | 'done'; outcome: string | null }
 export type Invariant = {
-  id: number; behaviour: number | null; words: string; harm: string; formula: { file: string; name: string } | null; added_by: string; added_ms: number; outcome: string | null
+  id: number; behaviour: number | null; words: string; harm: string; formula: { file: string; name: string } | null; added_by: string; added_ms: number; outcome: string | null; is_dropped: boolean
   files: { path: string; why: string }[]; looks: Taken[]; looks_total: number; bugs: (Taken & { id: number; words: string; is_settled: boolean })[]; bugs_total: number
 }
 export type Behaviour = { id: number; kind: 'project' | 'behaviour'; words: string; source: string; quote: string | null; invariants: number }
