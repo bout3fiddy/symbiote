@@ -4,12 +4,13 @@ use crate::database::{self, Saving};
 use crate::git::{Base, Repo};
 use crate::journal::{self, Late};
 use crate::round::next::{self, Unfinished};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::Write;
 use std::path::Path;
+use std::time::Duration;
 use symbiote_core::accept::{Phase, UNSETTLED_MAX};
 use symbiote_core::{Action, Budget, Outcome, handover::Handover, schedule::retry_ms};
 use tempfile::NamedTempFile;
@@ -24,6 +25,8 @@ pub(crate) const REASON_BYTES_MAX: usize = 2400;
 const FLAKY_MAX: usize = 64;
 pub(crate) const STATE_BYTES_MAX: usize = 2 * 1024 * 1024;
 const WORKERS_MAX: usize = 16;
+const LOCK_LOOKS_MAX: u32 = 50;
+const LOCK_LOOK: Duration = Duration::from_millis(20);
 const _: () = {
     assert!(WORKERS_MAX <= HISTORY_MAX);
     assert!(BASELINE_CACHE_MAX * SUITE_FAILURES_MAX * 2 * SUITE_FIELD_BYTES_MAX < STATE_BYTES_MAX);
@@ -159,9 +162,13 @@ impl Repo {
             file.lock()?;
             return Ok(file);
         }
-        file.try_lock()
-            .context("another controller owns this checkout")?;
-        Ok(file)
+        for _ in 0..LOCK_LOOKS_MAX {
+            match file.try_lock() {
+                Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_LOOK),
+                tried => return tried.map(|()| file).context("no lock on the state"),
+            }
+        }
+        bail!("another controller owns this checkout")
     }
 
     pub fn running(&self) -> Result<bool> {
@@ -172,7 +179,7 @@ impl Repo {
         let file = File::options().write(true).open(path)?;
         match file.try_lock() {
             Ok(()) => Ok(false),
-            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::WouldBlock) => Ok(true),
             Err(err) => Err(err.into()),
         }
     }

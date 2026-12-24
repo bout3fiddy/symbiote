@@ -226,7 +226,20 @@ fn check(case: Sample, event: Meanwhile) -> Result<()> {
         let repo = Repo::open(&repo.root)?;
         assert!(repo.recover_workers()?.is_empty());
         reopened::settle(&repo, id, case, &mut host)?;
+        return held_briefly(&repo);
     }
-    drop(repo.lock()?);
-    Ok(())
+    repo.lock().map(drop)
+}
+
+fn held_briefly(repo: &Repo) -> Result<()> {
+    let held = repo.lock()?;
+    assert!(repo.lock().is_err(), "took a lock that is in use");
+    let taken = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(HOLD);
+            drop(held);
+        });
+        repo.lock().map(drop)
+    });
+    taken.context("gave up on a lock held for a moment")
 }
