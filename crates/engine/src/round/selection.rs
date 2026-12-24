@@ -24,7 +24,7 @@ pub(super) struct Known {
 
 impl Known {
     fn new(repo: &Repo, bug: &Bug, fingerprint: &str) -> Result<Option<Self>> {
-        let runs = bugs::runs_with(&repo.database()?, fingerprint)?;
+        let runs = bugs::runs_with(&repo.store().open()?, fingerprint)?;
         if !runs.iter().any(Trace::is_reproduced) {
             return Ok(None);
         }
@@ -95,7 +95,7 @@ impl Selection {
                 break;
             }
             let bug = repo.bug(next.id)?;
-            let runs = bugs::runs_on(&repo.database()?, bug.id)?;
+            let runs = bugs::runs_on(&repo.store().open()?, bug.id)?;
             match selected.seen(repo, &bug, &runs)? {
                 Some((target, _)) if busy.contains(&target) => {}
                 Some((target, claim)) => {

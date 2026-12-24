@@ -2,6 +2,7 @@ use crate::Repo;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, Params, Transaction, TransactionBehavior};
 use serde::{Serialize, de::DeserializeOwned};
+use std::path::PathBuf;
 use std::time::Duration;
 
 const FILE: &str = "symbiote.db";
@@ -17,9 +18,15 @@ const _: () = {
     assert!(ROW_BYTES_MAX > crate::journal::PROOF_BYTES_MAX + crate::journal::TRACE_BYTES_MAX);
 };
 
-pub(crate) type Saving<'a> = Transaction<'a>;
+pub type Saving<'a> = Transaction<'a>;
 
-pub(crate) fn record(value: &impl Serialize, bytes_max: usize) -> Result<String> {
+pub struct Database {
+    path: PathBuf,
+    schema: &'static str,
+    version: u32,
+}
+
+pub fn record(value: &impl Serialize, bytes_max: usize) -> Result<String> {
     assert!(bytes_max > 0);
     let text = serde_json::to_string(value)?;
     assert!(!text.is_empty());
@@ -27,7 +34,7 @@ pub(crate) fn record(value: &impl Serialize, bytes_max: usize) -> Result<String>
     Ok(text)
 }
 
-pub(crate) fn rows<T: DeserializeOwned>(
+pub fn rows<T: DeserializeOwned>(
     db: &Connection,
     sql: &str,
     params: impl Params,
@@ -50,25 +57,37 @@ pub(crate) fn rows<T: DeserializeOwned>(
     Ok(found)
 }
 
-impl Repo {
-    pub(crate) fn database(&self) -> Result<Connection> {
-        let db = Connection::open(self.state_dir.join(FILE))?;
+impl Database {
+    pub fn new(path: PathBuf, schema: &'static str, version: u32) -> Self {
+        assert!(path.is_absolute());
+        assert!(version > 0);
+        assert!(schema.ends_with("COMMIT;\n"));
+        Self {
+            path,
+            schema,
+            version,
+        }
+    }
+
+    pub(crate) fn open(&self) -> Result<Connection> {
+        let db = Connection::open(&self.path)?;
         db.busy_timeout(WAIT)?;
         db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA fullfsync = ON;")?;
-        let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        ensure!(version <= SCHEMA_VERSION, "a newer Symbiote wrote {FILE}");
-        if version < SCHEMA_VERSION {
-            db.execute_batch(SCHEMA)?;
-            let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
-            assert_eq!(version, SCHEMA_VERSION);
+        let version = || db.pragma_query_value::<u32, _>(None, "user_version", |row| row.get(0));
+        let (found, known) = (version()?, self.version);
+        let file = self.path.display();
+        ensure!(found <= known, "a newer Symbiote wrote {file}");
+        if found < known {
+            db.execute_batch(self.schema)?;
+            assert_eq!(version()?, known);
         }
         assert!(db.is_autocommit());
         Ok(db)
     }
 
     pub(crate) fn saved(&self) -> Result<Option<Connection>> {
-        let is_there = self.state_dir.join(FILE).try_exists()?;
-        is_there.then(|| self.database()).transpose()
+        let is_there = self.path.try_exists()?;
+        is_there.then(|| self.open()).transpose()
     }
 
     pub fn read<T: DeserializeOwned>(&self, sql: &str, params: impl Params) -> Result<Vec<T>> {
@@ -76,14 +95,28 @@ impl Repo {
         db.map_or(Ok(vec![]), |db| rows(&db, sql, params))
     }
 
-    pub(crate) fn change<T>(&self, work: impl FnOnce(&Saving<'_>) -> Result<T>) -> Result<T> {
-        let mut db = self.database()?;
+    pub fn change<T>(&self, work: impl FnOnce(&Saving<'_>) -> Result<T>) -> Result<T> {
+        let mut db = self.open()?;
         assert!(db.is_autocommit());
         let saving = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let done = work(&saving)?;
         assert!(!saving.is_autocommit());
         saving.commit()?;
         Ok(done)
+    }
+}
+
+impl Repo {
+    pub(crate) fn store(&self) -> Database {
+        Database::new(self.state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
+    }
+
+    pub fn read<T: DeserializeOwned>(&self, sql: &str, params: impl Params) -> Result<Vec<T>> {
+        self.store().read(sql, params)
+    }
+
+    pub(crate) fn change<T>(&self, work: impl FnOnce(&Saving<'_>) -> Result<T>) -> Result<T> {
+        self.store().change(work)
     }
 
     pub fn write(&self, sql: &str, params: impl Params) -> Result<usize> {

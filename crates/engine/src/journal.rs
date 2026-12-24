@@ -821,12 +821,12 @@ impl Repo {
     }
 
     pub(crate) fn trace(&self, id: u64) -> Result<Option<Trace>> {
-        let db = self.saved()?;
+        let db = self.store().saved()?;
         db.map_or(Ok(None), |db| trace(&db, id))
     }
 
     pub(crate) fn traces(&self, last: u64) -> Result<Vec<Trace>> {
-        let db = self.saved()?;
+        let db = self.store().saved()?;
         db.map_or(Ok(vec![]), |db| traces(&db, last))
     }
 

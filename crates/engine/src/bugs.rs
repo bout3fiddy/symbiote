@@ -152,7 +152,7 @@ impl Repo {
 
     pub(crate) fn finders(&self, run: &Trace) -> Result<Vec<String>> {
         assert_ne!(run.run.bug, Some(0));
-        let db = self.database()?;
+        let db = self.store().open()?;
         let tries = run.run.bug.map_or(Ok(vec![]), |bug| runs_on(&db, bug))?;
         let sql = "SELECT json_quote(finder) FROM bug WHERE id = ?1 AND finder IS NOT NULL";
         let first = rows::<String>(&db, sql, [run.run.bug])?;
@@ -214,7 +214,7 @@ impl Repo {
         let mut listed = Vec::new();
         for bug in self.read::<Bug>(sql, (before, LISTED_MAX))? {
             assert!(before.is_none_or(|before| bug.id < before));
-            let runs = runs_on(&self.database()?, bug.id)?;
+            let runs = runs_on(&self.store().open()?, bug.id)?;
             let last = runs.last();
             let state = match (bug.closed, last.map(|run| run.outcome)) {
                 (Some(end), _) | (None, Some(Some(end @ Outcome::Ready))) => json!(end),
