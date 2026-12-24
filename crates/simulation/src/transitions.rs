@@ -1,8 +1,10 @@
 use super::{Observation, REPLAYS, Reply, Step, sample_claim};
 use symbiote_core::{
+    Action,
     accept::may_rerun,
+    ballot::{Reason, Vote, verdict},
     clean_suite,
-    dispatch::{Attempts, Decision, Fault, Flow, is_cut},
+    dispatch::{Attempts, CORRECTIONS_MAX, Corrections, Decision, Fault, Flow, is_cut},
     reproduced,
 };
 
@@ -11,7 +13,9 @@ pub(super) fn replay() {
     reproduction();
     repair();
     suites();
+    votes();
     dispatch();
+    corrections();
     flow();
     rate_limits();
     let reruns = |is_main| (1..=9).filter(|&n| may_rerun(n, is_main)).count();
@@ -90,6 +94,71 @@ fn suites() {
             assert!(!clean_suite(true, codes.into_iter()));
         }
     }
+}
+
+fn votes() {
+    use Reason::{Ambiguous, Duplicate, InvalidProbe, Overfit, Supported, WrongBehavior};
+    use Reply::{Judge, JudgeDuplicate, Review};
+    let cast = |&reason: &Reason| Vote {
+        approve: reason == Supported,
+        reason: Some(reason),
+    };
+    for (reasons, judged, reviewed) in [
+        (vec![], None, None),
+        (vec![Supported], Some(Judge(true)), None),
+        (vec![Ambiguous], None, None),
+        (vec![Ambiguous, Supported], None, None),
+        (vec![Supported; 2], Some(Judge(true)), Some(Review(true))),
+        (
+            vec![Overfit, Supported, Supported],
+            Some(Judge(true)),
+            Some(Review(true)),
+        ),
+        (
+            vec![WrongBehavior, Supported, Overfit],
+            Some(Judge(false)),
+            Some(Review(false)),
+        ),
+        (
+            vec![WrongBehavior; 2],
+            Some(Judge(false)),
+            Some(Judge(false)),
+        ),
+        (
+            vec![Duplicate; 2],
+            Some(JudgeDuplicate),
+            Some(Review(false)),
+        ),
+        (
+            vec![InvalidProbe, Supported, InvalidProbe],
+            Some(Reply::InvalidProbe),
+            Some(Reply::InvalidProbe),
+        ),
+    ] {
+        let votes: Vec<_> = reasons.iter().map(cast).collect();
+        assert_eq!(verdict(Action::Judge, &votes), judged, "{reasons:?}");
+        assert_eq!(verdict(Action::Review, &votes), reviewed, "{reasons:?}");
+        for mut vote in votes {
+            assert!(vote.is_valid());
+            vote.approve = !vote.approve;
+            assert!(!vote.is_valid(), "a vote against its own reason");
+            vote.reason = None;
+            assert!(vote.is_valid());
+        }
+    }
+}
+
+fn corrections() {
+    let mut told = Corrections::default();
+    assert!(!told.is_any());
+    let mut asked = |is_silent| (0..9).filter(|_| told.ask_again(is_silent)).count();
+    assert_eq!(asked(true), 2, "asked a silent model on and on");
+    assert_eq!(asked(false), CORRECTIONS_MAX - 2, "corrected on and on");
+    assert_eq!(asked(true), 0);
+    assert!(told.is_any());
+    let reads = [false, false, true, false, false, false];
+    let went_on = reads.map(|is_useful| told.read_on(is_useful));
+    assert_eq!(went_on, [true, true, true, true, true, false]);
 }
 
 fn dispatch() {

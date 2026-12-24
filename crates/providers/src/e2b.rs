@@ -12,6 +12,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use symbiote_core::dispatch::{ATTEMPTS_MAX, Attempts, Decision, Fault};
 use symbiote_core::schedule::WORKERS_MAX;
 use symbiote_engine::{RUNNER, now_ms, process};
 
@@ -32,8 +33,6 @@ const KILL_TIMEOUT_SECS: u64 = 15;
 const PROBE_TIMEOUT_SECS: u64 = 5;
 const API_REPLY_BYTES_MAX: u64 = 256 * 1024;
 const BUSY_RETRY_MS: u64 = 30_000;
-const PREPARE_ATTEMPTS_MAX: usize = 2;
-const PREPARE_RETRY_MS: u64 = 1000;
 const REAP_ORPHANS_MAX: usize = 16;
 const HOST_META_KEY: &str = "symbiote_host";
 const PID_META_KEY: &str = "symbiote_pid";
@@ -49,8 +48,6 @@ const _: () = {
     assert!(LOGIN_POLL_MS > 0);
     assert!(LOGIN_POLL_MS < LOGIN_SECS_MAX * 1000);
     assert!(BUSY_RETRY_MS > 0);
-    assert!(PREPARE_ATTEMPTS_MAX > 1);
-    assert!(PREPARE_RETRY_MS > 0);
     assert!(REAP_ORPHANS_MAX > 0);
     assert!(WORKERS_MAX > 0);
 };
@@ -248,20 +245,19 @@ fn with_auth<B>(req: ureq::RequestBuilder<B>, auth: &Auth) -> ureq::RequestBuild
 fn prepare_sandbox(creds: &Credentials, template: &str, bytes: &[u8]) -> Result<ActiveSandbox> {
     assert!(!template.is_empty());
     assert!(!bytes.is_empty());
-    let mut last_error = None;
-    for attempt in 0..PREPARE_ATTEMPTS_MAX {
-        match create_sandbox(creds, template) {
-            Ok(sandbox) => match upload_archive(&sandbox, bytes) {
-                Ok(()) => return Ok(sandbox),
-                Err(error) => last_error = Some(error),
-            },
-            Err(error) => last_error = Some(error),
-        }
-        if attempt + 1 < PREPARE_ATTEMPTS_MAX {
-            std::thread::sleep(Duration::from_millis(PREPARE_RETRY_MS));
-        }
+    let mut attempts = Attempts::default();
+    for _ in 0..ATTEMPTS_MAX {
+        let made = create_sandbox(creds, template)
+            .and_then(|sandbox| upload_archive(&sandbox, bytes).map(|()| sandbox));
+        let Err(error) = made else {
+            return made;
+        };
+        let Decision::RetryAfter(secs) = attempts.decide(Fault::Lost) else {
+            return Err(error);
+        };
+        std::thread::sleep(Duration::from_secs(secs));
     }
-    Err(last_error.unwrap_or_else(|| anyhow!("E2B sandbox preparation failed")))
+    unreachable!("more attempts than the core allows")
 }
 
 fn create_sandbox(creds: &Credentials, template: &str) -> Result<ActiveSandbox> {

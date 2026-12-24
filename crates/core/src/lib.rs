@@ -1,5 +1,6 @@
 pub mod accept;
 pub mod advisory;
+pub mod ballot;
 pub mod bug;
 pub mod device;
 pub mod dispatch;

@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use symbiote_core::{Action, Feedback, Outcome, REPLAYS};
+use symbiote_core::{Action, Feedback, Outcome, REPLAYS, ballot::MAJORITY};
 
 const FILE_BYTES_MAX: usize = crate::project::SOURCE_BYTES_MAX;
 
@@ -118,7 +118,7 @@ fn validate_review(
         "panel lacked family independence"
     );
     ensure!(
-        !judge.approvers().is_empty() && reviewer.approvers().len() >= 2,
+        !judge.approvers().is_empty() && reviewer.approvers().len() >= MAJORITY,
         "panel incomplete"
     );
     Ok(())

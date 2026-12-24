@@ -1,29 +1,23 @@
 use super::{Exchange, ModelProvider, SUMMARY_CHARS_MAX, clean_summary};
 use crate::catalog::{MODELS, resolve};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
-use symbiote_core::{Reply, Step, model_family};
+use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
+use symbiote_core::{Action, Reply, Step, model_family};
 use symbiote_engine::{BudgetStop, Sheet};
 
-const VOTERS_MAX: usize = 3;
-const MAJORITY: usize = 2;
-const _: () = {
-    assert!(MAJORITY * 2 > VOTERS_MAX);
-    assert!(MAJORITY <= VOTERS_MAX);
-};
-
-#[derive(Default)]
 struct Ballot {
-    votes: [usize; 2],
-    recorded: Vec<(bool, Option<String>, Option<String>)>,
+    job: Action,
+    votes: Vec<Vote>,
+    summaries: Vec<Option<String>>,
 }
 
 #[derive(Deserialize)]
-struct Vote {
-    approve: bool,
-    reason: Option<String>,
+struct Opinion {
+    #[serde(flatten)]
+    vote: Vote,
     rule_id: Option<String>,
     summary: Option<String>,
 }
@@ -35,9 +29,9 @@ pub(super) fn evaluate(
     stage: &Value,
     sheet: &mut Sheet,
 ) -> Result<Reply> {
-    let is_review = matches!(step, Step::Review(_));
-    assert!(is_review || matches!(step, Step::Judge(_)));
     let job = step.action().expect("a job for the panel");
+    assert!(matches!(job, Action::Judge | Action::Review));
+    let is_review = job == Action::Review;
     let voters = task.plan.standings.line(job, MODELS, &sheet.exclude_models);
     ensure!(voters.len() >= VOTERS_MAX, "insufficient independent panel");
     let is_out = |voter: &&str| {
@@ -46,7 +40,11 @@ pub(super) fn evaluate(
     };
     assert!(!voters.iter().any(is_out));
     assert_ne!(model_family(voters[0]), model_family(voters[1]));
-    let mut ballot = Ballot::default();
+    let mut ballot = Ballot {
+        job,
+        votes: Vec::with_capacity(VOTERS_MAX),
+        summaries: Vec::with_capacity(VOTERS_MAX),
+    };
     let mut earlier = std::mem::take(&mut sheet.panel);
     let mut seat = |voter: &str| Sheet {
         thread: earlier.extract_if(.., |(id, _)| id == voter).next(),
@@ -64,24 +62,24 @@ pub(super) fn evaluate(
     };
     assert!(right.is_some() || second.meter.calls.is_empty());
     let expected = sheet.meter.calls.len() + first.meter.calls.len() + second.meter.calls.len();
-    let result = ballot.record(is_review, voters[0], left.flatten(), first, sheet);
+    let result = ballot.record(voters[0], left.flatten(), first, sheet);
     let sibling = match right {
-        Some(right) => ballot.record(is_review, voters[1], right.flatten(), second, sheet),
+        Some(right) => ballot.record(voters[1], right.flatten(), second, sheet),
         None => Ok(()),
     };
     assert_eq!(sheet.meter.calls.len(), expected);
     result.and(sibling)?;
     for &voter in &voters[1 + usize::from(is_review)..] {
-        if ballot.recorded.len() >= VOTERS_MAX || ballot.settled(is_review) {
+        if verdict(job, &ballot.votes).is_some() {
             break;
         }
         let mut payload = stage.clone();
         ballot.dispute(&task.plan.target, &mut payload);
         let mut local = seat(voter);
         let vote = vote(model, task, voter, &payload, &mut local).flatten();
-        ballot.record(is_review, voter, vote, local, sheet)?;
+        ballot.record(voter, vote, local, sheet)?;
     }
-    ballot.conclude(step, sheet)
+    ballot.conclude(sheet)
 }
 
 fn vote(
@@ -130,42 +128,15 @@ fn dispute_swap(target: &str, first: Option<&str>, second: Option<&str>) -> bool
     hash & 1 == 1
 }
 
-impl Vote {
-    fn valid(&self) -> bool {
-        let Some(reason) = &self.reason else {
-            return true;
-        };
-        if self.approve {
-            reason == "supported"
-        } else {
-            matches!(
-                reason.as_str(),
-                "ambiguous"
-                    | "wrong_behavior"
-                    | "overfit"
-                    | "regression"
-                    | "incomplete"
-                    | "duplicate"
-                    | "invalid_probe"
-            )
-        }
-    }
-}
-
 impl Ballot {
-    fn settled(&self, is_review: bool) -> bool {
-        self.votes.contains(&MAJORITY) || !is_review && self.votes == [0, 1]
-    }
-
     fn record(
         &mut self,
-        is_review: bool,
         voter: &str,
         outcome: Result<Value>,
         local: Sheet,
         sheet: &mut Sheet,
     ) -> Result<()> {
-        assert!(self.recorded.len() < VOTERS_MAX);
+        assert!(self.votes.len() < VOTERS_MAX);
         let start = sheet.meter.calls.len();
         sheet.meter.calls.extend(local.meter.calls);
         sheet.panel.extend(local.thread);
@@ -183,9 +154,13 @@ impl Ballot {
             Err(err) => return Err(err),
         };
 
-        let Some(v) = serde_json::from_value::<Vote>(vote)
-            .ok()
-            .filter(Vote::valid)
+        let opinion = serde_json::from_value::<Opinion>(vote).ok();
+        let opinion = opinion.filter(|opinion| opinion.vote.is_valid());
+        let Some(Opinion {
+            vote,
+            rule_id,
+            summary,
+        }) = opinion
         else {
             if let Some(call) = last {
                 call.reason = Some("invalid_vote".into());
@@ -195,8 +170,9 @@ impl Ballot {
         if sheet.meter.model.is_none() {
             sheet.meter.model = Some(voter.into());
         }
-        if is_review && v.approve && sheet.meter.rule_id.is_none() {
-            sheet.meter.rule_id = v.rule_id.filter(|s| {
+        let is_review = self.job == Action::Review;
+        if is_review && vote.approve && sheet.meter.rule_id.is_none() {
+            sheet.meter.rule_id = rule_id.filter(|s| {
                 (3..=49).contains(&s.len())
                     && s.as_bytes()[0].is_ascii_lowercase()
                     && s.bytes()
@@ -204,96 +180,74 @@ impl Ballot {
             });
         }
         if let Some(call) = last {
-            call.reason = Some(if v.approve { "approved" } else { "rejected" }.into());
+            let word = ["rejected", "approved"][usize::from(vote.approve)];
+            call.reason = Some(word.into());
         }
-        let summary = clean_summary(v.summary);
-        self.recorded.push((v.approve, v.reason, summary));
-        self.votes[usize::from(v.approve)] += 1;
+        self.votes.push(vote);
+        self.summaries.push(clean_summary(summary));
         if let Some(moot) = &sheet.moot {
-            moot.fetch_or(!v.approve, Ordering::Relaxed);
+            moot.fetch_or(!vote.approve, Ordering::Relaxed);
         }
-
-        assert_eq!(self.votes.iter().sum::<usize>(), self.recorded.len());
-        assert!(self.votes.iter().all(|count| *count <= MAJORITY));
+        assert_eq!(self.votes.len(), self.summaries.len());
         Ok(())
     }
 
     fn dispute(&self, target: &str, payload: &mut Value) {
-        let Self { recorded, votes } = self;
-        if recorded.len() == 2
-            && votes == &[1, 1]
-            && let Some(obj) = payload.as_object_mut()
-        {
-            assert_ne!(recorded[0].0, recorded[1].0);
-            let swap = dispute_swap(target, recorded[0].2.as_deref(), recorded[1].2.as_deref());
-            let (first, second) = if swap {
-                (&recorded[1], &recorded[0])
-            } else {
-                (&recorded[0], &recorded[1])
-            };
-            obj.insert(
-                "dispute".into(),
-                json!({
-                    "instruction": "Two earlier reviewers disagreed. Verify every file and \
-                        line independently before deciding.",
-                    "position_a": {
-                        "approve": first.0,
-                        "reason": first.1,
-                        "summary": first.2,
-                    },
-                    "position_b": {
-                        "approve": second.0,
-                        "reason": second.1,
-                        "summary": second.2,
-                    },
-                }),
-            );
+        let ([one, two], [first, second]) = (&self.votes[..], &self.summaries[..]) else {
+            return;
+        };
+        if one.approve == two.approve {
+            return;
         }
+        assert!(payload.is_object());
+        assert!(payload["dispute"].is_null());
+        let position = |index: usize| {
+            let vote = self.votes[index];
+            json!({
+                "approve": vote.approve,
+                "reason": vote.reason,
+                "summary": self.summaries[index],
+            })
+        };
+        let swap = usize::from(dispute_swap(target, first.as_deref(), second.as_deref()));
+        payload["dispute"] = json!({
+            "instruction": "Two earlier reviewers disagreed. Verify every file and \
+                line independently before deciding.",
+            "position_a": position(swap),
+            "position_b": position(1 - swap),
+        });
     }
 
-    fn conclude(self, step: &Step, sheet: &mut Sheet) -> Result<Reply> {
-        let is_review = matches!(step, Step::Review(_));
-        let settled = self.settled(is_review);
-        let Self { votes, recorded } = self;
-        assert!(recorded.len() <= VOTERS_MAX);
-        let approved = votes[1] > votes[0];
-        sheet.meter.reason = recorded
-            .iter()
-            .rev()
-            .find(|(ok, _, _)| *ok == approved)
-            .and_then(|(_, reason, _)| reason.clone());
-        let majority_summaries: Vec<String> = recorded
-            .iter()
-            .filter(|(ok, _, _)| *ok == approved)
-            .filter_map(|(_, _, s)| s.clone())
+    fn conclude(self, sheet: &mut Sheet) -> Result<Reply> {
+        let Self {
+            job,
+            votes,
+            summaries,
+        } = self;
+        assert!(votes.len() <= VOTERS_MAX);
+        assert_eq!(votes.len(), summaries.len());
+        let yes = votes.iter().filter(|vote| vote.approve).count();
+        let approved = yes > votes.len() - yes;
+        let winners = votes.iter().zip(summaries);
+        let winners: Vec<_> = winners
+            .filter(|(vote, _)| vote.approve == approved)
             .collect();
-        if !majority_summaries.is_empty() {
-            let joined: String = majority_summaries
-                .join(" | ")
-                .chars()
-                .take(MAJORITY * SUMMARY_CHARS_MAX)
-                .collect();
+        let reason = winners.last().and_then(|(vote, _)| vote.reason);
+        sheet.meter.reason = json!(reason).as_str().map(str::to_owned);
+        let summaries: Vec<String> = winners.into_iter().filter_map(|(_, said)| said).collect();
+        if !summaries.is_empty() {
+            let joined = summaries.join(" | ");
+            let joined = joined.chars().take(MAJORITY * SUMMARY_CHARS_MAX).collect();
             sheet.meter.summary = Some(joined);
         }
-        ensure!(settled, "unresolved panel");
-        assert!(votes[usize::from(approved)] > usize::from(is_review || !approved));
-        if !is_review && approved {
-            sheet.judge_summaries = majority_summaries;
-        } else if is_review && !approved && !majority_summaries.is_empty() {
-            sheet.correction = Some(json!({"review_summary": majority_summaries}));
+        let reply = verdict(job, &votes).context("unresolved panel")?;
+        let is_yes = matches!(reply, Reply::Judge(true) | Reply::Review(true));
+        assert_eq!(is_yes, approved);
+        if job == Action::Judge && approved {
+            sheet.judge_summaries = summaries;
+        } else if job == Action::Review && !approved && !summaries.is_empty() {
+            sheet.correction = Some(json!({"review_summary": summaries}));
         }
-        let agreed = |word: &str| {
-            let votes = recorded.iter().filter(|(ok, _, _)| !ok);
-            votes.filter(|v| v.1.as_deref() == Some(word)).count() >= MAJORITY
-        };
-        Ok(if agreed("invalid_probe") {
-            Reply::InvalidProbe
-        } else if !is_review && agreed("duplicate") {
-            Reply::JudgeDuplicate
-        } else if !is_review || agreed("wrong_behavior") {
-            Reply::Judge(approved)
-        } else {
-            Reply::Review(approved)
-        })
+        Ok(reply)
     }
 }

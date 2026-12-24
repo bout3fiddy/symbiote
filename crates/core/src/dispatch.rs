@@ -7,7 +7,14 @@ pub const PATIENCE_MS: u64 = 45_000;
 const READ_BYTES_PER_MS: usize = 10;
 const MS_PER_BYTE: u64 = 20;
 pub const ATTEMPTS_MAX: u64 = 1 + REFUSALS_MAX + CAPACITY_RETRIES_MAX + LOST_RETRIES_MAX + 1;
+pub const SPARES_MAX: usize = 3;
+pub const CORRECTIONS_MAX: usize = 6;
+const SILENCES_MAX: usize = 2;
+const MISREADS_MAX: usize = 3;
 const _: () = {
+    assert!(SPARES_MAX > 0);
+    assert!(SILENCES_MAX < CORRECTIONS_MAX);
+    assert!(MISREADS_MAX > 1);
     assert!(REFUSALS_MAX * (REFUSALS_MAX + 1) / 2 <= WAIT_SECS_MAX);
     assert!((REFUSALS_MAX + 1) * (REFUSALS_MAX + 2) / 2 > WAIT_SECS_MAX);
 };
@@ -126,4 +133,35 @@ fn delayed(counter: &mut u64, limit: u64) -> Decision {
     let delay = RETRY_STEP_SECS * *counter;
     assert!(delay <= WAIT_SECS_MAX);
     Decision::RetryAfter(delay)
+}
+
+#[derive(Default)]
+pub struct Corrections {
+    asked: usize,
+    silent: usize,
+    misread: usize,
+}
+
+impl Corrections {
+    pub fn is_any(&self) -> bool {
+        self.asked > 0
+    }
+
+    pub fn ask_again(&mut self, is_silent: bool) -> bool {
+        let silent = self.silent + usize::from(is_silent);
+        if self.asked == CORRECTIONS_MAX || silent > SILENCES_MAX {
+            return false;
+        }
+        self.asked += 1;
+        self.silent = silent;
+        assert!(self.asked <= CORRECTIONS_MAX);
+        assert!(self.silent <= self.asked);
+        true
+    }
+
+    pub fn read_on(&mut self, is_useful: bool) -> bool {
+        assert!(self.misread < MISREADS_MAX);
+        self.misread = if is_useful { 0 } else { self.misread + 1 };
+        self.misread < MISREADS_MAX
+    }
 }
