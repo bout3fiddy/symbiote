@@ -173,6 +173,16 @@ impl Guidance {
             || self.is_hardening(path)
             || self.references.iter().any(|e| matches(path, e))
     }
+    pub(crate) fn can_read(&self, path: &str) -> bool {
+        assert!(!path.is_empty());
+        let nearest = |rules: &[String]| {
+            let named = rules.iter().filter(|rule| matches(path, rule));
+            named.map(|rule| rule.trim_end_matches('/').len()).max()
+        };
+        let is_read = nearest(&self.references) >= nearest(&self.exclude);
+        assert!(is_read || !self.permits(path));
+        is_read
+    }
     pub(crate) fn permits(&self, path: &str) -> bool {
         !self.exclude.iter().any(|e| matches(path, e))
     }

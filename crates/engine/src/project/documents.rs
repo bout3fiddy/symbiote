@@ -9,14 +9,14 @@ const AND: char = '+';
 pub(super) fn is_document(file: &super::File, guidance: &Guidance) -> bool {
     let path = file.path.as_str();
     assert!(!path.is_empty());
-    ENDINGS.iter().any(|end| path.ends_with(end)) && source(file) && guidance.permits(path)
+    ENDINGS.iter().any(|end| path.ends_with(end)) && source(file) && guidance.can_read(path)
 }
 
 impl Inventory {
     pub fn documents(&self) -> BTreeMap<String, String> {
         let files = self.files.iter();
         let is_open = |file: &&super::File| {
-            file.bytes <= SOURCE_BYTES_MAX && self.guidance.permits(&file.path)
+            file.bytes <= SOURCE_BYTES_MAX && self.guidance.can_read(&file.path)
         };
         let oids = files.filter(is_open).map(|f| (f.path.as_str(), &f.oid));
         let oids: BTreeMap<_, _> = oids.collect();

@@ -84,8 +84,9 @@ pub fn plain(text: &str) -> String {
 }
 
 pub fn says(text: &str, quote: &str) -> bool {
-    let quote = plain(quote);
-    !quote.is_empty() && plain(text).contains(&quote)
+    let bare = |text: &str| plain(&text.replace(['*', '`'], ""));
+    let quote = bare(quote);
+    !quote.is_empty() && bare(text).contains(&quote)
 }
 
 pub fn is_same(one: &str, other: &str) -> bool {
@@ -164,7 +165,7 @@ impl Behaviour {
         if !says(text, &quote) {
             return Err("quote is not in text: copy one unbroken passage, signs included".into());
         }
-        let is_whole = is_same(text, &quote);
+        let is_whole = says(&quote, text);
         if !is_whole && quote.chars().count() < QUOTE_CHARS_MIN {
             return Err(format!("quote has less than {QUOTE_CHARS_MIN} characters"));
         }
@@ -214,7 +215,9 @@ impl Place {
     pub fn checked(self, is_known: impl Fn(&str) -> bool) -> Result<Self, String> {
         let path = self.path.trim().trim_start_matches("./").to_owned();
         if !is_known(&path) {
-            return Err(format!("{path:.200} is no file in catalog"));
+            return Err(format!(
+                "{path:.200} is no production code in catalog that can be repaired here"
+            ));
         }
         let why = brief(&self.why, SENTENCE_CHARS_MAX);
         let why = why.map_err(|why| format!("why of {path:.200} {why}"))?;

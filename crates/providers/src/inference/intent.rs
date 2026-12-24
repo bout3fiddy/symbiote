@@ -114,7 +114,8 @@ fn sorted<T>(checked: impl ExactSizeIterator<Item = Result<T, String>>) -> (Vec<
 }
 
 fn behaviours(data: &Value, text: &str) -> Checked {
-    let all = list::<Behaviour>(data, "behaviours", BEHAVIOURS_MAX).into_iter();
+    let key = ["behaviours", "behaviors"][usize::from(data["behaviors"].is_array())];
+    let all = list::<Behaviour>(data, key, BEHAVIOURS_MAX).into_iter();
     let (good, bad) = sorted(all.map(|entry| entry?.checked(text).map(Entry::Behaviour)));
     assert!(good.len() <= BEHAVIOURS_MAX);
     assert!(good.iter().all(|one| matches!(one, Entry::Behaviour(_))));
@@ -156,7 +157,7 @@ fn invariants(data: &Value, checks: &[String]) -> Checked {
 }
 
 fn places(data: &Value, plan: &Plan) -> Checked {
-    let is_known = |path: &str| plan.context.iter().any(|known| known == path);
+    let is_known = |path: &str| plan.editable.contains_key(path);
     let all = list::<Place>(data, "files", PLACES_MAX).into_iter();
     let (mut files, mut bad) = sorted(all.map(|entry| entry?.checked(is_known)));
     let mut seen = BTreeSet::new();
@@ -165,11 +166,6 @@ fn places(data: &Value, plan: &Plan) -> Checked {
     assert!(files.len() <= PLACES_MAX);
     let how = brief(data["how"].as_str().unwrap_or_default(), HOW_CHARS_MAX);
     let how = how.map_err(|why| bad.push(format!("how {why}"))).ok();
-    let is_code = |file: &Place| plan.editable.contains_key(&file.path);
-    if !files.is_empty() && !files.iter().any(is_code) {
-        bad.push("none of these files can be repaired here, name production code".into());
-        files.clear();
-    }
     let good = how.clone().filter(|_| !files.is_empty());
     let good = good.map(|how| Entry::Files(Places { how, files }));
     (good.into_iter().collect(), bad, how)

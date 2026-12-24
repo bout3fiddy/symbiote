@@ -89,7 +89,7 @@ impl Trace {
             let (job, meter) = (stage.action, &stage.meter);
             let is_front = matches!(job, Action::Read | Action::Derive | Action::Find);
             if let Some(model) = meter.model.as_ref().filter(|_| is_front) {
-                standings.tried(job, model, Truth::Shown(true), false, weight);
+                standings.tried(job, model, Truth::Open, false, weight);
             }
             let is_open = next.is_none() && outcome == Outcome::Interrupted;
             let is_approved = match job {

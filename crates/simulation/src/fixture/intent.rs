@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 use symbiote_core::Severity;
 use symbiote_core::intent;
 use symbiote_core::line::{Kind, rest_ms};
@@ -22,6 +23,7 @@ type Asked = Vec<(&'static str, Value)>;
 
 pub(super) fn replay() -> Result<()> {
     walked()?;
+    in_reach()?;
     in_parts()?;
     renewed()?;
     late()?;
@@ -171,8 +173,8 @@ fn walked() -> Result<()> {
     let jobs = &repo.report(50)?["standings"];
     for (job, count) in [("read", 1.0), ("derive", 2.0), ("find", 3.0)] {
         let models = jobs[job].as_object().context("nobody tried")?.values();
-        let tries = models.filter_map(|model| model["sound"]["tries"].as_f64());
-        assert_eq!(tries.sum::<f64>().round(), count, "{job}");
+        let open = models.filter_map(|model| model["open"].as_f64());
+        assert_eq!(open.sum::<f64>().round(), count, "{job}");
     }
     let passage: Value = serde_json::from_str(
         seen[0].1["messages"][1]["content"]
@@ -205,6 +207,56 @@ fn walked() -> Result<()> {
     Ok(())
 }
 
+fn in_reach() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    let policy = json!({"max_files":6,"include":["src"],
+        "references":["formal","src/simulation/","src"],
+        "exclude":["formal","src/docs/","src/simulation","site"]});
+    let kept = repo.root.join(".git/policy.json");
+    fs::write(&kept, policy.to_string())?;
+    repo.policy(Some(&kept))?;
+    let code = "export { clampToMaximum } from '../range'\n";
+    for (path, text) in [
+        ("formal/notes.md", TEXT),
+        ("src/limit.ts", code),
+        ("src/simulation/notes.md", TEXT),
+        ("src/simulation/world.ts", code),
+        ("src/docs/hidden.md", TEXT),
+        ("site/index.md", TEXT),
+    ] {
+        commit(&repo, path, Some(text))?;
+    }
+    let found = repo.discover(None)?.documents();
+    let read: Vec<_> = found.keys().map(String::as_str).collect();
+    let open = [GUIDE, SPEC, "formal/notes.md", "src/simulation/notes.md"];
+    assert_eq!(read, open);
+    assert!(found[SPEC].contains('+'), "read without its configuration");
+    let named: Answers = |step, tries, request| {
+        let named = ["src/limit.ts", SPEC, "src/simulation/world.ts"];
+        let named = named.map(|path| json!({"path":path,"why":"It clamps."}));
+        match step {
+            "find" => json!({"how":HOW,"files":named}),
+            _ => answers(step, tries, request),
+        }
+    };
+    assert_eq!(round(&repo, named)?.1[0].0, "derive");
+    let (_, asked) = round(&repo, named)?;
+    let told = asked[1].1.to_string();
+    for path in [SPEC, "src/simulation/world.ts"] {
+        assert!(
+            told.contains(&format!("{path} is no production code")),
+            "{told}"
+        );
+    }
+    let Body::Files(place) = &listed(&repo, Kind::Files)?[0].body else {
+        bail!("no files")
+    };
+    let paths: Vec<_> = place.files.iter().map(|file| &*file.path).collect();
+    assert_eq!(paths, ["src/limit.ts"]);
+    Ok(())
+}
+
 fn written(repo: &Repo) -> Result<()> {
     let [spec, guide] = &listed(repo, Kind::Project)?[..] else {
         bail!("not one row per document")
@@ -215,7 +267,12 @@ fn written(repo: &Repo) -> Result<()> {
     };
     assert_eq!((&*document.path, document.part), (GUIDE, 0));
     let files = listed(repo, Kind::Files)?;
-    assert_eq!(files.len(), 3);
+    let finders: BTreeSet<_> = files.iter().map(|row| &row.added_by).collect();
+    assert_eq!(
+        (files.len(), finders.len()),
+        (3, 3),
+        "one model finds it all"
+    );
     let above = repo.above(files[1].id)?;
     let above: Vec<_> = above.iter().map(|row| (&*row.words, row.outcome)).collect();
     let words = "Two limits at once keep the lower one.";
@@ -342,7 +399,7 @@ fn ends(repo: &Repo, kind: Kind) -> Result<Vec<Option<Outcome>>> {
 
 fn promised(step: &str, tries: usize, request: &Value, quote: &str) -> Value {
     match step {
-        "read" => json!({"behaviours":[{"words":"The limit holds.","quote":quote}]}),
+        "read" => json!({"behaviors":[{"words":"The limit holds.","quote":quote}]}),
         "derive" => json!({"invariants":[{"words":"A shown number is never above its limit.",
             "harm":"high"}]}),
         _ => answers(step, tries, request),
@@ -458,7 +515,10 @@ fn mended() -> Result<()> {
     for reasons in [
         &["quote is not in text"][..],
         &["say it in plain words", "unknown variant `much`"],
-        &["gone.ts is no file in catalog", "can be repaired"],
+        &[
+            "gone.ts is no production code in catalog",
+            "package.json is no production code",
+        ],
     ] {
         let (outcome, asked) = round(&repo, wrong)?;
         assert_eq!(
@@ -483,7 +543,8 @@ fn mended() -> Result<()> {
     };
     assert_eq!(place.files.len(), 1, "threw away what was right");
     let told = json!(format!(
-        "{HOW} Refused: entry 2: gone.ts is no file in catalog."
+        "{HOW} Refused: entry 2: gone.ts is no production code in catalog that can be \
+        repaired here."
     ));
     assert_eq!(repo.inspect(4, false)?["covered"], told);
     Ok(())
@@ -574,6 +635,7 @@ fn strict() {
     for (quote, is_there) in [
         ("The balance is always > 0", true),
         ("balance is always > 0, WHATEVER is paid", true),
+        ("The **balance** is `always` > 0", true),
         ("The balance is always < 0", false),
         ("The balance is always 0", false),
         ("balance", false),

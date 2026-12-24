@@ -152,9 +152,11 @@ impl Standings {
             assert!(usual > 0.0 && usual < 1.0);
             (own.right[kind] + usual) / (own.tries[kind] + 1.0)
         };
-        let usual_usd = all.usd / (all.count() + 1.0);
-        let usd = (own.usd + usual_usd) / (own.count() + 1.0);
-        let doubt = EXPLORE * ((all.count() + 2.0).ln() / (own.count() + 1.0)).sqrt();
+        let is_open = all.count() == 0.0;
+        let tries = [all, own].map(|tally| if is_open { tally.open } else { tally.count() });
+        let usual_usd = all.usd / (tries[0] + 1.0);
+        let usd = (own.usd + usual_usd) / (tries[1] + 1.0);
+        let doubt = EXPLORE * ((tries[0] + 2.0).ln() / (tries[1] + 1.0)).sqrt();
         let price = (usd * 1e9 / NANO_USD_MAX as f64).min(doubt);
         assert!(doubt > 0.0);
         assert!((0.0..=doubt).contains(&price));
