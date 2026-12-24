@@ -374,6 +374,8 @@ fn spoiled_panel(case: Sample) -> Result<()> {
         (Action::Repair, Action::Judge, None, None),
         (Action::Land, Action::Judge, None, missing),
         (Action::Land, Action::Review, None, missing),
+        (Action::Land, Action::Review, Some(GLM), missing),
+        (Action::Land, Action::Judge, Some(KIMI), related),
         (Action::Land, Action::Review, Some(ERGO), related),
     ] {
         let spoiled = Some((action, voter));
@@ -495,12 +497,12 @@ impl Workers for Interrupt<'_> {
                 Some(done) => (Some(Action::Review), &mut done.1.meter.calls),
                 None => (step.action(), &mut sheet.meter.calls),
             };
-            if let Some((_, voter)) = self.spoiled.filter(|(of, _)| action == Some(*of)) {
-                let vote = votes.pop().zip(voter);
-                votes.extend(vote.map(|(vote, model)| symbiote_engine::Meter {
-                    model: Some(model.into()),
-                    ..vote
-                }));
+            let spoiled = self.spoiled.filter(|(of, _)| action == Some(*of));
+            if let Some(((_, voter), vote)) = spoiled.zip(votes.last_mut()) {
+                match voter {
+                    Some(model) => vote.model = Some(model.into()),
+                    None => vote.reason = Some("rejected".into()),
+                }
             }
             return reply;
         }
