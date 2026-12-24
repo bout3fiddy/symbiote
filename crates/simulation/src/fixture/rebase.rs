@@ -1,6 +1,7 @@
 use super::*;
 
 mod alone;
+mod crash;
 mod gates;
 mod interrupted;
 mod patient;
@@ -36,7 +37,8 @@ pub(super) fn replay() -> Result<()> {
     queued::replay(case)?;
     redone::replay(case)?;
     alone::replay(case)?;
-    unlocked::replay(case)
+    unlocked::replay(case)?;
+    crash::replay()
 }
 
 const MOVES: [Change; 9] = [
@@ -455,12 +457,13 @@ struct MemHost {
     reruns: u32,
     merges: u32,
     deletes: u32,
+    frail: Option<Repo>,
 }
 
 impl MemHost {
     fn lose(&mut self, turn: u32) -> Result<()> {
         ensure!(self.lost_writes != turn, "GitHub transport failed");
-        Ok(())
+        self.frail.as_ref().map_or(Ok(()), crash::lives)
     }
 }
 
@@ -597,6 +600,7 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         })
     }
     fn delete_branch(&mut self, _: &symbiote_engine::acceptance::Policy, name: &str) -> Result<()> {
+        self.lose(4)?;
         self.branch.take_if(|(open, _)| open == name);
         self.deletes += 1;
         Ok(())
