@@ -2,7 +2,7 @@ mod cache;
 mod inventory;
 
 use crate::{Base, Plan, Repo, Runtime, Snapshot, now_ms};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use cache::Cached;
 use serde::{Deserialize, Serialize};
 use symbiote_core::advisory::{
@@ -116,9 +116,7 @@ fn assess(
     assert!(items.len() <= ADVISORIES_MAX);
     assert!(items.iter().all(|item| item.reachable.is_none()));
     let inventory = repo.discover_base(base.clone(), runtime)?;
-    let selected = runtime
-        .or_else(|| inventory.choices.first().map(|c| c.runtime))
-        .context("select a runtime with --runtime")?;
+    let selected = inventory.selection();
     let plan = repo.plan(inventory, selected, "", 0)?;
     assert_eq!(&plan.base, base);
     assert_eq!(plan.recipe.runtime, selected);

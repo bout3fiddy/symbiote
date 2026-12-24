@@ -187,8 +187,7 @@ impl Repo {
         let mut runtime = None;
         if let Some(path) = target {
             let found = self.discover(None)?;
-            let chosen = found.selection(&self.state()?);
-            let chosen = chosen.context("select a runtime with attach --runtime first")?;
+            let chosen = found.selection();
             let is_source = found.path_scope(chosen).get(path) == Some(&"eligible");
             ensure!(is_source, "{path} is no file that Symbiote may change here");
             runtime = Some(chosen);

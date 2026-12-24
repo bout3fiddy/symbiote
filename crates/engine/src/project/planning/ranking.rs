@@ -171,18 +171,16 @@ impl Planning<'_> {
         let history = &self.history;
         let mut bandit_runs = history.runs.clone();
         for job in &state.jobs {
-            if !job.ticket.target.is_empty() {
-                bandit_runs.push(symbiote_core::BanditRun {
-                    target: job.ticket.target.clone(),
-                    lens: job.lens.unwrap_or(symbiote_core::Lens::Break),
-                    model: job.model.clone().unwrap_or_default(),
-                    confirmed: false,
-                    ended_ms: None,
-                    in_flight: true,
-                    epoch: symbiote_core::HARNESS_EPOCH,
-                    missed: false,
-                });
-            }
+            bandit_runs.push(symbiote_core::BanditRun {
+                target: job.ticket.target.clone(),
+                lens: job.lens.unwrap_or(symbiote_core::Lens::Break),
+                model: job.model.clone().unwrap_or_default(),
+                confirmed: false,
+                ended_ms: None,
+                in_flight: true,
+                epoch: symbiote_core::HARNESS_EPOCH,
+                missed: false,
+            });
         }
         let active = &bandit_runs[history.runs.len()..];
         assert!(active.iter().all(|r| r.in_flight && !r.confirmed));

@@ -5,7 +5,8 @@ pub(super) fn remote_scenario() -> Result<bool> {
     let case = sample(Runtime::Python);
     let origin = init(dir.path(), case)?;
     fs::write(origin.root.join("other.zig"), sample(Runtime::Zig).source)?;
-    origin.git(&["add", "-f", "other.zig"])?;
+    fs::write(origin.root.join("more.py"), "def more():\n    return 1\n")?;
+    origin.git(&["add", "-f", "other.zig", "more.py"])?;
     origin.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "mixed"])?;
     let url = format!("file://{}", origin.root.display());
     let connected = connect(Path::new(&url), Access::Preview)?;
@@ -42,43 +43,25 @@ pub(super) fn remote_scenario() -> Result<bool> {
 }
 
 fn select_runtime(repo: &Repo, case: Sample) -> Result<()> {
-    let inventory = repo.discover(None)?;
-    assert!(
-        inventory.selection(&repo.state()?).is_none(),
-        "ambiguous runtime"
-    );
-    let mut invalid = script(sample(Runtime::Go))?;
-    assert!(
-        invalid
-            .choose(&inventory.choices, &mut Default::default())
-            .is_err(),
-        "unexpected runtime accepted"
-    );
-    let mut events = vec![];
+    let mut inventory = repo.discover(None)?;
+    assert_eq!(inventory.choices.len(), 2, "missed a language");
+    assert_eq!(inventory.selection(), case.runtime);
+    let zig = |other: &&mut symbiote_engine::Choice| other.runtime == Runtime::Zig;
+    let zig = inventory.choices.iter_mut().find(zig);
+    zig.context("missed Zig")?.sources += 2;
+    assert_eq!(inventory.selection(), Runtime::Zig, "took the smaller part");
+    repo.report_bug("a number above the limit comes back", Some(case.path), None)?;
     let mut ctl = Controller {
         repo,
         options: Options {
             rounds_per_day: 1,
             ..options()
         },
-        emit: &mut |event| {
-            if let Event::Dispatch { action, .. } = event {
-                events.push(action)
-            }
-        },
+        emit: &mut |_| {},
     };
     let record = ctl
         .round(&mut script(case)?)?
         .context("expected remote round")?;
     assert!(record.outcome == Outcome::Ready);
-    assert!(
-        events.first() == Some(&Action::Discover),
-        "selection failed"
-    );
-    assert!(
-        inventory.selection(&repo.state()?) == Some(Runtime::Python),
-        "selection cache"
-    );
-
     Ok(())
 }

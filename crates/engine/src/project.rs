@@ -333,9 +333,7 @@ impl Repo {
             },
             runtime,
         )?;
-        let selected = runtime
-            .or_else(|| inv.choices.first().map(|c| c.runtime))
-            .context("select a runtime with --runtime")?;
+        let selected = inv.selection();
         inv.guidance.learning = false;
         self.plan_for_target(
             inv,
@@ -357,9 +355,7 @@ impl Repo {
         assert!(open.iter().all(|id| *id <= state.sequence));
         for id in &open {
             if let Ok(Some(trace)) = self.trace(*id) {
-                if !trace.run.target.is_empty() {
-                    out.insert(trace.run.target);
-                }
+                out.insert(trace.run.target);
                 for path in trace.changed {
                     out.insert(path);
                 }
@@ -440,14 +436,11 @@ impl Inventory {
         assert!(text.len() <= SOURCE_BYTES_MAX);
         local_imports(path, text, among, LINKS_MAX)
     }
-    pub fn selection(&self, state: &crate::State) -> Option<Runtime> {
-        assert!(!self.choices.is_empty());
-        self.choices
-            .iter()
-            .find(|choice| {
-                self.choices.len() == 1
-                    || state.revision == format!("{}:{:?}", self.base.head, choice.runtime)
-            })
-            .map(|choice| choice.runtime)
+    pub fn selection(&self) -> Runtime {
+        let by_size = self.choices.iter().rev();
+        let most = by_size.max_by_key(|choice| choice.sources);
+        let most = most.expect("a project without a runtime");
+        assert!(most.sources > 0);
+        most.runtime
     }
 }

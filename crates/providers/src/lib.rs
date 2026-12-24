@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 use symbiote_core::{Candidate, Claim, Edit, Reply, Step};
-use symbiote_engine::{BudgetStop, Meter, Plan, Questions, Sheet, Snapshot, Work, Workers};
+use symbiote_engine::{BudgetStop, Plan, Questions, Sheet, Snapshot, Work, Workers};
 
 type AtomicFlag = Arc<AtomicBool>;
 
@@ -149,13 +149,6 @@ fn timed(sheet: &mut Sheet, work: impl FnOnce(&mut Sheet) -> Result<Reply>) -> R
 impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
     fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
         (catalog::HUNTERS_BREAK, catalog::HUNTERS_GUARDS)
-    }
-    fn choose(
-        &mut self,
-        options: &[symbiote_engine::Choice],
-        meter: &mut Meter,
-    ) -> Result<symbiote_engine::Runtime> {
-        inference::choose(&mut self.model, options, meter)
     }
     fn execute(
         &mut self,

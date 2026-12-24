@@ -98,10 +98,7 @@ impl Controller<'_> {
             undo: None,
             bug: None,
         };
-        let runtime = match inventory.selection(&state) {
-            Some(runtime) => runtime,
-            None => self.choose(&mut state, &ticket, &inventory, workers)?,
-        };
+        let runtime = inventory.selection();
         let mut plan = self.repo.plan_with_hunters(
             inventory,
             runtime,
@@ -132,38 +129,6 @@ impl Controller<'_> {
         };
         round.reserve(self, selection)?;
         Ok(Some(round))
-    }
-
-    fn choose(
-        &mut self,
-        state: &mut State,
-        ticket: &Ticket,
-        inventory: &Inventory,
-        workers: &mut impl Workers,
-    ) -> Result<Runtime> {
-        let (id, action) = (ticket.id, Action::Discover);
-        assert!(inventory.choices.len() > 1);
-        assert!(ticket.target.is_empty());
-        let job = Intent {
-            ticket: ticket.clone(),
-            action,
-            lens: None,
-            model: None,
-        };
-        self.repo.change(|db| state.begin(db, job))?;
-        (self.emit)(Event::Dispatch { id, action });
-        let mut sheet = Sheet::default();
-        let chosen = workers.choose(&inventory.choices, &mut sheet.meter);
-        self.repo.change(|db| {
-            let result = chosen.as_ref().map(|_| None);
-            journal::update(db, ticket, |trace| trace.measured(sheet, result))?;
-            if chosen.is_err() {
-                state.drop_job(id)?;
-                state.finish(db, ticket.clone(), Outcome::Interrupted)?;
-            }
-            Ok(())
-        })?;
-        chosen
     }
 
     fn reserve(&mut self, state: &mut State) -> Result<bool> {
@@ -417,7 +382,7 @@ impl Round {
             if !trace.is_pending() {
                 trace.begin(step.action().context("terminal step")?)?;
             }
-            trace.measured(sheet, Ok(Some(reply)))?;
+            trace.measured(sheet, Ok(reply))?;
             if is_moved {
                 trace.planned(&self.plan, trace.cached);
             }

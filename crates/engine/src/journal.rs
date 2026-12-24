@@ -377,7 +377,7 @@ impl Trace {
         reply: Result<&Reply, &anyhow::Error>,
     ) -> Result<()> {
         assert!(self.run.proposal.is_some());
-        let (label, meter) = self.told(sheet, reply.map(Some));
+        let (label, meter) = self.told(sheet, reply);
         let last = self.prior_attempts.last_mut();
         let last = last.context("missing re-check")?;
         assert_ne!(last.action, Action::Repair);
@@ -562,7 +562,7 @@ impl Trace {
     pub(crate) fn measured(
         &mut self,
         sheet: Sheet,
-        reply: Result<Option<&Reply>, &anyhow::Error>,
+        reply: Result<&Reply, &anyhow::Error>,
     ) -> Result<()> {
         ensure!(self.is_pending(), "missing pending stage");
         assert!(self.outcome.is_none());
@@ -574,11 +574,10 @@ impl Trace {
     fn told(
         &mut self,
         mut sheet: Sheet,
-        reply: Result<Option<&Reply>, &anyhow::Error>,
+        reply: Result<&Reply, &anyhow::Error>,
     ) -> (&'static str, Meter) {
         let label = match reply {
-            Ok(Some(reply)) => self.reply(reply, &mut sheet),
-            Ok(None) => "completed",
+            Ok(reply) => self.reply(reply, &mut sheet),
             Err(error) => {
                 sheet.meter.reason = Some(category(error));
                 "error"

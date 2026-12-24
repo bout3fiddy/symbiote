@@ -569,31 +569,7 @@ fn outline(plan: &Plan, kept: &[String]) {
 fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
     let state = repo.state()?;
     let inventory = repo.discover(runtime)?;
-    let Some(runtime) = inventory.selection(&state) else {
-        assert_ne!(inventory.choices.len(), 1);
-        if !json {
-            let names: Vec<_> = inventory.choices.iter().map(|c| c.runtime.name()).collect();
-            println!(
-                "Several runtimes fit, pick one with --runtime: {}",
-                names.join(", ")
-            );
-            return Ok(());
-        }
-        report(
-            json!({
-              "base": inventory.base, "choices": inventory.choices,
-              "needs_selection": true, "provider_calls": 0
-            }),
-            json,
-        );
-        return Ok(());
-    };
-    assert!(
-        inventory
-            .choices
-            .iter()
-            .any(|choice| choice.runtime == runtime)
-    );
+    let runtime = inventory.selection();
     let bytes = inventory.bytes;
     let kept = inventory.kept.clone();
     let base = inventory.base.clone();

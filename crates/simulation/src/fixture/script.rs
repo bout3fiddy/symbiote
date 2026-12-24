@@ -30,18 +30,6 @@ impl Script {
             self.first = model.into();
         }
         let payload = merge_payload(&request)?;
-        if let Some(choices) = payload.as_array() {
-            assert!(request["reasoning_effort"] == "low");
-            assert!(choices.len() == 2);
-            assert!(
-                choices
-                    .iter()
-                    .all(|c| c.get("sources").is_some() && c.get("manifest").is_some()),
-                "invalid selection"
-            );
-            return Ok(response(json!({"runtime":self.case.runtime})));
-        }
-
         self.check_prefix(&request, &payload, model)?;
         self.check_model(model)?;
         let answer = match self.calls {
@@ -129,7 +117,7 @@ impl Script {
         assert!(self.prefix_system == sys);
         assert!(kept == usr, "prefix cache invalidated across stages");
         assert!(payload["runtime"] == json!(self.case.runtime));
-        assert!(payload["path"] == self.case.path, "wrong discovery");
+        assert!(payload["path"] == self.case.path, "another file");
 
         Ok(())
     }

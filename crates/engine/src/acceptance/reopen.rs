@@ -76,7 +76,7 @@ impl State {
                 && run.fingerprint.is_none()
                 && (&run.run.target, run.lens) == place
         });
-        if misses.count() <= FREE_MISSES_MAX && !missed.run.target.is_empty() {
+        if misses.count() <= FREE_MISSES_MAX {
             self.put_back(missed.lens.unwrap_or_default(), &missed.run.target);
         }
         Ok(())

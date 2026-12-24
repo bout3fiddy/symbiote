@@ -3,7 +3,6 @@ mod delivery;
 mod device;
 mod fixture;
 mod gateway;
-mod model_provider;
 mod pace;
 mod samples;
 mod schedule;
@@ -31,7 +30,6 @@ pub struct Report {
 pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     gateway::replay()?;
     checks::replay()?;
-    model_provider::replay()?;
     selection::replay()?;
     transitions::replay();
     schedule::replay();

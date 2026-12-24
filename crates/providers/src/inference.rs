@@ -6,8 +6,7 @@ mod tools;
 use crate::{
     catalog::{ERGO, FIXER, HUNTER, HUNTERS_GUARDS, resolve},
     model::{
-        Effort, Finish, Message, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request,
-        Response, Tools,
+        Effort, Finish, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request, Response,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -16,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use symbiote_core::{Claim, Edit, Reply, Step};
 use symbiote_engine::{
-    Also, Choice, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, now_ms,
+    Also, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, now_ms,
 };
 
 const TURNS_MAX: usize = 60;
@@ -27,13 +26,11 @@ const LEAD_TURNS_MAX: usize = 16;
 const TITLE_BYTES_MAX: usize = 160;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
-const MAX_TOKENS_DISCOVER: u32 = 1024;
 const DRAFT_PROJECTION_CHARS_MAX: usize = 16 * 1024;
 const JSON_OBJECT_TRIES_MAX: usize = 64;
 const JSON_TEXT_BYTES_MAX: usize = 2 * REPLY_BYTES_MAX as usize;
 const _: () = {
     assert!(CLAIM_TEXT_CHARS_MAX >= SUMMARY_CHARS_MAX);
-    assert!(MAX_TOKENS_DISCOVER <= crate::catalog::TOKENS_MAX);
     assert!(LEAD_TURNS_MAX <= TURNS_MAX);
     assert!(TESTS_MAX < LEAD_TURNS_MAX);
     assert!(DRAFT_PROJECTION_CHARS_MAX * 4 <= REASONING_ECHO_BYTES_MAX);
@@ -500,42 +497,6 @@ fn complete(
         meter.reason = Some("provider_failure".into());
     }
     reply
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selection {
-    runtime: Runtime,
-}
-
-pub fn choose(
-    model: &mut impl ModelProvider,
-    options: &[Choice],
-    meter: &mut Meter,
-) -> Result<Runtime> {
-    ensure!(!options.is_empty(), "no runtime choices");
-    meter.model = Some(HUNTER.into());
-    let profile = resolve(HUNTER).expect("registered discovery model");
-    let messages = [
-        Message::System(include_str!("../prompts/discover.txt").into()),
-        Message::User(serde_json::to_string(options)?),
-    ];
-    let request = Request {
-        profile,
-        effort: profile.effort(Effort::Low, false),
-        max_tokens: MAX_TOKENS_DISCOVER,
-        messages: &messages,
-        tools: Tools::Unavailable,
-        can_test: false,
-    };
-    let reply = complete(model, request, meter)?;
-    let parsed: Selection = serde_json::from_value(content(&reply.text, &reply.finish)?)
-        .map_err(|_| anyhow::anyhow!("invalid runtime reply"))?;
-    ensure!(
-        options.iter().any(|o| o.runtime == parsed.runtime),
-        "runtime outside discovered choices"
-    );
-    Ok(parsed.runtime)
 }
 
 #[derive(Deserialize)]

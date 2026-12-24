@@ -2,7 +2,7 @@
 
 Symbiote reads the committed files at `HEAD` and works out how to install, check and test the project. `symbiote attach . --dry-run` shows what it chose.
 
-When several runtimes fit, pin one with `--runtime rust` or in `.symbiote.json`. If both are given they have to agree. Without either, a live round asks a model to pick from the names of the manifests and the file counts. A model never supplies a command.
+When several runtimes fit, pin one with `--runtime rust` or in `.symbiote.json`. If both are given they have to agree. Without either, Symbiote takes the one with the most source files. A model never supplies a command.
 
 ## Built-in runtimes
 

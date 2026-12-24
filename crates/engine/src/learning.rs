@@ -632,9 +632,7 @@ impl Repo {
     pub fn coverage(&self, runtime: Option<crate::Runtime>) -> Result<serde_json::Value> {
         use serde_json::json;
         let inventory = self.discover(runtime)?;
-        let current = inventory
-            .selection(&self.state()?)
-            .context("select a runtime with --runtime")?;
+        let current = inventory.selection();
         let scope = inventory.path_scope(current);
         let seed = self.seed()?;
         let mut files = BTreeMap::new();

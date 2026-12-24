@@ -82,9 +82,6 @@ pub trait Workers {
     fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
         (&[], &[])
     }
-    fn choose(&mut self, _: &[Choice], _: &mut Meter) -> Result<Runtime> {
-        anyhow::bail!("pick a runtime with --runtime")
-    }
     fn execute(
         &mut self,
         step: &Step,
