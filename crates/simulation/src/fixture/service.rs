@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use symbiote_core::accept::{Gate, Merge};
 use symbiote_core::schedule::{DELIVERY_WAIT_SECS, READY_QUEUE_MAX, REMOTE_WAKE_SECS, RESUME_SECS};
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
@@ -36,6 +36,7 @@ struct Switches {
     logins: AtomicU64,
     revision: AtomicU64,
     is_muddled: AtomicBool,
+    is_fruitless: AtomicBool,
 }
 
 struct Stage {
@@ -120,6 +121,9 @@ impl<W: Workers> Workers for Shift<W> {
         let Self(team, switches) = self;
         if matches!(step, Step::Hunt) && switches.is_muddled.swap(false, Ordering::Relaxed) {
             return Ok(Reply::Judge(true));
+        }
+        if matches!(step, Step::Hunt) && switches.is_fruitless.swap(false, Ordering::Relaxed) {
+            return Ok(Reply::Hunt(None));
         }
         if matches!(step, Step::Baseline) && switches.is_red.load(Ordering::Relaxed) {
             return Ok(Reply::Baseline(false));
@@ -233,12 +237,15 @@ struct Loop<'a> {
 
 impl Loop<'_> {
     fn until(&self, event: &str) -> Result<Value> {
+        let deadline = Instant::now() + PATIENCE;
         for _ in 0..EVENTS_MAX {
-            let told = self.heard.recv_timeout(PATIENCE);
+            let left = deadline.saturating_duration_since(Instant::now());
+            let told = self.heard.recv_timeout(left);
             let told = told.with_context(|| format!("never heard of {event}"))?;
             if told["event"] == event {
                 return Ok(told);
             }
+            ensure!(told["event"] != "controller_error", "failed before {event}");
         }
         bail!("talked without end about other things than {event}")
     }
@@ -279,7 +286,7 @@ fn settings(home: &Path) -> Settings {
         home: home.to_owned(),
         runtime: None,
         rounds_per_day: 1,
-        interval_secs: 0,
+        interval_secs: DAY_SECS,
         once: false,
         auto_land: false,
         stop: || STOP.load(Ordering::Relaxed),
@@ -399,8 +406,13 @@ fn unattended(case: Sample) -> Result<()> {
             others.clone().for_each(|id| state.waiting.offer(id));
         })?;
         assert_eq!(seen.until("fixes_waiting")?["wait_secs"], REMOTE_WAKE_SECS);
-        seen.change(|state| others.clone().for_each(|id| state.waiting.settle(id)))?;
-        assert!(seen.rests()?);
+        seen.change(|state| {
+            others.clone().for_each(|id| state.waiting.settle(id));
+            state.budget.day -= 1;
+        })?;
+        assert_eq!(seen.until("complete")?["wait_secs"], DAY_SECS);
+        let last = repo.state()?.sequence;
+        assert_eq!(last, *others.end() + 1, "no round on a new day");
         Ok(())
     })
 }
@@ -414,22 +426,57 @@ fn add(repo: &Repo, name: &str, source: &str) -> Result<()> {
 }
 
 fn muddled(case: Sample) -> Result<()> {
-    let dir = tempdir()?;
-    let repo = Arc::new(init(dir.path(), case)?);
-    add(&repo, "other.py", case.source)?;
-    attached(&repo, true, 2, |seen| {
-        seen.until("sandbox_unavailable")?;
-        seen.switches.is_muddled.store(true, Ordering::Relaxed);
-        seen.switches.is_down.store(false, Ordering::Relaxed);
-        seen.wake()?;
-        assert!(seen.rests()?);
-        assert!(!seen.switches.is_muddled.load(Ordering::Relaxed));
-        let state = repo.state()?;
-        assert_eq!(state.sequence, 2);
-        assert!(state.jobs.is_empty(), "a broken round keeps its file");
-        assert!(repo.unfinished()?.is_empty(), "forgot a broken round");
-        Ok(())
-    })
+    for rounds in [1, 2] {
+        let dir = tempdir()?;
+        let repo = Arc::new(init(dir.path(), case)?);
+        add(&repo, "other.py", case.source)?;
+        attached(&repo, true, rounds, |seen| {
+            seen.until("sandbox_unavailable")?;
+            let is_alone = rounds == 1;
+            let is_fruitless = &seen.switches.is_fruitless;
+            is_fruitless.store(!is_alone, Ordering::Relaxed);
+            seen.switches.is_muddled.store(true, Ordering::Relaxed);
+            seen.switches.is_down.store(false, Ordering::Relaxed);
+            seen.wake()?;
+            if is_alone {
+                seen.until("controller_error")?;
+            } else {
+                let told = seen.until("complete")?;
+                assert_eq!(told["wait_secs"], 0, "left a broken round for later");
+            }
+            assert!(seen.rests()?);
+            let state = repo.state()?;
+            assert_eq!(state.sequence, u64::from(rounds));
+            assert_eq!(state.waiting.len(), 1);
+            assert!(state.jobs.is_empty(), "a broken round keeps its file");
+            assert!(repo.unfinished()?.is_empty(), "forgot a broken round");
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+fn signs_in(seen: &Loop<'_>) -> Result<()> {
+    assert_eq!(seen.until("github_attention")?["wait_secs"], 1);
+    seen.until("working")?;
+    assert_eq!(seen.logins(), 1, "asked again with a refused sign-in");
+    seen.until("ready")?;
+    seen.wake()?;
+    seen.until("github_attention")?;
+    let asked = Instant::now();
+    seen.until("github_attention")?;
+    let waited_secs = asked.elapsed().as_secs();
+    assert!(
+        waited_secs >= DELIVERY_WAIT_SECS / 2,
+        "asked without a pause"
+    );
+    assert_eq!(seen.logins(), 2, "asked again with a refused sign-in");
+    seen.switches.is_down.store(true, Ordering::Relaxed);
+    seen.switches.is_reachable.store(true, Ordering::Relaxed);
+    seen.switches.revision.store(1, Ordering::Relaxed);
+    seen.until("github_login_pending")?;
+    assert_eq!(seen.logins(), 4, "went on with a lost connection");
+    Ok(())
 }
 
 fn delivered(case: Sample) -> Result<()> {
@@ -443,12 +490,7 @@ fn delivered(case: Sample) -> Result<()> {
     repo.git(&["config", "user.name", "Host"])?;
     repo.git(&["config", "user.email", "host@localhost"])?;
     attached(&repo, false, 1, |seen| {
-        assert_eq!(seen.until("github_attention")?["wait_secs"], 1);
-        seen.until("working")?;
-        assert_eq!(seen.logins(), 1, "asked again with a refused sign-in");
-        seen.switches.revision.store(1, Ordering::Relaxed);
-        seen.until("github_login_pending")?;
-        assert_eq!(seen.logins(), 2, "missed a new sign-in");
+        signs_in(seen)?;
         assert!(!seen.rests()?, "forgot a finished fix");
         add(&origin, "other.py", case.source)?;
         seen.switches.is_reachable.store(true, Ordering::Relaxed);
@@ -473,11 +515,12 @@ fn delivered(case: Sample) -> Result<()> {
         assert_eq!(seen.until("delivery_resumed")?["id"], 1);
         assert!(seen.rests()?);
         seen.switches.is_down.store(true, Ordering::Relaxed);
+        add(&origin, "more.py", case.source)?;
         seen.wake()?;
         assert_eq!(seen.until("github_attention")?["wait_secs"], 1);
         assert!(seen.rests()?);
+        assert_ne!(repo.base()?.head, origin.base()?.head, "asked a lost host");
         let logins = seen.logins();
-        add(&origin, "more.py", case.source)?;
         seen.switches.is_reachable.store(true, Ordering::Relaxed);
         assert!(seen.rests()?, "slept through a login");
         assert_eq!(repo.base()?.head, origin.base()?.head, "left behind main");

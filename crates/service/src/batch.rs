@@ -112,6 +112,9 @@ impl<H: Host> Service<'_, H> {
     }
 
     fn due_secs(&self) -> Result<u64> {
+        if !self.repo.state()?.jobs.is_empty() {
+            return Ok(0);
+        }
         let now_ms = now_ms()?;
         let unfinished = self.repo.unfinished()?;
         let first_ms = unfinished.iter().map(|run| run.after_ms).min();
