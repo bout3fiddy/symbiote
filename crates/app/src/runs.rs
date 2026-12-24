@@ -229,10 +229,17 @@ impl Runs {
             assert!(*last > self.written);
             self.written = *last;
             for (_, trace, proof) in &fresh {
-                if let Ok(run) = summary(trace, proof) {
-                    self.kept.insert(run.id, (version, run));
-                    moved = true;
-                }
+                match summary(trace, proof) {
+                    Ok(run) => self.kept.insert(run.id, (version, run)),
+                    Err(error) => {
+                        eprintln!("a run can't be shown: {error:#}");
+                        continue;
+                    }
+                };
+                moved = true;
+            }
+            while self.kept.len() > RUNS_MAX {
+                self.kept.pop_first();
             }
         }
         if let Some(active) = Self::working(repo)
@@ -242,6 +249,7 @@ impl Runs {
             moved = true;
         }
         assert!(self.active.len() <= STEPS_MAX);
+        assert!(self.kept.len() <= RUNS_MAX);
         moved
     }
 }

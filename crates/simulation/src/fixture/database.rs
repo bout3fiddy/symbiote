@@ -24,6 +24,10 @@ pub(super) fn replay() -> Result<()> {
         assert!(repo.write(sql, []).is_err(), "accepted {sql}");
     }
     older_database(&repo)?;
+    let swollen = "UPDATE state SET record = json_object('x', hex(zeroblob(5000000)))";
+    assert_eq!(repo.write(swollen, [])?, 1);
+    let refused = repo.state().err().context("decoded an oversized row")?;
+    assert!(format!("{refused:#}").contains("row exceeds"));
     repo.write("PRAGMA user_version = 99", [])?;
     let refused = repo.state().err().context("read a newer database")?;
     assert!(format!("{refused:#}").contains("newer Symbiote"));
