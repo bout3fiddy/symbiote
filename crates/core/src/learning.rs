@@ -55,6 +55,7 @@ pub struct BanditRun {
     pub lens: Lens,
     pub model: String,
     pub confirmed: bool,
+    pub is_open: bool,
     pub ended_ms: Option<u64>,
     pub in_flight: bool,
     pub epoch: u32,
@@ -122,6 +123,7 @@ pub fn pick_model(
     let of = |model: Option<&str>, target: Option<&str>| {
         let counted = runs.iter().filter(|r| {
             r.lens == lens
+                && !r.is_open
                 && r.epoch >= HARNESS_EPOCH
                 && model.is_none_or(|m| r.model == m)
                 && target.is_none_or(|t| r.target == t)

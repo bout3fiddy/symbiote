@@ -1,18 +1,20 @@
 use anyhow::Result;
-use symbiote_core::standing::Truth::{Open, Shown, Voted};
-use symbiote_core::standing::{Fate, Seat, Standings, Tally, weight};
-use symbiote_core::{Action, Outcome, model_family};
+use symbiote_core::standing::Truth::{Open, Shown};
+use symbiote_core::standing::{Fate, Seat, Standings, weight};
+use symbiote_core::{Action, model_family};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, GLM_FLASH, KIMI, MODELS};
 
 const VOTES: [Action; 2] = [Action::Judge, Action::Review];
 
 pub(super) fn replay() -> Result<()> {
     unknown();
-    outcomes();
+    fates();
     for job in VOTES {
         votes(job);
+        unproven(job);
         newcomers(job);
     }
+    turns(Action::Derive);
     prices();
     writers();
     Ok(())
@@ -30,78 +32,123 @@ fn unknown() {
     assert_eq!(line.len(), 5);
 }
 
-fn outcomes() {
-    use Outcome::{Declined, Interrupted, Landed, NoRepair, Ready, Refuted, Rejected, Stale};
-    let fate = |outcome| Fate {
-        outcome,
+fn fates() {
+    let landed = Fate {
+        is_real: true,
+        is_landed: true,
         is_false: false,
-        came_back: false,
+        is_broken: false,
     };
-    for job in [Action::Judge, Action::Repair, Action::Review] {
-        assert_eq!(fate(Landed).proves(job, true), Shown(true));
-        let bad = Fate {
-            is_false: true,
-            ..fate(Landed)
-        };
-        assert_eq!(bad.proves(job, true), Shown(false), "a false alarm held");
-        assert_eq!(fate(Refuted).proves(job, true), Voted);
-        for outcome in [Declined, Interrupted, NoRepair, Ready, Stale] {
-            assert_eq!(fate(outcome).proves(job, true), Open, "{outcome:?} proved");
-            assert_eq!(fate(outcome).proves(job, false), Voted);
+    let later = Fate {
+        is_landed: false,
+        ..landed
+    };
+    let voted = Fate {
+        is_real: false,
+        ..later
+    };
+    let with = |is_false, is_broken, fate| Fate {
+        is_false,
+        is_broken,
+        ..fate
+    };
+    for job in [Action::Hunt, Action::Judge, Action::Repair, Action::Review] {
+        let is_fix = matches!(job, Action::Repair | Action::Review);
+        let of_find = |truth| if is_fix { Open } else { truth };
+        assert_eq!(landed.proves(job, true), Shown(true));
+        let refused = landed.proves(job, false);
+        assert_eq!(refused, of_find(Shown(true)), "{job:?}: a refusal alone");
+        let alarm = with(true, false, landed).proves(job, true);
+        assert_eq!(alarm, Shown(false), "a false alarm held");
+        let returned = with(false, true, landed).proves(job, true);
+        assert_eq!(returned, Shown(!is_fix), "{job:?}: a fix taken back");
+        let red = with(false, true, voted);
+        let checked = if is_fix { Shown(false) } else { Open };
+        assert_eq!(red.proves(job, true), checked, "{job:?}: red checks");
+        assert_eq!(red.proves(job, false), Open, "{job:?}: never checked");
+        let proven = later.proves(job, true);
+        assert_eq!(proven, of_find(Shown(true)), "{job:?}: a later run");
+        for is_approved in [true, false] {
+            let told = voted.proves(job, is_approved);
+            assert_eq!(told, Open, "{job:?}: votes alone, {is_approved}");
         }
-        let refused = [Open, Voted][usize::from(job == Action::Repair)];
-        assert_eq!(fate(Rejected).proves(job, true), refused);
-        let returned = Fate {
-            came_back: true,
-            ..fate(Landed)
-        };
-        let is_real = job == Action::Judge;
-        assert_eq!(returned.proves(job, true), Shown(is_real), "{job:?}");
     }
 }
 
 fn votes(job: Action) {
     let mut standings = Standings::default();
-    let split = [(ERGO, Some(true)), (GLM, Some(false)), (KIMI, Some(false))];
-    standings.voted(job, &split, Voted, 1.0);
-    let tries = |standings: &Standings, model: &str| {
+    let of = |standings: &Standings, model: &str| {
         let mut rows = standings.rows();
         let row = rows.find(|(_, known, _, _)| *known == model);
-        row.map(|(_, _, tally, _)| (tally.tries, tally.right))
+        row.map(|(_, _, tally, _)| (tally.tries, tally.right, tally.open))
     };
-    assert_eq!(tries(&standings, ERGO), Some(([1.0, 0.0], [0.0; 2])));
-    assert_eq!(
-        tries(&standings, GLM),
-        Some(([1.0, 0.0], [1.0, 0.0])),
-        "a vote the third confirmed doesn't count"
-    );
-    let decided = "the deciding vote proved itself";
-    assert_eq!(tries(&standings, KIMI), None, "{decided}");
+    let split = [(ERGO, Some(true)), (GLM, Some(false)), (KIMI, Some(false))];
+    standings.voted(job, &split, Open, 1.0);
+    for (model, vote) in split {
+        let open = Some(([0.0; 2], [0.0; 2], 1.0));
+        assert_eq!(of(&standings, model), open, "graded by votes: {vote:?}");
+    }
     let approved = [(ERGO, Some(false)), (GLM, Some(true)), (KIMI, Some(true))];
     standings.voted(job, &approved, Shown(false), 1.0);
-    let wrong = Some(([1.0, 0.0], [0.0; 2]));
-    assert_eq!(tries(&standings, KIMI), wrong, "a wrong decision is lost");
+    let wrong = Some(([1.0, 0.0], [0.0; 2], 1.0));
+    assert_eq!(of(&standings, KIMI), wrong, "a wrong decision is lost");
     let spoiled = [(ERGO, None), (GLM, Some(true)), (DEEPSEEK, Some(true))];
     standings.voted(job, &spoiled, Shown(true), 1.0);
-    let (tried, right) = tries(&standings, ERGO).expect("a tally");
-    assert_eq!((tried, right), ([2.0, 1.0], [1.0, 0.0]), "a spoiled vote");
-    let agreed = Some(([0.0, 1.0], [0.0, 1.0]));
-    assert_eq!(
-        tries(&standings, DEEPSEEK),
-        agreed,
-        "an agreed vote is lost"
-    );
-    let labels = |standings: &Standings| {
-        let of = |(_, _, tally, _): (_, _, Tally, _)| (tally.voted, tally.open);
-        standings.rows().map(of).collect::<Vec<_>>()
+    let told = Some(([1.0; 2], [1.0, 0.0], 1.0));
+    assert_eq!(of(&standings, ERGO), told, "a spoiled vote");
+    let agreed = Some(([0.0, 1.0], [0.0, 1.0], 0.0));
+    assert_eq!(of(&standings, DEEPSEEK), agreed, "an agreed vote is lost");
+    let decided = [
+        (ERGO, Some(true)),
+        (GLM, Some(false)),
+        (DEEPSEEK, Some(true)),
+    ];
+    standings.voted(job, &decided, Shown(true), 1.0);
+    let proved = "the deciding vote proved itself";
+    assert_eq!(of(&standings, DEEPSEEK), agreed, "{proved}");
+}
+
+fn unproven(job: Action) {
+    let mut standings = Standings::default();
+    for (model, votes) in [(ERGO, 0), (GLM, 20)] {
+        standings.tried(job, model, Shown(true), true, 1.0);
+        standings.tried(job, model, Shown(false), false, 1.0);
+        for turn in 0..votes {
+            standings.tried(job, model, Open, turn % 4 == 0, 1.0);
+        }
+        standings.spent(job, model, 100_000_000 * (2 + votes), 1.0);
+    }
+    let lead = |standings: &Standings| {
+        let worth: Vec<_> = standings.rows().map(|row| row.3).collect();
+        worth[0] - worth[1]
     };
-    let before = (tries(&standings, KIMI), labels(&standings));
-    assert_eq!(before.1[..3], [(1.0, 0.0), (0.0, 0.0), (1.0, 0.0)]);
-    standings.voted(job, &split, Open, 1.0);
-    assert_eq!(tries(&standings, KIMI), before.0, "judged by an open end");
-    let opened = before.1.iter().zip([1.0, 0.0, 1.0, 1.0]);
-    let opened: Vec<_> = opened.map(|((voted, _), open)| (*voted, open)).collect();
-    assert_eq!(labels(&standings), opened, "hid an open end");
+    let unproven = lead(&standings);
+    assert!(unproven.abs() < 0.01, "work without proof: {unproven}");
+    for _ in 0..20 {
+        standings.tried(job, ERGO, Shown(true), true, 1.0);
+    }
+    let proven = lead(&standings);
+    assert!(proven > 0.2, "work that held counted for little: {proven}");
+}
+
+fn turns(job: Action) {
+    let mut standings = Standings::default();
+    let pool = [KIMI, ERGO, GLM, DEEPSEEK];
+    for turn in 0..40 {
+        let next = standings.pick(job, Seat::Trial, &pool, &[]);
+        let next = next.expect("a model for the job");
+        assert_eq!(next, pool[turn % 4], "unproven work went by its price");
+        let nano_usd = if next == DEEPSEEK {
+            1_000_000
+        } else {
+            900_000_000
+        };
+        standings.spent(job, next, nano_usd, 1.0);
+        standings.tried(job, next, Open, false, 1.0);
+    }
+    standings.tried(job, GLM, Shown(true), true, 1.0);
+    let next = standings.pick(job, Seat::Trial, &pool, &[]);
+    assert_eq!(next, Some(GLM), "the first proof changed nothing");
 }
 
 fn newcomers(job: Action) {
@@ -109,7 +156,7 @@ fn newcomers(job: Action) {
     for turn in 0..40 {
         for (model, caught) in [(ERGO, 9), (DEEPSEEK, 10), (GLM, 3)] {
             standings.tried(job, model, Shown(turn % 2 == 0), true, 1.0);
-            standings.tried(job, model, Voted, turn % 10 < caught, 1.0);
+            standings.tried(job, model, Shown(false), turn % 10 < caught, 1.0);
         }
     }
     let known = [ERGO, GLM, DEEPSEEK];
@@ -129,17 +176,35 @@ fn newcomers(job: Action) {
     let without = pool.map(str::to_owned);
     assert_eq!(standings.pick(job, Seat::Trial, &pool, &without), None);
     for tries in 1..=20 {
-        standings.tried(job, KIMI, Voted, false, 1.0);
+        standings.tried(job, KIMI, Shown(false), false, 1.0);
         assert_eq!(standings.line(job, &pool, &[])[0], DEEPSEEK, "led");
         let is_over = trial(&standings) == Some(ERGO);
-        assert!(tries < 3 || is_over, "{tries} misses, still seated");
+        assert!(tries < 6 || is_over, "{tries} misses, still seated");
     }
+    let mut proven = Standings::default();
+    for turn in 0..40 {
+        for model in [ERGO, GLM, DEEPSEEK] {
+            proven.tried(job, model, Shown(true), true, 1.0);
+            proven.tried(job, model, Shown(false), turn % 10 > 0, 1.0);
+        }
+    }
+    let mut seats = vec![];
+    for turn in 0..50 {
+        let next = trial(&proven).expect("a second voter");
+        let truth = if turn < 3 { Shown(true) } else { Open };
+        proven.tried(job, next, truth, true, 1.0);
+        seats.push(next);
+    }
+    let new = seats.iter().position(|model| *model != KIMI);
+    assert!(new.is_some_and(|new| (3..10).contains(&new)), "{seats:?}");
+    let rare = seats.iter().filter(|model| **model == KIMI).count();
+    assert!(rare < 10, "a newcomer kept the seat: {seats:?}");
     let mut flood = Standings::default();
     for turn in 0..60 {
         flood.tried(job, GLM, Shown(true), true, 1.0);
         flood.tried(job, ERGO, Shown(turn % 2 == 0), true, 1.0);
-        flood.tried(job, GLM, Voted, turn % 5 == 0, 0.2);
-        flood.tried(job, ERGO, Voted, true, 0.2);
+        flood.tried(job, GLM, Shown(false), turn % 5 == 0, 0.2);
+        flood.tried(job, ERGO, Shown(false), true, 0.2);
     }
     let line = flood.line(job, &[GLM, ERGO], &[]);
     assert_eq!(line[0], ERGO, "approving everything looked good");
@@ -156,7 +221,7 @@ fn prices() {
             }
         }
         for _ in 0..misses {
-            standings.tried(job, KIMI, Voted, false, weight(age_ms));
+            standings.tried(job, KIMI, Shown(false), false, weight(age_ms));
         }
         standings.line(job, &[ERGO, KIMI], &[])
     };
@@ -168,7 +233,7 @@ fn prices() {
     for turn in 0..1000 {
         for (model, nano_usd, caught) in [(KIMI, 1_000_000, 8), (ERGO, 1_500_000_000, 10)] {
             standings.tried(job, model, Shown(true), true, 1.0);
-            standings.tried(job, model, Voted, turn % 10 < caught, 1.0);
+            standings.tried(job, model, Shown(false), turn % 10 < caught, 1.0);
             standings.spent(job, model, nano_usd, 1.0);
         }
     }

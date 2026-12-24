@@ -1,14 +1,20 @@
 use super::*;
 use symbiote_core::Feedback;
 use symbiote_core::standing::{Standings, Truth};
-use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, INKLING, KIMI, MIMO, QWEN};
+use symbiote_providers::catalog::{
+    DEEPSEEK, ERGO, GLM, GLM_FLASH, INKLING, KIMI, MIMO, MODELS, QWEN,
+};
 
 type Call<'a> = (&'a str, Option<&'a str>, u64);
+type Row<'a> = (&'a str, &'a str, [u64; 2], [u64; 2], u32, u64);
 
 const DAY_MS: u64 = 86_400_000;
 const TOLD: &str = "carried over";
 const OUTDATED: u64 = 11;
 const FALSE_ALARM: u64 = 13;
+const REFUTED: u64 = 15;
+const CUT_OFF: u64 = 16;
+const RED: u64 = 17;
 
 pub(super) fn replay() -> Result<()> {
     let dir = tempdir()?;
@@ -23,8 +29,10 @@ pub(super) fn replay() -> Result<()> {
         record(&repo, id, days, Outcome::Landed, json!([review]))?;
     }
     finished(&repo)?;
+    unlanded(&repo)?;
+    drafts()?;
     let report = repo.report(50)?;
-    check_tallies(&report["standings"])?;
+    check_tallies(&report["standings"], &TALLIES)?;
     let stood_in = &report["stages"]["review"]["models"][ERGO];
     let name = format!("instead_of_{MIMO}");
     assert_eq!(stood_in[name], 3, "hid a takeover: {stood_in}");
@@ -32,7 +40,7 @@ pub(super) fn replay() -> Result<()> {
 }
 
 fn stage(action: &str, result: &str, calls: &[Call<'_>]) -> Value {
-    assert!(!calls.is_empty());
+    assert_eq!(calls.is_empty(), action == "verify");
     let calls: Vec<_> = calls
         .iter()
         .enumerate()
@@ -54,7 +62,8 @@ fn stage(action: &str, result: &str, calls: &[Call<'_>]) -> Value {
     json!({
         "action": action, "result": result, "started_ms": 1, "duration_ms": 1,
         "meter": {
-            "model": calls[0]["model"], "reason": calls[0]["reason"],
+            "model": calls.first().map(|call| &call["model"]),
+            "reason": calls.first().map(|call| &call["reason"]),
             "checks": [], "replays": [], "guards": {}, "calls": calls,
         },
     })
@@ -86,6 +95,19 @@ fn record(
     if id == FALSE_ALARM {
         run["feedback"] = json!(Feedback::FalsePositive);
     }
+    run["run"]["bug"] = match id {
+        5 | CUT_OFF => json!(1),
+        FALSE_ALARM | 14 => json!(2),
+        _ => Value::Null,
+    };
+    if id == REFUTED {
+        run["lens"] = json!(symbiote_core::Lens::Guards);
+    }
+    if id == RED {
+        run["fingerprint"] = json!("red");
+        run["delivery"] = json!({"repository":"own/fix","merged":null,
+            "gate":"failed","outcome":"rejected"});
+    }
     if id == OUTDATED {
         run["harness_epoch"] = json!(symbiote_core::HARNESS_EPOCH - 1);
     }
@@ -94,7 +116,13 @@ fn record(
         Some(Outcome::Landed) if is_whole => {
             let earlier = [(KIMI, Some("approved"), 2)];
             let more = stage("hunt", "found", &[(DEEPSEEK, None, 5)]);
-            json!([more, stage("review", "approved", &earlier)])
+            let draft = stage("repair", "proposed", &[(GLM, None, 1)]);
+            json!([
+                more,
+                draft,
+                stage("verify", "checks_failed", &[]),
+                stage("review", "approved", &earlier),
+            ])
         }
         _ => json!([]),
     };
@@ -164,28 +192,108 @@ fn finished(repo: &Repo) -> Result<()> {
     for id in [9, OUTDATED] {
         record(repo, id, 0, Outcome::Rejected, json!([draft, refusal]))?;
     }
+    Ok(())
+}
+
+fn unlanded(repo: &Repo) -> Result<()> {
+    let approved = Some("approved");
+    let split = [
+        (KIMI, approved, 1),
+        (INKLING, Some("rejected"), 1),
+        (QWEN, Some("rejected"), 1),
+    ];
+    let refuted = json!([
+        stage("hunt", "found", &[(MIMO, None, 6)]),
+        stage("judge", "rejected", &split),
+    ]);
+    record(repo, REFUTED, 0, Outcome::Refuted, refuted)?;
+    let proven_later = json!([
+        stage("hunt", "found", &[(KIMI, None, 6)]),
+        stage("judge", "approved", &[(INKLING, approved, 1)]),
+    ]);
+    record(repo, CUT_OFF, 0, Outcome::Interrupted, proven_later)?;
+    let red = json!([
+        stage("repair", "no_valid_edit", &[(QWEN, None, 1)]),
+        stage("repair", "proposed", &[(MIMO, None, 1)]),
+        stage("verify", "checks_failed", &[]),
+        stage("repair", "proposed", &[(DEEPSEEK, None, 1)]),
+        stage("verify", "passed", &[]),
+        stage("review", "approved", &[(INKLING, approved, 1)]),
+    ]);
+    record(repo, RED, 0, Outcome::Rejected, red)?;
     let running = stage("hunt", "pending", &[(KIMI, None, 9)]);
     record(repo, 12, 0, None, json!([running]))
 }
 
-fn check_tallies(jobs: &Value) -> Result<()> {
-    for (job, model, unsound, sound, [voted, open], usd) in [
-        ("hunt", DEEPSEEK, [0, 0], [1, 1], [0, 0], 410),
-        ("hunt", ERGO, [0, 0], [0, 4], [0, 0], 1012),
-        ("hunt", KIMI, [0, 0], [0, 0], [0, 0], 9),
-        ("judge", GLM, [0, 1], [1, 1], [0, 2], 40),
-        ("judge", QWEN, [0, 0], [0, 0], [0, 0], 0),
-        ("repair", ERGO, [0, 0], [1, 1], [0, 0], 70),
-        ("repair", GLM, [0, 0], [0, 2], [2, 0], 40),
-        ("repair", INKLING, [0, 0], [0, 1], [0, 0], 4),
-        ("repair", KIMI, [0, 0], [0, 0], [0, 1], 50),
-        ("review", DEEPSEEK, [0, 3], [0, 0], [0, 0], 3),
-        ("review", GLM, [0, 0], [1, 1], [0, 0], 3),
-        ("review", KIMI, [0, 2], [1, 1], [0, 0], 12),
-        ("review", ERGO, [2, 2], [0, 0], [2, 0], 2),
-        ("review", MIMO, [0, 2], [0, 0], [2, 0], 2),
-        ("review", QWEN, [2, 2], [1, 1], [2, 0], 18),
-    ] {
+fn drafts() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let (approved, rejected) = (Some("approved"), Some("rejected"));
+    let split = [
+        (KIMI, approved, 1),
+        (INKLING, rejected, 1),
+        (QWEN, rejected, 1),
+    ];
+    let stages = json!([
+        stage("repair", "interrupted", &[(KIMI, None, 1)]),
+        stage("repair", "proposed", &[(QWEN, None, 1)]),
+        stage("repair", "proposed", &[(MIMO, None, 1)]),
+        stage("verify", "checks_failed", &[]),
+        stage("repair", "proposed", &[(DEEPSEEK, None, 1)]),
+        stage("verify", "passed", &[]),
+        stage("review", "rejected", &split),
+        stage("repair", "proposed", &[(ERGO, None, 1)]),
+        stage("verify", "passed", &[]),
+        stage(
+            "review",
+            "approved",
+            &[(KIMI, approved, 1), (MIMO, approved, 1)]
+        ),
+    ]);
+    record(&repo, 1, 0, Outcome::Landed, stages)?;
+    let each = [
+        ("hunt", DEEPSEEK, [0, 0], [0, 0], 0, 5),
+        ("repair", KIMI, [0, 0], [0, 0], 0, 1),
+        ("repair", QWEN, [0, 0], [0, 0], 1, 1),
+        ("repair", MIMO, [0, 1], [0, 0], 0, 1),
+        ("repair", DEEPSEEK, [0, 0], [0, 0], 1, 1),
+        ("repair", ERGO, [0, 0], [1, 1], 0, 1),
+        ("repair", GLM, [0, 1], [0, 0], 0, 1),
+        ("review", KIMI, [0, 0], [2, 2], 1, 4),
+        ("review", INKLING, [0, 0], [0, 0], 1, 1),
+        ("review", QWEN, [0, 0], [0, 0], 1, 1),
+        ("review", MIMO, [0, 0], [1, 1], 0, 1),
+    ];
+    check_tallies(&repo.report(50)?["standings"], &each)
+}
+
+const TALLIES: [Row<'_>; 22] = [
+    ("hunt", DEEPSEEK, [0, 0], [1, 1], 1, 410),
+    ("hunt", ERGO, [0, 3], [0, 0], 0, 1012),
+    ("hunt", KIMI, [0, 0], [1, 1], 0, 15),
+    ("hunt", MIMO, [0, 0], [0, 0], 1, 6),
+    ("judge", GLM, [0, 1], [1, 1], 2, 40),
+    ("judge", INKLING, [0, 0], [1, 1], 1, 2),
+    ("judge", KIMI, [0, 0], [0, 0], 1, 1),
+    ("judge", QWEN, [0, 0], [0, 0], 1, 1),
+    ("repair", DEEPSEEK, [0, 1], [0, 0], 0, 1),
+    ("repair", ERGO, [0, 0], [1, 1], 0, 70),
+    ("repair", GLM, [0, 2], [0, 0], 2, 42),
+    ("repair", INKLING, [0, 0], [0, 0], 1, 4),
+    ("repair", KIMI, [0, 0], [0, 0], 1, 50),
+    ("repair", MIMO, [0, 1], [0, 0], 0, 1),
+    ("repair", QWEN, [0, 1], [0, 0], 0, 1),
+    ("review", DEEPSEEK, [0, 3], [0, 0], 0, 3),
+    ("review", GLM, [0, 0], [1, 1], 0, 3),
+    ("review", KIMI, [0, 2], [1, 1], 0, 12),
+    ("review", ERGO, [0, 0], [0, 0], 2, 2),
+    ("review", INKLING, [0, 1], [0, 0], 0, 1),
+    ("review", MIMO, [0, 0], [0, 0], 2, 2),
+    ("review", QWEN, [0, 0], [1, 1], 5, 31),
+];
+
+fn check_tallies(jobs: &Value, rows: &[Row<'_>]) -> Result<()> {
+    for &(job, model, unsound, sound, open, usd) in rows {
         let row = &jobs[job][model];
         let of = |kind: &str| {
             let counts = [&row[kind]["right"], &row[kind]["tries"]];
@@ -193,14 +301,15 @@ fn check_tallies(jobs: &Value) -> Result<()> {
         };
         assert_eq!(of("unsound"), unsound.map(Some), "{job} by {model}");
         assert_eq!(of("sound"), sound.map(Some), "{job} by {model}");
-        let labels = [&row["voted"], &row["open"]].map(Value::as_f64);
-        assert_eq!(labels, [voted, open].map(|n| Some(f64::from(n))));
+        assert_eq!(row["open"], f64::from(open), "{job} by {model}");
         let spent = row["usd"].as_f64().context("no cost")?;
         let is_billed = (spent * 1000.0 - usd as f64).abs() < 1e-6;
         assert!(is_billed, "{job} by {model} cost {spent}");
     }
-    let names = jobs.as_object().context("no standings")?;
-    assert_eq!(names.len(), 4, "a job without work");
+    let jobs = jobs.as_object().context("no standings")?;
+    let models = jobs.values().filter_map(Value::as_object);
+    let paid = models.flat_map(|models| models.values().filter(|row| row["usd"] != 0.0));
+    assert_eq!(paid.count(), rows.len(), "work nobody expected");
     Ok(())
 }
 
@@ -216,6 +325,11 @@ impl Model for Refusing {
 fn check_seats(repo: &Repo) -> Result<()> {
     let mut plan = repo.plan(repo.discover(None)?, Runtime::Bun, "", 0)?;
     assert_ne!(plan.standings, Standings::default());
+    let (files, now_ms) = (repo.discover(None)?, symbiote_engine::now_ms()?);
+    let hunt = repo.plan_with_hunters(files, Runtime::Bun, "", 0, &[MIMO, QWEN], now_ms)?;
+    assert_eq!(hunt.lens, symbiote_core::Lens::Guards);
+    let hunter = hunt.hunter_model.as_deref();
+    assert_eq!(hunter, Some(MIMO), "votes alone cost a hunter its turn");
     let misses = |name: &str| {
         let mut rows = plan.standings.rows();
         let row = rows.find(|(job, model, ..)| (*job, *model) == (Action::Review, name));
@@ -229,22 +343,28 @@ fn check_seats(repo: &Repo) -> Result<()> {
         judge_reasons: vec![],
     };
     let (judge, repair) = (Step::Judge(proof.clone()), Step::Repair(proof));
-    let everyone = [GLM, ERGO, KIMI, DEEPSEEK, INKLING, QWEN, MIMO];
+    let everyone = [INKLING, GLM, KIMI, QWEN, ERGO, DEEPSEEK, MIMO];
     check_line(repo, &plan, (&judge, 0), &everyone)?;
+    check_line(repo, &plan, (&Step::Hunt, 0), &[KIMI, DEEPSEEK, MIMO, GLM])?;
     check_line(
         repo,
         &plan,
-        (&Step::Hunt, 0),
-        &[DEEPSEEK, GLM, KIMI, INKLING],
+        (&repair, 0),
+        &[GLM_FLASH, ERGO, INKLING, DEEPSEEK],
     )?;
-    check_line(repo, &plan, (&repair, 0), &[ERGO, DEEPSEEK, QWEN, MIMO])?;
-    check_line(repo, &plan, (&repair, 1), &[DEEPSEEK, ERGO, QWEN, MIMO])?;
+    check_line(repo, &plan, (&repair, 1), &[ERGO, GLM, INKLING, DEEPSEEK])?;
     for _ in 0..9 {
         let standings = &mut plan.standings;
         standings.tried(Action::Repair, KIMI, Truth::Shown(true), true, 1.0);
     }
-    check_line(repo, &plan, (&repair, 0), &[DEEPSEEK, KIMI, ERGO, QWEN])?;
-    check_line(repo, &plan, (&repair, 1), &[KIMI, ERGO, DEEPSEEK, QWEN])
+    check_line(repo, &plan, (&repair, 0), &[GLM_FLASH, KIMI, ERGO, INKLING])?;
+    check_line(repo, &plan, (&repair, 1), &[KIMI, ERGO, INKLING, GLM_FLASH])?;
+    for model in MODELS.repeat(5) {
+        let standings = &mut plan.standings;
+        standings.tried(Action::Repair, model, Truth::Open, false, 1.0);
+    }
+    check_line(repo, &plan, (&repair, 0), &[KIMI, ERGO, GLM_FLASH, INKLING])?;
+    check_line(repo, &plan, (&repair, 1), &[ERGO, KIMI, GLM_FLASH, INKLING])
 }
 
 fn check_line(repo: &Repo, plan: &Plan, (step, retry): (&Step, u8), line: &[&str]) -> Result<()> {

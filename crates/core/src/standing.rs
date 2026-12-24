@@ -1,22 +1,21 @@
-use crate::{Action, Outcome, bug::NANO_USD_MAX, model_family};
+use crate::{Action, bug::NANO_USD_MAX, model_family};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 const HALF_LIFE_MS: f64 = 7.0 * 86_400_000.0;
 const PRIOR: f64 = 0.5;
-const EXPLORE: f64 = 0.25;
+const DOUBT: f64 = 0.25;
 
 const _: () = {
     assert!(HALF_LIFE_MS > 0.0);
     assert!(PRIOR > 0.0 && PRIOR < 1.0);
-    assert!(EXPLORE > 0.0 && EXPLORE < PRIOR);
+    assert!(DOUBT > 0.0 && DOUBT < PRIOR);
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Tally {
     pub tries: [f64; 2],
     pub right: [f64; 2],
-    pub voted: f64,
     pub open: f64,
     pub usd: f64,
 }
@@ -24,15 +23,15 @@ pub struct Tally {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Truth {
     Open,
-    Voted,
     Shown(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fate {
-    pub outcome: Outcome,
+    pub is_real: bool,
+    pub is_landed: bool,
     pub is_false: bool,
-    pub came_back: bool,
+    pub is_broken: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,18 +52,17 @@ pub fn weight(age_ms: u64) -> f64 {
 
 impl Fate {
     pub fn proves(self, job: Action, is_approved: bool) -> Truth {
-        use Outcome::{Duplicate, Landed, Refuted, Rejected, Unproven};
-        assert!(matches!(
-            job,
-            Action::Judge | Action::Repair | Action::Review
-        ));
-        let held = !self.is_false && (!self.came_back || job == Action::Judge);
-        match self.outcome {
-            _ if !is_approved => Truth::Voted,
-            Landed => Truth::Shown(held),
-            Refuted | Unproven | Duplicate => Truth::Voted,
-            Rejected if job == Action::Repair => Truth::Voted,
-            _ => Truth::Open,
+        assert!(self.is_real || !self.is_landed);
+        let [has_held, has_failed] = match job {
+            Action::Hunt | Action::Judge => [self.is_real, self.is_false],
+            Action::Repair | Action::Review if !is_approved => [false; 2],
+            Action::Repair | Action::Review => [self.is_landed, self.is_false || self.is_broken],
+            _ => unreachable!("a job without a fate"),
+        };
+        if has_failed || has_held {
+            Truth::Shown(!has_failed)
+        } else {
+            Truth::Open
         }
     }
 }
@@ -77,15 +75,30 @@ impl Tally {
         count
     }
 
+    fn tried(&self) -> f64 {
+        assert!(self.open.is_finite());
+        assert!(self.open >= 0.0);
+        self.count() + self.open
+    }
+
     fn add(self, other: &Self) -> Self {
         let sum = |a: [f64; 2], b: [f64; 2]| [a[0] + b[0], a[1] + b[1]];
         Self {
             tries: sum(self.tries, other.tries),
             right: sum(self.right, other.right),
-            voted: self.voted + other.voted,
             open: self.open + other.open,
             usd: self.usd + other.usd,
         }
+    }
+
+    fn shares(&self) -> [[f64; 2]; 2] {
+        let [stopped, passed] = self.right;
+        assert!(stopped <= self.tries[0]);
+        assert!(passed <= self.tries[1]);
+        [
+            [stopped + passed, self.tries[0] + passed],
+            [passed, self.tries[1]],
+        ]
     }
 }
 
@@ -105,8 +118,7 @@ impl Standings {
 
     pub fn tried(&mut self, job: Action, model: &str, truth: Truth, right: bool, weight: f64) {
         assert!((0.0..=1.0).contains(&weight));
-        let is_vote = matches!(job, Action::Judge | Action::Review);
-        let kind = usize::from(!is_vote || truth == Truth::Shown(true));
+        let kind = usize::from(truth == Truth::Shown(true));
         let tally = self.tally(job, model);
         if truth == Truth::Open {
             tally.open += weight;
@@ -114,9 +126,8 @@ impl Standings {
         }
         tally.tries[kind] += weight;
         tally.right[kind] += if right { weight } else { 0.0 };
-        tally.voted += if truth == Truth::Voted { weight } else { 0.0 };
         assert!(tally.right[kind] <= tally.tries[kind]);
-        assert!(tally.voted <= tally.count());
+        assert!(tally.count() >= tally.right[kind]);
     }
 
     pub fn voted(
@@ -126,7 +137,7 @@ impl Standings {
         truth: Truth,
         weight: f64,
     ) {
-        assert!(matches!(job, Action::Judge | Action::Review));
+        assert_ne!(job, Action::Hunt);
         let mut heard = [0_usize; 2];
         for (model, vote) in votes {
             let is_right = *vote == Some(truth == Truth::Shown(true));
@@ -141,26 +152,30 @@ impl Standings {
         assert!(heard[0] + heard[1] <= votes.len());
     }
 
-    fn worth(&self, job: Action, model: &str) -> (f64, f64) {
-        let models = self.0.get(&job);
-        let own = models.and_then(|models| models.get(model));
+    fn own(&self, job: Action, model: &str) -> Tally {
+        assert!(!model.is_empty());
+        let own = self.0.get(&job).and_then(|models| models.get(model));
         let own = own.copied().unwrap_or_default();
-        let all = models.into_iter().flat_map(BTreeMap::values);
+        assert!(own.tried() >= own.count());
+        own
+    }
+
+    fn worth(&self, job: Action, model: &str) -> (f64, f64) {
+        let own = self.own(job, model);
+        let all = self.0.get(&job).into_iter().flat_map(BTreeMap::values);
         let all = all.fold(Tally::default(), Tally::add);
-        let share = |kind: usize| {
-            let usual = (all.right[kind] + PRIOR) / (all.tries[kind] + 1.0);
-            assert!(usual > 0.0 && usual < 1.0);
-            (own.right[kind] + usual) / (own.tries[kind] + 1.0)
-        };
-        let is_open = all.count() == 0.0;
-        let tries = [all, own].map(|tally| if is_open { tally.open } else { tally.count() });
-        let usual_usd = all.usd / (tries[0] + 1.0);
-        let usd = (own.usd + usual_usd) / (tries[1] + 1.0);
-        let doubt = EXPLORE * ((tries[0] + 2.0).ln() / (tries[1] + 1.0)).sqrt();
+        let share = |[right, tries]: [f64; 2], usual: f64| (right + usual) / (tries + 1.0);
+        let usual = all.shares().map(|all| share(all, PRIOR));
+        assert!(usual.iter().all(|usual| *usual > 0.0 && *usual < 1.0));
+        let quality = own.shares().into_iter().zip(usual);
+        let quality: f64 = quality.map(|(own, usual)| share(own, usual)).sum();
+        let usual_usd = all.usd / (all.tried() + 1.0);
+        let usd = (own.usd + usual_usd) / (own.tried() + 1.0);
+        let doubt = DOUBT * ((all.count() + 2.0).ln() / (own.count() + 1.0)).sqrt();
         let price = (usd * 1e9 / NANO_USD_MAX as f64).min(doubt);
         assert!(doubt > 0.0);
         assert!((0.0..=doubt).contains(&price));
-        (share(0) + share(1) - price, doubt)
+        (quality - price, doubt)
     }
 
     pub fn pick<'a>(
@@ -174,16 +189,23 @@ impl Standings {
         let score = |model: &str| {
             let (worth, doubt) = self.worth(job, model);
             assert!(worth.is_finite());
-            match seat {
-                Seat::Known => worth - doubt,
-                Seat::Trial => worth + doubt,
-            }
+            worth - doubt
         };
         let is_out = |model: &&str| {
             let family = model_family(model);
             without.iter().any(|other| model_family(other) == family)
         };
         let left = pool.iter().copied().filter(|model| !is_out(model));
+        if seat == Seat::Trial {
+            let tried = |model: &str| self.own(job, model).tried();
+            let tries = pool.iter().map(|model| tried(model)).sum::<f64>();
+            let is_proven = pool.iter().any(|model| self.own(job, model).count() > 0.0);
+            let few = [f64::INFINITY, (tries + 2.0).ln()][usize::from(is_proven)];
+            let new = left.clone().min_by(|a, b| tried(a).total_cmp(&tried(b)));
+            if let Some(new) = new.filter(|model| tried(model) < few) {
+                return Some(new);
+            }
+        }
         left.reduce(|best, next| {
             if score(next) > score(best) {
                 next

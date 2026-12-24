@@ -1,4 +1,10 @@
-use crate::{Meter, Trace, journal::Stage};
+use crate::{
+    Meter, Trace,
+    acceptance::Receipt,
+    journal::{STAGES_MAX, Stage},
+};
+use std::collections::BTreeSet;
+use symbiote_core::accept::Gate;
 use symbiote_core::standing::{Fate, Standings, Truth};
 use symbiote_core::{Action, Feedback, Outcome};
 
@@ -13,6 +19,31 @@ fn vote(call: &Meter) -> Option<(&str, Option<bool>)> {
     };
     assert!(!model.is_empty());
     call.input_tokens.map(|_| (model, vote))
+}
+
+fn heard(stage: &Stage) -> Vec<(&str, Option<bool>)> {
+    let meter = &stage.meter;
+    assert_ne!(stage.action, Action::Hunt);
+    let heard = match stage.action {
+        _ if stage.result == "error" => vec![],
+        Action::Judge | Action::Review => meter.calls.iter().filter_map(vote).collect(),
+        _ => meter.model.iter().map(|m| (&**m, Some(true))).collect(),
+    };
+    assert!(heard.len() <= meter.bills().len());
+    heard
+}
+
+fn asked(stage: &Stage) -> BTreeSet<&str> {
+    let is_own = |call: &&Meter| match call.reason.as_deref() {
+        Some("discarded") => false,
+        Some("approved" | "rejected") => call.input_tokens.is_some(),
+        _ => true,
+    };
+    let own = stage.meter.bills().iter().filter(is_own);
+    let asked: BTreeSet<_> = own.filter_map(|call| call.model.as_deref()).collect();
+    assert!(asked.len() <= stage.meter.bills().len());
+    assert!(!asked.contains(""));
+    asked
 }
 
 fn is_failed_hunt(stage: &Stage) -> bool {
@@ -39,73 +70,105 @@ fn is_failed_hunt(stage: &Stage) -> bool {
     stage.action == Action::Hunt && is_own
 }
 
+fn drafted(later: &[Stage], fate: Fate) -> Truth {
+    assert!(later.len() < STAGES_MAX);
+    assert!(fate.is_real || !fate.is_landed);
+    let mut own = later
+        .iter()
+        .take_while(|stage| stage.action != Action::Repair);
+    let verdict = own.find_map(|stage| match (stage.action, &*stage.result) {
+        (Action::Verify, "checks_failed" | "probe_failed") => Some(Truth::Shown(false)),
+        (Action::Review, "error" | "interrupted") => None,
+        (Action::Review, end) => Some(fate.proves(Action::Repair, end == "approved")),
+        _ => None,
+    });
+    verdict.unwrap_or(Truth::Open)
+}
+
 impl Trace {
-    pub(crate) fn hunted(&self) -> Option<(&String, bool)> {
+    pub(crate) fn proven(traces: &[Self]) -> BTreeSet<u64> {
+        let has_landed = |trace: &&Self| trace.outcome == Some(Outcome::Landed);
+        let is_real = |trace: &&Self| trace.feedback != Some(Feedback::FalsePositive);
+        let real = traces.iter().filter(has_landed).filter(is_real);
+        let real: BTreeSet<_> = real.filter_map(|trace| trace.run.bug).collect();
+        assert!(real.len() <= traces.len());
+        assert!(!real.contains(&0));
+        real
+    }
+
+    fn fate(&self, real: &BTreeSet<u64>) -> Fate {
+        let is_landed = self.outcome == Some(Outcome::Landed);
+        let is_real = is_landed || self.run.bug.is_some_and(|bug| real.contains(&bug));
+        let is_red = |receipt: &Receipt| {
+            let is_refused = receipt.outcome == Outcome::Rejected && receipt.gate == Gate::Failed;
+            assert!(!is_refused || receipt.merged.is_none());
+            is_refused || receipt.broke_main()
+        };
+        assert!(self.outcome.is_some());
+        Fate {
+            is_real,
+            is_landed,
+            is_false: self.feedback == Some(Feedback::FalsePositive),
+            is_broken: self.feedback == Some(Feedback::Regressed)
+                || self.delivery.as_ref().is_some_and(is_red),
+        }
+    }
+
+    pub(crate) fn hunted(&self, real: &BTreeSet<u64>) -> Option<(&String, Truth)> {
         let outcome = self.outcome?;
         let is_first = |s: &&Stage| matches!(s.action, Action::Hunt | Action::Prove);
         let first = self.stages.iter().find(is_first)?;
-        let is_judged = |s: &Stage| s.action == Action::Judge && s.result == "approved";
-        let is_confirmed = self.stages.iter().any(is_judged)
-            && self.feedback != Some(Feedback::FalsePositive)
-            && outcome != Outcome::Declined;
+        let has_votes = self.stages.iter().any(|s| s.action == Action::Judge);
+        let truth = match self.fate(real).proves(Action::Hunt, true) {
+            Truth::Open if !has_votes => Truth::Shown(false),
+            truth => truth,
+        };
         let is_silent = |call: &&Meter| call.reason.as_deref() == Some("no_answer");
         let silent = first.meter.calls.iter().find(is_silent);
-        let hunter = silent.filter(|_| !is_confirmed).unwrap_or(&first.meter);
+        let is_missed = truth == Truth::Shown(false);
+        let hunter = silent.filter(|_| is_missed).unwrap_or(&first.meter);
         assert!(self.finished_ms.is_some());
         let is_counted = match outcome {
+            _ if truth == Truth::Shown(true) => true,
             Outcome::Interrupted => self.stages.iter().any(is_failed_hunt),
             Outcome::Stale => false,
             _ => true,
         };
         let model = hunter.model.as_ref()?;
-        (first.action == Action::Hunt && is_counted).then_some((model, is_confirmed))
+        (first.action == Action::Hunt && is_counted).then_some((model, truth))
     }
 
-    pub(crate) fn rate(&self, standings: &mut Standings, weight: f64) {
+    pub(crate) fn rate(&self, standings: &mut Standings, weight: f64, real: &BTreeSet<u64>) {
         assert!((0.0..=1.0).contains(&weight));
         if self.harness_epoch < symbiote_core::HARNESS_EPOCH {
             return;
         }
         self.bill(standings, weight);
-        let Some(outcome) = self.outcome else { return };
-        if let Some((model, is_confirmed)) = self.hunted() {
-            let truth = Truth::Shown(true);
-            standings.tried(Action::Hunt, model, truth, is_confirmed, weight);
+        if self.outcome.is_none() {
+            return;
         }
-        let broke_main = crate::acceptance::Receipt::broke_main;
-        let fate = Fate {
-            outcome,
-            is_false: self.feedback == Some(Feedback::FalsePositive),
-            came_back: self.feedback == Some(Feedback::Regressed)
-                || self.delivery.as_ref().is_some_and(broke_main),
-        };
-        let is_lost = |stage: &&Stage| matches!(&*stage.result, "error" | "interrupted");
-        let is_passed = |stage: &Stage| stage.result == "approved";
-        let is_vote = |stage: &&Stage| matches!(stage.action, Action::Judge | Action::Review);
-        let earlier = self.prior_attempts.iter().filter(is_vote);
-        let stages = self.stages.iter().rev().chain(earlier);
-        let mut next: Option<&Stage> = None;
-        for stage in stages.filter(|stage| !is_lost(stage)) {
-            let (job, meter) = (stage.action, &stage.meter);
-            let is_front = matches!(job, Action::Read | Action::Derive | Action::Find);
-            if let Some(model) = meter.model.as_ref().filter(|_| is_front) {
-                standings.tried(job, model, Truth::Open, false, weight);
-            }
-            let is_open = next.is_none() && outcome == Outcome::Interrupted;
-            let is_approved = match job {
-                Action::Judge | Action::Review => is_passed(stage),
-                Action::Repair => next.is_some_and(|s| s.action == Action::Review && is_passed(s)),
-                _ => continue,
-            };
-            next = Some(stage);
-            let truth = fate.proves(job, is_approved);
-            if job != Action::Repair {
-                let votes: Vec<_> = meter.calls.iter().filter_map(vote).collect();
-                standings.voted(job, &votes, truth, weight);
-            } else if let Some(model) = &meter.model {
-                let truth = if is_open { Truth::Open } else { truth };
-                let is_right = truth == Truth::Shown(true);
-                standings.tried(job, model, truth, is_right, weight);
+        if let Some((model, truth)) = self.hunted(real) {
+            let is_right = truth == Truth::Shown(true);
+            standings.tried(Action::Hunt, model, truth, is_right, weight);
+        }
+        let fate = self.fate(real);
+        for stages in [&self.stages, &self.prior_attempts] {
+            for (at, stage) in stages.iter().enumerate() {
+                let job = stage.action;
+                let truth = match (job, &*stage.result) {
+                    (_, "interrupted") => continue,
+                    (Action::Repair, "no_valid_edit") => Truth::Shown(false),
+                    (Action::Repair, _) => drafted(&stages[at + 1..], fate),
+                    (Action::Judge | Action::Review, end) => fate.proves(job, end == "approved"),
+                    (Action::Read | Action::Derive | Action::Find, _) => Truth::Open,
+                    _ => continue,
+                };
+                let heard = heard(stage);
+                standings.voted(job, &heard, truth, weight);
+                let is_silent = |model: &&str| !heard.iter().any(|(known, _)| known == model);
+                for model in asked(stage).into_iter().filter(is_silent) {
+                    standings.tried(job, model, Truth::Open, false, weight);
+                }
             }
         }
     }
@@ -123,9 +186,6 @@ impl Trace {
             };
             let nano_usd = bill.estimated_nano_usd.unwrap_or_default();
             standings.spent(job, model, nano_usd, weight);
-            if job == Action::Repair && bill.reason.as_deref() == Some("no_answer") {
-                standings.tried(job, model, Truth::Shown(true), false, weight);
-            }
         }
     }
 }

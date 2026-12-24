@@ -154,6 +154,7 @@ impl Planning<'_> {
                 lens: job.lens.unwrap_or(symbiote_core::Lens::Break),
                 model: job.model.clone().unwrap_or_default(),
                 confirmed: false,
+                is_open: false,
                 ended_ms: None,
                 in_flight: true,
                 epoch: symbiote_core::HARNESS_EPOCH,

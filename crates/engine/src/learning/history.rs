@@ -1,6 +1,7 @@
 use super::*;
 use crate::{Base, Trace};
-use symbiote_core::{Action, Feedback, Outcome, standing::weight};
+use symbiote_core::standing::{Truth, weight};
+use symbiote_core::{Action, Feedback, Outcome};
 
 impl Repo {
     pub(crate) fn history(&self, policy: &Guidance) -> Result<History> {
@@ -19,6 +20,7 @@ impl Repo {
         let (base, now_ms) = (self.base()?, crate::now_ms()?);
         let traces = self.traces(TRAINING_RUNS)?;
         let trace_count = traces.len();
+        history.real = Trace::proven(&traces);
         assert!(
             traces
                 .windows(2)
@@ -33,7 +35,7 @@ impl Repo {
                 let is_open = trace.run.bug.is_none_or(|bug| !reported.contains(&bug));
                 let is_free = is_open && trace.run.row.is_none();
                 let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
-                trace.rate(&mut history.standings, weight(age_ms));
+                trace.rate(&mut history.standings, weight(age_ms), &history.real);
                 history.record(trace, outcome, &base, is_free);
             }
         }
@@ -102,10 +104,11 @@ impl History {
 
     fn hunt(&mut self, trace: &Trace, outcome: Outcome) {
         assert!(trace.finished_ms.is_some());
-        let Some((model, confirmed)) = trace.hunted() else {
+        let Some((model, truth)) = trace.hunted(&self.real) else {
             return;
         };
-        let has_failed = outcome == Outcome::Interrupted;
+        let confirmed = truth == Truth::Shown(true);
+        let has_failed = outcome == Outcome::Interrupted && !confirmed;
         assert!(!confirmed || !has_failed);
         let lens = trace.lens.unwrap_or(symbiote_core::Lens::Break);
         let cell = |r: &&symbiote_core::BanditRun| r.target == trace.run.target && r.lens == lens;
@@ -116,6 +119,7 @@ impl History {
             lens,
             model: model.clone(),
             confirmed,
+            is_open: truth == Truth::Open,
             ended_ms: trace.finished_ms,
             in_flight: false,
             epoch: trace.harness_epoch,
@@ -123,7 +127,8 @@ impl History {
         };
         let also = trace.also.iter().map(|also| symbiote_core::BanditRun {
             lens: also.lens,
-            confirmed: also.found,
+            confirmed: false,
+            is_open: also.found,
             missed: false,
             ..run.clone()
         });

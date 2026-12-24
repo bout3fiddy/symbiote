@@ -202,8 +202,9 @@ fn check_standings(report: &Value) -> Result<()> {
         };
         [of("unsound"), of("sound")]
     };
-    let fixes = [ERGO, GLM].map(|model| row("repair", model)[1]);
-    assert_eq!(fixes, [[0.0, 1.0], [1.0; 2]], "a fix that came back held");
+    let fixes = [ERGO, GLM].map(|model| row("repair", model));
+    let [broken, held] = [[[0.0, 1.0], [0.0; 2]], [[0.0; 2], [1.0; 2]]];
+    assert_eq!(fixes, [broken, held], "a fix that came back held");
     let judged = row("judge", GLM);
     assert_eq!(judged, [[0.0; 2], [2.0; 2]], "a real bug counted as false");
     for (model, unsound, sound) in [

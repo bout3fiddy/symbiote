@@ -29,6 +29,7 @@ fn hunt(target: &str, lens: Lens, model: &str, confirmed: bool) -> BanditRun {
         lens,
         model: model.into(),
         confirmed,
+        is_open: false,
         ended_ms: Some(NOW_MS - 1000),
         in_flight: false,
         epoch: HARNESS_EPOCH,
@@ -98,6 +99,12 @@ fn hunters() -> Result<()> {
         changed: true,
         ..file("fresh.ts", 1.0)
     }];
+    let refuted = BanditRun {
+        is_open: true,
+        ..hunt("old.ts", Lens::Guards, ERGO, false)
+    };
+    let next = pick(&fresh, &[refuted])?.model;
+    assert_eq!(next, ERGO, "votes alone cost a hunter its turn");
     let mut runs = Vec::new();
     for model in POOL {
         let next = pick(&fresh, &runs)?.model;

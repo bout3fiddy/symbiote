@@ -27,6 +27,7 @@ pub(super) struct Totals<'a> {
     usage: UsageTotals,
     errors: Errors,
     standings: [Standings; 2],
+    real: BTreeSet<u64>,
 }
 
 #[derive(Default)]
@@ -63,14 +64,17 @@ impl<'a> Totals<'a> {
         let weights = [1.0, weight(age_ms)];
         assert!(weights[1] <= weights[0]);
         for (standings, weight) in self.standings.iter_mut().zip(weights) {
-            trace.rate(standings, weight);
+            trace.rate(standings, weight, &self.real);
         }
         let [all, recent] = &self.standings;
         assert_eq!(all.rows().count(), recent.rows().count());
     }
 
     pub(super) fn aggregate(runs: &'a [Trace], now: u64) -> Self {
-        let mut totals = Self::default();
+        let mut totals = Self {
+            real: Trace::proven(runs),
+            ..Self::default()
+        };
         for trace in runs.iter().rev() {
             totals.record(trace, now);
             totals.rate(trace, now);
@@ -311,8 +315,7 @@ impl<'a> Totals<'a> {
             assert_eq!((job, model), (now.0, now.1));
             let of = |kind: usize| json!({"tries":tally.tries[kind],"right":tally.right[kind]});
             let row = json!({
-                "sound":of(1),"unsound":of(0),"voted":tally.voted,"open":tally.open,
-                "usd":tally.usd,"worth":now.3
+                "sound":of(1),"unsound":of(0),"open":tally.open,"usd":tally.usd,"worth":now.3
             });
             let earlier = jobs.entry(job).or_default().insert(model, row);
             assert!(earlier.is_none());

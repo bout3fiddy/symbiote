@@ -311,6 +311,7 @@ pub(crate) struct History {
     pub groups: Vec<Vec<String>>,
     pub refusals: Vec<String>,
     heard: BTreeMap<u64, Vec<bool>>,
+    real: BTreeSet<u64>,
 }
 
 pub fn bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {

@@ -138,7 +138,7 @@ fn seats(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
         for (model, caught) in [(ERGO, 10), (DEEPSEEK, 9), (GLM, 8)] {
             let standings = &mut plan.standings;
             standings.tried(job, model, Truth::Shown(true), true, 1.0);
-            standings.tried(job, model, Truth::Voted, turn % 10 < caught, 1.0);
+            standings.tried(job, model, Truth::Shown(false), turn % 10 < caught, 1.0);
         }
     }
     let judge = Step::Judge(proof.clone());
