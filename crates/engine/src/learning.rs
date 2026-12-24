@@ -354,7 +354,7 @@ impl Repo {
     pub fn policy(&self, source: Option<&Path>) -> Result<Guidance> {
         if let Some(path) = source {
             let _guard = self.lock()?;
-            self.state()?.idle()?;
+            self.idle()?;
             let policy: Guidance = serde_json::from_slice(&bounded(path, POLICY_BYTES_MAX)?)?;
             policy.validate()?;
             assert!((1..=FILES_PER_REPAIR).contains(&policy.max_files));
@@ -367,7 +367,7 @@ impl Repo {
 
     pub fn learn(&self, file: &Path) -> Result<serde_json::Value> {
         let _guard = self.lock()?;
-        self.state()?.idle()?;
+        self.idle()?;
         let data = String::from_utf8(bounded(file, POLICY_BYTES_MAX)?)?;
         let hashes: BTreeSet<_> = data
             .lines()

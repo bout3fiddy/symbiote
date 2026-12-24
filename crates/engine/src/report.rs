@@ -150,7 +150,7 @@ impl Repo {
             "recurrence":recurrence,"suggestions":suggestions,"removed_checks":state.removed_checks,
             "advisories":advisories,"partial_history":partial,
             "attention":attention,"simulation":seeds,"bugs":self.bug_counts()?,
-            "jobs":state.jobs,"landing":state.landing,
+            "jobs":self.working()?,"landing":state.landing,
             "delivery":state.delivery,"queue":state.queue,"waiting":state.waiting,
             "targets_last_50_landings":locations,"imported":self.seed_overview()?,
             "window":{"requested":last,"traced":runs.len(),
@@ -175,7 +175,7 @@ impl Repo {
         if state.suspended.is_some() {
             attention.insert("delivery_paused");
         }
-        if !self.running()? && (!state.jobs.is_empty() || self.automatic()?) {
+        if !self.running()? && (!self.working()?.is_empty() || self.automatic()?) {
             attention.insert("worker_stopped");
         }
         let seeds = self.read_status("simulation.json")?;

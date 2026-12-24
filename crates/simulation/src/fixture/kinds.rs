@@ -127,7 +127,7 @@ fn next_round(
 fn looked_later(repo: &Repo, team: &mut Team<BothKinds<'_>, Disposable>) -> Result<()> {
     let lost = *team.model.hunts.last().context("never asked on")?;
     let state = repo.state()?;
-    assert!(state.asks.is_empty() && state.jobs.is_empty());
+    assert!(state.asks.is_empty() && repo.working()?.is_empty());
     let run = next_round(repo, team)?;
     assert_eq!(run.outcome, Outcome::NoFinding);
     assert_eq!(team.model.hunts, [lost], "forgot the second kind");

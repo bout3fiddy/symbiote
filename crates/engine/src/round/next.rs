@@ -44,6 +44,22 @@ impl Next {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Working {
+    pub id: u64,
+    pub action: Action,
+    pub target: String,
+    pub lens: Option<Lens>,
+    pub model: Option<String>,
+}
+
+impl Working {
+    pub(crate) fn is_placed(&self) -> bool {
+        assert!(self.id > 0);
+        self.action != Action::Discover && !self.action.is_front()
+    }
+}
+
 const LEFT: &str = "json_object('id', run, 'cut_offs', cut_offs, 'after_ms', after_ms)";
 const UNFINISHED: &str = "SELECT json_object('id', id, 'cut_offs', cut_offs, 'after_ms', after_ms)
     FROM (
@@ -78,6 +94,19 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
 }
 
 impl Repo {
+    pub fn working(&self) -> Result<Vec<Working>> {
+        let sql = "SELECT json_object('id', run.id, 'action', action,
+                'target', run.record ->> '$.run.target', 'lens', run.record ->> '$.lens',
+                'model', coalesce(next.record ->> '$.hunter', (
+                    SELECT body ->> '$.hunter' FROM line WHERE run = run.id AND state = 'taken'
+                        AND kind IN ('proof', 'fix') ORDER BY line.id DESC LIMIT 1)))
+            FROM working JOIN run USING (id) LEFT JOIN next ON next.run = run.id ORDER BY run.id";
+        let runs = self.read::<Working>(sql, [])?;
+        assert!(runs.windows(2).all(|two| two[0].id < two[1].id));
+        assert!(runs.iter().all(|run| !run.target.is_empty()));
+        Ok(runs)
+    }
+
     pub(crate) fn saved_step(&self, run: u64) -> Result<Option<(Unfinished, Value)>> {
         assert!(run > 0);
         let sql = format!("SELECT json_array({LEFT}, json(record)) FROM next WHERE run = ?1");
@@ -88,23 +117,31 @@ impl Repo {
         Ok(saved.pop())
     }
 
-    pub(super) fn cut_off(&self) -> Result<Option<(u64, Value, Option<Row>)>> {
-        let mut offered = self.offered(now_ms()?)?.into_iter();
-        let begun = offered.find(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
-        if let Some(row) = begun.map(|row| self.row(row.id)).transpose()?
-            && let (Body::Proof(next) | Body::Fix(next), Some(run)) = (&row.body, row.run)
-        {
-            assert!(run > 0 && next.is_object());
-            return Ok(Some((run, next.clone(), Some(row))));
-        }
-        let sql = "SELECT json_array(id, json(record)) FROM unfinished
-            WHERE after_ms <= ?1 ORDER BY id LIMIT 1";
-        let due = self.read::<(u64, Value)>(sql, [now_ms()?])?.pop();
-        assert!(
-            due.as_ref()
-                .is_none_or(|(run, next)| *run > 0 && next.is_object())
-        );
-        Ok(due.map(|(run, next)| (run, next, None)))
+    pub(super) fn due(&self, own: Option<u64>) -> Result<Option<(u64, Value, Option<Row>)>> {
+        assert!(own.is_none_or(|run| run > 0));
+        let now_ms = now_ms()?;
+        let begun = self.offered(now_ms)?.into_iter();
+        let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
+        let sql = "SELECT json_quote(id) FROM unfinished WHERE after_ms <= ?1 ORDER BY id";
+        let mut due: Vec<u64> = begun.filter_map(|row| row.run).collect();
+        due.extend(self.read::<u64>(sql, [now_ms])?);
+        let own = due.iter().find(|run| Some(**run) == own);
+        let Some(run) = own.or(due.first()).copied() else {
+            return Ok(None);
+        };
+        let db = self.store().open()?;
+        let Some(row) = line::open(&db, run)? else {
+            let sql = "SELECT record FROM next WHERE run = ?1";
+            let next = rows::<Value>(&db, sql, [run])?.pop();
+            return Ok(Some((run, next.context("missing step")?, None)));
+        };
+        let (Body::Proof(next) | Body::Fix(next)) = &row.body else {
+            anyhow::bail!("row {} holds no step", row.id)
+        };
+        assert_eq!(row.state, line::Progress::Waiting);
+        assert_eq!(row.run, Some(run));
+        assert!(next.is_object());
+        Ok(Some((run, next.clone(), Some(row))))
     }
 
     pub fn unfinished(&self) -> Result<Vec<Unfinished>> {

@@ -563,7 +563,7 @@ fn withdrawn_at_last() -> Result<()> {
         assert_eq!(end, (Some(Outcome::Unproven), LOOKS_MAX), "cut at {save}");
         let run = repo.inspect(row.run.context("no run")?, false)?;
         assert!(run["run"]["bug"].is_u64(), "no claim was taken back");
-        assert!(repo.unfinished()?.is_empty() && repo.state()?.jobs.is_empty());
+        assert!(repo.unfinished()?.is_empty());
     }
     assert!(cuts > 2, "only {cuts} cuts");
     Ok(())
@@ -673,7 +673,7 @@ fn cut_at_each_save() -> Result<()> {
             bail!("not one bug after save {save}")
         };
         assert_eq!((bug.parent, bug.run), (Some(row.id), row.run));
-        assert!(repo.unfinished()?.is_empty() && repo.state()?.jobs.is_empty());
+        assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
     }
     Ok(())
 }

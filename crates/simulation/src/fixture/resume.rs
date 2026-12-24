@@ -81,11 +81,11 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let cut_off = stopped(&repo, case, STEPS[at], end, None);
     assert_eq!(cut_off.is_err(), end == End::Restart);
     if end == End::Stop {
-        assert_eq!(repo.recover_workers()?, [1]);
+        assert!(repo.recover_workers()?.is_empty(), "a pause is no try");
     }
     let run = repo.inspect(1, false)?;
     let mut state = repo.state()?;
-    assert!(state.jobs.is_empty());
+    assert!(repo.working()?.is_empty());
     if (STEPS[at], end) == (Action::Hunt, End::Error) {
         assert_eq!(
             run["outcome"], "interrupted",
@@ -104,7 +104,8 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let [left] = &repo.unfinished()?[..] else {
         bail!("lost a run")
     };
-    assert_eq!((left.id, left.cut_offs), (1, 1));
+    let cuts = u32::from(end != End::Stop);
+    assert_eq!((left.id, left.cut_offs), (1, cuts));
     assert_eq!(left.after_ms > 0, end == End::Error);
     state.budget.rounds = u32::MAX;
     repo.save(&state)?;

@@ -208,9 +208,9 @@ impl Model for Answers<'_> {
             } else {
                 Action::Hunt
             };
-            let state = self.repo.state()?;
-            assert_eq!(state.jobs.len(), 1);
-            self.ahead += usize::from(state.jobs[0].action != action);
+            let working = self.repo.working()?;
+            assert_eq!(working.len(), 1);
+            self.ahead += usize::from(working[0].action != action);
             let before = self.asked.iter().filter(|a| **a == action).count();
             if self.fault == Fault::Rejected && action == Action::Review && before < 4 {
                 let again = text.contains("replaces it entirely");

@@ -49,7 +49,7 @@ pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
     };
     let cut = ctl.round(&mut Cut)?.context("missing interrupted record")?;
     assert!(cut.outcome == Outcome::Interrupted);
-    assert!(repo.state()?.jobs.is_empty(), "a failed worker stays");
+    assert!(repo.working()?.is_empty(), "a failed worker stays");
     assert!(repo.unfinished()?.is_empty(), "a failed hunt goes on");
     fs::write(root.join(".env"), "fixture")?;
     let mut workers = script(case)?;

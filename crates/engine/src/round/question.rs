@@ -70,11 +70,10 @@ impl Controller<'_> {
         let repo = self.repo;
         let run = repo.trace(id)?.context("missing trace")?;
         let outcome = run.outcome.context("asked on too early")?;
-        assert!(state.jobs.iter().all(|job| job.ticket.id != id));
         assert!(state.asks.iter().any(|ask| ask.id == id));
         match self.recall(&run) {
-            Ok((mut question, job)) => {
-                let begun = repo.change(|db| state.ask(db, job, true))?;
+            Ok(mut question) => {
+                let begun = repo.change(|db| state.ask(db, id, true))?;
                 question.sheet.origin = repo.origin(id, begun);
                 drop(lock);
                 question.ask(repo, &run.run, workers)?;
@@ -91,20 +90,14 @@ impl Controller<'_> {
         })
     }
 
-    fn recall(&self, run: &Trace) -> Result<(Question, Intent)> {
+    fn recall(&self, run: &Trace) -> Result<Question> {
         ensure!(run.has_room(), "history full");
         let seen = self.repo.evidence(run.run.id)?;
         let claim = seen.context("missing find")?.claim;
         let model = self.repo.finder(run)?;
         ensure!(model.is_some(), "no finder, or asked on already");
         let (plan, snapshot) = self.rebuild(run, Some(&claim), model.as_deref())?;
-        let job = Intent {
-            ticket: run.run.clone(),
-            action: Action::Hunt,
-            lens: Some(plan.lens),
-            model: model.clone(),
-        };
-        assert_eq!(plan.target, job.ticket.target);
+        assert_eq!(plan.target, run.run.target);
         let question = Question {
             plan,
             snapshot,
@@ -121,7 +114,7 @@ impl Controller<'_> {
             },
         };
         assert!(question.sheet.thread.is_none());
-        Ok((question, job))
+        Ok(question)
     }
 }
 
@@ -178,7 +171,6 @@ impl Repo {
                 assert_eq!(also.lens, plan.lens.other());
                 state.looked_at(also.lens, &plan.target);
             }
-            state.drop_job(run.id)?;
             match cut_off.filter(|_| is_lost && asked.more.is_some()) {
                 Some(by) => state.ask_later(run.id, by),
                 None => state.answered(run.id),

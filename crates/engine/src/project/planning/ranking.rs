@@ -145,12 +145,11 @@ impl Planning<'_> {
     }
 
     fn runs(&self) -> Vec<BanditRun> {
-        let state = &self.state;
         let history = &self.history;
         let mut bandit_runs = history.runs.clone();
-        for job in &state.jobs {
+        for job in &self.working {
             bandit_runs.push(symbiote_core::BanditRun {
-                target: job.ticket.target.clone(),
+                target: job.target.clone(),
                 lens: job.lens.unwrap_or(symbiote_core::Lens::Break),
                 model: job.model.clone().unwrap_or_default(),
                 confirmed: false,
@@ -165,7 +164,7 @@ impl Planning<'_> {
         assert!(active.iter().all(|r| r.in_flight && !r.confirmed));
         assert!(active.iter().all(|r| r.ended_ms.is_none()));
         assert!(bandit_runs.len() >= history.runs.len());
-        assert!(bandit_runs.len() <= history.runs.len() + state.jobs.len());
+        assert!(bandit_runs.len() <= history.runs.len() + self.working.len());
         bandit_runs
     }
 
@@ -191,8 +190,7 @@ impl Planning<'_> {
         };
         let recent_churn = self.churn();
         let cochange_buggy = self.cochanges();
-        let mut active_targets = self.repo.held_files(state)?;
-        active_targets.extend(state.busy_files().cloned());
+        let active_targets = self.repo.held_files(state)?;
         let mut bandit_targets: Vec<BanditTarget> = targets
             .iter()
             .filter(|f| !active_targets.contains(f.path.as_str()))

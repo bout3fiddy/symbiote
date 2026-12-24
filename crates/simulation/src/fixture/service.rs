@@ -512,7 +512,7 @@ fn muddled(case: Sample) -> Result<()> {
             let state = repo.state()?;
             assert_eq!(state.sequence, u64::from(rounds));
             assert_eq!(state.waiting.len(), 1);
-            assert!(state.jobs.is_empty(), "a broken round keeps its file");
+            assert!(repo.working()?.is_empty(), "a broken round keeps its file");
             assert!(repo.unfinished()?.is_empty(), "forgot a broken round");
             Ok(())
         })?;

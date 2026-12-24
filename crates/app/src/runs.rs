@@ -222,13 +222,13 @@ fn summary(trace: &Value, proof: &Value) -> Result<Run> {
 
 impl Runs {
     fn working(&self, repo: &Repo) -> Option<Vec<u64>> {
-        let state = repo.state().ok()?;
+        let working = repo.working().ok()?;
         let is_over = |id: &u64| {
             self.kept
                 .get(id)
                 .is_some_and(|run| run.1.finished_ms.is_some())
         };
-        let ids = state.jobs.iter().map(|job| job.ticket.id);
+        let ids = working.iter().map(|job| job.id);
         let mut ids: Vec<u64> = ids.filter(|id| !is_over(id)).collect();
         ids.sort_unstable();
         assert!(ids.is_sorted());

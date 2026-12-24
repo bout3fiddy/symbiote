@@ -27,6 +27,7 @@ struct Planning<'a> {
     inventory: &'a Inventory,
     request: Request<'a>,
     state: State,
+    working: Vec<crate::Working>,
     history: History,
     changes: Changes,
 }
@@ -166,6 +167,7 @@ impl Repo {
             inventory: &inventory,
             request,
             state,
+            working: self.working()?,
             history,
             changes,
         };

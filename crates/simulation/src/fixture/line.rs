@@ -30,6 +30,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
     Waiting {
         id,
         kind,
+        run: None,
         tries: 0,
         is_reported: false,
         is_wide: false,
@@ -82,6 +83,8 @@ fn seated() {
         (Kind::Behaviour, 2),
         (Kind::Invariant, 2),
         (Kind::Files, 4),
+        (Kind::Proof, 4),
+        (Kind::Fix, 2),
         (Kind::Approval, 1),
     ] {
         let offered = |busy| ids(vec![waiting(1, kind)], &vec![kind; busy]).len();

@@ -1007,12 +1007,12 @@ fn put_off() -> Result<()> {
     };
     fails(wrong, 1)?;
     fails(paused, 1)?;
-    killed(&repo, 3)?;
+    killed(&repo, 2)?;
     repo.write("UPDATE next SET record = '{}'", [])?;
     assert_eq!(round(&repo, wrong)?.0, Outcome::Interrupted);
     assert_eq!(promise()?.tries, 1, "a restart was a try");
     repo.write("UPDATE line SET after_ms = 0", [])?;
-    killed(&repo, 3)?;
+    killed(&repo, 2)?;
     fails(lost, 2)?;
     assert_eq!(round(&repo, wrong)?.0, Outcome::Interrupted);
     let row = promise()?;
@@ -1054,21 +1054,21 @@ pub(super) fn cut_off(repo: &Repo, save: u32) -> Result<()> {
 fn killed(repo: &Repo, save: u32) -> Result<Asked> {
     cut_off(repo, save)?;
     let (first, asked) = tried(repo, answers)?;
-    assert_eq!(first.is_err(), save < 5, "{save}");
+    assert_eq!(first.is_err(), save < 4, "{save}");
     repo.write("DROP TRIGGER cut_off", [])?;
     repo.recover_workers()?;
     Ok(asked)
 }
 
 fn cut_at_each_save() -> Result<()> {
-    for (save, calls) in (1..=5).zip([1, 1, 2, 1, 1]) {
+    for (save, calls) in (1..=4).zip([1, 2, 1, 1]) {
         let dir = tempdir()?;
         let repo = project(dir.path())?;
         assert!(repo.rows(None, None)?.is_empty());
         drop(repo.lock()?);
         repo.save(&repo.state()?)?;
         let mut asked = killed(&repo, save)?;
-        if save < 5 {
+        if save < 4 {
             let (outcome, more) = round(&repo, answers)?;
             assert_eq!(outcome, Outcome::Written);
             asked.extend(more);
@@ -1084,7 +1084,7 @@ fn cut_at_each_save() -> Result<()> {
             [(3, 0, None), (2, 0, None), (1, 1, Some(Outcome::Written))]
         );
         assert_eq!(repo.inspect(1, false)?["outcome"], "written");
-        assert!(repo.unfinished()?.is_empty() && repo.state()?.jobs.is_empty());
+        assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
     }
     Ok(())
 }

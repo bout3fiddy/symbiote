@@ -56,17 +56,19 @@ const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done'";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE id = ?1 AND state = 'waiting'";
-const OFFERED: &str = "WITH RECURSIVE up (id, kind, tries, is_reported, is_wide, harm, parent) AS (
-        SELECT id, kind, tries, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent
+const OFFERED: &str = "WITH RECURSIVE
+    up (id, kind, run, tries, is_reported, is_wide, harm, parent) AS (
+        SELECT id, kind, run, tries, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm,
+            parent
         FROM line
         WHERE state = 'waiting' AND after_ms <= ?1
         UNION ALL
-        SELECT up.id, up.kind, up.tries, is_reported OR added_by = 'agent',
+        SELECT up.id, up.kind, up.run, up.tries, is_reported OR added_by = 'agent',
             is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
             line.parent
         FROM up JOIN line ON line.id = up.parent
     )
-    SELECT json_object('id', id, 'kind', kind, 'tries', tries,
+    SELECT json_object('id', id, 'kind', kind, 'run', run, 'tries', tries,
         'is_reported', json(iif(is_reported, 'true', 'false')),
         'is_wide', json(iif(is_wide, 'true', 'false')), 'harm', harm)
     FROM up WHERE parent IS NULL";

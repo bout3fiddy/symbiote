@@ -269,7 +269,7 @@ impl Scene {
 
     fn end(&self) -> Result<Value> {
         let state = self.repo.state()?;
-        let open = state.jobs.len() + state.waiting.len() + state.open_fixes().count();
+        let open = self.repo.working()?.len() + state.waiting.len() + state.open_fixes().count();
         ensure!(open == 0, "left work behind: {}", json!(state));
         ensure!(self.host.branch.is_none(), "left a branch behind");
         let id = self.landed()?.context("nothing landed")?;

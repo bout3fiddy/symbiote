@@ -91,7 +91,7 @@ impl Repo {
         let state = self.state()?;
         let is_busy = state.suspended.is_some()
             || state.deliveries().next().is_some()
-            || !state.jobs.is_empty();
+            || !self.working()?.is_empty();
         if !ledger.enabled || is_busy {
             return Ok(false);
         }
@@ -126,7 +126,6 @@ impl Repo {
         };
         assert_eq!(slice.is_mutant, first == MUTANT_FIRST);
         assert!(valid_arglist(&slice.command));
-        assert!(state.jobs.is_empty());
         let verdict = run(&slice);
         ledger.head.clone_from(&plan.base.head);
         let recorded = match mutant {

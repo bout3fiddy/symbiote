@@ -37,8 +37,7 @@ impl Repo {
             !self.automatic()?,
             "automatic GitHub delivery requires the configured checks"
         );
-        let mut state = self.state()?;
-        state.idle()?;
+        let mut state = self.idle()?;
         let inventory = self.discover(None)?;
         ensure!(
             !inventory.guidance.proposals_only,

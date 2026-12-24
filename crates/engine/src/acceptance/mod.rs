@@ -359,7 +359,7 @@ impl Repo {
 
     pub fn validate_project(&self) -> Result<Value> {
         let _lock = self.lock()?;
-        self.state()?.idle()?;
+        self.idle()?;
         let policy = self.binding()?;
         let base = self.base()?;
         ensure!(
@@ -388,7 +388,7 @@ impl Repo {
     pub fn start_work(&self) -> Result<()> {
         let _lock = self.transaction(true)?;
         let state = self.state()?;
-        ensure!(state.jobs.is_empty(), "outstanding work");
+        ensure!(self.working()?.is_empty(), "outstanding work");
         let policy = self.delivery_policy()?;
         ensure!(policy.is_none() || self.clean()?, "clean checkout required");
         if state.delivery.is_none() {

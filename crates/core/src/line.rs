@@ -9,8 +9,8 @@ pub const LOOKS_MAX: u32 = 3;
 const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
 const SEATS: [(Kind, usize, usize); 8] = [
     (Kind::Approval, 1, usize::MAX),
-    (Kind::Fix, usize::MAX, usize::MAX),
-    (Kind::Proof, usize::MAX, usize::MAX),
+    (Kind::Fix, 2, usize::MAX),
+    (Kind::Proof, 4, usize::MAX),
     (Kind::Bug, usize::MAX, usize::MAX),
     (Kind::Behaviour, 2, 1000),
     (Kind::Project, 4, 200),
@@ -40,6 +40,7 @@ pub enum Kind {
 pub struct Waiting {
     pub id: u64,
     pub kind: Kind,
+    pub run: Option<u64>,
     pub tries: u32,
     pub is_reported: bool,
     pub is_wide: bool,

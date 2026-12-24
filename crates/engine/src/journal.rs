@@ -922,7 +922,7 @@ impl Repo {
 
     pub fn feedback(&self, id: u64, feedback: Feedback) -> Result<Trace> {
         let _guard = self.lock()?;
-        self.state()?.idle()?;
+        self.idle()?;
         let t = self.trace(id)?.context("unknown run")?;
         ensure!(
             t.outcome.is_some() && t.fingerprint.is_some(),

@@ -72,10 +72,19 @@ CREATE TABLE next (
   record TEXT NOT NULL CHECK (json_type(record) = 'object')
 ) STRICT;
 
+CREATE INDEX stage_open ON stage (run) WHERE record ->> '$.duration_ms' IS NULL;
+CREATE INDEX attempt_open ON attempt (run) WHERE record ->> '$.duration_ms' IS NULL;
+
+CREATE VIEW working AS
+SELECT run AS id, record ->> '$.action' AS action FROM stage
+WHERE record ->> '$.duration_ms' IS NULL
+UNION ALL
+SELECT run, record ->> '$.action' FROM attempt
+WHERE record ->> '$.duration_ms' IS NULL AND record ->> '$.action' = 'hunt';
+
 CREATE VIEW unfinished AS
 SELECT run.id, cut_offs, after_ms, next.record FROM next JOIN run ON run.id = next.run
-WHERE run.record ->> '$.outcome' IS NULL
-  AND run.id NOT IN (SELECT value ->> '$.id' FROM state, json_each(state.record, '$.jobs'));
+WHERE run.record ->> '$.outcome' IS NULL AND run.id NOT IN (SELECT id FROM working);
 
 CREATE VIEW trace AS
 SELECT

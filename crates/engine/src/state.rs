@@ -4,7 +4,7 @@ use crate::database::{self, Saving};
 use crate::git::{Base, Repo};
 use crate::journal::{self, Late};
 use crate::line;
-use crate::round::next::{self, Unfinished};
+use crate::round::next::{self, Unfinished, Working};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -25,11 +25,9 @@ const BASELINE_KEY_BYTES_MAX: usize = 128;
 pub(crate) const REASON_BYTES_MAX: usize = 2400;
 const FLAKY_MAX: usize = 64;
 pub(crate) const STATE_BYTES_MAX: usize = 2 * 1024 * 1024;
-const WORKERS_MAX: usize = 16;
 const LOCK_LOOKS_MAX: u32 = 50;
 const LOCK_LOOK: Duration = Duration::from_millis(20);
 const _: () = {
-    assert!(WORKERS_MAX <= HISTORY_MAX);
     assert!(BASELINE_CACHE_MAX * SUITE_FAILURES_MAX * 2 * SUITE_FIELD_BYTES_MAX < STATE_BYTES_MAX);
 };
 
@@ -71,17 +69,6 @@ pub struct Ticket {
     pub row: Option<u64>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Intent {
-    #[serde(flatten)]
-    pub ticket: Ticket,
-    pub action: Action,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lens: Option<symbiote_core::Lens>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Record {
     #[serde(flatten)]
@@ -99,8 +86,6 @@ pub struct State {
     pub baseline_cache: Vec<BaselineCacheEntry>,
     pub revision: String,
     pub cursor: usize,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub jobs: Vec<Intent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<Delivery>,
     #[serde(default, skip_serializing_if = "Handover::is_empty")]
@@ -201,7 +186,7 @@ impl Repo {
     pub fn recover_workers(&self) -> Result<Vec<u64>> {
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
-        let jobs: Vec<_> = state.jobs.iter().map(|job| job.ticket.id).collect();
+        let jobs: Vec<_> = self.working()?.iter().map(|job| job.id).collect();
         let fixes: Vec<_> = state.open_fixes().map(|fix| fix.id).collect();
         if jobs.len() + fixes.len() > 0 {
             self.change(|db| {
@@ -216,8 +201,9 @@ impl Repo {
                 Ok(())
             })?;
         }
-        assert!(state.jobs.is_empty());
-        assert!(jobs.len() <= WORKERS_MAX);
+        assert!(self.working()?.is_empty());
+        assert!(jobs.iter().all(|id| *id <= state.sequence));
+        assert!(jobs.is_sorted_by(|one, next| one < next));
         Ok(jobs)
     }
 
@@ -230,6 +216,21 @@ impl Repo {
 
     pub fn save(&self, state: &State) -> Result<()> {
         self.change(|db| state.save(db))
+    }
+
+    pub fn idle(&self) -> Result<State> {
+        let state = self.state()?;
+        let is_resting = state.queue.is_empty() && self.working()?.is_empty();
+        ensure!(is_resting, "work pending");
+        if let Some(job) = state.deliveries().next() {
+            bail!(
+                "GitHub review {} pending, resume it with review --apply",
+                job.id
+            )
+        }
+        assert!(state.queue.is_empty());
+        assert!(state.landing.is_empty());
+        Ok(state)
     }
 }
 
@@ -253,8 +254,7 @@ impl State {
             "merged and waiting fixes mixed up"
         );
         ensure!(
-            self.jobs.len() <= WORKERS_MAX
-                && self.queue.len().saturating_add(self.jobs.len()) <= HISTORY_MAX
+            self.queue.len() <= HISTORY_MAX
                 && self.waiting.len() <= HISTORY_MAX
                 && self.waiting.ids().all(|id| id <= self.sequence)
                 && self.asks.len() <= HISTORY_MAX
@@ -271,8 +271,6 @@ impl State {
             let is_new = job.id <= self.sequence && fixes.insert(job.id);
             ensure!(is_new, "duplicate delivery");
         }
-        let workers: BTreeSet<_> = self.jobs.iter().map(|job| job.ticket.id).collect();
-        ensure!(workers.len() == self.jobs.len(), "two workers on one run");
         Ok(())
     }
 
@@ -305,12 +303,7 @@ impl State {
 
     fn validate_history(&self) -> Result<()> {
         ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
-        for ticket in self
-            .recent
-            .iter()
-            .map(|r| &r.ticket)
-            .chain(self.jobs.iter().map(|r| &r.ticket))
-        {
+        for ticket in self.recent.iter().map(|run| &run.ticket) {
             ensure!(
                 ticket.id > 0 && ticket.id <= self.sequence,
                 "invalid run id"
@@ -381,21 +374,6 @@ impl State {
         assert!(self.due(lens).len() <= known);
     }
 
-    pub(crate) fn busy_files(&self) -> impl Iterator<Item = &String> {
-        assert!(self.jobs.len() <= WORKERS_MAX);
-        let is_placed = |job: &&Intent| job.action != Action::Discover && !job.action.is_front();
-        assert!(
-            self.jobs
-                .iter()
-                .filter(is_placed)
-                .all(|job| !job.ticket.target.is_empty())
-        );
-        self.jobs
-            .iter()
-            .filter(is_placed)
-            .map(|job| &job.ticket.target)
-    }
-
     pub fn record_flaky(&mut self, tests: Vec<String>) {
         self.flaky.retain(|known| !tests.contains(known));
         self.flaky.extend(tests);
@@ -405,25 +383,10 @@ impl State {
         assert!(self.flaky.iter().all(|test| !test.is_empty()));
     }
 
-    pub fn idle(&self) -> Result<()> {
-        ensure!(
-            self.jobs.is_empty() && self.queue.is_empty(),
-            "work pending"
-        );
-        if let Some(job) = self.deliveries().next() {
-            anyhow::bail!(
-                "GitHub review {} pending, resume it with review --apply",
-                job.id
-            )
-        }
-        Ok(())
-    }
-
     pub(crate) fn next_id(&mut self) -> Result<u64> {
         self.sequence = self.sequence.checked_add(1).context("run id exhausted")?;
         assert!(self.sequence > 0);
         assert!(self.recent.iter().all(|r| r.ticket.id < self.sequence));
-        assert!(self.jobs.iter().all(|j| j.ticket.id < self.sequence));
         Ok(self.sequence)
     }
 
@@ -454,33 +417,7 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn begin(&mut self, db: &Saving<'_>, job: Intent) -> Result<()> {
-        assert!(job.ticket.proposal.is_none());
-        assert_ne!(job.action, Action::Plan);
-        journal::update(db, job.ticket.id, |trace| trace.begin(job.action))?;
-        self.take(db, job)
-    }
-
-    pub(crate) fn take(&mut self, db: &Saving<'_>, job: Intent) -> Result<()> {
-        assert!((1..=self.sequence).contains(&job.ticket.id));
-        self.jobs.retain(|known| known.ticket.id != job.ticket.id);
-        self.jobs.push(job);
-        assert!(self.jobs.len() <= WORKERS_MAX);
-        self.save(db)
-    }
-
-    pub(crate) fn drop_job(&mut self, id: u64) -> Result<()> {
-        assert!(id > 0);
-        let known = self.jobs.len();
-        self.jobs.retain(|job| job.ticket.id != id);
-        ensure!(self.jobs.len() < known, "lost job");
-        assert_eq!(self.jobs.len() + 1, known);
-        Ok(())
-    }
-
-    pub(crate) fn ask(&mut self, db: &Saving<'_>, job: Intent, is_kept: bool) -> Result<u64> {
-        assert_eq!(job.action, Action::Hunt);
-        let id = job.ticket.id;
+    pub(crate) fn ask(&mut self, db: &Saving<'_>, id: u64, is_kept: bool) -> Result<u64> {
         if is_kept && !self.asks.iter().any(|ask| ask.id == id) {
             self.asks.push(Unfinished {
                 id,
@@ -491,18 +428,18 @@ impl State {
         assert!(!is_kept || self.asks.iter().any(|ask| ask.id == id));
         let mut begun = 0;
         journal::update(db, id, |trace| {
-            begun = trace.begin_late(job.action)?;
+            begun = trace.begin_late(Action::Hunt)?;
             Ok(())
         })?;
         assert!(begun > 0);
-        self.take(db, job)?;
+        self.save(db)?;
         Ok(begun)
     }
 
-    pub(crate) fn due_question(&self, now: u64) -> Option<u64> {
+    pub(crate) fn due_question(&self, working: &[Working], now: u64) -> Option<u64> {
+        assert!(now > 0);
         assert!(self.asks.len() <= HISTORY_MAX);
-        assert!(self.jobs.len() <= WORKERS_MAX);
-        let is_running = |id| self.jobs.iter().any(|job| job.ticket.id == id);
+        let is_running = |id| working.iter().any(|run| run.id == id);
         let mut due = self.asks.iter().filter(|ask| ask.is_due(now));
         due.find(|ask| !is_running(ask.id)).map(|ask| ask.id)
     }
@@ -525,7 +462,6 @@ impl State {
     }
 
     pub(crate) fn leave(&mut self, db: &Saving<'_>, id: u64, by: CutOff) -> Result<Record> {
-        self.drop_job(id)?;
         let run = journal::trace(db, id)?.context("missing trace")?;
         let ticket = run.run;
         if let Some(outcome) = run.outcome {

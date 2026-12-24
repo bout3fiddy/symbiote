@@ -137,7 +137,7 @@ fn prepare(project: &Project, runtime: Option<Runtime>, json: bool) -> Result<()
     let connection = connect(&project.path, Access::Attach)?;
     let repo = &connection.repo;
     let _guard = repo.lock()?;
-    repo.state()?.idle()?;
+    repo.idle()?;
     repo.refresh()?;
     preview(repo, runtime, json)?;
     Ok(())
@@ -606,7 +606,7 @@ fn status(path: &Path, json: bool) -> Result<()> {
     report(
         json!({
             "checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,
-            "running":repo.running()?,"jobs":state.jobs,
+            "running":repo.running()?,"jobs":repo.working()?,
             "unfinished":repo.unfinished()?,"asks":state.asks,
             "queue":state.queue,"changes":state.changes,"bugs":repo.bug_counts()?,
             "waiting":state.waiting,

@@ -27,7 +27,7 @@ pub(super) fn recovery() -> Result<()> {
         let run = ctl.round(&mut team)?.context("missing error")?;
         assert!(run.outcome == Outcome::Interrupted);
         let state = repo.state()?;
-        assert!(state.jobs.is_empty(), "stuck after {kind}");
+        assert!(repo.working()?.is_empty(), "stuck after {kind}");
         waiting.push((state.changes.len(), state.changes_break.len()));
         let data = repo.inspect(run.ticket.id, false)?;
         let stage = data["stages"]
@@ -178,7 +178,7 @@ fn side_by_side(is_learning: bool) -> Result<()> {
             files.insert(rx.recv_timeout(QUEUE_TIMEOUT)?);
         }
         assert_eq!(files.len(), WORKERS, "one file hunted twice at once");
-        let hunts = repo.state()?.jobs;
+        let hunts = repo.working()?;
         assert_eq!(hunts.len(), WORKERS, "duplicate or stalled assignment");
         let looks: BTreeSet<_> = hunts.iter().map(|h| (h.lens, &h.model)).collect();
         assert_eq!(looks.len() == WORKERS, is_learning, "two equal hunts");
@@ -197,7 +197,7 @@ fn side_by_side(is_learning: bool) -> Result<()> {
     })?;
     drop(lease);
     assert!(!repo.running()?);
-    assert!(repo.state()?.jobs.is_empty());
+    assert!(repo.working()?.is_empty());
     assert!(repo.state()?.recent.len() == WORKERS, "leaked jobs");
     let told = repo.bugs(None)?;
     let runs = told[0]["runs"].as_array().context("missing runs")?;

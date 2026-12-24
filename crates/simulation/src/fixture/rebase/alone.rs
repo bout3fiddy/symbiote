@@ -51,8 +51,7 @@ fn waiting(case: Sample, event: Event, index: usize) -> Result<()> {
         assert_ne!(trace["delivery"]["outcome"], "landed");
     }
     assert_eq!(run.host.merges as usize, fixes.len(), "held another fix up");
-    let state = run.repo.state()?;
-    state.idle()?;
+    run.repo.idle()?;
     let reopened = open_bugs(&run.repo, true)?;
     let hit = &run.repo.inspect(id, false)?["run"]["bug"];
     assert_eq!(reopened.len(), samples.len() - fixes.len());

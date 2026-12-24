@@ -92,12 +92,11 @@ impl Selection {
         hunters: &[&str],
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
-        let mut busy = repo.held_files(state)?;
-        busy.extend(state.busy_files().cloned());
+        let busy = repo.held_files(state)?;
         let waiting = repo.waiting_bugs(runtime, &busy, &plan.editable)?;
         let mut selected = Self::default();
         if waiting.first().is_none_or(|bug| !bug.is_reported) {
-            selected.baseline(repo, state, plan)?;
+            selected.baseline(repo, (state, &busy), plan)?;
         }
         for next in waiting {
             if selected.start.is_some() {
@@ -121,7 +120,7 @@ impl Selection {
         assert_eq!(selected.start.is_some(), is_placed);
         assert!(selected.start.is_some() || selected.known.is_none());
         if let Some(Step::Prove(claim)) = &selected.start {
-            assert!(state.busy_files().all(|path| *path != plan.target));
+            assert!(!busy.contains(&plan.target));
             assert!(plan.editable.contains_key(&plan.target));
             plan.keep_to(claim);
         }
@@ -186,7 +185,12 @@ impl Selection {
         Ok(())
     }
 
-    fn baseline(&mut self, repo: &Repo, state: &State, plan: &mut Plan) -> Result<()> {
+    fn baseline(
+        &mut self,
+        repo: &Repo,
+        (state, busy): (&State, &BTreeSet<String>),
+        plan: &mut Plan,
+    ) -> Result<()> {
         assert!(self.start.is_none());
         let failures = state
             .baseline_entry(&plan.key())
@@ -205,9 +209,7 @@ impl Selection {
                 continue;
             };
             let key = journal::claim_fingerprint(&focused.target, &probe, Some(path), title);
-            if focused.blocked.contains_key(&key)
-                || state.busy_files().any(|path| *path == focused.target)
-            {
+            if focused.blocked.contains_key(&key) || busy.contains(&focused.target) {
                 continue;
             }
             let claim = Claim {

@@ -361,9 +361,14 @@ impl Repo {
         let mut out = BTreeSet::new();
         let delivered = state.open_fixes().map(|job| job.id);
         let cut_off = self.unfinished()?.into_iter().map(|run| run.id);
+        let working = self
+            .working()?
+            .into_iter()
+            .filter(crate::Working::is_placed);
         let open: Vec<u64> = delivered
             .chain(state.waiting.ids())
             .chain(cut_off)
+            .chain(working.map(|run| run.id))
             .collect();
         assert!(open.iter().all(|id| *id <= state.sequence));
         for id in &open {

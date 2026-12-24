@@ -199,10 +199,10 @@ fn passes(mut run: Burst, first: u64, second: u64) -> Result<()> {
     run.host.branch_running = false;
     run.step(second)?;
     assert_eq!(run.host.merges, 2);
-    assert!(run.repo.state()?.idle().is_err());
+    assert!(run.repo.idle().is_err());
     assert_eq!(run.step(second)?["outcome"], "landed");
     assert_eq!(run.probe.verify_calls, 1);
-    run.repo.state()?.idle()?;
+    run.repo.idle()?;
     assert!(json!(run.repo.state()?).get("landing").is_none());
     Ok(())
 }

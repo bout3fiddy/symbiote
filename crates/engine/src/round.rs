@@ -7,16 +7,18 @@ use super::*;
 use acceptance::Delivery;
 use attempts::Attempts;
 use database::Saving;
-use line::{Body, Draft, Row, SYMBIOTE};
+use line::{Body, Draft, Progress, Row, SYMBIOTE};
 use next::Next;
-pub use next::Unfinished;
+pub use next::{Unfinished, Working};
 use question::Question;
 use selection::{Known, Selection};
 use serde_json::{Value, json};
-use state::Intent;
 use std::fs::File;
+use std::ops::ControlFlow;
 use symbiote_core::line::Kind;
 use symbiote_core::{Claim, Lens, Proof};
+
+const STEPS_MAX: usize = 4 * journal::STAGES_MAX;
 
 struct Round {
     lock: Option<File>,
@@ -31,20 +33,79 @@ struct Round {
 
 impl Controller<'_> {
     pub fn round(&mut self, workers: &mut impl Workers) -> Result<Option<Record>> {
-        let lock = self.repo.transaction(true)?;
-        let mut state = self.repo.state()?;
-        if state.queue.len() + state.jobs.len() >= state::HISTORY_MAX {
-            return Ok(None);
+        let mut own = None;
+        for _ in 0..STEPS_MAX {
+            if let ControlFlow::Break(ended) = self.step(&mut own, workers)? {
+                return Ok(ended);
+            }
+            assert!(own.is_some());
         }
-        let Some((id, next, row)) = self.repo.cut_off()? else {
-            if let Some(id) = state.due_question(now_ms()?) {
-                return self.ask_again((lock, state), id, workers).map(Some);
+        anyhow::bail!("no case ended in {STEPS_MAX} steps")
+    }
+
+    fn step(
+        &mut self,
+        own: &mut Option<Round>,
+        workers: &mut impl Workers,
+    ) -> Result<ControlFlow<Option<Record>>> {
+        if (self.options.stop)() {
+            return Ok(ControlFlow::Break(None));
+        }
+        let mut round = match self.pick(own.take(), workers)? {
+            ControlFlow::Break(ended) => return Ok(ControlFlow::Break(ended)),
+            ControlFlow::Continue(round) => round,
+        };
+        assert!(round.lock.is_some());
+        let id = round.ticket.id;
+        if let Step::Stop(outcome) = round.next.step {
+            let run = round.finish(self, workers, outcome)?;
+            return Ok(ControlFlow::Break(Some(run)));
+        }
+        let action = round.next.step.action().context("terminal step")?;
+        (self.emit)(Event::Dispatch { id, action });
+        let (reply, sheet) = match round.next.early.take() {
+            Some(known) => known,
+            None => match round.dispatch(self, workers, action)? {
+                (Ok(reply), sheet) => (reply, sheet),
+                (Err(error), sheet) => {
+                    let run = round.leave(self, &error, sheet)?;
+                    return Ok(ControlFlow::Break(Some(run)));
+                }
+            },
+        };
+        round.record(self.repo, reply, sheet)?;
+        *own = Some(round);
+        Ok(ControlFlow::Continue(()))
+    }
+
+    fn pick(
+        &mut self,
+        mut own: Option<Round>,
+        workers: &mut impl Workers,
+    ) -> Result<ControlFlow<Option<Record>, Round>> {
+        let held = own.as_mut().and_then(|round| round.lock.take());
+        let lock = held.map_or_else(|| self.repo.transaction(true), Ok)?;
+        let mut state = self.repo.state()?;
+        if state.queue.len() >= state::HISTORY_MAX {
+            return Ok(ControlFlow::Break(None));
+        }
+        let own_id = own.as_ref().map(|round| round.ticket.id);
+        let Some((id, next, row)) = self.repo.due(own_id)? else {
+            let working = self.repo.working()?;
+            if let Some(id) = state.due_question(&working, now_ms()?) {
+                let asked = self.ask_again((lock, state), id, workers)?;
+                return Ok(ControlFlow::Break(Some(asked)));
             }
             let round = self.start(lock, state, workers)?;
-            return round.map(|round| round.run(self, workers)).transpose();
+            return Ok(round.map_or(ControlFlow::Break(None), ControlFlow::Continue));
         };
-        assert!(state.jobs.iter().all(|job| job.ticket.id != id));
+        if let Some(mut round) = own.filter(|round| round.ticket.id == id) {
+            (round.lock, round.state, round.row) = (Some(lock), state, row);
+            return Ok(ControlFlow::Continue(round));
+        }
         let run = self.repo.trace(id)?.context("missing trace")?;
+        assert!(!run.is_pending());
+        assert!(run.run.id == id && id <= state.sequence);
         let (plan, snapshot, next) = match self.again(&run, next) {
             Ok(rebuilt) => rebuilt,
             Err(error) => {
@@ -53,27 +114,20 @@ impl Controller<'_> {
                     line::untried(db, &run.run)?;
                     state.finish(db, run.run, Outcome::Interrupted)
                 };
-                return self.repo.change(ended).map(Some);
+                let ended = self.repo.change(ended)?;
+                return Ok(ControlFlow::Break(Some(ended)));
             }
         };
-        let mut round = Round {
+        Ok(ControlFlow::Continue(Round {
             lock: Some(lock),
             state,
             ticket: run.run,
             plan,
             snapshot,
             next,
-            row: None,
+            row,
             hunted: None,
-        };
-        let job = round.job(Action::Plan);
-        round.row = self.repo.change(|db| {
-            round.state.take(db, job)?;
-            let row = row.map(|row| line::take(db, row.id, id, now_ms()?));
-            row.transpose()
-        })?;
-        assert_eq!(round.ticket.id, id);
-        round.run(self, workers).map(Some)
+        }))
     }
 
     fn again(&self, run: &Trace, next: Value) -> Result<(Plan, Snapshot, Next)> {
@@ -103,8 +157,7 @@ impl Controller<'_> {
         mut state: State,
         workers: &mut impl Workers,
     ) -> Result<Option<Round>> {
-        let open = state.asks.len() + state.jobs.len() + self.repo.unfinished()?.len();
-        if open >= state::HISTORY_MAX {
+        if state.asks.len() + self.repo.unfinished()?.len() >= state::HISTORY_MAX {
             return Ok(None);
         }
         let inventory = self.inventory()?;
@@ -130,7 +183,8 @@ impl Controller<'_> {
         let selection = Selection::resolve(self.repo, &state, &mut plan, workers.models())?;
         ensure!(ticket.base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
-        let is_busy = state.busy_files().any(|path| *path == plan.target);
+        let mut working = self.repo.working()?.into_iter().filter(Working::is_placed);
+        let is_busy = working.any(|run| run.target == plan.target);
         let is_front = selection.start.as_ref().is_some_and(Step::is_front);
         let is_spent = !is_front && !self.reserve(&mut state)?;
         if is_spent || selection.start.is_none() && is_busy {
@@ -204,7 +258,6 @@ impl Round {
             self.next.step = step;
         }
         self.state.reserve(&self.plan, &self.ticket, is_known);
-        let job = self.job(Action::Plan);
         let mut run = Trace::new(&self.ticket)?;
         run.planned(&self.plan);
         let claim = self.next.step.claim();
@@ -219,7 +272,7 @@ impl Round {
             self.begin(db)?;
             self.next.save(db, self.ticket.id)?;
             self.evidence(db, &self.next.step)?;
-            self.state.take(db, job)
+            self.state.save(db)
         })?;
         (controller.emit)(Event::Reserved {
             id: self.ticket.id,
@@ -237,45 +290,14 @@ impl Round {
         Ok(())
     }
 
-    fn job(&self, action: Action) -> Intent {
-        assert_eq!(self.ticket.target, self.plan.target);
-        assert_eq!(self.ticket.base, self.plan.base);
-        Intent {
-            ticket: self.ticket.clone(),
-            action,
-            lens: Some(self.plan.lens),
-            model: self.plan.hunter_model.clone(),
+    fn claim(&mut self, db: &Saving<'_>) -> Result<()> {
+        let waiting = self.row.as_mut();
+        if let Some(row) = waiting.filter(|row| row.state == Progress::Waiting) {
+            assert_eq!(row.run, Some(self.ticket.id));
+            *row = line::take(db, row.id, self.ticket.id, now_ms()?)?;
         }
-    }
-
-    fn run(
-        mut self,
-        controller: &mut Controller<'_>,
-        workers: &mut impl Workers,
-    ) -> Result<Record> {
-        let id = self.ticket.id;
-        for _ in 0..journal::STAGES_MAX {
-            assert!(self.lock.is_some());
-            assert!(self.state.jobs.iter().any(|job| job.ticket.id == id));
-            if let Step::Stop(outcome) = self.next.step {
-                return self.finish(controller, workers, outcome);
-            }
-            if (controller.options.stop)() {
-                let (ticket, outcome) = (self.ticket, Outcome::Interrupted);
-                return Ok(Record { ticket, outcome });
-            }
-            let action = self.next.step.action().context("terminal step")?;
-            (controller.emit)(Event::Dispatch { id, action });
-            let (reply, sheet) = match self.next.early.take() {
-                Some(known) => known,
-                None => match self.dispatch(controller, workers, action)? {
-                    (Ok(reply), sheet) => (reply, sheet),
-                    (Err(error), sheet) => return self.leave(controller, &error, sheet),
-                },
-            };
-            self.record(controller.repo, reply, sheet)?;
-        }
-        anyhow::bail!("round exceeded stage limit")
+        assert!(self.row.iter().all(|row| row.state == Progress::Taken));
+        Ok(())
     }
 
     fn dispatch(
@@ -287,8 +309,10 @@ impl Round {
         assert!(self.lock.is_some());
         assert!(self.next.early.is_none());
         let repo = controller.repo;
-        let job = self.job(action);
-        repo.change(|db| self.state.begin(db, job))?;
+        repo.change(|db| {
+            self.claim(db)?;
+            journal::update(db, self.ticket.id, |trace| trace.begin(action))
+        })?;
         let run = repo.trace(self.ticket.id)?.context("missing trace")?;
         assert!(run.is_pending());
         let (step, finders) = (self.next.step.clone(), repo.finders(&run)?);
@@ -307,13 +331,9 @@ impl Round {
         };
         self.lock = Some(repo.transaction(true)?);
         self.state = repo.state()?;
-        let is_ours = |job: &Intent| {
-            job.action == action
-                && job.ticket.id == self.ticket.id
-                && job.ticket.base == self.ticket.base
-                && job.ticket.target == self.ticket.target
-        };
-        ensure!(self.state.jobs.iter().any(is_ours), "worker ticket changed");
+        let ours = repo.trace(self.ticket.id)?.context("missing trace")?;
+        let is_ours = ours.is_pending() && ours.latest() == begun;
+        ensure!(is_ours, "worker ticket changed");
         Ok((result, sheet))
     }
 
@@ -387,6 +407,7 @@ impl Round {
             self.hunted.clone_from(&attempts.thread);
         }
         repo.change(|db| {
+            self.claim(db)?;
             self.adopt(db, &mut reply, &mut sheet)?;
             let revise = self.next.attempts.retry(&step, &reply, &sheet);
             let is_partial = sheet.meter.differential_pass || sheet.fast;
@@ -450,8 +471,8 @@ impl Round {
                 )?
             }
         };
-        self.row = Some(line::take(db, id, self.ticket.id, 0)?);
-        assert!(self.row.iter().all(|row| row.tries == 1));
+        self.row = Some(line::row(db, id)?);
+        assert!(self.row.iter().all(|row| row.state == Progress::Waiting));
         Ok(())
     }
 
@@ -614,7 +635,6 @@ impl Round {
             if ticket.bug.is_some() {
                 return self.state.leave(db, id, BudgetStop::cut_off(error)?);
             }
-            self.state.drop_job(id)?;
             if BudgetStop::is_pause(error) {
                 line::untried(db, &ticket)?;
             }
@@ -652,18 +672,14 @@ impl Round {
         let is_enqueued = self.state.open_fixes().any(|fix| fix.id == id);
         assert!(!is_offered || !is_enqueued, "handed on twice");
         assert!(outcome == Outcome::Ready || !is_offered && !is_enqueued);
-        self.state.drop_job(id)?;
-        let job = self.job(Action::Hunt);
         let run = repo.change(|db| {
             let run = self.state.finish(db, self.ticket, outcome)?;
             if let Some((sheet, asked)) = &mut asked {
-                let begun = self.state.ask(db, job, asked.more.is_some())?;
+                let begun = self.state.ask(db, id, asked.more.is_some())?;
                 sheet.origin = repo.origin(id, begun);
             }
             Ok(run)
         })?;
-        let is_held = self.state.jobs.iter().any(|job| job.ticket.id == id);
-        assert_eq!(is_held, asked.is_some());
         (controller.emit)(Event::Finished {
             run: Box::new(run.clone()),
         });

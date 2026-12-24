@@ -36,7 +36,7 @@ impl<H: Host> Service<'_, H> {
         let is_once = self.settings.once;
         self.recover()?;
         let state = self.repo.state()?;
-        assert!(state.jobs.is_empty());
+        assert!(self.repo.working()?.is_empty());
         if state.suspended.is_some() {
             self.sync(watch, true)?;
         }
@@ -105,10 +105,10 @@ impl<H: Host> Service<'_, H> {
     }
 
     fn due_secs(&self) -> Result<u64> {
-        let state = self.repo.state()?;
-        if !state.jobs.is_empty() {
+        if !self.repo.working()?.is_empty() {
             return Ok(0);
         }
+        let state = self.repo.state()?;
         let now_ms = now_ms()?;
         let unfinished = self.repo.unfinished()?;
         let left = unfinished.iter().chain(&state.asks);
