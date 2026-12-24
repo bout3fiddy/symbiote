@@ -37,17 +37,17 @@ pub(super) fn replay() -> Result<()> {
     seated()
 }
 
-struct Call {
+pub(super) struct Call {
     step: &'static str,
     model: String,
-    request: String,
+    pub(super) request: String,
     messages: String,
 }
 
-struct Crew<'a> {
+pub(super) struct Crew<'a> {
     hunts: Vec<Value>,
     verdict: &'static str,
-    asked: Vec<Call>,
+    pub(super) asked: Vec<Call>,
     meanwhile: &'a dyn Fn() -> Result<()>,
 }
 
@@ -61,7 +61,7 @@ impl Crew<'_> {
         }
     }
 
-    fn steps(&self) -> Vec<&'static str> {
+    pub(super) fn steps(&self) -> Vec<&'static str> {
         self.asked.iter().map(|call| call.step).collect()
     }
 }
@@ -112,16 +112,20 @@ impl Model for Crew<'_> {
     }
 }
 
-fn nothing() -> Value {
+pub(super) fn nothing() -> Value {
     json!({"finding":null,"covered":"checked limits"})
 }
 
-fn found(title: &str, probe: &str) -> Value {
+pub(super) fn found(title: &str, probe: &str) -> Value {
     json!({"finding":{"title":title,"probe":probe,"breaks_invariant":true},
         "covered":"checked limits"})
 }
 
-fn work(repo: &Repo, hunts: &[Value], verdict: &'static str) -> Result<(Outcome, Crew<'static>)> {
+pub(super) fn work(
+    repo: &Repo,
+    hunts: &[Value],
+    verdict: &'static str,
+) -> Result<(Outcome, Crew<'static>)> {
     let (outcome, crew) = work_as(repo, Crew::new(hunts, verdict))?;
     assert!(crew.hunts.is_empty(), "a hunt less than expected");
     Ok((outcome, crew))
@@ -166,7 +170,7 @@ fn at_once(repo: &Repo) -> Result<()> {
 fn walked() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path())?;
-    for step in ["derive", "read", "derive", "find"] {
+    for step in ["derive", "read", "derive", "derive", "find"] {
         assert_eq!(work(&repo, &[], "")?.1.steps(), [step]);
     }
     let (outcome, crew) = work(&repo, &[nothing()], "")?;
@@ -241,7 +245,7 @@ fn landed(repo: &Repo) -> Result<()> {
     let jobs = &repo.report(50)?["standings"];
     for (job, ends) in [
         ("read", [0, 1, 0]),
-        ("derive", [1, 1, 0]),
+        ("derive", [1, 1, 1]),
         ("find", [1, 1, 0]),
     ] {
         let models = jobs[job].as_object().context("nobody tried")?;

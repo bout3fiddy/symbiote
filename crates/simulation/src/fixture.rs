@@ -57,6 +57,7 @@ mod service;
 mod standings;
 mod stored;
 mod tools;
+mod whole;
 
 use script::{Disposable, script};
 
@@ -65,7 +66,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 36] = [
+const SCENES: [Scene; 37] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -98,6 +99,7 @@ const SCENES: [Scene; 36] = [
     ("map of invariants", invariants::replay),
     ("from document to files", intent::replay),
     ("from files to a fix", hunt::replay),
+    ("rules of the whole application", whole::replay),
     ("reported bug", reported::replay),
     ("neglected file", coverage::replay),
     ("own code", first_run::own_code),

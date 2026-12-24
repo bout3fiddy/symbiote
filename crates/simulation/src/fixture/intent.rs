@@ -21,8 +21,8 @@ pub(super) const CHECKED_BY: &str = "SPECIFICATION Spec \\* PROPERTY Old\nCONSTA
 const HOW: &str = "The number comes in, is clamped once, and is shown.";
 const LONG_LINES: usize = 400;
 
-type Answers = fn(&str, usize, &Value) -> Value;
-type Asked = Vec<(&'static str, Value)>;
+pub(super) type Answers = fn(&str, usize, &Value) -> Value;
+pub(super) type Asked = Vec<(&'static str, Value)>;
 
 pub(super) fn replay() -> Result<()> {
     walked()?;
@@ -68,7 +68,14 @@ impl Model for Writer<'_> {
         let step = step.iter().find(|(mark, _)| told.contains(mark));
         let step = step.map_or("hunt", |(_, step)| *step);
         let tries = self.asked.iter().filter(|(known, _)| *known == step);
-        let answer = (self.answers)(step, tries.count(), &stage["request"]);
+        let mut told = stage["request"].clone();
+        let passage = request["messages"][1]["content"].as_str().unwrap_or("");
+        if let (Some(told), Ok(Value::Object(mut passage))) =
+            (told.as_object_mut(), serde_json::from_str(passage))
+        {
+            told.extend(passage.remove_entry("text"));
+        }
+        let answer = (self.answers)(step, tries.count(), &told);
         if let Some((repo, changes)) = self.meanwhile.take() {
             let mut changes = changes.iter();
             changes.try_for_each(|(path, text)| commit(repo, path, *text))?;
@@ -95,6 +102,7 @@ pub(super) fn answers(step: &str, _: usize, request: &Value) -> Value {
     match step {
         "read" => json!({"behaviours":[{"words":"Nobody sees a number above the limit.",
             "quote":"a number **NEVER** gets past the limit"}]}),
+        "derive" if request["sentences"].is_u64() => json!({"invariants":[]}),
         "derive" if is_promise => json!({"invariants":[
             {"words":"Two limits at once keep the lower one.","harm":"medium"},
             {"words":"A new limit counts for the next number.","harm":"low"}]}),
@@ -150,7 +158,7 @@ fn left_out(names: &[&Value]) -> Value {
         .collect()
 }
 
-fn round(repo: &Repo, answers: Answers) -> Result<(Outcome, Asked)> {
+pub(super) fn round(repo: &Repo, answers: Answers) -> Result<(Outcome, Asked)> {
     let (outcome, asked) = tried(repo, answers)?;
     Ok((outcome?, asked))
 }
@@ -196,7 +204,7 @@ fn waiting(repo: &Repo) -> Result<usize> {
         .count())
 }
 
-fn request(asked: &(&str, Value)) -> Result<Value> {
+pub(super) fn request(asked: &(&str, Value)) -> Result<Value> {
     let stage: Value = serde_json::from_str(stage_text(&asked.1))?;
     Ok(stage["request"].clone())
 }
@@ -206,14 +214,15 @@ fn walked() -> Result<()> {
     let repo = project(dir.path())?;
     let mut seen = vec![];
     let steps = [
-        "derive", "read", "derive", "find", "hunt", "find", "hunt", "find",
+        "derive", "read", "derive", "derive", "find", "hunt", "find", "hunt", "find",
     ];
-    for step in steps {
+    for (at, step) in steps.into_iter().enumerate() {
         let (outcome, asked) = round(&repo, answers)?;
         let [(name, _)] = &asked[..] else {
             bail!("{} calls for {step}", asked.len())
         };
-        let end = [Outcome::Written, Outcome::NoFinding][usize::from(step == "hunt")];
+        let is_empty = step == "hunt" || at == 3;
+        let end = [Outcome::Written, Outcome::NoFinding][usize::from(is_empty)];
         assert_eq!((*name, outcome), (step, end));
         seen.extend(asked);
     }
@@ -221,7 +230,7 @@ fn walked() -> Result<()> {
     let version = &repo.inspect(1, false)?["knobs"]["derive_version"];
     assert_eq!(version, &json!(KNOBS.derive_version), "which instructions?");
     let jobs = &repo.report(50)?["standings"];
-    for (job, ends) in [("read", [1, 0]), ("derive", [2, 0]), ("find", [2, 1])] {
+    for (job, ends) in [("read", [1, 0]), ("derive", [2, 1]), ("find", [2, 1])] {
         let models = jobs[job].as_object().context("nobody tried")?;
         let of = |path: &str| {
             let counts = models
@@ -242,7 +251,7 @@ fn walked() -> Result<()> {
     assert_eq!(request(&seen[1])?["known"], json!([]));
     let known = "A shown number is never above its limit. (NeverAbove in formal/UpperLimit.tla)";
     assert_eq!(request(&seen[2])?["known"], json!([known]));
-    let told = request(&seen[7])?;
+    let told = request(&seen[8])?;
     assert_eq!(told["neighbours"][0]["how"], HOW);
     assert_eq!(told["invariant"], "A new limit counts for the next number.");
     assert_eq!(
@@ -318,7 +327,7 @@ fn in_reach() -> Result<()> {
 }
 
 fn written(repo: &Repo) -> Result<()> {
-    let [spec, guide] = &listed(repo, Kind::Project)?[..] else {
+    let [spec, guide, _] = &listed(repo, Kind::Project)?[..] else {
         bail!("not one row per document")
     };
     assert_eq!((&*spec.words, &*guide.words), (SPEC, GUIDE));
@@ -353,7 +362,7 @@ fn written(repo: &Repo) -> Result<()> {
     };
     let paths: Vec<_> = place.files.iter().map(|file| &*file.path).collect();
     assert_eq!(paths, ["range.ts", "other.ts"]);
-    for (id, row) in [(1, spec.id), (4, files[0].parent.context("no rule")?)] {
+    for (id, row) in [(1, spec.id), (5, files[0].parent.context("no rule")?)] {
         let run = repo.inspect(id, false)?;
         assert_eq!(
             (&run["run"]["row"], &run["run"]["target"]),
@@ -488,6 +497,7 @@ fn late() -> Result<()> {
         body: Body::Invariant(Invariant {
             formula: None,
             harm: Severity::High,
+            spans: vec![],
         }),
         added_by: SYMBIOTE.into(),
     })?;
@@ -666,7 +676,7 @@ fn moved() -> Result<()> {
         }
         Ok(())
     };
-    steps(&["derive", "read", "derive", "find"])?;
+    steps(&["derive", "read", "derive", "derive", "find"])?;
     let count = repo.rows(None, None)?.len();
     for (path, text) in OTHER.into_iter().zip([TEXT, MODULE, CHECKED_BY]) {
         commit(&repo, path, Some(text))?;

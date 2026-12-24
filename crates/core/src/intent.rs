@@ -1,10 +1,12 @@
 use crate::{Severity, clipped};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const BEHAVIOURS_MAX: usize = 12;
 pub const INVARIANTS_MAX: usize = 24;
 pub const PLACES_MAX: usize = 12;
+pub const WAYS_MAX: usize = 8;
+const SPANS_MAX: usize = 12;
 pub const SENTENCE_CHARS_MAX: usize = 300;
 const QUOTE_CHARS_MIN: usize = 20;
 const DEFINITION_BYTES_MAX: usize = 4 * 1024;
@@ -13,6 +15,8 @@ pub const HOW_CHARS_MAX: usize = 2000;
 const _: () = {
     assert!(BEHAVIOURS_MAX <= INVARIANTS_MAX);
     assert!(PLACES_MAX > 0);
+    assert!(WAYS_MAX <= INVARIANTS_MAX);
+    assert!(SPANS_MAX > 1);
     assert!(SENTENCE_CHARS_MAX < HOW_CHARS_MAX);
     assert!(QUOTE_CHARS_MIN < SENTENCE_CHARS_MAX);
 };
@@ -46,6 +50,8 @@ pub struct Invariant {
     #[serde(default)]
     pub formula: Option<String>,
     pub harm: Severity,
+    #[serde(default)]
+    pub spans: BTreeSet<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,6 +74,7 @@ pub enum Entry {
     Behaviour(Behaviour),
     Invariant(Invariant),
     Files(Places),
+    Gone(u64),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -75,6 +82,13 @@ pub enum Entry {
 pub struct Skipped {
     pub name: String,
     pub why: Reason,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Gone {
+    pub name: String,
+    pub why: String,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -242,6 +256,23 @@ impl Invariant {
             ..self
         })
     }
+
+    pub fn spanning<'a>(self, source: impl Fn(u64) -> Option<&'a str>) -> Result<Self, String> {
+        let rule = self.checked(&[])?;
+        let named = rule.spans.iter().map(|number| {
+            source(*number).ok_or_else(|| format!("spans has {number}, no number in text"))
+        });
+        let sources = named.collect::<Result<BTreeSet<_>, _>>()?;
+        if sources.len() < 2 {
+            return Err("spans needs sentences from two documents, or it is no wide rule".into());
+        }
+        if rule.spans.len() > SPANS_MAX {
+            return Err(format!("spans has more than {SPANS_MAX} numbers"));
+        }
+        assert!(rule.formula.is_none());
+        assert!(sources.len() <= rule.spans.len());
+        Ok(rule)
+    }
 }
 
 impl Skipped {
@@ -252,6 +283,20 @@ impl Skipped {
         assert!(checks.contains(&self.name));
         assert!(!self.name.is_empty());
         Ok(self)
+    }
+}
+
+impl Gone {
+    pub fn checked(self, known: &[String]) -> Result<Self, String> {
+        if !known.contains(&self.name) {
+            return Err(format!("{:.80} is no name from request.known", self.name));
+        }
+        let why = brief(&self.why, SENTENCE_CHARS_MAX);
+        let why = why.map_err(|why| format!("why of {} {why}", self.name))?;
+        let why = why.trim_end_matches('.').to_owned();
+        assert!(known.contains(&self.name));
+        assert!(!why.contains('\n'));
+        Ok(Self { why, ..self })
     }
 }
 

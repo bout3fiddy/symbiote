@@ -14,7 +14,8 @@ const REPORTED: &str = "This work is about one bug that someone who uses this pr
 const INTENDED: &str = "This work is about one invariant that must hold in this project. It is a \
     sentence that an agent wrote down from source, so first hold the sentence against source: who \
     is meant, when, and what. Read quote with the passage around it, or open the spec and read \
-    the formula with its definition and the comments and actions around it. If they speak of \
+    the formula with its definition and the comments and actions around it, or read spans, the \
+    promises that a rule of the whole application rests on. If they speak of \
     somebody or something else than the sentence does, the sentence is the mistake. Then see what \
     the project's other documents and its existing tests say about this part of the program. If \
     one of them describes or expects what the code does here, the invariant is the mistake. In \

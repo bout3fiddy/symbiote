@@ -1,3 +1,4 @@
+use super::whole::WHOLE;
 use super::*;
 use crate::project::{CONFIGURATION, Inventory, SPEC};
 use crate::{Plan, Sheet};
@@ -24,7 +25,7 @@ const LOST: &str = "WITH RECURSIVE below (id) AS (
         OR state = 'done' AND kind IN ('behaviour', 'invariant') AND outcome <> 'declined'
     )";
 const VERSIONS: &str = "SELECT DISTINCT json_array(body ->> '$.path', body ->> '$.oid') FROM line
-    WHERE kind = 'project' AND coalesce(outcome, '') <> 'stale'";
+    WHERE kind = 'project' AND coalesce(outcome, '') <> 'stale' AND body ->> '$.path' <> ?1";
 const RENAMED: &str = "UPDATE OR IGNORE line
     SET body = json_replace(body, '$.path', ?2, '$.source', ?2, '$.formula.file', ?2),
         words = iif(kind = 'project', ?2 || substr(words, length(?1) + 1), words),
@@ -100,7 +101,7 @@ impl Repo {
         assert!(changed.is_sorted_by_key(|(path, ..)| !path.ends_with(SPEC)));
         assert!(changed.iter().all(|(path, ..)| !path.is_empty()));
         if changed.is_empty() {
-            return Ok(());
+            return self.step_back(&inventory.base.head);
         }
         let again = self.said_elsewhere(&changed, &documents)?;
         self.change(|db| {
@@ -113,7 +114,7 @@ impl Repo {
     }
 
     fn versions(&self) -> Result<BTreeSet<(String, String)>> {
-        let known: BTreeSet<(String, String)> = self.read(VERSIONS, [])?.into_iter().collect();
+        let known: BTreeSet<(String, String)> = self.read(VERSIONS, [WHOLE])?.into_iter().collect();
         assert!(known.iter().all(|(path, _)| !path.is_empty()));
         assert!(known.iter().all(|(_, version)| !version.is_empty()));
         Ok(known)
@@ -212,7 +213,7 @@ impl Repo {
                 && match entry {
                     Entry::Behaviour(told) => says(&text, &told.quote),
                     Entry::Invariant(told) => told.formula.as_ref().is_none_or(is_checked),
-                    Entry::Files(_) => true,
+                    Entry::Files(_) | Entry::Gone(_) => true,
                 }
         });
         let lost = count - entries.len();

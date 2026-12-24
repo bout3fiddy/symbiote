@@ -31,6 +31,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         kind,
         tries: 0,
         is_reported: false,
+        is_wide: false,
         harm: None,
     }
 }
@@ -193,6 +194,7 @@ fn grown(repo: &Repo) -> Result<u64> {
         let invariant = Invariant {
             formula,
             harm: High,
+            spans: vec![],
         };
         repo.add_row(&draft(Some(promise), PROMISE, Body::Invariant(invariant)))
     };

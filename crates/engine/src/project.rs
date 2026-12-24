@@ -70,6 +70,7 @@ pub struct Basis {
     pub source: Option<String>,
     pub text: String,
     pub checks: Vec<String>,
+    pub sentences: std::collections::BTreeMap<u64, crate::line::Said>,
     pub request: serde_json::Value,
 }
 

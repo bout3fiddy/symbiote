@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
 pub const OPEN_MAX: u32 = 65_536;
+const FRESH_SHARE: u32 = 4;
 pub const LOOKS_MAX: u32 = 3;
 const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
 const SEATS: [(Kind, usize, usize); 8] = [
@@ -41,6 +42,7 @@ pub struct Waiting {
     pub kind: Kind,
     pub tries: u32,
     pub is_reported: bool,
+    pub is_wide: bool,
     pub harm: Option<Severity>,
 }
 
@@ -50,6 +52,21 @@ pub fn due_again(tries: u32, now_ms: u64) -> Option<u64> {
     assert!(due.is_none_or(|due| due >= now_ms));
     assert_eq!(due.is_none(), tries as usize > RESTS_MS.len());
     due
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Known {
+    pub open: u32,
+    pub sources: u32,
+    pub sentences: u32,
+    pub fresh: u32,
+}
+
+pub fn is_due(known: &Known) -> bool {
+    assert!(known.sources <= known.sentences);
+    assert!(known.fresh <= known.sentences);
+    let is_new = known.fresh.saturating_mul(FRESH_SHARE) >= known.sentences;
+    known.open == 0 && known.sources > 1 && is_new
 }
 
 pub fn is_refused(end: Outcome, is_claimed: bool) -> bool {
@@ -88,7 +105,8 @@ pub fn line_up(mut waiting: Vec<Waiting>, taken: &[Kind]) -> Vec<Waiting> {
     waiting.sort_unstable_by_key(|row| {
         let is_tried = row.tries > 0;
         let harm = (row.harm.is_some(), Reverse(row.harm));
-        (place(row), !row.is_reported, harm, is_tried, row.id)
+        let order = (harm, is_tried, !row.is_wide, row.id);
+        (place(row), !row.is_reported, order)
     });
     assert!(waiting.iter().all(|row| row.id > 0));
     assert!(waiting.is_sorted_by_key(place));

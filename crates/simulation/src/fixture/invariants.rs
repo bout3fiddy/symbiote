@@ -191,6 +191,7 @@ fn invariant() -> Body {
     Body::Invariant(Invariant {
         formula: None,
         harm: Severity::High,
+        spans: vec![],
     })
 }
 

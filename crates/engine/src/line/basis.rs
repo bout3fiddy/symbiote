@@ -1,15 +1,17 @@
 use super::documents::{lose, parts};
 use super::looks::refusals;
+use super::whole::WHOLE;
 use super::*;
 use crate::project::{Basis, CONFIGURATION, SPEC, Source};
 use crate::{Plan, Ticket};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use symbiote_core::Step;
 use symbiote_core::intent::{Entry, INVARIANTS_MAX, checked_names, definition, says};
 use symbiote_core::line::due_again;
 
-const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
-const KNOWN_MAX: u32 = 1024;
+pub(super) const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
+pub(super) const KNOWN_MAX: u32 = 1024;
 const NEIGHBOURS_MAX: u32 = 3;
 const KNOWN: &str = "SELECT json_quote(line.words
         || coalesce(' (' || (line.body ->> '$.formula.name') || ' in '
@@ -19,6 +21,7 @@ const KNOWN: &str = "SELECT json_quote(line.words
         ), ' (declined by two judges)', ' (declined by a person)'), ''))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     WHERE line.kind = ?1 AND coalesce(line.outcome, '') <> 'stale'
+        AND line.body ->> '$.spans' IS NULL
     ORDER BY line.outcome IS NOT 'declined', ?2 IS NOT coalesce(line.body ->> '$.source',
         line.body ->> '$.formula.file', up.body ->> '$.source'), line.id DESC
     LIMIT ?3";
@@ -34,6 +37,7 @@ impl Row {
     pub(crate) fn step(&self) -> Option<Step> {
         Some(match &self.body {
             Body::Project(document) if document.path.ends_with(SPEC) => Step::Derive,
+            Body::Project(document) if document.path == WHOLE => Step::Derive,
             Body::Project(_) => Step::Read,
             Body::Behaviour(_) => Step::Derive,
             Body::Invariant(_) => Step::Find,
@@ -50,6 +54,7 @@ impl Row {
             }
         };
         match &self.body {
+            Body::Project(document) if document.path == WHOLE => {}
             Body::Project(document) => tell("source", json!(document.path)),
             Body::Behaviour(behaviour) => {
                 tell("behaviour", json!(self.words));
@@ -59,6 +64,8 @@ impl Row {
             Body::Invariant(invariant) => {
                 tell("invariant", json!(self.words));
                 tell("harm", json!(invariant.harm));
+                let spans = Some(&invariant.spans).filter(|spans| !spans.is_empty());
+                tell("spans", json!(spans));
                 let formula = invariant.formula.as_ref();
                 tell("formula", json!(formula.map(|formula| &formula.name)));
                 tell("source", json!(formula.map(|formula| &formula.file)));
@@ -84,6 +91,18 @@ fn told(rows: &[Row]) -> Map<String, Value> {
     rows.iter().for_each(|row| row.tell(&mut told));
     assert!(told.values().all(|value| !value.is_null()));
     told
+}
+
+pub(super) fn fitting<T>(all: Vec<T>, bytes_max: usize, bytes: impl Fn(&T) -> usize) -> Vec<T> {
+    let (count, mut used) = (all.len(), 0);
+    let fits = |one: &T| {
+        used += bytes(one);
+        used <= bytes_max
+    };
+    let all: Vec<_> = all.into_iter().take_while(fits).collect();
+    assert!(all.len() <= count);
+    assert!(all.iter().map(&bytes).sum::<usize>() <= bytes_max);
+    all
 }
 
 fn passage(row: &Row, text: String) -> String {
@@ -119,6 +138,16 @@ fn others(place: &Files, plan: &Plan) -> Vec<Source> {
     others
 }
 
+impl Plan {
+    fn turn_to(&mut self, source: Option<String>) {
+        assert!(self.basis.is_none());
+        self.target = source.unwrap_or_else(|| WHOLE.into());
+        self.hunter_model = None;
+        self.companions.clear();
+        assert!(!self.target.is_empty());
+    }
+}
+
 impl Repo {
     pub(crate) fn rest_on(&self, plan: &mut Plan, rows: &[Row]) -> Result<bool> {
         let asks = rows.iter().find_map(|row| Some((row, row.step()?)));
@@ -126,6 +155,14 @@ impl Repo {
             return Ok(true);
         };
         assert!(plan.basis.is_none());
+        if matches!(&row.body, Body::Project(document) if document.path == WHOLE) {
+            let Some(basis) = self.whole(plan, row)? else {
+                return Ok(false);
+            };
+            plan.turn_to(None);
+            plan.basis = Some(basis);
+            return Ok(true);
+        }
         let mut request = told(rows);
         let source = request.get("source").and_then(Value::as_str);
         let source = source.filter(|path| plan.documents.contains_key(*path));
@@ -157,15 +194,14 @@ impl Repo {
         } else {
             text = passage(row, text);
             checks = self.asks((row, step), source.as_deref(), &text, &mut request)?;
-            plan.target = source.clone().unwrap_or_else(|| plan.target.clone());
-            plan.hunter_model = None;
-            plan.companions.clear();
+            plan.turn_to(source.clone());
         }
         plan.basis = Some(Basis {
             words: row.words.clone(),
             source,
             text,
             checks,
+            sentences: BTreeMap::new(),
             request: Value::Object(request),
         });
         assert!(!plan.target.is_empty());
@@ -218,15 +254,7 @@ impl Repo {
         assert!(bytes_max <= KNOWN_BYTES_MAX[1]);
         let kind = json!(kind);
         let known = self.read::<String>(KNOWN, (kind.as_str(), source, KNOWN_MAX))?;
-        let mut left = bytes_max;
-        let fits = |words: &String| {
-            let rest = left.checked_sub(words.len());
-            left = rest.unwrap_or(left);
-            rest.is_some()
-        };
-        let known: Vec<_> = known.into_iter().take_while(fits).collect();
-        assert!(known.iter().map(String::len).sum::<usize>() <= bytes_max);
-        Ok(known)
+        Ok(fitting(known, bytes_max, String::len))
     }
 
     pub(crate) fn leave_out(&self, row: u64) -> Result<()> {
@@ -242,7 +270,7 @@ pub(crate) fn write_down(
     model: &str,
 ) -> Result<()> {
     assert!(!model.is_empty());
-    assert!(entries.len() <= INVARIANTS_MAX);
+    assert!(entries.len() <= 2 * INVARIANTS_MAX);
     assert_eq!(plan.base, ticket.base);
     let row = taken(db, ticket)?.context("another run has the row")?;
     let basis = plan.basis.as_ref().context("no row to write below")?;
@@ -253,6 +281,7 @@ pub(crate) fn write_down(
     };
     let below = |entry: &Entry| {
         let (words, body) = match entry {
+            Entry::Gone(rule) => return lose(db, &[*rule]),
             Entry::Behaviour(told) => {
                 let (source, quote) = (source.to_owned(), told.quote.clone());
                 (&told.words, Body::Behaviour(Behaviour { source, quote }))
@@ -266,7 +295,15 @@ pub(crate) fn write_down(
                     name,
                 });
                 let harm = told.harm;
-                (&told.words, Body::Invariant(Invariant { formula, harm }))
+                let said = |number| basis.sentences.get(number).cloned();
+                let spans: Vec<_> = told.spans.iter().filter_map(said).collect();
+                assert!(basis.sentences.is_empty() || spans.len() == told.spans.len());
+                let body = Invariant {
+                    formula,
+                    harm,
+                    spans,
+                };
+                (&told.words, Body::Invariant(body))
             }
             Entry::Files(place) => {
                 let file = |file: &symbiote_core::intent::Place| {
@@ -285,11 +322,9 @@ pub(crate) fn write_down(
             body,
             added_by: model.to_owned(),
         };
-        add(db, &draft)
+        add(db, &draft).map(drop)
     };
-    entries
-        .iter()
-        .try_for_each(|entry| below(entry).map(drop))?;
+    entries.iter().try_for_each(below)?;
     let outcome = [Outcome::Written, Outcome::NoFinding][usize::from(entries.is_empty())];
     done(db, &row, outcome)
 }

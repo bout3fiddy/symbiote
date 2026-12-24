@@ -1,6 +1,7 @@
 mod basis;
 mod documents;
 mod looks;
+mod whole;
 
 use crate::database::{self, Saving, rows};
 use crate::{PROBE_BYTES_MAX, Repo, Runtime, Undo};
@@ -46,16 +47,19 @@ const REOPEN: &str = "WITH RECURSIVE below (id) AS (
     WHERE id IN (SELECT id FROM below) AND kind <> 'bug' AND outcome = 'interrupted'";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE id = ?1 AND state = 'waiting'";
-const OFFERED: &str = "WITH RECURSIVE up (id, kind, tries, is_reported, harm, parent) AS (
-        SELECT id, kind, tries, added_by = 'agent', harm, parent FROM line
+const OFFERED: &str = "WITH RECURSIVE up (id, kind, tries, is_reported, is_wide, harm, parent) AS (
+        SELECT id, kind, tries, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent
+        FROM line
         WHERE state = 'waiting' AND after_ms <= ?1
         UNION ALL
         SELECT up.id, up.kind, up.tries, is_reported OR added_by = 'agent',
-            coalesce(up.harm, line.harm), line.parent
+            is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
+            line.parent
         FROM up JOIN line ON line.id = up.parent
     )
     SELECT json_object('id', id, 'kind', kind, 'tries', tries,
-        'is_reported', json(iif(is_reported, 'true', 'false')), 'harm', harm)
+        'is_reported', json(iif(is_reported, 'true', 'false')),
+        'is_wide', json(iif(is_wide, 'true', 'false')), 'harm', harm)
     FROM up WHERE parent IS NULL";
 const ABOVE: &str = "WITH RECURSIVE up (id, parent) AS (
         SELECT id, parent FROM line WHERE id = ?1
@@ -91,9 +95,18 @@ pub struct Formula {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Said {
+    pub source: String,
+    pub words: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Invariant {
     pub formula: Option<Formula>,
     pub harm: Severity,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<Said>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,6 +213,7 @@ impl Draft {
         let same = match &self.body {
             Body::Project(document) => json!([document.path, document.oid, document.part]),
             Body::Behaviour(_) => json!([words]),
+            Body::Invariant(rule) if !rule.spans.is_empty() => json!([words, whole::WHOLE]),
             Body::Invariant(invariant) => {
                 let formula = invariant.formula.as_ref();
                 json!([
