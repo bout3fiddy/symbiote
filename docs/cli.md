@@ -71,7 +71,7 @@ symbiote bug "Asking for 12 with a limit of 9 gives 12" . --file src/range.ts --
 symbiote bugs .
 ```
 
-`bug` puts a report in line, ahead of everything Symbiote found by itself. Say what someone did, what happened, and what should have happened. That is enough: Symbiote looks for the file, writes a test that fails because of the bug, and then works on it like on a find of its own. Reporting the same words again while the bug is open adds nothing.
+`bug` puts a report in line, ahead of everything Symbiote found by itself. Say what someone did, what happened, and what should have happened. That is enough: Symbiote looks for the file, writes a test that fails because of the bug, and then works on it like on a find of its own. Reporting the same words again while the bug is open adds nothing. If Symbiote already found the bug your test shows, your words go to that find and move it ahead.
 
 | Option | Meaning |
 | --- | --- |
@@ -79,12 +79,6 @@ symbiote bugs .
 | `--test PATH` | A test that fails because of the bug, written to stand beside that file. Skips the hunt. |
 
 `bugs` lists the reports, the newest first, 100 at a time. `--before ID` shows the ones before that. `state` is `waiting`, `working`, or `ready` while the fix waits to be merged, and then how it ended, such as `landed`, `declined` or `no_finding`. `answer` is the last thing a round found out about it.
-
-Each bug is a row of the table `bug` in `symbiote.db`, in the state folder that `symbiote status` names. Other programs on your computer can add one there as well:
-
-```sql
-INSERT INTO bug (words) VALUES ('Asking for 12 with a limit of 9 gives 12')
-```
 
 A report is sent to the model service, like the code it is about.
 

@@ -19,7 +19,11 @@ const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, same)
     VALUES (?1 ->> '$.kind', ?1 ->> '$.parent', ?1 ->> '$.words',
         ?1 ->> '$.body', ?1 ->> '$.added_by', ?2)
     ON CONFLICT (kind, same) WHERE state <> 'done' OR kind <> 'bug' AND outcome <> 'stale'
-    DO UPDATE SET after_ms = iif(excluded.added_by = 'agent', 0, after_ms) RETURNING id";
+    DO UPDATE SET
+        after_ms = iif(excluded.added_by = 'agent' AND state = 'waiting', 0, after_ms),
+        words = iif(excluded.added_by = 'agent' AND state <> 'done', excluded.words, words),
+        added_by = iif(excluded.added_by = 'agent' AND state <> 'done', 'agent', added_by)
+    RETURNING id";
 const TAKE: &str = "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1
     WHERE id = ?1 AND state = 'waiting' AND after_ms <= ?3 RETURNING record";
 const DONE: &str = "UPDATE line SET state = 'done', outcome = ?4

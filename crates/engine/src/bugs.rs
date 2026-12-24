@@ -94,8 +94,28 @@ pub(crate) fn adopt(
         undo: None,
     };
     let id = line::add(db, &bug.draft())?;
-    let is_free = line::row(db, id)?.state == Progress::Waiting;
+    let row = line::row(db, id)?;
+    let is_free = row.state == Progress::Waiting && row.after_ms <= crate::now_ms()?;
     Ok(is_free.then_some(id))
+}
+
+fn told(db: &Connection, row: &Row) -> Result<Value> {
+    let runs = runs_on(db, row.id)?;
+    let last = runs.last();
+    let state = match (row.outcome, last.map(|run| run.outcome)) {
+        (Some(end), _) | (None, Some(Some(end @ Outcome::Ready))) => json!(end),
+        (None, Some(None)) => json!("working"),
+        _ => json!("waiting"),
+    };
+    assert!(!row.words.is_empty());
+    assert!(state.is_string());
+    Ok(json!({
+        "id": row.id, "words": row.words, "target": row.bug()?.target, "added_ms": row.added_ms,
+        "state": state, "runs": runs.iter().map(|run| run.run.id).collect::<Vec<_>>(),
+        "title": last.and_then(|run| run.title.as_ref()),
+        "answer": last.and_then(Trace::last_word),
+        "fix": last.and_then(|run| run.run.proposal.as_ref()),
+    }))
 }
 
 impl Repo {
@@ -179,10 +199,9 @@ impl Repo {
             body: Body::Bug(bug),
             added_by: AGENT.into(),
         })?;
-        let mut listed = self.bugs(Some(id + 1))?;
-        ensure!(!listed.is_empty(), "lost the bug");
-        assert_eq!(listed[0]["id"], id);
-        Ok(listed.swap_remove(0))
+        let row = self.row(id)?;
+        assert_eq!(row.added_by, AGENT);
+        told(&self.store().open()?, &row)
     }
 
     pub fn bugs(&self, before: Option<u64>) -> Result<Vec<Value>> {
@@ -195,21 +214,7 @@ impl Repo {
         };
         for bug in rows::<Row>(&db, sql, (before, LISTED_MAX))? {
             assert!(before.is_none_or(|before| bug.id < before));
-            let runs = runs_on(&db, bug.id)?;
-            let last = runs.last();
-            let state = match (bug.outcome, last.map(|run| run.outcome)) {
-                (Some(end), _) | (None, Some(Some(end @ Outcome::Ready))) => json!(end),
-                (None, Some(None)) => json!("working"),
-                _ => json!("waiting"),
-            };
-            listed.push(json!({
-                "id": bug.id, "words": bug.words, "target": bug.bug()?.target,
-                "added_ms": bug.added_ms, "state": state,
-                "runs": runs.iter().map(|run| run.run.id).collect::<Vec<_>>(),
-                "title": last.and_then(|run| run.title.as_ref()),
-                "answer": last.and_then(Trace::last_word),
-                "fix": last.and_then(|run| run.run.proposal.as_ref()),
-            }));
+            listed.push(told(&db, &bug)?);
         }
         assert!(listed.len() <= LISTED_MAX as usize);
         Ok(listed)

@@ -268,7 +268,7 @@ pub(super) fn queue(repo: &Repo, case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn found(case: Sample, finder: Option<&str>) -> Result<Bug> {
+pub(super) fn found(case: Sample, finder: Option<&str>) -> Result<Bug> {
     let claim = json!({"title":"limit","probe":case.probe});
     Ok(Bug {
         target: Some(case.path.into()),

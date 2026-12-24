@@ -1,7 +1,9 @@
 use super::*;
-use resume::{AnyStage, queue};
+use resume::{AnyStage, found, queue};
 use symbiote_core::line::OPEN_MAX;
+use symbiote_engine::line::{put_back, take};
 use symbiote_providers::boundless::{decode, encode};
+use symbiote_providers::catalog::DEEPSEEK;
 
 const WORDS: &str = "I asked for 12 with a limit of 9 and got 12 back, it should be 9";
 const NOTE: &str = "clampToMaximum keeps the larger number";
@@ -17,6 +19,8 @@ pub(super) fn replay() -> Result<()> {
     }
     missed()?;
     tested()?;
+    found_before(false)?;
+    found_before(true)?;
     red_main()?;
     crowded()?;
     passed_over()?;
@@ -254,6 +258,49 @@ fn tested() -> Result<()> {
     repo.report_bug(WORDS, Some(case.path), test())?;
     let (end, actions, _) = round(&repo, Reporter::new(&repo, case))?;
     assert_eq!((end, actions[0]), (Outcome::Ready, Action::Prove));
+    Ok(())
+}
+
+fn found_before(is_taken: bool) -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = start(dir.path(), case)?;
+    let line = repo.store();
+    let id = repo.add_row(&found(case, Some(DEEPSEEK))?.draft())?;
+    let mut claim = None;
+    if is_taken {
+        keep(&repo, &json!({"run":{"id":1}}))?;
+        claim = Some(line.change(|db| take(db, id, 1, 0))?);
+    }
+    let told = repo.report_bug(WORDS, Some(case.path), Some(case.probe.to_owned()))?;
+    let heard = (&told["id"], &told["words"]);
+    assert_eq!(heard, (&json!(id), &json!(WORDS)), "lost a report");
+    assert_eq!(repo.bugs(None)?, [told], "a report nobody can see");
+    if let Some(claim) = claim {
+        line.change(|db| put_back(db, &claim, 0))?;
+    }
+    let row = repo.above(id)?.swap_remove(0);
+    assert_eq!(
+        row.bug()?.finder.as_deref(),
+        Some(DEEPSEEK),
+        "forgot who found it"
+    );
+    assert!(repo.offered(0)?[0].is_reported, "a report in the crowd");
+    if is_taken {
+        return Ok(());
+    }
+    let later = symbiote_engine::now_ms()? + 60_000;
+    repo.write("UPDATE line SET after_ms = ?1", [later])?;
+    let mut state = repo.state()?;
+    state.changes_break = vec![case.path.into()];
+    repo.save(&state)?;
+    let mut hunter = Reporter::new(&repo, case);
+    hunter.words = None;
+    let (end, actions, _) = round(&repo, hunter)?;
+    assert_eq!(
+        (end, &actions[..]),
+        (Outcome::Duplicate, &[Action::Hunt][..])
+    );
     Ok(())
 }
 
