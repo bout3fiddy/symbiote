@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_core::standing::Truth;
 use symbiote_engine::BudgetStop;
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
 use symbiote_providers::model::{Finish, Usage};
@@ -24,7 +25,8 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
         "expected >= 3 companions for Break repair routing check"
     );
 
-    panel_repair(&plan, &snap)
+    panel_repair(&plan, &snap)?;
+    seats(&mut plan, &snap)
 }
 
 fn install_panel_project(root: &Path) -> Result<()> {
@@ -123,6 +125,70 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     );
 
     Ok(())
+}
+
+fn seats(plan: &mut Plan, snap: &Snapshot) -> Result<()> {
+    use symbiote_core::Action::{Judge, Review};
+    let proof = symbiote_core::Proof {
+        claim: symbiote_core::Claim::default(),
+        failure: "x".into(),
+        judge_reasons: vec![],
+    };
+    for (turn, job) in (0..40).flat_map(|turn| [(turn, Judge), (turn, Review)]) {
+        for (model, caught) in [(ERGO, 10), (DEEPSEEK, 9), (GLM, 8)] {
+            let standings = &mut plan.standings;
+            standings.tried(job, model, Truth::Shown(true), true, 1.0);
+            standings.tried(job, model, Truth::Voted, turn % 10 < caught, 1.0);
+        }
+    }
+    let judge = Step::Judge(proof.clone());
+    let review = Step::Review(symbiote_core::Candidate {
+        proof,
+        edit: serde_json::from_value(edits(&[["src/server/a.ts", "b(n) + c(n)", "b(n)"]]))?,
+    });
+    for (step, silent, refuses, expected) in [
+        (&judge, "", "", vec![ERGO]),
+        (&judge, ERGO, "", vec![ERGO, DEEPSEEK]),
+        (&judge, "", ERGO, vec![ERGO, KIMI, DEEPSEEK]),
+        (&judge, ERGO, DEEPSEEK, vec![ERGO, DEEPSEEK, KIMI, GLM]),
+        (&judge, KIMI, ERGO, vec![ERGO, KIMI, DEEPSEEK, GLM]),
+        (&review, "", "", vec![ERGO, KIMI]),
+        (&review, ERGO, "", vec![ERGO, KIMI, DEEPSEEK]),
+        (&review, KIMI, ERGO, vec![ERGO, KIMI, DEEPSEEK, GLM]),
+    ] {
+        let mut team = Team {
+            model: Seated {
+                silent,
+                refuses,
+                asked: vec![],
+            },
+            sandbox: Disposable::new(sample(Runtime::Bun))?,
+        };
+        let mut sheet = symbiote_engine::Sheet::default();
+        let reply = team.execute(step, plan, snap, &mut sheet)?;
+        assert!(matches!(reply, Reply::Judge(true) | Reply::Review(true)));
+        let asked = &team.model.asked;
+        assert_eq!(*asked, expected, "{silent:?} hung, {refuses:?} refused");
+    }
+    Ok(())
+}
+
+struct Seated {
+    silent: &'static str,
+    refuses: &'static str,
+    asked: Vec<String>,
+}
+
+impl Model for Seated {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let voter = input.profile.id;
+        self.asked.push(voter.to_owned());
+        ensure!(voter != self.silent, "Boundless HTTP 502");
+        let is_yes = voter != self.refuses;
+        let reason = ["ambiguous", "supported"][usize::from(is_yes)];
+        let vote = json!({"approve": is_yes, "reason": reason, "summary": "x"});
+        model::scripted(input, |_| Ok(metered_response(vote, json!({}))))
+    }
 }
 
 fn interrupted_panel(

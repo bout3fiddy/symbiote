@@ -3,6 +3,7 @@ use crate::catalog::{MODELS, resolve};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Lens, Step, model_family};
 use symbiote_engine::{Plan, Sheet, Snapshot};
 
@@ -80,11 +81,16 @@ pub(super) fn hunt(plan: &Plan, lens: Lens, sheet: &mut Sheet) -> Value {
     stage
 }
 
-pub(crate) fn writers(plan: &Plan) -> Vec<&'static str> {
-    let writers = plan.standings.line(Action::Repair, MODELS, &[]);
-    assert!(writers.len() > 1);
-    assert_ne!(model_family(writers[0]), model_family(writers[1]));
-    writers
+pub(crate) fn writers(plan: &Plan) -> [&'static str; 2] {
+    let pick = |seat, without: &[String]| {
+        let writer = plan.standings.pick(Action::Repair, seat, MODELS, without);
+        writer.expect("a writer")
+    };
+    let first = pick(Seat::Trial, &[]);
+    let other = pick(Seat::Known, &[first.to_owned()]);
+    assert!(MODELS.contains(&other));
+    assert_ne!(model_family(first), model_family(other));
+    [first, other]
 }
 
 fn writer(plan: &Plan, sheet: &Sheet) -> &'static str {

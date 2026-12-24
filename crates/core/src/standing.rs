@@ -35,6 +35,12 @@ pub struct Fate {
     pub came_back: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seat {
+    Known,
+    Trial,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Standings(BTreeMap<Action, BTreeMap<String, Tally>>);
 
@@ -155,39 +161,45 @@ impl Standings {
         (share(0) + share(1) - price, doubt)
     }
 
-    pub fn line<'a>(&self, job: Action, pool: &[&'a str], without: &[String]) -> Vec<&'a str> {
-        let trial_seat = match job {
-            Action::Repair => Some(0),
-            Action::Judge | Action::Review => Some(1),
-            _ => None,
+    pub fn pick<'a>(
+        &self,
+        job: Action,
+        seat: Seat,
+        pool: &[&'a str],
+        without: &[String],
+    ) -> Option<&'a str> {
+        assert!(!pool.is_empty());
+        let score = |model: &str| {
+            let (worth, doubt) = self.worth(job, model);
+            assert!(worth.is_finite());
+            match seat {
+                Seat::Known => worth - doubt,
+                Seat::Trial => worth + doubt,
+            }
         };
-        let is_out = |model: &str| {
+        let is_out = |model: &&str| {
             let family = model_family(model);
             without.iter().any(|other| model_family(other) == family)
         };
-        let mut left: Vec<_> = pool.iter().copied().filter(|m| !is_out(m)).collect();
-        let mut line: Vec<&str> = Vec::with_capacity(left.len());
-        while !left.is_empty() {
-            let score = |model: &str| {
-                let (worth, doubt) = self.worth(job, model);
-                match trial_seat == Some(line.len()) {
-                    true => worth + doubt,
-                    false => worth - doubt,
-                }
-            };
-            let better = |best, next| {
-                if score(next) > score(best) {
-                    next
-                } else {
-                    best
-                }
-            };
-            let best = left.iter().copied().reduce(better).expect("a model left");
-            left.retain(|model| model_family(model) != model_family(best));
+        let left = pool.iter().copied().filter(|model| !is_out(model));
+        left.reduce(|best, next| {
+            if score(next) > score(best) {
+                next
+            } else {
+                best
+            }
+        })
+    }
+
+    pub fn line<'a>(&self, job: Action, pool: &[&'a str], without: &[String]) -> Vec<&'a str> {
+        let mut without = without.to_vec();
+        let mut line = Vec::with_capacity(pool.len());
+        while let Some(best) = self.pick(job, Seat::Known, pool, &without) {
+            assert!(line.len() < pool.len());
+            assert!(!line.contains(&best));
+            without.push(best.to_owned());
             line.push(best);
         }
-        assert!(line.len() <= pool.len());
-        assert!(line.iter().all(|model| !is_out(model)));
         line
     }
 

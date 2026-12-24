@@ -1,6 +1,6 @@
 use anyhow::Result;
 use symbiote_core::standing::Truth::{Open, Shown, Voted};
-use symbiote_core::standing::{Fate, Standings, Tally, weight};
+use symbiote_core::standing::{Fate, Seat, Standings, Tally, weight};
 use symbiote_core::{Action, Outcome, model_family};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, GLM_FLASH, KIMI, MODELS};
 
@@ -115,16 +115,24 @@ fn newcomers(job: Action) {
     let known = [ERGO, GLM, DEEPSEEK];
     let line = standings.line(job, &known, &[]);
     assert_eq!(line, [DEEPSEEK, ERGO, GLM], "{job:?}");
-    let line = standings.line(job, &[ERGO, GLM, DEEPSEEK, KIMI], &[]);
-    assert_eq!(line[..2], [DEEPSEEK, KIMI], "a newcomer never got a seat");
+    let pool = [KIMI, ERGO, GLM, DEEPSEEK];
+    let line = standings.line(job, &pool, &[]);
+    assert_eq!(line, [DEEPSEEK, ERGO, GLM, KIMI], "a newcomer stood in");
+    let trial = |standings: &Standings| {
+        let without = [DEEPSEEK.to_owned()];
+        standings.pick(job, Seat::Trial, &pool, &without)
+    };
+    assert_eq!(trial(&standings), Some(KIMI), "a newcomer never got a seat");
     let without = [ERGO, DEEPSEEK].map(str::to_owned);
-    let line = standings.line(job, &[KIMI, ERGO, GLM, DEEPSEEK], &without);
+    let line = standings.line(job, &pool, &without);
     assert_eq!(line, [GLM, KIMI], "nobody known on the first seat");
+    let without = pool.map(str::to_owned);
+    assert_eq!(standings.pick(job, Seat::Trial, &pool, &without), None);
     for tries in 1..=20 {
         standings.tried(job, KIMI, Voted, false, 1.0);
-        let line = standings.line(job, &[ERGO, GLM, DEEPSEEK, KIMI], &[]);
-        assert_eq!(line[0], DEEPSEEK, "a newcomer led");
-        assert!(tries < 3 || line[1] == ERGO, "{tries} misses, still seated");
+        assert_eq!(standings.line(job, &pool, &[])[0], DEEPSEEK, "led");
+        let is_over = trial(&standings) == Some(ERGO);
+        assert!(tries < 3 || is_over, "{tries} misses, still seated");
     }
     let mut flood = Standings::default();
     for turn in 0..60 {
@@ -173,7 +181,8 @@ fn writers() {
     let mut drafts = [0_usize; 3];
     let pool = [GLM, ERGO, KIMI];
     for turn in 0..90_usize {
-        let next = standings.line(Action::Repair, &pool, &[])[0];
+        let next = standings.pick(Action::Repair, Seat::Trial, &pool, &[]);
+        let next = next.expect("a writer");
         let seat = pool.iter().position(|model| *model == next);
         let seat = seat.expect("a known writer");
         drafts[seat] += 1;

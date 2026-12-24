@@ -202,28 +202,31 @@ fn check_seats(repo: &Repo) -> Result<()> {
     };
     assert!(misses(DEEPSEEK).is_some(), "old misses forgotten");
     assert!(misses(DEEPSEEK) < misses(KIMI), "old misses in full");
-    let repair = Step::Repair(symbiote_core::Proof {
+    let proof = symbiote_core::Proof {
         claim: symbiote_core::Claim::default(),
         failure: "x".into(),
         judge_reasons: vec![],
-    });
+    };
+    let (judge, repair) = (Step::Judge(proof.clone()), Step::Repair(proof));
+    let everyone = [GLM, ERGO, KIMI, DEEPSEEK, INKLING, QWEN, MIMO];
+    check_line(repo, &plan, (&judge, 0), &everyone)?;
     check_line(
         repo,
         &plan,
         (&Step::Hunt, 0),
-        [DEEPSEEK, GLM, KIMI, INKLING],
+        &[DEEPSEEK, GLM, KIMI, INKLING],
     )?;
-    check_line(repo, &plan, (&repair, 0), [ERGO, DEEPSEEK, INKLING, QWEN])?;
-    check_line(repo, &plan, (&repair, 1), [DEEPSEEK, ERGO, INKLING, QWEN])?;
+    check_line(repo, &plan, (&repair, 0), &[ERGO, DEEPSEEK, INKLING, QWEN])?;
+    check_line(repo, &plan, (&repair, 1), &[DEEPSEEK, ERGO, INKLING, QWEN])?;
     for _ in 0..9 {
         let standings = &mut plan.standings;
         standings.tried(Action::Repair, KIMI, Truth::Shown(true), true, 1.0);
     }
-    check_line(repo, &plan, (&repair, 0), [DEEPSEEK, INKLING, KIMI, ERGO])?;
-    check_line(repo, &plan, (&repair, 1), [KIMI, DEEPSEEK, ERGO, INKLING])
+    check_line(repo, &plan, (&repair, 0), &[DEEPSEEK, KIMI, ERGO, INKLING])?;
+    check_line(repo, &plan, (&repair, 1), &[KIMI, ERGO, DEEPSEEK, INKLING])
 }
 
-fn check_line(repo: &Repo, plan: &Plan, (step, retry): (&Step, u8), line: [&str; 4]) -> Result<()> {
+fn check_line(repo: &Repo, plan: &Plan, (step, retry): (&Step, u8), line: &[&str]) -> Result<()> {
     let mut team = Team {
         model: Refusing(vec![]),
         sandbox: Disposable::new(sample(Runtime::Bun))?,

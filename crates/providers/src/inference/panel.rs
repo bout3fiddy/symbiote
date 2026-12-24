@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
+use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Reply, Step, model_family};
 use symbiote_engine::{BudgetStop, Sheet};
 
@@ -32,15 +33,19 @@ pub(super) fn evaluate(
 ) -> Result<Reply> {
     let job = step.action().expect("a job for the panel");
     assert!(matches!(job, Action::Judge | Action::Review));
-    let is_review = job == Action::Review;
-    let voters = task.plan.standings.line(job, MODELS, &sheet.exclude_models);
+    let standings = &task.plan.standings;
+    let mut heard = sheet.exclude_models.clone();
+    let voters = standings.line(job, MODELS, &heard);
     ensure!(voters.len() >= VOTERS_MAX, "insufficient independent panel");
-    let is_out = |voter: &&str| {
-        let mut others = sheet.exclude_models.iter();
-        others.any(|other| model_family(other) == model_family(voter))
+    let mut pick = |seat| {
+        let voter = standings.pick(job, seat, MODELS, &heard)?;
+        assert!(!heard.iter().any(|known| known == voter));
+        heard.push(voter.to_owned());
+        Some(voter)
     };
-    assert!(!voters.iter().any(is_out));
-    assert_ne!(model_family(voters[0]), model_family(voters[1]));
+    let one = pick(Seat::Known).expect("a voter");
+    let two = (job == Action::Review).then(|| pick(Seat::Trial).expect("a second voter"));
+    assert!(two.is_none_or(|two| model_family(two) != model_family(one)));
     let mut ballot = Ballot {
         job,
         votes: Vec::with_capacity(VOTERS_MAX),
@@ -48,36 +53,35 @@ pub(super) fn evaluate(
         silent: Vec::new(),
     };
     let mut earlier = std::mem::take(&mut sheet.panel);
-    let mut seat = |voter: &str| Sheet {
+    let mut sheet_of = |voter: &str| Sheet {
         thread: earlier.extract_if(.., |(id, _)| id == voter).next(),
         ..Default::default()
     };
-    let mut first = seat(voters[0]);
-    let mut second = seat(voters[1]);
-    let (left, right) = if is_review {
-        model.run_parallel(
-            |worker| vote(worker, task, voters[0], stage, &mut first),
-            |worker| vote(worker, task, voters[1], stage, &mut second),
-        )
-    } else {
-        (vote(model, task, voters[0], stage, &mut first), None)
+    let mut first = sheet_of(one);
+    let mut second = two.map(&mut sheet_of).unwrap_or_default();
+    let (left, right) = match two {
+        Some(two) => model.run_parallel(
+            |worker| vote(worker, task, one, stage, &mut first),
+            |worker| vote(worker, task, two, stage, &mut second),
+        ),
+        None => (vote(model, task, one, stage, &mut first), None),
     };
     assert!(right.is_some() || second.meter.calls.is_empty());
     let expected = sheet.meter.calls.len() + first.meter.calls.len() + second.meter.calls.len();
-    let result = ballot.record(voters[0], left.flatten(), first, sheet);
-    let sibling = match right {
-        Some(right) => ballot.record(voters[1], right.flatten(), second, sheet),
+    let result = ballot.record(one, left.flatten(), first, sheet);
+    let sibling = match two.zip(right) {
+        Some((two, right)) => ballot.record(two, right.flatten(), second, sheet),
         None => Ok(()),
     };
     assert_eq!(sheet.meter.calls.len(), expected);
     result.and(sibling)?;
-    for &voter in &voters[1 + usize::from(is_review)..] {
-        if verdict(job, &ballot.votes).is_some() {
-            break;
-        }
+    while verdict(job, &ballot.votes).is_none() {
+        let is_second = ballot.silent.is_empty() && ballot.votes.len() == 1;
+        let seat = [Seat::Known, Seat::Trial][usize::from(is_second)];
+        let Some(voter) = pick(seat) else { break };
         let mut payload = stage.clone();
         ballot.dispute(&task.plan.target, &mut payload);
-        let mut local = seat(voter);
+        let mut local = sheet_of(voter);
         let vote = vote(model, task, voter, &payload, &mut local).flatten();
         if let Some(call) = local.meter.calls.first_mut() {
             call.instead_of = ballot.silent.pop();
