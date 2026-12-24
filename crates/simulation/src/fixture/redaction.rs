@@ -12,13 +12,14 @@ fn unnamed_archive(root: &Path) -> Result<()> {
     Ok(())
 }
 
-const KEPT: [&str; 14] = [
+const KEPT: [&str; 15] = [
     ".aws/credentials",
     ".credentials/token",
     ".docker/config.json",
     ".env.example",
     ".secrets",
     ".secrets.yml",
+    "config/credentials",
     "config/secrets.prod.yml",
     "credentials.json",
     "deploy/prod.env",

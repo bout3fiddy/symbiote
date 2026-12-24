@@ -262,7 +262,7 @@ pub(super) fn secret_paths(tree: &[u8]) -> Vec<String> {
     kept
 }
 
-fn secret_data(name: &str) -> bool {
+fn secret_data(name: &str, is_file: bool) -> bool {
     let plain = name.trim_start_matches('.');
     let (stem, ending) = plain.rsplit_once('.').unwrap_or((plain, ""));
     let first = stem.split('.').next().unwrap_or(stem);
@@ -277,16 +277,18 @@ fn secret_data(name: &str) -> bool {
         ]
         .iter()
         .any(|part| stem.contains(part));
-    let is_bare = plain.len() < name.len() && ending.is_empty();
+    let is_bare = (is_file || plain.len() < name.len()) && ending.is_empty();
     is_named && (is_bare || DATA_ENDINGS.contains(&ending))
 }
 
 pub(super) fn secret_path(path: &str) -> bool {
+    let file_name = Path::new(path).file_name();
     path.to_lowercase().ends_with(".docker/config.json")
         || Path::new(path).components().any(|part| {
             let Component::Normal(name) = part else {
                 return false;
             };
+            let is_file = file_name == Some(name);
             let name = name.to_string_lossy().to_lowercase();
             matches!(
                 name.as_str(),
@@ -307,7 +309,7 @@ pub(super) fn secret_path(path: &str) -> bool {
                     | ".htpasswd"
                     | "kubeconfig"
             ) || name.starts_with(".env")
-                || secret_data(&name)
+                || secret_data(&name, is_file)
                 || SECRET_ENDINGS.iter().any(|end| name.ends_with(end))
         })
 }
