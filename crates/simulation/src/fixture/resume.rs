@@ -14,6 +14,8 @@ const STEPS: [Action; 7] = [
     Action::Publish,
 ];
 
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
 type Spoiled = (Action, Option<&'static str>);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,6 +23,14 @@ enum End {
     Error,
     Restart,
     Stop,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Past {
+    Plain,
+    Approved(usize),
+    FoundAgain,
+    OtherTest,
 }
 
 pub(super) fn interrupted_replay() -> Result<()> {
@@ -99,6 +109,9 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
         assert!(next_round(&repo, case, "").is_err(), "did not wait");
         repo.write("UPDATE next SET after_ms = 0", [])?;
     }
+    let ahead = symbiote_engine::now_ms()? + DAY_MS;
+    let sql = "UPDATE attempt SET record = json_set(record, '$.started_ms', ?1)";
+    assert_eq!(repo.write(sql, [ahead])?, usize::from(end != End::Stop));
     let saved = repo.read::<Value>("SELECT record FROM next", [])?.pop();
     let saved = saved.context("nothing to go on with")?;
     assert_ne!(saved["hunter"], DEEPSEEK, "same as without a choice");
@@ -111,6 +124,10 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     assert_eq!(actions, STEPS[next..], "{at} {end:?}");
     let run = repo.inspect(1, false)?;
     assert_eq!(run["stages"][0]["meter"]["model"], saved["hunter"]);
+    let later = run["stages"].as_array().context("no stages")?[next..].iter();
+    let mut begun = later.map(|stage| stage["started_ms"].as_u64());
+    let is_ahead = begun.all(|begun| begun > Some(ahead));
+    assert_eq!(is_ahead, end != End::Stop, "numbers fell behind the clock");
     let done = told(&run["stages"]);
     let steps = done.as_array().context("no steps")?.iter();
     assert_eq!(
@@ -167,6 +184,18 @@ fn held_file(case: Sample) -> Result<()> {
     assert!(stopped(&repo, case, Action::Hunt, End::Restart, None).is_err());
     let after = [&before[..], &[(3, 0)]].concat();
     assert_eq!(waits()?, after, "a restart cut another wait short");
+    repo.write("UPDATE next SET record = '{}' WHERE run = 3", [])?;
+    let mut state = repo.state()?;
+    state.asks.push(symbiote_engine::Unfinished {
+        id: 2,
+        ..Default::default()
+    });
+    repo.save(&state)?;
+    for id in [3, 2] {
+        let run = next_round(&repo, case, "")?.0;
+        let ended = (run.ticket.id, run.outcome);
+        assert_eq!(ended, (id, Outcome::Interrupted), "asked on too early");
+    }
     Ok(())
 }
 
@@ -224,18 +253,35 @@ fn found_twice(case: Sample) -> Result<()> {
         probe: "no test",
         ..case
     };
-    for (first, is_own_judge) in [(GLM, false), (KIMI, true)] {
+    for (first, past) in [
+        (GLM, Past::Plain),
+        (KIMI, Past::Approved(0)),
+        (KIMI, Past::Approved(1)),
+        (GLM, Past::FoundAgain),
+        (GLM, Past::OtherTest),
+    ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         repo.add_bug(&found(broken, Some(first))?)?;
         given_up(&repo, case, Action::Repair, None)?;
         let mut run = repo.inspect(1, false)?;
-        let second = run["stages"][1]["meter"]["model"].clone();
         assert_eq!(told(&run["stages"])[1], json!(["hunt", "found"]));
-        if is_own_judge {
-            let judge = &mut run["stages"][3]["meter"]["calls"][0];
-            assert_eq!(judge["reason"], "approved");
-            judge["model"] = json!(first);
+        let mut finders = vec![json!(first), run["stages"][1]["meter"]["model"].clone()];
+        let judge = &mut run["stages"][3]["meter"]["calls"][0];
+        assert_eq!(judge["reason"], "approved");
+        match past {
+            Past::Plain => {}
+            Past::Approved(at) => judge["model"] = finders[at].clone(),
+            Past::FoundAgain => {
+                finders.push(judge["model"].clone());
+                repo.write("UPDATE bug SET closed = 'interrupted'", [])?;
+                repo.add_bug(&found(case, judge["model"].as_str())?)?;
+            }
+            Past::OtherTest => {
+                finders[1] = json!(ERGO);
+                run["stages"][1]["meter"]["model"] = json!(ERGO);
+                run["fingerprint"] = "0".repeat(64).into();
+            }
         }
         keep(&repo, &run)?;
         assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
@@ -247,10 +293,9 @@ fn found_twice(case: Sample) -> Result<()> {
         let votes = calls.flatten().filter(|call| call["reason"] == "approved");
         let voters: Vec<_> = votes.map(|vote| &vote["model"]).collect();
         assert!(voters.len() >= 3, "{voters:?}");
-        let is_finder = |model: &&Value| **model == first || **model == second;
         assert!(
-            !voters.iter().any(is_finder),
-            "{first} {second}: {voters:?}"
+            !voters.iter().any(|model| finders.contains(model)),
+            "{past:?}: {finders:?} found it, {voters:?} voted"
         );
         assert_eq!(refusal(&repo)?, None);
     }

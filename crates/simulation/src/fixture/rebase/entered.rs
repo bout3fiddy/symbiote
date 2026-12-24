@@ -6,6 +6,8 @@ use symbiote_providers::budget::{Pace, store};
 const PRICE: u64 = 7;
 const PAID: &str = "SELECT json_quote(sum(value)) FROM trace, json_tree(trace.record)
     WHERE trace.id = 1 AND key = 'estimated_nano_usd'";
+const CALLS: &str = "SELECT json_quote(trace.id) FROM trace, json_tree(trace.record)
+    WHERE key = 'request' AND value = ?1";
 const LEFT: &str = "SELECT json_quote(id) FROM request
     WHERE charge IS NOT NULL AND NOT entered ORDER BY id";
 
@@ -85,9 +87,11 @@ fn once(case: Sample) -> Result<()> {
     let charge = till.pace.claim(&lost, Some(&[]))?;
     assert_eq!(charge, Some(Charge::Unknown));
     till.pay(review, Charge::Answered(PRICE))?;
-    till.pay(review, Charge::Refused)?;
+    let refused = till.pay(review, Charge::Refused)?;
     paid += PRICE + HOLD_NANO_USD;
     assert_eq!(till.told()?, (paid, vec![]), "not entered once");
+    let calls = till.repo.read::<u64>(CALLS, [refused])?;
+    assert!(calls.is_empty(), "told of a request nobody took");
 
     let nowhere = till.pay(5, Charge::Answered(PRICE))?;
     let held = till.pay(review, Charge::Answered(PRICE))?;
@@ -118,9 +122,15 @@ fn doubted(case: Sample) -> Result<()> {
     let (paid, _) = till.told()?;
     let sql = "UPDATE run SET record = json_set(record, '$.changed', json_array('other.ts'))";
     assert_eq!(till.repo.write(sql, [])?, 1);
+    let seal = || {
+        till.repo
+            .read::<Value>("SELECT record -> '$.seal' FROM run", [])
+    };
+    let broken = seal()?;
     let review = till.begun("review")?;
     till.pay(review, Charge::Answered(PRICE))?;
     assert_eq!(till.told()?, (paid + PRICE, vec![]));
+    assert_eq!(seal()?, broken, "sealed what was changed");
     let late = till.send(review)?;
     let sql = "UPDATE stage SET record = json_insert(record, '$.meter.calls[#]', json_remove(
         json_set(record -> '$.meter.calls[0]', '$.request', ?1), '$.estimated_nano_usd'))
@@ -128,6 +138,6 @@ fn doubted(case: Sample) -> Result<()> {
     assert_eq!(till.repo.write(sql, [late.id])?, 1);
     till.pace.settle(&late, &Charge::Answered(PRICE))?;
     assert_eq!(till.told()?, (paid + 2 * PRICE, vec![]), "hid a late price");
-    assert_eq!(till.settle(case)?, "stale", "sealed what was changed");
+    assert_eq!(till.settle(case)?, "stale", "trusted a broken seal");
     Ok(())
 }

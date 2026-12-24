@@ -330,8 +330,20 @@ fn attached(
         run: u64::MAX >> 1,
         attempt: 1,
     };
-    let killed = Pace::acquire_in(home.path(), None)?.send("any", Some(&asker))?;
+    let pace = Pace::acquire_in(home.path(), None)?;
+    let killed = pace.send("any", Some(&asker))?;
     assert!(killed.is_ok(), "held back");
+    let begun = "SELECT json_array(id, record -> '$.stages[0].started_ms') FROM trace LIMIT 1";
+    for (run, attempt) in repo.read(begun, [])? {
+        let dead = Origin {
+            run,
+            attempt,
+            ..asker.clone()
+        };
+        let paid = pace.send("any", Some(&dead))?.ok().context("held back")?;
+        pace.settle(&paid, &Charge::Answered(1))?;
+        assert_eq!(untold(home.path())?, [paid.id]);
+    }
     let _lease = repo.lease()?;
     let seen = Loop {
         repo,
@@ -354,11 +366,15 @@ fn attached(
         running.is_empty(),
         "a killed request still counts as running"
     );
-    let sql = "SELECT json_quote(id) FROM request WHERE charge IS NOT NULL AND NOT entered";
-    let left: Vec<u64> = store(home.path()).read(sql, ())?;
+    let left = untold(home.path())?;
     assert!(left.is_empty(), "no record tells of a charge: {left:?}");
     assert_eq!(sockets(home.path())?.next(), None, "left its socket behind");
     Ok(())
+}
+
+fn untold(home: &Path) -> Result<Vec<u64>> {
+    let sql = "SELECT json_quote(id) FROM request WHERE charge IS NOT NULL AND NOT entered";
+    store(home).read(sql, ())
 }
 
 fn sockets(home: &Path) -> Result<impl Iterator<Item = PathBuf> + use<>> {
@@ -409,6 +425,8 @@ fn single(case: Sample) -> Result<()> {
     assert_eq!(repo.state()?.sequence, 1);
     attached(&repo, true, 2, |seen| {
         seen.until("sandbox_unavailable")?;
+        let left = untold(seen.home)?;
+        assert!(left.is_empty(), "forgot what a dead round cost: {left:?}");
         seen.switches.is_fruitless.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;

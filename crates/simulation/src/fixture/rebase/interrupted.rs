@@ -16,6 +16,7 @@ const DAMAGES: [&str; 5] = [
 pub(super) fn replay(case: Sample) -> Result<()> {
     lost(case)?;
     killed(case)?;
+    restarted(case)?;
     moved_again(case)?;
     crowded(case)?;
     std::thread::scope(|scope| {
@@ -42,6 +43,18 @@ fn cut_short(root: &Path, case: Sample) -> Result<(Repo, u64, MemHost, RebasePro
     assert_eq!((probe.dispatches, host.merges), (3, 0));
     probe.inner.model.verdict = Verdict::Approve;
     Ok((repo, id, host, probe))
+}
+
+fn restarted(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, mut host, mut probe) = cut_short(dir.path(), case)?;
+    for _ in 0..CUT_OFFS {
+        assert!(Repo::open(&repo.root)?.recover_workers()?.is_empty());
+    }
+    let settled = follow(&repo, id, &mut host, &mut probe)?;
+    assert_eq!(settled, ("landed".to_owned(), 0), "a restart cost a fix");
+    assert_eq!((probe.dispatches, host.merges), (4, 1));
+    Ok(())
 }
 
 fn moved_again(case: Sample) -> Result<()> {

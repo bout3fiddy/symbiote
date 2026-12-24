@@ -137,17 +137,18 @@ fn lost_answer() -> Result<()> {
         let list = whole(&[row(profile.id, 7, unreadable)]);
         assert!(listed(profile, &list).is_err(), "misread {unreadable}");
     }
-    for name in [
-        "id",
-        "duration_ms",
-        "input_tokens",
-        "cached_tokens",
-        "output_tokens",
+    for names in [
+        &["id"][..],
+        &["duration_ms"],
+        &["input_tokens"],
+        &["cached_tokens"],
+        &["output_tokens"],
+        &["input_tokens", "cached_tokens"],
     ] {
         let mut part = own.clone();
-        part[name] = Value::Null;
+        names.iter().for_each(|name| part[*name] = Value::Null);
         let list = whole(&[part]);
-        assert!(listed(profile, &list).is_err(), "priced without {name}");
+        assert!(listed(profile, &list).is_err(), "priced without {names:?}");
     }
     for more in [Value::Null, json!(true)] {
         let mut list = list.clone();
