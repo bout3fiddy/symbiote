@@ -102,7 +102,9 @@ fn record(
 
 fn finished(repo: &Repo) -> Result<()> {
     let approved = Some("approved");
-    let hunt = stage("hunt", "supported", &[(DEEPSEEK, None, 100)]);
+    let silent = (ERGO, Some("no_answer"), 3);
+    let mut hunt = stage("hunt", "supported", &[silent, (DEEPSEEK, None, 100)]);
+    hunt["meter"]["model"] = DEEPSEEK.into();
     let [draft, refusal] = [
         stage("repair", "proposed", &[(GLM, None, 20)]),
         stage(
@@ -127,7 +129,11 @@ fn finished(repo: &Repo) -> Result<()> {
         stage(
             "repair",
             "proposed",
-            &[(ERGO, None, 40), (KIMI, Some("discarded"), 7)],
+            &[
+                (ERGO, None, 40),
+                (INKLING, Some("no_answer"), 4),
+                (KIMI, Some("discarded"), 7),
+            ],
         ),
     ];
     let votes = [
@@ -157,12 +163,13 @@ fn finished(repo: &Repo) -> Result<()> {
 fn check_tallies(jobs: &Value) -> Result<()> {
     for (job, model, unsound, sound, [voted, open], usd) in [
         ("hunt", DEEPSEEK, [0, 0], [1, 1], [0, 0], 205),
-        ("hunt", ERGO, [0, 0], [0, 2], [0, 0], 1000),
+        ("hunt", ERGO, [0, 0], [0, 2], [0, 0], 1006),
         ("hunt", KIMI, [0, 0], [0, 0], [0, 0], 9),
         ("judge", GLM, [0, 0], [1, 1], [0, 1], 20),
         ("judge", QWEN, [0, 0], [0, 0], [0, 0], 0),
         ("repair", ERGO, [0, 0], [1, 1], [0, 0], 70),
         ("repair", GLM, [0, 0], [0, 2], [2, 0], 40),
+        ("repair", INKLING, [0, 0], [0, 1], [0, 0], 4),
         ("repair", KIMI, [0, 0], [0, 0], [0, 1], 50),
         ("review", DEEPSEEK, [0, 3], [0, 0], [0, 0], 3),
         ("review", GLM, [0, 0], [1, 1], [0, 0], 3),
@@ -222,14 +229,14 @@ fn check_seats(repo: &Repo) -> Result<()> {
         (&Step::Hunt, 0),
         &[DEEPSEEK, GLM, KIMI, INKLING],
     )?;
-    check_line(repo, &plan, (&repair, 0), &[ERGO, DEEPSEEK, INKLING, QWEN])?;
-    check_line(repo, &plan, (&repair, 1), &[DEEPSEEK, ERGO, INKLING, QWEN])?;
+    check_line(repo, &plan, (&repair, 0), &[ERGO, DEEPSEEK, QWEN, MIMO])?;
+    check_line(repo, &plan, (&repair, 1), &[DEEPSEEK, ERGO, QWEN, MIMO])?;
     for _ in 0..9 {
         let standings = &mut plan.standings;
         standings.tried(Action::Repair, KIMI, Truth::Shown(true), true, 1.0);
     }
-    check_line(repo, &plan, (&repair, 0), &[DEEPSEEK, KIMI, ERGO, INKLING])?;
-    check_line(repo, &plan, (&repair, 1), &[KIMI, ERGO, DEEPSEEK, INKLING])
+    check_line(repo, &plan, (&repair, 0), &[DEEPSEEK, KIMI, ERGO, QWEN])?;
+    check_line(repo, &plan, (&repair, 1), &[KIMI, ERGO, DEEPSEEK, QWEN])
 }
 
 fn check_line(repo: &Repo, plan: &Plan, (step, retry): (&Step, u8), line: &[&str]) -> Result<()> {

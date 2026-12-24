@@ -161,10 +161,10 @@ impl Model for RolloverModel {
             if self.phase == 0 {
                 assert_eq!(q["model"], ASKED[turn], "wrong model at turn {turn}");
                 let messages = q["messages"].as_array().map_or(0, Vec::len);
-                let went_on = std::mem::replace(&mut self.messages, messages) + 1 == messages;
+                let went_on = std::mem::replace(&mut self.messages, messages) + 2 == messages;
                 assert_eq!(
                     went_on,
-                    matches!(turn, 2 | 6),
+                    matches!(turn, 1 | 2 | 6),
                     "started over at turn {turn}"
                 );
                 let (answer, cost) = match turn {

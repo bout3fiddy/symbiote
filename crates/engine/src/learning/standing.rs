@@ -55,19 +55,21 @@ impl Trace {
         let outcome = self.outcome?;
         let is_first = |s: &&Stage| matches!(s.action, Action::Hunt | Action::Prove);
         let first = self.stages.iter().find(is_first)?;
-        let model = first.meter.model.as_ref()?;
         let is_judged = |s: &Stage| s.action == Action::Judge && s.result == "approved";
         let is_confirmed = self.stages.iter().any(is_judged)
             && self.feedback != Some(Feedback::FalsePositive)
-            && outcome != Outcome::Declined;
+            && !matches!(outcome, Outcome::Declined | Outcome::Interrupted);
+        let is_silent = |call: &&Meter| call.reason.as_deref() == Some("no_answer");
+        let silent = first.meter.calls.iter().find(is_silent);
+        let hunter = silent.filter(|_| !is_confirmed).unwrap_or(&first.meter);
         assert!(self.finished_ms.is_some());
         let is_counted = match outcome {
             Outcome::Interrupted => model_self_failure(self),
             Outcome::Stale => false,
             _ => true,
         };
-        (first.action == Action::Hunt && is_counted)
-            .then_some((model, is_confirmed && outcome != Outcome::Interrupted))
+        let model = hunter.model.as_ref()?;
+        (first.action == Action::Hunt && is_counted).then_some((model, is_confirmed))
     }
 
     pub(crate) fn rate(&self, standings: &mut Standings, weight: f64) {
@@ -128,6 +130,9 @@ impl Trace {
             };
             let nano_usd = bill.estimated_nano_usd.unwrap_or_default();
             standings.spent(job, model, nano_usd, weight);
+            if job == Action::Repair && bill.reason.as_deref() == Some("no_answer") {
+                standings.tried(job, model, Truth::Shown(true), false, weight);
+            }
         }
     }
 }

@@ -57,6 +57,8 @@ const WARN: &str = "You are nearly out of turns or context. Stop broad explorati
 const ABSTAIN: &str = "Your reply held no answer, and tools are off now. Do not start over: \
     conclude from what you worked out above. Reply now with ONLY the final required raw JSON \
     object. Abstain if unsure.";
+const TAKE_OVER: &str = "The model before you gave no usable answer, so you take over from here. \
+    Check what you rely on, use the tools again if they are on, and give the whole answer.";
 const CONTINUE: &str =
     "Continue the interrupted JSON from the next character, no restart or commentary.";
 const REPAIR_DRAFT: &str = "Extract your conclusion from the draft above into ONLY the single \
@@ -177,19 +179,21 @@ impl Exchange<'_> {
                 message_bytes: chat.bytes(model)?,
             };
             ensure!(turn.message_bytes <= CONTEXT_BYTES_MAX, "context full");
-            let answer = chat.ask(model, &self, (&turn, profile), &mut sheet.meter)?;
+            let reply = chat.ask(model, &self, (&turn, profile), &mut sheet.meter)?;
             let asked = sheet.meter.calls.len() - 1;
-            let reply = match answer {
-                Ok(reply) => reply,
+            let answer =
+                reply.and_then(|reply| chat.accept(model, reply, &turn, &self, &mut sheet.meter));
+            let data = match answer {
+                Ok(Some(data)) => data,
+                Ok(None) => continue,
                 Err(error) => {
+                    let call = &mut sheet.meter.calls[asked];
+                    call.reason.get_or_insert_with(|| "no_answer".into());
                     let next = chat.hand_over(self.id, &mut line, &mut sheet.meter);
                     profile = next.ok_or(error)?;
                     self.id = profile.id;
                     continue;
                 }
-            };
-            let Some(data) = chat.accept(model, reply, &turn, &self, &mut sheet.meter)? else {
-                continue;
             };
             let draft = data.to_string();
             match check(model, data, sheet)? {
@@ -383,7 +387,11 @@ impl<'a> Conversation<'a> {
         assert!(!line.contains(&next));
         self.instead_of.get_or_insert_with(|| from.to_owned());
         meter.model = meter.model.take().map(|_| next.into());
+        self.corrections = Corrections::default();
+        self.partial.clear();
+        self.wrapping = self.forced;
         let profile = resolve(next).expect("registered stand-in");
+        self.prompt(TAKE_OVER);
         self.prompt(profile.discipline());
         Some(profile)
     }
@@ -446,7 +454,6 @@ impl<'a> Conversation<'a> {
             }
             let parsed = self.add_tools(calls, text, reasoning, turn);
             let used = self.bytes(model)?;
-            ensure!(used <= CONTEXT_BYTES_MAX, "context full");
             self.execute_tools(parsed, used, task, meter)?;
             return Ok(None);
         }
@@ -470,12 +477,13 @@ impl<'a> Conversation<'a> {
             "incomplete inference"
         );
         if text.is_empty() {
-            ensure!(self.corrections.ask_again(true), "incomplete inference");
+            let may_ask = self.corrections.ask_again(true);
             self.partial.clear();
             let count = thinking.chars().count();
             let cut = count.saturating_sub(DRAFT_PROJECTION_CHARS_MAX);
             let end: String = thinking.chars().skip(cut).collect();
             self.correct(&end, ABSTAIN.into(), true);
+            ensure!(may_ask, "incomplete inference");
         } else {
             ensure!(!self.partial.ends_with(text), "incomplete inference");
             self.partial.push_str(text);

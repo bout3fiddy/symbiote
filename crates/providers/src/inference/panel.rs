@@ -148,11 +148,6 @@ impl Ballot {
         let vote = match outcome {
             Ok(v) => v,
             Err(err) if err.downcast_ref::<BudgetStop>().is_none() => {
-                if let Some(call) = last
-                    && call.reason.is_none()
-                {
-                    call.reason = Some("voter_skipped".into());
-                }
                 self.silent.push(voter.to_owned());
                 return Ok(());
             }

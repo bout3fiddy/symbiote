@@ -21,7 +21,7 @@ pub(super) fn recovery() -> Result<()> {
     let mut waiting = Vec::new();
     for kind in ["length", "stop", "transport", "timeout"] {
         let mut team = Team {
-            model: Fault(kind),
+            model: Fault(kind, &repo, case.path),
             sandbox: Disposable::new(case)?,
         };
         let run = ctl.round(&mut team)?.context("missing error")?;
@@ -67,9 +67,15 @@ pub(super) fn recovery() -> Result<()> {
     Ok(())
 }
 
-struct Fault(&'static str);
-impl Model for Fault {
+struct Fault<'a>(&'static str, &'a Repo, &'static str);
+
+impl Model for Fault<'_> {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        if self.0 == "stop" {
+            let mut state = self.1.state()?;
+            state.changes = vec![self.2.to_owned()];
+            self.1.save(&state)?;
+        }
         model::scripted(input, |_| {
             if self.0 == "transport" || self.0 == "timeout" {
                 bail!("{}", self.0);

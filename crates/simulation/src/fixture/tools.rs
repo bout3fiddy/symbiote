@@ -1,4 +1,7 @@
 use super::*;
+use symbiote_core::dispatch::SPARES_MAX;
+
+const SILENT_CALLS: usize = 3;
 
 pub(super) fn replay_models(repo: &Repo) -> Result<()> {
     let mut ds_plan = repo.plan_for_target(
@@ -39,7 +42,14 @@ pub(super) fn replay_models(repo: &Repo) -> Result<()> {
 }
 
 fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
-    for (answerless, finish) in [(1, "stop"), (1, "length"), (2, "stop"), (3, "length")] {
+    let everyone = SILENT_CALLS * (1 + SPARES_MAX);
+    for (answerless, finish) in [
+        (1, "stop"),
+        (1, "length"),
+        (2, "stop"),
+        (SILENT_CALLS, "length"),
+        (everyone, "stop"),
+    ] {
         let mut ds_team = Team {
             model: LengthWrapModel {
                 answerless,
@@ -53,12 +63,21 @@ fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
         let mut ds_sheet = symbiote_engine::Sheet::default();
         let ds_reply = ds_team.execute(&symbiote_core::Step::Hunt, ds_plan, ds_snap, &mut ds_sheet);
         assert!(ds_team.model.saw_high_first);
-        if answerless == 3 {
-            assert!(ds_reply.is_err() && ds_team.model.calls == 3, "asked on");
+        let calls = &ds_sheet.meter.calls;
+        assert_eq!(calls.len(), (answerless + 1).min(everyone), "asked on");
+        let handed = calls.iter().filter(|call| call.instead_of.is_some());
+        let expected = (answerless / SILENT_CALLS).min(SPARES_MAX);
+        assert_eq!(handed.count(), expected, "nobody took over");
+        let reasons = calls.iter().filter_map(|call| call.reason.as_deref());
+        let marked = reasons.filter(|reason| *reason == "no_answer").count();
+        assert_eq!(marked, answerless / SILENT_CALLS, "hid an empty answer");
+        if answerless == everyone {
+            assert!(ds_reply.is_err());
             continue;
         }
         assert!(ds_reply? == symbiote_core::Reply::Hunt(None));
-        assert!(ds_team.model.saw_none_recovery, "length recovery failed");
+        let is_own = answerless < SILENT_CALLS;
+        assert_eq!(ds_team.model.saw_none_recovery, is_own, "length recovery");
     }
 
     Ok(())
@@ -67,7 +86,8 @@ fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
 fn check_pieces(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let start = "{\"finding\":null,\"covered\":\"two";
     let whole = "{\"finding\":null,\"covered\":\"two words\"}";
-    for pieces in [&[start, " words", "\"}"][..], &[whole, "\n"]] {
+    let twice = [start, start, whole];
+    for pieces in [&[start, " words", "\"}"][..], &[whole, "\n"], &twice] {
         let mut team = Team {
             model: PiecesModel(pieces.to_vec()),
             sandbox: Disposable::new(sample(Runtime::Bun))?,
@@ -311,10 +331,13 @@ impl Model for LengthWrapModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |request| {
             let messages = request["messages"].as_array().context("missing messages")?;
-            let kept = messages[messages.len() - 2]["content"].as_str();
+            let mut answers = messages.iter().filter(|m| m["role"] == "assistant");
+            let kept = answers.next_back().and_then(|m| m["content"].as_str());
             let end = format!("so far {}", self.calls);
             let is_kept = kept.is_some_and(|s| s.ends_with(&end) && s.len() <= 16_384);
             assert_eq!(is_kept, self.calls > 0, "thinking thrown away");
+            let is_begun = !self.calls.is_multiple_of(SILENT_CALLS);
+            assert_eq!(request["tool_choice"] == "none", is_begun, "wrong tools");
             self.calls += 1;
             let usage = json!({"input_tokens": 100, "output_tokens": 20});
             if self.calls <= self.answerless {
