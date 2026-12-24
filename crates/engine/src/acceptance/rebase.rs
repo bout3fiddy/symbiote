@@ -1,4 +1,4 @@
-use super::*;
+use super::{evidence::has_shown, *};
 use crate::round::next::{self, Next};
 use crate::{
     Meter, Plan, Sheet, Snapshot, Trace, Workers,
@@ -64,20 +64,21 @@ impl Repo {
             return Ok(Some(Outcome::Stale));
         };
         ensure!(rebase.tree == job.tree, Unfit(job.id));
-        let saved = self.saved_step(job.id)?;
-        let (cut_offs, step) = rebase.resume(saved).context(Unfit(job.id))?;
+        let is_touched = rebase.overlaps(self, &trace, &earlier)?;
+        let (after, saved) = (job.rechecked_after, self.saved_step(job.id)?);
+        let resumed = rebase.resume(&trace, after, saved, is_touched);
+        let (cut_offs, step) = resumed.context(Unfit(job.id))?;
         let is_full = trace.prior_attempts.len() + RECHECKS_MAX > STAGES_MAX;
         if is_full || retry_ms(cut_offs).is_none() {
             return Ok(Some(Outcome::Stale));
         }
-        let is_touched = rebase.overlaps(self, &trace, &earlier)?;
         let recheck = || rebase.recheck(self, &trace, workers, (step, is_touched));
         let held = self.unlocked(lock, state, job, recheck)?;
         if held.is_none() {
             job.proven_on = None;
             state.track(job);
             self.change(|db| {
-                rebase.record(db, &trace.run, |t| replace_evidence(t, is_touched))?;
+                rebase.record(db, &trace.run, |t| replace_evidence(t, after, is_touched))?;
                 state.save(db)
             })?;
         }
@@ -134,16 +135,38 @@ impl Rebase {
         next
     }
 
-    fn resume(&self, saved: Option<(u32, Value)>) -> Result<(u32, Step)> {
+    fn resume(
+        &self,
+        trace: &Trace,
+        after: u64,
+        saved: Option<(u32, Value)>,
+        is_touched: bool,
+    ) -> Result<(u32, Step)> {
         assert!(!self.plan.proposals_only);
         let (cut_offs, saved) = saved.context("missing saved step")?;
-        let Next { step, .. } = serde_json::from_value(saved)?;
-        let is_ours = match &step {
-            Step::Stop(_) => true,
-            Step::Judge(_) | Step::Repair(_) => false,
-            step => step.claim() == Some(&self.candidate.proof.claim),
-        };
+        let saved: Next = serde_json::from_value(saved)?;
+        let (step, mut own) = (saved.step.clone(), self.candidate.clone());
+        let done = trace.last_recheck(after);
+        ensure!(
+            step.follows(done, is_touched),
+            "a step without its evidence"
+        );
+        if let Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix) = &step {
+            let is_proof = |s: &&Stage| s.started_ms > after && s.action == Action::Prove;
+            let proof = trace.prior_attempts.iter().rfind(is_proof);
+            let failure = &fix.proof.failure;
+            let is_shown = proof.is_some_and(|proof| has_shown(&proof.meter, failure));
+            ensure!(is_shown, "another failure");
+            own.proof.failure.clone_from(failure);
+            ensure!(*fix == own, "another fix");
+        }
+        let claim = step.claim();
+        let is_ours = claim.is_none_or(|claim| *claim == own.proof.claim);
         ensure!(is_ours, "a step of other work");
+        ensure!(
+            json!(saved) == json!(self.next(step.clone())),
+            "more than a step"
+        );
         assert_ne!(step.action(), Some(Action::Hunt));
         Ok((cut_offs, step))
     }
@@ -272,6 +295,8 @@ impl Rebase {
         let earlier = std::mem::replace(&mut job.base, base.head.clone());
         let earlier = job.proven_on.take().or(Some(earlier));
         job.proven_on = earlier.filter(|on| *on != job.base);
+        job.rechecked_after = trace.latest();
+        assert!(job.rechecked_after > 0);
         (job.commit, job.branch) = (commit, branch);
         job.tree.clone_from(&self.tree);
         job.verified_tree = None;
@@ -325,7 +350,7 @@ fn settled(reply: Reply, meter: &Meter) -> Result<Reply> {
     Ok(Reply::Verify { checks, probes })
 }
 
-fn replace_evidence(trace: &mut Trace, is_touched: bool) -> Result<()> {
+fn replace_evidence(trace: &mut Trace, after: u64, is_touched: bool) -> Result<()> {
     let known = trace.stages.len() + trace.prior_attempts.len();
     let count = if is_touched { RECHECKS_MAX } else { 2 };
     let actions = [Action::Prove, Action::Verify, Action::Review];
@@ -333,7 +358,8 @@ fn replace_evidence(trace: &mut Trace, is_touched: bool) -> Result<()> {
     assert!(trace.outcome.is_some());
     for action in actions.into_iter().take(count) {
         let is_it = |stage: &&mut Stage| stage.action == action;
-        let fresh = trace.prior_attempts.iter_mut().rfind(is_it);
+        let own = trace.prior_attempts.iter_mut();
+        let fresh = own.filter(|stage| stage.started_ms > after).rfind(is_it);
         let fresh = fresh.context("missing new evidence")?;
         let earlier = trace.stages.iter_mut().rfind(is_it);
         let earlier = earlier.context("missing previous evidence")?;

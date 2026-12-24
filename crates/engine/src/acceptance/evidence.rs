@@ -124,12 +124,16 @@ fn validate_review(
     Ok(())
 }
 
+pub(super) fn has_shown(prove: &crate::Meter, failure: &str) -> bool {
+    assert!(prove.replays.len() <= REPLAYS);
+    let expected = format!("assertion:{:x}", Sha256::digest(failure));
+    prove.replays.len() == REPLAYS && prove.replays.iter().all(|r| *r == expected)
+}
+
 fn validate_checks(prove: &crate::Meter, verify: &crate::Meter, failure: &str) -> Result<()> {
     assert!(!failure.is_empty());
-    let expected = format!("assertion:{:x}", Sha256::digest(failure));
     ensure!(
-        prove.replays.len() == REPLAYS
-            && prove.replays.iter().all(|r| r == &expected)
+        has_shown(prove, failure)
             && verify.replays.len() == REPLAYS
             && verify.replays.iter().all(|r| r == "pass"),
         "reproduction mismatch"

@@ -421,13 +421,28 @@ impl Trace {
         Ok(begun)
     }
 
-    fn begun_ms(&self) -> Result<u64> {
+    pub(crate) fn latest(&self) -> u64 {
         let known = self.stages.iter().chain(&self.prior_attempts);
-        let latest = known.map(|stage| stage.started_ms).max();
-        let begun = now()?.max(latest.map_or(1, |latest| latest.saturating_add(1)));
-        assert!(latest.is_none_or(|latest| begun > latest));
+        known.map(|stage| stage.started_ms).max().unwrap_or(0)
+    }
+
+    fn begun_ms(&self) -> Result<u64> {
+        let latest = self.latest();
+        let begun = now()?.max(latest.saturating_add(1));
+        assert!(begun > latest);
         assert!(begun > 0);
         Ok(begun)
+    }
+
+    pub(crate) fn last_recheck(&self, after: u64) -> Option<(Action, bool)> {
+        assert!(self.run.proposal.is_some());
+        let is_done = |s: &&Stage| !matches!(&*s.result, "error" | "interrupted" | "pending");
+        let is_own = |s: &&Stage| s.started_ms > after && Late::of(s.action) == Late::Recheck;
+        let mut own = self.prior_attempts.iter().filter(is_own);
+        let last = own.rfind(is_done)?;
+        let is_good = matches!(&*last.result, "reproduced" | "passed" | "approved");
+        assert_ne!(last.action, Action::Repair);
+        Some((last.action, is_good))
     }
 
     pub(crate) fn rechecked(

@@ -4,11 +4,19 @@ pub(super) const USD: f64 = 0.125;
 pub(super) const CUT_OFFS: u32 = 3;
 const ATTEMPTS: u32 = 22;
 
-const DAMAGES: [&str; 5] = [
+const DAMAGES: [&str; 11] = [
     "UPDATE next SET record = json_set(record, '$.more', 1)",
     "UPDATE next SET record = json_set(record, '$.step', 'hunt')",
     "UPDATE next SET record = json_set(record, '$.step',
         json_object('repair', record -> '$.step.review.proof'))",
+    "UPDATE next SET record = json_set(record, '$.step',
+        json_object('prove', record -> '$.step.review.proof.claim'))",
+    "UPDATE next SET record = json_set(record, '$.step',
+        json_object('publish', record -> '$.step.review'))",
+    "UPDATE next SET record = json_set(record, '$.step', json_object('stop', 'ready'))",
+    "UPDATE next SET record = json_set(record, '$.hunter', 'other')",
+    "UPDATE next SET record = json_set(record, '$.step.review.edit.invariant', 'other')",
+    "UPDATE next SET record = json_set(record, '$.step.review.proof.failure', 'other')",
     "UPDATE next SET record = json_set(record, '$.step.review.proof.claim.title', 'other')",
     "DELETE FROM next",
 ];
@@ -18,6 +26,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     killed(case)?;
     restarted(case)?;
     moved_again(case)?;
+    skipped(case)?;
     crowded(case)?;
     std::thread::scope(|scope| {
         let reads = DAMAGES.map(|how| scope.spawn(move || unread(case, how)));
@@ -66,6 +75,35 @@ fn moved_again(case: Sample) -> Result<()> {
     assert_eq!(settled, ("landed".to_owned(), 0));
     assert_eq!((probe.dispatches, host.merges), (6, 1));
     Ok(())
+}
+
+fn skipped(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    advance(&repo, case, Change::Disjoint)?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        branch_running: true,
+        ..Default::default()
+    };
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    for _ in 0..3 {
+        repo.accept_with(id, || Ok(&mut host), Some(&mut probe))?;
+    }
+    assert_eq!(probe.dispatches, 2, "never checked on the newer main");
+    fs::write(repo.root.join("more.ts"), "export const more = 1\n")?;
+    repo.git(&["add", "more.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "more"])?;
+    (host.main, host.branch_running) = (repo.base()?.head, false);
+    repo.accept_with(id, || Ok(&mut host), Some(&mut probe))?;
+    let ahead = "UPDATE next SET record = json_set(record, '$.step', json_object('publish',
+        (SELECT proof -> '$.candidate' FROM run))) WHERE record -> '$.step.prove' IS NOT NULL";
+    assert_eq!(repo.write(ahead, [])?, 1);
+    let settled = follow(&repo, id, &mut host, &mut probe)?;
+    assert_eq!(settled, ("stale".to_owned(), 0), "took an older check");
+    assert_eq!((probe.dispatches, host.merges), (2, 0));
+    reopened::check_reopened(&repo, id)
 }
 
 fn unread(case: Sample, damage: &str) -> Result<()> {

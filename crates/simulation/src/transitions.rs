@@ -1,6 +1,6 @@
 use super::{Observation, REPLAYS, Reply, Step, sample_claim};
 use symbiote_core::{
-    Action,
+    Action, Candidate, Edit, Outcome, Proof,
     accept::{Gate, may_rerun, may_rerun_main},
     ballot::{Reason, Vote, verdict},
     clean_suite,
@@ -18,6 +18,7 @@ pub(super) fn replay() {
     corrections();
     flow();
     rate_limits();
+    rechecks();
     reruns();
 }
 
@@ -33,6 +34,68 @@ fn reruns() {
         }
     }
     assert_eq!([0, 1, 2].map(is_free_miss), [true, true, false]);
+}
+
+fn rechecks() {
+    let (claim, edit) = (
+        sample_claim(),
+        Edit {
+            invariant: None,
+            edits: vec![],
+        },
+    );
+    let proof = Proof {
+        claim: claim.clone(),
+        failure: "limit".into(),
+        judge_reasons: vec![],
+    };
+    let fix = Candidate {
+        proof: proof.clone(),
+        edit,
+    };
+    let fails = || std::array::from_fn(|_| Observation::Assertion(proof.failure.clone()));
+    let passes = || std::array::from_fn(|_| Observation::Pass);
+    let verified = |checks| Reply::Verify {
+        checks,
+        probes: passes(),
+    };
+    let steps = || {
+        let own = [Step::Verify, Step::Review, Step::Publish].map(|step| step(fix.clone()));
+        let ends = [Outcome::Stale, Outcome::Rejected, Outcome::Ready].map(Step::Stop);
+        let foreign = [
+            Step::Hunt,
+            Step::Judge(proof.clone()),
+            Step::Repair(proof.clone()),
+        ];
+        own.into_iter().chain(ends).chain(foreign)
+    };
+    for is_touched in [false, true] {
+        for (step, reply, is_good) in [
+            (Step::Prove(claim.clone()), Reply::Prove(fails()), true),
+            (Step::Prove(claim.clone()), Reply::Prove(passes()), false),
+            (Step::Verify(fix.clone()), verified(true), true),
+            (Step::Verify(fix.clone()), verified(false), false),
+            (Step::Review(fix.clone()), Reply::Review(true), true),
+            (Step::Review(fix.clone()), Reply::Review(false), false),
+        ] {
+            let done = step.action().map(|action| (action, is_good));
+            let is_never = matches!(step, Step::Review(_)) && !is_touched;
+            let next = step.recheck(reply, &fix, is_touched);
+            let next = next.expect("a reply to its own step");
+            for other in steps() {
+                let is_next = other == next && !(is_never && is_good);
+                assert_eq!(
+                    other.follows(done, is_touched),
+                    is_next,
+                    "{other:?} {done:?}"
+                );
+            }
+            let first = Step::Prove(claim.clone());
+            assert!(!first.follows(done, is_touched), "back after {done:?}");
+        }
+        assert!(Step::Prove(claim.clone()).follows(None, is_touched));
+        assert!(steps().all(|step| !step.follows(None, is_touched)));
+    }
 }
 
 fn start() {

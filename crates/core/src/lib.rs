@@ -335,6 +335,24 @@ impl Step {
         assert!(!matches!(next, Self::Judge(_) | Self::Repair(_)));
         Ok(next)
     }
+
+    pub fn follows(&self, done: Option<(Action, bool)>, is_touched: bool) -> bool {
+        use Action::{Prove, Review, Verify};
+        assert!(done.is_none_or(|(last, _)| matches!(last, Prove | Verify | Review)));
+        let is_next = match (self, done) {
+            (Self::Prove(_), None) => true,
+            (Self::Verify(_), Some((Prove, true))) => true,
+            (Self::Review(_), Some((Verify, true))) => is_touched,
+            (Self::Publish(_), Some((Verify, true))) => !is_touched,
+            (Self::Publish(_), Some((Review, true))) => is_touched,
+            (Self::Stop(Outcome::Stale), Some((Prove | Verify, false))) => true,
+            (Self::Stop(Outcome::Rejected), Some((Review, false))) => true,
+            _ => false,
+        };
+        let is_good = done.is_some_and(|(_, is_good)| is_good);
+        assert!(!is_next || is_good || !matches!(self, Self::Publish(_)));
+        is_next
+    }
 }
 
 pub const REPAIRS_MAX: u8 = 3;

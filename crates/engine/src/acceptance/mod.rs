@@ -103,6 +103,8 @@ pub struct Delivery {
     tree: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     proven_on: Option<String>,
+    #[serde(default)]
+    rechecked_after: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     verified_tree: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,6 +197,7 @@ impl Delivery {
             commit: p.commit.clone(),
             tree: repo.git(&["rev-parse", &format!("{}^{{tree}}", p.commit)])?,
             proven_on: None,
+            rechecked_after: 0,
             verified_tree: None,
             refused: None,
             tries: 0,
