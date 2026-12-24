@@ -1,0 +1,10 @@
+Audit path, source, neighbor, runtime, probe_path, probe_format, optional package, guidance, and evidence for trust-boundary and guard defects across caller roles (unauthenticated caller, low-privilege or guest principal, revoked or removed principal, cross-origin caller, cross-tenant or untrusted file/payload):
+- missing, late, or inconsistent permission or authorization checks across routes to the same action;
+- tokens, keys, or sessions persisting past revocation or leaking across scopes or outputs;
+- origin, CSRF, header, or authentication validation gaps;
+- untrusted input reaching sensitive sinks (command, SQL, path traversal, symlink, canonicalization, deserialization, template, redirect, SSRF);
+- parser or validator mismatches against downstream consumers;
+- check-then-use or permission race gaps;
+- unbounded memory, CPU, disk, or handle amplification.
+Map external entrypoints (sources) and privileged operations (sinks); inspect negative space (omitted guards, integer/length conversions, default-allow branches, canonicalization gaps). Trace interprocedural data flow from entrypoint to sink and verify every branch condition along the path is jointly satisfiable.
+Attack from the outside wherever a test can: start the program's real server on a free local port as its own tests do, or call its request handler, message handler, command, or public API, as the caller role you name, and assert what that caller gets. That settles reachability. Probe an inner function alone only when no entry point can show the defect.
