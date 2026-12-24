@@ -33,7 +33,8 @@ impl Known {
             }
             failures.extend(trace.objections().cloned());
             approval = trace.approval().or(approval);
-            if let (Some(_), Some(made)) = (&trace.delivery, &trace.run.proposal) {
+            if let (Some(_), Some(made), None) = (&trace.delivery, &trace.run.proposal, &saved.undo)
+            {
                 let from = &trace.run.base.head;
                 let plain = ["diff", "--no-textconv", "--no-ext-diff", "--no-color"];
                 let args = [&plain[..], &[from, &made.commit]].concat();
@@ -66,9 +67,13 @@ impl Selection {
         selected.baseline(repo, state, plan);
         if selected.claim.is_none() {
             let pending = repo.pending_delivery_paths(state);
-            selected.simulator(repo, state, plan, &pending);
+            let (asked, kept) = state.proven.iter().partition(|bug| bug.undo.is_some());
+            selected.proven(repo, state, plan, &pending, asked);
             if selected.claim.is_none() {
-                selected.proven(repo, state, plan, &pending);
+                selected.simulator(repo, state, plan, &pending);
+            }
+            if selected.claim.is_none() {
+                selected.proven(repo, state, plan, &pending, kept);
             }
         }
         assert_eq!(runtime, plan.recipe.runtime);
@@ -78,6 +83,7 @@ impl Selection {
         if let Some(claim) = &selected.claim {
             assert!(state.jobs.iter().all(|j| j.ticket.target != plan.target));
             assert!(plan.editable.contains_key(&plan.target));
+            plan.advice.fixed_here.retain(|fixed| *fixed != claim.title);
             let prefix = format!("{} (", claim.title);
             plan.advice
                 .open_findings
@@ -188,6 +194,7 @@ impl Selection {
         state: &State,
         plan: &mut Plan,
         pending_paths: &BTreeSet<String>,
+        bugs: Vec<&state::ProvenBug>,
     ) {
         assert!(self.claim.is_none());
         assert!(self.seed.is_none());
@@ -195,56 +202,61 @@ impl Selection {
         let Ok(overspent) = repo.overspent() else {
             return;
         };
-        for saved in &state.proven {
+        for saved in bugs {
+            let bug = (saved.fingerprint.clone(), saved.undo.clone());
             if saved.runtime != runtime
                 || saved.base.branch != plan.base.branch
                 || saved.attempts >= state::PROVEN_ATTEMPTS_MAX
                 || state.jobs.iter().any(|j| j.ticket.target == saved.target)
                 || pending_paths.contains(&saved.target)
                 || plan.blocked.contains_key(&saved.fingerprint)
-                || overspent.contains(&saved.fingerprint)
+                || overspent.contains(&bug)
                 || !plan.editable.contains_key(&saved.target)
             {
                 continue;
             }
-            let Ok(info) = repo.inspect(saved.id, true) else {
+            let Some((claim, reasons)) = evidence(repo, saved) else {
                 continue;
             };
-            let evidence = &info["evidence"];
-            let proofs = [
-                &evidence["candidate"]["proof"],
-                &evidence["proof"],
-                evidence,
-            ];
-            let proof = proofs.into_iter().find(|p| p["claim"].is_object());
-            let Some(Ok((claim, reasons))) = proof
-                .map(|p| Claim::deserialize(&p["claim"]).map(|claim| (claim, &p["judge_reasons"])))
-            else {
-                continue;
-            };
-            let fingerprint = journal::claim_fingerprint(
-                &saved.target,
-                &claim.probe,
-                claim.existing.as_deref(),
-                &claim.title,
-            );
-            if fingerprint != saved.fingerprint {
-                continue;
-            }
             let origin = repo.trace(saved.id).ok().flatten();
             let saved_lens = origin.as_ref().and_then(|t| t.lens);
             if let Ok(inv) = repo.discover(Some(runtime))
-                && let Ok(focused) =
+                && let Ok(mut focused) =
                     repo.plan_for_target(inv, runtime, &saved.target, saved_lens, None)
             {
+                focused.take_back(saved.undo.clone());
+                if saved.undo.is_some() && repo.snapshot(&focused).is_err() {
+                    continue;
+                }
                 *plan = focused;
                 assert_eq!(plan.target, saved.target);
                 assert!(!pending_paths.contains(&plan.target));
-                self.known = Known::new(repo, saved, reasons).ok();
+                self.known = Known::new(repo, saved, &reasons).ok();
                 self.turn = origin.and_then(|t| t.trial);
                 self.claim = Some(claim);
                 break;
             }
         }
     }
+}
+
+fn evidence(repo: &Repo, saved: &state::ProvenBug) -> Option<(Claim, Value)> {
+    assert!(saved.id > 0);
+    let info = repo.inspect(saved.id, true).ok()?;
+    let evidence = &info["evidence"];
+    let proofs = [
+        &evidence["candidate"]["proof"],
+        &evidence["proof"],
+        evidence,
+    ];
+    let proof = proofs.into_iter().find(|p| p["claim"].is_object())?;
+    let claim = Claim::deserialize(&proof["claim"]).ok()?;
+    let fingerprint = journal::claim_fingerprint(
+        &saved.target,
+        &claim.probe,
+        claim.existing.as_deref(),
+        &claim.title,
+    );
+    assert_eq!(saved.fingerprint.len(), fingerprint.len());
+    (fingerprint == saved.fingerprint).then(|| (claim, proof["judge_reasons"].clone()))
 }

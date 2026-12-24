@@ -74,6 +74,7 @@ fn main() -> Result<()> {
             report(json!({"fix":fix,"how":help::HOW}), json);
         }
         Cmd::Done(answer) => done(&answer, json)?,
+        Cmd::Redo { run, because } => report(run.repo()?.redo(run.id, &because)?, json),
         Cmd::Land(run) => report(json!(run.repo()?.land_run(run.id)?), json),
         Cmd::Acknowledge(run) => report(json!(run.repo()?.acknowledge(run.id)?), json),
         Cmd::Simulate {
@@ -348,6 +349,13 @@ enum Cmd {
     Next(Project),
     #[command(about=help::DONE)]
     Done(Answer),
+    #[command(about=help::REDO)]
+    Redo {
+        #[command(flatten)]
+        run: Run,
+        #[arg(long,value_name="WHY",help=help::BECAUSE)]
+        because: String,
+    },
     #[command(about=help::LAND)]
     Land(Run),
     #[command(about=help::ACKNOWLEDGE)]

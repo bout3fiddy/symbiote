@@ -35,6 +35,7 @@ impl Controller<'_> {
             base: inventory.base.clone(),
             target: String::new(),
             proposal: None,
+            undo: None,
         };
         let runtime = if let Some(rt) = inventory.selection(&state) {
             rt
@@ -144,6 +145,7 @@ impl Round {
         assert!(ticket.proposal.is_none());
         assert!(plan.editable.contains_key(&plan.target));
         ticket.target.clone_from(&plan.target);
+        ticket.undo.clone_from(&plan.undo);
         state.reserve(plan, ticket, red_claim.is_some());
         controller.repo.save(state)?;
         let cached = red_claim.is_some() || plan.guards.is_empty();
@@ -345,7 +347,7 @@ impl Round {
         let bug = run.fingerprint.context("repair without a bug")?;
         assert!(!run.stages.is_empty());
         assert_eq!(run.run.target, self.ticket.target);
-        Ok(repo.overspent()?.contains(&bug))
+        Ok(repo.overspent()?.contains(&(bug, run.run.undo)))
     }
 
     fn observe(

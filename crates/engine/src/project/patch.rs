@@ -30,7 +30,19 @@ impl Snapshot {
                 .iter()
                 .any(|f| plan.editable.contains_key(&f.path))
         );
-        Ok(edits.files)
+        let mut files = edits.files;
+        for undone in &self.undone {
+            if files.iter().all(|file| file.path != undone.path) {
+                files.push(undone.clone());
+            }
+        }
+        if files.len() > plan.max_files {
+            let max = plan.max_files;
+            return Err(format!(
+                "edit and the files taken back exceed max_files {max}"
+            ));
+        }
+        Ok(files)
     }
 }
 

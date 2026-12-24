@@ -350,7 +350,7 @@ impl Ledger {
     }
 }
 
-fn revert(repo: &Repo, root: &Path, sha: &str, sources: &[&str]) -> bool {
+pub(crate) fn revert(repo: &Repo, root: &Path, sha: &str, sources: &[&str]) -> bool {
     assert!(is_commit(sha));
     assert!(!sources.is_empty());
     let parent = format!("{sha}^");

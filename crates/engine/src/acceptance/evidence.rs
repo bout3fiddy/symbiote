@@ -305,6 +305,7 @@ impl Repo {
             );
         }
         let retain = existing.is_none()
+            && ticket.undo.is_none()
             && inventory.guidance.retain_regression
             && test.is_some()
             && crate::project::probe_isolates_suite(runtime, probe);

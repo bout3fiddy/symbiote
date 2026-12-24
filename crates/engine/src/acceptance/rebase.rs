@@ -108,7 +108,11 @@ impl Repo {
         assert_eq!(plan.recipe.runtime, runtime);
         assert_eq!(plan.target, trace.run.target);
         assert!(!plan.proposals_only);
-        let snapshot = self.snapshot(&plan)?;
+        plan.take_back(trace.run.undo.clone());
+        let snapshot = match self.snapshot(&plan) {
+            Err(_) if plan.undo.is_some() => return Ok(None),
+            taken => taken?,
+        };
         let Some(changes) = snapshot.changes(&plan, &candidate) else {
             return Ok(None);
         };

@@ -1,6 +1,8 @@
 use super::paths::regression_name;
 use super::*;
+use crate::acceptance::sha;
 use crate::git::private_dir;
+use crate::simulator::revert;
 use std::fs;
 use std::io::{BufRead, Read};
 use tempfile::TempDir;
@@ -10,6 +12,7 @@ const PACKAGE_PREFIX_BYTES_MAX: u64 = 8192;
 pub struct Snapshot {
     pub companions: Vec<Companion>,
     dir: TempDir,
+    pub(super) undone: Vec<Patch>,
     pub source: String,
     pub neighbor: Option<String>,
     pub neighbor_path: Option<String>,
@@ -66,6 +69,7 @@ impl Snapshot {
         Ok(Self {
             companions: self.companions.clone(),
             dir,
+            undone: self.undone.clone(),
             source: self.source.clone(),
             neighbor: self.neighbor.clone(),
             neighbor_path: self.neighbor_path.clone(),
@@ -83,6 +87,7 @@ impl Snapshot {
 impl Repo {
     pub fn snapshot(&self, plan: &Plan) -> Result<Snapshot> {
         let dir = self.checkout(plan)?;
+        let undone = self.take_out(plan, dir.path())?;
         let source = snapshot_source(dir.path(), &plan.target)?;
         ensure!(!source.contains('\0'), "binary source");
         let probe_path = plan.recipe.probe_path.clone();
@@ -141,12 +146,38 @@ impl Repo {
             companions,
             package,
             dir,
+            undone,
             source,
             neighbor,
             neighbor_path,
             repo_docs,
             probe_path,
         })
+    }
+
+    fn take_out(&self, plan: &Plan, root: &Path) -> Result<Vec<Patch>> {
+        let Some(undo) = &plan.undo else {
+            return Ok(vec![]);
+        };
+        assert!(!plan.retain_regression);
+        assert!(plan.change_diff.is_none());
+        ensure!(sha(&undo.commit), "invalid commit to take back");
+        let (from, to) = (format!("{}^", undo.commit), &undo.commit);
+        let names = self.git(&["diff", "--name-only", "--no-renames", "-z", &from, to])?;
+        let names = names.split_terminator('\0');
+        let paths: Vec<&str> = names.filter(|p| plan.editable.contains_key(*p)).collect();
+        ensure!(
+            (1..=plan.max_files).contains(&paths.len()) && revert(self, root, to, &paths),
+            "later changes build on this fix, so it cannot be taken back"
+        );
+        let undone = paths.into_iter().map(|path| {
+            Ok(Patch {
+                path: path.to_owned(),
+                mode: plan.editable[path].clone(),
+                contents: snapshot_source(root, path)?,
+            })
+        });
+        undone.collect()
     }
 
     fn checkout(&self, plan: &Plan) -> Result<TempDir> {

@@ -1,0 +1,297 @@
+use super::*;
+use symbiote_engine::SimClaim;
+
+const WHY: &str = "It rewrote a helper that other code uses";
+const SOURCE: &str = "export const clampToMaximum = (n: number, limit: number) => \
+    Math.max(n, limit)\n\n\n\nexport const one = 1\nexport const two = 2\n\n\n\n";
+const SMALL: &str = "n < limit ? n : limit";
+const LATER: &str = "export const six = 6\n";
+const MIXED: &str = "export const spare = 3\n";
+const NEEDS: &str = "import { test, expect } from 'bun:test'\nimport { spare } from './third'\n\
+    test('spare', () => expect(spare).toBe(2))\n";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum After {
+    Settled,
+    MovedMain,
+    Rewritten,
+    WrongAgain,
+    TooCostly,
+    NeededElsewhere,
+}
+
+pub(super) fn replay(case: Sample) -> Result<()> {
+    let case = Sample {
+        metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+        source: SOURCE,
+        before: "Math.max(n, limit)",
+        after: "Math.min(limit, n)",
+        ..case
+    };
+    for after in [
+        After::Settled,
+        After::MovedMain,
+        After::Rewritten,
+        After::WrongAgain,
+        After::TooCostly,
+        After::NeededElsewhere,
+    ] {
+        redone(case, after).with_context(|| format!("redone {after:?}"))?;
+    }
+    Ok(())
+}
+
+fn redone(case: Sample, after: After) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let rest = ["third.ts", "helper.ts"].map(|path| (path, "export const spare = 1\n"));
+    commit(&repo, &rest)?;
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"retain_regression":true,"max_files":2}"#)?;
+    repo.policy(Some(&policy))?;
+    let mut state = repo.state()?;
+    state.revision = format!("{}:Bun", repo.base()?.head);
+    state.changes = vec![case.path.into()];
+    repo.save(&state)?;
+    let big = edits(&[
+        [case.path, case.before, case.after],
+        ["third.ts", "spare = 1", "spare = 2"],
+    ]);
+    let run = round(&repo, case, big, None)?;
+    assert!(repo.redo(1, WHY).is_err(), "took back what is not merged");
+    let fix = run.ticket.proposal.context("no proposal")?.commit;
+    repo.git(&["merge", "-q", "--squash", &fix])?;
+    commit(&repo, &[("helper.ts", MIXED)])?;
+    repo.done(1, Some(&repo.base()?.head), None)?;
+    let later = text(&repo)? + LATER;
+    commit(&repo, &[(case.path, &later)])?;
+    if after == After::NeededElsewhere {
+        commit(&repo, &[("other.test.ts", NEEDS)])?;
+    }
+    charge(&repo, 1)?;
+    assert!(repo.redo(1, " ").is_err(), "took back without a reason");
+    assert!(repo.redo(9, WHY).is_err(), "took back an unknown run");
+    assert_eq!(repo.redo(1, WHY)?["undo"]["why"], WHY);
+    queue(&repo)?;
+    let main = repo.base()?.head;
+    match after {
+        After::Settled => settled(&repo, case),
+        After::MovedMain | After::Rewritten => moved(&repo, case, after),
+        After::WrongAgain | After::TooCostly => {
+            let wide = ["helper.ts", "spare = 3", "spare = 2"];
+            let edit = edits(&[[case.path, case.before, SMALL], wide]);
+            let count = if after == After::TooCostly { 1 } else { 3 };
+            for tries in 1..=count {
+                let run = round(&repo, case, edit.clone(), Some(WHY))?;
+                assert_eq!(run.outcome, Outcome::NoRepair);
+                assert_eq!(repo.state()?.proven[0].attempts, 1 + 4 * tries);
+            }
+            if after == After::TooCostly {
+                charge(&repo, 2)?;
+            }
+            assert_eq!(repo.base()?.head, main, "lost the merged fix");
+            passed_over(&repo, case)
+        }
+        After::NeededElsewhere => {
+            let run = round(&repo, case, small(case), Some(WHY))?;
+            assert_eq!(run.outcome, Outcome::NoRepair, "broke what main can do");
+            Ok(())
+        }
+    }
+}
+
+fn settled(repo: &Repo, case: Sample) -> Result<()> {
+    let main = repo.base()?.head;
+    let run = round(repo, case, small(case), Some(WHY))?;
+    let id = run.ticket.id;
+    assert_eq!(repo.base()?.head, main, "touched main before the new fix");
+    assert_eq!(repo.state()?.sim_claims.len(), 1, "went behind the queue");
+    let record = repo.inspect(id, false)?;
+    let stages = record["stages"].as_array().context("missing stages")?;
+    let actions: Vec<_> = stages.iter().filter_map(|s| s["action"].as_str()).collect();
+    assert_eq!(actions[..3], ["prove", "judge", "repair"]);
+    assert_eq!(record["changed"], json!([case.path, "third.ts"]));
+    land(repo, Some(run))?;
+    check_main(repo, case, LATER)?;
+    assert_eq!(repo.git(&["rev-parse", "HEAD^"])?, main, "not one commit");
+    assert!(repo.state()?.proven.is_empty());
+    for done in [1, id] {
+        assert!(repo.redo(done, WHY).is_err(), "took run {done} back again");
+    }
+    Ok(())
+}
+
+fn moved(repo: &Repo, case: Sample, after: After) -> Result<()> {
+    crate::delivery::preflight(repo)?;
+    let id = round(repo, case, small(case), Some(WHY))?.ticket.id;
+    let end = format!("{LATER}export const seven = 7\n");
+    let mut next = text(repo)?.replace(LATER, &end);
+    if after == After::Rewritten {
+        next = next.replace(case.after, "Math.min(limit, n, limit)");
+    }
+    commit(repo, &[(case.path, &next)])?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    if after == After::MovedMain {
+        reopened::settle(repo, id, case, &mut host)?;
+        repo.git(&["reset", "-q", "--hard", &host.main])?;
+        return check_main(repo, case, &end);
+    }
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    let closed = repo.accept_with(id, || Ok(&mut host), Some(&mut probe))?;
+    assert_eq!(closed["outcome"], "stale");
+    assert_eq!(host.merges, 0);
+    let kept = repo.state()?.proven;
+    let undo = kept.first().and_then(|bug| bug.undo.as_ref());
+    assert_eq!(undo.map(|undo| undo.why.as_str()), Some(WHY));
+    passed_over(repo, case)
+}
+
+fn passed_over(repo: &Repo, case: Sample) -> Result<()> {
+    assert_eq!(repo.state()?.proven.len(), 1);
+    let next = round(repo, case, small(case), None)?;
+    assert_eq!(next.ticket.target, "third.ts", "stuck on the request");
+    Ok(())
+}
+
+fn check_main(repo: &Repo, case: Sample, end: &str) -> Result<()> {
+    let expected = SOURCE.replace(case.before, SMALL) + end;
+    assert_eq!(text(repo)?, expected);
+    let other = fixture_text(repo.root.join("third.ts"))?;
+    assert_eq!(other, "export const spare = 1\n", "half taken back");
+    let mixed = fixture_text(repo.root.join("helper.ts"))?;
+    assert_eq!(mixed, MIXED, "took somebody else's work back");
+    let kept = repo.git(&["ls-files", "*_regression_*"])?;
+    assert_eq!(kept.lines().count(), 1, "the test of the bug: {kept}");
+    Ok(())
+}
+
+fn small(case: Sample) -> Value {
+    edits(&[[case.path, case.before, SMALL]])
+}
+
+fn text(repo: &Repo) -> Result<String> {
+    fixture_text(repo.root.join("range.ts"))
+}
+
+fn commit(repo: &Repo, files: &[(&str, &str)]) -> Result<()> {
+    for (path, text) in files {
+        fs::write(repo.root.join(path), text)?;
+        repo.git(&["add", path])?;
+    }
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "by hand"])?;
+    Ok(())
+}
+
+fn charge(repo: &Repo, id: u64) -> Result<()> {
+    let path = repo.state_dir.join(format!("runs/{id}.json"));
+    let mut run: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
+    let meter = &mut run["stages"][0]["meter"];
+    let is_called = meter["calls"].is_array();
+    let bill = if is_called {
+        &mut meter["calls"][0]
+    } else {
+        meter
+    };
+    (bill["input_tokens"], bill["output_tokens"]) = (json!(1), json!(1));
+    bill["estimated_nano_usd"] = json!(symbiote_engine::BUG_NANO_USD_MAX);
+    fs::write(path, run.to_string())?;
+    Ok(())
+}
+
+fn queue(repo: &Repo) -> Result<()> {
+    let probe = "import { test, expect } from 'bun:test'\nimport { spare } from './third'\n\
+        test('spare', () => expect(spare).toBeGreaterThan(0))\n";
+    let mut state = repo.state()?;
+    state.push_sim_claim(SimClaim {
+        seed: 7,
+        steps: 1,
+        runtime: Runtime::Bun,
+        target: "third.ts".into(),
+        claim: serde_json::from_value(json!({"title":"spare runs out","probe":probe}))?,
+        finder: None,
+    });
+    repo.save(&state)
+}
+
+fn round(
+    repo: &Repo,
+    case: Sample,
+    edit: Value,
+    why: Option<&'static str>,
+) -> Result<symbiote_engine::Record> {
+    let delivery = repo.automatic()?.then(|| repo.github_policy());
+    let mut team = Team {
+        model: Redoer {
+            case,
+            edit,
+            why,
+            repairs: 0,
+        },
+        sandbox: Disposable::new(case)?,
+    };
+    let mut controller = Controller {
+        repo,
+        options: Options {
+            delivery: delivery.transpose()?,
+            ..options()
+        },
+        emit: &mut |_| {},
+    };
+    let run = controller.round(&mut team)?.context("missing round")?;
+    let undo = run.ticket.undo.as_ref().map(|undo| undo.why.as_str());
+    assert_eq!(undo, why, "took the wrong work");
+    Ok(run)
+}
+
+struct Redoer {
+    case: Sample,
+    edit: Value,
+    why: Option<&'static str>,
+    repairs: usize,
+}
+
+impl Redoer {
+    fn check(&mut self, payload: &Value) -> Result<()> {
+        self.repairs += 1;
+        let source = payload["source"].as_str().context("missing source")?;
+        assert!(source.contains(self.case.before), "the old fix is still in");
+        if self.why.is_none() || self.repairs > 1 {
+            return Ok(());
+        }
+        let prior = &payload["correction"]["prior"];
+        assert!(prior["approved_patch"].is_null(), "copied it over");
+        assert!(payload["change_diff"].is_null(), "showed the old fix");
+        let fixed = payload["guidance"]["fixed_here"].to_string();
+        assert!(!fixed.contains("upper bound"), "called it fixed");
+        Ok(())
+    }
+}
+
+impl Model for Redoer {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let payload = merge_payload(&q)?;
+            let asked = payload["instructions"].as_str().unwrap_or_default();
+            let yes = json!({"approve":true,"reason":"supported","summary":"ok"});
+            let told = payload["request"].as_str().unwrap_or_default();
+            assert!(told.ends_with(self.why.unwrap_or_default()), "{told}");
+            assert_eq!(told.is_empty(), self.why.is_none());
+            if asked.contains("Fix ONLY the single proven") {
+                self.check(&payload)?;
+                return Ok(response(self.edit.clone()));
+            }
+            if asked.contains("Audit the RAW PROPOSED") {
+                return Ok(response(yes));
+            }
+            assert!(self.why.is_none(), "found or judged the bug again");
+            if asked.contains("SKEPTICAL REFUTATION") {
+                return Ok(response(yes));
+            }
+            let finding = json!({"title":"upper bound","probe":self.case.probe});
+            Ok(response(json!({"finding":finding,"covered":model::NOTE})))
+        })
+    }
+}

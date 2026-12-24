@@ -82,6 +82,9 @@ fn baseline(
     if let Some(cached) = &meter.baseline_before {
         return Ok(Some(cached.clone()));
     }
+    if plan.undo.is_some() {
+        return Ok(None);
+    }
     let paths = std::slice::from_ref(&plan.target);
     let (failures, unknown) =
         run_suite(sandbox, plan, snapshot, paths, plan.recipe.clone())?.baseline();

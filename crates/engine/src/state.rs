@@ -1,4 +1,4 @@
-use crate::acceptance::Delivery;
+use crate::acceptance::{Delivery, sha};
 use crate::git::{Base, Repo};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,15 @@ pub struct ProvenBug {
     pub attempts: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_failure: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<Undo>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct Undo {
+    pub commit: String,
+    pub why: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,6 +92,8 @@ pub struct Ticket {
     pub base: Base,
     pub target: String,
     pub proposal: Option<Proposal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo: Option<Undo>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -395,6 +406,9 @@ impl State {
                     && proven_keys.insert(item.fingerprint.as_str())
                     && item.attempts > 0
                     && item.attempts <= SAVED_ATTEMPTS_MAX
+                    && item.undo.as_ref().is_none_or(|undo| {
+                        sha(&undo.commit) && undo.why.len() <= PROVEN_FAILURE_BYTES_MAX
+                    })
                     && item
                         .last_failure
                         .as_ref()

@@ -4,6 +4,7 @@ mod gates;
 mod interrupted;
 mod patient;
 mod queued;
+mod redone;
 mod reopened;
 mod shared;
 mod unlocked;
@@ -33,6 +34,7 @@ pub(super) fn replay() -> Result<()> {
     refused(case, false)?;
     refused(case, true)?;
     queued::replay(case)?;
+    redone::replay(case)?;
     shared::replay(case)?;
     unlocked::replay(case)
 }

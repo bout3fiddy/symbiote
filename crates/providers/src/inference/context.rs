@@ -99,6 +99,11 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, meter: &mut 
         "evidence": evidence,
         "correction": meter.correction.take(),
     });
+    if let Some(undo) = &plan.undo {
+        let told = "The maintainer has the merged fix for this bug taken out, so the source is \
+            shown without it. Write or approve only a fix that does better. Their reason:";
+        stage["request"] = json!(format!("{told} {}", undo.why));
+    }
     if let Step::Repair(proof) = step {
         stage["editable_slots"] = json!(slots(plan, &plan.editable));
         if let Some(calls) = meter.recording.take() {

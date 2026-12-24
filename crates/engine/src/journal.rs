@@ -1,5 +1,5 @@
 use crate::{
-    Plan, Repo, Ticket,
+    Plan, Repo, Ticket, Undo,
     learning::{Advice, TRAINING_RUNS, bounded},
     state::atomic,
 };
@@ -656,15 +656,15 @@ impl Repo {
         Ok(traces)
     }
 
-    pub(crate) fn overspent(&self) -> Result<BTreeSet<String>> {
-        let mut spent = BTreeMap::<String, u64>::new();
+    pub(crate) fn overspent(&self) -> Result<BTreeSet<(String, Option<Undo>)>> {
+        let mut spent = BTreeMap::<(String, Option<Undo>), u64>::new();
         for run in self.traces(TRAINING_RUNS)? {
             let nano_usd = run.nano_usd();
             let Some(bug) = run.fingerprint else {
                 continue;
             };
             assert_eq!(bug.len(), 64);
-            let total = spent.entry(bug).or_default();
+            let total = spent.entry((bug, run.run.undo)).or_default();
             *total = total.saturating_add(nano_usd);
         }
         assert!(spent.len() as u64 <= TRAINING_RUNS);

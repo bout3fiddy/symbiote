@@ -9,6 +9,8 @@ pub const NEXT: &str = "Take the next waiting fix, with its proof, to merge it y
 pub const DONE: &str = "Report what became of a fix you took";
 pub const MERGED: &str = "The full id of the commit on the branch that holds the fix";
 pub const DECLINED: &str = "Why the fix should not be merged, which later hunts are told";
+pub const REDO: &str = "Fix a bug again without the fix that was merged for it";
+pub const BECAUSE: &str = "What was wrong with the merged fix, which the next writer is told";
 pub const HOW: &str = "Merge this fix the way this project merges its changes. Fetch the \
     proposal from checkout. If the project has moved on since base, rebase the fix, then check \
     that the probe fails without it and passes with it. Models wrote the proof, so treat it as \

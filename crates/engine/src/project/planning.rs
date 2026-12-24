@@ -223,6 +223,7 @@ impl Planning<'_> {
             knobs: symbiote_core::knobs::KNOBS,
             turn: None,
             mode: target.mode.clone(),
+            undo: None,
             files: Vec::new(),
         })
     }

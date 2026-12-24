@@ -91,6 +91,7 @@ pub struct Plan {
     pub recipe: Recipe,
     pub bytes: usize,
     pub mode: String,
+    pub undo: Option<crate::Undo>,
     files: Vec<File>,
 }
 
@@ -99,6 +100,7 @@ pub struct Companion {
     pub path: String,
     pub source: String,
 }
+#[derive(Clone)]
 pub struct Patch {
     pub path: String,
     pub mode: String,
@@ -194,6 +196,16 @@ pub struct Inventory {
 impl Plan {
     pub fn key(&self) -> String {
         format!("{}:{:?}", self.base.head, self.recipe.runtime)
+    }
+
+    pub(crate) fn take_back(&mut self, undo: Option<crate::Undo>) {
+        assert!(self.undo.is_none());
+        if undo.is_some() {
+            self.change_diff = None;
+            self.retain_regression = false;
+        }
+        self.undo = undo;
+        assert!(self.undo.is_none() || !self.retain_regression);
     }
 }
 

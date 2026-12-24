@@ -48,6 +48,7 @@ fn pick(repo: &Repo, run: u64, changes: &[&str]) -> Result<String> {
                 base: base.clone(),
                 target: (*path).to_owned(),
                 proposal: None,
+                undo: None,
             },
             outcome: Outcome::Interrupted,
         })

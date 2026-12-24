@@ -281,6 +281,7 @@ impl Attempts {
                     fingerprint: fp,
                     attempts: state::PROVEN_ATTEMPT,
                     last_failure: self.failures.pop(),
+                    undo: plan.undo.clone(),
                 });
             } else if matches!(
                 outcome,
