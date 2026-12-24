@@ -1,0 +1,59 @@
+use crate::Repo;
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, Params};
+use serde::{Serialize, de::DeserializeOwned};
+use std::time::Duration;
+
+const FILE: &str = "symbiote.db";
+const SCHEMA: &str = include_str!("database.sql");
+const SCHEMA_VERSION: u32 = 1;
+const WAIT: Duration = Duration::from_secs(10);
+const ROWS_MAX: usize = crate::journal::WINDOW_MAX as usize;
+const _: () = {
+    assert!(SCHEMA_VERSION > 0);
+    assert!(ROWS_MAX > crate::state::HISTORY_MAX);
+};
+
+pub(crate) fn record(value: &impl Serialize, bytes_max: usize) -> Result<String> {
+    assert!(bytes_max > 0);
+    let text = serde_json::to_string(value)?;
+    assert!(!text.is_empty());
+    ensure!(text.len() <= bytes_max, "record exceeds {bytes_max} bytes");
+    Ok(text)
+}
+
+impl Repo {
+    fn database(&self) -> Result<Connection> {
+        let db = Connection::open(self.state_dir.join(FILE))?;
+        db.busy_timeout(WAIT)?;
+        db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA fullfsync = ON;")?;
+        let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        ensure!(version <= SCHEMA_VERSION, "a newer Symbiote wrote {FILE}");
+        if version < SCHEMA_VERSION {
+            db.execute_batch(SCHEMA)?;
+        }
+        assert!(db.is_autocommit());
+        Ok(db)
+    }
+
+    pub fn read<T: DeserializeOwned>(&self, sql: &str, params: impl Params) -> Result<Vec<T>> {
+        if !self.state_dir.join(FILE).try_exists()? {
+            return Ok(vec![]);
+        }
+        let db = self.database()?;
+        let mut query = db.prepare(sql)?;
+        assert!(query.readonly());
+        assert_eq!(query.column_count(), 1);
+        let mut rows = query.query(params)?;
+        let mut found = vec![];
+        while let Some(row) = rows.next()? {
+            ensure!(found.len() < ROWS_MAX, "more than {ROWS_MAX} records");
+            found.push(serde_json::from_str(row.get_ref(0)?.as_str()?)?);
+        }
+        Ok(found)
+    }
+
+    pub fn write(&self, sql: &str, params: impl Params) -> Result<usize> {
+        Ok(self.database()?.execute(sql, params)?)
+    }
+}

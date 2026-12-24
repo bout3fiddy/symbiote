@@ -17,15 +17,13 @@ pub(super) fn north_star_durability_replay() -> Result<()> {
 
     let repo = fixture_repo(dir.path())?;
     let base = repo.base()?;
-    let runs_dir = repo.state_dir.join("runs");
-    fs::create_dir_all(&runs_dir)?;
 
-    history(&repo, &runs_dir, &base)?;
+    history(&repo, &base)?;
     verify_report(&repo)?;
     schema_repair(&repo)?;
     reject_large_edits(&repo)?;
     tools::replay_models(&repo)?;
-    interrupted_history(&repo, &runs_dir, &base)
+    interrupted_history(&repo, &base)
 }
 
 pub(super) struct RecordedRun<'a> {
@@ -101,7 +99,7 @@ pub(super) fn trace(base: &symbiote_engine::Base, run: RecordedRun<'_>) -> Value
     })
 }
 
-fn history(repo: &Repo, runs_dir: &Path, base: &symbiote_engine::Base) -> Result<()> {
+fn history(repo: &Repo, base: &symbiote_engine::Base) -> Result<()> {
     for run in [
         RecordedRun {
             id: 1,
@@ -128,16 +126,11 @@ fn history(repo: &Repo, runs_dir: &Path, base: &symbiote_engine::Base) -> Result
             nano_usd: 250_000_000,
         },
     ] {
-        fs::write(
-            runs_dir.join(format!("{}.json", run.id)),
-            serde_json::to_vec(&trace(base, run))?,
-        )?;
+        keep(repo, &trace(base, run))?;
     }
     let mut st = repo.state()?;
     st.sequence = 3;
-    symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&st)?)?;
-
-    Ok(())
+    repo.save(&st)
 }
 
 fn verify_report(repo: &Repo) -> Result<()> {
@@ -348,30 +341,21 @@ pub(super) fn interrupted(
 
 const HUNTERS: [&str; 2] = ["deepseek/deepseek-v4.1-flash-1214", "glm-5.3"];
 
-fn interrupted_history(repo: &Repo, runs_dir: &Path, base: &symbiote_engine::Base) -> Result<()> {
+fn interrupted_history(repo: &Repo, base: &symbiote_engine::Base) -> Result<()> {
     for id in 4..=10u64 {
-        fs::write(
-            runs_dir.join(format!("{id}.json")),
-            serde_json::to_vec(&interrupted(base, id, HUNTERS[0], "expected_json"))?,
-        )?;
+        keep(repo, &interrupted(base, id, HUNTERS[0], "expected_json"))?;
     }
-    fs::write(
-        runs_dir.join("11.json"),
-        serde_json::to_vec(&interrupted(base, 11, "glm-5.3", "http_429"))?,
-    )?;
+    keep(repo, &interrupted(base, 11, "glm-5.3", "http_429"))?;
     for id in 12..=20u64 {
         let mut retest = interrupted(base, id, "glm-5.3", "expected_json");
         let mut prove = retest["stages"][0].clone();
         prove["action"] = "prove".into();
         retest["stages"] = json!([prove, retest["stages"][0]]);
-        fs::write(
-            runs_dir.join(format!("{id}.json")),
-            serde_json::to_vec(&retest)?,
-        )?;
+        keep(repo, &retest)?;
     }
     let mut st2 = repo.state()?;
     st2.sequence = 20;
-    symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&st2)?)?;
+    repo.save(&st2)?;
     let picked = repo.plan_with_hunters(
         repo.discover(Some(Runtime::Bun))?,
         Runtime::Bun,

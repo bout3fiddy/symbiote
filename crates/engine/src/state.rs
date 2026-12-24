@@ -1,9 +1,10 @@
 use crate::acceptance::{Delivery, sha};
+use crate::database;
 use crate::git::{Base, Repo};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
-use std::io::{ErrorKind, Write};
+use std::io::Write;
 use std::path::Path;
 use symbiote_core::{Action, Budget, Outcome, accept::Phase, handover::Handover};
 use tempfile::NamedTempFile;
@@ -21,17 +22,14 @@ const BASELINE_KEY_BYTES_MAX: usize = 128;
 const PROVEN_TITLE_BYTES_MAX: usize = 160;
 pub(crate) const PROVEN_FAILURE_BYTES_MAX: usize = 2400;
 const FLAKY_MAX: usize = 64;
-const STATE_BYTES_MAX: u64 = 2 * 1024 * 1024;
+const STATE_BYTES_MAX: usize = 2 * 1024 * 1024;
 const WORKERS_MAX: usize = 16;
 const SAVED_ATTEMPTS_MAX: u32 = 16;
 const _: () = {
     assert!(WORKERS_MAX <= HISTORY_MAX);
     assert!(PROVEN_ATTEMPTS_MAX <= SAVED_ATTEMPTS_MAX);
-    assert!(SIM_CLAIMS_MAX * crate::PROBE_BYTES_MAX < STATE_BYTES_MAX as usize);
-    assert!(
-        BASELINE_CACHE_MAX * SUITE_FAILURES_MAX * 2 * SUITE_FIELD_BYTES_MAX
-            < STATE_BYTES_MAX as usize
-    );
+    assert!(SIM_CLAIMS_MAX * crate::PROBE_BYTES_MAX < STATE_BYTES_MAX);
+    assert!(BASELINE_CACHE_MAX * SUITE_FAILURES_MAX * 2 * SUITE_FIELD_BYTES_MAX < STATE_BYTES_MAX);
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -252,27 +250,17 @@ impl Repo {
         Ok(closed)
     }
     pub fn state(&self) -> Result<State> {
-        let path = self.state_dir.join("state.json");
-        match File::open(path) {
-            Ok(file) => {
-                ensure!(
-                    file.metadata()?.len() <= STATE_BYTES_MAX,
-                    "state exceeds limit"
-                );
-                let state: State = serde_json::from_reader(file).context("invalid state")?;
-                state.validate()?;
-                Ok(state)
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(State::default()),
-            Err(e) => Err(e.into()),
-        }
+        let saved = self.read::<State>("SELECT record FROM state", []);
+        let state = saved.context("invalid state")?.pop().unwrap_or_default();
+        state.validate()?;
+        Ok(state)
     }
 
     pub fn save(&self, state: &State) -> Result<()> {
         state.validate()?;
-        let data = serde_json::to_vec_pretty(state)?;
-        ensure!(data.len() as u64 <= STATE_BYTES_MAX, "state exceeds limit");
-        atomic(&self.state_dir, "state.json", &data)
+        let record = database::record(state, STATE_BYTES_MAX)?;
+        self.write("INSERT OR REPLACE INTO state VALUES (1, ?1)", [record])?;
+        Ok(())
     }
 
     pub fn acknowledge(&self, id: u64) -> Result<Record> {

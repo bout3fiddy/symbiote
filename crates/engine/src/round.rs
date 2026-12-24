@@ -426,11 +426,7 @@ impl Round {
             assert!(ticket.proposal.is_none());
             assert_eq!(value["run"]["id"], id);
             assert_eq!(value["run"]["target"], self.plan.target);
-            state::atomic(
-                &repo.state_dir,
-                &format!("proof-{id}.json"),
-                &serde_json::to_vec_pretty(&value)?,
-            )?;
+            repo.prove(id, &value)?;
         }
         Ok(())
     }

@@ -21,12 +21,10 @@ pub(super) fn replay() -> Result<()> {
     fs::write(&policy, "{}")?;
     repo.policy(Some(&policy))?;
     assert_eq!(pick(&repo, 8, &[])?, "a.ts");
-    let runs = repo.state_dir.join("runs");
-    fs::create_dir_all(&runs)?;
     for (id, expected) in [(1, "a.ts"), (3, "a.ts"), (5, "b.ts")] {
         let missed = durability::interrupted(&repo.base()?, id, ERGO, "incomplete_inference");
         assert_eq!(missed["lens"], "guards");
-        fs::write(runs.join(format!("{id}.json")), missed.to_string())?;
+        keep(&repo, &missed)?;
         let next = pick(&repo, 8, &[])?;
         assert_eq!(next, expected, "wrong look after run {id} failed");
     }

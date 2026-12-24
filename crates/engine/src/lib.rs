@@ -1,5 +1,6 @@
 pub mod acceptance;
 pub mod advisory;
+mod database;
 mod git;
 mod handover;
 mod journal;

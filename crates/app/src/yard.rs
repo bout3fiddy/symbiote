@@ -232,7 +232,7 @@ impl Yard {
 
     fn poll(&mut self) {
         assert!(self.version > 0);
-        if self.runs.poll(&self.repo.state_dir, self.version + 1) {
+        if self.runs.poll(&self.repo, self.version + 1) {
             self.redraw();
             self.step();
         }

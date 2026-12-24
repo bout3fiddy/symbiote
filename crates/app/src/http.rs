@@ -4,10 +4,8 @@ use crate::history;
 use crate::yard::{Ask, News};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use std::fs::File;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -17,7 +15,6 @@ const HEAD_BYTES_MAX: usize = 16 * 1024;
 const READ_BYTES: usize = 2048;
 const QUERY_PAIRS_MAX: usize = 8;
 const PATH_BYTES_MAX: usize = 1024;
-const RECORD_BYTES_MAX: u64 = 8 * 1024 * 1024;
 const SOURCE_BYTES_MAX: usize = 2 * 1024 * 1024;
 const PATIENCE: Duration = Duration::from_secs(10);
 const ANSWER_WAIT: Duration = Duration::from_secs(60);
@@ -148,17 +145,6 @@ fn send(stream: &mut TcpStream, code: &str, kind: &str, more: &str, body: &[u8])
     Ok(())
 }
 
-fn record(path: &Path) -> Result<Value> {
-    assert!(path.is_absolute());
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(RECORD_BYTES_MAX + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= RECORD_BYTES_MAX, "record too large");
-    assert!(bytes.len() as u64 <= RECORD_BYTES_MAX);
-    Ok(serde_json::from_slice(&bytes)?)
-}
-
 pub fn safe_path(path: &str) -> bool {
     let plain = !path.is_empty() && path.len() <= PATH_BYTES_MAX && !path.starts_with(['-', '/']);
     let clean = plain
@@ -235,7 +221,6 @@ impl Desk {
         let named = request.value("project");
         let found = self.projects.iter().find(|each| each.key == named);
         let project = found.context("no such project")?;
-        let state_dir = &project.repo.state_dir;
         let value = match request.path.as_str() {
             "/api/yard" => {
                 let since = request.value("since").parse().unwrap_or(0);
@@ -244,9 +229,9 @@ impl Desk {
             }
             "/api/run" => {
                 let id: u64 = request.value("id").parse()?;
-                let run = record(&state_dir.join(format!("runs/{id}.json")))?;
-                let proof = record(&state_dir.join(format!("proof-{id}.json")));
-                json!({"run": run, "proof": proof.unwrap_or(Value::Null)})
+                let mut run = project.repo.inspect(id, true)?;
+                let proof = run["evidence"].take();
+                json!({"run": run, "proof": proof})
             }
             "/api/file" => history::file(&project.repo, request.value("path"))?,
             "/api/source" => {

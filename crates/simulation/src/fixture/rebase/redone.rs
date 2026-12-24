@@ -186,8 +186,7 @@ fn commit(repo: &Repo, files: &[(&str, &str)]) -> Result<()> {
 }
 
 fn charge(repo: &Repo, id: u64) -> Result<()> {
-    let path = repo.state_dir.join(format!("runs/{id}.json"));
-    let mut run: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
+    let mut run = repo.inspect(id, false)?;
     let meter = &mut run["stages"][0]["meter"];
     let is_called = meter["calls"].is_array();
     let bill = if is_called {
@@ -197,8 +196,7 @@ fn charge(repo: &Repo, id: u64) -> Result<()> {
     };
     (bill["input_tokens"], bill["output_tokens"]) = (json!(1), json!(1));
     bill["estimated_nano_usd"] = json!(symbiote_engine::BUG_NANO_USD_MAX);
-    fs::write(path, run.to_string())?;
-    Ok(())
+    keep(repo, &run)
 }
 
 fn queue(repo: &Repo) -> Result<()> {

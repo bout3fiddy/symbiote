@@ -1,7 +1,6 @@
 use crate::{
-    Plan, Repo, Ticket, Undo,
-    learning::{Advice, TRAINING_RUNS, bounded},
-    state::atomic,
+    Plan, Repo, Ticket, Undo, database,
+    learning::{Advice, TRAINING_RUNS},
 };
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -20,11 +19,13 @@ const TRACE_BYTES_MAX: usize = 512 * 1024;
 const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
 const READ_CHARS_MAX: usize = 120;
 pub const WINDOW_MAX: u64 = 4096;
+const BATCH_MAX: u64 = 64;
 const _: () = {
     assert!(STAGES_MAX >= 2 * symbiote_core::REPLAYS);
     assert!(PROOF_BYTES_MAX > crate::PROBE_BYTES_MAX);
     assert!(TRACE_BYTES_MAX < PROOF_BYTES_MAX);
     assert!(WINDOW_MAX <= usize::MAX as u64);
+    assert!(BATCH_MAX < WINDOW_MAX);
 };
 
 #[derive(Default, Serialize, Deserialize, Debug)]
@@ -633,28 +634,31 @@ impl Trace {
 
 impl Repo {
     pub(crate) fn trace(&self, id: u64) -> Result<Option<Trace>> {
-        let path = self.state_dir.join("runs").join(format!("{id}.json"));
-        if !path.try_exists()? {
-            return Ok(None);
-        }
-        let trace: Trace = serde_json::from_slice(&bounded(&path, TRACE_BYTES_MAX)?)?;
-        trace.validate(id)?;
-        Ok(Some(trace))
+        let sql = "SELECT record FROM trace WHERE id = ?1";
+        let trace = self.read::<Trace>(sql, [id])?.pop();
+        trace.iter().try_for_each(|run| run.validate(id))?;
+        Ok(trace)
     }
 
     pub(crate) fn traces(&self, last: u64) -> Result<Vec<Trace>> {
         ensure!((1..=WINDOW_MAX).contains(&last), "invalid window");
-        let end = self.state()?.sequence;
-        let mut traces = Vec::new();
-        for id in (1..=end).rev().take(last as usize) {
-            if let Some(t) = self.trace(id)? {
-                traces.push(t)
-            }
+        let sql = "SELECT record FROM trace
+            WHERE id > (SELECT record ->> '$.sequence' FROM state) - ?1 ORDER BY id DESC";
+        let traces = self.read::<Trace>(sql, [last])?;
+        for run in &traces {
+            run.validate(run.run.id)?;
         }
-        assert!(traces.len() as u64 <= last);
         assert!(traces.windows(2).all(|w| w[0].run.id > w[1].run.id));
-        assert!(traces.iter().all(|t| t.run.id > end.saturating_sub(last)));
         Ok(traces)
+    }
+
+    pub fn written(&self, since: u64) -> Result<Vec<(u64, Value, Value)>> {
+        let sql = "SELECT json_array(written, json(record), json(proof)) FROM trace
+            WHERE written > ?1 ORDER BY written LIMIT ?2";
+        let runs = self.read::<(u64, Value, Value)>(sql, [since, BATCH_MAX])?;
+        assert!(runs.len() as u64 <= BATCH_MAX);
+        assert!(runs.iter().all(|(written, ..)| *written > since));
+        Ok(runs)
     }
 
     pub(crate) fn overspent(&self) -> Result<BTreeSet<(String, Option<Undo>)>> {
@@ -689,11 +693,18 @@ impl Repo {
         assert!(trace.stages.len() >= stages);
         assert!(trace.prior_attempts.len() >= previous);
         trace.validate(run.id)?;
-        let bytes = serde_json::to_vec(&trace)?;
-        ensure!(bytes.len() <= TRACE_BYTES_MAX, "trace too large");
-        let dir = self.state_dir.join("runs");
-        std::fs::create_dir_all(&dir)?;
-        atomic(&dir, &format!("{}.json", run.id), &bytes)
+        let record = database::record(&trace, TRACE_BYTES_MAX)?;
+        self.write("INSERT INTO trace (record) VALUES (?1)", [record])?;
+        Ok(())
+    }
+
+    pub(crate) fn prove(&self, id: u64, proof: &Value) -> Result<()> {
+        assert!(id > 0);
+        assert_eq!(proof["run"]["id"], id);
+        let record = database::record(proof, PROOF_BYTES_MAX)?;
+        let saved = self.write("UPDATE run SET proof = ?2 WHERE id = ?1", (id, record))?;
+        ensure!(saved == 1, "proof without a run");
+        Ok(())
     }
 
     pub(crate) fn close_recheck(&self, id: u64) -> Result<()> {
@@ -803,12 +814,8 @@ impl Repo {
         assert_eq!(result["run"]["id"], id);
         assert!(result.get("evidence").is_none());
         if evidence {
-            let path = self.state_dir.join(format!("proof-{id}.json"));
-            result["evidence"] = if path.try_exists()? {
-                serde_json::from_slice(&bounded(&path, PROOF_BYTES_MAX)?)?
-            } else {
-                Value::Null
-            };
+            let sql = "SELECT proof FROM run WHERE id = ?1 AND proof IS NOT NULL";
+            result["evidence"] = self.read::<Value>(sql, [id])?.pop().into();
         }
         Ok(result)
     }

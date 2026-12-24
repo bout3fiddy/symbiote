@@ -51,8 +51,7 @@ pub(super) fn take_side_a(repo: &Repo) -> Result<()> {
     let mut judged = run["stages"][0].clone();
     (judged["action"], judged["result"]) = ("judge".into(), "approved".into());
     run["stages"] = json!([run["stages"][0], judged]);
-    fs::create_dir_all(repo.state_dir.join("runs"))?;
-    fs::write(repo.state_dir.join("runs/1.json"), run.to_string())?;
+    keep(repo, &run)?;
     let mut state = repo.state()?;
     state.sequence = 1;
     repo.save(&state)

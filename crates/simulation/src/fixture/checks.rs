@@ -58,10 +58,9 @@ pub(super) fn existing_test_history() -> Result<()> {
     let next = plan()?;
     assert!(next.guards.is_empty());
     assert_eq!(next.advice.fixed_here, ["upper bound"]);
-    let path = repo.state_dir.join(format!("proof-{}.json", run.ticket.id));
-    let mut evidence: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
-    evidence["candidate"]["proof"]["claim"]["title"] = json!("tampered");
-    fs::write(&path, serde_json::to_vec(&evidence)?)?;
+    let mut run = repo.inspect(run.ticket.id, true)?;
+    run["evidence"]["candidate"]["proof"]["claim"]["title"] = json!("tampered");
+    keep(&repo, &run)?;
     assert!(plan().is_err(), "changed existing proof was trusted");
     Ok(())
 }

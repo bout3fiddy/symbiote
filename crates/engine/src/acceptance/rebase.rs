@@ -312,8 +312,7 @@ impl Rebase {
         assert_eq!(ticket.base, self.plan.base);
         assert!(ticket.proposal.is_some());
         let proof = json!({"run": ticket, "candidate": self.candidate});
-        let name = format!("proof-{}.json", ticket.id);
-        crate::atomic(&repo.state_dir, &name, &serde_json::to_vec_pretty(&proof)?)?;
+        repo.prove(ticket.id, &proof)?;
         repo.update_trace(ticket, |t| {
             update(t)?;
             t.seal = Some(seal(ticket, &self.candidate, t)?);

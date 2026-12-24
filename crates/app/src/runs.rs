@@ -2,13 +2,9 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use symbiote_engine::Repo;
 
 const RUNS_MAX: usize = 16 * 1024;
-const RECORD_BYTES_MAX: u64 = 8 * 1024 * 1024;
 const STEPS_MAX: usize = 128;
 const SHORT_CHARS_MAX: usize = 320;
 const NOTE_CHARS_MAX: usize = 2400;
@@ -52,20 +48,9 @@ pub struct Run {
 
 #[derive(Default)]
 pub struct Runs {
-    seen: BTreeMap<u64, SystemTime>,
+    written: u64,
     pub kept: BTreeMap<u64, (u64, Run)>,
     pub active: Vec<u64>,
-}
-
-fn load(path: &Path) -> Result<Value> {
-    assert!(path.is_absolute());
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(RECORD_BYTES_MAX + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= RECORD_BYTES_MAX, "record too large");
-    assert!(!path.as_os_str().is_empty());
-    Ok(serde_json::from_slice(&bytes)?)
 }
 
 fn text(value: &Value) -> Option<String> {
@@ -183,14 +168,10 @@ struct Head {
     target: String,
 }
 
-fn summary(state_dir: &Path, trace: &Value) -> Result<Run> {
+fn summary(trace: &Value, proof: &Value) -> Result<Run> {
     let head = Head::deserialize(&trace["run"])?;
     ensure!(!head.target.is_empty(), "run without a file");
     let title = text(&trace["title"]);
-    let proof = title
-        .as_ref()
-        .and_then(|_| load(&state_dir.join(format!("proof-{}.json", head.id))).ok())
-        .unwrap_or(Value::Null);
     let claim = [
         &proof["candidate"]["proof"]["claim"],
         &proof["proof"]["claim"],
@@ -228,64 +209,39 @@ fn summary(state_dir: &Path, trace: &Value) -> Result<Run> {
 }
 
 impl Runs {
-    fn changed(&mut self, state_dir: &Path) -> Vec<PathBuf> {
-        assert!(state_dir.is_absolute());
-        let Ok(entries) = fs::read_dir(state_dir.join("runs")) else {
-            return vec![];
-        };
-        let mut out = vec![];
-        for entry in entries.take(RUNS_MAX).flatten() {
-            let path = entry.path();
-            let id = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .and_then(|stem| stem.parse::<u64>().ok());
-            let when = entry.metadata().and_then(|facts| facts.modified());
-            let (Some(id), Ok(when)) = (id, when) else {
-                continue;
-            };
-            if self.seen.insert(id, when) != Some(when) {
-                out.push(path);
-            }
-        }
-        assert!(self.seen.len() <= RUNS_MAX * 2);
-        out
-    }
-
-    fn working(state_dir: &Path) -> Option<Vec<u64>> {
-        assert!(state_dir.is_absolute());
-        let state = load(&state_dir.join("state.json")).ok()?;
-        let mut ids: Vec<u64> = state["jobs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain([&state["active"]])
-            .filter_map(|job| job["id"].as_u64())
-            .take(STEPS_MAX)
-            .collect();
+    fn working(repo: &Repo) -> Option<Vec<u64>> {
+        let state = repo.state().ok()?;
+        let jobs = state.jobs.iter().chain(&state.active);
+        let mut ids: Vec<u64> = jobs.map(|job| job.ticket.id).collect();
         ids.sort_unstable();
-        ids.dedup();
+        assert!(ids.is_sorted());
         assert!(ids.len() <= STEPS_MAX);
         Some(ids)
     }
 
-    pub fn poll(&mut self, state_dir: &Path, version: u64) -> bool {
+    pub fn poll(&mut self, repo: &Repo, version: u64) -> bool {
         let mut moved = false;
-        for path in self.changed(state_dir) {
-            let read = load(&path).and_then(|trace| summary(state_dir, &trace));
-            if let Ok(run) = read {
-                self.kept.insert(run.id, (version, run));
-                moved = true;
+        for _ in 0..RUNS_MAX {
+            let fresh = repo.written(self.written).unwrap_or_default();
+            let Some((last, ..)) = fresh.last() else {
+                break;
+            };
+            assert!(*last > self.written);
+            self.written = *last;
+            for (_, trace, proof) in &fresh {
+                if let Ok(run) = summary(trace, proof) {
+                    self.kept.insert(run.id, (version, run));
+                    moved = true;
+                }
             }
         }
-        if let Some(active) = Self::working(state_dir)
+        if let Some(active) = Self::working(repo)
             && active != self.active
         {
             self.active = active;
             moved = true;
         }
         assert!(self.active.len() <= STEPS_MAX);
-        assert!(self.kept.len() <= self.seen.len());
         moved
     }
 }

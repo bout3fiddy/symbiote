@@ -116,7 +116,6 @@ fn tiny_file_waits() -> Result<()> {
         assert_eq!(choose()?.target, next, "{why}");
     }
     let mut state = repo.state()?;
-    fs::create_dir_all(repo.state_dir.join("runs"))?;
     for (id, commit) in [(1, "HEAD~1"), (2, "HEAD")] {
         let fixed = durability::RecordedRun {
             id,
@@ -130,8 +129,7 @@ fn tiny_file_waits() -> Result<()> {
         let merged = repo.git(&["rev-parse", commit])?;
         run["delivery"] = json!({"repository":"own/fix","merged":merged.trim(),
             "gate":"passed","outcome":"landed"});
-        let file = repo.state_dir.join(format!("runs/{id}.json"));
-        fs::write(file, run.to_string())?;
+        keep(&repo, &run)?;
     }
     state.sequence = 2;
     repo.save(&state)?;

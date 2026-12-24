@@ -61,7 +61,7 @@ fn lead(is_cut: bool) -> Result<()> {
     let worst = worst.seed;
     team.model.finder = json!(FIXER);
     assert!(state.delivery.take().is_some() && state.queue.is_empty());
-    symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&state)?)?;
+    repo.save(&state)?;
     let second = round(&repo, &mut team, &ready)?;
     assert_eq!(second, (Outcome::Ready, Some(Action::Prove)));
     assert_eq!(repo.inspect(3, false)?["run"]["target"], *elsewhere);

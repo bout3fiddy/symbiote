@@ -74,7 +74,7 @@ fn kept_side(case: Sample) -> Result<()> {
     interrupt(&repo, case, Action::Repair, false)?;
     let mut origin = repo.inspect(1, false)?;
     origin["trial"] = json!({"trial":repairs::TRIAL.name,"side":"a","hunter":null});
-    fs::write(repo.state_dir.join("runs/1.json"), origin.to_string())?;
+    keep(&repo, &origin)?;
     assert_eq!(finish(&repo, case, "supported", false)?.0, Outcome::Ready);
     let run = repo.inspect(2, false)?;
     assert_eq!(run["trial"], origin["trial"], "a run changed sides");
@@ -106,8 +106,7 @@ fn costly_bug(case: Sample) -> Result<()> {
             run["prior_attempts"] = json!([run["stages"][1]]);
             charge(&mut run["stages"][0]["meter"]["calls"][0], bill / 2);
             charge(&mut run["prior_attempts"][0]["meter"], bill - bill / 2);
-            let path = format!("runs/{id}.json");
-            fs::write(repo.state_dir.join(path), run.to_string())?;
+            keep(&repo, &run)?;
         }
         let mut state = repo.state()?;
         state.sequence = 2;

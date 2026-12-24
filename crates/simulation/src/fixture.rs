@@ -17,6 +17,7 @@ mod bandit;
 mod bench;
 mod checks;
 mod coverage;
+mod database;
 mod diagnostic;
 mod durability;
 mod early;
@@ -53,6 +54,16 @@ pub(super) fn fixture_bytes(path: impl AsRef<Path>) -> Result<Vec<u8>> {
 
 fn fixture_text(path: impl AsRef<Path>) -> Result<String> {
     Ok(String::from_utf8(fixture_bytes(path)?)?)
+}
+
+pub(super) fn keep(repo: &Repo, run: &Value) -> Result<()> {
+    assert!(run["run"]["id"].is_u64());
+    fs::create_dir_all(&repo.state_dir)?;
+    let sql = "INSERT INTO trace (record, proof)
+        VALUES (json_remove(?1, '$.evidence'), ?1 -> '$.evidence')";
+    let saved = repo.write(sql, [run.to_string()])?;
+    assert!(saved <= 1);
+    Ok(())
 }
 
 fn stage_text(q: &Value) -> &str {
@@ -152,6 +163,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     crate::verification::replay().context("runtime profiles")?;
     crate::pace::replay_capacity().context("capacity ledger")?;
     advisory::replay().context("advisory cache fixture")?;
+    database::replay().context("database fixture")?;
     recovery::recovery()?;
     recovery::queue_replay().context("concurrent fixture")?;
     if runtime == Runtime::Bun {

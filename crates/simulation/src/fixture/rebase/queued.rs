@@ -205,8 +205,7 @@ fn passes(mut run: Burst, first: u64, second: u64) -> Result<()> {
     assert_eq!(run.step(second)?["outcome"], "landed");
     assert_eq!(run.probe.verify_calls, 1);
     run.repo.state()?.idle()?;
-    let saved = fixture_text(run.repo.state_dir.join("state.json"))?;
-    assert!(!saved.contains("\"landing\""));
+    assert!(json!(run.repo.state()?).get("landing").is_none());
     Ok(())
 }
 
@@ -238,8 +237,7 @@ fn fails(mut run: Burst, first: u64, second: u64) -> Result<()> {
 }
 
 fn old_state(mut run: Burst, first: u64, second: u64) -> Result<()> {
-    let path = run.repo.state_dir.join("state.json");
-    let mut saved: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
+    let mut saved = json!(run.repo.state()?);
     let fields = saved.as_object_mut().context("invalid state")?;
     let merged = fields.remove("landing").context("missing landing")?;
     let waiting = fields
@@ -249,7 +247,8 @@ fn old_state(mut run: Burst, first: u64, second: u64) -> Result<()> {
     fields.insert("queue".into(), json!([waiting, last]));
     fields.insert("sequence".into(), json!(100));
     fields.insert("visited".into(), json!([0]));
-    fs::write(&path, serde_json::to_vec(&saved)?)?;
+    let sql = "UPDATE state SET record = ?1";
+    assert_eq!(run.repo.write(sql, [saved.to_string()])?, 1);
     let held = run.step(first)?;
     assert_eq!(held["pending"]["phase"]["monitoring"], run.host.main);
     run.host.main_running = false;

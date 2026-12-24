@@ -173,11 +173,9 @@ fn unfit(case: Sample, harm: Harm, index: usize) -> Result<()> {
     assert_eq!(run.repo.state()?.open_fixes().count(), 2, "blamed a fix");
     match harm {
         Harm::Proof => {
-            let name = format!("proof-{}.json", ids[index]);
-            let path = run.repo.state_dir.join(name);
-            let mut proof: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
-            proof["candidate"]["proof"]["failure"] = json!("another failure");
-            fs::write(path, serde_json::to_vec(&proof)?)?;
+            let mut found = run.repo.inspect(ids[index], true)?;
+            found["evidence"]["candidate"]["proof"]["failure"] = json!("another failure");
+            keep(&run.repo, &found)?;
         }
         Harm::Crash => {
             move_main(&mut run, "notes.md", "someone else was here\n")?;

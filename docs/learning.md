@@ -92,7 +92,7 @@ symbiote report . --last 100 --json
 
 `inbox` lists what needs you, `inspect` shows one round step by step, and `report` adds up outcomes, times, tokens and cost. Unknown costs stay unknown.
 
-Everything is in `.git/symbiote`: `state.json` with the 50 latest rounds, one file per round under `runs/`, and `proof-<id>.json` with the test, the failure and the fix. Conversations with models and keys are never written to disk.
+Everything is in one SQLite database, `.git/symbiote/symbiote.db`: what is under way, every round with each of its steps, and the test, the failure and the fix. Any SQLite tool can read it. Conversations with models and keys are never written to disk.
 
 ### Recorded calls
 

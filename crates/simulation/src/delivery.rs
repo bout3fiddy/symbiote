@@ -1,4 +1,4 @@
-use crate::fixture::fixture_bytes;
+use crate::fixture::{fixture_bytes, keep};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::fs;
@@ -187,8 +187,7 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
         .to_owned();
     let mut host = host(base.head.clone(), head.clone());
     let dir = &repo.state_dir;
-    let trace = dir.join(format!("runs/{id}.json"));
-    let raw = fixture_bytes(&trace)?;
+    let raw = repo.inspect(id, true)?;
     let state = repo.state()?;
 
     check_evidence(repo, id)?;
@@ -205,8 +204,7 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
     fs::remove_file(policy)?;
     let reset = || -> Result<()> {
         repo.save(&state)?;
-        fs::write(&trace, &raw)?;
-        Ok(())
+        keep(repo, &raw)
     };
 
     check_verifier(repo, id, host.clone())?;
@@ -255,21 +253,18 @@ fn replay_lost_replies(repo: &Repo, id: u64, host: &mut Host, head: &str) -> Res
 }
 
 fn check_evidence(repo: &Repo, id: u64) -> Result<()> {
-    let dir = &repo.state_dir;
-    let trace = dir.join(format!("runs/{id}.json"));
-    let proof = dir.join(format!("proof-{id}.json"));
-    let raw = fixture_bytes(&trace)?;
-    let saved = fixture_bytes(&proof)?;
-    fs::write(&proof, b"{}")?;
+    let raw = repo.inspect(id, true)?;
+    let mut bare = raw.clone();
+    bare["evidence"] = json!({});
+    keep(repo, &bare)?;
     assert!(repo.review(id).is_err(), "missing proof accepted");
     assert!(repo.land_run(id).is_err(), "manual landing without proof");
-    fs::write(&proof, saved)?;
     for (stage, field, value) in [
         ("review", "model", json!("author")),
         ("prove", "replays", json!([])),
         ("verify", "checks", json!([])),
     ] {
-        let mut bad: Value = serde_json::from_slice(&raw)?;
+        let mut bad = raw.clone();
         let stages = bad["stages"].as_array_mut().context("missing stages")?;
         let author = stages
             .iter()
@@ -281,7 +276,7 @@ fn check_evidence(repo: &Repo, id: u64) -> Result<()> {
             .find(|s| s["action"] == stage)
             .context("missing stage")?["meter"];
         meter[field] = if field == "model" { author } else { value };
-        fs::write(&trace, serde_json::to_vec(&bad)?)?;
+        keep(repo, &bad)?;
         assert!(repo.review(id).is_err(), "bad {stage} accepted");
         assert!(
             repo.land_run(id).is_err(),
@@ -289,15 +284,13 @@ fn check_evidence(repo: &Repo, id: u64) -> Result<()> {
         );
     }
 
-    check_panel(repo, id, &trace, &raw)?;
-    fs::write(&trace, &raw)?;
-
-    Ok(())
+    check_panel(repo, id, &raw)?;
+    keep(repo, &raw)
 }
 
-fn check_panel(repo: &Repo, id: u64, trace: &std::path::Path, raw: &[u8]) -> Result<()> {
+fn check_panel(repo: &Repo, id: u64, raw: &Value) -> Result<()> {
     {
-        let mut single: Value = serde_json::from_slice(raw)?;
+        let mut single = raw.clone();
         let review = single["stages"]
             .as_array_mut()
             .context("missing stages")?
@@ -308,11 +301,11 @@ fn check_panel(repo: &Repo, id: u64, trace: &std::path::Path, raw: &[u8]) -> Res
             .as_array_mut()
             .context("missing review calls")?
             .truncate(1);
-        fs::write(trace, serde_json::to_vec(&single)?)?;
+        keep(repo, &single)?;
         assert!(repo.review(id).is_err(), "single review vote accepted");
     }
     {
-        let mut same_family: Value = serde_json::from_slice(raw)?;
+        let mut same_family = raw.clone();
         let review = same_family["stages"]
             .as_array_mut()
             .context("missing stages")?
@@ -321,11 +314,11 @@ fn check_panel(repo: &Repo, id: u64, trace: &std::path::Path, raw: &[u8]) -> Res
             .context("missing review")?;
         let first_voter = review["meter"]["calls"][0]["model"].clone();
         review["meter"]["calls"][1]["model"] = first_voter;
-        fs::write(trace, serde_json::to_vec(&same_family)?)?;
+        keep(repo, &same_family)?;
         assert!(repo.review(id).is_err(), "same-family review vote accepted");
     }
     {
-        let mut author_family: Value = serde_json::from_slice(raw)?;
+        let mut author_family = raw.clone();
         let stages = author_family["stages"]
             .as_array_mut()
             .context("missing stages")?;
@@ -346,7 +339,7 @@ fn check_panel(repo: &Repo, id: u64, trace: &std::path::Path, raw: &[u8]) -> Res
             .find(|s| s["action"] == "review")
             .context("missing review")?;
         review["meter"]["calls"][1]["model"] = json!(sibling);
-        fs::write(trace, serde_json::to_vec(&author_family)?)?;
+        keep(repo, &author_family)?;
         assert!(
             repo.review(id).is_err(),
             "author-family review vote accepted"
