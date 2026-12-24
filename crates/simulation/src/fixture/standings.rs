@@ -143,12 +143,13 @@ fn finished(repo: &Repo) -> Result<()> {
     ];
     landed.push(stage("review", "approved", &votes));
     record(repo, 5, 0, Outcome::Landed, json!(landed))?;
-    let cut = [
+    let mut cut = [
         hunt,
         stage("judge", "approved", &[(GLM, approved, 10)]),
         stage("repair", "proposed", &[(KIMI, None, 50)]),
         stage("review", "error", &[(QWEN, Some("rejected"), 1)]),
     ];
+    cut[3]["meter"]["reason"] = "incomplete_inference".into();
     record(repo, 6, 0, Outcome::Interrupted, json!(cut))?;
     for id in 7..=8 {
         record(repo, id, 0, Outcome::Interrupted, Value::Null)?;

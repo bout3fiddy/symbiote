@@ -15,20 +15,9 @@ fn vote(call: &Meter) -> Option<(&str, Option<bool>)> {
     call.input_tokens.map(|_| (model, vote))
 }
 
-fn model_self_failure(trace: &Trace) -> bool {
-    let reason = trace
-        .stages
-        .last()
-        .and_then(|s| s.meter.reason.as_deref())
-        .or_else(|| {
-            trace
-                .stages
-                .iter()
-                .find(|s| s.action == Action::Hunt)
-                .and_then(|s| s.meter.reason.as_deref())
-        });
-    matches!(
-        reason,
+fn is_failed_hunt(stage: &Stage) -> bool {
+    let is_own = matches!(
+        stage.meter.reason.as_deref(),
         Some(
             "expected_json"
                 | "incomplete_inference"
@@ -45,9 +34,9 @@ fn model_self_failure(trace: &Trace) -> bool {
                 | "unknown_tool"
                 | "missing_model_output"
                 | "context_full"
-                | "invalid_edit"
         )
-    )
+    );
+    stage.action == Action::Hunt && is_own
 }
 
 impl Trace {
@@ -58,13 +47,13 @@ impl Trace {
         let is_judged = |s: &Stage| s.action == Action::Judge && s.result == "approved";
         let is_confirmed = self.stages.iter().any(is_judged)
             && self.feedback != Some(Feedback::FalsePositive)
-            && !matches!(outcome, Outcome::Declined | Outcome::Interrupted);
+            && outcome != Outcome::Declined;
         let is_silent = |call: &&Meter| call.reason.as_deref() == Some("no_answer");
         let silent = first.meter.calls.iter().find(is_silent);
         let hunter = silent.filter(|_| !is_confirmed).unwrap_or(&first.meter);
         assert!(self.finished_ms.is_some());
         let is_counted = match outcome {
-            Outcome::Interrupted => model_self_failure(self),
+            Outcome::Interrupted => self.stages.iter().any(is_failed_hunt),
             Outcome::Stale => false,
             _ => true,
         };
