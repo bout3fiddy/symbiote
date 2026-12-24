@@ -47,7 +47,7 @@ pub fn ask<M: ModelProvider>(
     (plan, snapshot): (&Plan, &Snapshot),
     sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
-    trial: impl FnMut(&mut M, &Edit, &mut Sheet) -> Result<Option<Value>>,
+    trial: impl FnMut(&mut M, (&Edit, bool), &mut Sheet) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     let is_mend = matches!(step, Step::Hunt)
         && sheet
@@ -228,7 +228,7 @@ fn repair<M: ModelProvider>(
     stage: &Value,
     sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
-    mut trial: impl FnMut(&mut M, &Edit, &mut Sheet) -> Result<Option<Value>>,
+    mut trial: impl FnMut(&mut M, (&Edit, bool), &mut Sheet) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     let refused = &stage["correction"]["prior"]["replace_patch"];
     let refused: Option<Edit> = serde_json::from_value(refused.clone()).ok();
@@ -242,10 +242,13 @@ fn repair<M: ModelProvider>(
         };
         let evidence = match &tried {
             Some((last, evidence)) if *last == edit => evidence.clone(),
-            _ => match trial(model, &edit, sheet)? {
-                Some(evidence) => evidence,
-                None => return Ok(Ok(Some(edit))),
-            },
+            earlier => {
+                let is_first = earlier.is_none() && stage["correction"].is_null();
+                match trial(model, (&edit, is_first), sheet)? {
+                    Some(evidence) => evidence,
+                    None => return Ok(Ok(Some(edit))),
+                }
+            }
         };
         trials += 1;
         assert!(trials <= TRIALS_MAX);

@@ -57,12 +57,13 @@ fn execute_with<M: ModelProvider, S: Sandbox>(
     let Step::Repair(proof) = step else {
         return inference::ask(model, step, place, sheet, Some(&bench), untried);
     };
-    let trial = |model: &mut M, edit: &Edit, sheet: &mut Sheet| {
+    let trial = |model: &mut M, (edit, is_first): (&Edit, bool), sheet: &mut Sheet| {
         let candidate = Candidate {
             proof: proof.clone(),
             edit: edit.clone(),
         };
-        reviewed_trial(model, *sandbox.borrow_mut(), place, candidate, sheet)
+        let draft = (candidate, is_first);
+        reviewed_trial(model, *sandbox.borrow_mut(), place, draft, sheet)
     };
     inference::ask(model, step, place, sheet, Some(&bench), trial)
 }
@@ -76,7 +77,7 @@ fn bench<'a, S: Sandbox>(
     move |claim| verification::experiment(*sandbox.borrow_mut(), place, claim)
 }
 
-fn untried<M>(_: &mut M, _: &Edit, _: &mut Sheet) -> Result<Option<Value>> {
+fn untried<M>(_: &mut M, _: (&Edit, bool), _: &mut Sheet) -> Result<Option<Value>> {
     bail!("only a repair is tried")
 }
 
@@ -84,7 +85,7 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     model: &mut M,
     sandbox: &mut S,
     (plan, snapshot): (&Plan, &Snapshot),
-    candidate: Candidate,
+    (candidate, is_first): (Candidate, bool),
     sheet: &mut Sheet,
 ) -> Result<Option<Value>> {
     let spare = snapshot.twin(plan)?;
@@ -99,7 +100,11 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     };
     let moot = AtomicFlag::default();
     let step = Step::Review(candidate.clone());
-    let patience = sandbox.patience();
+    let patience = if is_first {
+        sandbox.patience()
+    } else {
+        PATIENCE_MAX
+    };
     let (running, trial) = mpsc::sync_channel(1);
     let mut problem = None;
     let (tried, reply) = model.run_parallel(

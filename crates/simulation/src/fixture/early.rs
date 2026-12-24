@@ -38,7 +38,7 @@ pub(super) fn early_replay() -> Result<()> {
         (Fault::Overruled, Outcome::Ready, [3, 2], [0, 0]),
         (Fault::Sandbox, Outcome::Interrupted, [1, 0], [1, 0]),
         (Fault::Trial, Outcome::Ready, [4, 2], [0, 0]),
-        (Fault::Late, Outcome::Ready, [6, 4], [2, 2]),
+        (Fault::Late, Outcome::Ready, [8, 4], [2, 2]),
         (Fault::Rejected, Outcome::Rejected, [7, 6], [0, 0]),
         (Fault::Resumed, Outcome::Ready, [2, 2], [0, 0]),
     ] {
@@ -228,9 +228,26 @@ impl Model for Answers<'_> {
         second: impl FnOnce(&mut Self) -> Result<T> + Send,
     ) -> (Result<T>, Option<Result<T>>) {
         let is_outer = self.asked.last() == Some(&Action::Hunt);
-        if self.fault == Fault::Late || self.fault == Fault::Overruled && is_outer {
+        if is_outer && matches!(self.fault, Fault::Late | Fault::Overruled) {
             let ahead = second(self);
             return (first(self), Some(ahead));
+        }
+        if self.fault == Fault::Late {
+            let (asked, ahead, moot) = Default::default();
+            let mut other = Self {
+                asked,
+                ahead,
+                moot,
+                ..*self
+            };
+            let both = std::thread::scope(|scope| {
+                let first = scope.spawn(|| first(&mut other));
+                let second = second(self);
+                (first.join().expect("a thread broke off"), Some(second))
+            });
+            self.asked.append(&mut other.asked);
+            self.ahead += other.ahead;
+            return both;
         }
         let answer = first(self);
         (answer, Some(second(self)))
@@ -303,8 +320,15 @@ impl Sandbox for Checks {
         let suite = fixture_text(root.join(RUNNER))?.contains(r#"\"suite\":true"#);
         self.suites += usize::from(suite);
         ensure!(!suite || self.fault != Fault::Sandbox, "sandbox lost");
-        let faulty = matches!(self.fault, Fault::Trial | Fault::Late);
-        let checks = !(suite && self.suites == 1 && faulty);
+        let failures = match self.fault {
+            Fault::Trial => 1,
+            Fault::Late => 5,
+            _ => 0,
+        };
+        let checks = !suite || self.suites > failures;
+        if !checks && self.fault == Fault::Late {
+            std::thread::sleep(Duration::from_millis(2 * LATE_MS));
+        }
         let check = json!({"phase":"check","index":0,"code":u8::from(!checks),"duration_ms":1});
         let result = json!({
             "checks":checks,
