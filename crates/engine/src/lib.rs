@@ -15,7 +15,7 @@ pub use bugs::Bug;
 pub use journal::{Also, Check, Meter, Trace};
 pub use learning::{Guidance, bounded};
 pub use round::Unfinished;
-pub use sheet::Sheet;
+pub use sheet::{Origin, Sheet};
 mod remote;
 pub use remote::{Access, Connection, attached, connect, storage_home};
 pub mod process;

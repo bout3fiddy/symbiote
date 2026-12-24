@@ -17,8 +17,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use symbiote_core::dispatch::{Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX, is_cut};
-use symbiote_core::pace::{CALL_MS_MAX, Sent};
-use symbiote_engine::{BudgetStop, StreamFailure, now_ms};
+use symbiote_core::request::{CALL_MS_MAX, Charge, EARLY_MS, LATE_MS, Listed, SURE_MS, Sent};
+use symbiote_engine::{BudgetStop, Origin, StreamFailure};
 
 type HttpReply = ureq::http::Response<ureq::Body>;
 
@@ -26,20 +26,17 @@ const KEY_BYTES_MAX: usize = 4096;
 const CONNECT_SECS: u64 = 30;
 const ERROR_CODE_BYTES_MAX: usize = 64;
 const REFUSAL_BYTES_MAX: u64 = 4096;
-const CHAT_URL: &str = "https://api.inference.boundless.network/v1/chat/completions";
-const REQUESTS_URL: &str = "https://api.inference.boundless.network/v1/requests";
-const TIMEOUT_SECS: u64 = 60 * 60;
+const API: &str = "https://api.inference.boundless.network/v1";
+const TIMEOUT_SECS: u64 = CALL_MS_MAX / 1000;
 const LIST_SECS: u64 = 3;
 const LIST_BYTES_MAX: u64 = 128 * 1024;
-const LISTED_AFTER_MS: u64 = 500;
-const LISTED_WITHIN_SECS: u64 = 10;
+const LOOKS_MS: [u64; 4] = [500, 2_000, 4_000, 5_000];
 const REQUEST_BYTES_MAX: usize = 2 * 1024 * 1024;
 const _: () = {
     assert!(CONNECT_SECS * 1000 < PATIENCE_MS);
     assert!(PATIENCE_MS + REQUEST_BYTES_MAX as u64 / 10 < TIMEOUT_SECS * 1000);
-    assert!(TIMEOUT_SECS * 1000 <= CALL_MS_MAX);
     assert!(LIST_SECS < CONNECT_SECS);
-    assert!(LISTED_AFTER_MS < LIST_SECS * 1000);
+    assert!(LOOKS_MS[0] + LOOKS_MS[1] + LOOKS_MS[2] + LOOKS_MS[3] > SURE_MS);
     assert!(WAIT_SECS_MAX < TIMEOUT_SECS);
     assert!(ERROR_CODE_BYTES_MAX as u64 <= REFUSAL_BYTES_MAX);
     assert!(REFUSAL_BYTES_MAX <= LIST_BYTES_MAX);
@@ -48,9 +45,10 @@ const _: () = {
 };
 
 #[derive(Clone)]
-pub(crate) struct Boundless<'a> {
+pub struct Boundless<'a> {
     pace: &'a Pace,
     agent: ureq::Agent,
+    api: String,
     key: String,
     stop: fn() -> bool,
     moot: Vec<Arc<AtomicBool>>,
@@ -59,6 +57,7 @@ pub(crate) struct Boundless<'a> {
 
 struct Call {
     profile: Profile,
+    request: u64,
     is_followup: bool,
     sent_bytes: usize,
     received_bytes: usize,
@@ -68,7 +67,8 @@ struct Call {
 }
 
 impl Call {
-    fn new(profile: Profile, payload: &Value, asked: Instant) -> Self {
+    fn new(profile: Profile, request: u64, payload: &Value, asked: Instant) -> Self {
+        assert!(request > 0);
         let sent_bytes = payload.to_string().len();
         assert!(sent_bytes <= REQUEST_BYTES_MAX);
         let started = Instant::now();
@@ -79,6 +79,7 @@ impl Call {
         let mut messages = payload["messages"].as_array().into_iter().flatten();
         Self {
             profile,
+            request,
             is_followup: messages.any(|message| message["role"] == "assistant"),
             sent_bytes,
             received_bytes: 0,
@@ -102,6 +103,7 @@ impl Call {
         Usage {
             wait_ms: Some(self.wait_ms),
             first_ms: self.flow.first_ms,
+            request: Some(self.request),
             ..usage
         }
     }
@@ -123,23 +125,28 @@ pub(crate) fn check_key() -> Result<()> {
 
 impl<'a> Boundless<'a> {
     pub fn from_env(pace: &'a Pace, stop: fn() -> bool) -> Result<Self> {
-        assert!(CHAT_URL.starts_with("https://api.inference.boundless.network/"));
-        assert!(REQUESTS_URL.starts_with("https://api.inference.boundless.network/"));
-        assert_ne!(CHAT_URL, REQUESTS_URL);
+        assert!(API.starts_with("https://"));
+        Ok(Self::at(API, key()?, pace, stop))
+    }
+
+    pub fn at(api: &str, key: String, pace: &'a Pace, stop: fn() -> bool) -> Self {
+        assert!(!api.ends_with('/'));
+        assert!(!key.is_empty());
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(CONNECT_SECS)))
             .timeout_global(Some(Duration::from_secs(TIMEOUT_SECS)))
             .max_redirects(0)
             .http_status_as_error(false)
             .build();
-        Ok(Self {
+        Self {
             pace,
             agent: ureq::Agent::new_with_config(config),
-            key: key()?,
+            api: api.to_owned(),
+            key,
             stop,
             moot: Vec::new(),
             failure_usage: None,
-        })
+        }
     }
 
     fn cancelled(&self) -> bool {
@@ -158,11 +165,11 @@ impl<'a> Boundless<'a> {
         Ok(())
     }
 
-    fn reserve(&self, model: &str) -> Result<Sent> {
-        let _ = self.settle_open();
+    fn reserve(&self, model: &str, origin: Option<&Origin>) -> Result<Sent> {
         let mut waited_secs = 0;
         while !self.cancelled() {
-            let secs = match self.pace.send(model)? {
+            let _ = self.settle_due();
+            let secs = match self.pace.send(model, origin)? {
                 Ok(sent) => return Ok(sent),
                 Err(wait_ms) => wait_ms.div_ceil(1000),
             };
@@ -203,12 +210,12 @@ impl<'a> Boundless<'a> {
         assert!(wait >= seconds);
         assert!(wait >= hints.reset_secs.unwrap_or_default());
         let kind = refusal(seconds, limited, &message);
-        self.pace.settle(sent, None)?;
-        self.pace.change(|account, _, now| {
-            account.observe_limits(hints, now);
-            account.refused(kind, wait, now);
-            assert_eq!(account.last_refusal, Some(kind));
-            assert!(account.retry_ms >= now);
+        self.pace.change(|books| {
+            books.settle(sent, &Charge::Refused)?;
+            books.account.observe_limits(hints, books.now);
+            books.account.refused(kind, wait, books.now);
+            assert_eq!(books.account.last_refusal, Some(kind));
+            assert!(books.account.retry_ms >= books.now);
             Ok(())
         })?;
         Ok(wait)
@@ -220,7 +227,7 @@ impl<'a> Boundless<'a> {
         assert_eq!(payload["stream_options"]["include_usage"], true);
         let patience = Some(Duration::from_millis(call.flow.until_ms));
         self.agent
-            .post(CHAT_URL)
+            .post(format!("{}/chat/completions", self.api))
             .config()
             .timeout_recv_response(patience)
             .timeout_per_read(patience)
@@ -235,8 +242,10 @@ impl<'a> Boundless<'a> {
         prepare_stream(&mut payload)?;
         self.failure_usage = None;
         let asked = Instant::now();
-        let sent = self.reserve(request.profile.id)?;
-        let mut call = Call::new(request.profile, &payload, asked);
+        let sent = self.reserve(request.profile.id, request.origin)?;
+        assert_eq!(sent.model, request.profile.id);
+        assert!(sent.charge.is_none());
+        let mut call = Call::new(request.profile, sent.id, &payload, asked);
         let error = match self.post(&payload, &call) {
             Err(error) => error,
             Ok(response) if !response.status().is_success() => {
@@ -250,15 +259,15 @@ impl<'a> Boundless<'a> {
                 }
             }
         };
-        Err(self.unfinished(sent, call, error)?)
+        Err(self.unfinished(&sent, call, error, false)?)
     }
 
     fn finished(&mut self, sent: Sent, call: Call, reply: Value) -> Result<Response> {
         assert!(call.received_bytes > 0 || call.flow.first_ms.is_none());
         let usage = call.timed(usage(call.profile, &reply));
-        match usage.usd() {
-            Some(usd) => self.pace.settle(&sent, Some(usd))?,
-            None => drop(self.pace.ended(sent)?),
+        match usage.nano_usd() {
+            Some(nano_usd) => self.pace.settle(&sent, &Charge::Answered(nano_usd))?,
+            None => self.pace.ended(&sent, true)?,
         }
         assert!(self.failure_usage.is_none());
         decode_measured(reply, usage).inspect_err(|_| self.failure_usage = Some(usage))
@@ -276,10 +285,10 @@ impl<'a> Boundless<'a> {
         if !matches!(code, 400..=405 | 413 | 415 | 422) {
             assert_eq!(call.received_bytes, 0);
             let error = anyhow::anyhow!("Boundless HTTP {code}");
-            return self.unfinished(sent, call, error);
+            return self.unfinished(&sent, call, error, true);
         }
         assert!(response.status().is_client_error());
-        self.pace.settle(&sent, None)?;
+        self.pace.settle(&sent, &Charge::Refused)?;
         if code == 402 {
             return Ok(BudgetStop("HTTP 402 budget exceeded").into());
         }
@@ -298,26 +307,39 @@ impl<'a> Boundless<'a> {
         Ok(anyhow::anyhow!("Boundless HTTP {code}{details}").context(fault))
     }
 
-    fn settle_open(&self) -> Result<()> {
-        let now = now_ms()?;
-        for sent in self.pace.open()?.iter().filter(|sent| sent.is_over(now)) {
-            assert!(sent.at_ms < now);
-            assert!(sent.ended_ms.is_none_or(|end| end < now));
-            self.pace.reconcile(sent, |sent| self.listed(sent))?;
+    fn settle_due(&self) -> Result<()> {
+        for sent in self.pace.due()? {
+            assert!(sent.charge.is_none());
+            self.look_up(&sent)?;
         }
         Ok(())
     }
 
-    fn listed(&self, sent: &Sent) -> Result<Option<Usage>> {
-        let profile = resolve(&sent.model).context("unknown model")?;
-        let from = (sent.at_ms / 1000).saturating_sub(1);
-        let to = from + 1 + LISTED_WITHIN_SECS;
+    fn look_up(&self, sent: &Sent) -> Result<Option<Usage>> {
+        let found = self.listed(sent).map(|rows| rows.into_iter().unzip());
+        let known: Option<&(Vec<Listed>, Vec<Usage>)> = found.as_ref().ok();
+        let charge = self.pace.claim(sent, known.map(|(rows, _)| &rows[..]))?;
+        let (rows, usages) = found?;
+        assert_eq!(rows.len(), usages.len());
+        Ok(match charge {
+            Some(Charge::Listed(own)) => {
+                let place = rows.iter().position(|row| row.id == own.id);
+                place.map(|place| usages[place])
+            }
+            charge => charge.map(|_| Usage::default()),
+        })
+    }
+
+    fn listed(&self, sent: &Sent) -> Result<Vec<(Listed, Usage)>> {
+        let Some(profile) = resolve(&sent.model) else {
+            return Ok(vec![]);
+        };
+        let from = sent.at_ms.saturating_sub(EARLY_MS) / 1000;
+        let to = (sent.at_ms + LATE_MS) / 1000 + 1;
         assert!((from..to).contains(&(sent.at_ms / 1000)));
         assert!(!sent.model.contains(['&', '?', '#', ' ']));
-        let url = format!(
-            "{REQUESTS_URL}?model={}&start={from}&end={to}&limit=100",
-            sent.model
-        );
+        let (api, model) = (&self.api, &sent.model);
+        let url = format!("{api}/requests?model={model}&start={from}&end={to}&limit=100");
         let mut response = self
             .agent
             .get(url)
@@ -328,7 +350,7 @@ impl<'a> Boundless<'a> {
             .call()?;
         ensure!(response.status().is_success(), "no request list");
         let body = response.body_mut().with_config().limit(LIST_BYTES_MAX);
-        listed(profile, &body.read_json()?, sent)
+        listed(profile, &body.read_json()?)
     }
 
     fn observe_limits(&self, response: &HttpReply) -> Result<()> {
@@ -336,8 +358,8 @@ impl<'a> Boundless<'a> {
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok());
         let hints = parse_ratelimit(header("ratelimit-policy"), header("ratelimit"));
         if hints.concurrency_cap.is_some() || hints.min_remaining.is_some() {
-            self.pace.change(|account, _, now| {
-                account.observe_limits(hints, now);
+            self.pace.change(|books| {
+                books.account.observe_limits(hints, books.now);
                 Ok(())
             })?;
         }
@@ -370,29 +392,37 @@ impl<'a> Boundless<'a> {
 
     fn unfinished(
         &mut self,
-        sent: Sent,
+        sent: &Sent,
         mut call: Call,
         error: anyhow::Error,
+        is_closed: bool,
     ) -> Result<anyhow::Error> {
-        let is_cancelled = self.cancelled();
-        let stalled = call.stalled() && !is_cancelled;
-        let sent = self.pace.ended(sent)?;
-        std::thread::sleep(Duration::from_millis(LISTED_AFTER_MS));
-        let listed = self.pace.reconcile(&sent, |sent| self.listed(sent));
-        let usage = listed.unwrap_or_default().unwrap_or_default();
-        assert!(!usage.stalled);
+        assert_eq!(call.request, sent.id);
+        assert!(self.failure_usage.is_none());
+        let stalled = call.stalled() && !self.cancelled();
+        self.pace.ended(sent, is_closed)?;
+        let mut known = None;
+        for wait_ms in LOOKS_MS {
+            std::thread::sleep(Duration::from_millis(wait_ms));
+            known = self.look_up(sent).unwrap_or_default();
+            if known.is_some() || stalled || self.cancelled() {
+                break;
+            }
+        }
         self.failure_usage = Some(Usage {
             stalled,
-            ..call.timed(usage)
+            ..call.timed(known.unwrap_or_default())
         });
-        let error = if stalled {
-            anyhow::anyhow!("Boundless stream stalled").context(StreamFailure)
+        Ok(if stalled {
+            let error = anyhow::anyhow!("Boundless stream stalled").context(StreamFailure);
+            error.context(Fault::Rejected)
+        } else if self.cancelled() {
+            error.context(Fault::Rejected)
+        } else if known.is_some() {
+            error.context(Fault::Lost)
         } else {
-            error
-        };
-        let is_over = stalled || is_cancelled;
-        assert_eq!(error.is::<StreamFailure>() && is_over, stalled);
-        Ok(error.context([Fault::Lost, Fault::Rejected][usize::from(is_over)]))
+            error.context(BudgetStop("a lost reply without a known charge"))
+        })
     }
 }
 
@@ -415,18 +445,14 @@ fn prepare_stream(payload: &mut Value) -> Result<()> {
 
 fn rejection_message(response: &mut HttpReply) -> String {
     assert!(response.status().is_client_error());
-    response
-        .body_mut()
-        .with_config()
-        .limit(REFUSAL_BYTES_MAX)
-        .read_to_vec()
-        .ok()
-        .filter(|bytes| bytes.len() as u64 <= REFUSAL_BYTES_MAX)
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .unwrap_or_default()
+    let body = response.body_mut().with_config().limit(REFUSAL_BYTES_MAX);
+    let body = body.read_to_vec().unwrap_or_default();
+    assert!(body.len() as u64 <= REFUSAL_BYTES_MAX);
+    String::from_utf8(body).unwrap_or_default()
 }
 
 fn error_code(body: &str) -> Option<String> {
+    assert!(body.len() as u64 <= REFUSAL_BYTES_MAX);
     let value = serde_json::from_str::<Value>(body).ok()?;
     value["error"]["code"]
         .as_str()
@@ -465,6 +491,7 @@ impl ModelProvider for Boundless<'_> {
         first: impl FnOnce(&mut Self) -> Result<T> + Send,
         second: impl FnOnce(&mut Self) -> Result<T> + Send,
     ) -> (Result<T>, Option<Result<T>>) {
+        assert!(self.failure_usage.is_none());
         let mut left = self.clone();
         let mut right = self.clone();
         std::thread::scope(|scope| {

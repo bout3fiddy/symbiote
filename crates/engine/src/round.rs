@@ -258,6 +258,8 @@ impl Round {
         let attempts = &mut self.next.attempts;
         let mut sheet = attempts.sheet(&step, &self.state, &self.plan, finders);
         sheet.fast = controller.options.delivery.is_some();
+        let begun = run.stages.last().context("missing stage")?.started_ms;
+        sheet.origin = repo.origin(run.run.id, begun);
         drop(self.lock.take());
         let result = match &step {
             Step::Publish(candidate) => self.publish(repo, candidate),
@@ -286,11 +288,13 @@ impl Round {
         proof: &Proof,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
+        assert!(sheet.origin.is_some());
         let spare = repo.snapshot(&self.plan)?;
         let repair = Step::Repair(proof.clone());
         let (attempts, finders) = (&mut self.next.attempts, sheet.exclude_models.clone());
         let mut spent = attempts.sheet(&repair, &self.state, &self.plan, finders);
         spent.fast = sheet.fast;
+        spent.origin.clone_from(&sheet.origin);
         assert!(spent.correction.is_none());
         let (result, early) = workers.execute_both(
             &self.plan,
@@ -548,6 +552,7 @@ impl Round {
                 ..Meter::default()
             },
             thread: Some(thread),
+            origin: repo.origin(self.ticket.id, now_ms().ok()?),
             ..Sheet::default()
         };
         assert!(sheet.meter.calls.is_empty());

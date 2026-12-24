@@ -8,6 +8,7 @@ pub mod knobs;
 mod learning;
 pub mod pace;
 mod policy;
+pub mod request;
 pub mod schedule;
 pub mod standing;
 pub use learning::*;

@@ -2,6 +2,7 @@ mod checks;
 mod delivery;
 mod device;
 mod fixture;
+mod fuse;
 mod gateway;
 mod pace;
 mod samples;

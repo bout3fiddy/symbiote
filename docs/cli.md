@@ -54,6 +54,7 @@ Symbiote pauses by itself:
 
 - while 12 fixes wait in the queue
 - when the allowance is used up, until it refills or the day ends
+- when the reply to a request got lost, only for that round, until its price is known
 - when a service fails, for up to ten minutes at a time
 
 A bug stays in line until its fix is merged or turned down. Symbiote gives up after three failed rounds, or once $1.50 has gone into the bug.
@@ -122,6 +123,7 @@ It refuses when later changes build on the old fix, because it could not be take
 | --- | --- |
 | `BOUNDLESS_API_KEY` | The model key. Symbiote never saves it or hands it to another program. |
 | `~/.symbiote/budget.json` | `{"usd_per_day": 5}`, the daily limit for models, from 0.5 to 72 |
+| `~/.symbiote/ledger.db` | Every request to a model with its round and its price, and what is left of the allowance |
 | `~/.symbiote/sandbox.json` | `{"provider": "e2b", "template": "base", "concurrency": 10}` |
 | `SYMBIOTE_SANDBOX` | `e2b` or `boat`, before the file |
 | `SYMBIOTE_E2B_TEMPLATE`, `SYMBIOTE_E2B_CONCURRENCY` | The same for the image and for how many sandboxes may run at once |

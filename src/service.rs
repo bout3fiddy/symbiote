@@ -160,7 +160,7 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
     })?;
 
     let mut backoff = Backoff::default();
-    let closed = repo.recover_workers()?;
+    let closed = recover(repo)?;
     if !closed.is_empty() {
         report(
             json!({"event":"interrupted_workers_closed","ids":closed}),
@@ -174,7 +174,7 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
             Ok(next) => next,
             Err(error) if args.once => return Err(error),
             Err(error) => {
-                repo.recover_workers()?;
+                recover(repo)?;
                 (failure_reason(&error), Pause::Retry)
             }
         };
@@ -191,6 +191,11 @@ pub fn run(repo: &Repo, args: &Attach, json: bool) -> Result<()> {
     }
     std::fs::remove_file(socket_path)?;
     mark(repo, "stopped", 0, json)
+}
+
+fn recover(repo: &Repo) -> Result<Vec<u64>> {
+    budget::Pace::inference()?.cut_off(&repo.project())?;
+    repo.recover_workers()
 }
 
 fn failure_reason(error: &anyhow::Error) -> &'static str {

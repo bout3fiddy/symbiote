@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt::Display, time::Instant};
 use symbiote_core::Claim;
 use symbiote_core::dispatch::{ATTEMPTS_MAX, Attempts, Decision, Fault};
-use symbiote_engine::{BudgetStop, Meter, PROBE_BYTES_MAX, Plan, Sheet, Snapshot};
+use symbiote_engine::{BudgetStop, Meter, Origin, PROBE_BYTES_MAX, Plan, Sheet, Snapshot};
 
 const CONTEXT_WRAP_BYTES: usize = 880 * 1024;
 const TOOL_BATCH_MAX: usize = 8;
@@ -93,6 +93,7 @@ pub(super) struct Exchange<'a> {
     pub spares: &'a [&'static str],
     pub plan: &'a Plan,
     pub snapshot: &'a Snapshot,
+    pub origin: Option<&'a Origin>,
 }
 
 #[derive(Default)]
@@ -304,7 +305,7 @@ impl<'a> Conversation<'a> {
         is_changed
     }
 
-    fn request(&mut self, task: &Exchange<'_>, at: &Turn, profile: Profile) -> Request<'_> {
+    fn request<'b>(&'b mut self, task: &Exchange<'b>, at: &Turn, profile: Profile) -> Request<'b> {
         let max_turns = task.max_turns;
         let Turn {
             index: turn,
@@ -332,6 +333,7 @@ impl<'a> Conversation<'a> {
             can_call: !wrapping,
             messages: &self.messages,
             can_test: self.bench.is_some(),
+            origin: task.origin,
         }
     }
 

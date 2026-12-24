@@ -1,9 +1,12 @@
 mod capacity;
+mod ledger;
 
 pub(crate) use capacity::{replay as replay_capacity, substitute_sandbox};
+pub(crate) use ledger::{booked, pass};
 
 use anyhow::Result;
-use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, Sent, USD_DAY};
+use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY};
+use symbiote_core::request::{CALL_MS_MAX, Charge, Sent};
 use symbiote_providers::boundless::{parse_ratelimit, refusal};
 
 fn close(a: f64, b: f64) -> bool {
@@ -17,6 +20,7 @@ pub fn replay() -> Result<()> {
     reserve_overnight()?;
     keep_limit();
     pace_month()?;
+    ledger::kept_apart()?;
     ramp()
 }
 
@@ -138,8 +142,11 @@ fn reserve_overnight() -> Result<()> {
         close(held.today.reserved_usd(), 0.25),
         "midnight paid a debt"
     );
-    assert!(!sent.is_over(DAY_MS + HOUR_MS), "gave up a running request");
-    assert!(sent.is_over(DAY_MS + HOUR_MS + 5_000), "held it for ever");
+    let over_ms = DAY_MS + CALL_MS_MAX;
+    let early = sent.reconcile(&[], &[], over_ms - 1);
+    assert_eq!(early, None, "gave up a running request");
+    let late = sent.reconcile(&[], &[], over_ms);
+    assert_eq!(late, Some(Charge::Missing), "held it for ever");
     held.settle(&sent, Some(0.5), DAY_MS * 2);
     assert_eq!(held.today.unconfirmed_calls, 0);
     assert!(close(held.today.estimated_usd, 0.5));
@@ -267,7 +274,7 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
             break;
         }
         account.advance(now);
-        for sent in open.extract_if(.., |sent: &mut Sent| sent.is_over(now)) {
+        for sent in open.extract_if(.., |sent: &mut Sent| now >= sent.closes_ms) {
             let charge = stream.next().is_multiple_of(2).then_some(0.2);
             account.settle(&sent, charge, now);
         }

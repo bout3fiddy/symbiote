@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, atomic::AtomicBool};
 pub use symbiote_core::knobs::Effort;
-use symbiote_engine::{BudgetStop, Meter};
+use symbiote_engine::{BudgetStop, Meter, Origin};
 
 pub const REPLY_BYTES_MAX: u64 = 1024 * 1024;
 pub const REASONING_ECHO_BYTES_MAX: usize = 512 * 1024;
@@ -61,6 +61,7 @@ pub struct Request<'a> {
     pub messages: &'a [Message],
     pub can_call: bool,
     pub can_test: bool,
+    pub origin: Option<&'a Origin>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -116,16 +117,19 @@ pub struct Usage {
     pub wait_ms: Option<u64>,
     pub first_ms: Option<u64>,
     pub stalled: bool,
+    pub request: Option<u64>,
 }
 
 impl Usage {
-    pub(crate) fn usd(self) -> Option<f64> {
-        let estimate = self.estimated_nano_usd.map(|nano| nano as f64 / 1e9);
-        assert!(estimate.is_none_or(|usd| usd >= 0.0));
-        self.reported_usd.or(estimate)
+    pub(crate) fn nano_usd(self) -> Option<u64> {
+        assert!(self.reported_usd.is_none_or(|usd| usd >= 0.0));
+        let reported = self.reported_usd.map(|usd| (usd * 1e9).round() as u64);
+        reported.or(self.estimated_nano_usd)
     }
 
     pub(crate) fn apply(self, meter: &mut Meter) -> Result<()> {
+        assert!(meter.request.is_none());
+        assert!(meter.input_tokens.is_none());
         ensure!(
             self.reported_usd
                 .is_none_or(|cost| cost.is_finite() && cost >= 0.0),
@@ -140,6 +144,7 @@ impl Usage {
         meter.wait_ms = self.wait_ms;
         meter.first_ms = self.first_ms;
         meter.stalled = self.stalled;
+        meter.request = self.request;
         Ok(())
     }
 }

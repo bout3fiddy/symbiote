@@ -1,8 +1,15 @@
-use crate::{Also, Meter};
+use crate::{Also, Meter, Repo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::{Arc, atomic::AtomicBool};
 use symbiote_core::{Claim, Reply};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Origin {
+    pub project: String,
+    pub run: u64,
+    pub attempt: u64,
+}
 
 #[derive(Default, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -26,6 +33,26 @@ pub struct Sheet {
     pub panel: Vec<(String, Value)>,
     #[serde(skip)]
     pub moot: Option<Arc<AtomicBool>>,
+    #[serde(skip)]
+    pub origin: Option<Origin>,
+}
+
+impl Repo {
+    pub fn project(&self) -> String {
+        assert!(self.state_dir.is_absolute());
+        self.state_dir.display().to_string()
+    }
+
+    pub(crate) fn origin(&self, run: u64, attempt: u64) -> Option<Origin> {
+        assert!(run > 0);
+        assert!(attempt > 0);
+        let project = self.project();
+        Some(Origin {
+            project,
+            run,
+            attempt,
+        })
+    }
 }
 
 impl Sheet {

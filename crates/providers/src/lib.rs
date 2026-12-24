@@ -94,6 +94,7 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     let mut review = Sheet {
         exclude_models: sheet.exclude_models.iter().cloned().chain(author).collect(),
         panel: std::mem::take(&mut sheet.panel),
+        origin: sheet.origin.clone(),
         ..Default::default()
     };
     let moot = AtomicFlag::default();

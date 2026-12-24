@@ -37,6 +37,8 @@ pub struct Meter {
     pub first_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stalled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -381,7 +383,7 @@ impl Trace {
             .filter_map(|s| s.meter.summary.as_ref())
     }
 
-    pub(crate) fn begin_recheck(&mut self, action: Action) -> Result<()> {
+    pub(crate) fn begin_recheck(&mut self, action: Action) -> Result<u64> {
         assert!(self.run.proposal.is_some());
         assert!(matches!(
             action,
@@ -393,9 +395,10 @@ impl Trace {
         let is_idle = |stage: &mut Stage| stage.result == "error" && stage.meter.is_idle();
         self.prior_attempts.pop_if(is_idle);
         ensure!(self.prior_attempts.len() < STAGES_MAX, "history full");
-        self.prior_attempts.push(Stage::pending(action, now()?));
+        let begun = now()?;
+        self.prior_attempts.push(Stage::pending(action, begun));
         assert!(self.prior_attempts.len() <= STAGES_MAX);
-        Ok(())
+        Ok(begun)
     }
 
     pub(crate) fn rechecked(

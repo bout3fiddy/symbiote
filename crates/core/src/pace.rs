@@ -1,3 +1,4 @@
+use crate::request::{CALL_MS_MAX, OPEN_MAX, Sent};
 use serde::{Deserialize, Serialize};
 
 pub const HOUR_MS: u64 = 3_600_000;
@@ -13,9 +14,6 @@ const STARTUP_MS: u64 = 120_000;
 pub const MAX_PERIOD_MS: u64 = 31 * DAY_MS;
 const RETRY_SECS_MAX: u64 = DAY_MS / 1000;
 const MAX_DEBIT_USD: f64 = 2_000.0;
-pub const OPEN_MAX: usize = 32;
-pub const CALL_MS_MAX: u64 = HOUR_MS;
-const LISTED_MS: u64 = 5_000;
 
 const _: () = {
     assert!(HUNT_USD > 0.0);
@@ -33,32 +31,8 @@ const _: () = {
     assert!(COOLDOWN_MS <= HOUR_MS);
     assert!(OPEN_MAX as f64 * HUNT_USD <= USD_DAY);
     assert!(OPEN_MAX > FLIGHTS_MAX as usize);
-    assert!(LISTED_MS < CALL_MS_MAX);
+    assert!(CALL_MS_MAX < HOUR_MS);
 };
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Sent {
-    pub model: String,
-    pub at_ms: u64,
-    pub ended_ms: Option<u64>,
-    pub refusals: u32,
-}
-
-impl Sent {
-    pub fn off_ms(&self, end_ms: u64) -> Option<u64> {
-        let off_ms = self.ended_ms.unwrap_or(u64::MAX).abs_diff(end_ms);
-        let is_near = self.ended_ms.is_none() || off_ms <= LISTED_MS;
-        assert!(is_near || self.ended_ms != Some(end_ms));
-        is_near.then_some(off_ms)
-    }
-
-    pub fn is_over(&self, now: u64) -> bool {
-        let latest_ms = self.at_ms.saturating_add(CALL_MS_MAX);
-        let end_ms = self.ended_ms.unwrap_or(latest_ms);
-        now >= end_ms.saturating_add(LISTED_MS)
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RateHints {
@@ -76,7 +50,7 @@ pub enum Refusal {
     Other,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Jar {
     pub at_ms: u64,
@@ -177,14 +151,13 @@ impl Month {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Daily {
     pub estimated_usd: f64,
     pub unconfirmed_calls: u32,
     pub metered_calls: u32,
     pub refusals: u32,
-    #[serde(default)]
     pub concurrency_refusals: u32,
 }
 
@@ -194,12 +167,10 @@ impl Daily {
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Account {
-    #[serde(default = "initial_flights")]
     pub flights: u32,
-    #[serde(default)]
     pub cooldown_ms: u64,
     pub jar: Jar,
     pub today: Daily,
@@ -214,10 +185,6 @@ pub struct Account {
 const FLIGHTS_START: u32 = 5;
 const FLIGHTS_MAX: u32 = 16;
 const COOLDOWN_MS: u64 = 60_000;
-fn initial_flights() -> u32 {
-    FLIGHTS_START
-}
-
 pub fn full_day() -> f64 {
     USD_DAY
 }
@@ -246,10 +213,13 @@ impl Account {
         self.debit(None, now);
         assert!(self.today.unconfirmed_calls > 0);
         Sent {
+            id: 0,
             model: model.to_owned(),
-            at_ms: now,
-            ended_ms: None,
             refusals: self.today.refusals,
+            at_ms: now,
+            closes_ms: now.saturating_add(CALL_MS_MAX),
+            ended_ms: None,
+            charge: None,
         }
     }
 
@@ -311,7 +281,7 @@ impl Account {
 
     pub fn new(now: u64) -> Self {
         let account = Self {
-            flights: initial_flights(),
+            flights: FLIGHTS_START,
             cooldown_ms: 0,
             jar: Jar::new(now, USD_HOUR),
             today: Daily::default(),

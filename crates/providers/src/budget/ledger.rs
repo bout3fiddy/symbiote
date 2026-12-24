@@ -1,76 +1,30 @@
 use crate::settings;
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
-use std::fs::File;
-use std::io::{ErrorKind, Read};
-use std::path::Path;
-use symbiote_core::pace::{Account, Daily, Jar, OPEN_MAX, RUN_USD, Refusal, Sent, USD_DAY};
-use symbiote_engine::atomic;
+use serde::Deserialize;
+use std::{fs, path::Path};
+use symbiote_core::pace::{Account, RUN_USD, USD_DAY};
+use symbiote_core::request::{Charge, EARLY_MS, LATE_MS, LISTED_MS, OPEN_MAX, Sent};
+use symbiote_engine::database::{Database, Saving, record, rows};
+use symbiote_engine::{BudgetStop, Origin, now_ms};
 
-const LEDGER: &str = "pace.json";
-const LEDGER_BYTES_MAX: u64 = 4096;
-const OPEN: &str = "requests.json";
+const FILE: &str = "ledger.db";
+const SCHEMA: &str = include_str!("ledger.sql");
+const VERSION: u32 = 1;
 const LIMIT: &str = "budget.json";
 const DAY_USD: f64 = 5.0;
+const RECORD_BYTES_MAX: usize = 4096;
+const REQUESTS_MAX: u64 = 200_000;
+const BLOCKED_MS: u64 = 1_000;
+const SENT: &str = "SELECT json_object(
+  'id', id, 'model', model, 'refusals', refusals, 'at_ms', at_ms, 'closes_ms', closes_ms,
+  'ended_ms', ended_ms, 'charge', json(charge)
+) FROM request WHERE ";
 const _: () = {
     assert!(DAY_USD >= RUN_USD);
     assert!(DAY_USD <= USD_DAY);
-    assert!(LEDGER_BYTES_MAX < u64::MAX);
-    assert!(LEDGER_BYTES_MAX <= usize::MAX as u64);
-    assert!(OPEN_MAX as u64 * 128 <= LEDGER_BYTES_MAX);
+    assert!(REQUESTS_MAX > OPEN_MAX as u64);
+    assert!(BLOCKED_MS < LISTED_MS);
 };
-
-pub(super) fn read(home: &Path, now: u64) -> Result<(Account, Vec<Sent>)> {
-    let mut account = match File::open(home.join(LEDGER)) {
-        Ok(file) => {
-            ensure!(
-                file.metadata()?.len() <= LEDGER_BYTES_MAX,
-                "oversized budget"
-            );
-            let mut data = Vec::new();
-            file.take(LEDGER_BYTES_MAX + 1).read_to_end(&mut data)?;
-            ensure!(data.len() as u64 <= LEDGER_BYTES_MAX, "oversized budget");
-            decode(&data).context("invalid budget")?
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => Account::new(now),
-        Err(e) => return Err(e.into()),
-    };
-    let limit: Limit = settings::read(home, LIMIT)?;
-    account.day_usd = limit.usd_per_day.unwrap_or(DAY_USD);
-    ensure!(
-        (RUN_USD..=USD_DAY).contains(&account.day_usd),
-        "usd_per_day in {LIMIT} must be {RUN_USD} to {USD_DAY}"
-    );
-    let open: Vec<Sent> = settings::read(home, OPEN)?;
-    ensure!(open.len() <= OPEN_MAX, "too many open requests");
-    account.today.unconfirmed_calls = open.len() as u32;
-    ensure!(account.valid(), "invalid budget state");
-    let saved_ms = account.jar.at_ms;
-    account.advance(now);
-    assert_eq!(account.jar.at_ms, saved_ms.max(now));
-    assert!(account.valid());
-    if !account.resting {
-        assert!(account.jar.left_usd >= RUN_USD);
-    }
-    assert_eq!(account.today.unconfirmed_calls as usize, open.len());
-    Ok((account, open))
-}
-
-pub(super) fn save_open(home: &Path, open: &[Sent]) -> Result<()> {
-    assert!(open.len() <= OPEN_MAX);
-    let data = serde_json::to_vec(open)?;
-    ensure!(data.len() as u64 <= LEDGER_BYTES_MAX, "oversized requests");
-    atomic(home, OPEN, &data)
-}
-
-pub(super) fn save(home: &Path, account: &Account) -> Result<()> {
-    ensure!(account.valid(), "invalid budget state");
-    assert!(account.jar.left_usd <= account.jar.cap_usd);
-    assert!(account.width() <= account.flights as usize);
-    let data = serde_json::to_vec(&Ledger(*account))?;
-    ensure!(data.len() as u64 <= LEDGER_BYTES_MAX, "oversized budget");
-    atomic(home, LEDGER, &data)
-}
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -78,34 +32,179 @@ struct Limit {
     usd_per_day: Option<f64>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(transparent)]
-struct Ledger(#[serde(with = "Fields")] Account);
-
-#[derive(Serialize, Deserialize)]
-#[serde(remote = "Account", deny_unknown_fields)]
-struct Fields {
-    #[serde(default = "initial_flights")]
-    flights: u32,
-    #[serde(default)]
-    cooldown_ms: u64,
-    jar: Jar,
-    today: Daily,
-    resting: bool,
-    retry_ms: u64,
-    #[serde(rename = "boat_resume_ms", alias = "sandbox_resume_ms")]
-    sandbox_resume_ms: u64,
-    last_refusal: Option<Refusal>,
-    #[serde(skip, default = "symbiote_core::pace::full_day")]
-    day_usd: f64,
+pub(crate) struct Books<'a> {
+    db: &'a Saving<'a>,
+    pub(crate) account: Account,
+    pub(crate) now: u64,
 }
 
-fn initial_flights() -> u32 {
-    Account::new(0).flights
+pub fn store(home: &Path) -> Database {
+    Database::new(home.join(FILE), SCHEMA, VERSION)
 }
 
-fn decode(data: &[u8]) -> Result<Account> {
-    assert!(data.len() as u64 <= LEDGER_BYTES_MAX);
-    let Ledger(account) = serde_json::from_slice(data)?;
-    Ok(account)
+pub(super) fn change<T>(home: &Path, work: impl FnOnce(&mut Books<'_>) -> Result<T>) -> Result<T> {
+    fs::create_dir_all(home)?;
+    store(home).change(|db| {
+        let mut books = Books::open(db, home)?;
+        let known = books.account;
+        let done = work(&mut books)?;
+        assert!(books.account.jar.at_ms >= known.jar.at_ms);
+        assert_eq!(books.account.today.unconfirmed_calls, count_open(db)?);
+        if books.account != known {
+            books.save()?;
+        }
+        Ok(done)
+    })
+}
+
+fn count_open(db: &Saving<'_>) -> Result<u32> {
+    let sql = "SELECT json(count(*)) FROM request WHERE charge IS NULL";
+    let open: u32 = rows(db, sql, ())?.pop().context("missing count")?;
+    ensure!(open as usize <= OPEN_MAX, "too many open requests");
+    Ok(open)
+}
+
+impl<'a> Books<'a> {
+    fn open(db: &'a Saving<'a>, home: &Path) -> Result<Self> {
+        let now = now_ms()?;
+        let saved = rows::<Account>(db, "SELECT record FROM account", ());
+        let saved = saved.context("invalid budget")?.pop();
+        let mut account = saved.unwrap_or_else(|| Account::new(now));
+        let limit: Limit = settings::read(home, LIMIT)?;
+        account.day_usd = limit.usd_per_day.unwrap_or(DAY_USD);
+        ensure!(
+            (RUN_USD..=USD_DAY).contains(&account.day_usd),
+            "usd_per_day in {LIMIT} must be {RUN_USD} to {USD_DAY}"
+        );
+        account.today.unconfirmed_calls = count_open(db)?;
+        ensure!(account.valid(), "invalid budget state");
+        account.advance(now);
+        assert!(account.valid());
+        assert!(account.resting || account.jar.left_usd >= RUN_USD);
+        Ok(Self { db, account, now })
+    }
+
+    fn save(&self) -> Result<()> {
+        ensure!(self.account.valid(), "invalid budget state");
+        assert!(self.account.width() <= self.account.flights as usize);
+        let record = record(&self.account, RECORD_BYTES_MAX)?;
+        let sql = "INSERT INTO account VALUES (1, ?1)
+            ON CONFLICT (id) DO UPDATE SET record = excluded.record";
+        assert_eq!(self.db.execute(sql, [record])?, 1);
+        Ok(())
+    }
+
+    pub(super) fn send(
+        &mut self,
+        model: &str,
+        origin: Option<&Origin>,
+    ) -> Result<Result<Sent, u64>> {
+        let project = origin.map(|origin| origin.project.as_str());
+        let run = origin.map(|origin| origin.run);
+        let sql = "SELECT json(next_ms) FROM request
+            WHERE charge IS NULL AND next_ms IS NOT NULL AND project IS ?1 AND run IS ?2";
+        let unknown: Vec<u64> = rows(self.db, sql, (project, run))?;
+        assert!(unknown.len() <= OPEN_MAX);
+        let looks = unknown
+            .into_iter()
+            .map(|next| next.saturating_sub(self.now));
+        let blocked_ms = looks.max().map_or(0, |wait| wait.max(BLOCKED_MS));
+        let wait_ms = self.account.call_wait_ms(self.now).max(blocked_ms);
+        if wait_ms > 0 {
+            return Ok(Err(wait_ms));
+        }
+        let is_full = self.account.today.unconfirmed_calls as usize >= OPEN_MAX;
+        ensure!(!is_full, BudgetStop("too many requests without an answer"));
+        let mut sent = self.account.send(model, self.now);
+        let sql = "INSERT INTO request
+              (project, run, attempt, model, refusals, at_ms, closes_ms)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)";
+        let attempt = origin.map(|origin| origin.attempt);
+        let row = (
+            project,
+            run,
+            attempt,
+            model,
+            sent.refusals,
+            sent.at_ms,
+            sent.closes_ms,
+        );
+        assert_eq!(self.db.execute(sql, row)?, 1);
+        sent.id = u64::try_from(self.db.last_insert_rowid())?;
+        assert!(sent.id > 0);
+        assert_eq!(sent.at_ms, self.now);
+        let sql = "DELETE FROM request WHERE id <= ?1 AND charge IS NOT NULL";
+        self.db
+            .execute(sql, [sent.id.saturating_sub(REQUESTS_MAX)])?;
+        Ok(Ok(sent))
+    }
+
+    pub(super) fn ended(&self, id: u64, is_closed: bool) -> Result<()> {
+        assert!(id > 0);
+        let closes_ms = is_closed.then_some(self.now + LISTED_MS);
+        let sql = "UPDATE request
+            SET ended_ms = ?2, next_ms = ?2, closes_ms = coalesce(?3, closes_ms)
+            WHERE id = ?1 AND charge IS NULL";
+        assert!(self.db.execute(sql, (id, self.now, closes_ms))? <= 1);
+        Ok(())
+    }
+
+    pub(super) fn cut_off(&self, project: &str) -> Result<usize> {
+        assert!(!project.is_empty());
+        let sql = "UPDATE request SET next_ms = ?2
+            WHERE project = ?1 AND charge IS NULL AND next_ms IS NULL";
+        let cut = self.db.execute(sql, (project, self.now))?;
+        assert!(cut <= OPEN_MAX);
+        Ok(cut)
+    }
+
+    pub(super) fn due(&self) -> Result<Vec<Sent>> {
+        let sql =
+            format!("{SENT} charge IS NULL AND coalesce(next_ms, closes_ms) <= ?1 ORDER BY id");
+        let due: Vec<Sent> = rows(self.db, &sql, [self.now])?;
+        assert!(due.len() <= OPEN_MAX);
+        assert!(due.iter().all(|sent| sent.charge.is_none()));
+        Ok(due)
+    }
+
+    pub(super) fn sent(&self, id: u64) -> Result<Sent> {
+        assert!(id > 0);
+        let mut found = rows(self.db, &format!("{SENT} id = ?1"), [id])?;
+        assert!(found.len() <= 1);
+        found.pop().context("missing request")
+    }
+
+    pub(super) fn near(&self, sent: &Sent) -> Result<Vec<Sent>> {
+        let reach_ms = EARLY_MS + LATE_MS;
+        let sql = format!("{SENT} model = ?1 AND id <> ?2 AND at_ms BETWEEN ?3 AND ?4");
+        let (from_ms, to_ms) = (sent.at_ms.saturating_sub(reach_ms), sent.at_ms + reach_ms);
+        let near: Vec<Sent> = rows(self.db, &sql, (&sent.model, sent.id, from_ms, to_ms))?;
+        let is_near = |other: &Sent| other.at_ms.abs_diff(sent.at_ms) <= reach_ms;
+        assert!(near.iter().all(is_near));
+        Ok(near)
+    }
+
+    pub(super) fn look_again(&self, sent: &Sent) -> Result<()> {
+        assert!(sent.charge.is_none());
+        let next_ms = sent.next_look_ms(self.now);
+        assert!(next_ms > self.now);
+        let sql = "UPDATE request SET next_ms = ?2 WHERE id = ?1";
+        assert_eq!(self.db.execute(sql, (sent.id, next_ms))?, 1);
+        Ok(())
+    }
+
+    pub(crate) fn settle(&mut self, sent: &Sent, charge: &Charge) -> Result<()> {
+        let sql = "UPDATE request
+            SET charge = ?2, settled_ms = ?3, ended_ms = coalesce(ended_ms, ?3)
+            WHERE id = ?1 AND charge IS NULL";
+        let record = record(charge, RECORD_BYTES_MAX)?;
+        let settled = self.db.execute(sql, (sent.id, record, self.now))?;
+        assert!(settled <= 1);
+        if settled == 1 {
+            let usd = charge.nano_usd().map(|nano_usd| nano_usd as f64 / 1e9);
+            self.account.settle(sent, usd, self.now);
+        }
+        assert!(self.account.valid());
+        Ok(())
+    }
 }

@@ -1,7 +1,7 @@
 use crate::{catalog::Profile, model::Usage};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use symbiote_core::pace::Sent;
+use symbiote_core::request::Listed;
 
 const DAYS_TO_1970: u64 = 719_469;
 
@@ -19,30 +19,38 @@ pub(super) fn usage(profile: Profile, reply: &Value) -> Usage {
     usage
 }
 
-pub fn listed(profile: Profile, list: &Value, sent: &Sent) -> Result<Option<Usage>> {
-    assert_eq!(profile.id, sent.model);
+pub fn listed(profile: Profile, list: &Value) -> Result<Vec<(Listed, Usage)>> {
     let rows = list["data"].as_array().context("unreadable request list")?;
     let same = rows.iter().filter(|row| row["model"] == profile.id);
-    let ends = same.map(|row| Some((ended_ms(row)?, row)));
-    let ends: Vec<_> = ends
-        .collect::<Option<_>>()
-        .context("unreadable request list")?;
-    let near = ends
-        .iter()
-        .filter_map(|(end_ms, row)| Some((sent.off_ms(*end_ms)?, row)));
-    let told = near.min_by_key(|(off_ms, _)| *off_ms).map(|(_, row)| {
-        json!({"usage": {
-            "input_tokens": row["input_tokens"],
-            "output_tokens": row["output_tokens"],
-            "input_tokens_details": {"cached_tokens": row["cached_tokens"]},
-            "output_tokens_details": {"reasoning_tokens": row["reasoning_tokens"]},
-        }})
-    });
-    assert!(told.is_none() || !rows.is_empty());
-    Ok(told.map(|told| usage(profile, &told)))
+    let read: Option<Vec<_>> = same.map(|row| read_row(profile, row)).collect();
+    let read = read.context("unreadable request list")?;
+    assert!(read.len() <= rows.len());
+    Ok(read)
 }
 
-fn ended_ms(row: &Value) -> Option<u64> {
+fn read_row(profile: Profile, row: &Value) -> Option<(Listed, Usage)> {
+    let spent = |name: &str| row[name].as_u64().unwrap_or_default();
+    let usage = usage(
+        profile,
+        &json!({"usage": {
+            "input_tokens": spent("input_tokens"),
+            "output_tokens": spent("output_tokens"),
+            "input_tokens_details": {"cached_tokens": spent("cached_tokens")},
+            "output_tokens_details": {"reasoning_tokens": spent("reasoning_tokens")},
+        }}),
+    );
+    let start_ms = started_ms(row)?;
+    let listed = Listed {
+        id: row["id"].as_str().filter(|id| !id.is_empty())?.to_owned(),
+        start_ms,
+        end_ms: start_ms.checked_add(row["duration_ms"].as_u64()?)?,
+        nano_usd: usage.estimated_nano_usd?,
+    };
+    assert!(listed.end_ms >= start_ms);
+    Some((listed, usage))
+}
+
+fn started_ms(row: &Value) -> Option<u64> {
     let stamp = row["created_at"]
         .as_str()
         .filter(|text| text.ends_with('Z'))?;
@@ -60,9 +68,7 @@ fn ended_ms(row: &Value) -> Option<u64> {
     assert!(months < 12);
     assert!(days >= 365);
     let seconds = ((days * 24 + hour) * 60 + minute) * 60 + second;
-    row["duration_ms"]
-        .as_u64()?
-        .checked_add(seconds * 1000 + ms)
+    Some(seconds * 1000 + ms)
 }
 
 fn count(value: &Value) -> Option<u32> {

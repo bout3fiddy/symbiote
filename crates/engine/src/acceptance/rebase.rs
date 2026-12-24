@@ -203,8 +203,14 @@ impl Rebase {
         assert!(sheet.meter.is_idle());
         assert!(sheet.baseline_before.is_none());
         let lock = repo.transaction(true)?;
-        repo.change(|db| journal::update(db, run.id, |trace| trace.begin_recheck(action)))?;
+        repo.change(|db| {
+            journal::update(db, run.id, |trace| {
+                sheet.origin = repo.origin(run.id, trace.begin_recheck(action)?);
+                Ok(())
+            })
+        })?;
         drop(lock);
+        assert!(sheet.origin.is_some());
         let reply = workers.execute(&step, &self.plan, &self.snapshot, &mut sheet);
         assert!(sheet.baseline_observed.is_none());
         let reply = reply.and_then(|reply| settled(reply, &sheet.meter));

@@ -60,6 +60,7 @@ pub fn ask<M: ModelProvider>(
     let job = [Action::Hunt, Action::Repair][usize::from(matches!(step, Step::Repair(_)))];
     let spares = plan.standings.line(job, MODELS, &[id.to_owned()]);
     assert!(!spares.contains(&id));
+    let origin = sheet.origin.clone();
     let task = Exchange {
         id,
         prefix: &prefix,
@@ -74,6 +75,7 @@ pub fn ask<M: ModelProvider>(
         spares: &spares,
         plan,
         snapshot,
+        origin: origin.as_ref(),
     };
     if is_vote {
         assert!(!is_mend);
@@ -149,6 +151,7 @@ pub fn leads(
     assert!(asked.more || asked.other.is_some());
     let (hunter, _) = sheet.thread.as_ref().context("missing conversation")?;
     let hunter = resolve(hunter).context("unregistered model")?;
+    let origin = sheet.origin.clone();
     let task = Exchange {
         id: hunter.id,
         prefix: "",
@@ -157,6 +160,7 @@ pub fn leads(
         spares: &[],
         plan,
         snapshot,
+        origin: origin.as_ref(),
     };
     let check = |_: &mut _, data, _: &mut _| Ok(lead(plan, data));
     while asked.more
@@ -551,6 +555,7 @@ pub fn check_reachability(
         spares,
         plan,
         snapshot,
+        origin: None,
     }
     .run(model, &stage, sheet)?;
     match serde_json::from_value::<ReachVerdict>(data) {

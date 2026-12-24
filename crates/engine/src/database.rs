@@ -107,7 +107,7 @@ impl Database {
 }
 
 impl Repo {
-    pub(crate) fn store(&self) -> Database {
+    pub fn store(&self) -> Database {
         Database::new(self.state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
     }
 
