@@ -32,6 +32,7 @@ mod handoff;
 mod handover;
 mod hardening;
 mod hostile;
+mod invariants;
 mod kinds;
 mod leads;
 mod learning;
@@ -62,7 +63,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 33] = [
+const SCENES: [Scene; 34] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -92,6 +93,7 @@ const SCENES: [Scene; 33] = [
     ("test bench", bench::replay),
     ("both kinds of hunt", kinds::replay),
     ("line of rows", line::replay),
+    ("map of invariants", invariants::replay),
     ("reported bug", reported::replay),
     ("neglected file", coverage::replay),
     ("own code", first_run::own_code),

@@ -1,0 +1,16 @@
+import { bugs_of, type Facts } from './facts'
+import { line_of, rules_of, take, want } from './invariants'
+import type { Line, Run } from './store'
+
+const line = (await Bun.stdin.json()) as Line
+const run = (id: number, steps: object[]) =>
+  ({ id, file: 'sum.ts', home: 'sum.ts', title: `bug ${id}`, started_ms: id, finished_ms: id, end: { kind: 'failed', said: '', bug: ['open', 'Open'] }, steps }) as unknown as Run
+const bugs = bugs_of([run(1, [{ action: 'prove', result: 'reproduced' }]), run(2, [])])
+const { behaviours, rules } = rules_of(line, { bugs, by_path: new Map() } as unknown as Facts)
+
+want('project', 'older')
+want('project', 'newer')
+take('project', 'newer', line)
+take('project', 'older', null)
+
+console.log(JSON.stringify({ said: Object.fromEntries(rules.map((rule) => [rule.words, rule.said])), headings: behaviours.map((each) => each.words), is_newest: line_of('project') === line }))
