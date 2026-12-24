@@ -45,13 +45,20 @@ pub(super) fn replay() -> Result<()> {
 
 fn created_at_once(repo: &Repo) -> Result<()> {
     fs::create_dir_all(&repo.state_dir)?;
-    let first = || repo.write("DELETE FROM next", []);
-    let made = std::thread::scope(|scope| {
-        let all: Vec<_> = (0..WRITERS).map(|_| scope.spawn(first)).collect();
+    let add = |id| {
+        repo.write(
+            "INSERT INTO bug (id, words) VALUES (?1, 'bug ' || ?1)",
+            (id,),
+        )
+    };
+    let added = std::thread::scope(|scope| {
+        let add = |id| scope.spawn(move || add(id));
+        let all: Vec<_> = (1..=WRITERS).map(add).collect();
         let all = all.into_iter().map(|one| one.join().expect("stopped"));
-        all.collect::<Result<Vec<_>>>()
+        all.sum::<Result<usize>>()
     })?;
-    assert!(made.iter().all(|gone| *gone == 0));
+    assert_eq!(repo.write("DELETE FROM bug", [])?, added, "a lost database");
+    assert_eq!(added as u64, WRITERS);
     Ok(())
 }
 

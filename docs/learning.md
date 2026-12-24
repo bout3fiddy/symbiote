@@ -90,7 +90,7 @@ symbiote inspect 7 . --evidence
 symbiote report . --last 100 --json
 ```
 
-`inbox` lists what needs you, `inspect` shows one round step by step, and `report` adds up outcomes, times, tokens and cost. Unknown costs stay unknown. Under `standings` it lists for each job and model how many tries were right and what all of them cost, failed ones included.
+`inbox` lists what needs you, `inspect` shows one round step by step, and `report` adds up outcomes, times, tokens and cost. Unknown costs stay unknown. Under `standings` it lists for each job and model how many tries were right and what all of them cost, failed ones included. That covers only the rounds you ask for with `--last`. The choice of a model goes by the whole record, where recent rounds count most.
 
 Everything is in one SQLite database, `.git/symbiote/symbiote.db`: what is under way, every round with each of its steps, and the test, the failure and the fix. Any SQLite tool can read it. Conversations with models and keys are never written to disk.
 

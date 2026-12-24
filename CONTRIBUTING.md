@@ -18,6 +18,7 @@ Where things go:
 | `core` | Which step follows which. It never reads the clock or a file. |
 | `engine` | Git, projects, stored state and running programs |
 | `providers` | Models, sandboxes and GitHub |
+| `service` | The loop that starts rounds, waits, and delivers fixes |
 | `app` | The dashboard |
 | `simulation` | Made-up rounds with faults, and scripted whole rounds |
 | `src` | The command line |
