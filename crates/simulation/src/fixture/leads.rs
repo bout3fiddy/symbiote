@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_core::knobs::Trial;
+use symbiote_core::{Severity, knobs::Trial};
 use symbiote_engine::acceptance::Policy;
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::{ERGO, FIXER};
@@ -56,7 +56,9 @@ fn lead(is_cut: bool) -> Result<()> {
     assert_eq!(json!(leads[0].finder), team.model.finder);
     let elsewhere = leads[0].target.clone();
     assert!(run["run"]["target"] != *elsewhere, "never left the file");
-    leads[0].finder = Some(FIXER.into());
+    let worst = &mut leads[count - 1];
+    (worst.finder, worst.claim.severity) = (Some(FIXER.into()), Some(Severity::High));
+    let worst = worst.seed;
     team.model.finder = json!(FIXER);
     assert!(state.delivery.take().is_some() && state.queue.is_empty());
     symbiote_engine::atomic(&repo.state_dir, "state.json", &serde_json::to_vec(&state)?)?;
@@ -65,6 +67,7 @@ fn lead(is_cut: bool) -> Result<()> {
     assert_eq!(repo.inspect(3, false)?["run"]["target"], *elsewhere);
     let left = repo.state()?.sim_claims;
     assert_eq!(left.len(), count - 1, "lead worked twice");
+    assert!(left.iter().all(|lead| lead.seed != worst), "milder first");
     Ok(())
 }
 

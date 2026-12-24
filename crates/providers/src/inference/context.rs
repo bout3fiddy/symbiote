@@ -191,7 +191,7 @@ pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, is_vote: bool) -> Result<
     if let Some(focus) = &plan.area_focus
         && let Some(obj) = prefix_val.as_object_mut()
     {
-        obj.insert("area_focus".into(), json!(focus));
+        obj.insert("focus".into(), json!(focus));
     }
     if !snapshot.repo_docs.is_empty()
         && let Some(obj) = prefix_val.as_object_mut()
@@ -205,5 +205,7 @@ pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, is_vote: bool) -> Result<
     }
 
     assert!(source_page.len() <= snapshot.source.len());
-    Ok(prefix_val.to_string())
+    let prefix = prefix_val.to_string();
+    assert!(is_vote || prefix.starts_with("{\"catalog\""));
+    Ok(prefix)
 }

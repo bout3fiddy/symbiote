@@ -161,7 +161,9 @@ impl Selection {
     ) {
         assert!(self.claim.is_none());
         let runtime = plan.recipe.runtime;
-        for sim in &state.sim_claims {
+        let mut queue: Vec<_> = state.sim_claims.iter().collect();
+        queue.sort_by_key(|sim| std::cmp::Reverse(sim.claim.severity));
+        for sim in queue {
             if sim.runtime != runtime
                 || state.jobs.iter().any(|j| j.ticket.target == sim.target)
                 || pending_paths.contains(&sim.target)
