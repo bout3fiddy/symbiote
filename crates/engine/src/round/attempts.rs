@@ -12,7 +12,6 @@ pub(super) struct Attempts {
     correction: Option<Value>,
     recording: Option<String>,
     pub(super) failures: Vec<String>,
-    pub(super) finder: Option<String>,
     author: Option<String>,
     approved_proof: Option<Proof>,
     failed_edit_hashes: BTreeSet<String>,
@@ -60,12 +59,18 @@ impl Attempts {
         assert!(self.failures.len() <= FAILURES_MAX);
     }
 
-    pub(super) fn sheet(&mut self, step: &Step, state: &State, plan: &Plan) -> Sheet {
+    pub(super) fn sheet(
+        &mut self,
+        step: &Step,
+        state: &State,
+        plan: &Plan,
+        finders: Vec<String>,
+    ) -> Sheet {
         assert!(!matches!(step, Step::Stop(_)));
         assert!(self.correction.is_none() || matches!(step, Step::Hunt | Step::Repair(_)));
         let exclude_models = match step {
-            Step::Judge(_) | Step::Repair(_) => self.finder.iter().cloned().collect(),
-            Step::Review(_) => self.finder.iter().chain(&self.author).cloned().collect(),
+            Step::Judge(_) | Step::Repair(_) => finders,
+            Step::Review(_) => finders.into_iter().chain(self.author.clone()).collect(),
             _ => vec![],
         };
         let baseline_before = match &step {
@@ -75,15 +80,8 @@ impl Attempts {
                 .map(|entry| entry.failures.clone()),
             _ => None,
         };
-        assert!(exclude_models.len() <= 2);
+        assert!(exclude_models.iter().all(|model| !model.is_empty()));
         assert!(self.recording.is_none() || plan.knobs.recording);
-        if matches!(step, Step::Judge(_) | Step::Review(_)) {
-            assert!(
-                self.finder
-                    .as_ref()
-                    .is_none_or(|m| exclude_models.contains(m))
-            );
-        }
         if matches!(step, Step::Review(_)) {
             assert!(
                 self.author
@@ -122,7 +120,6 @@ impl Attempts {
     ) {
         if matches!(step, Step::Hunt) && matches!(reply, Reply::Hunt(Some(_))) {
             assert!(self.approved_proof.is_none());
-            self.finder = sheet.meter.model.clone();
             (self.approval, self.approved_patch) = (None, None);
             self.failures.clear();
         }

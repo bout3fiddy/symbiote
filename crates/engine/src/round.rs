@@ -174,7 +174,6 @@ impl Round {
         self.ticket.target.clone_from(&self.plan.target);
         self.ticket.undo.clone_from(&self.plan.undo);
         self.ticket.bug = selection.bug;
-        self.next.attempts.finder = selection.finder;
         if let Some(known) = selection.known {
             self.next.attempts.resume(known);
         }
@@ -253,8 +252,11 @@ impl Round {
         let repo = controller.repo;
         let job = self.job(action);
         repo.change(|db| self.state.begin(db, job))?;
-        let step = self.next.step.clone();
-        let mut sheet = self.next.attempts.sheet(&step, &self.state, &self.plan);
+        let run = repo.trace(self.ticket.id)?.context("missing trace")?;
+        assert!(run.is_pending());
+        let (step, finders) = (self.next.step.clone(), repo.finders(&run)?);
+        let attempts = &mut self.next.attempts;
+        let mut sheet = attempts.sheet(&step, &self.state, &self.plan, finders);
         sheet.fast = controller.options.delivery.is_some();
         drop(self.lock.take());
         let result = match &step {
@@ -286,7 +288,8 @@ impl Round {
     ) -> Result<Reply> {
         let spare = repo.snapshot(&self.plan)?;
         let repair = Step::Repair(proof.clone());
-        let mut spent = self.next.attempts.sheet(&repair, &self.state, &self.plan);
+        let (attempts, finders) = (&mut self.next.attempts, sheet.exclude_models.clone());
+        let mut spent = attempts.sheet(&repair, &self.state, &self.plan, finders);
         spent.fast = sheet.fast;
         assert!(spent.correction.is_none());
         let (result, early) = workers.execute_both(
@@ -432,7 +435,7 @@ impl Round {
             return Ok(());
         };
         assert!(self.ticket.proposal.is_none());
-        let finder = self.next.attempts.finder.clone();
+        let finder = sheet.meter.model.clone();
         self.ticket.bug = bugs::adopt(db, &self.plan, claim, finder)?;
         if self.ticket.bug.is_none() {
             sheet.meter.reason = Some("open_bug".into());
@@ -530,8 +533,7 @@ impl Round {
     fn follow_up(&mut self, repo: &Repo, outcome: Outcome) -> Option<(Sheet, Questions)> {
         use Outcome::{Duplicate, NoFinding, Refuted, Unproven};
         let thread = self.hunted.take()?;
-        let finder = self.next.attempts.finder.as_ref();
-        assert!(finder.is_none_or(|model| *model == thread.0));
+        assert!(!thread.0.is_empty());
         let more = !matches!(outcome, NoFinding | Duplicate | Refuted | Unproven);
         let (lens, target) = (self.plan.lens.other(), &self.plan.target);
         let base = &self.plan.base.head;

@@ -38,7 +38,7 @@ impl Repo {
             trace.outcome == Some(Outcome::Landed) && trace.run.undo.is_none(),
             "run {id} merged no fix that can be taken back"
         );
-        let finder = trace.finder().cloned();
+        let finder = trace.finders().last().cloned();
         let commit = trace.run.proposal.context("missing proposal")?.commit;
         let undo = Some(Undo { commit, why });
         let runtime = trace.runtime.context("missing runtime")?;

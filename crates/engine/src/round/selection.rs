@@ -13,7 +13,6 @@ pub(super) struct Selection {
     pub(super) start: Option<Step>,
     pub(super) bug: Option<u64>,
     pub(super) known: Option<Known>,
-    pub(super) finder: Option<String>,
     pub(super) turn: Option<Turn>,
 }
 
@@ -31,6 +30,11 @@ impl Known {
         }
         let is_same = |run: &Trace| run.fingerprint.as_deref() == Some(fingerprint);
         assert!(runs.iter().all(is_same));
+        let mut finders: Vec<_> = bug.finder.iter().cloned().collect();
+        for run in &runs {
+            finders.extend(repo.finders(run)?);
+        }
+        assert!(finders.iter().all(|model| !model.is_empty()));
         let mut failures = Vec::new();
         let (mut approval, mut patch) = (None, None);
         for run in &runs {
@@ -41,7 +45,8 @@ impl Known {
                 Some(Outcome::Rejected) if last.is_none() => Some(REFUSED.to_owned()),
                 _ => None,
             });
-            if let Some(meter) = run.approval() {
+            let judged = run.approval();
+            if let Some(meter) = judged.filter(|vote| !vote.is_approved_by(&finders)) {
                 let proof = repo.evidence(run.run.id)?;
                 approval = Some(Sheet {
                     meter,
@@ -205,8 +210,6 @@ impl Selection {
         focused.report.clone_from(&bug.words);
         assert_eq!(focused.target, target);
         self.known = Known::new(repo, bug, &key)?;
-        let hunted = runs.iter().rev().find_map(|run| run.finder());
-        self.finder = hunted.or(bug.finder.as_ref()).cloned();
         self.turn = last.and_then(|run| run.trial.clone());
         self.bug = Some(bug.id);
         self.start = Some(Step::Prove(claim));

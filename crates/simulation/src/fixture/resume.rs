@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::Feedback;
-use symbiote_providers::catalog::{DEEPSEEK, ERGO, KIMI};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 const STEPS: [Action; 7] = [
@@ -59,6 +59,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
     outgrown_probe(case)?;
     costly_bug(case)?;
     kept_side(case)?;
+    found_twice(case)?;
     spoiled_panel(case)
 }
 
@@ -191,17 +192,21 @@ fn given_up(repo: &Repo, case: Sample, at: Action, spoiled: Option<Spoiled>) -> 
 }
 
 pub(super) fn queue(repo: &Repo, case: Sample) -> Result<()> {
-    for target in [case.path, "other"] {
-        repo.add_bug(&Bug {
-            target: Some(target.into()),
-            runtime: Some(Runtime::Bun),
-            claim: Some(serde_json::from_value(
-                json!({"title":"limit","probe":case.probe}),
-            )?),
-            ..Bug::default()
-        })?;
+    for path in [case.path, "other"] {
+        repo.add_bug(&found(Sample { path, ..case }, None)?)?;
     }
     Ok(())
+}
+
+fn found(case: Sample, finder: Option<&str>) -> Result<Bug> {
+    let claim = json!({"title":"limit","probe":case.probe});
+    Ok(Bug {
+        target: Some(case.path.into()),
+        runtime: Some(Runtime::Bun),
+        claim: Some(serde_json::from_value(claim)?),
+        finder: finder.map(str::to_owned),
+        ..Bug::default()
+    })
 }
 
 fn tries_on(repo: &Repo, target: &str) -> Result<Option<u64>> {
@@ -235,6 +240,53 @@ fn kept_side(case: Sample) -> Result<()> {
         assert_eq!(repair["meter"]["model"], writer, "side {side}");
     }
     Ok(())
+}
+
+fn found_twice(case: Sample) -> Result<()> {
+    let broken = Sample {
+        probe: "no test",
+        ..case
+    };
+    for (first, side, is_own_judge) in [(GLM, "b", false), (KIMI, "a", true)] {
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        repo.add_bug(&found(broken, Some(first))?)?;
+        given_up(&repo, case, Action::Repair, None)?;
+        let mut run = repo.inspect(1, false)?;
+        let second = run["stages"][1]["meter"]["model"].clone();
+        assert_eq!(told(&run["stages"])[1], json!(["hunt", "found"]));
+        run["trial"] = json!({"trial":repairs::TRIAL.name,"side":side,"hunter":null});
+        if is_own_judge {
+            let judge = &mut run["stages"][3]["meter"]["calls"][0];
+            assert_eq!(judge["reason"], "approved");
+            judge["model"] = json!(first);
+        }
+        keep(&repo, &run)?;
+        assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
+        let run = repo.inspect(2, false)?;
+        let stages = run["stages"].as_array().context("missing stages")?;
+        let calls = stages
+            .iter()
+            .filter_map(|stage| stage["meter"]["calls"].as_array());
+        let votes = calls.flatten().filter(|call| call["reason"] == "approved");
+        let voters: Vec<_> = votes.map(|vote| &vote["model"]).collect();
+        assert!(voters.len() >= 3, "{voters:?}");
+        let is_finder = |model: &&Value| **model == first || **model == second;
+        assert!(
+            !voters.iter().any(is_finder),
+            "{first} {second}: {voters:?}"
+        );
+        assert_eq!(refusal(&repo)?, None);
+    }
+    Ok(())
+}
+
+fn refusal(repo: &Repo) -> Result<Option<String>> {
+    let mut state = repo.state()?;
+    assert!(state.delivery.take().is_some());
+    repo.save(&state)?;
+    let refusal = repo.review(state.sequence).err();
+    Ok(refusal.map(|error| error.root_cause().to_string()))
 }
 
 fn costly_bug(case: Sample) -> Result<()> {
@@ -327,6 +379,7 @@ fn spoiled_panel(case: Sample) -> Result<()> {
         let spoiled = Some((action, voter));
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
+        repo.add_bug(&found(case, Some(KIMI))?)?;
         if expected.is_none() {
             given_up(&repo, case, at, spoiled)?;
             assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
@@ -334,12 +387,7 @@ fn spoiled_panel(case: Sample) -> Result<()> {
             let run = stopped(&repo, case, at, End::Error, spoiled)?;
             assert!(run.is_some_and(|run| run.outcome == Outcome::Ready));
         }
-        let mut state = repo.state()?;
-        assert!(state.delivery.take().is_some());
-        repo.save(&state)?;
-        let refusal = repo.review(state.sequence).err();
-        let refusal = refusal.map(|error| error.root_cause().to_string());
-        assert_eq!(refusal.as_deref(), expected, "{spoiled:?}");
+        assert_eq!(refusal(&repo)?.as_deref(), expected, "{spoiled:?}");
     }
     Ok(())
 }

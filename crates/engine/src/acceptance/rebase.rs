@@ -179,7 +179,7 @@ impl Rebase {
         let author = trace.stages.iter().rfind(|s| s.action == Action::Repair);
         let author = author.and_then(|stage| stage.meter.model.clone());
         assert!(author.as_ref().is_some_and(|model| !model.is_empty()));
-        assert!(self.finders.len() <= trace.stages.len() + 1);
+        assert!(self.finders.iter().all(|model| !model.is_empty()));
         Sheet {
             exclude_models: self.finders.iter().cloned().chain(author).collect(),
             ..Default::default()

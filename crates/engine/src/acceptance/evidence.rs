@@ -112,25 +112,13 @@ fn validate_review(
     reviewer: &crate::Meter,
 ) -> Result<()> {
     assert!(!author.is_empty());
-    assert!(finders.iter().all(|model| !model.is_empty()));
-    let family = symbiote_core::model_family;
-    let is_finder = |voter: &str| finders.iter().any(|model| family(model) == voter);
-    let approvals = |stage: &crate::Meter, author: Option<&str>| -> Result<usize> {
-        let mut families = std::collections::BTreeSet::new();
-        let votes = stage.calls.iter();
-        for vote in votes.filter(|call| call.reason.as_deref() == Some("approved")) {
-            let model = vote.model.as_deref().filter(|model| !model.is_empty());
-            let voter = family(model.context("missing voter")?);
-            ensure!(
-                !is_finder(voter) && author != Some(voter),
-                "panel lacked family independence"
-            );
-            families.insert(voter);
-        }
-        Ok(families.len())
-    };
+    let related = [finders, &[author.to_owned()]].concat();
     ensure!(
-        approvals(judge, None)? >= 1 && approvals(reviewer, Some(family(author)))? >= 2,
+        !judge.is_approved_by(finders) && !reviewer.is_approved_by(&related),
+        "panel lacked family independence"
+    );
+    ensure!(
+        !judge.approvers().is_empty() && reviewer.approvers().len() >= 2,
         "panel incomplete"
     );
     Ok(())

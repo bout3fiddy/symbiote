@@ -6,6 +6,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply};
 
@@ -311,6 +312,24 @@ impl Meter {
                 .is_none_or(|v| v.is_finite() && (0.0..=1e6).contains(&v))
     }
 
+    pub(crate) fn approvers(&self) -> BTreeSet<&str> {
+        let votes = self.calls.iter();
+        let votes = votes.filter(|call| call.reason.as_deref() == Some("approved"));
+        let voters = votes.filter_map(|vote| vote.model.as_deref());
+        let families: BTreeSet<_> = voters.map(symbiote_core::model_family).collect();
+        assert!(families.len() <= self.calls.len());
+        families
+    }
+
+    pub(crate) fn is_approved_by(&self, models: &[String]) -> bool {
+        assert!(models.iter().all(|model| !model.is_empty()));
+        let families = self.approvers();
+        let mut voted = models
+            .iter()
+            .map(|model| symbiote_core::model_family(model));
+        voted.any(|family| families.contains(family))
+    }
+
     pub(crate) fn clean_suite(&self) -> bool {
         let suite = self.checks.iter().filter(|c| c.phase == "check");
         let clean = symbiote_core::clean_suite(self.differential_pass, suite.map(|c| c.code))
@@ -456,12 +475,11 @@ impl Trace {
         stages.any(|s| s.action == Action::Prove && s.result == "reproduced")
     }
 
-    pub(crate) fn finder(&self) -> Option<&String> {
+    pub(crate) fn finders(&self) -> impl Iterator<Item = &String> {
         assert!(self.stages.len() <= STAGES_MAX);
-        let mut stages = self.stages.iter();
-        let hunt = stages.rfind(|s| s.action == Action::Hunt && s.result == "found")?;
-        assert!(self.fingerprint.is_some());
-        hunt.meter.model.as_ref()
+        let stages = self.stages.iter();
+        let hunts = stages.filter(|s| s.action == Action::Hunt && s.result == "found");
+        hunts.filter_map(|s| s.meter.model.as_ref())
     }
 
     pub(crate) fn searchers(&self) -> impl Iterator<Item = &String> {

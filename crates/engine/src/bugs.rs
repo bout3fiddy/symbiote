@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::bug::{LINE_MAX, Tried, Waiting, closes, line_up};
-use symbiote_core::{Action, Claim, Outcome};
+use symbiote_core::{Claim, Outcome};
 
 const WORDS_CHARS_MAX: usize = 2000;
 const TITLE_BYTES_MAX: usize = 160;
@@ -152,18 +152,15 @@ impl Repo {
 
     pub(crate) fn finders(&self, run: &Trace) -> Result<Vec<String>> {
         assert_ne!(run.run.bug, Some(0));
-        let hunts = run
-            .stages
-            .iter()
-            .filter(|stage| stage.action == Action::Hunt);
-        let hunters = hunts.filter_map(|stage| stage.meter.model.clone());
+        let db = self.database()?;
+        let tries = run.run.bug.map_or(Ok(vec![]), |bug| runs_on(&db, bug))?;
         let sql = "SELECT json_quote(finder) FROM bug WHERE id = ?1 AND finder IS NOT NULL";
-        let known = self.read::<String>(sql, [run.run.bug])?;
-        assert!(known.len() <= 1);
-        let finders: Vec<_> = hunters.chain(known).collect();
-        assert!(finders.len() <= run.stages.len() + 1);
+        let first = rows::<String>(&db, sql, [run.run.bug])?;
+        assert!(first.len() <= 1);
+        let hunters = tries.iter().chain([run]).flat_map(Trace::finders);
+        let finders: BTreeSet<_> = hunters.cloned().chain(first).collect();
         assert!(finders.iter().all(|model| !model.is_empty()));
-        Ok(finders)
+        Ok(finders.into_iter().collect())
     }
 
     pub(crate) fn is_open(&self, bug: u64) -> Result<bool> {
