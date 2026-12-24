@@ -4,7 +4,7 @@ pub(super) const USD: f64 = 0.125;
 pub(super) const CUT_OFFS: u32 = 3;
 const ATTEMPTS: u32 = 22;
 
-const DAMAGES: [&str; 11] = [
+const DAMAGES: [&str; 12] = [
     "UPDATE next SET record = json_set(record, '$.more', 1)",
     "UPDATE next SET record = json_set(record, '$.step', 'hunt')",
     "UPDATE next SET record = json_set(record, '$.step',
@@ -19,6 +19,8 @@ const DAMAGES: [&str; 11] = [
     "UPDATE next SET record = json_set(record, '$.step.review.proof.failure', 'other')",
     "UPDATE next SET record = json_set(record, '$.step.review.proof.claim.title', 'other')",
     "DELETE FROM next",
+    "UPDATE attempt SET record = json_set(record, '$.meter.replays[0]', 'other')
+        WHERE record ->> '$.action' = 'prove'",
 ];
 
 pub(super) fn replay(case: Sample) -> Result<()> {

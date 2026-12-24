@@ -146,7 +146,7 @@ fn stays_stopped(home: &Path, own: &Origin, unknown: u64) -> Result<()> {
         Ok(sent.id)
     };
     let other = origin("a", 8);
-    let (gone, kept) = (pay(&other)?, pay(&other)?);
+    let (gone, kept) = (pay(&origin("b", own.run))?, pay(&other)?);
     let entered = "UPDATE request SET entered = 1 WHERE id IN (?1, ?2)";
     books.change(|db| Ok(db.execute(entered, [unknown, gone])?))?;
     for ms in [0, 2 * DAY_MS] {

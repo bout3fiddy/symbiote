@@ -65,6 +65,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
         assert_eq!(why, (outcome == Refuted).then_some(verdict));
     }
     cut_off_at_each_step(case)?;
+    missed(case)?;
     held_file(case)?;
     outgrown_probe(case)?;
     costly_bug(case)?;
@@ -156,6 +157,22 @@ fn cut_off_at_each_step(case: Sample) -> Result<()> {
     let (run, actions) = next_round(&repo, case, "")?;
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
     assert_eq!(actions, STEPS[STEPS.len() - 2..]);
+    Ok(())
+}
+
+fn missed(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    fs::create_dir_all(&repo.state_dir)?;
+    for is_free in [true, true, false] {
+        let mut state = repo.state()?;
+        (state.changes, state.changes_break) = (vec![case.path.into()], vec![]);
+        repo.save(&state)?;
+        let run = stopped(&repo, case, Action::Hunt, End::Error, None)?;
+        assert!(run.is_some_and(|run| run.outcome == Outcome::Interrupted));
+        let is_due = repo.state()?.changes == [case.path];
+        assert_eq!(is_due, is_free, "miscounted its misses");
+    }
     Ok(())
 }
 
@@ -273,9 +290,18 @@ fn found_twice(case: Sample) -> Result<()> {
             Past::Plain => {}
             Past::Approved(at) => judge["model"] = finders[at].clone(),
             Past::FoundAgain => {
-                finders.push(judge["model"].clone());
+                let voter = judge["model"].clone();
+                finders.push(voter.clone());
                 repo.write("UPDATE bug SET closed = 'interrupted'", [])?;
-                repo.add_bug(&found(case, judge["model"].as_str())?)?;
+                let mut other = run.clone();
+                (other["run"]["id"], other["fingerprint"]) = (json!(2), "0".repeat(64).into());
+                other["stages"][1]["meter"]["model"] = json!(DEEPSEEK);
+                finders.push(json!(DEEPSEEK));
+                keep(&repo, &other)?;
+                let mut state = repo.state()?;
+                state.sequence = 2;
+                repo.save(&state)?;
+                repo.add_bug(&found(case, voter.as_str())?)?;
             }
             Past::OtherTest => {
                 finders[1] = json!(ERGO);
@@ -285,7 +311,7 @@ fn found_twice(case: Sample) -> Result<()> {
         }
         keep(&repo, &run)?;
         assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
-        let run = repo.inspect(2, false)?;
+        let run = repo.inspect(repo.state()?.sequence, false)?;
         let stages = run["stages"].as_array().context("missing stages")?;
         let calls = stages
             .iter()

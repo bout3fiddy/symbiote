@@ -3,6 +3,7 @@ use symbiote_core::{
     Action, Candidate, Edit, Outcome, Proof,
     accept::{Gate, may_rerun, may_rerun_main},
     ballot::{Reason, Vote, verdict},
+    bug::is_real,
     clean_suite,
     dispatch::{Attempts, CORRECTIONS_MAX, Corrections, Decision, Fault, Flow, is_cut},
     is_free_miss, reproduced,
@@ -34,6 +35,14 @@ fn reruns() {
         }
     }
     assert_eq!([0, 1, 2].map(is_free_miss), [true, true, false]);
+    use Outcome::{Declined, Duplicate, Interrupted, Landed, NoFinding, NoRepair};
+    use Outcome::{Ready, Refuted, Regression, Rejected, Stale, Unproven};
+    let unreal = [NoFinding, Duplicate, Unproven, Refuted, Interrupted];
+    let real = [
+        NoRepair, Regression, Rejected, Stale, Ready, Landed, Declined,
+    ];
+    assert_eq!(unreal.map(is_real), [false; 5]);
+    assert_eq!(real.map(is_real), [true; 7]);
 }
 
 fn rechecks() {

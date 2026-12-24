@@ -226,6 +226,9 @@ impl Paid {
                         .extend(asked.iter_mut().map(|call| call[0].take()));
                     return Ok(None);
                 }
+                if stage["result"] == "error" {
+                    assert_eq!(stage["meter"]["reason"], "no_known_price");
+                }
                 let is_second = |call: &mut Value| call[0].to_string().contains(SECOND);
                 let seconds = asked.extract_if(.., is_second);
                 tally.seconds.extend(seconds.map(|mut call| call[0].take()));
