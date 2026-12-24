@@ -222,6 +222,7 @@ impl Repo {
             words: words.to_owned(),
             body: Body::Bug(bug),
             added_by: AGENT.into(),
+            run: None,
         })?;
         let row = self.row(id)?;
         assert_eq!(row.added_by, AGENT);

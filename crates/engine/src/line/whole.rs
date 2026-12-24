@@ -58,6 +58,7 @@ impl Repo {
             words: WORDS.into(),
             body: Body::Project(Document { path, oid, part: 0 }),
             added_by: SYMBIOTE.into(),
+            run: None,
         };
         self.change(|db| {
             db.execute(REPLACED, [WHOLE])?;

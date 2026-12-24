@@ -705,6 +705,7 @@ fn seated() -> Result<()> {
         words: format!("break {parent}"),
         body: Body::Bug(symbiote_engine::Bug::default()),
         added_by: row.added_by.clone(),
+        run: None,
     };
     let more = |at: usize| {
         let Body::Files(mut place) = row.body.clone() else {
@@ -717,6 +718,7 @@ fn seated() -> Result<()> {
             words: row.words.clone(),
             body: Body::Files(place),
             added_by: row.added_by.clone(),
+            run: None,
         };
         repo.add_row(&draft)
     };

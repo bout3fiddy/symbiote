@@ -3,7 +3,7 @@ use symbiote_core::Severity::{self, Critical, High, Low};
 use symbiote_core::line::{Kind, Waiting, due_again, line_up};
 use symbiote_engine::line::{
     AGENT, Behaviour, Body, Bug, Document, Draft, Files, Formula, Invariant, Place, Progress, Row,
-    SYMBIOTE, done, put_back, take, withdraw,
+    SYMBIOTE, done, put_back, take, withdraw, write,
 };
 
 const PROMISE: &str = "The total is the sum of the parts";
@@ -20,6 +20,7 @@ pub(super) fn replay() -> Result<()> {
     let files = grown(&repo)?;
     worked(&repo, files)?;
     replaced(&repo, files)?;
+    carried(&repo)?;
     returned(&repo)?;
     refused(&repo)
 }
@@ -146,6 +147,7 @@ fn draft(parent: Option<u64>, words: &str, body: Body) -> Draft {
         words: words.into(),
         body,
         added_by: SYMBIOTE.into(),
+        run: None,
     }
 }
 
@@ -283,6 +285,7 @@ fn again(row: &Row, added_by: &str) -> Draft {
         words: row.words.clone(),
         body: row.body.clone(),
         added_by: added_by.into(),
+        run: row.run,
     }
 }
 
@@ -309,6 +312,60 @@ fn replaced(repo: &Repo, id: u64) -> Result<()> {
     assert_eq!(row(repo, id)?.outcome, Some(Outcome::Refuted));
     assert!(line.change(|db| withdraw(db, id, Outcome::Stale)).is_err());
     Ok(())
+}
+
+fn approval(phase: &Value) -> Result<Body> {
+    assert!(phase.is_string() || phase.is_object());
+    let oid = "a".repeat(40);
+    let body = json!({
+        "policy": null, "base": oid, "branch": "symbiote/3-a", "commit": oid, "tree": oid,
+        "proven_on": null, "rechecked_after": 0, "verified_tree": null, "refused": null,
+        "tries": 0, "failed": [], "own": null, "phase": phase,
+    });
+    let body = json!({"kind": "approval", "body": body});
+    Ok(serde_json::from_value(body)?)
+}
+
+fn carried(repo: &Repo) -> Result<()> {
+    let line = repo.store();
+    let born = draft(None, "it keeps the limit", approval(&json!("preparing"))?);
+    assert!(repo.add_row(&born).is_err(), "approved without a run");
+    let born = Draft {
+        run: Some(3),
+        ..born
+    };
+    let id = repo.add_row(&born)?;
+    assert_eq!(row(repo, id)?.run, Some(3), "born without its run");
+    assert_eq!(repo.add_row(&born)?, id, "one run is approved twice");
+    line.change(|db| put_back(db, &take(db, id, 3, 9)?, 0))?;
+    let first = line.change(|db| take(db, id, 3, 9))?;
+    let mut held = first.clone();
+    held.body = approval(&json!({"checking": "b".repeat(40)}))?;
+    line.change(|db| write(db, &held, None))?;
+    assert_eq!(row(repo, id)?, held, "a write under a claim lost the row");
+    line.change(|db| write(db, &held, Some(5)))?;
+    let given = row(repo, id)?;
+    assert_eq!((given.state, given.tries), (Progress::Waiting, 0));
+    assert_eq!((given.after_ms, &given.body), (5, &held.body));
+    for nr in [1, 2] {
+        let next = line.change(|db| take(db, id, 3, 9))?;
+        assert_eq!((next.tries, &next.body), (nr, &held.body));
+        let late = [
+            line.change(|db| write(db, &first, None)),
+            line.change(|db| write(db, &first, Some(9))),
+            line.change(|db| put_back(db, &first, 9)),
+            line.change(|db| done(db, &first, Outcome::Landed)),
+        ];
+        assert!(late.iter().all(Result::is_err), "a late worker was heard");
+        assert_eq!(repo.add_row(&again(&next, AGENT))?, id);
+        assert_eq!(row(repo, id)?, next, "somebody else changed a taken row");
+        line.change(|db| put_back(db, &next, 0))?;
+    }
+    let mut last = line.change(|db| take(db, id, 3, 9))?;
+    last.body = Body::Bug(Bug::default());
+    let refused = line.change(|db| write(db, &last, None));
+    assert!(refused.is_err(), "an approval became a bug");
+    line.change(|db| done(db, &last, Outcome::Landed))
 }
 
 fn returned(repo: &Repo) -> Result<()> {

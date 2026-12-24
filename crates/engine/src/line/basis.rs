@@ -42,7 +42,7 @@ impl Row {
             Body::Behaviour(_) => Step::Derive,
             Body::Invariant(_) => Step::Find,
             Body::Files(_) => Step::Hunt,
-            Body::Bug(_) => return None,
+            _ => return None,
         })
     }
 
@@ -80,7 +80,7 @@ impl Row {
                 tell("how", json!(place.how));
                 tell("files", place.files.iter().map(file).collect());
             }
-            Body::Bug(_) => {}
+            _ => {}
         }
     }
 }
@@ -321,6 +321,7 @@ pub(crate) fn write_down(
             words: words.clone(),
             body,
             added_by: model.to_owned(),
+            run: None,
         };
         add(db, &draft).map(drop)
     };

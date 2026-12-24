@@ -58,6 +58,7 @@ pub(crate) fn look_at(db: &Saving<'_>, row: Row, plan: &Plan) -> Result<()> {
         words: row.words,
         body: Body::Files(place),
         added_by: row.added_by,
+        run: None,
     };
     let record = database::record(&draft, ROW_BYTES_MAX)?;
     let seen = db.execute(SEEN, (row.id, record, draft.same()))?;

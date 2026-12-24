@@ -306,6 +306,7 @@ fn drafted(words: &str, harm: Severity, is_wide: bool) -> Draft {
             spans,
         }),
         added_by: SYMBIOTE.into(),
+        run: None,
     }
 }
 

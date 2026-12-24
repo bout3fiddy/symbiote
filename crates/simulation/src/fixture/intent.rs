@@ -500,6 +500,7 @@ fn late() -> Result<()> {
             spans: vec![],
         }),
         added_by: SYMBIOTE.into(),
+        run: None,
     })?;
     let done = "UPDATE line SET state = 'done', outcome = 'written' WHERE id = 2";
     assert_eq!(repo.write(done, [])?, 1);
@@ -1024,6 +1025,7 @@ fn put_off() -> Result<()> {
         words: row.words.clone(),
         body: row.body.clone(),
         added_by: AGENT.into(),
+        run: None,
     };
     assert_eq!(repo.add_row(&again)?, row.id);
     let row = promise()?;

@@ -3,8 +3,9 @@ mod documents;
 mod looks;
 mod whole;
 
+use crate::acceptance::Approval;
 use crate::database::{self, Saving, rows};
-use crate::{PROBE_BYTES_MAX, Repo, Runtime, Undo};
+use crate::{Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{untried, write_down};
 pub(crate) use looks::{decline, find_again, look_at, looked, passed_by, settle};
@@ -19,12 +20,12 @@ use symbiote_core::{Claim, Outcome, Severity};
 pub const AGENT: &str = "agent";
 pub const SYMBIOTE: &str = "symbiote";
 const WORDS_CHARS_MAX: usize = 2000;
-const ROW_BYTES_MAX: usize = 4 * PROBE_BYTES_MAX;
+const ROW_BYTES_MAX: usize = PROOF_BYTES_MAX;
 const LISTED_MAX: usize = 100;
 const ABOVE_MAX: usize = 16;
-const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, same)
+const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, run, same)
     VALUES (?1 ->> '$.kind', ?1 ->> '$.parent', ?1 ->> '$.words',
-        ?1 ->> '$.body', ?1 ->> '$.added_by', ?2)
+        ?1 ->> '$.body', ?1 ->> '$.added_by', ?1 ->> '$.run', ?2)
     ON CONFLICT (kind, same) WHERE state <> 'done' OR kind <> 'bug' AND outcome <> 'stale'
     DO UPDATE SET
         after_ms = iif(excluded.added_by = 'agent' AND state = 'waiting', 0, after_ms),
@@ -33,10 +34,15 @@ const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, same)
     RETURNING id";
 const TAKE: &str = "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1
     WHERE id = ?1 AND state = 'waiting' AND after_ms <= ?3 RETURNING record";
-const DONE: &str = "UPDATE line SET state = 'done', outcome = ?4
-    WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3";
-const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?4
-    WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3";
+const DONE: &str = "UPDATE line SET state = 'done', outcome = ?5
+    WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3 AND after_ms = ?4";
+const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = max(?5, after_ms)
+    WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3 AND after_ms = ?4";
+const WRITE: &str = "UPDATE line SET body = ?5 ->> '$.body',
+        state = iif(?6 IS NULL, 'taken', 'waiting'), tries = iif(?6 IS NULL, tries, 0),
+        after_ms = iif(?6 IS NULL, after_ms, max(?6, after_ms + 1))
+    WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3 AND after_ms = ?4
+        AND kind = ?5 ->> '$.kind'";
 const REOPEN: &str = "WITH RECURSIVE below (id) AS (
         SELECT line.id FROM json_each(?1) JOIN line ON line.id = value
         WHERE outcome IS NOT 'stale'
@@ -142,6 +148,7 @@ pub enum Body {
     Invariant(Invariant),
     Files(Files),
     Bug(Bug),
+    Approval(Box<Approval>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +166,7 @@ pub struct Draft {
     #[serde(flatten)]
     pub body: Body,
     pub added_by: String,
+    pub run: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +195,7 @@ impl Bug {
             words: title.unwrap_or_default(),
             added_by: self.finder.clone().unwrap_or(SYMBIOTE.into()),
             body: Body::Bug(self),
+            run: None,
         }
     }
 }
@@ -236,6 +245,7 @@ impl Draft {
                     title.map(|claim| &claim.title)
                 ])
             }
+            Body::Approval(_) => json!([self.run]),
         };
         assert!(same.is_array());
         assert!(!words.is_empty());
@@ -253,6 +263,8 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
         let is_few = (1..=PLACES_MAX).contains(&place.files.len());
         ensure!(is_few, "name 1 to {PLACES_MAX} files");
     }
+    let is_proven = draft.run.is_some() || !matches!(draft.body, Body::Approval(_));
+    ensure!(is_proven, "an approval needs the run that proved its fix");
     let record = database::record(draft, ROW_BYTES_MAX)?;
     let id = db.query_row(ADD, (record, draft.same()), |row| row.get(0))?;
     if draft.added_by == AGENT {
@@ -303,15 +315,23 @@ pub fn done(db: &Saving<'_>, row: &Row, outcome: Outcome) -> Result<()> {
     assert_eq!(row.state, Progress::Taken);
     assert_ne!(outcome, Outcome::Ready);
     let outcome = json!(outcome);
-    let ended = db.execute(DONE, (row.id, row.run, row.tries, outcome.as_str()))?;
-    changed(ended, row.id)
+    let claim = (row.id, row.run, row.tries, row.after_ms, outcome.as_str());
+    changed(db.execute(DONE, claim)?, row.id)
 }
 
 pub fn put_back(db: &Saving<'_>, row: &Row, after_ms: u64) -> Result<()> {
     assert_eq!(row.state, Progress::Taken);
-    assert!(row.run.is_some());
-    let waiting = db.execute(PUT_BACK, (row.id, row.run, row.tries, after_ms))?;
-    changed(waiting, row.id)
+    assert!(row.tries > 0);
+    let claim = (row.id, row.run, row.tries, row.after_ms, after_ms);
+    changed(db.execute(PUT_BACK, claim)?, row.id)
+}
+
+pub fn write(db: &Saving<'_>, row: &Row, after_ms: Option<u64>) -> Result<()> {
+    assert_eq!(row.state, Progress::Taken);
+    assert!(row.tries > 0);
+    let body = database::record(&row.body, ROW_BYTES_MAX)?;
+    let claim = (row.id, row.run, row.tries, row.after_ms, body, after_ms);
+    changed(db.execute(WRITE, claim)?, row.id)
 }
 
 pub fn withdraw(db: &Saving<'_>, id: u64, outcome: Outcome) -> Result<()> {

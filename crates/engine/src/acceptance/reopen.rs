@@ -62,6 +62,7 @@ impl Repo {
             words: why,
             body: Body::Bug(bug),
             added_by: AGENT.into(),
+            run: None,
         })?;
         Ok(json!(self.row(id)?))
     }

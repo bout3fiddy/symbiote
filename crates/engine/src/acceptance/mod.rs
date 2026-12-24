@@ -118,6 +118,24 @@ pub struct Delivery {
     pub phase: Phase,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Approval {
+    policy: Option<Policy>,
+    base: String,
+    branch: String,
+    commit: String,
+    tree: String,
+    proven_on: Option<String>,
+    rechecked_after: u64,
+    verified_tree: Option<String>,
+    refused: Option<String>,
+    tries: u32,
+    failed: Vec<String>,
+    own: Option<Gate>,
+    phase: Phase,
+}
+
 #[derive(Default)]
 pub struct Refusal {
     pub tests: Vec<String>,

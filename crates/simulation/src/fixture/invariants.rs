@@ -130,6 +130,7 @@ fn add(repo: &Repo, parent: Option<u64>, words: &str, body: Body) -> Result<u64>
         words: words.into(),
         body,
         added_by: SYMBIOTE.into(),
+        run: None,
     })?;
     assert!(Some(id) > parent);
     Ok(id)

@@ -163,6 +163,7 @@ fn set_aside(repo: &Repo) -> Result<()> {
             words: path.clone(),
             body: Body::Project(Document { path, oid, part: 0 }),
             added_by: SYMBIOTE.into(),
+            run: None,
         })?;
     }
     let sql = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'project'";

@@ -72,7 +72,7 @@ impl Row {
                 .formula
                 .as_ref()
                 .is_none_or(|formula| is_checked(text, &formula.name, &formula.definition)),
-            Body::Project(_) | Body::Files(_) | Body::Bug(_) => true,
+            _ => true,
         }
     }
 }
@@ -265,6 +265,7 @@ fn renew(db: &Saving<'_>, path: &str, version: &str, text: Option<&str>) -> Resu
             words,
             body: Body::Project(document),
             added_by: SYMBIOTE.into(),
+            run: None,
         };
         add(db, &draft)?;
     }
