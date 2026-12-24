@@ -1,5 +1,5 @@
 use crate::database::{self, Saving, rows};
-use crate::{Plan, Repo, Runtime, Trace, Undo};
+use crate::{Plan, Repo, Runtime, TITLE_BYTES_MAX, Trace, Undo};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -9,7 +9,6 @@ use symbiote_core::bug::{LINE_MAX, Tried, Waiting, closes, line_up};
 use symbiote_core::{Claim, Outcome, clipped};
 
 const WORDS_CHARS_MAX: usize = 2000;
-const TITLE_BYTES_MAX: usize = 160;
 const BUG_BYTES_MAX: usize = 4 * crate::PROBE_BYTES_MAX;
 const LISTED_MAX: u32 = 100;
 const ADD: &str = "INSERT INTO bug (words, target, runtime, claim, finder, undo)

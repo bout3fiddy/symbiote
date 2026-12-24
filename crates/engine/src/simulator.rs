@@ -1,4 +1,5 @@
 use crate::acceptance::sha as is_commit;
+use crate::profile::valid_arglist;
 use crate::{Bug, PROBE_BYTES_MAX, Plan, Repo, Runtime, atomic, bounded, git_command, process};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -18,8 +19,6 @@ const MUTATION_PERIOD: u64 = 5;
 const ESCAPE_SHAS_MAX: usize = 64;
 const TEMPLATE_BYTES_MAX: usize = 16 * 1024;
 const MUTANT_DIFF_BYTES_MAX: usize = 1024 * 1024;
-const COMMAND_ARGUMENTS_MAX: usize = 32;
-const ARGUMENT_BYTES_MAX: usize = 1024;
 const APPLY_OUTPUT_BYTES_MAX: usize = 64 * 1024;
 const APPLY_TIMEOUT_SECS: u64 = 30;
 const _: () = {
@@ -126,7 +125,7 @@ impl Repo {
             is_mutant: mutant.is_some(),
         };
         assert_eq!(slice.is_mutant, first == MUTANT_FIRST);
-        assert!(slice.command.len() <= COMMAND_ARGUMENTS_MAX);
+        assert!(valid_arglist(&slice.command));
         assert!(state.jobs.is_empty());
         let verdict = run(&slice);
         ledger.head.clone_from(&plan.base.head);
@@ -181,15 +180,11 @@ impl Ledger {
     }
 
     fn validate(&self) -> Result<()> {
-        if let Some(command) = &self.command {
-            ensure!(
-                (1..=COMMAND_ARGUMENTS_MAX).contains(&command.len())
-                    && command.iter().all(|a| !a.is_empty()
-                        && a.len() <= ARGUMENT_BYTES_MAX
-                        && !a.chars().any(char::is_control)),
-                "invalid simulator command"
-            );
-        }
+        let command = self.command.as_deref();
+        ensure!(
+            command.is_none_or(valid_arglist),
+            "invalid simulator command"
+        );
         if let Some(text) = &self.probe_template {
             ensure!(
                 !text.trim().is_empty() && text.len() <= TEMPLATE_BYTES_MAX && !text.contains('\0'),

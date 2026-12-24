@@ -1,7 +1,5 @@
 use super::{Path, Result, Runtime, argv, ensure};
-use crate::bounded;
-
-const MANIFEST_BYTES_MAX: usize = 1024 * 1024;
+use crate::{bounded, project::MANIFEST_BYTES_MAX};
 
 impl Runtime {
     pub const DEFAULT_SIMULATOR: Self = Self::Bun;

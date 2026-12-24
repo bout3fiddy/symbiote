@@ -24,6 +24,7 @@ mod project;
 pub use profile::{Choice, Probe, Recipe, Runtime};
 pub use project::{Inventory, SOURCE_BYTES_MAX};
 pub const PROBE_BYTES_MAX: usize = 32 * 1024;
+pub const TITLE_BYTES_MAX: usize = 160;
 mod state;
 
 pub use git::{Base, Repo, command as git_command};

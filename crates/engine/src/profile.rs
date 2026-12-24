@@ -1,3 +1,4 @@
+use crate::TITLE_BYTES_MAX;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -99,7 +100,7 @@ fn argv(s: &str) -> Vec<String> {
     args
 }
 
-fn valid_arglist(args: &[String]) -> bool {
+pub(crate) fn valid_arglist(args: &[String]) -> bool {
     (1..=ARGUMENTS_MAX).contains(&args.len())
         && args
             .iter()
@@ -295,5 +296,3 @@ impl Recipe {
         valid_arglist(&command).then_some(command)
     }
 }
-
-const TITLE_BYTES_MAX: usize = 160;

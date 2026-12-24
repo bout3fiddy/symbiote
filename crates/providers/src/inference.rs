@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 use std::time::Instant;
 use symbiote_core::{Action, Claim, Edit, Reply, Step, clipped};
 use symbiote_engine::{
-    Also, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, now_ms,
+    Also, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX,
+    now_ms,
 };
 
 const TURNS_MAX: usize = 60;
@@ -24,7 +25,6 @@ const TRIALS_MAX: usize = 4;
 const TESTS_MAX: usize = 8;
 const LEADS_MAX: usize = 4;
 const LEAD_TURNS_MAX: usize = 16;
-const TITLE_BYTES_MAX: usize = 160;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
 const DRAFT_PROJECTION_CHARS_MAX: usize = 16 * 1024;
