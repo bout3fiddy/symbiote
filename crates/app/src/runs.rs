@@ -39,6 +39,7 @@ pub struct Run {
     pub severity: Option<String>,
     pub story: Option<String>,
     pub steps: Vec<Step>,
+    pub earlier: Vec<Step>,
     pub noted: bool,
     #[serde(skip)]
     pub note: Option<String>,
@@ -179,11 +180,12 @@ fn summary(trace: &Value, proof: &Value) -> Result<Run> {
     .into_iter()
     .find(|claim| claim.is_object())
     .unwrap_or(&Value::Null);
-    let steps: Vec<Step> = trace["stages"]
-        .as_array()
-        .map(|stages| stages.iter().take(STEPS_MAX).map(step).collect())
-        .unwrap_or_default();
+    let [steps, earlier] = ["stages", "prior_attempts"].map(|list| {
+        let stages = trace[list].as_array().into_iter().flatten();
+        stages.take(STEPS_MAX).map(step).collect::<Vec<_>>()
+    });
     assert!(steps.len() <= STEPS_MAX);
+    assert!(earlier.len() <= STEPS_MAX);
     assert!(head.id < u64::MAX);
     let note: Option<String> = trace["covered"]
         .as_str()
@@ -202,6 +204,7 @@ fn summary(trace: &Value, proof: &Value) -> Result<Run> {
         severity: text(&claim["severity"]),
         story: text(&claim["claim"]),
         steps,
+        earlier,
         noted: note.is_some(),
         note,
         near: near(trace),

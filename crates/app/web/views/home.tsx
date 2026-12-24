@@ -1,5 +1,5 @@
 import type { Facts } from '../facts'
-import { ago, base, many, money, spent, time } from '../facts'
+import { ago, base, many, money, spent, time, tries } from '../facts'
 import type { Point } from '../focus'
 import { fell, paused, points_of } from '../focus'
 import { Head } from '../head'
@@ -32,7 +32,7 @@ function Proof({ point, facts, now }: { point: Point; facts: Facts; now: number 
 function last_day(facts: Facts, now: number): { value: string; name: string; note: string }[] {
   const from = now - 24 * hour
   const clean = facts.runs.filter((r) => (r.finished_ms ?? 0) > from && r.outcome === 'no_finding')
-  const usd = facts.runs.flatMap((r) => r.steps).filter((s) => s.started_ms > from).reduce((sum, s) => sum + s.usd, 0)
+  const usd = facts.runs.flatMap(tries).filter((s) => s.started_ms > from).reduce((sum, s) => sum + s.usd, 0)
   const seen = facts.files.filter((f) => f.checks > 0).length
   return [
     { value: String(facts.bugs.filter((b) => b.fixed_ms > from).length), name: 'Bugs fixed', note: 'in the last day' },

@@ -33,7 +33,8 @@ const wins = new Set(['found', 'no_finding', 'reproduced', 'approved', 'proposed
 export const won = (step: Step) => wins.has(step.result)
 const useless = new Set(['error', 'interrupted', 'invalid_probe', 'no_valid_edit', 'failed', 'pending'])
 export const useful = (step: Step) => !useless.has(step.result)
-export const spent = (run: Run) => run.steps.reduce((sum, s) => sum + s.usd, 0)
+export const tries = (run: Run) => [...run.earlier, ...run.steps]
+export const spent = (run: Run) => tries(run).reduce((sum, s) => sum + s.usd, 0)
 export const answered = (run: Run) => run.steps.some((s) => ['found', 'no_finding', 'reproduced', 'did_not_fail'].includes(s.result))
 export const order = ['hunt', 'prove', 'judge', 'repair', 'verify', 'review', 'publish']
 export const step_names: Record<string, string> = { hunt: 'Read', prove: 'Prove', judge: 'Check', repair: 'Fix', verify: 'Test', review: 'Review', publish: 'Merge', baseline: 'Tests before' }

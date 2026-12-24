@@ -1,5 +1,5 @@
 import type { Facts } from '../facts'
-import { ending, many, money, order, span, spent, step_names, useful } from '../facts'
+import { ending, many, money, order, span, spent, step_names, tries, useful } from '../facts'
 import { Head } from '../head'
 import { Bars, Columns, Figure, Panel } from '../parts'
 import { Probe } from '../probe'
@@ -29,12 +29,13 @@ export function Performance({ facts, now }: { facts: Facts; now: number }) {
   const days = Array.from({ length: count }, (_, k) => key(now - (count - 1 - k) * 86_400_000))
   const paid = new Map(days.map((d) => [d, { read: 0, rest: 0 }]))
   const models = new Map<string, { usd: number; steps: number; good: number }>()
-  for (const run of runs) for (const s of run.steps) {
+  for (const run of runs) for (const s of tries(run)) {
     const day = paid.get(key(s.started_ms))
     if (day) day[s.action === 'hunt' ? 'read' : 'rest'] += s.usd
     if (!s.model) continue
     const model = models.get(s.model) ?? { usd: 0, steps: 0, good: 0 }
-    models.set(s.model, { usd: model.usd + s.usd, steps: model.steps + 1, good: model.good + (useful(s) ? 1 : 0) })
+    const counts = run.steps.includes(s)
+    models.set(s.model, { usd: model.usd + s.usd, steps: model.steps + Number(counts), good: model.good + Number(counts && useful(s)) })
   }
   const dear = Math.max(0.01, ...[...models.values()].map((m) => m.usd))
   const slow = Math.max(1, ...steps.map((s) => s.middle))
