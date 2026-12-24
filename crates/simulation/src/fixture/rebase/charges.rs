@@ -68,7 +68,7 @@ impl Told {
         if rechecks.all(|step| step[1] != "error") {
             return Ok((vec![own], 1));
         }
-        let failure = "The earlier patch no longer verifies on this revision.";
+        let failure = "The earlier patch has not been confirmed on this revision.";
         next.stages[3][2][0][0]["correction"] =
             json!({"earlier_failures":[failure],"prior":{"approved_patch":patch}});
         next.stages[2][2][0][0] = Value::Null;

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use symbiote_core::bug::{Kind, is_miss};
 
 const PATCH_BYTES_MAX: usize = 32 * 1024;
-const STALE: &str = "The earlier patch no longer verifies on this revision.";
+const STALE: &str = "The earlier patch has not been confirmed on this revision.";
 const REFUSED: &str = "The earlier patch was refused by a later review or check.";
 
 #[derive(Default)]
