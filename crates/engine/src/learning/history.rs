@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Base, Trace};
-use symbiote_core::{Action, Feedback, Outcome};
+use symbiote_core::{Action, Feedback, Outcome, standing::weight};
 
 impl Repo {
     pub(crate) fn history(&self, policy: &Guidance) -> Result<History> {
@@ -16,7 +16,7 @@ impl Repo {
         }
         let seed_count = history.groups.len();
         assert!(seed_count <= FIXES_MAX);
-        let base = self.base()?;
+        let (base, now_ms) = (self.base()?, crate::now_ms()?);
         let traces = self.traces(TRAINING_RUNS)?;
         let trace_count = traces.len();
         assert!(
@@ -31,6 +31,8 @@ impl Repo {
                 && let Some(outcome) = trace.outcome
             {
                 let is_free = trace.run.bug.is_none_or(|bug| !reported.contains(&bug));
+                let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
+                trace.rate(&mut history.standings, weight(age_ms));
                 history.record(trace, outcome, &base, is_free);
             }
         }
@@ -44,41 +46,6 @@ impl Repo {
         assert!(history.our_commits.len() <= 2 * history.landed.len());
         Ok(history)
     }
-}
-
-fn model_self_failure(trace: &Trace) -> bool {
-    let reason = trace
-        .stages
-        .last()
-        .and_then(|s| s.meter.reason.as_deref())
-        .or_else(|| {
-            trace
-                .stages
-                .iter()
-                .find(|s| s.action == Action::Hunt)
-                .and_then(|s| s.meter.reason.as_deref())
-        });
-    matches!(
-        reason,
-        Some(
-            "expected_json"
-                | "incomplete_inference"
-                | "invalid_finding"
-                | "invalid_claim"
-                | "invalid_title"
-                | "invalid_probe"
-                | "invalid_page_offset"
-                | "invalid_context_slot"
-                | "repeated_page"
-                | "repeated_search"
-                | "invalid_search_query"
-                | "invalid_tool_arguments"
-                | "unknown_tool"
-                | "missing_model_output"
-                | "context_full"
-                | "invalid_edit"
-        )
-    )
 }
 
 impl History {
@@ -114,53 +81,35 @@ impl History {
     }
 
     fn hunt(&mut self, trace: &Trace, outcome: Outcome) {
-        let mut stages = trace.stages.iter();
-        let first = stages.find(|s| matches!(s.action, Action::Hunt | Action::Prove));
-        let hunt_stage = first.filter(|s| s.action == Action::Hunt);
-        let self_failed = outcome == Outcome::Interrupted && model_self_failure(trace);
-        if let Some(hunt) = hunt_stage
-            && let Some(model) = &hunt.meter.model
-            && (!matches!(
-                outcome,
-                Outcome::Interrupted | Outcome::BaselineFailed | Outcome::Stale
-            ) || self_failed)
-        {
-            let confirmed = !self_failed
-                && trace
-                    .stages
-                    .iter()
-                    .any(|s| s.action == Action::Judge && s.result == "approved")
-                && trace.feedback != Some(Feedback::FalsePositive)
-                && outcome != Outcome::Declined;
-            assert!(!confirmed || !self_failed);
-            assert!(!confirmed || trace.feedback != Some(Feedback::FalsePositive));
-            assert!(!confirmed || outcome != Outcome::Declined);
-            assert!(trace.finished_ms.is_some());
-            let lens = trace.lens.unwrap_or(symbiote_core::Lens::Break);
-            let cell =
-                |r: &&symbiote_core::BanditRun| r.target == trace.run.target && r.lens == lens;
-            let misses = self.runs.iter().filter(cell).filter(|r| r.missed).count();
-            assert!(misses <= FREE_MISSES_MAX);
-            let run = symbiote_core::BanditRun {
-                target: trace.run.target.clone(),
-                lens,
-                model: model.clone(),
-                confirmed,
-                ended_ms: trace.finished_ms,
-                in_flight: false,
-                epoch: trace.harness_epoch,
-                missed: self_failed && misses < FREE_MISSES_MAX,
-            };
-            let also = trace.also.iter().map(|also| symbiote_core::BanditRun {
-                lens: also.lens,
-                confirmed: also.found,
-                missed: false,
-                ..run.clone()
-            });
-            assert!(also.clone().all(|other| other.lens != lens));
-            self.runs.extend(also);
-            self.runs.push(run);
-        }
+        assert!(trace.finished_ms.is_some());
+        let Some((model, confirmed)) = trace.hunted() else {
+            return;
+        };
+        let has_failed = outcome == Outcome::Interrupted;
+        assert!(!confirmed || !has_failed);
+        let lens = trace.lens.unwrap_or(symbiote_core::Lens::Break);
+        let cell = |r: &&symbiote_core::BanditRun| r.target == trace.run.target && r.lens == lens;
+        let misses = self.runs.iter().filter(cell).filter(|r| r.missed).count();
+        assert!(misses <= FREE_MISSES_MAX);
+        let run = symbiote_core::BanditRun {
+            target: trace.run.target.clone(),
+            lens,
+            model: model.clone(),
+            confirmed,
+            ended_ms: trace.finished_ms,
+            in_flight: false,
+            epoch: trace.harness_epoch,
+            missed: has_failed && misses < FREE_MISSES_MAX,
+        };
+        let also = trace.also.iter().map(|also| symbiote_core::BanditRun {
+            lens: also.lens,
+            confirmed: also.found,
+            missed: false,
+            ..run.clone()
+        });
+        assert!(also.clone().all(|other| other.lens != lens));
+        self.runs.extend(also);
+        self.runs.push(run);
     }
 
     fn notes(&mut self, trace: Trace, outcome: Outcome, is_free: bool) {

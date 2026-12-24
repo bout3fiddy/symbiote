@@ -55,61 +55,39 @@ impl Planning<'_> {
         let Request {
             position,
             previous,
-            hunters: (hunters_break, hunters_guards),
+            pool,
             now_ms,
             forced,
             ..
         } = self.request;
-        let changed = &self.changes.changed;
-        let guidance = &self.inventory.guidance;
         assert!(!targets.is_empty());
         assert!(!interrupted.contains(""));
-        Ok(if let Some((target_path, flens, fmodel)) = forced {
-            let pos = targets
-                .iter()
-                .position(|f| f.path == target_path)
-                .context("target not eligible at revision")?;
-            let chosen_lens = flens.unwrap_or(if changed.contains(target_path) {
-                Lens::Guards
+        let runs = self.runs();
+        let ranked = |path: &str, lens| symbiote_core::pick_model(path, lens, &runs, pool, now_ms);
+        let place = |path: &str| targets.iter().position(|file| file.path == path);
+        if let Some((path, lens, model)) = forced {
+            let at = place(path).context("target not eligible at revision")?;
+            let is_changed = self.changes.changed.contains(path);
+            let usual = [Lens::Break, Lens::Guards][usize::from(is_changed)];
+            let lens = lens.unwrap_or(usual);
+            let model = model.map(str::to_owned).or_else(|| ranked(path, lens));
+            return Ok((at, lens, model));
+        }
+        if !self.inventory.guidance.learning {
+            let is_known = current == previous;
+            let at = if is_known {
+                position % targets.len()
             } else {
-                Lens::Break
-            });
-            let ranked = || {
-                let runs = self.runs();
-                symbiote_core::pick_model(target_path, chosen_lens, &runs, hunters_break, now_ms)
+                0
             };
-            (pos, chosen_lens, fmodel.map(str::to_owned).or_else(ranked))
-        } else if !guidance.learning {
-            (
-                if current == previous {
-                    position % targets.len()
-                } else {
-                    0
-                },
-                Lens::Break,
-                hunters_break.first().map(|s| (*s).to_owned()),
-            )
-        } else {
-            let bandit_runs = self.runs();
-            let bandit_targets = self.targets(targets, interrupted)?;
-            if let Some(choice) = symbiote_core::pick_ucb(
-                &bandit_targets,
-                &bandit_runs,
-                hunters_break,
-                hunters_guards,
-                now_ms,
-            ) && let Some(pos) = targets.iter().position(|f| f.path == choice.target)
-            {
-                let model = (!choice.model.is_empty()).then_some(choice.model);
-                (pos, choice.lens, model)
-            } else {
-                (
-                    0,
-                    Lens::Break,
-                    hunters_break.first().map(|s| (*s).to_owned()),
-                )
-            }
-        })
+            return Ok((at, Lens::Break, ranked(&targets[at].path, Lens::Break)));
+        }
+        let open = self.targets(targets, interrupted)?;
+        let choice = symbiote_core::pick_ucb(&open, &runs, pool, now_ms);
+        let choice = choice.context("nothing to hunt")?;
+        let at = place(&choice.target).context("missing target")?;
+        let model = (!choice.model.is_empty()).then_some(choice.model);
+        Ok((at, choice.lens, model))
     }
 
     fn churn(&self) -> BTreeMap<String, (u32, u32)> {

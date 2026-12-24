@@ -1,6 +1,7 @@
 use super::*;
 use crate::{Trace, journal::Stage};
 use symbiote_core::knobs::{KNOBS, SOURCES, Side};
+use symbiote_core::standing::{Standings, weight};
 
 #[derive(Default)]
 pub(super) struct Totals<'a> {
@@ -27,6 +28,7 @@ pub(super) struct Totals<'a> {
     usage: UsageTotals,
     errors: Errors,
     trials: BTreeMap<&'a String, [Share; 2]>,
+    standings: [Standings; 2],
 }
 
 #[derive(Default, Serialize)]
@@ -68,11 +70,23 @@ struct Errors {
 }
 
 impl<'a> Totals<'a> {
+    fn rate(&mut self, trace: &Trace, now: u64) {
+        let age_ms = now.saturating_sub(trace.finished_ms.unwrap_or(now));
+        let weights = [1.0, weight(age_ms)];
+        assert!(weights[1] <= weights[0]);
+        for (standings, weight) in self.standings.iter_mut().zip(weights) {
+            trace.rate(standings, weight);
+        }
+        let [all, recent] = &self.standings;
+        assert_eq!(all.rows().count(), recent.rows().count());
+    }
+
     pub(super) fn aggregate(runs: &'a [Trace], now: u64) -> Self {
         let mut totals = Self::default();
         for trace in runs.iter().rev() {
             let (confirmed, usd) = (totals.confirmed, totals.usage.total_usd);
             totals.record(trace, now);
+            totals.rate(trace, now);
             totals.findings(trace);
             let (mut repairs, mut repair_usd) = (0, 0.0);
             for stage in trace.stages.iter().chain(&trace.prior_attempts) {
@@ -327,6 +341,19 @@ impl<'a> Totals<'a> {
         })
     }
 
+    fn standings(&self) -> Value {
+        let [all, recent] = &self.standings;
+        let mut jobs = BTreeMap::<Action, BTreeMap<&str, Value>>::new();
+        for ((job, model, tally, _), now) in all.rows().zip(recent.rows()) {
+            assert_eq!((job, model), (now.0, now.1));
+            let of = |kind: usize| json!({"tries":tally.tries[kind],"right":tally.right[kind]});
+            let row = json!({"sound":of(1),"unsound":of(0),"usd":tally.usd,"worth":now.3});
+            let earlier = jobs.entry(job).or_default().insert(model, row);
+            assert!(earlier.is_none());
+        }
+        json!(jobs)
+    }
+
     pub(super) fn summary(&self) -> Value {
         let elapsed = &self.elapsed;
         let percentile = |p: usize| {
@@ -351,7 +378,8 @@ impl<'a> Totals<'a> {
             "sandbox_dispatches":usage.sandbox_calls,"sandbox_wall_ms":usage.sandbox_ms,
             "check_failures":usage.checks,"stages":usage.stages,
             "models":usage.models,"targets":self.files,
-            "knobs":KNOBS,"knob_sources":BTreeMap::from(SOURCES),"trials":self.trials
+            "standings":self.standings(),"knobs":KNOBS,
+            "knob_sources":BTreeMap::from(SOURCES),"trials":self.trials
         })
     }
 }
@@ -438,12 +466,7 @@ impl UsageTotals {
                 );
             }
         }
-        let calls = if m.calls.is_empty() {
-            std::slice::from_ref(m)
-        } else {
-            m.calls.as_slice()
-        };
-        for meter in calls {
+        for meter in m.bills() {
             if let Some(model) = &meter.model {
                 let performance = part.models.entry(model.clone()).or_default();
                 let cost = self.models.entry(model.clone()).or_default();
@@ -451,7 +474,6 @@ impl UsageTotals {
             }
         }
         assert!(part.measured <= part.attempts);
-        assert!(!calls.is_empty());
         assert_eq!(part.attempts, part.outcomes.values().sum::<u64>());
     }
 }

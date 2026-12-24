@@ -1,4 +1,6 @@
 use super::*;
+use symbiote_core::model_family;
+use symbiote_providers::catalog::ERGO;
 
 pub(super) fn script(case: Sample) -> Result<Team<Script, Disposable>> {
     Ok(Team {
@@ -10,8 +12,8 @@ pub(super) fn script(case: Sample) -> Result<Team<Script, Disposable>> {
 pub(super) struct Script {
     case: Sample,
     pub(super) calls: usize,
-    hunted: bool,
     pub(super) first: String,
+    voter: String,
     prefix_system: String,
     prefix_user: [String; 2],
 }
@@ -25,13 +27,9 @@ impl Model for Script {
 impl Script {
     fn answer(&mut self, request: Value) -> Result<Value> {
         let model = request["model"].as_str().context("missing model")?;
-        if self.calls == 0 {
-            self.hunted = true;
-            self.first = model.into();
-        }
         let payload = merge_payload(&request)?;
         self.check_prefix(&request, &payload, model)?;
-        self.check_model(model)?;
+        self.check_model(model);
         let answer = match self.calls {
             0 => {
                 let hunter = symbiote_providers::catalog::resolve(model);
@@ -81,8 +79,8 @@ impl Script {
         Self {
             case,
             calls: 0,
-            hunted: false,
             first: String::new(),
+            voter: String::new(),
             prefix_system: String::new(),
             prefix_user: Default::default(),
         }
@@ -122,46 +120,18 @@ impl Script {
         Ok(())
     }
 
-    fn check_model(&self, model: &str) -> Result<()> {
-        if self.hunted {
-            let hunter = self.first.as_str();
-            let panel = [
-                "glm-5.3",
-                "moonshotai/kimi-k3.1-pro",
-                "deepseek/deepseek-v4.1-flash-1214",
-            ];
-            let voter = |first: usize, seat: usize| {
-                let mut order = panel.into_iter().cycle().skip(first).take(3);
-                order.by_ref().filter(|id| *id != hunter).nth(seat)
-            };
-            match self.calls {
-                0 => assert!(
-                    hunter == "amazon/ergo" || panel.contains(&hunter),
-                    "unexpected hunter {hunter}"
-                ),
-                1 => assert_eq!(voter(2, 0), Some(model), "wrong judge for {hunter}"),
-                2 => assert_eq!(model, "amazon/ergo", "wrong fixer"),
-                3 | 4 => assert_eq!(
-                    voter(1, self.calls - 3),
-                    Some(model),
-                    "wrong reviewer for {hunter}"
-                ),
-                _ => bail!("duplicate call"),
-            }
-        } else {
-            match self.calls {
-                1 => assert_eq!(model, "deepseek/deepseek-v4.1-flash-1214", "wrong judge"),
-                2 => assert_eq!(model, "amazon/ergo", "wrong fixer"),
-                3 => assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong first reviewer"),
-                4 => assert_eq!(
-                    model, "deepseek/deepseek-v4.1-flash-1214",
-                    "wrong second reviewer"
-                ),
-                _ => bail!("duplicate call"),
+    fn check_model(&mut self, model: &str) {
+        let is_free = |other: &str| model_family(model) != model_family(other);
+        match self.calls {
+            0 => self.first = model.into(),
+            2 => assert_eq!(model, ERGO, "wrong fixer"),
+            call => {
+                assert!(is_free(&self.first), "{model} judged its own find");
+                assert!(call == 1 || is_free(ERGO), "{model} reviewed its own fix");
+                assert!(call != 4 || is_free(&self.voter), "{model} voted twice");
+                self.voter = model.into();
             }
         }
-
-        Ok(())
     }
 }
 

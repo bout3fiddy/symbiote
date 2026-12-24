@@ -205,8 +205,8 @@ fn side_by_side(is_learning: bool) -> Result<()> {
 
 struct Wait(mpsc::SyncSender<String>, mpsc::Receiver<()>);
 impl Workers for Wait {
-    fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
-        (&["one", "two"], &["one", "two"])
+    fn models(&self) -> &'static [&'static str] {
+        &["one", "two"]
     }
 
     fn execute(

@@ -147,8 +147,8 @@ fn timed(sheet: &mut Sheet, work: impl FnOnce(&mut Sheet) -> Result<Reply>) -> R
 }
 
 impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
-    fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
-        (catalog::HUNTERS_BREAK, catalog::HUNTERS_GUARDS)
+    fn models(&self) -> &'static [&'static str] {
+        catalog::MODELS
     }
     fn execute(
         &mut self,

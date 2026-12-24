@@ -3,10 +3,9 @@ use symbiote_core::knobs::{Effort, KNOBS, Knobs, Side, Trial};
 use symbiote_core::{
     BanditChoice, BanditRun, BanditTarget, FILE_HALF_LIFE_MS, HARNESS_EPOCH, Lens, pick_ucb,
 };
-use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
 
-const BREAK_MODELS: [&str; 4] = [HUNTER, FIXER, SECOND, ERGO];
-const GUARD_MODELS: [&str; 4] = [ERGO, FIXER, SECOND, HUNTER];
+const POOL: [&str; 4] = [ERGO, GLM, KIMI, DEEPSEEK];
 const NOW_MS: u64 = 100 * FILE_HALF_LIFE_MS as u64;
 
 pub(super) fn replay() -> Result<()> {
@@ -40,7 +39,7 @@ fn hunt(target: &str, lens: Lens, model: &str, confirmed: bool) -> BanditRun {
 }
 
 fn pick(targets: &[BanditTarget], runs: &[BanditRun]) -> Result<BanditChoice> {
-    pick_ucb(targets, runs, &BREAK_MODELS, &GUARD_MODELS, NOW_MS).context("missing pick")
+    pick_ucb(targets, runs, &POOL, NOW_MS).context("missing pick")
 }
 
 fn files() -> Result<()> {
@@ -64,7 +63,7 @@ fn files() -> Result<()> {
     };
     let again = pick(&even, &[missed])?;
     assert_eq!(again.target, "a.ts", "a hunt without an answer was a look");
-    assert_eq!(again.model, FIXER, "the same hunter failed one file twice");
+    assert_eq!(again.model, GLM, "the same hunter failed one file twice");
     let mut once = ["a.ts", "b.ts"].map(|target| hunt(target, Lens::Guards, ERGO, false));
     assert_eq!(pick(&even, &once)?.target, "a.ts");
     once[1].confirmed = true;
@@ -105,10 +104,10 @@ fn sides() {
     let mut turns = Vec::new();
     for (hunter, side) in [
         (ERGO, Side::A),
-        (FIXER, Side::A),
+        (GLM, Side::A),
         (ERGO, Side::B),
         (ERGO, Side::A),
-        (FIXER, Side::B),
+        (GLM, Side::B),
     ] {
         let turn = trial.turn(Some(hunter), None, &turns);
         assert_eq!(turn.side, side, "one side got the better hunters");
@@ -128,7 +127,7 @@ fn hunters() -> Result<()> {
         ..file("fresh.ts", 1.0)
     }];
     let mut runs = Vec::new();
-    for model in GUARD_MODELS {
+    for model in POOL {
         let next = pick(&fresh, &runs)?.model;
         assert_eq!(next, model, "a hunter missed its first turn");
         runs.push(hunt("old.ts", Lens::Guards, &next, false));
@@ -137,42 +136,42 @@ fn hunters() -> Result<()> {
     runs[0].target = "fresh.ts".into();
     assert_eq!(
         pick(&fresh, &runs)?.model,
-        FIXER,
+        GLM,
         "a file met one hunter twice"
     );
     for turn in 0..8 {
-        for model in GUARD_MODELS {
+        for model in POOL {
             runs.push(hunt(
                 "old.ts",
                 Lens::Guards,
                 model,
-                model == SECOND && turn > 3,
+                model == KIMI && turn > 3,
             ));
         }
     }
-    assert_eq!(pick(&fresh, &runs)?.model, SECOND, "the best hunter waited");
+    assert_eq!(pick(&fresh, &runs)?.model, KIMI, "the best hunter waited");
     let mut stale = runs.clone();
-    for run in stale.iter_mut().filter(|run| run.model == HUNTER) {
+    for run in stale.iter_mut().filter(|run| run.model == DEEPSEEK) {
         run.epoch = HARNESS_EPOCH - 1;
     }
     let again = pick(&fresh, &stale)?.model;
     assert_eq!(
-        again, HUNTER,
+        again, DEEPSEEK,
         "an older harness still counts against a hunter"
     );
-    let mut turns = [0; GUARD_MODELS.len()];
+    let mut turns = [0; POOL.len()];
     for turn in 0..216 {
         for run in &mut runs {
             run.ended_ms = run.ended_ms.map(|ms| ms - 20 * 60_000);
         }
         let next = pick(&fresh, &runs)?.model;
-        let index = GUARD_MODELS.iter().position(|model| *model == next);
+        let index = POOL.iter().position(|model| *model == next);
         turns[index.context("unknown hunter")?] += 1;
         runs.push(hunt(
             "old.ts",
             Lens::Guards,
             &next,
-            next == SECOND && turn % 2 == 0,
+            next == KIMI && turn % 2 == 0,
         ));
     }
     assert!(turns[2] > 108, "the best hunter waited: {turns:?}");

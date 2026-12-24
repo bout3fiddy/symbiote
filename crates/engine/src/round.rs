@@ -104,10 +104,10 @@ impl Controller<'_> {
             runtime,
             &state.revision,
             state.cursor,
-            workers.hunters(),
+            workers.models(),
             now_ms()?,
         )?;
-        let selection = Selection::resolve(self.repo, &state, &mut plan, workers.hunters().0)?;
+        let selection = Selection::resolve(self.repo, &state, &mut plan, workers.models())?;
         if let Some(trial) = self.options.trial {
             selection.join(trial, self.repo, &mut plan)?;
         }

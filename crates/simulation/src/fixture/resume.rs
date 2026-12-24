@@ -1,7 +1,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::Feedback;
-use symbiote_providers::catalog::{ERGO, HUNTER, SECOND};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO, KIMI};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 const STEPS: [Action; 7] = [
@@ -101,7 +101,7 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     }
     let saved = repo.read::<Value>("SELECT record FROM next", [])?.pop();
     let saved = saved.context("nothing to go on with")?;
-    assert_ne!(saved["hunter"], HUNTER, "same as without a choice");
+    assert_ne!(saved["hunter"], DEEPSEEK, "same as without a choice");
     let is_talk = saved.to_string().contains("\"Assistant\":");
     assert!(!is_talk, "kept a conversation: {at} {end:?}");
     let next = at + usize::from(end == End::Stop);
@@ -204,7 +204,7 @@ fn tries_on(repo: &Repo, target: &str) -> Result<Option<u64>> {
 }
 
 fn kept_side(case: Sample) -> Result<()> {
-    for (id, side, writer) in [(2, "a", ERGO), (1, "b", SECOND)] {
+    for (id, side, writer) in [(2, "a", ERGO), (1, "b", KIMI)] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         if id == 1 {
@@ -419,8 +419,8 @@ struct Interrupt<'a> {
 }
 
 impl Workers for Interrupt<'_> {
-    fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
-        self.inner.hunters()
+    fn models(&self) -> &'static [&'static str] {
+        self.inner.models()
     }
 
     fn execute(

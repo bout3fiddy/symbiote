@@ -84,6 +84,7 @@ pub struct Plan {
     pub target: String,
     pub lens: symbiote_core::Lens,
     pub hunter_model: Option<String>,
+    pub standings: symbiote_core::standing::Standings,
     pub knobs: symbiote_core::knobs::Knobs,
     pub turn: Option<symbiote_core::knobs::Turn>,
     pub targets: usize,
@@ -305,7 +306,7 @@ impl Repo {
         position: usize,
     ) -> Result<Plan> {
         let now = crate::now_ms()?;
-        self.plan_with_hunters(inventory, runtime, previous, position, (&[], &[]), now)
+        self.plan_with_hunters(inventory, runtime, previous, position, &[], now)
     }
 
     pub fn plan_at(

@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_providers::catalog::TIE;
+use symbiote_providers::catalog::QWEN;
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     for seat in [None, Some(0), Some(1)] {
@@ -10,7 +10,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         let mut stages = run["stages"].as_array().into_iter().flatten();
         let review = stages.rfind(|stage| stage["action"] == "review");
         let votes = &review.context("missing review")?["meter"]["calls"];
-        let finder = seat.map_or(Some(TIE), |seat: usize| votes[seat]["model"].as_str());
+        let finder = seat.map_or(Some(QWEN), |seat: usize| votes[seat]["model"].as_str());
         let finder = finder.context("missing voter")?;
         repo.write("UPDATE bug SET finder = ?1", [finder])?;
         advance(&repo, case, Change::Overlap)?;

@@ -1,6 +1,6 @@
 use super::*;
 use symbiote_core::knobs::{Effort, KNOBS, Knobs, Trial, Writer};
-use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND, author};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, author};
 
 pub(super) const TRIAL: Trial = Trial {
     name: "fixture",
@@ -154,7 +154,7 @@ impl Model for Repair {
 fn dispute(turn: usize, q: &Value) -> Result<Value> {
     Ok(match turn {
         5 => {
-            assert!(q["model"] == "deepseek/deepseek-v4.1-flash-1214");
+            assert_eq!(q["model"], GLM);
             assert!(
                 q["messages"][2]["content"]
                     .as_str()
@@ -164,7 +164,7 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
             json!({"approve":false,"reason":"ambiguous","summary":"verify upper bound contract"})
         }
         6 => {
-            assert!(q["model"] == "glm-5.3");
+            assert_eq!(q["model"], KIMI);
             assert!(
                 q["messages"][2]["content"]
                     .as_str()
@@ -180,13 +180,13 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
         7 => {
             let payload = merge_payload(q)?;
             let dispute = payload["dispute"].to_string();
-            assert!(q["model"] == "moonshotai/kimi-k3.1-pro");
+            assert_eq!(q["model"], DEEPSEEK);
             assert!(dispute.contains("line 1 uses Math.max instead of Math.min"));
             assert!(dispute.contains("verify upper bound contract"));
             assert!(!dispute.contains("amazon/ergo"));
-            assert!(!dispute.contains("glm-5.3"));
+            assert!(!dispute.contains(KIMI));
             assert!(
-                !dispute.contains("deepseek"),
+                !dispute.contains(GLM),
                 "missing anonymized dispute brief: {dispute}"
             );
             json!({"approve":true,"reason":"supported"})
@@ -239,7 +239,7 @@ fn rewrite(turn: usize, q: &Value, c: Sample, knobs: Knobs) -> Result<Value> {
             edits(&[[c.path, "Math.max.bind(null, 60)", c.after]])
         }
         16 | 17 => {
-            let models = [ERGO, SECOND, HUNTER, FIXER];
+            let models = [ERGO, GLM, KIMI, DEEPSEEK];
             let independent = |model: &&str| ![ERGO, next].contains(model);
             let models: Vec<_> = models.into_iter().filter(independent).collect();
             assert_eq!(q["model"], models[turn - 16], "wrong reviewer");

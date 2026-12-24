@@ -4,7 +4,7 @@ mod panel;
 mod tools;
 
 use crate::{
-    catalog::{ERGO, FIXER, HUNTER, HUNTERS_GUARDS, resolve},
+    catalog::{MODELS, resolve},
     model::{
         Effort, Finish, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request, Response,
     },
@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use exchange::Exchange;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use symbiote_core::{Claim, Edit, Reply, Step};
+use symbiote_core::{Action, Claim, Edit, Reply, Step};
 use symbiote_engine::{
     Also, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, now_ms,
 };
@@ -56,6 +56,9 @@ pub fn ask<M: ModelProvider>(
     let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
     let prefix = context::prefix(plan, snapshot, step)?;
     let knobs = plan.knobs;
+    let job = [Action::Hunt, Action::Repair][usize::from(matches!(step, Step::Repair(_)))];
+    let spares = plan.standings.line(job, MODELS, &[id.to_owned()]);
+    assert!(!spares.contains(&id));
     let task = Exchange {
         id,
         prefix: &prefix,
@@ -67,7 +70,7 @@ pub fn ask<M: ModelProvider>(
             Step::Repair(_) => [knobs.repair[1]; 2],
             _ => [knobs.hunt; 2],
         },
-        spares: HUNTERS_GUARDS,
+        spares: &spares,
         plan,
         snapshot,
     };
@@ -512,6 +515,9 @@ pub fn check_reachability(
     snapshot: &Snapshot,
     sheet: &mut Sheet,
 ) -> Result<(bool, Option<String>)> {
+    let judges = plan.standings.line(Action::Judge, MODELS, &[]);
+    let (&id, spares) = judges.split_first().context("no judge")?;
+    assert!(!spares.contains(&id));
     let prefix = json!({
         "runtime": plan.recipe.runtime,
         "catalog": context::catalog(plan),
@@ -531,17 +537,17 @@ pub fn check_reachability(
     );
     let stage = json!({
         "instructions": include_str!("../prompts/reach.txt"),
-        "model_discipline": resolve(FIXER).expect("registered reviewer").discipline(),
+        "model_discipline": resolve(id).expect("registered judge").discipline(),
         "advisory": advisory_text,
     });
-    sheet.meter.model = Some(FIXER.into());
+    sheet.meter.model = Some(id.into());
 
     let data = Exchange {
-        id: FIXER,
+        id,
         prefix: &prefix,
         max_turns: TURNS_MAX,
         effort: [Effort::High; 2],
-        spares: HUNTERS_GUARDS,
+        spares,
         plan,
         snapshot,
     }

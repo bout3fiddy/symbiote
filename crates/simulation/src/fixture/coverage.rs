@@ -1,8 +1,8 @@
 use super::*;
 use symbiote_engine::Record;
-use symbiote_providers::catalog::{ERGO, FIXER};
+use symbiote_providers::catalog::{ERGO, GLM};
 
-const MODELS: &[&str] = &[ERGO, FIXER];
+const MODELS: &[&str] = &[ERGO, GLM];
 
 pub(super) fn replay() -> Result<()> {
     let dir = tempdir()?;
@@ -55,7 +55,7 @@ fn pick(repo: &Repo, run: u64, changes: &[&str]) -> Result<String> {
     repo.save(&state)?;
     let found = repo.discover(Some(Runtime::Bun))?;
     let now = 1_700_000_020_000;
-    let plan = repo.plan_with_hunters(found, Runtime::Bun, &revision, 0, (MODELS, MODELS), now)?;
+    let plan = repo.plan_with_hunters(found, Runtime::Bun, &revision, 0, MODELS, now)?;
     assert_eq!(plan.lens, symbiote_core::Lens::Guards);
     Ok(plan.target)
 }

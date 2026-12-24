@@ -1,7 +1,7 @@
 use super::*;
-use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND};
+use symbiote_providers::catalog::{ERGO, GLM, KIMI};
 
-const ASKED: [&str; 9] = [ERGO, ERGO, FIXER, HUNTER, ERGO, ERGO, FIXER, ERGO, SECOND];
+const ASKED: [&str; 9] = [ERGO, ERGO, GLM, ERGO, KIMI, ERGO, GLM, ERGO, KIMI];
 
 pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     let case = sample(Runtime::Bun);
@@ -36,9 +36,9 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     let r1 = r1.context("missing phase 0 round")?;
     assert!(r1.outcome == Outcome::Ready);
     assert_eq!(team.model.turn, ASKED.len());
-    let credits = [("hunt", FIXER), ("judge", ERGO), ("repair", FIXER)];
+    let credits = [("hunt", GLM), ("judge", KIMI), ("repair", GLM)];
     credited(&repo, r1.ticket.id, &credits)?;
-    let handed = [(ERGO, FIXER), (ERGO, FIXER)];
+    let handed = [(ERGO, GLM), (ERGO, GLM)];
     stood_in(&repo, r1.ticket.id, &handed)?;
     land(&repo, Some(r1))?;
     fs::write(&policy, r#"{"include":["other.ts"]}"#)?;
@@ -48,18 +48,17 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     let r2 = controller.round(&mut team)?;
     let r2 = r2.context("missing phase 1 round")?;
     assert!(r2.outcome == Outcome::NoFinding, "expected no finding");
-    credited(&repo, r2.ticket.id, &[("hunt", FIXER)])?;
+    credited(&repo, r2.ticket.id, &[("hunt", GLM)])?;
     stood_in(&repo, r2.ticket.id, &[])?;
     fs::write(&policy, r#"{"include":["range.ts","other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
-    let (hb, hg) = team.hunters();
     let st = repo.state()?;
     let plan = repo.plan_with_hunters(
         repo.discover(Some(Runtime::Bun))?,
         Runtime::Bun,
         &st.revision,
         st.cursor,
-        (hb, hg),
+        team.models(),
         symbiote_engine::now_ms()?,
     )?;
     assert!(plan.target == "range.ts");

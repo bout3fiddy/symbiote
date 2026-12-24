@@ -49,20 +49,13 @@ pub trait ModelProvider {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tools {
-    Unavailable,
-    Enabled,
-    Disabled,
-}
-
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub profile: Profile,
     pub effort: Effort,
     pub max_tokens: u32,
     pub messages: &'a [Message],
-    pub tools: Tools,
+    pub can_call: bool,
     pub can_test: bool,
 }
 

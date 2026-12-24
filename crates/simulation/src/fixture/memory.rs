@@ -103,14 +103,13 @@ fn check_first(repo: &Repo) -> Result<()> {
 }
 
 fn check_guards(repo: &Repo, team: &Team<EpisodicModel, Disposable>) -> Result<()> {
-    let (hb, hg) = team.hunters();
     let st = repo.state()?;
     let plan = repo.plan_with_hunters(
         repo.discover(Some(Runtime::Bun))?,
         Runtime::Bun,
         &st.revision,
         st.cursor,
-        (hb, hg),
+        team.models(),
         symbiote_engine::now_ms()?,
     )?;
     assert!(plan.guards.len() == 4);
@@ -209,11 +208,11 @@ impl EpisodicModel {
                 ]])
             }
             8 => {
-                assert_eq!(model, "deepseek/deepseek-v4.1-flash-1214", "wrong reviewer");
+                assert_eq!(model, "glm-5.3", "wrong reviewer");
                 json!({"approve":true,"reason":"supported","summary":"fixes f1"})
             }
             9 => {
-                assert!(model == "glm-5.3", "reviewer 2 mismatch: {model}");
+                assert_eq!(model, "deepseek/deepseek-v4.1-flash-1214", "wrong reviewer");
                 json!({"approve":false,"reason":"ambiguous","summary":"check f1"})
             }
             10 => {

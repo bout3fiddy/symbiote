@@ -9,6 +9,7 @@ mod learning;
 pub mod pace;
 mod policy;
 pub mod schedule;
+pub mod standing;
 pub use learning::*;
 pub use policy::*;
 
@@ -172,7 +173,7 @@ pub enum Reply {
     },
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Plan,

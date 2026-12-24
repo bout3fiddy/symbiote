@@ -3,7 +3,7 @@ use super::tools::tools_schema;
 use crate::catalog::{Profile, resolve};
 use crate::model::{
     Effort, FINISH_REASON_BYTES_MAX, Finish, Message, REASONING_ECHO_BYTES_MAX, Request, Response,
-    TOOL_ARGS_BYTES_MAX, TOOL_CALLS_MAX, TOOL_NAME_BYTES_MAX, ToolCall, Tools, Usage,
+    TOOL_ARGS_BYTES_MAX, TOOL_CALLS_MAX, TOOL_NAME_BYTES_MAX, ToolCall, Usage,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -35,11 +35,10 @@ pub fn request_allowed(request: &Value) -> bool {
     });
     let allowed = effort_ok
         && tokens_ok
-        && (profile.tools || request.get("tools").is_none())
         && request.get("background").is_none_or(|v| v == false)
         && request["stream"].as_bool().is_some();
     if allowed {
-        assert!(!profile.family.is_empty());
+        assert_eq!(request["model"], profile.id);
         assert_ne!(request.get("background"), Some(&Value::Bool(true)));
     }
     allowed
@@ -76,11 +75,9 @@ pub fn encode(request: Request<'_>) -> Result<Value> {
         serde_json::to_vec(&payload["messages"])?.len() <= profile.context_bytes_max,
         "context full"
     );
-    if request.tools != Tools::Unavailable {
-        payload["tools"] = tools_schema(request.can_test);
-        if request.tools == Tools::Disabled {
-            payload["tool_choice"] = json!("none");
-        }
+    payload["tools"] = tools_schema(request.can_test);
+    if !request.can_call {
+        payload["tool_choice"] = json!("none");
     }
     ensure!(
         request_allowed(&payload),
@@ -91,14 +88,8 @@ pub fn encode(request: Request<'_>) -> Result<Value> {
         payload["messages"].as_array().map(Vec::len),
         Some(request.messages.len())
     );
-    assert_eq!(
-        payload["tool_choice"] == "none",
-        request.tools == Tools::Disabled
-    );
-    assert_eq!(
-        payload["tools"].is_array(),
-        request.tools != Tools::Unavailable
-    );
+    assert_eq!(payload["tool_choice"] == "none", !request.can_call);
+    assert!(payload["tools"].is_array());
     Ok(payload)
 }
 

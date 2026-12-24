@@ -1,9 +1,9 @@
-use super::{ERGO, HUNTER, tools::page};
-use crate::catalog::{author, resolve};
-use anyhow::{Result, bail};
+use super::tools::page;
+use crate::catalog::{MODELS, author, resolve};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use symbiote_core::{Lens, Step, knobs::Writer};
+use symbiote_core::{Action, Lens, Step, knobs::Writer};
 use symbiote_engine::{Plan, Sheet, Snapshot};
 
 const COMPANION_CHARS_MAX: usize = 64000;
@@ -22,15 +22,18 @@ pub(super) fn prepare<'a>(
     if matches!(step, Step::Hunt) && plan.hunter_model.as_ref().is_some_and(String::is_empty) {
         bail!("missing hunter model");
     }
-    let spare = if is_mend { ERGO } else { HUNTER };
+    let hunters = plan.standings.line(Action::Hunt, MODELS, &[]);
+    let best = *hunters.first().context("no hunter")?;
+    assert!(MODELS.contains(&best));
+    let hunter = plan.hunter_model.as_deref().unwrap_or(best);
     let (id, system, evidence) = match step {
         Step::Locate => (
-            plan.hunter_model.as_deref().unwrap_or(HUNTER),
+            hunter,
             include_str!("../../prompts/locate.txt"),
             Value::Null,
         ),
         Step::Hunt => (
-            plan.hunter_model.as_deref().unwrap_or(spare),
+            hunter,
             if is_mend {
                 include_str!("../../prompts/hunt_mend.txt")
             } else {

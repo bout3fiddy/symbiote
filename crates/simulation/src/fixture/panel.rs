@@ -1,6 +1,6 @@
 use super::*;
 use symbiote_engine::BudgetStop;
-use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND};
+use symbiote_providers::catalog::{ERGO, GLM, KIMI};
 use symbiote_providers::model::{Finish, Usage};
 
 pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
@@ -90,7 +90,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     );
     let calls = jsheet.meter.calls.iter();
     let asked = calls.filter_map(|call| call.model.as_deref());
-    assert!(asked.eq([HUNTER, FIXER, ERGO]), "the wrong judges");
+    assert!(asked.eq([ERGO, GLM, KIMI]), "the wrong judges");
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 0);
     let review = Step::Review(symbiote_core::Candidate {
         proof: proof.clone(),
@@ -102,10 +102,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 1);
     let calls = vsheet.meter.calls.iter();
     let asked = calls.filter_map(|call| call.model.as_deref());
-    assert!(
-        asked.eq([ERGO, SECOND, HUNTER]),
-        "the strict reviewers go first"
-    );
+    assert!(asked.eq([ERGO, GLM, KIMI]), "the wrong reviewers");
     let rules = [&jsheet, &vsheet].map(|sheet| sheet.meter.rule_id.as_deref());
     assert_eq!(rules, [None, Some("retry_race")], "the fix lost its rule");
     interrupted_panel(team.model.clone(), plan, snap, &review)?;
@@ -145,7 +142,7 @@ fn interrupted_panel(
         assert_eq!(stopped.model.as_deref(), Some("amazon/ergo"));
         assert_eq!(stopped.reason.as_deref(), Some("provider_failure"));
         let sibling = &sheet.meter.calls[1];
-        assert_eq!(sibling.model.as_deref(), Some(SECOND));
+        assert_eq!(sibling.model.as_deref(), Some(GLM));
         if matches!(faults, Faults::First) {
             assert_eq!(sibling.input_tokens, Some(100));
             assert_eq!(sibling.output_tokens, Some(20));
@@ -188,7 +185,7 @@ impl Model for ParallelPanelModel {
         model::scripted(input, |request| {
             let model = request["model"].as_str().unwrap_or("");
             match (self.faults, model) {
-                (Faults::First | Faults::Both, ERGO) | (Faults::Both, SECOND) => {
+                (Faults::First | Faults::Both, ERGO) | (Faults::Both, GLM) => {
                     return Err(BudgetStop("inference limit").into());
                 }
                 _ => {}
@@ -209,14 +206,10 @@ impl Model for ParallelPanelModel {
             }
             let garbled = matches!(self.faults, Faults::Garbled);
             let reviewing = instr.contains("PROPOSED REPLACEMENTS");
-            let (refuses, decides) = if reviewing {
-                (SECOND, HUNTER)
-            } else {
-                (HUNTER, ERGO)
-            };
+            let refuses = if reviewing { GLM } else { ERGO };
             assert_eq!(
                 stage_val.get("dispute").is_some(),
-                self.faults == Faults::None && model == decides,
+                self.faults == Faults::None && model == KIMI,
                 "only the tie-breaker hears of the dispute"
             );
             let reply = if model == refuses {

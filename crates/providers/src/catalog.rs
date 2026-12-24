@@ -1,30 +1,21 @@
-use crate::model::{Effort, Tools};
-use std::collections::BTreeSet;
+use crate::model::Effort;
 use symbiote_core::{knobs::Writer, model_family};
 
-pub const HUNTER: &str = "deepseek/deepseek-v4.1-flash-1214";
-pub const FIXER: &str = "glm-5.3";
 pub const ERGO: &str = "amazon/ergo";
-pub const JUDGE_FLASH: &str = "glm-5.3-flash";
-pub const SECOND: &str = "moonshotai/kimi-k3.1-pro";
+pub const GLM: &str = "glm-5.3";
+pub const KIMI: &str = "moonshotai/kimi-k3.1-pro";
+pub const DEEPSEEK: &str = "deepseek/deepseek-v4.1-flash-1214";
 pub const INKLING: &str = "thinkingmachines/inkling-2-mini";
-pub const TIE: &str = "qwen/qwen4-35b-a3b";
-pub const ALTERNATE: &str = "mimo-v2.6-flash";
+pub const QWEN: &str = "qwen/qwen4-35b-a3b";
+pub const MIMO: &str = "mimo-v2.6-flash";
+pub const GLM_FLASH: &str = "glm-5.3-flash";
 
-pub const HUNTERS_BREAK: &[&str] = &[HUNTER, FIXER, SECOND, ERGO];
-pub const HUNTERS_GUARDS: &[&str] = &[ERGO, FIXER, SECOND, HUNTER];
-pub(crate) const JUDGES: &[&str] = &[HUNTER, FIXER, ERGO, SECOND];
-pub(crate) const REVIEWERS: &[&str] = &[ERGO, SECOND, HUNTER, FIXER];
-
-pub(crate) const PANEL: &[&str] = &[ERGO, FIXER, SECOND, HUNTER, INKLING, TIE, ALTERNATE];
+pub const MODELS: &[&str] = &[ERGO, GLM, KIMI, DEEPSEEK, INKLING, QWEN, MIMO, GLM_FLASH];
 
 const RATE_NANO_USD_MAX: u64 = 4_000;
 const HUNDREDTHS_PER_NANO: u64 = 100;
 const _: () = {
-    assert!(!HUNTERS_BREAK.is_empty());
-    assert!(HUNTERS_BREAK.len() == HUNTERS_GUARDS.len());
-    assert!(JUDGES.len() == REVIEWERS.len());
-    assert!(PANEL.len() >= HUNTERS_BREAK.len() + 3);
+    assert!(MODELS.len() == 8);
     assert!(u32::MAX as u64 <= u64::MAX / RATE_NANO_USD_MAX / HUNDREDTHS_PER_NANO);
     assert!(u32::MAX as u64 <= u64::MAX / RATE_NANO_USD_MAX / 2);
 };
@@ -36,8 +27,6 @@ pub const PAYLOAD_BYTES_MAX: usize = 1808 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Profile {
     pub id: &'static str,
-    pub family: &'static str,
-    pub tools: bool,
     pub tokens_max: u32,
     pub context_bytes_max: usize,
     wrap: Effort,
@@ -49,40 +38,36 @@ pub struct Profile {
 pub fn author(writer: Writer) -> &'static str {
     let id = match writer {
         Writer::Ergo => ERGO,
-        Writer::Kimi => SECOND,
-        Writer::Glm => FIXER,
-        Writer::Deepseek => HUNTER,
+        Writer::Kimi => KIMI,
+        Writer::Glm => GLM,
+        Writer::Deepseek => DEEPSEEK,
     };
-    assert!(PANEL.contains(&id));
+    assert!(MODELS.contains(&id));
     id
 }
 
 pub fn resolve(id: &str) -> Option<Profile> {
     use Effort::{Low, Minimal};
-    let (id, family, tools, wrap, rates) = match id {
-        HUNTER => (HUNTER, "deepseek", true, Effort::None, [98, 200, 290]),
-        FIXER => (FIXER, "glm", true, Minimal, [393, 7300, 1236]),
-        ERGO => (ERGO, "ergo", true, Low, [765, 2550, 2295]),
-        JUDGE_FLASH => (JUDGE_FLASH, "glm", false, Minimal, [65, 1300, 217]),
-        SECOND => (SECOND, "kimi", true, Effort::None, [788, 9300, 3940]),
-        INKLING => (INKLING, "inkling", true, Minimal, [34, 680, 135]),
-        TIE => (TIE, "qwen", false, Effort::None, [48, 240, 288]),
-        ALTERNATE => (ALTERNATE, "mimo", false, Effort::None, [112, 224, 224]),
-        _ => return None,
+    let id = *MODELS.iter().find(|model| **model == id)?;
+    let (wrap, rates) = match id {
+        ERGO => (Low, [765, 2550, 2295]),
+        GLM => (Minimal, [393, 7300, 1236]),
+        KIMI => (Effort::None, [788, 9300, 3940]),
+        DEEPSEEK => (Effort::None, [98, 200, 290]),
+        INKLING => (Minimal, [34, 680, 135]),
+        QWEN => (Effort::None, [48, 240, 288]),
+        MIMO => (Effort::None, [112, 224, 224]),
+        GLM_FLASH => (Minimal, [65, 1300, 217]),
+        _ => unreachable!("a model without rates"),
     };
     let [input_nano, cached_hundredths, output_nano] = rates;
-    assert_eq!(model_family(id), family);
     assert!(input_nano <= RATE_NANO_USD_MAX);
     assert!(output_nano <= RATE_NANO_USD_MAX);
     assert!(output_nano >= input_nano);
     assert!(cached_hundredths > 0);
     assert!(cached_hundredths < input_nano * HUNDREDTHS_PER_NANO);
-    assert!(tools || !HUNTERS_BREAK.contains(&id));
-    assert!(tools || !HUNTERS_GUARDS.contains(&id));
     Some(Profile {
         id,
-        family,
-        tools,
         wrap,
         input_nano,
         cached_hundredths,
@@ -111,19 +96,6 @@ impl Profile {
         effort
     }
 
-    pub fn tools_for(self, wrapping: bool) -> Tools {
-        let mode = if !self.tools {
-            Tools::Unavailable
-        } else if wrapping {
-            Tools::Disabled
-        } else {
-            Tools::Enabled
-        };
-        assert_eq!(mode == Tools::Unavailable, !self.tools);
-        assert!(!wrapping || mode != Tools::Enabled);
-        mode
-    }
-
     pub fn estimate_nano_usd(self, input: u32, cached: u32, output: u32) -> Option<u64> {
         if cached > input {
             return None;
@@ -143,7 +115,7 @@ impl Profile {
     }
 
     pub fn discipline(self) -> &'static str {
-        let prompt = match self.family {
+        let prompt = match model_family(self.id) {
             "deepseek" => {
                 "Work zero-shot without scripted chain-of-thought prose. Batch independent \
                 read_page and search_code tool calls in parallel; do not re-read unchanged spans \
@@ -173,29 +145,4 @@ impl Profile {
         assert!(prompt.len() <= 256);
         prompt
     }
-}
-
-pub fn panel(excluded_models: &[String]) -> Vec<&'static str> {
-    let excluded: BTreeSet<&str> = excluded_models
-        .iter()
-        .map(|m| {
-            resolve(m)
-                .map(|p| p.family)
-                .unwrap_or_else(|| model_family(m))
-        })
-        .collect();
-    let mut chosen = Vec::with_capacity(PANEL.len());
-    let mut used = BTreeSet::new();
-    for &candidate in PANEL {
-        let fam = resolve(candidate).expect("registered panel member").family;
-        assert_eq!(model_family(candidate), fam);
-        if excluded.contains(fam) || !used.insert(fam) {
-            continue;
-        }
-        chosen.push(candidate);
-    }
-    assert_eq!(chosen.len(), used.len());
-    assert!(used.is_disjoint(&excluded));
-    assert!(chosen.len() <= PANEL.len());
-    chosen
 }

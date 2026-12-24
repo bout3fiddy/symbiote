@@ -361,7 +361,7 @@ fn interrupted_history(repo: &Repo, base: &symbiote_engine::Base) -> Result<()> 
         Runtime::Bun,
         "",
         0,
-        (&HUNTERS, &HUNTERS),
+        &HUNTERS,
         1_700_000_020_000,
     )?;
     assert_eq!(

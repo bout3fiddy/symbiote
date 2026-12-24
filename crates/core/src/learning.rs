@@ -144,8 +144,7 @@ pub fn pick_model(
 pub fn pick_ucb(
     targets: &[BanditTarget],
     runs: &[BanditRun],
-    hunters_break: &[&str],
-    hunters_guards: &[&str],
+    pool: &[&str],
     now_ms: u64,
 ) -> Option<BanditChoice> {
     if targets.is_empty() {
@@ -176,10 +175,6 @@ pub fn pick_ucb(
             if !has_interrupted && has_changed && !lens_changed {
                 continue;
             }
-            let pool = match lens {
-                Lens::Break => hunters_break,
-                Lens::Guards => hunters_guards,
-            };
             let cell = looks().filter(|r| r.target == item.target && r.lens == lens);
             let (cell_n, bugs_per_hunt) = hunts(cell, now_ms, FILE_HALF_LIFE_MS);
             assert!(cell_n <= total_n);

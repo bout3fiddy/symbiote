@@ -45,6 +45,7 @@ mod reported;
 mod resume;
 mod script;
 mod seeds;
+mod standings;
 mod tools;
 
 use script::{Disposable, script};
@@ -197,6 +198,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         pipeline::pipelining_and_recovery_replay().context("pipelining and recovery fixture")?;
         panel::efficiency_pool_and_panel_replay().context("efficiency pool and panel fixture")?;
         durability::north_star_durability_replay().context("north star durability fixture")?;
+        standings::replay().context("standings from records fixture")?;
         early::early_replay().context("early step fixture")?;
         leads::replay().context("leads fixture")?;
         bench::replay().context("test bench fixture")?;

@@ -2,7 +2,7 @@ use super::*;
 use symbiote_core::knobs::Trial;
 use symbiote_engine::acceptance::Policy;
 use symbiote_providers::boundless::{decode, encode};
-use symbiote_providers::catalog::{ERGO, HUNTER};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO};
 
 const FILES: [[&str; 4]; 2] = [
     ["range.ts", "clampToMaximum", "max", "9"],
@@ -60,8 +60,8 @@ fn lead(is_cut: bool) -> Result<()> {
     );
     let worst = leads[count - 1].id;
     let sql = "UPDATE bug SET finder = ?1, claim = json_set(claim, '$.severity', ?2) WHERE id = ?3";
-    assert_eq!(repo.write(sql, (HUNTER, "high", worst))?, 1);
-    team.model.finder = json!(HUNTER);
+    assert_eq!(repo.write(sql, (DEEPSEEK, "high", worst))?, 1);
+    team.model.finder = json!(DEEPSEEK);
     let mut state = repo.state()?;
     assert!(state.delivery.take().is_some() && state.queue.is_empty());
     repo.save(&state)?;

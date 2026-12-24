@@ -14,20 +14,22 @@ pub(super) fn replay() -> Result<()> {
 
 fn context_policy() -> Result<()> {
     use symbiote_providers::boundless::encode;
-    use symbiote_providers::catalog::{HUNTER, resolve};
-    use symbiote_providers::model::{Message, Request, Tools};
-    let profile = resolve(HUNTER).context("missing discovery profile")?;
+    use symbiote_providers::catalog::{DEEPSEEK, resolve};
+    use symbiote_providers::model::{Message, Request};
+    let profile = resolve(DEEPSEEK).context("missing discovery profile")?;
     let request = Request {
         profile,
         messages: &[Message::User("small".into())],
         effort: profile.effort(symbiote_providers::model::Effort::High, false),
         max_tokens: profile.tokens_max,
-        tools: Tools::Unavailable,
+        can_call: false,
         can_test: false,
     };
     let encoded = encode(request)?;
     assert_eq!(encoded["messages"][0]["content"], "small");
     assert_eq!(encoded["max_tokens"], profile.tokens_max);
+    assert_eq!(encoded["tool_choice"], "none");
+    assert_eq!(encoded["tools"].as_array().map(Vec::len), Some(2));
     let oversize = Request {
         max_tokens: profile.tokens_max + 1,
         ..request
@@ -100,7 +102,7 @@ fn events() -> Result<()> {
 
 fn lost_answer() -> Result<()> {
     const SENT_MS: u64 = 1_709_251_199_000;
-    let profile = catalog::resolve(catalog::FIXER).context("missing model")?;
+    let profile = catalog::resolve(catalog::GLM).context("missing model")?;
     let mut sent = Account::new(SENT_MS).send(profile.id, SENT_MS);
     let row = |model: &str, output: u32, at: &str, duration_ms: u64| {
         json!({"model":model, "created_at":at, "duration_ms":duration_ms, "input_tokens":1_000,
@@ -111,7 +113,7 @@ fn lost_answer() -> Result<()> {
         row(profile.id, 40, next_day, 9_000),
         row(profile.id, 7, leap_day, 5_100),
         row(profile.id, 9, next_day, 4_800),
-        row(catalog::HUNTER, 5, leap_day, 5_300),
+        row(catalog::DEEPSEEK, 5, leap_day, 5_300),
     ]});
     for (spent_ms, output) in [(Some(5_500), 7), (Some(8_000), 9), (None, 40)] {
         sent.ended_ms = spent_ms.map(|ms: u64| SENT_MS + ms);
@@ -121,7 +123,7 @@ fn lost_answer() -> Result<()> {
         assert_eq!(found.estimated_nano_usd, price);
         assert!(found.reported_usd.is_none(), "took a flat plan for free");
     }
-    let others = json!({"data":[row(catalog::HUNTER, 5, leap_day, 2_000)]});
+    let others = json!({"data":[row(catalog::DEEPSEEK, 5, leap_day, 2_000)]});
     assert!(listed(profile, &others, &sent)?.is_none());
     sent.ended_ms = Some(SENT_MS + 60_000);
     assert!(

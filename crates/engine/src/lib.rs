@@ -60,8 +60,8 @@ impl std::error::Error for BudgetStop {}
 pub type Work<'a> = (&'a Step, &'a Snapshot, &'a mut Sheet);
 
 pub trait Workers {
-    fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
-        (&[], &[])
+    fn models(&self) -> &'static [&'static str] {
+        &[]
     }
     fn execute(
         &mut self,

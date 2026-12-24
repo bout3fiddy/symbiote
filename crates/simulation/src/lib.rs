@@ -7,6 +7,7 @@ mod pace;
 mod samples;
 mod schedule;
 mod selection;
+mod standing;
 mod transitions;
 mod verification;
 use anyhow::{Result, bail};
@@ -31,6 +32,7 @@ pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     gateway::replay()?;
     checks::replay()?;
     selection::replay()?;
+    standing::replay()?;
     transitions::replay();
     schedule::replay();
     pace::replay()?;

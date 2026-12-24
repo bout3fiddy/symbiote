@@ -34,22 +34,6 @@ pub(super) fn replay_models(repo: &Repo) -> Result<()> {
         ergo_team.model.saw_tools,
         "amazon/ergo native tools check failed"
     );
-    ds_plan.hunter_model = Some("qwen/qwen4-35b-a3b".into());
-    let mut tie_team = Team {
-        model: DirectTieModel {
-            saw_no_tools: false,
-        },
-        sandbox: Disposable::new(sample(Runtime::Bun))?,
-    };
-    let mut tie_sheet = symbiote_engine::Sheet::default();
-    let tie_reply = tie_team.execute(
-        &symbiote_core::Step::Hunt,
-        &ds_plan,
-        &ds_snap,
-        &mut tie_sheet,
-    )?;
-    assert!(tie_reply == symbiote_core::Reply::Hunt(None));
-    assert!(tie_team.model.saw_no_tools, "tie direct mode check failed");
 
     Ok(())
 }
@@ -485,34 +469,6 @@ impl Model for ErgoToolsModel {
                 "amazon/ergo should receive native tools: {request}"
             );
             self.saw_tools = true;
-            Ok(metered_response(
-                json!({
-                    "finding": null,
-                    "covered": "ok"
-                }),
-                json!({
-                    "input_tokens": 100,
-                    "output_tokens": 20
-                }),
-            ))
-        })
-    }
-}
-
-struct DirectTieModel {
-    saw_no_tools: bool,
-}
-
-impl Model for DirectTieModel {
-    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
-        model::scripted(input, |request| {
-            assert!(request["model"] == "qwen/qwen4-35b-a3b");
-            assert!(request.get("tools").is_none());
-            assert!(
-                request.get("tool_choice").is_none(),
-                "tie model must stay in direct mode without tools: {request}"
-            );
-            self.saw_no_tools = true;
             Ok(metered_response(
                 json!({
                     "finding": null,

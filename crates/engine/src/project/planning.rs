@@ -12,13 +12,12 @@ use symbiote_core::Lens;
 const MISSED_TESTS_MAX: usize = 3;
 
 type Forced<'a> = (&'a str, Option<Lens>, Option<&'a str>);
-type Hunters<'a> = (&'a [&'a str], &'a [&'a str]);
 
 struct Request<'a> {
     runtime: Runtime,
     previous: &'a str,
     position: usize,
-    hunters: Hunters<'a>,
+    pool: &'a [&'a str],
     now_ms: u64,
     forced: Option<Forced<'a>>,
 }
@@ -54,7 +53,7 @@ impl Repo {
                 runtime,
                 previous: "",
                 position: 0,
-                hunters: (&[], &[]),
+                pool: &[],
                 now_ms: crate::now_ms()?,
                 forced: Some((target, lens, model)),
             },
@@ -87,7 +86,7 @@ impl Repo {
         inventory: Inventory,
         runtime: Runtime,
         target: &str,
-        hunters: &[&str],
+        pool: &[&str],
     ) -> Result<Plan> {
         assert!(inventory.choices.iter().any(|c| c.runtime == runtime));
         let plan = self.plan_inner(
@@ -96,13 +95,13 @@ impl Repo {
                 runtime,
                 previous: "",
                 position: 0,
-                hunters: (hunters, &[]),
+                pool,
                 now_ms: crate::now_ms()?,
                 forced: Some((target, Some(Lens::Break), None)),
             },
         )?;
         assert_eq!(plan.target, target);
-        assert_eq!(plan.hunter_model.is_some(), !hunters.is_empty());
+        assert_eq!(plan.hunter_model.is_some(), !pool.is_empty());
         Ok(plan)
     }
 
@@ -112,7 +111,7 @@ impl Repo {
         runtime: Runtime,
         previous: &str,
         position: usize,
-        hunters: Hunters<'_>,
+        pool: &[&str],
         now_ms: u64,
     ) -> Result<Plan> {
         let plan = self.plan_inner(
@@ -121,7 +120,7 @@ impl Repo {
                 runtime,
                 previous,
                 position,
-                hunters,
+                pool,
                 now_ms,
                 forced: None,
             },
@@ -269,6 +268,7 @@ impl Planning<'_> {
             target: primary.clone(),
             lens,
             hunter_model: selection.hunter_model,
+            standings: self.history.standings,
             knobs: symbiote_core::knobs::KNOBS,
             turn: None,
             mode: target.mode.clone(),

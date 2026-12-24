@@ -1,10 +1,10 @@
 use super::{Exchange, ModelProvider, SUMMARY_CHARS_MAX, clean_summary};
-use crate::catalog::{JUDGES, REVIEWERS, panel, resolve};
+use crate::catalog::{MODELS, resolve};
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
-use symbiote_core::{Reply, Step};
+use symbiote_core::{Reply, Step, model_family};
 use symbiote_engine::{BudgetStop, Sheet};
 
 const VOTERS_MAX: usize = 3;
@@ -35,17 +35,17 @@ pub(super) fn evaluate(
     stage: &Value,
     sheet: &mut Sheet,
 ) -> Result<Reply> {
-    let mut voters = panel(&sheet.exclude_models);
-    ensure!(voters.len() >= VOTERS_MAX, "insufficient independent panel");
     let is_review = matches!(step, Step::Review(_));
     assert!(is_review || matches!(step, Step::Judge(_)));
-    let order = if is_review { REVIEWERS } else { JUDGES };
-    voters.sort_by_cached_key(|id| {
-        let seat = order.iter().position(|other| other == id);
-        (seat.is_none(), seat)
-    });
-    assert!(voters.is_sorted_by_key(|id| !order.contains(id)));
-    assert_ne!(voters[0], voters[1]);
+    let job = step.action().expect("a job for the panel");
+    let voters = task.plan.standings.line(job, MODELS, &sheet.exclude_models);
+    ensure!(voters.len() >= VOTERS_MAX, "insufficient independent panel");
+    let is_out = |voter: &&str| {
+        let mut others = sheet.exclude_models.iter();
+        others.any(|other| model_family(other) == model_family(voter))
+    };
+    assert!(!voters.iter().any(is_out));
+    assert_ne!(model_family(voters[0]), model_family(voters[1]));
     let mut ballot = Ballot::default();
     let mut earlier = std::mem::take(&mut sheet.panel);
     let mut seat = |voter: &str| Sheet {

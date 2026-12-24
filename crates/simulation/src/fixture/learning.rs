@@ -186,6 +186,39 @@ fn check_report(repo: &Repo) -> Result<()> {
             == 9),
         "wrong history totals"
     );
+    check_standings(&report)
+}
 
+fn check_standings(report: &Value) -> Result<()> {
+    use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
+    let jobs = &report["standings"];
+    let row = |job: &str, model: &str| {
+        let of = |kind: &str| {
+            let tally = &jobs[job][model][kind];
+            [tally["right"].as_f64(), tally["tries"].as_f64()].map(Option::unwrap_or_default)
+        };
+        [of("unsound"), of("sound")]
+    };
+    let fixes = row("repair", ERGO);
+    assert_eq!(fixes, [[0.0; 2], [1.0, 2.0]], "a fix that came back held");
+    let judged = row("judge", GLM);
+    assert_eq!(judged, [[0.0; 2], [2.0; 2]], "a real bug counted as false");
+    for (model, unsound, sound) in [
+        (GLM, [0.0, 1.0], [1.0; 2]),
+        (KIMI, [0.0, 1.0], [0.0; 2]),
+        (DEEPSEEK, [0.0; 2], [1.0; 2]),
+    ] {
+        let reviewed = row("review", model);
+        assert_eq!(reviewed, [unsound, sound], "{model} reviewed");
+    }
+    let sum = |rows: &Value, key: &str| -> Result<f64> {
+        let rows = rows.as_object().context("missing rows")?;
+        Ok(rows.values().filter_map(|row| row[key].as_f64()).sum())
+    };
+    let jobs = jobs.as_object().context("missing standings")?;
+    let billed = jobs.values().map(|models| sum(models, "usd"));
+    let billed: f64 = billed.sum::<Result<_>>()?;
+    let spent = sum(&report["models"], "estimated_usd")?;
+    assert!((billed - spent).abs() < 1e-9, "a call without a job");
     Ok(())
 }

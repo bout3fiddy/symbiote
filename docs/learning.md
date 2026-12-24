@@ -57,7 +57,7 @@ Symbiote looks back over up to 2,048 rounds.
 - **Where to look.** Changed files come first, except where Symbiote's own fixes changed them. After that, files with more bugs per hunt come up more often, and older results fade. Every fourth round ignores recent changes and visits a neglected file.
 - **What to look for.** Each hunt looks for broken behavior or for security gaps. If the file still waits for the other kind, the same conversation goes on to that.
 - **Where else.** Once a bug is confirmed, its hunter searches your other files for the same mistake. What turns up there goes first, the most serious before the rest.
-- **Who looks.** Models that find more real bugs hunt more often.
+- **Which model does what.** No model has a fixed job. Those that find more real bugs hunt more often. Judges and reviewers are ranked by how much bad work they stopped and how much good work they let through. Price only decides between models whose results are equally good, as far as the numbers can tell. What counts is what became of the fix later. A result counts half as much after a week, and the second vote now and then goes to a model with few tries, so new ones get their chance. When a model fails in the middle of its work, the next best one takes over. Only who writes the fix is still set in `knobs.rs`, until the trial under [Recorded calls](#recorded-calls) is over.
 - **What is known.** Hunters are told what was fixed here, what was refused and why, and what is still open. The same claim is not brought twice.
 - **What must stay fixed.** The tests of earlier fixes, up to 24 for a file, run again with every new fix there.
 
@@ -90,7 +90,7 @@ symbiote inspect 7 . --evidence
 symbiote report . --last 100 --json
 ```
 
-`inbox` lists what needs you, `inspect` shows one round step by step, and `report` adds up outcomes, times, tokens and cost. Unknown costs stay unknown.
+`inbox` lists what needs you, `inspect` shows one round step by step, and `report` adds up outcomes, times, tokens and cost. Unknown costs stay unknown. Under `standings` it lists for each job and model how many tries were right and what all of them cost, failed ones included.
 
 Everything is in one SQLite database, `.git/symbiote/symbiote.db`: what is under way, every round with each of its steps, and the test, the failure and the fix. Any SQLite tool can read it. Conversations with models and keys are never written to disk.
 

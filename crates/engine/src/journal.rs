@@ -280,14 +280,21 @@ impl Meter {
         self.calls.is_empty() && self.checks.is_empty()
     }
 
-    pub(crate) fn nano_usd(&self) -> u64 {
+    pub(crate) fn bills(&self) -> &[Self] {
         let bills = match &self.calls[..] {
             [] => std::slice::from_ref(self),
             calls => calls,
         };
         assert!(!bills.is_empty());
         assert!(bills.iter().all(|bill| bill.calls.is_empty()));
-        let billed = bills.iter().filter_map(|bill| bill.estimated_nano_usd);
+        bills
+    }
+
+    pub(crate) fn nano_usd(&self) -> u64 {
+        let billed = self
+            .bills()
+            .iter()
+            .filter_map(|bill| bill.estimated_nano_usd);
         billed.fold(0, u64::saturating_add)
     }
 

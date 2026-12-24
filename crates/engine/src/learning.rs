@@ -1,4 +1,5 @@
 mod history;
+mod standing;
 
 use super::{Repo, state::atomic};
 use anyhow::{Context, Result, ensure};
@@ -295,6 +296,7 @@ pub(crate) struct History {
     pub covered: Vec<(String, symbiote_core::Lens, String)>,
     pub open: Vec<(String, String)>,
     pub runs: Vec<symbiote_core::BanditRun>,
+    pub standings: symbiote_core::standing::Standings,
     pub signals: BTreeMap<String, Signals>,
     pub groups: Vec<Vec<String>>,
     pub refusals: Vec<String>,
