@@ -7,6 +7,7 @@ use super::*;
 use acceptance::Delivery;
 use attempts::Attempts;
 use database::Saving;
+use line::{Body, Draft, Row, SYMBIOTE};
 use next::Next;
 pub use next::Unfinished;
 use question::Question;
@@ -14,6 +15,7 @@ use selection::{Known, Selection};
 use serde_json::{Value, json};
 use state::Intent;
 use std::fs::File;
+use symbiote_core::line::Kind;
 use symbiote_core::{Claim, Lens, Proof};
 
 struct Round {
@@ -23,6 +25,7 @@ struct Round {
     plan: Plan,
     snapshot: Snapshot,
     next: Next,
+    row: Option<Row>,
     hunted: Option<(String, Value)>,
 }
 
@@ -33,7 +36,7 @@ impl Controller<'_> {
         if state.queue.len() + state.jobs.len() >= state::HISTORY_MAX {
             return Ok(None);
         }
-        let Some((id, next)) = self.repo.cut_off()? else {
+        let Some((id, next, row)) = self.repo.cut_off()? else {
             if let Some(id) = state.due_question(now_ms()?) {
                 return self.ask_again((lock, state), id, workers).map(Some);
             }
@@ -60,10 +63,15 @@ impl Controller<'_> {
             plan,
             snapshot,
             next,
+            row: None,
             hunted: None,
         };
         let job = round.job(Action::Plan);
-        self.repo.change(|db| round.state.take(db, job))?;
+        round.row = self.repo.change(|db| {
+            round.state.take(db, job)?;
+            let row = row.map(|row| line::take(db, row.id, id, now_ms()?));
+            row.transpose()
+        })?;
         assert_eq!(round.ticket.id, id);
         round.run(self, workers).map(Some)
     }
@@ -136,6 +144,7 @@ impl Controller<'_> {
             ticket,
             snapshot: self.repo.snapshot(&plan)?,
             next: Next::first(&plan),
+            row: None,
             plan,
             hunted: None,
         };
@@ -354,6 +363,10 @@ impl Round {
     fn record(&mut self, repo: &Repo, mut reply: Reply, mut sheet: Sheet) -> Result<()> {
         assert!(self.lock.is_some());
         let step = self.next.step.clone();
+        let refused = match step {
+            Step::Review(_) => Outcome::Rejected,
+            _ => Outcome::Regression,
+        };
         let is_moved = self.refocus(repo, &reply, &mut sheet)?;
         if let Some(row) = self.ticket.row {
             repo.recheck((&self.plan, row), &mut reply, &mut sheet)?;
@@ -393,9 +406,53 @@ impl Round {
             };
             assert!(known.is_none() || self.next.early.is_none());
             self.next.early = self.next.early.take().or(known);
-            self.next.save(db, self.ticket.id)?;
+            self.hand_on(db, refused)?;
             self.state.save(db)
         })
+    }
+
+    fn hand_on(&mut self, db: &Saving<'_>, refused: Outcome) -> Result<()> {
+        let mut above = self.row.take();
+        assert!(above.iter().all(|row| row.run == Some(self.ticket.id)));
+        let kind = above.as_ref().map(|row| row.body.kind());
+        let Some(kind) = self.next.step.kind().or(kind) else {
+            return self.next.save(db, self.ticket.id);
+        };
+        let next = json!(self.next);
+        let body = match kind {
+            Kind::Proof => Body::Proof(next),
+            _ => Body::Fix(next),
+        };
+        assert_eq!(body.kind(), kind);
+        if let Some(fix) = above.take_if(|row| row.body.kind() > kind) {
+            line::done(db, &fix, refused)?;
+            let proof = fix.parent.map(|id| line::row(db, id)).transpose()?;
+            above = proof.filter(|row| row.body.kind() == kind);
+        }
+        let id = match above {
+            Some(mut row) if row.body.kind() == kind => {
+                row.body = body;
+                line::write(db, &row, Some(0))?;
+                row.id
+            }
+            above => {
+                db.execute("DELETE FROM next WHERE run = ?1", [self.ticket.id])?;
+                let claim = self.next.step.claim().context("a step without a claim")?;
+                line::add(
+                    db,
+                    &Draft {
+                        parent: above.map(|row| row.id).or(self.ticket.bug),
+                        words: claim.title.clone(),
+                        body,
+                        added_by: self.next.attempts.writer(kind),
+                        run: Some(self.ticket.id),
+                    },
+                )?
+            }
+        };
+        self.row = Some(line::take(db, id, self.ticket.id, 0)?);
+        assert!(self.row.iter().all(|row| row.tries == 1));
+        Ok(())
     }
 
     fn note(

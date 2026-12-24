@@ -283,6 +283,9 @@ impl Scene {
         let patch = self.repo.git(&["diff", ends[0], ends[1]])?;
         let next = "SELECT json_quote(run) FROM next WHERE run = ?1";
         assert!(self.repo.read::<u64>(next, [id])?.is_empty());
+        let left = "SELECT record FROM line WHERE state <> 'done'";
+        let left = self.repo.read::<Value>(left, [])?;
+        ensure!(left.is_empty(), "left rows behind: {left:?}");
         Ok(json!({
             "receipt":[receipt["outcome"], receipt["gate"], receipt["own"]],
             "merges":self.host.merges,

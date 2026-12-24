@@ -110,13 +110,12 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     repo.save(&state)?;
     if end == End::Error {
         assert!(next_round(&repo, case, "").is_err(), "did not wait");
-        repo.write("UPDATE next SET after_ms = 0", [])?;
+        wake(&repo)?;
     }
     let ahead = symbiote_engine::now_ms()? + DAY_MS;
     let sql = "UPDATE attempt SET record = json_set(record, '$.started_ms', ?1)";
     assert_eq!(repo.write(sql, [ahead])?, usize::from(end != End::Stop));
-    let saved = repo.read::<Value>("SELECT record FROM next", [])?.pop();
-    let saved = saved.context("nothing to go on with")?;
+    let saved = saved_step(&repo)?;
     assert_ne!(saved["hunter"], DEEPSEEK, "same as without a choice");
     let is_talk = saved.to_string().contains("\"Assistant\":");
     assert!(!is_talk, "kept a conversation: {at} {end:?}");
@@ -145,6 +144,14 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     Ok(())
 }
 
+fn saved_step(repo: &Repo) -> Result<Value> {
+    let sql = "SELECT record FROM next UNION ALL
+        SELECT body FROM line WHERE state = 'waiting' AND kind IN ('proof', 'fix')";
+    let mut saved = repo.read::<Value>(sql, [])?;
+    assert!(saved.len() <= 1, "a step in two places");
+    saved.pop().context("nothing to go on with")
+}
+
 fn cut_off_at_each_step(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
@@ -154,7 +161,7 @@ fn cut_off_at_each_step(case: Sample) -> Result<()> {
             bail!("gave up a run that went on: {at:?}")
         };
         assert_eq!((left.id, left.cut_offs), (1, 1), "{at:?}");
-        repo.write("UPDATE next SET after_ms = 0", [])?;
+        wake(&repo)?;
     }
     let (run, actions) = next_round(&repo, case, "")?;
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
@@ -174,7 +181,7 @@ fn let_go(case: Sample) -> Result<()> {
         for _ in 0..3 {
             let cut_off = stopped(&repo, case, Action::Repair, End::Error, None)?;
             assert_eq!(cut_off.context("missing run")?.ticket.id, run);
-            repo.write("UPDATE next SET after_ms = 0", [])?;
+            wake(&repo)?;
         }
         let row = &repo.above(id)?[0];
         assert_eq!((row.state, row.outcome), (state, outcome), "{run}");
@@ -256,7 +263,7 @@ fn given_up(repo: &Repo, case: Sample, at: Action, spoiled: Option<Spoiled>) -> 
             is_over.then_some(1),
             "lost a bug"
         );
-        repo.write("UPDATE next SET after_ms = 0", [])?;
+        wake(repo)?;
     }
     Ok(())
 }
@@ -427,7 +434,7 @@ test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
         let run = stopped(&repo, case, Action::Hunt, End::Error, None)?;
         assert!(run.is_some_and(|run| run.outcome == Outcome::Interrupted));
         assert_eq!(repo.unfinished()?.len(), 1, "gave up a known bug");
-        repo.write("UPDATE next SET after_ms = 0", [])?;
+        wake(&repo)?;
         let (run, actions) = next_round(&repo, next, verdict)?;
         assert_eq!((run.ticket.id, run.outcome), (2, expected.0));
         assert_eq!(actions.first(), Some(&Action::Hunt));

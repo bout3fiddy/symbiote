@@ -11,7 +11,7 @@ pub(crate) use basis::{untried, write_down};
 pub(crate) use looks::{decline, find_again, look_at, looked, passed_by, settle};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::intent::{PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, OPEN_MAX, Waiting, line_up};
@@ -48,7 +48,12 @@ const REOPEN: &str = "WITH RECURSIVE below (id) AS (
         WHERE outcome IS NOT 'stale'
     )
     UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
-    WHERE id IN (SELECT id FROM below) AND kind <> 'bug' AND outcome = 'interrupted'";
+    WHERE id IN (SELECT id FROM below) AND outcome = 'interrupted'
+        AND kind IN ('project', 'behaviour', 'invariant', 'files')";
+const OPEN: &str = "SELECT record FROM line
+    WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done' ORDER BY id DESC LIMIT 1";
+const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2
+    WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done'";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE id = ?1 AND state = 'waiting'";
 const OFFERED: &str = "WITH RECURSIVE up (id, kind, tries, is_reported, is_wide, harm, parent) AS (
@@ -146,6 +151,8 @@ pub enum Body {
     Invariant(Invariant),
     Files(Files),
     Bug(Bug),
+    Proof(Value),
+    Fix(Value),
     Approval(Box<Approval>),
 }
 
@@ -199,6 +206,21 @@ impl Bug {
     }
 }
 
+impl Body {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Project(_) => Kind::Project,
+            Self::Behaviour(_) => Kind::Behaviour,
+            Self::Invariant(_) => Kind::Invariant,
+            Self::Files(_) => Kind::Files,
+            Self::Bug(_) => Kind::Bug,
+            Self::Proof(_) => Kind::Proof,
+            Self::Fix(_) => Kind::Fix,
+            Self::Approval(_) => Kind::Approval,
+        }
+    }
+}
+
 impl Row {
     pub fn bug(&self) -> Result<&Bug> {
         assert!(self.id > 0);
@@ -244,6 +266,9 @@ impl Draft {
                     title.map(|claim| &claim.title)
                 ])
             }
+            Body::Proof(next) | Body::Fix(next) => {
+                json!([self.run, next["attempts"]["retries"]["repairs"]])
+            }
             Body::Approval(_) => json!([self.run]),
         };
         assert!(same.is_array());
@@ -262,8 +287,11 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
         let is_few = (1..=PLACES_MAX).contains(&place.files.len());
         ensure!(is_few, "name 1 to {PLACES_MAX} files");
     }
-    let is_proven = draft.run.is_some() || !matches!(draft.body, Body::Approval(_));
-    ensure!(is_proven, "an approval needs the run that proved its fix");
+    let needs_run = draft.body.kind() >= Kind::Proof;
+    ensure!(
+        draft.run.is_some() || !needs_run,
+        "it needs the run that proved it"
+    );
     let record = database::record(draft, ROW_BYTES_MAX)?;
     let id = db.query_row(ADD, (record, draft.same()), |row| row.get(0))?;
     if draft.added_by == AGENT {
@@ -271,9 +299,13 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
     }
     let sql = "SELECT count(*) FROM line WHERE state <> 'done'";
     let open: u32 = db.query_row(sql, [], |row| row.get(0))?;
-    ensure!(open <= OPEN_MAX, "{OPEN_MAX} rows are open already");
+    let is_begun = draft.run.is_some();
+    ensure!(
+        is_begun || open <= OPEN_MAX,
+        "{OPEN_MAX} rows are open already"
+    );
     assert!(id > 0);
-    assert!(open <= OPEN_MAX);
+    assert!(is_begun || open <= OPEN_MAX);
     Ok(id)
 }
 
@@ -290,6 +322,20 @@ pub(crate) fn row(db: &Connection, id: u64) -> Result<Row> {
     assert_eq!(row.id, id);
     assert_eq!(row.state == Progress::Done, row.outcome.is_some());
     Ok(row)
+}
+
+pub(crate) fn open(db: &Connection, run: u64) -> Result<Option<Row>> {
+    let row = rows::<Row>(db, OPEN, [run])?.pop();
+    assert!(row.iter().all(|row| row.run == Some(run)));
+    assert!(row.iter().all(|row| row.outcome.is_none()));
+    Ok(row)
+}
+
+pub(crate) fn close(db: &Saving<'_>, run: u64, outcome: Outcome) -> Result<()> {
+    assert!(run > 0);
+    let closed = db.execute(CLOSE, (run, json!(outcome).as_str()))?;
+    assert!(closed <= 2);
+    Ok(())
 }
 
 pub fn take(db: &Saving<'_>, id: u64, run: u64, now_ms: u64) -> Result<Row> {
@@ -378,8 +424,8 @@ impl Repo {
             SELECT parent FROM line WHERE state <> 'done' AND parent IS NOT NULL)";
         let taken = rows::<Kind>(&db, taken, [])?;
         let waiting = rows::<Waiting>(&db, OFFERED, [now_ms])?;
-        assert!(waiting.len() <= OPEN_MAX as usize);
-        assert!(taken.len() <= OPEN_MAX as usize);
+        assert!(waiting.len() <= 2 * OPEN_MAX as usize);
+        assert!(taken.len() <= 2 * OPEN_MAX as usize);
         Ok(line_up(waiting, &taken))
     }
 }

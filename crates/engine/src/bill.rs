@@ -7,8 +7,14 @@ use symbiote_core::request::Charge;
 
 const PROOF: &str = "SELECT proof -> '$.candidate' FROM run
     WHERE id = ?1 AND proof -> '$.candidate' IS NOT NULL";
-const HELD: &str = "SELECT json_quote(value) FROM next, json_tree(next.record)
-    WHERE run = ?1 AND key = 'request' AND type = 'integer'";
+const HELD: &str = "SELECT json_quote(value) FROM (
+        SELECT record FROM next WHERE run = ?1
+        UNION ALL SELECT * FROM (
+            SELECT body FROM line WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done'
+            ORDER BY id DESC LIMIT 1
+        )
+    ) AS step, json_tree(step.record)
+    WHERE key = 'request' AND type = 'integer'";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -18,10 +18,11 @@ const RESTING: &str = "SELECT record FROM line
 const LOST: &str = "WITH RECURSIVE below (id) AS (
         SELECT value FROM json_each(?1)
         UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
+        WHERE line.kind <> 'bug'
     )
     UPDATE line SET state = 'done', outcome = 'stale'
     WHERE id IN (SELECT id FROM below) AND (
-        state = 'waiting' AND kind <> 'bug'
+        state = 'waiting'
         OR state = 'done' AND kind IN ('behaviour', 'invariant') AND outcome <> 'declined'
     )";
 const VERSIONS: &str = "SELECT DISTINCT json_array(body ->> '$.path', body ->> '$.oid') FROM line

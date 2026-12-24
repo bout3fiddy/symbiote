@@ -173,7 +173,7 @@ fn missed() -> Result<()> {
     let run = cut.round(&mut Cut)?.context("missing run")?;
     assert_eq!(run.outcome, Outcome::Interrupted);
     assert_eq!(repo.bugs(None)?[0]["state"], "working", "lost a report");
-    repo.write("UPDATE next SET after_ms = 0", [])?;
+    wake(&repo)?;
     let mut asked = std::collections::BTreeSet::new();
     for (place, state) in [
         (Some(case.path), "waiting"),
@@ -379,7 +379,7 @@ fn passed_over() -> Result<()> {
     repo.done(1, None, None, Some("not wanted"))?;
     let again = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < ?1)
         INSERT INTO line (kind, same, words, added_by, body)
-        SELECT kind, n, 'again ' || n, added_by, body FROM nr, line";
+        SELECT kind, n, 'again ' || n, added_by, body FROM nr, line WHERE kind = 'bug'";
     assert_eq!(repo.write(again, [DECLINED])?, DECLINED);
     let last = repo.report_bug(WORDS, Some("other.ts"), None)?;
     let mut blind = Reporter::new(&repo, case);

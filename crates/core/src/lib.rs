@@ -262,6 +262,14 @@ impl Step {
         }
     }
 
+    pub fn kind(&self) -> Option<line::Kind> {
+        Some(match self {
+            Self::Judge(_) | Self::Repair(_) => line::Kind::Proof,
+            Self::Verify(_) | Self::Review(_) | Self::Publish(_) => line::Kind::Fix,
+            _ => return None,
+        })
+    }
+
     pub fn action(&self) -> Option<Action> {
         Some(match self {
             Self::Read => Action::Read,
@@ -287,7 +295,7 @@ impl Step {
     pub fn advance(self, reply: Reply) -> Result<Self, WrongPhase> {
         use Outcome::*;
         use Step::*;
-        let previous = self.action();
+        let (previous, kind) = (self.action(), self.kind());
         let next = match (self, reply) {
             (Read | Derive | Find, Reply::Rows(rows)) => {
                 Stop([Written, NoFinding][usize::from(rows.is_empty())])
@@ -326,6 +334,7 @@ impl Step {
             _ => return Err(WrongPhase),
         };
         assert_ne!(previous, next.action());
+        assert!(matches!(next, Stop(_)) || next.kind() >= kind);
         assert!(!next.is_front());
         assert!(!matches!(next, Baseline | Locate));
         assert!(previous.is_some());

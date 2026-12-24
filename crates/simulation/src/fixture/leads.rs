@@ -194,7 +194,8 @@ fn lead(end: End) -> Result<()> {
         "never left the file"
     );
     let worst = leads[count - 1].id;
-    let mild = "UPDATE line SET body = json_set(body, '$.claim.severity', 'low')";
+    let mild = "UPDATE line SET body = json_set(body, '$.claim.severity', 'low')
+        WHERE kind = 'bug'";
     assert_eq!(repo.write(mild, [])?, count + 1);
     let sql = "UPDATE line SET
         body = json_set(body, '$.finder', ?1, '$.claim.severity', ?2) WHERE id = ?3";

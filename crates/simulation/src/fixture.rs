@@ -124,6 +124,16 @@ pub(super) fn keep(repo: &Repo, run: &Value) -> Result<()> {
     Ok(())
 }
 
+fn wake(repo: &Repo) -> Result<()> {
+    let rows = "UPDATE line SET after_ms = 0 WHERE state = 'waiting' AND run IS NOT NULL";
+    let woken = [
+        repo.write("UPDATE next SET after_ms = 0", [])?,
+        repo.write(rows, [])?,
+    ];
+    assert!(woken.iter().sum::<usize>() <= 8, "woke {woken:?}");
+    Ok(())
+}
+
 fn open_bugs(repo: &Repo, is_tried: bool) -> Result<Vec<Row>> {
     let sql = "SELECT record FROM line
         WHERE kind = 'bug' AND state = 'waiting' AND (tries > 0) = ?1 ORDER BY id";

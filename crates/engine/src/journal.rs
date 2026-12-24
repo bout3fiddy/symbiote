@@ -1,5 +1,5 @@
 use crate::database::{self, Saving, rows};
-use crate::{Plan, Repo, Sheet, Ticket, bugs, learning::Advice};
+use crate::{Plan, Repo, Sheet, Ticket, bugs, learning::Advice, line};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -854,8 +854,11 @@ pub(crate) fn save(db: &Saving<'_>, trace: &Trace) -> Result<()> {
     trace.validate(trace.run.id)?;
     let record = database::record(trace, TRACE_BYTES_MAX)?;
     db.execute("INSERT INTO trace (record) VALUES (?1)", [record])?;
-    let ended = trace.outcome.is_some_and(|end| end != Outcome::Ready);
-    let bug = trace.run.bug.filter(|_| ended);
+    let Some(outcome) = trace.outcome else {
+        return Ok(());
+    };
+    line::close(db, trace.run.id, outcome)?;
+    let bug = trace.run.bug.filter(|_| outcome != Outcome::Ready);
     bug.map_or(Ok(()), |bug| bugs::settle(db, bug, trace.run.id))
 }
 

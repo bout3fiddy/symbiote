@@ -37,6 +37,13 @@ impl Attempts {
         }
     }
 
+    pub(super) fn writer(&self, kind: Kind) -> String {
+        assert!(matches!(kind, Kind::Proof | Kind::Fix));
+        let author = self.author.clone().filter(|_| kind == Kind::Fix);
+        assert!(author.as_ref().is_none_or(|model| !model.is_empty()));
+        author.unwrap_or(SYMBIOTE.into())
+    }
+
     fn remember(&mut self, failure: &str) {
         let failure = clipped(failure, state::REASON_BYTES_MAX).to_owned();
         if !failure.is_empty() && !self.failures.contains(&failure) {

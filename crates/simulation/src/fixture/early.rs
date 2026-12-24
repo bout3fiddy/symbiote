@@ -46,6 +46,12 @@ pub(super) fn early_replay() -> Result<()> {
         let plain = replay(fault, false)?;
         assert_eq!(early.path["outcome"], json!(outcome), "{fault:?}");
         assert_eq!(early.path, plain.path, "{fault:?} left the usual path");
+        if fault == Fault::Rejected {
+            let mut rows = vec![json!(["bug", null, null])];
+            rows.push(json!(["proof", "bug", "rejected"]));
+            rows.extend((0..3).map(|_| json!(["fix", "proof", "rejected"])));
+            assert_eq!(early.path["rows"], json!(rows), "{fault:?}");
+        }
         assert_eq!([early.ahead, plain.ahead], ahead, "{fault:?}");
         assert_eq!([early.discarded, plain.discarded], discarded, "{fault:?}");
         let kept = |run: &Attempt| run.calls - run.discarded;
@@ -120,11 +126,14 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
     let repairs = stages.iter().filter(|stage| stage["action"] == "repair");
     let steps = stages.iter().map(|s| [&s["action"], &s["result"]]);
     let health = &repo.report(1)?["health"];
+    let rows = "SELECT json_array(row.kind, above.kind, row.outcome)
+        FROM line AS row LEFT JOIN line AS above ON above.id = row.parent ORDER BY row.id";
     Ok(Attempt {
         path: json!({
             "outcome":run.outcome,
             "steps":steps.collect::<Vec<_>>(),
             "kept":open_bugs(repo, true)?.len(),
+            "rows":repo.read::<Value>(rows, [])?,
             "blamed":[health["failed_by_model"], health["no_call"]],
         }),
         calls,
