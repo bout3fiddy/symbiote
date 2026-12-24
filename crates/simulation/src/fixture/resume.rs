@@ -124,7 +124,9 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let verdict = if next > 2 { "" } else { "supported" };
     let (run, actions) = next_round(&repo, case, verdict)?;
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
-    assert_eq!(actions, STEPS[next..], "{at} {end:?}");
+    let is_own = |step: &&Action| next > 2 || **step != Action::Repair;
+    let own = STEPS[next..].iter().filter(is_own);
+    assert!(actions.iter().eq(own), "{at} {end:?}: {actions:?}");
     let run = repo.inspect(1, false)?;
     assert_eq!(run["stages"][0]["meter"]["model"], saved["hunter"]);
     let later = run["stages"].as_array().context("no stages")?[next..].iter();
@@ -132,11 +134,8 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let is_ahead = begun.all(|begun| begun > Some(ahead));
     assert_eq!(is_ahead, end != End::Stop, "numbers fell behind the clock");
     let done = told(&run["stages"]);
-    let steps = done.as_array().context("no steps")?.iter();
-    assert_eq!(
-        json!(steps.map(|step| &step[0]).collect::<Vec<_>>()),
-        json!(STEPS)
-    );
+    let steps = done.as_array().into_iter().flatten().map(|step| &step[0]);
+    assert_eq!(json!(steps.collect::<Vec<_>>()), json!(STEPS));
     let late = run["prior_attempts"].as_array().context("no attempts")?;
     let (asked, tried) = late.split_last().context("never asked on")?;
     assert_eq!(told(&json!(tried)), lost);
@@ -402,8 +401,9 @@ fn costly_bug(case: Sample) -> Result<()> {
         let (run, actions) = next_round(&repo, wrong, "supported")?;
         assert_eq!(run.outcome, Outcome::NoRepair);
         assert_eq!(actions.first(), Some(&first), "{spent} spent");
-        let tries = actions.iter().filter(|action| **action == Action::Repair);
-        assert_eq!(tries.count(), repairs, "{spent} spent: {actions:?}");
+        let steps = told(&repo.inspect(run.ticket.id, false)?["stages"]).to_string();
+        let tries = steps.matches(r#"["repair","#).count();
+        assert_eq!(tries, repairs, "{spent} spent: {steps}");
     }
     Ok(())
 }
@@ -570,7 +570,8 @@ impl Workers for Interrupt<'_> {
         STOP.store(is_cut && self.end == End::Stop, Ordering::Relaxed);
         if !is_cut || self.end == End::Stop {
             let reply = self.inner.execute(step, plan, snapshot, sheet);
-            let (action, votes) = match &mut sheet.reviewed {
+            let verified = sheet.ahead.as_mut();
+            let (action, votes) = match verified.and_then(|done| done.1.ahead.as_mut()) {
                 Some(done) => (Some(Action::Review), &mut done.1.meter.calls),
                 None => (step.action(), &mut sheet.meter.calls),
             };

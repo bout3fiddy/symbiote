@@ -63,15 +63,12 @@ impl Controller<'_> {
         }
         let action = round.next.step.action().context("terminal step")?;
         (self.emit)(Event::Dispatch { id, action });
-        let (reply, sheet) = match round.next.early.take() {
-            Some(known) => known,
-            None => match round.dispatch(self, workers, action)? {
-                (Ok(reply), sheet) => (reply, sheet),
-                (Err(error), sheet) => {
-                    let run = round.leave(self, &error, sheet)?;
-                    return Ok(ControlFlow::Break(Some(run)));
-                }
-            },
+        let (reply, sheet) = match round.dispatch(self, workers, action)? {
+            (Ok(reply), sheet) => (reply, sheet),
+            (Err(error), sheet) => {
+                let run = round.leave(self, &error, sheet)?;
+                return Ok(ControlFlow::Break(Some(run)));
+            }
         };
         round.record(self.repo, reply, sheet)?;
         *own = Some(round);
@@ -307,7 +304,6 @@ impl Round {
         action: Action,
     ) -> Result<(Result<Reply>, Sheet)> {
         assert!(self.lock.is_some());
-        assert!(self.next.early.is_none());
         let repo = controller.repo;
         repo.change(|db| {
             self.claim(db)?;
@@ -353,18 +349,19 @@ impl Round {
         spent.fast = sheet.fast;
         spent.origin.clone_from(&sheet.origin);
         assert!(spent.correction.is_none());
-        let (result, early) = workers.execute_both(
+        let (result, ahead) = workers.execute_both(
             &self.plan,
             (step, &self.snapshot, sheet),
             (&repair, &spare, &mut spent),
         );
-        match early {
+        assert!(sheet.ahead.is_none());
+        match ahead {
             Some(Ok(reply)) if matches!(result, Ok(Reply::Judge(true))) => {
-                self.next.early = Some((reply, spent));
+                sheet.ahead = Some(Box::new((reply, spent)));
             }
             _ => sheet.discard(spent),
         }
-        assert!(self.next.early.is_none() || result.is_ok());
+        assert!(sheet.ahead.is_none() || result.is_ok());
         result
     }
 
@@ -382,21 +379,37 @@ impl Round {
 
     fn record(&mut self, repo: &Repo, mut reply: Reply, mut sheet: Sheet) -> Result<()> {
         assert!(self.lock.is_some());
-        let step = self.next.step.clone();
-        let refused = match step {
-            Step::Review(_) => Outcome::Rejected,
-            _ => Outcome::Regression,
-        };
+        assert!(self.ticket.proposal.is_none());
         let is_moved = self.refocus(repo, &reply, &mut sheet)?;
         if let Some(row) = self.ticket.row {
             repo.recheck((&self.plan, row), &mut reply, &mut sheet)?;
         }
+        repo.change(|db| {
+            let mut result = Some((reply, sheet));
+            while let Some((reply, sheet)) = result {
+                result = self.result(db, reply, sheet, is_moved)?;
+            }
+            self.state.save(db)
+        })
+    }
+
+    fn result(
+        &mut self,
+        db: &Saving<'_>,
+        mut reply: Reply,
+        mut sheet: Sheet,
+        is_moved: bool,
+    ) -> Result<Option<(Reply, Sheet)>> {
+        self.claim(db)?;
+        let step = self.next.step.clone();
+        assert!(!is_moved || matches!(step, Step::Locate));
+        let refused = match step {
+            Step::Review(_) => Outcome::Rejected,
+            _ => Outcome::Regression,
+        };
         let changed = self.changed(&step, &mut reply, &mut sheet);
-        let verified = sheet.verified.take();
-        if matches!(step, Step::Repair(_)) {
-            self.next.reviewed = sheet.reviewed.take();
-            assert!(self.next.reviewed.is_none() || verified.is_some());
-        }
+        let ahead = sheet.ahead.take().map(|done| *done);
+        assert!(ahead.is_none() || step.claim().is_some());
         if let Some((failures, unparsed)) = sheet.baseline_observed.take() {
             let key = self.plan.key();
             self.state.record_baseline(key, failures, unparsed);
@@ -406,30 +419,22 @@ impl Round {
         if matches!(step, Step::Hunt) {
             self.hunted.clone_from(&attempts.thread);
         }
-        repo.change(|db| {
-            self.claim(db)?;
-            self.adopt(db, &mut reply, &mut sheet)?;
-            let revise = self.next.attempts.retry(&step, &reply, &sheet);
-            let is_partial = sheet.meter.differential_pass || sheet.fast;
-            self.note(db, (&step, &reply), sheet, changed, is_moved)?;
-            self.next.step = match revise {
-                Some(next) if !self.is_overspent(db, &next)? => next,
-                _ => self.advance(db, step, reply, is_partial)?,
-            };
-            let known = match self.next.step {
-                Step::Judge(_) => {
-                    let approval = self.next.attempts.approval.take();
-                    approval.map(|sheet| (Reply::Judge(true), sheet))
-                }
-                Step::Verify(_) => verified.map(|done| *done),
-                Step::Review(_) => self.next.reviewed.take().map(|done| *done),
-                _ => None,
-            };
-            assert!(known.is_none() || self.next.early.is_none());
-            self.next.early = self.next.early.take().or(known);
-            self.hand_on(db, refused)?;
-            self.state.save(db)
-        })
+        self.adopt(db, &mut reply, &mut sheet)?;
+        let revise = self.next.attempts.retry(&step, &reply, &sheet);
+        assert!(revise.is_none() || ahead.is_none());
+        let is_partial = sheet.meter.differential_pass || sheet.fast;
+        self.note(db, (&step, &reply), sheet, changed, is_moved)?;
+        self.next.step = match revise {
+            Some(next) if !self.is_overspent(db, &next)? => next,
+            _ => self.advance(db, step, reply, is_partial)?,
+        };
+        self.hand_on(db, refused)?;
+        if !matches!(self.next.step, Step::Judge(_)) {
+            return Ok(ahead);
+        }
+        assert!(ahead.is_none());
+        let approval = self.next.attempts.approval.take();
+        Ok(approval.map(|sheet| (Reply::Judge(true), sheet)))
     }
 
     fn hand_on(&mut self, db: &Saving<'_>, refused: Outcome) -> Result<()> {
@@ -472,6 +477,7 @@ impl Round {
             }
         };
         self.row = Some(line::row(db, id)?);
+        assert!(self.row.iter().all(|row| row.run == Some(self.ticket.id)));
         assert!(self.row.iter().all(|row| row.state == Progress::Waiting));
         Ok(())
     }
@@ -629,6 +635,7 @@ impl Round {
         sheet: Sheet,
     ) -> Result<Record> {
         assert!(self.lock.is_some());
+        assert!(self.ticket.proposal.is_none());
         let (id, ticket) = (self.ticket.id, self.ticket);
         let run = controller.repo.change(|db| {
             journal::update(db, id, |trace| trace.measured(sheet, Err(error)))?;
@@ -655,8 +662,8 @@ impl Round {
     ) -> Result<Record> {
         let (repo, id) = (controller.repo, self.ticket.id);
         assert!(self.lock.is_some());
+        assert!(matches!(self.next.step, Step::Stop(_)));
         assert_eq!(outcome == Outcome::Ready, self.ticket.proposal.is_some());
-        assert!(self.next.early.is_none());
         let run = repo.trace(id)?.context("missing trace")?;
         let mut asked = self.question(repo, &run, outcome)?;
         match repo.delivery_policy()? {

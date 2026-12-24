@@ -36,7 +36,7 @@ pub fn trial(
         .iter()
         .any(|check| check.phase == "check")
     {
-        sheet.verified = Some(Box::new((reply, verified)));
+        sheet.ahead = Some(Box::new((reply, verified)));
     }
     Ok(None)
 }

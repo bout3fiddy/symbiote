@@ -110,7 +110,7 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     let (tried, reply) = model.run_parallel(
         |_| {
             let tried = verification::trial(sandbox, (plan, &spare), &candidate, sheet);
-            let settled = matches!(tried, Ok(None)) && sheet.verified.is_some();
+            let settled = matches!(tried, Ok(None)) && sheet.ahead.is_some();
             moot.store(!settled, Ordering::Relaxed);
             drop(running);
             problem = tried?;
@@ -126,13 +126,14 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     );
     if let Some(Ok(Some(reply))) = reply
         && !moot.load(Ordering::Relaxed)
+        && let Some(verified) = &mut sheet.ahead
     {
-        sheet.reviewed = Some(Box::new((reply, review)));
+        verified.1.ahead = Some(Box::new((reply, review)));
     } else {
         sheet.discard(review);
     }
     tried?;
-    assert!(problem.is_none() || sheet.reviewed.is_none());
+    assert!(problem.is_none() || sheet.ahead.is_none());
     Ok(problem)
 }
 

@@ -17,8 +17,6 @@ pub(crate) struct Next {
     pub(crate) step: Step,
     pub(super) hunter: Option<String>,
     pub(super) attempts: Attempts,
-    pub(super) early: Option<(Reply, Sheet)>,
-    pub(super) reviewed: Option<Box<(Reply, Sheet)>>,
 }
 
 impl Next {
@@ -29,8 +27,6 @@ impl Next {
             step: Step::start(!plan.guards.is_empty()),
             hunter: plan.hunter_model.clone(),
             attempts: Attempts::default(),
-            early: None,
-            reviewed: None,
         }
     }
 

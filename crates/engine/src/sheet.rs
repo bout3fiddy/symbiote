@@ -28,8 +28,7 @@ pub struct Sheet {
     pub also: Option<Also>,
     pub judge_summaries: Vec<String>,
     pub fast: bool,
-    pub verified: Option<Box<(Reply, Sheet)>>,
-    pub reviewed: Option<Box<(Reply, Sheet)>>,
+    pub ahead: Option<Box<(Reply, Sheet)>>,
     #[serde(skip)]
     pub thread: Option<(String, Value)>,
     #[serde(skip)]
@@ -60,24 +59,15 @@ impl Repo {
 
 impl Sheet {
     pub fn discard(&mut self, spent: Sheet) {
-        let review = spent.reviewed.map(|done| done.1.meter.calls);
         let known = self.meter.calls.len();
-        for mut call in spent
-            .meter
-            .calls
-            .into_iter()
-            .chain(review.into_iter().flatten())
-        {
+        let mut next = Some(spent);
+        while let Some(Sheet { meter, ahead, .. }) = next {
+            self.meter.calls.extend(meter.calls);
+            next = ahead.map(|done| done.1);
+        }
+        for call in &mut self.meter.calls[known..] {
             call.reason = Some("discarded".into());
-            self.meter.calls.push(call);
         }
         assert!(self.meter.calls.len() >= known);
-        assert!(
-            self.meter
-                .calls
-                .iter()
-                .skip(known)
-                .all(|call| call.reason.is_some())
-        );
     }
 }

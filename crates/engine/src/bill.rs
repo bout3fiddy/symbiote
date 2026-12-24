@@ -7,14 +7,6 @@ use symbiote_core::request::Charge;
 
 const PROOF: &str = "SELECT proof -> '$.candidate' FROM run
     WHERE id = ?1 AND proof -> '$.candidate' IS NOT NULL";
-const HELD: &str = "SELECT json_quote(value) FROM (
-        SELECT record FROM next WHERE run = ?1
-        UNION ALL SELECT * FROM (
-            SELECT body FROM line WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done'
-            ORDER BY id DESC LIMIT 1
-        )
-    ) AS step, json_tree(step.record)
-    WHERE key = 'request' AND type = 'integer'";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -87,10 +79,9 @@ impl Repo {
         assert!(bills.is_sorted_by_key(|bill| bill.id));
         self.change(|db| {
             let mut trace = journal::trace(db, run)?.context("unknown run")?;
-            let held: Vec<u64> = rows(db, HELD, [run])?;
             let is_sound = trace.reseal(db).is_ok_and(|seal| seal == trace.seal);
             let (mut entered, mut is_changed) = (vec![], false);
-            for bill in bills.iter().filter(|bill| !held.contains(&bill.id)) {
+            for bill in bills {
                 match trace.enter(bill) {
                     Ok(Some(is_new)) => {
                         entered.push(bill.id);

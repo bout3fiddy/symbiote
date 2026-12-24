@@ -89,13 +89,6 @@ fn once(case: Sample) -> Result<()> {
     assert!(calls.is_empty(), "told of a request nobody took");
 
     let nowhere = till.pay(5, Charge::Answered(PRICE))?;
-    let held = till.pay(review, Charge::Answered(PRICE))?;
-    let sql = "INSERT INTO next (run, record) VALUES (1, json_object('request', ?1))";
-    assert_eq!(till.repo.write(sql, [held])?, 1);
-    let left = vec![nowhere, held];
-    assert_eq!(till.told()?, (paid, left), "told twice of one request");
-    till.repo.write("DELETE FROM next", [])?;
-    paid += PRICE;
     assert_eq!(till.told()?, (paid, vec![nowhere]), "forgot a request");
 
     let sql = "UPDATE attempt SET record = json_set(record, '$.duration_ms', ?1, '$.result', ?2)";

@@ -251,6 +251,9 @@ impl Round {
             let message = "proposed edit matches a prior failed attempt; try a different fix";
             sheet.correction = Some(json!({"patch_error":message}));
             *reply = Reply::Repair(None);
+            if let Some(done) = sheet.ahead.take() {
+                sheet.discard(done.1);
+            }
             return None;
         }
         self.next.attempts.author = sheet.meter.model.clone();

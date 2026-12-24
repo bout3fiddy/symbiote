@@ -331,13 +331,10 @@ impl Workers for Mortal {
     ) -> Result<Reply> {
         self.begin(sheet)?;
         let reply = self.team.execute(step, plan, snapshot, sheet);
-        if self.is_plain {
-            sheet.verified = None;
-            let reviewed = sheet.reviewed.take();
-            sheet.discard(Sheet {
-                reviewed,
-                ..Sheet::default()
-            });
+        if self.is_plain
+            && let Some(done) = sheet.ahead.take()
+        {
+            sheet.discard(done.1);
         }
         reply
     }
