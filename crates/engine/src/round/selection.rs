@@ -2,7 +2,6 @@ use super::*;
 use crate::bugs::{self, Bug};
 use std::collections::BTreeSet;
 use symbiote_core::bug::{Kind, is_miss};
-use symbiote_core::knobs::{Trial, Turn};
 
 const PATCH_BYTES_MAX: usize = 32 * 1024;
 const STALE: &str = "The earlier patch no longer verifies on this revision.";
@@ -13,7 +12,6 @@ pub(super) struct Selection {
     pub(super) start: Option<Step>,
     pub(super) bug: Option<u64>,
     pub(super) known: Option<Known>,
-    pub(super) turn: Option<Turn>,
 }
 
 pub(super) struct Known {
@@ -113,17 +111,6 @@ impl Selection {
         Ok(selected)
     }
 
-    pub(super) fn join(&self, trial: Trial, repo: &Repo, plan: &mut Plan) -> Result<()> {
-        assert!(plan.turn.is_none());
-        assert!(self.turn.is_none() || self.start.is_some());
-        let runs = repo.traces(learning::TRAINING_RUNS)?;
-        let earlier: Vec<_> = runs.into_iter().filter_map(|run| run.trial).collect();
-        let turn = trial.turn(plan.hunter_model.as_deref(), self.turn.as_ref(), &earlier);
-        plan.knobs = trial.knobs(turn.side);
-        plan.turn = Some(turn);
-        Ok(())
-    }
-
     fn baseline(&mut self, repo: &Repo, state: &State, plan: &mut Plan) -> Result<()> {
         assert!(self.start.is_none());
         let failures = state
@@ -196,8 +183,8 @@ impl Selection {
         if plan.blocked.contains_key(&key) || !plan.editable.contains_key(target) {
             return Ok(());
         }
-        let last = runs.last();
-        let (lens, found) = (last.and_then(|run| run.lens), repo.discover(Some(runtime))?);
+        let lens = runs.last().and_then(|run| run.lens);
+        let found = repo.discover(Some(runtime))?;
         let Ok(mut focused) = repo.plan_for_target(found, runtime, target, lens, None) else {
             return Ok(());
         };
@@ -208,7 +195,6 @@ impl Selection {
         focused.report.clone_from(&bug.words);
         assert_eq!(focused.target, target);
         self.known = Known::new(repo, bug, &key)?;
-        self.turn = last.and_then(|run| run.trial.clone());
         self.bug = Some(bug.id);
         self.start = Some(Step::Prove(claim));
         *plan = focused;
@@ -241,7 +227,6 @@ impl Selection {
         *plan = repo.plan_for_report(found, runtime, &target, pool)?;
         assert!(plan.guards.len() <= learning::GUARDS_MAX);
         plan.report.clone_from(&bug.words);
-        self.turn = runs.last().and_then(|run| run.trial.clone());
         self.bug = Some(bug.id);
         self.start = Some(match named {
             Some(_) => Step::Hunt,

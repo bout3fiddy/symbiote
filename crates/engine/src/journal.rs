@@ -148,8 +148,6 @@ pub struct Trace {
     pub lens: Option<symbiote_core::Lens>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub knobs: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trial: Option<symbiote_core::knobs::Turn>,
     pub advice: Option<Advice>,
     pub companions: Vec<String>,
     pub changed: Vec<String>,
@@ -553,7 +551,6 @@ impl Trace {
             runtime: None,
             lens: None,
             knobs: None,
-            trial: None,
             companions: vec![],
             changed: vec![],
             advice: None,
@@ -656,8 +653,7 @@ impl Trace {
         assert_eq!(plan.target, self.run.target);
         self.runtime = Some(plan.recipe.runtime);
         self.lens = Some(plan.lens);
-        self.knobs = Some(json!(plan.knobs));
-        self.trial = plan.turn.clone();
+        self.knobs = Some(json!(symbiote_core::knobs::KNOBS));
         self.advice = Some(plan.advice.clone());
         self.companions = plan.companions.iter().map(|f| f.path.clone()).collect();
         assert!(self.companions.len() < plan.max_files);

@@ -85,7 +85,7 @@ pub(super) struct Exchange<'a> {
     pub id: &'a str,
     pub prefix: &'a str,
     pub max_turns: usize,
-    pub effort: [Effort; 2],
+    pub effort: Effort,
     pub spares: &'a [&'static str],
     pub plan: &'a Plan,
     pub snapshot: &'a Snapshot,
@@ -313,8 +313,7 @@ impl<'a> Conversation<'a> {
             self.prompt(WARN);
         }
         let wrapping = self.wrapping;
-        let effort = task.effort[usize::from(self.corrections.is_any())];
-        let effort = profile.effort(effort, wrapping);
+        let effort = profile.effort(task.effort, wrapping);
         assert!(!self.forced || wrapping);
         assert!(turn < max_turns || self.forced);
         Request {

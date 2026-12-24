@@ -93,7 +93,6 @@ pub struct Options {
     pub day: u64,
     pub rounds_per_day: u32,
     pub runtime: Option<Runtime>,
-    pub trial: Option<symbiote_core::knobs::Trial>,
     pub stop: fn() -> bool,
 }
 

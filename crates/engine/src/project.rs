@@ -85,8 +85,6 @@ pub struct Plan {
     pub lens: symbiote_core::Lens,
     pub hunter_model: Option<String>,
     pub standings: symbiote_core::standing::Standings,
-    pub knobs: symbiote_core::knobs::Knobs,
-    pub turn: Option<symbiote_core::knobs::Turn>,
     pub targets: usize,
     pub cursor: usize,
     pub recipe: Recipe,

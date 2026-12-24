@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -12,18 +12,18 @@ pub enum Effort {
     Max,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize)]
 pub struct Knobs {
     pub hunt: Effort,
     pub judge: Effort,
-    pub repair: [Effort; 2],
+    pub repair: Effort,
     pub review: Effort,
 }
 
 pub const KNOBS: Knobs = Knobs {
     hunt: Effort::High,
     judge: Effort::High,
-    repair: [Effort::High; 2],
+    repair: Effort::High,
     review: Effort::High,
 };
 
@@ -35,61 +35,10 @@ pub const SOURCES: [(&str, &str); 4] = [
     ("judge", "as for review, never tried"),
     (
         "repair",
-        "first draft, then the rest; arXiv 2610.34491: low first is dearer for GLM and DeepSeek",
+        "arXiv 2610.34491: a first draft on low is dearer for GLM and DeepSeek",
     ),
     (
         "review",
         "arXiv 2611.33639: Opus let 67% of bad patches through on low, 41% on high",
     ),
 ];
-
-#[derive(Clone, Copy, Debug)]
-pub struct Trial {
-    pub name: &'static str,
-    pub b: Knobs,
-}
-
-pub const TRIAL: Option<Trial> = None;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Side {
-    A,
-    B,
-}
-
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Turn {
-    pub trial: String,
-    pub side: Side,
-    pub hunter: Option<String>,
-}
-
-impl Trial {
-    pub fn turn(self, hunter: Option<&str>, origin: Option<&Turn>, earlier: &[Turn]) -> Turn {
-        assert_ne!(self.b, KNOBS);
-        let ours = |turn: &&Turn| turn.trial == self.name;
-        let turns = earlier.iter().filter(ours);
-        let turns = turns
-            .filter(|turn| turn.hunter.as_deref() == hunter)
-            .count();
-        assert!(turns <= earlier.len());
-        origin.filter(ours).cloned().unwrap_or_else(|| Turn {
-            trial: self.name.to_owned(),
-            side: if turns.is_multiple_of(2) {
-                Side::A
-            } else {
-                Side::B
-            },
-            hunter: hunter.map(str::to_owned),
-        })
-    }
-
-    pub fn knobs(self, side: Side) -> Knobs {
-        match side {
-            Side::A => KNOBS,
-            Side::B => self.b,
-        }
-    }
-}

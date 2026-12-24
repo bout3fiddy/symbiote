@@ -69,11 +69,7 @@ impl Controller<'_> {
         let next: Next = serde_json::from_value(next).context("saved by another version")?;
         let found = self.repo.discover_base(run.run.base.clone(), run.runtime)?;
         let (claim, hunter) = (next.step.claim(), next.hunter.as_deref());
-        let mut plan = self.repo.plan_for_run(found, run, claim, hunter)?;
-        if let Some((trial, turn)) = self.options.trial.zip(run.trial.clone()) {
-            plan.knobs = trial.knobs(turn.side);
-            plan.turn = Some(turn);
-        }
+        let plan = self.repo.plan_for_run(found, run, claim, hunter)?;
         assert_eq!(plan.base, run.run.base);
         let snapshot = self.repo.snapshot(&plan)?;
         Ok((plan, snapshot, next))
@@ -107,9 +103,6 @@ impl Controller<'_> {
             now_ms()?,
         )?;
         let selection = Selection::resolve(self.repo, &state, &mut plan, workers.models())?;
-        if let Some(trial) = self.options.trial {
-            selection.join(trial, self.repo, &mut plan)?;
-        }
         ensure!(ticket.base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
         let is_busy = state.busy_files().any(|path| *path == plan.target);
@@ -466,7 +459,6 @@ impl Round {
         let (lens, hunter) = (Some(Lens::Break), self.plan.hunter_model.as_deref());
         let mut plan = repo.plan_for_target(found, runtime, path, lens, hunter)?;
         plan.report = self.plan.report.take();
-        (plan.knobs, plan.turn) = (self.plan.knobs, self.plan.turn.take());
         ensure!(plan.base == self.ticket.base, "base changed during refocus");
         assert_eq!(plan.target, *path);
         assert_eq!(plan.recipe.runtime, self.plan.recipe.runtime);

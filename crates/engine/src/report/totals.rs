@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Trace, journal::Stage};
-use symbiote_core::knobs::{KNOBS, SOURCES, Side};
+use symbiote_core::knobs::{KNOBS, SOURCES};
 use symbiote_core::standing::{Standings, weight};
 
 #[derive(Default)]
@@ -26,18 +26,7 @@ pub(super) struct Totals<'a> {
     confirmed: u64,
     usage: UsageTotals,
     errors: Errors,
-    trials: BTreeMap<&'a String, [Share; 2]>,
     standings: [Standings; 2],
-}
-
-#[derive(Default, Serialize)]
-struct Share {
-    hunts: u64,
-    confirmed: u64,
-    landed: u64,
-    usd: f64,
-    repairs: u64,
-    repair_usd: f64,
 }
 
 #[derive(Default)]
@@ -83,29 +72,12 @@ impl<'a> Totals<'a> {
     pub(super) fn aggregate(runs: &'a [Trace], now: u64) -> Self {
         let mut totals = Self::default();
         for trace in runs.iter().rev() {
-            let (confirmed, usd) = (totals.confirmed, totals.usage.total_usd);
             totals.record(trace, now);
             totals.rate(trace, now);
             totals.findings(trace);
-            let (mut repairs, mut repair_usd) = (0, 0.0);
             for stage in trace.stages.iter().chain(&trace.prior_attempts) {
-                let spent = totals.usage.total_usd;
                 totals.errors.record(stage);
                 totals.usage.record(stage);
-                if stage.action == Action::Repair {
-                    repairs += 1;
-                    repair_usd += totals.usage.total_usd - spent;
-                }
-            }
-            if let Some(turn) = &trace.trial {
-                let sides = totals.trials.entry(&turn.trial).or_default();
-                let share = &mut sides[usize::from(turn.side == Side::B)];
-                share.hunts += u64::from(trace.stages.iter().any(|s| s.action == Action::Hunt));
-                share.confirmed += totals.confirmed - confirmed;
-                share.landed += u64::from(trace.outcome == Some(Outcome::Landed));
-                share.usd += totals.usage.total_usd - usd;
-                share.repairs += repairs;
-                share.repair_usd += repair_usd;
             }
         }
         let count = runs.len() as u64;
@@ -370,7 +342,7 @@ impl<'a> Totals<'a> {
             "check_failures":usage.checks,"stages":usage.stages,
             "models":usage.models,"targets":self.files,
             "standings":self.standings(),"knobs":KNOBS,
-            "knob_sources":BTreeMap::from(SOURCES),"trials":self.trials
+            "knob_sources":BTreeMap::from(SOURCES)
         })
     }
 }

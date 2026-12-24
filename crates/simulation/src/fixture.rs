@@ -269,7 +269,6 @@ fn options() -> Options {
         day: 1,
         rounds_per_day: 10,
         runtime: None,
-        trial: None,
         stop: || false,
     }
 }

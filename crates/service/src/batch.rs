@@ -336,7 +336,6 @@ impl<H: Host> Pool<'_, H> {
                 day: now_ms()? / DAY_MS,
                 rounds_per_day: settings.rounds_per_day,
                 runtime: settings.runtime,
-                trial: symbiote_core::knobs::TRIAL,
                 stop: settings.stop,
             },
             emit: &mut |event| host.show(event),

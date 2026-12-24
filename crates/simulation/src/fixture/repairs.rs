@@ -1,21 +1,12 @@
 use super::*;
-use symbiote_core::knobs::{Effort, KNOBS, Knobs, Trial};
+use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Claim, Lens, Proof};
 use symbiote_providers::catalog::{CONTEXT_BYTES_MAX, DEEPSEEK, ERGO, GLM, KIMI};
 
 const CROWD_BYTES: usize = CONTEXT_BYTES_MAX - 20 * 1024;
 
-pub(super) const TRIAL: Trial = Trial {
-    name: "fixture",
-    b: Knobs {
-        repair: [Effort::Low, Effort::High],
-        ..KNOBS
-    },
-};
-
 pub(super) fn revision_replay() -> Result<()> {
-    revise(None)?;
-    revise(Some(TRIAL))?;
+    revise()?;
     crowded()
 }
 
@@ -67,50 +58,28 @@ impl Model for Rambler {
     }
 }
 
-pub(super) fn take_side_a(repo: &Repo) -> Result<()> {
-    let mut run = durability::interrupted(&repo.base()?, 1, ERGO, "http_429");
-    run["trial"] = json!({"trial":TRIAL.name,"side":"a","hunter":ERGO});
-    let mut judged = run["stages"][0].clone();
-    (judged["action"], judged["result"]) = ("judge".into(), "approved".into());
-    run["stages"] = json!([run["stages"][0], judged]);
-    keep(repo, &run)?;
-    let mut state = repo.state()?;
-    state.sequence = 1;
-    repo.save(&state)
-}
-
-fn revise(trial: Option<Trial>) -> Result<()> {
+fn revise() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let policy = dir.path().join(".git/policy.json");
     fs::write(&policy, r#"{"retain_regression":true,"max_files":8}"#)?;
     repo.policy(Some(&policy))?;
-    take_side_a(&repo)?;
-    let knobs = trial.map_or(KNOBS, |trial| trial.b);
     let mut team = Team {
-        model: Repair(0, case, knobs),
+        model: Repair(0, case),
         sandbox: Disposable::new(case)?,
     };
     let mut ctl = Controller {
         repo: &repo,
-        options: Options { trial, ..options() },
+        options: options(),
         emit: &mut |_| {},
     };
     let r = ctl.round(&mut team)?.context("no repair")?;
     assert!(r.outcome == Outcome::Ready);
-    let run = repo.inspect(2, false)?;
+    let run = repo.inspect(1, false)?;
     assert!(team.model.0 == 18, "revision failed {:?}", run["stages"]);
-    assert_eq!(run["knobs"], json!(knobs), "the record hides its settings");
-    let side = trial.map(|_| "b");
-    assert_eq!(run["trial"]["side"].as_str(), side, "wrong side");
-    let shares = &repo.report(8)?["trials"][TRIAL.name];
-    let counts = |i: usize| ["hunts", "confirmed"].map(|key| shares[i][key].as_u64());
-    let own = trial.map_or(0, |_| 1);
-    let repairs = trial.map_or(0, |_| 2);
-    assert_eq!(shares[1]["repairs"].as_u64(), Some(repairs), "{shares}");
-    assert_eq!([counts(0), counts(1)], [[Some(1); 2], [Some(own); 2]]);
-    let review = repo.review(2)?;
+    assert_eq!(run["knobs"], json!(KNOBS), "the record hides its settings");
+    let review = repo.review(1)?;
     assert!(
         review["files"].as_array().is_some_and(|a| a.len() == 2),
         "missing durable test"
@@ -118,7 +87,7 @@ fn revise(trial: Option<Trial>) -> Result<()> {
     Ok(())
 }
 
-struct Repair(usize, Sample, Knobs);
+struct Repair(usize, Sample);
 impl Model for Repair {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
@@ -158,7 +127,7 @@ impl Model for Repair {
                 4 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
 
                 5..=7 => dispute(turn, &q)?,
-                8..=17 => rewrite(turn, &q, c, self.2)?,
+                8..=17 => rewrite(turn, &q, c)?,
                 _ => bail!("unexpected extra turn"),
             };
             Ok(response(answer))
@@ -211,11 +180,11 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
     })
 }
 
-fn rewrite(turn: usize, q: &Value, c: Sample, knobs: Knobs) -> Result<Value> {
+fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
     Ok(match turn {
         8 => {
             assert_eq!(q["model"], ERGO, "wrong first writer");
-            assert_eq!(q["reasoning_effort"], json!(knobs.repair[0]));
+            assert_eq!(q["reasoning_effort"], json!(KNOBS.repair));
             edits(&[[c.path, c.before, "Math.max.bind(null, 30)"]])
         }
         9 => {
@@ -246,7 +215,7 @@ fn rewrite(turn: usize, q: &Value, c: Sample, knobs: Knobs) -> Result<Value> {
             let payload = merge_payload(q)?;
             let refused = &payload["correction"]["prior"]["replace_patch"];
             assert_eq!(q["model"], GLM, "a refused writer went on");
-            assert_eq!(q["reasoning_effort"], json!(knobs.repair[1]));
+            assert_eq!(q["reasoning_effort"], json!(KNOBS.repair));
             assert_eq!(refused["edits"].as_array().map(Vec::len), Some(4));
             edits(&[[c.path, "Math.max.bind(null, 60)", c.after]])
         }

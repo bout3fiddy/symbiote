@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use symbiote_core::knobs::{Effort, KNOBS, Knobs, Side, Trial};
 use symbiote_core::{
     BanditChoice, BanditRun, BanditTarget, FILE_HALF_LIFE_MS, HARNESS_EPOCH, Lens, pick_ucb,
 };
@@ -11,7 +10,6 @@ const NOW_MS: u64 = 100 * FILE_HALF_LIFE_MS as u64;
 pub(super) fn replay() -> Result<()> {
     files()?;
     lenses()?;
-    sides();
     hunters()
 }
 
@@ -93,32 +91,6 @@ fn lenses() -> Result<()> {
         assert!(led.contains(&worse), "a lens was given up");
     }
     Ok(())
-}
-
-fn sides() {
-    let b = Knobs {
-        review: Effort::Low,
-        ..KNOBS
-    };
-    let trial = Trial { name: "now", b };
-    let mut turns = Vec::new();
-    for (hunter, side) in [
-        (ERGO, Side::A),
-        (GLM, Side::A),
-        (ERGO, Side::B),
-        (ERGO, Side::A),
-        (GLM, Side::B),
-    ] {
-        let turn = trial.turn(Some(hunter), None, &turns);
-        assert_eq!(turn.side, side, "one side got the better hunters");
-        turns.push(turn);
-    }
-    let kept = trial.turn(None, Some(&turns[2]), &turns);
-    assert_eq!(kept, turns[2], "a run changed sides on the way");
-    let next = Trial { name: "next", b };
-    let fresh = next.turn(Some(ERGO), Some(&turns[2]), &turns[..1]);
-    assert_eq!(fresh.side, Side::A, "an earlier trial still counts");
-    assert_eq!([Side::A, Side::B].map(|side| trial.knobs(side)), [KNOBS, b]);
 }
 
 fn hunters() -> Result<()> {

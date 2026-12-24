@@ -1,5 +1,4 @@
 use super::*;
-use symbiote_core::knobs::Trial;
 use symbiote_engine::acceptance::Policy;
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO};
@@ -23,11 +22,9 @@ fn lead(is_cut: bool) -> Result<()> {
     fs::write(dir.path().join(path), source)?;
     repo.git(&["add", path])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
-    repairs::take_side_a(&repo)?;
     let mut team = Team {
         model: LeadsModel {
             is_cut,
-            trial: is_cut.then_some(repairs::TRIAL),
             asked: 0,
             finder: Value::Null,
             repo: &repo,
@@ -39,7 +36,7 @@ fn lead(is_cut: bool) -> Result<()> {
     assert_eq!(first, (Outcome::Ready, Some(Action::Hunt)));
     let asked = 3 - usize::from(is_cut);
     assert_eq!(team.model.asked, asked, "asked on");
-    let run = repo.inspect(2, false)?;
+    let run = repo.inspect(1, false)?;
     let judged = run["stages"].as_array().context("missing stages")?;
     let judged = judged.iter().find(|stage| stage["action"] == "judge");
     let calls = judged.context("missing judge")?["meter"]["calls"].to_string();
@@ -67,7 +64,7 @@ fn lead(is_cut: bool) -> Result<()> {
     repo.save(&state)?;
     let second = round(&repo, &mut team, &ready)?;
     assert_eq!(second, (Outcome::Ready, Some(Action::Prove)));
-    let next = repo.inspect(3, false)?;
+    let next = repo.inspect(2, false)?;
     assert_eq!(next["run"]["target"], json!(elsewhere));
     assert_eq!(next["run"]["bug"], worst, "milder first");
     assert_eq!(
@@ -88,7 +85,6 @@ fn round(
         repo,
         options: Options {
             delivery: Some(ready.clone()),
-            trial: team.model.trial,
             ..options()
         },
         emit: &mut |event| {
@@ -105,7 +101,6 @@ fn round(
 struct LeadsModel<'a> {
     repo: &'a Repo,
     is_cut: bool,
-    trial: Option<Trial>,
     asked: usize,
     finder: Value,
 }

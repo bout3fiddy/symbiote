@@ -269,8 +269,6 @@ impl Planning<'_> {
             lens,
             hunter_model: selection.hunter_model,
             standings: self.history.standings,
-            knobs: symbiote_core::knobs::KNOBS,
-            turn: None,
             mode: target.mode.clone(),
             undo: None,
             report: None,

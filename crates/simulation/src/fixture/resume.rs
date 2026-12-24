@@ -58,7 +58,6 @@ pub(super) fn interrupted_replay() -> Result<()> {
     held_file(case)?;
     outgrown_probe(case)?;
     costly_bug(case)?;
-    kept_side(case)?;
     found_twice(case)?;
     spoiled_panel(case)
 }
@@ -217,33 +216,12 @@ fn tries_on(repo: &Repo, target: &str) -> Result<Option<u64>> {
     Ok(found.pop())
 }
 
-fn kept_side(case: Sample) -> Result<()> {
-    for (id, side) in [(2, "a"), (1, "b")] {
-        let dir = tempdir()?;
-        let repo = init(dir.path(), case)?;
-        if id == 1 {
-            stopped(&repo, case, Action::Repair, End::Error, None)?;
-            repo.write("UPDATE next SET after_ms = 0", [])?;
-        } else {
-            given_up(&repo, case, Action::Repair, None)?;
-        }
-        let mut origin = repo.inspect(1, false)?;
-        origin["trial"] = json!({"trial":repairs::TRIAL.name,"side":side,"hunter":null});
-        keep(&repo, &origin)?;
-        let (run, _) = next_round(&repo, case, "supported")?;
-        assert_eq!((run.ticket.id, run.outcome), (id, Outcome::Ready));
-        let run = repo.inspect(id, false)?;
-        assert_eq!(run["trial"], origin["trial"], "a run changed sides");
-    }
-    Ok(())
-}
-
 fn found_twice(case: Sample) -> Result<()> {
     let broken = Sample {
         probe: "no test",
         ..case
     };
-    for (first, side, is_own_judge) in [(GLM, "b", false), (KIMI, "a", true)] {
+    for (first, is_own_judge) in [(GLM, false), (KIMI, true)] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         repo.add_bug(&found(broken, Some(first))?)?;
@@ -251,7 +229,6 @@ fn found_twice(case: Sample) -> Result<()> {
         let mut run = repo.inspect(1, false)?;
         let second = run["stages"][1]["meter"]["model"].clone();
         assert_eq!(told(&run["stages"])[1], json!(["hunt", "found"]));
-        run["trial"] = json!({"trial":repairs::TRIAL.name,"side":side,"hunter":null});
         if is_own_judge {
             let judge = &mut run["stages"][3]["meter"]["calls"][0];
             assert_eq!(judge["reason"], "approved");
@@ -451,7 +428,6 @@ fn next_round(
         repo,
         options: Options {
             delivery: Some(crate::delivery::preflight(repo)?),
-            trial: Some(repairs::TRIAL),
             ..options()
         },
         emit: &mut |event| {

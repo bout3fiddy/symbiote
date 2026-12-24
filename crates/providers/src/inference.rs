@@ -15,6 +15,7 @@ use exchange::Exchange;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Instant;
+use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Action, Claim, Edit, Reply, Step, clipped};
 use symbiote_engine::{
     Also, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX,
@@ -57,7 +58,6 @@ pub fn ask<M: ModelProvider>(
     let (id, mut message) = context::prepare(step, plan, sheet, is_mend)?;
     let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
     let prefix = context::prefix(plan, snapshot, step)?;
-    let knobs = plan.knobs;
     let job = [Action::Hunt, Action::Repair][usize::from(matches!(step, Step::Repair(_)))];
     let spares = plan.standings.line(job, MODELS, &[id.to_owned()]);
     assert!(!spares.contains(&id));
@@ -67,11 +67,10 @@ pub fn ask<M: ModelProvider>(
         prefix: &prefix,
         max_turns: TURNS_MAX,
         effort: match step {
-            Step::Judge(_) => [knobs.judge; 2],
-            Step::Review(_) => [knobs.review; 2],
-            Step::Repair(_) if message["correction"].is_null() => knobs.repair,
-            Step::Repair(_) => [knobs.repair[1]; 2],
-            _ => [knobs.hunt; 2],
+            Step::Judge(_) => KNOBS.judge,
+            Step::Review(_) => KNOBS.review,
+            Step::Repair(_) => KNOBS.repair,
+            _ => KNOBS.hunt,
         },
         spares: &spares,
         plan,
@@ -157,7 +156,7 @@ pub fn leads(
         id: hunter.id,
         prefix: "",
         max_turns: LEAD_TURNS_MAX,
-        effort: [plan.knobs.hunt; 2],
+        effort: KNOBS.hunt,
         spares: &[],
         plan,
         snapshot,
@@ -549,7 +548,7 @@ pub fn check_reachability(
         id,
         prefix: &prefix,
         max_turns: TURNS_MAX,
-        effort: [Effort::High; 2],
+        effort: Effort::High,
         spares,
         plan,
         snapshot,
