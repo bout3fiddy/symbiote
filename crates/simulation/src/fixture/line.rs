@@ -348,8 +348,10 @@ fn carried(repo: &Repo) -> Result<()> {
     assert_eq!((given.state, given.tries), (Progress::Waiting, 0));
     assert_eq!((given.after_ms, &given.body), (5, &held.body));
     for nr in [1, 2] {
-        let next = line.change(|db| take(db, id, 3, 9))?;
+        assert_eq!(repo.add_row(&again(&given, AGENT))?, id);
+        let next = line.change(|db| take(db, id, 3, 0))?;
         assert_eq!((next.tries, &next.body), (nr, &held.body));
+        assert_eq!(next.takes, first.takes + nr, "a claim came twice");
         let late = [
             line.change(|db| write(db, &first, None)),
             line.change(|db| write(db, &first, Some(9))),
@@ -357,8 +359,7 @@ fn carried(repo: &Repo) -> Result<()> {
             line.change(|db| done(db, &first, Outcome::Landed)),
         ];
         assert!(late.iter().all(Result::is_err), "a late worker was heard");
-        assert_eq!(repo.add_row(&again(&next, AGENT))?, id);
-        assert_eq!(row(repo, id)?, next, "somebody else changed a taken row");
+        assert_eq!(row(repo, id)?, next, "a late worker changed the row");
         line.change(|db| put_back(db, &next, 0))?;
     }
     let mut last = line.change(|db| take(db, id, 3, 9))?;

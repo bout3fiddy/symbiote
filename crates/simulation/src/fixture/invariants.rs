@@ -13,7 +13,7 @@ const WEB: [(&str, &str); 3] = [
     ("check.ts", include_str!("invariants.ts")),
 ];
 const END: &str = "UPDATE line SET state = iif(?2 IN ('waiting', 'taken'), ?2, 'done'),
-        outcome = iif(?2 IN ('waiting', 'taken'), NULL, ?2), run = ?3, tries = 1
+        outcome = iif(?2 IN ('waiting', 'taken'), NULL, ?2), run = ?3, tries = 1, takes = 1
     WHERE id = ?1";
 
 type Case = (

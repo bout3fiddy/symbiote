@@ -506,7 +506,7 @@ fn fixed_later() -> Result<()> {
     }
     let row = files(&repo)?;
     assert_ne!(row.run, Some(1));
-    let other = "UPDATE line SET run = 1, tries = 2 WHERE id = ?1";
+    let other = "UPDATE line SET run = 1, tries = 2, takes = 2 WHERE id = ?1";
     assert_eq!(repo.write(other, [row.id])?, 1);
     let bug = listed(&repo, Kind::Bug)?.remove(0);
     assert_eq!(
@@ -543,7 +543,7 @@ fn withdrawn_at_last() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let hunts = [found("no break", PASSING), json!({"finding":null})];
-    let last = "UPDATE line SET state = 'waiting', outcome = NULL, tries = ?1 WHERE kind = 'files'";
+    let last = "UPDATE line SET state = 'waiting', outcome = NULL, tries = ?1, takes = ?1 WHERE kind = 'files'";
     let mut cuts = 0;
     for save in 1..=6 {
         repo.write(last, [LOOKS_MAX - 1])?;

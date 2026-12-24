@@ -32,17 +32,15 @@ const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, run, s
         words = iif(excluded.added_by = 'agent' AND state <> 'done', excluded.words, words),
         added_by = iif(excluded.added_by = 'agent' AND state <> 'done', 'agent', added_by)
     RETURNING id";
-const TAKE: &str = "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1
+const TAKE: &str = "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1, takes = takes + 1
     WHERE id = ?1 AND state = 'waiting' AND after_ms <= ?3 RETURNING record";
-const DONE: &str = "UPDATE line SET state = 'done', outcome = ?5
-    WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3 AND after_ms = ?4";
-const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = max(?5, after_ms)
-    WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3 AND after_ms = ?4";
-const WRITE: &str = "UPDATE line SET body = ?5 ->> '$.body',
-        state = iif(?6 IS NULL, 'taken', 'waiting'), tries = iif(?6 IS NULL, tries, 0),
-        after_ms = iif(?6 IS NULL, after_ms, max(?6, after_ms + 1))
-    WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3 AND after_ms = ?4
-        AND kind = ?5 ->> '$.kind'";
+const DONE: &str = "UPDATE line SET state = 'done', outcome = ?3
+    WHERE id = ?1 AND state = 'taken' AND takes = ?2";
+const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?3
+    WHERE id = ?1 AND state = 'taken' AND takes = ?2";
+const WRITE: &str = "UPDATE line SET body = ?3 ->> '$.body', after_ms = coalesce(?4, after_ms),
+        state = iif(?4 IS NULL, 'taken', 'waiting'), tries = iif(?4 IS NULL, tries, 0)
+    WHERE id = ?1 AND state = 'taken' AND takes = ?2 AND kind = ?3 ->> '$.kind'";
 const REOPEN: &str = "WITH RECURSIVE below (id) AS (
         SELECT line.id FROM json_each(?1) JOIN line ON line.id = value
         WHERE outcome IS NOT 'stale'
@@ -182,6 +180,7 @@ pub struct Row {
     pub outcome: Option<Outcome>,
     pub run: Option<u64>,
     pub tries: u32,
+    pub takes: u32,
     pub after_ms: u64,
 }
 
@@ -299,7 +298,7 @@ pub fn take(db: &Saving<'_>, id: u64, run: u64, now_ms: u64) -> Result<Row> {
     let taken = taken.optional()?;
     let row: Row = serde_json::from_str(&taken.context("the row is not waiting")?)?;
     assert_eq!((row.id, row.run), (id, Some(run)));
-    assert!(row.state == Progress::Taken && row.tries > 0);
+    assert!(row.state == Progress::Taken && row.takes >= row.tries);
     assert!(row.after_ms <= now_ms);
     Ok(row)
 }
@@ -315,23 +314,23 @@ pub fn done(db: &Saving<'_>, row: &Row, outcome: Outcome) -> Result<()> {
     assert_eq!(row.state, Progress::Taken);
     assert_ne!(outcome, Outcome::Ready);
     let outcome = json!(outcome);
-    let claim = (row.id, row.run, row.tries, row.after_ms, outcome.as_str());
-    changed(db.execute(DONE, claim)?, row.id)
+    let ended = db.execute(DONE, (row.id, row.takes, outcome.as_str()))?;
+    changed(ended, row.id)
 }
 
 pub fn put_back(db: &Saving<'_>, row: &Row, after_ms: u64) -> Result<()> {
     assert_eq!(row.state, Progress::Taken);
-    assert!(row.tries > 0);
-    let claim = (row.id, row.run, row.tries, row.after_ms, after_ms);
-    changed(db.execute(PUT_BACK, claim)?, row.id)
+    assert!(row.takes > 0);
+    let waiting = db.execute(PUT_BACK, (row.id, row.takes, after_ms))?;
+    changed(waiting, row.id)
 }
 
 pub fn write(db: &Saving<'_>, row: &Row, after_ms: Option<u64>) -> Result<()> {
     assert_eq!(row.state, Progress::Taken);
-    assert!(row.tries > 0);
+    assert!(row.takes > 0);
     let body = database::record(&row.body, ROW_BYTES_MAX)?;
-    let claim = (row.id, row.run, row.tries, row.after_ms, body, after_ms);
-    changed(db.execute(WRITE, claim)?, row.id)
+    let written = db.execute(WRITE, (row.id, row.takes, body, after_ms))?;
+    changed(written, row.id)
 }
 
 pub fn withdraw(db: &Saving<'_>, id: u64, outcome: Outcome) -> Result<()> {

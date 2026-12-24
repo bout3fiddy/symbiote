@@ -342,8 +342,8 @@ fn crowded() -> Result<()> {
     let no = "UPDATE line SET state = 'done', outcome = 'declined' WHERE id = ?1";
     assert_eq!(repo.write(no, [refused])?, 1);
     let nothing: Answers = |_, _, _| json!({"invariants":[],"finding":null,"why":"All is known."});
-    let rests = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 1, after_ms = ?1
-        WHERE id = 1";
+    let rests = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 1, takes = 1,
+        after_ms = ?1 WHERE id = 1";
     assert_eq!(
         repo.write(rests, [symbiote_engine::now_ms()? + 600_000])?,
         1
