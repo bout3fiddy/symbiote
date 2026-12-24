@@ -320,10 +320,15 @@ fn crowded() -> Result<()> {
     let (end, _, _) = round(&repo, Reporter::new(&repo, case))?;
     assert_eq!(end, Outcome::Ready);
     assert_eq!(repo.inspect(1, false)?["run"]["bug"], oldest["id"]);
-    repo.write(crowd, [LINE_MAX])?;
-    let refused = repo.report_bug("one too many", None, None);
-    let refused = refused.err().context("a line without end")?;
-    assert!(format!("{refused:#}").contains("open already"));
+    repo.write(crowd, [LINE_MAX as usize - 1 - REPORTERS / 4])?;
+    for _ in 0..2 {
+        assert_eq!(repo.bug_counts()?["open"], LINE_MAX);
+        let refused = repo.report_bug("one too many", None, None);
+        let refused = refused.err().context("a line without end")?;
+        assert!(format!("{refused:#}").contains("open already"));
+        let again = repo.report_bug(WORDS, Some(case.path), None)?;
+        assert_eq!(again["id"], oldest["id"], "a full line forgot a report");
+    }
     Ok(())
 }
 

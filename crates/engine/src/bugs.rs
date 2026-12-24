@@ -13,9 +13,8 @@ const TITLE_BYTES_MAX: usize = 160;
 const BUG_BYTES_MAX: usize = 4 * crate::PROBE_BYTES_MAX;
 const LISTED_MAX: u32 = 100;
 const ADD: &str = "INSERT INTO bug (words, target, runtime, claim, finder, undo)
-    SELECT ?1 ->> '$.words', ?1 ->> '$.target', ?1 ->> '$.runtime',
-        ?1 ->> '$.claim', ?1 ->> '$.finder', ?1 ->> '$.undo'
-    WHERE (SELECT count(*) FROM bug WHERE closed IS NULL) < ?2
+    VALUES (?1 ->> '$.words', ?1 ->> '$.target', ?1 ->> '$.runtime',
+        ?1 ->> '$.claim', ?1 ->> '$.finder', ?1 ->> '$.undo')
     ON CONFLICT (same) WHERE closed IS NULL DO UPDATE SET closed = closed
     RETURNING id";
 const WAITING: &str = "SELECT json_array(id, kind, tries, claim ->> '$.severity') FROM bugs
@@ -90,10 +89,13 @@ pub(crate) fn add(db: &Saving<'_>, bug: &Bug) -> Result<u64> {
     assert_eq!(bug.id, 0);
     assert!(bug.closed.is_none());
     let record = database::record(bug, BUG_BYTES_MAX)?;
-    let added = db.query_row(ADD, (record, LINE_MAX), |row| row.get(0));
-    let id = added.optional()?;
-    assert_ne!(id, Some(0));
-    id.with_context(|| format!("{LINE_MAX} bugs are open already"))
+    let id = db.query_row(ADD, [record], |row| row.get(0))?;
+    assert_ne!(id, 0);
+    let sql = "SELECT count(*) FROM bug WHERE closed IS NULL";
+    let open: u32 = db.query_row(sql, [], |row| row.get(0))?;
+    assert!(open > 0);
+    ensure!(open <= LINE_MAX, "{LINE_MAX} bugs are open already");
+    Ok(id)
 }
 
 pub(crate) fn adopt(
