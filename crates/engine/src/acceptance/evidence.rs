@@ -8,6 +8,8 @@ use symbiote_core::{Action, Feedback, Outcome, REPLAYS};
 const FILE_BYTES_MAX: usize = crate::project::SOURCE_BYTES_MAX;
 
 pub(crate) fn seal(ticket: &Ticket, candidate: &impl Serialize, trace: &Trace) -> Result<String> {
+    assert_eq!(ticket.id, trace.run.id);
+    assert!(ticket.proposal.is_some());
     let publish = trace
         .stages
         .iter()
@@ -109,6 +111,7 @@ fn validate_review(
     judge: &crate::Meter,
     reviewer: &crate::Meter,
 ) -> Result<()> {
+    assert!(!author.is_empty());
     let finder = trace
         .stages
         .iter()
@@ -156,6 +159,7 @@ fn validate_review(
 }
 
 fn validate_checks(prove: &crate::Meter, verify: &crate::Meter, failure: &str) -> Result<()> {
+    assert!(!failure.is_empty());
     let expected = format!("assertion:{:x}", Sha256::digest(failure));
     ensure!(
         prove.replays.len() == REPLAYS

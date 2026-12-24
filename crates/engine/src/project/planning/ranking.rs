@@ -62,6 +62,8 @@ impl Planning<'_> {
         } = self.request;
         let changed = &self.changes.changed;
         let guidance = &self.inventory.guidance;
+        assert!(!targets.is_empty());
+        assert!(!interrupted.contains(""));
         Ok(if let Some((target_path, flens, fmodel)) = forced {
             let pos = targets
                 .iter()
@@ -89,7 +91,7 @@ impl Planning<'_> {
             )
         } else {
             let bandit_runs = self.runs();
-            let bandit_targets = self.targets(targets, interrupted);
+            let bandit_targets = self.targets(targets, interrupted)?;
             if let Some(choice) = symbiote_core::pick_ucb(
                 &bandit_targets,
                 &bandit_runs,
@@ -160,6 +162,7 @@ impl Planning<'_> {
                 }
             }
         }
+        assert!(cochange_buggy.values().all(|count| *count > 0));
         cochange_buggy
     }
 
@@ -189,7 +192,11 @@ impl Planning<'_> {
         bandit_runs
     }
 
-    fn targets(&self, targets: &[&File], interrupted: &BTreeSet<&str>) -> Vec<BanditTarget> {
+    fn targets(
+        &self,
+        targets: &[&File],
+        interrupted: &BTreeSet<&str>,
+    ) -> Result<Vec<BanditTarget>> {
         let state = &self.state;
         let guidance = &self.inventory.guidance;
         let Changes {
@@ -207,10 +214,8 @@ impl Planning<'_> {
         };
         let recent_churn = self.churn();
         let cochange_buggy = self.cochanges();
-        let mut active_targets: BTreeSet<String> = state.busy_files().cloned().collect();
-        for p in self.repo.pending_delivery_paths(state) {
-            active_targets.insert(p);
-        }
+        let mut active_targets = self.repo.held_files(state)?;
+        active_targets.extend(state.busy_files().cloned());
         let mut bandit_targets: Vec<BanditTarget> = targets
             .iter()
             .filter(|f| !active_targets.contains(f.path.as_str()))
@@ -249,7 +254,7 @@ impl Planning<'_> {
         }
         assert!(!bandit_targets.is_empty());
         assert!(bandit_targets.len() <= targets.len());
-        bandit_targets
+        Ok(bandit_targets)
     }
 }
 
@@ -257,6 +262,7 @@ impl Planning<'_> {
     fn interrupted(&self) -> BTreeSet<&str> {
         let state = &self.state;
         let base = &self.inventory.base;
+        assert!(state.recent.len() <= crate::state::HISTORY_MAX);
         state
             .recent
             .iter()

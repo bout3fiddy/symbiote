@@ -44,6 +44,26 @@ CREATE TABLE IF NOT EXISTS stage (
   PRIMARY KEY (run, nr)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS attempt (
+  run INTEGER NOT NULL REFERENCES run (id),
+  nr INTEGER NOT NULL CHECK (nr >= 0),
+  record TEXT NOT NULL CHECK (json_valid(record)),
+  PRIMARY KEY (run, nr)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS next (
+  run INTEGER PRIMARY KEY REFERENCES run (id),
+  cut_offs INTEGER NOT NULL DEFAULT 0 CHECK (cut_offs >= 0),
+  after_ms INTEGER NOT NULL DEFAULT 0 CHECK (after_ms >= 0),
+  record TEXT NOT NULL CHECK (json_type(record) = 'object')
+) STRICT;
+
+INSERT INTO attempt
+SELECT run.id, key, value FROM run, json_each(run.record, '$.prior_attempts');
+UPDATE run SET record = json_remove(record, '$.prior_attempts')
+WHERE json_type(record, '$.prior_attempts') IS NOT NULL;
+UPDATE state SET record = json_remove(record, '$.active');
+
 DROP VIEW IF EXISTS bugs;
 CREATE VIEW bugs AS
 SELECT
@@ -61,23 +81,36 @@ SELECT
   ) AS record
 FROM bug;
 
-CREATE VIEW IF NOT EXISTS trace AS
+DROP VIEW IF EXISTS unfinished;
+CREATE VIEW unfinished AS
+SELECT run AS id, cut_offs, after_ms, record FROM next
+WHERE run NOT IN (SELECT value ->> '$.id' FROM state, json_each(state.record, '$.jobs'));
+
+DROP VIEW IF EXISTS trace;
+CREATE VIEW trace AS
 SELECT
   id,
-  json_set(record, '$.stages', json((
-    SELECT json_group_array(json(record))
-    FROM (SELECT record FROM stage WHERE run = run.id ORDER BY nr)
-  ))) AS record,
+  json_set(
+    record,
+    '$.stages', json((
+      SELECT json_group_array(json(record))
+      FROM (SELECT record FROM stage WHERE run = run.id ORDER BY nr)
+    )),
+    '$.prior_attempts', json((
+      SELECT json_group_array(json(record))
+      FROM (SELECT record FROM attempt WHERE run = run.id ORDER BY nr)
+    ))
+  ) AS record,
   proof,
   written
 FROM run;
 
-CREATE TRIGGER IF NOT EXISTS trace_saved INSTEAD OF INSERT ON trace
+CREATE TRIGGER trace_saved INSTEAD OF INSERT ON trace
 BEGIN
   INSERT INTO run
   SELECT
     new.record ->> '$.run.id',
-    json_remove(new.record, '$.stages'),
+    json_remove(new.record, '$.stages', '$.prior_attempts'),
     new.proof,
     coalesce(max(written), 0) + 1
   FROM run
@@ -90,7 +123,11 @@ BEGIN
   INSERT INTO stage
   SELECT new.record ->> '$.run.id', key, value
   FROM json_each(new.record, '$.stages');
+  DELETE FROM attempt WHERE run = new.record ->> '$.run.id';
+  INSERT INTO attempt
+  SELECT new.record ->> '$.run.id', key, value
+  FROM json_each(new.record, '$.prior_attempts');
 END;
 
-PRAGMA user_version = 2;
+PRAGMA user_version = 3;
 COMMIT;

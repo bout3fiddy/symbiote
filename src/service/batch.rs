@@ -54,12 +54,12 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
         return Ok(("baseline_failed", watch.delay(REMOTE_WAKE_SECS, active)));
     }
     watch.failed_baseline_head = None;
-    if after.budget.day == day()? && after.budget.rounds >= args.rounds_per_day {
+    let due_secs = due_secs(repo)?;
+    let is_used_up = after.budget.day == day()? && after.budget.rounds >= args.rounds_per_day;
+    if is_used_up && due_secs > 0 {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        return Ok((
-            "daily_limit",
-            watch.delay(DAY_SECS - now % DAY_SECS, active),
-        ));
+        let secs = due_secs.min(DAY_SECS - now % DAY_SECS);
+        return Ok(("daily_limit", watch.delay(secs, active)));
     }
     let pace = factory::pace()?;
     if !args.once && (pace.wait_ms == 0 || pace.resting()) {
@@ -85,6 +85,16 @@ pub(super) fn run(repo: &Repo, args: &Attach, json: bool, watch: &mut Watch) -> 
         pace: &pace,
     };
     pool.run(watch, active, head)
+}
+
+fn due_secs(repo: &Repo) -> Result<u64> {
+    let now_ms = now_ms()?;
+    let unfinished = repo.unfinished()?;
+    let waits = unfinished
+        .iter()
+        .map(|run| run.after_ms.saturating_sub(now_ms));
+    let first_ms = waits.min();
+    Ok(first_ms.map_or(DAY_SECS, |wait| wait.div_ceil(1000).min(DAY_SECS)))
 }
 
 impl Watch {
@@ -241,7 +251,8 @@ impl Pool<'_> {
                 Err(error) => eprintln!("Left the fix in the queue: {error:#}"),
             }
         }
-        Ok(watch.complete(head, self.args.interval, flight.delivery, result?))
+        let interval = self.args.interval.min(due_secs(self.repo)?);
+        Ok(watch.complete(head, interval, flight.delivery, result?))
     }
 
     fn execute(&self, watch: &mut Watch, flight: &mut Flight) -> Result<Option<Completion>> {

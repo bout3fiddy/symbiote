@@ -11,7 +11,12 @@ struct Rebase {
 }
 
 impl Repo {
-    pub(super) fn rebase_delivery(&self, job: &mut Delivery, current: &str) -> Result<bool> {
+    pub(super) fn rebase_delivery(
+        &self,
+        state: &mut State,
+        job: &mut Delivery,
+        current: &str,
+    ) -> Result<bool> {
         assert!(matches!(job.phase, Phase::Preparing | Phase::Checking(_)));
         assert_ne!(job.base, current);
         if self.base()?.head != current && self.upstream.is_some() && self.clean()? {
@@ -26,7 +31,7 @@ impl Repo {
         let Some(rebase) = self.prepare_rebase(&trace)? else {
             return Ok(false);
         };
-        rebase.publish(self, job, &trace)?;
+        rebase.publish(self, state, job, &trace)?;
         assert_eq!(job.base, current);
         Ok(true)
     }
@@ -63,9 +68,12 @@ impl Repo {
         };
         let held = self.unlocked(lock, state, job, recheck)?;
         if held.is_none() {
-            rebase.record(self, &trace.run, |t| replace_evidence(t, overlaps))?;
             job.proven_on = None;
-            self.save_job(state, job)?;
+            state.track(job);
+            self.change(|db| {
+                rebase.record(db, &trace.run, |t| replace_evidence(t, overlaps))?;
+                state.save(db)
+            })?;
         }
         assert_eq!(job.proven_on.is_none(), held.is_none());
         Ok(held)
@@ -82,18 +90,12 @@ impl Repo {
         if full_inv.guidance.proposals_only {
             return Ok(None);
         }
-        let Ok(mut plan) = self.plan_for_target(full_inv, runtime, &trace.run.target, None, None)
-        else {
+        let claim = Some(&candidate.proof.claim);
+        let Ok(plan) = self.plan_for_run(full_inv, trace, claim, None) else {
             return Ok(None);
         };
-        if candidate.proof.claim.existing.is_some() {
-            plan.retain_regression = false;
-        }
         assert_eq!(plan.recipe.runtime, runtime);
-        assert_eq!(plan.target, trace.run.target);
         assert!(!plan.proposals_only);
-        plan.take_back(trace.run.undo.clone());
-        plan.report = self.words(trace.run.bug)?;
         let snapshot = match self.snapshot(&plan) {
             Err(_) if plan.undo.is_some() => return Ok(None),
             taken => taken?,
@@ -168,7 +170,11 @@ impl Rebase {
         assert_eq!(ticket.target, self.plan.target);
         let started_ms = crate::now_ms()?;
         let lock = repo.transaction(true)?;
-        repo.update_trace(ticket, |trace| trace.begin_rebase_stage(action, started_ms))?;
+        repo.change(|db| {
+            journal::update(db, ticket, |trace| {
+                trace.begin_rebase_stage(action, started_ms)
+            })
+        })?;
         drop(lock);
         let reply = workers.execute(step, &self.plan, &self.snapshot, &mut sheet);
         assert!(sheet.baseline_observed.is_none());
@@ -176,7 +182,7 @@ impl Rebase {
         let timed_out = sheet.meter.checks.iter().any(|c| c.code == 124);
         let duration_ms = crate::now_ms()?.saturating_sub(started_ms);
         let _lock = repo.transaction(true)?;
-        repo.update_trace(ticket, |trace| {
+        let finish = |trace: &mut Trace| {
             let label = match &reply {
                 Ok(
                     value @ (Reply::Prove(_)
@@ -204,7 +210,8 @@ impl Rebase {
             assert!(last.duration_ms.is_some());
             assert_ne!(last.result, "pending");
             Ok(())
-        })?;
+        };
+        repo.change(|db| journal::update(db, ticket, finish))?;
         Ok(Observation {
             reply: reply?,
             timed_out,
@@ -250,11 +257,19 @@ impl Rebase {
             || moved.contains(trace.run.target.as_str()))
     }
 
-    fn publish(self, repo: &Repo, job: &mut Delivery, trace: &Trace) -> Result<()> {
+    fn publish(
+        self,
+        repo: &Repo,
+        state: &mut State,
+        job: &mut Delivery,
+        trace: &Trace,
+    ) -> Result<()> {
         assert_eq!(job.id, trace.run.id);
         assert_eq!(trace.run.target, self.plan.target);
         let base = &self.plan.base;
-        let (branch, commit) = repo.publish_tree(base, &self.tree, &self.paths[0], job.id)?;
+        let made_ms = trace.started_ms;
+        let (branch, commit) =
+            repo.publish_tree(base, &self.tree, &self.paths[0], job.id, made_ms)?;
         ensure!(
             repo.base()? == *base && repo.binding()? == job.policy,
             "base or policy changed"
@@ -266,39 +281,38 @@ impl Rebase {
             branch: branch.clone(),
             commit: commit.clone(),
         });
-        self.record(repo, &ticket, |t| {
-            t.run = ticket.clone();
-            t.changed.clone_from(&self.paths);
-            t.companions = self
-                .plan
-                .companions
-                .iter()
-                .map(|c| c.path.clone())
-                .collect();
-            Ok(())
-        })?;
         let earlier = std::mem::replace(&mut job.base, base.head.clone());
         let earlier = job.proven_on.take().or(Some(earlier));
         job.proven_on = earlier.filter(|on| *on != job.base);
-        (job.commit, job.branch, job.tree) = (commit, branch, self.tree);
+        (job.commit, job.branch) = (commit, branch);
+        job.tree.clone_from(&self.tree);
         job.verified_tree = None;
         job.phase = Phase::Preparing;
         assert!(job.matches_run(&ticket));
         assert_ne!(job.proven_on.as_ref(), Some(&job.base));
-        Ok(())
+        state.track(job);
+        let companions = self.plan.companions.iter().map(|c| c.path.clone());
+        repo.change(|db| {
+            self.record(db, &ticket, |t| {
+                t.changed.clone_from(&self.paths);
+                t.companions = companions.collect();
+                Ok(())
+            })?;
+            state.save(db)
+        })
     }
 
     fn record(
         &self,
-        repo: &Repo,
+        db: &Saving<'_>,
         ticket: &Ticket,
         update: impl FnOnce(&mut Trace) -> Result<()>,
     ) -> Result<()> {
         assert_eq!(ticket.base, self.plan.base);
         assert!(ticket.proposal.is_some());
         let proof = json!({"run": ticket, "candidate": self.candidate});
-        repo.prove(ticket.id, &proof)?;
-        repo.update_trace(ticket, |t| {
+        journal::prove(db, ticket.id, &proof)?;
+        journal::update(db, ticket, |t| {
             update(t)?;
             t.seal = Some(seal(ticket, &self.candidate, t)?);
             Ok(())
@@ -307,6 +321,7 @@ impl Rebase {
 }
 
 fn review_sheet(trace: &Trace) -> Sheet {
+    assert!(trace.run.proposal.is_some());
     let finder = trace
         .stages
         .iter()

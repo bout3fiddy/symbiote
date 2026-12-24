@@ -31,7 +31,6 @@ impl State {
     }
 
     pub(super) fn track(&mut self, job: &Delivery) {
-        assert!(self.active.is_none());
         assert!(self.queue.iter().all(|queued| queued.id != job.id));
         assert!(self.delivery.as_ref().is_none_or(|old| old.id == job.id));
         self.delivery = Some(job.clone());

@@ -27,7 +27,6 @@ pub const HOW: &str = "Merge this fix the way this project merges its changes. F
     --merged with the full commit id once it is on the branch, or --declined with the reason. \
     After two hours without an answer the fix goes to whoever asks next, and this claim ends.";
 pub const LAND: &str = "Fast-forward a clean checkout to the verified local commit for a run";
-pub const ACKNOWLEDGE: &str = "Close a specific interrupted run without replay or refund";
 pub const SIMULATE: &str = "Replay seeded success and failure traces offline with mutation checks";
 pub const PATH: &str = "Local directory path or remote Git URL";
 pub const ID: &str = "Specify a positive run number from status";

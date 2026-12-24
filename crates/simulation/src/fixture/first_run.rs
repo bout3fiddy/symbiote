@@ -49,11 +49,8 @@ pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
     };
     let cut = ctl.round(&mut Cut)?.context("missing interrupted record")?;
     assert!(cut.outcome == Outcome::Interrupted);
-    assert!(
-        repo.state()?.active.is_none(),
-        "worker failure stranded intent"
-    );
-    assert!(repo.acknowledge(1).is_err(), "repeated acknowledgement");
+    assert!(repo.state()?.jobs.is_empty(), "a failed worker stays");
+    assert!(repo.unfinished()?.is_empty(), "a failed hunt goes on");
     fs::write(root.join(".env"), "fixture")?;
     let mut workers = script(case)?;
     let record = ctl.round(&mut workers)?.context("missing round")?;
@@ -70,10 +67,7 @@ pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
     repo.git(&["switch", "-qc", "other"])?;
     assert!(repo.land_run(2).is_err());
     assert!(repo.base()?.head == base.head, "stale landing");
-    assert!(
-        repo.state()?.active.is_none(),
-        "stale decision blocked the queue"
-    );
+    assert!(repo.state()?.waiting.contains(2), "lost a waiting fix");
     repo.git(&["switch", "-q", "main"])?;
 
     Ok(actions)

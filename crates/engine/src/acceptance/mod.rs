@@ -6,7 +6,7 @@ mod reopen;
 pub use evidence::Bundle;
 pub(crate) use evidence::{seal, validate};
 
-use crate::{Record, Repo, State, Ticket, learning::bounded};
+use crate::{Record, Repo, State, Ticket, database::Saving, journal, learning::bounded};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -154,6 +154,20 @@ impl Delivery {
 
     pub(crate) fn is_merged(&self) -> bool {
         matches!(self.phase, Phase::Monitoring(_))
+    }
+
+    fn receipt(&self, outcome: Outcome, gate: Gate) -> Receipt {
+        assert!(outcome != Outcome::Landed || self.is_merged());
+        assert_eq!(outcome == Outcome::Landed, self.own.is_some());
+        let merged = self.phase.sha().filter(|_| outcome == Outcome::Landed);
+        Receipt {
+            repository: self.policy.repository.clone(),
+            merged: merged.map(str::to_owned),
+            gate,
+            own: self.own,
+            outcome,
+            note: None,
+        }
     }
 
     fn unpublish(&mut self) {
@@ -341,12 +355,9 @@ impl Repo {
     }
 
     pub fn start_work(&self) -> Result<Option<Policy>> {
-        let _lock = self.lock()?;
+        let _lock = self.transaction(true)?;
         let state = self.state()?;
-        ensure!(
-            state.active.is_none() && state.jobs.is_empty(),
-            "outstanding work"
-        );
+        ensure!(state.jobs.is_empty(), "outstanding work");
         let policy = match self.automatic()? {
             true => Some(self.binding()?),
             false => None,
@@ -378,7 +389,8 @@ impl Repo {
             trace.delivery.is_none(),
             "delivery complete, resume with review --apply"
         );
-        let closed = self.end_job(&mut state, &job, Outcome::Declined, Gate::Missing)?;
+        assert!(!state.waiting.contains(id));
+        let closed = self.end_job(&mut state, &job, Outcome::Declined, Gate::Missing, None)?;
         assert!(state.open_fixes().all(|open| open.id != id));
         Ok(closed)
     }
@@ -412,7 +424,6 @@ impl Repo {
         work: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
         let base = self.base()?;
-        assert!(state.active.is_none());
         assert_eq!(state.delivery.as_ref(), Some(job));
         lock.unlock()?;
         let result = work();
@@ -420,8 +431,7 @@ impl Repo {
         *state = self.state()?;
         let value = result?;
         ensure!(
-            state.active.is_none()
-                && state.delivery.as_ref() == Some(job)
+            state.delivery.as_ref() == Some(job)
                 && self.binding()? == job.policy
                 && self.base()? == base
                 && self.clean()?,
@@ -442,72 +452,60 @@ impl Repo {
         job: &Delivery,
         outcome: Outcome,
         gate: Gate,
+        told: Option<&str>,
     ) -> Result<Value> {
         assert!(state.deliveries().any(|open| open.id == job.id));
         assert!(matches!(
             outcome,
             Outcome::Landed | Outcome::Stale | Outcome::Declined | Outcome::Rejected
         ));
+        let mut ended = vec![];
         if outcome == Outcome::Landed {
             assert!(matches!(job.phase, Phase::Monitoring(_)));
             assert!(matches!(gate, Gate::Passed | Gate::Failed));
-            assert!(job.own.is_some());
             while let Some(earlier) = state.landing.pop_if(|fix| fix.id != job.id) {
                 assert_ne!(earlier.phase.sha(), job.phase.sha());
-                assert!(earlier.own.is_some());
-                self.settle(state, &earlier, outcome, gate)?;
+                ended.push(earlier);
             }
             assert_eq!(state.landing.last().map(|last| last.id), Some(job.id));
         }
         state.receipt(job.id, outcome, gate);
-        let receipt = self.settle(state, job, outcome, gate)?;
-        Ok(json!({"id":job.id,"outcome":outcome,"delivery":receipt}))
-    }
-
-    fn settle(
-        &self,
-        state: &mut State,
-        job: &Delivery,
-        outcome: Outcome,
-        gate: Gate,
-    ) -> Result<Receipt> {
-        assert!(outcome != Outcome::Landed || job.is_merged());
-        assert!(outcome == Outcome::Landed || job.own.is_none());
-        let merged = job.phase.sha().filter(|_| outcome == Outcome::Landed);
-        let receipt = Receipt {
-            repository: job.policy.repository.clone(),
-            outcome,
-            merged: merged.map(str::to_owned),
-            gate,
-            own: job.own,
-            note: None,
-        };
-        self.close(state, job.id, &receipt)?;
-        Ok(receipt)
-    }
-
-    pub(crate) fn close(&self, state: &mut State, id: u64, receipt: &Receipt) -> Result<Record> {
-        assert!(state.open_fixes().all(|open| open.id != id));
-        assert_eq!(receipt.merged.is_some(), receipt.outcome == Outcome::Landed);
-        let run = self.trace(id)?.context("missing trace")?.run;
-        assert_eq!(run.id, id);
-        self.update_trace(&run, |trace| {
-            trace.delivery = Some(receipt.clone());
-            Ok(())
-        })?;
-        if !receipt.broke_main()
-            && let Some(merged) = &receipt.merged
-        {
-            let _ = self.record_simulation_mutant(merged);
+        ended.push(job.clone());
+        for fix in &ended {
+            self.note_merge(&fix.receipt(outcome, gate));
         }
-        let record = state.finish(self, run, receipt.outcome)?;
-        assert!(!state.waiting.contains(id));
-        assert_eq!(state.recent.first().map(|run| run.ticket.id), Some(id));
-        Ok(record)
+        self.change(|db| {
+            for fix in &ended {
+                state.close(db, fix.id, &fix.receipt(outcome, gate))?;
+            }
+            told.map_or(Ok(()), |told| journal::explain(db, job.id, told))
+        })?;
+        Ok(json!({"id":job.id,"outcome":outcome,"delivery":job.receipt(outcome, gate)}))
+    }
+
+    pub(crate) fn note_merge(&self, receipt: &Receipt) {
+        assert_eq!(receipt.merged.is_some(), receipt.outcome == Outcome::Landed);
+        let merged = receipt.merged.as_ref().filter(|_| !receipt.broke_main());
+        let learnt = merged.map(|commit| self.record_simulation_mutant(commit));
+        assert!(learnt.is_none() || receipt.merged.is_some());
     }
 }
 
 impl State {
+    pub(crate) fn close(&mut self, db: &Saving<'_>, id: u64, receipt: &Receipt) -> Result<Record> {
+        assert!(self.open_fixes().all(|open| open.id != id));
+        assert_eq!(receipt.merged.is_some(), receipt.outcome == Outcome::Landed);
+        let run = journal::trace(db, id)?.context("missing trace")?.run;
+        journal::update(db, &run, |trace| {
+            trace.delivery = Some(receipt.clone());
+            Ok(())
+        })?;
+        let record = self.finish(db, run, receipt.outcome)?;
+        assert!(!self.waiting.contains(id));
+        assert_eq!(record.ticket.id, id);
+        Ok(record)
+    }
+
     fn main_gate(&self, policy: &Policy, head: &str, remote: &mut impl Remote) -> Result<Gate> {
         assert!(sha(head));
         assert!(!policy.branch.starts_with("symbiote/"));

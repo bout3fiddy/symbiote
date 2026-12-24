@@ -78,7 +78,7 @@ impl Selection {
         hunters: &[&str],
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
-        let mut busy = repo.pending_delivery_paths(state);
+        let mut busy = repo.held_files(state)?;
         busy.extend(state.busy_files().cloned());
         let waiting = repo.waiting_bugs(runtime, &busy, &plan.editable)?;
         let mut selected = Self::default();
@@ -105,12 +105,7 @@ impl Selection {
         if let Some(Step::Prove(claim)) = &selected.start {
             assert!(state.busy_files().all(|path| *path != plan.target));
             assert!(plan.editable.contains_key(&plan.target));
-            plan.advice.fixed_here.retain(|fixed| *fixed != claim.title);
-            let prefix = format!("{} (", claim.title);
-            plan.advice
-                .open_findings
-                .retain(|e| e != &claim.title && !e.starts_with(&prefix));
-            assert!(!plan.advice.open_findings.contains(&claim.title));
+            plan.keep_to(claim);
         }
         Ok(selected)
     }
@@ -158,7 +153,7 @@ impl Selection {
             };
             assert_eq!(focused.base, plan.base);
             assert!(!focused.retain_regression);
-            self.bug = repo.adopt(&focused, &claim, None)?;
+            self.bug = repo.change(|db| bugs::adopt(db, &focused, &claim, None))?;
             if self.bug.is_some() {
                 *plan = focused;
                 self.start = Some(Step::Prove(claim));
@@ -207,7 +202,6 @@ impl Selection {
         if bug.undo.is_some() && repo.snapshot(&focused).is_err() {
             return Ok(());
         }
-        focused.retain_regression &= existing.is_none();
         focused.report.clone_from(&bug.words);
         assert_eq!(focused.target, target);
         self.known = Known::new(repo, bug, &key)?;

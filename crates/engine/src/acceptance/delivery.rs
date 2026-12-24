@@ -10,6 +10,7 @@ struct Observation {
 
 impl Observation {
     fn waiting(job: &Delivery) -> Self {
+        assert!(job.phase.sha().is_some());
         Self {
             current: job.base.clone(),
             branch: None,
@@ -39,35 +40,19 @@ impl Repo {
         let lock = self.transaction(true)?;
         let mut state = self.state()?;
         let trace = self.trace(id)?.context("unknown run")?;
-        ensure!(
-            state.active.is_none() && id <= state.sequence,
-            "run is not complete"
-        );
-        let clean_suite = trace.clean_suite();
-        let run = trace.run;
+        ensure!(id <= state.sequence, "run is not complete");
         if let Some(receipt) = trace.delivery {
-            let job = state.deliveries().find(|j| j.id == id).cloned();
-            if let Some(job) = job {
-                ensure!(
-                    job.policy.repository == receipt.repository
-                        && receipt.merged.as_deref()
-                            == job
-                                .phase
-                                .sha()
-                                .filter(|_| receipt.outcome == Outcome::Landed),
-                    "mismatched delivery receipt"
-                );
-                state.receipt(job.id, receipt.outcome, receipt.gate);
-                state.finish(self, run, receipt.outcome)?;
-            }
+            assert!(state.open_fixes().all(|open| open.id != id));
             return Ok(json!({"id":id,"delivery":receipt,"outcome":receipt.outcome}));
         }
+        let clean_suite = trace.clean_suite();
+        let run = trace.run;
         let job = self.delivery_job(&mut state, &run)?;
         let settled = matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_));
         let is_known = job.matches_run(&run);
         let is_fit = clean_suite && is_known;
         if !is_fit && !settled {
-            return self.end_job(&mut state, &job, Outcome::Stale, Gate::Missing);
+            return self.end_job(&mut state, &job, Outcome::Stale, Gate::Missing, None);
         }
         ensure!(is_known, "pending identity mismatch");
         let mut remote = open()?;
@@ -80,7 +65,7 @@ impl Repo {
         let job = state.delivery.clone().context("nothing pending")?;
         assert_eq!(job.id, id);
         let _ = remote.delete_branch(&job.policy, &job.branch);
-        let closed = self.end_job(&mut state, &job, Outcome::Stale, Gate::Missing)?;
+        let closed = self.end_job(&mut state, &job, Outcome::Stale, Gate::Missing, None)?;
         assert!(state.open_fixes().all(|open| open.id != id));
         Ok(closed)
     }
@@ -109,7 +94,7 @@ impl Repo {
                 && let Some(held) = self.recheck_delivery(lock, state, &mut job, workers)?
             {
                 let _ = remote.delete_branch(&job.policy, &job.branch);
-                return self.end_job(state, &job, held, observed.gate);
+                return self.end_job(state, &job, held, observed.gate, None);
             }
             if observed.next == Next::Merge && job.proven_on.is_some() {
                 return Ok(json!({"pending":job,"gate":observed.gate}));
@@ -132,12 +117,11 @@ impl Repo {
         );
         job.unpublish();
         assert_ne!(job.base, current);
-        if !self.rebase_delivery(&mut job, &current)? {
-            return self.end_job(state, &job, Outcome::Stale, gate);
+        if !self.rebase_delivery(state, &mut job, &current)? {
+            return self.end_job(state, &job, Outcome::Stale, gate, None);
         }
         assert_eq!(job.phase, Phase::Preparing);
-        self.write_allowed(&job)?;
-        self.save_job(state, &job)?;
+        assert_eq!(state.delivery.as_ref(), Some(&job));
         Ok(json!({"pending":job,"gate":gate}))
     }
 
@@ -160,6 +144,7 @@ impl Repo {
     pub(super) fn write_allowed(&self, job: &Delivery) -> Result<Bundle> {
         let id = job.id;
         let bundle = self.bundle(id)?;
+        assert_eq!(bundle.ticket.id, id);
         ensure!(
             bundle.allowed
                 && self.binding()? == job.policy
@@ -264,7 +249,7 @@ impl Repo {
         }
         if settling && let Some(reason) = self.refusal(lock, state, &mut job)? {
             let _ = remote.delete_branch(&policy, &job.branch);
-            return self.refuse(state, &job, &run, gate, &reason);
+            return self.end_job(state, &job, Outcome::Stale, gate, Some(&reason));
         }
         match next {
             Next::Publish => self.publish_candidate(state, &mut job, remote)?,
@@ -288,11 +273,11 @@ impl Repo {
                 }
                 job.own = Some(own);
                 let _ = remote.delete_branch(&policy, &job.branch);
-                return self.end_job(state, &job, Outcome::Landed, gate);
+                return self.end_job(state, &job, Outcome::Landed, gate, None);
             }
-            Next::Reject => return self.settle_failure(lock, state, run, job, remote),
+            Next::Reject => return self.settle_failure(lock, state, job, remote),
             Next::Rebase | Next::Stale => {
-                return self.end_job(state, &job, Outcome::Stale, gate);
+                return self.end_job(state, &job, Outcome::Stale, gate, None);
             }
             Next::Retry => match job.phase {
                 Phase::Merging(head) => job.phase = Phase::Checking(head),
@@ -308,7 +293,6 @@ impl Repo {
         &self,
         lock: &File,
         state: &mut State,
-        run: Ticket,
         mut job: Delivery,
         remote: &mut impl Remote,
     ) -> Result<Value> {
@@ -329,10 +313,8 @@ impl Repo {
         }
         if is_final {
             let _ = remote.delete_branch(&job.policy, &job.branch);
-            let closed = self.end_job(state, &job, Outcome::Rejected, Gate::Failed)?;
-            if !told.text.is_empty() {
-                self.explain(&run, &told.text)?;
-            }
+            let why = Some(&*told.text).filter(|text| !text.is_empty());
+            let closed = self.end_job(state, &job, Outcome::Rejected, Gate::Failed, why)?;
             assert_eq!(closed["outcome"], "rejected");
             return Ok(closed);
         }

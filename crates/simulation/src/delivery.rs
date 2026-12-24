@@ -240,13 +240,11 @@ fn replay_lost_replies(repo: &Repo, id: u64, host: &mut Host, head: &str) -> Res
     assert!(host.merges == 1);
     host.main = "a".repeat(40);
     repo.accept(id, || Ok(&mut *host))?;
-    let interrupted = repo.state()?;
     let receipt = repo.accept(id, || Ok(&mut *host))?;
     assert!(receipt["outcome"] == "landed");
     assert!(receipt["delivery"]["merged"] == head);
-    repo.save(&interrupted)?;
+    assert!(repo.state()?.open_fixes().next().is_none());
     assert!(repo.accept(id, || -> Result<&mut Host> { bail!("unexpected write") })? == receipt);
-    repo.accept(id, || Ok(&mut *host))?;
     assert!(host.publishes == 1);
     assert!(host.merges == 1);
     Ok(())

@@ -27,7 +27,7 @@ pub(super) fn recovery() -> Result<()> {
         let run = ctl.round(&mut team)?.context("missing error")?;
         assert!(run.outcome == Outcome::Interrupted);
         let state = repo.state()?;
-        assert!(state.active.is_none(), "stuck after {kind}");
+        assert!(state.jobs.is_empty(), "stuck after {kind}");
         waiting.push((state.changes.len(), state.changes_break.len()));
         let data = repo.inspect(run.ticket.id, false)?;
         let stage = data["stages"]

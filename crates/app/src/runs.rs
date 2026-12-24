@@ -209,10 +209,11 @@ fn summary(trace: &Value, proof: &Value) -> Result<Run> {
 }
 
 impl Runs {
-    fn working(repo: &Repo) -> Option<Vec<u64>> {
+    fn working(&self, repo: &Repo) -> Option<Vec<u64>> {
         let state = repo.state().ok()?;
-        let jobs = state.jobs.iter().chain(&state.active);
-        let mut ids: Vec<u64> = jobs.map(|job| job.ticket.id).collect();
+        let is_over = |id: &u64| self.kept.get(id).is_some_and(|run| run.1.outcome.is_some());
+        let ids = state.jobs.iter().map(|job| job.ticket.id);
+        let mut ids: Vec<u64> = ids.filter(|id| !is_over(id)).collect();
         ids.sort_unstable();
         assert!(ids.is_sorted());
         assert!(ids.len() <= STEPS_MAX);
@@ -242,7 +243,7 @@ impl Runs {
                 self.kept.pop_first();
             }
         }
-        if let Some(active) = Self::working(repo)
+        if let Some(active) = self.working(repo)
             && active != self.active
         {
             self.active = active;

@@ -92,8 +92,7 @@ impl Repo {
         let state = self.state()?;
         let is_busy = state.suspended.is_some()
             || state.deliveries().next().is_some()
-            || !state.jobs.is_empty()
-            || state.active.is_some();
+            || !state.jobs.is_empty();
         if !ledger.enabled || is_busy {
             return Ok(false);
         }
@@ -128,7 +127,7 @@ impl Repo {
         };
         assert_eq!(slice.is_mutant, first == MUTANT_FIRST);
         assert!(slice.command.len() <= COMMAND_ARGUMENTS_MAX);
-        assert!(state.jobs.is_empty() && state.active.is_none());
+        assert!(state.jobs.is_empty());
         let verdict = run(&slice);
         ledger.head.clone_from(&plan.base.head);
         let recorded = match mutant {
@@ -227,6 +226,7 @@ impl Ledger {
         if !bug.map_or(Ok(false), |bug| repo.is_open(bug))? {
             self.failure = None;
         }
+        assert!(self.failure.is_none() || bug.is_some());
         Ok(())
     }
 

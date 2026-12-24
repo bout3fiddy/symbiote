@@ -1,33 +1,37 @@
 use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::Feedback;
+use symbiote_providers::catalog::{ERGO, HUNTER, SECOND};
+
+static STOP: AtomicBool = AtomicBool::new(false);
+const STEPS: [Action; 7] = [
+    Action::Hunt,
+    Action::Prove,
+    Action::Judge,
+    Action::Repair,
+    Action::Verify,
+    Action::Review,
+    Action::Publish,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Error,
+    Restart,
+    Stop,
+}
 
 pub(super) fn interrupted_replay() -> Result<()> {
     let case = sample(Runtime::Bun);
-    for (stages, verdict) in [
-        ([Action::Prove, Action::Prove], "supported"),
-        ([Action::Judge, Action::Judge], "supported"),
-        ([Action::Repair, Action::Repair], ""),
-        ([Action::Verify, Action::Verify], ""),
-        ([Action::Repair, Action::Prove], ""),
-    ] {
-        for restart in [false, true] {
-            let dir = tempdir()?;
-            let repo = init(dir.path(), case)?;
-            if !restart {
-                queue(&repo, case)?;
-            }
-            for (tries, at) in (1..).zip(stages) {
-                interrupt(&repo, case, at, restart)?;
-                assert!(repo.state()?.jobs.is_empty());
-                assert_eq!(tries_on(&repo, "other")?, (!restart).then_some(0));
-                assert_eq!(tries_on(&repo, case.path)?, Some(tries), "{at:?} lost it");
-            }
-            assert_eq!(finish(&repo, case, verdict, false)?.0, Outcome::Ready);
+    for at in 0..STEPS.len() - 1 {
+        for end in [End::Error, End::Restart, End::Stop] {
+            carried_on(case, at, end)?;
         }
     }
     use Action::{Judge, Prove, Repair, Review};
     use Outcome::{Duplicate, Refuted, Unproven};
     for (at, is_fixed, verdict, outcome, last) in [
+        (Prove, false, "supported", Outcome::Ready, Action::Publish),
         (Judge, true, "", Unproven, Prove),
         (Judge, false, "duplicate", Duplicate, Judge),
         (Judge, false, "invalid_probe", Unproven, Judge),
@@ -36,22 +40,143 @@ pub(super) fn interrupted_replay() -> Result<()> {
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
-        interrupt(&repo, case, at, false)?;
+        given_up(&repo, case, at, None)?;
         if is_fixed {
             let source = case.source.replace(case.before, case.after);
             fs::write(dir.path().join(case.path), source)?;
             repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "fixed"])?;
         }
-        assert_eq!(finish(&repo, case, verdict, false)?, (outcome, last));
+        assert_eq!(finish(&repo, case, verdict)?, (outcome, last));
         let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0)?;
         let told = plan.advice.refuted_claims.first();
         let why = told.and_then(|claim| claim.reason.as_deref());
         assert_eq!(why, (outcome == Refuted).then_some(verdict));
     }
+    cut_off_at_each_step(case)?;
+    held_file(case)?;
     outgrown_probe(case)?;
     costly_bug(case)?;
     kept_side(case)?;
     unsigned_verdict(case)
+}
+
+fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let cut_off = stopped(&repo, case, STEPS[at], end, None);
+    assert_eq!(cut_off.is_err(), end == End::Restart);
+    if end == End::Stop {
+        assert_eq!(repo.recover_workers()?, [1]);
+    }
+    let run = repo.inspect(1, false)?;
+    let mut state = repo.state()?;
+    assert!(state.jobs.is_empty());
+    if (STEPS[at], end) == (Action::Hunt, End::Error) {
+        assert_eq!(
+            run["outcome"], "interrupted",
+            "searched on with a lost thread"
+        );
+        assert!(repo.unfinished()?.is_empty());
+        return Ok(());
+    }
+    assert!(run["outcome"].is_null());
+    let lost = match end {
+        End::Error => json!([[STEPS[at], "error"]]),
+        End::Restart => json!([[STEPS[at], "interrupted"]]),
+        End::Stop => json!([]),
+    };
+    assert_eq!(told(&run["prior_attempts"]), lost, "{at} {end:?}");
+    let [left] = &repo.unfinished()?[..] else {
+        bail!("lost a run")
+    };
+    assert_eq!((left.id, left.cut_offs), (1, 1));
+    assert_eq!(left.after_ms > 0, end == End::Error);
+    state.budget.rounds = u32::MAX;
+    repo.save(&state)?;
+    if end == End::Error {
+        assert!(next_round(&repo, case, "").is_err(), "did not wait");
+        repo.write("UPDATE next SET after_ms = 0", [])?;
+    }
+    let saved = repo.read::<Value>("SELECT record FROM next", [])?.pop();
+    let saved = saved.context("nothing to go on with")?;
+    assert_ne!(saved["hunter"], HUNTER, "same as without a choice");
+    let is_talk = saved.to_string().contains("\"Assistant\":");
+    assert!(!is_talk, "kept a conversation: {at} {end:?}");
+    let next = at + usize::from(end == End::Stop);
+    let verdict = if next > 2 { "" } else { "supported" };
+    let (run, actions) = next_round(&repo, case, verdict)?;
+    assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
+    assert_eq!(actions, STEPS[next..], "{at} {end:?}");
+    let run = repo.inspect(1, false)?;
+    assert_eq!(run["stages"][0]["meter"]["model"], saved["hunter"]);
+    let done = told(&run["stages"]);
+    let steps = done.as_array().context("no steps")?.iter();
+    assert_eq!(
+        json!(steps.map(|step| &step[0]).collect::<Vec<_>>()),
+        json!(STEPS)
+    );
+    assert_eq!(told(&run["prior_attempts"]), lost);
+    assert!(repo.unfinished()?.is_empty());
+    Ok(())
+}
+
+fn cut_off_at_each_step(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    for at in &STEPS[1..STEPS.len() - 1] {
+        stopped(&repo, case, *at, End::Error, None)?.context("missing run")?;
+        let [left] = &repo.unfinished()?[..] else {
+            bail!("gave up a run that went on: {at:?}")
+        };
+        assert_eq!((left.id, left.cut_offs), (1, 1), "{at:?}");
+        repo.write("UPDATE next SET after_ms = 0", [])?;
+    }
+    let (run, actions) = next_round(&repo, case, "")?;
+    assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
+    assert_eq!(actions, STEPS[STEPS.len() - 2..]);
+    Ok(())
+}
+
+fn held_file(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    stopped(&repo, case, Action::Judge, End::Error, None)?;
+    fs::write(dir.path().join("second.ts"), case.source)?;
+    repo.git(&["add", "second.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "second"])?;
+    repo.add_bug(&Bug {
+        words: Some("the upper limit is not kept".into()),
+        target: Some(case.path.into()),
+        ..Bug::default()
+    })?;
+    let run = stopped(&repo, case, Action::Hunt, End::Error, None)?;
+    let run = run.context("missing run")?;
+    assert_eq!((run.ticket.id, run.ticket.bug), (2, None));
+    assert_eq!(run.ticket.target, "second.ts", "two runs on one file");
+    Ok(())
+}
+
+pub(super) fn told(stages: &Value) -> Value {
+    let stages = stages.as_array().map_or(&[][..], Vec::as_slice);
+    let told = stages.iter().map(|s| json!([s["action"], s["result"]]));
+    told.collect()
+}
+
+fn given_up(repo: &Repo, case: Sample, at: Action, unsigned: Option<Action>) -> Result<()> {
+    for cut_offs in 1..=3 {
+        let run = stopped(repo, case, at, End::Error, unsigned)?.context("missing run")?;
+        assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Interrupted));
+        assert_eq!(repo.unfinished()?.len(), usize::from(cut_offs < 3));
+        let is_over = !repo.inspect(1, false)?["outcome"].is_null();
+        assert_eq!(is_over, cut_offs == 3);
+        assert_eq!(
+            tries_on(repo, case.path)?,
+            is_over.then_some(1),
+            "lost a bug"
+        );
+        repo.write("UPDATE next SET after_ms = 0", [])?;
+    }
+    Ok(())
 }
 
 pub(super) fn queue(repo: &Repo, case: Sample) -> Result<()> {
@@ -77,15 +202,27 @@ fn tries_on(repo: &Repo, target: &str) -> Result<Option<u64>> {
 }
 
 fn kept_side(case: Sample) -> Result<()> {
-    let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    interrupt(&repo, case, Action::Repair, false)?;
-    let mut origin = repo.inspect(1, false)?;
-    origin["trial"] = json!({"trial":repairs::TRIAL.name,"side":"a","hunter":null});
-    keep(&repo, &origin)?;
-    assert_eq!(finish(&repo, case, "supported", false)?.0, Outcome::Ready);
-    let run = repo.inspect(2, false)?;
-    assert_eq!(run["trial"], origin["trial"], "a run changed sides");
+    for (id, side, writer) in [(2, "a", ERGO), (1, "b", SECOND)] {
+        let dir = tempdir()?;
+        let repo = init(dir.path(), case)?;
+        if id == 1 {
+            stopped(&repo, case, Action::Repair, End::Error, None)?;
+            repo.write("UPDATE next SET after_ms = 0", [])?;
+        } else {
+            given_up(&repo, case, Action::Repair, None)?;
+        }
+        let mut origin = repo.inspect(1, false)?;
+        origin["trial"] = json!({"trial":repairs::TRIAL.name,"side":side,"hunter":null});
+        keep(&repo, &origin)?;
+        let (run, _) = next_round(&repo, case, "supported")?;
+        assert_eq!((run.ticket.id, run.outcome), (id, Outcome::Ready));
+        let run = repo.inspect(id, false)?;
+        assert_eq!(run["trial"], origin["trial"], "a run changed sides");
+        let stages = run["stages"].as_array().context("no stages")?;
+        let repair = stages.iter().find(|stage| stage["action"] == "repair");
+        let repair = repair.context("no repair")?;
+        assert_eq!(repair["meter"]["model"], writer, "side {side}");
+    }
     Ok(())
 }
 
@@ -106,7 +243,7 @@ fn costly_bug(case: Sample) -> Result<()> {
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
-        interrupt(&repo, case, Action::Repair, false)?;
+        given_up(&repo, case, Action::Repair, None)?;
         let mut run = repo.inspect(1, false)?;
         for (id, bug, bill) in [(2, 9, limit), (1, 1, spent)] {
             (run["run"]["id"], run["run"]["bug"]) = (json!(id), json!(bug));
@@ -146,16 +283,22 @@ test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), first)?;
-        let run = stopped(&repo, first, Action::Land, None, None)?.context("missing run")?;
+        let run = stopped(&repo, first, Action::Land, End::Error, None)?;
+        let run = run.context("missing run")?;
         assert_eq!(run.outcome, Outcome::NoRepair);
         let source = case.source.replace("limit)\n", "limit) || 1\n");
         fs::write(dir.path().join(case.path), source)?;
         repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "zero"])?;
-        interrupt(&repo, case, Action::Hunt, false)?;
-        assert_eq!(tries_on(&repo, case.path)?, Some(2), "lost the count");
-        assert_eq!(finish(&repo, next, verdict, true)?, expected);
+        let run = stopped(&repo, case, Action::Hunt, End::Error, None)?;
+        assert!(run.is_some_and(|run| run.outcome == Outcome::Interrupted));
+        assert_eq!(repo.unfinished()?.len(), 1, "gave up a known bug");
+        repo.write("UPDATE next SET after_ms = 0", [])?;
+        let (run, actions) = next_round(&repo, next, verdict)?;
+        assert_eq!((run.ticket.id, run.outcome), (2, expected.0));
+        assert_eq!(actions.first(), Some(&Action::Hunt));
+        assert_eq!(actions.last(), Some(&expected.1));
         if expected.0 == Outcome::NoRepair {
-            assert_eq!(finish(&repo, case, "", false)?.0, Outcome::Ready);
+            assert_eq!(finish(&repo, case, "")?.0, Outcome::Ready);
         }
     }
     Ok(())
@@ -169,11 +312,13 @@ fn unsigned_verdict(case: Sample) -> Result<()> {
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
-        let run = stopped(&repo, case, at, None, Some(unsigned))?.context("missing run")?;
-        let is_resumed = run.outcome == Outcome::Interrupted;
-        assert_eq!(is_resumed, at == Action::Repair);
+        let is_resumed = at == Action::Repair;
         if is_resumed {
-            assert_eq!(finish(&repo, case, "supported", false)?.0, Outcome::Ready);
+            given_up(&repo, case, at, Some(unsigned))?;
+            assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
+        } else {
+            let run = stopped(&repo, case, at, End::Error, Some(unsigned))?;
+            assert!(run.is_some_and(|run| run.outcome == Outcome::Ready));
         }
         let mut state = repo.state()?;
         assert!(state.delivery.take().is_some());
@@ -190,13 +335,15 @@ fn stopped(
     repo: &Repo,
     case: Sample,
     at: Action,
-    restart: Option<&Repo>,
+    end: End,
     unsigned: Option<Action>,
 ) -> Result<Option<symbiote_engine::Record>> {
+    STOP.store(false, Ordering::Relaxed);
     Controller {
         repo,
         options: Options {
             delivery: Some(crate::delivery::preflight(repo)?),
+            stop: || STOP.load(Ordering::Relaxed),
             ..options()
         },
         emit: &mut |_| {},
@@ -206,27 +353,14 @@ fn stopped(
             model: AnyStage(case, "supported"),
             sandbox: Disposable::new(case)?,
         },
-        restart,
+        repo,
+        end,
         at,
         unsigned,
     })
 }
 
-fn interrupt(repo: &Repo, case: Sample, at: Action, restart: bool) -> Result<()> {
-    let run = stopped(repo, case, at, restart.then_some(repo), None);
-    assert_eq!(run.is_err(), restart);
-    if let Ok(run) = run {
-        assert!(run.is_some_and(|run| run.outcome == Outcome::Interrupted));
-    }
-    Ok(())
-}
-
-fn finish(
-    repo: &Repo,
-    case: Sample,
-    verdict: &'static str,
-    is_mended: bool,
-) -> Result<(Outcome, Action)> {
+fn finish(repo: &Repo, case: Sample, verdict: &'static str) -> Result<(Outcome, Action)> {
     let mut state = repo.state()?;
     state.changes = vec![case.path.to_owned()];
     state.changes_break.clone_from(&state.changes);
@@ -234,7 +368,7 @@ fn finish(
     repo.save(&state)?;
     let (run, actions) = next_round(repo, case, verdict)?;
     assert_eq!(actions.first(), Some(&Action::Prove));
-    assert_eq!(actions.contains(&Action::Hunt), is_mended, "{actions:?}");
+    assert!(!actions.contains(&Action::Hunt), "{actions:?}");
     let state = repo.state()?;
     let still = (state.changes, state.changes_break);
     assert_eq!(still, due, "a run without a hunt crossed its file off");
@@ -274,12 +408,17 @@ fn next_round(
 
 struct Interrupt<'a> {
     inner: Team<AnyStage, Disposable>,
-    restart: Option<&'a Repo>,
+    repo: &'a Repo,
+    end: End,
     at: Action,
     unsigned: Option<Action>,
 }
 
 impl Workers for Interrupt<'_> {
+    fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
+        self.inner.hunters()
+    }
+
     fn execute(
         &mut self,
         step: &Step,
@@ -287,7 +426,9 @@ impl Workers for Interrupt<'_> {
         snapshot: &Snapshot,
         sheet: &mut symbiote_engine::Sheet,
     ) -> Result<Reply> {
-        if step.action() != Some(self.at) {
+        let is_cut = step.action() == Some(self.at);
+        STOP.store(is_cut && self.end == End::Stop, Ordering::Relaxed);
+        if !is_cut || self.end == End::Stop {
             let reply = self.inner.execute(step, plan, snapshot, sheet);
             let (action, votes) = match &mut sheet.reviewed {
                 Some(done) => (Some(Action::Review), &mut done.1.meter.calls),
@@ -298,8 +439,8 @@ impl Workers for Interrupt<'_> {
             }
             return reply;
         }
-        if let Some(repo) = self.restart {
-            assert_eq!(repo.recover_workers()?.len(), 1);
+        if self.end == End::Restart {
+            assert_eq!(self.repo.recover_workers()?, [1]);
         }
         bail!("interrupted")
     }

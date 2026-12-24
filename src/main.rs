@@ -84,7 +84,6 @@ fn main() -> Result<()> {
         Cmd::Done(answer) => done(&answer, json)?,
         Cmd::Redo { run, because } => report(run.repo()?.redo(run.id, &because)?, json),
         Cmd::Land(run) => report(json!(run.repo()?.land_run(run.id)?), json),
-        Cmd::Acknowledge(run) => report(json!(run.repo()?.acknowledge(run.id)?), json),
         Cmd::Simulate {
             seed,
             runs,
@@ -388,8 +387,6 @@ enum Cmd {
     },
     #[command(about=help::LAND)]
     Land(Run),
-    #[command(about=help::ACKNOWLEDGE)]
-    Acknowledge(Run),
     #[command(about=help::SIMULATE)]
     Simulate {
         #[arg(long,default_value_t=42,help=help::SEED)]
@@ -626,7 +623,7 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
             "verification":plan.recipe,
             "guard_runs":plan.guards.iter().map(|g|g.0).collect::<Vec<_>>(),
             "baseline_cached":state.baseline==plan.key() && plan.guards.is_empty(),
-            "provider_calls":0,"interrupted":state.active,
+            "provider_calls":0,
         }),
         json,
     );
@@ -644,7 +641,7 @@ fn status(path: &Path, json: bool) -> Result<()> {
     report(
         json!({
             "checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,
-            "active":state.active,"running":repo.running()?,"jobs":state.jobs,
+            "running":repo.running()?,"jobs":state.jobs,"unfinished":repo.unfinished()?,
             "queue":state.queue,"changes":state.changes,"bugs":repo.bug_counts()?,
             "waiting":state.waiting,
             "delivery_paused":state.suspended,"controller":service::status(&repo)?,

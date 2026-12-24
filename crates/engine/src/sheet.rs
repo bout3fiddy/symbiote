@@ -1,9 +1,11 @@
 use crate::{Also, Meter};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::{Arc, atomic::AtomicBool};
 use symbiote_core::{Claim, Reply};
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Sheet {
     pub meter: Meter,
     pub correction: Option<Value>,
@@ -18,8 +20,11 @@ pub struct Sheet {
     pub fast: bool,
     pub verified: Option<Box<(Reply, Sheet)>>,
     pub reviewed: Option<Box<(Reply, Sheet)>>,
+    #[serde(skip)]
     pub thread: Option<(String, Value)>,
+    #[serde(skip)]
     pub panel: Vec<(String, Value)>,
+    #[serde(skip)]
     pub moot: Option<Arc<AtomicBool>>,
 }
 
@@ -37,5 +42,12 @@ impl Sheet {
             self.meter.calls.push(call);
         }
         assert!(self.meter.calls.len() >= known);
+        assert!(
+            self.meter
+                .calls
+                .iter()
+                .skip(known)
+                .all(|call| call.reason.is_some())
+        );
     }
 }

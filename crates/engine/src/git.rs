@@ -155,10 +155,13 @@ impl Repo {
         base: &Base,
         changes: Vec<crate::project::Patch>,
         id: u64,
+        made_ms: u64,
     ) -> Result<(String, String)> {
+        assert!(id > 0);
+        assert!(changes.iter().all(|change| !change.path.is_empty()));
         let path = changes.first().context("missing edit")?.path.clone();
         let tree = self.stage_tree(&base.head, &changes)?;
-        self.publish_tree(base, &tree, &path, id)
+        self.publish_tree(base, &tree, &path, id, made_ms)
     }
 
     pub(crate) fn stage_tree(
@@ -212,15 +215,18 @@ impl Repo {
         tree: &str,
         path: &str,
         id: u64,
+        made_ms: u64,
     ) -> Result<(String, String)> {
         assert_eq!(tree.len(), base.head.len());
         assert!(tree.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let made = format!("@{} +0000", made_ms / 1000);
         let commit = text(
             command(&self.root)
                 .env("GIT_AUTHOR_NAME", "Symbiote")
                 .env("GIT_COMMITTER_NAME", "Symbiote")
                 .env("GIT_AUTHOR_EMAIL", "symbiote@localhost")
                 .env("GIT_COMMITTER_EMAIL", "symbiote@localhost")
+                .envs([("GIT_AUTHOR_DATE", &made), ("GIT_COMMITTER_DATE", &made)])
                 .args([
                     "-c",
                     "commit.gpgSign=false",
@@ -251,12 +257,12 @@ impl Repo {
             self.git(&["rev-parse", &format!("{commit}^")])? == base.head,
             "unexpected parent"
         );
-        ensure!(self.upstream_current()?, "remote branch changed");
-        ensure!(self.clean()?, "checkout has local changes");
         ensure!(
             self.base()? == *base,
             "base changed, leaving the proposal on its branch"
         );
+        ensure!(self.clean()?, "checkout has local changes");
+        ensure!(self.upstream_current()?, "remote branch changed");
         self.git(&[
             "-c",
             "merge.autoStash=false",

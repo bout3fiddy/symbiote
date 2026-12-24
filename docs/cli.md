@@ -8,13 +8,13 @@ Most commands take a `TARGET`, the path of a local checkout (default `.`) or a G
 | [`bug`, `bugs`](#bug-and-bugs) | Report a bug in your own words, and see what became of it |
 | [`next`, `done`](#next-and-done) | Hand out a checked fix, and take the report on it |
 | [`redo`](#redo) | Fixes a bug again without the fix that was merged for it |
-| `status` | Running rounds, waiting fixes and the 50 latest rounds |
+| `status` | Running and cut-off rounds, waiting fixes and the 50 latest rounds |
 | `inbox`, `inspect`, `report` | What needs you, one round in detail, and the numbers |
 | `app` | The [dashboard](app.md) |
 | `budget` | Model money left now and today, and free sandboxes |
 | `login` | Checks that the model key is set, not that it works, and signs in to the sandbox service |
 | `policy`, `learn`, `feedback`, `coverage` | [What to look at, and what to learn from](learning.md) |
-| [`land`, `acknowledge`](#land-and-acknowledge) | Fast-forward to a fix, and close a round that was cut off |
+| [`land`](#land) | Fast-forward to a fix |
 | `prepare` | Clones a URL ahead of time and prints the plan, free of charge. Needs a moment when no round is running. |
 | [`advisories`](#advisories) | Checks locked dependencies for known security holes |
 | [`simulate`](#simulate) | Tests Symbiote itself, offline |
@@ -56,7 +56,9 @@ Symbiote pauses by itself:
 - when the allowance is used up, until it refills or the day ends
 - when a service fails, for up to ten minutes at a time
 
-A bug stays in line until its fix is merged or turned down. Symbiote gives up after three failed rounds, or once $1.50 has gone into the bug. A round that was cut off counts as a quarter of a failed one, and the next one goes on from the proof.
+A bug stays in line until its fix is merged or turned down. Symbiote gives up after three failed rounds, or once $1.50 has gone into the bug.
+
+Every step of a round is saved together with the step that comes next. When a round is cut off, by a crash, a restart or a service that fails, it goes on at the step it was at, under the same number. No finished step is repeated or paid for again. After a restart it goes on at once, after a failure in one minute and then in ten. A step that is cut off three times in a row ends the round. So does a failure before any bug was found: then another model looks at the file.
 
 ## bug and bugs
 
@@ -110,11 +112,9 @@ symbiote redo 7 . --because "It copies a parser we already have"
 
 It refuses when later changes build on the old fix, because it could not be taken out alone.
 
-## land and acknowledge
+## land
 
 `land ID` fast-forwards a clean checkout to a waiting fix whose whole test suite was clean, while the branch is still at the commit the fix was made for. It never pushes, and it needs a moment when no round is running, so stop `attach` first.
-
-`acknowledge ID` closes a round that was cut off while it published or landed. `attach` closes all others itself. Look at `status` first to be sure that nothing is still running.
 
 ## Files and variables
 

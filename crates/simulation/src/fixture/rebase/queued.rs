@@ -188,12 +188,10 @@ fn blames(mut run: Burst, second: u64) -> Result<()> {
 
 fn passes(mut run: Burst, first: u64, second: u64) -> Result<()> {
     run.host.main_running = false;
-    let before = run.repo.state()?;
     let landed = run.step(first)?;
     assert_eq!(landed["outcome"], "landed");
     assert_eq!(landed["delivery"]["gate"], "passed");
     assert!(run.host.branch.is_some(), "deleted the next fix's branch");
-    run.repo.save(&before)?;
     let again = run.repo.accept(first, || -> Result<&mut MemHost> {
         bail!("settled twice on GitHub")
     })?;

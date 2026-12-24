@@ -107,7 +107,8 @@ pub struct Candidate {
     pub edit: Edit,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Step {
     Baseline,
     Locate,
@@ -139,14 +140,16 @@ pub enum Outcome {
     Interrupted,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Observation {
     Pass,
     Assertion(String),
     Other,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Reply {
     Baseline(bool),
     Recurrence(Claim),
@@ -163,6 +166,10 @@ pub enum Reply {
         probes: [Observation; REPLAYS],
     },
     Review(bool),
+    Publish {
+        branch: String,
+        commit: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Eq, PartialEq)]
@@ -209,11 +216,19 @@ impl Reply {
 }
 
 impl Step {
-    pub fn start(claim: Option<Claim>, has_guards: bool) -> Self {
-        match claim {
-            Some(claim) => Self::Prove(claim),
-            None if has_guards => Self::Baseline,
-            None => Self::Hunt,
+    pub fn start(has_guards: bool) -> Self {
+        match has_guards {
+            true => Self::Baseline,
+            false => Self::Hunt,
+        }
+    }
+
+    pub fn claim(&self) -> Option<&Claim> {
+        match self {
+            Self::Prove(claim) => Some(claim),
+            Self::Judge(proof) | Self::Repair(proof) => Some(&proof.claim),
+            Self::Verify(fix) | Self::Review(fix) | Self::Publish(fix) => Some(&fix.proof.claim),
+            Self::Baseline | Self::Locate | Self::Hunt | Self::Stop(_) => None,
         }
     }
 
@@ -268,6 +283,7 @@ impl Step {
             }
             (Review(candidate), Reply::Review(true)) => Publish(candidate),
             (Review(_), Reply::Review(false)) => Stop(Rejected),
+            (Publish(_), Reply::Publish { .. }) => Stop(Ready),
             _ => return Err(WrongPhase),
         };
         assert_ne!(previous, next.action());
@@ -285,7 +301,8 @@ impl Step {
 
 pub const REPAIRS_MAX: u8 = 3;
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Retries {
     pub known: bool,
     pub repairs: u8,

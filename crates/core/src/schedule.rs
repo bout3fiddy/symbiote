@@ -5,6 +5,7 @@ pub const READY_QUEUE_MAX: usize = 12;
 const INTERRUPTS_MAX: usize = 3;
 const RETRY_SECS_MAX: u64 = 600;
 const RETRY_GROWTH: u64 = 2;
+const CUT_OFF_SECS: [u64; 3] = [0, 60, RETRY_SECS_MAX];
 
 const _: () = {
     assert!(INTERRUPTS_MAX > 0);
@@ -12,7 +13,16 @@ const _: () = {
     assert!(WORKERS_MAX <= u32::MAX as usize);
     assert!(RETRY_GROWTH > 1);
     assert!(RETRY_SECS_MAX <= u64::MAX / RETRY_GROWTH);
+    assert!(CUT_OFF_SECS[0] == 0);
+    assert!(CUT_OFF_SECS[1] < CUT_OFF_SECS[2]);
 };
+
+pub fn retry_ms(cut_offs: u32) -> Option<u64> {
+    let secs = CUT_OFF_SECS.get(usize::try_from(cut_offs).ok()?)?;
+    assert!(*secs <= RETRY_SECS_MAX);
+    assert!(cut_offs > 0 || *secs == 0);
+    Some(secs * 1000)
+}
 
 #[derive(Default)]
 pub struct Batch {

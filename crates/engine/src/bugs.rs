@@ -1,4 +1,5 @@
-use crate::{Plan, Repo, Runtime, Trace, Undo, database, database::rows, round::clipped};
+use crate::database::{self, Saving, rows};
+use crate::{Plan, Repo, Runtime, Trace, Undo, round::clipped};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -71,8 +72,7 @@ pub(crate) fn tried(db: &Connection, bug: u64) -> Result<Vec<Tried>> {
     Ok(tried.collect())
 }
 
-pub(crate) fn settle(db: &Connection, bug: u64) -> Result<()> {
-    assert!(!db.is_autocommit());
+pub(crate) fn settle(db: &Saving<'_>, bug: u64) -> Result<()> {
     assert!(bug > 0);
     let sql = "SELECT words IS NOT NULL FROM bug WHERE id = ?1 AND closed IS NULL";
     let is_reported = db.query_row(sql, [bug], |row| row.get(0)).optional()?;
@@ -87,36 +87,40 @@ pub(crate) fn settle(db: &Connection, bug: u64) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn add(db: &Saving<'_>, bug: &Bug) -> Result<u64> {
+    assert_eq!(bug.id, 0);
+    assert!(bug.closed.is_none());
+    let record = database::record(bug, BUG_BYTES_MAX)?;
+    let id = db.query_row(ADD, [record], |row| row.get(0))?;
+    assert!(id > 0);
+    Ok(id)
+}
+
+pub(crate) fn adopt(
+    db: &Saving<'_>,
+    plan: &Plan,
+    claim: &Claim,
+    finder: Option<String>,
+) -> Result<Option<u64>> {
+    assert!(plan.editable.contains_key(&plan.target));
+    assert!(claim.probe.len() <= crate::PROBE_BYTES_MAX);
+    let bug = Bug {
+        target: Some(plan.target.clone()),
+        runtime: Some(plan.recipe.runtime),
+        claim: Some(claim.clone()),
+        finder,
+        ..Bug::default()
+    };
+    let sql = "SELECT json_quote(id) FROM bugs WHERE id = ?1 AND NOT is_held";
+    Ok(rows(db, sql, [add(db, &bug)?])?.pop())
+}
+
 impl Repo {
     pub fn add_bug(&self, bug: &Bug) -> Result<u64> {
-        assert_eq!(bug.id, 0);
-        assert!(bug.closed.is_none());
-        let record = database::record(bug, BUG_BYTES_MAX)?;
         if !self.state_dir.try_exists()? {
             drop(self.transaction(true)?);
         }
-        let id = self.change(|db| Ok(db.query_row(ADD, [record], |row| row.get(0))?))?;
-        assert!(id > 0);
-        Ok(id)
-    }
-
-    pub(crate) fn adopt(
-        &self,
-        plan: &Plan,
-        claim: &Claim,
-        finder: Option<String>,
-    ) -> Result<Option<u64>> {
-        assert!(plan.editable.contains_key(&plan.target));
-        assert!(claim.probe.len() <= crate::PROBE_BYTES_MAX);
-        let id = self.add_bug(&Bug {
-            target: Some(plan.target.clone()),
-            runtime: Some(plan.recipe.runtime),
-            claim: Some(claim.clone()),
-            finder,
-            ..Bug::default()
-        })?;
-        let sql = "SELECT json_quote(id) FROM bugs WHERE id = ?1 AND NOT is_held";
-        Ok(self.read(sql, [id])?.pop())
+        self.change(|db| add(db, bug))
     }
 
     pub(crate) fn waiting_bugs(
@@ -125,6 +129,7 @@ impl Repo {
         busy: &BTreeSet<String>,
         editable: &BTreeMap<String, String>,
     ) -> Result<Vec<Waiting>> {
+        assert!(busy.iter().all(|path| !path.is_empty()));
         let paths: Vec<_> = editable.keys().collect();
         let [runtime, busy, paths] = [json!(runtime), json!(busy), json!(paths)];
         let params = (runtime.as_str(), busy.to_string(), paths.to_string());
@@ -141,11 +146,13 @@ impl Repo {
     }
 
     pub(crate) fn words(&self, bug: Option<u64>) -> Result<Option<String>> {
+        assert_ne!(bug, Some(0));
         let sql = "SELECT json_quote(words) FROM bug WHERE id = ?1 AND words IS NOT NULL";
         Ok(self.read(sql, [bug])?.pop())
     }
 
     pub(crate) fn is_open(&self, bug: u64) -> Result<bool> {
+        assert!(bug > 0);
         let sql = "SELECT json_quote(id) FROM bug WHERE id = ?1 AND closed IS NULL";
         Ok(!self.read::<u64>(sql, [bug])?.is_empty())
     }

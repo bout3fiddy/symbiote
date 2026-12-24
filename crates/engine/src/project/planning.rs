@@ -64,6 +64,24 @@ impl Repo {
         Ok(plan)
     }
 
+    pub(crate) fn plan_for_run(
+        &self,
+        inventory: Inventory,
+        run: &crate::Trace,
+        claim: Option<&symbiote_core::Claim>,
+        hunter: Option<&str>,
+    ) -> Result<Plan> {
+        let runtime = run.runtime.context("missing runtime")?;
+        let target = &run.run.target;
+        let mut plan = self.plan_for_target(inventory, runtime, target, run.lens, hunter)?;
+        plan.take_back(run.run.undo.clone());
+        plan.report = self.words(run.run.bug)?;
+        claim.into_iter().for_each(|claim| plan.keep_to(claim));
+        assert_eq!(plan.target, run.run.target);
+        assert_eq!(plan.undo, run.run.undo);
+        Ok(plan)
+    }
+
     pub(crate) fn plan_for_report(
         &self,
         inventory: Inventory,
@@ -109,6 +127,7 @@ impl Repo {
             },
         )?;
         assert_eq!(plan.recipe.runtime, runtime);
+        assert!(plan.cursor < plan.targets);
         Ok(plan)
     }
 
@@ -183,6 +202,7 @@ impl Repo {
 
 impl Planning<'_> {
     fn advice(&self, path: &str) -> Advice {
+        assert!(!path.is_empty());
         self.inventory.guidance.explain(
             path,
             self.history.signals.get(path).cloned().unwrap_or_default(),
@@ -275,7 +295,7 @@ impl Planning<'_> {
             files, guidance, ..
         } = self.inventory;
         let runtime = self.request.runtime;
-        files
+        let tests: BTreeMap<_, _> = files
             .iter()
             .filter(|f| {
                 f.bytes <= SOURCE_BYTES_MAX
@@ -287,6 +307,8 @@ impl Planning<'_> {
                             && guidance.readable(&f.path)))
             })
             .map(|f| (f.path.clone(), f.mode.clone()))
-            .collect()
+            .collect();
+        assert!(tests.len() + editable.len() <= files.len());
+        tests
     }
 }

@@ -167,7 +167,7 @@ fn trace(fault: Fault, index: usize) -> Result<Outcome> {
         Fault::PartialFix => after[index] = assertion(),
         _ => {}
     }
-    let mut step = Step::start(None, true);
+    let mut step = Step::start(true);
     for reply in [
         Reply::Baseline(fault != Fault::BrokenBase),
         Reply::Hunt((fault != Fault::NothingFound).then_some(claim)),

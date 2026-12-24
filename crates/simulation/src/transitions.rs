@@ -19,13 +19,12 @@ pub(super) fn replay() {
 }
 
 fn start() {
-    assert_eq!(Step::start(None, true), Step::Baseline);
-    assert_eq!(Step::start(None, false), Step::Hunt);
-    for guards in [true, false] {
-        let start = Step::start(Some(sample_claim()), guards);
-        assert_eq!(start, Step::Prove(sample_claim()));
-        assert!(start.advance(Reply::Baseline(true)).is_err());
-    }
+    assert_eq!(Step::start(true), Step::Baseline);
+    assert_eq!(Step::start(false), Step::Hunt);
+    let known = Step::Prove(sample_claim());
+    assert_eq!(known.claim(), Some(&sample_claim()));
+    assert!(Step::Hunt.claim().is_none());
+    assert!(known.advance(Reply::Baseline(true)).is_err());
 }
 
 fn reproduction() {

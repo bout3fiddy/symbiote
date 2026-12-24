@@ -1,13 +1,16 @@
 use crate::acceptance::Delivery;
-use crate::database;
+use crate::database::{self, Saving};
 use crate::git::{Base, Repo};
+use crate::{Trace, journal};
 use anyhow::{Context, Result, ensure};
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
 use symbiote_core::accept::{Phase, UNSETTLED_MAX};
-use symbiote_core::{Action, Budget, Outcome, handover::Handover};
+use symbiote_core::{Action, Budget, Outcome, handover::Handover, schedule::retry_ms};
 use tempfile::NamedTempFile;
 
 pub(crate) const HISTORY_MAX: usize = 50;
@@ -89,7 +92,6 @@ pub struct State {
     pub baseline_cache: Vec<BaselineCacheEntry>,
     pub revision: String,
     pub cursor: usize,
-    pub active: Option<Intent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<Intent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -134,6 +136,7 @@ impl Repo {
         self.transaction(false)
     }
     pub(crate) fn transaction(&self, wait: bool) -> Result<File> {
+        assert!(self.state_dir.is_absolute());
         fs::create_dir_all(&self.state_dir)?;
         #[cfg(unix)]
         {
@@ -182,32 +185,27 @@ impl Repo {
     }
 
     pub fn recover_workers(&self) -> Result<Vec<u64>> {
-        let _lock = self.lock()?;
+        let _lock = self.transaction(true)?;
         let mut state = self.state()?;
-        let outstanding = state.jobs.len() + usize::from(state.active.is_some());
-        let mut closed = Vec::with_capacity(outstanding);
-        if let Some(intent) = &state.active {
-            ensure!(
-                !matches!(intent.action, Action::Publish | Action::Land),
-                "reconcile uncertain write before restart"
-            );
+        let jobs: Vec<_> = state.jobs.iter().map(|job| job.ticket.id).collect();
+        let fixes: Vec<_> = state.open_fixes().map(|fix| fix.id).collect();
+        if jobs.len() + fixes.len() > 0 {
+            self.change(|db| {
+                for id in &jobs {
+                    state.leave(db, *id)?;
+                }
+                for id in &fixes {
+                    journal::close_recheck(db, *id)?;
+                }
+                db.execute("UPDATE next SET after_ms = 0", [])?;
+                Ok(())
+            })?;
         }
-        while let Some(intent) = state.active.take().or_else(|| state.jobs.pop()) {
-            let id = intent.ticket.id;
-            ensure!(intent.ticket.proposal.is_none(), "unexpected proposal");
-            state.finish_inner(self, intent.ticket, Outcome::Interrupted, true)?;
-            assert!(!closed.contains(&id));
-            closed.push(id);
-            assert_eq!(closed.len() + state.jobs.len(), outstanding);
-        }
-        for job in state.open_fixes() {
-            self.close_recheck(job.id)?;
-        }
-        assert_eq!(closed.len(), outstanding);
-        assert!(state.active.is_none());
         assert!(state.jobs.is_empty());
-        Ok(closed)
+        assert!(jobs.len() <= WORKERS_MAX);
+        Ok(jobs)
     }
+
     pub fn state(&self) -> Result<State> {
         let saved = self.read::<State>("SELECT record FROM state", []);
         let state = saved.context("invalid state")?.pop().unwrap_or_default();
@@ -216,35 +214,7 @@ impl Repo {
     }
 
     pub fn save(&self, state: &State) -> Result<()> {
-        state.validate()?;
-        let record = database::record(state, STATE_BYTES_MAX)?;
-        self.write("INSERT OR REPLACE INTO state VALUES (1, ?1)", [record])?;
-        Ok(())
-    }
-
-    pub fn acknowledge(&self, id: u64) -> Result<Record> {
-        let _lock = self.lock()?;
-        let mut state = self.state()?;
-        let active = state.active.take().context("no interrupted run")?;
-        let ticket = active.ticket;
-        ensure!(id == ticket.id, "interrupted run is {}", ticket.id);
-        let outcome = match &ticket.proposal {
-            Some(p)
-                if active.action == Action::Land
-                    && self.base()?
-                        == (Base {
-                            head: p.commit.clone(),
-                            branch: ticket.base.branch.clone(),
-                        }) =>
-            {
-                Outcome::Landed
-            }
-            Some(_) => Outcome::Ready,
-            None => Outcome::Interrupted,
-        };
-        assert_eq!(outcome == Outcome::Interrupted, ticket.proposal.is_none());
-        assert!(outcome != Outcome::Landed || active.action == Action::Land);
-        state.finish_inner(self, ticket, outcome, true)
+        self.change(|db| state.save(db))
     }
 }
 
@@ -267,10 +237,6 @@ impl State {
                 && self.queue.iter().all(|job| job.phase == Phase::Preparing),
             "merged and waiting fixes mixed up"
         );
-        let mut ids = std::collections::BTreeSet::new();
-        if let Some(active) = &self.active {
-            ids.insert(active.ticket.id);
-        }
         ensure!(
             self.jobs.len() <= WORKERS_MAX
                 && self.queue.len().saturating_add(self.jobs.len()) <= HISTORY_MAX
@@ -282,20 +248,14 @@ impl State {
                 && self.flaky.len() <= FLAKY_MAX,
             "invalid queue size"
         );
+        let mut fixes = BTreeSet::new();
         for job in self.open_fixes() {
             job.validate()?;
-            ensure!(
-                job.id <= self.sequence && ids.insert(job.id),
-                "duplicate delivery"
-            );
+            let is_new = job.id <= self.sequence && fixes.insert(job.id);
+            ensure!(is_new, "duplicate delivery");
         }
-        for task in &self.jobs {
-            ensure!(
-                !matches!(task.action, Action::Publish | Action::Land)
-                    && ids.insert(task.ticket.id),
-                "invalid worker"
-            );
-        }
+        let workers: BTreeSet<_> = self.jobs.iter().map(|job| job.ticket.id).collect();
+        ensure!(workers.len() == self.jobs.len(), "two workers on one run");
         Ok(())
     }
 
@@ -304,7 +264,7 @@ impl State {
             self.baseline_cache.len() <= BASELINE_CACHE_MAX,
             "invalid baseline cache size"
         );
-        let mut cache_keys = std::collections::BTreeSet::new();
+        let mut cache_keys = BTreeSet::new();
         for entry in &self.baseline_cache {
             ensure!(
                 !entry.key.is_empty()
@@ -332,7 +292,7 @@ impl State {
             .recent
             .iter()
             .map(|r| &r.ticket)
-            .chain(self.active.iter().chain(&self.jobs).map(|r| &r.ticket))
+            .chain(self.jobs.iter().map(|r| &r.ticket))
         {
             ensure!(
                 ticket.id > 0 && ticket.id <= self.sequence,
@@ -348,6 +308,7 @@ impl State {
     }
 
     pub fn baseline_entry(&self, key: &str) -> Option<&BaselineCacheEntry> {
+        assert!(self.baseline_cache.len() <= BASELINE_CACHE_MAX);
         self.baseline_cache.iter().find(|entry| entry.key == key)
     }
 
@@ -394,12 +355,17 @@ impl State {
 
     pub(crate) fn busy_files(&self) -> impl Iterator<Item = &String> {
         assert!(self.jobs.len() <= WORKERS_MAX);
-        assert!(self.jobs.iter().all(|job| !job.ticket.target.is_empty()));
-        let placed = self
-            .jobs
+        let is_placed = |job: &&Intent| job.action != Action::Discover;
+        assert!(
+            self.jobs
+                .iter()
+                .filter(is_placed)
+                .all(|job| !job.ticket.target.is_empty())
+        );
+        self.jobs
             .iter()
-            .filter(|job| job.action != Action::Discover);
-        placed.map(|job| &job.ticket.target)
+            .filter(is_placed)
+            .map(|job| &job.ticket.target)
     }
 
     pub fn record_flaky(&mut self, tests: Vec<String>) {
@@ -422,14 +388,6 @@ impl State {
                 job.id
             )
         }
-        if let Some(work) = &self.active {
-            anyhow::bail!(
-                "run {} interrupted at {:?}. Inspect status, then use symbiote acknowledge {}",
-                work.ticket.id,
-                work.action,
-                work.ticket.id
-            )
-        }
         Ok(())
     }
 
@@ -445,8 +403,6 @@ impl State {
         assert_eq!(ticket.id, self.sequence);
         assert_eq!(ticket.target, plan.target);
         assert!(!ticket.target.is_empty());
-        assert!(self.active.iter().all(|a| a.ticket.id == ticket.id));
-        assert!(self.jobs.iter().all(|j| j.ticket.id != ticket.id));
         self.changes.clone_from(&plan.changes);
         self.changes_break.clone_from(&plan.changes_break);
         if let Some(removed) = &plan.removed_checks {
@@ -460,124 +416,86 @@ impl State {
             self.cursor = (plan.cursor + 1) % plan.targets;
             assert!(self.cursor < plan.targets);
         }
-        self.active = Some(Intent {
-            ticket: ticket.clone(),
-            action: Action::Plan,
-            lens: Some(plan.lens),
-            model: plan.hunter_model.clone(),
-        });
     }
 
-    pub(crate) fn park(&mut self, id: u64) -> Result<()> {
-        let intent = self.active.take().context("missing worker intent")?;
-        assert_eq!(intent.ticket.id, id);
-        assert!(!matches!(intent.action, Action::Publish | Action::Land));
-        assert!(self.jobs.iter().all(|j| j.ticket.id != id));
-        self.jobs.push(intent);
+    pub(crate) fn save(&self, db: &Saving<'_>) -> Result<()> {
+        self.validate()?;
+        let record = database::record(self, STATE_BYTES_MAX)?;
+        let saved = db.execute("INSERT OR REPLACE INTO state VALUES (1, ?1)", [record])?;
+        assert_eq!(saved, 1);
+        Ok(())
+    }
+
+    pub(crate) fn begin(&mut self, db: &Saving<'_>, job: Intent) -> Result<()> {
+        assert!(job.ticket.proposal.is_none());
+        assert_ne!(job.action, Action::Plan);
+        journal::update(db, &job.ticket, |trace| trace.begin(job.action))?;
+        self.take(db, job)
+    }
+
+    pub(crate) fn take(&mut self, db: &Saving<'_>, job: Intent) -> Result<()> {
+        assert!((1..=self.sequence).contains(&job.ticket.id));
+        self.jobs.retain(|known| known.ticket.id != job.ticket.id);
+        self.jobs.push(job);
         assert!(self.jobs.len() <= WORKERS_MAX);
-        assert!(self.active.is_none());
+        self.save(db)
+    }
+
+    pub(crate) fn drop_job(&mut self, id: u64) -> Result<()> {
+        assert!(id > 0);
+        let known = self.jobs.len();
+        self.jobs.retain(|job| job.ticket.id != id);
+        ensure!(self.jobs.len() < known, "lost job");
+        assert_eq!(self.jobs.len() + 1, known);
         Ok(())
     }
 
-    pub(crate) fn unpark(&mut self, ticket: &Ticket, action: Action) -> Result<()> {
-        ensure!(self.active.is_none(), "unexpected pending operation");
-        let is_parked = |j: &Intent| j.ticket.id == ticket.id;
-        let index = self.jobs.iter().position(is_parked).context("lost job")?;
-        ensure!(ticket.id <= self.sequence, "lost worker sequence");
-        let resumed = self.jobs.remove(index);
-        ensure!(
-            resumed.action == action
-                && resumed.ticket.base == ticket.base
-                && resumed.ticket.target == ticket.target,
-            "worker ticket changed"
-        );
-        assert!(self.jobs.iter().all(|j| j.ticket.id != ticket.id));
-        assert!(self.jobs.len() < WORKERS_MAX);
-        self.active = Some(resumed);
-        Ok(())
-    }
-
-    pub(crate) fn begin(&mut self, repo: &Repo, ticket: &Ticket, action: Action) -> Result<()> {
-        self.begin_with(repo, ticket, action, None, None)
-    }
-
-    pub(crate) fn begin_with(
-        &mut self,
-        repo: &Repo,
-        ticket: &Ticket,
-        action: Action,
-        lens: Option<symbiote_core::Lens>,
-        model: Option<String>,
-    ) -> Result<()> {
-        assert!(
-            self.active
-                .as_ref()
-                .is_none_or(|a| a.ticket.id == ticket.id)
-        );
-        assert!(self.jobs.iter().all(|j| j.ticket.id != ticket.id));
-        assert!(action != Action::Land || ticket.proposal.is_some());
-        self.active = Some(Intent {
-            ticket: ticket.clone(),
-            action,
-            lens,
-            model,
-        });
-        repo.save(self)?;
-        repo.dispatch(ticket, action)
+    pub(crate) fn leave(&mut self, db: &Saving<'_>, id: u64) -> Result<Record> {
+        self.drop_job(id)?;
+        let run = journal::trace(db, id)?.context("missing trace")?;
+        let ticket = run.run;
+        if let Some(outcome) = run.outcome {
+            self.save(db)?;
+            return Ok(Record { ticket, outcome });
+        }
+        let sql = "UPDATE next SET cut_offs = cut_offs + 1 WHERE run = ?1 RETURNING cut_offs";
+        let cut_offs = db.query_row(sql, [id], |row| row.get(0)).optional()?;
+        let cut_offs = cut_offs.filter(|_| run.prior_attempts.len() < journal::STAGES_MAX);
+        let Some(wait_ms) = cut_offs.and_then(retry_ms) else {
+            return self.finish(db, ticket, Outcome::Interrupted);
+        };
+        assert!(wait_ms > 0);
+        journal::update(db, &ticket, Trace::set_aside)?;
+        let sql = "UPDATE next SET after_ms = ?2 WHERE run = ?1";
+        let saved = db.execute(sql, (id, journal::now()? + wait_ms))?;
+        assert_eq!(saved, 1);
+        self.save(db)?;
+        let outcome = Outcome::Interrupted;
+        Ok(Record { ticket, outcome })
     }
 
     pub(crate) fn finish(
         &mut self,
-        repo: &Repo,
+        db: &Saving<'_>,
         ticket: Ticket,
         outcome: Outcome,
     ) -> Result<Record> {
-        self.finish_inner(repo, ticket, outcome, false)
-    }
-
-    fn finish_inner(
-        &mut self,
-        repo: &Repo,
-        ticket: Ticket,
-        outcome: Outcome,
-        reconciled: bool,
-    ) -> Result<Record> {
-        ensure!(
-            self.active
-                .as_ref()
-                .is_none_or(|a| a.ticket.id == ticket.id),
-            "different active operation"
-        );
-        ensure!(
-            self.jobs.iter().all(|j| j.ticket.id != ticket.id),
-            "run still in flight"
-        );
-        repo.complete(&ticket, outcome, reconciled)?;
-        self.active = None;
+        assert!(ticket.id <= self.sequence);
+        journal::update(db, &ticket, |trace| trace.complete(outcome))?;
         if outcome != Outcome::Ready {
             self.waiting.settle(ticket.id);
         }
         if outcome == Outcome::Interrupted && ticket.bug.is_none() {
-            repo.look_again(self, ticket.id)?;
+            self.look_again(db, ticket.id)?;
         }
         let record = Record { ticket, outcome };
-        self.recent.retain(|r| r.ticket.id != record.ticket.id);
+        let id = record.ticket.id;
+        self.recent.retain(|run| run.ticket.id != id);
         self.recent.insert(0, record.clone());
         self.recent.truncate(HISTORY_MAX);
-        assert_eq!(
-            self.recent.first().map(|r| r.ticket.id),
-            Some(record.ticket.id)
-        );
-        assert_eq!(self.recent.first().map(|r| r.outcome), Some(outcome));
-        assert!(
-            self.recent
-                .iter()
-                .skip(1)
-                .all(|r| r.ticket.id != record.ticket.id)
-        );
-        assert!(self.active.is_none());
-        assert!(self.recent.len() <= HISTORY_MAX);
-        repo.save(self)?;
+        assert_eq!(self.recent.first().map(|run| run.ticket.id), Some(id));
+        assert!(self.recent.iter().skip(1).all(|run| run.ticket.id != id));
+        self.save(db)?;
         Ok(record)
     }
 }

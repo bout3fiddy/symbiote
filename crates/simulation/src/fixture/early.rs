@@ -10,15 +10,13 @@ use symbiote_engine::{BudgetStop, Work};
 const REPAIR_MS: u64 = 40;
 const LATE_MS: u64 = 100;
 const PATIENCE_MS: u64 = 8_000;
-static STOP: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Fault {
+pub(super) enum Fault {
     None,
     Judge,
     Repair,
     JudgeAndRepair,
-    Stop,
     Cancelled,
     Doubted,
     Overruled,
@@ -33,13 +31,12 @@ pub(super) fn early_replay() -> Result<()> {
     for (fault, outcome, ahead, discarded) in [
         (Fault::None, Outcome::Ready, [3, 2], [0, 0]),
         (Fault::Judge, Outcome::Refuted, [3, 0], [3, 0]),
-        (Fault::Repair, Outcome::Interrupted, [1, 0], [0, 0]),
+        (Fault::Repair, Outcome::Interrupted, [1, 0], [1, 0]),
         (Fault::JudgeAndRepair, Outcome::Refuted, [1, 0], [1, 0]),
-        (Fault::Stop, Outcome::Ready, [3, 2], [0, 0]),
         (Fault::Cancelled, Outcome::Refuted, [1, 0], [1, 0]),
         (Fault::Doubted, Outcome::Ready, [3, 2], [1, 0]),
         (Fault::Overruled, Outcome::Ready, [3, 2], [0, 0]),
-        (Fault::Sandbox, Outcome::Interrupted, [1, 0], [0, 0]),
+        (Fault::Sandbox, Outcome::Interrupted, [1, 0], [1, 0]),
         (Fault::Trial, Outcome::Ready, [4, 2], [0, 0]),
         (Fault::Late, Outcome::Ready, [6, 4], [2, 2]),
         (Fault::Rejected, Outcome::Rejected, [7, 6], [0, 0]),
@@ -83,7 +80,6 @@ fn replay(fault: Fault, early: bool) -> Result<Attempt> {
 }
 
 fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attempt> {
-    STOP.store(false, Ordering::Relaxed);
     let model = Answers {
         repo,
         case,
@@ -92,12 +88,7 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
         ahead: 0,
         moot: Arc::default(),
     };
-    let sandbox = Checks {
-        case,
-        fault,
-        suites: 0,
-        readers: vec![],
-    };
+    let sandbox = Checks::new(case, fault);
     let mut pair = Pair {
         team: Team { model, sandbox },
         early,
@@ -106,7 +97,6 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
         repo,
         options: Options {
             delivery: Some(crate::delivery::preflight(repo)?),
-            stop: || STOP.load(Ordering::Relaxed),
             ..options()
         },
         emit: &mut |_| {},
@@ -114,7 +104,8 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
     .round(&mut pair)?
     .context("missing round")?;
     let trace = repo.inspect(run.ticket.id, false)?;
-    let stages = trace["stages"].as_array().context("missing stages")?;
+    let kept = |key: &str| trace[key].as_array().into_iter().flatten();
+    let stages: Vec<_> = kept("stages").chain(kept("prior_attempts")).collect();
     let billed = || {
         let calls = stages.iter().map(|stage| &stage["meter"]["calls"]);
         let recalled = |c: &&Value| c["reason"] == "approved" && c["input_tokens"].is_null();
@@ -126,7 +117,7 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
     let calls = pair.team.model.asked.len();
     let found = |stage: &&Value| stage["action"] == "hunt" && stage["result"] == "found";
     let is_over = !matches!(run.outcome, Outcome::Interrupted | Outcome::Refuted);
-    let more = usize::from(is_over && stages.iter().any(|s| found(&s)));
+    let more = usize::from(is_over && stages.iter().any(found));
     assert_eq!(billed().count(), calls + more, "{fault:?} hid a call");
     let repairs = stages.iter().filter(|stage| stage["action"] == "repair");
     let steps = stages.iter().map(|s| [&s["action"], &s["result"]]);
@@ -264,7 +255,6 @@ impl Answers<'_> {
                 if matches!(self.fault, Fault::Repair | Fault::JudgeAndRepair) {
                     return Err(BudgetStop::unknown());
                 }
-                STOP.store(self.fault == Fault::Stop, Ordering::Relaxed);
                 let after = format!("{}{}", " ".repeat(before), self.case.after);
                 edits(&[[self.case.path, self.case.before, &after]])
             }
@@ -278,11 +268,23 @@ impl Answers<'_> {
     }
 }
 
-struct Checks {
+pub(super) struct Checks {
     case: Sample,
     fault: Fault,
     suites: usize,
     readers: Vec<PathBuf>,
+}
+
+impl Checks {
+    pub(super) fn new(case: Sample, fault: Fault) -> Self {
+        assert_ne!(case.before, case.after);
+        Self {
+            case,
+            fault,
+            suites: 0,
+            readers: vec![],
+        }
+    }
 }
 
 impl Sandbox for Checks {
@@ -295,7 +297,7 @@ impl Sandbox for Checks {
         for reader in &self.readers {
             assert_eq!(source(reader)?, self.case.source, "shared snapshot");
         }
-        let probe = if source(root)? == self.case.source {
+        let probe = if source(root)?.contains(self.case.before) {
             json!({"code":1,"output":"AssertionError: 12 != 9"})
         } else {
             json!({"code":0,"output":"SYMBIOTE_PASS"})

@@ -1,12 +1,12 @@
 use crate::Repo;
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, Params, TransactionBehavior};
+use rusqlite::{Connection, Params, Transaction, TransactionBehavior};
 use serde::{Serialize, de::DeserializeOwned};
 use std::time::Duration;
 
 const FILE: &str = "symbiote.db";
 const SCHEMA: &str = include_str!("database.sql");
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 const WAIT: Duration = Duration::from_secs(10);
 const ROWS_MAX: usize = crate::journal::WINDOW_MAX as usize;
 const ROW_BYTES_MAX: usize = 8 * 1024 * 1024;
@@ -16,6 +16,8 @@ const _: () = {
     assert!(ROW_BYTES_MAX > crate::state::STATE_BYTES_MAX);
     assert!(ROW_BYTES_MAX > crate::journal::PROOF_BYTES_MAX + crate::journal::TRACE_BYTES_MAX);
 };
+
+pub(crate) type Saving<'a> = Transaction<'a>;
 
 pub(crate) fn record(value: &impl Serialize, bytes_max: usize) -> Result<String> {
     assert!(bytes_max > 0);
@@ -63,14 +65,17 @@ impl Repo {
         Ok(db)
     }
 
-    pub fn read<T: DeserializeOwned>(&self, sql: &str, params: impl Params) -> Result<Vec<T>> {
-        if !self.state_dir.join(FILE).try_exists()? {
-            return Ok(vec![]);
-        }
-        rows(&self.database()?, sql, params)
+    pub(crate) fn saved(&self) -> Result<Option<Connection>> {
+        let is_there = self.state_dir.join(FILE).try_exists()?;
+        is_there.then(|| self.database()).transpose()
     }
 
-    pub(crate) fn change<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    pub fn read<T: DeserializeOwned>(&self, sql: &str, params: impl Params) -> Result<Vec<T>> {
+        let db = self.saved()?;
+        db.map_or(Ok(vec![]), |db| rows(&db, sql, params))
+    }
+
+    pub(crate) fn change<T>(&self, work: impl FnOnce(&Saving<'_>) -> Result<T>) -> Result<T> {
         let mut db = self.database()?;
         assert!(db.is_autocommit());
         let saving = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

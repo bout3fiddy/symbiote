@@ -147,6 +147,7 @@ fn entry(line: &[u8]) -> Result<Option<File>> {
 
 fn source(file: &File) -> bool {
     let path = file.path.as_str();
+    assert!(!path.is_empty());
     let ignored = [
         "test",
         "tests",
@@ -197,6 +198,16 @@ pub struct Inventory {
 impl Plan {
     pub fn key(&self) -> String {
         format!("{}:{:?}", self.base.head, self.recipe.runtime)
+    }
+
+    pub(crate) fn keep_to(&mut self, claim: &symbiote_core::Claim) {
+        self.retain_regression &= claim.existing.is_none();
+        self.advice.fixed_here.retain(|fixed| *fixed != claim.title);
+        let elsewhere = format!("{} (", claim.title);
+        let is_other = |known: &String| *known != claim.title && !known.starts_with(&elsewhere);
+        self.advice.open_findings.retain(is_other);
+        assert!(!self.advice.fixed_here.contains(&claim.title));
+        assert!(!self.advice.open_findings.contains(&claim.title));
     }
 
     pub(crate) fn take_back(&mut self, undo: Option<crate::Undo>) {
@@ -335,10 +346,14 @@ impl Repo {
         )
     }
 
-    pub(crate) fn pending_delivery_paths(&self, state: &crate::State) -> BTreeSet<String> {
+    pub(crate) fn held_files(&self, state: &crate::State) -> Result<BTreeSet<String>> {
         let mut out = BTreeSet::new();
         let delivered = state.open_fixes().map(|job| job.id);
-        let open: Vec<u64> = delivered.chain(state.waiting.ids()).collect();
+        let cut_off = self.unfinished()?.into_iter().map(|run| run.id);
+        let open: Vec<u64> = delivered
+            .chain(state.waiting.ids())
+            .chain(cut_off)
+            .collect();
         assert!(open.iter().all(|id| *id <= state.sequence));
         for id in &open {
             if let Ok(Some(trace)) = self.trace(*id) {
@@ -352,7 +367,7 @@ impl Repo {
         }
         assert!(out.len() <= open.len() * (crate::learning::FILES_PER_REPAIR + 2));
         assert!(!open.is_empty() || out.is_empty());
-        out
+        Ok(out)
     }
 
     pub(crate) fn for_test(&self, plan: &Plan, path: &str) -> Result<Option<Plan>> {
@@ -403,6 +418,7 @@ impl Inventory {
     }
 
     pub fn path_scope(&self, runtime: Runtime) -> std::collections::BTreeMap<&str, &'static str> {
+        assert!(self.files.len() <= FILES_MAX);
         self.files
             .iter()
             .map(|f| {
@@ -425,6 +441,7 @@ impl Inventory {
         local_imports(path, text, among, LINKS_MAX)
     }
     pub fn selection(&self, state: &crate::State) -> Option<Runtime> {
+        assert!(!self.choices.is_empty());
         self.choices
             .iter()
             .find(|choice| {

@@ -1,10 +1,14 @@
 use symbiote_core::Outcome;
-use symbiote_core::schedule::{Backoff, Batch, Completion, Pause, READY_QUEUE_MAX, WORKERS_MAX};
+use symbiote_core::schedule::{
+    Backoff, Batch, Completion, Pause, READY_QUEUE_MAX, WORKERS_MAX, retry_ms,
+};
 
 pub(super) fn replay() {
     delivery();
     delivery_retry();
     held();
+    let waits = [0, 1, 2, 3].map(retry_ms);
+    assert_eq!(waits, [Some(0), Some(60_000), Some(600_000), None]);
     let mut batch = Batch::default();
     assert!(!batch.start(0));
     assert!(!batch.start(WORKERS_MAX + 1));

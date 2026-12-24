@@ -3,11 +3,9 @@ use serde::Deserialize;
 use std::cmp::Reverse;
 
 pub const NANO_USD_MAX: u64 = 1_500_000_000;
-const RUN_POINTS: u32 = 4;
-const CUT_OFF_POINTS: u32 = 1;
-const POINTS_MAX: u32 = 3 * RUN_POINTS;
+const RUNS_MAX: usize = 3;
 const _: () = {
-    assert!(CUT_OFF_POINTS < RUN_POINTS);
+    assert!(RUNS_MAX > 1);
     assert!(NANO_USD_MAX > 0);
 };
 
@@ -70,13 +68,8 @@ pub fn closes(is_reported: bool, runs: &[Tried]) -> Option<Outcome> {
         | Outcome::Rejected
         | Outcome::Stale => false,
     };
-    let points = runs.iter().map(|run| match run.outcome {
-        Some(Outcome::Interrupted) => CUT_OFF_POINTS,
-        _ => RUN_POINTS,
-    });
-    let points = points.fold(0, u32::saturating_add);
-    assert!(points >= CUT_OFF_POINTS);
+    assert!(!runs.is_empty());
     assert!(!is_settled || !is_reported || !is_miss(last));
-    let is_given_up = points >= POINTS_MAX || nano_usd(runs) >= NANO_USD_MAX;
+    let is_given_up = runs.len() >= RUNS_MAX || nano_usd(runs) >= NANO_USD_MAX;
     (is_settled || is_given_up).then_some(last)
 }

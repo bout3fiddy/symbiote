@@ -2,7 +2,7 @@ use crate::acceptance::{Receipt, sha, validate};
 use crate::{Inventory, Record, Repo, Ticket, round::clipped};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use symbiote_core::{Action, Outcome, accept::Gate};
+use symbiote_core::{Outcome, accept::Gate};
 
 const NOTE_BYTES_MAX: usize = 1200;
 const ATTACHED: &str = "pass the path or URL it is attached to, often the origin URL";
@@ -32,7 +32,7 @@ impl Repo {
     }
 
     pub fn land_run(&self, id: u64) -> Result<Record> {
-        let _lock = self.lock()?;
+        let _lock = self.transaction(true)?;
         ensure!(
             !self.automatic()?,
             "automatic GitHub delivery requires the configured checks"
@@ -47,21 +47,13 @@ impl Repo {
         let ticket = self.land_ticket(id, &inventory)?;
         assert_eq!(ticket.id, id);
         let commit = &ticket.proposal.as_ref().context("missing proposal")?.commit;
-        ensure!(
-            self.base()? == ticket.base,
-            "base changed, leaving the proposal on its branch"
-        );
-        ensure!(self.clean()?, "checkout has local changes");
-        ensure!(self.upstream_current()?, "remote branch changed");
         ensure!(ticket.id <= state.sequence, "run outside history");
-        state.begin(self, &ticket, Action::Land)?;
-        assert_eq!(state.active.as_ref().map(|j| j.action), Some(Action::Land));
         assert!(state.delivery.is_none());
-        let result = self.land(&ticket.base, commit);
-        self.measured(&ticket, Default::default(), result.as_ref().map(|_| None))?;
-        result?;
+        if self.base()?.head != *commit {
+            self.land(&ticket.base, commit)?;
+        }
         let _ = self.record_simulation_mutant(commit);
-        state.finish(self, ticket, Outcome::Landed)
+        self.change(|db| state.finish(db, ticket, Outcome::Landed))
     }
 
     fn land_ticket(&self, id: u64, inventory: &Inventory) -> Result<Ticket> {
@@ -69,6 +61,7 @@ impl Repo {
         assert_eq!(run.run.id, id);
         let info = self.inspect(id, true)?;
         validate(&run, &info["evidence"]["candidate"])?;
+        assert!(run.run.proposal.is_some());
         ensure!(run.clean_suite(), "clean project checks required to land");
         let regression = inventory.guidance.retain_regression
             && run
@@ -143,7 +136,8 @@ impl Repo {
             outcome,
             note,
         };
-        let record = self.close(&mut state, id, &receipt)?;
+        self.note_merge(&receipt);
+        let record = self.change(|db| state.close(db, id, &receipt))?;
         assert!(record.ticket.proposal.is_some());
         assert_eq!(record.outcome, outcome);
         Ok(record)

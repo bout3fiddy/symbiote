@@ -9,14 +9,13 @@ enum Event {
     Gone,
     Refused,
     Forged,
-    Crash,
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     for event in [Event::Pass, Event::MainMoves, Event::Fails] {
         waiting(case, event, 0).with_context(|| format!("one fix a push, {event:?}"))?;
     }
-    for event in [Event::Gone, Event::Refused, Event::Forged, Event::Crash] {
+    for event in [Event::Gone, Event::Refused, Event::Forged] {
         for index in 0..2 {
             waiting(case, event, index).with_context(|| format!("{event:?} at {index}"))?;
         }
@@ -110,13 +109,6 @@ fn strike(run: &mut Burst, event: Event, id: u64, sample: Sample) -> Result<()> 
             let mut found = run.repo.inspect(id, true)?;
             found["evidence"]["candidate"]["proof"]["failure"] = json!("another failure");
             keep(&run.repo, &found)?;
-        }
-        Event::Crash => {
-            move_main(run, "notes.md", "someone else was here\n")?;
-            let before = run.repo.state()?;
-            run.step(id)?;
-            run.repo.save(&before)?;
-            run.host.branch = None;
         }
     }
     Ok(())

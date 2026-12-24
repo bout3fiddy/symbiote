@@ -182,13 +182,14 @@ fn missed() -> Result<()> {
     };
     let run = cut.round(&mut Cut)?.context("missing run")?;
     assert_eq!(run.outcome, Outcome::Interrupted);
+    assert_eq!(repo.bugs(None)?[0]["state"], "working", "lost a report");
+    repo.write("UPDATE next SET after_ms = 0", [])?;
     let mut asked = std::collections::BTreeSet::new();
     for (place, state) in [
         (Some(case.path), "waiting"),
         (None, "waiting"),
         (Some(case.path), "no_finding"),
     ] {
-        assert_eq!(repo.bugs(None)?[0]["state"], "waiting", "gave up early");
         let mut model = Reporter::new(&repo, case);
         (model.place, model.finds) = (place, false);
         let (end, _, hunters) = round(&repo, model)?;

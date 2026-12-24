@@ -1,12 +1,12 @@
 use super::*;
 use crate::normalized_text;
-use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::Retries;
 
 const FAILURES_MAX: usize = 8;
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Attempts {
     retries: Retries,
     correction: Option<Value>,
@@ -19,7 +19,9 @@ pub(super) struct Attempts {
     last_edit_hash: Option<String>,
     pub(super) approval: Option<Sheet>,
     approved_patch: Option<String>,
+    #[serde(skip)]
     pub(super) thread: Option<(String, Value)>,
+    #[serde(skip)]
     panel: Vec<(String, Value)>,
     continued: bool,
 }
@@ -37,6 +39,7 @@ pub(crate) fn clipped(text: &str, bytes_max: usize) -> String {
 impl Attempts {
     pub(super) fn resume(&mut self, known: Known) {
         assert!(!self.retries.known);
+        assert!(self.thread.is_none());
         assert_eq!(self.retries.repairs, 0);
         self.retries.known = true;
         self.approval = known.approval;
@@ -58,7 +61,7 @@ impl Attempts {
     }
 
     pub(super) fn sheet(&mut self, step: &Step, state: &State, plan: &Plan) -> Sheet {
-        assert!(!matches!(step, Step::Stop(_) | Step::Publish(_)));
+        assert!(!matches!(step, Step::Stop(_)));
         assert!(self.correction.is_none() || matches!(step, Step::Hunt | Step::Repair(_)));
         let exclude_models = match step {
             Step::Judge(_) | Step::Repair(_) => self.finder.iter().cloned().collect(),
@@ -113,11 +116,11 @@ impl Attempts {
     pub(super) fn observe(
         &mut self,
         step: &Step,
-        result: &mut Result<Reply>,
+        reply: &mut Reply,
         sheet: &mut Sheet,
         plan: &Plan,
     ) {
-        if matches!(step, Step::Hunt) && matches!(result, Ok(Reply::Hunt(Some(_)))) {
+        if matches!(step, Step::Hunt) && matches!(reply, Reply::Hunt(Some(_))) {
             assert!(self.approved_proof.is_none());
             self.finder = sheet.meter.model.clone();
             (self.approval, self.approved_patch) = (None, None);
@@ -132,23 +135,23 @@ impl Attempts {
         if matches!(step, Step::Review(_)) {
             self.panel = std::mem::take(&mut sheet.panel);
         }
-        if let (Step::Judge(proof), Ok(Reply::Judge(true))) = (step, &result) {
+        if let (Step::Judge(proof), Reply::Judge(true)) = (step, &*reply) {
             assert!(self.approved_proof.is_none());
             assert!(self.author.is_none());
             let mut proof = proof.clone();
             proof.judge_reasons = std::mem::take(&mut sheet.judge_summaries);
             self.approved_proof = Some(proof);
         }
-        if result.as_ref().is_ok_and(Reply::repair_failed) {
+        if reply.repair_failed() {
             self.failure(step, sheet)
         }
-        if let Ok(Reply::Hunt(Some(claim))) = result
+        if let Reply::Hunt(Some(claim)) = reply
             && let Some(other) = plan
                 .blocked
                 .get(&journal::fingerprint(&plan.target, &claim.probe))
         {
             sheet.meter.reason = Some(format!("same_as_{other}"));
-            *result = Ok(Reply::KnownFinding);
+            *reply = Reply::KnownFinding;
         }
     }
 
@@ -177,13 +180,8 @@ impl Attempts {
         }
     }
 
-    pub(super) fn retry(
-        &mut self,
-        step: &Step,
-        result: &Result<Reply>,
-        sheet: &Sheet,
-    ) -> Option<Step> {
-        let revise = self.retries.correction(step, result.as_ref().ok()?)?;
+    pub(super) fn retry(&mut self, step: &Step, reply: &Reply, sheet: &Sheet) -> Option<Step> {
+        let revise = self.retries.correction(step, reply)?;
         assert!(self.correction.is_none());
         assert_eq!(matches!(revise, Step::Hunt), matches!(step, Step::Prove(_)));
         if matches!(revise, Step::Repair(_)) {
@@ -241,30 +239,34 @@ impl Attempts {
 }
 
 impl Round {
-    pub(super) fn patch(
+    pub(super) fn changed(
         &mut self,
         step: &Step,
-        result: &mut Result<Reply>,
+        reply: &mut Reply,
         sheet: &mut Sheet,
     ) -> Option<Vec<String>> {
-        let (Step::Repair(_), Ok(Reply::Repair(Some(edit)))) = (step, &result) else {
+        let paths = |patches: Vec<Patch>| patches.into_iter().map(|patch| patch.path).collect();
+        if let Step::Publish(candidate) = step {
+            return self.snapshot.changes(&self.plan, candidate).map(paths);
+        }
+        let (Step::Repair(_), Reply::Repair(Some(edit))) = (step, &*reply) else {
             return None;
         };
         let patches = self.snapshot.patched(&self.plan, edit)?;
         assert!(!patches.is_empty());
         assert!(patches.len() <= self.plan.max_files);
-        assert!(self.attempts.approved_proof.is_some());
+        assert!(self.next.attempts.approved_proof.is_some());
         let digest = patch_digest(&patches);
-        if self.attempts.failed_edit_hashes.contains(&digest) {
+        if self.next.attempts.failed_edit_hashes.contains(&digest) {
             sheet.meter.reason = Some("duplicate_edit".into());
             let message = "proposed edit matches a prior failed attempt; try a different fix";
             sheet.correction = Some(json!({"patch_error":message}));
-            *result = Ok(Reply::Repair(None));
+            *reply = Reply::Repair(None);
             return None;
         }
-        self.attempts.author = sheet.meter.model.clone();
-        self.attempts.last_edit_hash = Some(digest);
-        Some(patches.into_iter().map(|p| p.path).collect())
+        self.next.attempts.author = sheet.meter.model.clone();
+        self.next.attempts.last_edit_hash = Some(digest);
+        Some(paths(patches))
     }
 }
 

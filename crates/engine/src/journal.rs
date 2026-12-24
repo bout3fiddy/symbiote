@@ -1,5 +1,7 @@
-use crate::{Plan, Repo, Sheet, Ticket, bugs, database, learning::Advice};
+use crate::database::{self, Saving, rows};
+use crate::{Plan, Repo, Sheet, Ticket, bugs, learning::Advice, round::clipped};
 use anyhow::{Context, Result, ensure};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -176,6 +178,7 @@ pub(crate) fn claim_fingerprint(
     existing: Option<&str>,
     title: &str,
 ) -> String {
+    assert!(!target.is_empty());
     match existing {
         Some(file) => format!(
             "{:x}",
@@ -255,6 +258,7 @@ impl Meter {
             _ => format!("!{}", found["code"]),
         };
         assert!(label.len() > 1);
+        assert!(call.calls.is_empty());
         call.reads
             .push(label.chars().take(READ_CHARS_MAX).collect());
     }
@@ -334,6 +338,7 @@ impl Trace {
     }
 
     pub(crate) fn rebase_resolved(&self) -> Result<()> {
+        assert!(self.prior_attempts.len() <= STAGES_MAX);
         ensure!(
             self.prior_attempts
                 .last()
@@ -366,6 +371,7 @@ impl Trace {
     }
 
     pub(crate) fn final_verification(&self) -> Option<&Stage> {
+        assert!(self.stages.len() <= STAGES_MAX);
         let through_publication = self
             .stages
             .iter()
@@ -378,6 +384,7 @@ impl Trace {
         let Some(stage) = self.final_verification() else {
             return false;
         };
+        assert_eq!(stage.action, Action::Verify);
         stage.result == "passed"
             && stage.duration_ms.is_some()
             && stage.meter.replays.len() == symbiote_core::REPLAYS
@@ -415,6 +422,7 @@ impl Trace {
     }
 
     pub(crate) fn verdict(&self) -> Option<Outcome> {
+        assert_eq!(self.outcome.is_some(), self.finished_ms.is_some());
         match self.feedback {
             Some(Feedback::FalsePositive) => Some(Outcome::Refuted),
             _ => self.outcome,
@@ -463,12 +471,6 @@ impl Trace {
             self.run.base.head.bytes().all(|b| b.is_ascii_hexdigit())
                 && matches!(self.run.base.head.len(), 40 | 64),
             "invalid trace base"
-        );
-        ensure!(
-            self.prior_attempts
-                .iter()
-                .all(|s| matches!(s.action, Action::Prove | Action::Verify | Action::Review)),
-            "invalid rebase stage"
         );
         for attempts in [&self.stages, &self.prior_attempts] {
             ensure!(
@@ -529,19 +531,82 @@ impl Trace {
         })
     }
 
-    fn close(&mut self, result: &str) -> Result<()> {
-        if let Some(last) = self.stages.last_mut().filter(|s| s.duration_ms.is_none()) {
-            last.finish(result, now()?.saturating_sub(last.started_ms));
-        }
-        assert!(self.stages.iter().all(|s| s.duration_ms.is_some()));
+    pub(crate) fn is_pending(&self) -> bool {
+        let is_done = |stage: &Stage| stage.duration_ms.is_some();
+        assert!(self.stages.iter().rev().skip(1).all(is_done));
+        self.stages.last().is_some_and(|last| !is_done(last))
+    }
+
+    pub(crate) fn begin(&mut self, action: Action) -> Result<()> {
+        ensure!(!self.is_pending(), "a stage is running");
+        assert!(self.outcome.is_none());
+        self.stages.push(Stage::pending(action, now()?));
+        assert!(self.is_pending());
         Ok(())
     }
 
-    pub(crate) fn planned(&mut self, ticket: &Ticket, plan: &Plan, cached: bool) {
-        assert_eq!(self.run.id, ticket.id);
-        assert_eq!(plan.base, ticket.base);
-        assert_eq!(plan.target, ticket.target);
-        self.run = ticket.clone();
+    pub(crate) fn measured(
+        &mut self,
+        mut sheet: Sheet,
+        reply: Result<Option<&Reply>, &anyhow::Error>,
+    ) -> Result<()> {
+        ensure!(self.is_pending(), "missing pending stage");
+        assert!(self.outcome.is_none());
+        let label = match reply {
+            Ok(Some(reply)) => self.reply(reply, &mut sheet),
+            Ok(None) => "completed",
+            Err(error) => {
+                sheet.meter.reason = Some(category(error));
+                "error"
+            }
+        };
+        let last = self.stages.last_mut().context("missing stage")?;
+        let duration_ms = now()?.saturating_sub(last.started_ms);
+        last.finish(label, sheet.meter.duration_ms.unwrap_or(duration_ms));
+        last.meter = sheet.meter;
+        assert!(!self.is_pending());
+        Ok(())
+    }
+
+    fn cut_off(&mut self) -> Result<()> {
+        if self.is_pending() {
+            let last = self.stages.last_mut().context("missing stage")?;
+            last.finish("interrupted", now()?.saturating_sub(last.started_ms));
+        }
+        assert!(!self.is_pending());
+        Ok(())
+    }
+
+    pub(crate) fn set_aside(&mut self) -> Result<()> {
+        assert!(self.outcome.is_none());
+        self.cut_off()?;
+        let is_lost = |stage: &mut Stage| matches!(&*stage.result, "error" | "interrupted");
+        self.prior_attempts.extend(self.stages.pop_if(is_lost));
+        assert!(self.stages.last_mut().is_none_or(|last| !is_lost(last)));
+        Ok(())
+    }
+
+    pub(crate) fn complete(&mut self, outcome: Outcome) -> Result<()> {
+        assert!(matches!(self.outcome, None | Some(Outcome::Ready)));
+        self.cut_off()?;
+        self.outcome = Some(outcome);
+        self.finished_ms = Some(now()?);
+        assert!(!self.is_pending());
+        Ok(())
+    }
+
+    pub(crate) fn claimed(&mut self, claim: &Claim) {
+        assert!(!self.run.target.is_empty());
+        let (target, existing) = (&self.run.target, claim.existing.as_deref());
+        let key = claim_fingerprint(target, &claim.probe, existing, &claim.title);
+        assert_eq!(key.len(), 64);
+        self.title = Some(claim.title.clone());
+        self.fingerprint = Some(key);
+    }
+
+    pub(crate) fn planned(&mut self, plan: &Plan, cached: bool) {
+        assert_eq!(plan.base, self.run.base);
+        assert_eq!(plan.target, self.run.target);
         self.runtime = Some(plan.recipe.runtime);
         self.lens = Some(plan.lens);
         self.knobs = Some(json!(plan.knobs));
@@ -569,15 +634,9 @@ impl Trace {
             self.covered = Some(note);
         }
         match reply {
-            Reply::Hunt(Some(c)) | Reply::Recurrence(c) => {
-                self.title = Some(c.title.clone());
-                self.fingerprint = Some(claim_fingerprint(
-                    &self.run.target,
-                    &c.probe,
-                    c.existing.as_deref(),
-                    &c.title,
-                ));
-                if c.existing.is_some() {
+            Reply::Hunt(Some(claim)) | Reply::Recurrence(claim) => {
+                self.claimed(claim);
+                if claim.existing.is_some() {
                     "existing_test"
                 } else if matches!(reply, Reply::Recurrence(_)) {
                     "recurrence"
@@ -619,6 +678,7 @@ impl Trace {
                     "probe_failed"
                 }
             }
+            Reply::Publish { .. } => "completed",
         }
     }
 }
@@ -630,6 +690,85 @@ pub(crate) struct Evidence {
     pub(crate) judge_reasons: Vec<String>,
 }
 
+const TRACE: &str = "SELECT record FROM trace WHERE id = ?1";
+const TRACES: &str = "SELECT record FROM trace
+    WHERE id > (SELECT record ->> '$.sequence' FROM state) - ?1 ORDER BY id DESC";
+
+pub(crate) fn trace(db: &Connection, id: u64) -> Result<Option<Trace>> {
+    let trace = rows::<Trace>(db, TRACE, [id])?.pop();
+    trace.iter().try_for_each(|run| run.validate(id))?;
+    Ok(trace)
+}
+
+pub(crate) fn traces(db: &Connection, last: u64) -> Result<Vec<Trace>> {
+    ensure!((1..=WINDOW_MAX).contains(&last), "invalid window");
+    let traces = rows::<Trace>(db, TRACES, [last])?;
+    traces.iter().try_for_each(|run| run.validate(run.run.id))?;
+    assert!(traces.windows(2).all(|w| w[0].run.id > w[1].run.id));
+    Ok(traces)
+}
+
+pub(crate) fn update(
+    db: &Saving<'_>,
+    run: &Ticket,
+    f: impl FnOnce(&mut Trace) -> Result<()>,
+) -> Result<()> {
+    let mut trace = match trace(db, run.id)? {
+        Some(t) => t,
+        None => Trace::new(run)?,
+    };
+    let known = trace.stages.len() + trace.prior_attempts.len();
+    trace.run = run.clone();
+    f(&mut trace)?;
+    assert_eq!(run.id, trace.run.id);
+    assert!(trace.outcome.is_none() || !trace.is_pending());
+    assert!(trace.stages.len() + trace.prior_attempts.len() >= known);
+    trace.validate(run.id)?;
+    let record = database::record(&trace, TRACE_BYTES_MAX)?;
+    db.execute("INSERT INTO trace (record) VALUES (?1)", [record])?;
+    if trace.outcome.is_some() {
+        db.execute("DELETE FROM next WHERE run = ?1", [run.id])?;
+        trace.run.bug.map_or(Ok(()), |bug| bugs::settle(db, bug))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn prove(db: &Saving<'_>, id: u64, proof: &Value) -> Result<()> {
+    assert!(id > 0);
+    assert_eq!(proof["run"]["id"], id);
+    let record = database::record(proof, PROOF_BYTES_MAX)?;
+    let saved = db.execute("UPDATE run SET proof = ?2 WHERE id = ?1", (id, record))?;
+    ensure!(saved == 1, "proof without a run");
+    Ok(())
+}
+
+pub(crate) fn close_recheck(db: &Saving<'_>, id: u64) -> Result<()> {
+    assert!(id > 0);
+    let trace = trace(db, id)?.context("missing trace")?;
+    let last = trace.prior_attempts.last();
+    if last.is_none_or(|stage| stage.duration_ms.is_some()) {
+        return Ok(());
+    }
+    update(db, &trace.run, |trace| {
+        let last = trace.prior_attempts.last_mut();
+        let last = last.context("missing re-check")?;
+        assert_eq!(last.result, "pending");
+        last.finish("interrupted", now()?.saturating_sub(last.started_ms));
+        trace.rebase_resolved()
+    })
+}
+
+pub(crate) fn explain(db: &Saving<'_>, id: u64, reason: &str) -> Result<()> {
+    assert!(!reason.is_empty());
+    let run = trace(db, id)?.context("missing trace")?.run;
+    update(db, &run, |trace| {
+        assert!(trace.delivery.is_some());
+        let last = trace.stages.last_mut().context("missing stage")?;
+        last.meter.summary = Some(clipped(reason, crate::state::REASON_BYTES_MAX));
+        Ok(())
+    })
+}
+
 impl Repo {
     pub(crate) fn evidence(&self, id: u64) -> Result<Option<Evidence>> {
         assert!(id > 0);
@@ -639,22 +778,13 @@ impl Repo {
     }
 
     pub(crate) fn trace(&self, id: u64) -> Result<Option<Trace>> {
-        let sql = "SELECT record FROM trace WHERE id = ?1";
-        let trace = self.read::<Trace>(sql, [id])?.pop();
-        trace.iter().try_for_each(|run| run.validate(id))?;
-        Ok(trace)
+        let db = self.saved()?;
+        db.map_or(Ok(None), |db| trace(&db, id))
     }
 
     pub(crate) fn traces(&self, last: u64) -> Result<Vec<Trace>> {
-        ensure!((1..=WINDOW_MAX).contains(&last), "invalid window");
-        let sql = "SELECT record FROM trace
-            WHERE id > (SELECT record ->> '$.sequence' FROM state) - ?1 ORDER BY id DESC";
-        let traces = self.read::<Trace>(sql, [last])?;
-        for run in &traces {
-            run.validate(run.run.id)?;
-        }
-        assert!(traces.windows(2).all(|w| w[0].run.id > w[1].run.id));
-        Ok(traces)
+        let db = self.saved()?;
+        db.map_or(Ok(vec![]), |db| traces(&db, last))
     }
 
     pub fn written(&self, since: u64) -> Result<Vec<(u64, Value, Value)>> {
@@ -664,123 +794,6 @@ impl Repo {
         assert!(runs.len() as u64 <= BATCH_MAX);
         assert!(runs.iter().all(|(written, ..)| *written > since));
         Ok(runs)
-    }
-
-    pub(crate) fn update_trace(
-        &self,
-        run: &Ticket,
-        f: impl FnOnce(&mut Trace) -> Result<()>,
-    ) -> Result<()> {
-        let mut trace = match self.trace(run.id)? {
-            Some(t) => t,
-            None => Trace::new(run)?,
-        };
-        let previous = trace.prior_attempts.len();
-        let stages = trace.stages.len();
-        f(&mut trace)?;
-        assert_eq!(run.id, trace.run.id);
-        assert!(trace.stages.len() >= stages);
-        assert!(trace.prior_attempts.len() >= previous);
-        trace.validate(run.id)?;
-        let record = database::record(&trace, TRACE_BYTES_MAX)?;
-        self.change(|db| {
-            db.execute("INSERT INTO trace (record) VALUES (?1)", [record])?;
-            match trace.run.bug {
-                Some(bug) if trace.outcome.is_some() => bugs::settle(db, bug),
-                _ => Ok(()),
-            }
-        })
-    }
-
-    pub(crate) fn prove(&self, id: u64, proof: &Value) -> Result<()> {
-        assert!(id > 0);
-        assert_eq!(proof["run"]["id"], id);
-        let record = database::record(proof, PROOF_BYTES_MAX)?;
-        let saved = self.write("UPDATE run SET proof = ?2 WHERE id = ?1", (id, record))?;
-        ensure!(saved == 1, "proof without a run");
-        Ok(())
-    }
-
-    pub(crate) fn close_recheck(&self, id: u64) -> Result<()> {
-        assert!(id > 0);
-        let trace = self.trace(id)?.context("missing trace")?;
-        let last = trace.prior_attempts.last();
-        if last.is_none_or(|stage| stage.duration_ms.is_some()) {
-            return Ok(());
-        }
-        self.update_trace(&trace.run, |t| {
-            let last = t.prior_attempts.last_mut().context("missing re-check")?;
-            assert_eq!(last.result, "pending");
-            last.finish("interrupted", now()?.saturating_sub(last.started_ms));
-            t.rebase_resolved()
-        })
-    }
-
-    pub(crate) fn dispatch(&self, run: &Ticket, action: Action) -> Result<()> {
-        self.update_trace(run, |trace| {
-            trace.close("completed")?;
-            trace.run = run.clone();
-            trace.outcome = None;
-            trace.finished_ms = None;
-            assert!(trace.stages.iter().all(|s| s.duration_ms.is_some()));
-            assert!(trace.finished_ms.is_none());
-            assert!(trace.outcome.is_none());
-            trace.stages.push(Stage::pending(action, now()?));
-            assert_eq!(
-                trace
-                    .stages
-                    .iter()
-                    .filter(|s| s.duration_ms.is_none())
-                    .count(),
-                1
-            );
-            Ok(())
-        })
-    }
-
-    pub(crate) fn measured(
-        &self,
-        run: &Ticket,
-        mut sheet: Sheet,
-        reply: Result<Option<&Reply>, &anyhow::Error>,
-    ) -> Result<()> {
-        self.update_trace(run, |trace| {
-            ensure!(
-                trace.stages.last().is_some_and(|s| s.duration_ms.is_none()),
-                "missing pending stage"
-            );
-            let label = match reply {
-                Ok(Some(r)) => trace.reply(r, &mut sheet),
-                Ok(None) => "completed",
-                Err(e) => {
-                    sheet.meter.reason = Some(category(e));
-                    "error"
-                }
-            };
-            trace.close(label)?;
-            let last = trace.stages.last_mut().context("missing dispatch")?;
-            assert_eq!(last.result, label);
-            assert!(last.duration_ms.is_some());
-            last.duration_ms = sheet.meter.duration_ms.or(last.duration_ms);
-            last.meter = sheet.meter;
-            Ok(())
-        })
-    }
-
-    pub(crate) fn complete(&self, run: &Ticket, outcome: Outcome, reconciled: bool) -> Result<()> {
-        self.update_trace(run, |trace| {
-            trace.close(if reconciled {
-                "reconciled"
-            } else {
-                "completed"
-            })?;
-            trace.run = run.clone();
-            trace.outcome = Some(outcome);
-            trace.finished_ms = Some(now()?);
-            assert!(trace.stages.iter().all(|s| s.duration_ms.is_some()));
-            assert_eq!(trace.finished_ms.is_some(), trace.outcome.is_some());
-            Ok(())
-        })
     }
 
     pub fn feedback(&self, id: u64, feedback: Feedback) -> Result<Trace> {
@@ -795,11 +808,13 @@ impl Repo {
             feedback != Feedback::Regressed || t.outcome == Some(Outcome::Landed),
             "regressed requires landed repair"
         );
-        self.update_trace(&t.run, |t| {
-            t.feedback = Some(feedback);
-            assert!(t.outcome.is_some());
-            assert!(t.fingerprint.is_some());
-            Ok(())
+        self.change(|db| {
+            update(db, &t.run, |t| {
+                t.feedback = Some(feedback);
+                assert!(t.outcome.is_some());
+                assert!(t.fingerprint.is_some());
+                Ok(())
+            })
         })?;
         self.trace(id)?.context("missing updated run")
     }

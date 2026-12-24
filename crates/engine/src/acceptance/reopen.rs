@@ -27,32 +27,6 @@ impl Repo {
         Ok(Some(id))
     }
 
-    pub(super) fn refuse(
-        &self,
-        state: &mut State,
-        job: &Delivery,
-        run: &Ticket,
-        gate: Gate,
-        reason: &str,
-    ) -> Result<Value> {
-        assert!(matches!(job.phase, Phase::Preparing | Phase::Checking(_)));
-        assert_eq!(job.id, run.id);
-        let closed = self.end_job(state, job, Outcome::Stale, gate)?;
-        self.explain(run, reason)?;
-        Ok(closed)
-    }
-
-    pub(super) fn explain(&self, run: &Ticket, reason: &str) -> Result<()> {
-        assert!(!reason.is_empty());
-        let reason = clipped(reason, REASON_BYTES_MAX);
-        self.update_trace(run, |trace| {
-            assert!(trace.delivery.is_some());
-            let last = trace.stages.last_mut().context("missing stage")?;
-            last.meter.summary = Some(reason);
-            Ok(())
-        })
-    }
-
     pub fn redo(&self, id: u64, why: &str) -> Result<Value> {
         assert!(id > 0);
         let _lock = self.transaction(true)?;
@@ -87,21 +61,23 @@ impl Repo {
         let id = self.add_bug(&bug)?;
         Ok(json!(Bug { id, ..bug }))
     }
+}
 
-    pub(crate) fn look_again(&self, state: &mut State, id: u64) -> Result<()> {
-        let missed = self.trace(id)?.context("missing trace")?;
+impl State {
+    pub(crate) fn look_again(&mut self, db: &Saving<'_>, id: u64) -> Result<()> {
+        let missed = journal::trace(db, id)?.context("missing trace")?;
         assert_eq!(missed.outcome, Some(Outcome::Interrupted));
         assert!(missed.run.bug.is_none());
-        assert!(id <= state.sequence);
+        assert!(id <= self.sequence);
         let place = (&missed.run.target, missed.lens);
-        let misses = self.traces(HISTORY_MAX as u64)?;
+        let misses = journal::traces(db, HISTORY_MAX as u64)?;
         let misses = misses.iter().filter(|run| {
             run.outcome == Some(Outcome::Interrupted)
                 && run.fingerprint.is_none()
                 && (&run.run.target, run.lens) == place
         });
         if misses.count() <= FREE_MISSES_MAX && !missed.run.target.is_empty() {
-            state.put_back(missed.lens.unwrap_or_default(), &missed.run.target);
+            self.put_back(missed.lens.unwrap_or_default(), &missed.run.target);
         }
         Ok(())
     }

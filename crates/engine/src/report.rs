@@ -157,7 +157,6 @@ impl Repo {
                 "untraced":state.sequence.min(last).saturating_sub(runs.len() as u64),
                 "first_ms":runs.last().map(|t|t.started_ms),
                 "latest_ms":runs.first().map(|t|t.started_ms)},
-            "active":state.active,
         });
         if let (Value::Object(summary), Value::Object(extra)) = (&mut report, status) {
             assert!(extra.keys().all(|key| !summary.contains_key(key)));
@@ -176,9 +175,7 @@ impl Repo {
         if state.suspended.is_some() {
             attention.insert("delivery_paused");
         }
-        if !self.running()?
-            && (!state.jobs.is_empty() || state.active.is_some() || self.automatic()?)
-        {
+        if !self.running()? && (!state.jobs.is_empty() || self.automatic()?) {
             attention.insert("worker_stopped");
         }
         let seeds = self.read_status("simulation.json")?;
@@ -240,6 +237,7 @@ impl Repo {
 }
 
 fn suggestions(attention: &BTreeSet<&'static str>) -> BTreeMap<&'static str, &'static str> {
+    assert!(!attention.contains(""));
     attention.iter().map(|&code| (code, match code {
             "five_worker_failures"=>
                 "Replay the first failed stage with its recorded input.",
@@ -298,7 +296,6 @@ impl Repo {
                 "proposal":t.run.proposal,"delivery":t.delivery}),
             );
         }
-        let state = self.state()?;
         let seeds = self.read_status("simulation.json")?;
         assert!(items.len() as u64 <= last);
         let simulator = json!({
@@ -310,7 +307,6 @@ impl Repo {
         Ok(json!({
             "current": current,
             "window": last,
-            "active": state.active,
             "bugs": self.bug_counts()?,
             "simulator": simulator,
             "advisories": advisories.get("items").cloned().unwrap_or_else(|| json!([])),

@@ -34,22 +34,41 @@ pub(super) fn replay() -> Result<()> {
     Ok(())
 }
 
+const BEFORE_ATTEMPTS: [&str; 6] = [
+    "UPDATE run SET record = json_set(record, '$.prior_attempts', json((
+      SELECT json_group_array(json(record))
+      FROM (SELECT record FROM attempt WHERE run = run.id ORDER BY nr)
+    )))",
+    "UPDATE state SET record = json_set(record, '$.active', NULL)",
+    "DROP VIEW trace",
+    "DROP VIEW unfinished",
+    "DROP TABLE attempt",
+    "DROP TABLE next",
+];
+const BEFORE_BUGS: [&str; 3] = ["DROP VIEW bugs", "DROP TABLE bug", "DROP INDEX run_bug"];
+
 fn older_database(repo: &Repo) -> Result<()> {
-    let before = json!([repo.inspect(1, true)?, repo.report(100)?["window"]]);
-    for sql in [
-        "DROP VIEW bugs",
-        "DROP TABLE bug",
-        "DROP INDEX run_bug",
-        "PRAGMA user_version = 1",
-    ] {
-        repo.write(sql, [])?;
+    let mut run = repo.inspect(1, true)?;
+    run["prior_attempts"] = json!([run["stages"][1], run["stages"][0]]);
+    keep(repo, &run)?;
+    let known = || -> Result<Value> {
+        let window = &repo.report(100)?["window"];
+        Ok(json!([repo.inspect(1, true)?, window, repo.state()?]))
+    };
+    let before = known()?;
+    assert_eq!(before[0], run);
+    for (version, bugs) in [(2, &[][..]), (1, &BEFORE_BUGS)] {
+        for sql in BEFORE_ATTEMPTS.iter().chain(bugs) {
+            repo.write(sql, [])?;
+        }
+        repo.write(&format!("PRAGMA user_version = {version}"), [])?;
+        assert_eq!(known()?, before, "the upgrade changed a run");
+        let kept = "SELECT json_quote(count(*)) FROM attempt";
+        assert_eq!(repo.read::<u64>(kept, [])?, [2]);
+        assert!(repo.unfinished()?.is_empty());
     }
-    let after = json!([repo.inspect(1, true)?, repo.report(100)?["window"]]);
-    assert_eq!(before, after, "the upgrade changed a run");
-    assert_eq!(
-        repo.bug_counts()?,
-        json!({"open":0,"closed":0,"reported":0})
-    );
+    let none = json!({"open":0,"closed":0,"reported":0});
+    assert_eq!(repo.bug_counts()?, none);
     Ok(())
 }
 

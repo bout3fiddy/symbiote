@@ -52,7 +52,9 @@ fn linked_files(repo: &Repo, case: Sample) -> Result<()> {
         mode: "100644".into(),
         contents: String::new(),
     };
-    let (_, commit) = repo.publish(&plan.base, vec![fix], 1)?;
+    let (branch, commit) = repo.publish(&plan.base, vec![fix.clone()], 1, 1_000)?;
+    let again = repo.publish(&plan.base, vec![fix], 1, 1_000)?;
+    assert_eq!(again, (branch, commit.clone()), "a repeated step differs");
     let kept = repo.git(&["ls-tree", &commit, "leak.ts", "nested", "demo"])?;
     assert_eq!(kept.lines().count(), 3, "a fix dropped what was left out");
     Ok(())

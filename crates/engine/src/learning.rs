@@ -90,6 +90,8 @@ fn valid(path: &str) -> bool {
 
 fn matches(path: &str, rule: &str) -> bool {
     let name = rule.trim_end_matches('/');
+    assert!(!path.is_empty());
+    assert!(!name.is_empty());
     path == name
         || path
             .strip_prefix(name)
