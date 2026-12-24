@@ -133,6 +133,10 @@ fn lost_answer() -> Result<()> {
         assert!(listed(profile, &list).is_err(), "misread {unreadable}");
     }
     assert!(listed(profile, &json!({"error":"busy"})).is_err());
+    let page = |goes_on: bool| json!({"data":list["data"], "has_more":goes_on});
+    assert_eq!(listed(profile, &page(false))?.len(), found.len());
+    let first = listed(profile, &page(true));
+    assert!(first.is_err(), "took one page for the whole list");
     Ok(())
 }
 

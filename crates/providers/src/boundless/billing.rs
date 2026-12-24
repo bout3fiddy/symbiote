@@ -20,7 +20,9 @@ pub(super) fn usage(profile: Profile, reply: &Value) -> Usage {
 }
 
 pub fn listed(profile: Profile, list: &Value) -> Result<Vec<(Listed, Usage)>> {
-    let rows = list["data"].as_array().context("unreadable request list")?;
+    let rows = list["data"].as_array();
+    let whole = rows.filter(|_| list["has_more"] != true);
+    let rows = whole.context("unreadable request list")?;
     let same = rows.iter().filter(|row| row["model"] == profile.id);
     let read: Option<Vec<_>> = same.map(|row| read_row(profile, row)).collect();
     let read = read.context("unreadable request list")?;

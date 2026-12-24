@@ -1,6 +1,9 @@
 use super::*;
 use symbiote_core::knobs::{Effort, KNOBS, Knobs, Trial, Writer};
-use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, author};
+use symbiote_core::{Claim, Lens, Proof};
+use symbiote_providers::catalog::{CONTEXT_BYTES_MAX, DEEPSEEK, ERGO, GLM, KIMI, author};
+
+const CROWD_BYTES: usize = CONTEXT_BYTES_MAX - 20 * 1024;
 
 pub(super) const TRIAL: Trial = Trial {
     name: "fixture",
@@ -15,7 +18,56 @@ pub(super) const TRIAL: Trial = Trial {
 pub(super) fn revision_replay() -> Result<()> {
     revise(None)?;
     revise(Some(TRIAL))?;
+    crowded()?;
     lost_recording()
+}
+
+fn crowded() -> Result<()> {
+    let case = sample(Runtime::Python);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let runtime = Some(case.runtime);
+    let plan = repo.plan_at("HEAD", case.path, Lens::Break, "fixture", runtime)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let step = Step::Repair(Proof {
+        claim: Claim {
+            title: "upper bound".into(),
+            probe: case.probe.into(),
+            ..Claim::default()
+        },
+        failure: "12 != 9".into(),
+        judge_reasons: vec![],
+    });
+    for (bytes, asked) in [(1, 2), (CROWD_BYTES, 1)] {
+        let mut team = Team {
+            model: Rambler(case, bytes, 0),
+            sandbox: early::Checks::new(case, early::Fault::None),
+        };
+        let mut sheet = symbiote_engine::Sheet::default();
+        let reply = team.execute(&step, &plan, &snapshot, &mut sheet)?;
+        assert_eq!(team.model.2, asked, "corrected {bytes} bytes");
+        assert_eq!(reply.repair_failed(), asked == 1);
+    }
+    Ok(())
+}
+
+struct Rambler(Sample, usize, usize);
+
+impl Model for Rambler {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let Self(case, bytes, asked) = self;
+            if request["model"] != ERGO {
+                return Ok(response(json!({"approve":true})));
+            }
+            *asked += 1;
+            let lost = "?".repeat(*bytes);
+            Ok(response(match asked {
+                1 => edits(&[[case.path, &lost, "y"]]),
+                _ => case.fix(),
+            }))
+        })
+    }
 }
 
 fn lost_recording() -> Result<()> {
