@@ -164,6 +164,7 @@ impl Repo {
             _ => "found",
         };
         sheet.meter.reason = failure.as_ref().map(journal::category);
+        let cut_off = failure.as_ref().map(BudgetStop::cut_off).transpose()?;
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
         self.change(|db| {
@@ -176,10 +177,9 @@ impl Repo {
                 state.looked_at(also.lens, &plan.target);
             }
             state.drop_job(run.id)?;
-            if is_lost && asked.more.is_some() {
-                state.ask_later(run.id, Some(now_ms()?));
-            } else {
-                state.answered(run.id);
+            match cut_off.filter(|_| is_lost && asked.more.is_some()) {
+                Some(by) => state.ask_later(run.id, by),
+                None => state.answered(run.id),
             }
             state.save(db)?;
             journal::update(db, run.id, |trace| {

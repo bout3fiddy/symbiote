@@ -33,7 +33,7 @@ enum Change {
 }
 
 pub(super) const SCENES: [Scene; 14] = [
-    ("crash at every save", crash::replay),
+    ("cut off at every save", crash::replay),
     ("fix alone", || alone::replay(bun())),
     ("gates", || gates::replay(bun())),
     ("re-check cut off", || interrupted::replay(bun())),

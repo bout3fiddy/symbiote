@@ -61,6 +61,8 @@ A bug stays in line until its fix is merged or turned down. Symbiote gives up af
 
 Every step of a round is saved together with the step that comes next. When a round is cut off, by a crash, a restart or a service that fails, it goes on at the step it was at, under the same number. No finished step is repeated or paid for again. After a restart it goes on at once, after a failure in one minute and then in ten. A step that is cut off three times in a row ends the round. So does a failure before any bug was found: then another model looks at the file. The search in other files that follows a confirmed bug is kept and picked up again in the same way.
 
+Only a request whose price never becomes known ends its round for good, because Symbiote cannot tell what it has spent. The bug it found stays in line, and a new round goes on from there without a second hunt. The search in other files then belongs to that round, unless the first one had already begun it.
+
 ## bug and bugs
 
 ```sh
@@ -151,7 +153,7 @@ symbiote simulate --seed 42 --runs 1000
 symbiote simulate --fixture --runtime go
 ```
 
-`simulate` replays made-up rounds with faults and never calls a service. `--fixture` plays whole rounds in a throwaway repository with scripted models. It needs Git, Python 3 and, with `--runtime`, that runtime's own tools.
+`simulate` replays made-up rounds with faults and never calls a service. `--fixture` plays whole rounds in a throwaway repository with scripted models. To test a cut-off, it lets the database refuse everything from one save on, opens the records again in the same process and plays on, once for every save. No process is killed. `--fixture` needs Git, Python 3 and, with `--runtime`, that runtime's own tools.
 
 ## Delivery to GitHub
 

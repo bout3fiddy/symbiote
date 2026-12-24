@@ -98,6 +98,7 @@ impl Sent {
             return None;
         }
         let (shared, rivals) = self.group(&left, near, now)?;
+        assert!(rivals.len() < shared.len());
         let own = shared.iter().filter(|row| self.began(row));
         let turn = rivals.iter().filter(|sent| sent.at_ms < self.at_ms).count();
         let row = own.clone().min_by_key(|row| {

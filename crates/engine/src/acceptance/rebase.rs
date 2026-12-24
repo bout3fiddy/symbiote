@@ -1,10 +1,11 @@
 use super::{evidence::has_shown, *};
 use crate::round::next::{self, Next};
 use crate::{
-    Meter, Plan, Sheet, Snapshot, Trace, Workers,
+    BudgetStop, Meter, Plan, Sheet, Snapshot, Trace, Workers,
     journal::{STAGES_MAX, Stage},
 };
-use symbiote_core::{Action, Candidate, Reply, Step, schedule::retry_ms};
+use symbiote_core::schedule::{CutOff, Unfinished};
+use symbiote_core::{Action, Candidate, Reply, Step};
 
 const RECHECKS_MAX: usize = 3;
 const _: () = assert!(RECHECKS_MAX < STAGES_MAX);
@@ -67,9 +68,9 @@ impl Repo {
         let is_touched = rebase.overlaps(self, &trace, &earlier)?;
         let (after, saved) = (job.rechecked_after, self.saved_step(job.id)?);
         let resumed = rebase.resume(&trace, after, saved, is_touched);
-        let (cut_offs, step) = resumed.context(Unfit(job.id))?;
+        let (left, step) = resumed.context(Unfit(job.id))?;
         let is_full = trace.prior_attempts.len() + RECHECKS_MAX > STAGES_MAX;
-        if is_full || retry_ms(cut_offs).is_none() {
+        if is_full || left.is_given_up() {
             return Ok(Some(Outcome::Stale));
         }
         let recheck = || rebase.recheck(self, &trace, workers, (step, is_touched));
@@ -139,11 +140,12 @@ impl Rebase {
         &self,
         trace: &Trace,
         after: u64,
-        saved: Option<(u32, Value)>,
+        saved: Option<(Unfinished, Value)>,
         is_touched: bool,
-    ) -> Result<(u32, Step)> {
+    ) -> Result<(Unfinished, Step)> {
         assert!(!self.plan.proposals_only);
-        let (cut_offs, saved) = saved.context("missing saved step")?;
+        let (left, saved) = saved.context("missing saved step")?;
+        assert_eq!(left.id, trace.run.id);
         let saved: Next = serde_json::from_value(saved)?;
         let (step, mut own) = (saved.step.clone(), self.candidate.clone());
         let done = trace.last_recheck(after);
@@ -168,7 +170,7 @@ impl Rebase {
             "more than a step"
         );
         assert_ne!(step.action(), Some(Action::Hunt));
-        Ok((cut_offs, step))
+        Ok((left, step))
     }
 
     fn recheck(
@@ -240,8 +242,13 @@ impl Rebase {
             journal::update(db, run.id, |trace| trace.rechecked(sheet, reply.as_ref()))?;
             let reply = match reply {
                 Ok(reply) => reply,
-                Err(error) if is_idle => return Ok(Err(error)),
-                Err(error) => return next::cut_off(db, run.id).map(|_| Err(error)),
+                Err(error) => {
+                    let by = BudgetStop::cut_off(&error)?;
+                    if !is_idle || by == CutOff::Unpriced {
+                        next::cut_off(db, run.id, by)?;
+                    }
+                    return Ok(Err(error));
+                }
             };
             let step = step.recheck(reply, &self.candidate, is_touched);
             let step = step.map_err(|_| anyhow::anyhow!("reply belongs to another stage"))?;

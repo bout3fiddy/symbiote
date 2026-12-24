@@ -1,6 +1,6 @@
 use super::*;
 use symbiote_core::request::{CALL_MS_MAX, Charge, HOLD_NANO_USD, Sent};
-use symbiote_engine::Origin;
+use symbiote_engine::{BudgetStop, Origin};
 use symbiote_providers::budget::{Pace, store};
 
 const PRICE: u64 = 7;
@@ -81,14 +81,9 @@ fn once(case: Sample) -> Result<()> {
     let (mut paid, left) = till.told()?;
     assert!(left.is_empty());
     let review = till.begun("review")?;
-    let lost = till.send(review)?;
-    till.pace.ended(&lost)?;
-    crate::pace::pass(&till.home, CALL_MS_MAX)?;
-    let charge = till.pace.claim(&lost, Some(&[]))?;
-    assert_eq!(charge, Some(Charge::Unknown));
     till.pay(review, Charge::Answered(PRICE))?;
     let refused = till.pay(review, Charge::Refused)?;
-    paid += PRICE + HOLD_NANO_USD;
+    paid += PRICE;
     assert_eq!(till.told()?, (paid, vec![]), "not entered once");
     let calls = till.repo.read::<u64>(CALLS, [refused])?;
     assert!(calls.is_empty(), "told of a request nobody took");
@@ -111,7 +106,20 @@ fn once(case: Sample) -> Result<()> {
     let left = vec![nowhere, running];
     assert_eq!(till.told()?, (paid, left), "wrote into a running attempt");
     assert_eq!(till.repo.write(sql, (1, "interrupted"))?, 1);
-    assert_eq!(till.told()?, (paid + PRICE, vec![nowhere]));
+    paid += PRICE;
+    assert_eq!(till.told()?, (paid, vec![nowhere]));
+
+    let lost = till.send(review)?;
+    till.pace.ended(&lost)?;
+    crate::pace::pass(&till.home, CALL_MS_MAX)?;
+    let charge = till.pace.claim(&lost, Some(&[]))?;
+    assert_eq!(charge, Some(Charge::Unknown));
+    for _ in 0..2 {
+        let stop = till.send(review).err();
+        let stop = stop.context("went on without a price")?;
+        assert_eq!(stop.downcast_ref(), Some(&BudgetStop::UNPRICED));
+        assert_eq!(till.told()?, (paid + HOLD_NANO_USD, vec![nowhere]));
+    }
     assert_eq!(till.settle(case)?, "landed", "a late charge broke the seal");
     Ok(())
 }

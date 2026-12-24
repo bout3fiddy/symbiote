@@ -227,6 +227,7 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
     }
     let s = format!("{error:#}").to_lowercase();
     for word in [
+        "no known price",
         "http 429",
         "provider budget paused",
         "http 400",

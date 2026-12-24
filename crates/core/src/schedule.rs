@@ -1,11 +1,13 @@
 use crate::Outcome;
+use serde::{Deserialize, Serialize};
 
 pub const WORKERS_MAX: usize = 10;
 pub const READY_QUEUE_MAX: usize = 12;
 const INTERRUPTS_MAX: usize = 3;
 const RETRY_SECS_MAX: u64 = 600;
 const RETRY_GROWTH: u64 = 2;
-const CUT_OFF_SECS: [u64; 3] = [0, 60, RETRY_SECS_MAX];
+const CUT_OFF_SECS: [u64; 2] = [60, RETRY_SECS_MAX];
+const CUT_OFFS_MAX: u32 = 1 + CUT_OFF_SECS.len() as u32;
 
 const _: () = {
     assert!(INTERRUPTS_MAX > 0);
@@ -13,15 +15,49 @@ const _: () = {
     assert!(WORKERS_MAX <= u32::MAX as usize);
     assert!(RETRY_GROWTH > 1);
     assert!(RETRY_SECS_MAX <= u64::MAX / RETRY_GROWTH);
-    assert!(CUT_OFF_SECS[0] == 0);
-    assert!(CUT_OFF_SECS[1] < CUT_OFF_SECS[2]);
+    assert!(CUT_OFF_SECS[0] > 0);
+    assert!(CUT_OFF_SECS[0] < CUT_OFF_SECS[1]);
 };
 
-pub fn retry_ms(cut_offs: u32) -> Option<u64> {
-    let secs = CUT_OFF_SECS.get(usize::try_from(cut_offs).ok()?)?;
-    assert!(*secs <= RETRY_SECS_MAX);
-    assert!(cut_offs > 0 || *secs == 0);
-    Some(secs * 1000)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unfinished {
+    pub id: u64,
+    pub cut_offs: u32,
+    pub after_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CutOff {
+    Killed,
+    Failed(u64),
+    Unpriced,
+}
+
+impl Unfinished {
+    pub fn cut_off(self, by: CutOff) -> Self {
+        let cut_offs = match by {
+            CutOff::Unpriced => CUT_OFFS_MAX,
+            _ => self.cut_offs.saturating_add(1).min(CUT_OFFS_MAX),
+        };
+        let wait_ms = 1000 * CUT_OFF_SECS.get(cut_offs as usize - 1).unwrap_or(&0);
+        let after_ms = match by {
+            CutOff::Failed(now) => now.saturating_add(wait_ms),
+            CutOff::Killed | CutOff::Unpriced => 0,
+        };
+        let left = Self {
+            cut_offs,
+            after_ms,
+            ..self
+        };
+        assert!(cut_offs > 0);
+        assert_eq!(left.is_given_up(), wait_ms == 0);
+        left
+    }
+
+    pub fn is_given_up(self) -> bool {
+        self.cut_offs >= CUT_OFFS_MAX
+    }
 }
 
 #[derive(Default)]
@@ -192,11 +228,13 @@ pub fn sync_due(paused: bool, delivering: bool, elapsed_secs: Option<u64>) -> bo
 }
 
 pub fn delay(seconds: u64, delivery: bool, immediate: bool) -> u64 {
-    match (delivery, immediate) {
+    let delay = match (delivery, immediate) {
         (false, _) => seconds,
         (true, true) => 0,
         (true, false) => seconds.min(DELIVERY_WAIT_SECS),
-    }
+    };
+    assert!(delay <= seconds);
+    delay
 }
 
 pub fn advance_delivery(

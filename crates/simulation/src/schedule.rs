@@ -1,14 +1,13 @@
 use symbiote_core::Outcome;
 use symbiote_core::schedule::{
-    Backoff, Batch, Completion, READY_QUEUE_MAX, WORKERS_MAX, after_batch, retry_ms,
+    Backoff, Batch, Completion, CutOff, READY_QUEUE_MAX, Unfinished, WORKERS_MAX, after_batch,
 };
 
 pub(super) fn replay() {
     delivery();
     delivery_retry();
     held();
-    let waits = [0, 1, 2, 3].map(retry_ms);
-    assert_eq!(waits, [Some(0), Some(60_000), Some(600_000), None]);
+    cut_offs();
     let mut batch = Batch::default();
     assert!(!batch.start(0));
     assert!(!batch.start(WORKERS_MAX + 1));
@@ -116,4 +115,30 @@ fn delivery_retry() {
     assert!(recovered.defer(1, 0));
     assert!(!recovered.defer(2, 0));
     assert!(!recovered.defer(1, DELIVERY_WAIT_SECS));
+}
+
+fn cut_offs() {
+    use CutOff::{Failed, Killed, Unpriced};
+    let now = 5_000;
+    let once = |left: Unfinished, by: &CutOff| left.cut_off(*by);
+    for (cuts, cut_offs, after_ms) in [
+        (&[Failed(now)][..], 1, now + 60_000),
+        (&[Failed(now); 2], 2, now + 600_000),
+        (&[Failed(now); 3], 3, now),
+        (&[Failed(now), Killed], 2, 0),
+        (&[Killed; 2], 2, 0),
+        (&[Killed; 4], 3, 0),
+        (&[Unpriced], 3, 0),
+        (&[Killed, Unpriced], 3, 0),
+    ] {
+        let first = Unfinished {
+            id: 7,
+            ..Unfinished::default()
+        };
+        assert!(!first.is_given_up());
+        let left = cuts.iter().fold(first, once);
+        let told = (left.id, left.cut_offs, left.after_ms);
+        assert_eq!(told, (7, cut_offs, after_ms), "{cuts:?}");
+        assert_eq!(left.is_given_up(), cut_offs == 3, "{cuts:?}");
+    }
 }

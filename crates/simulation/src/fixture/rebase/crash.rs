@@ -1,9 +1,8 @@
 use super::*;
 use charges::{Paid, Tally};
 use early::{Checks, Fault};
-use resume::told;
 use std::sync::atomic::{AtomicU64, Ordering};
-use symbiote_engine::{Questions, Sheet, Work};
+use symbiote_engine::{BudgetStop, Origin, Questions, Sheet, Work};
 
 pub(super) const TABLES: [&str; 4] = ["state", "run", "bug", "next"];
 const THREADS: usize = 8;
@@ -24,11 +23,12 @@ struct Death {
 
 struct Life {
     end: Value,
+    bugs: Value,
     saves: u64,
     charges: u64,
     tally: Tally,
-    work: Vec<Action>,
     lost: Vec<Action>,
+    stopped: Vec<u64>,
 }
 
 impl Death {
@@ -58,14 +58,25 @@ pub(super) fn replay() -> Result<()> {
     for way in [Way::Moved, Way::Plain, Way::Handed] {
         let whole = live(way, Death::NEVER)?;
         assert_eq!(whole.end["merges"], u32::from(way != Way::Handed));
-        assert_eq!(whole.tally.lost, 0, "a charge no run tells of");
-        assert!(whole.tally.asked > 0, "never asked on");
+        assert!(whole.stopped.is_empty() && whole.lost.is_empty());
+        assert!(whole.tally.lost.is_empty(), "a charge no run tells of");
+        let [all] = &whole.tally.runs[..] else {
+            bail!("not one run");
+        };
+        let asked = json!(all.late).to_string();
+        assert!(
+            asked.contains("That finding is recorded."),
+            "never asked on"
+        );
+        assert_eq!(whole.tally.seconds.len(), usize::from(way == Way::Plain));
         assert!(whole.saves < SAVES_MAX && whole.charges < SAVES_MAX);
         assert!(whole.saves > 0 && whole.charges > 0);
-        let next = AtomicU64::new(0);
+        let (next, stops) = (AtomicU64::new(0), AtomicU64::new(0));
         let cut = || -> Result<()> {
             while let Some(death) = Death::nth(next.fetch_add(1, Ordering::Relaxed), &whole) {
-                check(way, &whole, death).with_context(|| format!("{way:?} {death:?}"))?;
+                let is_stopped = live(way, death).and_then(|cut| check(&whole, &cut));
+                let is_stopped = is_stopped.with_context(|| format!("{way:?} {death:?}"))?;
+                stops.fetch_add(u64::from(is_stopped), Ordering::Relaxed);
             }
             Ok(())
         };
@@ -74,47 +85,62 @@ pub(super) fn replay() -> Result<()> {
             let mut cuts = cuts.into_iter().map(|cut| cut.join());
             cuts.try_for_each(|cut| cut.expect("a cut ended the scenario"))
         })?;
+        let requests = all.questions().chain(&whole.tally.seconds).count();
+        assert_eq!(stops.into_inner(), requests as u64, "one stop each");
     }
     Ok(())
 }
 
-fn check(way: Way, whole: &Life, death: Death) -> Result<()> {
-    let cut = live(way, death)?;
-    assert_eq!(cut.end, whole.end, "{way:?} {death:?}");
-    assert!(cut.lost.len() <= 1, "one death cost two attempts");
-    let mut again = cut.work.clone();
-    for action in &whole.work {
-        let place = again.iter().position(|other| other == action);
-        again.remove(place.context("skipped a step")?);
-    }
-    let is_between = death.is_frail && death.saves < SAVES_MAX;
-    ensure!(
-        again.is_empty() || !is_between && again == cut.lost,
-        "{again:?}"
-    );
-    Ok(())
+fn check(whole: &Life, cut: &Life) -> Result<bool> {
+    let [all] = &whole.tally.runs[..] else {
+        bail!("not one run");
+    };
+    ensure!(cut.end == whole.end, "another end: {}", cut.end);
+    ensure!(cut.lost.len() <= 1, "one death cost {:?}", cut.lost);
+    let seconds = [&cut.tally.seconds, &whole.tally.seconds].map(Vec::len);
+    ensure!(seconds[0] == seconds[1], "second kinds: {seconds:?}");
+    let known: Vec<_> = all.questions().chain(&whole.tally.seconds).collect();
+    let (asked, unpriced): (Vec<_>, Vec<_>) =
+        cut.tally.lost.iter().partition(|text| !text.is_null());
+    ensure!(asked.iter().all(|text| known.contains(text)), "asked anew");
+    ensure!(unpriced.len() == cut.stopped.len(), "lost {unpriced:?}");
+    let (runs, tries) = match (&cut.stopped[..], &cut.lost[..]) {
+        ([], _) => (vec![all.clone()], 1),
+        ([1], [at]) if cut.tally.runs[0].stages.len() < all.stages.len() => all.stopped(*at)?,
+        ([1], [at]) => all.stopped_late(*at, &whole.end["patch"])?,
+        other => bail!("stopped at {other:?}"),
+    };
+    ensure!(cut.tally.runs == runs, "{:?}, not {runs:?}", cut.tally.runs);
+    ensure!(cut.bugs == json!([[tries, 0, "landed"]]), "{}", cut.bugs);
+    Ok(!cut.stopped.is_empty())
 }
 
 fn live(way: Way, death: Death) -> Result<Life> {
     let dir = tempdir()?;
     let mut scene = Scene::new(dir.path(), way, death)?;
-    for _ in 0..2 * SETTLE_STEPS_MAX {
+    for _ in 0..3 * SETTLE_STEPS_MAX {
         let step = scene.step();
         let left = fuse::left(&scene.repo.store())?;
         if step.is_err() && left == 0 {
             scene.restart()?;
             continue;
         }
-        step?;
+        let paid = &scene.team.team.model;
+        match step {
+            Err(error) if error.downcast_ref() == Some(&BudgetStop::UNPRICED) => {
+                assert_eq!(paid.stopped()?.len(), 1, "stopped for no reason");
+            }
+            step => step?,
+        }
         if scene.is_over()? {
-            let paid = &scene.team.team.model;
             return Ok(Life {
                 saves: SAVES_MAX - left,
                 charges: SAVES_MAX - fuse::left(&paid.books())?,
                 tally: paid.tally(&scene.repo)?,
+                stopped: paid.stopped()?,
                 end: scene.end()?,
+                bugs: scene.bugs()?,
                 lost: scene.lost()?,
-                work: scene.team.work,
             });
         }
     }
@@ -142,6 +168,12 @@ impl Scene {
             crate::delivery::preflight(&repo)?;
         }
         fs::create_dir_all(&repo.state_dir)?;
+        if way == Way::Plain {
+            let mut state = repo.state()?;
+            state.changes = vec![case.path.to_owned()];
+            state.changes_break.clone_from(&state.changes);
+            repo.save(&state)?;
+        }
         fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
         let model = Paid::new(case, &repo, death.is_frail)?;
         fuse::refuel(&repo.store(), death.saves)?;
@@ -177,11 +209,16 @@ impl Scene {
     }
 
     fn lost(&self) -> Result<Vec<Action>> {
-        let run = self.repo.inspect(1, false)?;
-        let tries = run["prior_attempts"].as_array().into_iter().flatten();
-        let cut = tries.filter(|stage| stage["result"] == "interrupted");
-        cut.map(|stage| Ok(serde_json::from_value(stage["action"].clone())?))
-            .collect()
+        let sql = "SELECT json_array(run, record -> '$.started_ms') FROM (
+            SELECT run, record FROM stage UNION ALL SELECT run, record FROM attempt)";
+        let told: Vec<(u64, u64)> = self.repo.read(sql, [])?;
+        let work = &self.team.work;
+        assert!(work.iter().all(|step| told.contains(step)), "work untold");
+        let is_new = |(nr, step)| !work[..nr].contains(step);
+        assert!(work.iter().enumerate().all(is_new), "one attempt twice");
+        let sql = "SELECT record -> '$.action' FROM attempt
+            WHERE record ->> '$.result' = 'interrupted'";
+        self.repo.read(sql, [])
     }
 
     fn step(&mut self) -> Result<()> {
@@ -215,39 +252,48 @@ impl Scene {
         controller.round(&mut self.team).map(|_| ())
     }
 
+    fn landed(&self) -> Result<Option<u64>> {
+        let sql = "SELECT json_quote(id) FROM run WHERE record ->> '$.outcome' = 'landed'";
+        let landed = self.repo.read::<u64>(sql, [])?;
+        assert!(landed.len() <= 1, "one bug landed twice: {landed:?}");
+        Ok(landed.first().copied())
+    }
+
     fn is_over(&self) -> Result<bool> {
-        let sql = "SELECT record -> '$.outcome' FROM run WHERE id = 1";
-        let outcome = self.repo.read::<Option<Outcome>>(sql, [])?.pop();
-        let is_landed = outcome.flatten() == Some(Outcome::Landed);
-        Ok(is_landed && self.repo.state()?.asks.is_empty())
+        let sql = "SELECT json_quote(id) FROM run WHERE record ->> '$.also.lens' = 'break'
+            OR record ->> '$.lens' = 'break' AND record ->> '$.outcome' = 'no_finding'";
+        let is_looked = !self.team.is_plain || !self.repo.read::<u64>(sql, [])?.is_empty();
+        let is_settled = self.landed()?.is_some() && self.repo.state()?.asks.is_empty();
+        Ok(is_settled && is_looked)
     }
 
     fn end(&self) -> Result<Value> {
         let state = self.repo.state()?;
-        assert!(state.jobs.is_empty() && state.queue.is_empty());
-        assert!(state.waiting.is_empty() && state.delivery.is_none());
-        assert!(state.landing.is_empty());
-        assert!(self.host.branch.is_none(), "left a branch behind");
-        let run = self.repo.inspect(1, false)?;
+        let open = state.jobs.len() + state.waiting.len() + state.open_fixes().count();
+        ensure!(open == 0, "left work behind: {}", json!(state));
+        ensure!(self.host.branch.is_none(), "left a branch behind");
+        let id = self.landed()?.context("nothing landed")?;
+        let run = self.repo.inspect(id, false)?;
         let receipt = &run["delivery"];
-        let sql = "SELECT json_array(tries, is_held, closed) FROM bugs";
-        let bugs = self.repo.read::<Value>(sql, [])?;
-        let is_kept = |stage: &&Value| stage["result"] != "interrupted";
-        let late = run["prior_attempts"].as_array().into_iter().flatten();
-        let mut late: Vec<_> = late.filter(is_kept).cloned().collect();
-        late.sort_by_key(|stage| stage["action"].to_string());
-        let next = "SELECT json_quote(run) FROM next";
-        assert!(self.repo.read::<u64>(next, [])?.is_empty());
+        let (base, fix) = (
+            &run["run"]["base"]["head"],
+            &run["run"]["proposal"]["commit"],
+        );
+        let ends = [base, fix].map(|commit| commit.as_str().unwrap_or_default());
+        let patch = self.repo.git(&["diff", ends[0], ends[1]])?;
+        let next = "SELECT json_quote(run) FROM next WHERE run = ?1";
+        assert!(self.repo.read::<u64>(next, [id])?.is_empty());
         Ok(json!({
-            "runs":state.sequence,
-            "stages":told(&run["stages"]),
-            "late":told(&json!(late)),
             "receipt":[receipt["outcome"], receipt["gate"], receipt["own"]],
-            "bugs":bugs,
-            "kept":self.team.team.model.tally(&self.repo)?.kept,
             "merges":self.host.merges,
+            "patch":format!("{patch}\n"),
             "commits":self.repo.git(&["rev-list", "--count", "HEAD"])?,
         }))
+    }
+
+    fn bugs(&self) -> Result<Value> {
+        let sql = "SELECT json_array(tries, is_held, closed) FROM bugs";
+        self.repo.read::<Value>(sql, []).map(Value::Array)
     }
 }
 
@@ -260,13 +306,14 @@ struct Mortal {
     team: Team<Paid, Checks>,
     is_plain: bool,
     frail: Option<Repo>,
-    work: Vec<Action>,
+    work: Vec<(u64, u64)>,
 }
 
 impl Mortal {
-    fn begin(&mut self, step: &Step) -> Result<()> {
+    fn begin(&mut self, sheet: &Sheet) -> Result<()> {
         self.frail.as_ref().map_or(Ok(()), lives)?;
-        self.work.push(step.action().context("nothing to do")?);
+        let origin: &Origin = sheet.origin.as_ref().context("work of no attempt")?;
+        self.work.push((origin.run, origin.attempt));
         Ok(())
     }
 }
@@ -279,7 +326,7 @@ impl Workers for Mortal {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
-        self.begin(step)?;
+        self.begin(sheet)?;
         let reply = self.team.execute(step, plan, snapshot, sheet);
         if self.is_plain {
             sheet.verified = None;
@@ -300,7 +347,7 @@ impl Workers for Mortal {
         if self.is_plain {
             return (self.execute(now.0, plan, now.1, now.2), None);
         }
-        match self.begin(now.0) {
+        match self.begin(now.2) {
             Ok(()) => self.team.execute_both(plan, now, next),
             Err(killed) => (Err(killed), None),
         }
@@ -312,7 +359,7 @@ impl Workers for Mortal {
         sheet: &mut Sheet,
         asked: &mut Questions,
     ) -> Result<()> {
-        self.begin(&Step::Hunt)?;
+        self.begin(sheet)?;
         self.team.ask_on(plan, snapshot, sheet, asked)
     }
 }

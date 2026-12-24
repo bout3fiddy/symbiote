@@ -504,7 +504,7 @@ impl Round {
         let run = controller.repo.change(|db| {
             journal::update(db, id, |trace| trace.measured(sheet, Err(error)))?;
             if ticket.bug.is_some() {
-                return self.state.leave(db, id, Some(now_ms()?));
+                return self.state.leave(db, id, BudgetStop::cut_off(error)?);
             }
             self.state.drop_job(id)?;
             self.state.finish(db, ticket, Outcome::Interrupted)

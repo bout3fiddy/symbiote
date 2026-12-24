@@ -10,8 +10,8 @@ use symbiote_core::pace::DAY_MS;
 use symbiote_core::request::{
     CALL_MS_MAX, Charge, GROUP_MS, HOLD_NANO_USD as HOLD, LISTED_MS, Listed, OPEN_MAX, Sent,
 };
-use symbiote_engine::Origin;
 use symbiote_engine::database::{Database, rows};
+use symbiote_engine::{BudgetStop, Origin};
 use symbiote_providers::budget::{Pace, store};
 use tempfile::tempdir;
 
@@ -124,9 +124,46 @@ fn never_listed() -> Result<()> {
             assert_eq!(closed, Some(Charge::Unknown));
             assert_eq!(booked(dir.path())?, (HOLD, 0), "an unknown charge was free");
         }
-        pace.settle(&send()?, &Charge::Refused)?;
+        stays_stopped(dir.path(), &own, open.id)?;
     }
     Ok(())
+}
+
+fn stays_stopped(home: &Path, own: &Origin, unknown: u64) -> Result<()> {
+    let stops = || -> Result<()> {
+        let pace = Pace::acquire_in(home, None)?;
+        pace.cut_off(&own.project)?;
+        let error = pace.send("any", Some(own)).err();
+        let error = error.context("went on without a price")?;
+        assert_eq!(error.downcast_ref(), Some(&BudgetStop::UNPRICED));
+        Ok(())
+    };
+    let books = store(home);
+    let pace = Pace::acquire_in(home, None)?;
+    let pay = |from: &Origin| -> Result<u64> {
+        let sent = pace.send("any", Some(from))?.ok().context("held back")?;
+        pace.settle(&sent, &Charge::Answered(PRICE))?;
+        Ok(sent.id)
+    };
+    let other = origin("a", 8);
+    let (gone, kept) = (pay(&other)?, pay(&other)?);
+    let entered = "UPDATE request SET entered = 1 WHERE id IN (?1, ?2)";
+    books.change(|db| Ok(db.execute(entered, [unknown, gone])?))?;
+    for ms in [0, 2 * DAY_MS] {
+        pass(home, ms)?;
+        stops()?;
+    }
+    let far = "INSERT INTO request (id, model, refusals, at_ms, closes_ms, ended_ms, settled_ms,
+        charge, entered) VALUES (1000000, 'any', 0, 0, 0, 0, 0, '\"refused\"', 1)";
+    books.change(|db| Ok(db.execute(far, ())?))?;
+    let last = pay(&other)?;
+    let ids: Vec<u64> = books.read("SELECT json_quote(id) FROM request ORDER BY id", ())?;
+    assert_eq!(
+        ids,
+        [unknown, kept, 1_000_000, last],
+        "erased an open account"
+    );
+    stops()
 }
 
 fn overlapping() -> Result<()> {

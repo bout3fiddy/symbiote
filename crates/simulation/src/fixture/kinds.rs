@@ -1,6 +1,7 @@
 use super::*;
 use resume::AnyStage;
 use std::collections::BTreeSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use symbiote_core::dispatch::SPARES_MAX;
 use symbiote_providers::boundless::{decode, encode};
 
@@ -10,6 +11,7 @@ enum Second {
     Nothing,
     Cut,
     Changed,
+    Killed,
 }
 
 pub(super) fn replay() -> Result<()> {
@@ -18,6 +20,7 @@ pub(super) fn replay() -> Result<()> {
         (false, Second::Nothing),
         (false, Second::Cut),
         (false, Second::Changed),
+        (false, Second::Killed),
         (true, Second::Found),
         (true, Second::Cut),
     ] {
@@ -44,14 +47,21 @@ fn both(has_bug: bool, second: Second) -> Result<()> {
     if second == Second::Nothing {
         round(&repo, &mut team)?;
     }
+    if second == Second::Killed {
+        let done = catch_unwind(AssertUnwindSafe(|| round(&repo, &mut team)));
+        assert!(done.is_err());
+        assert_eq!(repo.recover_workers()?.len(), 1);
+        assert_eq!(team.model.hunts.len(), 2);
+        return looked_later(&repo, &mut team);
+    }
     let run = round(&repo, &mut team)?;
     let expected = [Outcome::NoFinding, Outcome::Ready][usize::from(has_bug)];
     assert_eq!(run.outcome, expected);
-    let hunts = team.model.hunts;
+    let hunts = team.model.hunts.clone();
     let asked = match second {
         Second::Changed => 0,
         Second::Cut => 1 + SPARES_MAX,
-        Second::Found | Second::Nothing => 1,
+        Second::Found | Second::Nothing | Second::Killed => 1,
     };
     assert_eq!(hunts.len(), 1 + asked, "{hunts:?}");
     assert!(!hunts[1..].contains(&hunts[0]), "{hunts:?}");
@@ -72,6 +82,9 @@ fn both(has_bug: bool, second: Second) -> Result<()> {
             .flatten()
             .map(|call| call["model"].as_str());
         assert_eq!(models.collect::<BTreeSet<_>>().len(), asked, "{late}");
+        if second == Second::Cut && !has_bug {
+            looked_later(&repo, &mut team)?;
+        }
         return Ok(());
     }
     let also = json!({"lens":hunts[1],"found":is_found,"covered":"checked minimums"});
@@ -95,6 +108,13 @@ fn round(
     state.changes = vec![team.model.case.path.to_owned()];
     state.changes_break.clone_from(&state.changes);
     repo.save(&state)?;
+    next_round(repo, team)
+}
+
+fn next_round(
+    repo: &Repo,
+    team: &mut Team<BothKinds<'_>, Disposable>,
+) -> Result<symbiote_engine::Record> {
     team.model.hunts.clear();
     let mut controller = Controller {
         repo,
@@ -102,6 +122,19 @@ fn round(
         emit: &mut |_| {},
     };
     controller.round(team)?.context("missing run")
+}
+
+fn looked_later(repo: &Repo, team: &mut Team<BothKinds<'_>, Disposable>) -> Result<()> {
+    let lost = *team.model.hunts.last().context("never asked on")?;
+    let state = repo.state()?;
+    assert!(state.asks.is_empty() && state.jobs.is_empty());
+    let run = next_round(repo, team)?;
+    assert_eq!(run.outcome, Outcome::NoFinding);
+    assert_eq!(team.model.hunts, [lost], "forgot the second kind");
+    assert_eq!(repo.inspect(run.ticket.id, false)?["lens"], lost);
+    let state = repo.state()?;
+    assert!(state.changes.is_empty() && state.changes_break.is_empty());
+    Ok(())
 }
 
 fn looked_twice(repo: &Repo, case: Sample, hunts: &[&str], is_found: bool) -> Result<()> {
@@ -166,6 +199,7 @@ impl Model for BothKinds<'_> {
         }
         assert!(stage["guidance"]["covered_notes"].is_null());
         ensure!(self.second != Second::Cut, "Boundless HTTP 400");
+        assert_ne!(self.second, Second::Killed, "killed during the second kind");
         if self.second == Second::Nothing {
             return decode(input.profile, nothing("checked minimums"));
         }

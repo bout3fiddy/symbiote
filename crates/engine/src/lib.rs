@@ -36,6 +36,7 @@ pub use state::{Proposal, Record, State, Ticket, Undo, atomic};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use symbiote_core::schedule::CutOff;
 use symbiote_core::{Action, Candidate, Claim, Limit, Outcome, Reply, Step};
 
 #[derive(Debug)]
@@ -49,8 +50,19 @@ impl std::fmt::Display for StreamFailure {
 
 impl std::error::Error for StreamFailure {}
 
-#[derive(Debug)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct BudgetStop(pub &'static str);
+
+impl BudgetStop {
+    pub const UNPRICED: Self = Self("an earlier request has no known price");
+
+    pub(crate) fn cut_off(error: &anyhow::Error) -> Result<CutOff> {
+        if error.downcast_ref() == Some(&Self::UNPRICED) {
+            return Ok(CutOff::Unpriced);
+        }
+        now_ms().map(CutOff::Failed)
+    }
+}
 
 impl std::fmt::Display for BudgetStop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

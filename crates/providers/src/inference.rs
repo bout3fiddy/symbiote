@@ -18,8 +18,8 @@ use std::time::Instant;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Action, Claim, Edit, Reply, Step, clipped};
 use symbiote_engine::{
-    Also, Bug, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX,
-    now_ms,
+    Also, BudgetStop, Bug, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot,
+    TITLE_BYTES_MAX, now_ms,
 };
 
 const TURNS_MAX: usize = 60;
@@ -521,8 +521,10 @@ fn complete(
         meter.finish_reason = value.finish.label().map(str::to_owned);
         Ok(value)
     });
-    if reply.is_err() {
-        meter.reason = Some("provider_failure".into());
+    if let Err(error) = &reply {
+        let is_unpriced = error.downcast_ref() == Some(&BudgetStop::UNPRICED);
+        let why = ["provider_failure", "no_known_price"][usize::from(is_unpriced)];
+        meter.reason = Some(why.into());
     }
     reply
 }

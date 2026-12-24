@@ -326,6 +326,7 @@ impl Account {
     }
 
     fn wait_ms(&self, usd: f64, now: u64) -> u64 {
+        assert!(usd > 0.0);
         let mut until = self.retry_ms.max(self.jar.at_ms);
         if self.day_left_usd() < usd {
             until = until.max(self.jar.at_ms.saturating_add(DAY_MS) / DAY_MS * DAY_MS);

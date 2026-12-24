@@ -75,7 +75,7 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
   if (known) return { title: known[0], body: prose(known[1]), tone: known[2] }
   if (step.ms === null) return { title: doing(run), body: [], tone: 'work' }
   const name = { baseline: 'Looking for old bugs', discover: 'Finding the file', hunt: 'Reading the file', prove: 'Proving the bug', judge: 'Checking the bug', repair: 'Writing the fix', verify: 'Testing the fix', review: 'Reviewing the fix', publish: 'Merging the fix' }[step.action] ?? 'This step'
-  const why = { expected_json: 'The model’s reply could not be read.', incomplete_inference: 'The model’s reply was cut off.', provider_budget_paused: 'The budget for models had run out.', http_429: 'The model service asked for a pause.' }[step.reason ?? '']
+  const why = { expected_json: 'The model’s reply could not be read.', incomplete_inference: 'The model’s reply was cut off.', provider_budget_paused: 'The budget for models had run out.', http_429: 'The model service asked for a pause.', no_known_price: 'The price of an earlier request never became known, so this run may not ask any more.' }[step.reason ?? '']
   return { title: `${name} did not finish`, body: prose(why ?? said), tone: 'dim' }
 }
 

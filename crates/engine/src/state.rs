@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 use symbiote_core::accept::{Phase, UNSETTLED_MAX};
-use symbiote_core::{Action, Budget, Outcome, handover::Handover, schedule::retry_ms};
+use symbiote_core::{Action, Budget, Outcome, handover::Handover, schedule::CutOff};
 use tempfile::NamedTempFile;
 
 pub(crate) const HISTORY_MAX: usize = 50;
@@ -203,11 +203,11 @@ impl Repo {
         if jobs.len() + fixes.len() > 0 {
             self.change(|db| {
                 for id in &jobs {
-                    state.leave(db, *id, None)?;
+                    state.leave(db, *id, CutOff::Killed)?;
                 }
                 for id in &fixes {
                     if journal::close_late(db, *id, Late::Recheck)? {
-                        next::cut_off(db, *id)?;
+                        next::cut_off(db, *id, CutOff::Killed)?;
                     }
                 }
                 Ok(())
@@ -505,18 +505,15 @@ impl State {
         due.find(|ask| !is_running(ask.id)).map(|ask| ask.id)
     }
 
-    pub(crate) fn ask_later(&mut self, id: u64, now: Option<u64>) {
+    pub(crate) fn ask_later(&mut self, id: u64, by: CutOff) {
         assert!(id > 0);
-        let Some(place) = self.asks.iter().position(|ask| ask.id == id) else {
-            return;
-        };
-        let ask = &mut self.asks[place];
-        ask.cut_offs += 1;
-        assert!(ask.cut_offs > 0);
-        match retry_ms(ask.cut_offs) {
-            Some(wait_ms) => ask.after_ms = now.map_or(0, |now| now + wait_ms),
-            None => drop(self.asks.remove(place)),
+        let asked = self.asks.len();
+        for ask in self.asks.iter_mut().filter(|ask| ask.id == id) {
+            *ask = ask.cut_off(by);
         }
+        self.asks.retain(|ask| !ask.is_given_up());
+        assert!(self.asks.len() + 1 >= asked);
+        assert!(by != CutOff::Unpriced || self.asks.iter().all(|ask| ask.id != id));
     }
 
     pub(crate) fn answered(&mut self, id: u64) {
@@ -525,26 +522,23 @@ impl State {
         assert!(self.asks.iter().all(|ask| ask.id != id));
     }
 
-    pub(crate) fn leave(&mut self, db: &Saving<'_>, id: u64, now: Option<u64>) -> Result<Record> {
+    pub(crate) fn leave(&mut self, db: &Saving<'_>, id: u64, by: CutOff) -> Result<Record> {
         self.drop_job(id)?;
         let run = journal::trace(db, id)?.context("missing trace")?;
         let ticket = run.run;
         if let Some(outcome) = run.outcome {
             journal::close_late(db, id, Late::Question)?;
-            self.ask_later(id, now);
+            self.ask_later(id, by);
             self.save(db)?;
             return Ok(Record { ticket, outcome });
         }
-        let cut_offs = next::cut_off(db, id)?;
-        let cut_offs = cut_offs.filter(|_| run.prior_attempts.len() < journal::STAGES_MAX);
-        let Some(wait_ms) = cut_offs.and_then(retry_ms) else {
+        let goes_on = next::cut_off(db, id, by)?;
+        assert!(!goes_on || by != CutOff::Unpriced);
+        if !goes_on || run.prior_attempts.len() >= journal::STAGES_MAX {
             return self.finish(db, ticket, Outcome::Interrupted);
-        };
-        assert!(wait_ms > 0);
+        }
+        assert!(run.finished_ms.is_none());
         journal::update(db, id, Trace::set_aside)?;
-        let sql = "UPDATE next SET after_ms = ?2 WHERE run = ?1";
-        let saved = db.execute(sql, (id, now.map_or(0, |now| now + wait_ms)))?;
-        assert_eq!(saved, 1);
         self.save(db)?;
         let outcome = Outcome::Interrupted;
         Ok(Record { ticket, outcome })
