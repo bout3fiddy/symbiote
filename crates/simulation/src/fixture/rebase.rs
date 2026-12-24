@@ -32,22 +32,25 @@ enum Change {
     Withheld,
 }
 
-pub(super) fn replay() -> Result<()> {
-    let case = sample(Runtime::Bun);
-    interrupted::replay(case)?;
-    independent::replay(case)?;
-    twisted::replay(case)?;
-    patient::replay(case)?;
-    gates::replay(case)?;
-    moved_base(case)?;
-    refused(case, false)?;
-    refused(case, true)?;
-    queued::replay(case)?;
-    redone::replay(case)?;
-    alone::replay(case)?;
-    unlocked::replay(case)?;
-    entered::replay(case)?;
-    crash::replay()
+pub(super) const SCENES: [Scene; 14] = [
+    ("crash at every save", crash::replay),
+    ("fix alone", || alone::replay(bun())),
+    ("gates", || gates::replay(bun())),
+    ("re-check cut off", || interrupted::replay(bun())),
+    ("independent change", || independent::replay(bun())),
+    ("twisted change", || twisted::replay(bun())),
+    ("patient host", || patient::replay(bun())),
+    ("moved base", || moved_base(bun())),
+    ("refused fix", || refused(bun(), false)),
+    ("refused fix after a move", || refused(bun(), true)),
+    ("queued fixes", || queued::replay(bun())),
+    ("redone fix", || redone::replay(bun())),
+    ("unlocked delivery", || unlocked::replay(bun())),
+    ("entered charges", || entered::replay(bun())),
+];
+
+fn bun() -> Sample {
+    sample(Runtime::Bun)
 }
 
 const MOVES: [Change; 9] = [

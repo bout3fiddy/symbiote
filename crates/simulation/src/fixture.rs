@@ -1,9 +1,10 @@
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use symbiote_core::{Action, Outcome, Reply, Step};
 use symbiote_engine::{
     Bug, Controller, Event, Options, Plan, RUNNER, Repo, Snapshot, Workers, process,
@@ -54,6 +55,43 @@ mod tools;
 use script::{Disposable, script};
 
 const FIXTURE_BYTES_MAX: usize = 4 * 1024 * 1024;
+const SCENE_THREADS: usize = 4;
+
+type Scene = (&'static str, fn() -> Result<()>);
+
+const SCENES: [Scene; 31] = [
+    ("service", service::replay),
+    ("interrupted bug", resume::interrupted_replay),
+    ("existing assertion history", checks::existing_test_history),
+    ("existing assertion", checks::failing_suite),
+    ("odd existing tests", checks::odd_tests),
+    ("rewrite", repairs::revision_replay),
+    ("diagnostic", diagnostic::diagnostic_replay),
+    ("failing test names", failures::replay),
+    ("stored tests", stored::replay),
+    ("flake and lru", checks::flake_and_lru_replay),
+    ("proven search", resume::search_dynamic_proven_replay),
+    ("hardening", hardening::hardening_replay),
+    ("simulator seeds", seeds::simulator_seeds_replay),
+    ("memory guards", memory::ucb_memory_guards_replay),
+    ("secret redaction", redaction::replay),
+    ("hostile repository", hostile::replay),
+    ("bandit and rollover", bandit::bandit_and_rollover_replay),
+    ("mend turns", bandit::mend_turns_and_patch_error_replay),
+    ("handoff", handoff::episodic_handoff_and_diff_replay),
+    ("pipelining", pipeline::pipelining_and_recovery_replay),
+    ("panel", panel::efficiency_pool_and_panel_replay),
+    ("durability", durability::north_star_durability_replay),
+    ("standings", standings::replay),
+    ("early step", early::early_replay),
+    ("leads", leads::replay),
+    ("test bench", bench::replay),
+    ("both kinds of hunt", kinds::replay),
+    ("reported bug", reported::replay),
+    ("neglected file", coverage::replay),
+    ("own code", first_run::own_code),
+    ("handed over", handover::replay),
+];
 
 pub(super) fn fixture_bytes(path: impl AsRef<Path>) -> Result<Vec<u8>> {
     symbiote_engine::bounded(path.as_ref(), FIXTURE_BYTES_MAX)
@@ -172,6 +210,24 @@ pub struct Replay {
     landed: bool,
 }
 
+fn side_by_side(scenes: &[Scene]) -> Result<()> {
+    assert!(scenes.len() > SCENE_THREADS);
+    let next = AtomicUsize::new(0);
+    let work = || -> Result<()> {
+        while let Some((name, scene)) = scenes.get(next.fetch_add(1, Ordering::Relaxed)) {
+            scene().with_context(|| format!("{name} fixture"))?;
+        }
+        Ok(())
+    };
+    std::thread::scope(|scope| {
+        let threads = [(); SCENE_THREADS].map(|()| scope.spawn(work));
+        for thread in threads {
+            thread.join().map_err(|_| anyhow!("a scene panicked"))??;
+        }
+        Ok(())
+    })
+}
+
 pub fn replay(runtime: Runtime) -> Result<Replay> {
     crate::verification::replay().context("runtime profiles")?;
     crate::pace::replay_capacity().context("capacity ledger")?;
@@ -180,39 +236,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     recovery::recovery()?;
     recovery::queue_replay().context("concurrent fixture")?;
     if runtime == Runtime::Bun {
-        checks::existing_test_history().context("existing assertion history")?;
-        checks::failing_suite().context("existing assertion fixture")?;
-        checks::odd_tests().context("odd existing tests fixture")?;
-        repairs::revision_replay().context("rewrite fixture")?;
-        diagnostic::diagnostic_replay().context("diagnostic fixture")?;
-        failures::replay().context("failing test names fixture")?;
-        stored::replay().context("stored tests fixture")?;
-        checks::flake_and_lru_replay().context("flake and lru fixture")?;
-        resume::search_dynamic_proven_replay().context("search dynamic proven fixture")?;
-        resume::interrupted_replay().context("interrupted bug fixture")?;
-        rebase::replay().context("rebase fixture")?;
-        hardening::hardening_replay().context("hardening fixture")?;
-        seeds::simulator_seeds_replay().context("simulator seeds fixture")?;
-        memory::ucb_memory_guards_replay().context("ucb memory guards fixture")?;
-        redaction::replay().context("secret redaction fixture")?;
-        hostile::replay().context("hostile repository fixture")?;
-        bandit::bandit_and_rollover_replay().context("bandit and rollover fixture")?;
-        bandit::mend_turns_and_patch_error_replay()
-            .context("mend turns and patch error fixture")?;
-        handoff::episodic_handoff_and_diff_replay().context("episodic handoff and diff fixture")?;
-        pipeline::pipelining_and_recovery_replay().context("pipelining and recovery fixture")?;
-        panel::efficiency_pool_and_panel_replay().context("efficiency pool and panel fixture")?;
-        durability::north_star_durability_replay().context("north star durability fixture")?;
-        standings::replay().context("standings from records fixture")?;
-        early::early_replay().context("early step fixture")?;
-        service::replay().context("service fixture")?;
-        leads::replay().context("leads fixture")?;
-        bench::replay().context("test bench fixture")?;
-        kinds::replay().context("both kinds of hunt fixture")?;
-        reported::replay().context("reported bug fixture")?;
-        coverage::replay().context("neglected file fixture")?;
-        first_run::own_code().context("own code fixture")?;
-        handover::replay().context("handed over fixture")?;
+        side_by_side(&[&rebase::SCENES[..], &SCENES].concat())?;
     }
     if runtime != Runtime::Custom {
         hardening::retain_regression_replay(runtime).context("retain regression fixture")?;
