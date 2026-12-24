@@ -11,6 +11,7 @@ import { Bugs, BugView } from './views/bugs'
 import { CodeView } from './views/code'
 import { FileView } from './views/file'
 import { Home } from './views/home'
+import { Invariants, InvariantView } from './views/invariants'
 import { Now } from './views/now'
 import { Performance } from './views/performance'
 import { Projects } from './views/projects'
@@ -19,7 +20,7 @@ import { RunView } from './views/run'
 type Tab = 'Home' | 'Now' | 'Code' | 'Bugs' | 'Performance'
 type Place = [project: string, view: string, rest: string]
 
-const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', code: 'Code', file: 'Code', bugs: 'Bugs', bug: 'Bugs', run: 'Now', performance: 'Performance' }
+const tab_of: Record<string, Tab> = { home: 'Home', now: 'Now', code: 'Code', file: 'Code', invariants: 'Code', invariant: 'Code', bugs: 'Bugs', bug: 'Bugs', run: 'Now', performance: 'Performance' }
 
 function read(): Place {
   const [, project = '', view = '', rest = ''] = location.hash.split('/')
@@ -72,6 +73,8 @@ function Body({ facts, view, rest, now, size }: { facts: Facts; view: string; re
     case 'now': return <Now facts={facts} focus={rest} size={size} />
     case 'code': return <CodeView facts={facts} area={rest} key={rest} />
     case 'file': return <FileView facts={facts} path={rest} now={now} key={rest} />
+    case 'invariants': return <Invariants facts={facts} area={rest} size={size} key={rest} />
+    case 'invariant': return <InvariantView facts={facts} id={Number(rest)} now={now} key={rest} />
     case 'bugs': return <Bugs facts={facts} kind={rest} now={now} key={rest} />
     case 'bug': return <BugView facts={facts} id={Number(rest)} now={now} key={rest} />
     case 'run': return <RunView facts={facts} id={Number(rest)} key={rest} />

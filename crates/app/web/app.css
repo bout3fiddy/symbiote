@@ -23,7 +23,7 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .stages { position: absolute; inset: -28px 0 -72px 29%; display: flex; }
 .name:has(+ .days) { max-width: 46%; }
 .days { position: absolute; inset: -28px 0 -72px 48%; display: flex; }
-.wide-box { width: 100%; }
+.wide-box { display: flex; flex-direction: column; gap: var(--spacing-m); width: 100%; }
 .areas { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .areas svg { width: 100%; }
 .tabs { position: fixed; inset: auto 0 0; z-index: 2; padding-bottom: env(safe-area-inset-bottom); background: var(--color-sheet); view-transition-name: tabs; }
@@ -50,6 +50,8 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .probe { touch-action: pan-y; }
 .tiles { width: 100%; touch-action: manipulation; }
 .tiles [data-file], .tiles [data-area] { cursor: pointer; }
+[layer-name='Area'] [layer-name='fixed'] { fill: var(--color-good-text); }
+.lit [data-file], .lit [layer-name='Stages'], .lit [layer-name='Arrows'] { opacity: 0.24; }
 .picked { position: sticky; bottom: var(--spacing-m); z-index: 1; animation: come var(--time-move) var(--ease-move); }
 .picked > section { border: var(--spacing-hair) solid var(--color-line) !important; padding-block: var(--spacing-xs) !important; }
 .wait { min-height: 120px; background: linear-gradient(var(--color-wash), var(--color-wash)) 0 50% / 40% 2px no-repeat; animation: wait 1.2s ease-in-out infinite alternate; }

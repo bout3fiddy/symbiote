@@ -1,0 +1,90 @@
+import type { Bug, Facts } from './facts'
+import { base, many } from './facts'
+import type { Behaviour, Invariant, Line, Taken } from './store'
+import type { Held } from './whole'
+
+export type Kind = 'open' | 'working' | 'bare' | 'fixed' | 'checked'
+export type Flaw = Invariant['bugs'][number] & { kind: 'open' | 'working' | 'fixed' | 'quiet'; known: Bug | undefined }
+export type Rule = Omit<Invariant, 'bugs' | 'behaviour'> & { behaviour: Behaviour | null; kind: Kind; said: string; area: string; flaws: Flaw[] }
+
+export const words: Record<Kind, string> = { open: 'Broken', working: 'Being checked', bare: 'Not checked yet', fixed: 'Bug fixed', checked: 'Holds' }
+export const kinds = Object.keys(words) as Kind[]
+const harms = ['critical', 'high', 'medium', 'low']
+
+export const looked = (look: Taken) => ['no_finding', 'written'].includes(look.outcome ?? '')
+
+const wanted = new Map<string, string>()
+const got = new Map<string, Line | null>()
+export const want = (project: string, at: string) => wanted.set(project, at)
+export const line_of = (project: string) => got.get(project)
+export const take = (project: string, at: string, line: Line | null) => wanted.get(project) === at && got.set(project, line)
+
+export const heading = (path: string) => base(path).replace(/\.\w+(?=$|, part )/, '').replace(/[-_]+/g, ' ').replace(/(?<=[a-z0-9])[A-Z]+/g, (cap) => ` ${cap.length > 1 ? cap : cap.toLowerCase()}`)
+
+function flaw_of(bug: Invariant['bugs'][number], known: Bug | undefined): Flaw {
+  const proved = known !== undefined && known.kind !== 'quiet'
+  const fixed = bug.outcome === 'landed' || known?.kind === 'fixed'
+  return { ...bug, known, kind: fixed ? 'fixed' : bug.is_settled ? 'quiet' : proved ? 'open' : bug.state === 'done' ? 'quiet' : 'working' }
+}
+
+function state_of(rule: Invariant, flaws: Flaw[]): [Kind, string] {
+  const has = (kind: Flaw['kind']) => flaws.some((f) => f.kind === kind)
+  const [last, ...older] = rule.looks
+  const more = last && last.state !== 'done' ? ', looking for more' : ''
+  if (has('open')) return ['open', `Broken${more}`]
+  if (has('working')) return ['working', 'Being tested']
+  if (last?.state === 'taken') return ['working', older.some(looked) ? 'Being checked again' : 'Being checked']
+  if (has('fixed')) return ['fixed', `Bug fixed${more}`]
+  const kind = last?.outcome === 'no_finding' && rule.files.length > 0 ? 'checked' : 'bare'
+  return [kind, words[kind]]
+}
+
+function area_of(rule: Invariant, facts: Facts): string {
+  const count = new Map<string, number>()
+  for (const { path } of rule.files) {
+    const area = facts.by_path.get(path)?.area
+    if (area) count.set(area, (count.get(area) ?? 0) + 1)
+  }
+  return [...count].reduce((a, b) => (b[1] > a[1] ? b : a), ['', 0])[0]
+}
+
+export function rules_of(line: Line, facts: Facts): { behaviours: Behaviour[]; rules: Rule[] } {
+  const by_run = new Map(facts.bugs.flatMap((bug) => bug.runs.map((run) => [run.id, bug] as const)))
+  const heads = new Map<string, Behaviour>()
+  const by_id = new Map<number | null, Behaviour>()
+  for (const each of line.behaviours) {
+    const said = each.kind === 'project' ? heading(each.words) : each.words
+    const head = heads.get(`${each.source}\n${said}`) ?? { ...each, words: said, invariants: 0 }
+    head.invariants += each.invariants
+    heads.set(`${each.source}\n${said}`, head)
+    by_id.set(each.id, head)
+  }
+  const rules = line.invariants.map(({ bugs, ...rest }): Rule => {
+    const flaws = bugs.map((bug) => flaw_of(bug, by_run.get(bug.run ?? 0)))
+    const [kind, said] = state_of({ bugs, ...rest }, flaws)
+    return { ...rest, behaviour: by_id.get(rest.behaviour) ?? null, flaws, kind, said, area: area_of({ bugs, ...rest }, facts) }
+  })
+  return { behaviours: [...heads.values()], rules: rules.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || harms.indexOf(a.harm) - harms.indexOf(b.harm)) }
+}
+
+export const blocks_of = (rules: Rule[]) => rules.map((r) => ({ id: String(r.id), name: r.kind, size: 2 ** (harms.length - harms.indexOf(r.harm)), state: r.kind, stage: '' }))
+
+export const held_by = (rules: Rule[], facts: Facts): Held =>
+  new Map(facts.stations.map(({ name }) => {
+    const own = rules.filter((r) => r.area === name)
+    return [name, { bugs: own.flatMap((r) => r.flaws).filter((f) => f.kind === 'open').length, files: blocks_of(own) }]
+  }))
+
+export function said_of(rules: Rule[]): string {
+  const { kind, said } = rules[0]!
+  if (rules.length === 1) return said
+  const count = rules.filter((r) => r.kind === kind).length
+  return kind === 'checked' ? 'All hold' : `${count} ${words[kind].toLowerCase()}`
+}
+
+export function touched(rules: Rule[], most = 2): string {
+  const names = [...new Set(rules.flatMap((r) => r.files.map((f) => base(f.path))))]
+  if (names.length === 0) return 'no files yet'
+  const said = names.length > most ? [...names.slice(0, most), many(names.length - most, 'more file')] : names
+  return said.length > 1 ? `${said.slice(0, -1).join(', ')} and ${said.at(-1)}` : said[0]!
+}

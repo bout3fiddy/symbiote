@@ -5,10 +5,13 @@ import { to_area, to_file, to_run } from '../links'
 import { Bars, Columns, Empty, Figure, Lines, Panel, Prose, Row, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { told as prose } from '../text'
+import { More, RuleRows, Unread, use_rules } from './invariants'
 import { BugRows, FileState, day_name, use_past, use_told } from './shared'
 
 export function FileView({ facts, path, now }: { facts: Facts; path: string; now: number }) {
   const file = facts.by_path.get(path)
+  const found = use_rules(facts)
+  const held = found?.rules.filter((r) => r.files.some((f) => f.path === path)) ?? []
   const past = use_past(path)
   const days = past?.days ?? []
   const labels = days.map((d) => day_name(d.day))
@@ -52,6 +55,14 @@ export function FileView({ facts, path, now }: { facts: Facts; path: string; now
           {bugs.length ? <BugRows bugs={bugs} now={now} area_of={() => ''} /> : <Empty title="No bug found here" body={file?.checks ? `Checked ${ago(file.checked_ms, now)}.` : 'Symbiote has not read this file yet.'} />}
         </Panel>
       </div>
+      {(found === null || held.length > 0) && (
+        <div class="full">
+          <Panel title="What must hold here" note={found ? `${many(held.length, 'invariant')} ${held.length === 1 ? 'touches' : 'touch'} this file.` : ''}>
+            {found ? <RuleRows rules={held} note={(r) => r.files.find((f) => f.path === path)!.why} /> : <Unread />}
+            <More count={found?.more ?? 0} one="invariant" />
+          </Panel>
+        </div>
+      )}
       <div class="half">
         <Panel title="Hardest function" note="Ways through the most tangled function in the file, day by day. Above 20 is hard to test.">
           {days.length > 1 ? <Probe count={days.length}>{(at) => <Lines at={at} height={150} unit="paths" labels={labels} series={[{ name: 'Paths', tone: 'plain', values: days.map((d) => d.hardest) }]} />}</Probe> : past === undefined ? <div class="wait" /> : <Empty title="No history yet" body="The file has only ever changed on one day." />}

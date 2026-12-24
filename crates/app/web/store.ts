@@ -17,10 +17,17 @@ export type File = {
 export type Day = { day: string; code: number; tests: number; commits: number }
 export type Code = { head: string; files: File[]; days: Day[] }
 export type Atlas = { areas: { name: string; words: string[] }[]; of: number[]; links: [number, number, number, number, number][]; noted: number }
+export type Taken = { run: number | null; state: 'waiting' | 'taken' | 'done'; outcome: string | null }
+export type Invariant = {
+  id: number; behaviour: number | null; words: string; harm: string; formula: { file: string; name: string } | null; added_by: string; added_ms: number; outcome: string | null
+  files: { path: string; why: string }[]; looks: Taken[]; looks_total: number; bugs: (Taken & { id: number; words: string; is_settled: boolean })[]; bugs_total: number
+}
+export type Behaviour = { id: number; kind: 'project' | 'behaviour'; words: string; source: string; quote: string | null; invariants: number }
+export type Line = { behaviours: Behaviour[]; behaviours_total: number; invariants: Invariant[]; invariants_total: number }
 export type Budget = Record<string, Record<string, unknown> | boolean | number>
 export type Yard = {
   boot: number; version: number; now_ms: number; project: string; branch: string; reading: boolean; running: boolean
-  active: number[]; budget: Budget | null; runs: Map<number, Run>; code: Code | null; map: Atlas | null; ahead_ms: number
+  active: number[]; budget: Budget | null; runs: Map<number, Run>; code: Code | null; map: Atlas | null; invariants: number; ahead_ms: number
 }
 type Sheet = Omit<Yard, 'runs' | 'ahead_ms'> & { runs: Run[] }
 
@@ -36,7 +43,7 @@ const ears = new Set<() => void>()
 
 const tell = () => ears.forEach((ear) => ear())
 
-async function ask<T>(url: string): Promise<T> {
+export async function ask<T>(url: string): Promise<T> {
   const reply = await fetch(url)
   if (!reply.ok) throw new Error('no answer')
   return (await reply.json()) as T

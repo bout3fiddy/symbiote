@@ -7,6 +7,7 @@ import { Choice, Columns, Empty, Figure, Panel, Prose, Row, State, Steps, Words 
 import { Probe } from '../probe'
 import { proof_of } from '../story'
 import { told as prose } from '../text'
+import { RuleRows, Unread, use_rules } from './invariants'
 import { BugRows, CodeOf, day_name, use_told } from './shared'
 
 const lists = [['open', 'Open'], ['ready', 'Fix ready'], ['fixed', 'Fixed'], ['quiet', 'Dismissed']] as const
@@ -47,6 +48,8 @@ export function BugView({ facts, id, now }: { facts: Facts; id: number; now: num
   const bug = facts.bugs.find((b) => b.id === id)
   const best = bug?.runs.findLast((r) => r.end.kind === 'fixed') ?? bug?.runs.findLast((r) => r.story) ?? bug?.runs.at(-1)
   const told = use_told(best)
+  const found = use_rules(facts)
+  const broken = found?.rules.filter((r) => r.flaws.some((f) => f.known?.id === id)) ?? []
   if (!bug || !best) return <Empty title="That bug is not here" body="It may have been renamed by a later run." />
   const place = facts.by_path.get(bug.file)
   const going = facts.yard.active.includes(best.id)
@@ -76,6 +79,7 @@ export function BugView({ facts, id, now }: { facts: Facts; id: number; now: num
       </div>
       <div class="side">
         <Panel title="How far it got" note="The furthest run."><Steps states={track(best, going)} /></Panel>
+        {(found === null || broken.length > 0) && <Panel title="What must hold" note="The invariant this bug was found for.">{found ? <RuleRows rules={broken} note={(r) => r.behaviour?.words ?? ''} /> : <Unread />}</Panel>}
         <Panel title="Where" note=""><Row last href={to_file(bug.file)} title={base(bug.file)} note={place ? `${place.area}, risk ${place.risk}` : 'No longer in the project'} end={<State kind={!place || place.state === 'bare' ? 'bare' : place.open ? 'open' : place.fixed ? 'fixed' : 'checked'} word={place?.open ? many(place.open, 'open bug') : place ? '' : 'Gone'} />} /></Panel>
         <Panel title="Tries" note="Newest first.">
           <div class="list">{[...bug.runs].reverse().map((r, k) => <Row key={r.id} href={to_run(r.id)} title={ending(r, facts.yard.active.includes(r.id))} note={ago(r.finished_ms ?? r.started_ms, now)} end={<Words kind="small" tone="quiet">{money(spent(r))}</Words>} last={k === bug.runs.length - 1} />)}</div>

@@ -5,6 +5,7 @@ import { Head } from '../head'
 import { to_area, to_file, to_view } from '../links'
 import { Bars, Choice, Empty, Field, Lines, Panel, Row, Scatter, Words } from '../parts'
 import { Probe } from '../probe'
+import { Sides } from './invariants'
 import { day_name, FileRow, FileState } from './shared'
 
 export function CodeView({ facts, area: asked }: { facts: Facts; area: string }) {
@@ -46,6 +47,7 @@ export function CodeView({ facts, area: asked }: { facts: Facts; area: string })
     <Head title={area || 'Code'} back={area ? 'Code' : ''} to={to_view('code')} note={`${many(inside.length, 'file')}, ${Math.round((100 * seen) / Math.max(1, inside.length))}% checked`} bugs={many(inside.reduce((sum, f) => sum + f.open, 0), 'open bug')} />
     <div class="grid">
       <div class="full">
+        <Sides value="Files" />
         <Choice options={['All', ...areas.map((a) => a.name)]} value={area || 'All'} hrefs={[to_view('code'), ...areas.map((a) => to_area('code', a.name))]} />
       </div>
       <div class="wide">
