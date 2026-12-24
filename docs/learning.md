@@ -59,7 +59,7 @@ Symbiote looks back over up to 2,048 rounds.
 - **Where else.** Once a bug is confirmed, its hunter searches your other files for the same mistake. What turns up there goes first, the most serious before the rest.
 - **Which model does what.** No model has a fixed job. Those that find more real bugs hunt more often. Judges and reviewers are ranked by how much bad work they stopped and how much good work they let through. Price only decides between models whose results are equally good, as far as the numbers can tell. What counts is what became of the fix later. A result counts half as much after a week, and the second vote now and then goes to a model with few tries, so new ones get their chance. When a model fails in the middle of its work, the next best one takes over. Only who writes the fix is still set in `knobs.rs`, until the trial under [Recorded calls](#recorded-calls) is over.
 - **What is known.** Hunters are told what was fixed here, what was refused and why, and what is still open. The same claim is not brought twice.
-- **What must stay fixed.** The tests of earlier fixes, up to 24 for a file, run again with every new fix there.
+- **What must stay fixed.** The tests of earlier fixes, up to 24 for a file, run again before Symbiote looks at that file and with every new fix there. A test that gave no result twice in a row is left out.
 
 ### Reporting back
 

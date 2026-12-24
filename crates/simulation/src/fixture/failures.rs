@@ -1,7 +1,7 @@
 use super::*;
 use std::os::unix::fs::symlink;
 use symbiote_engine::Sheet;
-use symbiote_providers::check_sandbox;
+use symbiote_providers::known_failures;
 
 const RUST: &str = "
 works --- FAILED
@@ -147,10 +147,10 @@ fn observed(runtime: Runtime, output: &str, code: u8) -> Result<String> {
     for program in ["bun", "cargo", "go", "node", "npm", "zig"] {
         symlink("/usr/bin/true", bin.join(program))?;
     }
-    let reply = check_sandbox(&mut sandbox, &Step::Baseline, &plan, &snapshot, &mut sheet)?;
-    assert!(matches!(reply, Reply::Baseline(false)));
+    let failures = known_failures(&mut sandbox, &plan, &snapshot, &mut sheet)?;
     let (names, is_unclear) = sheet.baseline_observed.context("missing baseline")?;
     assert_eq!(names.is_empty(), is_unclear);
+    assert_eq!(failures.is_none(), is_unclear);
     let names: Vec<_> = names.iter().map(|pair| pair.join(" ")).collect();
     Ok(names.join("|"))
 }

@@ -18,7 +18,7 @@ pub use model::ModelProvider as Model;
 pub use model::{ModelProvider, Request, Response};
 pub use sandbox::{Capacity, Sandbox};
 pub use symbiote_engine::Probe;
-pub use verification::check as check_sandbox;
+pub use verification::{check as check_sandbox, known_failures};
 
 use anyhow::{Result, bail, ensure};
 use serde_json::Value;

@@ -278,7 +278,6 @@ impl Repo {
                 Some(Outcome::Ready) => "proposal",
                 Some(Outcome::Stale) if t.run.proposal.is_some() => "reverify",
                 Some(Outcome::Regression | Outcome::Rejected | Outcome::NoRepair) => "unresolved",
-                Some(Outcome::BaselineFailed) => "baseline_failed",
                 Some(Outcome::Interrupted) | None => "inspect",
                 Some(Outcome::Landed) if t.feedback == Some(Feedback::Regressed) => "regressed",
                 Some(Outcome::Landed)

@@ -11,6 +11,7 @@ use std::fs;
 use symbiote_core::REPLAYS;
 use symbiote_engine::{Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded};
 
+pub use differential::known_failures;
 pub use quick::trial;
 pub use verify::{check, experiment};
 
@@ -27,8 +28,6 @@ const HASH_HEX_BYTES: usize = 64;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResultSet {
-    #[serde(default)]
-    failure: Option<[String; 2]>,
     #[serde(default)]
     check_diagnostic: Option<String>,
     #[serde(default)]
@@ -184,6 +183,7 @@ fn apply_candidate(
     candidate: &symbiote_core::Candidate,
 ) -> Result<(Vec<String>, Backup)> {
     let changes = snapshot.changes(plan, candidate).context("invalid edit")?;
+    assert!(changes.len() <= plan.max_files + usize::from(plan.retain_regression));
     apply_patches(snapshot, changes)
 }
 
@@ -209,6 +209,7 @@ fn restore_snapshot(
     originals: Backup,
     candidate: &symbiote_core::Candidate,
 ) -> Result<()> {
+    assert!(!originals.is_empty());
     restore_files(snapshot, originals)?;
     ensure!(
         snapshot.patched(plan, &candidate.edit).is_some(),

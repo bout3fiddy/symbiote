@@ -182,7 +182,7 @@ impl Round {
         self.state.reserve(&self.plan, &self.ticket, is_known);
         let job = self.job(Action::Plan);
         let mut run = Trace::new(&self.ticket)?;
-        run.planned(&self.plan, is_known || self.plan.guards.is_empty());
+        run.planned(&self.plan);
         let claim = self.next.step.claim();
         claim.into_iter().for_each(|claim| run.claimed(claim));
         assert!(!run.is_pending());
@@ -325,7 +325,7 @@ impl Round {
     fn record(&mut self, repo: &Repo, mut reply: Reply, mut sheet: Sheet) -> Result<()> {
         assert!(self.lock.is_some());
         let step = self.next.step.clone();
-        let is_moved = self.refocus(repo, &mut reply, &mut sheet)?;
+        let is_moved = self.refocus(repo, &reply)?;
         let changed = self.changed(&step, &mut reply, &mut sheet);
         let verified = sheet.verified.take();
         if matches!(step, Step::Repair(_)) {
@@ -391,7 +391,7 @@ impl Round {
             }
             trace.measured(sheet, Ok(reply))?;
             if is_moved {
-                trace.planned(&self.plan, trace.cached);
+                trace.planned(&self.plan);
             }
             if let Some(changed) = changed {
                 trace.changed = changed;
@@ -411,11 +411,8 @@ impl Round {
         is_partial: bool,
     ) -> Result<Step> {
         let key = self.plan.key();
-        let is_clean = match &reply {
-            Reply::Verify { checks: true, .. } => !is_partial && self.state.baseline != key,
-            Reply::Baseline(true) => self.plan.guards.is_empty(),
-            _ => false,
-        };
+        let is_green = matches!(reply, Reply::Verify { checks: true, .. });
+        let is_clean = is_green && !is_partial && self.state.baseline != key;
         if is_clean {
             self.state.record_baseline(key, vec![], false);
         }
@@ -442,10 +439,7 @@ impl Round {
         self.ticket.bug = bugs::adopt(db, &self.plan, claim, finder)?;
         if self.ticket.bug.is_none() {
             sheet.meter.reason = Some("open_bug".into());
-            *reply = match reply {
-                Reply::Hunt(_) => Reply::KnownFinding,
-                _ => Reply::Baseline(false),
-            };
+            *reply = Reply::KnownFinding;
         }
         assert!(self.ticket.bug.is_some() || sheet.meter.reason.is_some());
         Ok(())
@@ -463,34 +457,18 @@ impl Round {
         Ok(nano_usd(&runs) >= NANO_USD_MAX)
     }
 
-    fn refocus(&mut self, repo: &Repo, reply: &mut Reply, sheet: &mut Sheet) -> Result<bool> {
-        let focused = match reply {
-            Reply::Recurrence(Claim {
-                existing: Some(path),
-                ..
-            }) => {
-                let focused = repo.for_test(&self.plan, path)?;
-                if focused.is_none() {
-                    sheet.meter.reason = Some("unknown_test_owner".to_owned());
-                    *reply = Reply::Baseline(false);
-                }
-                focused
-            }
-            Reply::Locate(Some(path)) => {
-                let runtime = self.plan.recipe.runtime;
-                let found = repo.discover_base(self.plan.base.clone(), Some(runtime))?;
-                let (lens, hunter) = (Some(Lens::Break), self.plan.hunter_model.as_deref());
-                let mut focused = repo.plan_for_target(found, runtime, path, lens, hunter)?;
-                focused.report = self.plan.report.take();
-                (focused.knobs, focused.turn) = (self.plan.knobs, self.plan.turn.take());
-                Some(focused)
-            }
-            _ => None,
-        };
-        let Some(plan) = focused else {
+    fn refocus(&mut self, repo: &Repo, reply: &Reply) -> Result<bool> {
+        let Reply::Locate(Some(path)) = reply else {
             return Ok(false);
         };
+        let runtime = self.plan.recipe.runtime;
+        let found = repo.discover_base(self.plan.base.clone(), Some(runtime))?;
+        let (lens, hunter) = (Some(Lens::Break), self.plan.hunter_model.as_deref());
+        let mut plan = repo.plan_for_target(found, runtime, path, lens, hunter)?;
+        plan.report = self.plan.report.take();
+        (plan.knobs, plan.turn) = (self.plan.knobs, self.plan.turn.take());
         ensure!(plan.base == self.ticket.base, "base changed during refocus");
+        assert_eq!(plan.target, *path);
         assert_eq!(plan.recipe.runtime, self.plan.recipe.runtime);
         assert!(self.hunted.is_none());
         self.plan = plan;

@@ -127,8 +127,8 @@ impl<W: Workers> Workers for Shift<W> {
         if matches!(step, Step::Hunt) && switches.is_fruitless.swap(false, Ordering::Relaxed) {
             return Ok(Reply::Hunt(None));
         }
-        if matches!(step, Step::Baseline) && switches.is_red.load(Ordering::Relaxed) {
-            return Ok(Reply::Baseline(false));
+        if matches!(step, Step::Baseline) {
+            return Ok(Reply::Baseline);
         }
         team.execute(step, plan, snapshot, sheet)
     }
@@ -263,6 +263,12 @@ impl Loop<'_> {
         notify(self.home, self.repo)
     }
 
+    fn nudge(&self) -> Result<()> {
+        let socket = sockets(self.home)?.next().context("nobody listens")?;
+        UnixDatagram::unbound()?.send_to(b"auth", socket)?;
+        Ok(())
+    }
+
     fn logins(&self) -> u64 {
         self.switches.logins.load(Ordering::Relaxed)
     }
@@ -336,9 +342,13 @@ fn attached(
         running.is_empty(),
         "a killed request still counts as running"
     );
-    let mut left = fs::read_dir(home.path())?.filter_map(Result::ok);
-    assert!(!left.any(|entry| entry.path().extension().is_some_and(|end| end == "sock")));
+    assert_eq!(sockets(home.path())?.next(), None, "left its socket behind");
     Ok(())
+}
+
+fn sockets(home: &Path) -> Result<impl Iterator<Item = PathBuf> + use<>> {
+    let paths = fs::read_dir(home)?.filter_map(|entry| Some(entry.ok()?.path()));
+    Ok(paths.filter(|path| path.extension().is_some_and(|end| end == "sock")))
 }
 
 fn woken() -> Result<()> {
@@ -384,13 +394,10 @@ fn single(case: Sample) -> Result<()> {
     assert_eq!(repo.state()?.sequence, 1);
     attached(&repo, true, 2, |seen| {
         seen.until("sandbox_unavailable")?;
-        seen.switches.is_red.store(true, Ordering::Relaxed);
+        seen.switches.is_fruitless.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
-        assert_eq!(
-            seen.until("baseline_failed")?["wait_secs"],
-            REMOTE_WAKE_SECS
-        );
+        assert_eq!(seen.until("complete")?["wait_secs"], DAY_SECS);
         assert_eq!(repo.state()?.sequence, 2);
         Ok(())
     })
@@ -532,7 +539,7 @@ fn delivered(case: Sample) -> Result<()> {
         assert!(seen.rests()?);
         seen.switches.is_down.store(true, Ordering::Relaxed);
         add(&origin, "more.py", case.source)?;
-        seen.wake()?;
+        seen.nudge()?;
         assert_eq!(seen.until("github_attention")?["wait_secs"], 1);
         assert!(seen.rests()?);
         assert_ne!(repo.base()?.head, origin.base()?.head, "asked a lost host");

@@ -72,12 +72,31 @@ impl History {
         } else {
             signal.record(trace.run.base == *base, outcome, trace.feedback);
         }
+        self.listen(&trace);
         if is_free {
             self.hunt(&trace, outcome);
         }
         if !post_merge_failed || trace.feedback.is_some() {
             self.notes(trace, outcome, is_free)
         }
+    }
+
+    fn listen(&mut self, trace: &Trace) {
+        let stages = trace.prior_attempts.iter().chain(&trace.stages).rev();
+        let replays = stages.filter(|stage| stage.action == Action::Baseline);
+        for (run, label) in replays.flat_map(|stage| &stage.meter.guards) {
+            let heard = self.heard.entry(*run).or_default();
+            heard.push(label != "invalid");
+            heard.truncate(SILENCES_MAX);
+            assert!(!heard.is_empty());
+        }
+    }
+
+    pub(super) fn is_silent(&self, run: u64) -> bool {
+        assert!(run > 0);
+        let heard = self.heard.get(&run);
+        assert!(heard.is_none_or(|heard| heard.len() <= SILENCES_MAX));
+        heard.is_some_and(|heard| *heard == [false; SILENCES_MAX])
     }
 
     fn hunt(&mut self, trace: &Trace, outcome: Outcome) {

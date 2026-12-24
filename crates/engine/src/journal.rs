@@ -152,7 +152,6 @@ pub struct Trace {
     pub knobs: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<symbiote_core::knobs::Turn>,
-    pub cached: bool,
     pub advice: Option<Advice>,
     pub companions: Vec<String>,
     pub changed: Vec<String>,
@@ -557,7 +556,6 @@ impl Trace {
             lens: None,
             knobs: None,
             trial: None,
-            cached: false,
             companions: vec![],
             changed: vec![],
             advice: None,
@@ -655,7 +653,7 @@ impl Trace {
         self.fingerprint = Some(key);
     }
 
-    pub(crate) fn planned(&mut self, plan: &Plan, cached: bool) {
+    pub(crate) fn planned(&mut self, plan: &Plan) {
         assert_eq!(plan.base, self.run.base);
         assert_eq!(plan.target, self.run.target);
         self.runtime = Some(plan.recipe.runtime);
@@ -663,7 +661,6 @@ impl Trace {
         self.knobs = Some(json!(plan.knobs));
         self.trial = plan.turn.clone();
         self.advice = Some(plan.advice.clone());
-        self.cached = cached;
         self.companions = plan.companions.iter().map(|f| f.path.clone()).collect();
         assert!(self.companions.len() < plan.max_files);
         assert!(!self.companions.contains(&self.run.target));
@@ -699,8 +696,7 @@ impl Trace {
             Reply::Hunt(None) | Reply::Locate(None) => "no_finding",
             Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",
             Reply::InvalidProbe => "invalid_probe",
-            Reply::Baseline(true) => "passed",
-            Reply::Baseline(false) => "failed",
+            Reply::Baseline => "passed",
             Reply::Judge(true) | Reply::Review(true) => "approved",
             Reply::Judge(false) | Reply::Review(false) => "rejected",
             Reply::Repair(None) => "no_valid_edit",

@@ -61,7 +61,6 @@ impl End {
                 let state = Some((Quiet, "Declined"));
                 (Kind::Declined, "Fix declined", state)
             }
-            Some(Outcome::BaselineFailed) => (Kind::Lost, "Tests already failing", None),
             Some(Outcome::Interrupted) | None => {
                 let (kind, said) = cut(reason);
                 (kind, said, None)

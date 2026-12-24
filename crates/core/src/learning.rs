@@ -226,10 +226,7 @@ pub struct Signals {
 
 impl Signals {
     pub fn record(&mut self, here: bool, outcome: Outcome, feedback: Option<Feedback>) {
-        if matches!(
-            outcome,
-            Outcome::Interrupted | Outcome::BaselineFailed | Outcome::Stale
-        ) {
+        if matches!(outcome, Outcome::Interrupted | Outcome::Stale) {
             return;
         }
         let visited_before = self.visited_here;

@@ -111,7 +111,7 @@ impl Stream {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Fault {
     Clean,
-    BrokenBase,
+    KnownBug,
     NothingFound,
     Flaky,
     DifferentFailure,
@@ -125,7 +125,7 @@ enum Fault {
 
 const CASES: [Fault; 11] = [
     Fault::Clean,
-    Fault::BrokenBase,
+    Fault::KnownBug,
     Fault::NothingFound,
     Fault::Flaky,
     Fault::DifferentFailure,
@@ -141,7 +141,7 @@ impl Fault {
     fn expected(self) -> Outcome {
         match self {
             Self::Clean => Outcome::Ready,
-            Self::BrokenBase => Outcome::BaselineFailed,
+            Self::KnownBug => Outcome::Duplicate,
             Self::NothingFound => Outcome::NoFinding,
             Self::Flaky | Self::DifferentFailure | Self::Timeout => Outcome::Unproven,
             Self::Disputed => Outcome::Refuted,
@@ -168,9 +168,13 @@ fn trace(fault: Fault, index: usize) -> Result<Outcome> {
         Fault::PartialFix => after[index] = assertion(),
         _ => {}
     }
+    let replayed = match fault {
+        Fault::KnownBug => Reply::KnownFinding,
+        _ => Reply::Baseline,
+    };
     let mut step = Step::start(true);
     for reply in [
-        Reply::Baseline(fault != Fault::BrokenBase),
+        replayed,
         Reply::Hunt((fault != Fault::NothingFound).then_some(claim)),
         Reply::Prove(before),
         Reply::Judge(fault != Fault::Disputed),

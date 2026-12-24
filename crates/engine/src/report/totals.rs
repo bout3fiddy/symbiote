@@ -22,7 +22,6 @@ pub(super) struct Totals<'a> {
     differential_ready: u64,
     pending: Vec<u64>,
     proven: u64,
-    cached: u64,
     proposals: u64,
     confirmed: u64,
     usage: UsageTotals,
@@ -112,7 +111,6 @@ impl<'a> Totals<'a> {
         let count = runs.len() as u64;
         assert!(totals.proposals <= count);
         assert!(totals.feedback.values().sum::<u64>() <= count);
-        assert!(totals.cached <= count);
         assert!(totals.ready.len() + totals.landed.len() <= runs.len());
         assert!(totals.pending.len() + totals.ready.len() <= runs.len());
         assert_eq!(
@@ -172,9 +170,6 @@ impl<'a> Totals<'a> {
         let outcome = name(t.outcome);
         add(&mut self.outcomes, &outcome);
         add(&mut file.outcomes, &outcome);
-        if t.cached {
-            self.cached += 1;
-        }
         if let Some(end) = t.finished_ms {
             self.elapsed.push(end.saturating_sub(t.started_ms));
         } else {
@@ -280,12 +275,7 @@ impl<'a> Totals<'a> {
             .iter()
             .filter(|r| r.outcome.is_some())
             .take(10)
-            .filter(|r| {
-                matches!(
-                    r.outcome,
-                    Some(Outcome::Interrupted | Outcome::BaselineFailed)
-                )
-            })
+            .filter(|r| r.outcome == Some(Outcome::Interrupted))
             .count();
         assert!(failed <= 10);
         assert!(recurrence["attention"].is_array());
@@ -375,7 +365,7 @@ impl<'a> Totals<'a> {
             "judge_approved":self.confirmed,"proposals":self.proposals,
             "guard_replays":usage.guards,"same_probe_after_land":self.repeats,
             "round_duration_ms":{"p50":percentile(50),"p95":percentile(95)},
-            "baseline_cache_hits":self.cached,"worker_errors":self.errors.failures,
+            "worker_errors":self.errors.failures,
             "sandbox_dispatches":usage.sandbox_calls,"sandbox_wall_ms":usage.sandbox_ms,
             "check_failures":usage.checks,"stages":usage.stages,
             "models":usage.models,"targets":self.files,

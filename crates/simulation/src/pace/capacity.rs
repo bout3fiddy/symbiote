@@ -277,7 +277,7 @@ pub(crate) fn substitute_sandbox(repo: &Repo, case: Sample) -> Result<()> {
     assert_eq!(pace.width(), 2);
     let mut sheet = Sheet::default();
     let result = check_sandbox(&mut runner, &Step::Baseline, &plan, &snapshot, &mut sheet)?;
-    assert!(matches!(result, Reply::Baseline(true)));
+    assert!(matches!(result, Reply::Baseline));
     assert_eq!(sheet.meter.checks.len(), 1);
     assert_eq!(sheet.meter.checks[0].duration_ms, 42);
     assert!(!snapshot.path().join(RUNNER).try_exists()?);

@@ -48,6 +48,7 @@ mod script;
 mod seeds;
 mod service;
 mod standings;
+mod stored;
 mod tools;
 
 use script::{Disposable, script};
@@ -184,6 +185,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         repairs::revision_replay().context("rewrite fixture")?;
         diagnostic::diagnostic_replay().context("diagnostic fixture")?;
         failures::replay().context("failing test names fixture")?;
+        stored::replay().context("stored tests fixture")?;
         checks::flake_and_lru_replay().context("flake and lru fixture")?;
         resume::search_dynamic_proven_replay().context("search dynamic proven fixture")?;
         resume::interrupted_replay().context("interrupted bug fixture")?;

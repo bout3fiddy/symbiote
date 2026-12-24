@@ -28,7 +28,9 @@ fn start() {
     let known = Step::Prove(sample_claim());
     assert_eq!(known.claim(), Some(&sample_claim()));
     assert!(Step::Hunt.claim().is_none());
-    assert!(known.advance(Reply::Baseline(true)).is_err());
+    assert!(known.clone().advance(Reply::Baseline).is_err());
+    let back = Step::Baseline.advance(Reply::Recurrence(sample_claim()));
+    assert_eq!(back, Ok(known), "a bug that came back was not proved");
 }
 
 fn reproduction() {

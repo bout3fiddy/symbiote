@@ -64,7 +64,6 @@ pub fn closes(is_reported: bool, runs: &[Tried]) -> Option<Outcome> {
         Outcome::Landed | Outcome::Declined | Outcome::Duplicate => true,
         Outcome::NoFinding | Outcome::Unproven | Outcome::Refuted => !is_reported,
         Outcome::Interrupted
-        | Outcome::BaselineFailed
         | Outcome::NoRepair
         | Outcome::Regression
         | Outcome::Rejected

@@ -17,6 +17,7 @@ pub(super) struct Differential {
 impl Differential {
     pub(super) fn from_verdict(verdict: ResultSet, passed: bool) -> Self {
         assert!(!passed || verdict.checks);
+        assert!(verdict.failed_tests.len() <= FAILED_TESTS_MAX);
         Self {
             failed: verdict.failed_tests,
             diagnostic: verdict.check_diagnostic,
@@ -33,7 +34,7 @@ impl Differential {
         sheet: &mut Sheet,
     ) -> Result<bool> {
         assert!(self.suite_only);
-        let Some(before) = baseline(sandbox, plan, snapshot, sheet)? else {
+        let Some(before) = known_failures(sandbox, plan, snapshot, sheet)? else {
             return Ok(false);
         };
         let newly_broken: Vec<_> = self
@@ -73,7 +74,7 @@ impl Differential {
     }
 }
 
-fn baseline(
+pub fn known_failures(
     sandbox: &mut impl Sandbox,
     plan: &Plan,
     snapshot: &Snapshot,
@@ -85,6 +86,7 @@ fn baseline(
     if plan.undo.is_some() {
         return Ok(None);
     }
+    assert!(sheet.baseline_observed.is_none());
     let paths = std::slice::from_ref(&plan.target);
     let (failures, unknown) =
         run_suite(sandbox, plan, snapshot, paths, plan.recipe.clone())?.baseline();
@@ -108,7 +110,6 @@ fn run_suite(
         "expected": expected,
         "existing": null,
         "guards": [],
-        "guards_only": false,
         "recipe": recipe,
         "suite": true,
         "replays": 0,

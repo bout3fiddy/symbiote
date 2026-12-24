@@ -143,28 +143,6 @@ fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
 }
 
 impl Recipe {
-    pub fn named_failure_checks(&self) -> Vec<usize> {
-        if self.runtime != Runtime::Bun {
-            return Vec::new();
-        }
-        let indices: Vec<_> = self
-            .checks
-            .iter()
-            .enumerate()
-            .filter(|(_, args)| {
-                args.as_slice() == ["bun", "test"] || args.as_slice() == ["bun", "run", "test"]
-            })
-            .map(|(index, _)| index)
-            .collect();
-        assert!(indices.len() <= self.checks.len());
-        assert!(
-            indices
-                .iter()
-                .all(|index| self.checks[*index][0] == self.runtime.name())
-        );
-        indices
-    }
-
     fn javascript(&mut self, package: &serde_json::Value, paths: &[&str]) {
         let has = |name| paths.contains(&name);
         let scripts = &package["scripts"];

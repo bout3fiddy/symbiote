@@ -17,6 +17,7 @@ const PATH_BYTES_MAX: usize = 512;
 const ANCESTORS_MAX: usize = 100_000;
 pub(crate) const TRAINING_RUNS: u64 = 2048;
 pub(crate) const FREE_MISSES_MAX: usize = 2;
+const SILENCES_MAX: usize = 2;
 pub(crate) const FILES_PER_REPAIR: usize = PATHS_MAX;
 const RULE_BYTES_MAX: usize = 320;
 const RULES_MAX: usize = 64;
@@ -300,6 +301,7 @@ pub(crate) struct History {
     pub signals: BTreeMap<String, Signals>,
     pub groups: Vec<Vec<String>>,
     pub refusals: Vec<String>,
+    heard: BTreeMap<u64, Vec<bool>>,
 }
 
 pub fn bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
@@ -596,11 +598,9 @@ impl Repo {
             {
                 continue;
             }
-            let key = t
-                .fingerprint
-                .as_ref()
-                .context("missing probe fingerprint")?;
-            if !seen.insert(key) {
+            let saved = t.fingerprint.as_ref();
+            let key = saved.context("missing probe fingerprint")?;
+            if !seen.insert(key) || history.is_silent(t.run.id) {
                 continue;
             }
             let info = self.inspect(t.run.id, true)?;
@@ -626,6 +626,7 @@ impl Repo {
         assert!(guards.len() <= GUARDS_MAX);
         assert!(guards.len() <= seen.len());
         assert!(guards.iter().all(|(_, claim)| claim.existing.is_none()));
+        assert!(guards.iter().all(|(run, _)| !history.is_silent(*run)));
         Ok(guards)
     }
 }

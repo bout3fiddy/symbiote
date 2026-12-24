@@ -37,7 +37,6 @@ pub enum Completion {
     Interrupted,
     Complete,
     Ready,
-    BaselineFailed,
 }
 
 impl Batch {
@@ -62,7 +61,6 @@ impl Batch {
         self.active += 1;
         assert!(self.active <= width);
         assert!(self.interrupts < INTERRUPTS_MAX);
-        assert_ne!(self.completed, Some(Completion::BaselineFailed));
         true
     }
 
@@ -76,7 +74,6 @@ impl Batch {
         let observed = match outcome {
             Outcome::Interrupted => Completion::Interrupted,
             Outcome::Ready => Completion::Ready,
-            Outcome::BaselineFailed => Completion::BaselineFailed,
             _ => Completion::Complete,
         };
         self.completed = self.completed.max(Some(observed));
@@ -85,7 +82,7 @@ impl Batch {
         } else {
             self.interrupts = 0;
         }
-        if self.interrupts >= INTERRUPTS_MAX || observed == Completion::BaselineFailed {
+        if self.interrupts >= INTERRUPTS_MAX {
             self.drain();
         }
         assert!(self.completed >= Some(observed));

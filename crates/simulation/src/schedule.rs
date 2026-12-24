@@ -30,11 +30,10 @@ pub(super) fn replay() {
     }
     assert!(batch.draining());
     assert!(!batch.start(WORKERS_MAX));
-    batch.finish(Some(Outcome::BaselineFailed));
     while batch.active() > 0 {
-        batch.finish(Some(Outcome::Ready));
+        batch.finish(Some(Outcome::NoFinding));
     }
-    assert_eq!(batch.completion(), Some(Completion::BaselineFailed));
+    assert_eq!(batch.completion(), Some(Completion::Ready));
 
     let mut interrupted = Batch::default();
     assert!(interrupted.start(1));

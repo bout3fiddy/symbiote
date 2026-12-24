@@ -63,7 +63,7 @@ impl Trace {
         assert!(self.finished_ms.is_some());
         let is_counted = match outcome {
             Outcome::Interrupted => model_self_failure(self),
-            Outcome::BaselineFailed | Outcome::Stale => false,
+            Outcome::Stale => false,
             _ => true,
         };
         (first.action == Action::Hunt && is_counted)

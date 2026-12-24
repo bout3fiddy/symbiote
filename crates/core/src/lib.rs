@@ -138,7 +138,6 @@ pub enum Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
-    BaselineFailed,
     NoFinding,
     Duplicate,
     Unproven,
@@ -164,7 +163,7 @@ pub enum Observation {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
-    Baseline(bool),
+    Baseline,
     Recurrence(Claim),
     Locate(Option<String>),
     Hunt(Option<Claim>),
@@ -265,14 +264,13 @@ impl Step {
         use Step::*;
         let previous = self.action();
         let next = match (self, reply) {
-            (Baseline, Reply::Baseline(true)) => Hunt,
+            (Baseline, Reply::Baseline) => Hunt,
             (Baseline, Reply::Recurrence(claim)) => Prove(claim),
-            (Baseline, Reply::Baseline(false)) => Stop(BaselineFailed),
             (Locate, Reply::Locate(Some(_))) => Hunt,
             (Locate, Reply::Locate(None)) => Stop(NoFinding),
             (Hunt, Reply::Hunt(Some(claim))) => Prove(claim),
             (Hunt, Reply::Hunt(None)) => Stop(NoFinding),
-            (Hunt, Reply::KnownFinding) => Stop(Duplicate),
+            (Baseline | Hunt, Reply::KnownFinding) => Stop(Duplicate),
             (Prove(claim), Reply::Prove(probes)) => match reproduced(&probes) {
                 Some(failure) => Judge(Proof {
                     claim,

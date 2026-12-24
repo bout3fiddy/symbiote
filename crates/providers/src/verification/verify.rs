@@ -8,19 +8,21 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use symbiote_core::{Candidate, Claim, Observation};
 use symbiote_core::{REPLAYS, Reply, Step};
-use symbiote_engine::{PROBE_BYTES_MAX, Plan, Snapshot, bounded};
 use symbiote_engine::{Patch, Sheet};
+use symbiote_engine::{Plan, Snapshot};
 
 use super::differential::{Differential, check_hardening};
 
+#[derive(Default)]
 struct Guards<'a> {
-    valid: bool,
     broken: Option<&'a Claim>,
+    silent: Option<&'a Claim>,
 }
 
 impl Guards<'_> {
-    fn passed(&self) -> bool {
-        self.valid && self.broken.is_none()
+    fn failed(&self) -> Option<&str> {
+        let failed = self.broken.or(self.silent);
+        failed.map(|claim| claim.title.as_str())
     }
 }
 
@@ -64,7 +66,7 @@ pub(super) fn examine(
     assert!(sheet.meter.checks.len() <= TIMINGS_MAX);
     let guards = guard_results(plan, step, &mut verdict, sheet)?;
     match step {
-        Step::Baseline => baseline(plan, snapshot, verdict, guards, sheet),
+        Step::Baseline => baseline(&verdict, &guards),
         Step::Prove(claim) => prove(plan, claim, verdict, sheet),
         Step::Verify(candidate) => {
             let context = Verification {
@@ -203,22 +205,21 @@ fn configuration(
         let probe = probe.context("missing existing probe")?;
         expected.insert(test.path.to_owned(), format!("{:x}", Sha256::digest(probe)));
     }
-    let guards_only = matches!(step, Step::Baseline) && !plan.guards.is_empty();
-    let verify_recipe = options.recipe(plan, snapshot, paths, existing.is_some());
+    let is_proving = matches!(step, Step::Prove(_));
+    let guards = plan.guards.iter().filter(|_| !is_proving);
+    let recipe = options.recipe(plan, snapshot, paths, existing.is_some());
     assert_eq!(
         expected.len(),
         paths.len() + usize::from(existing.is_some())
     );
-    let is_recorded = plan.knobs.recording && matches!(step, Step::Prove(_)) && existing.is_none();
+    let is_recorded = plan.knobs.recording && is_proving && existing.is_none();
     let config = json!({
         "recorder": is_recorded.then(|| plan.recipe.recorder()).flatten(),
         "expected": expected,
         "existing": existing,
-        "guards": plan.guards.iter().map(|(_, c)| &c.probe).collect::<Vec<_>>(),
-        "guards_only": guards_only,
-        "named_failure_checks": verify_recipe.named_failure_checks(),
-        "recipe": verify_recipe,
-        "suite": !matches!(step, Step::Prove(_)) && !guards_only,
+        "guards": guards.map(|(_, claim)| &claim.probe).collect::<Vec<_>>(),
+        "recipe": recipe,
+        "suite": matches!(step, Step::Verify(_)),
         "replays": REPLAYS,
         "probe": probe,
         "probe_path": snapshot.probe_path,
@@ -226,9 +227,8 @@ fn configuration(
     });
 
     assert_eq!(config["probe"].is_null(), matches!(step, Step::Baseline));
-    assert!(!guards_only || config["suite"] == false);
-    assert!(!matches!(step, Step::Verify(_)) || config["suite"] == true);
-    assert!(!matches!(step, Step::Prove(_)) || config["suite"] == false);
+    assert!(!is_proving || config["guards"] == json!([]));
+    assert!(is_proving || config["recorder"].is_null());
     Ok(config)
 }
 
@@ -262,80 +262,45 @@ fn guard_results<'a>(
     verdict: &mut ResultSet,
     sheet: &mut Sheet,
 ) -> Result<Guards<'a>> {
-    let guards_only = matches!(step, Step::Baseline) && !plan.guards.is_empty();
-    let run_guards = guards_only
-        || (!matches!(step, Step::Prove(_)) && (verdict.checks || verdict.suite_only_fail));
+    let is_ready = verdict.checks || verdict.suite_only_fail;
+    let is_due = is_ready && !matches!(step, Step::Prove(_));
     ensure!(
-        verdict.guards.len() == if run_guards { plan.guards.len() } else { 0 },
+        verdict.guards.len() == if is_due { plan.guards.len() } else { 0 },
         "incomplete guard replay"
     );
-    assert!(!run_guards || !matches!(step, Step::Prove(_)));
-    assert!(!guards_only || run_guards);
-    let mut broken = None;
-    let mut valid = true;
+    let mut guards = Guards::default();
     for ((id, claim), probe) in plan.guards.iter().zip(std::mem::take(&mut verdict.guards)) {
         let label = match probe.observe(plan.recipe.runtime) {
             Observation::Pass => "pass",
             Observation::Assertion(_) => {
-                broken.get_or_insert(claim);
+                guards.broken.get_or_insert(claim);
                 "failed"
             }
             Observation::Other => {
-                valid = false;
+                guards.silent.get_or_insert(claim);
                 "invalid"
             }
         };
         sheet.meter.guards.insert(*id, label.to_owned());
     }
-
     assert!(verdict.guards.is_empty());
-    assert!(run_guards || broken.is_none());
-    assert!(run_guards || valid);
-    Ok(Guards { valid, broken })
+    assert!(is_due || guards.failed().is_none());
+    let labels = &sheet.meter.guards;
+    assert!(!is_due || plan.guards.iter().all(|(id, _)| labels.contains_key(id)));
+    assert_eq!(
+        guards.failed().is_none(),
+        labels.values().all(|label| label == "pass")
+    );
+    Ok(guards)
 }
 
-fn baseline(
-    plan: &Plan,
-    snapshot: &Snapshot,
-    verdict: ResultSet,
-    guards: Guards<'_>,
-    sheet: &mut Sheet,
-) -> Result<Reply> {
-    let checks = verdict.checks && guards.passed();
-    let guards_only = !plan.guards.is_empty();
-    let Guards { valid, broken } = guards;
+fn baseline(verdict: &ResultSet, guards: &Guards<'_>) -> Result<Reply> {
+    assert!(verdict.guards.is_empty());
+    assert!(verdict.timings.is_empty());
+    ensure!(verdict.checks, "sandbox preparation failed");
     ensure!(verdict.probes.is_empty(), "unexpected probe");
-    if !guards_only {
-        sheet.baseline_observed = Some(verdict.baseline());
-    }
-    assert!(!checks || valid);
-    assert!(!checks || broken.is_none());
-    if valid && let Some(claim) = broken {
-        assert!(guards_only);
-        return Ok(Reply::Recurrence(claim.clone()));
-    }
-    if !checks && !guards_only {
-        let candidates = verdict.failure.into_iter().chain(verdict.failed_tests);
-        for [path, title] in candidates {
-            if plan.context.contains(&path)
-                && plan.recipe.test_command(&path, Some(&title)).is_some()
-                && let Ok(bytes) = bounded(&snapshot.path().join(&path), PROBE_BYTES_MAX)
-                && let Ok(probe) = String::from_utf8(bytes)
-                && probe.contains(&title)
-            {
-                return Ok(Reply::Recurrence(symbiote_core::Claim {
-                    title,
-                    probe,
-                    existing: Some(path),
-                    kind: None,
-                    severity: None,
-                    claim: None,
-                    evidence: None,
-                }));
-            }
-        }
-    }
-    Ok(Reply::Baseline(checks))
+    let reply = guards.broken.cloned().map(Reply::Recurrence);
+    Ok(reply.unwrap_or(Reply::Baseline))
 }
 
 fn prove(plan: &Plan, claim: &Claim, mut verdict: ResultSet, sheet: &mut Sheet) -> Result<Reply> {
@@ -391,9 +356,11 @@ impl Verification<'_> {
 
         let probes = verdict.observations(&candidate.proof.claim, plan)?;
         let passed = probes.iter().all(|p| *p == Observation::Pass);
-        let mut checks = verdict.checks && guards.passed();
+        let failed_guard = guards.failed();
+        let mut checks = verdict.checks && failed_guard.is_none();
         let mut failures = Differential::from_verdict(verdict, checks);
-        if !checks && failures.suite_only && guards.passed() && passed && scope == Scope::Full {
+        let is_open = !checks && failed_guard.is_none() && passed;
+        if is_open && failures.suite_only && scope == Scope::Full {
             checks = failures.confirm(sandbox, plan, snapshot, candidate, sheet)?;
             if checks {
                 sheet.meter.differential_pass = true;
@@ -408,16 +375,14 @@ impl Verification<'_> {
             failures.diagnostic =
                 Some("hardening edit did not fail when production edit was reverted".into());
         }
-        assert!(!checks || guards.passed());
-        assert!(!sheet.meter.differential_pass || passed);
-        let failed_guard = guards.broken.map(|claim| claim.title.as_str());
+        assert!(!checks || failed_guard.is_none());
+        assert!(!sheet.meter.differential_pass || passed && failures.suite_only);
         let Differential {
             failed: effective_failed,
             diagnostic: effective_diag,
             ..
         } = failures;
-        assert!(!sheet.meter.differential_pass || guards.passed());
-        assert!(!checks || failed_guard.is_none());
+        assert!(!sheet.meter.differential_pass || failed_guard.is_none());
         if (!checks || !passed)
             && (probe_output.is_some()
                 || effective_diag.is_some()

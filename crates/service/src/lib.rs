@@ -54,7 +54,6 @@ struct Service<'a, H> {
 struct Watch<S: SignIn> {
     signal: UnixDatagram,
     access: Login<S>,
-    failed_baseline_head: Option<String>,
     last_delivery_check: Option<(DeliveryCheck, Instant)>,
     last_sync: Option<Instant>,
 }
@@ -80,7 +79,6 @@ impl<H: Host> Service<'_, H> {
         let mut watch = Watch {
             signal,
             access: Login::default(),
-            failed_baseline_head: None,
             last_delivery_check: None,
             last_sync: None,
         };
@@ -162,7 +160,6 @@ impl<S: SignIn> Watch<S> {
             Ok(size) => {
                 if &bytes[..size] == WORK {
                     self.access.renew();
-                    self.failed_baseline_head = None;
                     self.last_delivery_check = None;
                     self.last_sync = None;
                 }

@@ -382,7 +382,6 @@ impl Sandbox for FlakySandbox {
                     "probes": [passed, passed, passed],
                     "timings": [{"phase": "check", "index": 0, "code": 1, "duration_ms": 10}],
                     "guards": [],
-                    "failure": null,
                     "check_diagnostic": "(fail) transient flake",
                     "failed_tests": [["range.test.ts", "transient flake"]],
                 });

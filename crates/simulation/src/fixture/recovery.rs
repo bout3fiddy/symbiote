@@ -217,7 +217,7 @@ impl Workers for Wait {
         _: &mut symbiote_engine::Sheet,
     ) -> Result<Reply> {
         match step {
-            Step::Baseline => Ok(Reply::Baseline(true)),
+            Step::Baseline => Ok(Reply::Baseline),
             Step::Locate | Step::Hunt => {
                 let is_placed = matches!(step, Step::Hunt);
                 let place = if is_placed { &plan.target } else { "nowhere" };

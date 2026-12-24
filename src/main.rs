@@ -592,7 +592,6 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
             "companions":snapshot.companions.iter().map(|c|&c.path).collect::<Vec<_>>(),
             "verification":plan.recipe,
             "guard_runs":plan.guards.iter().map(|g|g.0).collect::<Vec<_>>(),
-            "baseline_cached":state.baseline==plan.key() && plan.guards.is_empty(),
             "provider_calls":0,
         }),
         json,

@@ -3,8 +3,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use symbiote_core::Outcome;
 use symbiote_core::pace::Account;
 use symbiote_core::schedule::{
-    Batch, Completion, DELIVERY_WAIT_SECS, READY_QUEUE_MAX, REMOTE_WAKE_SECS, WORKERS_MAX, hold,
-    sync_due,
+    Batch, Completion, DELIVERY_WAIT_SECS, READY_QUEUE_MAX, WORKERS_MAX, hold, sync_due,
 };
 use symbiote_engine::acceptance::Policy;
 use symbiote_engine::{Controller, Options, now_ms};
@@ -26,7 +25,6 @@ const _: () = {
     assert!(TICK_SECS <= DELIVERY_WAIT_SECS);
     assert!(DELIVERY_WAIT_SECS <= RAMP_SECS);
     assert!(STOP_POLL_MS <= TICK_SECS * 1000);
-    assert!(REMOTE_WAKE_SECS <= DAY_SECS);
 };
 
 type Next = (&'static str, Pause);
@@ -58,11 +56,6 @@ impl<H: Host> Service<'_, H> {
             self.sync_remote_head(&mut watch.access)?;
             watch.last_sync = Some(Instant::now());
         }
-        let head = self.repo.base()?.head;
-        if watch.failed_baseline_head.as_ref() == Some(&head) {
-            return Ok(("baseline_failed", watch.delay(REMOTE_WAKE_SECS, active)));
-        }
-        watch.failed_baseline_head = None;
         let due_secs = self.due_secs()?;
         if self.rounds_left()? == 0 && due_secs > 0 {
             let secs = due_secs.min(DAY_SECS - now_ms()? / 1000 % DAY_SECS);
@@ -83,7 +76,7 @@ impl<H: Host> Service<'_, H> {
             service: self,
             pace: &pace,
         };
-        pool.run(watch, active, head)
+        pool.run(watch, active)
     }
 
     fn simulated(&self, pace: &Pace) -> Result<bool> {
@@ -118,6 +111,7 @@ impl<H: Host> Service<'_, H> {
         let now_ms = now_ms()?;
         let unfinished = self.repo.unfinished()?;
         let first_ms = unfinished.iter().map(|run| run.after_ms).min();
+        assert_eq!(first_ms.is_none(), unfinished.is_empty());
         let wait_ms = first_ms.map_or(DAY_MS, |at_ms| at_ms.saturating_sub(now_ms));
         Ok(wait_ms.div_ceil(1000).min(DAY_SECS))
     }
@@ -127,6 +121,7 @@ impl<H: Host> Service<'_, H> {
         let used = self.repo.state()?.budget.used(now_ms()? / DAY_MS);
         let left = limit.saturating_sub(used);
         assert!(left <= limit);
+        assert_eq!(left == 0, used >= limit);
         Ok(left)
     }
 }
@@ -169,20 +164,9 @@ impl<S: SignIn> Watch<S> {
         Ok(())
     }
 
-    fn complete(
-        &mut self,
-        head: String,
-        interval_secs: u64,
-        active: bool,
-        outcome: Option<Completion>,
-    ) -> Next {
-        assert!(self.failed_baseline_head.is_none());
+    fn complete(&self, interval_secs: u64, active: bool, outcome: Option<Completion>) -> Next {
         assert!(interval_secs <= DAY_SECS);
         match outcome {
-            Some(Completion::BaselineFailed) => {
-                self.failed_baseline_head = Some(head);
-                ("baseline_failed", self.delay(REMOTE_WAKE_SECS, active))
-            }
             Some(Completion::Ready) => ("ready", Pause::Secs(0)),
             Some(Completion::Complete) => ("complete", self.delay(interval_secs, active)),
             None | Some(Completion::Interrupted) => ("interrupted", Pause::Retry),
@@ -233,8 +217,7 @@ impl Flight {
 }
 
 impl<H: Host> Pool<'_, H> {
-    fn run(&self, watch: &mut Watch<H::Access>, active: bool, head: String) -> Result<Next> {
-        assert!(!head.is_empty());
+    fn run(&self, watch: &mut Watch<H::Access>, active: bool) -> Result<Next> {
         assert_eq!(self.pace.wait_ms, 0);
         let Service {
             repo,
@@ -260,7 +243,7 @@ impl<H: Host> Pool<'_, H> {
             }
         }
         let interval_secs = settings.interval_secs.min(self.service.due_secs()?);
-        Ok(watch.complete(head, interval_secs, flight.delivery, result?))
+        Ok(watch.complete(interval_secs, flight.delivery, result?))
     }
 
     fn execute(
@@ -339,6 +322,7 @@ impl<H: Host> Pool<'_, H> {
         if self.service.stopped() {
             return Ok(None);
         }
+        assert_eq!(left_ms, 0);
         let Service {
             repo,
             settings,

@@ -34,7 +34,7 @@ export const tries = (run: Run) => [...run.earlier, ...run.steps]
 export const spent = (run: Run) => tries(run).reduce((sum, s) => sum + s.usd, 0)
 export const answered = (run: Run) => run.steps.some((s) => ['found', 'no_finding', 'reproduced', 'did_not_fail'].includes(s.result))
 export const order = ['hunt', 'prove', 'judge', 'repair', 'verify', 'review', 'publish']
-export const step_names: Record<string, string> = { hunt: 'Read', prove: 'Prove', judge: 'Check', repair: 'Fix', verify: 'Test', review: 'Review', publish: 'Merge', baseline: 'Tests before' }
+export const step_names: Record<string, string> = { hunt: 'Read', prove: 'Prove', judge: 'Check', repair: 'Fix', verify: 'Test', review: 'Review', publish: 'Merge', baseline: 'Old bugs' }
 
 export const stage_means: Record<string, string> = { hunt: 'Look for a bug', prove: 'Write a failing test', judge: 'Ask a second model', repair: 'Write the change', verify: 'Run every test', review: 'Review the fix', publish: 'Add it to the project' }
 export const action_of = (run: Run) => (order.includes(run.steps.at(-1)?.action ?? '') ? run.steps.at(-1)!.action : 'hunt')

@@ -88,7 +88,6 @@ def command(args, seconds):
 
 
 TIMINGS = []
-FAILURES = []
 CHECK_DIAGNOSTIC = []
 FAILED_TESTS = []
 SUITE_ONLY_FAIL = [False]
@@ -252,11 +251,11 @@ def measured(phase, index, function):
     return result
 
 
-def bun_case(log, code, wanted=None):
+def bun_case(log, wanted):
     log.seek(0)
-    path = assertion = failure = wanted_result = None
+    path = assertion = result = None
     summary = False
-    counts = {}
+    kinds = set()
     found = 0
     while raw := log.readline(OUTPUT_BYTES_MAX):
         if not raw.endswith(b"\n") and len(raw) == OUTPUT_BYTES_MAX:
@@ -279,30 +278,16 @@ def bun_case(log, code, wanted=None):
             assertion = (assertion + "\n" + line.strip())[:1024]
         elif not summary and line.startswith(("(fail) ", "(pass) ")):
             title = re.sub(r" \[[\d.]+ms\]$", "", line[7:])
-            is_fail = line.startswith("(fail) ")
-            if wanted:
-                if wanted == [path, title]:
-                    found += 1
-                    if is_fail:
-                        wanted_result = [path, title, assertion] if assertion else None
-                    else:
-                        wanted_result = "passed"
-            elif is_fail:
-                if not failure and path and assertion and title and len(title) <= 160:
-                    failure = [path, title, assertion]
+            if wanted == [path, title]:
+                found += 1
+                result = assertion if line.startswith("(fail) ") else "passed"
             assertion = None
         elif match := re.fullmatch(r"\s*(\d+) (pass|fail|error|errors)", line):
             kind = match[2]
-            if kind in counts or kind.startswith("error") and int(match[1]):
+            if kind in kinds or kind.startswith("error") and int(match[1]):
                 return None
-            counts[kind] = int(match[1])
-    if wanted:
-        return wanted_result if found == 1 else None
-    if code == 0 and not failure and counts.get("fail") == 0 and counts.get("pass", 0):
-        return "passed"
-    if code == 1 and failure and "pass" in counts:
-        return failure
-    return None
+            kinds.add(kind)
+    return result if found == 1 else None
 
 
 def group(phase, commands, timeout):
@@ -320,13 +305,6 @@ def group(phase, commands, timeout):
                 except subprocess.TimeoutExpired:
                     code = 124
                 if code != 0:
-                    if (
-                        phase == "check"
-                        and index in config.get("named_failure_checks", [])
-                        and code == 1
-                        and (failure := bun_case(log, code))
-                    ):
-                        FAILURES.append(failure[:2])
                     if not CHECK_DIAGNOSTIC:
                         note = diagnostic_excerpt(log)
                         if not note and code == 124:
@@ -466,12 +444,9 @@ def replay_existing(case):
             timeout=PROBE_SECS,
         ).returncode
         if runtime == "bun":
-            result = bun_case(log, code, [case["path"], title])
-            if result == "passed":
-                return {"code": 0, "output": "passed"}
-            if isinstance(result, list):
-                return {"code": 1, "output": result[2]}
-            return {"code": 2, "output": ""}
+            result = bun_case(log, [case["path"], title])
+            code = 2 if result is None else int(result != "passed")
+            return {"code": code, "output": result or ""}
         log.seek(0)
         text = log.read(OUTPUT_BYTES_MAX).decode("utf-8", "replace")
     return existing_verdict(runtime, title, code, text)
@@ -653,7 +628,6 @@ def emit_results(checks, probes, guards):
                 "probes": probes,
                 "timings": TIMINGS,
                 "guards": guards,
-                "failure": FAILURES[0] if FAILURES else None,
                 "check_diagnostic": CHECK_DIAGNOSTIC[0] if CHECK_DIAGNOSTIC else None,
                 "failed_tests": FAILED_TESTS[:FAILED_TESTS_MAX],
             }
@@ -687,8 +661,7 @@ def main():
         if not command(["git", "add", "-f", "."], SETUP_SECS):
             raise RuntimeError("git add")
         ready = prepare(Path(work))
-        guards_only = bool(config.get("guards_only"))
-        run_suite = bool(config["suite"]) and not guards_only
+        run_suite = bool(config["suite"])
         probes = []
         probe_passed = True
         if config["probe"] is not None:
@@ -704,7 +677,7 @@ def main():
             checks = ready and (not run_suite or group("check", RECIPE["checks"], CHECK_SECS))
         unchanged()
         guards = []
-        if ready and (guards_only or (run_suite and (checks or SUITE_ONLY_FAIL[0]))):
+        if checks or SUITE_ONLY_FAIL[0]:
             for index, text in enumerate(config["guards"]):
                 guards.extend(probe_runs(text, 1, index))
     emit_results(checks, probes, guards)

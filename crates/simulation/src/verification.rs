@@ -92,11 +92,6 @@ fn check_runtime(case: Sample, path: &str, command: &str) -> Result<()> {
     let snapshot = repo.snapshot(&plan)?;
     assert_eq!(snapshot.neighbor_path.as_deref(), Some(path));
     let recipe = &plan.recipe;
-    if rt == Runtime::Bun {
-        assert_eq!(recipe.named_failure_checks(), [0]);
-    } else {
-        assert!(recipe.named_failure_checks().is_empty());
-    }
     let focused = recipe
         .test_command(path, None)
         .context("missing test command")?;
@@ -116,7 +111,6 @@ fn check_runtime(case: Sample, path: &str, command: &str) -> Result<()> {
     plan.recipe.checks.insert(0, vec!["typecheck".into()]);
     fast_verify(&mut sandbox, &plan, &snapshot, case)?;
     assert_eq!(sandbox.calls, 2);
-    assert_eq!(sandbox.request["named_failure_checks"], json!([]));
     assert_eq!(
         sandbox.request["recipe"]["checks"],
         json!([["typecheck"], focused])
