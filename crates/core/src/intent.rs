@@ -5,12 +5,31 @@ pub const BEHAVIOURS_MAX: usize = 12;
 pub const INVARIANTS_MAX: usize = 24;
 pub const PLACES_MAX: usize = 12;
 pub const SENTENCE_CHARS_MAX: usize = 300;
+const QUOTE_CHARS_MIN: usize = 20;
 pub const HOW_CHARS_MAX: usize = 1500;
 const _: () = {
     assert!(BEHAVIOURS_MAX <= INVARIANTS_MAX);
     assert!(PLACES_MAX > 0);
     assert!(SENTENCE_CHARS_MAX < HOW_CHARS_MAX);
+    assert!(QUOTE_CHARS_MIN < SENTENCE_CHARS_MAX);
 };
+const CHECKS: [&str; 4] = ["INVARIANT", "INVARIANTS", "PROPERTY", "PROPERTIES"];
+const SETTINGS: [&str; 14] = [
+    "CONSTANT",
+    "CONSTANTS",
+    "SPECIFICATION",
+    "INIT",
+    "NEXT",
+    "SYMMETRY",
+    "VIEW",
+    "ALIAS",
+    "CONSTRAINT",
+    "CONSTRAINTS",
+    "ACTION_CONSTRAINT",
+    "ACTION_CONSTRAINTS",
+    "CHECK_DEADLOCK",
+    "POSTCONDITION",
+];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Behaviour {
@@ -48,14 +67,46 @@ pub enum Entry {
     Files(Places),
 }
 
-fn letters(text: &str) -> String {
-    let letters = text.chars().filter(|c| c.is_alphanumeric());
-    letters.flat_map(char::to_lowercase).collect()
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Skipped {
+    pub name: String,
+    pub why: String,
+}
+
+fn plain(text: &str) -> String {
+    let words: Vec<_> = text.split_whitespace().collect();
+    let plain = words.join(" ").to_lowercase();
+    assert!(!plain.contains(['\n', '\t']));
+    assert!(!plain.ends_with(' '));
+    plain
 }
 
 pub fn says(text: &str, quote: &str) -> bool {
-    let quote = letters(quote);
-    !quote.is_empty() && letters(text).contains(&quote)
+    let quote = plain(quote);
+    !quote.is_empty() && plain(text).contains(&quote)
+}
+
+pub fn checked_names(configuration: &str) -> Vec<String> {
+    let (mut code, mut rest) = (String::new(), configuration);
+    while let Some((before, comment)) = rest.split_once("(*") {
+        code = code + before + " ";
+        rest = comment.split_once("*)").map_or("", |(_, after)| after);
+        assert!(rest.len() < configuration.len());
+    }
+    code += rest;
+    let lines = code.lines();
+    let lines = lines.map(|line| line.split_once("\\*").map_or(line, |(line, _)| line));
+    let (mut is_check, mut names) = (false, vec![]);
+    for word in lines.flat_map(str::split_whitespace) {
+        if CHECKS.contains(&word) || SETTINGS.contains(&word) {
+            is_check = CHECKS.contains(&word);
+        } else if is_check && !names.iter().any(|name| name == word) {
+            names.push(word.to_owned());
+        }
+    }
+    assert!(names.iter().all(|name| !name.is_empty()));
+    names
 }
 
 pub fn names(text: &str, name: &str) -> bool {
@@ -96,28 +147,48 @@ impl Behaviour {
         let words = sentence(&self.words).map_err(|why| format!("words {why}"))?;
         let quote = brief(&self.quote, SENTENCE_CHARS_MAX).map_err(|why| format!("quote {why}"))?;
         if !says(text, &quote) {
-            return Err("quote is not in text: copy one unbroken passage word for word".into());
+            return Err("quote is not in text: copy one unbroken passage, signs included".into());
+        }
+        let is_whole = plain(text) == plain(&quote);
+        if !is_whole && quote.chars().count() < QUOTE_CHARS_MIN {
+            return Err(format!("quote has less than {QUOTE_CHARS_MIN} characters"));
         }
         assert!(words.chars().count() <= SENTENCE_CHARS_MAX);
+        assert!(quote.chars().count() <= SENTENCE_CHARS_MAX);
         Ok(Self { words, quote })
     }
 }
 
 impl Invariant {
-    pub fn checked(self, text: &str) -> Result<Self, String> {
+    pub fn checked(self, checks: &[String]) -> Result<Self, String> {
         let words = sentence(&self.words).map_err(|why| format!("words {why}"))?;
         let formula = self.formula.filter(|name| !name.trim().is_empty());
-        if let Some(name) = formula.as_ref().filter(|name| !names(text, name)) {
+        if let Some(name) = formula.as_ref().filter(|name| !checks.contains(name)) {
             return Err(format!(
-                "formula {name:.80} is no name in text, copy it or use null"
+                "formula {name:.80} is not in request.checks, copy it or use null"
             ));
         }
         assert!(words.chars().count() <= SENTENCE_CHARS_MAX);
+        assert!(formula.as_ref().is_none_or(|name| checks.contains(name)));
         Ok(Self {
             words,
             formula,
             ..self
         })
+    }
+}
+
+impl Skipped {
+    pub fn checked(self, checks: &[String]) -> Result<Self, String> {
+        if !checks.contains(&self.name) {
+            return Err(format!("{:.80} is not in request.checks", self.name));
+        }
+        let why = brief(&self.why, SENTENCE_CHARS_MAX);
+        let why = why.map_err(|why| format!("why of {} {why}", self.name))?;
+        let why = why.trim_end_matches('.').to_owned();
+        assert!(checks.contains(&self.name));
+        assert!(!why.contains('\n'));
+        Ok(Self { why, ..self })
     }
 }
 
@@ -129,7 +200,8 @@ impl Place {
         }
         let why = brief(&self.why, SENTENCE_CHARS_MAX);
         let why = why.map_err(|why| format!("why of {path:.200} {why}"))?;
-        assert!(!path.is_empty());
+        assert!(!path.starts_with("./"));
+        assert!(!why.is_empty());
         Ok(Self { path, why })
     }
 }

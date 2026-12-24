@@ -154,7 +154,7 @@ func TestSymbiote(t *testing.T) {
 fn zig() -> Sample {
     Sample {
         runtime: Runtime::Zig,
-        manifest: "README.md",
+        manifest: "NOTICE",
         metadata: "# clamp\n",
         path: "src/root.zig",
         source: "pub fn clamp(n:i32, limit:i32) i32 { return @max(n,limit); }\n",

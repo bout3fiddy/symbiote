@@ -1,10 +1,15 @@
+mod basis;
+mod documents;
+
 use crate::database::{self, Saving, rows};
 use crate::{PROBE_BYTES_MAX, Repo, Runtime, Undo};
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use basis::{rest, write_down};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
+use symbiote_core::intent::PLACES_MAX;
 use symbiote_core::line::{Kind, OPEN_MAX, Waiting, line_up};
 use symbiote_core::{Claim, Outcome, Severity};
 
@@ -12,7 +17,6 @@ pub const AGENT: &str = "agent";
 pub const SYMBIOTE: &str = "symbiote";
 const WORDS_CHARS_MAX: usize = 2000;
 const ROW_BYTES_MAX: usize = 4 * PROBE_BYTES_MAX;
-const FILES_MAX: usize = 12;
 const LISTED_MAX: usize = 100;
 const ABOVE_MAX: usize = 16;
 const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, same)
@@ -217,8 +221,8 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
         "say it in 1 to {WORDS_CHARS_MAX} characters"
     );
     if let Body::Files(place) = &draft.body {
-        let is_few = (1..=FILES_MAX).contains(&place.files.len());
-        ensure!(is_few, "name 1 to {FILES_MAX} files");
+        let is_few = (1..=PLACES_MAX).contains(&place.files.len());
+        ensure!(is_few, "name 1 to {PLACES_MAX} files");
     }
     let record = database::record(draft, ROW_BYTES_MAX)?;
     let id = db.query_row(ADD, (record, draft.same()), |row| row.get(0))?;

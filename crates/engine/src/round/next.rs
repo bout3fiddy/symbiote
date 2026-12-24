@@ -22,7 +22,7 @@ pub(crate) struct Next {
 impl Next {
     pub(crate) fn first(plan: &Plan) -> Self {
         assert!(!plan.target.is_empty());
-        assert!(plan.editable.contains_key(&plan.target));
+        assert!(plan.basis.is_some() || plan.editable.contains_key(&plan.target));
         Self {
             step: Step::start(!plan.guards.is_empty()),
             hunter: plan.hunter_model.clone(),

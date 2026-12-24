@@ -30,7 +30,8 @@ impl Repo {
             if trace.run.base.branch == base.branch
                 && let Some(outcome) = trace.outcome
             {
-                let is_free = trace.run.bug.is_none_or(|bug| !reported.contains(&bug));
+                let is_open = trace.run.bug.is_none_or(|bug| !reported.contains(&bug));
+                let is_free = is_open && trace.run.row.is_none();
                 let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
                 trace.rate(&mut history.standings, weight(age_ms));
                 history.record(trace, outcome, &base, is_free);

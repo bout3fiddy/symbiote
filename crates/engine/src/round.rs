@@ -93,10 +93,11 @@ impl Controller<'_> {
         workers: &mut impl Workers,
     ) -> Result<Option<Round>> {
         let open = state.asks.len() + state.jobs.len() + self.repo.unfinished()?.len();
-        if open >= state::HISTORY_MAX || !self.reserve(&mut state)? {
+        if open >= state::HISTORY_MAX {
             return Ok(None);
         }
         let inventory = self.inventory()?;
+        self.repo.study(&inventory)?;
         let ticket = Ticket {
             id: state.next_id()?,
             base: inventory.base.clone(),
@@ -104,6 +105,7 @@ impl Controller<'_> {
             proposal: None,
             undo: None,
             bug: None,
+            row: None,
         };
         let runtime = inventory.selection();
         let mut plan = self.repo.plan_with_hunters(
@@ -118,10 +120,12 @@ impl Controller<'_> {
         ensure!(ticket.base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
         let is_busy = state.busy_files().any(|path| *path == plan.target);
-        if selection.start.is_none() && is_busy {
+        let is_spent = plan.basis.is_none() && !self.reserve(&mut state)?;
+        if is_spent || selection.start.is_none() && is_busy {
             return Ok(None);
         }
-        assert!(!is_busy || matches!(selection.start, Some(Step::Locate)));
+        let is_placed = plan.basis.is_none() && !matches!(selection.start, Some(Step::Locate));
+        assert!(!is_busy || !is_placed);
         let mut round = Round {
             lock: Some(lock),
             state,
@@ -172,12 +176,14 @@ impl Controller<'_> {
 impl Round {
     fn reserve(&mut self, controller: &mut Controller<'_>, selection: Selection) -> Result<()> {
         assert!(self.plan.cursor < self.plan.targets);
-        assert!(self.plan.editable.contains_key(&self.plan.target));
+        let is_code = self.plan.editable.contains_key(&self.plan.target);
+        assert!(is_code || selection.row.is_some());
         assert!(self.lock.is_some());
         let is_known = selection.start.is_some();
         self.ticket.target.clone_from(&self.plan.target);
         self.ticket.undo.clone_from(&self.plan.undo);
         self.ticket.bug = selection.bug;
+        self.ticket.row = selection.row;
         if let Some(known) = selection.known {
             self.next.attempts.resume(known);
         }
@@ -193,6 +199,9 @@ impl Round {
         assert!(!run.is_pending());
         controller.repo.change(|db| {
             journal::save(db, &run)?;
+            if let Some(row) = selection.row {
+                line::take(db, row, run.run.id, now_ms()?)?;
+            }
             self.begin(db)?;
             self.next.save(db, self.ticket.id)?;
             self.evidence(db, &self.next.step)?;
@@ -444,6 +453,10 @@ impl Round {
     }
 
     fn adopt(&mut self, db: &Saving<'_>, reply: &mut Reply, sheet: &mut Sheet) -> Result<()> {
+        if let Reply::Rows(entries) = &*reply {
+            let model = sheet.meter.model.as_deref().context("no writer")?;
+            return line::write_down(db, (&self.ticket, &self.plan), entries, model);
+        }
         let (None, Reply::Hunt(Some(claim)) | Reply::Recurrence(claim)) =
             (self.ticket.bug, &*reply)
         else {
@@ -522,7 +535,9 @@ impl Round {
             self.state.finish(db, ticket, Outcome::Interrupted)
         })?;
         assert_eq!(run.outcome, Outcome::Interrupted);
-        (controller.emit)(Event::Finished { run: run.clone() });
+        (controller.emit)(Event::Finished {
+            run: Box::new(run.clone()),
+        });
         Ok(run)
     }
 
@@ -563,7 +578,9 @@ impl Round {
         })?;
         let is_held = self.state.jobs.iter().any(|job| job.ticket.id == id);
         assert_eq!(is_held, asked.is_some());
-        (controller.emit)(Event::Finished { run: run.clone() });
+        (controller.emit)(Event::Finished {
+            run: Box::new(run.clone()),
+        });
         drop(self.lock);
         if let Some((sheet, asked)) = asked {
             let question = Question {

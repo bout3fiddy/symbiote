@@ -2,20 +2,20 @@ use super::exchange::Exchange;
 use super::{TURNS_MAX, clean_summary, context};
 use crate::catalog::MODELS;
 use crate::model::ModelProvider;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::intent::{
     BEHAVIOURS_MAX, Behaviour, Entry, HOW_CHARS_MAX, INVARIANTS_MAX, Invariant, PLACES_MAX, Place,
-    Places, brief,
+    Places, Skipped, brief,
 };
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Reply, Step};
 use symbiote_engine::{Basis, Plan, Sheet, Snapshot};
 
-type Checked = (Vec<Entry>, Vec<String>);
+type Checked = (Vec<Entry>, Vec<String>, Option<String>);
 
 pub(super) fn write(
     model: &mut impl ModelProvider,
@@ -38,6 +38,7 @@ pub(super) fn write(
         ),
     };
     assert!(!spares.contains(&id));
+    assert!(!basis.words.is_empty());
     let origin = sheet.origin.clone();
     let task = Exchange {
         id,
@@ -53,22 +54,23 @@ pub(super) fn write(
     sheet.meter.model = Some(id.to_owned());
     let stage = json!({"instructions": told, "request": basis.request});
     let mut kept = vec![];
+    let mut is_told = false;
     let done = task.checked(model, &stage, sheet, None, |_, data, sheet: &mut Sheet| {
-        sheet.covered = clean_summary(data["how"].as_str().map(str::to_owned));
-        let (good, bad) = match step {
+        let (good, bad, note) = match step {
             Step::Read => behaviours(&data, &basis.text),
-            Step::Derive => invariants(&data, &basis.text),
+            Step::Derive => invariants(&data, &basis.checks),
             _ => places(&data, plan),
         };
+        let refused = (!bad.is_empty()).then(|| format!("Refused: {}.", bad.join("; ")));
+        let notes: Vec<_> = note.into_iter().chain(refused).collect();
+        sheet.covered = clean_summary(Some(notes.join(" ")));
         kept = good;
-        Ok(if bad.is_empty() {
-            Ok(())
-        } else {
-            Err(bad.join("\n"))
-        })
+        let is_done = bad.is_empty() || is_told && !kept.is_empty();
+        is_told = true;
+        Ok(is_done.then_some(()).ok_or_else(|| bad.join("\n")))
     })?;
     if let Err(why) = done {
-        ensure!(!kept.is_empty(), "invalid row: {why}");
+        bail!("invalid row: {why}");
     }
     sheet.thread = None;
     assert!(kept.len() <= INVARIANTS_MAX);
@@ -86,10 +88,14 @@ fn list<T: DeserializeOwned>(data: &Value, key: &str, count_max: usize) -> Vec<R
     let Some(all) = data[key].as_array() else {
         return vec![Err(format!("the answer needs a list named {key}"))];
     };
-    let entries = all.iter().take(count_max);
+    let (count, entries) = (all.len(), all.iter().take(count_max));
     let read = |entry: &Value| T::deserialize(entry).map_err(|why| why.to_string());
-    let entries: Vec<_> = entries.map(read).collect();
-    assert!(entries.len() <= count_max);
+    let mut entries: Vec<_> = entries.map(read).collect();
+    if count > count_max {
+        let why = format!("{count} in {key}, at most {count_max} are allowed");
+        entries.push(Err(why));
+    }
+    assert!(entries.len() <= count_max + 1);
     entries
 }
 
@@ -101,19 +107,49 @@ fn sorted<T>(checked: impl Iterator<Item = Result<T, String>>) -> (Vec<T>, Vec<S
             Err(why) => bad.push(format!("entry {}: {why}", at + 1)),
         }
     }
+    assert!(good.len() <= INVARIANTS_MAX.max(PLACES_MAX));
+    assert!(bad.iter().all(|why| !why.is_empty()));
     (good, bad)
 }
 
 fn behaviours(data: &Value, text: &str) -> Checked {
     let all = list::<Behaviour>(data, "behaviours", BEHAVIOURS_MAX).into_iter();
-    let checked = all.map(|entry| entry?.checked(text).map(Entry::Behaviour));
-    sorted(checked)
+    let (good, bad) = sorted(all.map(|entry| entry?.checked(text).map(Entry::Behaviour)));
+    assert!(good.len() <= BEHAVIOURS_MAX);
+    assert!(good.iter().all(|one| matches!(one, Entry::Behaviour(_))));
+    (good, bad, None)
 }
 
-fn invariants(data: &Value, text: &str) -> Checked {
+fn invariants(data: &Value, checks: &[String]) -> Checked {
     let all = list::<Invariant>(data, "invariants", INVARIANTS_MAX).into_iter();
-    let checked = all.map(|entry| entry?.checked(text).map(Entry::Invariant));
-    sorted(checked)
+    let (good, mut bad) = sorted(all.map(|entry| entry?.checked(checks)));
+    if checks.is_empty() {
+        return (good.into_iter().map(Entry::Invariant).collect(), bad, None);
+    }
+    let all = list::<Skipped>(data, "left_out", checks.len()).into_iter();
+    let (skipped, wrong) = sorted(all.map(|entry| entry?.checked(checks)));
+    bad.extend(wrong.iter().map(|why| format!("left_out, {why}")));
+    let is_written = |name: &&String| good.iter().any(|rule| rule.formula.as_ref() == Some(name));
+    let written = checks.iter().filter(is_written).count();
+    assert!(written <= good.len());
+    assert!(skipped.len() <= checks.len());
+    let is_lost =
+        |name: &&String| !is_written(name) && !skipped.iter().any(|skipped| skipped.name == **name);
+    let lost = checks.iter().filter(is_lost);
+    bad.extend(lost.map(|name| format!("{name} is neither in invariants nor in left_out")));
+    let why = skipped
+        .iter()
+        .map(|one| format!(" Left out {}: {}.", one.name, one.why));
+    let why: String = why.collect();
+    let note = format!(
+        "{written} of {} checked names written down.{why}",
+        checks.len()
+    );
+    (
+        good.into_iter().map(Entry::Invariant).collect(),
+        bad,
+        Some(note),
+    )
 }
 
 fn places(data: &Value, plan: &Plan) -> Checked {
@@ -122,22 +158,16 @@ fn places(data: &Value, plan: &Plan) -> Checked {
     let (mut files, mut bad) = sorted(all.map(|entry| entry?.checked(is_known)));
     let mut seen = BTreeSet::new();
     files.retain(|file| seen.insert(file.path.clone()));
-    if files.is_empty() {
-        return (vec![], bad);
-    }
+    assert_eq!(files.len(), seen.len());
+    assert!(files.len() <= PLACES_MAX);
     let how = brief(data["how"].as_str().unwrap_or_default(), HOW_CHARS_MAX);
-    if !files
-        .iter()
-        .any(|file| plan.editable.contains_key(&file.path))
-    {
+    let how = how.map_err(|why| bad.push(format!("how {why}"))).ok();
+    let is_code = |file: &Place| plan.editable.contains_key(&file.path);
+    if !files.is_empty() && !files.iter().any(is_code) {
         bad.push("none of these files can be repaired here, name production code".into());
-        return (vec![], bad);
+        files.clear();
     }
-    match how {
-        Ok(how) => (vec![Entry::Files(Places { how, files })], bad),
-        Err(why) => {
-            bad.push(format!("how {why}"));
-            (vec![], bad)
-        }
-    }
+    let good = how.clone().filter(|_| !files.is_empty());
+    let good = good.map(|how| Entry::Files(Places { how, files }));
+    (good.into_iter().collect(), bad, how)
 }

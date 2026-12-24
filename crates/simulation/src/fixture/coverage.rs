@@ -48,6 +48,7 @@ fn pick(repo: &Repo, run: u64, changes: &[&str]) -> Result<String> {
                 proposal: None,
                 undo: None,
                 bug: None,
+                row: None,
             },
             outcome: Outcome::Interrupted,
         })

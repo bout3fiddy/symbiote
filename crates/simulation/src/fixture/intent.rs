@@ -1,0 +1,520 @@
+use super::*;
+use symbiote_core::intent;
+use symbiote_core::line::{Kind, rest_ms};
+use symbiote_engine::line::{Body, Progress, Row, SYMBIOTE};
+use symbiote_providers::boundless::{decode, encode};
+
+const GUIDE: &str = "docs/upper-limit.md";
+const SPEC: &str = "formal/UpperLimit.tla";
+const PROMISE: &str = "A number never gets past\nthe limit somebody has set";
+const LATER: &str = "Limits stay as they are after a restart";
+const TEXT: &str = "# Limits\n\nA number **never** gets past\nthe limit somebody has set.\n";
+const MODULE: &str = "---- MODULE UpperLimit ----\nTypes == shown \\in Nat\n\
+    NeverAbove == shown <= limit\nSettles == <>[](shown = limit)\n====\n";
+const CHECKED_BY: &str = "SPECIFICATION Spec \\* PROPERTY Old\nCONSTANTS\n  Slow = FALSE\n\
+    INVARIANTS Types (* INVARIANT\n Gone *) NeverAbove\nPROPERTY Settles\n";
+const HOW: &str = "The number comes in, is clamped once, and is shown.";
+const LONG_LINES: usize = 400;
+
+type Answers = fn(&str, usize, &Value) -> Value;
+type Asked = Vec<(&'static str, Value)>;
+
+pub(super) fn replay() -> Result<()> {
+    walked()?;
+    in_parts()?;
+    renewed()?;
+    mended()?;
+    counted()?;
+    strict();
+    put_off()?;
+    cut_at_each_save()?;
+    rested()
+}
+
+struct Writer {
+    asked: Asked,
+    answers: Answers,
+}
+
+impl Model for Writer {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let request = encode(input)?;
+        let stage: Value = serde_json::from_str(stage_text(&request))?;
+        let told = stage["instructions"].as_str().context("untold")?;
+        let step = [
+            ("behaviours\":[", "read"),
+            ("invariants\":[", "derive"),
+            ("why nothing fits", "find"),
+        ];
+        let step = step.iter().find(|(mark, _)| told.contains(mark));
+        let step = step.map_or("hunt", |(_, step)| *step);
+        let tries = self.asked.iter().filter(|(known, _)| *known == step);
+        let answer = (self.answers)(step, tries.count(), &stage["request"]);
+        let is_talk = matches!(step, "read" | "derive");
+        assert_eq!(
+            request["tool_choice"] == "none",
+            is_talk,
+            "{step} with tools"
+        );
+        self.asked.push((step, request.clone()));
+        decode(input.profile, response(answer))
+    }
+}
+
+fn answers(step: &str, _: usize, request: &Value) -> Value {
+    let is_promise = request["behaviour"].is_string();
+    match step {
+        "read" => json!({"behaviours":[{"words":"Nobody sees a number above the limit.",
+            "quote":"a number **NEVER** gets past the limit"}]}),
+        "derive" if is_promise => json!({"invariants":[
+            {"words":"Two limits at once keep the lower one.","harm":"medium"},
+            {"words":"A new limit counts for the next number.","harm":"low"}]}),
+        "derive" => json!({"invariants":[{"words":"A shown number is never above its limit.",
+            "formula":"NeverAbove","harm":"high"}],
+            "left_out":[{"name":"Types","why":"It checks only types."},
+                {"name":"Settles","why":"It helps the model."}]}),
+        "find" => json!({"how":HOW,"files":[{"path":"range.ts","why":"It clamps."},
+            {"path":"./other.ts","why":"It hands the number on."}]}),
+        _ => json!({"finding":null,"covered":"nothing"}),
+    }
+}
+
+fn commit(repo: &Repo, path: &str, text: Option<&str>) -> Result<()> {
+    let file = repo.root.join(path);
+    match text {
+        Some(text) => {
+            fs::create_dir_all(file.parent().context("folder")?)?;
+            fs::write(file, text)?;
+        }
+        None => fs::remove_file(file)?,
+    }
+    repo.git(&["add", "-A", "--", path])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "documents"])?;
+    Ok(())
+}
+
+fn start(root: &Path) -> Result<Repo> {
+    let repo = init(root, sample(Runtime::Bun))?;
+    let other = "import { clampToMaximum } from './range'\n\
+        export const shown = (n: number) => clampToMaximum(n, 9)\n";
+    commit(&repo, "other.ts", Some(other))?;
+    Ok(repo)
+}
+
+fn project(root: &Path) -> Result<Repo> {
+    let repo = start(root)?;
+    commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
+    commit(&repo, SPEC, Some(MODULE))?;
+    commit(&repo, GUIDE, Some(TEXT))?;
+    Ok(repo)
+}
+
+fn round(repo: &Repo, answers: Answers) -> Result<(Outcome, Asked)> {
+    let (outcome, asked) = tried(repo, answers)?;
+    Ok((outcome?, asked))
+}
+
+fn tried(repo: &Repo, answers: Answers) -> Result<(Result<Outcome>, Asked)> {
+    let mut team = Team {
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+        model: Writer {
+            asked: vec![],
+            answers,
+        },
+    };
+    let run = Controller {
+        repo,
+        options: options(),
+        emit: &mut |_| {},
+    }
+    .round(&mut team);
+    let outcome = run.and_then(|run| Ok(run.context("no work")?.outcome));
+    Ok((outcome, team.model.asked))
+}
+
+fn listed(repo: &Repo, kind: Kind) -> Result<Vec<Row>> {
+    let mut rows = repo.rows(Some(kind), None)?;
+    rows.reverse();
+    Ok(rows)
+}
+
+fn waiting(repo: &Repo) -> Result<usize> {
+    let rows = repo.rows(None, None)?;
+    Ok(rows
+        .iter()
+        .filter(|row| row.state == Progress::Waiting)
+        .count())
+}
+
+fn request(asked: &(&str, Value)) -> Result<Value> {
+    let stage: Value = serde_json::from_str(stage_text(&asked.1))?;
+    Ok(stage["request"].clone())
+}
+
+fn walked() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    let mut seen = vec![];
+    for step in ["derive", "find", "read", "derive", "find", "find"] {
+        let (outcome, asked) = round(&repo, answers)?;
+        let [(name, _)] = &asked[..] else {
+            bail!("{} calls for {step}", asked.len())
+        };
+        assert_eq!((*name, outcome), (step, Outcome::Written));
+        seen.extend(asked);
+    }
+    assert_eq!(repo.state()?.budget.rounds, 0, "took a round of the day");
+    let passage: Value = serde_json::from_str(
+        seen[0].1["messages"][1]["content"]
+            .as_str()
+            .context("no text")?,
+    )?;
+    let text = passage["text"].as_str().context("no text")?;
+    assert_eq!(passage["document"], SPEC);
+    assert!(text.starts_with(MODULE) && text.ends_with(CHECKED_BY));
+    assert_eq!(request(&seen[2])?["known"], json!([]));
+    let known = json!(["A shown number is never above its limit. (NeverAbove)"]);
+    assert_eq!(request(&seen[3])?["known"], known);
+    let told = request(&seen[5])?;
+    assert_eq!(told["neighbours"][0]["how"], HOW);
+    assert_eq!(told["invariant"], "A new limit counts for the next number.");
+    assert_eq!(
+        (&told["source"], &told["harm"]),
+        (&json!(GUIDE), &json!("low"))
+    );
+    written(&repo)?;
+    let before = repo.rows(None, None)?;
+    let (outcome, asked) = round(&repo, answers)?;
+    assert_eq!((asked[0].0, outcome), ("hunt", Outcome::NoFinding));
+    let files = merge_payload(&asked[0].1)?["catalog"].to_string();
+    assert!(files.contains("UpperLimit.tla") && !files.contains("upper-limit.md"));
+    commit(&repo, "third.ts", Some("export const third = 3\n"))?;
+    round(&repo, answers)?;
+    assert_eq!(repo.rows(None, None)?, before, "one version, two rows");
+    assert_eq!(repo.state()?.budget.rounds, 2);
+    Ok(())
+}
+
+fn written(repo: &Repo) -> Result<()> {
+    let [spec, guide] = &listed(repo, Kind::Project)?[..] else {
+        bail!("not one row per document")
+    };
+    assert_eq!((&*spec.words, &*guide.words), (SPEC, GUIDE));
+    let Body::Project(document) = &guide.body else {
+        bail!("no document")
+    };
+    assert_eq!((&*document.path, document.part), (GUIDE, 0));
+    let files = listed(repo, Kind::Files)?;
+    assert_eq!(files.len(), 3);
+    let above = repo.above(files[1].id)?;
+    let above: Vec<_> = above.iter().map(|row| (&*row.words, row.outcome)).collect();
+    let words = "Two limits at once keep the lower one.";
+    assert_eq!(
+        above,
+        [
+            (words, None),
+            (words, Some(Outcome::Written)),
+            (
+                "Nobody sees a number above the limit.",
+                Some(Outcome::Written)
+            ),
+            (GUIDE, Some(Outcome::Written))
+        ]
+    );
+    let Body::Files(place) = &files[0].body else {
+        bail!("no files")
+    };
+    let paths: Vec<_> = place.files.iter().map(|file| &*file.path).collect();
+    assert_eq!(paths, ["range.ts", "other.ts"]);
+    for (id, row) in (1..).zip([spec.id, files[0].id - 1]) {
+        let run = repo.inspect(id, false)?;
+        assert_eq!(
+            (&run["run"]["row"], &run["run"]["target"]),
+            (&json!(row), &json!(SPEC))
+        );
+        let model = &run["stages"][0]["meter"]["model"];
+        let below = repo
+            .rows(None, None)?
+            .into_iter()
+            .find(|below| below.parent == Some(row));
+        assert_eq!(json!(below.context("nothing below")?.added_by), *model);
+        assert_ne!(*model, SYMBIOTE);
+    }
+    Ok(())
+}
+
+fn in_parts() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let line = |at| match at % 50 {
+        0 => format!("## Chapter {at}\n"),
+        at => format!("Line {at} says that nothing is lost, whatever happens.\n"),
+    };
+    let long: String = (0..LONG_LINES).map(line).collect();
+    commit(&repo, GUIDE, Some(&long))?;
+    let nothing: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
+    let mut text = String::new();
+    let mut count = 0;
+    while let (outcome, asked) = round(&repo, nothing)?
+        && asked[0].0 == "read"
+    {
+        assert_eq!(outcome, Outcome::NoFinding);
+        let passage = asked[0].1["messages"][1]["content"].as_str();
+        let passage: Value = serde_json::from_str(passage.context("no text")?)?;
+        let part = passage["text"].as_str().context("no text")?;
+        assert!(part.starts_with("## Chapter"), "cut in the middle");
+        assert!(part.len() <= 8192);
+        text += part;
+        count += 1;
+    }
+    assert_eq!(text, long);
+    let rows = listed(&repo, Kind::Project)?;
+    assert_eq!((rows.len(), waiting(&repo)?), (count, 0));
+    assert_eq!(rows[1].words, "docs/upper-limit.md, part 2");
+    Ok(())
+}
+
+fn renewed() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let text = |last: &str| format!("# Limits\n\n{PROMISE}.\n\n{last}.\n");
+    let two: Answers = |step, tries, request| match step {
+        "read" => json!({"behaviours":[
+            {"words":"Nobody sees a number above the limit.","quote":PROMISE},
+            {"words":"A restart keeps the limits.","quote":LATER}]}),
+        "derive" => json!({"invariants":[{"words":
+            format!("It holds that {}", request["quote"].as_str().unwrap_or_default()),
+            "harm":"high"}]}),
+        _ => answers(step, tries, request),
+    };
+    commit(&repo, GUIDE, Some(&text(LATER)))?;
+    round(&repo, two)?;
+    round(&repo, two)?;
+    let ends = |kind| -> Result<Vec<_>> {
+        Ok(listed(&repo, kind)?.iter().map(|row| row.outcome).collect())
+    };
+    assert_eq!(waiting(&repo)?, 2, "one promise and one invariant");
+    commit(&repo, GUIDE, Some(&text("Something else")))?;
+    let (_, asked) = round(&repo, answers)?;
+    assert_eq!(asked[0].0, "find", "the promise still stands");
+    use Outcome::{NoFinding, Stale, Written};
+    assert_eq!(ends(Kind::Behaviour)?, [Some(Written), Some(Stale)]);
+    assert_eq!(ends(Kind::Project)?, [Some(Stale), None]);
+    let nothing: Answers = |_, _, request| {
+        assert_eq!(
+            request["known"],
+            json!(["Nobody sees a number above the limit."])
+        );
+        json!({"behaviours":[]})
+    };
+    assert_eq!(round(&repo, nothing)?.0, NoFinding);
+    commit(&repo, GUIDE, Some(&text(LATER)))?;
+    let (_, asked) = round(&repo, two)?;
+    assert_eq!(asked[0].0, "read", "an old version came back unread");
+    let ended = ends(Kind::Behaviour)?;
+    assert_eq!(
+        ended,
+        [Some(Written), Some(Stale), None],
+        "a promise came back"
+    );
+    round(&repo, two)?;
+    assert_eq!(ends(Kind::Invariant)?, [Some(Written), None]);
+    commit(&repo, GUIDE, None)?;
+    let (_, asked) = round(&repo, answers)?;
+    assert_eq!(asked[0].0, "hunt", "worked for a document that is gone");
+    assert_eq!(ends(Kind::Invariant)?, [Some(Written), Some(Stale)]);
+    assert_eq!(ends(Kind::Files)?, [Some(Stale)]);
+    assert_eq!(waiting(&repo)?, 0);
+    Ok(())
+}
+
+fn mended() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, GUIDE, Some(TEXT))?;
+    let wrong: Answers = |step, tries, request| match (step, tries) {
+        ("read", 0) => json!({"behaviours":[{"words":"It is fast.","quote":"it is fast"}]}),
+        ("derive", 0) => json!({"invariants":[{"words":"It `clamps`.","harm":"high"}]}),
+        ("derive", 1) => json!({"invariants":[{"words":"It holds.","harm":"much"}]}),
+        ("find", 0) => json!({"how":HOW,"files":[{"path":"gone.ts","why":"It clamps."}]}),
+        ("find", 1) => json!({"how":HOW,"files":[{"path":"package.json","why":"It runs."}]}),
+        _ => answers(step, tries, request),
+    };
+    for reasons in [
+        &["quote is not in text"][..],
+        &["say it in plain words", "unknown variant `much`"],
+        &["gone.ts is no file in catalog", "can be repaired"],
+    ] {
+        let (outcome, asked) = round(&repo, wrong)?;
+        assert_eq!(
+            (outcome, asked.len()),
+            (Outcome::Written, 1 + reasons.len())
+        );
+        for (reason, (_, request)) in reasons.iter().zip(&asked[1..]) {
+            let told = request["messages"].as_array().and_then(|all| all.last());
+            let told = told.context("no correction")?["content"].to_string();
+            assert!(told.contains(reason), "{told}");
+        }
+    }
+    let half: Answers = |_, _, _| {
+        json!({"how":HOW,"files":[{"path":"range.ts","why":"It clamps."},
+            {"path":"gone.ts","why":"It is gone."}]})
+    };
+    let (outcome, asked) = round(&repo, half)?;
+    assert_eq!((outcome, asked.len()), (Outcome::Written, 2));
+    let files = listed(&repo, Kind::Files)?;
+    let Body::Files(place) = &files[1].body else {
+        bail!("no files")
+    };
+    assert_eq!(place.files.len(), 1, "threw away what was right");
+    let told = json!(format!(
+        "{HOW} Refused: entry 2: gone.ts is no file in catalog."
+    ));
+    assert_eq!(repo.inspect(4, false)?["covered"], told);
+    Ok(())
+}
+
+fn counted() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    let some: Answers = |step, tries, request| match step {
+        "derive" if tries == 0 => {
+            assert_eq!(request["checks"], json!(["Types", "NeverAbove", "Settles"]));
+            json!({"invariants":[],"left_out":[]})
+        }
+        "derive" => json!({"invariants":[
+            {"words":"A shown number is never above its limit.","formula":"NeverAbove",
+                "harm":"high"},
+            {"words":"It is shown at last.","formula":"shown","harm":"low"}],
+            "left_out":[{"name":"Types","why":"It checks only types."}]}),
+        _ => {
+            let one = json!({"words":"It holds.","quote":"somebody has set"});
+            json!({"behaviours":vec![one; 13]})
+        }
+    };
+    let (outcome, asked) = round(&repo, some)?;
+    assert_eq!((outcome, asked.len()), (Outcome::Written, 2));
+    assert!(
+        asked[1]
+            .1
+            .to_string()
+            .contains("Settles is neither in invariants nor in left_out")
+    );
+    let told = "1 of 3 checked names written down. Left out Types: It checks only types. \
+        Refused: entry 2: formula shown is not in request.checks, copy it or use null; \
+        Settles is neither in invariants nor in left_out.";
+    assert_eq!(repo.inspect(1, false)?["covered"], told);
+    assert_eq!(listed(&repo, Kind::Invariant)?.len(), 1);
+    assert_eq!(round(&repo, answers)?.1[0].0, "find");
+    let (outcome, asked) = round(&repo, some)?;
+    assert_eq!((outcome, asked[0].0), (Outcome::Interrupted, "read"));
+    let told = asked[1].1.to_string();
+    for reason in [
+        "quote has less than 20 characters",
+        "13 in behaviours, at most 12 are allowed",
+    ] {
+        assert!(told.contains(reason), "not told: {reason}");
+    }
+    Ok(())
+}
+
+fn strict() {
+    let quoted = |text: &str, quote: &str| {
+        let (words, quote) = ("It holds.".into(), quote.into());
+        intent::Behaviour { words, quote }.checked(text).is_ok()
+    };
+    let text = "The balance is always > 0,\n    whatever   is paid.";
+    for (quote, is_there) in [
+        ("The balance is always > 0", true),
+        ("balance is always > 0, WHATEVER is paid", true),
+        ("The balance is always < 0", false),
+        ("The balance is always 0", false),
+        ("balance", false),
+        ("", false),
+    ] {
+        assert_eq!(quoted(text, quote), is_there, "{quote:?}");
+    }
+    assert!(quoted("No loss.\n", "no loss."), "the whole text is short");
+}
+
+fn put_off() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, GUIDE, Some(TEXT))?;
+    let wrong: Answers = |_, _, _| json!({"behaviours":"none","finding":null});
+    for tries in 1..=4 {
+        let now = symbiote_engine::now_ms()?;
+        let (outcome, asked) = round(&repo, wrong)?;
+        assert_eq!((outcome, asked[0].0), (Outcome::Interrupted, "read"));
+        let [row] = &listed(&repo, Kind::Project)?[..] else {
+            bail!("rows")
+        };
+        assert_eq!((row.tries, row.state), (tries, Progress::Waiting));
+        assert!(row.after_ms >= now + rest_ms(tries), "did not wait");
+        assert_eq!(round(&repo, wrong)?.1[0].0, "hunt", "did not wait");
+        repo.write("UPDATE line SET after_ms = 0", [])?;
+    }
+    let run = repo.inspect(1, false)?;
+    assert_eq!(run["stages"][0]["meter"]["reason"], "invalid_row");
+    Ok(())
+}
+
+fn cut_at_each_save() -> Result<()> {
+    for (save, calls) in (1..=5).zip([1, 1, 2, 1, 1]) {
+        let dir = tempdir()?;
+        let repo = project(dir.path())?;
+        assert!(repo.rows(None, None)?.is_empty());
+        drop(repo.lock()?);
+        repo.save(&repo.state()?)?;
+        let sql = "CREATE TABLE cut (left INTEGER)";
+        repo.write(sql, [])?;
+        repo.write("INSERT INTO cut VALUES (?1)", [save])?;
+        let sql = "CREATE TRIGGER cut_off BEFORE INSERT ON state BEGIN
+            UPDATE cut SET left = left - 1;
+            SELECT raise(ABORT, 'cut off') WHERE (SELECT left FROM cut) = 0;
+        END";
+        repo.write(sql, [])?;
+        let (first, mut asked) = tried(&repo, answers)?;
+        assert_eq!(first.is_err(), save < 5, "{save}");
+        repo.write("DROP TRIGGER cut_off", [])?;
+        repo.recover_workers()?;
+        if save < 5 {
+            let (outcome, more) = round(&repo, answers)?;
+            assert_eq!(outcome, Outcome::Written);
+            asked.extend(more);
+        }
+        assert_eq!(asked.len(), calls, "paid twice after save {save}");
+        let rows = repo.rows(None, None)?;
+        let ends: Vec<_> = rows
+            .iter()
+            .map(|row| (row.id, row.tries, row.outcome))
+            .collect();
+        assert_eq!(
+            ends,
+            [(3, 0, None), (2, 0, None), (1, 1, Some(Outcome::Written))]
+        );
+        assert_eq!(repo.inspect(1, false)?["outcome"], "written");
+        assert!(repo.unfinished()?.is_empty() && repo.state()?.jobs.is_empty());
+    }
+    Ok(())
+}
+
+fn rested() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    for path in [GUIDE, "README.md", "first.md"] {
+        commit(&repo, path, Some(TEXT))?;
+    }
+    let nothing: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
+    assert_eq!(round(&repo, nothing)?.1[0].0, "read");
+    let busy = "UPDATE line SET state = 'taken', run = 1 WHERE state = 'waiting'";
+    assert_eq!(repo.write(busy, [])?, 2);
+    commit(&repo, "third.md", Some(TEXT))?;
+    assert_eq!(
+        round(&repo, nothing)?.1[0].0,
+        "hunt",
+        "three readers at once"
+    );
+    assert_eq!(waiting(&repo)?, 1);
+    Ok(())
+}

@@ -118,7 +118,7 @@ pub struct Options {
 pub enum Event {
     Reserved { id: u64, path: String },
     Dispatch { id: u64, action: Action },
-    Finished { run: Record },
+    Finished { run: Box<Record> },
     Budget { day: u64, rounds: u32 },
 }
 

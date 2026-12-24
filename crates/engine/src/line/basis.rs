@@ -1,0 +1,251 @@
+use super::documents::{lose, parts};
+use super::*;
+use crate::project::{Basis, CONFIGURATION, SPEC};
+use crate::{Plan, Ticket};
+use serde_json::{Map, Value};
+use symbiote_core::Step;
+use symbiote_core::intent::{Entry, INVARIANTS_MAX, checked_names, says};
+use symbiote_core::line::rest_ms;
+
+const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
+const KNOWN_MAX: u32 = 1024;
+const NEIGHBOURS_MAX: u32 = 3;
+const KNOWN: &str = "SELECT json_quote(line.words
+        || coalesce(' (' || (line.body ->> '$.formula.name') || ')', ''))
+    FROM line LEFT JOIN line AS up ON up.id = line.parent
+    WHERE line.kind = ?1 AND coalesce(line.outcome, '') <> 'stale'
+    ORDER BY ?2 IS NOT coalesce(line.body ->> '$.source', line.body ->> '$.formula.file',
+        up.body ->> '$.source'), line.id DESC
+    LIMIT ?3";
+const NEIGHBOURS: &str = "SELECT record FROM line WHERE kind = 'files' AND parent IN (
+        SELECT near.id FROM line JOIN line AS near ON near.parent = line.parent
+        WHERE line.id = ?1 AND near.id <> ?1 AND near.kind = 'invariant'
+    ) ORDER BY id DESC LIMIT ?2";
+const _: () = assert!(KNOWN_BYTES_MAX[0] < KNOWN_BYTES_MAX[1]);
+
+impl Row {
+    pub(crate) fn step(&self) -> Option<Step> {
+        Some(match &self.body {
+            Body::Project(document) if document.path.ends_with(SPEC) => Step::Derive,
+            Body::Project(_) => Step::Read,
+            Body::Behaviour(_) => Step::Derive,
+            Body::Invariant(_) => Step::Find,
+            Body::Files(_) | Body::Bug(_) => return None,
+        })
+    }
+
+    fn tell(&self, told: &mut Map<String, Value>) {
+        assert!(!self.words.is_empty());
+        let mut tell = |key: &str, value: Value| {
+            if !value.is_null() {
+                told.entry(key).or_insert(value);
+            }
+        };
+        match &self.body {
+            Body::Project(document) => tell("source", json!(document.path)),
+            Body::Behaviour(behaviour) => {
+                tell("behaviour", json!(self.words));
+                tell("quote", json!(behaviour.quote));
+                tell("source", json!(behaviour.source));
+            }
+            Body::Invariant(invariant) => {
+                tell("invariant", json!(self.words));
+                tell("harm", json!(invariant.harm));
+                let formula = invariant.formula.as_ref();
+                tell("formula", json!(formula.map(|formula| &formula.name)));
+                tell("source", json!(formula.map(|formula| &formula.file)));
+            }
+            Body::Files(place) => {
+                let file = |file: &Place| json!({"path": file.path, "why": file.why});
+                tell("invariant", json!(self.words));
+                tell("how", json!(place.how));
+                tell("files", place.files.iter().map(file).collect());
+            }
+            Body::Bug(_) => {}
+        }
+    }
+}
+
+fn told(rows: &[Row]) -> Map<String, Value> {
+    let mut told = Map::new();
+    assert!(rows.len() <= ABOVE_MAX);
+    rows.iter().for_each(|row| row.tell(&mut told));
+    assert!(told.values().all(|value| !value.is_null()));
+    told
+}
+
+fn passage(row: &Row, text: String) -> String {
+    assert!(row.step().is_some());
+    assert!(!row.words.is_empty());
+    match &row.body {
+        Body::Project(document) if row.step() == Some(Step::Read) => {
+            let part = parts(&text).get(document.part as usize).copied();
+            part.unwrap_or_default().to_owned()
+        }
+        Body::Behaviour(told) => {
+            let parts = parts(&text);
+            let pairs = parts.windows(2).map(|two| two.concat());
+            let mut parts = parts.iter().map(|part| (*part).to_owned()).chain(pairs);
+            let held = parts.find(|part| says(part, &told.quote));
+            held.unwrap_or_else(|| format!("{}\n{}", row.words, told.quote))
+        }
+        _ => text,
+    }
+}
+
+impl Repo {
+    pub(crate) fn rest_on(&self, plan: &mut Plan, rows: &[Row]) -> Result<bool> {
+        let Some((row, step)) = rows.first().and_then(|row| Some((row, row.step()?))) else {
+            return Ok(true);
+        };
+        assert!(plan.basis.is_none());
+        let mut request = told(rows);
+        let source = request.get("source").and_then(Value::as_str);
+        let source = source.filter(|path| plan.documents.contains_key(*path));
+        let source = source.map(str::to_owned);
+        let version = source.as_ref().map(|path| plan.documents[path].as_str());
+        let text = version.map(|version| self.document(version)).transpose()?;
+        let is_now = |one: &Row| match (&one.body, &text) {
+            (Body::Project(document), _) => one.id != row.id || version == Some(&document.oid),
+            (_, Some(text)) => one.is_said(text),
+            (_, None) => true,
+        };
+        if !rows.iter().all(is_now) {
+            return Ok(false);
+        }
+        let (text, mut checks) = (passage(row, text.unwrap_or_default()), vec![]);
+        let known = |kind, bytes_max| self.known(kind, source.as_deref(), bytes_max);
+        match step {
+            Step::Read => {
+                let known = known(Kind::Behaviour, KNOWN_BYTES_MAX[0])?;
+                request.insert("known".into(), json!(known));
+            }
+            Step::Derive => {
+                let known = known(Kind::Invariant, KNOWN_BYTES_MAX[1])?;
+                request.insert("known".into(), json!(known));
+                let is_spec = matches!(row.body, Body::Project(_));
+                if let Some((_, by)) = text.rsplit_once(CONFIGURATION).filter(|_| is_spec) {
+                    checks = checked_names(by);
+                    request.insert("checks".into(), json!(checks));
+                }
+            }
+            _ => {
+                let near = self.read::<Row>(NEIGHBOURS, (row.id, NEIGHBOURS_MAX))?;
+                let near = near.iter().map(|row| told(std::slice::from_ref(row)));
+                let near = near.map(Value::Object).collect();
+                request.insert("neighbours".into(), near);
+            }
+        }
+        assert!(checks.is_empty() || step == Step::Derive);
+        plan.target = source.clone().unwrap_or_else(|| plan.target.clone());
+        plan.hunter_model = None;
+        plan.companions.clear();
+        plan.basis = Some(Basis {
+            words: row.words.clone(),
+            source,
+            text,
+            checks,
+            request: Value::Object(request),
+        });
+        assert!(!plan.target.is_empty());
+        Ok(true)
+    }
+
+    fn known(&self, kind: Kind, source: Option<&str>, bytes_max: usize) -> Result<Vec<String>> {
+        assert!(bytes_max <= KNOWN_BYTES_MAX[1]);
+        let kind = json!(kind);
+        let known = self.read::<String>(KNOWN, (kind.as_str(), source, KNOWN_MAX))?;
+        let mut left = bytes_max;
+        let fits = |words: &String| {
+            let rest = left.checked_sub(words.len());
+            left = rest.unwrap_or(left);
+            rest.is_some()
+        };
+        let known: Vec<_> = known.into_iter().take_while(fits).collect();
+        assert!(known.iter().map(String::len).sum::<usize>() <= bytes_max);
+        Ok(known)
+    }
+
+    pub(crate) fn leave_out(&self, row: u64) -> Result<()> {
+        assert!(row > 0);
+        self.change(|db| lose(db, &[row]))
+    }
+}
+
+pub(crate) fn write_down(
+    db: &Saving<'_>,
+    (ticket, plan): (&Ticket, &Plan),
+    entries: &[Entry],
+    model: &str,
+) -> Result<()> {
+    assert!(!model.is_empty());
+    assert!(entries.len() <= INVARIANTS_MAX);
+    assert_eq!(plan.base, ticket.base);
+    let row = taken(db, ticket)?.context("another run has the row")?;
+    let basis = plan.basis.as_ref().context("no row to write below")?;
+    let source = basis.source.as_deref().unwrap_or_default();
+    let below = |entry: &Entry| {
+        let (words, body) = match entry {
+            Entry::Behaviour(told) => {
+                let (source, quote) = (source.to_owned(), told.quote.clone());
+                (&told.words, Body::Behaviour(Behaviour { source, quote }))
+            }
+            Entry::Invariant(told) => {
+                let name = told.formula.clone().filter(|_| source.ends_with(SPEC));
+                let file = source.to_owned();
+                let formula = name.map(|name| Formula { file, name });
+                let harm = told.harm;
+                (&told.words, Body::Invariant(Invariant { formula, harm }))
+            }
+            Entry::Files(place) => {
+                let file = |file: &symbiote_core::intent::Place| {
+                    let oid = plan.oid(&file.path).context("unknown file")?.to_owned();
+                    let (path, why) = (file.path.clone(), file.why.clone());
+                    Ok(Place { path, oid, why })
+                };
+                let files = place.files.iter().map(file).collect::<Result<_>>()?;
+                let how = place.how.clone();
+                (
+                    &basis.words,
+                    Body::Files(Files {
+                        how,
+                        files,
+                        after: None,
+                    }),
+                )
+            }
+        };
+        let draft = Draft {
+            parent: Some(row.id),
+            words: words.clone(),
+            body,
+            added_by: model.to_owned(),
+        };
+        add(db, &draft)
+    };
+    entries
+        .iter()
+        .try_for_each(|entry| below(entry).map(drop))?;
+    let outcome = [Outcome::Written, Outcome::NoFinding][usize::from(entries.is_empty())];
+    done(db, &row, outcome)
+}
+
+fn taken(db: &Saving<'_>, ticket: &Ticket) -> Result<Option<Row>> {
+    let row = ticket.row.map(|row| super::row(db, row)).transpose()?;
+    assert!(ticket.id > 0);
+    assert!(row.as_ref().is_none_or(|row| row.step().is_some()));
+    Ok(row.filter(|row| (row.state, row.run) == (Progress::Taken, Some(ticket.id))))
+}
+
+pub(crate) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
+    assert!(ticket.row.is_some());
+    let Some(row) = taken(db, ticket)? else {
+        return Ok(());
+    };
+    assert_eq!(Some(row.id), ticket.row);
+    put_back(
+        db,
+        &row,
+        crate::now_ms()?.saturating_add(rest_ms(row.tries)),
+    )
+}

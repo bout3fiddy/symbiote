@@ -726,7 +726,8 @@ impl Trace {
         self.runtime = Some(plan.recipe.runtime);
         self.lens = Some(plan.lens);
         self.knobs = Some(json!(symbiote_core::knobs::KNOBS));
-        self.advice = Some(plan.advice.clone());
+        let is_code = plan.editable.contains_key(&plan.target);
+        self.advice = is_code.then(|| plan.advice.clone());
         self.companions = plan.companions.iter().map(|f| f.path.clone()).collect();
         assert!(self.companions.len() < plan.max_files);
         assert!(!self.companions.contains(&self.run.target));

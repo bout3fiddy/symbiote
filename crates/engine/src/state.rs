@@ -3,6 +3,7 @@ use crate::acceptance::Delivery;
 use crate::database::{self, Saving};
 use crate::git::{Base, Repo};
 use crate::journal::{self, Late};
+use crate::line;
 use crate::round::next::{self, Unfinished};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,8 @@ pub struct Ticket {
     pub undo: Option<Undo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bug: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -380,7 +383,10 @@ impl State {
 
     pub(crate) fn busy_files(&self) -> impl Iterator<Item = &String> {
         assert!(self.jobs.len() <= WORKERS_MAX);
-        let is_placed = |job: &&Intent| job.action != Action::Discover;
+        let is_placed = |job: &&Intent| {
+            use Action::{Derive, Discover, Find, Read};
+            !matches!(job.action, Discover | Read | Derive | Find)
+        };
         assert!(
             self.jobs
                 .iter()
@@ -557,8 +563,10 @@ impl State {
         if outcome != Outcome::Ready {
             self.waiting.settle(ticket.id);
         }
-        if outcome == Outcome::Interrupted && ticket.bug.is_none() {
-            self.look_again(db, ticket.id)?;
+        match ticket.row {
+            _ if outcome != Outcome::Interrupted || ticket.bug.is_some() => {}
+            Some(_) => line::rest(db, &ticket)?,
+            None => self.look_again(db, ticket.id)?,
         }
         let record = Record { ticket, outcome };
         let id = record.ticket.id;

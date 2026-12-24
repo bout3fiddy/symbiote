@@ -14,6 +14,7 @@ pub(super) fn episodic_handoff_and_diff_replay() -> Result<()> {
     )?;
     repo.git(&["add", "AGENTS.md", "range.test.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "docs"])?;
+    set_aside(&repo)?;
     let mut team = Team {
         model: HandoffModel {
             phase: 0,
@@ -96,8 +97,7 @@ fn touch_range(repo: &Repo, case: Sample) -> Result<()> {
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "ext-edit"])?;
     fs::write(repo.root.join("AGENTS.md"), "# Rules\nKeep it short.\n")?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "newer"])?;
-
-    Ok(())
+    set_aside(repo)
 }
 
 fn check_duplicate(repo: &Repo) -> Result<()> {

@@ -1,4 +1,5 @@
 mod changes;
+mod documents;
 mod patch;
 mod paths;
 mod planning;
@@ -6,6 +7,7 @@ mod snapshot;
 
 pub use crate::profile::probe_isolates_suite;
 pub(crate) use crate::profile::{regression_contents, regression_path};
+pub(crate) use documents::{CONFIGURATION, SPEC};
 pub use patch::normalized_text;
 use paths::{
     context_paths, local_imports, matches_source_stem, safe_path, secret_path, secret_paths,
@@ -64,8 +66,10 @@ pub struct Source {
 
 #[derive(Clone, Debug)]
 pub struct Basis {
+    pub words: String,
     pub source: Option<String>,
     pub text: String,
+    pub checks: Vec<String>,
     pub request: serde_json::Value,
 }
 
@@ -100,6 +104,7 @@ pub struct Plan {
     pub undo: Option<crate::Undo>,
     pub report: Option<String>,
     pub basis: Option<Basis>,
+    pub(crate) documents: std::collections::BTreeMap<String, String>,
     files: Vec<File>,
 }
 

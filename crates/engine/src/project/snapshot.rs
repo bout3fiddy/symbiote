@@ -88,8 +88,7 @@ impl Repo {
     pub fn snapshot(&self, plan: &Plan) -> Result<Snapshot> {
         let dir = self.checkout(plan)?;
         let undone = self.take_out(plan, dir.path())?;
-        let source = snapshot_source(dir.path(), &plan.target)?;
-        ensure!(!source.contains('\0'), "binary source");
+        let source = target_source(plan, dir.path())?;
         let probe_path = plan.recipe.probe_path.clone();
         ensure!(
             !dir.path().join(&probe_path).exists(),
@@ -221,6 +220,17 @@ impl Repo {
         ensure!(data.is_empty(), "unexpected snapshot tail");
         Ok(dir)
     }
+}
+
+fn target_source(plan: &Plan, dir: &Path) -> Result<String> {
+    assert!(!plan.target.is_empty());
+    if !plan.editable.contains_key(&plan.target) {
+        assert!(plan.basis.is_some());
+        return Ok(String::new());
+    }
+    let source = snapshot_source(dir, &plan.target)?;
+    ensure!(!source.contains('\0'), "binary source");
+    Ok(source)
 }
 
 pub(super) fn snapshot_source(dir: &Path, path: &str) -> Result<String> {

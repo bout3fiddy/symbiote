@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use symbiote_core::{Action, Outcome, Reply, Step};
-use symbiote_engine::line::Row;
+use symbiote_engine::line::{Body, Document, Draft, Row, SYMBIOTE};
 use symbiote_engine::{
     Bug, Controller, Event, Options, Plan, RUNNER, Repo, Snapshot, Workers, process,
 };
@@ -32,6 +32,7 @@ mod handoff;
 mod handover;
 mod hardening;
 mod hostile;
+mod intent;
 mod invariants;
 mod kinds;
 mod leads;
@@ -63,7 +64,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 34] = [
+const SCENES: [Scene; 35] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -94,6 +95,7 @@ const SCENES: [Scene; 34] = [
     ("both kinds of hunt", kinds::replay),
     ("line of rows", line::replay),
     ("map of invariants", invariants::replay),
+    ("from document to files", intent::replay),
     ("reported bug", reported::replay),
     ("neglected file", coverage::replay),
     ("own code", first_run::own_code),
@@ -146,6 +148,21 @@ fn merge_payload(q: &Value) -> Result<Value> {
         }
     }
     Ok(base)
+}
+
+fn set_aside(repo: &Repo) -> Result<()> {
+    let documents = repo.discover(None)?.documents();
+    assert!(!documents.is_empty());
+    for (path, oid) in documents {
+        repo.add_row(&Draft {
+            parent: None,
+            words: path.clone(),
+            body: Body::Project(Document { path, oid, part: 0 }),
+            added_by: SYMBIOTE.into(),
+        })?;
+    }
+    let sql = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'project'";
+    repo.write(sql, []).map(drop)
 }
 
 fn catalog_slot(payload: &Value, path: &str) -> Result<u64> {

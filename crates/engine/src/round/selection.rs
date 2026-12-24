@@ -12,6 +12,7 @@ const REFUSED: &str = "The earlier patch was refused by a later review or check.
 pub(super) struct Selection {
     pub(super) start: Option<Step>,
     pub(super) bug: Option<u64>,
+    pub(super) row: Option<u64>,
     pub(super) known: Option<Known>,
 }
 
@@ -100,8 +101,12 @@ impl Selection {
                 None => selected.search(repo, plan, (&bug, &runs), &busy, hunters)?,
             }
         }
+        if selected.start.is_none() {
+            selected.follow(repo, plan)?;
+        }
         assert_eq!(runtime, plan.recipe.runtime);
-        assert_eq!(selected.start.is_some(), selected.bug.is_some());
+        let is_placed = selected.bug.is_some() || selected.row.is_some();
+        assert_eq!(selected.start.is_some(), is_placed);
         assert!(selected.start.is_some() || selected.known.is_none());
         if let Some(Step::Prove(claim)) = &selected.start {
             assert!(state.busy_files().all(|path| *path != plan.target));
@@ -109,6 +114,26 @@ impl Selection {
             plan.keep_to(claim);
         }
         Ok(selected)
+    }
+
+    fn follow(&mut self, repo: &Repo, plan: &mut Plan) -> Result<()> {
+        assert!(self.bug.is_none());
+        assert!(self.start.is_none());
+        for next in repo.offered(now_ms()?)? {
+            let rows = repo.above(next.id)?;
+            let Some(step) = rows[0].step() else {
+                continue;
+            };
+            assert_eq!(rows[0].id, next.id);
+            if repo.rest_on(plan, &rows)? {
+                self.start = Some(step);
+                self.row = Some(next.id);
+                break;
+            }
+            repo.leave_out(next.id)?;
+        }
+        assert_eq!(self.row.is_some(), plan.basis.is_some());
+        Ok(())
     }
 
     fn baseline(&mut self, repo: &Repo, state: &State, plan: &mut Plan) -> Result<()> {
