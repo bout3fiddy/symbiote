@@ -272,6 +272,7 @@ impl Planning<'_> {
             mode: target.mode.clone(),
             undo: None,
             report: None,
+            basis: None,
             files: Vec::new(),
         })
     }

@@ -1,5 +1,6 @@
 mod context;
 mod exchange;
+mod intent;
 mod panel;
 mod tools;
 
@@ -49,6 +50,9 @@ pub fn ask<M: ModelProvider>(
     bench: Option<&Bench<'_>>,
     trial: impl FnMut(&mut M, (&Edit, bool), &mut Sheet) -> Result<Option<Value>>,
 ) -> Result<Reply> {
+    if matches!(step, Step::Read | Step::Derive | Step::Find) {
+        return intent::write(model, step, (plan, snapshot), sheet);
+    }
     let is_mend = matches!(step, Step::Hunt)
         && sheet
             .correction
@@ -66,6 +70,7 @@ pub fn ask<M: ModelProvider>(
         id,
         prefix: &prefix,
         max_turns: TURNS_MAX,
+        can_read: true,
         effort: match step {
             Step::Judge(_) => KNOBS.judge,
             Step::Review(_) => KNOBS.review,
@@ -162,6 +167,7 @@ pub fn leads(
         id: hunter,
         prefix: "",
         max_turns: LEAD_TURNS_MAX,
+        can_read: true,
         effort: KNOBS.hunt,
         spares: &spares,
         plan,
@@ -572,6 +578,7 @@ pub fn check_reachability(
         id,
         prefix: &prefix,
         max_turns: TURNS_MAX,
+        can_read: true,
         effort: Effort::High,
         spares,
         plan,

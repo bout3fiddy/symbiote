@@ -21,7 +21,8 @@ pub fn is_miss(outcome: Outcome) -> bool {
 }
 
 pub fn is_real(outcome: Outcome) -> bool {
-    !is_miss(outcome) && !matches!(outcome, Outcome::Duplicate | Outcome::Interrupted)
+    use Outcome::{Duplicate, Interrupted, Written};
+    !is_miss(outcome) && !matches!(outcome, Duplicate | Interrupted | Written)
 }
 
 pub fn nano_usd(runs: &[Tried]) -> u64 {
@@ -37,7 +38,8 @@ pub fn closes(is_reported: bool, runs: &[Tried]) -> Option<Outcome> {
         Outcome::Ready => return None,
         Outcome::Landed | Outcome::Declined | Outcome::Duplicate => true,
         Outcome::NoFinding | Outcome::Unproven | Outcome::Refuted => !is_reported,
-        Outcome::Interrupted
+        Outcome::Written
+        | Outcome::Interrupted
         | Outcome::NoRepair
         | Outcome::Regression
         | Outcome::Rejected

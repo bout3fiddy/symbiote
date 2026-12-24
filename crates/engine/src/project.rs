@@ -62,6 +62,13 @@ pub struct Source {
     pub mode: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct Basis {
+    pub source: Option<String>,
+    pub text: String,
+    pub request: serde_json::Value,
+}
+
 pub struct Plan {
     pub(crate) blocked: std::collections::BTreeMap<String, u64>,
     pub advice: Advice,
@@ -92,6 +99,7 @@ pub struct Plan {
     pub mode: String,
     pub undo: Option<crate::Undo>,
     pub report: Option<String>,
+    pub basis: Option<Basis>,
     files: Vec<File>,
 }
 

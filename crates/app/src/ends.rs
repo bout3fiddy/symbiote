@@ -47,6 +47,7 @@ impl End {
         let failed = |word| (Kind::Failed, "Fix failed", Some((Open, word)));
         let alarm = |state, word| (Kind::Alarm, "False alarm", Some((state, word)));
         let (kind, said, bug) = match outcome {
+            Some(Outcome::Written) => (Kind::Clean, "Written down", None),
             Some(Outcome::NoFinding) => (Kind::Clean, "Nothing found", None),
             Some(Outcome::Unproven) => alarm(Open, "Open"),
             Some(Outcome::Refuted) => alarm(Quiet, "Not a bug"),

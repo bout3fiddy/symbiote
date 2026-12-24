@@ -259,6 +259,7 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
         "missing probe",
         "invalid probe",
         "invalid claim",
+        "invalid row",
         "invalid sandbox",
         "expected json",
         "missing sandbox",
@@ -757,8 +758,9 @@ impl Trace {
                     "found"
                 }
             }
+            Reply::Rows(rows) if !rows.is_empty() => "written",
             Reply::Locate(Some(_)) => "located",
-            Reply::Hunt(None) | Reply::Locate(None) => "no_finding",
+            Reply::Rows(_) | Reply::Hunt(None) | Reply::Locate(None) => "no_finding",
             Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",
             Reply::InvalidProbe => "invalid_probe",
             Reply::Baseline => "passed",

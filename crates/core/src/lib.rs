@@ -5,6 +5,7 @@ pub mod bug;
 pub mod device;
 pub mod dispatch;
 pub mod handover;
+pub mod intent;
 pub mod knobs;
 mod learning;
 pub mod line;
@@ -124,6 +125,9 @@ pub struct Candidate {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
+    Read,
+    Derive,
+    Find,
     Baseline,
     Locate,
     Hunt,
@@ -139,6 +143,7 @@ pub enum Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
+    Written,
     NoFinding,
     Duplicate,
     Unproven,
@@ -164,6 +169,7 @@ pub enum Observation {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
+    Rows(Vec<intent::Entry>),
     Baseline,
     Recurrence(Claim),
     Locate(Option<String>),
@@ -189,6 +195,9 @@ pub enum Reply {
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Plan,
+    Read,
+    Derive,
+    Find,
     Discover,
     Baseline,
     Hunt,
@@ -241,12 +250,16 @@ impl Step {
             Self::Prove(claim) => Some(claim),
             Self::Judge(proof) | Self::Repair(proof) => Some(&proof.claim),
             Self::Verify(fix) | Self::Review(fix) | Self::Publish(fix) => Some(&fix.proof.claim),
+            Self::Read | Self::Derive | Self::Find => None,
             Self::Baseline | Self::Locate | Self::Hunt | Self::Stop(_) => None,
         }
     }
 
     pub fn action(&self) -> Option<Action> {
         Some(match self {
+            Self::Read => Action::Read,
+            Self::Derive => Action::Derive,
+            Self::Find => Action::Find,
             Self::Baseline => Action::Baseline,
             Self::Locate => Action::Discover,
             Self::Hunt => Action::Hunt,
@@ -265,6 +278,9 @@ impl Step {
         use Step::*;
         let previous = self.action();
         let next = match (self, reply) {
+            (Read | Derive | Find, Reply::Rows(rows)) => {
+                Stop([Written, NoFinding][usize::from(rows.is_empty())])
+            }
             (Baseline, Reply::Baseline) => Hunt,
             (Baseline, Reply::Recurrence(claim)) => Prove(claim),
             (Locate, Reply::Locate(Some(_))) => Hunt,
@@ -299,7 +315,7 @@ impl Step {
             _ => return Err(WrongPhase),
         };
         assert_ne!(previous, next.action());
-        assert!(!matches!(next, Baseline | Locate));
+        assert!(!matches!(next, Read | Derive | Find | Baseline | Locate));
         assert!(previous.is_some());
         if matches!(next, Publish(_)) {
             assert_eq!(previous, Some(Action::Review));

@@ -201,13 +201,15 @@ pub(super) fn catalog(plan: &Plan) -> BTreeMap<&str, String> {
 pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, step: &Step) -> Result<String> {
     let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
     let mut prefix = match step {
-        Step::Locate => json!({"runtime": plan.recipe.runtime, "package": snapshot.package}),
+        Step::Locate | Step::Find => {
+            json!({"runtime": plan.recipe.runtime, "package": snapshot.package})
+        }
         _ => focused(plan, snapshot)?,
     };
     if !is_vote {
         prefix["catalog"] = json!(catalog(plan));
     }
-    if !is_vote && !matches!(step, Step::Locate) {
+    if !is_vote && !matches!(step, Step::Locate | Step::Find) {
         prefix["companions"] = json!(companions(snapshot)?);
     }
     if !snapshot.repo_docs.is_empty() {
