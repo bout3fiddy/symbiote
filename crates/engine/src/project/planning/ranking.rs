@@ -244,6 +244,7 @@ impl Planning<'_> {
             .iter()
             .filter(|r| {
                 r.outcome == symbiote_core::Outcome::Interrupted
+                    && r.ticket.bug.is_none()
                     && r.ticket.base == *base
                     && (state.changes.contains(&r.ticket.target)
                         || state.changes_break.contains(&r.ticket.target))

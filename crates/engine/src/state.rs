@@ -428,17 +428,19 @@ impl State {
         assert_eq!(ticket.id, self.sequence);
         assert_eq!(ticket.target, plan.target);
         assert!(!ticket.target.is_empty());
+        if is_known {
+            return;
+        }
+        assert!(plan.targets > 0);
         self.changes.clone_from(&plan.changes);
         self.changes_break.clone_from(&plan.changes_break);
         if let Some(removed) = &plan.removed_checks {
             self.removed_checks.clone_from(removed);
         }
-        if !is_known {
-            self.looked_at(plan.lens, &plan.target);
-            self.revision = plan.key();
-            self.cursor = (plan.cursor + 1) % plan.targets;
-            assert!(self.cursor < plan.targets);
-        }
+        self.looked_at(plan.lens, &plan.target);
+        self.revision = plan.key();
+        self.cursor = (plan.cursor + 1) % plan.targets;
+        assert!(self.cursor < plan.targets);
     }
 
     pub(crate) fn save(&self, db: &Saving<'_>) -> Result<()> {
