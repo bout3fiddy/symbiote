@@ -17,7 +17,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use symbiote_core::dispatch::{Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX, is_cut};
-use symbiote_core::request::{CALL_MS_MAX, Charge, EARLY_MS, LISTED_MS, Listed, SURE_MS, Sent};
+use symbiote_core::request::{CALL_MS_MAX, Charge, GROUP_MS, LISTED_MS, Listed, SURE_MS, Sent};
 use symbiote_engine::{BudgetStop, Origin, StreamFailure};
 
 type HttpReply = ureq::http::Response<ureq::Body>;
@@ -332,8 +332,8 @@ impl<'a> Boundless<'a> {
         let Some(profile) = resolve(&sent.model) else {
             return Ok(vec![]);
         };
-        let from = sent.at_ms.saturating_sub(EARLY_MS) / 1000;
-        let to = (sent.at_ms + LISTED_MS) / 1000 + 1;
+        let from = sent.at_ms.saturating_sub(GROUP_MS) / 1000;
+        let to = (sent.at_ms + GROUP_MS) / 1000 + 1;
         assert!((from..to).contains(&(sent.at_ms / 1000)));
         assert!(!sent.model.contains(['&', '?', '#', ' ']));
         let (api, model) = (&self.api, &sent.model);

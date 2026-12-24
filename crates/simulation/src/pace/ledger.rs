@@ -3,11 +3,12 @@ use crate::Stream;
 use crate::fuse::{self, Cut};
 use anyhow::{Context, Result};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::request::{
-    CALL_MS_MAX, Charge, HOLD_NANO_USD as HOLD, LISTED_MS, Listed, OPEN_MAX, Sent,
+    CALL_MS_MAX, Charge, GROUP_MS, HOLD_NANO_USD as HOLD, LISTED_MS, Listed, OPEN_MAX, Sent,
 };
 use symbiote_engine::Origin;
 use symbiote_engine::database::{Database, rows};
@@ -21,6 +22,7 @@ pub(super) fn replay() -> Result<()> {
     listed_late()?;
     never_listed()?;
     overlapping()?;
+    failed_together()?;
     seconds_apart()?;
     cut_short()?;
     without_end()?;
@@ -153,7 +155,7 @@ fn overlapping() -> Result<()> {
     twins.iter().try_for_each(|twin| pace.ended(twin))?;
     pass(dir.path(), CALL_MS_MAX - MINUTE_MS)?;
     let rows = twins.each_ref();
-    let rows = rows.map(|twin| back(row(&twin.id.to_string(), twin, 5), CALL_MS_MAX));
+    let rows = rows.map(|twin| back(row(&twin.id.to_string(), twin, twin.id), CALL_MS_MAX));
     let shown = rows.clone().map(|mut row| {
         (row.start_ms, row.end_ms) = (row.start_ms + MINUTE_MS, row.end_ms + MINUTE_MS);
         row
@@ -170,6 +172,45 @@ fn overlapping() -> Result<()> {
         let closed = pace.claim(twin, Some(&rows[..1]))?;
         assert_eq!(closed, Some(Charge::Unknown), "guessed at the end");
         assert_eq!(booked(dir.path())?.0, PRICE + 3 + nr * HOLD);
+    }
+    Ok(())
+}
+
+fn failed_together() -> Result<()> {
+    for gaps_ms in [&[1_000, 2_000, 0][..], &[1_200; 8]] {
+        let dir = tempdir()?;
+        let pace = Pace::acquire_in(dir.path(), None)?;
+        for (run, gap_ms) in (1..).zip(gaps_ms) {
+            let sent = pace.send("any", Some(&origin("a", run)))?;
+            pace.ended(&sent.ok().context("held back")?)?;
+            pass(dir.path(), *gap_ms)?;
+        }
+        pass(dir.path(), MINUTE_MS)?;
+        let lost = pace.due()?;
+        let open = lost.len() as u32;
+        assert_eq!(lost.len(), gaps_ms.len());
+        let failed = |sent: &Sent| row(&sent.id.to_string(), sent, 0);
+        let rows: Vec<_> = lost.iter().map(failed).collect();
+        let mut unlike = rows.clone();
+        unlike[1].nano_usd = PRICE;
+        for (list, unsure) in [(&rows[1..], &lost[..]), (&unlike[..], &lost[..2])] {
+            for sent in unsure {
+                let guess = pace.claim(sent, Some(list))?;
+                assert_eq!(guess, None, "guessed who failed for free");
+            }
+        }
+        assert_eq!(booked(dir.path())?, (0, open));
+        for (sent, row) in lost.iter().zip(&rows).rev() {
+            let charge = pace.claim(sent, Some(&rows))?;
+            assert_eq!(
+                charge,
+                Some(Charge::Listed(row.clone())),
+                "waits for a known price"
+            );
+        }
+        assert_eq!(booked(dir.path())?, (0, 0));
+        let again = pace.send("any", Some(&origin("a", 1)))?;
+        pace.settle(&again.ok().context("still blocked")?, &Charge::Refused)?;
     }
     Ok(())
 }
@@ -248,13 +289,13 @@ struct Told {
 }
 
 impl Told {
-    fn new(stream: &mut Stream, id: u64, at_ms: u64) -> Self {
+    fn new(stream: &mut Stream, id: u64, at_ms: u64, price: u64) -> Self {
         let start_ms = at_ms + 90 + stream.next() % 2_000;
         let end_ms = start_ms + stream.next() % 60_000;
         let fate = stream.next() % 8;
         let (is_killed, is_left_early) = (fate == 0, fate == 1);
         let over_ms = if is_left_early { start_ms } else { end_ms } + 400;
-        let nano_usd = id * u64::from(fate != 4);
+        let nano_usd = price * u64::from(fate != 4);
         Self {
             sent: Sent {
                 id,
@@ -297,33 +338,46 @@ impl Told {
 }
 
 pub(super) fn kept_apart() -> Result<()> {
-    let (mut found, mut unknown) = ([0; 3], [0; 3]);
-    for seed in 0..3_000 {
+    let (mut found, mut unknown, mut alike) = ([0; 3], [0; 3], [0; 3]);
+    let orders = (0..3_000).map(|seed| (seed, false));
+    for (seed, is_alike) in orders.chain((0..1_000).map(|seed| (seed, true))) {
         let crowd = (seed % 3) as usize;
-        let gap_ms = [700, 4_000, 30_000][crowd];
-        let (mut stream, mut at_ms) = (Stream(seed), 0);
-        let mut told: Vec<_> = (1..=30)
-            .map(|id| {
-                at_ms += gap_ms / 2 + stream.next() % gap_ms;
-                Told::new(&mut stream, id, at_ms)
-            })
-            .collect();
+        let mut told = crowded(seed, is_alike);
         while look(&mut told) {}
+        let mut taken = BTreeSet::new();
         for told in &told {
             match told.sent.charge.as_ref().context("still open")? {
+                Charge::Listed(own) if is_alike => {
+                    assert!(told.row.is_some(), "seed {seed}: guessed a charge");
+                    assert!(taken.insert(&own.id), "seed {seed}: gave {} twice", own.id);
+                    alike[crowd] += 1;
+                }
                 Charge::Listed(own) => {
                     assert_eq!(Some(own), told.row.as_ref(), "seed {seed}");
                     found[crowd] += 1;
                 }
-                Charge::Unknown => unknown[crowd] += u32::from(told.is_plain()),
-                Charge::Answered(_) | Charge::Refused => {}
+                Charge::Unknown if !is_alike => {
+                    unknown[crowd] += u32::from(told.is_plain());
+                }
+                Charge::Unknown | Charge::Answered(_) | Charge::Refused => {}
             }
         }
     }
     assert_eq!(unknown[2], 0, "lost a charge nobody else could own");
     assert!(found[1] > unknown[1], "gave up what it could tell apart");
     assert!(unknown[0] > found[0], "guessed in a crowd");
+    assert!(alike[0] > found[0], "waits though one price fits all");
     Ok(())
+}
+
+fn crowded(seed: u64, is_alike: bool) -> Vec<Told> {
+    let gap_ms = [700, 4_000, 30_000][(seed % 3) as usize];
+    let (mut stream, mut at_ms) = (Stream(seed), 0);
+    let told = (1..=30).map(|id| {
+        at_ms += gap_ms / 2 + stream.next() % gap_ms;
+        Told::new(&mut stream, id, at_ms, if is_alike { 0 } else { id })
+    });
+    told.collect()
 }
 
 fn look(told: &mut [Told]) -> bool {
@@ -332,11 +386,13 @@ fn look(told: &mut [Told]) -> bool {
     let Some((now, place)) = open.map(|(place, told)| (told.next_ms, place)).min() else {
         return false;
     };
-    let rows = told.iter().filter(|told| told.shown_ms <= now);
-    let rows: Vec<_> = rows.filter_map(|told| told.row.clone()).collect();
-    let mut near: Vec<_> = told.iter().filter_map(|told| told.known(now)).collect();
     let own = told[place].sent.clone();
-    near.retain(|sent| sent.id != own.id);
+    let is_near = |told: &&Told| told.sent.at_ms.abs_diff(own.at_ms) <= GROUP_MS + LISTED_MS;
+    let near: Vec<_> = told.iter().filter(is_near).collect();
+    let rows = near.iter().filter(|told| told.shown_ms <= now);
+    let rows: Vec<_> = rows.filter_map(|told| told.row.clone()).collect();
+    let near = near.iter().filter(|told| told.sent.id != own.id);
+    let near: Vec<_> = near.filter_map(|told| told.known(now)).collect();
     let charge = own.reconcile(Some(&rows), &near, now);
     assert!(charge != Some(Charge::Unknown) || now >= own.closes_ms);
     told[place].next_ms = own.next_look_ms(now);

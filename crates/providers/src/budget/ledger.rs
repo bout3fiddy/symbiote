@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{fs, path::Path};
 use symbiote_core::pace::{Account, RUN_USD, USD_DAY};
-use symbiote_core::request::{Charge, EARLY_MS, LISTED_MS, OPEN_MAX, Sent};
+use symbiote_core::request::{Charge, GROUP_MS, LISTED_MS, OPEN_MAX, Sent};
 use symbiote_engine::database::{Database, Saving, record, rows};
 use symbiote_engine::{Bill, BudgetStop, Origin, now_ms};
 
@@ -183,7 +183,7 @@ impl<'a> Books<'a> {
     }
 
     pub(super) fn near(&self, sent: &Sent) -> Result<Vec<Sent>> {
-        let reach_ms = EARLY_MS + LISTED_MS;
+        let reach_ms = GROUP_MS + LISTED_MS;
         let sql = format!("{SENT} model = ?1 AND id <> ?2 AND at_ms BETWEEN ?3 AND ?4");
         let (from_ms, to_ms) = (sent.at_ms.saturating_sub(reach_ms), sent.at_ms + reach_ms);
         let near: Vec<Sent> = rows(self.db, &sql, (&sent.model, sent.id, from_ms, to_ms))?;

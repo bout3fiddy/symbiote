@@ -5,12 +5,15 @@ pub const OPEN_MAX: usize = 32;
 pub const CALL_MS_MAX: u64 = 16 * 60_000;
 pub const LISTED_MS: u64 = 5_000;
 pub const SURE_MS: u64 = 2 * LISTED_MS;
-pub const EARLY_MS: u64 = 1_000;
+const EARLY_MS: u64 = 1_000;
+pub const GROUP_MS: u64 = 10_000;
 pub const HOLD_NANO_USD: u64 = 250_000_000;
 const LOOK_MS: u64 = 2_000;
 const LOOK_MS_MAX: u64 = 60_000;
 const _: () = {
     assert!(EARLY_MS < LISTED_MS);
+    assert!(LISTED_MS < GROUP_MS);
+    assert!(GROUP_MS < LOOK_MS_MAX);
     assert!(LOOK_MS < LISTED_MS);
     assert!(SURE_MS < LOOK_MS_MAX);
     assert!(LOOK_MS_MAX < CALL_MS_MAX);
@@ -81,7 +84,8 @@ impl Sent {
     }
 
     fn own(&self, rows: &[Listed], near: &[Self], now: u64) -> Option<Charge> {
-        let mut left: Vec<_> = rows.iter().collect();
+        let is_close = |row: &&Listed| self.at_ms.abs_diff(row.start_ms) <= GROUP_MS;
+        let mut left: Vec<_> = rows.iter().filter(is_close).collect();
         for sent in near {
             let paid = left.iter().enumerate();
             let paid = paid.filter_map(|(place, row)| Some((sent.paid_off_ms(row)?, place)));
@@ -89,21 +93,56 @@ impl Sent {
                 left.swap_remove(place);
             }
         }
-        left.retain(|row| self.off_ms(row).is_some());
-        let [row] = left[..] else { return None };
+        let over_ms = self.ended_ms.unwrap_or(self.at_ms);
+        if now < over_ms.saturating_add(LISTED_MS) {
+            return None;
+        }
+        let (shared, rivals) = self.group(&left, near, now)?;
+        let own = shared.iter().filter(|row| self.began(row));
+        let turn = rivals.iter().filter(|sent| sent.at_ms < self.at_ms).count();
+        let row = own.clone().min_by_key(|row| {
+            let is_before = |other: &&&Listed| other.start_ms < row.start_ms;
+            let place = shared.iter().filter(is_before).count();
+            let off_ms = self.off_ms(row);
+            (off_ms.is_none(), place.abs_diff(turn), off_ms)
+        })?;
+        let is_alike = own.clone().all(|other| other.nano_usd == row.nano_usd);
+        is_alike.then(|| Charge::Listed(Listed::clone(row)))
+    }
+
+    fn group<'a>(
+        &self,
+        rows: &[&'a Listed],
+        near: &'a [Self],
+        now: u64,
+    ) -> Option<(Vec<&'a Listed>, Vec<&'a Self>)> {
+        let is_own = |row: &&Listed| self.off_ms(row).is_some();
+        let mut shared: Vec<_> = rows.iter().copied().filter(is_own).collect();
+        for _ in 0..=rows.len() {
+            let may_share = |sent: &&Self| shared.iter().any(|row| sent.may_own(row, now));
+            let rivals: Vec<_> = near.iter().filter(may_share).collect();
+            if rivals.len() < shared.len() {
+                assert!(shared.iter().any(|row| self.began(row)));
+                return Some((shared, rivals));
+            }
+            let is_shared =
+                |row: &&Listed| self.began(row) || rivals.iter().any(|sent| sent.may_own(row, now));
+            let known = shared.len();
+            shared = rows.iter().copied().filter(is_shared).collect();
+            assert!(shared.len() >= known);
+            if shared.len() == known {
+                return None;
+            }
+        }
+        None
+    }
+
+    fn may_own(&self, row: &Listed, now: u64) -> bool {
+        assert!(row.start_ms <= row.end_ms);
+        let is_open = matches!(self.charge, None | Some(Charge::Unknown));
+        let is_over = self.is_cut || self.ended_ms.is_some();
         let is_new = now < row.end_ms.saturating_add(SURE_MS);
-        let is_contested = near.iter().any(|sent| {
-            let is_open = matches!(sent.charge, None | Some(Charge::Unknown));
-            let is_over = sent.is_cut || sent.ended_ms.is_some();
-            is_open && (is_over || is_new) && sent.began(row)
-        });
-        let is_early = now
-            < self
-                .ended_ms
-                .unwrap_or(self.at_ms)
-                .saturating_add(LISTED_MS);
-        assert!(self.began(row));
-        (!is_early && !is_contested).then(|| Charge::Listed(row.clone()))
+        is_open && (is_over || is_new) && self.began(row)
     }
 
     fn began(&self, row: &Listed) -> bool {
