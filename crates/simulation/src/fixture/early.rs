@@ -253,7 +253,7 @@ impl Answers<'_> {
             Action::Repair => {
                 std::thread::sleep(Duration::from_millis(REPAIR_MS));
                 if matches!(self.fault, Fault::Repair | Fault::JudgeAndRepair) {
-                    return Err(BudgetStop::unknown());
+                    return Err(BudgetStop("cancelled").into());
                 }
                 let after = format!("{}{}", " ".repeat(before), self.case.after);
                 edits(&[[self.case.path, self.case.before, &after]])

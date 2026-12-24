@@ -57,25 +57,6 @@ impl std::fmt::Display for BudgetStop {
 
 impl std::error::Error for BudgetStop {}
 
-#[derive(Debug)]
-struct UnknownCharge;
-
-impl std::fmt::Display for UnknownCharge {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("inference outcome unknown, reservation retained")
-    }
-}
-
-impl BudgetStop {
-    pub fn unknown() -> anyhow::Error {
-        anyhow::Error::new(Self("unconfirmed inference")).context(UnknownCharge)
-    }
-
-    pub fn is_unknown(error: &anyhow::Error) -> bool {
-        error.is::<UnknownCharge>()
-    }
-}
-
 pub type Work<'a> = (&'a Step, &'a Snapshot, &'a mut Sheet);
 
 pub trait Workers {

@@ -122,6 +122,12 @@ pub struct Usage {
 }
 
 impl Usage {
+    pub(crate) fn usd(self) -> Option<f64> {
+        let estimate = self.estimated_nano_usd.map(|nano| nano as f64 / 1e9);
+        assert!(estimate.is_none_or(|usd| usd >= 0.0));
+        self.reported_usd.or(estimate)
+    }
+
     pub(crate) fn apply(self, meter: &mut Meter) -> Result<()> {
         ensure!(
             self.reported_usd

@@ -3,7 +3,7 @@ mod capacity;
 pub(crate) use capacity::{replay as replay_capacity, substitute_sandbox};
 
 use anyhow::Result;
-use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, USD_DAY};
+use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Jar, Month, Refusal, Sent, USD_DAY};
 use symbiote_providers::boundless::{parse_ratelimit, refusal};
 
 fn close(a: f64, b: f64) -> bool {
@@ -97,12 +97,11 @@ fn settle_parallel() -> Result<()> {
     let initial = concurrent;
     let mut requests = vec![];
     for _ in 0..initial.width() {
-        requests.push(concurrent);
-        concurrent.debit(None, 0);
+        requests.push(concurrent.send("any", 0));
     }
+    assert!(close(concurrent.today.reserved_usd(), 1.25), "sent unheld");
     for sent in requests.into_iter().rev() {
-        concurrent.release(&sent, 0);
-        concurrent.debit(Some(0.125), 0);
+        concurrent.settle(&sent, Some(0.125), 0);
     }
     concurrent.ramp(initial, 0);
     assert!(concurrent.today.unconfirmed_calls == 0);
@@ -125,7 +124,7 @@ fn settle_parallel() -> Result<()> {
 
 fn reserve_overnight() -> Result<()> {
     let mut held = Account::new(DAY_MS);
-    held.debit(None, DAY_MS);
+    let sent = held.send("any", DAY_MS);
     let mut held: Account = serde_json::from_slice(&serde_json::to_vec(&held)?)?;
     assert!(close(held.today.reserved_usd(), 0.25));
     assert!(held.today.metered_calls == 0, "lost reservation");
@@ -134,7 +133,16 @@ fn reserve_overnight() -> Result<()> {
     assert!(held.hunt_wait_ms(DAY_MS) == DAY_MS, "daily overspend");
     held.advance(DAY_MS * 2);
     assert!(held.hunt_wait_ms(DAY_MS * 2) == 0);
-    assert!(held.today.unconfirmed_calls == 0, "missed UTC reset");
+    assert!(close(held.today.estimated_usd, 0.0), "missed UTC reset");
+    assert!(
+        close(held.today.reserved_usd(), 0.25),
+        "midnight paid a debt"
+    );
+    assert!(!sent.is_over(DAY_MS + HOUR_MS), "gave up a running request");
+    assert!(sent.is_over(DAY_MS + HOUR_MS + 5_000), "held it for ever");
+    held.settle(&sent, Some(0.5), DAY_MS * 2);
+    assert_eq!(held.today.unconfirmed_calls, 0);
+    assert!(close(held.today.estimated_usd, 0.5));
     held.jar.cap_usd = 13.0;
     assert!(!held.valid(), "accepted invalid cap");
 
@@ -252,18 +260,18 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
         ..Default::default()
     };
     let mut now = 0;
-    let mut day = 0;
-    let mut charged = 0.0;
+    let mut open = vec![];
     let slot_ms = 60_000;
     for _ in 0..plan.end_ms / slot_ms {
         if now >= plan.end_ms {
             break;
         }
         account.advance(now);
-        if now / DAY_MS != day {
-            day = now / DAY_MS;
-            charged = 0.0;
+        for sent in open.extract_if(.., |sent: &mut Sent| sent.is_over(now)) {
+            let charge = stream.next().is_multiple_of(2).then_some(0.2);
+            account.settle(&sent, charge, now);
         }
+        assert_eq!(account.today.unconfirmed_calls as usize, open.len());
         let wait = account.hunt_wait_ms(now);
         if wait > 0 {
             report.deferred += 1;
@@ -279,15 +287,11 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
         report.admitted += 1;
         plan.left -= duration as f64 / HOUR_MS as f64;
 
-        charged += transaction(&mut stream, &mut account, &mut report, now);
-        assert!(charged <= limit);
-        assert!(
-            close(
-                charged,
-                account.today.estimated_usd + account.today.reserved_usd()
-            ),
-            "daily accounting drift"
-        );
+        let before = account.today.estimated_usd + account.today.reserved_usd();
+        let charged = transaction(&mut stream, (&mut account, &mut open), &mut report, now);
+        let after = account.today.estimated_usd + account.today.reserved_usd();
+        assert!(after <= limit, "spent more than the day allows");
+        assert!(close(before + charged, after), "daily accounting drift");
         now += duration;
         account.finish(plan, now);
         if stream.next().is_multiple_of(3) {
@@ -304,7 +308,7 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
 
 fn transaction(
     stream: &mut super::Stream,
-    account: &mut Account,
+    (account, open): (&mut Account, &mut Vec<Sent>),
     report: &mut MonthReport,
     now: u64,
 ) -> f64 {
@@ -315,8 +319,7 @@ fn transaction(
             0.0
         }
         1 => {
-            account.debit(None, now);
-
+            open.push(account.send("any", now));
             report.unconfirmed += 1;
             0.25
         }

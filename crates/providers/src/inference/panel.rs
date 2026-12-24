@@ -70,12 +70,7 @@ pub(super) fn evaluate(
         None => Ok(()),
     };
     assert_eq!(sheet.meter.calls.len(), expected);
-    if let Err(error) = sibling
-        && (result.is_ok() || BudgetStop::is_unknown(&error))
-    {
-        return Err(error);
-    }
-    result?;
+    result.and(sibling)?;
     for &voter in &voters[1 + usize::from(is_review)..] {
         if ballot.recorded.len() >= VOTERS_MAX || ballot.settled(is_review) {
             break;

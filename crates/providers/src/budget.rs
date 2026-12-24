@@ -1,14 +1,15 @@
 mod ledger;
 
+use crate::model::Usage;
 use crate::sandbox::{Availability, Capacity};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use symbiote_core::pace::{Account, HUNT_USD, RUN_USD, USD_DAY, USD_HOUR};
+use symbiote_core::pace::{Account, HUNT_USD, OPEN_MAX, RUN_USD, Sent, USD_DAY, USD_HOUR};
 use symbiote_core::schedule::WORKERS_MAX;
-use symbiote_engine::{now_ms, storage_home};
+use symbiote_engine::{BudgetStop, now_ms, storage_home};
 
 const RESERVATION_TIMEOUT_MS: u64 = 10_000;
 const RESERVATION_POLL_MS: u64 = 5;
@@ -51,7 +52,7 @@ impl Pace {
             None
         };
         let now = now_ms()?;
-        let account = ledger::read(home, now)?;
+        let (account, _) = ledger::read(home, now)?;
         let wait_ms = if let Some(budget) = &sandbox {
             let wait = budget.report.wait_ms(account, now);
             if wait == 0 {
@@ -144,7 +145,7 @@ impl Pace {
     }
 
     pub fn live_width(&self, baseline: &mut Account, allow_ramp: bool) -> Result<usize> {
-        self.change(|account, now| {
+        self.change(|account, _, now| {
             if account.today.concurrency_refusals != baseline.today.concurrency_refusals
                 || (allow_ramp && account.ramp_progress(*baseline, now))
             {
@@ -165,7 +166,7 @@ impl Pace {
 
     pub(crate) fn change<T>(
         &self,
-        action: impl FnOnce(&mut Account, u64) -> Result<T>,
+        action: impl FnOnce(&mut Account, &mut Vec<Sent>, u64) -> Result<T>,
     ) -> Result<T> {
         let guard = File::options()
             .write(true)
@@ -185,13 +186,74 @@ impl Pace {
             }
         }
         let now = now_ms()?;
-        let mut current = ledger::read(&self.home, now)?;
-        let previous_ms = current.jar.at_ms;
-        let result = action(&mut current, now)?;
+        let (mut current, mut open) = ledger::read(&self.home, now)?;
+        let (previous_ms, known) = (current.jar.at_ms, open.clone());
+        let result = action(&mut current, &mut open, now)?;
         assert!(current.jar.at_ms >= previous_ms);
         assert!(current.jar.at_ms >= now);
+        assert_eq!(current.today.unconfirmed_calls as usize, open.len());
+        if open != known {
+            ledger::save_open(&self.home, &open)?;
+        }
         ledger::save(&self.home, &current)?;
         Ok(result)
+    }
+
+    pub fn send(&self, model: &str) -> Result<Result<Sent, u64>> {
+        self.change(|account, open, now| {
+            let wait_ms = account.call_wait_ms(now);
+            if wait_ms > 0 {
+                return Ok(Err(wait_ms));
+            }
+            let is_full = open.len() >= OPEN_MAX;
+            ensure!(!is_full, BudgetStop("too many requests without an answer"));
+            assert!(now >= account.retry_ms);
+            open.push(account.send(model, now));
+            assert!(open.iter().all(|sent| sent.at_ms <= now));
+            Ok(open.last().cloned().ok_or(wait_ms))
+        })
+    }
+
+    pub fn ended(&self, sent: Sent) -> Result<Sent> {
+        assert!(sent.ended_ms.is_none());
+        self.change(|_, open, now| {
+            let mut ended = sent.clone();
+            ended.ended_ms = Some(now.max(sent.at_ms));
+            let known = open.iter_mut().find(|other| **other == sent);
+            known.into_iter().for_each(|other| *other = ended.clone());
+            assert!(ended.ended_ms >= Some(sent.at_ms));
+            Ok(ended)
+        })
+    }
+
+    pub fn settle(&self, sent: &Sent, charge: Option<f64>) -> Result<()> {
+        assert!(charge.is_none_or(|usd| usd >= 0.0));
+        self.change(|account, open, now| {
+            let known = open.iter().position(|other| other == sent);
+            if let Some(place) = known {
+                assert_eq!(open.remove(place), *sent);
+                account.settle(sent, charge, now);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn open(&self) -> Result<Vec<Sent>> {
+        ledger::read(&self.home, now_ms()?).map(|(_, open)| open)
+    }
+
+    pub fn reconcile(
+        &self,
+        sent: &Sent,
+        look_up: impl FnOnce(&Sent) -> Result<Option<Usage>>,
+    ) -> Result<Option<Usage>> {
+        let listed = look_up(sent)?;
+        let charge = listed.and_then(Usage::usd);
+        assert!(charge.is_none() || listed.is_some());
+        if charge.is_some() || sent.is_over(now_ms()?) {
+            self.settle(sent, charge)?;
+        }
+        Ok(listed)
     }
 
     pub fn finish(&self) -> Result<()> {
@@ -208,7 +270,7 @@ impl Pace {
         } else {
             None
         };
-        self.change(|account, now| {
+        self.change(|account, _, now| {
             let reserved = account.today.unconfirmed_calls;
             let spent = account.today.metered_calls;
             let resume_ms = account.sandbox_resume_ms;
@@ -236,7 +298,7 @@ pub fn status(capacity: &impl Capacity, model_name: &str) -> Result<Value> {
     }
     let mut report = Availability::observe(capacity)?;
     let now = now_ms()?;
-    let account = ledger::read(&storage_home()?, now)?;
+    let (account, _) = ledger::read(&storage_home()?, now)?;
     let wait = report.wait_ms(account, now);
     let ready = report.blocked.is_none() && report.parallel_starts > 0 && wait == 0;
     if ready {

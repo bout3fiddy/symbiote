@@ -427,7 +427,7 @@ impl Model for ReviewCounter {
                     yes,
                     json!({"input_tokens":100, "output_tokens":20, "cost_usd":interrupted::USD}),
                 )),
-                Verdict::Interrupted => Err(symbiote_engine::BudgetStop::unknown()),
+                Verdict::Interrupted => Err(symbiote_engine::BudgetStop("cancelled").into()),
             }
         })
     }

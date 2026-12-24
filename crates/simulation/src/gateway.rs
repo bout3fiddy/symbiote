@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use serde_json::json;
-use symbiote_providers::boundless::{abandoned, parse_sse, request_allowed};
+use symbiote_core::pace::Account;
+use symbiote_providers::boundless::{listed, parse_sse, request_allowed};
 use symbiote_providers::catalog;
 
 pub(super) fn replay() -> Result<()> {
@@ -84,15 +85,8 @@ fn events() -> Result<()> {
     });
     let stopped = stopped.expect_err("kept reading an answer nobody needs");
     assert!(stopped.is::<symbiote_engine::BudgetStop>());
-    assert!(!symbiote_engine::BudgetStop::is_unknown(&stopped));
     assert_eq!(received, 16);
-    let profile = catalog::resolve(catalog::FIXER).context("missing model")?;
-    let spent = abandoned(profile, 4_000, received).context("unpriced partial answer")?;
-    assert_eq!(spent.input_tokens, Some(1_000));
-    assert_eq!(
-        spent.estimated_nano_usd,
-        profile.estimate_nano_usd(1_000, 0, 4)
-    );
+    lost_answer()?;
     let truncated = "data: {\"choices\":[{\"delta\":{\"content\":\"{\"}}]}\n";
     let errored = "data: {\"error\":{\"message\":\"boom\"}}\n";
     for body in [truncated, errored] {
@@ -101,6 +95,47 @@ fn events() -> Result<()> {
         assert!(!failure.is::<symbiote_engine::BudgetStop>());
     }
 
+    Ok(())
+}
+
+fn lost_answer() -> Result<()> {
+    const SENT_MS: u64 = 1_709_251_199_000;
+    let profile = catalog::resolve(catalog::FIXER).context("missing model")?;
+    let mut sent = Account::new(SENT_MS).send(profile.id, SENT_MS);
+    let row = |model: &str, output: u32, at: &str, duration_ms: u64| {
+        json!({"model":model, "created_at":at, "duration_ms":duration_ms, "input_tokens":1_000,
+            "cached_tokens":800, "output_tokens":output, "reasoning_tokens":3, "cost":0})
+    };
+    let (leap_day, next_day) = ("2024-02-29T23:59:59.200Z", "2024-03-01T00:00:02.200Z");
+    let list = json!({"data":[
+        row(profile.id, 40, next_day, 9_000),
+        row(profile.id, 7, leap_day, 5_100),
+        row(profile.id, 9, next_day, 4_800),
+        row(catalog::HUNTER, 5, leap_day, 5_300),
+    ]});
+    for (spent_ms, output) in [(Some(5_500), 7), (Some(8_000), 9), (None, 40)] {
+        sent.ended_ms = spent_ms.map(|ms: u64| SENT_MS + ms);
+        let found = listed(profile, &list, &sent)?.context("missed its own row")?;
+        assert_eq!(found.output_tokens, Some(output), "{spent_ms:?}");
+        let price = profile.estimate_nano_usd(1_000, 800, output);
+        assert_eq!(found.estimated_nano_usd, price);
+        assert!(found.reported_usd.is_none(), "took a flat plan for free");
+    }
+    let others = json!({"data":[row(catalog::HUNTER, 5, leap_day, 2_000)]});
+    assert!(listed(profile, &others, &sent)?.is_none());
+    sent.ended_ms = Some(SENT_MS + 60_000);
+    assert!(
+        listed(profile, &list, &sent)?.is_none(),
+        "took another request's row"
+    );
+    for unreadable in ["", "2024-02-29 23:59", "2024-00-29T23:59:59.200Z"] {
+        let list = json!({"data":[row(profile.id, 7, unreadable, 5_100)]});
+        assert!(
+            listed(profile, &list, &sent).is_err(),
+            "misread {unreadable}"
+        );
+    }
+    assert!(listed(profile, &json!({"error":"busy"}), &sent).is_err());
     Ok(())
 }
 

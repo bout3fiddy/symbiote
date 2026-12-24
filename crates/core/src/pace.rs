@@ -13,6 +13,9 @@ const STARTUP_MS: u64 = 120_000;
 pub const MAX_PERIOD_MS: u64 = 31 * DAY_MS;
 const RETRY_SECS_MAX: u64 = DAY_MS / 1000;
 const MAX_DEBIT_USD: f64 = 2_000.0;
+pub const OPEN_MAX: usize = 32;
+pub const CALL_MS_MAX: u64 = HOUR_MS;
+const LISTED_MS: u64 = 5_000;
 
 const _: () = {
     assert!(HUNT_USD > 0.0);
@@ -28,7 +31,34 @@ const _: () = {
     assert!(FLIGHTS_START > 0);
     assert!(FLIGHTS_START <= FLIGHTS_MAX);
     assert!(COOLDOWN_MS <= HOUR_MS);
+    assert!(OPEN_MAX as f64 * HUNT_USD <= USD_DAY);
+    assert!(OPEN_MAX > FLIGHTS_MAX as usize);
+    assert!(LISTED_MS < CALL_MS_MAX);
 };
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Sent {
+    pub model: String,
+    pub at_ms: u64,
+    pub ended_ms: Option<u64>,
+    pub refusals: u32,
+}
+
+impl Sent {
+    pub fn off_ms(&self, end_ms: u64) -> Option<u64> {
+        let off_ms = self.ended_ms.unwrap_or(u64::MAX).abs_diff(end_ms);
+        let is_near = self.ended_ms.is_none() || off_ms <= LISTED_MS;
+        assert!(is_near || self.ended_ms != Some(end_ms));
+        is_near.then_some(off_ms)
+    }
+
+    pub fn is_over(&self, now: u64) -> bool {
+        let latest_ms = self.at_ms.saturating_add(CALL_MS_MAX);
+        let end_ms = self.ended_ms.unwrap_or(latest_ms);
+        now >= end_ms.saturating_add(LISTED_MS)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RateHints {
@@ -211,22 +241,30 @@ impl Account {
         self.jar.left_usd.min(self.day_left_usd()) >= usd
     }
 
-    pub fn release(&mut self, reservation: &Self, now: u64) {
+    pub fn send(&mut self, model: &str, now: u64) -> Sent {
+        assert!(!model.is_empty());
+        self.debit(None, now);
+        assert!(self.today.unconfirmed_calls > 0);
+        Sent {
+            model: model.to_owned(),
+            at_ms: now,
+            ended_ms: None,
+            refusals: self.today.refusals,
+        }
+    }
+
+    pub fn settle(&mut self, sent: &Sent, charge: Option<f64>, now: u64) {
         self.advance(now);
-        if reservation.jar.at_ms / DAY_MS == self.jar.at_ms / DAY_MS
-            && self.today.unconfirmed_calls > 0
-        {
-            let reserved = self.today.reserved_usd();
-            self.today.unconfirmed_calls -= 1;
-            assert_eq!(reserved - self.today.reserved_usd(), HUNT_USD);
-            if self.today.refusals != reservation.today.refusals
-                && self.last_refusal == Some(Refusal::Allowance)
-            {
-                return;
-            }
+        assert!(self.today.unconfirmed_calls > 0);
+        self.today.unconfirmed_calls -= 1;
+        let is_reset = self.last_refusal == Some(Refusal::Allowance);
+        if !is_reset || self.today.refusals == sent.refusals {
             self.jar.left_usd = (self.jar.left_usd + HUNT_USD).min(self.jar.cap_usd);
-            assert!(self.jar.left_usd <= self.jar.cap_usd);
-            self.advance(now);
+        }
+        assert!(self.jar.left_usd <= self.jar.cap_usd);
+        self.advance(now);
+        if let Some(usd) = charge {
+            self.debit(Some(usd), now);
         }
     }
 
@@ -302,7 +340,10 @@ impl Account {
 
     pub fn advance(&mut self, now: u64) {
         if now / DAY_MS > self.jar.at_ms / DAY_MS {
-            self.today = Daily::default();
+            self.today = Daily {
+                unconfirmed_calls: self.today.unconfirmed_calls,
+                ..Daily::default()
+            };
         }
         self.jar.refill(now);
         self.resting = !self.can_spend(RUN_USD);
@@ -338,6 +379,7 @@ impl Account {
     }
 
     pub fn debit(&mut self, estimate: Option<f64>, now: u64) {
+        assert!(estimate.is_none_or(|usd| usd.is_finite() && usd >= 0.0));
         let sent = self.jar.left_usd;
         self.advance(now);
         let reserved = self.today.unconfirmed_calls;

@@ -5,18 +5,20 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Month};
+use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Month, OPEN_MAX, Sent};
 use symbiote_core::schedule::WORKERS_MAX;
 use symbiote_core::{Lens, Reply, Step};
 use symbiote_engine::{RUNNER, Repo, Sheet, bounded, now_ms};
 use symbiote_providers::budget::Pace;
 use symbiote_providers::check_sandbox;
+use symbiote_providers::model::Usage;
 use symbiote_providers::sandbox::{Availability, Capacity, Monthly, Sandbox, Unavailable};
 use tempfile::tempdir;
 
 pub(crate) fn replay() -> Result<()> {
     independent_capacity()?;
     ledger_compatibility()?;
+    open_requests()?;
     daily_limit()?;
     failed_refresh()?;
     monthly_rate();
@@ -138,7 +140,7 @@ fn ledger_compatibility() -> Result<()> {
     fs::write(&path, serde_json::to_vec(&old)?)?;
     let pace = Pace::acquire_in(dir.path(), None)?;
     assert!(pace.wait_ms <= HOUR_MS);
-    assert_eq!(pace.account_snapshot().today.unconfirmed_calls, 1);
+    assert_eq!(pace.account_snapshot().today.unconfirmed_calls, 0);
     assert_eq!(pace.account_snapshot().today.metered_calls, 1);
     assert_eq!(pace.account_snapshot().jar.left_usd, 2.25);
     pace.finish()?;
@@ -147,15 +149,58 @@ fn ledger_compatibility() -> Result<()> {
     assert!(saved.get("sandbox_resume_ms").is_none());
     old["flights"] = current["flights"].clone();
     old["cooldown_ms"] = current["cooldown_ms"].clone();
+    old["today"]["unconfirmed_calls"] = json!(0);
     assert_eq!(saved, old);
     let resumed = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
     assert!(resumed.wait_ms >= DAY_MS);
     assert!(!resumed.spare(at));
     assert_eq!(resumed.width(), 0);
     drop(resumed);
-    old["today"]["unconfirmed_calls"] = json!(u32::MAX);
+    old["today"]["estimated_usd"] = json!(-1);
     fs::write(&path, serde_json::to_vec(&old)?)?;
     assert!(Pace::acquire_in(dir.path(), None).is_err());
+    Ok(())
+}
+
+fn open_requests() -> Result<()> {
+    let dir = tempdir()?;
+    fs::write(dir.path().join("budget.json"), r#"{"usd_per_day":72}"#)?;
+    let pace = Pace::acquire_in(dir.path(), None)?;
+    let left = || Pace::acquire_in(dir.path(), None).map(|pace| pace.account_snapshot());
+    let send = || pace.send("any")?.ok().context("held back");
+    let [cut, lost, killed] = [send()?, send()?, send()?];
+    let other = Pace::acquire_in(dir.path(), None)?;
+    assert_eq!(other.open()?.len(), 3, "a restart forgets what it sent");
+    assert_eq!(left()?.today.reserved_usd(), 0.75);
+    let cut = other.ended(cut)?;
+    assert!(other.reconcile(&cut, |_| Ok(None))?.is_none());
+    assert_eq!(other.open()?.len(), 3, "gave up before the list knew");
+    let price = Usage {
+        estimated_nano_usd: Some(50_000_000),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        other.reconcile(&cut, |_| Ok(Some(price)))?;
+        let today = left()?.today;
+        assert_eq!((today.estimated_usd, today.metered_calls), (0.05, 1));
+        assert_eq!(today.unconfirmed_calls, 2, "settled one request twice");
+    }
+    assert!(other.reconcile(&lost, |_| bail!("no list")).is_err());
+    assert!(other.reconcile(&killed, |_| Ok(None))?.is_none());
+    assert_eq!(other.open()?.len(), 2, "gave back an unknown charge");
+    let long_ago = Sent {
+        ended_ms: Some(0),
+        ..lost.clone()
+    };
+    let text = serde_json::to_vec(&[&long_ago, &killed])?;
+    fs::write(dir.path().join("requests.json"), text)?;
+    other.reconcile(&long_ago, |_| Ok(None))?;
+    let today = left()?.today;
+    assert_eq!((today.estimated_usd, today.unconfirmed_calls), (0.05, 1));
+    for _ in 1..OPEN_MAX {
+        send()?;
+    }
+    assert!(pace.send("any").is_err(), "unknown charges without end");
     Ok(())
 }
 

@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
-use symbiote_core::pace::{Account, Daily, Jar, RUN_USD, Refusal, USD_DAY};
+use symbiote_core::pace::{Account, Daily, Jar, OPEN_MAX, RUN_USD, Refusal, Sent, USD_DAY};
 use symbiote_engine::atomic;
 
 const LEDGER: &str = "pace.json";
 const LEDGER_BYTES_MAX: u64 = 4096;
+const OPEN: &str = "requests.json";
 const LIMIT: &str = "budget.json";
 const DAY_USD: f64 = 5.0;
 const _: () = {
@@ -16,9 +17,10 @@ const _: () = {
     assert!(DAY_USD <= USD_DAY);
     assert!(LEDGER_BYTES_MAX < u64::MAX);
     assert!(LEDGER_BYTES_MAX <= usize::MAX as u64);
+    assert!(OPEN_MAX as u64 * 128 <= LEDGER_BYTES_MAX);
 };
 
-pub(super) fn read(home: &Path, now: u64) -> Result<Account> {
+pub(super) fn read(home: &Path, now: u64) -> Result<(Account, Vec<Sent>)> {
     let mut account = match File::open(home.join(LEDGER)) {
         Ok(file) => {
             ensure!(
@@ -39,6 +41,9 @@ pub(super) fn read(home: &Path, now: u64) -> Result<Account> {
         (RUN_USD..=USD_DAY).contains(&account.day_usd),
         "usd_per_day in {LIMIT} must be {RUN_USD} to {USD_DAY}"
     );
+    let open: Vec<Sent> = settings::read(home, OPEN)?;
+    ensure!(open.len() <= OPEN_MAX, "too many open requests");
+    account.today.unconfirmed_calls = open.len() as u32;
     ensure!(account.valid(), "invalid budget state");
     let saved_ms = account.jar.at_ms;
     account.advance(now);
@@ -47,7 +52,15 @@ pub(super) fn read(home: &Path, now: u64) -> Result<Account> {
     if !account.resting {
         assert!(account.jar.left_usd >= RUN_USD);
     }
-    Ok(account)
+    assert_eq!(account.today.unconfirmed_calls as usize, open.len());
+    Ok((account, open))
+}
+
+pub(super) fn save_open(home: &Path, open: &[Sent]) -> Result<()> {
+    assert!(open.len() <= OPEN_MAX);
+    let data = serde_json::to_vec(open)?;
+    ensure!(data.len() as u64 <= LEDGER_BYTES_MAX, "oversized requests");
+    atomic(home, OPEN, &data)
 }
 
 pub(super) fn save(home: &Path, account: &Account) -> Result<()> {

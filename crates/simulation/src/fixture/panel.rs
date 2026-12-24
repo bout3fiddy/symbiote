@@ -1,6 +1,7 @@
 use super::*;
 use symbiote_engine::BudgetStop;
 use symbiote_providers::catalog::{ERGO, FIXER, HUNTER, SECOND};
+use symbiote_providers::model::{Finish, Usage};
 
 pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
     let dir = tempdir()?;
@@ -108,6 +109,7 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let rules = [&jsheet, &vsheet].map(|sheet| sheet.meter.rule_id.as_deref());
     assert_eq!(rules, [None, Some("retry_race")], "the fix lost its rule");
     interrupted_panel(team.model.clone(), plan, snap, &review)?;
+    billed(plan, snap, &Step::Judge(proof.clone()))?;
     let mut rsheet = symbiote_engine::Sheet::default();
     let repair = team.execute(&Step::Repair(proof), plan, snap, &mut rsheet)?;
     assert!(matches!(repair, Reply::Repair(_)));
@@ -127,7 +129,7 @@ fn interrupted_panel(
     snap: &Snapshot,
     review: &Step,
 ) -> Result<()> {
-    for faults in [Faults::FirstUnknown, Faults::BudgetThenUnknown] {
+    for faults in [Faults::First, Faults::Both] {
         model.faults = faults;
         let mut team = Team {
             model: model.clone(),
@@ -138,14 +140,13 @@ fn interrupted_panel(
             .execute(review, plan, snap, &mut sheet)
             .expect_err("lost budget stop during parallel vote");
         assert!(fault.is::<BudgetStop>());
-        assert!(BudgetStop::is_unknown(&fault));
         assert_eq!(sheet.meter.calls.len(), 2);
         let stopped = &sheet.meter.calls[0];
         assert_eq!(stopped.model.as_deref(), Some("amazon/ergo"));
         assert_eq!(stopped.reason.as_deref(), Some("provider_failure"));
         let sibling = &sheet.meter.calls[1];
         assert_eq!(sibling.model.as_deref(), Some(SECOND));
-        if matches!(faults, Faults::FirstUnknown) {
+        if matches!(faults, Faults::First) {
             assert_eq!(sibling.input_tokens, Some(100));
             assert_eq!(sibling.output_tokens, Some(20));
             assert!(sibling.estimated_nano_usd.is_some());
@@ -171,8 +172,8 @@ fn interrupted_panel(
 enum Faults {
     None,
     Garbled,
-    FirstUnknown,
-    BudgetThenUnknown,
+    First,
+    Both,
 }
 
 #[derive(Clone)]
@@ -187,10 +188,7 @@ impl Model for ParallelPanelModel {
         model::scripted(input, |request| {
             let model = request["model"].as_str().unwrap_or("");
             match (self.faults, model) {
-                (Faults::FirstUnknown, ERGO) | (Faults::BudgetThenUnknown, SECOND) => {
-                    return Err(BudgetStop::unknown());
-                }
-                (Faults::BudgetThenUnknown, "amazon/ergo") => {
+                (Faults::First | Faults::Both, ERGO) | (Faults::Both, SECOND) => {
                     return Err(BudgetStop("inference limit").into());
                 }
                 _ => {}
@@ -252,5 +250,71 @@ impl Model for ParallelPanelModel {
                 .unwrap_or_else(|_| Err(anyhow::anyhow!("stopped")));
             (r1, Some(r2))
         })
+    }
+}
+
+fn billed(plan: &Plan, snap: &Snapshot, judge: &Step) -> Result<()> {
+    let mut team = Team {
+        model: Billed::default(),
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    };
+    let mut sheet = symbiote_engine::Sheet::default();
+    let reply = team.execute(judge, plan, snap, &mut sheet)?;
+    assert!(reply == Reply::Judge(true));
+    let [failed, oversized, invalid, heard] = &sheet.meter.calls[..] else {
+        bail!("wrong calls after three lost votes");
+    };
+    for call in [failed, oversized, invalid] {
+        assert_eq!(call.reason.as_deref(), Some("provider_failure"));
+        assert!(call.finish_reason.is_none());
+    }
+    assert_eq!(failed.input_tokens, Some(40));
+    assert_eq!(failed.output_tokens, Some(2));
+    assert_eq!(failed.estimated_nano_usd, Some(4_500), "lost its price");
+    assert_eq!(oversized.reported_usd, Some(0.125));
+    assert!(invalid.reported_usd.is_none(), "booked a cost of NaN");
+    assert_eq!(heard.finish_reason.as_deref(), Some("stop"));
+    assert_eq!(heard.reported_usd, Some(0.0));
+    Ok(())
+}
+
+#[derive(Default)]
+struct Billed {
+    calls: u32,
+    failed: Option<Usage>,
+}
+
+impl Model for Billed {
+    fn complete(&mut self, _: Request<'_>) -> Result<Response> {
+        self.calls += 1;
+        let mut text = r#"{"approve":true,"reason":"supported"}"#.to_owned();
+        let mut usage = Usage {
+            input_tokens: Some(40),
+            output_tokens: Some(2),
+            ..Default::default()
+        };
+        match self.calls {
+            1 => {
+                usage.estimated_nano_usd = Some(4_500);
+                self.failed = Some(usage);
+                bail!("malformed response after billing")
+            }
+            2 => {
+                usage.reported_usd = Some(0.125);
+                text = "x".repeat(symbiote_providers::model::REPLY_BYTES_MAX as usize + 1);
+            }
+            3 => usage.reported_usd = Some(f64::NAN),
+            _ => usage.reported_usd = Some(0.0),
+        }
+        Ok(Response {
+            text,
+            finish: Finish::Stop,
+            usage,
+            ..Default::default()
+        })
+    }
+
+    fn take_failure_usage(&mut self) -> Option<Usage> {
+        self.failed.take()
     }
 }
