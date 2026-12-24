@@ -465,18 +465,7 @@ impl Repo {
             outcome,
             Outcome::Landed | Outcome::Stale | Outcome::Declined | Outcome::Rejected
         ));
-        let mut ended = vec![];
-        if outcome == Outcome::Landed {
-            assert!(matches!(job.phase, Phase::Monitoring(_)));
-            assert!(matches!(gate, Gate::Passed | Gate::Failed));
-            while let Some(earlier) = state.landing.pop_if(|fix| fix.id != job.id) {
-                assert_ne!(earlier.phase.sha(), job.phase.sha());
-                ended.push(earlier);
-            }
-            assert_eq!(state.landing.last().map(|last| last.id), Some(job.id));
-        }
-        state.receipt(job.id, outcome, gate);
-        ended.push(job.clone());
+        let ended = state.receipt(job, outcome, gate);
         for fix in &ended {
             self.note_merge(&fix.receipt(outcome, gate));
         }

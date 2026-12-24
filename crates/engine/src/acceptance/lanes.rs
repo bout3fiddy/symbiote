@@ -42,17 +42,45 @@ impl State {
         assert!(self.deliveries().any(|open| open.id == job.id));
     }
 
-    pub(super) fn receipt(&mut self, id: u64, outcome: Outcome, gate: Gate) {
-        if outcome == Outcome::Landed && gate == Gate::Failed {
-            self.suspended = Some(id);
+    pub(super) fn earlier(&mut self, id: u64) -> impl Iterator<Item = &mut Delivery> {
+        assert!(self.landing.len() <= UNSETTLED_MAX);
+        assert!(self.landing.iter().all(Delivery::is_merged));
+        assert!(self.landing.iter().any(|fix| fix.id == id));
+        self.landing
+            .iter_mut()
+            .rev()
+            .take_while(move |fix| fix.id != id)
+    }
+
+    pub(super) fn receipt(
+        &mut self,
+        job: &Delivery,
+        outcome: Outcome,
+        gate: Gate,
+    ) -> Vec<Delivery> {
+        let mut ended = vec![];
+        if outcome == Outcome::Landed {
+            assert!(matches!(job.phase, Phase::Monitoring(_)));
+            assert!(matches!(gate, Gate::Passed | Gate::Failed));
+            while let Some(earlier) = self.landing.pop_if(|fix| fix.id != job.id) {
+                assert_ne!(earlier.phase.sha(), job.phase.sha());
+                ended.push(earlier);
+            }
+            assert!(ended.iter().all(Delivery::is_merged));
+            assert_eq!(self.landing.last().map(|last| last.id), Some(job.id));
+            if gate == Gate::Failed {
+                self.suspended = Some(job.id);
+            }
         }
         let merged = self.landing.len();
-        self.landing.retain(|job| job.id != id);
+        self.landing.retain(|fix| fix.id != job.id);
         if self.landing.len() == merged {
-            self.advance(id);
+            self.advance(job.id);
         }
         assert!(self.landing.len() <= merged && merged <= UNSETTLED_MAX);
-        assert!(self.deliveries().all(|job| job.id != id));
+        assert!(self.deliveries().all(|open| open.id != job.id));
+        ended.push(job.clone());
+        ended
     }
 
     pub(super) fn release(&mut self) {

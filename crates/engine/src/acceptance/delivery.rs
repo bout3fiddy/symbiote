@@ -266,8 +266,7 @@ impl Repo {
                 assert!(matches!(job.phase, Phase::Monitoring(_)));
                 assert!(matches!(gate, Gate::Passed | Gate::Failed));
                 assert_ne!(own, Gate::Running);
-                let earlier = state.landing.iter_mut().rev();
-                for fix in earlier.take_while(|fix| fix.id != job.id) {
+                for fix in state.earlier(job.id) {
                     let head = fix.phase.sha().context("missing merged revision")?;
                     fix.own = Some(remote.checks(&policy, &policy.branch, head)?);
                 }

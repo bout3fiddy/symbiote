@@ -40,7 +40,7 @@ impl Round {
             _ => None,
         };
         let (lens, target) = (self.plan.lens.other(), &self.plan.target);
-        let is_due = thread.is_some() && self.state.due(lens).contains(target);
+        let is_due = thread.is_some() && self.state.is_due(lens, target);
         let base = &self.plan.base.head;
         let plain = ["diff", "--quiet", base, "HEAD", "--", target];
         let other = (is_due && repo.git(&plain).is_ok()).then_some(lens);
@@ -81,7 +81,7 @@ impl Controller<'_> {
             }
             Err(error) => {
                 eprintln!("Run {id} can't be asked on: {error:#}");
-                state.asks.retain(|ask| ask.id != id);
+                state.answered(id);
                 repo.save(&state)?;
             }
         }
@@ -156,13 +156,13 @@ impl Repo {
             }
             if let Some(also) = &sheet.also {
                 assert_eq!(also.lens, plan.lens.other());
-                state.due(also.lens).retain(|path| *path != plan.target);
+                state.looked_at(also.lens, &plan.target);
             }
             state.drop_job(run.id)?;
             if is_lost && asked.more.is_some() {
                 state.ask_later(run.id, Some(now_ms()?));
             } else {
-                state.asks.retain(|ask| ask.id != run.id);
+                state.answered(run.id);
             }
             state.save(db)?;
             journal::update(db, run.id, |trace| {

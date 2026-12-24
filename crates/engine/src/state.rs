@@ -348,7 +348,7 @@ impl State {
         assert!(latest.key.is_empty() || (self.baseline == latest.key) == clean);
     }
 
-    pub(crate) fn due(&mut self, lens: symbiote_core::Lens) -> &mut Vec<String> {
+    fn due(&mut self, lens: symbiote_core::Lens) -> &mut Vec<String> {
         let files = match lens {
             symbiote_core::Lens::Guards => &mut self.changes,
             symbiote_core::Lens::Break => &mut self.changes_break,
@@ -358,13 +358,24 @@ impl State {
         files
     }
 
-    pub(crate) fn put_back(&mut self, lens: symbiote_core::Lens, target: &str) {
-        let files = self.due(lens);
-        if !files.iter().any(|path| path == target) {
-            files.push(target.to_owned());
-        }
+    pub(crate) fn is_due(&mut self, lens: symbiote_core::Lens, target: &str) -> bool {
         assert!(!target.is_empty());
-        assert!(files.len() <= crate::project::FILES_MAX);
+        self.due(lens).iter().any(|path| path == target)
+    }
+
+    pub(crate) fn put_back(&mut self, lens: symbiote_core::Lens, target: &str) {
+        if !self.is_due(lens, target) {
+            self.due(lens).push(target.to_owned());
+        }
+        assert!(self.is_due(lens, target));
+        assert!(self.due(lens).len() <= crate::project::FILES_MAX);
+    }
+
+    pub(crate) fn looked_at(&mut self, lens: symbiote_core::Lens, target: &str) {
+        let known = self.due(lens).len();
+        self.due(lens).retain(|path| path != target);
+        assert!(!self.is_due(lens, target));
+        assert!(self.due(lens).len() <= known);
     }
 
     pub(crate) fn busy_files(&self) -> impl Iterator<Item = &String> {
@@ -423,9 +434,7 @@ impl State {
             self.removed_checks.clone_from(removed);
         }
         if !is_known {
-            let waiting = self.due(plan.lens);
-            waiting.retain(|p| p != &plan.target);
-            assert!(!waiting.contains(&plan.target));
+            self.looked_at(plan.lens, &plan.target);
             self.revision = plan.key();
             self.cursor = (plan.cursor + 1) % plan.targets;
             assert!(self.cursor < plan.targets);
@@ -507,6 +516,12 @@ impl State {
             Some(wait_ms) => ask.after_ms = now.map_or(0, |now| now + wait_ms),
             None => drop(self.asks.remove(place)),
         }
+    }
+
+    pub(crate) fn answered(&mut self, id: u64) {
+        assert!((1..=self.sequence).contains(&id));
+        self.asks.retain(|ask| ask.id != id);
+        assert!(self.asks.iter().all(|ask| ask.id != id));
     }
 
     pub(crate) fn leave(&mut self, db: &Saving<'_>, id: u64, now: Option<u64>) -> Result<Record> {
