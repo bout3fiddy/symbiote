@@ -247,16 +247,10 @@ fn snapshot_docs(plan: &Plan, dir: &TempDir) -> Vec<(String, String)> {
         if raw.contains('\0') || raw.trim().is_empty() {
             continue;
         }
-        let budget = REPO_DOCS_BYTES_MAX - docs_used;
-        let mut take = raw.len().min(budget);
-        while take > 0 && !raw.is_char_boundary(take) {
-            take -= 1;
-        }
-        if take > 0 {
-            assert!(take <= budget);
-            assert!(raw.is_char_boundary(take));
-            docs_used += take;
-            repo_docs.push((doc_name.to_owned(), raw[..take].to_owned()));
+        let text = clipped(&raw, REPO_DOCS_BYTES_MAX - docs_used);
+        if !text.is_empty() {
+            docs_used += text.len();
+            repo_docs.push((doc_name.to_owned(), text.to_owned()));
         }
     }
     assert!(docs_used <= REPO_DOCS_BYTES_MAX);

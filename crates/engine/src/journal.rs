@@ -1,5 +1,5 @@
 use crate::database::{self, Saving, rows};
-use crate::round::{clipped, next};
+use crate::round::next;
 use crate::{Plan, Repo, Sheet, Ticket, bugs, learning::Advice};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
-use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply};
+use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply, clipped};
 
 pub(crate) const STAGES_MAX: usize = 24;
 pub(crate) const TRACE_BYTES_MAX: usize = 512 * 1024;
@@ -597,7 +597,9 @@ impl Trace {
         assert!(self.outcome.is_none());
         let (label, meter) = self.told(sheet, reply);
         let last = self.stages.last_mut().context("missing stage")?;
-        last.measure(label, meter)
+        last.measure(label, meter)?;
+        assert!(!self.is_pending());
+        Ok(())
     }
 
     fn told(
@@ -811,7 +813,7 @@ pub(crate) fn explain(db: &Saving<'_>, id: u64, reason: &str) -> Result<()> {
     update(db, id, |trace| {
         assert!(trace.delivery.is_some());
         let last = trace.stages.last_mut().context("missing stage")?;
-        last.meter.summary = Some(clipped(reason, crate::state::REASON_BYTES_MAX));
+        last.meter.summary = Some(clipped(reason, crate::state::REASON_BYTES_MAX).to_owned());
         Ok(())
     })
 }

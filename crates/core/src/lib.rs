@@ -29,6 +29,16 @@ pub fn model_family(model: &str) -> &str {
     family
 }
 
+pub fn clipped(text: &str, bytes_max: usize) -> &str {
+    let mut end = text.len().min(bytes_max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    assert!(end <= bytes_max);
+    assert!(end == text.len() || end + 4 > bytes_max);
+    &text[..end]
+}
+
 pub fn is_strictly_additive(before: &str, after: &str) -> bool {
     let word = before.rfind(char::is_alphanumeric).unwrap_or(0);
     let line = before[word..].find('\n').unwrap_or(before.len() - word);

@@ -309,6 +309,7 @@ impl Planning<'_> {
             .map(|f| (f.path.clone(), f.mode.clone()))
             .collect();
         assert!(tests.len() + editable.len() <= files.len());
+        assert!(tests.keys().all(|path| !editable.contains_key(path)));
         tests
     }
 }

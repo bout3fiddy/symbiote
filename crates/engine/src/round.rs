@@ -5,7 +5,6 @@ mod selection;
 use super::*;
 use acceptance::Delivery;
 use attempts::Attempts;
-pub(crate) use attempts::clipped;
 use database::Saving;
 use next::Next;
 pub use next::Unfinished;

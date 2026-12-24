@@ -1,7 +1,8 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Read;
+use symbiote_core::clipped;
 use symbiote_engine::{Plan, Snapshot};
 
 const FILE_BYTES_MAX: u64 = symbiote_engine::SOURCE_BYTES_MAX as u64;
@@ -25,26 +26,14 @@ fn read_source(snapshot: &Snapshot, path: &str) -> Result<String, &'static str> 
     Ok(data)
 }
 
-fn character_start(text: &str, offset: usize) -> usize {
-    assert!(offset <= text.len());
-    let mut index = offset;
-    while !text.is_char_boundary(index) {
-        index -= 1;
-    }
-    assert!(offset - index < 4);
-    index
-}
-
 pub(super) fn page(text: &str, offset: usize) -> Result<&str> {
     ensure!(offset <= text.len(), "invalid page offset");
-    let start = character_start(text, offset);
-    let tail = text.get(start..).context("invalid page offset")?;
+    let start = clipped(text, offset).len();
     let limit = if offset == 0 { PAGE_BYTES } else { PART_BYTES };
-    let len = character_start(tail, limit.min(tail.len()));
+    let page = clipped(&text[start..], limit);
     assert!(start <= offset);
-    assert!(len <= limit);
-    assert!(tail.is_char_boundary(len));
-    Ok(&tail[..len])
+    assert!(page.len() <= limit);
+    Ok(page)
 }
 
 pub(super) fn read_page(
@@ -76,7 +65,7 @@ pub(super) fn read_page(
 
     let file = read_source(snapshot, path)?;
     let excerpt = page(&file, offset).map_err(|_| "invalid page offset")?;
-    let next = character_start(&file, offset) + excerpt.len();
+    let next = clipped(&file, offset).len() + excerpt.len();
     assert!(next <= file.len());
     assert!(file.is_char_boundary(next));
     assert!(offset == file.len() || next > offset);

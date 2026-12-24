@@ -1,12 +1,12 @@
 use crate::database::{self, Saving, rows};
-use crate::{Plan, Repo, Runtime, Trace, Undo, round::clipped};
+use crate::{Plan, Repo, Runtime, Trace, Undo};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::bug::{LINE_MAX, Tried, Waiting, closes, line_up};
-use symbiote_core::{Claim, Outcome};
+use symbiote_core::{Claim, Outcome, clipped};
 
 const WORDS_CHARS_MAX: usize = 2000;
 const TITLE_BYTES_MAX: usize = 160;
@@ -191,7 +191,7 @@ impl Repo {
             runtime = Some(chosen);
         }
         ensure!(test.is_none() || target.is_some(), "a test needs its file");
-        let title = clipped(words.lines().next().unwrap_or(words), TITLE_BYTES_MAX);
+        let title = clipped(words.lines().next().unwrap_or(words), TITLE_BYTES_MAX).to_owned();
         assert!(!title.is_empty());
         let id = self.add_bug(&Bug {
             words: Some(words.to_owned()),

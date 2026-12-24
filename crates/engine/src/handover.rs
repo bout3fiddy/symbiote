@@ -1,8 +1,8 @@
 use crate::acceptance::{Receipt, sha, validate};
-use crate::{Inventory, Record, Repo, Ticket, round::clipped};
+use crate::{Inventory, Record, Repo, Ticket};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
-use symbiote_core::{Outcome, accept::Gate};
+use symbiote_core::{Outcome, accept::Gate, clipped};
 
 const NOTE_BYTES_MAX: usize = 1200;
 const ATTACHED: &str = "pass the path or URL it is attached to, often the origin URL";
@@ -120,7 +120,7 @@ impl Repo {
             self.git(&["merge-base", "--is-ancestor", commit, "HEAD"])
                 .context("that commit is not on the branch yet")?;
         }
-        let note = why.map(|why| clipped(why.trim(), NOTE_BYTES_MAX));
+        let note = why.map(|why| clipped(why.trim(), NOTE_BYTES_MAX).to_owned());
         let told = note.as_ref().is_some_and(|note| !note.is_empty());
         ensure!(merged.is_some() || told, "say why it was turned down");
         let outcome = if merged.is_some() {

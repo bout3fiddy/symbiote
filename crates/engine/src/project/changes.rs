@@ -137,13 +137,7 @@ impl Changes {
             "--format=%s",
         ];
         let diff = repo.git(&[&log[..], &[head, "--", path]].concat()).ok()?;
-        let diff = diff.trim();
-        let mut len = CHANGE_DIFF_BYTES_MAX.min(diff.len());
-        while !diff.is_char_boundary(len) {
-            len -= 1;
-        }
-        assert!(len <= CHANGE_DIFF_BYTES_MAX);
-        assert!(len == diff.len() || len + 4 > CHANGE_DIFF_BYTES_MAX);
-        (len > 0).then(|| diff[..len].to_owned())
+        let diff = clipped(diff.trim(), CHANGE_DIFF_BYTES_MAX);
+        (!diff.is_empty()).then(|| diff.to_owned())
     }
 }

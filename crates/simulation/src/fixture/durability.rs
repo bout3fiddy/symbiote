@@ -171,7 +171,11 @@ fn schema_repair(repo: &Repo) -> Result<()> {
     };
     let mut sheet = symbiote_engine::Sheet::default();
     let reply = team.execute(&symbiote_core::Step::Hunt, &plan, &snap, &mut sheet)?;
-    assert!(matches!(reply, symbiote_core::Reply::Hunt(Some(_))));
+    let symbiote_core::Reply::Hunt(Some(found)) = &reply else {
+        bail!("no find: {reply:?}");
+    };
+    assert_eq!(found.title, "off by one ".repeat(15)[..160]);
+    assert!(found.existing.is_none());
     assert!(team.model.calls == 2);
     assert!(
         team.model.saw_schema_error,
@@ -202,7 +206,8 @@ impl Model for SchemaFixModel {
                 }
                 json!({
                     "finding": {
-                        "title": "off by one",
+                        "title": "off by\none ".repeat(20),
+                        "existing": "a.ts",
                         "probe": "import { test, expect } from 'bun:test'\n\
                             test('t', () => expect(1).toBe(2))\n"
                     },

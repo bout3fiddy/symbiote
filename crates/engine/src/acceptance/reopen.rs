@@ -1,6 +1,7 @@
 use super::*;
 use crate::state::{HISTORY_MAX, REASON_BYTES_MAX, Undo};
-use crate::{bugs::Bug, learning::FREE_MISSES_MAX, round::clipped};
+use crate::{bugs::Bug, learning::FREE_MISSES_MAX};
+use symbiote_core::clipped;
 
 impl Repo {
     pub fn resume<R: Remote>(&self, open: impl FnOnce() -> Result<R>) -> Result<Option<u64>> {
@@ -32,7 +33,7 @@ impl Repo {
         let _lock = self.transaction(true)?;
         self.refresh()?;
         let trace = self.trace(id)?.context("unknown run")?;
-        let why = clipped(why.trim(), REASON_BYTES_MAX / 2);
+        let why = clipped(why.trim(), REASON_BYTES_MAX / 2).to_owned();
         ensure!(!why.is_empty(), "say what the next fix should do better");
         ensure!(
             trace.outcome == Some(Outcome::Landed) && trace.run.undo.is_none(),

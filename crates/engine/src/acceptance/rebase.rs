@@ -136,6 +136,7 @@ impl Rebase {
     fn saved_step(&self, repo: &Repo, run: u64) -> Result<(u32, Step)> {
         assert!(run > 0);
         let first = Step::Prove(self.candidate.proof.claim.clone());
+        assert!(first.claim().is_some());
         let Some((cut_offs, saved)) = repo.saved_step(run)? else {
             return Ok((0, first));
         };

@@ -14,7 +14,7 @@ use exchange::Exchange;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Instant;
-use symbiote_core::{Action, Claim, Edit, Reply, Step};
+use symbiote_core::{Action, Claim, Edit, Reply, Step, clipped};
 use symbiote_engine::{
     Also, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, now_ms,
 };
@@ -302,7 +302,7 @@ fn clean_text(text: Option<String>, max: usize) -> Option<String> {
 }
 
 fn clean_summary(text: Option<String>) -> Option<String> {
-    let clean = clean_text(text, SUMMARY_CHARS_MAX)?.replace('\n', "");
+    let clean = clean_text(text, SUMMARY_CHARS_MAX)?.replace('\n', " ");
     assert!(!clean.chars().any(char::is_control));
     Some(clean)
 }
@@ -324,15 +324,11 @@ fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
     };
     let mut claim: Claim =
         serde_json::from_value(raw).map_err(|why| anyhow::anyhow!("invalid claim: {why}"))?;
+    claim.existing = None;
+    let title = clean_summary(Some(claim.title)).context("invalid title: expected one line")?;
+    claim.title = clipped(&title, TITLE_BYTES_MAX).to_owned();
     claim.claim = clean_text(claim.claim.take(), CLAIM_TEXT_CHARS_MAX);
     claim.evidence = clean_text(claim.evidence.take(), CLAIM_TEXT_CHARS_MAX);
-    ensure!(
-        claim.existing.is_none()
-            && !claim.title.trim().is_empty()
-            && claim.title.len() <= TITLE_BYTES_MAX
-            && !claim.title.chars().any(char::is_control),
-        "invalid title: expected one line of 1 to {TITLE_BYTES_MAX} bytes"
-    );
     ensure!(
         claim.probe.len() <= PROBE_BYTES_MAX
             && !claim.probe.trim().is_empty()

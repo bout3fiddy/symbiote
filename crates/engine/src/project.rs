@@ -20,7 +20,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use symbiote_core::{Edit, FileEdit};
+use symbiote_core::{Edit, FileEdit, clipped};
 
 const TREE_BYTES_MAX: usize = 8 * 1024 * 1024;
 pub(crate) const FILES_MAX: usize = 25_000;
@@ -416,7 +416,8 @@ impl Inventory {
 
     pub fn path_scope(&self, runtime: Runtime) -> std::collections::BTreeMap<&str, &'static str> {
         assert!(self.files.len() <= FILES_MAX);
-        self.files
+        let scope: std::collections::BTreeMap<_, _> = self
+            .files
             .iter()
             .map(|f| {
                 let reason = if !self.guidance.selected(&f.path) {
@@ -430,7 +431,9 @@ impl Inventory {
                 };
                 (f.path.as_str(), reason)
             })
-            .collect()
+            .collect();
+        assert_eq!(scope.len(), self.files.len());
+        scope
     }
     pub fn imports(path: &str, text: &str, among: &BTreeSet<&str>) -> Vec<String> {
         assert!(!path.is_empty());

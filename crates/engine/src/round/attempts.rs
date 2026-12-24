@@ -1,7 +1,7 @@
 use super::*;
 use crate::normalized_text;
 use std::collections::BTreeSet;
-use symbiote_core::Retries;
+use symbiote_core::{Retries, clipped};
 
 const FAILURES_MAX: usize = 8;
 
@@ -25,16 +25,6 @@ pub(super) struct Attempts {
     continued: bool,
 }
 
-pub(crate) fn clipped(text: &str, bytes_max: usize) -> String {
-    let mut end = text.len().min(bytes_max);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    assert!(end <= bytes_max);
-    assert!(end == text.len() || end + 4 > bytes_max);
-    text[..end].to_owned()
-}
-
 impl Attempts {
     pub(super) fn resume(&mut self, known: Known) {
         assert!(!self.retries.known);
@@ -49,7 +39,7 @@ impl Attempts {
     }
 
     fn remember(&mut self, failure: &str) {
-        let failure = clipped(failure, state::REASON_BYTES_MAX);
+        let failure = clipped(failure, state::REASON_BYTES_MAX).to_owned();
         if !failure.is_empty() && !self.failures.contains(&failure) {
             self.failures.push(failure);
         }
