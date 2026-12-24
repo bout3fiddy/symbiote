@@ -8,7 +8,8 @@ use std::fs;
 use std::path::Path;
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::request::{
-    CALL_MS_MAX, Charge, GROUP_MS, HOLD_NANO_USD as HOLD, LISTED_MS, Listed, OPEN_MAX, Sent,
+    CALL_MS_MAX, Charge, FLYING_MAX, GROUP_MS, HOLD_NANO_USD as HOLD, LISTED_MS, Listed, OPEN_MAX,
+    Sent,
 };
 use symbiote_engine::database::{Database, rows};
 use symbiote_engine::{BudgetStop, Origin};
@@ -322,8 +323,14 @@ fn without_end() -> Result<()> {
     let dir = tempdir()?;
     fs::write(dir.path().join("budget.json"), r#"{"usd_per_day":72}"#)?;
     let pace = Pace::acquire_in(dir.path(), None)?;
-    for _ in 0..OPEN_MAX {
-        pace.send("any", None)?.ok().context("held back")?;
+    for run in 1..=OPEN_MAX {
+        let sent = pace.send("any", Some(&origin("a", run as u64)))?;
+        let sent = sent.ok().context("held back")?;
+        if run >= FLYING_MAX {
+            let held = pace.send("any", None)?.err();
+            assert_eq!(held, Some(1_000), "more than {FLYING_MAX} in the air");
+            pace.ended(&sent)?;
+        }
     }
     assert!(
         pace.send("any", None).is_err(),

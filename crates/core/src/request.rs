@@ -2,6 +2,7 @@ use crate::pace::DAY_MS;
 use serde::{Deserialize, Serialize};
 
 pub const OPEN_MAX: usize = 32;
+pub const FLYING_MAX: usize = 8;
 pub const CALL_MS_MAX: u64 = 16 * 60_000;
 pub const LISTED_MS: u64 = 5_000;
 pub const SURE_MS: u64 = 2 * LISTED_MS;
@@ -11,6 +12,7 @@ pub const HOLD_NANO_USD: u64 = 250_000_000;
 const LOOK_MS: u64 = 2_000;
 const LOOK_MS_MAX: u64 = 60_000;
 const _: () = {
+    assert!(FLYING_MAX < OPEN_MAX);
     assert!(EARLY_MS < LISTED_MS);
     assert!(LISTED_MS < GROUP_MS);
     assert!(GROUP_MS < LOOK_MS_MAX);

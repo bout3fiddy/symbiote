@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{fs, path::Path};
 use symbiote_core::pace::{Account, RUN_USD, USD_DAY};
-use symbiote_core::request::{Charge, GROUP_MS, LISTED_MS, OPEN_MAX, Sent};
+use symbiote_core::request::{Charge, FLYING_MAX, GROUP_MS, LISTED_MS, OPEN_MAX, Sent};
 use symbiote_engine::database::{Database, Saving, record, rows};
 use symbiote_engine::{Bill, BudgetStop, Origin, now_ms};
 
@@ -122,7 +122,13 @@ impl<'a> Books<'a> {
         let looks = unknown
             .into_iter()
             .map(|next| next.saturating_sub(self.now));
-        let blocked_ms = looks.max().map_or(0, |wait| wait.max(BLOCKED_MS));
+        let sql = "SELECT json_quote(id) FROM request
+            WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1";
+        let flying: Vec<u64> = rows(self.db, sql, [self.now])?;
+        assert!(flying.len() <= OPEN_MAX);
+        let full = (flying.len() >= FLYING_MAX).then_some(0);
+        let blocked_ms = looks.chain(full).max();
+        let blocked_ms = blocked_ms.map_or(0, |wait| wait.max(BLOCKED_MS));
         let wait_ms = self.account.call_wait_ms(self.now).max(blocked_ms);
         if wait_ms > 0 {
             return Ok(Err(wait_ms));
