@@ -1,5 +1,5 @@
 import type { Facts } from '../facts'
-import { many, money, order, span, spent, step_names, tries, useful } from '../facts'
+import { early, many, money, order, span, spent, step_names, tries, useful } from '../facts'
 import { Head } from '../head'
 import { Bars, Columns, Figure, Panel } from '../parts'
 import { Probe } from '../probe'
@@ -10,8 +10,9 @@ const tones: Partial<Record<Run['end']['kind'], string>> = { clean: 'plain', ala
 const lost = (run: Run) => run.end.kind === 'lost' || run.end.kind === 'paused'
 
 export function Performance({ facts, now }: { facts: Facts; now: number }) {
-  const runs = facts.runs.filter((r) => !facts.yard.active.includes(r.id))
-  const total = runs.reduce((sum, r) => sum + spent(r), 0)
+  const ended = (r: Run) => !facts.yard.active.includes(r.id)
+  const [every, runs] = [facts.every.filter(ended), facts.runs.filter(ended)]
+  const total = every.reduce((sum, r) => sum + spent(r), 0)
   const fixed = facts.bugs.filter((b) => b.kind === 'fixed').length
   const real = facts.bugs.filter((b) => b.kind !== 'quiet').length
   const by_end = new Map<string, Run[]>()
@@ -19,22 +20,23 @@ export function Performance({ facts, now }: { facts: Facts; now: number }) {
   const ends = [...by_end].sort((a, b) => b[1].length - a[1].length)
   const most = Math.max(1, ends[0]?.[1].length ?? 0)
   const wasted = runs.filter(lost)
-  const steps = order.map((action) => {
-    const all = runs.flatMap((r) => r.steps.filter((s) => s.action === action && s.ms !== null))
+  const steps = [...early, ...order].flatMap((action) => {
+    const all = every.flatMap((r) => r.steps.filter((s) => s.action === action && s.ms !== null))
     const good = all.filter(useful).length
     const times = all.map((s) => s.ms!).sort((a, b) => a - b)
-    return { name: step_names[action]!, share: good / Math.max(1, all.length), count: all.length, middle: times[Math.floor(times.length / 2)] ?? 0 }
+    if (all.length === 0 && early.includes(action)) return []
+    return [{ name: step_names[action]!, share: good / Math.max(1, all.length), count: all.length, middle: times[Math.floor(times.length / 2)] ?? 0 }]
   })
   const key = (ms: number) => new Date(ms).toLocaleDateString('sv-SE')
-  const first = Math.min(now, ...runs.map((r) => r.started_ms))
+  const first = Math.min(now, ...every.map((r) => r.started_ms))
   const midnight = (ms: number) => new Date(ms).setHours(0, 0, 0, 0)
   const count = Math.min(30, Math.round((midnight(now) - midnight(first)) / 86_400_000) + 1)
   const days = Array.from({ length: count }, (_, k) => key(now - (count - 1 - k) * 86_400_000))
   const paid = new Map(days.map((d) => [d, { read: 0, rest: 0 }]))
   const models = new Map<string, { usd: number; steps: number; good: number }>()
-  for (const run of runs) for (const s of tries(run)) {
+  for (const run of every) for (const s of tries(run)) {
     const day = paid.get(key(s.started_ms))
-    if (day) day[s.action === 'hunt' ? 'read' : 'rest'] += s.usd
+    if (day) day[s.action === 'hunt' || early.includes(s.action) ? 'read' : 'rest'] += s.usd
     if (!s.model) continue
     const model = models.get(s.model) ?? { usd: 0, steps: 0, good: 0 }
     const counts = run.steps.includes(s)
@@ -52,7 +54,7 @@ export function Performance({ facts, now }: { facts: Facts; now: number }) {
             <Figure hero value={fixed ? money(total / fixed) : 'none yet'} label="for each bug fixed" />
             <Figure hero value={real ? money(total / real) : 'none yet'} label="for each real bug" />
             <Figure hero tone="bug" value={`${Math.round((100 * wasted.length) / Math.max(1, runs.length))}%`} label="of runs gave no answer" />
-            <Figure hero value={money(total)} label={`over ${many(runs.length, 'run')}`} />
+            <Figure hero value={money(total)} label={`over ${many(every.length, 'run')}`} />
           </div>
         </Panel>
       </div>
@@ -67,7 +69,7 @@ export function Performance({ facts, now }: { facts: Facts; now: number }) {
         </Panel>
       </div>
       <div class="half">
-        <Panel title="Spent by day" note="On reading files, and on proving and fixing what was found.">
+        <Panel title="Spent by day" note="On reading code and documents, and on proving and fixing what was found.">
           <Probe count={count}>{(at) => <Columns money at={at} height={180} names={[{ name: 'Reading', tone: 'dim' }, { name: 'Proving and fixing', tone: 'plain' }]} columns={days.map((d) => ({ name: day_name(d), parts: [{ value: paid.get(d)!.read, tone: 'dim' }, { value: paid.get(d)!.rest, tone: 'plain' }] }))} />}</Probe>
         </Panel>
       </div>

@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { base, clock, ending, money, span, spent, time, track, tries } from '../facts'
+import { base, clock, ending, is_early, money, span, spent, time, track, tries } from '../facts'
 import { Head } from '../head'
 import { to_file } from '../links'
 import { Choice, Empty, Event, Figure, Panel, Prose, Steps } from '../parts'
@@ -26,7 +26,7 @@ export function RunView({ facts, id }: { facts: Facts; id: number }) {
           <Figure value={money(spent(run))} label="spent" />
           <Figure value={`${Math.round(tries(run).reduce((sum, s) => sum + s.tokens, 0) / 1000).toLocaleString('en-GB')}k`} label="tokens read and written" />
         </div>
-        <Steps states={track(run, going)} />
+        {!is_early(run) && <Steps states={track(run, going)} />}
       </div>
       <div class={run.title ? 'half' : 'full'}>
         <Panel title="What happened" note={`Run ${run.id}, started at ${time(run.started_ms)}.`}>

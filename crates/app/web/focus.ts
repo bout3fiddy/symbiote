@@ -2,6 +2,7 @@ import type { Bug, Facts } from './facts'
 import { ago, base, many, money, spent, stage_of } from './facts'
 import { root_of } from './links'
 import type { Run } from './store'
+import { doing as step_doing } from './story'
 
 const day = 86_400_000
 const stuck_max = 3
@@ -12,8 +13,8 @@ export const fell = (run: Run) => run.end.kind === 'failed'
 export const paused = (run: Run) => run.end.kind === 'paused'
 const tries = (bug: Bug) => bug.runs.filter(fell).length
 const cost = (bug: Bug) => bug.runs.reduce((sum, r) => sum + spent(r), 0)
-const last_seen = (facts: Facts) => Math.max(0, ...facts.runs.map((r) => r.finished_ms ?? r.started_ms))
-const stopped = (facts: Facts) => facts.runs.length > 0 && !facts.yard.running && facts.going.length === 0
+const last_seen = (facts: Facts) => Math.max(0, ...facts.every.map((r) => r.finished_ms ?? r.started_ms))
+const stopped = (facts: Facts) => facts.every.length > 0 && !facts.yard.running && facts.going.length + facts.learning.length === 0
 
 function stuck_points(facts: Facts, root: string): Point[] {
   const stuck = facts.bugs.filter((b) => b.kind === 'open' && !b.gone && tries(b) >= 2).sort((a, b) => tries(b) - tries(a) || cost(b) - cost(a))
@@ -30,7 +31,7 @@ export function points_of(facts: Facts, now: number): Point[] {
   const root = root_of(facts.yard.project)
   const none = { quote: '', bugs: [], files: [] }
   const out: Point[] = []
-  if (stopped(facts)) out.push({ ...none, kind: 'stopped', tone: 'bug', title: 'Symbiote has stopped here', note: `It last did something ${ago(last_seen(facts), now)}. Start it again to go on checking.`, act: 'See the last run', href: `${root}/run/${facts.runs.at(-1)!.id}` })
+  if (stopped(facts)) out.push({ ...none, kind: 'stopped', tone: 'bug', title: 'Symbiote has stopped here', note: `It last did something ${ago(last_seen(facts), now)}. Start it again to go on checking.`, act: 'See the last run', href: `${root}/run/${facts.every.at(-1)!.id}` })
   out.push(...stuck_points(facts, root))
   const waiting = facts.bugs.filter((b) => b.kind === 'ready' && b.last_ms < now - 3_600_000)
   if (waiting.length) out.push({ ...none, kind: 'waiting', tone: 'good', title: `${many(waiting.length, 'fix', 'fixes')} not merged yet`, note: 'Every test passed over an hour ago. Someone may need to approve the change.', act: 'See what is ready', href: `${root}/bugs/ready`, bugs: waiting })
@@ -45,10 +46,11 @@ export function points_of(facts: Facts, now: number): Point[] {
 }
 
 export function doing(facts: Facts, now: number): { kind: 'open' | 'working' | 'quiet'; word: string; note: string } {
-  const { going, runs, files, areas, yard } = facts
+  const { going, learning, every, files, areas, yard } = facts
   if (going.length === 1) return { kind: 'working', word: 'Working', note: `${base(going[0]!.file)}, ${stage_of(going[0]!).toLowerCase()} stage` }
   if (going.length) return { kind: 'working', word: 'Working', note: `${many(going.length, 'file')} being worked on` }
-  if (!runs.length) return { kind: 'quiet', word: 'Not started', note: files.length ? `${many(files.length, 'file')} in ${many(areas.length, 'area')}` : 'Reading the code' }
+  if (learning.length) return { kind: 'working', word: 'Working', note: step_doing(learning[0]!) }
+  if (!every.length) return { kind: 'quiet', word: 'Not started', note: files.length ? `${many(files.length, 'file')} in ${many(areas.length, 'area')}` : 'Reading the code' }
   if (stopped(facts)) return { kind: 'open', word: 'Stopped', note: `Last seen ${ago(last_seen(facts), now)}` }
   const wait = Number(yard.budget?.wait_ms ?? 0)
   return { kind: 'quiet', word: 'Waiting', note: wait > 0 ? `For its allowance, back in ${Math.max(1, Math.round(wait / 60_000))} min` : 'The next file starts soon' }

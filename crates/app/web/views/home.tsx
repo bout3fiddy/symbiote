@@ -32,7 +32,7 @@ function Proof({ point, facts, now }: { point: Point; facts: Facts; now: number 
 function last_day(facts: Facts, now: number): { value: string; name: string; note: string }[] {
   const from = now - 24 * hour
   const clean = facts.runs.filter((r) => (r.finished_ms ?? 0) > from && r.end.kind === 'clean')
-  const usd = facts.runs.flatMap(tries).filter((s) => s.started_ms > from).reduce((sum, s) => sum + s.usd, 0)
+  const usd = facts.every.flatMap(tries).filter((s) => s.started_ms > from).reduce((sum, s) => sum + s.usd, 0)
   const seen = facts.files.filter((f) => f.checks > 0).length
   return [
     { value: String(facts.bugs.filter((b) => b.fixed_ms > from).length), name: 'Bugs fixed', note: 'in the last day' },
@@ -45,7 +45,7 @@ function last_day(facts: Facts, now: number): { value: string; name: string; not
 export function Home({ facts, size }: { facts: Facts; size: number }) {
   const now = useClock(false)
   const wide = size >= 1100
-  if (facts.runs.length === 0) {
+  if (facts.every.length === 0) {
     return (
       <>
         <Head title="Not started yet" note={facts.yard.project} />
@@ -72,7 +72,7 @@ export function Home({ facts, size }: { facts: Facts; size: number }) {
           <Panel bare title="Handled without you" note={fixed.length ? `Newest first, of ${many(fixed.length, 'bug')} fixed.` : ''}>
             {shown.length ? <div>{shown.map((b, k) => <a key={b.id} class="plain" data-press="" href={to_bug(b.id)}><Event tone="good" title={b.title} body={base(b.file)} when={ago(b.fixed_ms, now).replace(' ago', '')} took="" last={k === shown.length - 1} /></a>)}</div> : <Empty title="No bug fixed yet" body="Each one shows here once its fix is merged." />}
           </Panel>
-          {size < 700 && <Row last href={to_view('performance')} title="How well Symbiote works" note="Spending, speed and how runs end" end={<Words kind="small" firm>{`${money(facts.runs.reduce((sum, r) => sum + spent(r), 0))} in all`}</Words>} />}
+          {size < 700 && <Row last href={to_view('performance')} title="How well Symbiote works" note="Spending, speed and how runs end" end={<Words kind="small" firm>{`${money(facts.every.reduce((sum, r) => sum + spent(r), 0))} in all`}</Words>} />}
         </div>
       </div>
     </>

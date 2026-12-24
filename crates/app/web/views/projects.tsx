@@ -19,7 +19,7 @@ function One({ facts, points, first, now, narrow }: { facts: Facts; points: Poin
   const files = useMemo(() => every(facts), [facts])
   const open = facts.bugs.filter((b) => b.kind === 'open' || b.kind === 'ready').length
   const seen = facts.files.filter((f) => f.checks > 0).length
-  const figures = facts.runs.length ? [
+  const figures = facts.every.length ? [
     { value: String(open), label: open === 1 ? 'open bug' : 'open bugs', tone: open ? 'bug' as const : 'ink' as const },
     { value: String(facts.bugs.filter((b) => b.kind === 'fixed').length), label: 'fixed', tone: 'ink' as const },
     { value: facts.files.length ? `${Math.round((100 * seen) / facts.files.length)}%` : '0%', label: 'checked', tone: 'ink' as const },
@@ -28,7 +28,7 @@ function One({ facts, points, first, now, narrow }: { facts: Facts; points: Poin
   return (
     <Project
       name={facts.yard.project} kind={said.kind} word={said.word} note={said.note} first={first} figures={figures} href={`${root_of(facts.yard.project)}/home`}
-      needs={points.map((p) => (p.quote ? `${p.title}: ${p.quote}` : p.title))} calm={facts.runs.length ? 'Nothing needs you.' : 'The code is mapped, but no file has been read.'}
+      needs={points.map((p) => (p.quote ? `${p.title}: ${p.quote}` : p.title))} calm={facts.every.length ? 'Nothing needs you.' : 'The code is mapped, but no file has been read.'}
     >
       {files.length > 0 ? <Wide>{(wide) => <Area named={false} name={facts.yard.project} bugs={0} files={files} wide={wide} tall={first ? (narrow ? 190 : 230) : 110} small={wide < 500 && facts.going.length === 0} />}</Wide> : <Empty title="Reading the code" body="Every file shows here in a moment." />}
     </Project>

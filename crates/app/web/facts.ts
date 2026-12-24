@@ -33,11 +33,13 @@ export const tries = (run: Run) => [...run.earlier, ...run.steps]
 export const spent = (run: Run) => tries(run).reduce((sum, s) => sum + s.usd, 0)
 export const answered = (run: Run) => run.steps.some((s) => ['found', 'no_finding', 'reproduced', 'did_not_fail'].includes(s.result))
 export const order = ['hunt', 'prove', 'judge', 'repair', 'verify', 'review', 'publish']
-export const step_names: Record<string, string> = { hunt: 'Read', prove: 'Prove', judge: 'Check', repair: 'Fix', verify: 'Test', review: 'Review', publish: 'Merge', baseline: 'Old bugs' }
+export const early = ['read', 'derive', 'find']
+export const step_names: Record<string, string> = { read: 'Read docs', derive: 'Invariants', find: 'Find files', hunt: 'Read', prove: 'Prove', judge: 'Check', repair: 'Fix', verify: 'Test', review: 'Review', publish: 'Merge', baseline: 'Old bugs' }
 
 export const stage_means: Record<string, string> = { hunt: 'Look for a bug', prove: 'Write a failing test', judge: 'Ask a second model', repair: 'Write the change', verify: 'Run every test', review: 'Review the fix', publish: 'Add it to the project' }
 export const action_of = (run: Run) => (order.includes(run.steps.at(-1)?.action ?? '') ? run.steps.at(-1)!.action : 'hunt')
 export const stage_of = (run: Run) => step_names[action_of(run)]!
+export const is_early = (run: Run) => early.includes(run.steps[0]?.action ?? '')
 export const since = (run: Run) => run.steps.at(-1)?.started_ms ?? run.started_ms
 
 export function track(run: Run, going: boolean): string[] {
@@ -124,7 +126,7 @@ export function rate(code: Code, map: Atlas | null, runs: Run[], bugs: Bug[], ac
 
 export const ending = (run: Run, going: boolean) => (going ? 'Running' : run.end.said)
 
-export type Facts = { yard: Yard; runs: Run[]; bugs: Bug[]; files: Rated[]; areas: string[]; by_path: Map<string, Rated>; going: Run[]; near: Map<string, Near[]>; stations: Station[]; uses: Use[] }
+export type Facts = { yard: Yard; every: Run[]; runs: Run[]; bugs: Bug[]; files: Rated[]; areas: string[]; by_path: Map<string, Rated>; going: Run[]; learning: Run[]; near: Map<string, Near[]>; stations: Station[]; uses: Use[] }
 
 function links_of(map: Atlas | null, files: Rated[]): { near: Map<string, Near[]>; uses: Use[] } {
   const near = new Map<string, Near[]>()
@@ -154,19 +156,20 @@ export function why_near(n: Near): string {
 }
 
 export function facts_of(yard: Yard): Facts {
-  const runs = [...yard.runs.values()].sort((a, b) => a.id - b.id)
+  const every = [...yard.runs.values()].sort((a, b) => a.id - b.id)
+  const runs = every.filter((r) => !is_early(r))
   const bugs = past(bugs_of(runs), runs)
   const files = yard.code ? rate(yard.code, yard.map, runs, bugs, yard.active) : []
   const sizes = new Map<string, number>()
   for (const f of files) sizes.set(f.area, (sizes.get(f.area) ?? 0) + f.lines)
   const falling = [...sizes].sort((a, b) => a[1] - b[1]).map(([name]) => name)
   const areas = [...falling.filter((_, k) => k % 2 === 0), ...falling.filter((_, k) => k % 2 === 1).reverse()]
-  const going = runs.filter((r) => yard.active.includes(r.id))
+  const [learning, going] = [every.filter(is_early), runs].map((list) => list.filter((r) => yard.active.includes(r.id))) as [Run[], Run[]]
   const stations = [...falling].reverse().map((name) => {
     const own = files.filter((f) => f.area === name)
     return { name, words: yard.map?.areas.find((a) => a.name === name)?.words ?? [], lines: sizes.get(name) ?? 0, files: own.length, open: own.reduce((sum, f) => sum + f.open, 0), checked: own.filter((f) => f.checks > 0).length, lines_checked: own.reduce((sum, f) => sum + (f.checks > 0 ? f.lines : 0), 0) }
   })
-  return { yard, runs, bugs, files, areas, by_path: new Map(files.map((f) => [f.path, f])), going, stations, ...links_of(yard.map, files) }
+  return { yard, every, runs, bugs, files, areas, by_path: new Map(files.map((f) => [f.path, f])), going, learning, stations, ...links_of(yard.map, files) }
 }
 
 export function limits(yard: Yard): { spent: number; cap: number; left: number; machines: number; machines_max: number } {

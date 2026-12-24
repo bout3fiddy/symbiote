@@ -6,16 +6,17 @@ import { to_area, to_bug, to_file, to_run, to_view } from '../links'
 import { Area, Columns, Empty, Event, Figure, Job, Key, Meter, Panel, Row, Stage, Uses, Words } from '../parts'
 import { Probe } from '../probe'
 import { useClock } from '../store'
-import { event } from '../story'
+import { doing, event } from '../story'
 import { files_in, Whole, Wide } from '../whole'
 import { FileState } from './shared'
 
 function Going({ facts, area }: { facts: Facts; area: string }) {
-  const now = useClock(facts.going.length > 0)
+  const learning = area ? [] : facts.learning
+  const now = useClock(facts.going.length + learning.length > 0)
   const place = (file: string) => order.indexOf(action_of(facts.going.find((r) => r.file === file)!))
   const shown = facts.going.filter((r) => !area || facts.by_path.get(r.file)?.area === area).sort((a, b) => place(b.file) - place(a.file) || a.id - b.id)
-  if (shown.length === 0) return <Empty title={area ? 'No file here is being worked on' : 'No file is being worked on'} body="The next one shows here as soon as it starts." />
-  return <div>{shown.map((run) => <Job key={run.id} href={to_run(run.id)} file={base(run.file)} stage={stage_of(run)} time={span(now - since(run))} states={track(run, true)} />)}</div>
+  if (shown.length + learning.length === 0) return <Empty title={area ? 'No file here is being worked on' : 'No file is being worked on'} body="The next one shows here as soon as it starts." />
+  return <div>{shown.map((run) => <Job key={run.id} href={to_run(run.id)} file={base(run.file)} stage={stage_of(run)} time={span(now - since(run))} states={track(run, true)} />)}{learning.map((run, k) => <Row key={run.id} href={to_run(run.id)} title={doing(run)} note={base(run.file)} end={<Words kind="small" tone="quiet">{span(now - since(run))}</Words>} last={k === learning.length - 1} />)}</div>
 }
 
 function Top({ facts, area, open, wide }: { facts: Facts; area: string; open: number; wide: boolean }) {
@@ -58,7 +59,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     return { name: time(from), parts: [{ value: ended.filter((r) => r.end.kind === 'clean').length, tone: 'dim' }, { value: real.filter((b) => within(b.first_ms)).length, tone: 'bug' }, { value: fixed.filter((b) => within(b.fixed_ms)).length, tone: 'good' }] }
   })
   const purse = limits(yard)
-  const latest = runs.flatMap((run) => run.steps.map((step, k) => ({ run, step, k, at: step.started_ms + (step.ms ?? 0) })))
+  const latest = facts.every.flatMap((run) => run.steps.map((step, k) => ({ run, step, k, at: step.started_ms + (step.ms ?? 0) })))
     .filter((e) => e.step.ms !== null && e.step.action !== 'baseline' && !['error', 'interrupted', 'reconciled'].includes(e.step.result)).sort((a, b) => b.at - a.at).slice(0, 5)
   const pick = (e: MouseEvent) => {
     const at = e.target as Element
@@ -108,7 +109,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
             {latest.map((e, k) => {
               const said = event(e.run, e.step, e.k, null)
               const bug = bugs.find((b) => b.runs.includes(e.run))
-              return <a key={`${e.run.id}-${e.k}`} class="plain" data-press="" href={bug && answered(e.run) ? to_bug(bug.id) : to_run(e.run.id)}><Event title={said.title} body={e.step.action === 'hunt' && e.step.result === 'no_finding' ? '' : base(e.run.file)} tone={said.tone} when={time(e.at)} took="" last={k === latest.length - 1} /></a>
+              return <a key={`${e.run.id}-${e.k}`} class="plain" data-press="" href={bug && answered(e.run) ? to_bug(bug.id) : to_run(e.run.id)}><Event title={said.title} body={said.title.includes(base(e.run.file)) ? '' : base(e.run.file)} tone={said.tone} when={time(e.at)} took="" last={k === latest.length - 1} /></a>
             })}
           </div>
         </Panel>
