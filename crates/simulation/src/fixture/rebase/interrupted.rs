@@ -7,11 +7,13 @@ const ATTEMPTS: u32 = 22;
 pub(super) fn replay(case: Sample) -> Result<()> {
     lost(case)?;
     killed(case)?;
-    moved_twice(case)?;
+    for is_moved in [true, false] {
+        started_again(case, is_moved)?;
+    }
     crowded(case)
 }
 
-fn moved_twice(case: Sample) -> Result<()> {
+fn started_again(case: Sample, is_moved: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
@@ -27,12 +29,17 @@ fn moved_twice(case: Sample) -> Result<()> {
     let cut = repo.accept_with(id, || Ok(&mut host), Some(&mut probe));
     assert!(cut.is_err(), "an unknown review counted");
     assert_eq!(probe.dispatches, 3);
-    advance(&repo, case, Change::Disjoint)?;
-    host.main = repo.base()?.head;
+    if is_moved {
+        advance(&repo, case, Change::Disjoint)?;
+        host.main = repo.base()?.head;
+    } else {
+        let foreign = "UPDATE next SET record = json_set(record, '$.more', 1)";
+        assert_eq!(repo.write(foreign, [])?, 1);
+    }
     probe.inner.model.verdict = Verdict::Approve;
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, ("landed".to_owned(), 0));
-    assert_eq!(probe.dispatches, 6, "kept a step of an older main");
+    assert_eq!(probe.dispatches, 6, "trusted a step it can't read");
     assert_eq!(host.merges, 1);
     Ok(())
 }

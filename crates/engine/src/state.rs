@@ -192,11 +192,13 @@ impl Repo {
             self.change(|db| {
                 for id in &jobs {
                     state.leave(db, *id)?;
+                    let sql = "UPDATE next SET after_ms = 0 WHERE run = ?1";
+                    let freed = db.execute(sql, [id])?;
+                    assert!(freed <= 1);
                 }
                 for id in &fixes {
                     journal::close_recheck(db, *id)?;
                 }
-                db.execute("UPDATE next SET after_ms = 0", [])?;
                 Ok(())
             })?;
         }

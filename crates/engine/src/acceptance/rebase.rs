@@ -139,7 +139,13 @@ impl Rebase {
         let Some((cut_offs, saved)) = repo.saved_step(run)? else {
             return Ok((0, first));
         };
-        let step = serde_json::from_value(saved).map_or(first, |next: Next| next.step);
+        let step = match serde_json::from_value::<Next>(saved) {
+            Ok(next) => next.step,
+            Err(error) => {
+                eprintln!("The re-check of run {run} starts again: {error}");
+                first
+            }
+        };
         let is_known = step.claim().is_some() || matches!(step, Step::Stop(_));
         ensure!(is_known, "a re-check without a bug");
         Ok((cut_offs, step))

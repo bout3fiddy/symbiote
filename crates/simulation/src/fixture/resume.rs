@@ -155,6 +155,15 @@ fn held_file(case: Sample) -> Result<()> {
     let run = run.context("missing run")?;
     assert_eq!((run.ticket.id, run.ticket.bug), (2, None));
     assert_eq!(run.ticket.target, "second.ts", "two runs on one file");
+    let waits = || -> Result<Vec<(u64, u64)>> {
+        let left = repo.unfinished()?;
+        Ok(left.iter().map(|run| (run.id, run.after_ms)).collect())
+    };
+    let before = waits()?;
+    assert!(matches!(before[..], [(1, 1..)]));
+    assert!(stopped(&repo, case, Action::Hunt, End::Restart, None).is_err());
+    let after = [&before[..], &[(3, 0)]].concat();
+    assert_eq!(waits()?, after, "a restart cut another wait short");
     Ok(())
 }
 
@@ -448,7 +457,7 @@ impl Workers for Interrupt<'_> {
             return reply;
         }
         if self.end == End::Restart {
-            assert_eq!(self.repo.recover_workers()?, [1]);
+            assert_eq!(self.repo.recover_workers()?.len(), 1);
         }
         bail!("interrupted")
     }
