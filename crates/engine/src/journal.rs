@@ -109,6 +109,10 @@ impl Stage {
         self.result = label.to_owned();
     }
 
+    fn is_done(&self) -> bool {
+        !matches!(&*self.result, "error" | "interrupted" | "pending")
+    }
+
     fn measure(&mut self, label: &str, meter: Meter) -> Result<()> {
         assert!(self.meter.is_idle());
         assert!(meter.calls.iter().all(|call| call.calls.is_empty()));
@@ -437,10 +441,9 @@ impl Trace {
 
     pub(crate) fn last_recheck(&self, after: u64) -> Option<(Action, bool)> {
         assert!(self.run.proposal.is_some());
-        let is_done = |s: &&Stage| !matches!(&*s.result, "error" | "interrupted" | "pending");
         let is_own = |s: &&Stage| s.started_ms > after && Late::of(s.action) == Late::Recheck;
         let mut own = self.prior_attempts.iter().filter(is_own);
-        let last = own.rfind(is_done)?;
+        let last = own.rfind(|stage| stage.is_done())?;
         let is_good = matches!(&*last.result, "reproduced" | "passed" | "approved");
         assert_ne!(last.action, Action::Repair);
         Some((last.action, is_good))
@@ -465,6 +468,15 @@ impl Trace {
         let open = open.context("missing question")?;
         assert_eq!(open.action, Action::Hunt);
         open.measure(label, meter)
+    }
+
+    pub(crate) fn is_asked_on(&self) -> bool {
+        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        let mut late = self.prior_attempts.iter();
+        let is_answer = |stage: &Stage| Late::of(stage.action) == Late::Question && stage.is_done();
+        let is_asked = late.any(is_answer);
+        assert!(!is_asked || self.outcome.is_some());
+        is_asked
     }
 
     pub(crate) fn final_verification(&self) -> Option<&Stage> {

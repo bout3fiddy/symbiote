@@ -16,6 +16,7 @@ use crate::samples::{Sample, edits, sample};
 use symbiote_engine::{Access, Runtime, connect};
 
 mod advisory;
+mod asked;
 mod bandit;
 mod bench;
 mod checks;
@@ -59,7 +60,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 31] = [
+const SCENES: [Scene; 32] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -85,6 +86,7 @@ const SCENES: [Scene; 31] = [
     ("standings", standings::replay),
     ("early step", early::early_replay),
     ("leads", leads::replay),
+    ("asked about other files", asked::replay),
     ("test bench", bench::replay),
     ("both kinds of hunt", kinds::replay),
     ("reported bug", reported::replay),

@@ -50,6 +50,10 @@ pub fn is_miss(outcome: Outcome) -> bool {
     )
 }
 
+pub fn is_real(outcome: Outcome) -> bool {
+    !is_miss(outcome) && !matches!(outcome, Outcome::Duplicate | Outcome::Interrupted)
+}
+
 pub fn nano_usd(runs: &[Tried]) -> u64 {
     let spent = runs.iter().map(|run| run.nano_usd);
     spent.fold(0, u64::saturating_add)

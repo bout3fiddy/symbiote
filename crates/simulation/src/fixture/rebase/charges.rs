@@ -73,7 +73,8 @@ impl Told {
             json!({"earlier_failures":[failure],"prior":{"approved_patch":patch}});
         next.stages[2][2][0][0] = Value::Null;
         next.stages.remove(0);
-        next.late.clear();
+        next.late
+            .retain(|step| at == Action::Hunt && is_question(step));
         Ok((vec![own, next], 2))
     }
 }

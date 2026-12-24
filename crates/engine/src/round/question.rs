@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_core::bug::is_miss;
+use symbiote_core::bug::is_real;
 
 pub(super) struct Question {
     pub(super) plan: Plan,
@@ -22,10 +22,6 @@ impl Question {
         let done = workers.ask_on(&self.plan, &self.snapshot, sheet, asked);
         repo.found_more(run, self, done.err())
     }
-}
-
-fn is_real(end: Outcome) -> bool {
-    !is_miss(end) && !matches!(end, Outcome::Duplicate | Outcome::Interrupted)
 }
 
 impl Round {
@@ -99,7 +95,7 @@ impl Controller<'_> {
         let seen = self.repo.evidence(run.run.id)?;
         let claim = seen.context("missing find")?.claim;
         let model = self.repo.finder(run)?;
-        ensure!(model.is_some(), "missing finder");
+        ensure!(model.is_some(), "no finder, or asked on already");
         let (plan, snapshot) = self.rebuild(run, Some(&claim), model.as_deref())?;
         let job = Intent {
             ticket: run.run.clone(),
@@ -134,13 +130,18 @@ impl Repo {
             return Ok(None);
         };
         let mut runs = bugs::runs_on(&self.store().open()?, bug)?;
+        let is_asked = |seen: &Trace| {
+            seen.fingerprint == run.fingerprint
+                && seen.outcome.is_some_and(is_real)
+                && seen.is_asked_on()
+        };
+        if runs.iter().any(is_asked) {
+            return Ok(None);
+        }
         runs.retain(|seen| seen.run.id <= run.run.id);
-        let (own, earlier) = runs.split_last().context("missing trace")?;
-        assert_eq!(own.run.id, run.run.id);
-        assert!(earlier.iter().all(|seen| seen.outcome.is_some()));
-        let is_asked = earlier.iter().filter_map(|seen| seen.outcome).any(is_real);
-        let finder = runs.iter().flat_map(Trace::finders).last();
-        Ok(finder.filter(|_| !is_asked).cloned())
+        assert!(runs.last().is_some_and(|own| own.run.id == run.run.id));
+        assert!(runs.iter().rev().skip(1).all(|run| run.outcome.is_some()));
+        Ok(runs.iter().flat_map(Trace::finders).last().cloned())
     }
 
     fn found_more(
