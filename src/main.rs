@@ -2,22 +2,22 @@ mod attach;
 mod connect;
 mod help;
 mod replay;
-mod service;
 
 use anyhow::{Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use symbiote_core::pace::DAY_MS;
 use symbiote_engine::{
-    Access, Event, PROBE_BYTES_MAX, Plan, Repo, Runtime, attached, bounded, connect,
+    Access, Event, PROBE_BYTES_MAX, Plan, Repo, Runtime, attached, bounded, connect, now_ms,
+    storage_home,
 };
 use symbiote_providers::{factory, github::Github};
+use symbiote_service::{DAY_SECS, notify};
 use symbiote_simulation::{replay, simulate};
 
 static STOP: AtomicBool = AtomicBool::new(false);
-const DAY_SECS: u64 = symbiote_core::pace::DAY_MS / 1000;
 const RUNS_MAX: i64 = 1_000_000;
 const APP_PORT: u16 = 7420;
 const DEFAULT_RUNS: u32 = 1_000;
@@ -26,8 +26,6 @@ const REPORT_RECORDS: u64 = 50;
 const RECORDS_MAX: u64 = 4096;
 
 const _: () = {
-    assert!(symbiote_core::pace::DAY_MS.is_multiple_of(1000));
-    assert!(DAY_SECS > 0);
     assert!(REPORT_RECORDS > 0);
     assert!(REPORT_RECORDS <= RECORDS_MAX);
     assert!(INBOX_RECORDS > 0);
@@ -43,7 +41,7 @@ fn main() -> Result<()> {
         Cmd::Connect { provider } => connect::run(provider, json)?,
         Cmd::Login => factory::login()?,
         Cmd::Attach(args) => attach::run(args, json)?,
-        Cmd::Notify(p) => service::notify(&p.repo()?)?,
+        Cmd::Notify(p) => notify(&storage_home()?, &p.repo()?)?,
         Cmd::Budget => report(factory::budget()?, json),
         Cmd::App { path, port } => app(path, port, json)?,
         Cmd::Status(p) => status(&p.path, json)?,
@@ -169,7 +167,7 @@ fn bug(told: &Words, json: bool) -> Result<()> {
     let test = test.transpose()?.map(String::from_utf8).transpose()?;
     let mut bug = repo.report_bug(&told.words, told.file.as_deref(), test)?;
     assert!(bug["id"].is_u64());
-    bug["attached"] = json!(service::notify(&repo).is_ok());
+    bug["attached"] = json!(notify(&storage_home()?, &repo).is_ok());
     report(bug, json);
     Ok(())
 }
@@ -181,7 +179,7 @@ fn done(answer: &Answer, json: bool) -> Result<()> {
     let declined = answer.declined.as_deref();
     let record = repo.done(answer.run.id, answer.claim, merged, declined)?;
     assert_eq!(record.ticket.id, answer.run.id);
-    let _ = service::notify(&repo);
+    let _ = notify(&storage_home()?, &repo);
     report(json!(record), json);
     Ok(())
 }
@@ -492,10 +490,6 @@ struct Attach {
     auto_land: bool,
 }
 
-fn day() -> Result<u64> {
-    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() / DAY_SECS)
-}
-
 fn report(value: Value, json: bool) {
     if json {
         println!("{value}");
@@ -609,18 +603,14 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
 fn status(path: &Path, json: bool) -> Result<()> {
     let repo = connect(path, Access::Existing)?.repo;
     let state = repo.state()?;
-    let today = if state.budget.day == day()? {
-        state.budget.rounds
-    } else {
-        0
-    };
+    let today = state.budget.used(now_ms()? / DAY_MS);
     report(
         json!({
             "checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,
             "running":repo.running()?,"jobs":state.jobs,"unfinished":repo.unfinished()?,
             "queue":state.queue,"changes":state.changes,"bugs":repo.bug_counts()?,
             "waiting":state.waiting,
-            "delivery_paused":state.suspended,"controller":service::status(&repo)?,
+            "delivery_paused":state.suspended,"controller":symbiote_service::status(&repo)?,
             "automatic":repo.automatic()?,"landing":state.landing,
             "delivery":state.delivery,"recent":state.recent}),
         json,

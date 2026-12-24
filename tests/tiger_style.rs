@@ -68,6 +68,7 @@ fn main() -> Result<()> {
         "core",
         "engine",
         "providers",
+        "service",
         "simulation",
         "cli",
         "tiger_style",

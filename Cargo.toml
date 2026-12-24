@@ -13,6 +13,7 @@ publish = false
 symbiote-core = { path = "crates/core" }
 symbiote-engine = { path = "crates/engine" }
 symbiote-providers = { path = "crates/providers" }
+symbiote-service = { path = "crates/service" }
 symbiote-simulation = { path = "crates/simulation" }
 symbiote-app = { path = "crates/app" }
 anyhow = "1"
@@ -41,6 +42,7 @@ workspace = true
 symbiote-core.workspace = true
 symbiote-engine.workspace = true
 symbiote-providers.workspace = true
+symbiote-service.workspace = true
 symbiote-simulation.workspace = true
 symbiote-app.workspace = true
 anyhow.workspace = true

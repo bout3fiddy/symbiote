@@ -10,6 +10,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use symbiote_core::device::{AccessWindow, Action, Failure, Session};
+use symbiote_engine::acceptance::SignIn;
 
 const CLIENT_ID: &str = "Iv23liCXMeNL1mQ90X8I";
 const VAULT_BYTES_MAX: usize = 4096;
@@ -122,28 +123,6 @@ fn lock(change: bool) -> Result<(File, u64)> {
         );
     }
     Ok((file, revision))
-}
-
-pub fn revision() -> Result<u64> {
-    let path = symbiote_dir()?.join(LOCK_FILE);
-    match fs::symlink_metadata(&path) {
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(0),
-        Ok(meta) => ensure!(
-            !meta.file_type().is_symlink() && meta.is_file(),
-            "invalid GitHub sign-in revision"
-        ),
-        Err(err) => return Err(err.into()),
-    }
-    let mut file = File::open(&path)?;
-    let mut bytes = [0; REVISION_BYTES];
-    match file.metadata()?.len() {
-        0 => Ok(0),
-        8 => {
-            file.read_exact(&mut bytes)?;
-            Ok(u64::from_be_bytes(bytes))
-        }
-        _ => bail!("invalid GitHub sign-in revision"),
-    }
 }
 
 pub fn store_load(path: &Path) -> Result<Option<Vec<u8>>> {
@@ -290,8 +269,10 @@ pub struct Access {
     cached: Option<(AccessWindow, Github)>,
 }
 
-impl Access {
-    pub fn open(&mut self) -> Result<Github> {
+impl SignIn for Access {
+    type Remote = Github;
+
+    fn open(&mut self) -> Result<Github> {
         let (_guard, revision) = lock(false)?;
         if let Some((window, client)) = &self.cached
             && window.reusable(now()?, revision)
@@ -304,6 +285,28 @@ impl Access {
             session(Mode::Status, |_, _| {}, revision)?.context("run symbiote connect github")?;
         self.cached = Some((window, client.clone()));
         Ok(client)
+    }
+
+    fn revision(&self) -> Result<u64> {
+        let path = symbiote_dir()?.join(LOCK_FILE);
+        match fs::symlink_metadata(&path) {
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(0),
+            Ok(meta) => ensure!(
+                !meta.file_type().is_symlink() && meta.is_file(),
+                "invalid GitHub sign-in revision"
+            ),
+            Err(err) => return Err(err.into()),
+        }
+        let mut file = File::open(&path)?;
+        let mut bytes = [0; REVISION_BYTES];
+        match file.metadata()?.len() {
+            0 => Ok(0),
+            8 => {
+                file.read_exact(&mut bytes)?;
+                Ok(u64::from_be_bytes(bytes))
+            }
+            _ => bail!("invalid GitHub sign-in revision"),
+        }
     }
 }
 

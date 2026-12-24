@@ -1,0 +1,487 @@
+use super::*;
+use crate::pace::Offer;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
+use std::time::Duration;
+use symbiote_core::accept::{Gate, Merge};
+use symbiote_core::schedule::{DELIVERY_WAIT_SECS, READY_QUEUE_MAX, REMOTE_WAKE_SECS, RESUME_SECS};
+use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
+use symbiote_engine::{Origin, Questions, Sheet, State, Work};
+use symbiote_providers::budget::{Pace, store};
+use symbiote_providers::sandbox::Unavailable;
+use symbiote_service::{DAY_SECS, Host, Settings, notify, notify_all};
+
+const EVENTS_MAX: usize = 512;
+const PATIENCE: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(10);
+const POLLS_MAX: usize = 3_000;
+static STOP: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn replay() -> Result<()> {
+    let case = sample(Runtime::Python);
+    single(case).context("a single round")?;
+    unattended(case).context("rounds without a code host")?;
+    muddled(case).context("a round that breaks off")?;
+    delivered(case).context("rounds with a code host")
+}
+
+#[derive(Default)]
+struct Switches {
+    is_down: AtomicBool,
+    is_spent: AtomicBool,
+    is_red: AtomicBool,
+    is_reachable: AtomicBool,
+    logins: AtomicU64,
+    revision: AtomicU64,
+    is_muddled: AtomicBool,
+}
+
+struct Stage {
+    home: PathBuf,
+    case: Sample,
+    upstream: Upstream,
+    told: SyncSender<Value>,
+}
+
+impl Stage {
+    fn new(repo: &Arc<Repo>, home: &Path, is_down: bool) -> (Self, Receiver<Value>) {
+        STOP.store(false, Ordering::Relaxed);
+        let (told, heard) = sync_channel(EVENTS_MAX);
+        let switches = Arc::new(Switches::default());
+        switches.is_down.store(is_down, Ordering::Relaxed);
+        let upstream = Upstream {
+            repo: repo.clone(),
+            switches,
+        };
+        let stage = Self {
+            home: home.to_owned(),
+            case: sample(Runtime::Python),
+            upstream,
+            told,
+        };
+        (stage, heard)
+    }
+}
+
+impl Host for Stage {
+    type Access = Door;
+
+    fn access(&self) -> Door {
+        Door(self.upstream.clone())
+    }
+
+    fn pace(&self) -> Result<Pace> {
+        let switches = &self.upstream.switches;
+        let offer = if switches.is_down.load(Ordering::Relaxed) {
+            Offer::Blocked
+        } else if switches.is_spent.load(Ordering::Relaxed) {
+            Offer::Delayed
+        } else {
+            Offer::Free
+        };
+        Pace::acquire_in(&self.home, Some(Box::new(offer)))
+    }
+
+    fn workers<'a>(&self, _: &'a Pace) -> Result<impl Workers + 'a> {
+        let team = Team {
+            model: resume::AnyStage(self.case, "supported"),
+            sandbox: early::Checks::new(self.case, early::Fault::None),
+        };
+        Ok(Shift(team, self.upstream.switches.clone()))
+    }
+
+    fn sandbox(&self) -> impl Sandbox {
+        early::Checks::new(self.case, early::Fault::None)
+    }
+
+    fn show(&self, event: Event) {
+        self.report(json!(event));
+    }
+
+    fn report(&self, value: Value) {
+        let sent = self.told.try_send(value);
+        let is_full = matches!(sent, Err(TrySendError::Full(_)));
+        assert!(!is_full, "the loop talks without end");
+    }
+}
+
+struct Shift<W>(W, Arc<Switches>);
+
+impl<W: Workers> Workers for Shift<W> {
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+    ) -> Result<Reply> {
+        let Self(team, switches) = self;
+        if matches!(step, Step::Hunt) && switches.is_muddled.swap(false, Ordering::Relaxed) {
+            return Ok(Reply::Judge(true));
+        }
+        if matches!(step, Step::Baseline) && switches.is_red.load(Ordering::Relaxed) {
+            return Ok(Reply::Baseline(false));
+        }
+        team.execute(step, plan, snapshot, sheet)
+    }
+    fn execute_both(
+        &mut self,
+        plan: &Plan,
+        now: Work<'_>,
+        next: Work<'_>,
+    ) -> (Result<Reply>, Option<Result<Reply>>) {
+        self.0.execute_both(plan, now, next)
+    }
+    fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, sheet: &mut Sheet, asked: Questions) {
+        self.0.ask_on(plan, snapshot, sheet, asked);
+    }
+}
+
+struct Door(Upstream);
+
+impl SignIn for Door {
+    type Remote = Upstream;
+
+    fn open(&mut self) -> Result<Upstream> {
+        let switches = &self.0.switches;
+        switches.logins.fetch_add(1, Ordering::Relaxed);
+        let revision = switches.revision.load(Ordering::Relaxed);
+        ensure!(revision > 0, "GitHub login expired");
+        for _ in 0..POLLS_MAX {
+            if switches.is_reachable.load(Ordering::Relaxed) {
+                return Ok(self.0.clone());
+            }
+            std::thread::sleep(POLL);
+        }
+        bail!("GitHub never answered")
+    }
+
+    fn revision(&self) -> Result<u64> {
+        Ok(self.0.switches.revision.load(Ordering::Relaxed))
+    }
+}
+
+#[derive(Clone)]
+struct Upstream {
+    repo: Arc<Repo>,
+    switches: Arc<Switches>,
+}
+
+impl Upstream {
+    fn tip(&self, branch: &str) -> Result<Option<String>> {
+        let name = format!("refs/heads/{branch}");
+        let found = self.repo.git(&["ls-remote", "origin", &name])?;
+        Ok(found.split_whitespace().next().map(str::to_owned))
+    }
+
+    fn push(&self, head: &str, branch: &str) -> Result<()> {
+        let refs = format!("{head}:refs/heads/{branch}");
+        self.repo.git(&["push", "-q", "origin", &refs])?;
+        Ok(())
+    }
+}
+
+impl Remote for Upstream {
+    fn current(&mut self, policy: &Policy) -> Result<String> {
+        if self.switches.is_down.swap(false, Ordering::Relaxed) {
+            self.switches.is_reachable.store(false, Ordering::Relaxed);
+            bail!("GitHub transport failed");
+        }
+        self.tip(&policy.branch)?.context("missing main")
+    }
+    fn stage(&mut self, _: &Policy, bundle: &Bundle) -> Result<String> {
+        let parent = &bundle.ticket.base.head;
+        let commit = ["commit-tree", &bundle.tree, "-p", parent, "-m", "fix"];
+        self.repo.git(&commit)
+    }
+    fn publish(&mut self, _: &Policy, branch: &str, head: &str) -> Result<()> {
+        self.push(head, branch)
+    }
+    fn branch(&mut self, _: &Policy, branch: &str) -> Result<Option<String>> {
+        self.tip(branch)
+    }
+    fn checks(&mut self, _: &Policy, _: &str, _: &str) -> Result<Gate> {
+        let is_red = self.switches.is_red.load(Ordering::Relaxed);
+        Ok([Gate::Passed, Gate::Failed][usize::from(is_red)])
+    }
+    fn verify(&mut self, _: &Policy, head: &str, tree: &str, base: &str) -> Result<()> {
+        let made = [format!("{head}^{{tree}}"), format!("{head}^")];
+        let made = self.repo.git(&["rev-parse", &made[0], &made[1]])?;
+        ensure!(made.split_whitespace().eq([tree, base]), "another commit");
+        Ok(())
+    }
+    fn contains(&mut self, _: &Policy, head: &str, tip: &str) -> Result<bool> {
+        Ok(self.repo.git(&["merge-base", head, tip])? == head)
+    }
+    fn merge(&mut self, policy: &Policy, head: &str) -> Result<Merge> {
+        self.push(head, &policy.branch)?;
+        Ok(Merge::Confirmed)
+    }
+    fn delete_branch(&mut self, _: &Policy, branch: &str) -> Result<()> {
+        self.push("", branch)
+    }
+}
+
+struct Loop<'a> {
+    repo: &'a Repo,
+    home: &'a Path,
+    switches: &'a Switches,
+    heard: Receiver<Value>,
+}
+
+impl Loop<'_> {
+    fn until(&self, event: &str) -> Result<Value> {
+        for _ in 0..EVENTS_MAX {
+            let told = self.heard.recv_timeout(PATIENCE);
+            let told = told.with_context(|| format!("never heard of {event}"))?;
+            if told["event"] == event {
+                return Ok(told);
+            }
+        }
+        bail!("talked without end about other things than {event}")
+    }
+
+    fn rests(&self) -> Result<bool> {
+        let wait_secs = self.until("daily_limit")?["wait_secs"].as_u64();
+        let wait_secs = wait_secs.context("missing wait")?;
+        assert!((1..=DAY_SECS).contains(&wait_secs));
+        Ok(wait_secs > DELIVERY_WAIT_SECS)
+    }
+
+    fn wake(&self) -> Result<()> {
+        notify(self.home, self.repo)
+    }
+
+    fn logins(&self) -> u64 {
+        self.switches.logins.load(Ordering::Relaxed)
+    }
+
+    fn change(&self, edit: impl FnOnce(&mut State)) -> Result<()> {
+        let _lock = self.repo.lock()?;
+        let mut state = self.repo.state()?;
+        edit(&mut state);
+        self.repo.save(&state)?;
+        self.wake()
+    }
+}
+
+impl Drop for Loop<'_> {
+    fn drop(&mut self) {
+        STOP.store(true, Ordering::Relaxed);
+        let _ = notify_all(self.home);
+    }
+}
+
+fn settings(home: &Path) -> Settings {
+    Settings {
+        home: home.to_owned(),
+        runtime: None,
+        rounds_per_day: 1,
+        interval_secs: 0,
+        once: false,
+        auto_land: false,
+        stop: || STOP.load(Ordering::Relaxed),
+    }
+}
+
+fn attached(
+    repo: &Arc<Repo>,
+    is_down: bool,
+    rounds_per_day: u32,
+    act: impl FnOnce(&Loop<'_>) -> Result<()>,
+) -> Result<()> {
+    let home = tempdir()?;
+    let settings = Settings {
+        rounds_per_day,
+        ..settings(home.path())
+    };
+    let (stage, heard) = Stage::new(repo, home.path(), is_down);
+    let asker = Origin {
+        project: repo.project(),
+        run: 1,
+        attempt: 1,
+    };
+    let killed = Pace::acquire_in(home.path(), None)?.send("any", Some(&asker))?;
+    assert!(killed.is_ok(), "held back");
+    let _lease = repo.lease()?;
+    let seen = Loop {
+        repo,
+        home: home.path(),
+        switches: &stage.upstream.switches,
+        heard,
+    };
+    std::thread::scope(|scope| {
+        let service = scope.spawn(|| symbiote_service::run(repo, &settings, &stage));
+        let acted = act(&seen);
+        drop(seen);
+        let ended = service.join();
+        ended.map_err(|_| anyhow::anyhow!("the loop panicked"))??;
+        acted
+    })?;
+    assert_eq!(symbiote_service::status(repo)?["event"], "stopped");
+    let sql = "SELECT json_quote(id) FROM request WHERE next_ms IS NULL";
+    let running: Vec<u64> = store(home.path()).read(sql, ())?;
+    assert!(
+        running.is_empty(),
+        "a killed request still counts as running"
+    );
+    let mut left = fs::read_dir(home.path())?.filter_map(Result::ok);
+    assert!(!left.any(|entry| entry.path().extension().is_some_and(|end| end == "sock")));
+    Ok(())
+}
+
+fn single(case: Sample) -> Result<()> {
+    let (dir, home) = (tempdir()?, tempdir()?);
+    let repo = Arc::new(init(dir.path(), case)?);
+    let settings = Settings {
+        once: true,
+        auto_land: true,
+        ..settings(home.path())
+    };
+    let base = repo.base()?.head;
+    let (stage, heard) = Stage::new(&repo, home.path(), true);
+    let refused = symbiote_service::run(&repo, &settings, &stage);
+    let refused = refused.expect_err("worked without a sandbox");
+    assert!(refused.is::<Unavailable>(), "{refused:#}");
+    assert_eq!(repo.base()?.head, base);
+    stage
+        .upstream
+        .switches
+        .is_down
+        .store(false, Ordering::Relaxed);
+    symbiote_service::run(&repo, &settings, &stage)?;
+    drop(stage);
+    let told: Vec<Value> = heard.iter().collect();
+    let landed = told.iter().filter(|told| told["event"] == "landed");
+    let landed: Vec<_> = landed.map(|told| told["run"]["outcome"].clone()).collect();
+    assert_eq!(landed, ["landed"], "{told:?}");
+    assert_ne!(repo.base()?.head, base);
+    assert_eq!(repo.state()?.sequence, 1);
+    attached(&repo, true, 2, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_red.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        assert_eq!(
+            seen.until("baseline_failed")?["wait_secs"],
+            REMOTE_WAKE_SECS
+        );
+        assert_eq!(repo.state()?.sequence, 2);
+        Ok(())
+    })
+}
+
+fn unattended(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    attached(&repo, true, 1, |seen| {
+        for secs in [1, 2, 4] {
+            let told = seen.until("sandbox_unavailable")?;
+            assert_eq!(told["wait_secs"], secs, "asked again without a pause");
+        }
+        assert_eq!(repo.state()?.sequence, 0);
+        seen.switches.is_spent.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        assert_eq!(seen.until("provider_budget")?["wait_secs"], DAY_SECS);
+        assert_eq!(repo.state()?.sequence, 0, "worked without an allowance");
+        seen.switches.is_spent.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        assert!(seen.rests()?);
+        let state = repo.state()?;
+        assert_eq!((state.sequence, state.budget.rounds), (1, 1));
+        assert!(state.waiting.contains(1), "lost a finished fix");
+        let others = 2..=READY_QUEUE_MAX as u64;
+        seen.change(|state| {
+            state.sequence = *others.end();
+            others.clone().for_each(|id| state.waiting.offer(id));
+        })?;
+        assert_eq!(seen.until("fixes_waiting")?["wait_secs"], REMOTE_WAKE_SECS);
+        seen.change(|state| others.clone().for_each(|id| state.waiting.settle(id)))?;
+        assert!(seen.rests()?);
+        Ok(())
+    })
+}
+
+fn add(repo: &Repo, name: &str, source: &str) -> Result<()> {
+    repo.git(&["reset", "-q", "--hard"])?;
+    fs::write(repo.root.join(name), source)?;
+    repo.git(&["add", name])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", name])?;
+    Ok(())
+}
+
+fn muddled(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    add(&repo, "other.py", case.source)?;
+    attached(&repo, true, 2, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_muddled.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        assert!(seen.rests()?);
+        assert!(!seen.switches.is_muddled.load(Ordering::Relaxed));
+        let state = repo.state()?;
+        assert_eq!(state.sequence, 2);
+        assert!(state.jobs.is_empty(), "a broken round keeps its file");
+        assert!(repo.unfinished()?.is_empty(), "forgot a broken round");
+        Ok(())
+    })
+}
+
+fn delivered(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let origin = init(dir.path(), case)?;
+    origin.git(&["config", "receive.denyCurrentBranch", "ignore"])?;
+    let url = format!("file://{}", origin.root.display());
+    let connected = connect(Path::new(&url), Access::Preview)?;
+    let repo = Arc::new(connected.repo);
+    crate::delivery::preflight(&repo)?;
+    repo.git(&["config", "user.name", "Host"])?;
+    repo.git(&["config", "user.email", "host@localhost"])?;
+    attached(&repo, false, 1, |seen| {
+        assert_eq!(seen.until("github_attention")?["wait_secs"], 1);
+        seen.until("working")?;
+        assert_eq!(seen.logins(), 1, "asked again with a refused sign-in");
+        seen.switches.revision.store(1, Ordering::Relaxed);
+        seen.until("github_login_pending")?;
+        assert_eq!(seen.logins(), 2, "missed a new sign-in");
+        assert!(!seen.rests()?, "forgot a finished fix");
+        add(&origin, "other.py", case.source)?;
+        seen.switches.is_reachable.store(true, Ordering::Relaxed);
+        for _ in 0..rebase::SETTLE_STEPS_MAX {
+            seen.wake()?;
+            if seen.rests()? {
+                break;
+            }
+        }
+        let run = repo.inspect(1, false)?;
+        assert_eq!(run["outcome"], "landed", "{}", run["prior_attempts"]);
+        assert_ne!(run["prior_attempts"], Value::Null, "moved without a check");
+        assert_eq!(repo.base()?.head, origin.base()?.head);
+        assert_eq!(origin.git(&["rev-list", "--count", "main"])?, "3");
+        let fixed = origin.git(&["show", &format!("main:{}", case.path)])?;
+        assert!(fixed.contains(case.after));
+        seen.switches.is_red.store(true, Ordering::Relaxed);
+        seen.change(|state| state.suspended = Some(1))?;
+        assert_eq!(seen.until("delivery_suspended")?["wait_secs"], RESUME_SECS);
+        seen.switches.is_red.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        assert_eq!(seen.until("delivery_resumed")?["id"], 1);
+        assert!(seen.rests()?);
+        seen.switches.is_down.store(true, Ordering::Relaxed);
+        seen.wake()?;
+        assert_eq!(seen.until("github_attention")?["wait_secs"], 1);
+        assert!(seen.rests()?);
+        let logins = seen.logins();
+        add(&origin, "more.py", case.source)?;
+        seen.switches.is_reachable.store(true, Ordering::Relaxed);
+        assert!(seen.rests()?, "slept through a login");
+        assert_eq!(repo.base()?.head, origin.base()?.head, "left behind main");
+        assert_eq!(seen.logins(), logins, "dropped a pending login");
+        Ok(())
+    })
+}

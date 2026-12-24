@@ -2,50 +2,13 @@ use anyhow::Result;
 use clap::Subcommand;
 use serde_json::json;
 use std::io::IsTerminal;
-#[cfg(unix)]
-use std::os::unix::fs::FileTypeExt;
-#[cfg(unix)]
-use std::os::unix::net::UnixDatagram;
-use std::path::PathBuf;
 use std::process::Command;
+use symbiote_engine::storage_home;
 use symbiote_providers::github::{self, Mode};
+use symbiote_service::notify_all;
 
-const NOTICE_ENTRIES_MAX: usize = 4096;
 const OPEN_SECS: u64 = 5;
 const OUTPUT_BYTES: usize = 1024;
-
-#[cfg(unix)]
-fn wake_controllers() {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        return;
-    };
-    let Ok(entries) = std::fs::read_dir(home.join(".symbiote")) else {
-        return;
-    };
-    let Ok(sender) = UnixDatagram::unbound() else {
-        return;
-    };
-    if sender.set_nonblocking(true).is_err() {
-        return;
-    }
-    for entry in entries.take(NOTICE_ENTRIES_MAX).flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if name.starts_with("notice-")
-            && name.ends_with(".sock")
-            && path
-                .symlink_metadata()
-                .is_ok_and(|m| m.file_type().is_socket())
-        {
-            let _ = sender.send_to(b"work", &path);
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn wake_controllers() {}
 
 #[derive(Subcommand)]
 pub enum Provider {
@@ -107,7 +70,7 @@ pub fn run(provider: Provider, json: bool) -> Result<()> {
     })?;
     assert!(!forget || identity.is_none());
     if mode != Mode::Status {
-        wake_controllers();
+        let _ = notify_all(&storage_home()?);
     }
     if json {
         println!(

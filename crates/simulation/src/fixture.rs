@@ -46,6 +46,7 @@ mod resume;
 mod retries;
 mod script;
 mod seeds;
+mod service;
 mod standings;
 mod tools;
 
@@ -201,6 +202,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         durability::north_star_durability_replay().context("north star durability fixture")?;
         standings::replay().context("standings from records fixture")?;
         early::early_replay().context("early step fixture")?;
+        service::replay().context("service fixture")?;
         leads::replay().context("leads fixture")?;
         bench::replay().context("test bench fixture")?;
         kinds::replay().context("both kinds of hunt fixture")?;

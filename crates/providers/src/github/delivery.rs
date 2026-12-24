@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::accept::{Gate, Merge, may_rerun};
-use symbiote_engine::acceptance::{Bundle, Policy, Refusal, Remote};
+use symbiote_engine::acceptance::{Bundle, Policy, Refusal, Remote, SignIn};
 
 const SUITES_MAX: usize = 8;
 const FAILED_JOBS_MAX: usize = 3;

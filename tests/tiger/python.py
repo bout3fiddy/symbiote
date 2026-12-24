@@ -57,7 +57,10 @@ def manifest_errors(path, manifest):
         "symbiote-core": set(),
         "symbiote-engine": {"symbiote-core"},
         "symbiote-providers": {"symbiote-core", "symbiote-engine"},
-        "symbiote-simulation": {"symbiote-core", "symbiote-engine", "symbiote-providers"},
+        "symbiote-service": {"symbiote-core", "symbiote-engine", "symbiote-providers"},
+        "symbiote-simulation": {
+            "symbiote-core", "symbiote-engine", "symbiote-providers", "symbiote-service",
+        },
         "symbiote-app": {"symbiote-engine"},
     }
     if manifest["lints"].get("workspace") is not True:

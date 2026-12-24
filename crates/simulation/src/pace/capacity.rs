@@ -27,7 +27,7 @@ pub(crate) fn replay() -> Result<()> {
 }
 
 #[derive(Clone, Copy)]
-enum Offer {
+pub(crate) enum Offer {
     Free,
     Blocked,
     Excess,
@@ -51,7 +51,7 @@ impl Capacity for Offer {
                 Self::Excess => WORKERS_MAX + 1,
             },
             retry_at_ms: match self {
-                Self::Delayed => now_ms()? + DAY_MS,
+                Self::Delayed => now_ms()? + 2 * DAY_MS,
                 Self::InvalidRetry => u64::MAX,
                 _ => 0,
             },

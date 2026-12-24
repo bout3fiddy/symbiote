@@ -1,7 +1,7 @@
 mod capacity;
 mod ledger;
 
-pub(crate) use capacity::{replay as replay_capacity, substitute_sandbox};
+pub(crate) use capacity::{Offer, replay as replay_capacity, substitute_sandbox};
 pub(crate) use ledger::{booked, pass};
 
 use anyhow::Result;

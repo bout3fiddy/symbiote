@@ -869,6 +869,7 @@ dependencies = [
  "symbiote-core",
  "symbiote-engine",
  "symbiote-providers",
+ "symbiote-service",
  "symbiote-simulation",
  "syn",
 ]
@@ -918,6 +919,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "symbiote-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "symbiote-core",
+ "symbiote-engine",
+ "symbiote-providers",
+]
+
+[[package]]
 name = "symbiote-simulation"
 version = "0.1.0"
 dependencies = [
@@ -927,6 +939,7 @@ dependencies = [
  "symbiote-core",
  "symbiote-engine",
  "symbiote-providers",
+ "symbiote-service",
  "tempfile",
 ]
 

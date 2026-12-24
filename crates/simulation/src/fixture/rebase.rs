@@ -14,7 +14,7 @@ mod reopened;
 mod twisted;
 mod unlocked;
 
-const SETTLE_STEPS_MAX: usize = 16;
+pub(super) const SETTLE_STEPS_MAX: usize = 16;
 const REFUSAL: &str = "unit:\n(fail) short lines\nat /ci/work/other.test.ts:4:1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

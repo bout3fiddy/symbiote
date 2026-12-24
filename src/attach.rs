@@ -1,5 +1,46 @@
-use super::{Access, Attach, connect, preview, service};
+use super::{Access, Attach, Ordering, STOP, connect, describe, preview, report};
 use anyhow::{Result, ensure};
+use serde_json::Value;
+use symbiote_engine::{Event, Repo, Workers, storage_home};
+use symbiote_providers::budget::Pace;
+use symbiote_providers::{Sandbox, factory, github};
+use symbiote_service::{Host, Settings, notify};
+
+struct Live {
+    json: bool,
+}
+
+impl Host for Live {
+    type Access = github::Access;
+
+    fn access(&self) -> Self::Access {
+        github::Access::default()
+    }
+
+    fn pace(&self) -> Result<Pace> {
+        factory::pace()
+    }
+
+    fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a> {
+        factory::workers(pace, stopped)
+    }
+
+    fn sandbox(&self) -> impl Sandbox {
+        factory::sandbox()
+    }
+
+    fn show(&self, event: Event) {
+        describe(event, self.json);
+    }
+
+    fn report(&self, value: Value) {
+        report(value, self.json);
+    }
+}
+
+fn stopped() -> bool {
+    STOP.load(Ordering::Relaxed)
+}
 
 pub(super) fn run(args: Attach, json: bool) -> Result<()> {
     let access = if args.dry_run {
@@ -22,5 +63,26 @@ pub(super) fn run(args: Attach, json: bool) -> Result<()> {
         "configured GitHub delivery conflicts with local landing"
     );
     let _lease = repo.lease()?;
-    service::run(repo, &args, json)
+    assert!(repo.running()?);
+    let settings = Settings {
+        home: storage_home()?,
+        runtime: args.runtime,
+        rounds_per_day: args.rounds_per_day,
+        interval_secs: args.interval,
+        once: args.once,
+        auto_land: args.auto_land,
+        stop: stopped,
+    };
+    wake_on_stop(&settings, repo)?;
+    symbiote_service::run(repo, &settings, &Live { json })
+}
+
+fn wake_on_stop(settings: &Settings, repo: &Repo) -> Result<()> {
+    let (home, repo) = (settings.home.clone(), Repo::open(&repo.root)?);
+    assert!(!stopped());
+    ctrlc::set_handler(move || {
+        STOP.store(true, Ordering::Release);
+        let _ = notify(&home, &repo);
+    })?;
+    Ok(())
 }

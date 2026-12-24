@@ -254,6 +254,12 @@ impl Receipt {
     }
 }
 
+pub trait SignIn: Send + 'static {
+    type Remote: Remote + Clone + Send + 'static;
+    fn open(&mut self) -> Result<Self::Remote>;
+    fn revision(&self) -> Result<u64>;
+}
+
 pub trait Remote {
     fn current(&mut self, policy: &Policy) -> Result<String>;
     fn stage(&mut self, policy: &Policy, bundle: &Bundle) -> Result<String>;

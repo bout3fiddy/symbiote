@@ -13,6 +13,10 @@ pub enum Limit {
 }
 
 impl Budget {
+    pub fn used(&self, day: u64) -> u32 {
+        if self.day == day { self.rounds } else { 0 }
+    }
+
     pub fn reserve(&mut self, day: u64, limit: u32) -> Result<(), Limit> {
         if day < self.day {
             return Err(Limit::ClockMovedBack);
