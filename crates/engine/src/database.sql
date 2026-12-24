@@ -37,6 +37,41 @@ CREATE TABLE run (
 
 CREATE INDEX run_bug ON run (record ->> '$.run.bug');
 
+CREATE TABLE line (
+  id INTEGER PRIMARY KEY CHECK (id > 0),
+  kind TEXT NOT NULL CHECK (
+    kind IN ('project', 'behaviour', 'invariant', 'files', 'bug', 'proof', 'fix', 'approval')
+  ),
+  parent INTEGER REFERENCES line (id) CHECK (parent < id),
+  words TEXT NOT NULL CHECK (
+    length(words) <= 2000 AND trim(words, char(9, 10, 13, 32)) <> ''
+  ),
+  body TEXT NOT NULL CHECK (json_type(body) = 'object'),
+  same TEXT NOT NULL CHECK (same <> ''),
+  added_by TEXT NOT NULL CHECK (added_by <> ''),
+  added_ms INTEGER NOT NULL DEFAULT (1000 * unixepoch()) CHECK (added_ms >= 0),
+  state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'taken', 'done')),
+  outcome TEXT CHECK (outcome <> ''),
+  run INTEGER REFERENCES run (id),
+  tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
+  after_ms INTEGER NOT NULL DEFAULT 0 CHECK (after_ms >= 0),
+  harm TEXT AS (coalesce(body ->> '$.harm', body ->> '$.claim.severity')),
+  record TEXT AS (
+    json_object(
+      'id', id, 'kind', kind, 'parent', parent, 'words', words, 'body', json(body),
+      'added_by', added_by, 'added_ms', added_ms, 'state', state, 'outcome', outcome,
+      'run', run, 'tries', tries, 'after_ms', after_ms
+    )
+  ),
+  CHECK ((state = 'done') = (outcome IS NOT NULL)),
+  CHECK (state <> 'taken' OR run IS NOT NULL)
+) STRICT;
+
+CREATE INDEX line_state ON line (kind, state);
+CREATE INDEX line_parent ON line (parent);
+CREATE UNIQUE INDEX line_same ON line (kind, same)
+WHERE state <> 'done' OR kind <> 'bug' AND outcome <> 'stale';
+
 CREATE TABLE stage (
   run INTEGER NOT NULL REFERENCES run (id),
   nr INTEGER NOT NULL CHECK (nr >= 0),
@@ -121,5 +156,5 @@ BEGIN
   FROM json_each(new.record, '$.prior_attempts');
 END;
 
-PRAGMA user_version = 4;
+PRAGMA user_version = 5;
 COMMIT;

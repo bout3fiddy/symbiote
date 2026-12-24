@@ -7,6 +7,7 @@ pub mod dispatch;
 pub mod handover;
 pub mod knobs;
 mod learning;
+pub mod line;
 pub mod pace;
 mod policy;
 pub mod request;

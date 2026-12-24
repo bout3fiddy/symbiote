@@ -34,6 +34,7 @@ mod hostile;
 mod kinds;
 mod leads;
 mod learning;
+mod line;
 mod memory;
 mod model;
 mod panel;
@@ -60,7 +61,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 32] = [
+const SCENES: [Scene; 33] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -89,6 +90,7 @@ const SCENES: [Scene; 32] = [
     ("asked about other files", asked::replay),
     ("test bench", bench::replay),
     ("both kinds of hunt", kinds::replay),
+    ("line of rows", line::replay),
     ("reported bug", reported::replay),
     ("neglected file", coverage::replay),
     ("own code", first_run::own_code),

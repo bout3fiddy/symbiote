@@ -7,6 +7,7 @@ mod git;
 mod handover;
 mod journal;
 mod learning;
+pub mod line;
 pub mod lockfiles;
 mod report;
 mod round;

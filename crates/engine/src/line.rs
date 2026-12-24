@@ -1,0 +1,265 @@
+use crate::database::{self, Saving, rows};
+use crate::{PROBE_BYTES_MAX, Repo, Runtime, Undo};
+use anyhow::{Context, Result, ensure};
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeSet;
+use symbiote_core::line::{Kind, TRIES_MAX, Waiting, line_up};
+use symbiote_core::{Claim, Outcome, Severity};
+
+pub const AGENT: &str = "agent";
+pub const SYMBIOTE: &str = "symbiote";
+const WORDS_CHARS_MAX: usize = 2000;
+const ROW_BYTES_MAX: usize = 4 * PROBE_BYTES_MAX;
+const FILES_MAX: usize = 12;
+const OPEN_MAX: u32 = 65_536;
+const LISTED_MAX: usize = 100;
+const ABOVE_MAX: usize = 16;
+const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, same)
+    VALUES (?1 ->> '$.kind', ?1 ->> '$.parent', ?1 ->> '$.words',
+        ?1 ->> '$.body', ?1 ->> '$.added_by', ?2)
+    ON CONFLICT (kind, same) WHERE state <> 'done' OR kind <> 'bug' AND outcome <> 'stale'
+    DO UPDATE SET same = same RETURNING id";
+const TAKE: &str = "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1
+    WHERE id = ?1 AND state = 'waiting' RETURNING record";
+const PUT_BACK: &str = "UPDATE line SET after_ms = ?2, state = iif(tries < ?3, 'waiting', 'done'),
+        outcome = iif(tries < ?3, NULL, 'interrupted')
+    WHERE id = ?1 AND state = 'taken' RETURNING state = 'waiting'";
+const OFFERED: &str = "WITH RECURSIVE up (id, kind, tries, is_reported, harm, parent) AS (
+        SELECT id, kind, tries, added_by = 'agent', harm, parent FROM line
+        WHERE state = 'waiting' AND after_ms <= ?1
+        UNION ALL
+        SELECT up.id, up.kind, up.tries, is_reported OR added_by = 'agent',
+            coalesce(up.harm, line.harm), line.parent
+        FROM up JOIN line ON line.id = up.parent
+    )
+    SELECT json_object('id', id, 'kind', kind, 'tries', tries,
+        'is_reported', json(iif(is_reported, 'true', 'false')), 'harm', harm)
+    FROM up WHERE parent IS NULL";
+const ABOVE: &str = "WITH RECURSIVE up (id, parent) AS (
+        SELECT id, parent FROM line WHERE id = ?1
+        UNION ALL
+        SELECT line.id, line.parent FROM up JOIN line ON line.id = up.parent
+        LIMIT ?2
+    )
+    SELECT record FROM line WHERE id IN (SELECT id FROM up) ORDER BY id DESC";
+const _: () = {
+    assert!(WORDS_CHARS_MAX * 4 < ROW_BYTES_MAX);
+    assert!(OPEN_MAX > 10_000);
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Document {
+    pub path: String,
+    pub oid: String,
+    pub part: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Behaviour {
+    pub source: String,
+    pub quote: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Formula {
+    pub file: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Invariant {
+    pub formula: Option<Formula>,
+    pub harm: Severity,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    pub path: String,
+    pub oid: String,
+    pub why: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Files {
+    pub how: String,
+    pub files: Vec<Place>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Bug {
+    pub target: Option<String>,
+    pub runtime: Option<Runtime>,
+    pub claim: Option<Claim>,
+    pub finder: Option<String>,
+    pub undo: Option<Undo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "body", rename_all = "snake_case")]
+pub enum Body {
+    Project(Document),
+    Behaviour(Behaviour),
+    Invariant(Invariant),
+    Files(Files),
+    Bug(Bug),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Progress {
+    Waiting,
+    Taken,
+    Done,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Draft {
+    pub parent: Option<u64>,
+    pub words: String,
+    #[serde(flatten)]
+    pub body: Body,
+    pub added_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Row {
+    pub id: u64,
+    pub parent: Option<u64>,
+    pub words: String,
+    #[serde(flatten)]
+    pub body: Body,
+    pub added_by: String,
+    pub added_ms: u64,
+    pub state: Progress,
+    pub outcome: Option<Outcome>,
+    pub run: Option<u64>,
+    pub tries: u32,
+    pub after_ms: u64,
+}
+
+impl Draft {
+    fn same(&self) -> String {
+        let words = self.words.split_whitespace().collect::<Vec<_>>();
+        let words = words.join(" ").to_lowercase();
+        let same = match &self.body {
+            Body::Project(document) => json!([document.path, document.oid, document.part]),
+            Body::Behaviour(_) | Body::Invariant(_) => json!([words]),
+            Body::Files(place) => {
+                let oids = place.files.iter().map(|file| &file.oid);
+                json!([self.parent, oids.collect::<BTreeSet<_>>()])
+            }
+            Body::Bug(bug) => {
+                let claim = bug.claim.as_ref();
+                let title = claim.filter(|claim| claim.existing.is_some());
+                json!([
+                    claim.is_none().then_some(&self.words),
+                    bug.target,
+                    bug.undo,
+                    claim.map(|claim| &claim.probe),
+                    title.map(|claim| &claim.title)
+                ])
+            }
+        };
+        assert!(same.is_array());
+        assert!(!words.is_empty());
+        same.to_string()
+    }
+}
+
+pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
+    let is_said = !draft.words.trim().is_empty();
+    ensure!(
+        is_said && draft.words.chars().count() <= WORDS_CHARS_MAX,
+        "say it in 1 to {WORDS_CHARS_MAX} characters"
+    );
+    if let Body::Files(place) = &draft.body {
+        let is_few = (1..=FILES_MAX).contains(&place.files.len());
+        ensure!(is_few, "name 1 to {FILES_MAX} files");
+    }
+    let record = database::record(draft, ROW_BYTES_MAX)?;
+    let id = db.query_row(ADD, (record, draft.same()), |row| row.get(0))?;
+    let sql = "SELECT count(*) FROM line WHERE state <> 'done'";
+    let open: u32 = db.query_row(sql, [], |row| row.get(0))?;
+    ensure!(open <= OPEN_MAX, "{OPEN_MAX} rows are open already");
+    assert!(id > 0);
+    assert!(draft.parent.is_none_or(|parent| parent != id));
+    Ok(id)
+}
+
+pub fn take(db: &Saving<'_>, id: u64, run: u64) -> Result<Row> {
+    assert!(run > 0);
+    let taken = db.query_row(TAKE, (id, run), |row| row.get::<_, String>(0));
+    let taken = taken.optional()?;
+    let row: Row = serde_json::from_str(&taken.context("the row is not waiting")?)?;
+    assert_eq!((row.id, row.run), (id, Some(run)));
+    assert!(row.state == Progress::Taken && row.tries > 0);
+    Ok(row)
+}
+
+pub fn done(db: &Saving<'_>, id: u64, outcome: Outcome) -> Result<()> {
+    assert!(id > 0);
+    let sql = "UPDATE line SET state = 'done', outcome = ?2 WHERE id = ?1 AND state = 'taken'";
+    let ended = db.execute(sql, (id, json!(outcome).as_str()))?;
+    assert!(ended <= 1);
+    ensure!(ended == 1, "nobody works on row {id}");
+    Ok(())
+}
+
+pub fn put_back(db: &Saving<'_>, id: u64, after_ms: u64) -> Result<bool> {
+    assert!(id > 0);
+    let is_waiting = db.query_row(PUT_BACK, (id, after_ms, TRIES_MAX), |row| row.get(0));
+    let is_waiting = is_waiting.optional()?;
+    assert!(db.changes() <= 1);
+    is_waiting.context("nobody works on the row")
+}
+
+impl Repo {
+    pub fn add_row(&self, draft: &Draft) -> Result<u64> {
+        if !self.state_dir.try_exists()? {
+            drop(self.transaction(true)?);
+        }
+        assert!(self.state_dir.is_absolute());
+        assert!(!draft.added_by.is_empty());
+        self.change(|db| add(db, draft))
+    }
+
+    pub fn rows(&self, kind: Option<Kind>, before: Option<u64>) -> Result<Vec<Row>> {
+        let sql = "SELECT record FROM line
+            WHERE kind = coalesce(?1, kind) AND id < coalesce(?2, id + 1)
+            ORDER BY id DESC LIMIT ?3";
+        let kind = json!(kind);
+        let listed: Vec<Row> = self.read(sql, (kind.as_str(), before, LISTED_MAX as u32))?;
+        assert!(listed.len() <= LISTED_MAX);
+        assert!(listed.is_sorted_by(|newer, older| newer.id > older.id));
+        Ok(listed)
+    }
+
+    pub fn above(&self, id: u64) -> Result<Vec<Row>> {
+        let found: Vec<Row> = self.read(ABOVE, (id, ABOVE_MAX as u32))?;
+        ensure!(!found.is_empty(), "unknown row {id}");
+        assert_eq!(found[0].id, id);
+        assert!(found.len() <= ABOVE_MAX);
+        Ok(found)
+    }
+
+    pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
+        let Some(db) = self.store().saved()? else {
+            return Ok(vec![]);
+        };
+        let taken = "SELECT json_quote(kind) FROM line WHERE state = 'taken'";
+        let taken = rows::<Kind>(&db, taken, [])?;
+        let waiting = rows::<Waiting>(&db, OFFERED, [now_ms])?;
+        assert!(waiting.len() <= OPEN_MAX as usize);
+        assert!(taken.len() <= OPEN_MAX as usize);
+        Ok(line_up(waiting, &taken))
+    }
+}
