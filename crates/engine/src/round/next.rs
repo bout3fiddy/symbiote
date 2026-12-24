@@ -48,7 +48,7 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64) -> Result<Option<u32>> {
     Ok(cut_offs)
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unfinished {
     pub id: u64,

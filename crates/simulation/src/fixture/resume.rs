@@ -117,7 +117,10 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
         json!(steps.map(|step| &step[0]).collect::<Vec<_>>()),
         json!(STEPS)
     );
-    assert_eq!(told(&run["prior_attempts"]), lost);
+    let late = run["prior_attempts"].as_array().context("no attempts")?;
+    let (asked, tried) = late.split_last().context("never asked on")?;
+    assert_eq!(told(&json!(tried)), lost);
+    assert_eq!(told(&json!([asked])), json!([["hunt", "no_finding"]]));
     assert!(repo.unfinished()?.is_empty());
     Ok(())
 }

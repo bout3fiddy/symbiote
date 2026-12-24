@@ -6,6 +6,7 @@ pub const CALL_MS_MAX: u64 = 16 * 60_000;
 pub const LISTED_MS: u64 = 5_000;
 pub const SURE_MS: u64 = 2 * LISTED_MS;
 pub const EARLY_MS: u64 = 1_000;
+pub const HOLD_NANO_USD: u64 = 250_000_000;
 const LOOK_MS: u64 = 2_000;
 const LOOK_MS_MAX: u64 = 60_000;
 const _: () = {
@@ -55,6 +56,10 @@ impl Charge {
             Self::Refused => Some(0),
             Self::Unknown => None,
         }
+    }
+
+    pub fn booked_nano_usd(&self) -> u64 {
+        self.nano_usd().unwrap_or(HOLD_NANO_USD)
     }
 }
 

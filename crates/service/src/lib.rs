@@ -123,6 +123,7 @@ impl<H: Host> Service<'_, H> {
         let pace = Pace::acquire_in(&self.settings.home, None)?;
         pace.cut_off(&self.repo.project())?;
         let closed = self.repo.recover_workers()?;
+        pace.enter(self.repo)?;
         if !closed.is_empty() {
             let event = json!({"event":"interrupted_workers_closed","ids":closed});
             self.host.report(event);

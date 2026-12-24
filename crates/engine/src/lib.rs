@@ -1,5 +1,6 @@
 pub mod acceptance;
 pub mod advisory;
+mod bill;
 mod bugs;
 pub mod database;
 mod git;
@@ -11,6 +12,7 @@ mod report;
 mod round;
 mod sheet;
 pub mod simulator;
+pub use bill::Bill;
 pub use bugs::Bug;
 pub use journal::{Also, Check, Meter, Trace};
 pub use learning::{Guidance, bounded};
@@ -34,7 +36,7 @@ pub use state::{Proposal, Record, State, Ticket, Undo, atomic};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use symbiote_core::{Action, Candidate, Limit, Outcome, Reply, Step};
+use symbiote_core::{Action, Candidate, Claim, Limit, Outcome, Reply, Step};
 
 #[derive(Debug)]
 pub struct StreamFailure;
@@ -79,12 +81,14 @@ pub trait Workers {
     ) -> (Result<Reply>, Option<Result<Reply>>) {
         (self.execute(step, plan, snapshot, sheet), None)
     }
-    fn ask_on(&mut self, _: &Plan, _: &Snapshot, _: &mut Sheet, _: Questions) {}
+    fn ask_on(&mut self, _: &Plan, _: &Snapshot, _: &mut Sheet, _: &mut Questions) -> Result<()> {
+        Ok(())
+    }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub struct Questions {
-    pub more: bool,
+    pub more: Option<Claim>,
     pub other: Option<symbiote_core::Lens>,
 }
 

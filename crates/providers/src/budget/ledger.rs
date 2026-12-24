@@ -5,26 +5,35 @@ use std::{fs, path::Path};
 use symbiote_core::pace::{Account, RUN_USD, USD_DAY};
 use symbiote_core::request::{Charge, EARLY_MS, LISTED_MS, OPEN_MAX, Sent};
 use symbiote_engine::database::{Database, Saving, record, rows};
-use symbiote_engine::{BudgetStop, Origin, now_ms};
+use symbiote_engine::{Bill, BudgetStop, Origin, now_ms};
 
 const FILE: &str = "ledger.db";
 const SCHEMA: &str = include_str!("ledger.sql");
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const LIMIT: &str = "budget.json";
 const DAY_USD: f64 = 5.0;
 const RECORD_BYTES_MAX: usize = 4096;
 const REQUESTS_MAX: u64 = 200_000;
+const ID_BYTES_MAX: usize = 24;
 const BLOCKED_MS: u64 = 1_000;
+const BILLS_MAX: u64 = 10_000;
 const SENT: &str = "SELECT json_object(
   'id', id, 'model', model, 'refusals', refusals, 'at_ms', at_ms, 'closes_ms', closes_ms,
   'ended_ms', ended_ms, 'charge', json(charge),
   'is_cut', json(iif(ended_ms IS NULL AND next_ms IS NOT NULL, 'true', 'false'))
 ) FROM request WHERE ";
+const PAID: &str = "SELECT json_object(
+  'id', id, 'run', run, 'attempt', attempt, 'model', model,
+  'at_ms', at_ms, 'ended_ms', ended_ms, 'charge', json(charge)
+) FROM request WHERE project = ?1 AND charge IS NOT NULL AND NOT entered
+ORDER BY run, id LIMIT ?2";
 const _: () = {
     assert!(DAY_USD >= RUN_USD);
     assert!(DAY_USD <= USD_DAY);
     assert!(REQUESTS_MAX > OPEN_MAX as u64);
     assert!(BLOCKED_MS < LISTED_MS);
+    assert!(BILLS_MAX > OPEN_MAX as u64);
+    assert!(BILLS_MAX < REQUESTS_MAX);
 };
 
 #[derive(Default, Deserialize)]
@@ -183,6 +192,21 @@ impl<'a> Books<'a> {
         Ok(near)
     }
 
+    pub(super) fn paid(&self, project: &str) -> Result<Vec<Bill>> {
+        assert!(!project.is_empty());
+        let bills: Vec<Bill> = rows(self.db, PAID, (project, BILLS_MAX))?;
+        assert!(bills.is_sorted_by_key(|bill| (bill.run, bill.id)));
+        Ok(bills)
+    }
+
+    pub(super) fn entered(&self, ids: &[u64]) -> Result<()> {
+        assert!(ids.len() as u64 <= BILLS_MAX);
+        let ids = record(&ids, RECORD_BYTES_MAX.max(ids.len() * ID_BYTES_MAX))?;
+        let sql = "UPDATE request SET entered = 1 WHERE id IN (SELECT value FROM json_each(?1))";
+        self.db.execute(sql, [ids])?;
+        Ok(())
+    }
+
     pub(super) fn look_again(&self, sent: &Sent) -> Result<()> {
         assert!(sent.charge.is_none());
         let next_ms = sent.next_look_ms(self.now);
@@ -194,10 +218,11 @@ impl<'a> Books<'a> {
 
     pub(crate) fn settle(&mut self, sent: &Sent, charge: &Charge) -> Result<()> {
         let sql = "UPDATE request
-            SET charge = ?2, settled_ms = ?3, ended_ms = coalesce(ended_ms, ?3)
+            SET charge = ?2, settled_ms = ?3, ended_ms = coalesce(ended_ms, ?3), entered = ?4
             WHERE id = ?1 AND charge IS NULL";
         let record = record(charge, RECORD_BYTES_MAX)?;
-        let settled = self.db.execute(sql, (sent.id, record, self.now))?;
+        let is_free = *charge == Charge::Refused;
+        let settled = self.db.execute(sql, (sent.id, record, self.now, is_free))?;
         assert!(settled <= 1);
         if settled == 1 {
             self.account.settle(sent, charge, self.now);

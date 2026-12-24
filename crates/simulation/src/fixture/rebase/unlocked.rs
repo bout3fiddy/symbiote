@@ -59,10 +59,20 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     ] {
         check(case, event).with_context(|| format!("{event:?} during a re-check"))?;
     }
-    late_answer(case)
+    late_answer(case, false)?;
+    late_answer(case, true)
+}
+
+struct Killed;
+
+impl Workers for Killed {
+    fn execute(&mut self, _: &Step, _: &Plan, _: &Snapshot, _: &mut Sheet) -> Result<Reply> {
+        panic!("killed during verification")
+    }
 }
 
 struct Late<'a> {
+    is_killed: bool,
     repo: &'a Repo,
     case: Sample,
     team: Team<resume::AnyStage, Disposable>,
@@ -89,18 +99,42 @@ impl Workers for Late<'_> {
     ) -> Result<Reply> {
         self.team.execute(step, plan, snapshot, sheet)
     }
-    fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, sheet: &mut Sheet, asked: Questions) {
-        let moved = self.moved().expect("a fix on the new main");
+    fn ask_on(
+        &mut self,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+        asked: &mut Questions,
+    ) -> Result<()> {
+        let moved = self.moved()?;
         assert_eq!(moved["pending"]["base"], self.host.main);
-        self.team.ask_on(plan, snapshot, sheet, asked);
+        for _ in 0..if self.is_killed { SETTLE_STEPS_MAX } else { 0 } {
+            let host = &mut self.host;
+            self.repo.accept_with(1, || Ok(host), Some(&mut Killed))?;
+        }
+        self.team.ask_on(plan, snapshot, sheet, asked)?;
         assert!(!sheet.meter.calls.is_empty());
+        Ok(())
     }
 }
 
-fn late_answer(case: Sample) -> Result<()> {
+fn round(repo: &Repo, workers: &mut impl Workers) -> Result<Option<Outcome>> {
+    let mut controller = Controller {
+        repo,
+        options: Options {
+            delivery: Some(crate::delivery::preflight(repo)?),
+            ..options()
+        },
+        emit: &mut |_| {},
+    };
+    Ok(controller.round(workers)?.map(|run| run.outcome))
+}
+
+fn late_answer(case: Sample, is_killed: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let mut team = Late {
+        is_killed,
         repo: &repo,
         case,
         team: Team {
@@ -109,19 +143,39 @@ fn late_answer(case: Sample) -> Result<()> {
         },
         host: MemHost::default(),
     };
-    let run = Controller {
-        repo: &repo,
-        options: Options {
-            delivery: Some(crate::delivery::preflight(&repo)?),
-            ..options()
-        },
-        emit: &mut |_| {},
+    let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| round(&repo, &mut team)));
+    assert_eq!(first.is_err(), is_killed);
+    if let Ok(run) = first {
+        assert_eq!(run?, Some(Outcome::Ready));
     }
-    .round(&mut team)?;
-    assert_eq!(run.map(|run| run.outcome), Some(Outcome::Ready));
     let base = &repo.inspect(1, false)?["run"]["base"]["head"];
     assert_eq!(*base, team.host.main, "a late answer moved a fix back");
+    let mut lost = json!([]);
+    if is_killed {
+        let tries = "SELECT json_quote(cut_offs) FROM next";
+        assert_eq!(repo.read::<u32>(tries, [])?, [0]);
+        assert_eq!(repo.recover_workers()?, [1]);
+        assert_eq!(repo.read::<u32>(tries, [])?, [1]);
+        lost = json!([["hunt", "interrupted"], ["prove", "interrupted"]]);
+        assert_eq!(
+            resume::told(&repo.inspect(1, false)?["prior_attempts"]),
+            lost
+        );
+    }
     reopened::settle(&repo, 1, case, &mut team.host)?;
+    if is_killed {
+        assert_eq!(round(&repo, &mut team.team)?, Some(Outcome::Landed));
+    }
+    let run = repo.inspect(1, false)?;
+    let late = resume::told(&run["prior_attempts"]);
+    let late = late.as_array().context("no attempts")?;
+    let known = lost.as_array().context("no attempts")?;
+    assert!(known.iter().all(|stage| late.contains(stage)), "{late:?}");
+    let asked = late
+        .iter()
+        .filter(|stage| **stage == json!(["hunt", "no_finding"]));
+    assert_eq!(asked.count(), 1, "{late:?}");
+    assert!(repo.state()?.asks.is_empty());
     Ok(())
 }
 

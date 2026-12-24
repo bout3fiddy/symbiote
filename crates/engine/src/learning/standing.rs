@@ -1,6 +1,6 @@
 use crate::{Meter, Trace, journal::Stage};
 use symbiote_core::standing::{Fate, Standings};
-use symbiote_core::{Action, Feedback, Outcome, model_family};
+use symbiote_core::{Action, Feedback, Outcome};
 
 fn vote(call: &Meter) -> Option<(&str, Option<bool>)> {
     assert!(call.calls.is_empty());
@@ -110,14 +110,12 @@ impl Trace {
 
     fn bill(&self, standings: &mut Standings, weight: f64) {
         assert!((0.0..=1.0).contains(&weight));
-        let finder = self.searchers().last().map(|model| model_family(model));
         let stages = self.stages.iter().chain(&self.prior_attempts);
         for (action, bill) in stages.flat_map(|s| s.meter.bills().iter().map(|b| (s.action, b))) {
             let Some(model) = &bill.model else { continue };
             let is_side_work = bill.reason.as_deref() == Some("discarded");
             let job = match action {
                 Action::Judge if is_side_work => Action::Repair,
-                Action::Judge if finder == Some(model_family(model)) => Action::Hunt,
                 Action::Repair if is_side_work => Action::Review,
                 action => action,
             };

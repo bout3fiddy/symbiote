@@ -173,9 +173,9 @@ impl Workers for Pair<'_> {
         plan: &Plan,
         snapshot: &Snapshot,
         sheet: &mut symbiote_engine::Sheet,
-        asked: symbiote_engine::Questions,
-    ) {
-        self.team.ask_on(plan, snapshot, sheet, asked);
+        asked: &mut symbiote_engine::Questions,
+    ) -> Result<()> {
+        self.team.ask_on(plan, snapshot, sheet, asked)
     }
 }
 

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use symbiote_core::pace::{Account, HUNT_USD, RUN_USD, USD_DAY, USD_HOUR};
 use symbiote_core::request::{Charge, Listed, Sent};
 use symbiote_core::schedule::WORKERS_MAX;
-use symbiote_engine::{Origin, storage_home};
+use symbiote_engine::{Origin, Repo, storage_home};
 
 const SIMULATION_BUFFER_USD: f64 = 0.40;
 const _: () = {
@@ -181,6 +181,20 @@ impl Pace {
 
     pub fn cut_off(&self, project: &str) -> Result<usize> {
         self.change(|books| books.cut_off(project))
+    }
+
+    pub fn enter(&self, repo: &Repo) -> Result<()> {
+        let project = repo.project();
+        let bills = self.change(|books| books.paid(&project))?;
+        for bills in bills.chunk_by(|one, next| one.run == next.run) {
+            let run = bills[0].run;
+            assert!(run > 0);
+            match repo.enter(run, bills) {
+                Ok(entered) => self.change(|books| books.entered(&entered))?,
+                Err(error) => eprintln!("What run {run} cost isn't in its record: {error:#}"),
+            }
+        }
+        Ok(())
     }
 
     pub fn due(&self) -> Result<Vec<Sent>> {

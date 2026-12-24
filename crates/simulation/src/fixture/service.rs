@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 use symbiote_core::accept::{Gate, Merge};
+use symbiote_core::request::Charge;
 use symbiote_core::schedule::{DELIVERY_WAIT_SECS, READY_QUEUE_MAX, REMOTE_WAKE_SECS, RESUME_SECS};
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
 use symbiote_engine::{Origin, Questions, Sheet, State, Work};
@@ -39,6 +40,7 @@ struct Switches {
     revision: AtomicU64,
     is_muddled: AtomicBool,
     is_fruitless: AtomicBool,
+    is_mute: AtomicBool,
 }
 
 struct Stage {
@@ -87,12 +89,12 @@ impl Host for Stage {
         Pace::acquire_in(&self.home, Some(Box::new(offer)))
     }
 
-    fn workers<'a>(&self, _: &'a Pace) -> Result<impl Workers + 'a> {
+    fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a> {
         let team = Team {
             model: resume::AnyStage(self.case, "supported"),
             sandbox: early::Checks::new(self.case, early::Fault::None),
         };
-        Ok(Shift(team, self.upstream.switches.clone()))
+        Ok(Shift(team, self.upstream.switches.clone(), pace))
     }
 
     fn sandbox(&self) -> impl Sandbox {
@@ -110,9 +112,9 @@ impl Host for Stage {
     }
 }
 
-struct Shift<W>(W, Arc<Switches>);
+struct Shift<'a, W>(W, Arc<Switches>, &'a Pace);
 
-impl<W: Workers> Workers for Shift<W> {
+impl<W: Workers> Workers for Shift<'_, W> {
     fn execute(
         &mut self,
         step: &Step,
@@ -120,7 +122,10 @@ impl<W: Workers> Workers for Shift<W> {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
-        let Self(team, switches) = self;
+        let Self(team, switches, pace) = self;
+        let sent = pace.send("any", sheet.origin.as_ref())?;
+        let sent = sent.ok().context("held back")?;
+        pace.settle(&sent, &Charge::Answered(1))?;
         if matches!(step, Step::Hunt) && switches.is_muddled.swap(false, Ordering::Relaxed) {
             return Ok(Reply::Judge(true));
         }
@@ -140,8 +145,15 @@ impl<W: Workers> Workers for Shift<W> {
     ) -> (Result<Reply>, Option<Result<Reply>>) {
         self.0.execute_both(plan, now, next)
     }
-    fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, sheet: &mut Sheet, asked: Questions) {
-        self.0.ask_on(plan, snapshot, sheet, asked);
+    fn ask_on(
+        &mut self,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+        asked: &mut Questions,
+    ) -> Result<()> {
+        ensure!(!self.1.is_mute.swap(false, Ordering::Relaxed), "no answer");
+        self.0.ask_on(plan, snapshot, sheet, asked)
     }
 }
 
@@ -315,7 +327,7 @@ fn attached(
     let (stage, heard) = Stage::new(repo, home.path(), is_down);
     let asker = Origin {
         project: repo.project(),
-        run: 1,
+        run: u64::MAX >> 1,
         attempt: 1,
     };
     let killed = Pace::acquire_in(home.path(), None)?.send("any", Some(&asker))?;
@@ -336,12 +348,15 @@ fn attached(
         acted
     })?;
     assert_eq!(symbiote_service::status(repo)?["event"], "stopped");
-    let sql = "SELECT json_quote(id) FROM request WHERE next_ms IS NULL";
+    let sql = "SELECT json_quote(id) FROM request WHERE charge IS NULL AND next_ms IS NULL";
     let running: Vec<u64> = store(home.path()).read(sql, ())?;
     assert!(
         running.is_empty(),
         "a killed request still counts as running"
     );
+    let sql = "SELECT json_quote(id) FROM request WHERE charge IS NOT NULL AND NOT entered";
+    let left: Vec<u64> = store(home.path()).read(sql, ())?;
+    assert!(left.is_empty(), "no record tells of a charge: {left:?}");
     assert_eq!(sockets(home.path())?.next(), None, "left its socket behind");
     Ok(())
 }
@@ -418,11 +433,19 @@ fn unattended(case: Sample) -> Result<()> {
         assert_eq!(seen.until("provider_budget")?["wait_secs"], DAY_SECS);
         assert_eq!(repo.state()?.sequence, 0, "worked without an allowance");
         seen.switches.is_spent.store(false, Ordering::Relaxed);
+        seen.switches.is_mute.store(true, Ordering::Relaxed);
         seen.wake()?;
-        assert!(seen.rests()?);
+        let wait_secs = seen.until("daily_limit")?["wait_secs"].as_u64();
+        assert!(matches!(wait_secs, Some(30..=60)), "{wait_secs:?}");
         let state = repo.state()?;
         assert_eq!((state.sequence, state.budget.rounds), (1, 1));
         assert!(state.waiting.contains(1), "lost a finished fix");
+        assert_eq!(state.asks.len(), 1, "forgot what it did not ask");
+        seen.change(|state| state.asks[0].after_ms = 0)?;
+        assert!(seen.rests()?);
+        let state = repo.state()?;
+        assert!(state.asks.is_empty(), "never asked again");
+        assert_eq!((state.sequence, state.budget.rounds), (1, 1));
         let others = 2..=READY_QUEUE_MAX as u64;
         seen.change(|state| {
             state.sequence = *others.end();

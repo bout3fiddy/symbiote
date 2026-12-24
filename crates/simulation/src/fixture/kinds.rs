@@ -62,15 +62,11 @@ fn both(has_bug: bool, second: Second) -> Result<()> {
     }
     let also = json!({"lens":hunts[1],"found":is_found,"covered":"checked minimums"});
     assert_eq!(trace["also"], also);
-    let stages = trace["stages"].as_array().context("missing stages")?;
-    let asked = stages
-        .iter()
-        .rfind(|s| s["action"] == "hunt" || s["action"] == "judge");
-    let calls = asked.and_then(|stage| stage["meter"]["calls"].as_array());
-    assert!(
-        calls.is_some_and(|calls| calls.len() >= 2),
-        "hid what it cost"
-    );
+    let late = &trace["prior_attempts"];
+    let answer = ["no_finding", "found"][usize::from(is_found)];
+    assert_eq!(resume::told(late), json!([["hunt", answer]]));
+    let calls = late[0]["meter"]["calls"].as_array();
+    assert!(calls.is_some_and(|calls| !calls.is_empty()), "hid its cost");
     if has_bug {
         land(&repo, Some(run))?;
         return Ok(());

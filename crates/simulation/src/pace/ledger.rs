@@ -6,14 +6,15 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use symbiote_core::pace::DAY_MS;
-use symbiote_core::request::{CALL_MS_MAX, Charge, LISTED_MS, Listed, OPEN_MAX, Sent};
+use symbiote_core::request::{
+    CALL_MS_MAX, Charge, HOLD_NANO_USD as HOLD, LISTED_MS, Listed, OPEN_MAX, Sent,
+};
 use symbiote_engine::Origin;
 use symbiote_engine::database::{Database, rows};
 use symbiote_providers::budget::{Pace, store};
 use tempfile::tempdir;
 
 const PRICE: u64 = 50_000_000;
-const HOLD: u64 = 250_000_000;
 const MINUTE_MS: u64 = 60_000;
 
 pub(super) fn replay() -> Result<()> {

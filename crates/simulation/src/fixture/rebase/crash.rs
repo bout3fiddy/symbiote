@@ -59,7 +59,7 @@ pub(super) fn replay() -> Result<()> {
         let whole = live(way, Death::NEVER)?;
         assert_eq!(whole.end["merges"], u32::from(way != Way::Handed));
         assert_eq!(whole.tally.lost, 0, "a charge no run tells of");
-        assert!(whole.tally.followed > 0, "never asked on");
+        assert!(whole.tally.asked > 0, "never asked on");
         assert!(whole.saves < SAVES_MAX && whole.charges < SAVES_MAX);
         assert!(whole.saves > 0 && whole.charges > 0);
         let next = AtomicU64::new(0);
@@ -174,7 +174,8 @@ impl Scene {
         fuse::refuel(&paid.books(), SAVES_MAX)?;
         paid.recover(&self.repo)?;
         self.team.team.sandbox = Checks::new(self.case, Fault::None);
-        self.repo.recover_workers().map(|_| ())
+        self.repo.recover_workers()?;
+        self.team.team.model.enter(&self.repo)
     }
 
     fn lost(&self) -> Result<Vec<Action>> {
@@ -186,6 +187,11 @@ impl Scene {
     }
 
     fn step(&mut self) -> Result<()> {
+        self.work()?;
+        self.team.team.model.enter(&self.repo)
+    }
+
+    fn work(&mut self) -> Result<()> {
         let state = self.repo.state()?;
         if state.delivery.is_some() && !self.is_moved {
             let source = format!("unrelated = 1\n{}", self.case.source);
@@ -217,7 +223,8 @@ impl Scene {
     fn is_over(&self) -> Result<bool> {
         let sql = "SELECT record -> '$.outcome' FROM run WHERE id = 1";
         let outcome = self.repo.read::<Option<Outcome>>(sql, [])?.pop();
-        Ok(outcome.flatten() == Some(Outcome::Landed))
+        let is_landed = outcome.flatten() == Some(Outcome::Landed);
+        Ok(is_landed && self.repo.state()?.asks.is_empty())
     }
 
     fn end(&self) -> Result<Value> {
@@ -230,11 +237,16 @@ impl Scene {
         let receipt = &run["delivery"];
         let sql = "SELECT json_array(tries, is_held, closed) FROM bugs";
         let bugs = self.repo.read::<Value>(sql, [])?;
+        let is_kept = |stage: &&Value| stage["result"] != "interrupted";
+        let late = run["prior_attempts"].as_array().into_iter().flatten();
+        let mut late: Vec<_> = late.filter(is_kept).cloned().collect();
+        late.sort_by_key(|stage| stage["action"].to_string());
         let next = "SELECT json_quote(run) FROM next";
         assert!(self.repo.read::<u64>(next, [])?.is_empty());
         Ok(json!({
             "runs":state.sequence,
             "stages":told(&run["stages"]),
+            "late":told(&json!(late)),
             "receipt":[receipt["outcome"], receipt["gate"], receipt["own"]],
             "bugs":bugs,
             "kept":self.team.team.model.tally(&self.repo)?.kept,
@@ -298,7 +310,14 @@ impl Workers for Mortal {
             Err(killed) => (Err(killed), None),
         }
     }
-    fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, sheet: &mut Sheet, asked: Questions) {
-        self.team.ask_on(plan, snapshot, sheet, asked);
+    fn ask_on(
+        &mut self,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+        asked: &mut Questions,
+    ) -> Result<()> {
+        self.begin(&Step::Hunt)?;
+        self.team.ask_on(plan, snapshot, sheet, asked)
     }
 }

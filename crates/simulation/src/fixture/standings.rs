@@ -66,15 +66,20 @@ fn record(
     run["finished_ms"] = json!(outcome.map(|_| finished_ms));
     run["run"]["target"] = sample(Runtime::Bun).path.into();
     run["changed"] = json!([]);
-    if outcome == Some(Outcome::Landed) && stages[1].is_null() {
+    let is_whole = !stages[1].is_null();
+    if outcome == Some(Outcome::Landed) && !is_whole {
         run["feedback"] = json!(Feedback::Regressed);
     }
     if !stages.is_null() {
         run["stages"] = stages;
     }
-    if outcome == Some(Outcome::Rejected) {
-        run["prior_attempts"] = json!([stage("review", "error", &[(QWEN, None, 13)])]);
-    }
+    run["prior_attempts"] = match outcome {
+        Some(Outcome::Rejected) => json!([stage("review", "error", &[(QWEN, None, 13)])]),
+        Some(Outcome::Landed) if is_whole => {
+            json!([stage("hunt", "found", &[(DEEPSEEK, None, 5)])])
+        }
+        _ => json!([]),
+    };
     keep(repo, &run)?;
     let mut state = repo.state()?;
     state.sequence = id;
@@ -101,11 +106,7 @@ fn finished(repo: &Repo) -> Result<()> {
         stage(
             "judge",
             "approved",
-            &[
-                (ERGO, Some("discarded"), 30),
-                (GLM, approved, 10),
-                (DEEPSEEK, None, 5),
-            ],
+            &[(ERGO, Some("discarded"), 30), (GLM, approved, 10)],
         ),
         draft.clone(),
         refusal.clone(),

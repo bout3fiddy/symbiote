@@ -1,7 +1,9 @@
+use crate::Trace;
 use crate::acceptance::Delivery;
 use crate::database::{self, Saving};
 use crate::git::{Base, Repo};
-use crate::{Trace, journal, round::next};
+use crate::journal::{self, Late};
+use crate::round::next::{self, Unfinished};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -98,6 +100,8 @@ pub struct State {
     #[serde(default, skip_serializing_if = "Handover::is_empty")]
     pub waiting: Handover,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<Unfinished>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changes_break: Vec<String>,
@@ -191,13 +195,12 @@ impl Repo {
         if jobs.len() + fixes.len() > 0 {
             self.change(|db| {
                 for id in &jobs {
-                    state.leave(db, *id)?;
-                    let sql = "UPDATE next SET after_ms = 0 WHERE run = ?1";
-                    let freed = db.execute(sql, [id])?;
-                    assert!(freed <= 1);
+                    state.leave(db, *id, None)?;
                 }
                 for id in &fixes {
-                    journal::close_recheck(db, *id)?;
+                    if journal::close_late(db, *id, Late::Recheck)? {
+                        next::cut_off(db, *id)?;
+                    }
                 }
                 Ok(())
             })?;
@@ -243,6 +246,8 @@ impl State {
                 && self.queue.len().saturating_add(self.jobs.len()) <= HISTORY_MAX
                 && self.waiting.len() <= HISTORY_MAX
                 && self.waiting.ids().all(|id| id <= self.sequence)
+                && self.asks.len() <= HISTORY_MAX
+                && self.asks.iter().all(|ask| ask.id <= self.sequence)
                 && self.changes.len() <= crate::project::FILES_MAX
                 && self.changes_break.len() <= crate::project::FILES_MAX
                 && self.removed_checks.len() <= REMOVED_CHECKS_MAX
@@ -451,11 +456,58 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn leave(&mut self, db: &Saving<'_>, id: u64) -> Result<Record> {
+    pub(crate) fn ask(&mut self, db: &Saving<'_>, job: Intent, is_kept: bool) -> Result<u64> {
+        assert_eq!(job.action, Action::Hunt);
+        let id = job.ticket.id;
+        if is_kept && !self.asks.iter().any(|ask| ask.id == id) {
+            self.asks.push(Unfinished {
+                id,
+                ..Unfinished::default()
+            });
+            let extra = self.asks.len().saturating_sub(HISTORY_MAX);
+            self.asks.drain(..extra);
+        }
+        assert!(self.asks.len() <= HISTORY_MAX);
+        assert!(!is_kept || self.asks.iter().any(|ask| ask.id == id));
+        let mut begun = 0;
+        journal::update(db, id, |trace| {
+            begun = trace.begin_late(job.action)?;
+            Ok(())
+        })?;
+        assert!(begun > 0);
+        self.take(db, job)?;
+        Ok(begun)
+    }
+
+    pub(crate) fn due_question(&self, now: u64) -> Option<u64> {
+        assert!(self.asks.len() <= HISTORY_MAX);
+        assert!(self.jobs.len() <= WORKERS_MAX);
+        let is_running = |id| self.jobs.iter().any(|job| job.ticket.id == id);
+        let mut due = self.asks.iter().filter(|ask| ask.after_ms <= now);
+        due.find(|ask| !is_running(ask.id)).map(|ask| ask.id)
+    }
+
+    pub(crate) fn ask_later(&mut self, id: u64, now: Option<u64>) {
+        assert!(id > 0);
+        let Some(place) = self.asks.iter().position(|ask| ask.id == id) else {
+            return;
+        };
+        let ask = &mut self.asks[place];
+        ask.cut_offs += 1;
+        assert!(ask.cut_offs > 0);
+        match retry_ms(ask.cut_offs) {
+            Some(wait_ms) => ask.after_ms = now.map_or(0, |now| now + wait_ms),
+            None => drop(self.asks.remove(place)),
+        }
+    }
+
+    pub(crate) fn leave(&mut self, db: &Saving<'_>, id: u64, now: Option<u64>) -> Result<Record> {
         self.drop_job(id)?;
         let run = journal::trace(db, id)?.context("missing trace")?;
         let ticket = run.run;
         if let Some(outcome) = run.outcome {
+            journal::close_late(db, id, Late::Question)?;
+            self.ask_later(id, now);
             self.save(db)?;
             return Ok(Record { ticket, outcome });
         }
@@ -467,7 +519,7 @@ impl State {
         assert!(wait_ms > 0);
         journal::update(db, id, Trace::set_aside)?;
         let sql = "UPDATE next SET after_ms = ?2 WHERE run = ?1";
-        let saved = db.execute(sql, (id, journal::now()? + wait_ms))?;
+        let saved = db.execute(sql, (id, now.map_or(0, |now| now + wait_ms)))?;
         assert_eq!(saved, 1);
         self.save(db)?;
         let outcome = Outcome::Interrupted;

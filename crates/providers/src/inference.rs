@@ -145,12 +145,22 @@ pub fn leads(
     (plan, snapshot): (&Plan, &Snapshot),
     sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
-    asked: Questions,
+    asked: &mut Questions,
 ) -> Result<()> {
     assert!(sheet.leads.is_empty());
-    assert!(asked.more || asked.other.is_some());
-    let (hunter, _) = sheet.thread.as_ref().context("missing conversation")?;
-    let hunter = resolve(hunter).context("unregistered model")?;
+    assert!(asked.more.is_some() || asked.other.is_some());
+    let hunter = sheet.meter.model.as_deref().and_then(resolve);
+    let hunter = hunter.context("unregistered model")?;
+    let hunting = |lens, sheet: &mut Sheet| {
+        let mut stage = context::hunt(plan, lens, sheet);
+        stage["model_discipline"] = json!(hunter.discipline());
+        stage
+    };
+    if let (None, Some(claim)) = (&sheet.thread, &asked.more) {
+        let prefix = context::prefix(plan, snapshot, &Step::Hunt)?;
+        let earlier = exchange::recalled(prefix, &hunting(plan.lens, sheet), claim);
+        sheet.thread = Some((hunter.id.to_owned(), earlier));
+    }
     let origin = sheet.origin.clone();
     let task = Exchange {
         id: hunter.id,
@@ -163,16 +173,17 @@ pub fn leads(
         origin: origin.as_ref(),
     };
     let check = |_: &mut _, data, _: &mut _| Ok(lead(plan, data));
-    while asked.more
+    while asked.more.is_some()
         && sheet.leads.len() < LEADS_MAX
         && let Some(lead) = task.checked(model, &json!({"more":true}), sheet, bench, check)??
     {
         sheet.leads.push(lead);
     }
     assert!(sheet.leads.len() <= LEADS_MAX);
+    asked.more = None;
     if let Some(lens) = asked.other {
-        let mut stage = context::hunt(plan, lens, sheet);
-        stage["model_discipline"] = json!(hunter.discipline());
+        assert_ne!(plan.lens, lens);
+        let stage = hunting(lens, sheet);
         let task = Exchange {
             max_turns: TURNS_MAX,
             ..task
@@ -186,6 +197,7 @@ pub fn leads(
         sheet
             .leads
             .extend(claim.map(|claim| (plan.target.clone(), claim)));
+        asked.other = None;
     }
     Ok(())
 }

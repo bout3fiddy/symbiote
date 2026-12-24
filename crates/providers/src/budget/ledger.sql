@@ -19,16 +19,20 @@ CREATE TABLE request (
   next_ms INTEGER CHECK (next_ms >= 0),
   settled_ms INTEGER CHECK (settled_ms >= 0),
   charge TEXT CHECK (json_valid(charge)),
+  entered INTEGER NOT NULL DEFAULT 0 CHECK (entered IN (0, 1)),
   nano_usd INTEGER AS (coalesce(charge ->> '$.answered', charge ->> '$.listed.nano_usd')),
   listed TEXT AS (charge ->> '$.listed.id'),
   CHECK ((project IS NULL) = (run IS NULL) AND (run IS NULL) = (attempt IS NULL)),
   CHECK ((charge IS NULL) = (settled_ms IS NULL)),
-  CHECK (charge IS NULL OR ended_ms IS NOT NULL)
+  CHECK (charge IS NULL OR ended_ms IS NOT NULL),
+  CHECK (charge IS NOT NULL OR NOT entered)
 ) STRICT;
 
 CREATE UNIQUE INDEX request_listed ON request (listed);
 CREATE INDEX request_open ON request (id) WHERE charge IS NULL;
 CREATE INDEX request_near ON request (model, at_ms);
+CREATE INDEX request_paid ON request (project, run, id)
+WHERE charge IS NOT NULL AND NOT entered;
 
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
 COMMIT;

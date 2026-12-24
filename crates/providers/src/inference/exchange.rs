@@ -113,6 +113,24 @@ struct Turn {
     message_bytes: usize,
 }
 
+fn opening(prefix: String, stage: &Value) -> Vec<Message> {
+    assert!(!prefix.is_empty());
+    assert!(stage["instructions"].is_string());
+    vec![
+        Message::System(SHARED_SYSTEM.into()),
+        Message::User(prefix),
+        Message::User(stage.to_string()),
+    ]
+}
+
+pub(super) fn recalled(prefix: String, stage: &Value, claim: &Claim) -> Value {
+    assert!(!claim.probe.is_empty());
+    let mut earlier = opening(prefix, stage);
+    earlier.push(Message::Assistant(json!({"finding": claim}).to_string()));
+    assert!(earlier.len() > 1);
+    json!(earlier)
+}
+
 impl Exchange<'_> {
     pub(super) fn run(
         self,
@@ -215,11 +233,7 @@ impl<'a> Conversation<'a> {
             earlier.push(Message::User(next));
             earlier
         } else {
-            vec![
-                Message::System(SHARED_SYSTEM.into()),
-                Message::User(task.prefix.into()),
-                Message::User(stage.to_string()),
-            ]
+            opening(task.prefix.into(), stage)
         };
         Ok(Self {
             bench,

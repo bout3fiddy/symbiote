@@ -1,5 +1,4 @@
 use crate::database::{self, Saving, rows};
-use crate::round::next;
 use crate::{Plan, Repo, Sheet, Ticket, bugs, learning::Advice};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
@@ -119,6 +118,21 @@ impl Stage {
         self.meter = meter;
         assert!(self.duration_ms.is_some());
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Late {
+    Question,
+    Recheck,
+}
+
+impl Late {
+    fn of(action: Action) -> Self {
+        match action {
+            Action::Hunt => Self::Question,
+            _ => Self::Recheck,
+        }
     }
 }
 
@@ -302,8 +316,7 @@ impl Meter {
             .is_none_or(|n| self.input_tokens.is_some_and(|input| n <= input))
             && self.estimated_nano_usd.is_none_or(|n| {
                 n <= 2_000_000_000_000
-                    && self.output_tokens.is_some()
-                    && self.input_tokens.is_some()
+                    && self.output_tokens.is_some() == self.input_tokens.is_some()
             })
             && self
                 .reported_usd
@@ -378,21 +391,42 @@ impl Trace {
             .filter_map(|s| s.meter.summary.as_ref())
     }
 
-    pub(crate) fn begin_recheck(&mut self, action: Action) -> Result<u64> {
-        assert!(self.run.proposal.is_some());
-        assert!(matches!(
-            action,
-            Action::Prove | Action::Verify | Action::Review
-        ));
-        let last = self.prior_attempts.last();
-        let is_done = last.is_none_or(|stage| stage.duration_ms.is_some());
-        ensure!(is_done, "a re-check is running");
-        let is_idle = |stage: &mut Stage| stage.result == "error" && stage.meter.is_idle();
-        self.prior_attempts.pop_if(is_idle);
-        ensure!(self.prior_attempts.len() < STAGES_MAX, "history full");
-        let begun = now()?;
-        self.prior_attempts.push(Stage::pending(action, begun));
+    fn open_late(&mut self, late: Late) -> Option<&mut Stage> {
         assert!(self.prior_attempts.len() <= STAGES_MAX);
+        let is_it =
+            |stage: &&mut Stage| stage.duration_ms.is_none() && Late::of(stage.action) == late;
+        let open = self.prior_attempts.iter_mut().find(is_it);
+        assert!(open.as_ref().is_none_or(|open| open.result == "pending"));
+        open
+    }
+
+    pub(crate) fn has_room(&self) -> bool {
+        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        self.prior_attempts.len() < STAGES_MAX
+    }
+
+    pub(crate) fn begin_late(&mut self, action: Action) -> Result<u64> {
+        assert!(self.outcome.is_some());
+        assert!(!matches!(action, Action::Repair | Action::Publish));
+        let late = Late::of(action);
+        ensure!(self.open_late(late).is_none(), "an attempt is running");
+        let is_idle = |stage: &mut Stage| {
+            Late::of(stage.action) == late && stage.result == "error" && stage.meter.is_idle()
+        };
+        self.prior_attempts.pop_if(is_idle);
+        ensure!(self.has_room(), "history full");
+        let begun = self.begun_ms()?;
+        self.prior_attempts.push(Stage::pending(action, begun));
+        assert!(self.open_late(late).is_some());
+        Ok(begun)
+    }
+
+    fn begun_ms(&self) -> Result<u64> {
+        let known = self.stages.iter().chain(&self.prior_attempts);
+        let latest = known.map(|stage| stage.started_ms).max();
+        let begun = now()?.max(latest.map_or(1, |latest| latest.saturating_add(1)));
+        assert!(latest.is_none_or(|latest| begun > latest));
+        assert!(begun > 0);
         Ok(begun)
     }
 
@@ -403,10 +437,18 @@ impl Trace {
     ) -> Result<()> {
         assert!(self.run.proposal.is_some());
         let (label, meter) = self.told(sheet, reply);
-        let last = self.prior_attempts.last_mut();
-        let last = last.context("missing re-check")?;
-        assert_ne!(last.action, Action::Repair);
-        last.measure(label, meter)
+        let open = self.open_late(Late::Recheck);
+        let open = open.context("missing re-check")?;
+        assert_ne!(open.action, Action::Repair);
+        open.measure(label, meter)
+    }
+
+    pub(crate) fn asked_on(&mut self, label: &str, meter: Meter) -> Result<()> {
+        assert!(self.outcome.is_some());
+        let open = self.open_late(Late::Question);
+        let open = open.context("missing question")?;
+        assert_eq!(open.action, Action::Hunt);
+        open.measure(label, meter)
     }
 
     pub(crate) fn final_verification(&self) -> Option<&Stage> {
@@ -510,16 +552,17 @@ impl Trace {
                 && matches!(self.run.base.head.len(), 40 | 64),
             "invalid trace base"
         );
-        for attempts in [&self.stages, &self.prior_attempts] {
-            ensure!(
-                attempts
-                    .iter()
-                    .rev()
-                    .skip(1)
-                    .all(|s| s.duration_ms.is_some()),
-                "unresolved prior stage"
-            );
-        }
+        let is_open = |stage: &&Stage| stage.duration_ms.is_none();
+        let late = self.prior_attempts.iter().filter(is_open);
+        let late: Vec<_> = late.map(|stage| Late::of(stage.action)).collect();
+        ensure!(
+            self.stages.iter().rev().skip(1).filter(is_open).count() == 0
+                && matches!(
+                    late[..],
+                    [] | [_] | [Late::Question, Late::Recheck] | [Late::Recheck, Late::Question]
+                ),
+            "unresolved prior stage"
+        );
         for s in self.stages.iter().chain(&self.prior_attempts) {
             ensure!(
                 s.meter.calls.len() <= 256
@@ -576,7 +619,7 @@ impl Trace {
     pub(crate) fn begin(&mut self, action: Action) -> Result<()> {
         ensure!(!self.is_pending(), "a stage is running");
         assert!(self.outcome.is_none());
-        self.stages.push(Stage::pending(action, now()?));
+        self.stages.push(Stage::pending(action, self.begun_ms()?));
         assert!(self.is_pending());
         Ok(())
     }
@@ -781,21 +824,16 @@ pub(crate) fn prove(db: &Saving<'_>, id: u64, proof: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn close_recheck(db: &Saving<'_>, id: u64) -> Result<()> {
+pub(crate) fn close_late(db: &Saving<'_>, id: u64, late: Late) -> Result<bool> {
     assert!(id > 0);
-    let trace = trace(db, id)?.context("missing trace")?;
-    let last = trace.prior_attempts.last();
-    if last.is_none_or(|stage| stage.duration_ms.is_some()) {
-        return Ok(());
-    }
-    update(db, id, |trace| {
-        let last = trace.prior_attempts.last_mut();
-        let last = last.context("missing re-check")?;
-        assert_eq!(last.result, "pending");
-        last.finish("interrupted", now()?.saturating_sub(last.started_ms));
-        Ok(())
-    })?;
-    next::cut_off(db, id).map(|_| ())
+    let mut run = trace(db, id)?.context("missing trace")?;
+    let Some(open) = run.open_late(late) else {
+        return Ok(false);
+    };
+    open.finish("interrupted", now()?.saturating_sub(open.started_ms));
+    assert!(run.open_late(late).is_none());
+    save(db, &run)?;
+    Ok(true)
 }
 
 pub(crate) fn explain(db: &Saving<'_>, id: u64, reason: &str) -> Result<()> {

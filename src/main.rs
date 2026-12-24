@@ -606,7 +606,8 @@ fn status(path: &Path, json: bool) -> Result<()> {
     report(
         json!({
             "checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,
-            "running":repo.running()?,"jobs":state.jobs,"unfinished":repo.unfinished()?,
+            "running":repo.running()?,"jobs":state.jobs,
+            "unfinished":repo.unfinished()?,"asks":state.asks,
             "queue":state.queue,"changes":state.changes,"bugs":repo.bug_counts()?,
             "waiting":state.waiting,
             "delivery_paused":state.suspended,"controller":symbiote_service::status(&repo)?,

@@ -86,7 +86,7 @@ Set your own limit in `~/.symbiote/budget.json`, from 0.5 to 72 dollars a day. I
 
 Symbiote counts with the prices in its code and sends no more requests once the limit is reached. Requests already under way can go slightly over it. It starts with $3 and gets $3 more each hour, so a small daily limit can be used up within the first hours. `symbiote budget` shows what is left today.
 
-Every request gets its own row in `~/.symbiote/ledger.db`, with its round and its price. When a reply gets lost, its money stays reserved and that round sends nothing new until the provider's own list shows what the request cost.
+Every request gets its own row in `~/.symbiote/ledger.db`, with its round and its price. When a reply gets lost, its money stays reserved and that round sends nothing new until the provider's own list shows what the request cost. If the list has no clear answer after 16 minutes, the full $0.25 held for it counts as spent.
 
 As a guide from our own use, a round that finds nothing costs about $0.12 and one that ends in a merged fix about $0.40. All rounds together come to about $0.90 for each merged fix.
 

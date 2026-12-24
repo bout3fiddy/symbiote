@@ -105,13 +105,15 @@ impl<H: Host> Service<'_, H> {
     }
 
     fn due_secs(&self) -> Result<u64> {
-        if !self.repo.state()?.jobs.is_empty() {
+        let state = self.repo.state()?;
+        if !state.jobs.is_empty() {
             return Ok(0);
         }
         let now_ms = now_ms()?;
         let unfinished = self.repo.unfinished()?;
-        let first_ms = unfinished.iter().map(|run| run.after_ms).min();
-        assert_eq!(first_ms.is_none(), unfinished.is_empty());
+        let left = unfinished.iter().chain(&state.asks);
+        let first_ms = left.map(|run| run.after_ms).min();
+        assert!(first_ms.is_some() || unfinished.is_empty());
         let wait_ms = first_ms.map_or(DAY_MS, |at_ms| at_ms.saturating_sub(now_ms));
         Ok(wait_ms.div_ceil(1000).min(DAY_SECS))
     }
@@ -340,6 +342,8 @@ impl<H: Host> Pool<'_, H> {
             },
             emit: &mut |event| host.show(event),
         };
-        Ok(controller.round(&mut team)?.map(|record| record.outcome))
+        let done = controller.round(&mut team)?;
+        self.pace.enter(repo)?;
+        Ok(done.map(|record| record.outcome))
     }
 }

@@ -1,4 +1,4 @@
-use crate::request::{CALL_MS_MAX, Charge, OPEN_MAX, Sent};
+use crate::request::{CALL_MS_MAX, Charge, HOLD_NANO_USD, OPEN_MAX, Sent};
 use serde::{Deserialize, Serialize};
 
 pub const HOUR_MS: u64 = 3_600_000;
@@ -16,7 +16,7 @@ const RETRY_SECS_MAX: u64 = DAY_MS / 1000;
 const MAX_DEBIT_USD: f64 = 2_000.0;
 
 const _: () = {
-    assert!(HUNT_USD > 0.0);
+    assert!(HUNT_USD * 1e9 == HOLD_NANO_USD as f64);
     assert!(HUNT_USD <= RUN_USD);
     assert!(RUN_USD <= USD_HOUR);
     assert!(CAP_MAX >= USD_HOUR);
@@ -235,9 +235,7 @@ impl Account {
         assert!(self.jar.left_usd <= self.jar.cap_usd);
         self.advance(now);
         if *charge != Charge::Refused {
-            let nano_usd = charge.nano_usd();
-            let usd = nano_usd.map_or(HUNT_USD, |nano| nano as f64 / 1e9);
-            self.debit(Some(usd), now);
+            self.debit(Some(charge.booked_nano_usd() as f64 / 1e9), now);
         }
     }
 

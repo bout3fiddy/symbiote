@@ -71,10 +71,12 @@ fn hunting(lens: Lens) -> &'static str {
 }
 
 pub(super) fn hunt(plan: &Plan, lens: Lens, sheet: &mut Sheet) -> Value {
-    assert_ne!(plan.lens, lens);
+    assert!(sheet.correction.is_none());
     let mut stage = message(&Step::Hunt, plan, hunting(lens), Value::Null, sheet);
+    if lens != plan.lens {
+        stage["guidance"]["covered_notes"] = Value::Null;
+    }
     assert!(stage["correction"].is_null());
-    stage["guidance"]["covered_notes"] = Value::Null;
     stage
 }
 

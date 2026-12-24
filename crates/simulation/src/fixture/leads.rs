@@ -1,4 +1,5 @@
 use super::*;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use symbiote_engine::acceptance::Policy;
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO};
@@ -10,36 +11,128 @@ const FILES: [[&str; 4]; 2] = [
 
 pub(super) fn replay() -> Result<()> {
     lead(true)?;
-    lead(false)
+    lead(false)?;
+    for (falls, is_killed) in [(1, true), (1, false), (3, true), (3, false)] {
+        let told = format!("{falls} times, killed: {is_killed}");
+        asked_again(falls, is_killed).context(told)?;
+    }
+    unasked()
+}
+
+fn two_files(dir: &Path) -> Result<Repo> {
+    let repo = init(dir, sample(Runtime::Bun))?;
+    let [path, name, wrong, _] = FILES[1];
+    let source = format!("export const {name} = (n: number, m: number) => Math.{wrong}(n, m)\n");
+    fs::write(dir.join(path), source)?;
+    repo.git(&["add", path])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
+    Ok(repo)
+}
+
+fn team(
+    repo: &Repo,
+    is_cut: bool,
+    is_killed: bool,
+    falls: usize,
+) -> Result<Team<LeadsModel<'_>, Disposable>> {
+    assert!(falls <= 3);
+    assert!(!is_cut || falls == 0);
+    Ok(Team {
+        model: LeadsModel {
+            repo,
+            is_cut,
+            is_killed,
+            falls,
+            asked: 0,
+            finder: Value::Null,
+        },
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    })
+}
+
+fn unasked() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = two_files(dir.path())?;
+    let mut team = team(&repo, false, true, 1)?;
+    let ready = crate::delivery::preflight(&repo)?;
+    let done = catch_unwind(AssertUnwindSafe(|| round(&repo, &mut team, &ready)));
+    assert!(done.is_err());
+    assert_eq!(repo.recover_workers()?.len(), 1);
+    assert_eq!(repo.state()?.asks.len(), 1);
+    assert_eq!(repo.write("UPDATE run SET proof = NULL", [])?, 1);
+    let done = round(&repo, &mut team, &ready)?;
+    assert_eq!(done, (Outcome::Ready, None));
+    assert_eq!(team.model.asked, 0, "asked about a lost find");
+    assert!(repo.state()?.asks.is_empty(), "stuck on a lost find");
+    Ok(())
+}
+
+fn asked_again(falls: usize, is_killed: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = two_files(dir.path())?;
+    let mut team = team(&repo, false, is_killed, falls)?;
+    let ready = crate::delivery::preflight(&repo)?;
+    let mut sealed = Value::Null;
+    for fall in 1..=falls {
+        let done = catch_unwind(AssertUnwindSafe(|| round(&repo, &mut team, &ready)));
+        assert_eq!(done.is_err(), is_killed);
+        if let Ok(done) = done {
+            let first = (fall == 1).then_some(Action::Hunt);
+            assert_eq!(done?, (Outcome::Ready, first));
+        }
+        assert_eq!(repo.recover_workers()?.len(), usize::from(is_killed));
+        let mut state = repo.state()?;
+        assert!(state.delivery.is_some(), "held up a fix");
+        assert!(open_bugs(&repo, false)?.is_empty());
+        assert_eq!(state.asks.len(), usize::from(fall < 3));
+        if let Some(ask) = state.asks.first_mut() {
+            assert_eq!((ask.id, ask.cut_offs as usize), (1, fall));
+            let is_late = ask.after_ms > symbiote_engine::now_ms()?;
+            assert_eq!(is_late, !is_killed, "asked again at once");
+            ask.after_ms = 0;
+            repo.save(&state)?;
+        }
+        let run = repo.inspect(1, false)?;
+        let now = json!([run["stages"], run["seal"]]);
+        assert!(fall == 1 || now == sealed, "touched the evidence");
+        sealed = now;
+    }
+    if falls < 3 {
+        let done = round(&repo, &mut team, &ready)?;
+        assert_eq!(done, (Outcome::Ready, None), "did other work first");
+        assert_eq!(team.model.asked, 3, "stopped after a find");
+        assert_eq!(open_bugs(&repo, false)?.len(), 2, "a find was lost");
+    }
+    let run = repo.inspect(1, false)?;
+    assert_eq!(json!([run["stages"], run["seal"]]), sealed);
+    let lost = ["error", "interrupted"][usize::from(is_killed)];
+    let mut late = vec![json!(["hunt", lost]); falls];
+    late.extend((falls < 3).then(|| json!(["hunt", "found"])));
+    let is_idle = |stage: &&Value| stage["meter"]["calls"].is_null();
+    let tries = run["prior_attempts"].as_array().context("no attempts")?;
+    assert_eq!(
+        tries.iter().filter(is_idle).count(),
+        if is_killed { falls } else { 0 }
+    );
+    assert_eq!(resume::told(&run["prior_attempts"]), json!(late));
+    assert!(repo.state()?.asks.is_empty());
+    Ok(())
 }
 
 fn lead(is_cut: bool) -> Result<()> {
-    let case = sample(Runtime::Bun);
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let [path, name, wrong, _] = FILES[1];
-    let source = format!("export const {name} = (n: number, m: number) => Math.{wrong}(n, m)\n");
-    fs::write(dir.path().join(path), source)?;
-    repo.git(&["add", path])?;
-    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
-    let mut team = Team {
-        model: LeadsModel {
-            is_cut,
-            asked: 0,
-            finder: Value::Null,
-            repo: &repo,
-        },
-        sandbox: Disposable::new(case)?,
-    };
+    let repo = two_files(dir.path())?;
+    let mut team = team(&repo, is_cut, false, 0)?;
     let ready = crate::delivery::preflight(&repo)?;
     let first = round(&repo, &mut team, &ready)?;
     assert_eq!(first, (Outcome::Ready, Some(Action::Hunt)));
     let asked = 3 - usize::from(is_cut);
     assert_eq!(team.model.asked, asked, "asked on");
     let run = repo.inspect(1, false)?;
-    let judged = run["stages"].as_array().context("missing stages")?;
-    let judged = judged.iter().find(|stage| stage["action"] == "judge");
-    let calls = judged.context("missing judge")?["meter"]["calls"].to_string();
+    let late = run["prior_attempts"].as_array().context("no attempts")?;
+    assert_eq!(late.len(), 1, "{late:?}");
+    assert_eq!([&late[0]["action"], &late[0]["result"]], ["hunt", "found"]);
+    let calls = late[0]["meter"]["calls"].to_string();
     let finder = team.model.finder.to_string();
     assert_eq!(
         calls.matches(&finder).count(),
@@ -101,6 +194,8 @@ fn round(
 struct LeadsModel<'a> {
     repo: &'a Repo,
     is_cut: bool,
+    is_killed: bool,
+    falls: usize,
     asked: usize,
     finder: Value,
 }
@@ -132,6 +227,18 @@ impl Model for LeadsModel<'_> {
         } else {
             let is_handed_over = self.repo.state()?.delivery.is_some();
             assert_eq!(is_handed_over, asked > 0, "held up a fix");
+            let told = request["messages"].to_string();
+            let is_own = told.contains(&format!("{} is wrong", FILES[own][1]));
+            assert!(asked == 0 || is_own, "asked about nothing");
+            assert!(
+                asked == 0 || request["model"] == self.finder,
+                "asked another"
+            );
+            if asked == 1 && self.falls > 0 {
+                self.falls -= 1;
+                assert!(!self.is_killed, "killed during a question");
+                bail!("Boundless HTTP 400");
+            }
             self.asked = asked;
             self.finder = request["model"].clone();
             let tools = request["tools"].as_array().map(Vec::len);
@@ -145,7 +252,7 @@ impl Model for LeadsModel<'_> {
             );
             let mut found = json!({"title":format!("{name} is wrong"),"probe":probe});
             if asked > 0 {
-                let is_told = request["messages"].to_string().contains("invalid target");
+                let is_told = told.contains("invalid target");
                 found["target"] = json!(if is_told { path } else { "package.json" });
             }
             json!({"finding":if asked < 3 { found } else { Value::Null }})

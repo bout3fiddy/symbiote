@@ -202,7 +202,7 @@ impl Rebase {
         let lock = repo.transaction(true)?;
         repo.change(|db| {
             journal::update(db, run.id, |trace| {
-                sheet.origin = repo.origin(run.id, trace.begin_recheck(action)?);
+                sheet.origin = repo.origin(run.id, trace.begin_late(action)?);
                 Ok(())
             })
         })?;

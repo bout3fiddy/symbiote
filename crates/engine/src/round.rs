@@ -1,5 +1,6 @@
 mod attempts;
 pub(crate) mod next;
+mod question;
 mod selection;
 
 use super::*;
@@ -8,6 +9,7 @@ use attempts::Attempts;
 use database::Saving;
 use next::Next;
 pub use next::Unfinished;
+use question::Question;
 use selection::{Known, Selection};
 use serde_json::{Value, json};
 use state::Intent;
@@ -36,6 +38,9 @@ impl Controller<'_> {
             return Ok(None);
         }
         let Some((id, next)) = self.repo.cut_off()? else {
+            if let Some(id) = state.due_question(now_ms()?) {
+                return self.ask_again((lock, state), id, workers).map(Some);
+            }
             let round = self.start(lock, state, workers)?;
             return round.map(|round| round.run(self, workers)).transpose();
         };
@@ -67,12 +72,22 @@ impl Controller<'_> {
     fn again(&self, run: &Trace, next: Value) -> Result<(Plan, Snapshot, Next)> {
         assert!(run.outcome.is_none());
         let next: Next = serde_json::from_value(next).context("saved by another version")?;
+        let (plan, snapshot) = self.rebuild(run, next.step.claim(), next.hunter.as_deref())?;
+        Ok((plan, snapshot, next))
+    }
+
+    fn rebuild(
+        &self,
+        run: &Trace,
+        claim: Option<&Claim>,
+        hunter: Option<&str>,
+    ) -> Result<(Plan, Snapshot)> {
         let found = self.repo.discover_base(run.run.base.clone(), run.runtime)?;
-        let (claim, hunter) = (next.step.claim(), next.hunter.as_deref());
         let plan = self.repo.plan_for_run(found, run, claim, hunter)?;
         assert_eq!(plan.base, run.run.base);
+        assert!(hunter.is_none() || plan.hunter_model.as_deref() == hunter);
         let snapshot = self.repo.snapshot(&plan)?;
-        Ok((plan, snapshot, next))
+        Ok((plan, snapshot))
     }
 
     fn start(
@@ -493,7 +508,7 @@ impl Round {
         let run = controller.repo.change(|db| {
             journal::update(db, id, |trace| trace.measured(sheet, Err(error)))?;
             if ticket.bug.is_some() {
-                return self.state.leave(db, id);
+                return self.state.leave(db, id, Some(now_ms()?));
             }
             self.state.drop_job(id)?;
             self.state.finish(db, ticket, Outcome::Interrupted)
@@ -501,32 +516,6 @@ impl Round {
         assert_eq!(run.outcome, Outcome::Interrupted);
         (controller.emit)(Event::Finished { run: run.clone() });
         Ok(run)
-    }
-
-    fn follow_up(&mut self, repo: &Repo, outcome: Outcome) -> Option<(Sheet, Questions)> {
-        use Outcome::{Duplicate, NoFinding, Refuted, Unproven};
-        let thread = self.hunted.take()?;
-        assert!(!thread.0.is_empty());
-        let more = !matches!(outcome, NoFinding | Duplicate | Refuted | Unproven);
-        let (lens, target) = (self.plan.lens.other(), &self.plan.target);
-        let base = &self.plan.base.head;
-        let is_same = repo
-            .git(&["diff", "--quiet", base, "HEAD", "--", target])
-            .is_ok();
-        let is_due = is_same && self.state.due(lens).contains(target);
-        let other = is_due.then_some(lens);
-        let sheet = Sheet {
-            meter: Meter {
-                model: Some(thread.0.clone()),
-                ..Meter::default()
-            },
-            thread: Some(thread),
-            origin: repo.origin(self.ticket.id, now_ms().ok()?),
-            ..Sheet::default()
-        };
-        assert!(sheet.meter.calls.is_empty());
-        assert_ne!(other, Some(self.plan.lens));
-        (more || is_due).then_some((sheet, Questions { more, other }))
     }
 
     fn finish(
@@ -539,8 +528,8 @@ impl Round {
         assert!(self.lock.is_some());
         assert_eq!(outcome == Outcome::Ready, self.ticket.proposal.is_some());
         assert!(self.next.early.is_none());
-        let follow_up = self.follow_up(repo, outcome);
         let run = repo.trace(id)?.context("missing trace")?;
+        let mut asked = self.question(repo, &run, outcome)?;
         match &controller.options.delivery {
             _ if outcome != Outcome::Ready => {}
             None => self.state.waiting.offer(id),
@@ -551,60 +540,28 @@ impl Round {
             Some(_) => {}
         }
         self.state.drop_job(id)?;
-        if follow_up.is_some() {
-            self.state.jobs.push(self.job(Action::Hunt));
-        }
-        let run = repo.change(|db| self.state.finish(db, self.ticket, outcome))?;
+        let job = self.job(Action::Hunt);
+        let run = repo.change(|db| {
+            let run = self.state.finish(db, self.ticket, outcome)?;
+            if let Some((sheet, asked)) = &mut asked {
+                let begun = self.state.ask(db, job, asked.more.is_some())?;
+                sheet.origin = repo.origin(id, begun);
+            }
+            Ok(run)
+        })?;
+        let is_held = self.state.jobs.iter().any(|job| job.ticket.id == id);
+        assert_eq!(is_held, asked.is_some());
         (controller.emit)(Event::Finished { run: run.clone() });
         drop(self.lock);
-        if let Some((mut sheet, asked)) = follow_up {
-            workers.ask_on(&self.plan, &self.snapshot, &mut sheet, asked);
-            repo.found_more(&run.ticket, &self.plan, sheet)?;
+        if let Some((sheet, asked)) = asked {
+            let question = Question {
+                plan: self.plan,
+                snapshot: self.snapshot,
+                sheet,
+                asked,
+            };
+            question.ask(repo, &run.ticket, workers)?;
         }
         Ok(run)
-    }
-}
-
-impl Repo {
-    fn found_more(&self, run: &Ticket, plan: &Plan, mut sheet: Sheet) -> Result<()> {
-        assert_eq!(run.target, plan.target);
-        assert_eq!(run.base, plan.base);
-        let _lock = self.transaction(true)?;
-        let mut state = self.state()?;
-        let proof = self.inspect(run.id, true)?;
-        let candidate = &proof["evidence"]["candidate"];
-        self.change(|db| {
-            for (target, claim) in sheet.leads.drain(..) {
-                let lead = Bug {
-                    target: Some(target),
-                    runtime: Some(plan.recipe.runtime),
-                    claim: Some(claim),
-                    finder: sheet.meter.model.clone(),
-                    ..Bug::default()
-                };
-                bugs::add(db, &lead)?;
-            }
-            if let Some(also) = &sheet.also {
-                assert_eq!(also.lens, plan.lens.other());
-                state.due(also.lens).retain(|path| *path != plan.target);
-            }
-            state.drop_job(run.id)?;
-            state.save(db)?;
-            journal::update(db, run.id, |trace| {
-                assert_eq!(trace.run.bug, run.bug);
-                let mut stages = trace.stages.iter_mut();
-                let asked = |stage: &&mut journal::Stage| {
-                    matches!(stage.action, Action::Hunt | Action::Judge)
-                };
-                let asked = stages.rfind(asked).context("missing hunt")?;
-                asked.meter.calls.append(&mut sheet.meter.calls);
-                trace.also = sheet.also.take();
-                assert!(trace.finished_ms.is_some());
-                if trace.seal.is_some() {
-                    trace.seal = Some(acceptance::seal(&trace.run, candidate, trace)?);
-                }
-                Ok(())
-            })
-        })
     }
 }
