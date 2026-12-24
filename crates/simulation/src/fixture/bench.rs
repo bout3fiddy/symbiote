@@ -75,11 +75,8 @@ impl Model for Tinkerer {
                 import {{ clampToMaximum }} from './range.ts'\n\
                 test('look', () => console.log('look {turn} gives ' + clampToMaximum(12, 9)))"
             );
-            let arguments = json!({"source": if turn == 0 { "" } else { &source }}).to_string();
-            let call = json!({"id":format!("run_{turn}"),"type":"function",
-                "function":{"name":"run_test","arguments":arguments}});
-            Ok(json!({"choices":[{"finish_reason":"tool_calls",
-                "message":{"content":"","tool_calls":[call]}}]}))
+            let source = json!({"source": if turn == 0 { "" } else { &source }});
+            Ok(tool_calls(&[("run_test", source)]))
         })
     }
 }

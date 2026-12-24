@@ -175,16 +175,8 @@ impl Model for LongThoughtModel {
             }
             let long = "s".repeat(if is_warned { 60 * 1024 } else { 9 });
             let thought = "t".repeat(if matches!(self.calls, 7 | 8) { 20 } else { 120 } * 1024);
-            let search = json!({"search":format!("{long}_{}", self.calls)}).to_string();
-            Ok(json!({"choices":[{"finish_reason":"tool_calls","message":{
-                "content":"",
-                "reasoning_content":thought,
-                "tool_calls":[{
-                    "id":"call_s",
-                    "type":"function",
-                    "function":{"name":"search_code","arguments":search}
-                }]
-            }}]}))
+            let search = json!({"search":format!("{long}_{}", self.calls)});
+            Ok(thinking(response(search), &thought))
         })
     }
 }
@@ -246,17 +238,11 @@ impl Model for PagesModel {
                 assert_eq!(errors, ["unknown tool"]);
                 return Ok(response(json!({"finding":null,"covered":"ok"})));
             }
-            let calls = [
+            Ok(tool_calls(&[
                 ("read_page", json!({"read":"0"})),
                 ("read_page", json!({"slot":self.1,"offset":100})),
                 ("open_file", json!({"read":"0"})),
-            ];
-            let calls = calls.map(|(name, arguments)| {
-                json!({"id":format!("{name} {arguments}"),"type":"function",
-                    "function":{"name":name,"arguments":arguments.to_string()}})
-            });
-            Ok(json!({"choices":[{"finish_reason":"tool_calls",
-                "message":{"content":"","tool_calls":calls}}]}))
+            ]))
         })
     }
 }
@@ -314,14 +300,12 @@ impl Model for SearchModel {
                 }
                 return Ok(response(json!({"finding":null,"covered":"ok"})));
             }
-            let calls = self.0.iter().enumerate().map(|(index, (asked, _))| {
+            let calls = self.0.iter().map(|(asked, _)| {
                 let mut asked = asked.clone();
                 asked["slot"] = json!(0);
-                json!({"id":format!("find_{index}"),"type":"function",
-                    "function":{"name":"search_code","arguments":asked.to_string()}})
+                ("search_code", asked)
             });
-            Ok(json!({"choices":[{"finish_reason":"tool_calls",
-                "message":{"content":"","tool_calls":calls.collect::<Vec<_>>()}}]}))
+            Ok(tool_calls(&calls.collect::<Vec<_>>()))
         })
     }
 }
@@ -402,34 +386,12 @@ impl ParallelToolsModel {
             "expected tools without tool_choice on deepseek turn 0: {request}"
         );
         self.tools_turn0 = request["tools"].clone();
-        Ok(json!({
-            "usage": usage,
-            "choices": [{
-                "finish_reason": "tool_calls",
-                "message": {
-                    "content": "",
-                    "reasoning_content": "check target and callers",
-                    "tool_calls": [
-                        {
-                            "id": "call_r0",
-                            "type": "function",
-                            "function":{
-                                "name": "read_page",
-                                "arguments": "{\"read\":0,\"offset\":0}"
-                            }
-                        },
-                        {
-                            "id": "call_s1",
-                            "type": "function",
-                            "function":{
-                                "name": "search_code",
-                                "arguments": "{\"search\":\"return\"}"
-                            }
-                        }
-                    ]
-                }
-            }]
-        }))
+        let mut reply = tool_calls(&[
+            ("read_page", json!({"read":0,"offset":0})),
+            ("search_code", json!({"search":"return"})),
+        ]);
+        reply["usage"] = usage;
+        Ok(thinking(reply, "check target and callers"))
     }
 
     fn history(&mut self, request: Value, usage: Value) -> Result<Value> {
@@ -444,14 +406,14 @@ impl ParallelToolsModel {
                 .is_some_and(|a| a.len() == 2)
         );
         assert!(msgs[4]["role"] == "tool");
-        assert!(msgs[4]["tool_call_id"] == "call_r0");
+        assert!(msgs[4]["tool_call_id"] == "call_0");
         assert!(
             msgs[4]["content"]
                 .as_str()
                 .is_some_and(|s| s.contains("excerpt"))
         );
         assert!(msgs[5]["role"] == "tool");
-        assert!(msgs[5]["tool_call_id"] == "call_s1");
+        assert!(msgs[5]["tool_call_id"] == "call_1");
         assert!(
             msgs[5]["content"]
                 .as_str()
@@ -476,20 +438,11 @@ impl ParallelToolsModel {
             "wrap turn broke tool_choice or tools cache prefix: {request}"
         );
         self.saw_wrap_none_same_tools = true;
-        Ok(json!({
-            "usage": usage,
-            "choices": [{
-                "finish_reason": "stop",
-                "message": {"content": json!({
-                    "finding": {
-                        "title": "parallel tools bug",
-                        "probe": "import { test, expect } from 'bun:test'\n\
-                            test('t', () => expect(1).toBe(2))\n"
-                    },
-                    "covered": "checked via parallel tools"
-                }).to_string()}
-            }]
-        }))
+        let probe = "import { test, expect } from 'bun:test'\n\
+            test('t', () => expect(1).toBe(2))\n";
+        let finding = json!({"title": "parallel tools bug", "probe": probe});
+        let answer = json!({"finding": finding, "covered": "checked via parallel tools"});
+        Ok(metered_response(answer, usage))
     }
 }
 

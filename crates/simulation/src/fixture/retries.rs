@@ -89,11 +89,7 @@ impl Model for Flaky {
                 Ok(response(json!({"finding":null})))
             }),
             Read => model::scripted(input, |_| {
-                let read = json!({"name":"read_page","arguments":"{\"read\":0}"});
-                Ok(json!({"choices":[{"finish_reason":"tool_calls","message":{
-                    "content":"", "reasoning_content":"look first",
-                    "tool_calls":[{"id":"call_r","type":"function","function":read}]
-                }}]}))
+                Ok(thinking(response(json!({"read":0})), "look first"))
             }),
             Fail(fault @ RateLimited(_)) => {
                 Err(anyhow::Error::new(BudgetStop("HTTP 429")).context(fault))

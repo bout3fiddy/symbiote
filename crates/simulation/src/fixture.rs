@@ -312,17 +312,29 @@ fn fixture_repo(root: &Path) -> Result<Repo> {
 
 fn response(answer: Value) -> Value {
     let tools = [("read", "read_page"), ("search", "search_code")];
-    let tool = tools.iter().find(|(key, _)| answer.get(key).is_some());
-    let answer = answer.to_string();
-    let (finish, message) = match tool {
-        None => ("stop", json!({"content": answer})),
-        Some((_, name)) => {
-            let call = json!({"name": name, "arguments": answer});
-            let call = json!({"id": "call_s", "type": "function", "function": call});
-            ("tool_calls", json!({"content": "", "tool_calls": [call]}))
-        }
-    };
-    json!({"choices": [{"finish_reason": finish, "message": message}]})
+    if let Some((_, name)) = tools.iter().find(|(key, _)| answer.get(key).is_some()) {
+        return tool_calls(&[(name, answer)]);
+    }
+    let message = json!({"content": answer.to_string()});
+    json!({"choices": [{"finish_reason": "stop", "message": message}]})
+}
+
+fn tool_calls(asked: &[(&str, Value)]) -> Value {
+    let calls = asked.iter().enumerate().map(|(at, (name, arguments))| {
+        let function = json!({"name": name, "arguments": arguments.to_string()});
+        json!({"id": format!("call_{at}"), "type": "function", "function": function})
+    });
+    let calls: Vec<_> = calls.collect();
+    assert!(!calls.is_empty());
+    let message = json!({"content": "", "tool_calls": calls});
+    json!({"choices": [{"finish_reason": "tool_calls", "message": message}]})
+}
+
+fn thinking(mut reply: Value, thought: &str) -> Value {
+    let message = &mut reply["choices"][0]["message"];
+    assert!(message["tool_calls"].is_array());
+    message["reasoning_content"] = thought.into();
+    reply
 }
 
 fn metered_response(answer: Value, usage: Value) -> Value {
