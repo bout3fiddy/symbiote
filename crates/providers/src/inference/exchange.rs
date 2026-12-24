@@ -97,6 +97,7 @@ pub(super) struct Exchange<'a> {
 #[derive(Default)]
 struct Conversation<'a> {
     bench: Option<&'a Bench<'a>>,
+    instead_of: Option<String>,
     messages: Vec<Message>,
     partial: String,
     slack: usize,
@@ -145,8 +146,9 @@ impl Exchange<'_> {
         let mut chat = Conversation::open(&self, stage, sheet.thread.take(), bench)?;
         for index in 0..=self.max_turns + CORRECTIONS_MAX {
             assert!(!line.contains(&self.id));
+            let meter = &mut sheet.meter;
             if model.is_resting(self.id)
-                && let Some(next) = chat.hand_over(&mut line, model, &mut sheet.meter, false)
+                && let Some(next) = chat.hand_over(self.id, &mut line, model, meter, false)
             {
                 (self.id, profile) = (next.id, next);
             }
@@ -155,11 +157,8 @@ impl Exchange<'_> {
                 message_bytes: chat.bytes(model)?,
             };
             ensure!(turn.message_bytes <= CONTEXT_BYTES_MAX, "context full");
+            let mut call = chat.call(self.id);
             let request = chat.request(&self, &turn, profile);
-            let mut call = Meter {
-                model: Some(self.id.to_owned()),
-                ..Default::default()
-            };
             let answer = complete(model, request, &mut call);
             let asked = sheet.meter.calls.len();
             sheet.meter.calls.push(call);
@@ -167,7 +166,8 @@ impl Exchange<'_> {
                 Ok(reply) => reply,
                 Err(error) if error.is::<BudgetStop>() => return Err(error),
                 Err(error) => {
-                    let next = chat.hand_over(&mut line, model, &mut sheet.meter, true);
+                    let meter = &mut sheet.meter;
+                    let next = chat.hand_over(self.id, &mut line, model, meter, true);
                     profile = next.ok_or(error)?;
                     self.id = profile.id;
                     continue;
@@ -294,8 +294,19 @@ impl<'a> Conversation<'a> {
         self.messages.push(Message::User(text.into()));
     }
 
+    fn call(&mut self, id: &str) -> Meter {
+        assert!(!id.is_empty());
+        assert_ne!(self.instead_of.as_deref(), Some(id));
+        Meter {
+            model: Some(id.to_owned()),
+            instead_of: self.instead_of.take(),
+            ..Meter::default()
+        }
+    }
+
     fn hand_over(
         &mut self,
+        from: &str,
         line: &mut Vec<&'static str>,
         model: &impl ModelProvider,
         meter: &mut Meter,
@@ -305,6 +316,8 @@ impl<'a> Conversation<'a> {
         let healthy = line.iter().position(|id| !model.is_resting(id));
         let next = line.remove(healthy.or((forced && !line.is_empty()).then_some(0))?);
         assert_ne!(meter.model.as_deref(), Some(next));
+        assert_ne!(from, next);
+        self.instead_of.get_or_insert_with(|| from.to_owned());
         meter.model = meter.model.take().map(|_| next.into());
         let profile = resolve(next).expect("registered stand-in");
         self.prompt(profile.discipline());

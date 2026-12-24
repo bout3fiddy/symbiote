@@ -33,24 +33,25 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
         },
         emit: &mut |_| {},
     };
-    let r1 = controller
-        .round(&mut team)?
-        .context("missing phase 0 round")?;
+    let r1 = controller.round(&mut team)?;
+    let r1 = r1.context("missing phase 0 round")?;
     assert!(r1.outcome == Outcome::Ready);
     assert_eq!(team.model.turn, ASKED.len());
     let credits = [("hunt", FIXER), ("judge", ERGO), ("repair", FIXER)];
     credited(&repo, r1.ticket.id, &credits)?;
+    let handed = [(ERGO, FIXER), (ERGO, FIXER)];
+    stood_in(&repo, r1.ticket.id, &handed)?;
     land(&repo, Some(r1))?;
     fs::write(&policy, r#"{"include":["other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
     team.model.phase = 1;
     team.model.turn = 0;
     team.model.resting = &[ERGO, FIXER, HUNTER];
-    let r2 = controller
-        .round(&mut team)?
-        .context("missing phase 1 round")?;
+    let r2 = controller.round(&mut team)?;
+    let r2 = r2.context("missing phase 1 round")?;
     assert!(r2.outcome == Outcome::NoFinding, "expected no finding");
     credited(&repo, r2.ticket.id, &[("hunt", SECOND)])?;
+    stood_in(&repo, r2.ticket.id, &[(FIXER, SECOND)])?;
     fs::write(&policy, r#"{"include":["range.ts","other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
     let (hb, hg) = team.hunters();
@@ -81,6 +82,15 @@ fn credited(repo: &Repo, run: u64, credits: &[(&str, &str)]) -> Result<()> {
         let meter = &stage.context("missing stage")?["meter"];
         assert_eq!(meter["model"], *model, "credited the wrong {action} model");
     }
+    Ok(())
+}
+
+fn stood_in(repo: &Repo, run: u64, expected: &[(&str, &str)]) -> Result<()> {
+    let sql = "SELECT json_array(call.value ->> '$.instead_of', call.value ->> '$.model')
+        FROM stage, json_each(record, '$.meter.calls') AS call
+        WHERE run = ?1 AND call.value ->> '$.instead_of' IS NOT NULL ORDER BY nr, call.key";
+    let handed = repo.read::<Value>(sql, [run])?;
+    assert_eq!(json!(handed), json!(expected), "hid who took over");
     Ok(())
 }
 
