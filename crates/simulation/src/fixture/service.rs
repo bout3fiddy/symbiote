@@ -1,5 +1,6 @@
 use super::*;
 use crate::pace::Offer;
+use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -21,6 +22,7 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Python);
+    woken().context("a notice")?;
     single(case).context("a single round")?;
     unattended(case).context("rounds without a code host")?;
     muddled(case).context("a round that breaks off")?;
@@ -336,6 +338,20 @@ fn attached(
     );
     let mut left = fs::read_dir(home.path())?.filter_map(Result::ok);
     assert!(!left.any(|entry| entry.path().extension().is_some_and(|end| end == "sock")));
+    Ok(())
+}
+
+fn woken() -> Result<()> {
+    let home = tempdir()?;
+    let bind = |name: &str| -> Result<UnixDatagram> {
+        let socket = UnixDatagram::bind(home.path().join(name))?;
+        socket.set_nonblocking(true)?;
+        Ok(socket)
+    };
+    let sockets = [bind("notice-1.sock")?, bind("other.sock")?];
+    notify_all(home.path())?;
+    let told = sockets.map(|socket| socket.recv(&mut [0; 8]).is_ok());
+    assert_eq!(told, [true, false], "woke the wrong programs");
     Ok(())
 }
 
