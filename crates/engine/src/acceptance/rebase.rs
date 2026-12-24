@@ -64,7 +64,8 @@ impl Repo {
             return Ok(Some(Outcome::Stale));
         };
         ensure!(rebase.tree == job.tree, Unfit(job.id));
-        let (cut_offs, step) = rebase.saved_step(self, job.id)?;
+        let saved = self.saved_step(job.id)?;
+        let (cut_offs, step) = rebase.resume(saved).context(Unfit(job.id))?;
         let is_full = trace.prior_attempts.len() + RECHECKS_MAX > STAGES_MAX;
         if is_full || retry_ms(cut_offs).is_none() {
             return Ok(Some(Outcome::Stale));
@@ -133,22 +134,17 @@ impl Rebase {
         next
     }
 
-    fn saved_step(&self, repo: &Repo, run: u64) -> Result<(u32, Step)> {
-        assert!(run > 0);
-        let first = Step::Prove(self.candidate.proof.claim.clone());
-        assert!(first.claim().is_some());
-        let Some((cut_offs, saved)) = repo.saved_step(run)? else {
-            return Ok((0, first));
+    fn resume(&self, saved: Option<(u32, Value)>) -> Result<(u32, Step)> {
+        assert!(!self.plan.proposals_only);
+        let (cut_offs, saved) = saved.context("missing saved step")?;
+        let Next { step, .. } = serde_json::from_value(saved)?;
+        let is_ours = match &step {
+            Step::Stop(_) => true,
+            Step::Judge(_) | Step::Repair(_) => false,
+            step => step.claim() == Some(&self.candidate.proof.claim),
         };
-        let step = match serde_json::from_value::<Next>(saved) {
-            Ok(next) => next.step,
-            Err(error) => {
-                eprintln!("The re-check of run {run} starts again: {error}");
-                first
-            }
-        };
-        let is_known = step.claim().is_some() || matches!(step, Step::Stop(_));
-        ensure!(is_known, "a re-check without a bug");
+        ensure!(is_ours, "a step of other work");
+        assert_ne!(step.action(), Some(Action::Hunt));
         Ok((cut_offs, step))
     }
 

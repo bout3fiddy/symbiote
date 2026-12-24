@@ -482,7 +482,9 @@ impl State {
     ) -> Result<Record> {
         assert!(ticket.id <= self.sequence);
         journal::update(db, ticket.id, |trace| trace.complete(outcome))?;
-        db.execute("DELETE FROM next WHERE run = ?1", [ticket.id])?;
+        if !matches!(outcome, Outcome::Interrupted | Outcome::Stale) {
+            db.execute("DELETE FROM next WHERE run = ?1", [ticket.id])?;
+        }
         if outcome != Outcome::Ready {
             self.waiting.settle(ticket.id);
         }

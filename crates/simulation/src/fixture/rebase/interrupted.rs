@@ -4,18 +4,29 @@ pub(super) const USD: f64 = 0.125;
 pub(super) const CUT_OFFS: u32 = 3;
 const ATTEMPTS: u32 = 22;
 
+const DAMAGES: [&str; 5] = [
+    "UPDATE next SET record = json_set(record, '$.more', 1)",
+    "UPDATE next SET record = json_set(record, '$.step', 'hunt')",
+    "UPDATE next SET record = json_set(record, '$.step',
+        json_object('repair', record -> '$.step.review.proof'))",
+    "UPDATE next SET record = json_set(record, '$.step.review.proof.claim.title', 'other')",
+    "DELETE FROM next",
+];
+
 pub(super) fn replay(case: Sample) -> Result<()> {
     lost(case)?;
     killed(case)?;
-    for is_moved in [true, false] {
-        started_again(case, is_moved)?;
-    }
-    crowded(case)
+    moved_again(case)?;
+    crowded(case)?;
+    std::thread::scope(|scope| {
+        let reads = DAMAGES.map(|how| scope.spawn(move || unread(case, how)));
+        let mut reads = reads.into_iter().map(|read| read.join());
+        reads.try_for_each(|read| read.expect("a scene stopped"))
+    })
 }
 
-fn started_again(case: Sample, is_moved: bool) -> Result<()> {
-    let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
+fn cut_short(root: &Path, case: Sample) -> Result<(Repo, u64, MemHost, RebaseProbe)> {
+    let repo = init(root, case)?;
     let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
     advance(&repo, case, Change::Overlap)?;
     let mut host = MemHost {
@@ -28,20 +39,37 @@ fn started_again(case: Sample, is_moved: bool) -> Result<()> {
     }
     let cut = repo.accept_with(id, || Ok(&mut host), Some(&mut probe));
     assert!(cut.is_err(), "an unknown review counted");
-    assert_eq!(probe.dispatches, 3);
-    if is_moved {
-        advance(&repo, case, Change::Disjoint)?;
-        host.main = repo.base()?.head;
-    } else {
-        let foreign = "UPDATE next SET record = json_set(record, '$.more', 1)";
-        assert_eq!(repo.write(foreign, [])?, 1);
-    }
+    assert_eq!((probe.dispatches, host.merges), (3, 0));
     probe.inner.model.verdict = Verdict::Approve;
+    Ok((repo, id, host, probe))
+}
+
+fn moved_again(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, mut host, mut probe) = cut_short(dir.path(), case)?;
+    advance(&repo, case, Change::Disjoint)?;
+    host.main = repo.base()?.head;
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, ("landed".to_owned(), 0));
-    assert_eq!(probe.dispatches, 6, "trusted a step it can't read");
-    assert_eq!(host.merges, 1);
+    assert_eq!((probe.dispatches, host.merges), (6, 1));
     Ok(())
+}
+
+fn unread(case: Sample, damage: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, mut host, mut probe) = cut_short(dir.path(), case)?;
+    assert_eq!(repo.write(damage, [])?, 1);
+    let kept = || repo.read::<Value>("SELECT record FROM next", []);
+    let (saved, paid) = (kept()?, cost(&repo)?);
+    let settled = follow(&repo, id, &mut host, &mut probe)?;
+    assert_eq!(settled, ("stale".to_owned(), 0), "{damage}");
+    assert_eq!(follow(&repo, id, &mut host, &mut probe)?, settled);
+    let went_on = (probe.dispatches, host.merges);
+    assert_eq!(went_on, (3, 0), "trusted a step it can't read: {damage}");
+    assert_eq!(cost(&repo)?.to_bits(), paid.to_bits());
+    assert_eq!(kept()?, saved, "lost what it can't read");
+    assert!(host.branch.is_none());
+    reopened::check_reopened(&repo, id)
 }
 
 fn crowded(case: Sample) -> Result<()> {
