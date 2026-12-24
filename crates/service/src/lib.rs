@@ -11,7 +11,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use symbiote_core::pace::DAY_MS;
-use symbiote_core::schedule::{Backoff, DeliveryCheck, Pause};
+use symbiote_core::schedule::{Backoff, DeliveryCheck};
 use symbiote_engine::acceptance::SignIn;
 use symbiote_engine::{Event, Repo, Runtime, Workers};
 use symbiote_providers::budget::Pace;
@@ -85,17 +85,17 @@ impl<H: Host> Service<'_, H> {
         let mut backoff = Backoff::default();
         while !self.stopped() {
             watch.drain_signals()?;
-            let (reason, pause) = match self.batch(&mut watch) {
+            let (reason, planned_secs) = match self.batch(&mut watch) {
                 Ok(next) => next,
                 Err(error) if self.settings.once => return Err(error),
                 Err(error) => {
                     eprintln!("Starting over: {error:#}");
-                    (failure_reason(&error), Pause::Retry)
+                    (failure_reason(&error), None)
                 }
             };
-            let delay_secs = backoff.delay(pause);
+            let delay_secs = backoff.delay(planned_secs);
             assert!(delay_secs <= DAY_SECS);
-            assert!(delay_secs > 0 || pause != Pause::Retry);
+            assert!(delay_secs > 0 || planned_secs.is_some());
             self.mark(reason, delay_secs)?;
             if self.settings.once || self.stopped() {
                 break;

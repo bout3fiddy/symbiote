@@ -3,7 +3,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use symbiote_core::Outcome;
 use symbiote_core::pace::Account;
 use symbiote_core::schedule::{
-    Batch, Completion, DELIVERY_WAIT_SECS, READY_QUEUE_MAX, WORKERS_MAX, hold, sync_due,
+    Batch, Completion, DELIVERY_WAIT_SECS, READY_QUEUE_MAX, WORKERS_MAX, after_batch, hold,
+    sync_due,
 };
 use symbiote_engine::acceptance::Policy;
 use symbiote_engine::{Controller, Options, now_ms};
@@ -27,7 +28,7 @@ const _: () = {
     assert!(STOP_POLL_MS <= TICK_SECS * 1000);
 };
 
-type Next = (&'static str, Pause);
+type Next = (&'static str, Option<u64>);
 type WorkerResult = Result<Option<Outcome>>;
 type Message = std::thread::Result<WorkerResult>;
 
@@ -42,13 +43,13 @@ impl<H: Host> Service<'_, H> {
         }
         let active = self.poll_delivery(watch, None)?;
         if state.deliveries().next().is_some() && (is_once || self.stopped()) {
-            return Ok(("delivery", Pause::Secs(0)));
+            return Ok(("delivery", Some(0)));
         }
         let after = self.repo.state()?;
         let (queued, waiting) = (after.queue.len(), after.waiting.len());
         if let Some((reason, secs)) = hold(after.suspended.is_some(), active, queued, waiting) {
             assert!(secs > 0);
-            return Ok((reason, watch.delay(secs, active)));
+            return Ok((reason, Some(watch.delay(secs, active))));
         }
         assert!(after.suspended.is_none());
         assert!(waiting < READY_QUEUE_MAX);
@@ -61,16 +62,16 @@ impl<H: Host> Service<'_, H> {
             let secs = due_secs.min(DAY_SECS - now_ms()? / 1000 % DAY_SECS);
             assert!(secs > 0);
             assert!(secs <= DAY_SECS);
-            return Ok(("daily_limit", watch.delay(secs, active)));
+            return Ok(("daily_limit", Some(watch.delay(secs, active))));
         }
         let pace = self.host.pace()?;
         if !is_once && (pace.wait_ms == 0 || pace.resting()) && self.simulated(&pace)? {
-            return Ok(("simulation", Pause::Secs(0)));
+            return Ok(("simulation", Some(0)));
         }
         if pace.wait_ms > 0 {
             let secs = pace.wait_ms.div_ceil(1000).min(DAY_SECS);
             assert!(secs > 0);
-            return Ok(("provider_budget", watch.delay(secs, active)));
+            return Ok(("provider_budget", Some(watch.delay(secs, active))));
         }
         let pool = Pool {
             service: self,
@@ -129,13 +130,13 @@ impl<H: Host> Service<'_, H> {
 }
 
 impl<S: SignIn> Watch<S> {
-    fn delay(&self, seconds: u64, active: bool) -> Pause {
+    fn delay(&self, seconds: u64, active: bool) -> u64 {
         let is_due = self.last_delivery_check.is_none();
         let delay = symbiote_core::schedule::delay(seconds, active, is_due);
         assert!(delay <= seconds);
         assert!(!active || delay <= DELIVERY_WAIT_SECS);
         assert!(active || delay == seconds);
-        Pause::Secs(delay)
+        delay
     }
 
     fn receive_result(
@@ -164,15 +165,6 @@ impl<S: SignIn> Watch<S> {
                 .take_if(|(check, _)| matches!(check, DeliveryCheck::Checked(_)));
         }
         Ok(())
-    }
-
-    fn complete(&self, interval_secs: u64, active: bool, outcome: Option<Completion>) -> Next {
-        assert!(interval_secs <= DAY_SECS);
-        match outcome {
-            Some(Completion::Ready) => ("ready", Pause::Secs(0)),
-            Some(Completion::Complete) => ("complete", self.delay(interval_secs, active)),
-            None | Some(Completion::Interrupted) => ("interrupted", Pause::Retry),
-        }
     }
 }
 
@@ -245,7 +237,10 @@ impl<H: Host> Pool<'_, H> {
             }
         }
         let interval_secs = settings.interval_secs.min(self.service.due_secs()?);
-        Ok(watch.complete(interval_secs, flight.delivery, result?))
+        assert!(interval_secs <= DAY_SECS);
+        let (reason, planned_secs) = after_batch(result?, interval_secs);
+        let delay = |secs| watch.delay(secs, flight.delivery);
+        Ok((reason, planned_secs.map(delay)))
     }
 
     fn execute(

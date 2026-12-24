@@ -101,10 +101,12 @@ impl Batch {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Pause {
-    Secs(u64),
-    Retry,
+pub fn after_batch(done: Option<Completion>, interval_secs: u64) -> (&'static str, Option<u64>) {
+    match done {
+        Some(Completion::Ready) => ("ready", Some(0)),
+        Some(Completion::Complete) => ("complete", Some(interval_secs)),
+        None | Some(Completion::Interrupted) => ("interrupted", None),
+    }
 }
 
 #[derive(Default)]
@@ -113,8 +115,8 @@ pub struct Backoff {
 }
 
 impl Backoff {
-    pub fn delay(&mut self, pause: Pause) -> u64 {
-        if let Pause::Secs(seconds) = pause {
+    pub fn delay(&mut self, planned_secs: Option<u64>) -> u64 {
+        if let Some(seconds) = planned_secs {
             self.next_secs = 0;
             return seconds;
         }

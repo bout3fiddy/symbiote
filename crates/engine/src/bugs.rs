@@ -155,16 +155,16 @@ impl Repo {
         assert_ne!(run.run.bug, Some(0));
         let db = self.store().open()?;
         let key = run.fingerprint.as_ref();
-        let same = key.map_or(Ok(vec![]), |key| runs_with(&db, key))?;
+        let mut runs = key.map_or(Ok(vec![]), |key| runs_with(&db, key))?;
+        let bugs = runs.iter().chain([run]).filter_map(|run| run.run.bug);
         let sql = "SELECT json_quote(finder) FROM bug WHERE id = ?1 AND finder IS NOT NULL";
         let mut finders = BTreeSet::new();
-        for run in same.iter().chain([run]) {
-            let tries = run.run.bug.map_or(Ok(vec![]), |bug| runs_on(&db, bug))?;
-            let first = rows::<String>(&db, sql, [run.run.bug])?;
-            assert!(first.len() <= 1);
-            let hunters = tries.iter().chain([run]).flat_map(Trace::finders);
-            finders.extend(hunters.cloned().chain(first));
+        for bug in bugs.collect::<BTreeSet<_>>() {
+            runs.extend(runs_on(&db, bug)?);
+            finders.extend(rows::<String>(&db, sql, [bug])?);
         }
+        let hunters = runs.iter().chain([run]).flat_map(Trace::finders);
+        finders.extend(hunters.cloned());
         assert!(finders.iter().all(|model| !model.is_empty()));
         Ok(finders.into_iter().collect())
     }
@@ -218,9 +218,12 @@ impl Repo {
         let sql = "SELECT record FROM bugs WHERE words IS NOT NULL AND id < coalesce(?1, id + 1)
             ORDER BY id DESC LIMIT ?2";
         let mut listed = Vec::new();
-        for bug in self.read::<Bug>(sql, (before, LISTED_MAX))? {
+        let Some(db) = self.store().saved()? else {
+            return Ok(listed);
+        };
+        for bug in rows::<Bug>(&db, sql, (before, LISTED_MAX))? {
             assert!(before.is_none_or(|before| bug.id < before));
-            let runs = runs_on(&self.store().open()?, bug.id)?;
+            let runs = runs_on(&db, bug.id)?;
             let last = runs.last();
             let state = match (bug.closed, last.map(|run| run.outcome)) {
                 (Some(end), _) | (None, Some(Some(end @ Outcome::Ready))) => json!(end),

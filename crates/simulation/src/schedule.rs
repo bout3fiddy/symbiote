@@ -1,6 +1,6 @@
 use symbiote_core::Outcome;
 use symbiote_core::schedule::{
-    Backoff, Batch, Completion, Pause, READY_QUEUE_MAX, WORKERS_MAX, retry_ms,
+    Backoff, Batch, Completion, READY_QUEUE_MAX, WORKERS_MAX, after_batch, retry_ms,
 };
 
 pub(super) fn replay() {
@@ -51,10 +51,15 @@ pub(super) fn replay() {
 
     let mut backoff = Backoff::default();
     for seconds in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 600, 600] {
-        assert_eq!(backoff.delay(Pause::Retry), seconds);
+        assert_eq!(backoff.delay(None), seconds);
     }
-    assert_eq!(backoff.delay(Pause::Secs(900)), 900);
-    assert_eq!(backoff.delay(Pause::Retry), 1);
+    assert_eq!(backoff.delay(Some(900)), 900);
+    assert_eq!(backoff.delay(None), 1);
+    let planned = |done| after_batch(done, 60).1;
+    assert_eq!(planned(Some(Completion::Ready)), Some(0));
+    assert_eq!(planned(Some(Completion::Complete)), Some(60));
+    assert_eq!(planned(Some(Completion::Interrupted)), None);
+    assert_eq!(planned(None), None);
 }
 
 pub(super) fn delivery() {
