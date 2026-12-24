@@ -10,7 +10,6 @@ pub(super) const PROFILE: Profile = Profile {
     test: |name, _| name.ends_with("_test.go"),
     test_command: Some(test_command),
     probe_format: include_str!("go.txt"),
-    recorder: None,
     matches_probe: |probe| probe.contains("TestSymbiote") && probe.contains("symbiote: "),
     passed: |probe| {
         probe.exact("=== RUN   TestSymbiote") && probe.output.contains("--- PASS: TestSymbiote ")

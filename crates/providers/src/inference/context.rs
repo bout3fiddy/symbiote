@@ -123,10 +123,6 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     assert_eq!(stage["request"].is_string(), is_asked);
     if let Step::Repair(proof) = step {
         stage["editable_slots"] = json!(slots(plan, &plan.editable));
-        if let Some(calls) = sheet.recording.take() {
-            let about = include_str!("../../prompts/recording.txt");
-            stage["recording"] = json!({"about": about, "calls": calls});
-        }
         stage["hardening_slots"] = json!(slots(plan, &plan.hardening));
         if !proof.judge_reasons.is_empty() {
             stage["judge_reasons"] = json!(proof.judge_reasons);
@@ -136,7 +132,6 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     let is_search = matches!(step, Step::Locate | Step::Hunt);
     assert_eq!(stage["evidence"].is_null(), is_search);
     assert!(sheet.correction.is_none());
-    assert!(sheet.recording.is_none());
     stage
 }
 

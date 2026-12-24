@@ -196,6 +196,7 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
             })
         });
         let stopped = moot.load(Ordering::Relaxed);
+        assert!(stopped || matches!(verdict, Ok(Reply::Judge(true))));
         (verdict, ahead.filter(|reply| reply.is_ok() || !stopped))
     }
     fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, sheet: &mut Sheet, asked: Questions) {

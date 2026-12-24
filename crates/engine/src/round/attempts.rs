@@ -10,7 +10,6 @@ const FAILURES_MAX: usize = 8;
 pub(super) struct Attempts {
     retries: Retries,
     correction: Option<Value>,
-    recording: Option<String>,
     pub(super) failures: Vec<String>,
     author: Option<String>,
     approved_proof: Option<Proof>,
@@ -71,7 +70,6 @@ impl Attempts {
             _ => None,
         };
         assert!(exclude_models.iter().all(|model| !model.is_empty()));
-        assert!(self.recording.is_none() || plan.knobs.recording);
         if matches!(step, Step::Review(_)) {
             assert!(
                 self.author
@@ -94,7 +92,6 @@ impl Attempts {
             thread,
             panel,
             correction: self.correction.take(),
-            recording: self.recording.clone().filter(|_| is_repair),
             exclude_models,
             baseline_before,
             ..Default::default()
@@ -112,9 +109,6 @@ impl Attempts {
             assert!(self.approved_proof.is_none());
             (self.approval, self.approved_patch) = (None, None);
             self.failures.clear();
-        }
-        if matches!(step, Step::Prove(_)) {
-            self.recording.clone_from(&sheet.meter.recording);
         }
         if matches!(step, Step::Hunt | Step::Repair(_)) {
             self.thread = sheet.thread.take().filter(|_| !self.continued);

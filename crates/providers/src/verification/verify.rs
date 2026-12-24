@@ -212,9 +212,7 @@ fn configuration(
         expected.len(),
         paths.len() + usize::from(existing.is_some())
     );
-    let is_recorded = plan.knobs.recording && is_proving && existing.is_none();
     let config = json!({
-        "recorder": is_recorded.then(|| plan.recipe.recorder()).flatten(),
         "expected": expected,
         "existing": existing,
         "guards": guards.map(|(_, claim)| &claim.probe).collect::<Vec<_>>(),
@@ -228,7 +226,6 @@ fn configuration(
 
     assert_eq!(config["probe"].is_null(), matches!(step, Step::Baseline));
     assert!(!is_proving || config["guards"] == json!([]));
-    assert!(is_proving || config["recorder"].is_null());
     Ok(config)
 }
 
@@ -247,7 +244,6 @@ pub fn experiment(
     let step = Step::Prove(claim);
     let mut config = configuration(plan, snapshot, &step, &paths, Some(&probe), options)?;
     config["replays"] = json!(1);
-    config["recorder"] = serde_json::Value::Null;
     let mut verdict = run_once(sandbox, snapshot, &config)?;
     ensure!(verdict.checks, "sandbox preparation failed");
     let ran = verdict.probes.pop().context("missing test run")?;
@@ -312,7 +308,6 @@ fn prove(plan: &Plan, claim: &Claim, mut verdict: ResultSet, sheet: &mut Sheet) 
 
     assert!(verdict.guards.is_empty());
     assert!(verdict.timings.is_empty());
-    sheet.meter.recording = verdict.recording.take();
     let probes = verdict.observations(claim, plan)?;
     if probe_output.is_some() || verdict.check_diagnostic.is_some() {
         sheet.correction = Some(json!({

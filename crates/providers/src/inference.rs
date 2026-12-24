@@ -327,6 +327,7 @@ fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
     claim.existing = None;
     let title = clean_summary(Some(claim.title)).context("invalid title: expected one line")?;
     claim.title = clipped(&title, TITLE_BYTES_MAX).to_owned();
+    assert!(claim.title.len() <= TITLE_BYTES_MAX);
     claim.claim = clean_text(claim.claim.take(), CLAIM_TEXT_CHARS_MAX);
     claim.evidence = clean_text(claim.evidence.take(), CLAIM_TEXT_CHARS_MAX);
     ensure!(

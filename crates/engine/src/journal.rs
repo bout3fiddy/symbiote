@@ -41,8 +41,6 @@ pub struct Meter {
     pub request: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recording: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub differential_pass: bool,
     pub model: Option<String>,

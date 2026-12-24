@@ -22,7 +22,6 @@ pub(super) struct Profile {
     pub test_command: Option<Commands>,
     pub prepare: fn(&mut Recipe, &Project<'_>) -> Result<Vec<String>>,
     pub probe_format: &'static str,
-    pub recorder: Option<fn(&Recipe) -> Recorder>,
     pub assertion_exit: i32,
     pub passed: fn(&Probe) -> bool,
     pub failure: fn(&Probe) -> Option<String>,

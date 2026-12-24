@@ -17,7 +17,6 @@ pub use verify::{check, experiment};
 
 const RESULT: &str = "SYMBIOTE_RESULT=";
 const CHECK_DIAGNOSTIC_BYTES_MAX: usize = 16 * 1024;
-const RECORDING_BYTES_MAX: usize = 8 * 1024;
 const FAILED_TESTS_MAX: usize = 32;
 const FAILED_TEST_FIELD_BYTES_MAX: usize = 256;
 const TIMINGS_MAX: usize = 48;
@@ -34,8 +33,6 @@ struct ResultSet {
     failed_tests: Vec<[String; 2]>,
     #[serde(default)]
     suite_only_fail: bool,
-    #[serde(default)]
-    recording: Option<String>,
     checks: bool,
     probes: Vec<Probe>,
     timings: Vec<symbiote_engine::Check>,
@@ -57,13 +54,6 @@ fn results(output: Vec<u8>) -> Result<ResultSet> {
             .as_ref()
             .is_none_or(|s| s.len() <= CHECK_DIAGNOSTIC_BYTES_MAX),
         "oversized check diagnostic"
-    );
-    ensure!(
-        verdict
-            .recording
-            .as_ref()
-            .is_none_or(|s| s.len() <= RECORDING_BYTES_MAX),
-        "oversized recording"
     );
     ensure!(
         verdict.failed_tests.len() <= FAILED_TESTS_MAX

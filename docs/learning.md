@@ -57,7 +57,7 @@ Symbiote looks back over up to 2,048 rounds.
 - **Where to look.** Changed files come first, except where Symbiote's own fixes changed them. After that, files with more bugs per hunt come up more often, and older results fade. Every fourth round ignores recent changes and visits a neglected file.
 - **What to look for.** Each hunt looks for broken behavior or for security gaps. If the file still waits for the other kind, the same conversation goes on to that.
 - **Where else.** Once a bug is confirmed, its hunter searches your other files for the same mistake. What turns up there goes first, the most serious before the rest.
-- **Which model does what.** No model has a fixed job. Those that find more real bugs hunt more often. Judges and reviewers are ranked by how much bad work they stopped and how much good work they let through. Price only decides between models whose results are equally good, as far as the numbers can tell. What counts is what became of the fix later. A result counts half as much after a week, and the second vote now and then goes to a model with few tries, so new ones get their chance. When a model fails in the middle of its work, the next best one takes over. Only who writes the fix is still set in `knobs.rs`, until the trial under [Recorded calls](#recorded-calls) is over.
+- **Which model does what.** No model has a fixed job. Those that find more real bugs hunt more often. Judges and reviewers are ranked by how much bad work they stopped and how much good work they let through. Price only decides between models whose results are equally good, as far as the numbers can tell. What counts is what became of the fix later. A result counts half as much after a week, and the second vote now and then goes to a model with few tries, so new ones get their chance. When a model fails in the middle of its work, the next best one takes over. Only who writes the fix is still set in `knobs.rs`.
 - **What is known.** Hunters are told what was fixed here, what was refused and why, and what is still open. The same claim is not brought twice.
 - **What must stay fixed.** The tests of earlier fixes, up to 24 for a file, run again before Symbiote looks at that file and with every new fix there. A test that gave no result twice in a row is left out.
 
@@ -93,11 +93,3 @@ symbiote report . --last 100 --json
 `inbox` lists what needs you, `inspect` shows one round step by step, and `report` adds up outcomes, times, tokens and cost. Unknown costs stay unknown. Under `standings` it lists for each job and model how many tries were right and what all of them cost, failed ones included. That covers only the rounds you ask for with `--last`. The choice of a model goes by the whole record, where recent rounds count most.
 
 Everything is in one SQLite database, `.git/symbiote/symbiote.db`: what is under way, every round with each of its steps, and the test, the failure and the fix. Any SQLite tool can read it. Conversations with models and keys are never written to disk.
-
-### Recorded calls
-
-When a bug is proven, the sandbox can run the test once more and record the project's own calls. The recording lists them indented by caller, with arguments, results and places in the code, in at most 8 KiB. The calls of a case that passes are listed beside them. Only the model that writes the fix sees the recording, and losing one never changes the proof. It covers top-level functions and class methods, but no functions inside functions.
-
-Bun is the only runtime that records so far. Another one gets it through the `recorder` field of its profile.
-
-This is the `recording` knob, on trial as `repair_recording`. Every second hunt by the same model gets a recording, and `symbiote report . --json` compares both sides under `trials`, including `repairs` and `repair_usd`. Recordings hold values from the test and stay in the round's private file.
