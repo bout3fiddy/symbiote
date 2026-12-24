@@ -24,10 +24,11 @@ const BODY_BYTES_MAX: usize = 1 << 20;
 #[derive(Clone, Copy, Debug)]
 enum Answer {
     Whole,
+    Unpriced,
     Cut,
     Status(u16),
 }
-use Answer::{Cut, Status, Whole};
+use Answer::{Cut, Status, Unpriced, Whole};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum End {
@@ -40,10 +41,23 @@ use End::{Answered, Asks, Stops};
 struct Scene {
     answer: Answer,
     listed_at: usize,
-    list_status: u16,
+    list: List,
     end: End,
     is_priced: bool,
     is_open: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum List {
+    Readable,
+    Endless,
+    Down,
+}
+
+impl Scene {
+    fn is_settled(&self) -> bool {
+        self.list == List::Readable && (self.listed_at < NEVER || !self.is_open)
+    }
 }
 
 struct Goodbye(SocketAddr);
@@ -58,37 +72,29 @@ pub(super) fn replay() -> Result<()> {
     let scene = |answer, listed_at, end, is_priced, is_open| Scene {
         answer,
         listed_at,
-        list_status: 200,
+        list: List::Readable,
         end,
         is_priced,
         is_open,
     };
-    let unread = Scene {
-        list_status: 500,
+    let unread = |list| Scene {
+        list,
         ..scene(Status(502), 1, Stops, false, true)
     };
+    let asks = |code, fault| scene(Status(code), NEVER, Asks(fault), false, false);
     let scenes = [
         scene(Whole, NEVER, Answered, true, false),
+        scene(Unpriced, 1, Answered, false, true),
         scene(Cut, 1, Asks(Fault::Lost), true, false),
         scene(Cut, 2, Asks(Fault::Lost), true, false),
-        scene(Cut, 5, Stops, false, true),
-        scene(Status(502), NEVER, Asks(Fault::Lost), false, false),
+        scene(Cut, 4, Stops, false, true),
+        scene(Cut, NEVER, Stops, false, true),
+        scene(Status(502), NEVER, Stops, false, true),
         scene(Status(503), 2, Asks(Fault::Lost), true, false),
-        unread,
-        scene(
-            Status(429),
-            NEVER,
-            Asks(Fault::RateLimited(7)),
-            false,
-            false,
-        ),
-        scene(
-            Status(400),
-            NEVER,
-            Asks(Fault::UnsupportedHistory),
-            false,
-            false,
-        ),
+        unread(List::Down),
+        unread(List::Endless),
+        asks(429, Fault::RateLimited(7)),
+        asks(400, Fault::UnsupportedHistory),
     ];
     thread::scope(|scope| {
         let plays: Vec<_> = scenes
@@ -114,7 +120,7 @@ fn play(scene: &Scene) -> Result<()> {
         told.with_context(|| format!("{:?} listed at {}", scene.answer, scene.listed_at))?;
         drop(goodbye);
         let asked = server.join().expect("the provider stopped")?;
-        assert_eq!(asked, 1 + usize::from(scene.list_status == 200));
+        assert_eq!(asked, 1 + usize::from(scene.is_settled()));
         Ok(())
     })
 }
@@ -150,7 +156,7 @@ fn converse(model: &mut Boundless<'_>, pace: &Pace, home: &Path, scene: &Scene) 
     if let Ok(other) = held {
         pace.settle(&other, &Charge::Refused)?;
     }
-    if scene.list_status != 200 {
+    if !scene.is_settled() {
         return Ok(());
     }
     let sql = "UPDATE request SET next_ms = 0 WHERE charge IS NULL";
@@ -207,8 +213,10 @@ fn serve(listener: &TcpListener, home: &Path, scene: &Scene) -> Result<usize> {
         } else if line.starts_with("GET /v1/requests?model=glm-5.3&start=") {
             looks += 1;
             let is_shown = looks >= scene.listed_at;
-            let list = json!({"data": rows[..if is_shown { rows.len() } else { 1 }]});
-            status(&mut stream, scene.list_status, &list.to_string())?;
+            let rows = &rows[..if is_shown { rows.len() } else { 1 }];
+            let list = json!({"data": rows, "has_more": scene.list == List::Endless});
+            let code = [200, 500][usize::from(scene.list == List::Down)];
+            status(&mut stream, code, &list.to_string())?;
         } else {
             assert_eq!(line, "");
             return Ok(asked);
@@ -253,14 +261,17 @@ fn read(stream: &TcpStream) -> Result<(String, Vec<u8>)> {
 fn reply(stream: &mut TcpStream, answer: Answer) -> Result<()> {
     let (input, cached, output) = TOKENS;
     let text = json!({"choices":[{"delta":{"content":"{\"finding\":null}"}}]});
-    let last = json!({
+    let mut last = json!({
         "choices":[{"delta":{}, "finish_reason":"stop"}],
         "usage":{"prompt_tokens":input, "completion_tokens":output,
             "prompt_tokens_details":{"cached_tokens":cached}},
     });
+    if matches!(answer, Unpriced) {
+        last["usage"] = Value::Null;
+    }
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
     match answer {
-        Whole => write!(
+        Whole | Unpriced => write!(
             stream,
             "{head}data: {text}\n\ndata: {last}\n\ndata: [DONE]\n\n"
         )?,

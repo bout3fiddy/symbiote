@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{fs, path::Path};
 use symbiote_core::pace::{Account, RUN_USD, USD_DAY};
-use symbiote_core::request::{Charge, EARLY_MS, LATE_MS, LISTED_MS, OPEN_MAX, Sent};
+use symbiote_core::request::{Charge, EARLY_MS, LISTED_MS, OPEN_MAX, Sent};
 use symbiote_engine::database::{Database, Saving, record, rows};
 use symbiote_engine::{BudgetStop, Origin, now_ms};
 
@@ -17,7 +17,8 @@ const REQUESTS_MAX: u64 = 200_000;
 const BLOCKED_MS: u64 = 1_000;
 const SENT: &str = "SELECT json_object(
   'id', id, 'model', model, 'refusals', refusals, 'at_ms', at_ms, 'closes_ms', closes_ms,
-  'ended_ms', ended_ms, 'charge', json(charge)
+  'ended_ms', ended_ms, 'charge', json(charge),
+  'is_cut', json(iif(ended_ms IS NULL AND next_ms IS NOT NULL, 'true', 'false'))
 ) FROM request WHERE ";
 const _: () = {
     assert!(DAY_USD >= RUN_USD);
@@ -139,21 +140,19 @@ impl<'a> Books<'a> {
         Ok(Ok(sent))
     }
 
-    pub(super) fn ended(&self, id: u64, is_closed: bool) -> Result<()> {
+    pub(super) fn ended(&self, id: u64) -> Result<()> {
         assert!(id > 0);
-        let closes_ms = is_closed.then_some(self.now + LISTED_MS);
-        let sql = "UPDATE request
-            SET ended_ms = ?2, next_ms = ?2, closes_ms = coalesce(?3, closes_ms)
+        let sql = "UPDATE request SET ended_ms = ?2, next_ms = ?2 + ?3
             WHERE id = ?1 AND charge IS NULL";
-        assert!(self.db.execute(sql, (id, self.now, closes_ms))? <= 1);
+        assert!(self.db.execute(sql, (id, self.now, LISTED_MS))? <= 1);
         Ok(())
     }
 
     pub(super) fn cut_off(&self, project: &str) -> Result<usize> {
         assert!(!project.is_empty());
-        let sql = "UPDATE request SET next_ms = ?2
+        let sql = "UPDATE request SET next_ms = ?2 + ?3
             WHERE project = ?1 AND charge IS NULL AND next_ms IS NULL";
-        let cut = self.db.execute(sql, (project, self.now))?;
+        let cut = self.db.execute(sql, (project, self.now, LISTED_MS))?;
         assert!(cut <= OPEN_MAX);
         Ok(cut)
     }
@@ -175,7 +174,7 @@ impl<'a> Books<'a> {
     }
 
     pub(super) fn near(&self, sent: &Sent) -> Result<Vec<Sent>> {
-        let reach_ms = EARLY_MS + LATE_MS;
+        let reach_ms = EARLY_MS + LISTED_MS;
         let sql = format!("{SENT} model = ?1 AND id <> ?2 AND at_ms BETWEEN ?3 AND ?4");
         let (from_ms, to_ms) = (sent.at_ms.saturating_sub(reach_ms), sent.at_ms + reach_ms);
         let near: Vec<Sent> = rows(self.db, &sql, (&sent.model, sent.id, from_ms, to_ms))?;
@@ -201,8 +200,7 @@ impl<'a> Books<'a> {
         let settled = self.db.execute(sql, (sent.id, record, self.now))?;
         assert!(settled <= 1);
         if settled == 1 {
-            let usd = charge.nano_usd().map(|nano_usd| nano_usd as f64 / 1e9);
-            self.account.settle(sent, usd, self.now);
+            self.account.settle(sent, charge, self.now);
         }
         assert!(self.account.valid());
         Ok(())

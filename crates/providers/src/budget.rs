@@ -174,9 +174,9 @@ impl Pace {
         self.change(|books| books.settle(sent, charge))
     }
 
-    pub fn ended(&self, sent: &Sent, is_closed: bool) -> Result<()> {
+    pub fn ended(&self, sent: &Sent) -> Result<()> {
         assert!(sent.charge.is_none());
-        self.change(|books| books.ended(sent.id, is_closed))
+        self.change(|books| books.ended(sent.id))
     }
 
     pub fn cut_off(&self, project: &str) -> Result<usize> {
@@ -196,7 +196,7 @@ impl Pace {
                 return Ok(own.charge);
             }
             let near = books.near(&own)?;
-            let charge = rows.and_then(|rows| own.reconcile(rows, &near, books.now));
+            let charge = own.reconcile(rows, &near, books.now);
             match &charge {
                 Some(charge) => books.settle(&own, charge)?,
                 None => books.look_again(&own)?,

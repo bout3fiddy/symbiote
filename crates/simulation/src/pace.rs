@@ -105,7 +105,7 @@ fn settle_parallel() -> Result<()> {
     }
     assert!(close(concurrent.today.reserved_usd(), 1.25), "sent unheld");
     for sent in requests.into_iter().rev() {
-        concurrent.settle(&sent, Some(0.125), 0);
+        concurrent.settle(&sent, &Charge::Answered(125_000_000), 0);
     }
     concurrent.ramp(initial, 0);
     assert!(concurrent.today.unconfirmed_calls == 0);
@@ -143,13 +143,15 @@ fn reserve_overnight() -> Result<()> {
         "midnight paid a debt"
     );
     let over_ms = DAY_MS + CALL_MS_MAX;
-    let early = sent.reconcile(&[], &[], over_ms - 1);
-    assert_eq!(early, None, "gave up a running request");
-    let late = sent.reconcile(&[], &[], over_ms);
-    assert_eq!(late, Some(Charge::Missing), "held it for ever");
-    held.settle(&sent, Some(0.5), DAY_MS * 2);
+    for (list, over_ms) in [(Some(&[][..]), over_ms), (None, over_ms + DAY_MS)] {
+        let early = sent.reconcile(list, &[], over_ms - 1);
+        assert_eq!(early, None, "gave up a charge");
+        let late = sent.reconcile(list, &[], over_ms);
+        assert_eq!(late, Some(Charge::Unknown), "held it for ever");
+    }
+    held.settle(&sent, &Charge::Unknown, DAY_MS * 2);
     assert_eq!(held.today.unconfirmed_calls, 0);
-    assert!(close(held.today.estimated_usd, 0.5));
+    assert!(close(held.today.estimated_usd, 0.25), "gave the hold back");
     held.jar.cap_usd = 13.0;
     assert!(!held.valid(), "accepted invalid cap");
 
@@ -275,8 +277,9 @@ pub fn simulate_month(seed: u64) -> Result<MonthReport> {
         }
         account.advance(now);
         for sent in open.extract_if(.., |sent: &mut Sent| now >= sent.closes_ms) {
-            let charge = stream.next().is_multiple_of(2).then_some(0.2);
-            account.settle(&sent, charge, now);
+            let is_listed = stream.next().is_multiple_of(2);
+            let charge = [Charge::Unknown, Charge::Answered(200_000_000)];
+            account.settle(&sent, &charge[usize::from(is_listed)], now);
         }
         assert_eq!(account.today.unconfirmed_calls as usize, open.len());
         let wait = account.hunt_wait_ms(now);

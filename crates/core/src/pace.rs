@@ -1,4 +1,4 @@
-use crate::request::{CALL_MS_MAX, OPEN_MAX, Sent};
+use crate::request::{CALL_MS_MAX, Charge, OPEN_MAX, Sent};
 use serde::{Deserialize, Serialize};
 
 pub const HOUR_MS: u64 = 3_600_000;
@@ -219,11 +219,12 @@ impl Account {
             at_ms: now,
             closes_ms: now.saturating_add(CALL_MS_MAX),
             ended_ms: None,
+            is_cut: false,
             charge: None,
         }
     }
 
-    pub fn settle(&mut self, sent: &Sent, charge: Option<f64>, now: u64) {
+    pub fn settle(&mut self, sent: &Sent, charge: &Charge, now: u64) {
         self.advance(now);
         assert!(self.today.unconfirmed_calls > 0);
         self.today.unconfirmed_calls -= 1;
@@ -233,7 +234,9 @@ impl Account {
         }
         assert!(self.jar.left_usd <= self.jar.cap_usd);
         self.advance(now);
-        if let Some(usd) = charge {
+        if *charge != Charge::Refused {
+            let nano_usd = charge.nano_usd();
+            let usd = nano_usd.map_or(HUNT_USD, |nano| nano as f64 / 1e9);
             self.debit(Some(usd), now);
         }
     }

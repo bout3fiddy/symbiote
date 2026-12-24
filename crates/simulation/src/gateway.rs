@@ -1,7 +1,7 @@
 mod dropped;
 
 use anyhow::{Context, Result};
-use serde_json::json;
+use serde_json::{Value, json};
 use symbiote_providers::boundless::{listed, parse_sse, request_allowed};
 use symbiote_providers::catalog;
 
@@ -112,31 +112,50 @@ fn lost_answer() -> Result<()> {
             "reasoning_tokens":3})
     };
     let leap_day = "2024-02-29T23:59:59.200Z";
+    let whole = |rows: &[Value]| json!({"data":rows, "has_more":false});
+    let own = row(profile.id, 7, leap_day);
+    let mut failed = row(profile.id, 0, "2024-03-01T00:00:02.200Z");
+    failed["input_tokens"] = json!(0);
+    for name in ["cached_tokens", "reasoning_tokens"] {
+        failed[name] = Value::Null;
+    }
     let other = row(catalog::DEEPSEEK, 5, leap_day);
-    let failed = json!({"id":"req_2", "model":profile.id, "created_at":"2024-03-01T00:00:02.200Z",
-        "duration_ms":0, "input_tokens":null, "output_tokens":null});
-    let list = json!({"data":[other, row(profile.id, 7, leap_day), failed]});
+    let list = whole(&[other, own.clone(), failed]);
     let found = listed(profile, &list)?;
-    let [(own, usage), (free, _)] = &found[..] else {
+    let [(paid, usage), (free, _)] = &found[..] else {
         anyhow::bail!("misread the list");
     };
     let price = profile.estimate_nano_usd(1_000, 800, 7);
-    assert_eq!((own.start_ms, own.end_ms), (START_MS, START_MS + 5_100));
+    assert_eq!((paid.start_ms, paid.end_ms), (START_MS, START_MS + 5_100));
     assert_eq!(
-        (Some(own.nano_usd), usage.estimated_nano_usd),
+        (Some(paid.nano_usd), usage.estimated_nano_usd),
         (price, price)
     );
     assert_eq!((usage.output_tokens, usage.reported_usd), (Some(7), None));
     assert_eq!((free.start_ms, free.nano_usd), (START_MS + 3_000, 0));
     for unreadable in ["", "2024-02-29 23:59", "2024-00-29T23:59:59.200Z"] {
-        let list = json!({"data":[row(profile.id, 7, unreadable)]});
+        let list = whole(&[row(profile.id, 7, unreadable)]);
         assert!(listed(profile, &list).is_err(), "misread {unreadable}");
     }
+    for name in [
+        "id",
+        "duration_ms",
+        "input_tokens",
+        "cached_tokens",
+        "output_tokens",
+    ] {
+        let mut part = own.clone();
+        part[name] = Value::Null;
+        let list = whole(&[part]);
+        assert!(listed(profile, &list).is_err(), "priced without {name}");
+    }
+    for more in [Value::Null, json!(true)] {
+        let mut list = list.clone();
+        list["has_more"] = more;
+        let part = listed(profile, &list);
+        assert!(part.is_err(), "took one page for the whole list");
+    }
     assert!(listed(profile, &json!({"error":"busy"})).is_err());
-    let page = |goes_on: bool| json!({"data":list["data"], "has_more":goes_on});
-    assert_eq!(listed(profile, &page(false))?.len(), found.len());
-    let first = listed(profile, &page(true));
-    assert!(first.is_err(), "took one page for the whole list");
     Ok(())
 }
 

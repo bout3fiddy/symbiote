@@ -55,7 +55,7 @@ impl Paid {
         }
         for sent in self.pace.due()? {
             let own = self.listed.iter().find(|row| row.id == sent.id.to_string());
-            let own = own.map_or(Charge::Missing, |row| Charge::Listed(row.clone()));
+            let own = own.map_or(Charge::Unknown, |row| Charge::Listed(row.clone()));
             let charge = self.pace.claim(&sent, Some(&self.listed))?;
             assert_eq!(charge, Some(own), "a lost request got another's charge");
         }

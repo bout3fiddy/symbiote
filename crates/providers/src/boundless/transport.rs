@@ -17,7 +17,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use symbiote_core::dispatch::{Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX, is_cut};
-use symbiote_core::request::{CALL_MS_MAX, Charge, EARLY_MS, LATE_MS, Listed, SURE_MS, Sent};
+use symbiote_core::request::{CALL_MS_MAX, Charge, EARLY_MS, LISTED_MS, Listed, SURE_MS, Sent};
 use symbiote_engine::{BudgetStop, Origin, StreamFailure};
 
 type HttpReply = ureq::http::Response<ureq::Body>;
@@ -30,13 +30,13 @@ const API: &str = "https://api.inference.boundless.network/v1";
 const TIMEOUT_SECS: u64 = CALL_MS_MAX / 1000;
 const LIST_SECS: u64 = 3;
 const LIST_BYTES_MAX: u64 = 128 * 1024;
-const LOOKS_MS: [u64; 4] = [500, 2_000, 4_000, 5_000];
+const LOOKS_MS: [u64; 3] = [LISTED_MS, 2_000, 5_000];
 const REQUEST_BYTES_MAX: usize = 2 * 1024 * 1024;
 const _: () = {
     assert!(CONNECT_SECS * 1000 < PATIENCE_MS);
     assert!(PATIENCE_MS + REQUEST_BYTES_MAX as u64 / 10 < TIMEOUT_SECS * 1000);
     assert!(LIST_SECS < CONNECT_SECS);
-    assert!(LOOKS_MS[0] + LOOKS_MS[1] + LOOKS_MS[2] + LOOKS_MS[3] > SURE_MS);
+    assert!(LOOKS_MS[0] + LOOKS_MS[1] + LOOKS_MS[2] > SURE_MS);
     assert!(WAIT_SECS_MAX < TIMEOUT_SECS);
     assert!(ERROR_CODE_BYTES_MAX as u64 <= REFUSAL_BYTES_MAX);
     assert!(REFUSAL_BYTES_MAX <= LIST_BYTES_MAX);
@@ -259,7 +259,7 @@ impl<'a> Boundless<'a> {
                 }
             }
         };
-        Err(self.unfinished(&sent, call, error, false)?)
+        Err(self.unfinished(&sent, call, error)?)
     }
 
     fn finished(&mut self, sent: Sent, call: Call, reply: Value) -> Result<Response> {
@@ -267,7 +267,7 @@ impl<'a> Boundless<'a> {
         let usage = call.timed(usage(call.profile, &reply));
         match usage.nano_usd() {
             Some(nano_usd) => self.pace.settle(&sent, &Charge::Answered(nano_usd))?,
-            None => self.pace.ended(&sent, true)?,
+            None => self.pace.ended(&sent)?,
         }
         assert!(self.failure_usage.is_none());
         decode_measured(reply, usage).inspect_err(|_| self.failure_usage = Some(usage))
@@ -285,7 +285,7 @@ impl<'a> Boundless<'a> {
         if !matches!(code, 400..=405 | 413 | 415 | 422) {
             assert_eq!(call.received_bytes, 0);
             let error = anyhow::anyhow!("Boundless HTTP {code}");
-            return self.unfinished(&sent, call, error, true);
+            return self.unfinished(&sent, call, error);
         }
         assert!(response.status().is_client_error());
         self.pace.settle(&sent, &Charge::Refused)?;
@@ -321,13 +321,11 @@ impl<'a> Boundless<'a> {
         let charge = self.pace.claim(sent, known.map(|(rows, _)| &rows[..]))?;
         let (rows, usages) = found?;
         assert_eq!(rows.len(), usages.len());
-        Ok(match charge {
-            Some(Charge::Listed(own)) => {
-                let place = rows.iter().position(|row| row.id == own.id);
-                place.map(|place| usages[place])
-            }
-            charge => charge.map(|_| Usage::default()),
-        })
+        let Some(Charge::Listed(own)) = charge else {
+            return Ok(None);
+        };
+        let place = rows.iter().position(|row| row.id == own.id);
+        Ok(place.map(|place| usages[place]))
     }
 
     fn listed(&self, sent: &Sent) -> Result<Vec<(Listed, Usage)>> {
@@ -335,7 +333,7 @@ impl<'a> Boundless<'a> {
             return Ok(vec![]);
         };
         let from = sent.at_ms.saturating_sub(EARLY_MS) / 1000;
-        let to = (sent.at_ms + LATE_MS) / 1000 + 1;
+        let to = (sent.at_ms + LISTED_MS) / 1000 + 1;
         assert!((from..to).contains(&(sent.at_ms / 1000)));
         assert!(!sent.model.contains(['&', '?', '#', ' ']));
         let (api, model) = (&self.api, &sent.model);
@@ -395,12 +393,11 @@ impl<'a> Boundless<'a> {
         sent: &Sent,
         mut call: Call,
         error: anyhow::Error,
-        is_closed: bool,
     ) -> Result<anyhow::Error> {
         assert_eq!(call.request, sent.id);
         assert!(self.failure_usage.is_none());
         let stalled = call.stalled() && !self.cancelled();
-        self.pace.ended(sent, is_closed)?;
+        self.pace.ended(sent)?;
         let mut known = None;
         for wait_ms in LOOKS_MS {
             std::thread::sleep(Duration::from_millis(wait_ms));

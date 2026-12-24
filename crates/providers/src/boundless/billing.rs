@@ -21,7 +21,7 @@ pub(super) fn usage(profile: Profile, reply: &Value) -> Usage {
 
 pub fn listed(profile: Profile, list: &Value) -> Result<Vec<(Listed, Usage)>> {
     let rows = list["data"].as_array();
-    let whole = rows.filter(|_| list["has_more"] != true);
+    let whole = rows.filter(|_| list["has_more"] == false);
     let rows = whole.context("unreadable request list")?;
     let same = rows.iter().filter(|row| row["model"] == profile.id);
     let read: Option<Vec<_>> = same.map(|row| read_row(profile, row)).collect();
@@ -31,14 +31,15 @@ pub fn listed(profile: Profile, list: &Value) -> Result<Vec<(Listed, Usage)>> {
 }
 
 fn read_row(profile: Profile, row: &Value) -> Option<(Listed, Usage)> {
-    let spent = |name: &str| row[name].as_u64().unwrap_or_default();
+    let input = row["input_tokens"].as_u64()?;
+    let cached = row["cached_tokens"].as_u64();
     let usage = usage(
         profile,
         &json!({"usage": {
-            "input_tokens": spent("input_tokens"),
-            "output_tokens": spent("output_tokens"),
-            "input_tokens_details": {"cached_tokens": spent("cached_tokens")},
-            "output_tokens_details": {"reasoning_tokens": spent("reasoning_tokens")},
+            "input_tokens": input,
+            "output_tokens": row["output_tokens"].as_u64()?,
+            "input_tokens_details": {"cached_tokens": cached.or((input == 0).then_some(0))?},
+            "output_tokens_details": {"reasoning_tokens": row["reasoning_tokens"]},
         }}),
     );
     let start_ms = started_ms(row)?;
