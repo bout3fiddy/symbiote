@@ -110,7 +110,7 @@ impl symbiote_engine::Workers for RebaseTeam<'_> {
         step: &symbiote_core::Step,
         plan: &symbiote_engine::Plan,
         snapshot: &symbiote_engine::Snapshot,
-        meter: &mut symbiote_engine::Meter,
+        sheet: &mut symbiote_engine::Sheet,
     ) -> Result<symbiote_core::Reply> {
         if matches!(
             step,
@@ -123,16 +123,16 @@ impl symbiote_engine::Workers for RebaseTeam<'_> {
                 step,
                 plan,
                 snapshot,
-                meter,
+                sheet,
             );
         }
         if let Some(pace) = self.0 {
             let mut team = factory::workers(pace, stopped)?;
-            return team.execute(step, plan, snapshot, meter);
+            return team.execute(step, plan, snapshot, sheet);
         }
         let pace = budget::Pace::inference()?;
         let mut team = factory::workers(&pace, stopped)?;
-        let reply = team.execute(step, plan, snapshot, meter)?;
+        let reply = team.execute(step, plan, snapshot, sheet)?;
         pace.finish()?;
         Ok(reply)
     }

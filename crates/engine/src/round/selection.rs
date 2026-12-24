@@ -19,7 +19,7 @@ pub(super) struct Selection {
 
 pub(super) struct Known {
     pub(super) failures: Vec<String>,
-    pub(super) approval: Option<Meter>,
+    pub(super) approval: Option<Sheet>,
     pub(super) patch: Option<String>,
 }
 
@@ -41,10 +41,13 @@ impl Known {
                 Some(Outcome::Rejected) if last.is_none() => Some(REFUSED.to_owned()),
                 _ => None,
             });
-            if let Some(mut judged) = run.approval() {
+            if let Some(meter) = run.approval() {
                 let proof = repo.evidence(run.run.id)?;
-                judged.judge_summaries = proof.map_or_else(Vec::new, |seen| seen.judge_reasons);
-                approval = Some(judged);
+                approval = Some(Sheet {
+                    meter,
+                    judge_summaries: proof.map_or_else(Vec::new, |seen| seen.judge_reasons),
+                    ..Sheet::default()
+                });
             }
             if let (Some(_), Some(made), None) = (&run.delivery, &run.run.proposal, &bug.undo) {
                 let from = &run.run.base.head;

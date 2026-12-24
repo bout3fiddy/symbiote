@@ -16,8 +16,8 @@ pub(super) fn replay() -> Result<()> {
             model: Tinkerer { case, seen: vec![] },
             sandbox: Shaky(Disposable::new(case)?, is_down),
         };
-        let mut meter = symbiote_engine::Meter::default();
-        let reply = team.execute(&Step::Hunt, &plan, &snapshot, &mut meter)?;
+        let mut sheet = symbiote_engine::Sheet::default();
+        let reply = team.execute(&Step::Hunt, &plan, &snapshot, &mut sheet)?;
         assert!(matches!(reply, Reply::Hunt(Some(_))), "gave up: {reply:?}");
         let seen = team.model.seen;
         let runs = if is_down { 0 } else { RUNS_MAX };
@@ -32,7 +32,7 @@ pub(super) fn replay() -> Result<()> {
         let refusal = ["no test runs left", "sandbox unavailable"][usize::from(is_down)];
         assert!(seen[runs + 1].contains(refusal), "{}", seen[runs + 1]);
         assert_eq!(team.sandbox.0.trips, runs, "ran more than allowed");
-        let noted = meter.calls.iter().flat_map(|call| &call.reads);
+        let noted = sheet.meter.calls.iter().flat_map(|call| &call.reads);
         assert_eq!(
             noted.filter(|note| *note == "!0").count(),
             runs,

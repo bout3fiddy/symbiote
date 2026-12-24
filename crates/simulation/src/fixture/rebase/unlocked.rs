@@ -25,7 +25,7 @@ impl Workers for Open<'_> {
         step: &Step,
         plan: &Plan,
         snapshot: &Snapshot,
-        meter: &mut symbiote_engine::Meter,
+        sheet: &mut symbiote_engine::Sheet,
     ) -> Result<Reply> {
         let guard = self.repo.lock().context("state stayed locked")?;
         if matches!(step, Step::Verify(_)) {
@@ -39,13 +39,13 @@ impl Workers for Open<'_> {
                 Meanwhile::Withdraw => {
                     drop(guard);
                     self.repo.withdraw(self.id)?;
-                    return self.inner.execute(step, plan, snapshot, meter);
+                    return self.inner.execute(step, plan, snapshot, sheet);
                 }
             }
             self.repo.save(&state)?;
         }
         drop(guard);
-        self.inner.execute(step, plan, snapshot, meter)
+        self.inner.execute(step, plan, snapshot, sheet)
     }
 }
 

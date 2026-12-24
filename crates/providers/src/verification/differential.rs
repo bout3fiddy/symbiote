@@ -5,7 +5,7 @@ use super::{
 use anyhow::Result;
 use serde_json::json;
 use symbiote_core::Candidate;
-use symbiote_engine::{Meter, Patch, Recipe};
+use symbiote_engine::{Patch, Recipe, Sheet};
 use symbiote_engine::{Plan, Snapshot};
 
 pub(super) struct Differential {
@@ -30,10 +30,10 @@ impl Differential {
         plan: &Plan,
         snapshot: &Snapshot,
         candidate: &Candidate,
-        meter: &mut Meter,
+        sheet: &mut Sheet,
     ) -> Result<bool> {
         assert!(self.suite_only);
-        let Some(before) = baseline(sandbox, plan, snapshot, meter)? else {
+        let Some(before) = baseline(sandbox, plan, snapshot, sheet)? else {
             return Ok(false);
         };
         let newly_broken: Vec<_> = self
@@ -77,9 +77,9 @@ fn baseline(
     sandbox: &mut impl Sandbox,
     plan: &Plan,
     snapshot: &Snapshot,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
 ) -> Result<Option<Vec<[String; 2]>>> {
-    if let Some(cached) = &meter.baseline_before {
+    if let Some(cached) = &sheet.baseline_before {
         return Ok(Some(cached.clone()));
     }
     if plan.undo.is_some() {
@@ -88,7 +88,7 @@ fn baseline(
     let paths = std::slice::from_ref(&plan.target);
     let (failures, unknown) =
         run_suite(sandbox, plan, snapshot, paths, plan.recipe.clone())?.baseline();
-    meter.baseline_observed = Some((failures.clone(), unknown));
+    sheet.baseline_observed = Some((failures.clone(), unknown));
     assert!(!unknown || failures.is_empty());
     assert!(failures.len() <= FAILED_TESTS_MAX);
     Ok((!unknown).then_some(failures))

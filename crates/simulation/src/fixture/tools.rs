@@ -22,12 +22,12 @@ pub(super) fn replay_models(repo: &Repo) -> Result<()> {
         model: ErgoToolsModel { saw_tools: false },
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
-    let mut ergo_meter = symbiote_engine::Meter::default();
+    let mut ergo_sheet = symbiote_engine::Sheet::default();
     let ergo_reply = ergo_team.execute(
         &symbiote_core::Step::Hunt,
         &ds_plan,
         &ds_snap,
-        &mut ergo_meter,
+        &mut ergo_sheet,
     )?;
     assert!(ergo_reply == symbiote_core::Reply::Hunt(None));
     assert!(
@@ -41,12 +41,12 @@ pub(super) fn replay_models(repo: &Repo) -> Result<()> {
         },
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
-    let mut tie_meter = symbiote_engine::Meter::default();
+    let mut tie_sheet = symbiote_engine::Sheet::default();
     let tie_reply = tie_team.execute(
         &symbiote_core::Step::Hunt,
         &ds_plan,
         &ds_snap,
-        &mut tie_meter,
+        &mut tie_sheet,
     )?;
     assert!(tie_reply == symbiote_core::Reply::Hunt(None));
     assert!(tie_team.model.saw_no_tools, "tie direct mode check failed");
@@ -66,8 +66,8 @@ fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
             },
             sandbox: Disposable::new(sample(Runtime::Bun))?,
         };
-        let mut ds_meter = symbiote_engine::Meter::default();
-        let ds_reply = ds_team.execute(&symbiote_core::Step::Hunt, ds_plan, ds_snap, &mut ds_meter);
+        let mut ds_sheet = symbiote_engine::Sheet::default();
+        let ds_reply = ds_team.execute(&symbiote_core::Step::Hunt, ds_plan, ds_snap, &mut ds_sheet);
         assert!(ds_team.model.saw_high_first);
         if answerless == 3 {
             assert!(ds_reply.is_err() && ds_team.model.calls == 3, "asked on");
@@ -88,10 +88,10 @@ fn check_pieces(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
             model: PiecesModel(pieces.to_vec()),
             sandbox: Disposable::new(sample(Runtime::Bun))?,
         };
-        let mut meter = symbiote_engine::Meter::default();
-        let reply = team.execute(&Step::Hunt, plan, snapshot, &mut meter)?;
+        let mut sheet = symbiote_engine::Sheet::default();
+        let reply = team.execute(&Step::Hunt, plan, snapshot, &mut sheet)?;
         assert_eq!(reply, Reply::Hunt(None));
-        assert_eq!(meter.covered.as_deref(), Some("two words"));
+        assert_eq!(sheet.covered.as_deref(), Some("two words"));
     }
     Ok(())
 }
@@ -114,8 +114,8 @@ fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
         model: LongThoughtModel { calls: 0 },
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
-    let mut meter = symbiote_engine::Meter::default();
-    let reply = team.execute(&symbiote_core::Step::Hunt, plan, snapshot, &mut meter)?;
+    let mut sheet = symbiote_engine::Sheet::default();
+    let reply = team.execute(&symbiote_core::Step::Hunt, plan, snapshot, &mut sheet)?;
     assert_eq!(team.model.calls, 10, "started over to look for more");
     let symbiote_core::Reply::Hunt(Some(claim)) = reply else {
         bail!("missing find");
@@ -125,8 +125,8 @@ fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
         failure: "x".into(),
         judge_reasons: vec![],
     });
-    meter.calls.clear();
-    assert!(team.execute(&repair, plan, snapshot, &mut meter).is_err());
+    sheet.meter.calls.clear();
+    assert!(team.execute(&repair, plan, snapshot, &mut sheet).is_err());
     assert_eq!(
         team.model.calls,
         12 + 3,
@@ -188,8 +188,8 @@ fn check_parallel(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
         },
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
-    let mut pt_meter = symbiote_engine::Meter::default();
-    let pt_reply = pt_team.execute(&symbiote_core::Step::Hunt, ds_plan, ds_snap, &mut pt_meter)?;
+    let mut pt_sheet = symbiote_engine::Sheet::default();
+    let pt_reply = pt_team.execute(&symbiote_core::Step::Hunt, ds_plan, ds_snap, &mut pt_sheet)?;
     assert!(matches!(pt_reply, symbiote_core::Reply::Hunt(Some(_))));
     assert!(pt_team.model.saw_parallel_tool_results);
     assert!(
@@ -209,8 +209,8 @@ fn check_pages(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
         model: PagesModel(vec![], plan.context[0].clone()),
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
-    let mut meter = symbiote_engine::Meter::default();
-    let reply = team.execute(&Step::Hunt, plan, snapshot, &mut meter)?;
+    let mut sheet = symbiote_engine::Sheet::default();
+    let reply = team.execute(&Step::Hunt, plan, snapshot, &mut sheet)?;
     assert_eq!(reply, Reply::Hunt(None));
     let ends = [32 * 1024, 100 + 8 * 1024];
     assert_eq!(team.model.0, ends, "a look into the middle of a file grew");
@@ -270,8 +270,8 @@ fn check_search(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
         model: SearchModel(asked),
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
-    let mut meter = symbiote_engine::Meter::default();
-    let reply = team.execute(&Step::Hunt, plan, snapshot, &mut meter)?;
+    let mut sheet = symbiote_engine::Sheet::default();
+    let reply = team.execute(&Step::Hunt, plan, snapshot, &mut sheet)?;
     assert_eq!(reply, Reply::Hunt(None));
     fs::write(&file, kept)?;
     Ok(())

@@ -90,7 +90,7 @@ fn check_recovery(plan: &Plan, snap: &Snapshot) -> Result<()> {
         saw_repo_docs: false,
         judge_calls: 0,
     };
-    let mut meter = symbiote_engine::Meter::default();
+    let mut sheet = symbiote_engine::Sheet::default();
     let proof = symbiote_core::Proof {
         claim: symbiote_core::Claim {
             title: "off by one".into(),
@@ -111,7 +111,7 @@ fn check_recovery(plan: &Plan, snap: &Snapshot) -> Result<()> {
         model,
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
-    let reply = team.execute(&symbiote_core::Step::Judge(proof), plan, snap, &mut meter)?;
+    let reply = team.execute(&symbiote_core::Step::Judge(proof), plan, snap, &mut sheet)?;
     assert!(reply == symbiote_core::Reply::Judge(true));
     assert!(team.model.saw_low_recovery);
     assert!(

@@ -159,11 +159,11 @@ impl Workers for Pair<'_> {
         step: &Step,
         plan: &Plan,
         snapshot: &Snapshot,
-        meter: &mut symbiote_engine::Meter,
+        sheet: &mut symbiote_engine::Sheet,
     ) -> Result<Reply> {
         let read = matches!(step, Step::Repair(_)).then(|| snapshot.path().to_owned());
         self.team.sandbox.readers = read.into_iter().collect();
-        self.team.execute(step, plan, snapshot, meter)
+        self.team.execute(step, plan, snapshot, sheet)
     }
     fn execute_both(
         &mut self,
@@ -181,10 +181,10 @@ impl Workers for Pair<'_> {
         &mut self,
         plan: &Plan,
         snapshot: &Snapshot,
-        meter: &mut symbiote_engine::Meter,
+        sheet: &mut symbiote_engine::Sheet,
         asked: symbiote_engine::Questions,
     ) {
-        self.team.ask_on(plan, snapshot, meter, asked);
+        self.team.ask_on(plan, snapshot, sheet, asked);
     }
 }
 

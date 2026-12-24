@@ -79,43 +79,45 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
         failure: "t: Expected: 2 | Received: 1".into(),
         judge_reasons: vec![],
     };
-    let mut jmeter = symbiote_engine::Meter::default();
-    let jreply = team.execute(&Step::Judge(proof.clone()), plan, snap, &mut jmeter)?;
+    let mut jsheet = symbiote_engine::Sheet::default();
+    let jreply = team.execute(&Step::Judge(proof.clone()), plan, snap, &mut jsheet)?;
     assert!(jreply == Reply::Judge(true));
     assert_eq!(
-        jmeter.calls.len(),
+        jsheet.meter.calls.len(),
         3,
         "a refused claim needs a second and third judge"
     );
-    let asked = jmeter.calls.iter().filter_map(|call| call.model.as_deref());
+    let calls = jsheet.meter.calls.iter();
+    let asked = calls.filter_map(|call| call.model.as_deref());
     assert!(asked.eq([HUNTER, FIXER, ERGO]), "the wrong judges");
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 0);
     let review = Step::Review(symbiote_core::Candidate {
         proof: proof.clone(),
         edit: serde_json::from_value(edits(&[["src/server/a.ts", "b(n) + c(n)", "b(n)"]]))?,
     });
-    let mut vmeter = symbiote_engine::Meter::default();
-    let vreply = team.execute(&review, plan, snap, &mut vmeter)?;
+    let mut vsheet = symbiote_engine::Sheet::default();
+    let vreply = team.execute(&review, plan, snap, &mut vsheet)?;
     assert!(vreply == Reply::Review(true));
     assert_eq!(par_count.load(std::sync::atomic::Ordering::SeqCst), 1);
-    let asked = vmeter.calls.iter().filter_map(|call| call.model.as_deref());
+    let calls = vsheet.meter.calls.iter();
+    let asked = calls.filter_map(|call| call.model.as_deref());
     assert!(
         asked.eq([ERGO, SECOND, HUNTER]),
         "the strict reviewers go first"
     );
-    let rules = [&jmeter, &vmeter].map(|meter| meter.rule_id.as_deref());
+    let rules = [&jsheet, &vsheet].map(|sheet| sheet.meter.rule_id.as_deref());
     assert_eq!(rules, [None, Some("retry_race")], "the fix lost its rule");
     interrupted_panel(team.model.clone(), plan, snap, &review)?;
     let judge = Step::Judge(proof.clone());
     resting_panel(team.model.clone(), plan, snap, [&judge, &review])?;
-    let mut rmeter = symbiote_engine::Meter::default();
-    let repair = team.execute(&Step::Repair(proof), plan, snap, &mut rmeter)?;
+    let mut rsheet = symbiote_engine::Sheet::default();
+    let repair = team.execute(&Step::Repair(proof), plan, snap, &mut rsheet)?;
     assert!(matches!(repair, Reply::Repair(_)));
     assert!(glm_repair.load(std::sync::atomic::Ordering::SeqCst) == 1);
     assert!(
-        rmeter.model.as_deref() == Some("amazon/ergo"),
+        rsheet.meter.model.as_deref() == Some("amazon/ergo"),
         "wrong first writer: {:?}",
-        rmeter.model
+        rsheet.meter.model
     );
 
     Ok(())
@@ -133,17 +135,17 @@ fn interrupted_panel(
             model: model.clone(),
             sandbox: Disposable::new(sample(Runtime::Bun))?,
         };
-        let mut meter = symbiote_engine::Meter::default();
+        let mut sheet = symbiote_engine::Sheet::default();
         let fault = team
-            .execute(review, plan, snap, &mut meter)
+            .execute(review, plan, snap, &mut sheet)
             .expect_err("lost budget stop during parallel vote");
         assert!(fault.is::<BudgetStop>());
         assert!(BudgetStop::is_unknown(&fault));
-        assert_eq!(meter.calls.len(), 2);
-        let stopped = &meter.calls[0];
+        assert_eq!(sheet.meter.calls.len(), 2);
+        let stopped = &sheet.meter.calls[0];
         assert_eq!(stopped.model.as_deref(), Some("amazon/ergo"));
         assert_eq!(stopped.reason.as_deref(), Some("provider_failure"));
-        let sibling = &meter.calls[1];
+        let sibling = &sheet.meter.calls[1];
         assert_eq!(sibling.model.as_deref(), Some(SECOND));
         if matches!(faults, Faults::FirstUnknown) {
             assert_eq!(sibling.input_tokens, Some(100));
@@ -159,9 +161,9 @@ fn interrupted_panel(
         model,
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
-    let mut meter = symbiote_engine::Meter::default();
-    assert!(team.execute(review, plan, snap, &mut meter)? == Reply::Review(true));
-    let votes = meter.calls.iter().map(|call| call.reason.as_deref());
+    let mut sheet = symbiote_engine::Sheet::default();
+    assert!(team.execute(review, plan, snap, &mut sheet)? == Reply::Review(true));
+    let votes = sheet.meter.calls.iter().map(|call| call.reason.as_deref());
     let expected = ["approved", "invalid_vote", "approved"].map(Some);
     assert!(votes.eq(expected), "one reviewer decided alone");
     Ok(())
@@ -185,9 +187,10 @@ fn resting_panel(
             sandbox: Disposable::new(sample(Runtime::Bun))?,
         };
         for (step, voters) in steps.into_iter().zip([&[judge][..], &reviewers]) {
-            let mut meter = symbiote_engine::Meter::default();
-            team.execute(step, plan, snap, &mut meter)?;
-            let asked = meter.calls.iter().filter_map(|call| call.model.as_deref());
+            let mut sheet = symbiote_engine::Sheet::default();
+            team.execute(step, plan, snap, &mut sheet)?;
+            let calls = sheet.meter.calls.iter();
+            let asked = calls.filter_map(|call| call.model.as_deref());
             assert!(asked.eq(voters.iter().copied()), "asked a resting voter");
         }
     }

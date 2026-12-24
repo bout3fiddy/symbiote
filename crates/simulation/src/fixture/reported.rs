@@ -1,5 +1,7 @@
 use super::*;
 use resume::{AnyStage, queue};
+use symbiote_core::Severity::{self, High, Low};
+use symbiote_core::bug::{Kind, Waiting, line_up};
 use symbiote_providers::boundless::{decode, encode};
 
 const WORDS: &str = "I asked for 12 with a limit of 9 and got 12 back, it should be 9";
@@ -9,6 +11,7 @@ const REPORTERS: usize = 16;
 const DECLINED: usize = 100;
 
 pub(super) fn replay() -> Result<()> {
+    in_order();
     named()?;
     for is_moving in [false, true] {
         searched(is_moving).with_context(|| format!("main moves: {is_moving}"))?;
@@ -55,6 +58,27 @@ fn round(repo: &Repo, model: Reporter<'_>) -> Result<(Outcome, Vec<Action>, Vec<
     .round(&mut team)?
     .context("missing run")?;
     Ok((run.outcome, actions, team.model.hunters))
+}
+
+fn in_order() {
+    let bug = |id: u64, kind: Kind, tries: u64, severity: Option<Severity>| Waiting {
+        id,
+        kind,
+        tries,
+        severity,
+    };
+    let line = line_up(vec![
+        bug(1, Kind::Find, 1, Some(High)),
+        bug(2, Kind::Find, 0, None),
+        bug(3, Kind::Find, 0, Some(Low)),
+        bug(5, Kind::Find, 0, Some(High)),
+        bug(4, Kind::Find, 0, Some(High)),
+        bug(6, Kind::Redo, 3, None),
+        bug(7, Kind::Report, 1, None),
+        bug(8, Kind::Report, 0, None),
+    ]);
+    let ids: Vec<_> = line.iter().map(|bug| bug.id).collect();
+    assert_eq!(ids, [8, 7, 6, 4, 5, 3, 2, 1]);
 }
 
 fn named() -> Result<()> {

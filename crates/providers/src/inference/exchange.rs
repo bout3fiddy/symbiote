@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fmt::Display};
 use symbiote_core::Claim;
-use symbiote_engine::{BudgetStop, Meter, PROBE_BYTES_MAX, Plan, Snapshot};
+use symbiote_engine::{BudgetStop, Meter, PROBE_BYTES_MAX, Plan, Sheet, Snapshot};
 
 const CONTEXT_WRAP_BYTES: usize = 880 * 1024;
 const TOOL_BATCH_MAX: usize = 8;
@@ -121,9 +121,9 @@ impl Exchange<'_> {
         self,
         model: &mut impl ModelProvider,
         stage: &Value,
-        meter: &mut Meter,
+        sheet: &mut Sheet,
     ) -> Result<Value> {
-        let answer = self.checked(model, stage, meter, None, |_, data, _| {
+        let answer = self.checked(model, stage, sheet, None, |_, data, _| {
             Ok(Ok::<_, &str>(data))
         })?;
         answer.map_err(anyhow::Error::msg)
@@ -133,20 +133,20 @@ impl Exchange<'_> {
         mut self,
         model: &mut M,
         stage: &Value,
-        meter: &mut Meter,
+        sheet: &mut Sheet,
         bench: Option<&Bench<'_>>,
-        mut check: impl FnMut(&mut M, Value, &mut Meter) -> Result<Result<T, E>>,
+        mut check: impl FnMut(&mut M, Value, &mut Sheet) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
         assert!(!self.id.is_empty());
         assert!(self.max_turns <= TURNS_MAX);
         let mut profile = resolve(self.id).context("unregistered model")?;
         let mut line = self.spares.to_vec();
         line.retain(|spare| *spare != self.id);
-        let mut chat = Conversation::open(&self, stage, meter.thread.take(), bench)?;
+        let mut chat = Conversation::open(&self, stage, sheet.thread.take(), bench)?;
         for index in 0..=self.max_turns + CORRECTIONS_MAX {
             assert!(!line.contains(&self.id));
             if model.is_resting(self.id)
-                && let Some(next) = chat.hand_over(&mut line, model, meter, false)
+                && let Some(next) = chat.hand_over(&mut line, model, &mut sheet.meter, false)
             {
                 (self.id, profile) = (next.id, next);
             }
@@ -161,26 +161,26 @@ impl Exchange<'_> {
                 ..Default::default()
             };
             let answer = complete(model, request, &mut call);
-            let asked = meter.calls.len();
-            meter.calls.push(call);
+            let asked = sheet.meter.calls.len();
+            sheet.meter.calls.push(call);
             let reply = match answer {
                 Ok(reply) => reply,
                 Err(error) if error.is::<BudgetStop>() => return Err(error),
                 Err(error) => {
-                    let next = chat.hand_over(&mut line, model, meter, true);
+                    let next = chat.hand_over(&mut line, model, &mut sheet.meter, true);
                     profile = next.ok_or(error)?;
                     self.id = profile.id;
                     continue;
                 }
             };
-            let Some(data) = chat.accept(model, reply, &turn, &self, meter)? else {
+            let Some(data) = chat.accept(model, reply, &turn, &self, &mut sheet.meter)? else {
                 continue;
             };
             assert!(conclusive(&data));
             let draft = data.to_string();
-            let checked = check(model, data, meter)?;
+            let checked = check(model, data, sheet)?;
             if let Err(problem) = &checked {
-                meter.calls[asked].summary = clean_summary(Some(problem.to_string()));
+                sheet.meter.calls[asked].summary = clean_summary(Some(problem.to_string()));
             }
             match checked {
                 Err(problem)
@@ -191,7 +191,7 @@ impl Exchange<'_> {
                 }
                 Ok(done) => {
                     chat.messages.push(Message::Assistant(draft));
-                    meter.thread = Some((self.id.to_owned(), json!(chat.messages)));
+                    sheet.thread = Some((self.id.to_owned(), json!(chat.messages)));
                     return Ok(Ok(done));
                 }
                 refused => return Ok(refused),

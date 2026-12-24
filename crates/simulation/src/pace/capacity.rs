@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Month};
 use symbiote_core::schedule::WORKERS_MAX;
 use symbiote_core::{Lens, Reply, Step};
-use symbiote_engine::{Meter, RUNNER, Repo, bounded, now_ms};
+use symbiote_engine::{RUNNER, Repo, Sheet, bounded, now_ms};
 use symbiote_providers::budget::Pace;
 use symbiote_providers::check_sandbox;
 use symbiote_providers::sandbox::{Availability, Capacity, Monthly, Sandbox, Unavailable};
@@ -291,13 +291,13 @@ pub(crate) fn substitute_sandbox(repo: &Repo, case: Sample) -> Result<()> {
     let snapshot = repo.snapshot(&plan)?;
     let mut runner = ScriptedRunner(0);
     assert_eq!(pace.width(), 2);
-    let mut meter = Meter::default();
-    let result = check_sandbox(&mut runner, &Step::Baseline, &plan, &snapshot, &mut meter)?;
+    let mut sheet = Sheet::default();
+    let result = check_sandbox(&mut runner, &Step::Baseline, &plan, &snapshot, &mut sheet)?;
     assert!(matches!(result, Reply::Baseline(true)));
-    assert_eq!(meter.checks.len(), 1);
-    assert_eq!(meter.checks[0].duration_ms, 42);
+    assert_eq!(sheet.meter.checks.len(), 1);
+    assert_eq!(sheet.meter.checks[0].duration_ms, 42);
     assert!(!snapshot.path().join(RUNNER).try_exists()?);
-    let Err(error) = check_sandbox(&mut runner, &Step::Baseline, &plan, &snapshot, &mut meter)
+    let Err(error) = check_sandbox(&mut runner, &Step::Baseline, &plan, &snapshot, &mut sheet)
     else {
         bail!("ignored sandbox outage");
     };

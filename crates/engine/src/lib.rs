@@ -9,10 +9,12 @@ mod learning;
 pub mod lockfiles;
 mod report;
 mod round;
+mod sheet;
 pub mod simulator;
 pub use bugs::Bug;
 pub use journal::{Also, Check, Meter, Trace};
 pub use learning::{Guidance, bounded};
+pub use sheet::Sheet;
 mod remote;
 pub use remote::{Access, Connection, attached, connect, storage_home};
 pub mod process;
@@ -73,7 +75,7 @@ impl BudgetStop {
     }
 }
 
-pub type Work<'a> = (&'a Step, &'a Snapshot, &'a mut Meter);
+pub type Work<'a> = (&'a Step, &'a Snapshot, &'a mut Sheet);
 
 pub trait Workers {
     fn hunters(&self) -> (&'static [&'static str], &'static [&'static str]) {
@@ -87,17 +89,17 @@ pub trait Workers {
         step: &Step,
         plan: &Plan,
         snapshot: &Snapshot,
-        meter: &mut Meter,
+        sheet: &mut Sheet,
     ) -> Result<Reply>;
     fn execute_both(
         &mut self,
         plan: &Plan,
-        (step, snapshot, meter): Work<'_>,
+        (step, snapshot, sheet): Work<'_>,
         _: Work<'_>,
     ) -> (Result<Reply>, Option<Result<Reply>>) {
-        (self.execute(step, plan, snapshot, meter), None)
+        (self.execute(step, plan, snapshot, sheet), None)
     }
-    fn ask_on(&mut self, _: &Plan, _: &Snapshot, _: &mut Meter, _: Questions) {}
+    fn ask_on(&mut self, _: &Plan, _: &Snapshot, _: &mut Sheet, _: Questions) {}
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -176,7 +178,7 @@ impl Controller<'_> {
         let paths = changes.iter().map(|p| p.path.clone()).collect();
         let result = self.repo.publish(&plan.base, changes, ticket.id);
         self.repo
-            .measured(ticket, Meter::default(), result.as_ref().map(|_| None))?;
+            .measured(ticket, Sheet::default(), result.as_ref().map(|_| None))?;
         let (branch, commit) = result?;
         ticket.proposal = Some(Proposal {
             title: candidate.proof.claim.title.clone(),

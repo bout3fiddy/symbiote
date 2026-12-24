@@ -8,8 +8,8 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use symbiote_core::{Candidate, Claim, Observation};
 use symbiote_core::{REPLAYS, Reply, Step};
-use symbiote_engine::{Meter, Patch};
 use symbiote_engine::{PROBE_BYTES_MAX, Plan, Snapshot, bounded};
+use symbiote_engine::{Patch, Sheet};
 
 use super::differential::{Differential, check_hardening};
 
@@ -29,14 +29,14 @@ pub fn check(
     step: &Step,
     plan: &Plan,
     snapshot: &Snapshot,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
 ) -> Result<Reply> {
-    let scope = if matches!(step, Step::Verify(_)) && meter.fast {
+    let scope = if matches!(step, Step::Verify(_)) && sheet.fast {
         Scope::Fast
     } else {
         Scope::Full
     };
-    examine(sandbox, step, (plan, snapshot), scope, meter)
+    examine(sandbox, step, (plan, snapshot), scope, sheet)
 }
 
 pub(super) fn examine(
@@ -44,7 +44,7 @@ pub(super) fn examine(
     step: &Step,
     (plan, snapshot): (&Plan, &Snapshot),
     scope: Scope,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
 ) -> Result<Reply> {
     let mut hardening = match step {
         Step::Verify(candidate) => snapshot
@@ -60,12 +60,12 @@ pub(super) fn examine(
         scope,
     };
     let mut verdict = run(sandbox, step, plan, snapshot, options)?;
-    meter.checks = std::mem::take(&mut verdict.timings);
-    assert!(meter.checks.len() <= TIMINGS_MAX);
-    let guards = guard_results(plan, step, &mut verdict, meter)?;
+    sheet.meter.checks = std::mem::take(&mut verdict.timings);
+    assert!(sheet.meter.checks.len() <= TIMINGS_MAX);
+    let guards = guard_results(plan, step, &mut verdict, sheet)?;
     match step {
-        Step::Baseline => baseline(plan, snapshot, verdict, guards, meter),
-        Step::Prove(claim) => prove(plan, claim, verdict, meter),
+        Step::Baseline => baseline(plan, snapshot, verdict, guards, sheet),
+        Step::Prove(claim) => prove(plan, claim, verdict, sheet),
         Step::Verify(candidate) => {
             let context = Verification {
                 plan,
@@ -73,7 +73,7 @@ pub(super) fn examine(
                 candidate,
                 hardening,
             };
-            context.finish(sandbox, verdict, guards, scope, meter)
+            context.finish(sandbox, verdict, guards, scope, sheet)
         }
         _ => bail!("unsupported sandbox action"),
     }
@@ -260,7 +260,7 @@ fn guard_results<'a>(
     plan: &'a Plan,
     step: &Step,
     verdict: &mut ResultSet,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
 ) -> Result<Guards<'a>> {
     let guards_only = matches!(step, Step::Baseline) && !plan.guards.is_empty();
     let run_guards = guards_only
@@ -285,7 +285,7 @@ fn guard_results<'a>(
                 "invalid"
             }
         };
-        meter.guards.insert(*id, label.to_owned());
+        sheet.meter.guards.insert(*id, label.to_owned());
     }
 
     assert!(verdict.guards.is_empty());
@@ -299,14 +299,14 @@ fn baseline(
     snapshot: &Snapshot,
     verdict: ResultSet,
     guards: Guards<'_>,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
 ) -> Result<Reply> {
     let checks = verdict.checks && guards.passed();
     let guards_only = !plan.guards.is_empty();
     let Guards { valid, broken } = guards;
     ensure!(verdict.probes.is_empty(), "unexpected probe");
     if !guards_only {
-        meter.baseline_observed = Some(verdict.baseline());
+        sheet.baseline_observed = Some(verdict.baseline());
     }
     assert!(!checks || valid);
     assert!(!checks || broken.is_none());
@@ -338,7 +338,7 @@ fn baseline(
     Ok(Reply::Baseline(checks))
 }
 
-fn prove(plan: &Plan, claim: &Claim, mut verdict: ResultSet, meter: &mut Meter) -> Result<Reply> {
+fn prove(plan: &Plan, claim: &Claim, mut verdict: ResultSet, sheet: &mut Sheet) -> Result<Reply> {
     let probe_output = verdict
         .probes
         .first()
@@ -347,10 +347,10 @@ fn prove(plan: &Plan, claim: &Claim, mut verdict: ResultSet, meter: &mut Meter) 
 
     assert!(verdict.guards.is_empty());
     assert!(verdict.timings.is_empty());
-    meter.recording = verdict.recording.take();
+    sheet.meter.recording = verdict.recording.take();
     let probes = verdict.observations(claim, plan)?;
     if probe_output.is_some() || verdict.check_diagnostic.is_some() {
-        meter.correction = Some(json!({
+        sheet.correction = Some(json!({
             "probe": probe_output,
             "check_diagnostic": verdict.check_diagnostic,
             "failed_tests": verdict.failed_tests,
@@ -375,7 +375,7 @@ impl Verification<'_> {
         mut verdict: ResultSet,
         guards: Guards<'_>,
         scope: Scope,
-        meter: &mut Meter,
+        sheet: &mut Sheet,
     ) -> Result<Reply> {
         let Self {
             plan,
@@ -394,9 +394,9 @@ impl Verification<'_> {
         let mut checks = verdict.checks && guards.passed();
         let mut failures = Differential::from_verdict(verdict, checks);
         if !checks && failures.suite_only && guards.passed() && passed && scope == Scope::Full {
-            checks = failures.confirm(sandbox, plan, snapshot, candidate, meter)?;
+            checks = failures.confirm(sandbox, plan, snapshot, candidate, sheet)?;
             if checks {
-                meter.differential_pass = true;
+                sheet.meter.differential_pass = true;
             }
         }
         if checks
@@ -409,14 +409,14 @@ impl Verification<'_> {
                 Some("hardening edit did not fail when production edit was reverted".into());
         }
         assert!(!checks || guards.passed());
-        assert!(!meter.differential_pass || passed);
+        assert!(!sheet.meter.differential_pass || passed);
         let failed_guard = guards.broken.map(|claim| claim.title.as_str());
         let Differential {
             failed: effective_failed,
             diagnostic: effective_diag,
             ..
         } = failures;
-        assert!(!meter.differential_pass || guards.passed());
+        assert!(!sheet.meter.differential_pass || guards.passed());
         assert!(!checks || failed_guard.is_none());
         if (!checks || !passed)
             && (probe_output.is_some()
@@ -424,7 +424,7 @@ impl Verification<'_> {
                 || !effective_failed.is_empty()
                 || failed_guard.is_some())
         {
-            meter.correction = Some(json!({
+            sheet.correction = Some(json!({
                 "probe": probe_output,
                 "check_diagnostic": effective_diag,
                 "failed_tests": effective_failed,

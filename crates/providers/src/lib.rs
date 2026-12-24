@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 use symbiote_core::{Candidate, Claim, Edit, Reply, Step};
-use symbiote_engine::{BudgetStop, Meter, Plan, Questions, Snapshot, Work, Workers};
+use symbiote_engine::{BudgetStop, Meter, Plan, Questions, Sheet, Snapshot, Work, Workers};
 
 type AtomicFlag = Arc<AtomicBool>;
 
@@ -46,25 +46,25 @@ fn execute_with<M: ModelProvider, S: Sandbox>(
     step: &Step,
     plan: &Plan,
     snapshot: &Snapshot,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
 ) -> Result<Reply> {
     if matches!(step, Step::Baseline | Step::Prove(_) | Step::Verify(_)) {
-        return verification::check(sandbox, step, plan, snapshot, meter);
+        return verification::check(sandbox, step, plan, snapshot, sheet);
     }
     let place = (plan, snapshot);
     let sandbox = RefCell::new(sandbox);
     let bench = bench(&sandbox, place);
     let Step::Repair(proof) = step else {
-        return inference::ask(model, step, place, meter, Some(&bench), untried);
+        return inference::ask(model, step, place, sheet, Some(&bench), untried);
     };
-    let trial = |model: &mut M, edit: &Edit, meter: &mut Meter| {
+    let trial = |model: &mut M, edit: &Edit, sheet: &mut Sheet| {
         let candidate = Candidate {
             proof: proof.clone(),
             edit: edit.clone(),
         };
-        reviewed_trial(model, *sandbox.borrow_mut(), place, candidate, meter)
+        reviewed_trial(model, *sandbox.borrow_mut(), place, candidate, sheet)
     };
-    inference::ask(model, step, place, meter, Some(&bench), trial)
+    inference::ask(model, step, place, sheet, Some(&bench), trial)
 }
 
 fn bench<'a, S: Sandbox>(
@@ -76,7 +76,7 @@ fn bench<'a, S: Sandbox>(
     move |claim| verification::experiment(*sandbox.borrow_mut(), place, claim)
 }
 
-fn untried<M>(_: &mut M, _: &Edit, _: &mut Meter) -> Result<Option<Value>> {
+fn untried<M>(_: &mut M, _: &Edit, _: &mut Sheet) -> Result<Option<Value>> {
     bail!("only a repair is tried")
 }
 
@@ -85,15 +85,15 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     sandbox: &mut S,
     (plan, snapshot): (&Plan, &Snapshot),
     candidate: Candidate,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
 ) -> Result<Option<Value>> {
     let spare = snapshot.twin(plan)?;
     assert_ne!(spare.path(), snapshot.path());
-    let author = meter.model.clone();
+    let author = sheet.meter.model.clone();
     assert!(author.is_some());
-    let mut review = Meter {
-        exclude_models: meter.exclude_models.iter().cloned().chain(author).collect(),
-        panel: std::mem::take(&mut meter.panel),
+    let mut review = Sheet {
+        exclude_models: sheet.exclude_models.iter().cloned().chain(author).collect(),
+        panel: std::mem::take(&mut sheet.panel),
         ..Default::default()
     };
     let moot = AtomicFlag::default();
@@ -103,8 +103,8 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
     let mut problem = None;
     let (tried, reply) = model.run_parallel(
         |_| {
-            let tried = verification::trial(sandbox, (plan, &spare), &candidate, meter);
-            let settled = matches!(tried, Ok(None)) && meter.verified.is_some();
+            let tried = verification::trial(sandbox, (plan, &spare), &candidate, sheet);
+            let settled = matches!(tried, Ok(None)) && sheet.verified.is_some();
             moot.store(!settled, Ordering::Relaxed);
             drop(running);
             problem = tried?;
@@ -114,19 +114,19 @@ fn reviewed_trial<M: ModelProvider, S: Sandbox>(
             model.cancel_on(moot.clone());
             ensure!(outlived(trial, patience, &moot), BudgetStop("cancelled"));
             let ask =
-                |m: &mut Meter| inference::ask(model, &step, (plan, snapshot), m, None, untried);
+                |m: &mut Sheet| inference::ask(model, &step, (plan, snapshot), m, None, untried);
             timed(&mut review, ask).map(Some)
         },
     );
     if let Some(Ok(Some(reply))) = reply
         && !moot.load(Ordering::Relaxed)
     {
-        meter.reviewed = Some(Box::new((reply, review)));
+        sheet.reviewed = Some(Box::new((reply, review)));
     } else {
-        meter.discard(review);
+        sheet.discard(review);
     }
     tried?;
-    assert!(problem.is_none() || meter.reviewed.is_none());
+    assert!(problem.is_none() || sheet.reviewed.is_none());
     Ok(problem)
 }
 
@@ -137,12 +137,12 @@ fn outlived(trial: Receiver<Infallible>, patience: Duration, moot: &AtomicBool) 
     !moot.load(Ordering::Relaxed)
 }
 
-fn timed(meter: &mut Meter, work: impl FnOnce(&mut Meter) -> Result<Reply>) -> Result<Reply> {
-    assert!(meter.duration_ms.is_none());
+fn timed(sheet: &mut Sheet, work: impl FnOnce(&mut Sheet) -> Result<Reply>) -> Result<Reply> {
+    assert!(sheet.meter.duration_ms.is_none());
     let started = std::time::Instant::now();
-    let reply = work(meter);
-    meter.duration_ms = u64::try_from(started.elapsed().as_millis()).ok();
-    assert!(meter.duration_ms.is_some());
+    let reply = work(sheet);
+    sheet.meter.duration_ms = u64::try_from(started.elapsed().as_millis()).ok();
+    assert!(sheet.meter.duration_ms.is_some());
     reply
 }
 
@@ -162,7 +162,7 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         step: &Step,
         plan: &Plan,
         snapshot: &Snapshot,
-        meter: &mut Meter,
+        sheet: &mut Sheet,
     ) -> Result<Reply> {
         execute_with(
             &mut self.model,
@@ -170,13 +170,13 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
             step,
             plan,
             snapshot,
-            meter,
+            sheet,
         )
     }
     fn execute_both(
         &mut self,
         plan: &Plan,
-        (judge, source, meter): Work<'_>,
+        (judge, source, sheet): Work<'_>,
         (repair, spare, spent): Work<'_>,
     ) -> (Result<Reply>, Option<Result<Reply>>) {
         assert!(matches!(judge, Step::Judge(_)));
@@ -184,13 +184,13 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         assert_ne!(source.path(), spare.path());
         let moot = AtomicFlag::default();
         let sandbox = &mut self.sandbox;
-        meter.moot = Some(moot.clone());
+        sheet.moot = Some(moot.clone());
         let own = |(hunter, _): &(String, Value)| hunter == catalog::author(plan.knobs.writers[0]);
-        spent.thread = meter.thread.take().filter(own);
+        spent.thread = sheet.thread.take().filter(own);
         let verdict = |model: &mut M| {
             let ask =
-                |m: &mut Meter| inference::ask(model, judge, (plan, source), m, None, untried);
-            let reply = timed(meter, ask);
+                |m: &mut Sheet| inference::ask(model, judge, (plan, source), m, None, untried);
+            let reply = timed(sheet, ask);
             let approved = matches!(reply, Ok(Reply::Judge(true)));
             moot.fetch_or(!approved, Ordering::Relaxed);
             reply
@@ -204,15 +204,15 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         let stopped = moot.load(Ordering::Relaxed);
         (verdict, ahead.filter(|reply| reply.is_ok() || !stopped))
     }
-    fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, meter: &mut Meter, asked: Questions) {
-        assert!(meter.model.is_some());
-        assert!(meter.calls.is_empty());
+    fn ask_on(&mut self, plan: &Plan, snapshot: &Snapshot, sheet: &mut Sheet, asked: Questions) {
+        assert!(sheet.meter.model.is_some());
+        assert!(sheet.meter.calls.is_empty());
         let sandbox = RefCell::new(&mut self.sandbox);
         let bench = bench(&sandbox, (plan, snapshot));
         let _ = inference::leads(
             &mut self.model,
             (plan, snapshot),
-            meter,
+            sheet,
             Some(&bench),
             asked,
         );

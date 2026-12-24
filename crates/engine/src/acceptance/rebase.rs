@@ -1,5 +1,5 @@
 use super::*;
-use crate::{BudgetStop, Meter, Plan, Snapshot, Trace, Workers, journal::STAGES_MAX};
+use crate::{BudgetStop, Plan, Sheet, Snapshot, Trace, Workers, journal::STAGES_MAX};
 use symbiote_core::{Action, Candidate, Reply, Step, reproduced};
 
 struct Rebase {
@@ -132,7 +132,7 @@ impl Rebase {
         assert!(!self.paths.is_empty());
         let ticket = &trace.run;
         let mut step = Step::Prove(self.candidate.proof.claim.clone());
-        let reply = self.attempt(repo, ticket, workers, &step, Meter::default())?;
+        let reply = self.attempt(repo, ticket, workers, &step, Sheet::default())?;
         let Reply::Prove(probes) = reply.reply else {
             return Ok(Some(Outcome::Stale));
         };
@@ -146,7 +146,7 @@ impl Rebase {
             return Ok(held);
         }
         step = Step::Review(self.candidate.clone());
-        let reply = self.attempt(repo, ticket, workers, &step, review_meter(trace))?;
+        let reply = self.attempt(repo, ticket, workers, &step, review_sheet(trace))?;
         Ok((!matches!(reply.reply, Reply::Review(true))).then_some(Outcome::Rejected))
     }
 
@@ -156,24 +156,24 @@ impl Rebase {
         ticket: &Ticket,
         workers: &mut dyn Workers,
         step: &Step,
-        mut meter: Meter,
+        mut sheet: Sheet,
     ) -> Result<Observation> {
         let action = step.action().context("missing rebase stage")?;
         assert!(matches!(
             action,
             Action::Prove | Action::Verify | Action::Review
         ));
-        assert!(!meter.fast || action == Action::Verify);
-        assert!(meter.baseline_before.is_none());
+        assert!(!sheet.fast || action == Action::Verify);
+        assert!(sheet.baseline_before.is_none());
         assert_eq!(ticket.target, self.plan.target);
         let started_ms = crate::now_ms()?;
         let lock = repo.transaction(true)?;
         repo.update_trace(ticket, |trace| trace.begin_rebase_stage(action, started_ms))?;
         drop(lock);
-        let reply = workers.execute(step, &self.plan, &self.snapshot, &mut meter);
-        assert!(meter.baseline_observed.is_none());
-        let clean_suite = meter.clean_suite();
-        let timed_out = meter.checks.iter().any(|c| c.code == 124);
+        let reply = workers.execute(step, &self.plan, &self.snapshot, &mut sheet);
+        assert!(sheet.baseline_observed.is_none());
+        let clean_suite = sheet.meter.clean_suite();
+        let timed_out = sheet.meter.checks.iter().any(|c| c.code == 124);
         let duration_ms = crate::now_ms()?.saturating_sub(started_ms);
         let _lock = repo.transaction(true)?;
         repo.update_trace(ticket, |trace| {
@@ -184,7 +184,7 @@ impl Rebase {
                     | Reply::Review(_)
                     | Reply::Judge(false)
                     | Reply::InvalidProbe),
-                ) => trace.reply(value, &mut meter),
+                ) => trace.reply(value, &mut sheet),
                 Ok(_) => "unexpected_reply",
                 Err(error) if BudgetStop::is_unknown(error) => "unknown",
                 Err(_) => "error",
@@ -200,7 +200,7 @@ impl Rebase {
                 "rebase attempt changed"
             );
             last.finish(label, duration_ms);
-            last.meter = meter;
+            last.meter = sheet.meter;
             assert!(last.duration_ms.is_some());
             assert_ne!(last.result, "pending");
             Ok(())
@@ -220,11 +220,11 @@ impl Rebase {
         step: &Step,
     ) -> Result<Option<Outcome>> {
         assert!(matches!(step, Step::Verify(_)));
-        let meter = Meter {
+        let sheet = Sheet {
             fast: true,
             ..Default::default()
         };
-        let observed = self.attempt(repo, ticket, workers, step, meter)?;
+        let observed = self.attempt(repo, ticket, workers, step, sheet)?;
         assert!(!observed.timed_out || !observed.clean_suite);
         ensure!(!observed.timed_out, "rebase verification timed out");
         let passed = matches!(observed.reply, Reply::Verify { .. })
@@ -306,7 +306,7 @@ impl Rebase {
     }
 }
 
-fn review_meter(trace: &Trace) -> Meter {
+fn review_sheet(trace: &Trace) -> Sheet {
     let finder = trace
         .stages
         .iter()
@@ -319,7 +319,7 @@ fn review_meter(trace: &Trace) -> Meter {
         .rev()
         .find(|s| s.action == symbiote_core::Action::Repair)
         .and_then(|s| s.meter.model.clone());
-    Meter {
+    Sheet {
         exclude_models: finder.into_iter().chain(author).collect(),
         ..Default::default()
     }

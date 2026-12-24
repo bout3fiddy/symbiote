@@ -118,7 +118,7 @@ impl Workers for Cut {
         _: &Step,
         _: &Plan,
         _: &Snapshot,
-        _: &mut symbiote_engine::Meter,
+        _: &mut symbiote_engine::Sheet,
     ) -> Result<Reply> {
         bail!("interrupted")
     }

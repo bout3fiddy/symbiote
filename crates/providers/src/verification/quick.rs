@@ -3,25 +3,25 @@ use super::{NEIGHBORS_MAX, Sandbox};
 use anyhow::Result;
 use serde_json::{Value, json};
 use symbiote_core::{Candidate, Step};
-use symbiote_engine::{Meter, Plan, Snapshot};
+use symbiote_engine::{Plan, Sheet, Snapshot};
 
 pub fn trial(
     sandbox: &mut impl Sandbox,
     place: (&Plan, &Snapshot),
     candidate: &Candidate,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
 ) -> Result<Option<Value>> {
     let step = Step::Verify(candidate.clone());
-    let mut verified = Meter {
-        fast: meter.fast,
-        baseline_before: meter.baseline_before.clone(),
+    let mut verified = Sheet {
+        fast: sheet.fast,
+        baseline_before: sheet.baseline_before.clone(),
         ..Default::default()
     };
-    let scope = [Scope::Full, Scope::Trial][usize::from(meter.fast)];
+    let scope = [Scope::Full, Scope::Trial][usize::from(sheet.fast)];
     let reply = examine(sandbox, &step, place, scope, &mut verified)?;
     if let Some((failures, unknown)) = verified.baseline_observed.take() {
-        meter.baseline_before = (!unknown).then(|| failures.clone());
-        meter.baseline_observed = Some((failures, unknown));
+        sheet.baseline_before = (!unknown).then(|| failures.clone());
+        sheet.baseline_observed = Some((failures, unknown));
     }
     if reply.repair_failed() {
         let evidence = verified.correction.take();
@@ -30,8 +30,13 @@ pub fn trial(
         return Ok(Some(evidence));
     }
     assert!(verified.correction.is_none());
-    if verified.checks.iter().any(|check| check.phase == "check") {
-        meter.verified = Some(Box::new((reply, verified)));
+    if verified
+        .meter
+        .checks
+        .iter()
+        .any(|check| check.phase == "check")
+    {
+        sheet.verified = Some(Box::new((reply, verified)));
     }
     Ok(None)
 }

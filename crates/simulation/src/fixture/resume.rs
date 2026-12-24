@@ -285,13 +285,13 @@ impl Workers for Interrupt<'_> {
         step: &Step,
         plan: &Plan,
         snapshot: &Snapshot,
-        meter: &mut symbiote_engine::Meter,
+        sheet: &mut symbiote_engine::Sheet,
     ) -> Result<Reply> {
         if step.action() != Some(self.at) {
-            let reply = self.inner.execute(step, plan, snapshot, meter);
-            let (action, votes) = match &mut meter.reviewed {
-                Some(done) => (Some(Action::Review), &mut done.1.calls),
-                None => (step.action(), &mut meter.calls),
+            let reply = self.inner.execute(step, plan, snapshot, sheet);
+            let (action, votes) = match &mut sheet.reviewed {
+                Some(done) => (Some(Action::Review), &mut done.1.meter.calls),
+                None => (step.action(), &mut sheet.meter.calls),
             };
             if action == self.unsigned {
                 votes.pop();

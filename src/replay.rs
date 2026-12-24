@@ -2,7 +2,7 @@ use super::{Access, Ordering, Project, Runtime, STOP, connect, help, report};
 use anyhow::Result;
 use serde_json::json;
 use symbiote_core::{Observation, Reply, Step, reproduced};
-use symbiote_engine::{Meter, Plan, Snapshot, Workers};
+use symbiote_engine::{Meter, Plan, Sheet, Snapshot, Workers};
 use symbiote_providers::factory;
 
 #[derive(clap::Args)]
@@ -49,28 +49,23 @@ pub(super) fn run(args: Args, json: bool) -> Result<()> {
     let pace = factory::pace()?;
     let mut team = factory::workers(&pace, || STOP.load(Ordering::Relaxed))?;
     let started = symbiote_engine::now_ms()?;
-    let mut hunt_meter = symbiote_engine::Meter::default();
-    let hunt = team.execute(
-        &symbiote_core::Step::Hunt,
-        &plan,
-        &snapshot,
-        &mut hunt_meter,
-    )?;
+    let mut sheet = Sheet::default();
+    let hunt = team.execute(&symbiote_core::Step::Hunt, &plan, &snapshot, &mut sheet)?;
     let (found, verdict, title) = prove(hunt, &mut team, &plan, &snapshot)?;
     assert_eq!(found, title.is_some());
     assert_eq!(!found, verdict == "no_finding");
-    let usd = cost(&hunt_meter)?;
+    let usd = cost(&sheet.meter)?;
     pace.finish()?;
     report(
         json!({
             "commit": plan.base.head,
             "target": plan.target,
             "lens": plan.lens,
-            "model": hunt_meter.model,
+            "model": sheet.meter.model,
             "found": found,
             "verdict": verdict,
             "title": title,
-            "covered": hunt_meter.covered,
+            "covered": sheet.covered,
             "usd": usd,
             "duration_ms": symbiote_engine::now_ms()?.saturating_sub(started),
         }),
@@ -103,7 +98,7 @@ fn prove(
         return Ok((false, "no_finding", None));
     };
     let title = claim.title.clone();
-    let proved = team.execute(&Step::Prove(claim), plan, snapshot, &mut Meter::default())?;
+    let proved = team.execute(&Step::Prove(claim), plan, snapshot, &mut Sheet::default())?;
     let verdict = match proved {
         Reply::Prove(obs) if reproduced(&obs).is_some() => "reproduced",
         Reply::Prove(obs) if obs.iter().all(|o| matches!(o, Observation::Pass)) => "did_not_fail",

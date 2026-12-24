@@ -1,6 +1,6 @@
 use super::*;
 use std::os::unix::fs::symlink;
-use symbiote_engine::Meter;
+use symbiote_engine::Sheet;
 use symbiote_providers::check_sandbox;
 
 const RUST: &str = "
@@ -140,16 +140,16 @@ fn observed(runtime: Runtime, output: &str, code: u8) -> Result<String> {
     );
     plan.recipe.checks = vec![show.into()];
     let snapshot = repo.snapshot(&plan)?;
-    let mut meter = Meter::default();
+    let mut sheet = Sheet::default();
     let mut sandbox = Disposable::new(case)?;
     let bin = sandbox.cache.path().join("bin");
     fs::create_dir(&bin)?;
     for program in ["bun", "cargo", "go", "node", "npm", "zig"] {
         symlink("/usr/bin/true", bin.join(program))?;
     }
-    let reply = check_sandbox(&mut sandbox, &Step::Baseline, &plan, &snapshot, &mut meter)?;
+    let reply = check_sandbox(&mut sandbox, &Step::Baseline, &plan, &snapshot, &mut sheet)?;
     assert!(matches!(reply, Reply::Baseline(false)));
-    let (names, is_unclear) = meter.baseline_observed.context("missing baseline")?;
+    let (names, is_unclear) = sheet.baseline_observed.context("missing baseline")?;
     assert_eq!(names.is_empty(), is_unclear);
     let names: Vec<_> = names.iter().map(|pair| pair.join(" ")).collect();
     Ok(names.join("|"))

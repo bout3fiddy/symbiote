@@ -168,8 +168,8 @@ fn schema_repair(repo: &Repo) -> Result<()> {
         },
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
-    let mut meter = symbiote_engine::Meter::default();
-    let reply = team.execute(&symbiote_core::Step::Hunt, &plan, &snap, &mut meter)?;
+    let mut sheet = symbiote_engine::Sheet::default();
+    let reply = team.execute(&symbiote_core::Step::Hunt, &plan, &snap, &mut sheet)?;
     assert!(matches!(reply, symbiote_core::Reply::Hunt(Some(_))));
     assert!(team.model.calls == 2);
     assert!(

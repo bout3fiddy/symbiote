@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 use symbiote_core::{Reply, Step};
-use symbiote_engine::{BudgetStop, Meter};
+use symbiote_engine::{BudgetStop, Sheet};
 
 const VOTERS_MAX: usize = 3;
 const MAJORITY: usize = 2;
@@ -33,9 +33,9 @@ pub(super) fn evaluate(
     step: &Step,
     task: Exchange<'_>,
     stage: &Value,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
 ) -> Result<Reply> {
-    let mut voters = panel(&meter.exclude_models);
+    let mut voters = panel(&sheet.exclude_models);
     ensure!(voters.len() >= VOTERS_MAX, "insufficient independent panel");
     let is_review = matches!(step, Step::Review(_));
     assert!(is_review || matches!(step, Step::Judge(_)));
@@ -47,8 +47,8 @@ pub(super) fn evaluate(
     assert!(voters.is_sorted_by_key(|id| !order.contains(id)));
     assert_ne!(voters[0], voters[1]);
     let mut ballot = Ballot::default();
-    let mut earlier = std::mem::take(&mut meter.panel);
-    let mut seat = |voter: &str| Meter {
+    let mut earlier = std::mem::take(&mut sheet.panel);
+    let mut seat = |voter: &str| Sheet {
         thread: earlier.extract_if(.., |(id, _)| id == voter).next(),
         ..Default::default()
     };
@@ -62,14 +62,14 @@ pub(super) fn evaluate(
     } else {
         (vote(model, task, voters[0], stage, &mut first), None)
     };
-    assert!(right.is_some() || second.calls.is_empty());
-    let expected = meter.calls.len() + first.calls.len() + second.calls.len();
-    let result = ballot.record(is_review, voters[0], left.flatten(), first, meter);
+    assert!(right.is_some() || second.meter.calls.is_empty());
+    let expected = sheet.meter.calls.len() + first.meter.calls.len() + second.meter.calls.len();
+    let result = ballot.record(is_review, voters[0], left.flatten(), first, sheet);
     let sibling = match right {
-        Some(right) => ballot.record(is_review, voters[1], right.flatten(), second, meter),
+        Some(right) => ballot.record(is_review, voters[1], right.flatten(), second, sheet),
         None => Ok(()),
     };
-    assert_eq!(meter.calls.len(), expected);
+    assert_eq!(sheet.meter.calls.len(), expected);
     if let Err(error) = sibling
         && (result.is_ok() || BudgetStop::is_unknown(&error))
     {
@@ -84,9 +84,9 @@ pub(super) fn evaluate(
         ballot.dispute(&task.plan.target, &mut payload);
         let mut local = seat(voter);
         let vote = vote(model, task, voter, &payload, &mut local).flatten();
-        ballot.record(is_review, voter, vote, local, meter)?;
+        ballot.record(is_review, voter, vote, local, sheet)?;
     }
-    ballot.conclude(step, meter)
+    ballot.conclude(step, sheet)
 }
 
 fn vote(
@@ -94,10 +94,10 @@ fn vote(
     task: Exchange<'_>,
     voter: &str,
     stage: &Value,
-    local: &mut Meter,
+    local: &mut Sheet,
 ) -> Result<Result<Value>> {
     assert!(!voter.is_empty());
-    assert!(local.calls.is_empty());
+    assert!(local.meter.calls.is_empty());
     let mut payload = stage.clone();
     payload["model_discipline"] = json!(
         resolve(voter)
@@ -112,6 +112,7 @@ fn vote(
     let outcome = task.run(model, &payload, local);
     assert!(
         local
+            .meter
             .calls
             .iter()
             .all(|call| call.model.as_deref() == Some(voter))
@@ -166,14 +167,14 @@ impl Ballot {
         is_review: bool,
         voter: &str,
         outcome: Result<Value>,
-        local: Meter,
-        meter: &mut Meter,
+        local: Sheet,
+        sheet: &mut Sheet,
     ) -> Result<()> {
         assert!(self.recorded.len() < VOTERS_MAX);
-        let start = meter.calls.len();
-        meter.calls.extend(local.calls);
-        meter.panel.extend(local.thread);
-        let last = meter.calls[start..].last_mut();
+        let start = sheet.meter.calls.len();
+        sheet.meter.calls.extend(local.meter.calls);
+        sheet.panel.extend(local.thread);
+        let last = sheet.meter.calls[start..].last_mut();
         let vote = match outcome {
             Ok(v) => v,
             Err(err) if err.downcast_ref::<BudgetStop>().is_none() => {
@@ -196,11 +197,11 @@ impl Ballot {
             }
             return Ok(());
         };
-        if meter.model.is_none() {
-            meter.model = Some(voter.into());
+        if sheet.meter.model.is_none() {
+            sheet.meter.model = Some(voter.into());
         }
-        if is_review && v.approve && meter.rule_id.is_none() {
-            meter.rule_id = v.rule_id.filter(|s| {
+        if is_review && v.approve && sheet.meter.rule_id.is_none() {
+            sheet.meter.rule_id = v.rule_id.filter(|s| {
                 (3..=49).contains(&s.len())
                     && s.as_bytes()[0].is_ascii_lowercase()
                     && s.bytes()
@@ -213,7 +214,7 @@ impl Ballot {
         let summary = clean_summary(v.summary);
         self.recorded.push((v.approve, v.reason, summary));
         self.votes[usize::from(v.approve)] += 1;
-        if let Some(moot) = &meter.moot {
+        if let Some(moot) = &sheet.moot {
             moot.fetch_or(!v.approve, Ordering::Relaxed);
         }
 
@@ -255,13 +256,13 @@ impl Ballot {
         }
     }
 
-    fn conclude(self, step: &Step, meter: &mut Meter) -> Result<Reply> {
+    fn conclude(self, step: &Step, sheet: &mut Sheet) -> Result<Reply> {
         let is_review = matches!(step, Step::Review(_));
         let settled = self.settled(is_review);
         let Self { votes, recorded } = self;
         assert!(recorded.len() <= VOTERS_MAX);
         let approved = votes[1] > votes[0];
-        meter.reason = recorded
+        sheet.meter.reason = recorded
             .iter()
             .rev()
             .find(|(ok, _, _)| *ok == approved)
@@ -277,14 +278,14 @@ impl Ballot {
                 .chars()
                 .take(MAJORITY * SUMMARY_CHARS_MAX)
                 .collect();
-            meter.summary = Some(joined);
+            sheet.meter.summary = Some(joined);
         }
         ensure!(settled, "unresolved panel");
         assert!(votes[usize::from(approved)] > usize::from(is_review || !approved));
         if !is_review && approved {
-            meter.judge_summaries = majority_summaries;
+            sheet.judge_summaries = majority_summaries;
         } else if is_review && !approved && !majority_summaries.is_empty() {
-            meter.correction = Some(json!({"review_summary": majority_summaries}));
+            sheet.correction = Some(json!({"review_summary": majority_summaries}));
         }
         let agreed = |word: &str| {
             let votes = recorded.iter().filter(|(ok, _, _)| !ok);

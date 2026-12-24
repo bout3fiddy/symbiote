@@ -16,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use symbiote_core::{Claim, Edit, Reply, Step};
 use symbiote_engine::{
-    Also, Choice, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Snapshot, now_ms,
+    Also, Choice, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, now_ms,
 };
 
 const TURNS_MAX: usize = 60;
@@ -45,17 +45,17 @@ pub fn ask<M: ModelProvider>(
     model: &mut M,
     step: &Step,
     (plan, snapshot): (&Plan, &Snapshot),
-    meter: &mut Meter,
+    sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
-    trial: impl FnMut(&mut M, &Edit, &mut Meter) -> Result<Option<Value>>,
+    trial: impl FnMut(&mut M, &Edit, &mut Sheet) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     let is_mend = matches!(step, Step::Hunt)
-        && meter
+        && sheet
             .correction
             .as_ref()
             .is_some_and(|c| c.get("prior").and_then(|p| p.get("repair_probe")).is_some());
 
-    let (id, mut message) = context::prepare(step, plan, meter, is_mend)?;
+    let (id, mut message) = context::prepare(step, plan, sheet, is_mend)?;
     let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
     let prefix = context::prefix(plan, snapshot, step)?;
     let knobs = plan.knobs;
@@ -76,16 +76,16 @@ pub fn ask<M: ModelProvider>(
     };
     if is_vote {
         assert!(!is_mend);
-        return panel::evaluate(model, step, task, &message, meter);
+        return panel::evaluate(model, step, task, &message, sheet);
     }
     let profile = resolve(id).context("unregistered model")?;
-    meter.model = Some(id.to_owned());
+    sheet.meter.model = Some(id.to_owned());
     message["model_discipline"] = json!(profile.discipline());
     assert!(message["model_discipline"].is_string());
     match step {
-        Step::Locate => locate(model, task, &message, meter).map(Reply::Locate),
-        Step::Hunt => hunt(model, task, &message, meter, bench).map(Reply::Hunt),
-        Step::Repair(_) => repair(model, task, &message, meter, bench, trial),
+        Step::Locate => locate(model, task, &message, sheet).map(Reply::Locate),
+        Step::Hunt => hunt(model, task, &message, sheet, bench).map(Reply::Hunt),
+        Step::Repair(_) => repair(model, task, &message, sheet, bench, trial),
         _ => bail!("invalid response stage"),
     }
 }
@@ -94,18 +94,18 @@ fn locate(
     model: &mut impl ModelProvider,
     task: Exchange<'_>,
     stage: &Value,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
 ) -> Result<Option<String>> {
     assert!(stage["request"].is_string());
-    let found = task.checked(model, stage, meter, None, |_, data, meter: &mut Meter| {
-        meter.covered = clean_summary(data["covered"].as_str().map(str::to_owned));
+    let found = task.checked(model, stage, sheet, None, |_, data, sheet: &mut Sheet| {
+        sheet.covered = clean_summary(data["covered"].as_str().map(str::to_owned));
         Ok(match data.get("target") {
             Some(Value::Null) => Ok(None),
             Some(Value::String(path)) => repairable(task.plan, path.clone()).map(Some),
             _ => Err(anyhow::anyhow!("invalid target: expected a path or null")),
         })
     })??;
-    meter.thread = None;
+    sheet.thread = None;
     let is_ours = |path: &String| task.plan.editable.contains_key(path);
     assert!(found.as_ref().is_none_or(is_ours));
     Ok(found)
@@ -124,29 +124,29 @@ fn hunt(
     model: &mut impl ModelProvider,
     task: Exchange<'_>,
     stage: &Value,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
 ) -> Result<Option<Claim>> {
     let runtime = task.plan.recipe.runtime;
-    let found = task.checked(model, stage, meter, bench, |_, data, meter: &mut Meter| {
+    let found = task.checked(model, stage, sheet, bench, |_, data, sheet: &mut Sheet| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
-        meter.covered = note.or(meter.covered.take());
+        sheet.covered = note.or(sheet.covered.take());
         Ok(finding(runtime, data))
     })??;
-    meter.thread.take_if(|_| !stage["correction"].is_null());
+    sheet.thread.take_if(|_| !stage["correction"].is_null());
     Ok(found)
 }
 
 pub fn leads(
     model: &mut impl ModelProvider,
     (plan, snapshot): (&Plan, &Snapshot),
-    meter: &mut Meter,
+    sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
     asked: Questions,
 ) -> Result<()> {
-    assert!(meter.leads.is_empty());
+    assert!(sheet.leads.is_empty());
     assert!(asked.more || asked.other.is_some());
-    let (hunter, _) = meter.thread.as_ref().context("missing conversation")?;
+    let (hunter, _) = sheet.thread.as_ref().context("missing conversation")?;
     let hunter = resolve(hunter).context("unregistered model")?;
     let task = Exchange {
         id: hunter.id,
@@ -159,26 +159,26 @@ pub fn leads(
     };
     let check = |_: &mut _, data, _: &mut _| Ok(lead(plan, data));
     while asked.more
-        && meter.leads.len() < LEADS_MAX
-        && let Some(lead) = task.checked(model, &json!({"more":true}), meter, bench, check)??
+        && sheet.leads.len() < LEADS_MAX
+        && let Some(lead) = task.checked(model, &json!({"more":true}), sheet, bench, check)??
     {
-        meter.leads.push(lead);
+        sheet.leads.push(lead);
     }
-    assert!(meter.leads.len() <= LEADS_MAX);
+    assert!(sheet.leads.len() <= LEADS_MAX);
     if let Some(lens) = asked.other {
-        let mut stage = context::hunt(plan, lens, meter);
+        let mut stage = context::hunt(plan, lens, sheet);
         stage["model_discipline"] = json!(hunter.discipline());
         let task = Exchange {
             max_turns: TURNS_MAX,
             ..task
         };
-        let claim = hunt(model, task, &stage, meter, bench)?;
-        meter.also = Some(Also {
+        let claim = hunt(model, task, &stage, sheet, bench)?;
+        sheet.also = Some(Also {
             lens,
             found: claim.is_some(),
-            covered: meter.covered.take(),
+            covered: sheet.covered.take(),
         });
-        meter
+        sheet
             .leads
             .extend(claim.map(|claim| (plan.target.clone(), claim)));
     }
@@ -200,15 +200,15 @@ fn repair<M: ModelProvider>(
     model: &mut M,
     task: Exchange<'_>,
     stage: &Value,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
-    mut trial: impl FnMut(&mut M, &Edit, &mut Meter) -> Result<Option<Value>>,
+    mut trial: impl FnMut(&mut M, &Edit, &mut Sheet) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     let refused = &stage["correction"]["prior"]["replace_patch"];
     let refused: Option<Edit> = serde_json::from_value(refused.clone()).ok();
     let mut tried: Option<(Edit, Value)> = None;
     let mut trials = 0;
-    let outcome = task.checked(model, stage, meter, bench, |model, data, meter| {
+    let outcome = task.checked(model, stage, sheet, bench, |model, data, sheet| {
         let last = tried.as_ref().map(|(edit, _)| edit).or(refused.as_ref());
         let edit = match proposal(data, task.plan, task.snapshot, last) {
             Ok(edit) => edit,
@@ -216,7 +216,7 @@ fn repair<M: ModelProvider>(
         };
         let evidence = match &tried {
             Some((last, evidence)) if *last == edit => evidence.clone(),
-            _ => match trial(model, &edit, meter)? {
+            _ => match trial(model, &edit, sheet)? {
                 Some(evidence) => evidence,
                 None => return Ok(Ok(Some(edit))),
             },
@@ -234,13 +234,13 @@ fn repair<M: ModelProvider>(
         (Ok(Some(edit)), _) => return Ok(Reply::Repair(Some(edit))),
         (Err(problem), _) => problem,
         (Ok(None), last) => {
-            meter.thread = None;
+            sheet.thread = None;
             last.as_ref().expect("a refused trial").1.clone()
         }
     };
     assert!(problem.is_object());
     let unusable = problem.get("patch_error").is_some();
-    meter.reason = Some(
+    sheet.meter.reason = Some(
         if unusable {
             "invalid_edit"
         } else {
@@ -251,7 +251,7 @@ fn repair<M: ModelProvider>(
     if let Some((edit, _)) = tried {
         problem["prior"] = json!({"replace_patch": edit});
     }
-    meter.correction = Some(problem);
+    sheet.correction = Some(problem);
     Ok(Reply::Repair(None))
 }
 
@@ -549,7 +549,7 @@ pub fn check_reachability(
     advisory: &symbiote_core::advisory::AdvisoryRecord,
     plan: &Plan,
     snapshot: &Snapshot,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
 ) -> Result<(bool, Option<String>)> {
     let prefix = json!({
         "runtime": plan.recipe.runtime,
@@ -573,7 +573,7 @@ pub fn check_reachability(
         "model_discipline": resolve(FIXER).expect("registered reviewer").discipline(),
         "advisory": advisory_text,
     });
-    meter.model = Some(FIXER.into());
+    sheet.meter.model = Some(FIXER.into());
 
     let data = Exchange {
         id: FIXER,
@@ -584,7 +584,7 @@ pub fn check_reachability(
         plan,
         snapshot,
     }
-    .run(model, &stage, meter)?;
+    .run(model, &stage, sheet)?;
     match serde_json::from_value::<ReachVerdict>(data) {
         Ok(verdict) => Ok((verdict.reachable, clean_summary(verdict.reason))),
         Err(_) => Ok((true, Some("reachability verdict inconclusive".into()))),

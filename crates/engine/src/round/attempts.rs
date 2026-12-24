@@ -17,7 +17,7 @@ pub(super) struct Attempts {
     approved_proof: Option<Proof>,
     failed_edit_hashes: BTreeSet<String>,
     last_edit_hash: Option<String>,
-    pub(super) approval: Option<Meter>,
+    pub(super) approval: Option<Sheet>,
     approved_patch: Option<String>,
     pub(super) thread: Option<(String, Value)>,
     panel: Vec<(String, Value)>,
@@ -57,7 +57,7 @@ impl Attempts {
         assert!(self.failures.len() <= FAILURES_MAX);
     }
 
-    pub(super) fn meter(&mut self, step: &Step, state: &State, plan: &Plan) -> Meter {
+    pub(super) fn sheet(&mut self, step: &Step, state: &State, plan: &Plan) -> Sheet {
         assert!(!matches!(step, Step::Stop(_) | Step::Publish(_)));
         assert!(self.correction.is_none() || matches!(step, Step::Hunt | Step::Repair(_)));
         let exclude_models = match step {
@@ -99,7 +99,7 @@ impl Attempts {
             Step::Repair(_) | Step::Review(_) => self.panel.clone(),
             _ => vec![],
         };
-        Meter {
+        Sheet {
             thread,
             panel,
             correction: self.correction.take(),
@@ -114,45 +114,45 @@ impl Attempts {
         &mut self,
         step: &Step,
         result: &mut Result<Reply>,
-        meter: &mut Meter,
+        sheet: &mut Sheet,
         plan: &Plan,
     ) {
         if matches!(step, Step::Hunt) && matches!(result, Ok(Reply::Hunt(Some(_)))) {
             assert!(self.approved_proof.is_none());
-            self.finder = meter.model.clone();
+            self.finder = sheet.meter.model.clone();
             (self.approval, self.approved_patch) = (None, None);
             self.failures.clear();
         }
         if matches!(step, Step::Prove(_)) {
-            self.recording.clone_from(&meter.recording);
+            self.recording.clone_from(&sheet.meter.recording);
         }
         if matches!(step, Step::Hunt | Step::Repair(_)) {
-            self.thread = meter.thread.take().filter(|_| !self.continued);
+            self.thread = sheet.thread.take().filter(|_| !self.continued);
         }
         if matches!(step, Step::Review(_)) {
-            self.panel = std::mem::take(&mut meter.panel);
+            self.panel = std::mem::take(&mut sheet.panel);
         }
         if let (Step::Judge(proof), Ok(Reply::Judge(true))) = (step, &result) {
             assert!(self.approved_proof.is_none());
             assert!(self.author.is_none());
             let mut proof = proof.clone();
-            proof.judge_reasons = std::mem::take(&mut meter.judge_summaries);
+            proof.judge_reasons = std::mem::take(&mut sheet.judge_summaries);
             self.approved_proof = Some(proof);
         }
         if result.as_ref().is_ok_and(Reply::repair_failed) {
-            self.failure(step, meter)
+            self.failure(step, sheet)
         }
         if let Ok(Reply::Hunt(Some(claim))) = result
             && let Some(other) = plan
                 .blocked
                 .get(&journal::fingerprint(&plan.target, &claim.probe))
         {
-            meter.reason = Some(format!("same_as_{other}"));
+            sheet.meter.reason = Some(format!("same_as_{other}"));
             *result = Ok(Reply::KnownFinding);
         }
     }
 
-    fn failure(&mut self, step: &Step, meter: &mut Meter) {
+    fn failure(&mut self, step: &Step, sheet: &mut Sheet) {
         if matches!(step, Step::Verify(_))
             && let Some(h) = self.last_edit_hash.take()
         {
@@ -164,13 +164,16 @@ impl Attempts {
             let told = ["patch_error", "check_diagnostic", "probe"].map(|key| c.get(key).cloned());
             told.into_iter().flatten().find(|value| !value.is_null())
         };
-        let detail = meter.correction.as_ref().and_then(detail).map(|v| match v {
+        let detail = sheet.correction.as_ref().and_then(detail).map(|v| match v {
             Value::String(text) => text,
             other => other.to_string(),
         });
-        if let Some(failure) = detail.or(meter.summary.take()).or(meter.reason.clone()) {
+        if let Some(failure) = detail
+            .or(sheet.meter.summary.take())
+            .or(sheet.meter.reason.clone())
+        {
             self.remember(&failure);
-            meter.summary = self.failures.last().cloned();
+            sheet.meter.summary = self.failures.last().cloned();
         }
     }
 
@@ -178,7 +181,7 @@ impl Attempts {
         &mut self,
         step: &Step,
         result: &Result<Reply>,
-        meter: &Meter,
+        sheet: &Sheet,
     ) -> Option<Step> {
         let revise = self.retries.correction(step, result.as_ref().ok()?)?;
         assert!(self.correction.is_none());
@@ -186,7 +189,7 @@ impl Attempts {
         if matches!(revise, Step::Repair(_)) {
             assert!(self.approved_proof.is_some());
         }
-        let details = meter.correction.as_ref().unwrap_or(&Value::Null);
+        let details = sheet.correction.as_ref().unwrap_or(&Value::Null);
         let prior = match step {
             Step::Prove(claim) => json!({"repair_probe":claim}),
             Step::Review(candidate) | Step::Verify(candidate) => {
@@ -208,11 +211,11 @@ impl Attempts {
             "retry": self.retries.repairs - u8::from(self.continued),
             "earlier_failures": self.failures,
             "prior": prior,
-            "reason": meter.reason,
-            "review_rejection": matches!(step, Step::Review(_)).then_some(&meter.reason),
+            "reason": sheet.meter.reason,
+            "review_rejection": matches!(step, Step::Review(_)).then_some(&sheet.meter.reason),
             "review_summary": details["review_summary"],
             "patch_error": details["patch_error"],
-            "checks": meter.checks,
+            "checks": sheet.meter.checks,
             "probe_output": probe_output,
             "check_diagnostic": details["check_diagnostic"],
             "failed_tests": failed_tests,
@@ -242,7 +245,7 @@ impl Round {
         &mut self,
         step: &Step,
         result: &mut Result<Reply>,
-        meter: &mut Meter,
+        sheet: &mut Sheet,
     ) -> Option<Vec<String>> {
         let (Step::Repair(_), Ok(Reply::Repair(Some(edit)))) = (step, &result) else {
             return None;
@@ -253,13 +256,13 @@ impl Round {
         assert!(self.attempts.approved_proof.is_some());
         let digest = patch_digest(&patches);
         if self.attempts.failed_edit_hashes.contains(&digest) {
-            meter.reason = Some("duplicate_edit".into());
+            sheet.meter.reason = Some("duplicate_edit".into());
             let message = "proposed edit matches a prior failed attempt; try a different fix";
-            meter.correction = Some(json!({"patch_error":message}));
+            sheet.correction = Some(json!({"patch_error":message}));
             *result = Ok(Reply::Repair(None));
             return None;
         }
-        self.attempts.author = meter.model.clone();
+        self.attempts.author = sheet.meter.model.clone();
         self.attempts.last_edit_hash = Some(digest);
         Some(patches.into_iter().map(|p| p.path).collect())
     }

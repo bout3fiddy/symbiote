@@ -1,12 +1,9 @@
-use crate::{Plan, Repo, Ticket, bugs, database, learning::Advice};
+use crate::{Plan, Repo, Sheet, Ticket, bugs, database, learning::Advice};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    sync::{Arc, atomic::AtomicBool},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply};
 
 pub(crate) const STAGES_MAX: usize = 24;
@@ -26,26 +23,6 @@ const _: () = {
 #[derive(Default, Serialize, Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Meter {
-    #[serde(skip)]
-    pub correction: Option<Value>,
-    #[serde(skip)]
-    pub exclude_models: Vec<String>,
-    #[serde(skip)]
-    pub baseline_before: Option<Vec<[String; 2]>>,
-    #[serde(skip)]
-    pub baseline_observed: Option<(Vec<[String; 2]>, bool)>,
-    #[serde(skip)]
-    pub covered: Option<String>,
-    #[serde(skip)]
-    pub leads: Vec<(String, symbiote_core::Claim)>,
-    #[serde(skip)]
-    pub also: Option<Also>,
-    #[serde(skip)]
-    pub judge_summaries: Vec<String>,
-    #[serde(skip)]
-    pub fast: bool,
-    #[serde(skip)]
-    pub moot: Option<Arc<AtomicBool>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,14 +35,6 @@ pub struct Meter {
     pub stalled: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reads: Vec<String>,
-    #[serde(skip)]
-    pub verified: Option<Box<(Reply, Meter)>>,
-    #[serde(skip)]
-    pub reviewed: Option<Box<(Reply, Meter)>>,
-    #[serde(skip)]
-    pub thread: Option<(String, Value)>,
-    #[serde(skip)]
-    pub panel: Vec<(String, Value)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -274,14 +243,6 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
 }
 
 impl Meter {
-    pub fn discard(&mut self, spent: Meter) {
-        let review = spent.reviewed.map_or_else(Vec::new, |done| done.1.calls);
-        for mut call in spent.calls.into_iter().chain(review) {
-            call.reason = Some("discarded".into());
-            self.calls.push(call);
-        }
-    }
-
     pub fn note_read(&mut self, found: &Value) {
         let Some(call) = self.calls.last_mut() else {
             return;
@@ -601,8 +562,8 @@ impl Trace {
         assert!(self.changed.len() <= crate::learning::FILES_PER_REPAIR);
     }
 
-    pub(crate) fn reply(&mut self, reply: &Reply, meter: &mut Meter) -> &'static str {
-        if let Some(note) = meter.covered.take() {
+    pub(crate) fn reply(&mut self, reply: &Reply, sheet: &mut Sheet) -> &'static str {
+        if let Some(note) = sheet.covered.take() {
             self.covered = Some(note);
         }
         match reply {
@@ -636,8 +597,8 @@ impl Trace {
                 "proposed"
             }
             Reply::Prove(probes) => {
-                meter.replays = probes.iter().map(observation).collect();
-                assert_eq!(meter.replays.len(), symbiote_core::REPLAYS);
+                sheet.meter.replays = probes.iter().map(observation).collect();
+                assert_eq!(sheet.meter.replays.len(), symbiote_core::REPLAYS);
                 match symbiote_core::reproduced(probes) {
                     Some(_) => "reproduced",
                     _ if probes.iter().all(|p| matches!(p, Observation::Pass)) => "did_not_fail",
@@ -646,8 +607,8 @@ impl Trace {
                 }
             }
             Reply::Verify { checks, probes } => {
-                meter.replays = probes.iter().map(observation).collect();
-                assert_eq!(meter.replays.len(), symbiote_core::REPLAYS);
+                sheet.meter.replays = probes.iter().map(observation).collect();
+                assert_eq!(sheet.meter.replays.len(), symbiote_core::REPLAYS);
                 if !checks {
                     "checks_failed"
                 } else if probes.iter().all(|p| matches!(p, Observation::Pass)) {
@@ -778,7 +739,7 @@ impl Repo {
     pub(crate) fn measured(
         &self,
         run: &Ticket,
-        mut meter: Meter,
+        mut sheet: Sheet,
         reply: Result<Option<&Reply>, &anyhow::Error>,
     ) -> Result<()> {
         self.update_trace(run, |trace| {
@@ -787,10 +748,10 @@ impl Repo {
                 "missing pending stage"
             );
             let label = match reply {
-                Ok(Some(r)) => trace.reply(r, &mut meter),
+                Ok(Some(r)) => trace.reply(r, &mut sheet),
                 Ok(None) => "completed",
                 Err(e) => {
-                    meter.reason = Some(category(e));
+                    sheet.meter.reason = Some(category(e));
                     "error"
                 }
             };
@@ -798,8 +759,8 @@ impl Repo {
             let last = trace.stages.last_mut().context("missing dispatch")?;
             assert_eq!(last.result, label);
             assert!(last.duration_ms.is_some());
-            last.duration_ms = meter.duration_ms.or(last.duration_ms);
-            last.meter = meter;
+            last.duration_ms = sheet.meter.duration_ms.or(last.duration_ms);
+            last.meter = sheet.meter;
             Ok(())
         })
     }

@@ -214,7 +214,7 @@ impl Workers for Wait {
         step: &Step,
         plan: &Plan,
         _: &Snapshot,
-        _: &mut symbiote_engine::Meter,
+        _: &mut symbiote_engine::Sheet,
     ) -> Result<Reply> {
         match step {
             Step::Baseline => Ok(Reply::Baseline(true)),

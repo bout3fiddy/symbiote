@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 use symbiote_core::{Candidate, Claim, Edit, Observation, Proof, REPLAYS, Reply, Step};
-use symbiote_engine::{Meter, Plan, RUNNER, Runtime, Snapshot, bounded};
+use symbiote_engine::{Plan, RUNNER, Runtime, Sheet, Snapshot, bounded};
 use symbiote_providers::{Sandbox, check_sandbox};
 use tempfile::tempdir;
 
@@ -136,16 +136,16 @@ fn existing_probe(
     snapshot: &Snapshot,
     path: &str,
 ) -> Result<()> {
-    let mut meter = Meter::default();
+    let mut sheet = Sheet::default();
     let mut claim: Claim = serde_json::from_value(json!({
         "title":TEST_NAME,"probe":snapshot.source,"existing":plan.target
     }))?;
     let forged = Step::Prove(claim.clone());
-    assert!(check_sandbox(sandbox, &forged, plan, snapshot, &mut meter).is_err());
+    assert!(check_sandbox(sandbox, &forged, plan, snapshot, &mut sheet).is_err());
     assert_eq!(sandbox.calls, 0);
     claim.existing = Some(path.to_owned());
     claim.probe = TEST_NAME.into();
-    let reply = check_sandbox(sandbox, &Step::Prove(claim), plan, snapshot, &mut meter)?;
+    let reply = check_sandbox(sandbox, &Step::Prove(claim), plan, snapshot, &mut sheet)?;
     let Reply::Prove(probes) = reply else {
         anyhow::bail!("missing observations");
     };
@@ -177,11 +177,11 @@ fn fast_verify(
         judge_reasons: Vec::new(),
     };
     let step = Step::Verify(Candidate { proof, edit });
-    let mut meter = Meter {
+    let mut sheet = Sheet {
         fast: true,
         ..Default::default()
     };
-    let result = check_sandbox(sandbox, &step, plan, snapshot, &mut meter)?;
+    let result = check_sandbox(sandbox, &step, plan, snapshot, &mut sheet)?;
     assert!(matches!(result, Reply::Verify { checks: false, .. }));
     assert!(sandbox.request["existing"].is_null());
     let restored = bounded(&snapshot.path().join(case.path), case.source.len())?;

@@ -16,8 +16,8 @@ struct Round {
     plan: Plan,
     snapshot: Snapshot,
     attempts: Attempts,
-    early: Option<(Result<Reply>, Meter)>,
-    reviewed: Option<Box<(Reply, Meter)>>,
+    early: Option<(Result<Reply>, Sheet)>,
+    reviewed: Option<Box<(Reply, Sheet)>>,
     hunted: Option<(String, serde_json::Value)>,
 }
 
@@ -42,10 +42,10 @@ impl Controller<'_> {
             rt
         } else {
             self.intent(&mut state, &ticket, Action::Discover)?;
-            let mut meter = Meter::default();
-            let result = workers.choose(&inventory.choices, &mut meter);
+            let mut sheet = Sheet::default();
+            let result = workers.choose(&inventory.choices, &mut sheet.meter);
             self.repo
-                .measured(&ticket, meter, result.as_ref().map(|_| None))?;
+                .measured(&ticket, sheet, result.as_ref().map(|_| None))?;
             if result.is_err() {
                 let run = state.finish(self.repo, ticket, Outcome::Interrupted)?;
                 (self.emit)(Event::Finished { run: run.clone() });
@@ -198,16 +198,16 @@ impl Round {
                 return Ok(Outcome::Ready);
             }
             let is_gated = controller.options.delivery.is_some();
-            let (result, mut meter) = match self.early.take() {
+            let (result, mut sheet) = match self.early.take() {
                 Some(done) => done,
                 None => self.dispatch(controller.repo, workers, &step, is_gated)?,
             };
-            let verified = meter.verified.take();
+            let verified = sheet.verified.take();
             if action == Action::Repair {
-                self.reviewed = meter.reviewed.take();
+                self.reviewed = sheet.reviewed.take();
                 assert!(self.reviewed.is_none() || verified.is_some());
             }
-            step = self.record(controller.repo, step, result, meter)?;
+            step = self.record(controller.repo, step, result, sheet)?;
             let known = match step {
                 Step::Judge(_) => self
                     .attempts
@@ -218,9 +218,9 @@ impl Round {
                 Step::Review(_) => self.reviewed.take().map(|done| *done),
                 _ => None,
             };
-            if let Some((reply, meter)) = known {
+            if let Some((reply, sheet)) = known {
                 assert!(self.early.is_none());
-                self.early = Some((Ok(reply), meter));
+                self.early = Some((Ok(reply), sheet));
             }
         }
         anyhow::bail!("round exceeded stage limit")
@@ -232,22 +232,22 @@ impl Round {
         workers: &mut impl Workers,
         step: &Step,
         is_gated: bool,
-    ) -> Result<(Result<Reply>, Meter)> {
+    ) -> Result<(Result<Reply>, Sheet)> {
         let action = step.action().context("terminal step")?;
-        let mut meter = self.attempts.meter(step, &self.state, &self.plan);
-        meter.fast = is_gated;
+        let mut sheet = self.attempts.sheet(step, &self.state, &self.plan);
+        sheet.fast = is_gated;
         self.suspend(repo)?;
         assert!(self.lock.is_none());
         assert!(self.state.active.is_none());
         assert!(self.early.is_none());
         let result = match step {
             Step::Judge(proof) if self.attempts.failures.is_empty() => {
-                self.judge(repo, workers, step, proof, &mut meter)
+                self.judge(repo, workers, step, proof, &mut sheet)
             }
-            _ => workers.execute(step, &self.plan, &self.snapshot, &mut meter),
+            _ => workers.execute(step, &self.plan, &self.snapshot, &mut sheet),
         };
         self.resume(repo, action)?;
-        Ok((result, meter))
+        Ok((result, sheet))
     }
 
     fn judge(
@@ -256,23 +256,23 @@ impl Round {
         workers: &mut impl Workers,
         step: &Step,
         proof: &Proof,
-        meter: &mut Meter,
+        sheet: &mut Sheet,
     ) -> Result<Reply> {
         let spare = repo.snapshot(&self.plan)?;
         let repair = Step::Repair(proof.clone());
-        let mut spent = self.attempts.meter(&repair, &self.state, &self.plan);
-        spent.fast = meter.fast;
+        let mut spent = self.attempts.sheet(&repair, &self.state, &self.plan);
+        spent.fast = sheet.fast;
         assert!(spent.correction.is_none());
         let (result, early) = workers.execute_both(
             &self.plan,
-            (step, &self.snapshot, meter),
+            (step, &self.snapshot, sheet),
             (&repair, &spare, &mut spent),
         );
         match early {
             Some(reply) if matches!(result, Ok(Reply::Judge(true))) => {
                 self.early = Some((reply, spent));
             }
-            _ => meter.discard(spent),
+            _ => sheet.discard(spent),
         }
         assert!(self.early.is_none() || result.is_ok());
         result
@@ -300,21 +300,21 @@ impl Round {
         repo: &Repo,
         step: Step,
         mut result: Result<Reply>,
-        mut meter: Meter,
+        mut sheet: Sheet,
     ) -> Result<Step> {
         assert!(self.lock.is_some());
         assert_eq!(self.state.active.as_ref().map(|j| j.action), step.action());
-        self.observe(repo, &mut result, &mut meter)?;
-        let paths = self.patch(&step, &mut result, &mut meter);
+        self.observe(repo, &mut result, &mut sheet)?;
+        let paths = self.patch(&step, &mut result, &mut sheet);
         self.attempts
-            .observe(&step, &mut result, &mut meter, &self.plan);
+            .observe(&step, &mut result, &mut sheet, &self.plan);
         if matches!(step, Step::Hunt) {
             self.hunted.clone_from(&self.attempts.thread);
         }
-        self.adopt(repo, &step, &mut result, &mut meter)?;
-        let revise = self.attempts.retry(&step, &result, &meter);
-        let partial = meter.differential_pass || meter.fast;
-        repo.measured(&self.ticket, meter, result.as_ref().map(Some))?;
+        self.adopt(repo, &step, &mut result, &mut sheet)?;
+        let revise = self.attempts.retry(&step, &result, &sheet);
+        let partial = sheet.meter.differential_pass || sheet.fast;
+        repo.measured(&self.ticket, sheet, result.as_ref().map(Some))?;
         if let Some(paths) = paths {
             assert!(matches!(step, Step::Repair(_)));
             assert!(!paths.is_empty());
@@ -350,7 +350,7 @@ impl Round {
         repo: &Repo,
         step: &Step,
         result: &mut Result<Reply>,
-        meter: &mut Meter,
+        sheet: &mut Sheet,
     ) -> Result<()> {
         let (None, Ok(Reply::Hunt(Some(claim)) | Reply::Recurrence(claim))) =
             (self.ticket.bug, &*result)
@@ -361,13 +361,13 @@ impl Round {
         let finder = self.attempts.finder.clone();
         self.ticket.bug = repo.adopt(&self.plan, claim, finder)?;
         if self.ticket.bug.is_none() {
-            meter.reason = Some("open_bug".into());
+            sheet.meter.reason = Some("open_bug".into());
             *result = Ok(match step {
                 Step::Hunt => Reply::KnownFinding,
                 _ => Reply::Baseline(false),
             });
         }
-        assert!(self.ticket.bug.is_some() || meter.reason.is_some());
+        assert!(self.ticket.bug.is_some() || sheet.meter.reason.is_some());
         Ok(())
     }
 
@@ -384,7 +384,7 @@ impl Round {
         &mut self,
         repo: &Repo,
         result: &mut Result<Reply>,
-        meter: &mut Meter,
+        sheet: &mut Sheet,
     ) -> Result<()> {
         if let Ok(Reply::Recurrence(claim)) = result
             && let Some(path) = &claim.existing
@@ -393,7 +393,7 @@ impl Round {
                 assert!(!focused.retain_regression);
                 self.focus(repo, focused)?;
             } else {
-                meter.reason = Some("unknown_test_owner".to_owned());
+                sheet.meter.reason = Some("unknown_test_owner".to_owned());
                 *result = Ok(Reply::Baseline(false));
             }
         }
@@ -409,7 +409,7 @@ impl Round {
             (focused.knobs, focused.turn) = (self.plan.knobs, self.plan.turn.take());
             self.focus(repo, focused)?;
         }
-        if let Some((failures, unparsed)) = meter.baseline_observed.take() {
+        if let Some((failures, unparsed)) = sheet.baseline_observed.take() {
             self.state
                 .record_baseline(self.plan.key(), failures, unparsed);
             repo.save(&self.state)?;
@@ -469,7 +469,7 @@ impl Round {
         Ok(())
     }
 
-    fn follow_up(&mut self, repo: &Repo, outcome: Outcome) -> Option<(Meter, Questions)> {
+    fn follow_up(&mut self, repo: &Repo, outcome: Outcome) -> Option<(Sheet, Questions)> {
         use Outcome::{Duplicate, Interrupted, NoFinding, Refuted, Unproven};
         let thread = self.hunted.take().filter(|_| outcome != Interrupted)?;
         let finder = self.attempts.finder.as_ref();
@@ -484,14 +484,17 @@ impl Round {
         let is_due = is_same && files.contains(target);
         files.retain(|path| !is_due || path != target);
         let other = is_due.then_some(lens);
-        let meter = Meter {
-            model: Some(thread.0.clone()),
+        let sheet = Sheet {
+            meter: Meter {
+                model: Some(thread.0.clone()),
+                ..Meter::default()
+            },
             thread: Some(thread),
-            ..Default::default()
+            ..Sheet::default()
         };
-        assert!(meter.calls.is_empty());
+        assert!(sheet.meter.calls.is_empty());
         assert_ne!(other, Some(self.plan.lens));
-        (more || is_due).then_some((meter, Questions { more, other }))
+        (more || is_due).then_some((sheet, Questions { more, other }))
     }
 
     fn finish(
@@ -523,11 +526,11 @@ impl Round {
             run: record.clone(),
         });
         drop(self.lock);
-        if let Some((mut meter, asked)) = follow_up {
-            workers.ask_on(&self.plan, &self.snapshot, &mut meter, asked);
+        if let Some((mut sheet, asked)) = follow_up {
+            workers.ask_on(&self.plan, &self.snapshot, &mut sheet, asked);
             controller
                 .repo
-                .found_more(&record.ticket, &self.plan, meter, asked.other)?;
+                .found_more(&record.ticket, &self.plan, sheet, asked.other)?;
         }
         Ok(record)
     }
@@ -538,23 +541,23 @@ impl Repo {
         &self,
         ticket: &Ticket,
         plan: &Plan,
-        mut meter: Meter,
+        mut sheet: Sheet,
         other: Option<symbiote_core::Lens>,
     ) -> Result<()> {
         assert_eq!(ticket.target, plan.target);
-        assert!(meter.also.iter().all(|also| Some(also.lens) == other));
+        assert!(sheet.also.iter().all(|also| Some(also.lens) == other));
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
-        for (target, claim) in meter.leads.drain(..) {
+        for (target, claim) in sheet.leads.drain(..) {
             self.add_bug(&Bug {
                 target: Some(target),
                 runtime: Some(plan.recipe.runtime),
                 claim: Some(claim),
-                finder: meter.model.clone(),
+                finder: sheet.meter.model.clone(),
                 ..Bug::default()
             })?;
         }
-        if let Some(lens) = other.filter(|_| meter.also.is_none()) {
+        if let Some(lens) = other.filter(|_| sheet.also.is_none()) {
             state.put_back(lens, &plan.target);
         }
         self.save(&state)?;
@@ -565,8 +568,8 @@ impl Repo {
             let asked =
                 |stage: &&mut journal::Stage| matches!(stage.action, Action::Hunt | Action::Judge);
             let asked = stages.rfind(asked).context("missing hunt")?;
-            asked.meter.calls.append(&mut meter.calls);
-            trace.also = meter.also.take();
+            asked.meter.calls.append(&mut sheet.meter.calls);
+            trace.also = sheet.also.take();
             assert!(trace.finished_ms.is_some());
             if trace.seal.is_some() {
                 trace.seal = Some(acceptance::seal(&trace.run, candidate, trace)?);

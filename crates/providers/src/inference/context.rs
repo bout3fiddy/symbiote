@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use symbiote_core::{Lens, Step, knobs::Writer};
-use symbiote_engine::{Meter, Plan, Snapshot};
+use symbiote_engine::{Plan, Sheet, Snapshot};
 
 const COMPANION_CHARS_MAX: usize = 64000;
 const REPORTED: &str = "This work is about one bug that someone who uses this project reported. \
@@ -16,7 +16,7 @@ const UNDONE: &str = "The maintainer has the merged fix for this bug taken out, 
 pub(super) fn prepare<'a>(
     step: &Step,
     plan: &'a Plan,
-    meter: &mut Meter,
+    sheet: &mut Sheet,
     is_mend: bool,
 ) -> Result<(&'a str, Value)> {
     if matches!(step, Step::Hunt) && plan.hunter_model.as_ref().is_some_and(String::is_empty) {
@@ -40,7 +40,7 @@ pub(super) fn prepare<'a>(
         ),
         Step::Judge(proof) => ("", include_str!("../../prompts/judge.txt"), json!(proof)),
         Step::Repair(proof) => (
-            writer(plan.knobs.writers, meter),
+            writer(plan.knobs.writers, sheet),
             include_str!("../../prompts/repair.txt"),
             json!(proof),
         ),
@@ -57,7 +57,7 @@ pub(super) fn prepare<'a>(
         id.is_empty(),
         matches!(step, Step::Judge(_) | Step::Review(_))
     );
-    Ok((id, message(step, plan, system, evidence, meter)))
+    Ok((id, message(step, plan, system, evidence, sheet)))
 }
 
 fn hunting(lens: Lens) -> &'static str {
@@ -67,26 +67,26 @@ fn hunting(lens: Lens) -> &'static str {
     }
 }
 
-pub(super) fn hunt(plan: &Plan, lens: Lens, meter: &mut Meter) -> Value {
+pub(super) fn hunt(plan: &Plan, lens: Lens, sheet: &mut Sheet) -> Value {
     assert_ne!(plan.lens, lens);
-    let mut stage = message(&Step::Hunt, plan, hunting(lens), Value::Null, meter);
+    let mut stage = message(&Step::Hunt, plan, hunting(lens), Value::Null, sheet);
     assert!(stage["correction"].is_null());
     stage["guidance"]["covered_notes"] = Value::Null;
     stage
 }
 
-fn writer(writers: [Writer; 2], meter: &Meter) -> &'static str {
-    if let Some((writer, _)) = &meter.thread {
+fn writer(writers: [Writer; 2], sheet: &Sheet) -> &'static str {
+    if let Some((writer, _)) = &sheet.thread {
         return resolve(writer).expect("registered writer").id;
     }
-    let retries = meter.correction.as_ref().and_then(|c| c["retry"].as_u64());
+    let retries = sheet.correction.as_ref().and_then(|c| c["retry"].as_u64());
     let writer = author(writers[usize::from(retries.unwrap_or(0) > 0)]);
     assert_ne!(writers[0], writers[1]);
     assert!(resolve(writer).is_some());
     writer
 }
 
-fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, meter: &mut Meter) -> Value {
+fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut Sheet) -> Value {
     let existing = match step {
         Step::Judge(p) | Step::Repair(p) => p.claim.existing.is_some(),
         Step::Review(c) => c.proof.claim.existing.is_some(),
@@ -107,7 +107,7 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, meter: &mut 
         "instructions": stage_instructions,
         "guidance": plan.advice,
         "evidence": evidence,
-        "correction": meter.correction.take(),
+        "correction": sheet.correction.take(),
     });
     let report = plan.report.iter().map(|words| (REPORTED, words));
     let undo = plan.undo.iter().map(|undo| (UNDONE, &undo.why));
@@ -120,7 +120,7 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, meter: &mut 
     assert_eq!(stage["request"].is_string(), is_asked);
     if let Step::Repair(proof) = step {
         stage["editable_slots"] = json!(slots(plan, &plan.editable));
-        if let Some(calls) = meter.recording.take() {
+        if let Some(calls) = sheet.recording.take() {
             let about = include_str!("../../prompts/recording.txt");
             stage["recording"] = json!({"about": about, "calls": calls});
         }
@@ -132,8 +132,8 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, meter: &mut 
 
     let is_search = matches!(step, Step::Locate | Step::Hunt);
     assert_eq!(stage["evidence"].is_null(), is_search);
-    assert!(meter.correction.is_none());
-    assert!(meter.recording.is_none());
+    assert!(sheet.correction.is_none());
+    assert!(sheet.recording.is_none());
     stage
 }
 

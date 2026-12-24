@@ -361,7 +361,7 @@ impl Workers for RebaseProbe {
         step: &Step,
         plan: &Plan,
         snapshot: &Snapshot,
-        meter: &mut symbiote_engine::Meter,
+        sheet: &mut symbiote_engine::Sheet,
     ) -> Result<Reply> {
         if self.down > 0 {
             self.down -= 1;
@@ -369,10 +369,10 @@ impl Workers for RebaseProbe {
         }
         self.dispatches += 1;
         if matches!(step, Step::Verify(_)) {
-            self.verify_fast = Some(meter.fast);
+            self.verify_fast = Some(sheet.fast);
             self.verify_calls += 1;
         }
-        self.inner.execute(step, plan, snapshot, meter)
+        self.inner.execute(step, plan, snapshot, sheet)
     }
 }
 
