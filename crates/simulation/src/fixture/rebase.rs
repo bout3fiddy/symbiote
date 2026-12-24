@@ -1,6 +1,8 @@
 use super::*;
+use crate::fuse::{self, Cut, SAVES_MAX};
 
 mod alone;
+mod charges;
 mod crash;
 mod gates;
 mod independent;

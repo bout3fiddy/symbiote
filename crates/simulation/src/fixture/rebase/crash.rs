@@ -1,12 +1,12 @@
 use super::*;
+use charges::{Paid, Tally};
 use early::{Checks, Fault};
-use resume::{AnyStage, told};
+use resume::told;
 use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_engine::{Questions, Sheet, Work, acceptance::Policy};
 
-pub(super) const SAVES_MAX: u64 = 1_000;
+pub(super) const TABLES: [&str; 4] = ["state", "run", "bug", "next"];
 const THREADS: usize = 8;
-const CALLS_MAX: u64 = 3;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Way {
@@ -15,30 +15,59 @@ enum Way {
     Handed,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct Death {
+    saves: u64,
+    charges: u64,
+    is_frail: bool,
+}
+
 struct Life {
     end: Value,
     saves: u64,
+    charges: u64,
+    tally: Tally,
     work: Vec<Action>,
-    paid: u64,
     lost: Vec<Action>,
+}
+
+impl Death {
+    const NEVER: Self = Self {
+        saves: SAVES_MAX,
+        charges: SAVES_MAX,
+        is_frail: false,
+    };
+
+    fn nth(nr: u64, whole: &Life) -> Option<Self> {
+        let (after, is_frail) = (nr / 2, nr % 2 == 1);
+        let death = Self {
+            is_frail,
+            ..Self::NEVER
+        };
+        let Some(charges) = after.checked_sub(whole.saves) else {
+            return Some(Self {
+                saves: after,
+                ..death
+            });
+        };
+        (charges < whole.charges).then_some(Self { charges, ..death })
+    }
 }
 
 pub(super) fn replay() -> Result<()> {
     for way in [Way::Moved, Way::Plain, Way::Handed] {
-        let whole = live(way, SAVES_MAX, false)?;
+        let whole = live(way, Death::NEVER)?;
         assert_eq!(whole.end["merges"], u32::from(way != Way::Handed));
-        assert!(whole.saves < SAVES_MAX);
+        assert_eq!(whole.tally.lost, 0, "a charge no run tells of");
+        assert!(whole.tally.followed > 0, "never asked on");
+        assert!(whole.saves < SAVES_MAX && whole.charges < SAVES_MAX);
+        assert!(whole.saves > 0 && whole.charges > 0);
         let next = AtomicU64::new(0);
         let cut = || -> Result<()> {
-            loop {
-                let nr = next.fetch_add(1, Ordering::Relaxed);
-                let (saves, is_frail) = (nr / 2, nr % 2 == 1);
-                if saves >= whole.saves {
-                    return Ok(());
-                }
-                check(way, &whole, saves, is_frail)
-                    .with_context(|| format!("{way:?} dies after {saves} saves, {is_frail}"))?;
+            while let Some(death) = Death::nth(next.fetch_add(1, Ordering::Relaxed), &whole) {
+                check(way, &whole, death).with_context(|| format!("{way:?} {death:?}"))?;
             }
+            Ok(())
         };
         std::thread::scope(|scope| {
             let cuts: Vec<_> = (0..THREADS).map(|_| scope.spawn(cut)).collect();
@@ -49,43 +78,42 @@ pub(super) fn replay() -> Result<()> {
     Ok(())
 }
 
-fn check(way: Way, whole: &Life, saves: u64, is_frail: bool) -> Result<()> {
-    let cut = live(way, saves, is_frail)?;
-    assert_eq!(cut.end, whole.end, "{way:?} {saves} {is_frail}");
+fn check(way: Way, whole: &Life, death: Death) -> Result<()> {
+    let cut = live(way, death)?;
+    assert_eq!(cut.end, whole.end, "{way:?} {death:?}");
     assert!(cut.lost.len() <= 1, "one death cost two attempts");
     let mut again = cut.work.clone();
     for action in &whole.work {
         let place = again.iter().position(|other| other == action);
         again.remove(place.context("skipped a step")?);
     }
-    let is_paid_again = cut.paid > whole.paid;
+    let is_between = death.is_frail && death.saves < SAVES_MAX;
     ensure!(
-        again.is_empty() || !is_frail && again == cut.lost,
+        again.is_empty() || !is_between && again == cut.lost,
         "{again:?}"
     );
-    ensure!(!is_paid_again || again.len() == 1, "paid without a reason");
-    ensure!(cut.paid <= whole.paid + CALLS_MAX, "paid for two steps");
     Ok(())
 }
 
-fn live(way: Way, saves: u64, is_frail: bool) -> Result<Life> {
+fn live(way: Way, death: Death) -> Result<Life> {
     let dir = tempdir()?;
-    let mut scene = Scene::new(dir.path(), way, saves, is_frail)?;
+    let mut scene = Scene::new(dir.path(), way, death)?;
     for _ in 0..2 * SETTLE_STEPS_MAX {
         let step = scene.step();
-        let left = left(&scene.repo)?;
+        let left = fuse::left(&scene.repo.store())?;
         if step.is_err() && left == 0 {
-            refuel(&scene.repo, SAVES_MAX)?;
             scene.restart()?;
             continue;
         }
         step?;
         if scene.is_over()? {
+            let paid = &scene.team.team.model;
             return Ok(Life {
-                end: scene.end()?,
                 saves: SAVES_MAX - left,
+                charges: SAVES_MAX - fuse::left(&paid.books())?,
+                tally: paid.tally(&scene.repo)?,
+                end: scene.end()?,
                 lost: scene.lost()?,
-                paid: scene.team.team.model.paid,
                 work: scene.team.work,
             });
         }
@@ -93,45 +121,8 @@ fn live(way: Way, saves: u64, is_frail: bool) -> Result<Life> {
     bail!("never settled")
 }
 
-pub(super) fn refuel(repo: &Repo, saves: u64) -> Result<()> {
-    assert!(saves <= SAVES_MAX);
-    repo.write("UPDATE fuse SET saves = ?1", [saves])?;
-    Ok(())
-}
-
-pub(super) fn light(repo: &Repo, saves: u64) -> Result<()> {
-    assert!(saves <= SAVES_MAX);
-    fs::create_dir_all(&repo.state_dir)?;
-    repo.write("CREATE TABLE fuse (saves INTEGER NOT NULL)", [])?;
-    repo.write("INSERT INTO fuse VALUES (?1)", [saves])?;
-    for (table, write) in [
-        ("state", "INSERT"),
-        ("run", "INSERT"),
-        ("run", "UPDATE"),
-        ("bug", "INSERT"),
-        ("bug", "UPDATE"),
-        ("next", "INSERT"),
-        ("next", "UPDATE"),
-    ] {
-        let sql = format!(
-            "CREATE TRIGGER {table}_{write} BEFORE {write} ON {table}
-            WHEN total_changes() = 0 BEGIN
-              SELECT raise(ABORT, 'killed') FROM fuse WHERE saves = 0;
-              UPDATE fuse SET saves = saves - 1;
-            END"
-        );
-        repo.write(&sql, [])?;
-    }
-    Ok(())
-}
-
-fn left(repo: &Repo) -> Result<u64> {
-    let left = repo.read("SELECT json_quote(saves) FROM fuse", [])?.pop();
-    left.context("missing fuse")
-}
-
 pub(super) fn lives(repo: &Repo) -> Result<()> {
-    ensure!(left(repo)? > 0, "killed");
+    ensure!(fuse::left(&repo.store())? > 0, "killed");
     Ok(())
 }
 
@@ -145,14 +136,18 @@ struct Scene {
 }
 
 impl Scene {
-    fn new(root: &Path, way: Way, saves: u64, is_frail: bool) -> Result<Self> {
+    fn new(root: &Path, way: Way, death: Death) -> Result<Self> {
         let case = sample(Runtime::Python);
         let repo = init(root, case)?;
         let is_merged = way != Way::Handed;
         let policy = is_merged.then(|| crate::delivery::preflight(&repo));
         let policy = policy.transpose()?;
-        light(&repo, saves)?;
-        let frail = || is_frail.then(|| Repo::open(root)).transpose();
+        fs::create_dir_all(&repo.state_dir)?;
+        fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
+        let model = Paid::new(case, &repo, death.is_frail)?;
+        fuse::refuel(&repo.store(), death.saves)?;
+        fuse::refuel(&model.books(), death.charges)?;
+        let frail = || death.is_frail.then(|| Repo::open(root)).transpose();
         Ok(Self {
             case,
             policy,
@@ -162,7 +157,7 @@ impl Scene {
                 ..Default::default()
             },
             team: Mortal {
-                team: team(case, 0),
+                team: team(case, model),
                 is_plain: way == Way::Plain,
                 frail: frail()?,
                 work: vec![],
@@ -173,8 +168,12 @@ impl Scene {
     }
 
     fn restart(&mut self) -> Result<()> {
+        fuse::refuel(&self.repo.store(), SAVES_MAX)?;
         self.repo = Repo::open(&self.repo.root)?;
-        self.team.team = team(self.case, self.team.team.model.paid);
+        let paid = &mut self.team.team.model;
+        fuse::refuel(&paid.books(), SAVES_MAX)?;
+        paid.recover(&self.repo)?;
+        self.team.team.sandbox = Checks::new(self.case, Fault::None);
         self.repo.recover_workers().map(|_| ())
     }
 
@@ -231,14 +230,6 @@ impl Scene {
         let receipt = &run["delivery"];
         let sql = "SELECT json_array(tries, is_held, closed) FROM bugs";
         let bugs = self.repo.read::<Value>(sql, [])?;
-        let tries = ["stages", "prior_attempts"].map(|list| run[list].as_array());
-        let tries = tries.into_iter().flatten().flatten();
-        let is_vote =
-            |stage: &Value, call: &&Value| stage["action"] != "judge" || call["reason"].is_string();
-        let calls = |stage: &Value| {
-            let calls = stage["meter"]["calls"].as_array().into_iter().flatten();
-            calls.filter(|call| is_vote(stage, call)).count()
-        };
         let next = "SELECT json_quote(run) FROM next";
         assert!(self.repo.read::<u64>(next, [])?.is_empty());
         Ok(json!({
@@ -246,31 +237,16 @@ impl Scene {
             "stages":told(&run["stages"]),
             "receipt":[receipt["outcome"], receipt["gate"], receipt["own"]],
             "bugs":bugs,
-            "calls":tries.map(calls).sum::<usize>(),
+            "kept":self.team.team.model.tally(&self.repo)?.kept,
             "merges":self.host.merges,
             "commits":self.repo.git(&["rev-list", "--count", "HEAD"])?,
         }))
     }
 }
 
-struct Paid {
-    model: AnyStage,
-    paid: u64,
-}
-
-impl Model for Paid {
-    fn complete(&mut self, request: Request<'_>) -> Result<Response> {
-        self.paid += 1;
-        self.model.complete(request)
-    }
-}
-
-fn team(case: Sample, paid: u64) -> Team<Paid, Checks> {
-    let model = AnyStage(case, "supported");
-    Team {
-        model: Paid { model, paid },
-        sandbox: Checks::new(case, Fault::None),
-    }
+fn team(case: Sample, model: Paid) -> Team<Paid, Checks> {
+    let sandbox = Checks::new(case, Fault::None);
+    Team { model, sandbox }
 }
 
 struct Mortal {
@@ -299,7 +275,12 @@ impl Workers for Mortal {
         self.begin(step)?;
         let reply = self.team.execute(step, plan, snapshot, sheet);
         if self.is_plain {
-            (sheet.verified, sheet.reviewed) = (None, None);
+            sheet.verified = None;
+            let reviewed = sheet.reviewed.take();
+            sheet.discard(Sheet {
+                reviewed,
+                ..Sheet::default()
+            });
         }
         reply
     }

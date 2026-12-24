@@ -83,14 +83,14 @@ fn killed(case: Sample) -> Result<()> {
         repo.unfinished()?.is_empty(),
         "took a fix for a cut-off run"
     );
-    crash::light(&repo, 1)?;
+    let store = repo.store();
+    fuse::light(&store, &crash::TABLES, Cut::AtSave)?;
     for _ in 0..CUT_OFFS {
+        fuse::refuel(&store, 1)?;
         assert!(step().is_err(), "outlived its last save");
-        crash::refuel(&repo, crash::SAVES_MAX)?;
+        fuse::refuel(&store, SAVES_MAX)?;
         Repo::open(&repo.root)?.recover_workers()?;
-        crash::refuel(&repo, 1)?;
     }
-    crash::refuel(&repo, crash::SAVES_MAX)?;
     assert_eq!(step()?["outcome"], "stale", "kills the service for ever");
     assert_eq!((probe.dispatches, host.merges), (CUT_OFFS, 0));
     reopened::check_reopened(&repo, id)
