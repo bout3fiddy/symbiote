@@ -24,7 +24,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         let is_new = moved["pending"]["proven_on"].is_string();
         assert_eq!(is_new, *head == after, "checked on the wrong revision");
     }
-    (host.lost_writes, probe.down) = (2, OUTAGE_POLLS);
+    (host.lost_writes, probe.down) = (3, OUTAGE_POLLS);
     let mut errors = 0;
     for _ in 0..OUTAGE_POLLS as usize + SETTLE_STEPS_MAX {
         let step = match repo.accept_with(id, || Ok(&mut host), Some(&mut probe)) {
@@ -37,7 +37,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
             }
         };
         if step["outcome"] == "landed" {
-            assert_eq!(errors, OUTAGE_POLLS + 2);
+            assert_eq!(errors, OUTAGE_POLLS + 3);
             assert_eq!(host.merges, 1);
             return Ok(());
         }

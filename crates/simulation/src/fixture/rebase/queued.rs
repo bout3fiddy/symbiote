@@ -95,6 +95,7 @@ fn twin(job: &Value, id: u64) -> Value {
     let commit = job["commit"].as_str().unwrap_or_default();
     other["branch"] = json!(format!("symbiote/{id}-{}", &commit[..12]));
     other["id"] = json!(id);
+    other["phase"] = json!({"monitoring": format!("{id:040x}")});
     other
 }
 

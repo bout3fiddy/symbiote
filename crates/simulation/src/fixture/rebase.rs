@@ -81,6 +81,11 @@ fn moved_base(case: Sample) -> Result<()> {
         repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
         assert!(host.branch.is_some());
         assert_eq!(rebaser.dispatches, 0, "checked again before the push");
+        if mode == Change::Disjoint {
+            let alone = repo.accept(id, || Ok(&mut host));
+            assert!(alone.is_err(), "merged a moved fix nobody proved again");
+            assert_eq!((host.merges, rebaser.dispatches), (0, 0));
+        }
         let mut settled = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
         let refused = matches!(mode, Change::RejectedReview | Change::Moot);
         if refused {
@@ -446,6 +451,7 @@ struct MemHost {
     failures: u32,
     naming: Naming,
     lost_writes: u32,
+    late: Option<(String, String)>,
     staged: Vec<String>,
     denied: bool,
     rerun: Option<String>,
@@ -496,8 +502,13 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     ) -> Result<()> {
         assert!(self.branch.is_none());
         assert_eq!(self.candidate, head, "published below the tip");
+        let made = Some((name.to_owned(), head.to_owned()));
+        if self.lost_writes == 3 {
+            self.late.clone_from(&made);
+        }
+        self.lose(3)?;
         self.lose(2)?;
-        self.branch = Some((name.to_owned(), head.to_owned()));
+        self.branch = made;
         if self.published.iter().any(|old| old == name) {
             self.failures = self.failures.saturating_sub(1);
         }
@@ -510,7 +521,9 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         name: &str,
     ) -> Result<Option<String>> {
         let found = self.branch.as_ref().filter(|(open, _)| open == name);
-        Ok(found.map(|(_, head)| head.clone()))
+        let found = found.map(|(_, head)| head.clone());
+        self.branch = self.late.take().or(self.branch.take());
+        Ok(found)
     }
     fn checks(
         &mut self,
