@@ -1,7 +1,6 @@
 use super::*;
 use resume::{AnyStage, queue};
-use symbiote_core::Severity::{self, High, Low};
-use symbiote_core::bug::{Kind, LINE_MAX, Waiting, line_up};
+use symbiote_core::line::OPEN_MAX;
 use symbiote_providers::boundless::{decode, encode};
 
 const WORDS: &str = "I asked for 12 with a limit of 9 and got 12 back, it should be 9";
@@ -11,7 +10,6 @@ const REPORTERS: usize = 16;
 const DECLINED: usize = 100;
 
 pub(super) fn replay() -> Result<()> {
-    in_order();
     unread()?;
     named()?;
     for is_moving in [false, true] {
@@ -59,27 +57,6 @@ fn round(repo: &Repo, model: Reporter<'_>) -> Result<(Outcome, Vec<Action>, Vec<
     .round(&mut team)?
     .context("missing run")?;
     Ok((run.outcome, actions, team.model.hunters))
-}
-
-fn in_order() {
-    let bug = |id: u64, kind: Kind, tries: u64, severity: Option<Severity>| Waiting {
-        id,
-        kind,
-        tries,
-        severity,
-    };
-    let line = line_up(vec![
-        bug(1, Kind::Find, 1, Some(High)),
-        bug(2, Kind::Find, 0, None),
-        bug(3, Kind::Find, 0, Some(Low)),
-        bug(5, Kind::Find, 0, Some(High)),
-        bug(4, Kind::Find, 0, Some(High)),
-        bug(6, Kind::Redo, 3, None),
-        bug(7, Kind::Report, 1, None),
-        bug(8, Kind::Report, 0, None),
-    ]);
-    let ids: Vec<_> = line.iter().map(|bug| bug.id).collect();
-    assert_eq!(ids, [8, 7, 6, 4, 5, 3, 2, 1]);
 }
 
 fn unread() -> Result<()> {
@@ -227,7 +204,9 @@ fn outside_rows() -> Result<()> {
     let repo = start(dir.path(), case)?;
     assert!(repo.bugs(None)?.is_empty());
     let add = |values: &str| {
-        let sql = format!("INSERT INTO bug (words, target) VALUES ({values})");
+        let sql = format!(
+            "INSERT INTO line (kind, added_by, same, words, body) VALUES ('bug', 'agent', {values})"
+        );
         let script = "import sqlite3, sys\n\
             base = sqlite3.connect(sys.argv[1])\n\
             base.execute(sys.argv[2])\n\
@@ -238,14 +217,16 @@ fn outside_rows() -> Result<()> {
         process::run(&mut python, vec![], 4096, 10)
     };
     for wrong in [
-        "' \t\n', NULL",
-        "NULL, NULL",
-        "printf('%2001d', 1), NULL",
-        "x'00', NULL",
+        "'a', ' \t\n', '{}'",
+        "'a', NULL, '{}'",
+        "'a', printf('%2001d', 1), '{}'",
+        "'a', x'00', '{}'",
+        "'a', 'x', '[]'",
+        "'', 'x', '{}'",
     ] {
         assert!(add(wrong).is_err(), "took a row with {wrong}");
     }
-    add(&format!("'{WORDS}', 'gone.ts'"))?;
+    add(&format!("'a', '{WORDS}', '{{\"target\":\"gone.ts\"}}'"))?;
     let (end, actions, _) = round(&repo, Reporter::new(&repo, case))?;
     assert_eq!((end, actions[0]), (Outcome::Ready, Action::Discover));
     assert_eq!(repo.bugs(None)?[0]["runs"], json!([1]));
@@ -305,9 +286,9 @@ fn crowded() -> Result<()> {
     let repo = start(dir.path(), case)?;
     let oldest = repo.report_bug(WORDS, Some(case.path), None)?;
     let crowd = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < ?1)
-        INSERT OR IGNORE INTO bug (words, target, runtime, claim)
-        SELECT iif(n % 2, 'report ' || n, NULL), 'gone.ts', 'bun',
-            iif(n % 2, NULL, json_object('title', 'find ' || n, 'probe', 'probe ' || n)) FROM nr";
+        INSERT OR IGNORE INTO line (kind, same, words, added_by, body)
+        SELECT 'bug', n, 'bug ' || n, iif(n % 2, 'agent', 'symbiote'),
+            json_object('target', 'gone.ts', 'runtime', 'bun') FROM nr";
     assert_eq!(repo.write(crowd, [CROWD])?, CROWD);
     let again = repo.report_bug(WORDS, Some(case.path), None)?;
     assert_eq!(again["id"], oldest["id"], "forgot what was reported first");
@@ -329,9 +310,9 @@ fn crowded() -> Result<()> {
     let (end, _, _) = round(&repo, Reporter::new(&repo, case))?;
     assert_eq!(end, Outcome::Ready);
     assert_eq!(repo.inspect(1, false)?["run"]["bug"], oldest["id"]);
-    repo.write(crowd, [LINE_MAX as usize - 1 - REPORTERS / 4])?;
+    repo.write(crowd, [OPEN_MAX as usize - 1 - REPORTERS / 4])?;
     for _ in 0..2 {
-        assert_eq!(repo.bug_counts()?["open"], LINE_MAX);
+        assert_eq!(repo.bug_counts()?["open"], OPEN_MAX);
         let refused = repo.report_bug("one too many", None, None);
         let refused = refused.err().context("a line without end")?;
         assert!(format!("{refused:#}").contains("open already"));
@@ -350,8 +331,8 @@ fn passed_over() -> Result<()> {
     assert_eq!(end, Outcome::Ready);
     repo.done(1, None, None, Some("not wanted"))?;
     let again = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < ?1)
-        INSERT INTO bug (words, target, runtime, claim)
-        SELECT 'again ' || n, target, runtime, claim FROM nr, bug";
+        INSERT INTO line (kind, same, words, added_by, body)
+        SELECT kind, n, 'again ' || n, added_by, body FROM nr, line";
     assert_eq!(repo.write(again, [DECLINED])?, DECLINED);
     let last = repo.report_bug(WORDS, Some("other.ts"), None)?;
     let mut blind = Reporter::new(&repo, case);

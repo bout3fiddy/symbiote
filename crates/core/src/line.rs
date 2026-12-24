@@ -2,21 +2,22 @@ use crate::Severity;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
-pub const TRIES_MAX: u32 = 3;
-const FILES_MAX: usize = 40;
-const SEATS: [(Kind, usize); 8] = [
-    (Kind::Approval, usize::MAX),
-    (Kind::Fix, usize::MAX),
-    (Kind::Proof, usize::MAX),
-    (Kind::Bug, usize::MAX),
-    (Kind::Invariant, 2),
-    (Kind::Behaviour, 2),
-    (Kind::Project, 2),
-    (Kind::Files, usize::MAX),
+pub const OPEN_MAX: u32 = 65_536;
+const RESTS_MS: [u64; 3] = [600_000, 2_400_000, 86_400_000];
+const SEATS: [(Kind, usize, usize); 8] = [
+    (Kind::Approval, 1, usize::MAX),
+    (Kind::Fix, usize::MAX, usize::MAX),
+    (Kind::Proof, usize::MAX, usize::MAX),
+    (Kind::Bug, usize::MAX, usize::MAX),
+    (Kind::Invariant, 2, 40),
+    (Kind::Behaviour, 2, 1000),
+    (Kind::Project, 2, 200),
+    (Kind::Files, 4, usize::MAX),
 ];
 const _: () = {
-    assert!(TRIES_MAX > 1);
-    assert!(FILES_MAX > crate::schedule::WORKERS_MAX);
+    assert!(OPEN_MAX > 10_000);
+    assert!(RESTS_MS[0] < RESTS_MS[1]);
+    assert!(RESTS_MS[1] < RESTS_MS[2]);
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,22 +42,32 @@ pub struct Waiting {
     pub harm: Option<Severity>,
 }
 
+pub fn rest_ms(tries: u32) -> u64 {
+    assert!(tries > 0);
+    let rest = RESTS_MS.get(tries as usize - 1);
+    let rest = rest.copied().unwrap_or(RESTS_MS[RESTS_MS.len() - 1]);
+    assert!(rest >= RESTS_MS[0]);
+    rest
+}
+
 pub fn line_up(mut waiting: Vec<Waiting>, taken: &[Kind]) -> Vec<Waiting> {
-    let files = waiting.iter().filter(|row| row.kind == Kind::Files);
-    let is_full = files.count() >= FILES_MAX;
-    let place = |kind| SEATS.iter().position(|seat| seat.0 == kind);
-    let is_free = |kind| {
-        let busy = taken.iter().filter(|busy| **busy == kind).count();
-        let has_seat = place(kind).is_some_and(|place| busy < SEATS[place].1);
-        has_seat && !(is_full && kind == Kind::Invariant)
+    let count = |rows: &[Waiting], place: usize| {
+        let rows = rows.iter().filter(|row| row.kind as usize == place);
+        rows.count()
     };
-    waiting.retain(|row| is_free(row.kind));
+    let open = SEATS.iter().map(|(kind, seats, rest)| {
+        let busy = taken.iter().filter(|busy| *busy == kind).count();
+        busy < *seats && count(&waiting, *kind as usize + 1) < *rest
+    });
+    let open: Vec<_> = open.collect();
+    let place = |row: &Waiting| SEATS.iter().position(|seat| seat.0 == row.kind);
+    waiting.retain(|row| place(row).is_some_and(|place| open[place]));
     waiting.sort_unstable_by_key(|row| {
         let is_tried = row.tries > 0;
-        let step = (place(row.kind), !row.is_reported);
-        (step, Reverse(row.harm), is_tried, row.id)
+        let harm = (row.harm.is_some(), Reverse(row.harm));
+        (place(row), !row.is_reported, harm, is_tried, row.id)
     });
     assert!(waiting.iter().all(|row| row.id > 0));
-    assert!(waiting.is_sorted_by_key(|row| place(row.kind)));
+    assert!(waiting.is_sorted_by_key(place));
     waiting
 }

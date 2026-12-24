@@ -1,11 +1,11 @@
 use crate::database::{self, Saving, rows};
 use crate::{PROBE_BYTES_MAX, Repo, Runtime, Undo};
-use anyhow::{Context, Result, ensure};
-use rusqlite::OptionalExtension;
+use anyhow::{Context, Result, bail, ensure};
+use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
-use symbiote_core::line::{Kind, TRIES_MAX, Waiting, line_up};
+use symbiote_core::line::{Kind, OPEN_MAX, Waiting, line_up};
 use symbiote_core::{Claim, Outcome, Severity};
 
 pub const AGENT: &str = "agent";
@@ -13,19 +13,21 @@ pub const SYMBIOTE: &str = "symbiote";
 const WORDS_CHARS_MAX: usize = 2000;
 const ROW_BYTES_MAX: usize = 4 * PROBE_BYTES_MAX;
 const FILES_MAX: usize = 12;
-const OPEN_MAX: u32 = 65_536;
 const LISTED_MAX: usize = 100;
 const ABOVE_MAX: usize = 16;
 const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, same)
     VALUES (?1 ->> '$.kind', ?1 ->> '$.parent', ?1 ->> '$.words',
         ?1 ->> '$.body', ?1 ->> '$.added_by', ?2)
     ON CONFLICT (kind, same) WHERE state <> 'done' OR kind <> 'bug' AND outcome <> 'stale'
-    DO UPDATE SET same = same RETURNING id";
+    DO UPDATE SET after_ms = iif(excluded.added_by = 'agent', 0, after_ms) RETURNING id";
 const TAKE: &str = "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1
-    WHERE id = ?1 AND state = 'waiting' RETURNING record";
-const PUT_BACK: &str = "UPDATE line SET after_ms = ?2, state = iif(tries < ?3, 'waiting', 'done'),
-        outcome = iif(tries < ?3, NULL, 'interrupted')
-    WHERE id = ?1 AND state = 'taken' RETURNING state = 'waiting'";
+    WHERE id = ?1 AND state = 'waiting' AND after_ms <= ?3 RETURNING record";
+const DONE: &str = "UPDATE line SET state = 'done', outcome = ?4
+    WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3";
+const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?4
+    WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3";
+const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
+    WHERE id = ?1 AND state = 'waiting'";
 const OFFERED: &str = "WITH RECURSIVE up (id, kind, tries, is_reported, harm, parent) AS (
         SELECT id, kind, tries, added_by = 'agent', harm, parent FROM line
         WHERE state = 'waiting' AND after_ms <= ?1
@@ -44,10 +46,7 @@ const ABOVE: &str = "WITH RECURSIVE up (id, parent) AS (
         LIMIT ?2
     )
     SELECT record FROM line WHERE id IN (SELECT id FROM up) ORDER BY id DESC";
-const _: () = {
-    assert!(WORDS_CHARS_MAX * 4 < ROW_BYTES_MAX);
-    assert!(OPEN_MAX > 10_000);
-};
+const _: () = assert!(WORDS_CHARS_MAX * 4 < ROW_BYTES_MAX);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -91,6 +90,7 @@ pub struct Place {
 pub struct Files {
     pub how: String,
     pub files: Vec<Place>,
+    pub after: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,16 +146,47 @@ pub struct Row {
     pub after_ms: u64,
 }
 
+impl Bug {
+    pub fn draft(self) -> Draft {
+        let title = self.claim.as_ref().map(|claim| claim.title.clone());
+        assert!(self.undo.is_none());
+        assert!(title.is_some());
+        Draft {
+            parent: None,
+            words: title.unwrap_or_default(),
+            added_by: self.finder.clone().unwrap_or(SYMBIOTE.into()),
+            body: Body::Bug(self),
+        }
+    }
+}
+
+impl Row {
+    pub fn bug(&self) -> Result<&Bug> {
+        assert!(self.id > 0);
+        match &self.body {
+            Body::Bug(bug) => Ok(bug),
+            _ => bail!("row {} is no bug", self.id),
+        }
+    }
+
+    pub(crate) fn report(&self) -> Option<&String> {
+        let is_new = self.bug().is_ok_and(|bug| bug.undo.is_none());
+        assert!(!self.words.is_empty());
+        (is_new && self.added_by == AGENT).then_some(&self.words)
+    }
+}
+
 impl Draft {
     fn same(&self) -> String {
         let words = self.words.split_whitespace().collect::<Vec<_>>();
         let words = words.join(" ").to_lowercase();
         let same = match &self.body {
             Body::Project(document) => json!([document.path, document.oid, document.part]),
-            Body::Behaviour(_) | Body::Invariant(_) => json!([words]),
+            Body::Behaviour(_) => json!([words]),
+            Body::Invariant(invariant) => json!([words, invariant.formula]),
             Body::Files(place) => {
-                let oids = place.files.iter().map(|file| &file.oid);
-                json!([self.parent, oids.collect::<BTreeSet<_>>()])
+                let files = place.files.iter().map(|file| (&file.path, &file.oid));
+                json!([self.parent, files.collect::<BTreeSet<_>>(), place.after])
             }
             Body::Bug(bug) => {
                 let claim = bug.claim.as_ref();
@@ -191,35 +222,57 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
     let open: u32 = db.query_row(sql, [], |row| row.get(0))?;
     ensure!(open <= OPEN_MAX, "{OPEN_MAX} rows are open already");
     assert!(id > 0);
-    assert!(draft.parent.is_none_or(|parent| parent != id));
+    assert!(open <= OPEN_MAX);
     Ok(id)
 }
 
-pub fn take(db: &Saving<'_>, id: u64, run: u64) -> Result<Row> {
+pub(crate) fn row(db: &Connection, id: u64) -> Result<Row> {
+    let found = rows::<Row>(db, "SELECT record FROM line WHERE id = ?1", [id])?.pop();
+    let row = found.with_context(|| format!("unknown row {id}"))?;
+    assert_eq!(row.id, id);
+    assert_eq!(row.state == Progress::Done, row.outcome.is_some());
+    Ok(row)
+}
+
+pub fn take(db: &Saving<'_>, id: u64, run: u64, now_ms: u64) -> Result<Row> {
     assert!(run > 0);
-    let taken = db.query_row(TAKE, (id, run), |row| row.get::<_, String>(0));
+    let taken = db.query_row(TAKE, (id, run, now_ms), |row| row.get::<_, String>(0));
     let taken = taken.optional()?;
     let row: Row = serde_json::from_str(&taken.context("the row is not waiting")?)?;
     assert_eq!((row.id, row.run), (id, Some(run)));
     assert!(row.state == Progress::Taken && row.tries > 0);
+    assert!(row.after_ms <= now_ms);
     Ok(row)
 }
 
-pub fn done(db: &Saving<'_>, id: u64, outcome: Outcome) -> Result<()> {
+fn changed(count: usize, id: u64) -> Result<()> {
     assert!(id > 0);
-    let sql = "UPDATE line SET state = 'done', outcome = ?2 WHERE id = ?1 AND state = 'taken'";
-    let ended = db.execute(sql, (id, json!(outcome).as_str()))?;
-    assert!(ended <= 1);
-    ensure!(ended == 1, "nobody works on row {id}");
+    assert!(count <= 1);
+    ensure!(count == 1, "row {id} is in other hands");
     Ok(())
 }
 
-pub fn put_back(db: &Saving<'_>, id: u64, after_ms: u64) -> Result<bool> {
-    assert!(id > 0);
-    let is_waiting = db.query_row(PUT_BACK, (id, after_ms, TRIES_MAX), |row| row.get(0));
-    let is_waiting = is_waiting.optional()?;
-    assert!(db.changes() <= 1);
-    is_waiting.context("nobody works on the row")
+pub fn done(db: &Saving<'_>, row: &Row, outcome: Outcome) -> Result<()> {
+    assert_eq!(row.state, Progress::Taken);
+    assert_ne!(outcome, Outcome::Ready);
+    let outcome = json!(outcome);
+    let ended = db.execute(DONE, (row.id, row.run, row.tries, outcome.as_str()))?;
+    changed(ended, row.id)
+}
+
+pub fn put_back(db: &Saving<'_>, row: &Row, after_ms: u64) -> Result<()> {
+    assert_eq!(row.state, Progress::Taken);
+    assert!(row.tries > 0);
+    let waiting = db.execute(PUT_BACK, (row.id, row.run, row.tries, after_ms))?;
+    changed(waiting, row.id)
+}
+
+pub fn withdraw(db: &Saving<'_>, id: u64, outcome: Outcome) -> Result<()> {
+    assert_ne!(outcome, Outcome::Ready);
+    let outcome = json!(outcome);
+    assert!(outcome.is_string());
+    let ended = db.execute(WITHDRAW, (id, outcome.as_str()))?;
+    changed(ended, id)
 }
 
 impl Repo {

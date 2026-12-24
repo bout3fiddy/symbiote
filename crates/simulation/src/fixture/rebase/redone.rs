@@ -75,7 +75,7 @@ fn redone(case: Sample, after: After) -> Result<()> {
     let taken = repo.redo(1, WHY)?;
     let hunt = &repo.inspect(1, false)?["stages"][0];
     assert_eq!(
-        (&taken["undo"]["why"], &taken["finder"]),
+        (&taken["body"]["undo"]["why"], &taken["body"]["finder"]),
         (&json!(WHY), &hunt["meter"]["model"])
     );
     let main = repo.base()?.head;
@@ -149,7 +149,7 @@ fn moved(repo: &Repo, case: Sample, after: After) -> Result<()> {
     assert_eq!(closed["outcome"], "stale");
     assert_eq!(host.merges, 0);
     let kept = open_bugs(repo, true)?;
-    let undo = kept.first().and_then(|bug| bug.undo.as_ref());
+    let undo = kept.first().and_then(|bug| bug.bug().ok()?.undo.as_ref());
     assert_eq!(undo.map(|undo| undo.why.as_str()), Some(WHY));
     passed_over(repo, case, 1)
 }
@@ -210,12 +210,13 @@ fn queue(repo: &Repo) -> Result<()> {
     let probe = "import { test, expect } from 'bun:test'\nimport { spare } from './third'\n\
         test('spare', () => expect(spare).toBeGreaterThan(0))\n";
     let claim = json!({"title":"spare runs out","probe":probe});
-    repo.add_bug(&Bug {
+    let bug = Bug {
         target: Some("third.ts".into()),
         runtime: Some(Runtime::Bun),
         claim: Some(serde_json::from_value(claim)?),
         ..Bug::default()
-    })?;
+    };
+    repo.add_row(&bug.draft())?;
     Ok(())
 }
 

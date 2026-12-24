@@ -83,8 +83,7 @@ pub(super) fn simulator_seeds_replay() -> Result<()> {
     let [bug] = &open_bugs(&repo, false)?[..] else {
         bail!("shrunk seed claim not queued once");
     };
-    let title = bug.claim.as_ref().map(|claim| claim.title.as_str());
-    assert_eq!(title, Some("Simulator seed 1005 fails within 17 steps"));
+    assert_eq!(bug.words, "Simulator seed 1005 fails within 17 steps");
 
     land_repair(&repo, case)?;
     let head = repo.base()?.head;

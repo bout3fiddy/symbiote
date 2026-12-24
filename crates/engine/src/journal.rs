@@ -839,8 +839,9 @@ pub(crate) fn save(db: &Saving<'_>, trace: &Trace) -> Result<()> {
     trace.validate(trace.run.id)?;
     let record = database::record(trace, TRACE_BYTES_MAX)?;
     db.execute("INSERT INTO trace (record) VALUES (?1)", [record])?;
-    let ended = trace.outcome.and(trace.run.bug);
-    ended.map_or(Ok(()), |bug| bugs::settle(db, bug))
+    let ended = trace.outcome.is_some_and(|end| end != Outcome::Ready);
+    let bug = trace.run.bug.filter(|_| ended);
+    bug.map_or(Ok(()), |bug| bugs::settle(db, bug, trace.run.id))
 }
 
 pub(crate) fn prove(db: &Saving<'_>, id: u64, proof: &Value) -> Result<()> {

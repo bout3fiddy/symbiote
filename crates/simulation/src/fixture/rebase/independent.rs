@@ -12,7 +12,10 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         let votes = &review.context("missing review")?["meter"]["calls"];
         let finder = seat.map_or(Some(QWEN), |seat: usize| votes[seat]["model"].as_str());
         let finder = finder.context("missing voter")?;
-        repo.write("UPDATE bug SET finder = ?1", [finder])?;
+        repo.write(
+            "UPDATE line SET body = json_set(body, '$.finder', ?1)",
+            [finder],
+        )?;
         advance(&repo, case, Change::Overlap)?;
         let mut host = MemHost {
             main: repo.base()?.head,

@@ -1,9 +1,9 @@
 use super::*;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, Waiting, line_up};
+use symbiote_core::line::{Kind, Waiting, line_up, rest_ms};
 use symbiote_engine::line::{
-    AGENT, Behaviour, Body, Bug, Document, Draft, Files, Invariant, Place, Progress, SYMBIOTE,
-    done, put_back, take,
+    AGENT, Behaviour, Body, Bug, Document, Draft, Files, Formula, Invariant, Place, Progress, Row,
+    SYMBIOTE, done, put_back, take, withdraw,
 };
 
 const PROMISE: &str = "The total is the sum of the parts";
@@ -11,6 +11,7 @@ const PROMISE: &str = "The total is the sum of the parts";
 pub(super) fn replay() -> Result<()> {
     in_order();
     seated();
+    rested();
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
     assert!(repo.rows(None, None)?.is_empty());
@@ -18,6 +19,7 @@ pub(super) fn replay() -> Result<()> {
     assert!(!repo.state_dir.exists(), "a look at the line left a file");
     let files = grown(&repo)?;
     worked(&repo, files)?;
+    replaced(&repo, files)?;
     returned(&repo)?;
     refused(&repo)
 }
@@ -69,7 +71,7 @@ fn in_order() {
         bug(7, 1, true, None),
         bug(8, 0, true, None),
     ];
-    assert_eq!(ids(bugs, &[]), [8, 7, 6, 4, 5, 2, 3, 1]);
+    assert_eq!(ids(bugs, &[]), [8, 7, 1, 6, 4, 5, 2, 3]);
 }
 
 fn seated() {
@@ -77,19 +79,61 @@ fn seated() {
         (Kind::Project, 2),
         (Kind::Behaviour, 2),
         (Kind::Invariant, 2),
-        (Kind::Files, 10),
-        (Kind::Bug, 10),
+        (Kind::Files, 4),
+        (Kind::Approval, 1),
     ] {
         let offered = |busy| ids(vec![waiting(1, kind)], &vec![kind; busy]).len();
         assert_eq!(offered(seats - 1), 1, "{kind:?} rests too early");
-        assert_eq!(offered(seats) == 0, seats == 2, "{kind:?} at {seats}");
+        assert_eq!(offered(seats), 0, "{kind:?} at {seats}");
     }
-    for (count, is_resting) in [(39, false), (40, true)] {
-        let files = (2..).take(count).map(|id| waiting(id, Kind::Files));
-        let rows: Vec<_> = files.chain([waiting(1, Kind::Invariant)]).collect();
-        let first = ids(rows, &[])[0];
-        assert_eq!(first != 1, is_resting, "find with {count} files waiting");
+    for (kind, next, count) in [
+        (Kind::Project, Kind::Behaviour, 200),
+        (Kind::Behaviour, Kind::Invariant, 1000),
+        (Kind::Invariant, Kind::Files, 40),
+    ] {
+        for (count, is_resting) in [(count - 1, false), (count, true)] {
+            let rows = (2..).take(count).map(|id| waiting(id, next));
+            let rows = ids(rows.chain([waiting(1, kind)]).collect(), &[]);
+            assert_eq!(!rows.contains(&1), is_resting, "{kind:?} at {count}");
+        }
     }
+    use Kind::{Approval, Behaviour, Bug, Files, Fix, Invariant, Project, Proof};
+    let front = [Invariant, Invariant, Behaviour, Behaviour, Project, Project];
+    let quiet = [&front[..], &[Files; 4]].concat();
+    let busy = [&[Approval, Fix, Fix, Proof, Bug], &front[..5]].concat();
+    for (counts, expected) in [
+        ([5, 5, 5, 30, 0, 0, 0, 0], quiet),
+        ([5, 5, 5, 30, 1, 1, 2, 3], busy),
+        ([0, 0, 0, 0, 12, 0, 0, 0], vec![Bug; 10]),
+        (
+            [0, 0, 0, 30, 0, 0, 0, 3],
+            [&[Approval][..], &[Files; 4]].concat(),
+        ),
+    ] {
+        let kinds = [
+            Project, Behaviour, Invariant, Files, Bug, Proof, Fix, Approval,
+        ];
+        let rows = kinds.iter().zip(counts);
+        let rows = rows.flat_map(|(kind, count)| vec![*kind; count]);
+        let mut rows: Vec<_> = (1..)
+            .zip(rows)
+            .map(|(id, kind)| waiting(id, kind))
+            .collect();
+        let mut taken = vec![];
+        while taken.len() < 10
+            && let Some(first) = line_up(rows.clone(), &taken).first()
+        {
+            taken.push(first.kind);
+            rows.retain(|row| row.id != first.id);
+        }
+        assert_eq!(taken, expected, "{counts:?}");
+    }
+}
+
+fn rested() {
+    let rests = [1, 2, 3, 4, u32::MAX].map(rest_ms);
+    let day = 24 * 60 * 60 * 1000;
+    assert_eq!(rests, [day / 144, day / 36, day, day, day]);
 }
 
 fn draft(parent: Option<u64>, words: &str, body: Body) -> Draft {
@@ -138,29 +182,44 @@ fn grown(repo: &Repo) -> Result<u64> {
     let promise = repo.add_row(&promise)?;
     let again = behaviour(None, &format!(" {}\n", PROMISE.to_uppercase()));
     assert_eq!(repo.add_row(&again)?, promise, "one promise is two rows");
-    let invariant = Invariant {
-        formula: None,
-        harm: High,
+    let invariant = |name: Option<&str>| {
+        let formula = name.map(|name| Formula {
+            file: "total.tla".into(),
+            name: name.into(),
+        });
+        let invariant = Invariant {
+            formula,
+            harm: High,
+        };
+        repo.add_row(&draft(Some(promise), PROMISE, Body::Invariant(invariant)))
     };
-    let invariant = draft(Some(promise), PROMISE, Body::Invariant(invariant));
-    let invariant = repo.add_row(&invariant)?;
-    let places = |oids: &[&str]| {
-        let place = |oid: &&str| Place {
-            path: format!("{oid}.ts"),
+    let (named, invariant) = (invariant(Some("Total"))?, invariant(None)?);
+    assert_ne!(named, invariant, "a formula was lost");
+    let places = |files: &[(&str, &str)], after: Option<u64>| {
+        let place = |(path, oid): &(&str, &str)| Place {
+            path: (*path).into(),
             oid: (*oid).into(),
             why: "it adds them up".into(),
         };
         let files = Files {
             how: "it adds the parts up".into(),
-            files: oids.iter().map(place).collect(),
+            files: files.iter().map(place).collect(),
+            after,
         };
         draft(Some(invariant), PROMISE, Body::Files(files))
     };
-    let files = repo.add_row(&places(&["a", "b"]))?;
-    assert_eq!(repo.add_row(&places(&["b", "a"]))?, files);
-    assert_ne!(repo.add_row(&places(&["a", "c"]))?, files, "a changed file");
+    let (one, two) = (("one.ts", "a"), ("two.ts", "a"));
+    let files = repo.add_row(&places(&[one, two], None))?;
+    assert_eq!(repo.add_row(&places(&[two, one], None))?, files);
+    for other in [
+        places(&[one], None),
+        places(&[one, ("two.ts", "b")], None),
+        places(&[one, two], Some(files)),
+    ] {
+        assert_ne!(repo.add_row(&other)?, files, "{other:?}");
+    }
     for count in [0, 13] {
-        assert!(repo.add_row(&places(&vec!["a"; count])).is_err());
+        assert!(repo.add_row(&places(&vec![one; count], None)).is_err());
     }
     let above = repo.above(files)?;
     let above: Vec<_> = above.iter().map(|row| row.id).collect();
@@ -171,35 +230,88 @@ fn grown(repo: &Repo) -> Result<u64> {
     assert_eq!((row.is_reported, row.harm), (true, Some(High)));
     let row = offered.iter().find(|row| row.id == first);
     assert!(!row.context("the document is not offered")?.is_reported);
-    assert_eq!(repo.rows(Some(Kind::Files), None)?.len(), 2);
-    let older = repo.rows(None, Some(invariant))?;
+    assert_eq!(repo.rows(Some(Kind::Files), None)?.len(), 4);
+    let older = repo.rows(None, Some(named))?;
     assert_eq!(older[0].id, promise);
     Ok(files)
 }
 
+fn row(repo: &Repo, id: u64) -> Result<Row> {
+    let row = repo.above(id)?.swap_remove(0);
+    assert_eq!(row.id, id);
+    Ok(row)
+}
+
 fn worked(repo: &Repo, id: u64) -> Result<()> {
-    for run in 1..=3 {
+    let line = repo.store();
+    for run in 1..=4 {
         keep(repo, &json!({"run":{"id":run}}))?;
-        let line = repo.store();
-        let row = line.change(|db| take(db, id, run))?;
-        assert_eq!((row.state, u64::from(row.tries)), (Progress::Taken, run));
-        assert!(repo.offered(u64::MAX >> 1)?.iter().all(|row| row.id != id));
-        assert!(line.change(|db| take(db, id, run)).is_err(), "taken twice");
-        let is_waiting = line.change(|db| put_back(db, id, 1000 * run))?;
-        assert_eq!(is_waiting, run < 3, "after {run} tries");
+        let now = 1000 * run;
         let is_offered =
             |now| -> Result<bool> { Ok(repo.offered(now)?.iter().any(|row| row.id == id)) };
-        assert!(!is_offered(1000 * run - 1)?, "taken again too early");
-        assert_eq!(is_offered(1000 * run)?, is_waiting);
+        if run > 1 {
+            assert!(!is_offered(now - 1)?, "offered too early");
+            let early = line.change(|db| take(db, id, run, now - 1));
+            assert!(early.is_err(), "taken too early");
+        }
+        assert!(is_offered(now)?);
+        let taken = line.change(|db| take(db, id, run, now))?;
+        assert_eq!(
+            (taken.state, u64::from(taken.tries)),
+            (Progress::Taken, run)
+        );
+        assert!(!is_offered(u64::MAX >> 1)?, "offered while taken");
+        assert!(line.change(|db| take(db, id, run, now)).is_err());
+        line.change(|db| put_back(db, &taken, now + 1000))?;
+        assert_eq!(
+            (row(repo, id)?.state, row(repo, id)?.run),
+            (Progress::Waiting, Some(run))
+        );
     }
-    let row = repo.above(id)?.swap_remove(0);
-    assert_eq!(row.outcome, Some(Outcome::Interrupted));
-    assert_eq!((row.state, row.run), (Progress::Done, Some(3)));
+    let resting = row(repo, id)?;
+    assert_eq!(repo.add_row(&again(&resting, "a model"))?, id);
+    assert_eq!(row(repo, id)?, resting, "a model woke a resting row");
+    assert_eq!(repo.add_row(&again(&resting, AGENT))?, id);
+    assert_eq!(row(repo, id)?.after_ms, 0, "asked for in vain");
+    Ok(())
+}
+
+fn again(row: &Row, added_by: &str) -> Draft {
+    assert!(!added_by.is_empty());
+    Draft {
+        parent: row.parent,
+        words: row.words.clone(),
+        body: row.body.clone(),
+        added_by: added_by.into(),
+    }
+}
+
+fn replaced(repo: &Repo, id: u64) -> Result<()> {
+    let line = repo.store();
+    let late = line.change(|db| take(db, id, 1, 0))?;
+    line.change(|db| put_back(db, &late, 0))?;
+    for run in [2, 1] {
+        let next = line.change(|db| take(db, id, run, 0))?;
+        let refused = [
+            line.change(|db| done(db, &late, Outcome::Refuted)),
+            line.change(|db| put_back(db, &late, 9)),
+            line.change(|db| withdraw(db, id, Outcome::Stale)),
+        ];
+        assert!(
+            refused.iter().all(Result::is_err),
+            "a late worker was heard"
+        );
+        assert_eq!(row(repo, id)?, next, "a late worker changed the row");
+        line.change(|db| put_back(db, &next, 0))?;
+    }
+    let last = line.change(|db| take(db, id, 2, 0))?;
+    line.change(|db| done(db, &last, Outcome::Refuted))?;
+    assert_eq!(row(repo, id)?.outcome, Some(Outcome::Refuted));
+    assert!(line.change(|db| withdraw(db, id, Outcome::Stale)).is_err());
     Ok(())
 }
 
 fn returned(repo: &Repo) -> Result<()> {
-    keep(repo, &json!({"run":{"id":4}}))?;
     let line = repo.store();
     for (added, outcome, is_back) in [
         (bug("the total is wrong"), Outcome::Landed, true),
@@ -207,13 +319,15 @@ fn returned(repo: &Repo) -> Result<()> {
         (behaviour(None, "it stops"), Outcome::NoFinding, false),
     ] {
         let first = repo.add_row(&added)?;
-        assert!(line.change(|db| done(db, first, outcome)).is_err());
-        line.change(|db| take(db, first, 4))?;
+        let taken = line.change(|db| take(db, first, 4, 0))?;
         assert_eq!(repo.add_row(&added)?, first, "two rows at once");
-        line.change(|db| done(db, first, outcome))?;
-        assert!(line.change(|db| put_back(db, first, 0)).is_err());
+        line.change(|db| done(db, &taken, outcome))?;
+        assert!(line.change(|db| done(db, &taken, outcome)).is_err());
         assert_eq!(repo.add_row(&added)? != first, is_back, "{outcome:?}");
     }
+    let dropped = repo.add_row(&bug("nobody works on it"))?;
+    line.change(|db| withdraw(db, dropped, Outcome::Declined))?;
+    assert_eq!(row(repo, dropped)?.outcome, Some(Outcome::Declined));
     Ok(())
 }
 
@@ -222,7 +336,10 @@ fn refused(repo: &Repo) -> Result<()> {
     for words in ["", " \n\t", &"é".repeat(2001)] {
         assert!(repo.add_row(&bug(words)).is_err(), "took {words:?}");
     }
-    repo.add_row(&bug(&"é".repeat(2000)))?;
+    let long = "é".repeat(2000);
+    let long = repo.add_row(&bug(&long))?;
+    let echo = draft(Some(long), &"é".repeat(2000), Body::Bug(Bug::default()));
+    assert_eq!(repo.add_row(&echo)?, long, "a bug below itself");
     let orphan = behaviour(Some(1 << 40), "it has no parent");
     assert!(repo.add_row(&orphan).is_err());
     assert!(repo.above(1 << 40).is_err());

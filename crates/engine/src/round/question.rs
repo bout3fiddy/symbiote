@@ -171,7 +171,7 @@ impl Repo {
         self.change(|db| {
             for lead in &sheet.leads {
                 assert!(lead.finder.is_some());
-                bugs::add(db, lead)?;
+                line::add(db, &lead.clone().draft())?;
             }
             if let Some(also) = &sheet.also {
                 assert_eq!(also.lens, plan.lens.other());

@@ -1,5 +1,5 @@
 use super::*;
-use crate::bugs::Bug;
+use crate::line::{AGENT, Body, Bug, Draft};
 use crate::state::{HISTORY_MAX, REASON_BYTES_MAX, Undo};
 use symbiote_core::clipped;
 
@@ -37,7 +37,10 @@ impl Repo {
         );
         let finder = trace.finders().last().cloned();
         let commit = trace.run.proposal.context("missing proposal")?.commit;
-        let undo = Some(Undo { commit, why });
+        let undo = Some(Undo {
+            commit,
+            why: why.clone(),
+        });
         let runtime = trace.runtime.context("missing runtime")?;
         let claim = self.evidence(id)?.context("missing proof")?.claim;
         let target = trace.run.target;
@@ -52,11 +55,15 @@ impl Repo {
             claim: Some(claim),
             finder,
             undo,
-            ..Bug::default()
         };
         assert!(bug.undo.is_some());
-        let id = self.add_bug(&bug)?;
-        Ok(json!(Bug { id, ..bug }))
+        let id = self.add_row(&Draft {
+            parent: None,
+            words: why,
+            body: Body::Bug(bug),
+            added_by: AGENT.into(),
+        })?;
+        Ok(json!(self.row(id)?))
     }
 }
 

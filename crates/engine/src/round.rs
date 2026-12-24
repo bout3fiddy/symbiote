@@ -193,6 +193,7 @@ impl Round {
         assert!(!run.is_pending());
         controller.repo.change(|db| {
             journal::save(db, &run)?;
+            self.begin(db)?;
             self.next.save(db, self.ticket.id)?;
             self.evidence(db, &self.next.step)?;
             self.state.take(db, job)
@@ -201,6 +202,15 @@ impl Round {
             id: self.ticket.id,
             path: self.plan.target.clone(),
         });
+        Ok(())
+    }
+
+    fn begin(&self, db: &Saving<'_>) -> Result<()> {
+        assert!(self.ticket.id > 0);
+        if let Some(bug) = self.ticket.bug {
+            let row = line::take(db, bug, self.ticket.id, now_ms()?)?;
+            assert_eq!(row.bug()?.undo, self.ticket.undo);
+        }
         Ok(())
     }
 
@@ -442,6 +452,7 @@ impl Round {
         assert!(self.ticket.proposal.is_none());
         let finder = sheet.meter.model.clone();
         self.ticket.bug = bugs::adopt(db, &self.plan, claim, finder)?;
+        self.begin(db)?;
         if self.ticket.bug.is_none() {
             sheet.meter.reason = Some("open_bug".into());
             *reply = Reply::KnownFinding;

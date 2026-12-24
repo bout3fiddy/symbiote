@@ -301,7 +301,7 @@ impl Ledger {
         self.failure = None;
         if let Some((seed, steps)) = failed {
             let bug = self.bug(slice.plan, seed, steps);
-            let bug = bug.map(|bug| repo.add_bug(&bug)).transpose()?;
+            let bug = bug.map(|bug| repo.add_row(&bug.draft())).transpose()?;
             self.failure = Some(json!({"failed":seed,"steps":steps,"bug":bug}));
         }
         Ok(())

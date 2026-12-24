@@ -1,6 +1,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::Feedback;
+use symbiote_engine::line::Progress;
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -65,6 +66,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
         assert_eq!(why, (outcome == Refuted).then_some(verdict));
     }
     cut_off_at_each_step(case)?;
+    let_go(case)?;
     missed(case)?;
     held_file(case)?;
     outgrown_probe(case)?;
@@ -160,6 +162,27 @@ fn cut_off_at_each_step(case: Sample) -> Result<()> {
     Ok(())
 }
 
+fn let_go(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let id = repo.add_row(&found(case, None)?.draft())?;
+    for (run, state, outcome) in [
+        (1, Progress::Waiting, None),
+        (2, Progress::Waiting, None),
+        (3, Progress::Done, Some(Outcome::Interrupted)),
+    ] {
+        for _ in 0..3 {
+            let cut_off = stopped(&repo, case, Action::Repair, End::Error, None)?;
+            assert_eq!(cut_off.context("missing run")?.ticket.id, run);
+            repo.write("UPDATE next SET after_ms = 0", [])?;
+        }
+        let row = &repo.above(id)?[0];
+        assert_eq!((row.state, row.outcome), (state, outcome), "{run}");
+        assert_eq!((u64::from(row.tries), row.run), (run, Some(run)));
+    }
+    Ok(())
+}
+
 fn missed(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
@@ -183,11 +206,8 @@ fn held_file(case: Sample) -> Result<()> {
     fs::write(dir.path().join("second.ts"), case.source)?;
     repo.git(&["add", "second.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "second"])?;
-    repo.add_bug(&Bug {
-        words: Some("the upper limit is not kept".into()),
-        target: Some(case.path.into()),
-        ..Bug::default()
-    })?;
+    let words = "the upper limit is not kept";
+    repo.report_bug(words, Some(case.path), None)?;
     let run = stopped(&repo, case, Action::Hunt, End::Error, None)?;
     let run = run.context("missing run")?;
     assert_eq!((run.ticket.id, run.ticket.bug), (2, None));
@@ -229,6 +249,8 @@ fn given_up(repo: &Repo, case: Sample, at: Action, spoiled: Option<Spoiled>) -> 
         assert_eq!(repo.unfinished()?.len(), usize::from(cut_offs < 3));
         let is_over = !repo.inspect(1, false)?["outcome"].is_null();
         assert_eq!(is_over, cut_offs == 3);
+        let row = &repo.above(1)?[0];
+        assert_eq!((row.state == Progress::Taken, row.run), (!is_over, Some(1)));
         assert_eq!(
             tries_on(repo, case.path)?,
             is_over.then_some(1),
@@ -241,7 +263,7 @@ fn given_up(repo: &Repo, case: Sample, at: Action, spoiled: Option<Spoiled>) -> 
 
 pub(super) fn queue(repo: &Repo, case: Sample) -> Result<()> {
     for path in [case.path, "other"] {
-        repo.add_bug(&found(Sample { path, ..case }, None)?)?;
+        repo.add_row(&found(Sample { path, ..case }, None)?.draft())?;
     }
     Ok(())
 }
@@ -258,8 +280,8 @@ fn found(case: Sample, finder: Option<&str>) -> Result<Bug> {
 }
 
 fn tries_on(repo: &Repo, target: &str) -> Result<Option<u64>> {
-    let sql = "SELECT json_quote(tries) FROM bugs
-        WHERE target = ?1 AND closed IS NULL AND NOT is_held";
+    let sql = "SELECT json_quote(tries) FROM line
+        WHERE state = 'waiting' AND body ->> '$.target' = ?1";
     let mut found = repo.read(sql, [target])?;
     assert!(found.len() <= 1, "one bug in several rows");
     Ok(found.pop())
@@ -279,7 +301,7 @@ fn found_twice(case: Sample) -> Result<()> {
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
-        repo.add_bug(&found(broken, Some(first))?)?;
+        repo.add_row(&found(broken, Some(first))?.draft())?;
         given_up(&repo, case, Action::Repair, None)?;
         let mut run = repo.inspect(1, false)?;
         assert_eq!(told(&run["stages"])[1], json!(["hunt", "found"]));
@@ -292,7 +314,10 @@ fn found_twice(case: Sample) -> Result<()> {
             Past::FoundAgain => {
                 let voter = judge["model"].clone();
                 finders.push(voter.clone());
-                repo.write("UPDATE bug SET closed = 'interrupted'", [])?;
+                repo.write(
+                    "UPDATE line SET state = 'done', outcome = 'interrupted'",
+                    [],
+                )?;
                 let mut other = run.clone();
                 (other["run"]["id"], other["fingerprint"]) = (json!(2), "0".repeat(64).into());
                 other["stages"][1]["meter"]["model"] = json!(DEEPSEEK);
@@ -301,7 +326,7 @@ fn found_twice(case: Sample) -> Result<()> {
                 let mut state = repo.state()?;
                 state.sequence = 2;
                 repo.save(&state)?;
-                repo.add_bug(&found(case, voter.as_str())?)?;
+                repo.add_row(&found(case, voter.as_str())?.draft())?;
             }
             Past::OtherTest => {
                 finders[1] = json!(ERGO);
@@ -428,7 +453,7 @@ fn spoiled_panel(case: Sample) -> Result<()> {
         let spoiled = Some((action, voter));
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
-        repo.add_bug(&found(case, Some(KIMI))?)?;
+        repo.add_row(&found(case, Some(KIMI))?.draft())?;
         if expected.is_none() {
             given_up(&repo, case, at, spoiled)?;
             assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);

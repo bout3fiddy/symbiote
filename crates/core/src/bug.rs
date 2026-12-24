@@ -1,46 +1,16 @@
-use crate::{Outcome, Severity};
-use serde::Deserialize;
-use std::cmp::Reverse;
+use crate::Outcome;
 
 pub const NANO_USD_MAX: u64 = 1_500_000_000;
-pub const LINE_MAX: u32 = 65_536;
 const RUNS_MAX: usize = 3;
 const _: () = {
     assert!(RUNS_MAX > 1);
     assert!(NANO_USD_MAX > 0);
-    assert!(LINE_MAX > 10_000);
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tried {
     pub outcome: Option<Outcome>,
     pub nano_usd: u64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Report,
-    Redo,
-    Find,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-pub struct Waiting {
-    pub id: u64,
-    pub kind: Kind,
-    pub tries: u64,
-    pub severity: Option<Severity>,
-}
-
-pub fn line_up(mut waiting: Vec<Waiting>) -> Vec<Waiting> {
-    waiting.sort_unstable_by_key(|bug| {
-        let is_tried = bug.tries > 0;
-        (bug.kind, is_tried, Reverse(bug.severity), bug.id)
-    });
-    assert!(waiting.is_sorted_by_key(|bug| bug.kind));
-    assert!(waiting.iter().all(|bug| bug.id > 0));
-    waiting
 }
 
 pub fn is_miss(outcome: Outcome) -> bool {

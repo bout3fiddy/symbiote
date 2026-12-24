@@ -74,7 +74,7 @@ impl Repo {
         let target = &run.run.target;
         let mut plan = self.plan_for_target(inventory, runtime, target, run.lens, hunter)?;
         plan.take_back(run.run.undo.clone());
-        plan.report = self.words(run.run.bug)?;
+        plan.report = self.report_on(run.run.bug)?;
         claim.into_iter().for_each(|claim| plan.keep_to(claim));
         assert_eq!(plan.target, run.run.target);
         assert_eq!(plan.undo, run.run.undo);

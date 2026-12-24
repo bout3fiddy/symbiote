@@ -1,7 +1,8 @@
 use super::*;
-use crate::bugs::{self, Bug};
+use crate::bugs;
+use crate::line::{Bug, Row};
 use std::collections::BTreeSet;
-use symbiote_core::bug::{Kind, is_miss};
+use symbiote_core::bug::is_miss;
 
 const PATCH_BYTES_MAX: usize = 32 * 1024;
 const STALE: &str = "The earlier patch has not been confirmed on this revision.";
@@ -82,16 +83,16 @@ impl Selection {
         busy.extend(state.busy_files().cloned());
         let waiting = repo.waiting_bugs(runtime, &busy, &plan.editable)?;
         let mut selected = Self::default();
-        if waiting.first().is_none_or(|bug| bug.kind != Kind::Report) {
+        if waiting.first().is_none_or(|bug| !bug.is_reported) {
             selected.baseline(repo, state, plan)?;
         }
         for next in waiting {
             if selected.start.is_some() {
                 break;
             }
-            let bug = repo.bug(next.id)?;
+            let bug = repo.row(next.id)?;
             let runs = bugs::runs_on(&repo.store().open()?, bug.id)?;
-            match selected.seen(repo, &bug, &runs)? {
+            match selected.seen(repo, bug.bug()?, &runs)? {
                 Some((target, _)) if busy.contains(&target) => {}
                 Some((target, claim)) => {
                     selected.prove(repo, plan, (&bug, &runs), &target, claim)?;
@@ -153,7 +154,7 @@ impl Selection {
     }
 
     fn seen(&self, repo: &Repo, bug: &Bug, runs: &[Trace]) -> Result<Option<(String, Claim)>> {
-        assert!(bug.closed.is_none());
+        assert!(self.start.is_none());
         assert!(self.bug.is_none());
         for run in runs.iter().rev() {
             if run.verdict().is_some_and(is_miss) {
@@ -170,12 +171,13 @@ impl Selection {
         &mut self,
         repo: &Repo,
         plan: &mut Plan,
-        (bug, runs): (&Bug, &[Trace]),
+        (row, runs): (&Row, &[Trace]),
         target: &str,
         claim: Claim,
     ) -> Result<()> {
+        let bug = row.bug()?;
         assert!(self.start.is_none());
-        assert!(bug.closed.is_none());
+        assert!(row.outcome.is_none());
         let runtime = plan.recipe.runtime;
         let existing = claim.existing.as_deref();
         let key = journal::claim_fingerprint(target, &claim.probe, existing, &claim.title);
@@ -191,10 +193,10 @@ impl Selection {
         if bug.undo.is_some() && repo.snapshot(&focused).is_err() {
             return Ok(());
         }
-        focused.report.clone_from(&bug.words);
+        focused.report = row.report().cloned();
         assert_eq!(focused.target, target);
         self.known = Known::new(repo, bug, &key)?;
-        self.bug = Some(bug.id);
+        self.bug = Some(row.id);
         self.start = Some(Step::Prove(claim));
         *plan = focused;
         Ok(())
@@ -204,14 +206,14 @@ impl Selection {
         &mut self,
         repo: &Repo,
         plan: &mut Plan,
-        (bug, runs): (&Bug, &[Trace]),
+        (row, runs): (&Row, &[Trace]),
         busy: &BTreeSet<String>,
         hunters: &[&str],
     ) -> Result<()> {
-        assert!(bug.words.is_some());
+        assert!(row.report().is_some());
         assert!(self.start.is_none());
         let runtime = plan.recipe.runtime;
-        let named = bug.target.as_ref();
+        let named = row.bug()?.target.as_ref();
         let named = named.filter(|path| plan.editable.contains_key(*path));
         let target = named.unwrap_or(&plan.target).clone();
         if busy.contains(&target) {
@@ -225,8 +227,8 @@ impl Selection {
         let found = repo.discover(Some(runtime))?;
         *plan = repo.plan_for_report(found, runtime, &target, pool)?;
         assert!(plan.guards.len() <= learning::GUARDS_MAX);
-        plan.report.clone_from(&bug.words);
-        self.bug = Some(bug.id);
+        plan.report = row.report().cloned();
+        self.bug = Some(row.id);
         self.start = Some(match named {
             Some(_) => Step::Hunt,
             None => Step::Locate,

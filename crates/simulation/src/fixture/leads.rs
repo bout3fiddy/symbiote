@@ -182,19 +182,22 @@ fn lead(end: End) -> Result<()> {
     let leads = open_bugs(&repo, false)?;
     let count = leads.len();
     assert_eq!(count, 2 - usize::from(is_paused), "a find was lost");
-    assert_eq!(json!(leads[0].finder), *finder);
+    assert_eq!(json!(leads[0].bug()?.finder), *finder);
     assert_eq!(finder != last, end == End::Refused, "nobody stepped in");
     assert!(
-        is_paused || json!(leads[1].finder) == *last,
+        is_paused || json!(leads[1].bug()?.finder) == *last,
         "named another"
     );
-    let elsewhere = &leads[0].target;
+    let elsewhere = &leads[0].bug()?.target;
     assert!(
         run["run"]["target"] != json!(elsewhere),
         "never left the file"
     );
     let worst = leads[count - 1].id;
-    let sql = "UPDATE bug SET finder = ?1, claim = json_set(claim, '$.severity', ?2) WHERE id = ?3";
+    let mild = "UPDATE line SET body = json_set(body, '$.claim.severity', 'low')";
+    assert_eq!(repo.write(mild, [])?, count + 1);
+    let sql = "UPDATE line SET
+        body = json_set(body, '$.finder', ?1, '$.claim.severity', ?2) WHERE id = ?3";
     assert_eq!(repo.write(sql, (DEEPSEEK, "high", worst))?, 1);
     team.model.finder = json!(DEEPSEEK);
     let mut state = repo.state()?;

@@ -47,7 +47,8 @@ fn created_at_once(repo: &Repo) -> Result<()> {
     fs::create_dir_all(&repo.state_dir)?;
     let add = |id| {
         repo.write(
-            "INSERT INTO bug (id, words) VALUES (?1, 'bug ' || ?1)",
+            "INSERT INTO line (id, kind, words, body, same, added_by)
+            VALUES (?1, 'bug', 'bug ' || ?1, '{}', ?1, 'agent')",
             (id,),
         )
     };
@@ -57,7 +58,11 @@ fn created_at_once(repo: &Repo) -> Result<()> {
         let all = all.into_iter().map(|one| one.join().expect("stopped"));
         all.sum::<Result<usize>>()
     })?;
-    assert_eq!(repo.write("DELETE FROM bug", [])?, added, "a lost database");
+    assert_eq!(
+        repo.write("DELETE FROM line", [])?,
+        added,
+        "a lost database"
+    );
     assert_eq!(added as u64, WRITERS);
     Ok(())
 }

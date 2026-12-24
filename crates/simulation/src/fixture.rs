@@ -6,6 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use symbiote_core::{Action, Outcome, Reply, Step};
+use symbiote_engine::line::Row;
 use symbiote_engine::{
     Bug, Controller, Event, Options, Plan, RUNNER, Repo, Snapshot, Workers, process,
 };
@@ -115,9 +116,9 @@ pub(super) fn keep(repo: &Repo, run: &Value) -> Result<()> {
     Ok(())
 }
 
-fn open_bugs(repo: &Repo, is_tried: bool) -> Result<Vec<Bug>> {
-    let sql = "SELECT record FROM bugs
-        WHERE closed IS NULL AND NOT is_held AND (tries > 0) = ?1 ORDER BY id";
+fn open_bugs(repo: &Repo, is_tried: bool) -> Result<Vec<Row>> {
+    let sql = "SELECT record FROM line
+        WHERE kind = 'bug' AND state = 'waiting' AND (tries > 0) = ?1 ORDER BY id";
     repo.read(sql, [is_tried])
 }
 

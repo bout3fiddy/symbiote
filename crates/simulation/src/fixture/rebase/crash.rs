@@ -4,7 +4,7 @@ use early::{Checks, Fault};
 use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_engine::{BudgetStop, Origin, Questions, Sheet, Work};
 
-pub(super) const TABLES: [&str; 4] = ["state", "run", "bug", "next"];
+pub(super) const TABLES: [&str; 4] = ["state", "run", "line", "next"];
 const THREADS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -111,7 +111,7 @@ fn check(whole: &Life, cut: &Life) -> Result<bool> {
         other => bail!("stopped at {other:?}"),
     };
     ensure!(cut.tally.runs == runs, "{:?}, not {runs:?}", cut.tally.runs);
-    ensure!(cut.bugs == json!([[tries, 0, "landed"]]), "{}", cut.bugs);
+    ensure!(cut.bugs == json!([[tries, "landed"]]), "{}", cut.bugs);
     Ok(!cut.stopped.is_empty())
 }
 
@@ -292,7 +292,7 @@ impl Scene {
     }
 
     fn bugs(&self) -> Result<Value> {
-        let sql = "SELECT json_array(tries, is_held, closed) FROM bugs";
+        let sql = "SELECT json_array(tries, outcome) FROM line WHERE kind = 'bug'";
         self.repo.read::<Value>(sql, []).map(Value::Array)
     }
 }
