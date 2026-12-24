@@ -96,9 +96,11 @@ impl Sent {
         let latest_ms = self.at_ms.saturating_add(LATE_MS);
         assert!(earliest_ms < latest_ms);
         let end_off_ms = self.ended_ms.map_or(0, |end| end.abs_diff(row.end_ms));
-        let is_near = (earliest_ms..=latest_ms).contains(&row.start_ms)
-            && (end_off_ms <= LISTED_MS || now >= self.closes_ms);
-        is_near.then(|| self.at_ms.abs_diff(row.start_ms) + end_off_ms)
+        let off_ms = self.at_ms.abs_diff(row.start_ms) + end_off_ms;
+        let is_open = self.ended_ms.is_none() || now >= self.closes_ms;
+        let is_near =
+            (earliest_ms..=latest_ms).contains(&row.start_ms) && (off_ms <= LISTED_MS || is_open);
+        is_near.then_some(off_ms)
     }
 
     fn paid_off_ms(&self, row: &Listed) -> Option<u64> {

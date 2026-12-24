@@ -192,18 +192,22 @@ fn serve(listener: &TcpListener, home: &Path, scene: &Scene) -> Result<usize> {
         let (mut stream, _) = listener.accept()?;
         let (line, body) = read(&stream)?;
         if line.starts_with("POST /v1/chat/completions ") {
-            rows.push(row(home, &serde_json::from_slice(&body)?, asked)?);
+            let own = row(home, &serde_json::from_slice(&body)?, asked)?;
+            if rows.is_empty() {
+                let mut other = own.clone();
+                other["id"] = json!("req_other");
+                other["created_at"] = json!("2026-01-01T00:00:00.000Z");
+                other["output_tokens"] = json!(1_000_000);
+                rows.push(other);
+            }
+            rows.push(own);
             let answer = [scene.answer, Whole][asked];
             asked += 1;
             reply(&mut stream, answer)?;
         } else if line.starts_with("GET /v1/requests?model=glm-5.3&start=") {
             looks += 1;
-            let shown = if looks < scene.listed_at {
-                &[]
-            } else {
-                &rows[..]
-            };
-            let list = json!({"data": shown});
+            let is_shown = looks >= scene.listed_at;
+            let list = json!({"data": rows[..if is_shown { rows.len() } else { 1 }]});
             status(&mut stream, scene.list_status, &list.to_string())?;
         } else {
             assert_eq!(line, "");

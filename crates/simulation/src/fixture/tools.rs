@@ -188,7 +188,8 @@ fn check_parallel(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
 fn check_pages(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let file = snapshot.path().join(&plan.context[0]);
     let kept = fixture_text(&file)?;
-    fs::write(&file, "x".repeat(40 * 1024))?;
+    let text = format!("{}é{}", "x".repeat(99), "x".repeat(40 * 1024));
+    fs::write(&file, text)?;
     let mut team = Team {
         model: PagesModel(vec![], plan.context[0].clone()),
         sandbox: Disposable::new(sample(Runtime::Bun))?,
@@ -196,7 +197,7 @@ fn check_pages(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let mut sheet = symbiote_engine::Sheet::default();
     let reply = team.execute(&Step::Hunt, plan, snapshot, &mut sheet)?;
     assert_eq!(reply, Reply::Hunt(None));
-    let ends = [32 * 1024, 100 + 8 * 1024];
+    let ends = [32 * 1024, 99 + 8 * 1024];
     assert_eq!(team.model.0, ends, "a look into the middle of a file grew");
     fs::write(&file, kept)?;
     Ok(())

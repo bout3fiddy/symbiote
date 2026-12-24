@@ -91,6 +91,8 @@ fn unknown_charge() -> Result<()> {
         assert_eq!(paid, [Charge::Listed(rows[0].clone())], "not paid once");
         assert_eq!(booked(dir.path())?, (PRICE + 3, 1));
     }
+    pass(dir.path(), 30_000)?;
+    assert!(pace.due()?.is_empty(), "asks for the list without end");
     pass(dir.path(), CALL_MS_MAX)?;
     let open = pace.due()?.pop().context("not due")?;
     let taken = row("late", &open, 3);
@@ -154,6 +156,9 @@ fn cut_short() -> Result<()> {
         pace.send("any", None).is_err(),
         "unknown charges without end"
     );
+    let sql = "DELETE FROM request WHERE charge IS NULL";
+    store(dir.path()).change(|db| Ok(db.execute(sql, ())?))?;
+    assert_eq!(booked(dir.path())?, (11, 0), "counts rows that are gone");
     Ok(())
 }
 
@@ -170,7 +175,8 @@ impl Told {
         let end_ms = start_ms + stream.next() % 60_000;
         let nano_usd = 1 + stream.next() % 1_000;
         let fate = stream.next() % 8;
-        let is_killed = fate == 0;
+        let (is_killed, is_left_early) = (fate == 0, fate == 1);
+        let ended_ms = if is_left_early { start_ms } else { end_ms } + 400;
         Self {
             sent: Sent {
                 id,
@@ -178,7 +184,7 @@ impl Told {
                 refusals: 0,
                 at_ms,
                 closes_ms: at_ms + CALL_MS_MAX,
-                ended_ms: (!is_killed).then_some(end_ms + 400),
+                ended_ms: (!is_killed).then_some(ended_ms),
                 charge: (fate > 3).then_some(Charge::Answered(nano_usd)),
             },
             row: (fate != 3).then_some(Listed {
@@ -188,7 +194,7 @@ impl Told {
                 nano_usd,
             }),
             shown_ms: end_ms + 100 + stream.next() % 1_900,
-            next_ms: end_ms + [900, 90_000][usize::from(is_killed)],
+            next_ms: ended_ms + [500, 90_000][usize::from(is_killed)],
         }
     }
 
