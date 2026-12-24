@@ -182,6 +182,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     if runtime == Runtime::Bun {
         checks::existing_test_history().context("existing assertion history")?;
         checks::failing_suite().context("existing assertion fixture")?;
+        checks::odd_tests().context("odd existing tests fixture")?;
         repairs::revision_replay().context("rewrite fixture")?;
         diagnostic::diagnostic_replay().context("diagnostic fixture")?;
         failures::replay().context("failing test names fixture")?;

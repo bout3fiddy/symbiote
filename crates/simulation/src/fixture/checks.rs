@@ -1,4 +1,7 @@
 use super::*;
+use symbiote_core::{Claim, Observation, REPLAYS};
+use symbiote_engine::Sheet;
+use symbiote_providers::check_sandbox;
 
 pub(super) const RANGE_TEST: &str = r#"import { test } from "bun:test"
 import { strict as assert } from "node:assert"
@@ -62,6 +65,51 @@ pub(super) fn existing_test_history() -> Result<()> {
     run["evidence"]["candidate"]["proof"]["claim"]["title"] = json!("tampered");
     keep(&repo, &run)?;
     assert!(plan().is_err(), "changed existing proof was trusted");
+    Ok(())
+}
+
+pub(super) fn odd_tests() -> Result<()> {
+    let twice = r#"test("upper bound", () => {})"#;
+    let thrown = r#"test("thrown", () => { throw new Error("gone") })"#;
+    let late = r#"test("late", () => {
+    queueMicrotask(() => { throw new Error("later") })
+    assert.equal(1, 2)
+})"#;
+    for (extra, title, is_proof) in [
+        ("", "upper bound", true),
+        (twice, "upper bound", false),
+        (thrown, "upper bound", true),
+        (thrown, "thrown", false),
+        (late, "upper bound", false),
+    ] {
+        let dir = tempdir()?;
+        let case = sample(Runtime::Bun);
+        let repo = init(dir.path(), case)?;
+        let tests = format!("{RANGE_TEST}{extra}\n");
+        fs::write(repo.root.join("range.test.ts"), &tests)?;
+        repo.git(&["add", "range.test.ts"])?;
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "odd tests"])?;
+        let found = repo.discover(Some(Runtime::Bun))?;
+        let plan = repo.plan_for_target(found, Runtime::Bun, case.path, None, None)?;
+        let step = Step::Prove(Claim {
+            title: title.into(),
+            probe: tests,
+            existing: Some("range.test.ts".into()),
+            ..Claim::default()
+        });
+        let (mut sandbox, mut sheet) = (Disposable::new(case)?, Sheet::default());
+        let snapshot = repo.snapshot(&plan)?;
+        let reply = check_sandbox(&mut sandbox, &step, &plan, &snapshot, &mut sheet)?;
+        let Reply::Prove(seen) = reply else {
+            bail!("missing replays of {title}");
+        };
+        assert_eq!(seen.len(), REPLAYS);
+        for one in seen {
+            let is_failure = matches!(one, Observation::Assertion(_));
+            assert_eq!(is_failure, is_proof, "{title} beside {extra}: {one:?}");
+            assert_ne!(one, Observation::Pass, "{title} beside {extra}");
+        }
+    }
     Ok(())
 }
 

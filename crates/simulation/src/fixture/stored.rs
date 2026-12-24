@@ -34,7 +34,7 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
     let look = |step: &Step, answers: &[Answer]| {
         let (mut sandbox, mut sheet) = (Stored(answers.to_vec()), Sheet::default());
         let reply = check_sandbox(&mut sandbox, step, &plan, &snapshot, &mut sheet);
-        Ok::<_, anyhow::Error>((reply?, sheet.correction))
+        Ok::<_, anyhow::Error>((reply?, sheet))
     };
     let unready = look(&Step::Baseline, &[]);
     assert!(unready.is_err(), "judged main without running a test");
@@ -54,10 +54,17 @@ fn verdicts(repo: &Repo, case: Sample) -> Result<()> {
         ([SILENT, BROKEN], Some("second"), Some("second")),
     ] {
         let known = back.map_or(Reply::Baseline, |title| Reply::Recurrence(claim(title)));
-        assert_eq!(look(&Step::Baseline, &answers)?.0, known, "{answers:?}");
-        let (reply, told) = look(&fix, &answers)?;
+        let (reply, sheet) = look(&Step::Baseline, &answers)?;
+        assert_eq!(reply, known, "{answers:?}");
+        let words = answers.map(|answer| match answer {
+            PASSED => "pass",
+            BROKEN => "failed",
+            _ => "invalid",
+        });
+        assert!(sheet.meter.guards.values().eq(words), "{answers:?}");
+        let (reply, sheet) = look(&fix, &answers)?;
         assert_eq!(reply.repair_failed(), blamed.is_some(), "{answers:?}");
-        let told = told.map(|told| told["failed_guard"].clone());
+        let told = sheet.correction.map(|told| told["failed_guard"].clone());
         assert_eq!(told, blamed.map(|title| json!(title)), "{answers:?}");
     }
     Ok(())
@@ -96,9 +103,38 @@ fn fell_silent(repo: &Repo, case: Sample) -> Result<()> {
         assert_eq!(run.outcome, Outcome::NoFinding, "stopped by {answer:?}");
         assert_eq!(count()?, usize::from(is_kept), "after {answer:?}");
     }
+    retold(repo, count)?;
     let run = round(repo, &mut Quiet(Stored(vec![])))?;
     let run = repo.inspect(run.context("missing round")?.ticket.id, false)?;
     assert_eq!(run["stages"][0]["action"], "hunt", "asked a silent test");
+    Ok(())
+}
+
+fn retold(repo: &Repo, count: impl Fn() -> Result<usize>) -> Result<()> {
+    let last = repo.state()?.sequence;
+    for (action, label, is_earlier, kept) in [
+        ("baseline", "failed", false, 1),
+        ("verify", "invalid", false, 1),
+        ("baseline", "invalid", true, 0),
+    ] {
+        for id in [last - 1, last] {
+            let mut run = repo.inspect(id, false)?;
+            let (mut first, hunt) = (run["stages"][0].take(), run["stages"][1].take());
+            first["action"] = action.into();
+            let told = first["meter"]["guards"].as_object_mut();
+            for told in told.context("missing replays")?.values_mut() {
+                *told = label.into();
+            }
+            let (earlier, stages) = if is_earlier {
+                (vec![first], vec![hunt])
+            } else {
+                (vec![], vec![first, hunt])
+            };
+            (run["prior_attempts"], run["stages"]) = (json!(earlier), json!(stages));
+            keep(repo, &run)?;
+        }
+        assert_eq!(count()?, kept, "{action} {label}");
+    }
     Ok(())
 }
 
