@@ -45,7 +45,6 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .half > section, .wide > section { flex: 1; }
 .read { max-width: 72ch; }
 .figures { display: flex; flex-wrap: wrap; gap: var(--spacing-m) calc(2 * var(--spacing-l)); }
-.stack { display: flex; flex-direction: column; gap: var(--spacing-l); }
 .plain { display: block; min-height: var(--spacing-target); text-decoration: none; }
 .link { display: flex; align-items: center; min-height: var(--spacing-target); text-underline-offset: 4px; }
 .probe { touch-action: pan-y; }

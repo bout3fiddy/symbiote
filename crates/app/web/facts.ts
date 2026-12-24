@@ -23,7 +23,6 @@ export function span(ms: number): string {
 
 export const clock = (ms: number) => `${Math.floor(Math.max(0, ms) / 60_000)}:${String(Math.floor(Math.max(0, ms) / 1000) % 60).padStart(2, '0')}`
 export const time = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
-export const date = (ms: number) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 export const ago = (ms: number, now: number) => (ms ? `${span(Math.max(0, now - ms))} ago` : 'never')
 
 const wins = new Set(['found', 'existing_test', 'no_finding', 'reproduced', 'approved', 'proposed', 'passed', 'completed', 'reconciled'])
