@@ -30,6 +30,10 @@ pub trait ModelProvider {
 
     fn cancel_on(&mut self, _: Arc<AtomicBool>) {}
 
+    fn pause(&mut self, _: u64) -> Result<()> {
+        Ok(())
+    }
+
     fn run_parallel<T: Send>(
         &mut self,
         first: impl FnOnce(&mut Self) -> Result<T> + Send,

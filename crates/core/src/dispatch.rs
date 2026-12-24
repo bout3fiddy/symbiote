@@ -21,9 +21,15 @@ pub enum Fault {
     Rejected,
 }
 
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the model gave no answer")
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Decision {
-    Stop,
+    HandOver,
     RetryAfter(u64),
     RemoveHistory,
 }
@@ -70,38 +76,38 @@ pub struct Attempts {
     capacity: u64,
     lost: u64,
     stripped: bool,
-    stopped: bool,
+    is_over: bool,
 }
 
 impl Attempts {
     pub fn decide(&mut self, fault: Fault) -> Decision {
-        if self.stopped {
-            return Decision::Stop;
+        if self.is_over {
+            return Decision::HandOver;
         }
         let decision = match fault {
-            Fault::Rejected => Decision::Stop,
+            Fault::Rejected => Decision::HandOver,
             Fault::UnsupportedHistory if !self.stripped => {
                 self.stripped = true;
                 Decision::RemoveHistory
             }
-            Fault::UnsupportedHistory => Decision::Stop,
+            Fault::UnsupportedHistory => Decision::HandOver,
             Fault::RateLimited(seconds) => self.limited(seconds),
             Fault::Capacity => delayed(&mut self.capacity, CAPACITY_RETRIES_MAX),
             Fault::Lost => delayed(&mut self.lost, LOST_RETRIES_MAX),
         };
         match decision {
-            Decision::Stop => self.stopped = true,
+            Decision::HandOver => self.is_over = true,
             Decision::RetryAfter(seconds) => assert!((1..=WAIT_SECS_MAX).contains(&seconds)),
             Decision::RemoveHistory => assert!(self.stripped),
         }
-        assert_eq!(self.stopped, decision == Decision::Stop);
+        assert_eq!(self.is_over, decision == Decision::HandOver);
         decision
     }
 
     fn limited(&mut self, seconds: u64) -> Decision {
         let delay = seconds.max(1).saturating_add(self.refused);
         if delay > WAIT_SECS_MAX - self.waited_secs {
-            return Decision::Stop;
+            return Decision::HandOver;
         }
         self.refused += 1;
         self.waited_secs += delay;
@@ -114,7 +120,7 @@ impl Attempts {
 fn delayed(counter: &mut u64, limit: u64) -> Decision {
     assert!(*counter <= limit);
     if *counter == limit {
-        return Decision::Stop;
+        return Decision::HandOver;
     }
     *counter += 1;
     let delay = RETRY_STEP_SECS * *counter;

@@ -16,9 +16,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
-use symbiote_core::dispatch::{
-    ATTEMPTS_MAX, Attempts, Decision, Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX, is_cut,
-};
+use symbiote_core::dispatch::{Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX, is_cut};
 use symbiote_core::pace::{CALL_MS_MAX, Sent};
 use symbiote_engine::{BudgetStop, StreamFailure, now_ms};
 
@@ -235,40 +233,24 @@ impl<'a> Boundless<'a> {
     fn send(&mut self, request: Request<'_>) -> Result<Response> {
         let mut payload = encode(request)?;
         prepare_stream(&mut payload)?;
-        let mut attempts = Attempts::default();
+        self.failure_usage = None;
         let asked = Instant::now();
-        for _ in 0..ATTEMPTS_MAX {
-            self.failure_usage = None;
-            let sent = self.reserve(request.profile.id)?;
-            let mut call = Call::new(request.profile, &payload, asked);
-            let (fault, error) = match self.post(&payload, &call) {
-                Err(error) => self.unfinished(sent, call, error)?,
-                Ok(response) if response.status().is_success() => {
-                    self.observe_limits(&response)?;
-                    match self.read_reply(response, &mut call) {
-                        Ok(reply) => return self.finished(sent, call, reply),
-                        Err(error) => self.unfinished(sent, call, error)?,
-                    }
-                }
-                Ok(response) => self.reject(sent, response, call)?,
-            };
-            match attempts.decide(fault) {
-                Decision::Stop => return Err(error),
-                Decision::RemoveHistory => {
-                    assert_eq!(fault, Fault::UnsupportedHistory);
-                    if !strip_reasoning_history(&mut payload) {
-                        return Err(error);
-                    }
-                }
-                Decision::RetryAfter(seconds) => {
-                    assert_ne!(fault, Fault::Rejected);
-                    let is_limit = matches!(fault, Fault::RateLimited(_));
-                    assert_eq!(error.is::<BudgetStop>(), is_limit);
-                    self.sleep_secs(seconds)?;
+        let sent = self.reserve(request.profile.id)?;
+        let mut call = Call::new(request.profile, &payload, asked);
+        let error = match self.post(&payload, &call) {
+            Err(error) => error,
+            Ok(response) if !response.status().is_success() => {
+                return Err(self.reject(sent, response, call)?);
+            }
+            Ok(response) => {
+                self.observe_limits(&response)?;
+                match self.read_reply(response, &mut call) {
+                    Ok(reply) => return self.finished(sent, call, reply),
+                    Err(error) => error,
                 }
             }
-        }
-        unreachable!("dispatch retry limit and attempt count diverged")
+        };
+        Err(self.unfinished(sent, call, error)?)
     }
 
     fn finished(&mut self, sent: Sent, call: Call, reply: Value) -> Result<Response> {
@@ -282,18 +264,14 @@ impl<'a> Boundless<'a> {
         decode_measured(reply, usage).inspect_err(|_| self.failure_usage = Some(usage))
     }
 
-    fn reject(
-        &mut self,
-        sent: Sent,
-        mut response: HttpReply,
-        call: Call,
-    ) -> Result<(Fault, anyhow::Error)> {
+    fn reject(&mut self, sent: Sent, mut response: HttpReply, call: Call) -> Result<anyhow::Error> {
         let code = response.status().as_u16();
         assert!(!response.status().is_success());
         if code == 429 {
             let seconds = self.refused(&sent, &mut response)?;
             assert!(seconds > 0);
-            return Ok((Fault::RateLimited(seconds), BudgetStop("HTTP 429").into()));
+            let error = anyhow::Error::new(BudgetStop("HTTP 429"));
+            return Ok(error.context(Fault::RateLimited(seconds)));
         }
         if !matches!(code, 400..=405 | 413 | 415 | 422) {
             assert_eq!(call.received_bytes, 0);
@@ -303,14 +281,11 @@ impl<'a> Boundless<'a> {
         assert!(response.status().is_client_error());
         self.pace.settle(&sent, None)?;
         if code == 402 {
-            return Ok((
-                Fault::Rejected,
-                BudgetStop("HTTP 402 budget exceeded").into(),
-            ));
+            return Ok(BudgetStop("HTTP 402 budget exceeded").into());
         }
         let body = rejection_message(&mut response);
         if code == 404 && body.to_ascii_lowercase().contains("capacity") {
-            return Ok((Fault::Capacity, anyhow::anyhow!("model_at_capacity")));
+            return Ok(anyhow::anyhow!("model_at_capacity").context(Fault::Capacity));
         }
         let fault = if code == 400 {
             Fault::UnsupportedHistory
@@ -320,7 +295,7 @@ impl<'a> Boundless<'a> {
         let details = error_code(&body)
             .map(|name| format!(" ({name})"))
             .unwrap_or_default();
-        Ok((fault, anyhow::anyhow!("Boundless HTTP {code}{details}")))
+        Ok(anyhow::anyhow!("Boundless HTTP {code}{details}").context(fault))
     }
 
     fn settle_open(&self) -> Result<()> {
@@ -398,7 +373,7 @@ impl<'a> Boundless<'a> {
         sent: Sent,
         mut call: Call,
         error: anyhow::Error,
-    ) -> Result<(Fault, anyhow::Error)> {
+    ) -> Result<anyhow::Error> {
         let is_cancelled = self.cancelled();
         let stalled = call.stalled() && !is_cancelled;
         let sent = self.pace.ended(sent)?;
@@ -417,8 +392,7 @@ impl<'a> Boundless<'a> {
         };
         let is_over = stalled || is_cancelled;
         assert_eq!(error.is::<StreamFailure>() && is_over, stalled);
-        let fault = [Fault::Lost, Fault::Rejected][usize::from(is_over)];
-        Ok((fault, error))
+        Ok(error.context([Fault::Lost, Fault::Rejected][usize::from(is_over)]))
     }
 }
 
@@ -465,27 +439,6 @@ fn error_code(body: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn strip_reasoning_history(payload: &mut Value) -> bool {
-    let mut changed = false;
-    if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
-        let count = messages.len();
-        for msg in messages.iter_mut() {
-            if let Some(obj) = msg.as_object_mut()
-                && obj.remove("reasoning_content").is_some()
-            {
-                changed = true;
-            }
-        }
-        assert_eq!(messages.len(), count);
-        assert!(
-            messages
-                .iter()
-                .all(|msg| msg.get("reasoning_content").is_none())
-        );
-    }
-    changed
-}
-
 impl ModelProvider for Boundless<'_> {
     fn complete(&mut self, request: Request<'_>) -> Result<Response> {
         self.send(request)
@@ -501,6 +454,10 @@ impl ModelProvider for Boundless<'_> {
 
     fn cancel_on(&mut self, moot: Arc<AtomicBool>) {
         self.moot.push(moot);
+    }
+
+    fn pause(&mut self, secs: u64) -> Result<()> {
+        self.sleep_secs(secs)
     }
 
     fn run_parallel<T: Send>(

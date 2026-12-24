@@ -7,8 +7,9 @@ use crate::catalog::{CONTEXT_BYTES_MAX, MODELS, PAYLOAD_BYTES_MAX, Profile, reso
 use crate::model::{Effort, Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, fmt::Display};
+use std::{collections::BTreeSet, fmt::Display, time::Instant};
 use symbiote_core::Claim;
+use symbiote_core::dispatch::{ATTEMPTS_MAX, Attempts, Decision, Fault};
 use symbiote_engine::{BudgetStop, Meter, PROBE_BYTES_MAX, Plan, Sheet, Snapshot};
 
 const CONTEXT_WRAP_BYTES: usize = 880 * 1024;
@@ -150,14 +151,10 @@ impl Exchange<'_> {
                 message_bytes: chat.bytes(model)?,
             };
             ensure!(turn.message_bytes <= CONTEXT_BYTES_MAX, "context full");
-            let mut call = chat.call(self.id);
-            let request = chat.request(&self, &turn, profile);
-            let answer = complete(model, request, &mut call);
-            let asked = sheet.meter.calls.len();
-            sheet.meter.calls.push(call);
+            let answer = chat.ask(model, &self, (&turn, profile), &mut sheet.meter)?;
+            let asked = sheet.meter.calls.len() - 1;
             let reply = match answer {
                 Ok(reply) => reply,
-                Err(error) if error.is::<BudgetStop>() => return Err(error),
                 Err(error) => {
                     let next = chat.hand_over(self.id, &mut line, &mut sheet.meter);
                     profile = next.ok_or(error)?;
@@ -245,6 +242,64 @@ impl<'a> Conversation<'a> {
         let bytes = model.context_bytes(&self.messages)?;
         assert!(bytes > self.slack);
         Ok(bytes - self.slack)
+    }
+
+    fn ask(
+        &mut self,
+        model: &mut impl ModelProvider,
+        task: &Exchange<'_>,
+        (turn, profile): (&Turn, Profile),
+        meter: &mut Meter,
+    ) -> Result<Result<Response>> {
+        let mut attempts = Attempts::default();
+        let (mut call, mut asked) = (self.call(task.id), Instant::now());
+        for _ in 0..ATTEMPTS_MAX {
+            let request = self.request(task, turn, profile);
+            let error = match complete(model, request, &mut call, asked) {
+                Err(error) => error,
+                answer => {
+                    meter.calls.push(call);
+                    return Ok(answer);
+                }
+            };
+            let fault = error.downcast_ref().copied().unwrap_or(Fault::Rejected);
+            match attempts.decide(fault) {
+                Decision::RemoveHistory if self.forget_thoughts() => {}
+                Decision::RemoveHistory | Decision::HandOver => {
+                    meter.calls.push(call);
+                    let is_paused = error.is::<BudgetStop>();
+                    return if is_paused {
+                        Err(error)
+                    } else {
+                        Ok(Err(error))
+                    };
+                }
+                Decision::RetryAfter(secs) => {
+                    if fault == Fault::Lost {
+                        meter
+                            .calls
+                            .push(std::mem::replace(&mut call, self.call(task.id)));
+                        asked = Instant::now();
+                    }
+                    model.pause(secs)?;
+                }
+            }
+        }
+        unreachable!("more attempts than the core allows")
+    }
+
+    fn forget_thoughts(&mut self) -> bool {
+        let count = self.messages.len();
+        let thoughts = self
+            .messages
+            .iter_mut()
+            .filter_map(|message| match message {
+                Message::Calls { reasoning, .. } => reasoning.take(),
+                _ => None,
+            });
+        let is_changed = thoughts.count() > 0;
+        assert_eq!(self.messages.len(), count);
+        is_changed
     }
 
     fn request(&mut self, task: &Exchange<'_>, at: &Turn, profile: Profile) -> Request<'_> {

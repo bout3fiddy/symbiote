@@ -97,18 +97,24 @@ fn dispatch() {
         let mut attempts = Attempts::default();
         assert_eq!(attempts.decide(fault), Decision::RetryAfter(2));
         assert_eq!(attempts.decide(fault), Decision::RetryAfter(4));
-        assert_eq!(attempts.decide(fault), Decision::Stop);
-        assert_eq!(attempts.decide(Fault::UnsupportedHistory), Decision::Stop);
+        assert_eq!(attempts.decide(fault), Decision::HandOver);
+        assert_eq!(
+            attempts.decide(Fault::UnsupportedHistory),
+            Decision::HandOver
+        );
     }
     let mut history = Attempts::default();
     assert_eq!(
         history.decide(Fault::UnsupportedHistory),
         Decision::RemoveHistory
     );
-    assert_eq!(history.decide(Fault::UnsupportedHistory), Decision::Stop);
+    assert_eq!(
+        history.decide(Fault::UnsupportedHistory),
+        Decision::HandOver
+    );
     let mut failed = Attempts::default();
-    assert_eq!(failed.decide(Fault::Rejected), Decision::Stop);
-    assert_eq!(failed.decide(Fault::Capacity), Decision::Stop);
+    assert_eq!(failed.decide(Fault::Rejected), Decision::HandOver);
+    assert_eq!(failed.decide(Fault::Capacity), Decision::HandOver);
 }
 
 fn flow() {
@@ -170,6 +176,6 @@ fn rate_limits() {
         assert!(delays.is_sorted_by(|a, b| a < b), "kept knocking");
         assert_eq!(delays.len(), retries, "{why}");
         assert_eq!(delays.iter().sum::<u64>(), waited_secs, "{why}");
-        assert_eq!(attempts.decide(Fault::RateLimited(0)), Decision::Stop);
+        assert_eq!(attempts.decide(Fault::RateLimited(0)), Decision::HandOver);
     }
 }

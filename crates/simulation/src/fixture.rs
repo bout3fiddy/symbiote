@@ -43,6 +43,7 @@ mod remote;
 mod repairs;
 mod reported;
 mod resume;
+mod retries;
 mod script;
 mod seeds;
 mod standings;

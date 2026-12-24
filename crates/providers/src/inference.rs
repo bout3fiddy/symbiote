@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use exchange::Exchange;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::Instant;
 use symbiote_core::{Action, Claim, Edit, Reply, Step};
 use symbiote_engine::{
     Also, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, now_ms,
@@ -472,19 +473,22 @@ fn complete(
     model: &mut impl ModelProvider,
     request: Request<'_>,
     meter: &mut Meter,
+    asked: Instant,
 ) -> Result<Response> {
     assert_eq!(meter.model.as_deref(), Some(request.profile.id));
     assert!(request.profile.allows(request.effort));
     assert!((1..=request.profile.tokens_max).contains(&request.max_tokens));
-    meter.started_ms = Some(now_ms()?);
-    let started = std::time::Instant::now();
+    meter.started_ms = meter.started_ms.or(Some(now_ms()?));
+    meter.reason = None;
+    let waited_ms = asked.elapsed().as_millis() as u64;
     let answer = model.complete(request);
-    meter.duration_ms = u64::try_from(started.elapsed().as_millis()).ok();
+    meter.duration_ms = u64::try_from(asked.elapsed().as_millis()).ok();
     let usage = match &answer {
         Ok(value) => Some(value.usage),
         Err(_) => model.take_failure_usage(),
     };
-    if let Some(usage) = usage {
+    if let Some(mut usage) = usage {
+        usage.wait_ms = usage.wait_ms.map(|ms| ms + waited_ms);
         usage
             .apply(meter)
             .inspect_err(|_| meter.reason = Some("provider_failure".into()))?;

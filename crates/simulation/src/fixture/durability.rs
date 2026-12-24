@@ -23,6 +23,7 @@ pub(super) fn north_star_durability_replay() -> Result<()> {
     schema_repair(&repo)?;
     reject_large_edits(&repo)?;
     tools::replay_models(&repo)?;
+    retries::replay(&repo)?;
     interrupted_history(&repo, &base)
 }
 
