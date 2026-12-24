@@ -26,7 +26,7 @@ export function files_in(facts: Facts, area: string) {
   return facts.files.filter((f) => f.area === area).map((f) => ({ id: f.path, name: base(f.path), size: Math.max(16, f.lines), state: state(f), stage: stages.get(f.path) ?? '' }))
 }
 
-export function Whole({ facts, wide, chosen = '', held }: { facts: Facts; wide: number; chosen?: string; held?: Held }) {
+export function Whole({ facts, wide, chosen = '', lit = [], held }: { facts: Facts; wide: number; chosen?: string; lit?: string[]; held?: Held }) {
   const narrow = wide < 660
   const tall = wide < 900 ? 620 : 600
   const plan = useMemo(() => (narrow ? null : plan_of(facts.stations, facts.uses, wide, tall)), [facts.yard.map, wide])
@@ -34,8 +34,8 @@ export function Whole({ facts, wide, chosen = '', held }: { facts: Facts; wide: 
   if (!plan) {
     const size = Math.floor((wide - 12) / 3)
     const order = [...facts.stations].sort((a, b) => shown.get(b.name)!.bugs - shown.get(a.name)!.bugs || b.lines - a.lines)
-    return <div class="areas">{order.map((s) => <Area key={s.name} small name={s.name} {...shown.get(s.name)!} wide={size} tall={size} />)}</div>
+    return <div class="areas">{order.map((s) => <Area key={s.name} small name={s.name} {...shown.get(s.name)!} wide={size} tall={size} lit={lit} />)}</div>
   }
   const areas = plan.seats.map((s) => ({ ...s, ...shown.get(s.name)! }))
-  return <Diagram wide={wide} tall={tall} areas={areas} pipes={plan.pipes} heads={plan.heads} chosen={chosen} />
+  return <Diagram wide={wide} tall={tall} areas={areas} pipes={plan.pipes} heads={plan.heads} chosen={chosen} lit={lit} />
 }

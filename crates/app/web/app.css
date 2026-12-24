@@ -50,8 +50,6 @@ main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .probe { touch-action: pan-y; }
 .tiles { width: 100%; touch-action: manipulation; }
 .tiles [data-file], .tiles [data-area] { cursor: pointer; }
-[layer-name='Area'] [layer-name='fixed'] { fill: var(--color-good-text); }
-.lit [data-file], .lit [layer-name='Stages'], .lit [layer-name='Arrows'] { opacity: 0.24; }
 .picked { position: sticky; bottom: var(--spacing-m); z-index: 1; animation: come var(--time-move) var(--ease-move); }
 .picked > section { border: var(--spacing-hair) solid var(--color-line) !important; padding-block: var(--spacing-xs) !important; }
 .wait { min-height: 120px; background: linear-gradient(var(--color-wash), var(--color-wash)) 0 50% / 40% 2px no-repeat; animation: wait 1.2s ease-in-out infinite alternate; }

@@ -152,7 +152,6 @@ export function InvariantView({ facts, id, now }: { facts: Facts; id: number; no
   const ran = (look: Taken) => facts.yard.runs.get(look.run ?? 0)
   const last = rule.looks[0]
   const kin = found.rules.filter((r) => r.behaviour === behaviour && r !== rule)
-  const lit = files.map((f) => `[data-file="${CSS.escape(f.path)}"]`).join()
   const known = [...new Set(flaws.flatMap((f) => f.known ?? []))]
   const checked = last && looked(last) ? ran(last)?.finished_ms : null
   const unseen = rule.looks.some(looked) ? 'The files as they are now still have to be checked.' : 'Nobody has tried to break it yet.'
@@ -161,11 +160,10 @@ export function InvariantView({ facts, id, now }: { facts: Facts; id: number; no
       <Head title={rule.words} back={rule.area || 'Invariants'} to={to_area('invariants', rule.area)} live={rule.kind === 'working'} note={[...(rule.kind === 'open' ? [] : [rule.said]), many(files.length, 'file'), ...(checked ? [`looked at ${ago(checked, now)}`] : [])].join(', ')} bugs={rule.kind === 'open' ? rule.said : ''} />
       <div class="grid">
         <div class="map">
-          <style>{`.lit :is(${lit || '_'}) { opacity: 1; stroke: var(--color-ink); stroke-width: 2; }`}</style>
-          <div class="tiles lit" onClick={(e) => {
+          <div class="tiles" onClick={(e) => {
             const path = (e.target as Element).closest('[data-file]')?.getAttribute('data-file')
             if (path) location.hash = to_file(path)
-          }}><Wide>{(wide) => <Whole facts={facts} wide={wide} />}</Wide></div>
+          }}><Wide>{(wide) => <Whole facts={facts} wide={wide} lit={files.length ? files.map((f) => f.path) : ['']} />}</Wide></div>
         </div>
         <div class="beside">
           <Panel bare title="Files it touches" note={files.length > 1 ? 'The likeliest place for a bug is first.' : ''}>

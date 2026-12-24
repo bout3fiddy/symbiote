@@ -25,6 +25,7 @@ export default function Diagram({
   ],
   heads = ['M211 234H229L220 245Z', 'M606 236H620L613 245Z', 'M449 88V102L441 95Z'],
   chosen = '',
+  lit = [],
 }: {
   wide?: number
   tall?: number
@@ -32,16 +33,17 @@ export default function Diagram({
   pipes?: { d: string; width: number; tone: string }[]
   heads?: string[]
   chosen?: string
+  lit?: string[]
 }) {
   return (
     <div layer-name="Diagram" style={{ display: 'flex', position: 'relative', width: wide, height: tall, flexShrink: 0 }}>
-      <svg layer-name="Arrows" width={wide} height={tall} viewBox={`0 0 ${wide} ${tall}`} style={{ position: 'absolute', top: 0, left: 0, overflow: 'visible' }}>
+      <svg layer-name="Arrows" width={wide} height={tall} viewBox={`0 0 ${wide} ${tall}`} style={{ position: 'absolute', top: 0, left: 0, overflow: 'visible', opacity: lit.length ? 0.24 : 1 }}>
         {pipes.map((p, k) => <path key={k} d={p.d} style={{ fill: 'none', stroke: p.tone === 'gap' ? 'var(--color-paper)' : 'var(--color-pipe)', strokeWidth: p.width, strokeLinejoin: 'miter' }} />)}
         <path layer-name="Heads" d={heads.join('')} style={{ fill: 'var(--color-pipe)' }} />
       </svg>
       {areas.map((a) => (
         <div key={a.name} layer-name={a.name} style={{ display: 'flex', position: 'absolute', left: a.x, top: a.y }}>
-          <Area name={a.name} bugs={a.bugs} files={a.files} wide={a.w} tall={a.h} chosen={chosen} />
+          <Area name={a.name} bugs={a.bugs} files={a.files} wide={a.w} tall={a.h} chosen={chosen} lit={lit} />
         </div>
       ))}
     </div>
