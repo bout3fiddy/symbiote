@@ -10,7 +10,6 @@ enum Main {
     FailsLate,
     Cancelled,
     Blames,
-    OldState,
 }
 
 pub(super) struct Burst {
@@ -34,7 +33,6 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         Main::FailsLate,
         Main::Cancelled,
         Main::Blames,
-        Main::OldState,
     ] {
         burst(case, main).with_context(|| format!("second fix while main {main:?}"))?;
     }
@@ -60,13 +58,11 @@ fn burst(case: Sample, main: Main) -> Result<()> {
     assert_eq!(run.host.merges, 1);
     (run.host.main_running, run.host.branch_running) = (true, true);
     run.repo.git(&["reset", "--hard", &run.host.main])?;
-    if main == Main::OldState {
-        return old_state(run, first, second);
-    }
     run.repo = Repo::open(&run.repo.root)?;
     assert!(run.repo.recover_workers()?.is_empty());
     let state = run.repo.state()?;
-    assert_eq!(state.landing.map(|job| job.id), Some(first));
+    let landing: Vec<u64> = state.landing.iter().map(|job| job.id).collect();
+    assert_eq!(landing, [first]);
     assert_eq!(state.delivery.map(|job| job.id), Some(second));
     assert!(state.queue.is_empty());
 
@@ -106,14 +102,15 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
     run.host.branch_running = false;
     let state = run.repo.state()?;
     let mut full: Value = serde_json::to_value(&state)?;
-    let merged = full["landing"].clone();
-    full["landing"]["riders"] = (100..107).map(|id| twin(&merged, id)).collect();
+    let merged = full["landing"][0].clone();
+    let landing = full["landing"].as_array_mut().context("nothing landing")?;
+    landing.extend((100..107).map(|id| twin(&merged, id)));
     full["sequence"] = json!(200);
     run.repo.save(&serde_json::from_value(full.clone())?)?;
     run.step(second)?;
     assert_eq!(run.host.merges, 1, "too many fixes left unchecked");
-    let riders = full["landing"]["riders"].as_array_mut();
-    riders.context("no riders")?.truncate(1);
+    let landing = full["landing"].as_array_mut();
+    landing.context("nothing landing")?.truncate(2);
     run.repo.save(&serde_json::from_value(full)?)?;
     (run.host.main_running, run.host.failures) = (false, 1);
     run.step(second)?;
@@ -122,17 +119,15 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
     let earlier = run.host.main.clone();
     run.step(second)?;
     assert_eq!(run.host.merges, 2, "waited for main to finish");
-    let state = run.repo.state()?;
-    let landing = state.landing.as_ref().context("nothing landing")?;
-    let members: Vec<u64> = landing.members().map(|job| job.id).collect();
-    assert_eq!(members, [100, first, second]);
-    let mut known: Value = serde_json::to_value(&state)?;
-    let riders = known["landing"]["riders"].as_array_mut();
-    riders.context("no riders")?.remove(0);
-    run.repo.save(&serde_json::from_value(known)?)?;
-    assert!(run.step(first).is_err(), "started a merged fix again");
-    let waiting = run.step(second)?;
-    assert_eq!(waiting["pending"]["phase"]["monitoring"], run.host.main);
+    let mut state = run.repo.state()?;
+    let landing: Vec<u64> = state.landing.iter().map(|job| job.id).collect();
+    assert_eq!(landing, [second, first, 100]);
+    state.landing.truncate(2);
+    run.repo.save(&state)?;
+    for (id, merged) in [(first, &earlier), (second, &run.host.main.clone())] {
+        let waiting = run.step(id)?;
+        assert_eq!(waiting["pending"]["phase"]["monitoring"], *merged);
+    }
     (run.host.main_running, run.host.red) = (false, fails);
     let ledger = run.repo.state_dir.join("simulation.json");
     fs::write(&ledger, "{}")?;
@@ -181,7 +176,7 @@ fn blames(mut run: Burst, second: u64) -> Result<()> {
         closed["outcome"], "rejected",
         "a bad fix holds the others up"
     );
-    assert!(run.repo.state()?.landing.is_some());
+    assert_eq!(run.repo.state()?.landing.len(), 1);
     Ok(())
 }
 
@@ -233,30 +228,6 @@ fn fails(mut run: Burst, first: u64, second: u64) -> Result<()> {
     assert_eq!(run.repo.resume(|| Ok(&mut run.host))?, Some(first));
     run.step(second)?;
     assert_eq!(run.host.merges, 2);
-    Ok(())
-}
-
-fn old_state(mut run: Burst, first: u64, second: u64) -> Result<()> {
-    let mut saved = json!(run.repo.state()?);
-    let fields = saved.as_object_mut().context("invalid state")?;
-    let merged = fields.remove("landing").context("missing landing")?;
-    let waiting = fields
-        .insert("delivery".into(), merged)
-        .context("no next")?;
-    let last = twin(&waiting, 100);
-    fields.insert("queue".into(), json!([waiting, last]));
-    fields.insert("sequence".into(), json!(100));
-    fields.insert("visited".into(), json!([0]));
-    let sql = "UPDATE state SET record = ?1";
-    assert_eq!(run.repo.write(sql, [saved.to_string()])?, 1);
-    let held = run.step(first)?;
-    assert_eq!(held["pending"]["phase"]["monitoring"], run.host.main);
-    run.host.main_running = false;
-    assert_eq!(run.step(first)?["outcome"], "landed");
-    let state = run.repo.state()?;
-    assert_eq!(state.delivery.map(|job| job.id), Some(second));
-    assert_eq!(state.queue.len(), 1, "skipped the line");
-    assert!(state.landing.is_none());
     Ok(())
 }
 

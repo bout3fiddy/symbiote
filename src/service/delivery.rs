@@ -148,7 +148,7 @@ pub(super) fn poll_delivery(
 ) -> Result<bool> {
     for index in 0..DELIVERY_STEPS_MAX {
         let state = repo.state()?;
-        let landing = state.landing.as_ref().filter(|_| index == 0);
+        let landing = state.landing.first().filter(|_| index == 0);
         let Some(job) = landing.or(state.delivery.as_ref()) else {
             break;
         };

@@ -3,7 +3,6 @@ mod evidence;
 mod lanes;
 mod rebase;
 mod reopen;
-mod train;
 pub use evidence::Bundle;
 pub(crate) use evidence::{seal, validate};
 
@@ -16,9 +15,7 @@ use std::fs::File;
 use std::process::Command;
 use symbiote_core::{
     Outcome,
-    accept::{
-        Gate, Merge, Next, Phase, TRAIN_MAX, TRIES_MAX, UNSETTLED_MAX, is_refused, may_merge,
-    },
+    accept::{Gate, Merge, Next, Phase, TRIES_MAX, UNSETTLED_MAX, is_refused},
 };
 
 const POLICY_BYTES_MAX: usize = 16384;
@@ -114,10 +111,6 @@ pub struct Delivery {
     tries: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     failed: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    stacked: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    riders: Vec<Delivery>,
     pub phase: Phase,
 }
 
@@ -157,40 +150,20 @@ impl Delivery {
         self.verified_tree.as_deref()
     }
 
-    pub fn members(&self) -> impl Iterator<Item = &Delivery> {
-        assert!(self.riders.len() < UNSETTLED_MAX);
-        assert!(self.riders.iter().all(|rider| rider.riders.is_empty()));
-        self.riders.iter().chain([self])
+    pub(crate) fn is_merged(&self) -> bool {
+        matches!(self.phase, Phase::Monitoring(_))
     }
 
-    fn tip_tree(&self) -> &str {
-        assert!(self.riders.is_empty() || self.stacked.is_some());
-        self.stacked.as_deref().unwrap_or(&self.tree)
-    }
-
-    fn tip_parent(&self) -> &str {
-        let below = self.riders.last().map(|rider| rider.phase.sha());
-        assert_ne!(below, Some(None), "a rider without its commit");
-        assert_ne!(below.flatten(), self.phase.sha());
-        below.flatten().unwrap_or(&self.base)
-    }
-
-    fn absorb(&mut self, mut earlier: Delivery) {
-        assert!(matches!(self.phase, Phase::Monitoring(_)));
-        assert!(matches!(earlier.phase, Phase::Monitoring(_)));
-        let mut riders = std::mem::take(&mut earlier.riders);
-        riders.push(earlier);
-        riders.append(&mut self.riders);
-        self.riders = riders;
-        assert!(self.members().count() <= UNSETTLED_MAX);
-    }
-
-    fn is_proven(&self) -> bool {
-        assert!(
-            self.members()
-                .all(|job| job.proven_on.as_ref() != Some(&job.base))
-        );
-        self.members().all(|job| job.proven_on.is_none())
+    fn unpublish(&mut self) {
+        assert!(!matches!(
+            self.phase,
+            Phase::Merging(_) | Phase::Monitoring(_)
+        ));
+        if let Phase::Checking(head) | Phase::Publishing(head) = &self.phase {
+            self.refused = Some(head.clone());
+        }
+        assert_ne!(self.refused.as_ref(), Some(&self.base));
+        self.phase = Phase::Preparing;
     }
 
     pub(crate) fn prepare(repo: &Repo, run: &Ticket, policy: Policy) -> Result<Self> {
@@ -210,8 +183,6 @@ impl Delivery {
             refused: None,
             tries: 0,
             failed: vec![],
-            stacked: None,
-            riders: vec![],
             policy,
             phase: Phase::Preparing,
         };
@@ -223,20 +194,6 @@ impl Delivery {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
-        let merged = matches!(self.phase, Phase::Monitoring(_));
-        let limit = if merged { UNSETTLED_MAX } else { TRAIN_MAX };
-        let fits = |rider: &Self| rider.riders.is_empty() && (merged || rider.base == self.base);
-        ensure!(
-            self.riders.len() < limit
-                && self.riders.iter().all(fits)
-                && self.stacked.as_deref().is_none_or(sha)
-                && (merged || self.riders.is_empty() || self.stacked.is_some()),
-            "invalid train"
-        );
-        self.members().try_for_each(Self::validate_member)
-    }
-
-    fn validate_member(&self) -> Result<()> {
         self.policy.validate()?;
         ensure!(
             self.id > 0
@@ -407,7 +364,9 @@ impl Repo {
             trace.delivery.is_none(),
             "delivery complete, resume with review --apply"
         );
-        self.end_job(&mut state, &job, Outcome::Declined, Gate::Missing)
+        let closed = self.end_job(&mut state, &job, Outcome::Declined, Gate::Missing)?;
+        assert!(state.open_fixes().all(|open| open.id != id));
+        Ok(closed)
     }
 
     pub fn review(&self, id: u64) -> Result<Value> {
@@ -478,11 +437,11 @@ impl Repo {
         if outcome == Outcome::Landed {
             assert!(matches!(job.phase, Phase::Monitoring(_)));
             assert!(matches!(gate, Gate::Passed | Gate::Failed));
-            for rider in &job.riders {
-                assert_ne!(rider.phase.sha(), job.phase.sha());
-                state.alight(rider.id);
-                self.settle(state, rider, outcome, gate)?;
+            while let Some(earlier) = state.landing.pop_if(|fix| fix.id != job.id) {
+                assert_ne!(earlier.phase.sha(), job.phase.sha());
+                self.settle(state, &earlier, outcome, gate)?;
             }
+            assert_eq!(state.landing.last().map(|last| last.id), Some(job.id));
         }
         state.receipt(job.id, outcome, gate);
         let receipt = self.settle(state, job, outcome, gate)?;
@@ -496,6 +455,7 @@ impl Repo {
         outcome: Outcome,
         gate: Gate,
     ) -> Result<Receipt> {
+        assert!(outcome != Outcome::Landed || job.is_merged());
         let merged = job.phase.sha().filter(|_| outcome == Outcome::Landed);
         let receipt = Receipt {
             repository: job.policy.repository.clone(),
@@ -535,7 +495,7 @@ impl State {
         assert!(sha(head));
         assert!(!policy.branch.starts_with("symbiote/"));
         let gate = remote.checks(policy, &policy.branch, head)?;
-        if gate != Gate::Failed || self.landing.is_some() {
+        if gate != Gate::Failed || !self.landing.is_empty() {
             return Ok(gate);
         }
         let is_again = remote.rerun(policy, &policy.branch, head)?;
@@ -543,9 +503,9 @@ impl State {
     }
 
     fn trusts(&self, job: &Delivery, remote: &mut impl Remote) -> Result<bool> {
-        let landing = self.landing.as_ref().map(|last| &last.phase);
-        assert!(landing.is_none_or(|phase| matches!(phase, Phase::Monitoring(_))));
-        let is_ours = landing.and_then(Phase::sha) == Some(&job.base);
+        let landing = self.landing.first();
+        assert!(landing.is_none_or(Delivery::is_merged));
+        let is_ours = landing.and_then(|last| last.phase.sha()) == Some(&job.base);
         let gate = self.main_gate(&job.policy, &job.base, remote)?;
         Ok(gate == Gate::Passed || gate != Gate::Failed && is_ours)
     }

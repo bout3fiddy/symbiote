@@ -66,6 +66,7 @@ impl Repo {
 
     fn land_ticket(&self, id: u64, inventory: &Inventory) -> Result<Ticket> {
         let run = self.trace(id)?.context("missing trace")?;
+        assert_eq!(run.run.id, id);
         let info = self.inspect(id, true)?;
         validate(&run, &info["evidence"]["candidate"])?;
         ensure!(run.clean_suite(), "clean project checks required to land");

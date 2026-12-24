@@ -70,15 +70,15 @@ impl Repo {
         ensure!(is_known, "pending identity mismatch");
         let mut remote = open()?;
         let answer = self.drive(&lock, &mut state, run, job, &mut remote, workers);
-        let error = answer.as_ref().err();
-        let Some(&Unfit(id)) = error.and_then(|error| error.downcast_ref()) else {
+        if !answer.as_ref().is_err_and(|error| error.is::<Unfit>()) {
             return answer;
-        };
+        }
         eprintln!("{:#}", answer.unwrap_err());
         state = self.state()?;
-        let lead = state.delivery.clone().context("nothing pending")?;
-        let _ = remote.delete_branch(&lead.policy, &lead.branch);
-        let closed = self.turn_away(&mut state, lead, id, Outcome::Stale, Gate::Missing)?;
+        let job = state.delivery.clone().context("nothing pending")?;
+        assert_eq!(job.id, id);
+        let _ = remote.delete_branch(&job.policy, &job.branch);
+        let closed = self.end_job(&mut state, &job, Outcome::Stale, Gate::Missing)?;
         assert!(state.open_fixes().all(|open| open.id != id));
         Ok(closed)
     }
@@ -104,12 +104,12 @@ impl Repo {
                 return self.advance_rebase(state, job, observed);
             }
             if observed.settling(&job)
-                && let Some((id, held)) = self.recheck_delivery(lock, state, &mut job, workers)?
+                && let Some(held) = self.recheck_delivery(lock, state, &mut job, workers)?
             {
                 let _ = remote.delete_branch(&job.policy, &job.branch);
-                return self.turn_away(state, job, id, held, observed.gate);
+                return self.end_job(state, &job, held, observed.gate);
             }
-            if observed.next == Next::Merge && !job.is_proven() {
+            if observed.next == Next::Merge && job.proven_on.is_some() {
                 return Ok(json!({"pending":job,"gate":observed.gate}));
             }
         }
@@ -128,8 +128,7 @@ impl Repo {
             self.binding()? == job.policy && self.clean()?,
             "policy or checkout changed"
         );
-        state.unload(&mut job, 0);
-        assert!(job.riders.is_empty() && job.stacked.is_none());
+        job.unpublish();
         assert_ne!(job.base, current);
         if !self.rebase_delivery(&mut job, &current)? {
             return self.end_job(state, &job, Outcome::Stale, gate);
@@ -261,9 +260,6 @@ impl Repo {
         }
         if settling && let Some(reason) = self.refusal(lock, state, &mut job)? {
             let _ = remote.delete_branch(&policy, &job.branch);
-            if !job.riders.is_empty() {
-                return self.part(state, job);
-            }
             return self.refuse(state, &job, run, gate, &reason);
         }
         match next {
@@ -289,7 +285,7 @@ impl Repo {
             }
             Next::Retry => match job.phase {
                 Phase::Merging(head) => job.phase = Phase::Checking(head),
-                _ => state.unload(&mut job, 0),
+                _ => job.unpublish(),
             },
             Next::Wait => return Ok(pending(&job)),
         }
@@ -322,9 +318,6 @@ impl Repo {
         }
         if is_final {
             let _ = remote.delete_branch(&job.policy, &job.branch);
-            if !job.riders.is_empty() {
-                return self.part(state, job);
-            }
             let closed = self.end_job(state, &job, Outcome::Rejected, Gate::Failed)?;
             if !told.text.is_empty() {
                 self.explain(state, &run, &told.text)?;
@@ -349,16 +342,16 @@ impl Repo {
         job: &mut Delivery,
     ) -> Result<Option<String>> {
         assert!(matches!(job.phase, Phase::Checking(_)));
-        if job.verified_tree() == Some(job.tip_tree()) {
+        if job.verified_tree() == Some(&job.tree) {
             return Ok(None);
         }
-        let verify = || self.verify_project(&job.policy, job.tip_tree());
+        let verify = || self.verify_project(&job.policy, &job.tree);
         let refused = self.unlocked(lock, state, job, verify)?;
         if refused.is_none() {
-            job.verified_tree = Some(job.tip_tree().to_owned());
+            job.verified_tree = Some(job.tree.clone());
             self.save_job(state, job)?;
         }
-        let is_verified = job.verified_tree() == Some(job.tip_tree());
+        let is_verified = job.verified_tree() == Some(&job.tree);
         assert_eq!(refused.is_none(), is_verified);
         Ok(refused)
     }
@@ -371,6 +364,7 @@ impl Repo {
     ) -> Result<()> {
         assert!(matches!(job.phase, Phase::Preparing));
         let policy = job.policy.clone();
+        let bundle = self.write_allowed(job)?;
         let mut open = remote.branch(&policy, &job.branch)?;
         if open.is_some() && open == job.refused {
             remote.delete_branch(&policy, &job.branch)?;
@@ -380,8 +374,9 @@ impl Repo {
             remote.current(&policy)? == job.base && open.is_none(),
             "base moved or remote branch already exists"
         );
-        let bundles = self.board(state, job)?;
-        let head = self.couple(job, bundles, remote)?;
+        let head = remote.stage(&policy, &bundle)?;
+        ensure!(sha(&head) && head != job.base, "invalid staged revision");
+        ensure!(job.refused.as_ref() != Some(&head), "same refused revision");
         job.phase = Phase::Publishing(head.clone());
         self.save_job(state, job)?;
         assert_eq!(state.delivery.as_ref().map(|j| &j.phase), Some(&job.phase));
@@ -401,14 +396,12 @@ impl Repo {
         assert!(!state.is_held());
         assert!(matches!(job.phase, Phase::Checking(_)));
         assert_eq!(job.phase.sha(), Some(head.as_str()));
-        assert_eq!(job.verified_tree(), Some(job.tip_tree()));
-        ensure!(job.is_proven(), "a moved fix is not proven yet");
+        assert_eq!(job.verified_tree(), Some(job.tree.as_str()));
+        ensure!(job.proven_on.is_none(), "a moved fix is not proven yet");
         let policy = job.policy.clone();
-        remote.verify(&policy, &head, job.tip_tree(), job.tip_parent())?;
+        remote.verify(&policy, &head, &job.tree, &job.base)?;
         ensure!(state.trusts(job, remote)?, "default branch checks changed");
-        for member in job.members() {
-            self.write_allowed(member)?;
-        }
+        self.write_allowed(job)?;
         ensure!(
             remote.current(&policy)? == job.base
                 && remote.branch(&policy, &job.branch)?.as_ref() == Some(&head),

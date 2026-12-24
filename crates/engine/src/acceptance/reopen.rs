@@ -155,6 +155,7 @@ impl Repo {
                 && (&t.run.target, t.lens) == (target, missed.lens)
         });
         assert_eq!(missed.outcome, Some(Outcome::Interrupted));
+        assert!(missed.run.id <= state.sequence);
         if misses.count() <= FREE_MISSES_MAX && !target.is_empty() {
             state.put_back(missed.lens.unwrap_or_default(), target);
         }

@@ -1,12 +1,12 @@
 use super::*;
 
+mod alone;
 mod gates;
 mod interrupted;
 mod patient;
 mod queued;
 mod redone;
 mod reopened;
-mod shared;
 mod unlocked;
 
 const SETTLE_STEPS_MAX: usize = 16;
@@ -35,7 +35,7 @@ pub(super) fn replay() -> Result<()> {
     refused(case, true)?;
     queued::replay(case)?;
     redone::replay(case)?;
-    shared::replay(case)?;
+    alone::replay(case)?;
     unlocked::replay(case)
 }
 
@@ -471,7 +471,7 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         bundle: &symbiote_engine::acceptance::Bundle,
     ) -> Result<String> {
         let parent = &bundle.ticket.base.head;
-        ensure!(*parent == self.main || *parent == self.candidate);
+        ensure!(*parent == self.main, "built on another fix");
         let proposal = bundle.ticket.proposal.as_ref();
         let sha = &proposal.context("missing proposal")?.commit;
         let count = self.staged.len();

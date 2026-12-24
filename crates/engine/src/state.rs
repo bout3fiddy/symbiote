@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
-use symbiote_core::{Action, Budget, Outcome, accept::Phase, handover::Handover};
+use symbiote_core::accept::{Phase, UNSETTLED_MAX};
+use symbiote_core::{Action, Budget, Outcome, handover::Handover};
 use tempfile::NamedTempFile;
 
 pub(crate) const HISTORY_MAX: usize = 50;
@@ -122,8 +123,6 @@ pub struct State {
     pub baseline_cache: Vec<BaselineCacheEntry>,
     pub revision: String,
     pub cursor: usize,
-    #[serde(default, rename = "visited", skip_serializing)]
-    _visited: serde::de::IgnoredAny,
     pub active: Option<Intent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jobs: Vec<Intent>,
@@ -141,14 +140,12 @@ pub struct State {
     pub proven: Vec<ProvenBug>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sim_claims: Vec<SimClaim>,
-    #[serde(default, rename = "sibling_seeds", skip_serializing)]
-    _sibling_seeds: serde::de::IgnoredAny,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flaky: Vec<String>,
     #[serde(default)]
     pub suspended: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub landing: Option<Delivery>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub landing: Vec<Delivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<Delivery>,
     pub recent: Vec<Record>,
@@ -303,14 +300,13 @@ impl State {
             self.delivery.is_some() || self.queue.is_empty(),
             "orphaned queue"
         );
-        if let Some(job) = &self.landing {
-            let next = self.delivery.as_ref().map(|next| &next.phase);
-            ensure!(
-                matches!(job.phase, Phase::Monitoring(_))
-                    && !matches!(next, Some(Phase::Monitoring(_))),
-                "two landings"
-            );
-        }
+        ensure!(
+            self.landing.len() <= UNSETTLED_MAX
+                && self.landing.iter().all(Delivery::is_merged)
+                && !self.delivery.iter().any(Delivery::is_merged)
+                && self.queue.iter().all(|job| job.phase == Phase::Preparing),
+            "merged and waiting fixes mixed up"
+        );
         let mut ids = std::collections::BTreeSet::new();
         if let Some(active) = &self.active {
             ids.insert(active.ticket.id);
@@ -326,10 +322,8 @@ impl State {
                 && self.flaky.len() <= FLAKY_MAX,
             "invalid queue size"
         );
-        for job in self.deliveries().chain(&self.queue) {
-            job.validate()?;
-        }
         for job in self.open_fixes() {
+            job.validate()?;
             ensure!(
                 job.id <= self.sequence && ids.insert(job.id),
                 "duplicate delivery"

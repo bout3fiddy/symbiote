@@ -48,7 +48,7 @@ impl Repo {
         lens: Option<symbiote_core::Lens>,
         model: Option<&str>,
     ) -> Result<Plan> {
-        self.plan_inner(
+        let plan = self.plan_inner(
             inventory,
             Request {
                 runtime,
@@ -58,7 +58,10 @@ impl Repo {
                 now_ms: crate::now_ms()?,
                 forced: Some((target, lens, model)),
             },
-        )
+        )?;
+        assert_eq!(plan.target, target);
+        assert_eq!(plan.recipe.runtime, runtime);
+        Ok(plan)
     }
 
     pub fn plan_with_hunters(
@@ -70,7 +73,7 @@ impl Repo {
         hunters: Hunters<'_>,
         now_ms: u64,
     ) -> Result<Plan> {
-        self.plan_inner(
+        let plan = self.plan_inner(
             inventory,
             Request {
                 runtime,
@@ -80,7 +83,9 @@ impl Repo {
                 now_ms,
                 forced: None,
             },
-        )
+        )?;
+        assert_eq!(plan.recipe.runtime, runtime);
+        Ok(plan)
     }
 
     fn plan_inner(&self, inventory: Inventory, request: Request<'_>) -> Result<Plan> {
