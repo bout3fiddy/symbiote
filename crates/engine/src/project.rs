@@ -92,6 +92,7 @@ pub struct Plan {
     pub bytes: usize,
     pub mode: String,
     pub undo: Option<crate::Undo>,
+    pub report: Option<String>,
     files: Vec<File>,
 }
 

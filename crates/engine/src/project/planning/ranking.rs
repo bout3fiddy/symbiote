@@ -72,13 +72,11 @@ impl Planning<'_> {
             } else {
                 Lens::Break
             });
-            (
-                pos,
-                chosen_lens,
-                fmodel
-                    .map(str::to_owned)
-                    .or_else(|| hunters_break.first().map(|s| (*s).to_owned())),
-            )
+            let ranked = || {
+                let runs = self.runs();
+                symbiote_core::pick_model(target_path, chosen_lens, &runs, hunters_break, now_ms)
+            };
+            (pos, chosen_lens, fmodel.map(str::to_owned).or_else(ranked))
         } else if !guidance.learning {
             (
                 if current == previous {
@@ -209,8 +207,7 @@ impl Planning<'_> {
         };
         let recent_churn = self.churn();
         let cochange_buggy = self.cochanges();
-        let mut active_targets: BTreeSet<String> =
-            state.jobs.iter().map(|j| j.ticket.target.clone()).collect();
+        let mut active_targets: BTreeSet<String> = state.busy_files().cloned().collect();
         for p in self.repo.pending_delivery_paths(state) {
             active_targets.insert(p);
         }

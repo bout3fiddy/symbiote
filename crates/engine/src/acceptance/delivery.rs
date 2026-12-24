@@ -260,7 +260,7 @@ impl Repo {
         }
         if settling && let Some(reason) = self.refusal(lock, state, &mut job)? {
             let _ = remote.delete_branch(&policy, &job.branch);
-            return self.refuse(state, &job, run, gate, &reason);
+            return self.refuse(state, &job, &run, gate, &reason);
         }
         match next {
             Next::Publish => self.publish_candidate(state, &mut job, remote)?,
@@ -320,7 +320,7 @@ impl Repo {
             let _ = remote.delete_branch(&job.policy, &job.branch);
             let closed = self.end_job(state, &job, Outcome::Rejected, Gate::Failed)?;
             if !told.text.is_empty() {
-                self.explain(state, &run, &told.text)?;
+                self.explain(&run, &told.text)?;
             }
             assert_eq!(closed["outcome"], "rejected");
             return Ok(closed);

@@ -64,6 +64,30 @@ impl Repo {
         Ok(plan)
     }
 
+    pub(crate) fn plan_for_report(
+        &self,
+        inventory: Inventory,
+        runtime: Runtime,
+        target: &str,
+        hunters: &[&str],
+    ) -> Result<Plan> {
+        assert!(inventory.choices.iter().any(|c| c.runtime == runtime));
+        let plan = self.plan_inner(
+            inventory,
+            Request {
+                runtime,
+                previous: "",
+                position: 0,
+                hunters: (hunters, &[]),
+                now_ms: crate::now_ms()?,
+                forced: Some((target, Some(Lens::Break), None)),
+            },
+        )?;
+        assert_eq!(plan.target, target);
+        assert_eq!(plan.hunter_model.is_some(), !hunters.is_empty());
+        Ok(plan)
+    }
+
     pub fn plan_with_hunters(
         &self,
         inventory: Inventory,
@@ -188,7 +212,7 @@ impl Planning<'_> {
             guards: &guards,
         };
         self.repo
-            .populate_episodic(&self.history, &self.state, base, focus, &mut advice);
+            .populate_episodic(&self.history, base, focus, &mut advice);
         let change_diff = Changes::excerpt(self.repo, &base.head, primary);
         let editable = targets
             .iter()
@@ -229,6 +253,7 @@ impl Planning<'_> {
             turn: None,
             mode: target.mode.clone(),
             undo: None,
+            report: None,
             files: Vec::new(),
         })
     }

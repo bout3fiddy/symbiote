@@ -1,8 +1,8 @@
 use super::*;
-use symbiote_core::{Severity, knobs::Trial};
+use symbiote_core::knobs::Trial;
 use symbiote_engine::acceptance::Policy;
 use symbiote_providers::boundless::{decode, encode};
-use symbiote_providers::catalog::{ERGO, FIXER};
+use symbiote_providers::catalog::{ERGO, HUNTER};
 
 const FILES: [[&str; 4]; 2] = [
     ["range.ts", "clampToMaximum", "max", "9"],
@@ -49,25 +49,32 @@ fn lead(is_cut: bool) -> Result<()> {
         asked + 1,
         "hid what it cost"
     );
-    let mut state = repo.state()?;
-    let leads = &mut state.sim_claims;
+    let leads = open_bugs(&repo, false)?;
     let count = leads.len();
     assert_eq!(count, 2 - usize::from(is_cut), "a find was lost");
     assert_eq!(json!(leads[0].finder), team.model.finder);
-    let elsewhere = leads[0].target.clone();
-    assert!(run["run"]["target"] != *elsewhere, "never left the file");
-    let worst = &mut leads[count - 1];
-    (worst.finder, worst.claim.severity) = (Some(FIXER.into()), Some(Severity::High));
-    let worst = worst.seed;
-    team.model.finder = json!(FIXER);
+    let elsewhere = &leads[0].target;
+    assert!(
+        run["run"]["target"] != json!(elsewhere),
+        "never left the file"
+    );
+    let worst = leads[count - 1].id;
+    let sql = "UPDATE bug SET finder = ?1, claim = json_set(claim, '$.severity', ?2) WHERE id = ?3";
+    assert_eq!(repo.write(sql, (HUNTER, "high", worst))?, 1);
+    team.model.finder = json!(HUNTER);
+    let mut state = repo.state()?;
     assert!(state.delivery.take().is_some() && state.queue.is_empty());
     repo.save(&state)?;
     let second = round(&repo, &mut team, &ready)?;
     assert_eq!(second, (Outcome::Ready, Some(Action::Prove)));
-    assert_eq!(repo.inspect(3, false)?["run"]["target"], *elsewhere);
-    let left = repo.state()?.sim_claims;
-    assert_eq!(left.len(), count - 1, "lead worked twice");
-    assert!(left.iter().all(|lead| lead.seed != worst), "milder first");
+    let next = repo.inspect(3, false)?;
+    assert_eq!(next["run"]["target"], json!(elsewhere));
+    assert_eq!(next["run"]["bug"], worst, "milder first");
+    assert_eq!(
+        open_bugs(&repo, false)?.len(),
+        count - 1,
+        "lead worked twice"
+    );
     Ok(())
 }
 

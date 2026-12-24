@@ -130,6 +130,10 @@ fn reintroduce(repo: &Repo, case: Sample, first: String) -> Result<()> {
     assert!(second.outcome == Outcome::Landed, "missed recurrence");
     let trace = repo.inspect(2, false)?;
     assert!(trace["stages"][0]["result"] == "recurrence");
+    assert!(
+        trace["run"]["bug"].is_u64(),
+        "a bug that came back lost its row"
+    );
     assert!(trace["stages"][1]["action"] == "prove");
     assert!(
         trace["stages"][1]["meter"]["replays"]

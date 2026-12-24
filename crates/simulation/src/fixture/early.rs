@@ -135,7 +135,7 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
         path: json!({
             "outcome":run.outcome,
             "steps":steps.collect::<Vec<_>>(),
-            "kept":repo.state()?.proven.len(),
+            "kept":open_bugs(repo, true)?.len(),
             "blamed":[health["failed_by_model"], health["no_call"]],
         }),
         calls,

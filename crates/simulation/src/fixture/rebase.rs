@@ -164,11 +164,8 @@ fn refused(case: Sample, moved: bool) -> Result<()> {
     assert_eq!(host.merges, 0);
     assert!(host.branch.is_none());
     reopened::check_reopened(&repo, id)?;
-    let state = repo.state()?;
-    assert_eq!(
-        state.proven[0].last_failure.as_deref(),
-        Some("1.99 of 2 assertions")
-    );
+    let run = repo.inspect(id, false)?["stages"].to_string();
+    assert!(run.contains("\"summary\":\"1.99 of 2 assertions\""));
     Ok(())
 }
 

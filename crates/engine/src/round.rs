@@ -36,6 +36,7 @@ impl Controller<'_> {
             target: String::new(),
             proposal: None,
             undo: None,
+            bug: None,
         };
         let runtime = if let Some(rt) = inventory.selection(&state) {
             rt
@@ -60,16 +61,17 @@ impl Controller<'_> {
             workers.hunters(),
             now_ms()?,
         )?;
-        let selection = Selection::resolve(self.repo, &state, &mut plan);
+        let selection = Selection::resolve(self.repo, &state, &mut plan, workers.hunters().0)?;
         if let Some(trial) = self.options.trial {
             selection.join(trial, self.repo, &mut plan)?;
         }
         ensure!(ticket.base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
-        if selection.claim.is_none() && state.jobs.iter().any(|j| j.ticket.target == plan.target) {
+        let is_busy = state.busy_files().any(|path| *path == plan.target);
+        if selection.start.is_none() && is_busy {
             return Ok(None);
         }
-        assert!(!state.jobs.iter().any(|j| j.ticket.target == plan.target));
+        assert!(!is_busy || matches!(selection.start, Some(Step::Locate)));
         let snapshot = self.repo.snapshot(&plan)?;
         let mut round = Round {
             state,
@@ -134,8 +136,6 @@ impl Round {
         let ticket = &mut self.ticket;
         let plan = &self.plan;
         let state = &mut self.state;
-        let red_claim = selection.claim;
-        self.attempts.consumed_seed = selection.seed;
         self.attempts.finder = selection.finder;
         if let Some(known) = selection.known {
             self.attempts.resume(known);
@@ -146,12 +146,13 @@ impl Round {
         assert!(plan.editable.contains_key(&plan.target));
         ticket.target.clone_from(&plan.target);
         ticket.undo.clone_from(&plan.undo);
-        state.reserve(plan, ticket, red_claim.is_some());
+        ticket.bug = selection.bug;
+        state.reserve(plan, ticket, selection.start.is_some());
         controller.repo.save(state)?;
-        let cached = red_claim.is_some() || plan.guards.is_empty();
+        let cached = selection.start.is_some() || plan.guards.is_empty();
         controller.repo.update_trace(ticket, |trace| {
             trace.planned(ticket, plan, cached);
-            if let Some(claim) = &red_claim {
+            if let Some(Step::Prove(claim)) = &selection.start {
                 trace.title = Some(claim.title.clone());
                 trace.fingerprint = Some(journal::claim_fingerprint(
                     &plan.target,
@@ -166,7 +167,8 @@ impl Round {
             id: ticket.id,
             path: plan.target.clone(),
         });
-        let step = Step::start(red_claim, !plan.guards.is_empty());
+        let fresh = || Step::start(None, !plan.guards.is_empty());
+        let step = selection.start.unwrap_or_else(fresh);
         self.evidence(controller.repo, &step)?;
         Ok(step)
     }
@@ -309,6 +311,7 @@ impl Round {
         if matches!(step, Step::Hunt) {
             self.hunted.clone_from(&self.attempts.thread);
         }
+        self.adopt(repo, &step, &mut result, &mut meter)?;
         let revise = self.attempts.retry(&step, &result, &meter);
         let partial = meter.differential_pass || meter.fast;
         repo.measured(&self.ticket, meter, result.as_ref().map(Some))?;
@@ -342,12 +345,39 @@ impl Round {
         Ok(next)
     }
 
+    fn adopt(
+        &mut self,
+        repo: &Repo,
+        step: &Step,
+        result: &mut Result<Reply>,
+        meter: &mut Meter,
+    ) -> Result<()> {
+        let (None, Ok(Reply::Hunt(Some(claim)) | Reply::Recurrence(claim))) =
+            (self.ticket.bug, &*result)
+        else {
+            return Ok(());
+        };
+        assert!(matches!(step, Step::Hunt | Step::Baseline));
+        let finder = self.attempts.finder.clone();
+        self.ticket.bug = repo.adopt(&self.plan, claim, finder)?;
+        if self.ticket.bug.is_none() {
+            meter.reason = Some("open_bug".into());
+            *result = Ok(match step {
+                Step::Hunt => Reply::KnownFinding,
+                _ => Reply::Baseline(false),
+            });
+        }
+        assert!(self.ticket.bug.is_some() || meter.reason.is_some());
+        Ok(())
+    }
+
     fn is_overspent(&self, repo: &Repo) -> Result<bool> {
-        let run = repo.trace(self.ticket.id)?.context("missing run")?;
-        let bug = run.fingerprint.context("repair without a bug")?;
-        assert!(!run.stages.is_empty());
-        assert_eq!(run.run.target, self.ticket.target);
-        Ok(repo.overspent()?.contains(&(bug, run.run.undo)))
+        use symbiote_core::bug::{NANO_USD_MAX, nano_usd};
+        let bug = self.ticket.bug.context("repair without a bug")?;
+        let runs = crate::bugs::tried(&repo.database()?, bug)?;
+        assert!(!runs.is_empty());
+        assert!(runs.last().is_some_and(|run| run.outcome.is_none()));
+        Ok(nano_usd(&runs) >= NANO_USD_MAX)
     }
 
     fn observe(
@@ -360,28 +390,24 @@ impl Round {
             && let Some(path) = &claim.existing
         {
             if let Some(focused) = repo.for_test(&self.plan, path)? {
-                ensure!(
-                    focused.base == self.ticket.base,
-                    "base changed during refocus"
-                );
-                assert_eq!(focused.recipe.runtime, self.plan.recipe.runtime);
                 assert!(!focused.retain_regression);
-                self.plan = focused;
-                self.snapshot = repo.snapshot(&self.plan)?;
-                self.ticket.target.clone_from(&self.plan.target);
-                repo.update_trace(&self.ticket, |trace| {
-                    trace.planned(&self.ticket, &self.plan, false);
-                    Ok(())
-                })?;
+                self.focus(repo, focused)?;
             } else {
                 meter.reason = Some("unknown_test_owner".to_owned());
                 *result = Ok(Reply::Baseline(false));
             }
         }
-        if matches!(result, Ok(Reply::Hunt(Some(_))))
-            && let Some(known) = self.attempts.replace_known()
-        {
-            self.state.clear_proven(&known);
+        if let Ok(Reply::Locate(Some(path))) = result {
+            let runtime = self.plan.recipe.runtime;
+            let found = repo.discover_base(self.plan.base.clone(), Some(runtime))?;
+            let (lens, model) = (
+                symbiote_core::Lens::Break,
+                self.plan.hunter_model.as_deref(),
+            );
+            let mut focused = repo.plan_for_target(found, runtime, path, Some(lens), model)?;
+            focused.report = self.plan.report.take();
+            (focused.knobs, focused.turn) = (self.plan.knobs, self.plan.turn.take());
+            self.focus(repo, focused)?;
         }
         if let Some((failures, unparsed)) = meter.baseline_observed.take() {
             self.state
@@ -389,6 +415,18 @@ impl Round {
             repo.save(&self.state)?;
         }
         Ok(())
+    }
+
+    fn focus(&mut self, repo: &Repo, plan: Plan) -> Result<()> {
+        ensure!(plan.base == self.ticket.base, "base changed during refocus");
+        assert_eq!(plan.recipe.runtime, self.plan.recipe.runtime);
+        self.plan = plan;
+        self.snapshot = repo.snapshot(&self.plan)?;
+        self.ticket.target.clone_from(&self.plan.target);
+        repo.update_trace(&self.ticket, |trace| {
+            trace.planned(&self.ticket, &self.plan, trace.cached);
+            Ok(())
+        })
     }
 
     fn cache_baseline(&mut self, repo: &Repo, reply: &Reply, partial: bool) -> Result<()> {
@@ -470,8 +508,6 @@ impl Round {
         if matches!(outcome, Outcome::Ready | Outcome::Landed) {
             assert!(ticket.proposal.is_some());
         }
-        self.attempts.finish(state, &ticket, &self.plan, outcome);
-
         let trace = controller.repo.trace(ticket.id)?;
         match &controller.options.delivery {
             _ if outcome != Outcome::Ready => {}
@@ -510,15 +546,13 @@ impl Repo {
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
         for (target, claim) in meter.leads.drain(..) {
-            let key = journal::fingerprint(&target, &claim.probe);
-            state.push_sim_claim(state::SimClaim {
-                seed: u64::from_str_radix(&key[..16], 16)?,
-                steps: 1,
-                runtime: plan.recipe.runtime,
-                target,
-                claim,
+            self.add_bug(&Bug {
+                target: Some(target),
+                runtime: Some(plan.recipe.runtime),
+                claim: Some(claim),
                 finder: meter.model.clone(),
-            });
+                ..Bug::default()
+            })?;
         }
         if let Some(lens) = other.filter(|_| meter.also.is_none()) {
             state.put_back(lens, &plan.target);

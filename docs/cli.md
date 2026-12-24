@@ -5,6 +5,7 @@ Most commands take a `TARGET`, the path of a local checkout (default `.`) or a G
 | Command | What it does |
 | --- | --- |
 | [`attach`](#attach) | Hunts and repairs, round after round |
+| [`bug`, `bugs`](#bug-and-bugs) | Report a bug in your own words, and see what became of it |
 | [`next`, `done`](#next-and-done) | Hand out a checked fix, and take the report on it |
 | [`redo`](#redo) | Fixes a bug again without the fix that was merged for it |
 | `status` | Running rounds, waiting fixes and the 50 latest rounds |
@@ -55,7 +56,32 @@ Symbiote pauses by itself:
 - when the allowance is used up, until it refills or the day ends
 - when a service fails, for up to ten minutes at a time
 
-A bug that was already proven when its round was cut off is kept for a later round. Once $1.50 has gone into one bug, Symbiote stops trying to fix it.
+A bug stays in line until its fix is merged or turned down. Symbiote gives up after three failed rounds, or once $1.50 has gone into the bug. A round that was cut off counts as a quarter of a failed one, and the next one goes on from the proof.
+
+## bug and bugs
+
+```sh
+symbiote bug "I asked for 12 with a limit of 9 and got 12 back, it should be 9" .
+symbiote bug "Asking for 12 with a limit of 9 gives 12" . --file src/range.ts --test limit.test.ts
+symbiote bugs .
+```
+
+`bug` puts a report in line, ahead of everything Symbiote found by itself. Say what someone did, what happened, and what should have happened. That is enough: Symbiote looks for the file, writes a test that fails because of the bug, and then works on it like on a find of its own. Reporting the same words again while the bug is open adds nothing.
+
+| Option | Meaning |
+| --- | --- |
+| `--file PATH` | The source file to look in. Skips the search for it. |
+| `--test PATH` | A test that fails because of the bug, written to stand beside that file. Skips the hunt. |
+
+`bugs` lists the reports, the newest first, 100 at a time. `--before ID` shows the ones before that. `state` is `waiting`, `working`, or `ready` while the fix waits to be merged, and then how it ended, such as `landed`, `declined` or `no_finding`. `answer` is the last thing a round found out about it.
+
+Each bug is a row of the table `bug` in `symbiote.db`, in the state folder that `symbiote status` names. Other programs on your computer can add one there as well:
+
+```sql
+INSERT INTO bug (words) VALUES ('Asking for 12 with a limit of 9 gives 12')
+```
+
+A report is sent to the model service, like the code it is about.
 
 ## next and done
 

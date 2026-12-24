@@ -78,14 +78,13 @@ pub(super) fn simulator_seeds_replay() -> Result<()> {
     let mut vm = Disposable::new(case)?;
     let ran = symbiote_providers::seeds::slice_on(&repo, &mut vm, true)?;
     assert!(ran, "a slice cut short was never run again");
-    let st = repo.state()?;
-    assert!(st.sim_claims.len() == 1);
-    assert!(st.sim_claims[0].seed == 1005);
-    assert!(
-        st.sim_claims[0].steps == 17,
-        "shrunk seed claim not queued: {:?}",
-        st.sim_claims
-    );
+    let again = symbiote_providers::seeds::slice_on(&repo, &mut vm, true)?;
+    assert!(!again, "looked for more while a failure is open");
+    let [bug] = &open_bugs(&repo, false)?[..] else {
+        bail!("shrunk seed claim not queued once");
+    };
+    let title = bug.claim.as_ref().map(|claim| claim.title.as_str());
+    assert_eq!(title, Some("Simulator seed 1005 fails within 17 steps"));
 
     land_repair(&repo, case)?;
     let head = repo.base()?.head;
@@ -115,7 +114,7 @@ fn land_repair(repo: &Repo, case: Sample) -> Result<()> {
     assert!(landed.outcome == Outcome::Landed);
     assert!(!actions.contains(&Action::Hunt));
     assert!(
-        repo.state()?.sim_claims.is_empty(),
+        open_bugs(repo, false)?.is_empty(),
         "simulator claim did not land cleanly: {:?} {:?}",
         landed.outcome,
         actions

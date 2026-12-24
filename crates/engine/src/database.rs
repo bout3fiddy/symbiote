@@ -1,12 +1,12 @@
 use crate::Repo;
 use anyhow::{Result, ensure};
-use rusqlite::{Connection, Params};
+use rusqlite::{Connection, Params, TransactionBehavior};
 use serde::{Serialize, de::DeserializeOwned};
 use std::time::Duration;
 
 const FILE: &str = "symbiote.db";
 const SCHEMA: &str = include_str!("database.sql");
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const WAIT: Duration = Duration::from_secs(10);
 const ROWS_MAX: usize = crate::journal::WINDOW_MAX as usize;
 const _: () = {
@@ -22,8 +22,25 @@ pub(crate) fn record(value: &impl Serialize, bytes_max: usize) -> Result<String>
     Ok(text)
 }
 
+pub(crate) fn rows<T: DeserializeOwned>(
+    db: &Connection,
+    sql: &str,
+    params: impl Params,
+) -> Result<Vec<T>> {
+    let mut query = db.prepare(sql)?;
+    assert!(query.readonly());
+    assert_eq!(query.column_count(), 1);
+    let mut rows = query.query(params)?;
+    let mut found = vec![];
+    while let Some(row) = rows.next()? {
+        ensure!(found.len() < ROWS_MAX, "more than {ROWS_MAX} records");
+        found.push(serde_json::from_str(row.get_ref(0)?.as_str()?)?);
+    }
+    Ok(found)
+}
+
 impl Repo {
-    fn database(&self) -> Result<Connection> {
+    pub(crate) fn database(&self) -> Result<Connection> {
         let db = Connection::open(self.state_dir.join(FILE))?;
         db.busy_timeout(WAIT)?;
         db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA fullfsync = ON;")?;
@@ -31,6 +48,8 @@ impl Repo {
         ensure!(version <= SCHEMA_VERSION, "a newer Symbiote wrote {FILE}");
         if version < SCHEMA_VERSION {
             db.execute_batch(SCHEMA)?;
+            let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(version, SCHEMA_VERSION);
         }
         assert!(db.is_autocommit());
         Ok(db)
@@ -40,20 +59,20 @@ impl Repo {
         if !self.state_dir.join(FILE).try_exists()? {
             return Ok(vec![]);
         }
-        let db = self.database()?;
-        let mut query = db.prepare(sql)?;
-        assert!(query.readonly());
-        assert_eq!(query.column_count(), 1);
-        let mut rows = query.query(params)?;
-        let mut found = vec![];
-        while let Some(row) = rows.next()? {
-            ensure!(found.len() < ROWS_MAX, "more than {ROWS_MAX} records");
-            found.push(serde_json::from_str(row.get_ref(0)?.as_str()?)?);
-        }
-        Ok(found)
+        rows(&self.database()?, sql, params)
+    }
+
+    pub(crate) fn change<T>(&self, work: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let mut db = self.database()?;
+        assert!(db.is_autocommit());
+        let saving = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let done = work(&saving)?;
+        assert!(!saving.is_autocommit());
+        saving.commit()?;
+        Ok(done)
     }
 
     pub fn write(&self, sql: &str, params: impl Params) -> Result<usize> {
-        Ok(self.database()?.execute(sql, params)?)
+        self.change(|db| Ok(db.execute(sql, params)?))
     }
 }

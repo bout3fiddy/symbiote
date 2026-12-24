@@ -1,5 +1,6 @@
 pub mod acceptance;
 pub mod advisory;
+mod bugs;
 mod database;
 mod git;
 mod handover;
@@ -9,7 +10,8 @@ pub mod lockfiles;
 mod report;
 mod round;
 pub mod simulator;
-pub use journal::{Also, BUG_NANO_USD_MAX, Check, Meter, Trace};
+pub use bugs::Bug;
+pub use journal::{Also, Check, Meter, Trace};
 pub use learning::{Guidance, bounded};
 mod remote;
 pub use remote::{Access, Connection, attached, connect, storage_home};
@@ -24,10 +26,10 @@ mod state;
 pub use git::{Base, Repo, command as git_command};
 pub use journal::now as now_ms;
 pub use project::{Patch, Plan, RUNNER, Snapshot, normalized_text, probe_isolates_suite};
-pub use state::{Proposal, ProvenBug, Record, SimClaim, State, Ticket, Undo, atomic};
+pub use state::{Proposal, Record, State, Ticket, Undo, atomic};
 
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use symbiote_core::{Action, Candidate, Limit, Outcome, Reply, Step};
 
 #[derive(Debug)]

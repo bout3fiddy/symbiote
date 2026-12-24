@@ -90,7 +90,7 @@ fn flaky(
     }
     if !landed {
         let told = Some(REFUSAL);
-        assert_eq!(repo.state()?.proven[0].last_failure.as_deref(), told);
+        assert_eq!(open_bugs(&repo, true)?.len(), 1, "gave the bug up");
         let trace = repo.inspect(id, false)?;
         let last = trace["stages"].as_array().and_then(|stages| stages.last());
         assert_eq!(

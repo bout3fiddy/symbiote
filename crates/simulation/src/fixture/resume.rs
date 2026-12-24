@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_core::Feedback;
 
 pub(super) fn interrupted_replay() -> Result<()> {
     let case = sample(Runtime::Bun);
@@ -15,15 +16,11 @@ pub(super) fn interrupted_replay() -> Result<()> {
             if !restart {
                 queue(&repo, case)?;
             }
-            for (attempts, at) in (1..).zip(stages) {
+            for (tries, at) in (1..).zip(stages) {
                 interrupt(&repo, case, at, restart)?;
-                let state = repo.state()?;
-                assert!(state.jobs.is_empty());
-                let left = state.sim_claims.iter().map(|lead| lead.target.as_str());
-                assert!(left.eq((!restart).then_some("other")), "{at:?} queue");
-                assert_eq!(state.proven.len(), 1, "{at:?} lost its bug");
-                assert_eq!(state.proven[0].id, attempts);
-                assert_eq!(u64::from(state.proven[0].attempts), attempts);
+                assert!(repo.state()?.jobs.is_empty());
+                assert_eq!(tries_on(&repo, "other")?, (!restart).then_some(0));
+                assert_eq!(tries_on(&repo, case.path)?, Some(tries), "{at:?} lost it");
             }
             assert_eq!(finish(&repo, case, verdict, false)?.0, Outcome::Ready);
         }
@@ -57,15 +54,26 @@ pub(super) fn interrupted_replay() -> Result<()> {
     unsigned_verdict(case)
 }
 
-fn queue(repo: &Repo, case: Sample) -> Result<()> {
-    let claim = json!({"title":"limit","probe":case.probe});
-    let _lock = repo.lock()?;
-    let mut state = repo.state()?;
-    for (seed, target) in [(7, case.path), (8, "other")] {
-        let lead = json!({"seed":seed,"steps":1,"runtime":"bun","target":target,"claim":claim});
-        state.push_sim_claim(serde_json::from_value(lead)?);
+pub(super) fn queue(repo: &Repo, case: Sample) -> Result<()> {
+    for target in [case.path, "other"] {
+        repo.add_bug(&Bug {
+            target: Some(target.into()),
+            runtime: Some(Runtime::Bun),
+            claim: Some(serde_json::from_value(
+                json!({"title":"limit","probe":case.probe}),
+            )?),
+            ..Bug::default()
+        })?;
     }
-    repo.save(&state)
+    Ok(())
+}
+
+fn tries_on(repo: &Repo, target: &str) -> Result<Option<u64>> {
+    let sql = "SELECT json_quote(tries) FROM bugs
+        WHERE target = ?1 AND closed IS NULL AND NOT is_held";
+    let mut found = repo.read(sql, [target])?;
+    assert!(found.len() <= 1, "one bug in several rows");
+    Ok(found.pop())
 }
 
 fn kept_side(case: Sample) -> Result<()> {
@@ -86,7 +94,7 @@ fn costly_bug(case: Sample) -> Result<()> {
         after: "Math.max.bind(null, 50)",
         ..case
     };
-    let limit = symbiote_engine::BUG_NANO_USD_MAX;
+    let limit = symbiote_core::bug::NANO_USD_MAX;
     let charge = |meter: &mut Value, nano_usd: u64| {
         (meter["input_tokens"], meter["output_tokens"]) = (json!(1), json!(1));
         meter["estimated_nano_usd"] = json!(nano_usd);
@@ -94,15 +102,14 @@ fn costly_bug(case: Sample) -> Result<()> {
     for (spent, first, repairs) in [
         (0, Action::Prove, 3),
         (limit - 1, Action::Prove, 1),
-        (limit, Action::Hunt, 1),
+        (limit, Action::Hunt, 3),
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         interrupt(&repo, case, Action::Repair, false)?;
         let mut run = repo.inspect(1, false)?;
-        let other = json!("0".repeat(64));
-        for (id, bug, bill) in [(2, other, limit), (1, run["fingerprint"].clone(), spent)] {
-            (run["run"]["id"], run["fingerprint"]) = (json!(id), bug);
+        for (id, bug, bill) in [(2, 9, limit), (1, 1, spent)] {
+            (run["run"]["id"], run["run"]["bug"]) = (json!(id), json!(bug));
             run["prior_attempts"] = json!([run["stages"][1]]);
             charge(&mut run["stages"][0]["meter"]["calls"][0], bill / 2);
             charge(&mut run["prior_attempts"][0]["meter"], bill - bill / 2);
@@ -111,6 +118,7 @@ fn costly_bug(case: Sample) -> Result<()> {
         let mut state = repo.state()?;
         state.sequence = 2;
         repo.save(&state)?;
+        repo.feedback(1, Feedback::Useful)?;
         let (run, actions) = next_round(&repo, wrong, "supported")?;
         assert_eq!(run.outcome, Outcome::NoRepair);
         assert_eq!(actions.first(), Some(&first), "{spent} spent");
@@ -144,11 +152,7 @@ test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
         fs::write(dir.path().join(case.path), source)?;
         repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "zero"])?;
         interrupt(&repo, case, Action::Hunt, false)?;
-        assert_eq!(
-            repo.state()?.proven[0].attempts,
-            5,
-            "mending never runs out"
-        );
+        assert_eq!(tries_on(&repo, case.path)?, Some(2), "lost the count");
         assert_eq!(finish(&repo, next, verdict, true)?, expected);
         if expected.0 == Outcome::NoRepair {
             assert_eq!(finish(&repo, case, "", false)?.0, Outcome::Ready);
@@ -226,18 +230,17 @@ fn finish(
     let mut state = repo.state()?;
     state.changes = vec![case.path.to_owned()];
     state.changes_break.clone_from(&state.changes);
-    let waiting = (state.changes.clone(), state.changes_break.clone());
+    let due = (state.changes.clone(), state.changes_break.clone());
     repo.save(&state)?;
     let (run, actions) = next_round(repo, case, verdict)?;
     assert_eq!(actions.first(), Some(&Action::Prove));
     assert_eq!(actions.contains(&Action::Hunt), is_mended, "{actions:?}");
     let state = repo.state()?;
     let still = (state.changes, state.changes_break);
-    assert_eq!(still, waiting, "a run without a hunt crossed its file off");
-    let known = state.proven;
-    let is_open = run.outcome == Outcome::NoRepair;
-    assert_eq!(known.len(), usize::from(is_open), "known bug never settles");
-    assert!(known.iter().all(|bug| bug.attempts == 4), "{known:?}");
+    assert_eq!(still, due, "a run without a hunt crossed its file off");
+    let is_open = tries_on(repo, case.path)?.is_some();
+    let is_due = run.outcome == Outcome::NoRepair;
+    assert_eq!(is_open, is_due, "known bug never settles");
     Ok((run.outcome, *actions.last().context("no stage ran")?))
 }
 
@@ -376,9 +379,8 @@ pub(super) fn search_dynamic_proven_replay() -> Result<()> {
     };
     let failed = ctl.round(&mut team1)?.context("missing proven-fail run")?;
     assert!(failed.outcome == Outcome::NoRepair);
-    let known = repo.state()?.proven;
+    let known = open_bugs(&repo, true)?;
     assert_eq!(known.len(), 1, "proven bug not retained");
-    assert_eq!(known[0].attempts, 4);
 
     resume(&repo, case)
 }
@@ -407,11 +409,10 @@ fn resume(repo: &Repo, case: Sample) -> Result<()> {
     assert!(resumed.outcome == Outcome::Ready);
     assert!(!actions.contains(&Action::Hunt));
     assert!(
-        repo.state()?.proven.is_empty(),
-        "proven resume failed: {:?} {:?} {:?}",
+        open_bugs(repo, true)?.is_empty(),
+        "proven resume failed: {:?} {:?}",
         resumed.outcome,
-        actions,
-        repo.state()?.proven
+        actions
     );
     let review = repo.review(resumed.ticket.id)?;
     let files = review["files"].as_array().context("missing review files")?;

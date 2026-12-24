@@ -477,7 +477,6 @@ impl Repo {
             trace.delivery = Some(receipt.clone());
             Ok(())
         })?;
-        self.reopen(state, &run, receipt.outcome)?;
         if receipt.gate != Gate::Failed
             && let Some(merged) = &receipt.merged
         {

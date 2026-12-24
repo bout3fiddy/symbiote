@@ -5,7 +5,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use symbiote_core::{Action, Outcome, Reply, Step};
-use symbiote_engine::{Controller, Event, Options, Plan, RUNNER, Repo, Snapshot, Workers, process};
+use symbiote_engine::{
+    Bug, Controller, Event, Options, Plan, RUNNER, Repo, Snapshot, Workers, process,
+};
 use symbiote_providers::{Model, Request, Response, Sandbox, Team};
 use tempfile::tempdir;
 
@@ -39,6 +41,7 @@ mod recovery;
 mod redaction;
 mod remote;
 mod repairs;
+mod reported;
 mod resume;
 mod script;
 mod seeds;
@@ -64,6 +67,12 @@ pub(super) fn keep(repo: &Repo, run: &Value) -> Result<()> {
     let saved = repo.write(sql, [run.to_string()])?;
     assert!(saved <= 1);
     Ok(())
+}
+
+fn open_bugs(repo: &Repo, is_tried: bool) -> Result<Vec<Bug>> {
+    let sql = "SELECT record FROM bugs
+        WHERE closed IS NULL AND NOT is_held AND (tries > 0) = ?1 ORDER BY id";
+    repo.read(sql, [is_tried])
 }
 
 fn stage_text(q: &Value) -> &str {
@@ -192,6 +201,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         leads::replay().context("leads fixture")?;
         bench::replay().context("test bench fixture")?;
         kinds::replay().context("both kinds of hunt fixture")?;
+        reported::replay().context("reported bug fixture")?;
         coverage::replay().context("neglected file fixture")?;
         first_run::own_code().context("own code fixture")?;
         handover::replay().context("handed over fixture")?;

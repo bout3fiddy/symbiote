@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_engine::SimClaim;
+use symbiote_core::Feedback;
 
 const WHY: &str = "It rewrote a helper that other code uses";
 const SOURCE: &str = "export const clampToMaximum = (n: number, limit: number) => \
@@ -71,8 +71,13 @@ fn redone(case: Sample, after: After) -> Result<()> {
     charge(&repo, 1)?;
     assert!(repo.redo(1, " ").is_err(), "took back without a reason");
     assert!(repo.redo(9, WHY).is_err(), "took back an unknown run");
-    assert_eq!(repo.redo(1, WHY)?["undo"]["why"], WHY);
     queue(&repo)?;
+    let taken = repo.redo(1, WHY)?;
+    let hunt = &repo.inspect(1, false)?["stages"][0];
+    assert_eq!(
+        (&taken["undo"]["why"], &taken["finder"]),
+        (&json!(WHY), &hunt["meter"]["model"])
+    );
     let main = repo.base()?.head;
     match after {
         After::Settled => settled(&repo, case),
@@ -81,16 +86,16 @@ fn redone(case: Sample, after: After) -> Result<()> {
             let wide = ["helper.ts", "spare = 3", "spare = 2"];
             let edit = edits(&[[case.path, case.before, SMALL], wide]);
             let count = if after == After::TooCostly { 1 } else { 3 };
-            for tries in 1..=count {
+            for _ in 0..count {
+                assert!(open_bugs(&repo, true)?.len() <= 1);
                 let run = round(&repo, case, edit.clone(), Some(WHY))?;
                 assert_eq!(run.outcome, Outcome::NoRepair);
-                assert_eq!(repo.state()?.proven[0].attempts, 1 + 4 * tries);
             }
             if after == After::TooCostly {
                 charge(&repo, 2)?;
             }
             assert_eq!(repo.base()?.head, main, "lost the merged fix");
-            passed_over(&repo, case)
+            passed_over(&repo, case, 0)
         }
         After::NeededElsewhere => {
             let run = round(&repo, case, small(case), Some(WHY))?;
@@ -105,7 +110,7 @@ fn settled(repo: &Repo, case: Sample) -> Result<()> {
     let run = round(repo, case, small(case), Some(WHY))?;
     let id = run.ticket.id;
     assert_eq!(repo.base()?.head, main, "touched main before the new fix");
-    assert_eq!(repo.state()?.sim_claims.len(), 1, "went behind the queue");
+    assert_eq!(open_bugs(repo, false)?.len(), 1, "went behind the queue");
     let record = repo.inspect(id, false)?;
     let stages = record["stages"].as_array().context("missing stages")?;
     let actions: Vec<_> = stages.iter().filter_map(|s| s["action"].as_str()).collect();
@@ -114,7 +119,7 @@ fn settled(repo: &Repo, case: Sample) -> Result<()> {
     land(repo, Some(run))?;
     check_main(repo, case, LATER)?;
     assert_eq!(repo.git(&["rev-parse", "HEAD^"])?, main, "not one commit");
-    assert!(repo.state()?.proven.is_empty());
+    assert!(open_bugs(repo, true)?.is_empty());
     for done in [1, id] {
         assert!(repo.redo(done, WHY).is_err(), "took run {done} back again");
     }
@@ -143,14 +148,14 @@ fn moved(repo: &Repo, case: Sample, after: After) -> Result<()> {
     let closed = repo.accept_with(id, || Ok(&mut host), Some(&mut probe))?;
     assert_eq!(closed["outcome"], "stale");
     assert_eq!(host.merges, 0);
-    let kept = repo.state()?.proven;
+    let kept = open_bugs(repo, true)?;
     let undo = kept.first().and_then(|bug| bug.undo.as_ref());
     assert_eq!(undo.map(|undo| undo.why.as_str()), Some(WHY));
-    passed_over(repo, case)
+    passed_over(repo, case, 1)
 }
 
-fn passed_over(repo: &Repo, case: Sample) -> Result<()> {
-    assert_eq!(repo.state()?.proven.len(), 1);
+fn passed_over(repo: &Repo, case: Sample, open: usize) -> Result<()> {
+    assert_eq!(open_bugs(repo, true)?.len(), open);
     let next = round(repo, case, small(case), None)?;
     assert_eq!(next.ticket.target, "third.ts", "stuck on the request");
     Ok(())
@@ -195,23 +200,23 @@ fn charge(repo: &Repo, id: u64) -> Result<()> {
         meter
     };
     (bill["input_tokens"], bill["output_tokens"]) = (json!(1), json!(1));
-    bill["estimated_nano_usd"] = json!(symbiote_engine::BUG_NANO_USD_MAX);
-    keep(repo, &run)
+    bill["estimated_nano_usd"] = json!(symbiote_core::bug::NANO_USD_MAX);
+    keep(repo, &run)?;
+    repo.feedback(id, Feedback::Useful)?;
+    Ok(())
 }
 
 fn queue(repo: &Repo) -> Result<()> {
     let probe = "import { test, expect } from 'bun:test'\nimport { spare } from './third'\n\
         test('spare', () => expect(spare).toBeGreaterThan(0))\n";
-    let mut state = repo.state()?;
-    state.push_sim_claim(SimClaim {
-        seed: 7,
-        steps: 1,
-        runtime: Runtime::Bun,
-        target: "third.ts".into(),
-        claim: serde_json::from_value(json!({"title":"spare runs out","probe":probe}))?,
-        finder: None,
-    });
-    repo.save(&state)
+    let claim = json!({"title":"spare runs out","probe":probe});
+    repo.add_bug(&Bug {
+        target: Some("third.ts".into()),
+        runtime: Some(Runtime::Bun),
+        claim: Some(serde_json::from_value(claim)?),
+        ..Bug::default()
+    })?;
+    Ok(())
 }
 
 fn round(

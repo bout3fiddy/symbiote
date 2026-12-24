@@ -47,6 +47,7 @@ fn pick(repo: &Repo, run: u64, changes: &[&str]) -> Result<String> {
                 target: (*path).to_owned(),
                 proposal: None,
                 undo: None,
+                bug: None,
             },
             outcome: Outcome::Interrupted,
         })

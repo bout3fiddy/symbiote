@@ -93,6 +93,7 @@ impl Repo {
         assert_eq!(plan.target, trace.run.target);
         assert!(!plan.proposals_only);
         plan.take_back(trace.run.undo.clone());
+        plan.report = self.words(trace.run.bug)?;
         let snapshot = match self.snapshot(&plan) {
             Err(_) if plan.undo.is_some() => return Ok(None),
             taken => taken?,

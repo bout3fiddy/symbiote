@@ -1,0 +1,223 @@
+use crate::{Plan, Repo, Runtime, Trace, Undo, database, database::rows, round::clipped};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use symbiote_core::bug::{Tried, Waiting, closes, line_up};
+use symbiote_core::{Claim, Outcome};
+
+const WORDS_CHARS_MAX: usize = 2000;
+const TITLE_BYTES_MAX: usize = 160;
+const BUG_BYTES_MAX: usize = 4 * crate::PROBE_BYTES_MAX;
+const LISTED_MAX: u32 = 100;
+const ADD: &str = "INSERT INTO bug (words, target, runtime, claim, finder, undo)
+    SELECT ?1 ->> '$.words', ?1 ->> '$.target', ?1 ->> '$.runtime',
+        ?1 ->> '$.claim', ?1 ->> '$.finder', ?1 ->> '$.undo'
+    WHERE true
+    ON CONFLICT (same) WHERE closed IS NULL DO UPDATE SET closed = closed
+    RETURNING id";
+const WAITING: &str = "SELECT json_group_array(json_array(id, kind, tries, claim ->> '$.severity'))
+    FROM bugs
+    WHERE closed IS NULL AND NOT is_held AND coalesce(runtime, ?1) = ?1
+        AND (target IS NULL OR target NOT IN (SELECT value FROM json_each(?2)))
+        AND (claim IS NULL OR target IN (SELECT value FROM json_each(?3)))";
+const _: () = {
+    assert!(WORDS_CHARS_MAX * 4 < BUG_BYTES_MAX);
+    assert!(TITLE_BYTES_MAX < WORDS_CHARS_MAX);
+};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Bug {
+    pub id: u64,
+    pub words: Option<String>,
+    pub target: Option<String>,
+    pub runtime: Option<Runtime>,
+    pub claim: Option<Claim>,
+    pub finder: Option<String>,
+    pub undo: Option<Undo>,
+    pub added_ms: u64,
+    pub closed: Option<Outcome>,
+}
+
+pub(crate) fn runs_on(db: &Connection, bug: u64) -> Result<Vec<Trace>> {
+    assert!(bug > 0);
+    let sql = "SELECT record FROM trace
+        WHERE id IN (SELECT id FROM run WHERE record ->> '$.run.bug' = ?1) ORDER BY id";
+    let runs = rows::<Trace>(db, sql, [bug])?;
+    runs.iter().try_for_each(|run| run.validate(run.run.id))?;
+    assert!(runs.iter().all(|run| run.run.bug == Some(bug)));
+    Ok(runs)
+}
+
+pub(crate) fn runs_with(db: &Connection, fingerprint: &str) -> Result<Vec<Trace>> {
+    assert_eq!(fingerprint.len(), 64);
+    let sql = "SELECT record FROM trace
+        WHERE id IN (SELECT id FROM run WHERE record ->> '$.fingerprint' = ?1) ORDER BY id";
+    let runs = rows::<Trace>(db, sql, [fingerprint])?;
+    runs.iter().try_for_each(|run| run.validate(run.run.id))?;
+    assert!(runs.is_sorted_by_key(|run| run.run.id));
+    Ok(runs)
+}
+
+pub(crate) fn tried(db: &Connection, bug: u64) -> Result<Vec<Tried>> {
+    let runs = runs_on(db, bug)?;
+    assert!(runs.is_sorted_by_key(|run| run.run.id));
+    let tried = runs.iter().map(|run| Tried {
+        outcome: run.verdict(),
+        nano_usd: run.nano_usd(),
+    });
+    Ok(tried.collect())
+}
+
+pub(crate) fn settle(db: &Connection, bug: u64) -> Result<()> {
+    assert!(!db.is_autocommit());
+    assert!(bug > 0);
+    let sql = "SELECT words IS NOT NULL FROM bug WHERE id = ?1 AND closed IS NULL";
+    let is_reported = db.query_row(sql, [bug], |row| row.get(0)).optional()?;
+    let Some(is_reported) = is_reported else {
+        return Ok(());
+    };
+    if let Some(end) = closes(is_reported, &tried(db, bug)?) {
+        let sql = "UPDATE bug SET closed = ?2 WHERE id = ?1";
+        let closed = db.execute(sql, (bug, json!(end).as_str()))?;
+        assert_eq!(closed, 1);
+    }
+    Ok(())
+}
+
+impl Repo {
+    pub fn add_bug(&self, bug: &Bug) -> Result<u64> {
+        assert_eq!(bug.id, 0);
+        assert!(bug.closed.is_none());
+        let record = database::record(bug, BUG_BYTES_MAX)?;
+        if !self.state_dir.try_exists()? {
+            drop(self.transaction(true)?);
+        }
+        let id = self.change(|db| Ok(db.query_row(ADD, [record], |row| row.get(0))?))?;
+        assert!(id > 0);
+        Ok(id)
+    }
+
+    pub(crate) fn adopt(
+        &self,
+        plan: &Plan,
+        claim: &Claim,
+        finder: Option<String>,
+    ) -> Result<Option<u64>> {
+        assert!(plan.editable.contains_key(&plan.target));
+        assert!(claim.probe.len() <= crate::PROBE_BYTES_MAX);
+        let id = self.add_bug(&Bug {
+            target: Some(plan.target.clone()),
+            runtime: Some(plan.recipe.runtime),
+            claim: Some(claim.clone()),
+            finder,
+            ..Bug::default()
+        })?;
+        let sql = "SELECT json_quote(id) FROM bugs WHERE id = ?1 AND NOT is_held";
+        Ok(self.read(sql, [id])?.pop())
+    }
+
+    pub(crate) fn waiting_bugs(
+        &self,
+        runtime: Runtime,
+        busy: &BTreeSet<String>,
+        editable: &BTreeMap<String, String>,
+    ) -> Result<Vec<Waiting>> {
+        let paths: Vec<_> = editable.keys().collect();
+        let [runtime, busy, paths] = [json!(runtime), json!(busy), json!(paths)];
+        let params = (runtime.as_str(), busy.to_string(), paths.to_string());
+        let waiting = self.read(WAITING, params)?.pop();
+        Ok(line_up(waiting.unwrap_or_default()))
+    }
+
+    pub(crate) fn bug(&self, id: u64) -> Result<Bug> {
+        assert!(id > 0);
+        let sql = "SELECT record FROM bugs WHERE id = ?1";
+        let bug = self.read::<Bug>(sql, [id])?.pop().context("unknown bug")?;
+        assert_eq!(bug.id, id);
+        Ok(bug)
+    }
+
+    pub(crate) fn words(&self, bug: Option<u64>) -> Result<Option<String>> {
+        let sql = "SELECT json_quote(words) FROM bug WHERE id = ?1 AND words IS NOT NULL";
+        Ok(self.read(sql, [bug])?.pop())
+    }
+
+    pub(crate) fn is_open(&self, bug: u64) -> Result<bool> {
+        let sql = "SELECT json_quote(id) FROM bug WHERE id = ?1 AND closed IS NULL";
+        Ok(!self.read::<u64>(sql, [bug])?.is_empty())
+    }
+
+    pub fn report_bug(
+        &self,
+        words: &str,
+        target: Option<&str>,
+        test: Option<String>,
+    ) -> Result<Value> {
+        let words = words.trim();
+        ensure!(
+            (1..=WORDS_CHARS_MAX).contains(&words.chars().count()),
+            "say what goes wrong, in up to {WORDS_CHARS_MAX} characters"
+        );
+        let mut runtime = None;
+        if let Some(path) = target {
+            let found = self.discover(None)?;
+            let chosen = found.selection(&self.state()?);
+            let chosen = chosen.context("select a runtime with attach --runtime first")?;
+            let is_source = found.path_scope(chosen).get(path) == Some(&"eligible");
+            ensure!(is_source, "{path} is no file that Symbiote may change here");
+            runtime = Some(chosen);
+        }
+        ensure!(test.is_none() || target.is_some(), "a test needs its file");
+        let title = clipped(words.lines().next().unwrap_or(words), TITLE_BYTES_MAX);
+        assert!(!title.is_empty());
+        let id = self.add_bug(&Bug {
+            words: Some(words.to_owned()),
+            target: target.map(str::to_owned),
+            runtime,
+            claim: test.map(|probe| Claim {
+                title,
+                probe,
+                ..Claim::default()
+            }),
+            ..Bug::default()
+        })?;
+        let mut listed = self.bugs(Some(id + 1))?;
+        ensure!(!listed.is_empty(), "lost the bug");
+        assert_eq!(listed[0]["id"], id);
+        Ok(listed.swap_remove(0))
+    }
+
+    pub fn bugs(&self, before: Option<u64>) -> Result<Vec<Value>> {
+        let sql = "SELECT record FROM bugs WHERE words IS NOT NULL AND id < coalesce(?1, id + 1)
+            ORDER BY id DESC LIMIT ?2";
+        let mut listed = Vec::new();
+        for bug in self.read::<Bug>(sql, (before, LISTED_MAX))? {
+            assert!(before.is_none_or(|before| bug.id < before));
+            let runs = runs_on(&self.database()?, bug.id)?;
+            let last = runs.last();
+            let state = match (bug.closed, last.map(|run| run.outcome)) {
+                (Some(end), _) | (None, Some(Some(end @ Outcome::Ready))) => json!(end),
+                (None, Some(None)) => json!("working"),
+                _ => json!("waiting"),
+            };
+            listed.push(json!({
+                "id": bug.id, "words": bug.words, "target": bug.target, "added_ms": bug.added_ms,
+                "state": state, "runs": runs.iter().map(|run| run.run.id).collect::<Vec<_>>(),
+                "title": last.and_then(|run| run.title.as_ref()),
+                "answer": last.and_then(Trace::last_word),
+                "fix": last.and_then(|run| run.run.proposal.as_ref()),
+            }));
+        }
+        assert!(listed.len() <= LISTED_MAX as usize);
+        Ok(listed)
+    }
+
+    pub fn bug_counts(&self) -> Result<Value> {
+        let sql = "SELECT json_object('open', count(*) - count(closed), 'closed', count(closed),
+            'reported', count(words)) FROM bug";
+        Ok(self.read(sql, [])?.pop().unwrap_or_default())
+    }
+}

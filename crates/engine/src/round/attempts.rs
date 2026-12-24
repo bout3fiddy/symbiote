@@ -17,13 +17,11 @@ pub(super) struct Attempts {
     approved_proof: Option<Proof>,
     failed_edit_hashes: BTreeSet<String>,
     last_edit_hash: Option<String>,
-    pub(super) consumed_seed: Option<u64>,
     pub(super) approval: Option<Meter>,
     approved_patch: Option<String>,
     pub(super) thread: Option<(String, Value)>,
     panel: Vec<(String, Value)>,
     continued: bool,
-    resumed_proven: Option<String>,
 }
 
 pub(crate) fn clipped(text: &str, bytes_max: usize) -> String {
@@ -38,10 +36,9 @@ pub(crate) fn clipped(text: &str, bytes_max: usize) -> String {
 
 impl Attempts {
     pub(super) fn resume(&mut self, known: Known) {
-        assert!(self.resumed_proven.is_none());
+        assert!(!self.retries.known);
         assert_eq!(self.retries.repairs, 0);
         self.retries.known = true;
-        self.resumed_proven = Some(known.fingerprint);
         self.approval = known.approval;
         self.approved_patch = known.patch.filter(|diff| !diff.is_empty());
         for failure in &known.failures {
@@ -49,17 +46,8 @@ impl Attempts {
         }
     }
 
-    pub(super) fn replace_known(&mut self) -> Option<String> {
-        assert!(self.approved_proof.is_none());
-        let known = self.resumed_proven.take()?;
-        assert_eq!(self.retries.repairs, 0);
-        self.approval = None;
-        self.failures.clear();
-        Some(known)
-    }
-
     fn remember(&mut self, failure: &str) {
-        let failure = clipped(failure, state::PROVEN_FAILURE_BYTES_MAX);
+        let failure = clipped(failure, state::REASON_BYTES_MAX);
         if !failure.is_empty() && !self.failures.contains(&failure) {
             self.failures.push(failure);
         }
@@ -130,7 +118,10 @@ impl Attempts {
         plan: &Plan,
     ) {
         if matches!(step, Step::Hunt) && matches!(result, Ok(Reply::Hunt(Some(_)))) {
+            assert!(self.approved_proof.is_none());
             self.finder = meter.model.clone();
+            (self.approval, self.approved_patch) = (None, None);
+            self.failures.clear();
         }
         if matches!(step, Step::Prove(_)) {
             self.recording.clone_from(&meter.recording);
@@ -237,62 +228,11 @@ impl Attempts {
             proof.judge_reasons.clone_from(&approved.judge_reasons);
         }
         if !self.failures.is_empty() {
-            assert!(self.resumed_proven.is_some());
+            assert!(self.retries.known);
             assert!(self.correction.is_none());
             let approved = self.approved_patch.take();
             let prior = approved.map(|diff| json!({"approved_patch":diff}));
             self.correction = Some(json!({"earlier_failures":self.failures,"prior":prior}));
-        }
-    }
-
-    pub(super) fn finish(
-        mut self,
-        state: &mut State,
-        ticket: &Ticket,
-        plan: &Plan,
-        outcome: Outcome,
-    ) {
-        assert_eq!(plan.base, ticket.base);
-        assert_eq!(plan.target, ticket.target);
-        assert!(self.consumed_seed.is_none() || self.resumed_proven.is_none());
-        let runtime = plan.recipe.runtime;
-        if let Some(seed) = self.consumed_seed
-            && outcome != Outcome::Interrupted
-        {
-            state.clear_sim_claim(seed);
-        }
-        if let Some(proof) = self.approved_proof {
-            let fp = journal::claim_fingerprint(
-                &plan.target,
-                &proof.claim.probe,
-                proof.claim.existing.as_deref(),
-                &proof.claim.title,
-            );
-            if matches!(
-                outcome,
-                Outcome::NoRepair | Outcome::Regression | Outcome::Rejected
-            ) {
-                state.record_proven(state::ProvenBug {
-                    id: ticket.id,
-                    base: plan.base.clone(),
-                    runtime,
-                    target: plan.target.clone(),
-                    title: proof.claim.title,
-                    fingerprint: fp,
-                    attempts: state::PROVEN_ATTEMPT,
-                    last_failure: self.failures.pop(),
-                    undo: plan.undo.clone(),
-                });
-            } else if matches!(
-                outcome,
-                Outcome::Ready | Outcome::Landed | Outcome::Unproven | Outcome::Refuted
-            ) {
-                state.clear_proven(&fp);
-            }
-        } else if let Some(fp) = self.resumed_proven
-            && !matches!(outcome, Outcome::Interrupted | Outcome::Stale)
-        {
-            state.clear_proven(&fp);
         }
     }
 }

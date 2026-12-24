@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use symbiote_engine::{Access, Event, Plan, Repo, Runtime, attached, connect};
+use symbiote_engine::{
+    Access, Event, PROBE_BYTES_MAX, Plan, Repo, Runtime, attached, bounded, connect,
+};
 use symbiote_providers::{factory, github::Github};
 use symbiote_simulation::{replay, simulate};
 
@@ -69,6 +71,12 @@ fn main() -> Result<()> {
             apply,
             withdraw,
         } => review(&run, withdraw, apply, json)?,
+        Cmd::Bug(words) => bug(&words, json)?,
+        Cmd::Bugs { project, before } => {
+            let repo = project.repo()?;
+            let listed = json!({"bugs":repo.bugs(before)?,"all":repo.bug_counts()?});
+            report(listed, json);
+        }
         Cmd::Next(project) => {
             let fix = project.repo()?.next(symbiote_engine::now_ms()?)?;
             report(json!({"fix":fix,"how":help::HOW}), json);
@@ -153,6 +161,18 @@ impl Run {
         assert!(self.id > 0);
         self.project.repo()
     }
+}
+
+fn bug(told: &Words, json: bool) -> Result<()> {
+    let repo = told.project.repo()?;
+    let test = told.test.as_deref();
+    let test = test.map(|path| bounded(path, PROBE_BYTES_MAX));
+    let test = test.transpose()?.map(String::from_utf8).transpose()?;
+    let mut bug = repo.report_bug(&told.words, told.file.as_deref(), test)?;
+    assert!(bug["id"].is_u64());
+    bug["attached"] = json!(service::notify(&repo).is_ok());
+    report(bug, json);
+    Ok(())
 }
 
 fn done(answer: &Answer, json: bool) -> Result<()> {
@@ -346,6 +366,15 @@ enum Cmd {
         )]
         withdraw: bool,
     },
+    #[command(about=help::BUG)]
+    Bug(Words),
+    #[command(about=help::BUGS)]
+    Bugs {
+        #[command(flatten)]
+        project: Project,
+        #[arg(long,value_name="ID",help=help::BEFORE)]
+        before: Option<u64>,
+    },
     #[command(about=help::NEXT)]
     Next(Project),
     #[command(about=help::DONE)]
@@ -396,6 +425,18 @@ enum Cmd {
 struct Project {
     #[arg(default_value=".",help=help::PATH)]
     path: PathBuf,
+}
+
+#[derive(Args)]
+struct Words {
+    #[arg(help=help::WORDS)]
+    words: String,
+    #[command(flatten)]
+    project: Project,
+    #[arg(long,value_name="PATH",help=help::BUG_FILE)]
+    file: Option<String>,
+    #[arg(long,value_name="PATH",help=help::BUG_TEST,requires="file")]
+    test: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -604,7 +645,7 @@ fn status(path: &Path, json: bool) -> Result<()> {
         json!({
             "checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,
             "active":state.active,"running":repo.running()?,"jobs":state.jobs,
-            "queue":state.queue,"changes":state.changes,"proven":state.proven,
+            "queue":state.queue,"changes":state.changes,"bugs":repo.bug_counts()?,
             "waiting":state.waiting,
             "delivery_paused":state.suspended,"controller":service::status(&repo)?,
             "automatic":repo.automatic()?,"landing":state.landing,

@@ -1,6 +1,6 @@
 use super::*;
 
-const RANGE_TEST: &str = r#"import { test } from "bun:test"
+pub(super) const RANGE_TEST: &str = r#"import { test } from "bun:test"
 import { strict as assert } from "node:assert"
 import { clampToMaximum } from "./range"
 test("upper bound", () => assert.equal(clampToMaximum(12, 9), 9))

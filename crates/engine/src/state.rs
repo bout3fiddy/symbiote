@@ -1,4 +1,4 @@
-use crate::acceptance::{Delivery, sha};
+use crate::acceptance::Delivery;
 use crate::database;
 use crate::git::{Base, Repo};
 use anyhow::{Context, Result, ensure};
@@ -14,54 +14,18 @@ pub(crate) const HISTORY_MAX: usize = 50;
 pub const BASELINE_CACHE_MAX: usize = 20;
 pub const SUITE_FAILURES_MAX: usize = 32;
 pub const SUITE_FIELD_BYTES_MAX: usize = 256;
-pub const PROVEN_MAX: usize = 32;
-pub const PROVEN_ATTEMPT: u32 = 4;
-pub const PROVEN_ATTEMPTS_MAX: u32 = 3 * PROVEN_ATTEMPT;
-pub const SIM_CLAIMS_MAX: usize = 16;
 pub const REMOVED_CHECKS_MAX: usize = 32;
 const BASELINE_KEY_BYTES_MAX: usize = 128;
-const PROVEN_TITLE_BYTES_MAX: usize = 160;
-pub(crate) const PROVEN_FAILURE_BYTES_MAX: usize = 2400;
+pub(crate) const REASON_BYTES_MAX: usize = 2400;
 const FLAKY_MAX: usize = 64;
 const STATE_BYTES_MAX: usize = 2 * 1024 * 1024;
 const WORKERS_MAX: usize = 16;
-const SAVED_ATTEMPTS_MAX: u32 = 16;
 const _: () = {
     assert!(WORKERS_MAX <= HISTORY_MAX);
-    assert!(PROVEN_ATTEMPTS_MAX <= SAVED_ATTEMPTS_MAX);
-    assert!(SIM_CLAIMS_MAX * crate::PROBE_BYTES_MAX < STATE_BYTES_MAX);
     assert!(BASELINE_CACHE_MAX * SUITE_FAILURES_MAX * 2 * SUITE_FIELD_BYTES_MAX < STATE_BYTES_MAX);
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct SimClaim {
-    pub seed: u64,
-    pub steps: u64,
-    pub runtime: crate::Runtime,
-    pub target: String,
-    pub claim: symbiote_core::Claim,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub finder: Option<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct ProvenBug {
-    pub id: u64,
-    pub base: Base,
-    pub runtime: crate::Runtime,
-    pub target: String,
-    pub title: String,
-    pub fingerprint: String,
-    pub attempts: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_failure: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub undo: Option<Undo>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
 pub struct Undo {
     pub commit: String,
@@ -93,6 +57,8 @@ pub struct Ticket {
     pub proposal: Option<Proposal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo: Option<Undo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bug: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -136,10 +102,6 @@ pub struct State {
     pub changes_break: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed_checks: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub proven: Vec<ProvenBug>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sim_claims: Vec<SimClaim>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flaky: Vec<String>,
     #[serde(default)]
@@ -290,8 +252,6 @@ impl State {
     fn validate(&self) -> Result<()> {
         self.validate_jobs()?;
         self.validate_baseline()?;
-        self.validate_proven()?;
-        self.validate_seeds()?;
         self.validate_history()
     }
 
@@ -366,63 +326,6 @@ impl State {
         Ok(())
     }
 
-    fn validate_proven(&self) -> Result<()> {
-        ensure!(
-            self.proven.len() <= PROVEN_MAX,
-            "invalid proven backlog size"
-        );
-        let mut proven_keys = std::collections::BTreeSet::new();
-        for item in &self.proven {
-            ensure!(
-                item.id > 0
-                    && item.id <= self.sequence
-                    && matches!(item.base.head.len(), 40 | 64)
-                    && item.base.head.bytes().all(|b| b.is_ascii_hexdigit())
-                    && !item.target.is_empty()
-                    && item.target.len() <= 512
-                    && !item.title.is_empty()
-                    && item.title.len() <= PROVEN_TITLE_BYTES_MAX
-                    && !item.title.chars().any(char::is_control)
-                    && item.fingerprint.len() == 64
-                    && item.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
-                    && proven_keys.insert(item.fingerprint.as_str())
-                    && item.attempts > 0
-                    && item.attempts <= SAVED_ATTEMPTS_MAX
-                    && item.undo.as_ref().is_none_or(|undo| {
-                        sha(&undo.commit) && undo.why.len() <= PROVEN_FAILURE_BYTES_MAX
-                    })
-                    && item
-                        .last_failure
-                        .as_ref()
-                        .is_none_or(|f| f.len() <= PROVEN_FAILURE_BYTES_MAX),
-                "invalid proven backlog entry"
-            );
-        }
-        Ok(())
-    }
-
-    fn validate_seeds(&self) -> Result<()> {
-        ensure!(
-            self.sim_claims.len() <= SIM_CLAIMS_MAX,
-            "invalid simulator claim queue size"
-        );
-        for item in &self.sim_claims {
-            ensure!(
-                (1..=500).contains(&item.steps)
-                    && !item.target.is_empty()
-                    && item.target.len() <= 512
-                    && item.claim.existing.is_none()
-                    && !item.claim.title.trim().is_empty()
-                    && item.claim.title.len() <= PROVEN_TITLE_BYTES_MAX
-                    && !item.claim.title.chars().any(char::is_control)
-                    && !item.claim.probe.trim().is_empty()
-                    && item.claim.probe.len() <= crate::PROBE_BYTES_MAX,
-                "invalid simulator claim entry"
-            );
-        }
-        Ok(())
-    }
-
     fn validate_history(&self) -> Result<()> {
         ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
         for ticket in self
@@ -470,49 +373,6 @@ impl State {
         assert!(latest.key.is_empty() || (self.baseline == latest.key) == clean);
     }
 
-    pub fn record_proven(&mut self, mut bug: ProvenBug) {
-        self.sim_claims.retain(|lead| {
-            crate::journal::fingerprint(&lead.target, &lead.claim.probe) != bug.fingerprint
-        });
-        if let Some(pos) = self
-            .proven
-            .iter()
-            .position(|existing| existing.fingerprint == bug.fingerprint)
-        {
-            let prior = self.proven.remove(pos);
-            bug.attempts = (prior.attempts + bug.attempts).min(SAVED_ATTEMPTS_MAX);
-            assert!(prior.attempts >= SAVED_ATTEMPTS_MAX || bug.attempts > prior.attempts);
-        }
-        self.proven.push(bug);
-        while self.proven.len() > PROVEN_MAX {
-            self.proven.remove(0);
-        }
-        assert!(self.proven.len() <= PROVEN_MAX);
-        let last = self.proven.last().expect("latest proof retained");
-        assert_eq!(
-            self.proven
-                .iter()
-                .filter(|b| b.fingerprint == last.fingerprint)
-                .count(),
-            1
-        );
-    }
-
-    pub(crate) fn explain_proven(&mut self, id: u64, reason: &str) {
-        assert!(reason.len() <= PROVEN_FAILURE_BYTES_MAX);
-        assert!(self.proven.iter().filter(|bug| bug.id == id).count() <= 1);
-        if let Some(bug) = self.proven.iter_mut().find(|bug| bug.id == id) {
-            bug.last_failure = Some(reason.to_owned());
-        }
-    }
-
-    pub fn clear_proven(&mut self, fingerprint: &str) {
-        let count = self.proven.len();
-        self.proven.retain(|item| item.fingerprint != fingerprint);
-        assert!(self.proven.len() <= count);
-        assert!(self.proven.iter().all(|b| b.fingerprint != fingerprint));
-    }
-
     pub(crate) fn due(&mut self, lens: symbiote_core::Lens) -> &mut Vec<String> {
         let files = match lens {
             symbiote_core::Lens::Guards => &mut self.changes,
@@ -532,27 +392,14 @@ impl State {
         assert!(files.len() <= crate::project::FILES_MAX);
     }
 
-    pub fn push_sim_claim(&mut self, item: SimClaim) {
-        self.sim_claims
-            .retain(|existing| !(existing.seed == item.seed && existing.runtime == item.runtime));
-        self.sim_claims.push(item);
-        while self.sim_claims.len() > SIM_CLAIMS_MAX {
-            self.sim_claims.remove(0);
-        }
-        let last = self.sim_claims.last().expect("latest claim retained");
-        assert!(self.sim_claims.len() <= SIM_CLAIMS_MAX);
-        assert_eq!(
-            self.sim_claims
-                .iter()
-                .filter(|c| c.seed == last.seed && c.runtime == last.runtime)
-                .count(),
-            1
-        );
-    }
-
-    pub fn clear_sim_claim(&mut self, seed: u64) {
-        self.sim_claims.retain(|item| item.seed != seed);
-        assert!(self.sim_claims.iter().all(|c| c.seed != seed));
+    pub(crate) fn busy_files(&self) -> impl Iterator<Item = &String> {
+        assert!(self.jobs.len() <= WORKERS_MAX);
+        assert!(self.jobs.iter().all(|job| !job.ticket.target.is_empty()));
+        let placed = self
+            .jobs
+            .iter()
+            .filter(|job| job.action != Action::Discover);
+        placed.map(|job| &job.ticket.target)
     }
 
     pub fn record_flaky(&mut self, tests: Vec<String>) {
@@ -710,8 +557,8 @@ impl State {
         if outcome != Outcome::Ready {
             self.waiting.settle(ticket.id);
         }
-        if outcome == Outcome::Interrupted {
-            repo.reopen(self, &ticket, outcome)?;
+        if outcome == Outcome::Interrupted && ticket.bug.is_none() {
+            repo.look_again(self, ticket.id)?;
         }
         let record = Record { ticket, outcome };
         self.recent.retain(|r| r.ticket.id != record.ticket.id);

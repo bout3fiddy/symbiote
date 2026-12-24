@@ -104,7 +104,7 @@ fn hunts<'a>(
     (n, bugs_per_hunt)
 }
 
-fn pick_model(
+pub fn pick_model(
     target: &str,
     lens: Lens,
     runs: &[BanditRun],

@@ -1,5 +1,6 @@
 pub mod accept;
 pub mod advisory;
+pub mod bug;
 pub mod device;
 pub mod dispatch;
 pub mod handover;
@@ -59,7 +60,7 @@ pub enum Severity {
     Critical,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Claim {
     pub title: String,
@@ -109,6 +110,7 @@ pub struct Candidate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Baseline,
+    Locate,
     Hunt,
     Prove(Claim),
     Judge(Proof),
@@ -148,6 +150,7 @@ pub enum Observation {
 pub enum Reply {
     Baseline(bool),
     Recurrence(Claim),
+    Locate(Option<String>),
     Hunt(Option<Claim>),
     KnownFinding,
     Prove([Observation; REPLAYS]),
@@ -217,6 +220,7 @@ impl Step {
     pub fn action(&self) -> Option<Action> {
         Some(match self {
             Self::Baseline => Action::Baseline,
+            Self::Locate => Action::Discover,
             Self::Hunt => Action::Hunt,
             Self::Prove(_) => Action::Prove,
             Self::Judge(_) => Action::Judge,
@@ -236,6 +240,8 @@ impl Step {
             (Baseline, Reply::Baseline(true)) => Hunt,
             (Baseline, Reply::Recurrence(claim)) => Prove(claim),
             (Baseline, Reply::Baseline(false)) => Stop(BaselineFailed),
+            (Locate, Reply::Locate(Some(_))) => Hunt,
+            (Locate, Reply::Locate(None)) => Stop(NoFinding),
             (Hunt, Reply::Hunt(Some(claim))) => Prove(claim),
             (Hunt, Reply::Hunt(None)) => Stop(NoFinding),
             (Hunt, Reply::KnownFinding) => Stop(Duplicate),
@@ -265,7 +271,7 @@ impl Step {
             _ => return Err(WrongPhase),
         };
         assert_ne!(previous, next.action());
-        assert!(!matches!(next, Baseline));
+        assert!(!matches!(next, Baseline | Locate));
         assert!(previous.is_some());
         if matches!(next, Publish(_)) {
             assert_eq!(previous, Some(Action::Review));

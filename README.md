@@ -68,6 +68,12 @@ symbiote attach .
 
 > Run `symbiote next .`, merge that fix the way this project merges, then report back with `symbiote done`.
 
+**5. Hand it a bug you already know.** Plain words are enough. It goes first in line.
+
+```sh
+symbiote bug "Asking for 12 with a limit of 9 gives 12, it should be 9" .
+```
+
 `symbiote app` opens a [live dashboard](docs/app.md), and the [command reference](docs/cli.md) has the rest.
 
 ## Spending

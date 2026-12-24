@@ -23,9 +23,29 @@ pub(super) fn replay() -> Result<()> {
     ] {
         assert!(repo.write(sql, []).is_err(), "accepted {sql}");
     }
+    older_database(&repo)?;
     repo.write("PRAGMA user_version = 99", [])?;
     let refused = repo.state().err().context("read a newer database")?;
     assert!(format!("{refused:#}").contains("newer Symbiote"));
+    Ok(())
+}
+
+fn older_database(repo: &Repo) -> Result<()> {
+    let before = json!([repo.inspect(1, true)?, repo.report(100)?["window"]]);
+    for sql in [
+        "DROP VIEW bugs",
+        "DROP TABLE bug",
+        "DROP INDEX run_bug",
+        "PRAGMA user_version = 1",
+    ] {
+        repo.write(sql, [])?;
+    }
+    let after = json!([repo.inspect(1, true)?, repo.report(100)?["window"]]);
+    assert_eq!(before, after, "the upgrade changed a run");
+    assert_eq!(
+        repo.bug_counts()?,
+        json!({"open":0,"closed":0,"reported":0})
+    );
     Ok(())
 }
 

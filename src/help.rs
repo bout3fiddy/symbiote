@@ -5,6 +5,13 @@ pub const APP: &str = "Open the live dashboard for every project attached by URL
 pub const APP_PATH: &str = "A checkout to show as well as the attached projects";
 pub const PORT: &str = "Local port to serve the app on, or 0 for any free port";
 pub const STATUS: &str = "Show recent runs, interrupted work, and reserved rounds for today";
+pub const BUG: &str = "Report a bug in your own words, to be looked into next";
+pub const WORDS: &str = "What someone did, what happened, and what should have happened";
+pub const BUG_FILE: &str = "The source file to look in, if you know it";
+pub const BUG_TEST: &str =
+    "A test that fails because of the bug, written to stand beside that file";
+pub const BUGS: &str = "List the reported bugs, the newest first, and what became of them";
+pub const BEFORE: &str = "Show the reports that came before this one";
 pub const NEXT: &str = "Take the next waiting fix, with its proof, to merge it yourself";
 pub const DONE: &str = "Report what became of a fix you took";
 pub const CLAIM: &str = "The claim that came with the fix, needed once somebody took it";

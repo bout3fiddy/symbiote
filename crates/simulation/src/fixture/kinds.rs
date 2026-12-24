@@ -55,7 +55,7 @@ fn both(has_bug: bool, second: Second) -> Result<()> {
     let state = repo.state()?;
     let left = state.changes.len() + state.changes_break.len();
     assert_eq!(left, usize::from(!is_answered), "lost or repeated a file");
-    assert_eq!(state.sim_claims.len(), usize::from(is_found));
+    assert_eq!(open_bugs(&repo, false)?.len(), usize::from(is_found));
     if !is_answered {
         assert!(trace["also"].is_null(), "{}", trace["also"]);
         return Ok(());
@@ -163,7 +163,10 @@ impl Model for BothKinds<'_> {
         if self.second == Second::Nothing {
             return decode(input.profile, nothing("checked minimums"));
         }
-        let answer = json!({"finding":title,"covered":"checked minimums"});
+        let probe = self.case.probe.replace("12", "13");
+        assert_ne!(probe, self.case.probe);
+        let finding = json!({"title":"limit","probe":probe});
+        let answer = json!({"finding":finding,"covered":"checked minimums"});
         decode(input.profile, response(answer))
     }
 }

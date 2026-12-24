@@ -54,9 +54,10 @@ fn waiting(case: Sample, event: Event, index: usize) -> Result<()> {
     assert_eq!(run.host.merges as usize, fixes.len(), "held another fix up");
     let state = run.repo.state()?;
     state.idle()?;
-    let reopened: Vec<u64> = state.proven.iter().map(|bug| bug.id).collect();
+    let reopened = open_bugs(&run.repo, true)?;
+    let hit = &run.repo.inspect(id, false)?["run"]["bug"];
     assert_eq!(reopened.len(), samples.len() - fixes.len());
-    assert!(reopened.iter().all(|bug| *bug == id));
+    assert!(reopened.iter().all(|bug| *hit == bug.id));
     let landed = fixes
         .iter()
         .map(|(id, sample)| check_landed(&run, *id, *sample));

@@ -149,10 +149,9 @@ impl Repo {
         let status = json!({
             "recurrence":recurrence,"suggestions":suggestions,"removed_checks":state.removed_checks,
             "advisories":advisories,"partial_history":partial,
-            "attention":attention,"simulation":seeds,"sim_claims":state.sim_claims.len(),
+            "attention":attention,"simulation":seeds,"bugs":self.bug_counts()?,
             "jobs":state.jobs,"landing":state.landing,
             "delivery":state.delivery,"queue":state.queue,"waiting":state.waiting,
-            "proven":state.proven,
             "targets_last_50_landings":locations,"imported":self.seed_overview()?,
             "window":{"requested":last,"traced":runs.len(),
                 "untraced":state.sequence.min(last).saturating_sub(runs.len() as u64),
@@ -306,14 +305,13 @@ impl Repo {
             "escapes": seeds["escapes"].as_u64().unwrap_or_default(),
             "escape_shas": seeds.get("escape_shas").cloned().unwrap_or_else(|| json!([])),
             "failure": seeds.get("failure").cloned().unwrap_or(Value::Null),
-            "queued_claims": state.sim_claims.len(),
         });
         let advisories = self.read_status("advisories.json")?;
         Ok(json!({
             "current": current,
             "window": last,
             "active": state.active,
-            "proven": state.proven,
+            "bugs": self.bug_counts()?,
             "simulator": simulator,
             "advisories": advisories.get("items").cloned().unwrap_or_else(|| json!([])),
             "items": items

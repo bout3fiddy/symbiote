@@ -24,11 +24,15 @@ impl Repo {
                 .windows(2)
                 .all(|pair| pair[0].run.id > pair[1].run.id)
         );
+        let sql = "SELECT json_group_array(id) FROM bug WHERE words IS NOT NULL";
+        let reported = self.read::<BTreeSet<u64>>(sql, [])?.pop();
+        let reported = reported.unwrap_or_default();
         for trace in traces {
             if trace.run.base.branch == base.branch
                 && let Some(outcome) = trace.outcome
             {
-                history.record(trace, outcome, &base);
+                let is_free = trace.run.bug.is_none_or(|bug| !reported.contains(&bug));
+                history.record(trace, outcome, &base, is_free);
             }
         }
         assert!(trace_count as u64 <= TRAINING_RUNS);
@@ -79,7 +83,7 @@ fn model_self_failure(trace: &Trace) -> bool {
 }
 
 impl History {
-    fn record(&mut self, trace: Trace, outcome: Outcome, base: &Base) {
+    fn record(&mut self, trace: Trace, outcome: Outcome, base: &Base, is_free: bool) {
         assert_eq!(trace.run.base.branch, base.branch);
         assert_eq!(trace.outcome, Some(outcome));
         if trace.run.base == *base
@@ -104,9 +108,11 @@ impl History {
         } else {
             signal.record(trace.run.base == *base, outcome, trace.feedback);
         }
-        self.hunt(&trace, outcome);
+        if is_free {
+            self.hunt(&trace, outcome);
+        }
         if !post_merge_failed || trace.feedback.is_some() {
-            self.notes(trace, outcome)
+            self.notes(trace, outcome, is_free)
         }
     }
 
@@ -160,14 +166,22 @@ impl History {
         }
     }
 
-    fn notes(&mut self, trace: Trace, outcome: Outcome) {
-        let notes = trace.notes().filter(|(_, note)| !note.trim().is_empty());
+    fn notes(&mut self, trace: Trace, outcome: Outcome, is_free: bool) {
+        assert_eq!(trace.outcome, Some(outcome));
+        assert!(self.landed.len() <= self.groups.len());
+        let notes = trace
+            .notes()
+            .filter(|(_, note)| is_free && !note.trim().is_empty());
         let target = &trace.run.target;
         self.covered
             .extend(notes.map(|(lens, note)| (target.clone(), lens, note.clone())));
         if matches!(
             outcome,
-            Outcome::Ready | Outcome::NoRepair | Outcome::Regression | Outcome::Rejected
+            Outcome::Ready
+                | Outcome::NoRepair
+                | Outcome::Regression
+                | Outcome::Rejected
+                | Outcome::Stale
         ) && trace.feedback != Some(Feedback::FalsePositive)
             && let Some(title) = &trace.title
         {
@@ -204,19 +218,13 @@ impl History {
         }
     }
 
-    pub(super) fn open_findings(&self, state: &crate::State, primary: &str, advice: &mut Advice) {
+    pub(super) fn open_findings(&self, primary: &str, advice: &mut Advice) {
         let same_area =
             |p: &str| p == primary || Path::new(p).parent() == Path::new(primary).parent();
         assert!(advice.open_findings.is_empty());
-        let mut open_pairs: Vec<(&str, &str)> = state
-            .proven
-            .iter()
-            .map(|p| (p.target.as_str(), p.title.as_str()))
-            .chain(
-                self.open
-                    .iter()
-                    .map(|(t, title)| (t.as_str(), title.as_str())),
-            )
+        let open = self.open.iter();
+        let mut open_pairs: Vec<_> = open
+            .map(|(t, title)| (t.as_str(), title.as_str()))
             .collect();
         open_pairs.sort_by_key(|(t, _)| !same_area(t));
         for (target, title) in open_pairs {
@@ -235,6 +243,6 @@ impl History {
             }
         }
         assert!(advice.open_findings.len() <= OPEN_FINDINGS_MAX);
-        assert!(advice.open_findings.len() <= state.proven.len() + self.open.len());
+        assert!(advice.open_findings.len() <= self.open.len());
     }
 }

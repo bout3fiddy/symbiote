@@ -57,7 +57,7 @@ pub fn ask<M: ModelProvider>(
 
     let (id, mut message) = context::prepare(step, plan, meter, is_mend)?;
     let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
-    let prefix = context::prefix(plan, snapshot, is_vote)?;
+    let prefix = context::prefix(plan, snapshot, step)?;
     let knobs = plan.knobs;
     let task = Exchange {
         id,
@@ -83,10 +83,41 @@ pub fn ask<M: ModelProvider>(
     message["model_discipline"] = json!(profile.discipline());
     assert!(message["model_discipline"].is_string());
     match step {
+        Step::Locate => locate(model, task, &message, meter).map(Reply::Locate),
         Step::Hunt => hunt(model, task, &message, meter, bench).map(Reply::Hunt),
         Step::Repair(_) => repair(model, task, &message, meter, bench, trial),
         _ => bail!("invalid response stage"),
     }
+}
+
+fn locate(
+    model: &mut impl ModelProvider,
+    task: Exchange<'_>,
+    stage: &Value,
+    meter: &mut Meter,
+) -> Result<Option<String>> {
+    assert!(stage["request"].is_string());
+    let found = task.checked(model, stage, meter, None, |_, data, meter: &mut Meter| {
+        meter.covered = clean_summary(data["covered"].as_str().map(str::to_owned));
+        Ok(match data.get("target") {
+            Some(Value::Null) => Ok(None),
+            Some(Value::String(path)) => repairable(task.plan, path.clone()).map(Some),
+            _ => Err(anyhow::anyhow!("invalid target: expected a path or null")),
+        })
+    })??;
+    meter.thread = None;
+    let is_ours = |path: &String| task.plan.editable.contains_key(path);
+    assert!(found.as_ref().is_none_or(is_ours));
+    Ok(found)
+}
+
+fn repairable(plan: &Plan, target: String) -> Result<String> {
+    assert!(plan.editable.contains_key(&plan.target));
+    ensure!(
+        plan.editable.contains_key(&target),
+        "invalid target: {target:.200} cannot be repaired here, take another file"
+    );
+    Ok(target)
 }
 
 fn hunt(
@@ -155,16 +186,12 @@ pub fn leads(
 }
 
 fn lead(plan: &Plan, mut data: Value) -> Result<Option<(String, Claim)>> {
-    assert!(plan.editable.contains_key(&plan.target));
     let found = data.get_mut("finding").and_then(Value::as_object_mut);
     let target = match found.and_then(|found| found.remove("target")) {
         Some(Value::String(path)) => path,
         _ => plan.target.clone(),
     };
-    ensure!(
-        plan.editable.contains_key(&target),
-        "invalid target: {target:.200} cannot be repaired here, take another file"
-    );
+    let target = repairable(plan, target)?;
     let claim = finding(plan.recipe.runtime, data)?;
     Ok(claim.map(|claim| (target, claim)))
 }

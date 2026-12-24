@@ -1,20 +1,15 @@
-use crate::{
-    Plan, Repo, Ticket, Undo, database,
-    learning::{Advice, TRAINING_RUNS},
-};
+use crate::{Plan, Repo, Ticket, bugs, database, learning::Advice};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet},
     sync::{Arc, atomic::AtomicBool},
     time::{SystemTime, UNIX_EPOCH},
 };
-use symbiote_core::{Action, Feedback, Observation, Outcome, Reply};
+use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply};
 
 pub(crate) const STAGES_MAX: usize = 24;
-pub const BUG_NANO_USD_MAX: u64 = 1_500_000_000;
 const TRACE_BYTES_MAX: usize = 512 * 1024;
 const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
 const READ_CHARS_MAX: usize = 120;
@@ -197,6 +192,7 @@ pub fn now() -> Result<u64> {
 }
 
 pub(crate) fn fingerprint(target: &str, probe: &str) -> String {
+    assert!(!target.is_empty());
     format!(
         "{:x}",
         Sha256::digest(format!("{}\0{}", target, probe.trim()))
@@ -426,11 +422,11 @@ impl Trace {
             && stage.meter.clean_suite()
     }
 
-    pub(crate) fn unanswered(&self) -> bool {
-        assert!(self.stages.len() <= STAGES_MAX);
-        let last = self.stages.last();
-        self.fingerprint.is_none()
-            || last.is_some_and(|s| s.action == Action::Hunt && s.result != "found")
+    pub(crate) fn last_word(&self) -> Option<&String> {
+        let mut said = self.stages.iter().map(|stage| stage.meter.summary.as_ref());
+        said.rfind(Option::is_some)
+            .flatten()
+            .or(self.covered.as_ref())
     }
 
     pub(crate) fn rule_id(&self) -> Option<&String> {
@@ -455,7 +451,35 @@ impl Trace {
         own.chain(also)
     }
 
-    fn validate(&self, id: u64) -> Result<()> {
+    pub(crate) fn verdict(&self) -> Option<Outcome> {
+        match self.feedback {
+            Some(Feedback::FalsePositive) => Some(Outcome::Refuted),
+            _ => self.outcome,
+        }
+    }
+
+    pub(crate) fn is_reproduced(&self) -> bool {
+        assert!(self.stages.len() <= STAGES_MAX);
+        let mut stages = self.stages.iter();
+        stages.any(|s| s.action == Action::Prove && s.result == "reproduced")
+    }
+
+    pub(crate) fn finder(&self) -> Option<&String> {
+        assert!(self.stages.len() <= STAGES_MAX);
+        let mut stages = self.stages.iter();
+        let hunt = stages.rfind(|s| s.action == Action::Hunt && s.result == "found")?;
+        assert!(self.fingerprint.is_some());
+        hunt.meter.model.as_ref()
+    }
+
+    pub(crate) fn searchers(&self) -> impl Iterator<Item = &String> {
+        assert!(self.stages.len() <= STAGES_MAX);
+        let stages = self.stages.iter();
+        let searches = stages.filter(|s| matches!(s.action, Action::Discover | Action::Hunt));
+        searches.filter_map(|s| s.meter.model.as_ref())
+    }
+
+    pub(crate) fn validate(&self, id: u64) -> Result<()> {
         ensure!(
             id != 0 && self.run.id == id && self.version == 1,
             "wrong trace id or version"
@@ -513,6 +537,8 @@ impl Trace {
     }
 
     fn new(run: &Ticket) -> Result<Self> {
+        assert!(run.id > 0);
+        assert!(run.proposal.is_none());
         Ok(Self {
             version: 1,
             harness_epoch: symbiote_core::HARNESS_EPOCH,
@@ -544,6 +570,7 @@ impl Trace {
         if let Some(last) = self.stages.last_mut().filter(|s| s.duration_ms.is_none()) {
             last.finish(result, now()?.saturating_sub(last.started_ms));
         }
+        assert!(self.stages.iter().all(|s| s.duration_ms.is_some()));
         Ok(())
     }
 
@@ -595,7 +622,8 @@ impl Trace {
                     "found"
                 }
             }
-            Reply::Hunt(None) => "no_finding",
+            Reply::Locate(Some(_)) => "located",
+            Reply::Hunt(None) | Reply::Locate(None) => "no_finding",
             Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",
             Reply::InvalidProbe => "invalid_probe",
             Reply::Baseline(true) => "passed",
@@ -632,7 +660,21 @@ impl Trace {
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct Evidence {
+    pub(crate) claim: Claim,
+    #[serde(default)]
+    pub(crate) judge_reasons: Vec<String>,
+}
+
 impl Repo {
+    pub(crate) fn evidence(&self, id: u64) -> Result<Option<Evidence>> {
+        assert!(id > 0);
+        let sql = "SELECT coalesce(proof -> '$.candidate.proof', proof -> '$.proof', proof)
+            FROM run WHERE id = ?1 AND proof IS NOT NULL";
+        Ok(self.read(sql, [id])?.pop())
+    }
+
     pub(crate) fn trace(&self, id: u64) -> Result<Option<Trace>> {
         let sql = "SELECT record FROM trace WHERE id = ?1";
         let trace = self.read::<Trace>(sql, [id])?.pop();
@@ -661,22 +703,6 @@ impl Repo {
         Ok(runs)
     }
 
-    pub(crate) fn overspent(&self) -> Result<BTreeSet<(String, Option<Undo>)>> {
-        let mut spent = BTreeMap::<(String, Option<Undo>), u64>::new();
-        for run in self.traces(TRAINING_RUNS)? {
-            let nano_usd = run.nano_usd();
-            let Some(bug) = run.fingerprint else {
-                continue;
-            };
-            assert_eq!(bug.len(), 64);
-            let total = spent.entry((bug, run.run.undo)).or_default();
-            *total = total.saturating_add(nano_usd);
-        }
-        assert!(spent.len() as u64 <= TRAINING_RUNS);
-        spent.retain(|_, nano_usd| *nano_usd >= BUG_NANO_USD_MAX);
-        Ok(spent.into_keys().collect())
-    }
-
     pub(crate) fn update_trace(
         &self,
         run: &Ticket,
@@ -694,8 +720,13 @@ impl Repo {
         assert!(trace.prior_attempts.len() >= previous);
         trace.validate(run.id)?;
         let record = database::record(&trace, TRACE_BYTES_MAX)?;
-        self.write("INSERT INTO trace (record) VALUES (?1)", [record])?;
-        Ok(())
+        self.change(|db| {
+            db.execute("INSERT INTO trace (record) VALUES (?1)", [record])?;
+            match trace.run.bug {
+                Some(bug) if trace.outcome.is_some() => bugs::settle(db, bug),
+                _ => Ok(()),
+            }
+        })
     }
 
     pub(crate) fn prove(&self, id: u64, proof: &Value) -> Result<()> {
@@ -803,6 +834,8 @@ impl Repo {
         );
         self.update_trace(&t.run, |t| {
             t.feedback = Some(feedback);
+            assert!(t.outcome.is_some());
+            assert!(t.fingerprint.is_some());
             Ok(())
         })?;
         self.trace(id)?.context("missing updated run")

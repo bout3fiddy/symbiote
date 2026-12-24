@@ -465,7 +465,6 @@ impl Repo {
     pub(crate) fn populate_episodic(
         &self,
         history: &History,
-        state: &crate::State,
         base: &crate::Base,
         focus: Focus<'_>,
         advice: &mut Advice,
@@ -508,7 +507,7 @@ impl Repo {
                 }
             }
         }
-        history.open_findings(state, primary, advice);
+        history.open_findings(primary, advice);
         assert!(advice.refuted_claims.len() <= EPISODIC_MAX);
         assert!(advice.covered_rules.len() <= EPISODIC_MAX);
         assert!(advice.covered_notes.len() <= COVERED_NOTES_MAX);

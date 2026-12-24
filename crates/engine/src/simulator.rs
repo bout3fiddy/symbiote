@@ -1,7 +1,5 @@
 use crate::acceptance::sha as is_commit;
-use crate::{
-    PROBE_BYTES_MAX, Plan, Repo, Runtime, SimClaim, State, atomic, bounded, git_command, process,
-};
+use crate::{Bug, PROBE_BYTES_MAX, Plan, Repo, Runtime, atomic, bounded, git_command, process};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -91,7 +89,7 @@ impl Repo {
         }
         let _guard = self.lock()?;
         let mut ledger = Ledger::load(self)?;
-        let mut state = self.state()?;
+        let state = self.state()?;
         let is_busy = state.suspended.is_some()
             || state.deliveries().next().is_some()
             || !state.jobs.is_empty()
@@ -101,7 +99,7 @@ impl Repo {
         }
         let runtime = ledger.runtime.unwrap_or(Runtime::DEFAULT_SIMULATOR);
         let inventory = self.discover(Some(runtime))?;
-        ledger.clear_resolved(&state, runtime);
+        ledger.clear_resolved(self)?;
         if ledger.head == inventory.base.head && (ledger.failure.is_some() || !is_resting) {
             return Ok(false);
         }
@@ -138,7 +136,7 @@ impl Repo {
                 ledger.record_mutant(&sha, verdict);
                 Ok(())
             }
-            None => ledger.record(self, &mut state, &slice, verdict),
+            None => ledger.record(self, &slice, verdict),
         };
         ledger.slices += u64::from(recorded.is_ok());
         ledger.save(self)?;
@@ -220,16 +218,16 @@ impl Ledger {
         roots.any(|root| root.ends_with('/') && file.starts_with(root))
     }
 
-    fn clear_resolved(&mut self, state: &State, runtime: Runtime) {
-        if let Some(failed) = self.failure.as_ref().and_then(|v| v["failed"].as_u64())
-            && !state
-                .sim_claims
-                .iter()
-                .any(|claim| claim.seed == failed && claim.runtime == runtime)
-            && self.next > failed
-        {
+    fn clear_resolved(&mut self, repo: &Repo) -> Result<()> {
+        let Some(failure) = self.failure.as_ref().filter(|f| f["failed"].is_u64()) else {
+            return Ok(());
+        };
+        let bug = failure["bug"].as_u64();
+        assert!(bug != Some(0));
+        if !bug.map_or(Ok(false), |bug| repo.is_open(bug))? {
             self.failure = None;
         }
+        Ok(())
     }
 
     fn mutant(
@@ -284,13 +282,7 @@ impl Ledger {
         assert!(self.escape_shas.len() <= ESCAPE_SHAS_MAX);
     }
 
-    fn record(
-        &mut self,
-        repo: &Repo,
-        state: &mut State,
-        slice: &Slice<'_>,
-        verdict: Result<Verdict>,
-    ) -> Result<()> {
+    fn record(&mut self, repo: &Repo, slice: &Slice<'_>, verdict: Result<Verdict>) -> Result<()> {
         assert!(!slice.is_mutant);
         assert!(slice.first >= FIRST);
         let first = slice.first;
@@ -311,17 +303,16 @@ impl Ledger {
         assert!(next > self.next);
         self.seeds += next - first;
         self.next = next;
-        self.failure = failed.map(|(seed, steps)| json!({"failed":seed,"steps":steps}));
-        if let Some((seed, steps)) = failed
-            && let Some(claim) = self.claim(slice.plan, seed, steps)
-        {
-            state.push_sim_claim(claim);
-            repo.save(state)?;
+        self.failure = None;
+        if let Some((seed, steps)) = failed {
+            let bug = self.bug(slice.plan, seed, steps);
+            let bug = bug.map(|bug| repo.add_bug(&bug)).transpose()?;
+            self.failure = Some(json!({"failed":seed,"steps":steps,"bug":bug}));
         }
         Ok(())
     }
 
-    fn claim(&self, plan: &Plan, seed: u64, steps: u64) -> Option<SimClaim> {
+    fn bug(&self, plan: &Plan, seed: u64, steps: u64) -> Option<Bug> {
         let template = self.probe_template.as_ref()?;
         let probe = template
             .replace("{seed}", &seed.to_string())
@@ -331,21 +322,18 @@ impl Ledger {
         let said = format!("Deterministic simulation failed on seed {seed} within {steps} steps");
         assert!(steps > 0);
         assert!(plan.editable.contains_key(&plan.target));
-        (probe.len() <= PROBE_BYTES_MAX).then(|| SimClaim {
-            seed,
-            steps,
-            runtime: plan.recipe.runtime,
-            target: target.unwrap_or(&plan.target).clone(),
-            claim: Claim {
+        (probe.len() <= PROBE_BYTES_MAX).then(|| Bug {
+            target: Some(target.unwrap_or(&plan.target).clone()),
+            runtime: Some(plan.recipe.runtime),
+            claim: Some(Claim {
                 title: format!("Simulator seed {seed} fails within {steps} steps"),
                 probe,
-                existing: None,
                 kind: Some(FindingKind::Bug),
                 severity: Some(Severity::High),
                 claim: Some(said),
-                evidence: None,
-            },
-            finder: None,
+                ..Claim::default()
+            }),
+            ..Bug::default()
         })
     }
 }

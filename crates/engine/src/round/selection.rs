@@ -1,41 +1,53 @@
 use super::*;
-use serde_json::Value;
+use crate::bugs::{self, Bug};
 use std::collections::BTreeSet;
+use symbiote_core::bug::{Kind, is_miss};
 use symbiote_core::knobs::{Trial, Turn};
 
 const PATCH_BYTES_MAX: usize = 32 * 1024;
+const STALE: &str = "The earlier patch no longer verifies on this revision.";
+const REFUSED: &str = "The earlier patch was refused by a later review or check.";
 
 #[derive(Default)]
 pub(super) struct Selection {
-    pub(super) claim: Option<Claim>,
+    pub(super) start: Option<Step>,
+    pub(super) bug: Option<u64>,
     pub(super) known: Option<Known>,
-    pub(super) seed: Option<u64>,
     pub(super) finder: Option<String>,
     pub(super) turn: Option<Turn>,
 }
 
 pub(super) struct Known {
-    pub(super) fingerprint: String,
     pub(super) failures: Vec<String>,
     pub(super) approval: Option<Meter>,
     pub(super) patch: Option<String>,
 }
 
 impl Known {
-    fn new(repo: &Repo, saved: &state::ProvenBug, reasons: &Value) -> Result<Self> {
-        assert!(saved.attempts < state::PROVEN_ATTEMPTS_MAX);
-        assert_eq!(saved.fingerprint.len(), 64);
+    fn new(repo: &Repo, bug: &Bug, fingerprint: &str) -> Result<Option<Self>> {
+        let runs = bugs::runs_with(&repo.database()?, fingerprint)?;
+        if !runs.iter().any(Trace::is_reproduced) {
+            return Ok(None);
+        }
+        let is_same = |run: &Trace| run.fingerprint.as_deref() == Some(fingerprint);
+        assert!(runs.iter().all(is_same));
         let mut failures = Vec::new();
         let (mut approval, mut patch) = (None, None);
-        for trace in repo.traces(learning::TRAINING_RUNS)?.iter().rev() {
-            if trace.fingerprint.as_ref() != Some(&saved.fingerprint) {
-                continue;
+        for run in &runs {
+            failures.extend(run.objections().cloned());
+            let last = run.stages.last().and_then(|s| s.meter.summary.as_ref());
+            failures.extend(match run.outcome {
+                Some(Outcome::Stale) if last.is_none() => Some(STALE.to_owned()),
+                Some(Outcome::Rejected) if last.is_none() => Some(REFUSED.to_owned()),
+                _ => None,
+            });
+            if let Some(mut judged) = run.approval() {
+                let proof = repo.evidence(run.run.id)?;
+                judged.judge_summaries = proof.map_or_else(Vec::new, |seen| seen.judge_reasons);
+                approval = Some(judged);
             }
-            failures.extend(trace.objections().cloned());
-            approval = trace.approval().or(approval);
-            if let (Some(_), Some(made), None) = (&trace.delivery, &trace.run.proposal, &saved.undo)
-            {
-                let from = &trace.run.base.head;
+            if let (Some(_), Some(made), None) = (&run.delivery, &run.run.proposal, &bug.undo) {
+                let from = &run.run.base.head;
                 let plain = ["diff", "--no-textconv", "--no-ext-diff", "--no-color"];
                 let args = [&plain[..], &[from, &made.commit]].concat();
                 let diff = repo.bytes(&args, vec![], PATCH_BYTES_MAX).ok();
@@ -47,41 +59,48 @@ impl Known {
                 .as_ref()
                 .is_none_or(|diff| diff.len() <= PATCH_BYTES_MAX)
         );
-        failures.extend(saved.last_failure.clone());
-        if let Some(meter) = &mut approval {
-            meter.judge_summaries = serde_json::from_value(reasons.clone()).unwrap_or_default();
-        }
-        Ok(Self {
-            fingerprint: saved.fingerprint.clone(),
+        Ok(Some(Self {
             failures,
             approval,
             patch,
-        })
+        }))
     }
 }
 
 impl Selection {
-    pub(super) fn resolve(repo: &Repo, state: &State, plan: &mut Plan) -> Self {
+    pub(super) fn resolve(
+        repo: &Repo,
+        state: &State,
+        plan: &mut Plan,
+        hunters: &[&str],
+    ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
+        let mut busy = repo.pending_delivery_paths(state);
+        busy.extend(state.busy_files().cloned());
+        let waiting = repo.waiting_bugs(runtime, &busy, &plan.editable)?;
         let mut selected = Self::default();
-        selected.baseline(repo, state, plan);
-        if selected.claim.is_none() {
-            let pending = repo.pending_delivery_paths(state);
-            let (asked, kept) = state.proven.iter().partition(|bug| bug.undo.is_some());
-            selected.proven(repo, state, plan, &pending, asked);
-            if selected.claim.is_none() {
-                selected.simulator(repo, state, plan, &pending);
+        if waiting.first().is_none_or(|bug| bug.kind != Kind::Report) {
+            selected.baseline(repo, state, plan)?;
+        }
+        for next in waiting {
+            if selected.start.is_some() {
+                break;
             }
-            if selected.claim.is_none() {
-                selected.proven(repo, state, plan, &pending, kept);
+            let bug = repo.bug(next.id)?;
+            let runs = bugs::runs_on(&repo.database()?, bug.id)?;
+            match selected.seen(repo, &bug, &runs)? {
+                Some((target, _)) if busy.contains(&target) => {}
+                Some((target, claim)) => {
+                    selected.prove(repo, plan, (&bug, &runs), &target, claim)?;
+                }
+                None => selected.search(repo, plan, (&bug, &runs), &busy, hunters)?,
             }
         }
         assert_eq!(runtime, plan.recipe.runtime);
-        assert!(selected.claim.is_some() || selected.seed.is_none());
-        assert!(selected.claim.is_some() || selected.known.is_none());
-        assert!(selected.known.is_none() || selected.seed.is_none());
-        if let Some(claim) = &selected.claim {
-            assert!(state.jobs.iter().all(|j| j.ticket.target != plan.target));
+        assert_eq!(selected.start.is_some(), selected.bug.is_some());
+        assert!(selected.start.is_some() || selected.known.is_none());
+        if let Some(Step::Prove(claim)) = &selected.start {
+            assert!(state.busy_files().all(|path| *path != plan.target));
             assert!(plan.editable.contains_key(&plan.target));
             plan.advice.fixed_here.retain(|fixed| *fixed != claim.title);
             let prefix = format!("{} (", claim.title);
@@ -90,12 +109,12 @@ impl Selection {
                 .retain(|e| e != &claim.title && !e.starts_with(&prefix));
             assert!(!plan.advice.open_findings.contains(&claim.title));
         }
-        selected
+        Ok(selected)
     }
 
     pub(super) fn join(&self, trial: Trial, repo: &Repo, plan: &mut Plan) -> Result<()> {
         assert!(plan.turn.is_none());
-        assert!(self.turn.is_none() || self.claim.is_some());
+        assert!(self.turn.is_none() || self.start.is_some());
         let runs = repo.traces(learning::TRAINING_RUNS)?;
         let earlier: Vec<_> = runs.into_iter().filter_map(|run| run.trial).collect();
         let turn = trial.turn(plan.hunter_model.as_deref(), self.turn.as_ref(), &earlier);
@@ -104,161 +123,132 @@ impl Selection {
         Ok(())
     }
 
-    fn baseline(&mut self, repo: &Repo, state: &State, plan: &mut Plan) {
-        if let Some(entry) = state.baseline_entry(&plan.key()) {
-            for [path, title] in &entry.failures {
-                if !plan.context.iter().any(|p| p == path) {
-                    continue;
-                }
-                let Ok(Some(focused)) = repo.for_test(plan, path) else {
-                    continue;
-                };
-                if state.jobs.iter().any(|j| j.ticket.target == focused.target) {
-                    continue;
-                }
-                let Ok(raw) = repo.bytes(
-                    &["cat-file", "blob", &format!("{}:{path}", plan.base.head)],
-                    vec![],
-                    PROBE_BYTES_MAX,
-                ) else {
-                    continue;
-                };
-                let Ok(probe) = String::from_utf8(raw) else {
-                    continue;
-                };
-                if !probe.contains(title.as_str()) {
-                    continue;
-                }
-                let key =
-                    journal::claim_fingerprint(&focused.target, &probe, Some(path.as_str()), title);
-                if focused.blocked.contains_key(&key) {
-                    continue;
-                }
-                assert_eq!(focused.base, plan.base);
-                assert!(!focused.retain_regression);
-                assert!(probe.len() <= PROBE_BYTES_MAX);
-                *plan = focused;
-                self.claim = Some(symbiote_core::Claim {
-                    title: title.clone(),
-                    probe,
-                    existing: Some(path.clone()),
-                    kind: None,
-                    severity: None,
-                    claim: None,
-                    evidence: None,
-                });
-                break;
-            }
-        }
-    }
-
-    fn simulator(
-        &mut self,
-        repo: &Repo,
-        state: &State,
-        plan: &mut Plan,
-        pending_paths: &BTreeSet<String>,
-    ) {
-        assert!(self.claim.is_none());
-        let runtime = plan.recipe.runtime;
-        let mut queue: Vec<_> = state.sim_claims.iter().collect();
-        queue.sort_by_key(|sim| std::cmp::Reverse(sim.claim.severity));
-        for sim in queue {
-            if sim.runtime != runtime
-                || state.jobs.iter().any(|j| j.ticket.target == sim.target)
-                || pending_paths.contains(&sim.target)
-                || !plan.editable.contains_key(&sim.target)
-            {
+    fn baseline(&mut self, repo: &Repo, state: &State, plan: &mut Plan) -> Result<()> {
+        assert!(self.start.is_none());
+        let failures = state
+            .baseline_entry(&plan.key())
+            .map(|entry| &entry.failures);
+        for [path, title] in failures.into_iter().flatten() {
+            if !plan.context.iter().any(|p| p == path) {
                 continue;
             }
-            let fp =
-                journal::claim_fingerprint(&sim.target, &sim.claim.probe, None, &sim.claim.title);
-            if plan.blocked.contains_key(&fp) {
-                continue;
-            }
-            if let Ok(inv) = repo.discover(Some(runtime))
-                && let Ok(focused) = repo.plan_for_target(inv, runtime, &sim.target, None, None)
-            {
-                *plan = focused;
-                assert_eq!(plan.target, sim.target);
-                assert!(!pending_paths.contains(&plan.target));
-                self.seed = Some(sim.seed);
-                self.claim = Some(sim.claim.clone());
-                self.finder.clone_from(&sim.finder);
-                break;
-            }
-        }
-    }
-
-    fn proven(
-        &mut self,
-        repo: &Repo,
-        state: &State,
-        plan: &mut Plan,
-        pending_paths: &BTreeSet<String>,
-        bugs: Vec<&state::ProvenBug>,
-    ) {
-        assert!(self.claim.is_none());
-        assert!(self.seed.is_none());
-        let runtime = plan.recipe.runtime;
-        let Ok(overspent) = repo.overspent() else {
-            return;
-        };
-        for saved in bugs {
-            let bug = (saved.fingerprint.clone(), saved.undo.clone());
-            if saved.runtime != runtime
-                || saved.base.branch != plan.base.branch
-                || saved.attempts >= state::PROVEN_ATTEMPTS_MAX
-                || state.jobs.iter().any(|j| j.ticket.target == saved.target)
-                || pending_paths.contains(&saved.target)
-                || plan.blocked.contains_key(&saved.fingerprint)
-                || overspent.contains(&bug)
-                || !plan.editable.contains_key(&saved.target)
-            {
-                continue;
-            }
-            let Some((claim, reasons)) = evidence(repo, saved) else {
+            let Ok(Some(focused)) = repo.for_test(plan, path) else {
                 continue;
             };
-            let origin = repo.trace(saved.id).ok().flatten();
-            let saved_lens = origin.as_ref().and_then(|t| t.lens);
-            if let Ok(inv) = repo.discover(Some(runtime))
-                && let Ok(mut focused) =
-                    repo.plan_for_target(inv, runtime, &saved.target, saved_lens, None)
+            let blob = format!("{}:{path}", plan.base.head);
+            let probe = repo.bytes(&["cat-file", "blob", &blob], vec![], PROBE_BYTES_MAX);
+            let probe = probe.ok().and_then(|bytes| String::from_utf8(bytes).ok());
+            let Some(probe) = probe.filter(|probe| probe.contains(title.as_str())) else {
+                continue;
+            };
+            let key = journal::claim_fingerprint(&focused.target, &probe, Some(path), title);
+            if focused.blocked.contains_key(&key)
+                || state.busy_files().any(|path| *path == focused.target)
             {
-                focused.take_back(saved.undo.clone());
-                if saved.undo.is_some() && repo.snapshot(&focused).is_err() {
-                    continue;
-                }
+                continue;
+            }
+            let claim = Claim {
+                title: title.clone(),
+                probe,
+                existing: Some(path.clone()),
+                ..Claim::default()
+            };
+            assert_eq!(focused.base, plan.base);
+            assert!(!focused.retain_regression);
+            self.bug = repo.adopt(&focused, &claim, None)?;
+            if self.bug.is_some() {
                 *plan = focused;
-                assert_eq!(plan.target, saved.target);
-                assert!(!pending_paths.contains(&plan.target));
-                self.known = Known::new(repo, saved, &reasons).ok();
-                self.turn = origin.and_then(|t| t.trial);
-                self.claim = Some(claim);
+                self.start = Some(Step::Prove(claim));
                 break;
             }
         }
+        Ok(())
     }
-}
 
-fn evidence(repo: &Repo, saved: &state::ProvenBug) -> Option<(Claim, Value)> {
-    assert!(saved.id > 0);
-    let info = repo.inspect(saved.id, true).ok()?;
-    let evidence = &info["evidence"];
-    let proofs = [
-        &evidence["candidate"]["proof"],
-        &evidence["proof"],
-        evidence,
-    ];
-    let proof = proofs.into_iter().find(|p| p["claim"].is_object())?;
-    let claim = Claim::deserialize(&proof["claim"]).ok()?;
-    let fingerprint = journal::claim_fingerprint(
-        &saved.target,
-        &claim.probe,
-        claim.existing.as_deref(),
-        &claim.title,
-    );
-    assert_eq!(saved.fingerprint.len(), fingerprint.len());
-    (fingerprint == saved.fingerprint).then(|| (claim, proof["judge_reasons"].clone()))
+    fn seen(&self, repo: &Repo, bug: &Bug, runs: &[Trace]) -> Result<Option<(String, Claim)>> {
+        assert!(bug.closed.is_none());
+        assert!(self.bug.is_none());
+        for run in runs.iter().rev() {
+            if run.verdict().is_some_and(is_miss) {
+                return Ok(None);
+            }
+            if let Some(seen) = repo.evidence(run.run.id)? {
+                return Ok(Some((run.run.target.clone(), seen.claim)));
+            }
+        }
+        Ok(bug.target.clone().zip(bug.claim.clone()))
+    }
+
+    fn prove(
+        &mut self,
+        repo: &Repo,
+        plan: &mut Plan,
+        (bug, runs): (&Bug, &[Trace]),
+        target: &str,
+        claim: Claim,
+    ) -> Result<()> {
+        assert!(self.start.is_none());
+        assert!(bug.closed.is_none());
+        let runtime = plan.recipe.runtime;
+        let existing = claim.existing.as_deref();
+        let key = journal::claim_fingerprint(target, &claim.probe, existing, &claim.title);
+        if plan.blocked.contains_key(&key) || !plan.editable.contains_key(target) {
+            return Ok(());
+        }
+        let last = runs.last();
+        let (lens, found) = (last.and_then(|run| run.lens), repo.discover(Some(runtime))?);
+        let Ok(mut focused) = repo.plan_for_target(found, runtime, target, lens, None) else {
+            return Ok(());
+        };
+        focused.take_back(bug.undo.clone());
+        if bug.undo.is_some() && repo.snapshot(&focused).is_err() {
+            return Ok(());
+        }
+        focused.retain_regression &= existing.is_none();
+        focused.report.clone_from(&bug.words);
+        assert_eq!(focused.target, target);
+        self.known = Known::new(repo, bug, &key)?;
+        let hunted = runs.iter().rev().find_map(|run| run.finder());
+        self.finder = hunted.or(bug.finder.as_ref()).cloned();
+        self.turn = last.and_then(|run| run.trial.clone());
+        self.bug = Some(bug.id);
+        self.start = Some(Step::Prove(claim));
+        *plan = focused;
+        Ok(())
+    }
+
+    fn search(
+        &mut self,
+        repo: &Repo,
+        plan: &mut Plan,
+        (bug, runs): (&Bug, &[Trace]),
+        busy: &BTreeSet<String>,
+        hunters: &[&str],
+    ) -> Result<()> {
+        assert!(bug.words.is_some());
+        assert!(self.start.is_none());
+        let runtime = plan.recipe.runtime;
+        let named = bug.target.as_ref();
+        let named = named.filter(|path| plan.editable.contains_key(*path));
+        let target = named.unwrap_or(&plan.target).clone();
+        if busy.contains(&target) {
+            return Ok(());
+        }
+        let missed = runs.iter().filter(|run| run.verdict().is_some_and(is_miss));
+        let missed: BTreeSet<_> = missed.flat_map(Trace::searchers).collect();
+        let is_fresh = |model: &&str| !missed.iter().any(|known| known == model);
+        let fresh: Vec<_> = hunters.iter().copied().filter(is_fresh).collect();
+        let pool = if fresh.is_empty() { hunters } else { &fresh };
+        let found = repo.discover(Some(runtime))?;
+        *plan = repo.plan_for_report(found, runtime, &target, pool)?;
+        assert!(plan.guards.len() <= learning::GUARDS_MAX);
+        plan.report.clone_from(&bug.words);
+        self.turn = runs.last().and_then(|run| run.trial.clone());
+        self.bug = Some(bug.id);
+        self.start = Some(match named {
+            Some(_) => Step::Hunt,
+            None => Step::Locate,
+        });
+        Ok(())
+    }
 }

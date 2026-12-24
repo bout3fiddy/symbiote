@@ -50,14 +50,13 @@ pub(super) fn settle(
 }
 
 pub(super) fn check_reopened(repo: &Repo, id: u64) -> Result<()> {
-    let state = repo.state()?;
-    assert!(state.delivery.is_none());
-    let bug = state
-        .proven
-        .iter()
-        .find(|bug| bug.id == id)
-        .context("proven bug was lost")?;
-    assert_eq!(bug.attempts, 4);
-    assert!(bug.last_failure.is_some());
+    assert!(repo.state()?.delivery.is_none());
+    let run = repo.inspect(id, false)?;
+    let bugs = open_bugs(repo, true)?;
+    let mut bugs = bugs.iter().map(|bug| bug.id);
+    assert!(
+        bugs.any(|bug| run["run"]["bug"] == bug),
+        "proven bug was lost"
+    );
     Ok(())
 }
