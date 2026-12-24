@@ -194,6 +194,7 @@ fn lead(plan: &Plan, mut data: Value) -> Result<Option<(String, Claim)>> {
     };
     let target = repairable(plan, target)?;
     let claim = finding(plan.recipe.runtime, data)?;
+    assert!(plan.editable.contains_key(&target));
     Ok(claim.map(|claim| (target, claim)))
 }
 
@@ -289,21 +290,17 @@ fn clean_text(text: Option<String>, max: usize) -> Option<String> {
     let clean: String = text
         .trim()
         .chars()
-        .filter(|c| !c.is_control() || matches!(*c, ' ' | '\n'))
+        .filter(|c| !c.is_control() || *c == '\n')
         .take(max)
         .collect();
+    assert!(clean.chars().count() <= max);
     (!clean.is_empty()).then_some(clean)
 }
 
 fn clean_summary(text: Option<String>) -> Option<String> {
-    let text = text?;
-    let clean: String = text
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control() || *c == ' ')
-        .take(SUMMARY_CHARS_MAX)
-        .collect();
-    (!clean.is_empty()).then_some(clean)
+    let clean = clean_text(text, SUMMARY_CHARS_MAX)?.replace('\n', "");
+    assert!(!clean.chars().any(char::is_control));
+    Some(clean)
 }
 
 fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {

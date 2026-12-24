@@ -1,6 +1,8 @@
 use symbiote_core::pace::{RateHints, Refusal};
 
 fn header_param(item: &str, key: &str) -> Option<u64> {
+    assert!(!key.is_empty());
+    assert!(!key.contains('='));
     for part in item.split(';').skip(1) {
         let part = part.trim();
         if let Some(val) = part.strip_prefix(key).and_then(|s| s.strip_prefix('=')) {
@@ -67,11 +69,14 @@ pub fn refusal(seconds: u64, limited: bool, message: &str) -> Refusal {
     let said = message.to_ascii_lowercase();
     let reason = said.split("need more").next().unwrap_or_default();
     let names = |words: &[&str]| words.iter().any(|word| reason.contains(word));
-    if limited || names(&["at once", "concurren", "in-flight", "in flight"]) {
+    let kind = if limited || names(&["at once", "concurren", "in-flight", "in flight"]) {
         Refusal::Concurrency
     } else if seconds > 1 && !names(&["per second", "burst", "capacity"]) {
         Refusal::Allowance
     } else {
         Refusal::Other
-    }
+    };
+    assert!(!limited || kind == Refusal::Concurrency);
+    assert!(seconds > 1 || kind != Refusal::Allowance);
+    kind
 }

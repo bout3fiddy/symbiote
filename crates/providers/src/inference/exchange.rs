@@ -251,6 +251,8 @@ impl<'a> Conversation<'a> {
         (turn, profile): (&Turn, Profile),
         meter: &mut Meter,
     ) -> Result<Result<Response>> {
+        assert_eq!(profile.id, task.id);
+        assert!(turn.message_bytes <= CONTEXT_BYTES_MAX);
         let mut attempts = Attempts::default();
         let (mut call, mut asked) = (self.call(task.id), Instant::now());
         for _ in 0..ATTEMPTS_MAX {
@@ -407,6 +409,7 @@ impl<'a> Conversation<'a> {
             finish,
             ..
         } = reply;
+        assert!(!self.messages.is_empty());
         let blank = text.trim().is_empty();
         let silent = blank && finish == Finish::Stop && calls.is_empty();
         if finish == Finish::Length || silent && self.partial.is_empty() {
@@ -602,6 +605,7 @@ impl<'a> Conversation<'a> {
         if self.read_failures >= READ_FAILURES_MAX && !self.forced {
             self.finish();
         }
+        assert!(self.forced || self.read_failures < READ_FAILURES_MAX);
         Ok(())
     }
 }

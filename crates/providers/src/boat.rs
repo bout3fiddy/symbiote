@@ -196,6 +196,7 @@ impl Limits {
         let span = u64::from(previous.length(year)) * DAY_MS;
         assert!((28 * DAY_MS..=31 * DAY_MS).contains(&span));
         let start_ms = end_ms.checked_sub(span).context("invalid Boat period")?;
+        assert!(start_ms < end_ms);
         ensure!((start_ms..end_ms).contains(&now), "Boat period out of date");
         ensure!(
             plan.vm_hours > 0.0 && (0.0..=plan.vm_hours).contains(&plan.vm_hours_remaining),

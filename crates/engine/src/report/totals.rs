@@ -237,6 +237,7 @@ impl<'a> Totals<'a> {
                 self.confirmed += 1;
             }
         }
+        assert!(self.distinct.len() as u64 <= self.proven);
     }
 
     fn durability(&mut self, runs: &[Trace], now: u64) {

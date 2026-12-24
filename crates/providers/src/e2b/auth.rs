@@ -160,6 +160,7 @@ pub(super) fn validate_domain(domain: &str) -> Result<()> {
 }
 
 fn token_expiring(token: &str, now_secs: u64) -> bool {
+    assert!(now_secs > 0);
     let mut parts = token.split('.');
     let Some(_) = parts.next() else {
         return true;
@@ -205,5 +206,6 @@ fn decode_base64url(input: &str) -> Option<Vec<u8>> {
         }
     }
     assert!(out.len() <= input.len());
+    assert!(bits < 8);
     Some(out)
 }

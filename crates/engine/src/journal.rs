@@ -91,6 +91,7 @@ pub struct Stage {
 
 impl Stage {
     pub(crate) fn pending(action: Action, started_ms: u64) -> Self {
+        assert!(started_ms > 0);
         Self {
             action,
             started_ms,

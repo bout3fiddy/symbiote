@@ -190,6 +190,7 @@ fn apply_candidate(
 fn restore_files(snapshot: &Snapshot, originals: Backup) -> Result<()> {
     for (path, before) in originals.into_iter().rev() {
         let full = snapshot.path().join(&path);
+        assert!(full.starts_with(snapshot.path()));
         match before {
             Some(text) => fs::write(full, text)?,
             None => {

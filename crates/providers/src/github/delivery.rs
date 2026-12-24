@@ -279,6 +279,7 @@ impl Remote for Github {
     }
 
     fn verify(&mut self, p: &Policy, head: &str, tree: &str, base: &str) -> Result<()> {
+        assert_ne!(head, base);
         revision(head)?;
         let commit = self.get(p, &format!("git/commits/{head}"))?;
         ensure!(commit["sha"] == head, "unexpected candidate revision");
@@ -319,6 +320,7 @@ impl Remote for Github {
     fn branch(&mut self, p: &Policy, branch: &str) -> Result<Option<String>> {
         p.validate()?;
         let name = candidate_ref(p, branch)?;
+        assert!(name.ends_with(branch));
         let request = self
             .api
             .0

@@ -109,6 +109,7 @@ impl Trace {
     }
 
     fn bill(&self, standings: &mut Standings, weight: f64) {
+        assert!((0.0..=1.0).contains(&weight));
         let finder = self.searchers().last().map(|model| model_family(model));
         let stages = self.stages.iter().chain(&self.prior_attempts);
         for (action, bill) in stages.flat_map(|s| s.meter.bills().iter().map(|b| (s.action, b))) {
