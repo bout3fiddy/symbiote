@@ -208,17 +208,24 @@ impl Model for PagesModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |request| {
             let messages = request["messages"].as_array().context("missing messages")?;
+            let mut errors = vec![];
             for page in messages.iter().filter(|m| m["role"] == "tool") {
                 let page: Value = serde_json::from_str(page["content"].as_str().unwrap_or(""))?;
                 self.0.extend(page["next_byte"].as_u64());
+                errors.extend(page["error"].as_str().map(str::to_owned));
             }
             if !self.0.is_empty() {
+                assert_eq!(errors, ["unknown tool"]);
                 return Ok(response(json!({"finding":null,"covered":"ok"})));
             }
-            let calls = [(0, "0"), (100, &self.1)].map(|(offset, file)| {
-                let arguments = json!({"read":file,"offset":offset}).to_string();
-                json!({"id":format!("at_{offset}"),"type":"function",
-                    "function":{"name":"read_page","arguments":arguments}})
+            let calls = [
+                ("read_page", json!({"read":"0"})),
+                ("read_page", json!({"slot":self.1,"offset":100})),
+                ("open_file", json!({"read":"0"})),
+            ];
+            let calls = calls.map(|(name, arguments)| {
+                json!({"id":format!("{name} {arguments}"),"type":"function",
+                    "function":{"name":name,"arguments":arguments.to_string()}})
             });
             Ok(json!({"choices":[{"finish_reason":"tool_calls",
                 "message":{"content":"","tool_calls":calls}}]}))
@@ -238,7 +245,7 @@ fn check_search(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     ];
     fs::write(&file, lines.join("\n"))?;
     let asked = vec![
-        (json!({"search":"apple|pear"}), vec![1, 3]),
+        (json!({"query":"apple|pear"}), vec![1, 3]),
         (json!({"search":"apple|pear","skip":1}), vec![3]),
         (
             json!({"search":"APPLE|PEAR","ignore_case":true}),

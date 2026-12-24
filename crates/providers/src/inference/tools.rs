@@ -338,33 +338,16 @@ pub(super) fn run_tool_call(
         .ok()
         .filter(Value::is_object)
         .ok_or("invalid tool arguments")?;
+    let named = |key: &str, other: &str| {
+        let mut args = args.clone();
+        if args.get(key).is_none() && args.get(other).is_some() {
+            args[key] = args[other].clone();
+        }
+        args
+    };
     match name {
-        "read_page" => {
-            if args.get("read").is_some() {
-                read_page(&args, plan, snapshot, read)
-            } else if let Some(slot) = args.get("slot") {
-                let mut mapped = args.clone();
-                if let Some(obj) = mapped.as_object_mut() {
-                    obj.insert("read".into(), slot.clone());
-                }
-                read_page(&mapped, plan, snapshot, read)
-            } else {
-                read_page(&args, plan, snapshot, read)
-            }
-        }
-        "search_code" => {
-            if args.get("search").is_some() {
-                search_context(&args, plan, snapshot, searched)
-            } else if let Some(q) = args.get("query") {
-                let mut mapped = args.clone();
-                if let Some(obj) = mapped.as_object_mut() {
-                    obj.insert("search".into(), q.clone());
-                }
-                search_context(&mapped, plan, snapshot, searched)
-            } else {
-                search_context(&args, plan, snapshot, searched)
-            }
-        }
+        "read_page" => read_page(&named("read", "slot"), plan, snapshot, read),
+        "search_code" => search_context(&named("search", "query"), plan, snapshot, searched),
         _ => Err("unknown tool"),
     }
 }

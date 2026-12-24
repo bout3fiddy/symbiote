@@ -177,10 +177,8 @@ impl Model for RolloverModel {
                     6 => (sample(Runtime::Bun).fix(), 5.0),
                     _ => (json!({"approve":true,"reason":"supported"}), 1.5),
                 };
-                return Ok(json!({
-                    "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":cost},
-                    "choices":[{"finish_reason":"stop","message":{"content":answer.to_string()}}]
-                }));
+                let usage = json!({"prompt_tokens":10,"completion_tokens":10,"cost_usd":cost});
+                return Ok(metered_response(answer, usage));
             }
             Ok(json!({
                 "usage":{"prompt_tokens":10,"completion_tokens":10,"cost_usd":0.05},
