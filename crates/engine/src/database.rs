@@ -2,6 +2,7 @@ use crate::Repo;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, Params, Transaction, TransactionBehavior};
 use serde::{Serialize, de::DeserializeOwned};
+use std::io::ErrorKind::AlreadyExists;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -69,18 +70,30 @@ impl Database {
         }
     }
 
+    fn create(&self) -> Result<()> {
+        let dir = self.path.parent().context("missing folder")?;
+        let draft = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
+        let db = Connection::open(&draft)?;
+        db.execute_batch(self.schema)?;
+        assert!(db.is_autocommit());
+        db.close().map_err(|(_, error)| error)?;
+        match draft.persist_noclobber(&self.path) {
+            Err(error) if error.error.kind() != AlreadyExists => Err(error.into()),
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn open(&self) -> Result<Connection> {
+        if !self.path.try_exists()? {
+            self.create()?;
+        }
         let db = Connection::open(&self.path)?;
         db.busy_timeout(WAIT)?;
         db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA fullfsync = ON;")?;
-        let version = || db.pragma_query_value::<u32, _>(None, "user_version", |row| row.get(0));
-        let (found, known) = (version()?, self.version);
+        let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let file = self.path.display();
-        ensure!(found <= known, "a newer Symbiote wrote {file}");
-        if found < known {
-            db.execute_batch(self.schema)?;
-            assert_eq!(version()?, known);
-        }
+        let is_known = version == self.version;
+        ensure!(is_known, "another version of Symbiote wrote {file}");
         assert!(db.is_autocommit());
         Ok(db)
     }

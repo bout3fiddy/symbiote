@@ -1,12 +1,12 @@
 PRAGMA journal_mode = WAL;
-BEGIN IMMEDIATE;
+BEGIN;
 
-CREATE TABLE IF NOT EXISTS state (
+CREATE TABLE state (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   record TEXT NOT NULL CHECK (json_valid(record))
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS bug (
+CREATE TABLE bug (
   id INTEGER PRIMARY KEY CHECK (id > 0),
   words TEXT CHECK (length(words) <= 2000 AND trim(words, char(9, 10, 13, 32)) <> ''),
   target TEXT CHECK (target <> ''),
@@ -26,45 +26,38 @@ CREATE TABLE IF NOT EXISTS bug (
   CHECK (claim IS NULL OR target IS NOT NULL AND runtime IS NOT NULL)
 ) STRICT;
 
-CREATE UNIQUE INDEX IF NOT EXISTS bug_open ON bug (same) WHERE closed IS NULL;
+CREATE UNIQUE INDEX bug_open ON bug (same) WHERE closed IS NULL;
 
-CREATE TABLE IF NOT EXISTS run (
+CREATE TABLE run (
   id INTEGER PRIMARY KEY CHECK (id > 0),
   record TEXT NOT NULL CHECK (json_valid(record)),
   proof TEXT CHECK (json_valid(proof)),
   written INTEGER NOT NULL UNIQUE
 ) STRICT;
 
-CREATE INDEX IF NOT EXISTS run_bug ON run (record ->> '$.run.bug');
+CREATE INDEX run_bug ON run (record ->> '$.run.bug');
 
-CREATE TABLE IF NOT EXISTS stage (
+CREATE TABLE stage (
   run INTEGER NOT NULL REFERENCES run (id),
   nr INTEGER NOT NULL CHECK (nr >= 0),
   record TEXT NOT NULL CHECK (json_valid(record)),
   PRIMARY KEY (run, nr)
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS attempt (
+CREATE TABLE attempt (
   run INTEGER NOT NULL REFERENCES run (id),
   nr INTEGER NOT NULL CHECK (nr >= 0),
   record TEXT NOT NULL CHECK (json_valid(record)),
   PRIMARY KEY (run, nr)
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS next (
+CREATE TABLE next (
   run INTEGER PRIMARY KEY REFERENCES run (id),
   cut_offs INTEGER NOT NULL DEFAULT 0 CHECK (cut_offs >= 0),
   after_ms INTEGER NOT NULL DEFAULT 0 CHECK (after_ms >= 0),
   record TEXT NOT NULL CHECK (json_type(record) = 'object')
 ) STRICT;
 
-INSERT INTO attempt
-SELECT run.id, key, value FROM run, json_each(run.record, '$.prior_attempts');
-UPDATE run SET record = json_remove(record, '$.prior_attempts')
-WHERE json_type(record, '$.prior_attempts') IS NOT NULL;
-UPDATE state SET record = json_remove(record, '$.active');
-
-DROP VIEW IF EXISTS bugs;
 CREATE VIEW bugs AS
 SELECT
   bug.*,
@@ -81,13 +74,11 @@ SELECT
   ) AS record
 FROM bug;
 
-DROP VIEW IF EXISTS unfinished;
 CREATE VIEW unfinished AS
 SELECT run.id, cut_offs, after_ms, next.record FROM next JOIN run ON run.id = next.run
 WHERE run.record ->> '$.outcome' IS NULL
   AND run.id NOT IN (SELECT value ->> '$.id' FROM state, json_each(state.record, '$.jobs'));
 
-DROP VIEW IF EXISTS trace;
 CREATE VIEW trace AS
 SELECT
   id,

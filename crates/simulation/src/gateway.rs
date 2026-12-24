@@ -280,14 +280,16 @@ fn parser_sweep() -> Result<()> {
         " 1 fail\n",
         " 1 expect() calls\n"
     );
-    let observed = |output: String| {
-        symbiote_providers::Probe::from_parts(1, output).observe(symbiote_engine::Runtime::Bun)
+    let observed = |output: &str| -> Result<_> {
+        let probe = json!({"code": 1, "output": output});
+        let probe: symbiote_providers::Probe = serde_json::from_value(probe)?;
+        Ok(probe.observe(symbiote_engine::Runtime::Bun))
     };
     let two = bun_out.replace(" 1 fail\n", " 2 fail\n");
-    assert_eq!(observed(two), symbiote_core::Observation::Other);
+    assert_eq!(observed(&two)?, symbiote_core::Observation::Other);
     assert!(
         matches!(
-            observed(bun_out.into()),
+            observed(bun_out)?,
             symbiote_core::Observation::Assertion(ref s)
                 if s.contains("upper bound")
                     && s.contains("Expected: 9")

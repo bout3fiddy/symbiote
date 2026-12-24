@@ -21,9 +21,6 @@ pub struct Probe {
 }
 
 impl Probe {
-    pub fn from_parts(code: i32, output: String) -> Self {
-        Self { code, output }
-    }
     pub fn existing(self, name: &str) -> Observation {
         match self.code {
             0 if self.output == "passed" => Observation::Pass,

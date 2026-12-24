@@ -6,7 +6,6 @@ const ADVISORY: &str = "crates/providers/src/advisory.rs";
 const FACTORY: &str = "crates/providers/src/factory.rs";
 const CATALOG: &str = "crates/providers/src/catalog.rs";
 const PROCESS: &str = "crates/engine/src/process.rs";
-const LEDGER: &str = "crates/providers/src/budget/ledger.rs";
 
 pub(super) struct Rules<'a> {
     path: &'a str,
@@ -76,7 +75,7 @@ impl<'a> Rules<'a> {
                     | "BOAT_PRIVATE_KEY"
                     | "E2B_API_KEY"
                     | "E2B_ACCESS_TOKEN"
-            ) | (LEDGER, "boat_resume_ms")
+            )
         ) {
             return None;
         }
@@ -211,7 +210,6 @@ fn valid_wiring(cli: &str, verify: &str) -> Result<()> {
             PROCESS,
             r#"fn setup(){cmd.env_remove("BOAT_PRIVATE_KEY").env_remove("E2B_API_KEY");}"#,
         ),
-        (LEDGER, r#"const OLD: &str = "boat_resume_ms";"#),
         (cli, "use symbiote_providers::factory;"),
         (cli, "fn replayable(){}"),
         (verify, "fn run(vm: &mut impl Sandbox) {vm.run(root);}"),

@@ -1,12 +1,12 @@
 PRAGMA journal_mode = WAL;
-BEGIN IMMEDIATE;
+BEGIN;
 
-CREATE TABLE IF NOT EXISTS account (
+CREATE TABLE account (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   record TEXT NOT NULL CHECK (json_type(record) = 'object')
 ) STRICT;
 
-CREATE TABLE IF NOT EXISTS request (
+CREATE TABLE request (
   id INTEGER PRIMARY KEY CHECK (id > 0),
   project TEXT CHECK (project <> ''),
   run INTEGER CHECK (run > 0),
@@ -26,9 +26,9 @@ CREATE TABLE IF NOT EXISTS request (
   CHECK (charge IS NULL OR ended_ms IS NOT NULL)
 ) STRICT;
 
-CREATE UNIQUE INDEX IF NOT EXISTS request_listed ON request (listed);
-CREATE INDEX IF NOT EXISTS request_open ON request (id) WHERE charge IS NULL;
-CREATE INDEX IF NOT EXISTS request_near ON request (model, at_ms);
+CREATE UNIQUE INDEX request_listed ON request (listed);
+CREATE INDEX request_open ON request (id) WHERE charge IS NULL;
+CREATE INDEX request_near ON request (model, at_ms);
 
 PRAGMA user_version = 1;
 COMMIT;

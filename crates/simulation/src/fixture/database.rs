@@ -13,6 +13,7 @@ pub(super) fn replay() -> Result<()> {
     assert!(repo.inspect(1, true).is_err());
     assert!(repo.written(0)?.is_empty());
     assert!(!file.try_exists()?, "a look created a database");
+    created_at_once(&repo)?;
     whole_records(&repo)?;
     busy_writers(&repo)?;
     for sql in [
@@ -23,7 +24,6 @@ pub(super) fn replay() -> Result<()> {
     ] {
         assert!(repo.write(sql, []).is_err(), "accepted {sql}");
     }
-    older_database(&repo)?;
     let swollen = "UPDATE state SET record = json_object('x', hex(zeroblob(5000000)))";
     assert_eq!(repo.write(swollen, [])?, 1);
     let refused = repo.state().err().context("decoded an oversized row")?;
@@ -33,47 +33,25 @@ pub(super) fn replay() -> Result<()> {
     let refused = repo.read::<serde::de::IgnoredAny>(endless, []);
     let refused = refused.err().context("read without end")?;
     assert!(format!("{refused:#}").contains("exceeds its bytes"));
-    repo.write("PRAGMA user_version = 99", [])?;
-    let refused = repo.state().err().context("read a newer database")?;
-    assert!(format!("{refused:#}").contains("newer Symbiote"));
+    for (dir, other) in [(tempdir()?, 1), (tempdir()?, 99)] {
+        let repo = empty_repo(dir.path())?;
+        fs::create_dir_all(&repo.state_dir)?;
+        repo.write(&format!("PRAGMA user_version = {other}"), [])?;
+        let refused = repo.state().err().context("read another database")?;
+        assert!(format!("{refused:#}").contains("another version"));
+    }
     Ok(())
 }
 
-const BEFORE_ATTEMPTS: [&str; 6] = [
-    "UPDATE run SET record = json_set(record, '$.prior_attempts', json((
-      SELECT json_group_array(json(record))
-      FROM (SELECT record FROM attempt WHERE run = run.id ORDER BY nr)
-    )))",
-    "UPDATE state SET record = json_set(record, '$.active', NULL)",
-    "DROP VIEW trace",
-    "DROP VIEW unfinished",
-    "DROP TABLE attempt",
-    "DROP TABLE next",
-];
-const BEFORE_BUGS: [&str; 3] = ["DROP VIEW bugs", "DROP TABLE bug", "DROP INDEX run_bug"];
-
-fn older_database(repo: &Repo) -> Result<()> {
-    let mut run = repo.inspect(1, true)?;
-    run["prior_attempts"] = json!([run["stages"][1], run["stages"][0]]);
-    keep(repo, &run)?;
-    let known = || -> Result<Value> {
-        let window = &repo.report(100)?["window"];
-        Ok(json!([repo.inspect(1, true)?, window, repo.state()?]))
-    };
-    let before = known()?;
-    assert_eq!(before[0], run);
-    for (version, bugs) in [(2, &[][..]), (1, &BEFORE_BUGS)] {
-        for sql in BEFORE_ATTEMPTS.iter().chain(bugs) {
-            repo.write(sql, [])?;
-        }
-        repo.write(&format!("PRAGMA user_version = {version}"), [])?;
-        assert_eq!(known()?, before, "the upgrade changed a run");
-        let kept = "SELECT json_quote(count(*)) FROM attempt";
-        assert_eq!(repo.read::<u64>(kept, [])?, [2]);
-        assert!(repo.unfinished()?.is_empty());
-    }
-    let none = json!({"open":0,"closed":0,"reported":0});
-    assert_eq!(repo.bug_counts()?, none);
+fn created_at_once(repo: &Repo) -> Result<()> {
+    fs::create_dir_all(&repo.state_dir)?;
+    let first = || repo.write("DELETE FROM next", []);
+    let made = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..WRITERS).map(|_| scope.spawn(first)).collect();
+        let all = all.into_iter().map(|one| one.join().expect("stopped"));
+        all.collect::<Result<Vec<_>>>()
+    })?;
+    assert!(made.iter().all(|gone| *gone == 0));
     Ok(())
 }
 
