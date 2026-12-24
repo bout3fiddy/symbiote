@@ -1,8 +1,10 @@
 mod history;
+mod proven;
 mod standing;
 
 use super::{Repo, state::atomic};
 use anyhow::{Context, Result, ensure};
+pub(crate) use proven::Proven;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -311,7 +313,7 @@ pub(crate) struct History {
     pub groups: Vec<Vec<String>>,
     pub refusals: Vec<String>,
     heard: BTreeMap<u64, Vec<bool>>,
-    real: BTreeSet<u64>,
+    proven: Proven,
 }
 
 pub fn bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {

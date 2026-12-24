@@ -230,6 +230,22 @@ fn landed(repo: &Repo) -> Result<()> {
             (GUIDE, Some(Written)),
         ]
     );
+    let jobs = &repo.report(50)?["standings"];
+    for (job, ends) in [
+        ("read", [0, 1, 0]),
+        ("derive", [1, 1, 0]),
+        ("find", [1, 1, 0]),
+    ] {
+        let models = jobs[job].as_object().context("nobody tried")?;
+        let of = |path: &str| {
+            let counts = models
+                .values()
+                .filter_map(|row| row.pointer(path)?.as_f64());
+            counts.sum::<f64>().round() as u64
+        };
+        let ended = ["/unsound/tries", "/sound/right", "/open"].map(of);
+        assert_eq!(ended, ends, "{job} not judged by what came below");
+    }
     let first = Some(Outcome::NoFinding);
     assert_eq!(ends(repo, Kind::Files)?, [first, Some(Written)]);
     Ok(())

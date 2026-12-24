@@ -123,7 +123,7 @@ impl Repo {
         let runs = self.traces(last)?;
         let now = crate::now_ms()?;
         let state = self.state()?;
-        let totals = Totals::aggregate(&runs, now);
+        let totals = Totals::aggregate(&runs, self.proven(&runs)?, now);
         let recurrence = self.recurrence(&runs, state.sequence > last)?;
         let mut attention = totals.attention(&runs, &recurrence);
         let seeds = self.simulation_status(&state, &mut attention)?;

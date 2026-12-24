@@ -220,10 +220,15 @@ fn walked() -> Result<()> {
     let version = &repo.inspect(1, false)?["knobs"]["derive_version"];
     assert_eq!(version, &json!(KNOBS.derive_version), "which instructions?");
     let jobs = &repo.report(50)?["standings"];
-    for (job, count) in [("read", 1.0), ("derive", 2.0), ("find", 3.0)] {
-        let models = jobs[job].as_object().context("nobody tried")?.values();
-        let open = models.filter_map(|model| model["open"].as_f64());
-        assert_eq!(open.sum::<f64>().round(), count, "{job}");
+    for (job, ends) in [("read", [1, 0]), ("derive", [2, 0]), ("find", [2, 1])] {
+        let models = jobs[job].as_object().context("nobody tried")?;
+        let of = |path: &str| {
+            let counts = models
+                .values()
+                .filter_map(|row| row.pointer(path)?.as_f64());
+            counts.sum::<f64>().round() as u64
+        };
+        assert_eq!(["/unsound/tries", "/open"].map(of), ends, "{job}");
     }
     let passage: Value = serde_json::from_str(
         seen[0].1["messages"][1]["content"]

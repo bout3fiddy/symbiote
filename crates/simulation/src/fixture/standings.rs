@@ -31,6 +31,7 @@ pub(super) fn replay() -> Result<()> {
     finished(&repo)?;
     unlanded(&repo)?;
     drafts()?;
+    above()?;
     let report = repo.report(50)?;
     check_tallies(&report["standings"], &TALLIES)?;
     let stood_in = &report["stages"]["review"]["models"][ERGO];
@@ -265,6 +266,81 @@ fn drafts() -> Result<()> {
         ("review", MIMO, [0, 0], [1, 1], 0, 1),
     ];
     check_tallies(&repo.report(50)?["standings"], &each)
+}
+
+fn above() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    for (id, step, model, row) in [
+        (21, "read", GLM, 1),
+        (22, "derive", KIMI, 2),
+        (23, "find", QWEN, 3),
+        (24, "find", INKLING, 4),
+        (25, "find", QWEN, 4),
+        (26, "find", QWEN, 4),
+        (27, "read", MIMO, 11),
+        (28, "derive", ERGO, 12),
+        (29, "find", DEEPSEEK, 13),
+        (30, "find", MIMO, 15),
+        (33, "find", GLM, 13),
+        (34, "find", GLM_FLASH, 13),
+    ] {
+        let stages = json!([stage(step, "written", &[(model, None, 1)])]);
+        record(&repo, id, 0, Outcome::Written, stages)?;
+        placed(&repo, id, "row", row)?;
+    }
+    for (id, bug) in [(31, 9), (32, 10), (FALSE_ALARM, 17)] {
+        let stages = json!([stage("hunt", "found", &[(ERGO, None, 1)])]);
+        record(&repo, id, 0, Outcome::Landed, stages)?;
+        placed(&repo, id, "bug", bug)?;
+    }
+    for (id, kind, parent, writer, outcome) in [
+        (1, "project", None, "agent", "written"),
+        (2, "behaviour", Some(1), GLM, "written"),
+        (3, "invariant", Some(2), KIMI, "written"),
+        (4, "invariant", Some(2), KIMI, "written"),
+        (5, "files", Some(3), QWEN, "no_finding"),
+        (6, "files", Some(4), INKLING, "no_finding"),
+        (7, "files", Some(4), QWEN, "stale"),
+        (8, "files", Some(4), QWEN, "written"),
+        (9, "bug", Some(8), ERGO, "landed"),
+        (10, "bug", Some(8), ERGO, "landed"),
+        (11, "project", None, "agent", "written"),
+        (12, "behaviour", Some(11), MIMO, "written"),
+        (13, "invariant", Some(12), ERGO, "written"),
+        (14, "files", Some(13), DEEPSEEK, "refuted"),
+        (15, "invariant", Some(12), ERGO, "written"),
+        (16, "files", Some(15), MIMO, "written"),
+        (17, "bug", Some(16), ERGO, "landed"),
+        (18, "invariant", Some(12), ERGO, "no_finding"),
+        (19, "files", Some(13), GLM, "interrupted"),
+        (20, "files", Some(13), GLM_FLASH, "interrupted"),
+        (21, "bug", Some(20), ERGO, "interrupted"),
+    ] {
+        let sql = "INSERT INTO line (id, kind, parent, added_by, outcome, words, body, same, state)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'x', '{}', ?1, 'done')";
+        repo.write(sql, (id, kind, parent, writer, outcome))?;
+    }
+    let each = [
+        ("read", GLM, [0, 0], [1, 1], 0, 1),
+        ("read", MIMO, [0, 0], [0, 0], 1, 1),
+        ("derive", KIMI, [0, 0], [1, 1], 0, 1),
+        ("derive", ERGO, [0, 0], [0, 0], 1, 1),
+        ("find", QWEN, [0, 1], [1, 1], 1, 3),
+        ("find", INKLING, [0, 1], [0, 0], 0, 1),
+        ("find", DEEPSEEK, [0, 0], [0, 0], 1, 1),
+        ("find", MIMO, [0, 0], [0, 0], 1, 1),
+        ("find", GLM, [0, 0], [0, 0], 1, 1),
+        ("find", GLM_FLASH, [0, 0], [0, 0], 1, 1),
+        ("hunt", ERGO, [0, 1], [2, 2], 0, 3),
+    ];
+    check_tallies(&repo.report(50)?["standings"], &each)
+}
+
+fn placed(repo: &Repo, run: u64, key: &str, id: u64) -> Result<()> {
+    let sql = "UPDATE run SET record = json_set(record, '$.run.' || ?2, ?3) WHERE id = ?1";
+    assert_eq!(repo.write(sql, (run, key, id))?, 1);
+    Ok(())
 }
 
 const TALLIES: [Row<'_>; 22] = [

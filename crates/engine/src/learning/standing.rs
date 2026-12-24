@@ -1,3 +1,4 @@
+use super::Proven;
 use crate::{
     Meter, Trace,
     acceptance::Receipt,
@@ -86,19 +87,9 @@ fn drafted(later: &[Stage], fate: Fate) -> Truth {
 }
 
 impl Trace {
-    pub(crate) fn proven(traces: &[Self]) -> BTreeSet<u64> {
-        let has_landed = |trace: &&Self| trace.outcome == Some(Outcome::Landed);
-        let is_real = |trace: &&Self| trace.feedback != Some(Feedback::FalsePositive);
-        let real = traces.iter().filter(has_landed).filter(is_real);
-        let real: BTreeSet<_> = real.filter_map(|trace| trace.run.bug).collect();
-        assert!(real.len() <= traces.len());
-        assert!(!real.contains(&0));
-        real
-    }
-
-    fn fate(&self, real: &BTreeSet<u64>) -> Fate {
+    fn fate(&self, proven: &Proven) -> Fate {
         let is_landed = self.outcome == Some(Outcome::Landed);
-        let is_real = is_landed || self.run.bug.is_some_and(|bug| real.contains(&bug));
+        let is_real = is_landed || self.run.bug.is_some_and(|bug| proven.bugs.contains(&bug));
         let is_red = |receipt: &Receipt| {
             let is_refused = receipt.outcome == Outcome::Rejected && receipt.gate == Gate::Failed;
             assert!(!is_refused || receipt.merged.is_none());
@@ -114,12 +105,12 @@ impl Trace {
         }
     }
 
-    pub(crate) fn hunted(&self, real: &BTreeSet<u64>) -> Option<(&String, Truth)> {
+    pub(crate) fn hunted(&self, proven: &Proven) -> Option<(&String, Truth)> {
         let outcome = self.outcome?;
         let is_first = |s: &&Stage| matches!(s.action, Action::Hunt | Action::Prove);
         let first = self.stages.iter().find(is_first)?;
         let has_votes = self.stages.iter().any(|s| s.action == Action::Judge);
-        let truth = match self.fate(real).proves(Action::Hunt, true) {
+        let truth = match self.fate(proven).proves(Action::Hunt, true) {
             Truth::Open if !has_votes => Truth::Shown(false),
             truth => truth,
         };
@@ -138,7 +129,7 @@ impl Trace {
         (first.action == Action::Hunt && is_counted).then_some((model, truth))
     }
 
-    pub(crate) fn rate(&self, standings: &mut Standings, weight: f64, real: &BTreeSet<u64>) {
+    pub(crate) fn rate(&self, standings: &mut Standings, weight: f64, proven: &Proven) {
         assert!((0.0..=1.0).contains(&weight));
         if self.harness_epoch < symbiote_core::HARNESS_EPOCH {
             return;
@@ -147,11 +138,11 @@ impl Trace {
         if self.outcome.is_none() {
             return;
         }
-        if let Some((model, truth)) = self.hunted(real) {
+        if let Some((model, truth)) = self.hunted(proven) {
             let is_right = truth == Truth::Shown(true);
             standings.tried(Action::Hunt, model, truth, is_right, weight);
         }
-        let fate = self.fate(real);
+        let fate = self.fate(proven);
         for stages in [&self.stages, &self.prior_attempts] {
             for (at, stage) in stages.iter().enumerate() {
                 let job = stage.action;
@@ -160,7 +151,10 @@ impl Trace {
                     (Action::Repair, "no_valid_edit") => Truth::Shown(false),
                     (Action::Repair, _) => drafted(&stages[at + 1..], fate),
                     (Action::Judge | Action::Review, end) => fate.proves(job, end == "approved"),
-                    (Action::Read | Action::Derive | Action::Find, _) => Truth::Open,
+                    (job, _) if job.is_front() => {
+                        let is_right = proven.steps.get(&self.run.id);
+                        is_right.map_or(Truth::Open, |is_right| Truth::Shown(*is_right))
+                    }
                     _ => continue,
                 };
                 let heard = heard(stage);

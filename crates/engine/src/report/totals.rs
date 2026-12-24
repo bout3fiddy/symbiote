@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Trace, journal::Stage};
+use crate::{Trace, journal::Stage, learning::Proven};
 use symbiote_core::knobs::{KNOBS, SOURCES};
 use symbiote_core::standing::{Standings, weight};
 
@@ -27,7 +27,7 @@ pub(super) struct Totals<'a> {
     usage: UsageTotals,
     errors: Errors,
     standings: [Standings; 2],
-    real: BTreeSet<u64>,
+    known: Proven,
 }
 
 #[derive(Default)]
@@ -64,15 +64,15 @@ impl<'a> Totals<'a> {
         let weights = [1.0, weight(age_ms)];
         assert!(weights[1] <= weights[0]);
         for (standings, weight) in self.standings.iter_mut().zip(weights) {
-            trace.rate(standings, weight, &self.real);
+            trace.rate(standings, weight, &self.known);
         }
         let [all, recent] = &self.standings;
         assert_eq!(all.rows().count(), recent.rows().count());
     }
 
-    pub(super) fn aggregate(runs: &'a [Trace], now: u64) -> Self {
+    pub(super) fn aggregate(runs: &'a [Trace], known: Proven, now: u64) -> Self {
         let mut totals = Self {
-            real: Trace::proven(runs),
+            known,
             ..Self::default()
         };
         for trace in runs.iter().rev() {
