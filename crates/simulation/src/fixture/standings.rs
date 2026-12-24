@@ -1,5 +1,6 @@
 use super::*;
-use symbiote_core::{Feedback, standing::Standings};
+use symbiote_core::Feedback;
+use symbiote_core::standing::{Standings, Truth};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, INKLING, KIMI, MIMO, QWEN};
 
 type Call<'a> = (&'a str, Option<&'a str>, u64);
@@ -22,6 +23,9 @@ pub(super) fn replay() -> Result<()> {
     finished(&repo)?;
     let report = repo.report(50)?;
     check_tallies(&report["standings"])?;
+    let stood_in = &report["stages"]["review"]["models"][ERGO];
+    let name = format!("instead_of_{MIMO}");
+    assert_eq!(stood_in[name], 2, "hid a takeover: {stood_in}");
     check_seats(&repo)
 }
 
@@ -29,10 +33,14 @@ fn stage(action: &str, result: &str, calls: &[Call<'_>]) -> Value {
     assert!(!calls.is_empty());
     let calls: Vec<_> = calls
         .iter()
-        .map(|(model, reason, usd)| {
+        .enumerate()
+        .map(|(at, (model, reason, usd))| {
             let told = *reason == Some(TOLD);
+            let before = at.checked_sub(1).map(|at| calls[at]);
+            let silent = before.filter(|call| call.1 == Some("invalid_vote"));
             json!({
                 "model": model,
+                "instead_of": silent.map(|call| call.0),
                 "reason": if told { Some("approved") } else { *reason },
                 "input_tokens": (!told).then_some(1000),
                 "output_tokens": (!told).then_some(100),
@@ -76,7 +84,9 @@ fn record(
     run["prior_attempts"] = match outcome {
         Some(Outcome::Rejected) => json!([stage("review", "error", &[(QWEN, None, 13)])]),
         Some(Outcome::Landed) if is_whole => {
-            json!([stage("hunt", "found", &[(DEEPSEEK, None, 5)])])
+            let earlier = [(KIMI, Some("approved"), 2)];
+            let more = stage("hunt", "found", &[(DEEPSEEK, None, 5)]);
+            json!([more, stage("review", "approved", &earlier)])
         }
         _ => json!([]),
     };
@@ -139,20 +149,21 @@ fn finished(repo: &Repo) -> Result<()> {
 }
 
 fn check_tallies(jobs: &Value) -> Result<()> {
-    for (job, model, unsound, sound, usd) in [
-        ("hunt", DEEPSEEK, [0, 0], [1, 1], 205),
-        ("hunt", ERGO, [0, 0], [0, 2], 1000),
-        ("hunt", KIMI, [0, 0], [0, 0], 9),
-        ("judge", GLM, [0, 0], [1, 1], 20),
-        ("repair", ERGO, [0, 0], [1, 1], 70),
-        ("repair", GLM, [0, 0], [0, 2], 40),
-        ("repair", KIMI, [0, 0], [0, 0], 50),
-        ("review", DEEPSEEK, [0, 3], [0, 0], 3),
-        ("review", GLM, [0, 0], [1, 1], 3),
-        ("review", KIMI, [0, 1], [0, 0], 8),
-        ("review", ERGO, [2, 2], [0, 0], 2),
-        ("review", MIMO, [0, 2], [0, 0], 2),
-        ("review", QWEN, [2, 2], [1, 1], 18),
+    for (job, model, unsound, sound, [voted, open], usd) in [
+        ("hunt", DEEPSEEK, [0, 0], [1, 1], [0, 0], 205),
+        ("hunt", ERGO, [0, 0], [0, 2], [0, 0], 1000),
+        ("hunt", KIMI, [0, 0], [0, 0], [0, 0], 9),
+        ("judge", GLM, [0, 0], [1, 1], [0, 1], 20),
+        ("judge", QWEN, [0, 0], [0, 0], [0, 0], 0),
+        ("repair", ERGO, [0, 0], [1, 1], [0, 0], 70),
+        ("repair", GLM, [0, 0], [0, 2], [2, 0], 40),
+        ("repair", KIMI, [0, 0], [0, 0], [0, 1], 50),
+        ("review", DEEPSEEK, [0, 3], [0, 0], [0, 0], 3),
+        ("review", GLM, [0, 0], [1, 1], [0, 0], 3),
+        ("review", KIMI, [0, 1], [1, 1], [0, 0], 10),
+        ("review", ERGO, [2, 2], [0, 0], [2, 0], 2),
+        ("review", MIMO, [0, 2], [0, 0], [2, 0], 2),
+        ("review", QWEN, [2, 2], [1, 1], [2, 0], 18),
     ] {
         let row = &jobs[job][model];
         let of = |kind: &str| {
@@ -161,6 +172,8 @@ fn check_tallies(jobs: &Value) -> Result<()> {
         };
         assert_eq!(of("unsound"), unsound.map(Some), "{job} by {model}");
         assert_eq!(of("sound"), sound.map(Some), "{job} by {model}");
+        let labels = [&row["voted"], &row["open"]].map(Value::as_f64);
+        assert_eq!(labels, [voted, open].map(|n| Some(f64::from(n))));
         let spent = row["usd"].as_f64().context("no cost")?;
         let is_billed = (spent * 1000.0 - usd as f64).abs() < 1e-6;
         assert!(is_billed, "{job} by {model} cost {spent}");
@@ -204,7 +217,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
     check_line(repo, &plan, (&repair, 1), [DEEPSEEK, ERGO, INKLING, QWEN])?;
     for _ in 0..9 {
         let standings = &mut plan.standings;
-        standings.tried(Action::Repair, KIMI, true, true, 1.0);
+        standings.tried(Action::Repair, KIMI, Truth::Shown(true), true, 1.0);
     }
     check_line(repo, &plan, (&repair, 0), [DEEPSEEK, INKLING, KIMI, ERGO])?;
     check_line(repo, &plan, (&repair, 1), [KIMI, DEEPSEEK, ERGO, INKLING])

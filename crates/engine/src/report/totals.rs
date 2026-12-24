@@ -310,7 +310,10 @@ impl<'a> Totals<'a> {
         for ((job, model, tally, _), now) in all.rows().zip(recent.rows()) {
             assert_eq!((job, model), (now.0, now.1));
             let of = |kind: usize| json!({"tries":tally.tries[kind],"right":tally.right[kind]});
-            let row = json!({"sound":of(1),"unsound":of(0),"usd":tally.usd,"worth":now.3});
+            let row = json!({
+                "sound":of(1),"unsound":of(0),"voted":tally.voted,"open":tally.open,
+                "usd":tally.usd,"worth":now.3
+            });
             let earlier = jobs.entry(job).or_default().insert(model, row);
             assert!(earlier.is_none());
         }
@@ -447,6 +450,9 @@ impl Usage {
         add(performance, m.reason.as_deref().unwrap_or(result));
         if let Some(reason) = &m.finish_reason {
             add(performance, &format!("finish_{reason}"));
+        }
+        if let Some(other) = &m.instead_of {
+            add(performance, &format!("instead_of_{other}"));
         }
         if let Some(nano) = m.estimated_nano_usd {
             let total = performance.entry("estimated_nano_usd".into()).or_default();

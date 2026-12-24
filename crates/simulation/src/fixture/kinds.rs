@@ -1,5 +1,7 @@
 use super::*;
 use resume::AnyStage;
+use std::collections::BTreeSet;
+use symbiote_core::dispatch::SPARES_MAX;
 use symbiote_providers::boundless::{decode, encode};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -46,8 +48,13 @@ fn both(has_bug: bool, second: Second) -> Result<()> {
     let expected = [Outcome::NoFinding, Outcome::Ready][usize::from(has_bug)];
     assert_eq!(run.outcome, expected);
     let hunts = team.model.hunts;
-    let is_asked = second != Second::Changed;
-    assert_eq!(hunts.len(), 1 + usize::from(is_asked), "{hunts:?}");
+    let asked = match second {
+        Second::Changed => 0,
+        Second::Cut => 1 + SPARES_MAX,
+        Second::Found | Second::Nothing => 1,
+    };
+    assert_eq!(hunts.len(), 1 + asked, "{hunts:?}");
+    assert!(!hunts[1..].contains(&hunts[0]), "{hunts:?}");
     let trace = repo.inspect(run.ticket.id, false)?;
     assert_eq!(trace["lens"], hunts[0]);
     let is_answered = matches!(second, Second::Found | Second::Nothing);
@@ -56,13 +63,19 @@ fn both(has_bug: bool, second: Second) -> Result<()> {
     let left = state.changes.len() + state.changes_break.len();
     assert_eq!(left, usize::from(!is_answered), "lost or repeated a file");
     assert_eq!(open_bugs(&repo, false)?.len(), usize::from(is_found));
+    let late = &trace["prior_attempts"];
     if !is_answered {
         assert!(trace["also"].is_null(), "{}", trace["also"]);
+        let calls = late[0]["meter"]["calls"].as_array();
+        let models = calls
+            .into_iter()
+            .flatten()
+            .map(|call| call["model"].as_str());
+        assert_eq!(models.collect::<BTreeSet<_>>().len(), asked, "{late}");
         return Ok(());
     }
     let also = json!({"lens":hunts[1],"found":is_found,"covered":"checked minimums"});
     assert_eq!(trace["also"], also);
-    let late = &trace["prior_attempts"];
     let answer = ["no_finding", "found"][usize::from(is_found)];
     assert_eq!(resume::told(late), json!([["hunt", answer]]));
     let calls = late[0]["meter"]["calls"].as_array();
@@ -130,15 +143,17 @@ impl Model for BothKinds<'_> {
             text if text.contains("amnesia or torn state") => "break",
             _ => return AnyStage(self.case, "supported").complete(input),
         };
-        assert!(!self.hunts.contains(&kind), "asked for {kind} twice");
+        let is_first = !self.hunts.contains(&kind);
+        assert!(
+            is_first || self.second == Second::Cut,
+            "asked for {kind} twice"
+        );
         self.hunts.push(kind);
         let title = json!({"title":"upper bound","probe":self.case.probe});
+        let mut said = messages.iter().map(|m| m["content"].to_string());
+        let goes_on = said.any(|text| text.contains("hunt is over"));
+        assert_eq!(goes_on, self.hunts.len() > 1, "another conversation");
         if let [_] = self.hunts[..] {
-            assert!(
-                !messages
-                    .iter()
-                    .any(|m| m["content"].to_string().contains("hunt is over"))
-            );
             if self.second == Second::Changed {
                 let source = format!("{}\nexport const more = 1\n", self.case.source);
                 fs::write(self.repo.root.join(self.case.path), source)?;
@@ -149,11 +164,6 @@ impl Model for BothKinds<'_> {
             let answer = json!({"finding":finding,"covered":"checked limits"});
             return decode(input.profile, response(answer));
         }
-        let before = messages[messages.len() - 2]["content"].to_string();
-        assert!(
-            before.contains("hunt is over"),
-            "started a new conversation"
-        );
         assert!(stage["guidance"]["covered_notes"].is_null());
         ensure!(self.second != Second::Cut, "Boundless HTTP 400");
         if self.second == Second::Nothing {

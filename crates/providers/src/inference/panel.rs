@@ -1,5 +1,5 @@
 use super::{Exchange, ModelProvider, SUMMARY_CHARS_MAX, clean_summary};
-use crate::catalog::{MODELS, resolve};
+use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -12,6 +12,7 @@ struct Ballot {
     job: Action,
     votes: Vec<Vote>,
     summaries: Vec<Option<String>>,
+    silent: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -44,6 +45,7 @@ pub(super) fn evaluate(
         job,
         votes: Vec::with_capacity(VOTERS_MAX),
         summaries: Vec::with_capacity(VOTERS_MAX),
+        silent: Vec::new(),
     };
     let mut earlier = std::mem::take(&mut sheet.panel);
     let mut seat = |voter: &str| Sheet {
@@ -77,6 +79,9 @@ pub(super) fn evaluate(
         ballot.dispute(&task.plan.target, &mut payload);
         let mut local = seat(voter);
         let vote = vote(model, task, voter, &payload, &mut local).flatten();
+        if let Some(call) = local.meter.calls.first_mut() {
+            call.instead_of = ballot.silent.pop();
+        }
         ballot.record(voter, vote, local, sheet)?;
     }
     ballot.conclude(sheet)
@@ -91,18 +96,12 @@ fn vote(
 ) -> Result<Result<Value>> {
     assert!(!voter.is_empty());
     assert!(local.meter.calls.is_empty());
-    let mut payload = stage.clone();
-    payload["model_discipline"] = json!(
-        resolve(voter)
-            .expect("registered panel member")
-            .discipline()
-    );
     let task = Exchange {
         id: voter,
         spares: &[],
         ..task
     };
-    let outcome = task.run(model, &payload, local);
+    let outcome = task.run(model, stage, local);
     assert!(
         local
             .meter
@@ -137,6 +136,7 @@ impl Ballot {
         sheet: &mut Sheet,
     ) -> Result<()> {
         assert!(self.votes.len() < VOTERS_MAX);
+        assert!(!self.silent.iter().any(|known| known == voter));
         let start = sheet.meter.calls.len();
         sheet.meter.calls.extend(local.meter.calls);
         sheet.panel.extend(local.thread);
@@ -149,6 +149,7 @@ impl Ballot {
                 {
                     call.reason = Some("voter_skipped".into());
                 }
+                self.silent.push(voter.to_owned());
                 return Ok(());
             }
             Err(err) => return Err(err),
@@ -165,6 +166,7 @@ impl Ballot {
             if let Some(call) = last {
                 call.reason = Some("invalid_vote".into());
             }
+            self.silent.push(voter.to_owned());
             return Ok(());
         };
         if sheet.meter.model.is_none() {
@@ -223,6 +225,7 @@ impl Ballot {
             job,
             votes,
             summaries,
+            ..
         } = self;
         assert!(votes.len() <= VOTERS_MAX);
         assert_eq!(votes.len(), summaries.len());

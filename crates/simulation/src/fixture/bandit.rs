@@ -38,7 +38,7 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     assert_eq!(team.model.turn, ASKED.len());
     let credits = [("hunt", GLM), ("judge", KIMI), ("repair", GLM)];
     credited(&repo, r1.ticket.id, &credits)?;
-    let handed = [(ERGO, GLM), (ERGO, GLM)];
+    let handed = [(ERGO, GLM), (ERGO, KIMI), (ERGO, GLM)];
     stood_in(&repo, r1.ticket.id, &handed)?;
     land(&repo, Some(r1))?;
     fs::write(&policy, r#"{"include":["other.ts"]}"#)?;

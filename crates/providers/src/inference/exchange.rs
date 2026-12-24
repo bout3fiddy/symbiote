@@ -113,19 +113,27 @@ struct Turn {
     message_bytes: usize,
 }
 
-fn opening(prefix: String, stage: &Value) -> Vec<Message> {
-    assert!(!prefix.is_empty());
+fn briefed(stage: &Value, id: &str) -> String {
     assert!(stage["instructions"].is_string());
+    assert!(stage["model_discipline"].is_null());
+    let mut stage = stage.clone();
+    let profile = resolve(id).expect("registered model");
+    stage["model_discipline"] = json!(profile.discipline());
+    stage.to_string()
+}
+
+fn opening(prefix: String, stage: &Value, id: &str) -> Vec<Message> {
+    assert!(!prefix.is_empty());
     vec![
         Message::System(SHARED_SYSTEM.into()),
         Message::User(prefix),
-        Message::User(stage.to_string()),
+        Message::User(briefed(stage, id)),
     ]
 }
 
-pub(super) fn recalled(prefix: String, stage: &Value, claim: &Claim) -> Value {
+pub(super) fn recalled(prefix: String, stage: &Value, (id, claim): (&str, &Claim)) -> Value {
     assert!(!claim.probe.is_empty());
-    let mut earlier = opening(prefix, stage);
+    let mut earlier = opening(prefix, stage, id);
     earlier.push(Message::Assistant(json!({"finding": claim}).to_string()));
     assert!(earlier.len() > 1);
     json!(earlier)
@@ -154,6 +162,11 @@ impl Exchange<'_> {
     ) -> Result<Result<T, E>> {
         assert!(!self.id.is_empty());
         assert!(self.max_turns <= TURNS_MAX);
+        if let Some((author, _)) = &sheet.thread
+            && let Some(at) = self.spares.iter().position(|spare| spare == author)
+        {
+            (self.id, self.spares) = (self.spares[at], &self.spares[at + 1..]);
+        }
         let mut profile = resolve(self.id).context("unregistered model")?;
         let mut line: Vec<_> = self.spares.iter().copied().take(SPARES_MAX).collect();
         let mut chat = Conversation::open(&self, stage, sheet.thread.take(), bench)?;
@@ -228,12 +241,12 @@ impl<'a> Conversation<'a> {
             } else {
                 let done = [HUNTED, PROVEN][usize::from(stage["evidence"].is_object())];
                 earlier.push(Message::User(format!("{done} {NEXT}")));
-                stage.to_string()
+                briefed(stage, task.id)
             };
             earlier.push(Message::User(next));
             earlier
         } else {
-            opening(task.prefix.into(), stage)
+            opening(task.prefix.into(), stage, task.id)
         };
         Ok(Self {
             bench,

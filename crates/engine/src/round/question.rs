@@ -150,15 +150,9 @@ impl Repo {
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
         self.change(|db| {
-            for (target, claim) in sheet.leads.drain(..) {
-                let lead = Bug {
-                    target: Some(target),
-                    runtime: Some(plan.recipe.runtime),
-                    claim: Some(claim),
-                    finder: sheet.meter.model.clone(),
-                    ..Bug::default()
-                };
-                bugs::add(db, &lead)?;
+            for lead in &sheet.leads {
+                assert!(lead.finder.is_some());
+                bugs::add(db, lead)?;
             }
             if let Some(also) = &sheet.also {
                 assert_eq!(also.lens, plan.lens.other());

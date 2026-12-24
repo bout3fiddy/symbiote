@@ -1,5 +1,6 @@
 use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use symbiote_engine::BudgetStop;
 use symbiote_engine::acceptance::Policy;
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO};
@@ -9,9 +10,17 @@ const FILES: [[&str; 4]; 2] = [
     ["other.ts", "clampToMinimum", "min", "12"],
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum End {
+    Answered,
+    Paused,
+    Refused,
+}
+
 pub(super) fn replay() -> Result<()> {
-    lead(true)?;
-    lead(false)?;
+    for end in [End::Answered, End::Paused, End::Refused] {
+        lead(end).with_context(|| format!("{end:?}"))?;
+    }
     for (falls, is_killed) in [(1, true), (1, false), (3, true), (3, false)] {
         let told = format!("{falls} times, killed: {is_killed}");
         asked_again(falls, is_killed).context(told)?;
@@ -31,16 +40,16 @@ fn two_files(dir: &Path) -> Result<Repo> {
 
 fn team(
     repo: &Repo,
-    is_cut: bool,
+    end: End,
     is_killed: bool,
     falls: usize,
 ) -> Result<Team<LeadsModel<'_>, Disposable>> {
     assert!(falls <= 3);
-    assert!(!is_cut || falls == 0);
+    assert!(end == End::Answered || falls == 0);
     Ok(Team {
         model: LeadsModel {
             repo,
-            is_cut,
+            end,
             is_killed,
             falls,
             asked: 0,
@@ -53,7 +62,7 @@ fn team(
 fn unasked() -> Result<()> {
     let dir = tempdir()?;
     let repo = two_files(dir.path())?;
-    let mut team = team(&repo, false, true, 1)?;
+    let mut team = team(&repo, End::Answered, true, 1)?;
     let ready = crate::delivery::preflight(&repo)?;
     let done = catch_unwind(AssertUnwindSafe(|| round(&repo, &mut team, &ready)));
     assert!(done.is_err());
@@ -70,7 +79,7 @@ fn unasked() -> Result<()> {
 fn asked_again(falls: usize, is_killed: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = two_files(dir.path())?;
-    let mut team = team(&repo, false, is_killed, falls)?;
+    let mut team = team(&repo, End::Answered, is_killed, falls)?;
     let ready = crate::delivery::preflight(&repo)?;
     let mut sealed = Value::Null;
     for fall in 1..=falls {
@@ -119,30 +128,42 @@ fn asked_again(falls: usize, is_killed: bool) -> Result<()> {
     Ok(())
 }
 
-fn lead(is_cut: bool) -> Result<()> {
+fn lead(end: End) -> Result<()> {
     let dir = tempdir()?;
     let repo = two_files(dir.path())?;
-    let mut team = team(&repo, is_cut, false, 0)?;
+    let mut team = team(&repo, end, false, 0)?;
     let ready = crate::delivery::preflight(&repo)?;
     let first = round(&repo, &mut team, &ready)?;
     assert_eq!(first, (Outcome::Ready, Some(Action::Hunt)));
-    let asked = 3 - usize::from(is_cut);
+    let is_paused = end == End::Paused;
+    let asked = 3 - usize::from(is_paused);
     assert_eq!(team.model.asked, asked, "asked on");
     let run = repo.inspect(1, false)?;
     let late = run["prior_attempts"].as_array().context("no attempts")?;
     assert_eq!(late.len(), 1, "{late:?}");
     assert_eq!([&late[0]["action"], &late[0]["result"]], ["hunt", "found"]);
-    let calls = late[0]["meter"]["calls"].to_string();
-    let finder = team.model.finder.to_string();
-    assert_eq!(
-        calls.matches(&finder).count(),
-        asked + 1,
-        "hid what it cost"
-    );
+    let finder = &run["stages"][0]["meter"]["model"];
+    let calls = late[0]["meter"]["calls"].as_array().context("no calls")?;
+    let told: Vec<_> = calls
+        .iter()
+        .map(|call| (&call["model"], &call["instead_of"]))
+        .collect();
+    let (own, last) = ((finder, &Value::Null), &team.model.finder);
+    let expected = match end {
+        End::Answered => vec![own; 4],
+        End::Paused => vec![own; 3],
+        End::Refused => vec![own, own, own, (last, finder), (last, &Value::Null)],
+    };
+    assert_eq!(told, expected, "hid what it cost");
     let leads = open_bugs(&repo, false)?;
     let count = leads.len();
-    assert_eq!(count, 2 - usize::from(is_cut), "a find was lost");
-    assert_eq!(json!(leads[0].finder), team.model.finder);
+    assert_eq!(count, 2 - usize::from(is_paused), "a find was lost");
+    assert_eq!(json!(leads[0].finder), *finder);
+    assert_eq!(finder != last, end == End::Refused, "nobody stepped in");
+    assert!(
+        is_paused || json!(leads[1].finder) == *last,
+        "named another"
+    );
     let elsewhere = &leads[0].target;
     assert!(
         run["run"]["target"] != json!(elsewhere),
@@ -193,7 +214,7 @@ fn round(
 
 struct LeadsModel<'a> {
     repo: &'a Repo,
-    is_cut: bool,
+    end: End,
     is_killed: bool,
     falls: usize,
     asked: usize,
@@ -230,20 +251,22 @@ impl Model for LeadsModel<'_> {
             let told = request["messages"].to_string();
             let is_own = told.contains(&format!("{} is wrong", FILES[own][1]));
             assert!(asked == 0 || is_own, "asked about nothing");
-            assert!(
-                asked == 0 || request["model"] == self.finder,
-                "asked another"
-            );
+            let is_same = request["model"] == self.finder;
+            let is_refused = asked == 2 && self.end == End::Refused;
+            ensure!(!is_refused || !is_same, "Boundless HTTP 400");
+            assert!(asked == 0 || is_same || is_refused, "asked another");
             if asked == 1 && self.falls > 0 {
                 self.falls -= 1;
                 assert!(!self.is_killed, "killed during a question");
-                bail!("Boundless HTTP 400");
+                return Err(BudgetStop("spent").into());
             }
             self.asked = asked;
             self.finder = request["model"].clone();
+            if asked == 2 && self.end == End::Paused {
+                return Err(BudgetStop("spent").into());
+            }
             let tools = request["tools"].as_array().map(Vec::len);
             assert_eq!(tools, Some(3), "lost its test bench");
-            ensure!(asked < 2 || !self.is_cut, "Boundless HTTP 400");
             let [path, name, _, limit] = FILES[own ^ asked.min(1)];
             let probe = format!(
                 "import {{ test, expect }} from 'bun:test'\n\

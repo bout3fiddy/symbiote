@@ -103,6 +103,11 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let calls = vsheet.meter.calls.iter();
     let asked = calls.filter_map(|call| call.model.as_deref());
     assert!(asked.eq([ERGO, GLM, KIMI]), "the wrong reviewers");
+    let mut calls = jsheet.meter.calls.iter().chain(&vsheet.meter.calls);
+    assert!(
+        calls.all(|call| call.instead_of.is_none()),
+        "replaced a vote"
+    );
     let rules = [&jsheet, &vsheet].map(|sheet| sheet.meter.rule_id.as_deref());
     assert_eq!(rules, [None, Some("retry_race")], "the fix lost its rule");
     interrupted_panel(team.model.clone(), plan, snap, &review)?;
@@ -162,6 +167,9 @@ fn interrupted_panel(
     let votes = sheet.meter.calls.iter().map(|call| call.reason.as_deref());
     let expected = ["approved", "invalid_vote", "approved"].map(Some);
     assert!(votes.eq(expected), "one reviewer decided alone");
+    let replaced = sheet.meter.calls.iter().map(|call| &call.instead_of);
+    let expected = [None, None, Some(GLM.to_owned())];
+    assert!(replaced.eq(&expected), "a nameless stand-in");
     Ok(())
 }
 
@@ -261,6 +269,9 @@ fn billed(plan: &Plan, snap: &Snapshot, judge: &Step) -> Result<()> {
         assert_eq!(call.reason.as_deref(), Some("provider_failure"));
         assert!(call.finish_reason.is_none());
     }
+    let mut pairs = sheet.meter.calls.windows(2);
+    let is_named = pairs.all(|pair| pair[1].instead_of == pair[0].model);
+    assert!(is_named, "a nameless stand-in");
     assert_eq!(failed.input_tokens, Some(40));
     assert_eq!(failed.output_tokens, Some(2));
     assert_eq!(failed.estimated_nano_usd, Some(4_500), "lost its price");

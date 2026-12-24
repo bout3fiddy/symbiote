@@ -1,5 +1,5 @@
 use crate::{Meter, Trace, journal::Stage};
-use symbiote_core::standing::{Fate, Standings};
+use symbiote_core::standing::{Fate, Standings, Truth};
 use symbiote_core::{Action, Feedback, Outcome};
 
 fn vote(call: &Meter) -> Option<(&str, Option<bool>)> {
@@ -75,7 +75,8 @@ impl Trace {
         self.bill(standings, weight);
         let Some(outcome) = self.outcome else { return };
         if let Some((model, is_confirmed)) = self.hunted() {
-            standings.tried(Action::Hunt, model, true, is_confirmed, weight);
+            let truth = Truth::Shown(true);
+            standings.tried(Action::Hunt, model, truth, is_confirmed, weight);
         }
         let broke_main = crate::acceptance::Receipt::broke_main;
         let fate = Fate {
@@ -86,8 +87,11 @@ impl Trace {
         };
         let is_lost = |stage: &&Stage| matches!(&*stage.result, "error" | "interrupted");
         let is_passed = |stage: &Stage| stage.result == "approved";
+        let is_vote = |stage: &&Stage| matches!(stage.action, Action::Judge | Action::Review);
+        let earlier = self.prior_attempts.iter().filter(is_vote);
+        let stages = self.stages.iter().rev().chain(earlier);
         let mut next: Option<&Stage> = None;
-        for stage in self.stages.iter().rev().filter(|stage| !is_lost(stage)) {
+        for stage in stages.filter(|stage| !is_lost(stage)) {
             let (job, meter) = (stage.action, &stage.meter);
             let is_open = next.is_none() && outcome == Outcome::Interrupted;
             let is_approved = match job {
@@ -96,14 +100,14 @@ impl Trace {
                 _ => continue,
             };
             next = Some(stage);
-            let Some(is_sound) = fate.proves(job, is_approved) else {
-                continue;
-            };
+            let truth = fate.proves(job, is_approved);
             if job != Action::Repair {
                 let votes: Vec<_> = meter.calls.iter().filter_map(vote).collect();
-                standings.voted(job, &votes, is_sound, weight);
-            } else if let Some(model) = meter.model.as_ref().filter(|_| !is_open) {
-                standings.tried(job, model, true, is_sound, weight);
+                standings.voted(job, &votes, truth, weight);
+            } else if let Some(model) = &meter.model {
+                let truth = if is_open { Truth::Open } else { truth };
+                let is_right = truth == Truth::Shown(true);
+                standings.tried(job, model, truth, is_right, weight);
             }
         }
     }

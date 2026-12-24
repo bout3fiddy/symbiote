@@ -1,6 +1,6 @@
 use crate::{Action, Outcome, bug::NANO_USD_MAX, model_family};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const HALF_LIFE_MS: f64 = 7.0 * 86_400_000.0;
 const PRIOR: f64 = 0.5;
@@ -16,7 +16,16 @@ const _: () = {
 pub struct Tally {
     pub tries: [f64; 2],
     pub right: [f64; 2],
+    pub voted: f64,
+    pub open: f64,
     pub usd: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Truth {
+    Open,
+    Voted,
+    Shown(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +46,7 @@ pub fn weight(age_ms: u64) -> f64 {
 }
 
 impl Fate {
-    pub fn proves(self, job: Action, is_approved: bool) -> Option<bool> {
+    pub fn proves(self, job: Action, is_approved: bool) -> Truth {
         use Outcome::{Duplicate, Landed, Refuted, Rejected, Unproven};
         assert!(matches!(
             job,
@@ -45,11 +54,11 @@ impl Fate {
         ));
         let held = !self.is_false && (!self.came_back || job == Action::Judge);
         match self.outcome {
-            _ if !is_approved => Some(false),
-            Landed => Some(held),
-            Refuted | Unproven | Duplicate => Some(false),
-            Rejected if job == Action::Repair => Some(false),
-            _ => None,
+            _ if !is_approved => Truth::Voted,
+            Landed => Truth::Shown(held),
+            Refuted | Unproven | Duplicate => Truth::Voted,
+            Rejected if job == Action::Repair => Truth::Voted,
+            _ => Truth::Open,
         }
     }
 }
@@ -67,6 +76,8 @@ impl Tally {
         Self {
             tries: sum(self.tries, other.tries),
             right: sum(self.right, other.right),
+            voted: self.voted + other.voted,
+            open: self.open + other.open,
             usd: self.usd + other.usd,
         }
     }
@@ -86,29 +97,36 @@ impl Standings {
         assert!(tally.usd.is_finite());
     }
 
-    pub fn tried(&mut self, job: Action, model: &str, is_sound: bool, right: bool, weight: f64) {
+    pub fn tried(&mut self, job: Action, model: &str, truth: Truth, right: bool, weight: f64) {
         assert!((0.0..=1.0).contains(&weight));
+        let is_vote = matches!(job, Action::Judge | Action::Review);
+        let kind = usize::from(!is_vote || truth == Truth::Shown(true));
         let tally = self.tally(job, model);
-        let kind = usize::from(is_sound);
+        if truth == Truth::Open {
+            tally.open += weight;
+            return;
+        }
         tally.tries[kind] += weight;
         tally.right[kind] += if right { weight } else { 0.0 };
+        tally.voted += if truth == Truth::Voted { weight } else { 0.0 };
         assert!(tally.right[kind] <= tally.tries[kind]);
+        assert!(tally.voted <= tally.count());
     }
 
     pub fn voted(
         &mut self,
         job: Action,
         votes: &[(&str, Option<bool>)],
-        is_sound: bool,
+        truth: Truth,
         weight: f64,
     ) {
         assert!(matches!(job, Action::Judge | Action::Review));
         let mut heard = [0_usize; 2];
         for (model, vote) in votes {
-            let is_right = *vote == Some(is_sound);
+            let is_right = *vote == Some(truth == Truth::Shown(true));
             let has_decided = heard == [1, 1] && is_right;
-            if !has_decided {
-                self.tried(job, model, is_sound, is_right, weight);
+            if !has_decided || truth == Truth::Open {
+                self.tried(job, model, truth, is_right, weight);
             }
             if let Some(vote) = vote {
                 heard[usize::from(*vote)] += 1;
@@ -174,12 +192,12 @@ impl Standings {
     }
 
     pub fn rows(&self) -> impl Iterator<Item = (Action, &str, Tally, f64)> {
-        self.0.iter().flat_map(|(job, models)| {
-            let row = |(model, tally): (_, &Tally)| {
-                let model: &String = model;
-                (*job, model.as_str(), *tally, self.worth(*job, model).0)
-            };
-            models.iter().map(row)
+        let known: BTreeSet<&String> = self.0.values().flat_map(BTreeMap::keys).collect();
+        self.0.iter().flat_map(move |(job, models)| {
+            known.clone().into_iter().map(move |model| {
+                let tally = models.get(model).copied().unwrap_or_default();
+                (*job, model.as_str(), tally, self.worth(*job, model).0)
+            })
         })
     }
 }

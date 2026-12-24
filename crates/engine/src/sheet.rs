@@ -1,8 +1,8 @@
-use crate::{Also, Meter, Repo};
+use crate::{Also, Bug, Meter, Repo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::{Arc, atomic::AtomicBool};
-use symbiote_core::{Claim, Reply};
+use symbiote_core::Reply;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Origin {
@@ -20,7 +20,7 @@ pub struct Sheet {
     pub baseline_before: Option<Vec<[String; 2]>>,
     pub baseline_observed: Option<(Vec<[String; 2]>, bool)>,
     pub covered: Option<String>,
-    pub leads: Vec<(String, Claim)>,
+    pub leads: Vec<Bug>,
     pub also: Option<Also>,
     pub judge_summaries: Vec<String>,
     pub fast: bool,

@@ -18,7 +18,7 @@ use std::time::Instant;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Action, Claim, Edit, Reply, Step, clipped};
 use symbiote_engine::{
-    Also, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX,
+    Also, Bug, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX,
     now_ms,
 };
 
@@ -55,7 +55,7 @@ pub fn ask<M: ModelProvider>(
             .as_ref()
             .is_some_and(|c| c.get("prior").and_then(|p| p.get("repair_probe")).is_some());
 
-    let (id, mut message) = context::prepare(step, plan, sheet, is_mend)?;
+    let (id, message) = context::prepare(step, plan, sheet, is_mend)?;
     let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
     let prefix = context::prefix(plan, snapshot, step)?;
     let job = [Action::Hunt, Action::Repair][usize::from(matches!(step, Step::Repair(_)))];
@@ -81,10 +81,7 @@ pub fn ask<M: ModelProvider>(
         assert!(!is_mend);
         return panel::evaluate(model, step, task, &message, sheet);
     }
-    let profile = resolve(id).context("unregistered model")?;
     sheet.meter.model = Some(id.to_owned());
-    message["model_discipline"] = json!(profile.discipline());
-    assert!(message["model_discipline"].is_string());
     match step {
         Step::Locate => locate(model, task, &message, sheet).map(Reply::Locate),
         Step::Hunt => hunt(model, task, &message, sheet, bench).map(Reply::Hunt),
@@ -150,24 +147,23 @@ pub fn leads(
     assert!(sheet.leads.is_empty());
     assert!(asked.more.is_some() || asked.other.is_some());
     let hunter = sheet.meter.model.as_deref().and_then(resolve);
-    let hunter = hunter.context("unregistered model")?;
-    let hunting = |lens, sheet: &mut Sheet| {
-        let mut stage = context::hunt(plan, lens, sheet);
-        stage["model_discipline"] = json!(hunter.discipline());
-        stage
-    };
+    let hunter = hunter.context("unregistered model")?.id;
     if let (None, Some(claim)) = (&sheet.thread, &asked.more) {
         let prefix = context::prefix(plan, snapshot, &Step::Hunt)?;
-        let earlier = exchange::recalled(prefix, &hunting(plan.lens, sheet), claim);
-        sheet.thread = Some((hunter.id.to_owned(), earlier));
+        let stage = context::hunt(plan, plan.lens, sheet);
+        let earlier = exchange::recalled(prefix, &stage, (hunter, claim));
+        sheet.thread = Some((hunter.to_owned(), earlier));
     }
     let origin = sheet.origin.clone();
+    let spares = plan
+        .standings
+        .line(Action::Hunt, MODELS, &[hunter.to_owned()]);
     let task = Exchange {
-        id: hunter.id,
+        id: hunter,
         prefix: "",
         max_turns: LEAD_TURNS_MAX,
         effort: KNOBS.hunt,
-        spares: &[],
+        spares: &spares,
         plan,
         snapshot,
         origin: origin.as_ref(),
@@ -177,13 +173,13 @@ pub fn leads(
         && sheet.leads.len() < LEADS_MAX
         && let Some(lead) = task.checked(model, &json!({"more":true}), sheet, bench, check)??
     {
-        sheet.leads.push(lead);
+        record(plan, sheet, lead);
     }
     assert!(sheet.leads.len() <= LEADS_MAX);
     asked.more = None;
     if let Some(lens) = asked.other {
         assert_ne!(plan.lens, lens);
-        let stage = hunting(lens, sheet);
+        let stage = context::hunt(plan, lens, sheet);
         let task = Exchange {
             max_turns: TURNS_MAX,
             ..task
@@ -194,12 +190,24 @@ pub fn leads(
             found: claim.is_some(),
             covered: sheet.covered.take(),
         });
-        sheet
-            .leads
-            .extend(claim.map(|claim| (plan.target.clone(), claim)));
+        if let Some(claim) = claim {
+            record(plan, sheet, (plan.target.clone(), claim));
+        }
         asked.other = None;
     }
     Ok(())
+}
+
+fn record(plan: &Plan, sheet: &mut Sheet, (target, claim): (String, Claim)) {
+    assert!(plan.editable.contains_key(&target));
+    assert!(sheet.meter.model.is_some());
+    sheet.leads.push(Bug {
+        target: Some(target),
+        runtime: Some(plan.recipe.runtime),
+        claim: Some(claim),
+        finder: sheet.meter.model.clone(),
+        ..Bug::default()
+    });
 }
 
 fn lead(plan: &Plan, mut data: Value) -> Result<Option<(String, Claim)>> {
@@ -551,7 +559,6 @@ pub fn check_reachability(
     );
     let stage = json!({
         "instructions": include_str!("../prompts/reach.txt"),
-        "model_discipline": resolve(id).expect("registered judge").discipline(),
         "advisory": advisory_text,
     });
     sheet.meter.model = Some(id.into());
