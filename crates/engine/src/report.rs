@@ -286,7 +286,7 @@ impl Repo {
                 Some(Outcome::Landed)
                     if t.delivery
                         .as_ref()
-                        .is_some_and(|d| d.gate == symbiote_core::accept::Gate::Failed) =>
+                        .is_some_and(crate::acceptance::Receipt::broke_main) =>
                 {
                     "post_merge_failed"
                 }

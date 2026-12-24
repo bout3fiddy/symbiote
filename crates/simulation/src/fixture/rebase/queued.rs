@@ -129,7 +129,8 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
         let waiting = run.step(id)?;
         assert_eq!(waiting["pending"]["phase"]["monitoring"], *merged);
     }
-    (run.host.main_running, run.host.red) = (false, fails);
+    run.host.main_running = false;
+    run.host.cancelled = fails.then(|| run.host.main.clone());
     let ledger = run.repo.state_dir.join("simulation.json");
     fs::write(&ledger, "{}")?;
     for _ in 0..=u32::from(fails) {
@@ -139,12 +140,15 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
     let state = run.repo.state()?;
     assert_eq!(state.suspended, fails.then_some(second));
     assert!(state.deliveries().next().is_none());
-    for (id, merged) in [(first, earlier), (second, run.host.main)] {
+    let came_back = run.repo.report(200)?["north_star"]["came_back"].clone();
+    assert_eq!(came_back, u32::from(fails), "blamed for the next fix");
+    for (id, merged, is_good) in [(first, earlier, true), (second, run.host.main, !fails)] {
         let receipt = run.repo.inspect(id, false)?["delivery"].clone();
         assert_eq!(receipt["outcome"], "landed");
-        assert_eq!(ledger.contains(&merged), !fails, "a bad fix is a model");
+        assert_eq!(ledger.contains(&merged), is_good, "a bad fix is a model");
         assert_eq!(receipt["merged"], merged);
         assert_eq!(receipt["gate"], if fails { "failed" } else { "passed" });
+        assert_eq!(receipt["own"], if is_good { "passed" } else { "failed" });
     }
     Ok(())
 }
@@ -163,7 +167,8 @@ fn cancelled(mut run: Burst, first: u64) -> Result<()> {
     assert_eq!(run.step(first)?["rerun"], true);
     assert_eq!(run.host.rerun, Some(newer));
     let landed = run.step(first)?;
-    assert_eq!(landed["delivery"]["gate"], "passed");
+    let both = [&landed["delivery"]["own"], &landed["delivery"]["gate"]];
+    assert_eq!(both, ["failed", "passed"], "hid a failed push");
     assert_eq!(landed["delivery"]["merged"], ours);
     assert!(run.repo.state()?.suspended.is_none());
     Ok(())

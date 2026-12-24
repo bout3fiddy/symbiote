@@ -186,9 +186,9 @@ impl<'a> Totals<'a> {
             file.landed += 1;
             self.landed_ids.insert(id);
             if t.feedback == Some(Feedback::Regressed)
-                || t.delivery.as_ref().is_some_and(|d| {
-                    d.gate == symbiote_core::accept::Gate::Failed && d.merged.is_some()
-                })
+                || t.delivery
+                    .as_ref()
+                    .is_some_and(crate::acceptance::Receipt::broke_main)
             {
                 self.came_back_ids.insert(id);
             }

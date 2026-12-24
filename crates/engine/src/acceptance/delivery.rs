@@ -3,6 +3,7 @@ use super::*;
 struct Observation {
     current: String,
     branch: Option<String>,
+    own: Gate,
     gate: Gate,
     next: Next,
 }
@@ -12,6 +13,7 @@ impl Observation {
         Self {
             current: job.base.clone(),
             branch: None,
+            own: Gate::Running,
             gate: Gate::Running,
             next: Next::Wait,
         }
@@ -228,6 +230,7 @@ impl Repo {
         Ok(Observation {
             current,
             branch,
+            own,
             gate,
             next,
         })
@@ -247,6 +250,7 @@ impl Repo {
         let Observation {
             current,
             branch,
+            own,
             gate,
             next,
         } = observed;
@@ -276,6 +280,13 @@ impl Repo {
             Next::Learn => {
                 assert!(matches!(job.phase, Phase::Monitoring(_)));
                 assert!(matches!(gate, Gate::Passed | Gate::Failed));
+                assert_ne!(own, Gate::Running);
+                let earlier = state.landing.iter_mut().rev();
+                for fix in earlier.take_while(|fix| fix.id != job.id) {
+                    let head = fix.phase.sha().context("missing merged revision")?;
+                    fix.own = Some(remote.checks(&policy, &policy.branch, head)?);
+                }
+                job.own = Some(own);
                 let _ = remote.delete_branch(&policy, &job.branch);
                 return self.end_job(state, &job, Outcome::Landed, gate);
             }

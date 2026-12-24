@@ -139,6 +139,7 @@ impl Repo {
             repository: self.root.display().to_string(),
             merged: merged.map(str::to_owned),
             gate: Gate::Missing,
+            own: None,
             outcome,
             note,
         };

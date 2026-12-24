@@ -99,10 +99,8 @@ impl History {
             self.refusals.extend(trace.objections().last().cloned());
         }
         let signal = self.signals.entry(trace.run.target.clone()).or_default();
-        let post_merge_failed = trace
-            .delivery
-            .as_ref()
-            .is_some_and(|d| d.gate == symbiote_core::accept::Gate::Failed && d.merged.is_some());
+        let broke_main = crate::acceptance::Receipt::broke_main;
+        let post_merge_failed = trace.delivery.as_ref().is_some_and(broke_main);
         if post_merge_failed && trace.feedback.is_none() {
             signal.record(trace.run.base == *base, Outcome::Rejected, None);
         } else {

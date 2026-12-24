@@ -111,6 +111,8 @@ pub struct Delivery {
     tries: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     failed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<Gate>,
     pub phase: Phase,
 }
 
@@ -183,6 +185,7 @@ impl Delivery {
             refused: None,
             tries: 0,
             failed: vec![],
+            own: None,
             policy,
             phase: Phase::Preparing,
         };
@@ -221,9 +224,20 @@ pub struct Receipt {
     pub repository: String,
     pub merged: Option<String>,
     pub gate: Gate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<Gate>,
     pub outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+impl Receipt {
+    pub(crate) fn broke_main(&self) -> bool {
+        assert_eq!(self.merged.is_some(), self.outcome == Outcome::Landed);
+        assert!(self.own.is_none() || self.merged.is_some());
+        let is_red = self.gate == Gate::Failed && self.own != Some(Gate::Passed);
+        self.merged.is_some() && is_red
+    }
 }
 
 pub trait Remote {
@@ -437,8 +451,10 @@ impl Repo {
         if outcome == Outcome::Landed {
             assert!(matches!(job.phase, Phase::Monitoring(_)));
             assert!(matches!(gate, Gate::Passed | Gate::Failed));
+            assert!(job.own.is_some());
             while let Some(earlier) = state.landing.pop_if(|fix| fix.id != job.id) {
                 assert_ne!(earlier.phase.sha(), job.phase.sha());
+                assert!(earlier.own.is_some());
                 self.settle(state, &earlier, outcome, gate)?;
             }
             assert_eq!(state.landing.last().map(|last| last.id), Some(job.id));
@@ -456,12 +472,14 @@ impl Repo {
         gate: Gate,
     ) -> Result<Receipt> {
         assert!(outcome != Outcome::Landed || job.is_merged());
+        assert!(outcome == Outcome::Landed || job.own.is_none());
         let merged = job.phase.sha().filter(|_| outcome == Outcome::Landed);
         let receipt = Receipt {
             repository: job.policy.repository.clone(),
             outcome,
             merged: merged.map(str::to_owned),
             gate,
+            own: job.own,
             note: None,
         };
         self.close(state, job.id, &receipt)?;
@@ -477,7 +495,7 @@ impl Repo {
             trace.delivery = Some(receipt.clone());
             Ok(())
         })?;
-        if receipt.gate != Gate::Failed
+        if !receipt.broke_main()
             && let Some(merged) = &receipt.merged
         {
             let _ = self.record_simulation_mutant(merged);
