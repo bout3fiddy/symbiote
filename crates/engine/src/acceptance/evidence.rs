@@ -113,48 +113,24 @@ fn validate_review(
 ) -> Result<()> {
     assert!(!author.is_empty());
     assert!(finders.iter().all(|model| !model.is_empty()));
-    let author_family = symbiote_core::model_family(author);
-    let is_finder = |family: &str| {
-        let mut found = finders
-            .iter()
-            .map(|model| symbiote_core::model_family(model));
-        found.any(|finder| finder == family)
-    };
-    ensure!(
-        judge
-            .model
-            .as_deref()
-            .is_some_and(|id| { !id.is_empty() && !is_finder(symbiote_core::model_family(id)) })
-            && reviewer.model.as_deref().is_some_and(|id| {
-                !id.is_empty()
-                    && symbiote_core::model_family(id) != author_family
-                    && !is_finder(symbiote_core::model_family(id))
-            }),
-        "independent review missing"
-    );
-    let distinct_approvals = |stage: &crate::Meter, forbid_author: bool| -> Result<usize> {
+    let family = symbiote_core::model_family;
+    let is_finder = |voter: &str| finders.iter().any(|model| family(model) == voter);
+    let approvals = |stage: &crate::Meter, author: Option<&str>| -> Result<usize> {
         let mut families = std::collections::BTreeSet::new();
-        for call in stage
-            .calls
-            .iter()
-            .filter(|call| call.reason.as_deref() == Some("approved"))
-        {
-            let id = call
-                .model
-                .as_deref()
-                .filter(|m| !m.is_empty())
-                .context("missing voter")?;
-            let family = symbiote_core::model_family(id);
+        let votes = stage.calls.iter();
+        for vote in votes.filter(|call| call.reason.as_deref() == Some("approved")) {
+            let model = vote.model.as_deref().filter(|model| !model.is_empty());
+            let voter = family(model.context("missing voter")?);
             ensure!(
-                !is_finder(family) && (!forbid_author || family != author_family),
+                !is_finder(voter) && author != Some(voter),
                 "panel lacked family independence"
             );
-            families.insert(family);
+            families.insert(voter);
         }
         Ok(families.len())
     };
     ensure!(
-        distinct_approvals(judge, false)? >= 1 && distinct_approvals(reviewer, true)? >= 2,
+        approvals(judge, None)? >= 1 && approvals(reviewer, Some(family(author)))? >= 2,
         "panel incomplete"
     );
     Ok(())

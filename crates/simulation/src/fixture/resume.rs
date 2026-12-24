@@ -14,6 +14,8 @@ const STEPS: [Action; 7] = [
     Action::Publish,
 ];
 
+type Spoiled = (Action, Option<&'static str>);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum End {
     Error,
@@ -57,7 +59,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
     outgrown_probe(case)?;
     costly_bug(case)?;
     kept_side(case)?;
-    unsigned_verdict(case)
+    spoiled_panel(case)
 }
 
 fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
@@ -162,9 +164,9 @@ pub(super) fn told(stages: &Value) -> Value {
     told.collect()
 }
 
-fn given_up(repo: &Repo, case: Sample, at: Action, unsigned: Option<Action>) -> Result<()> {
+fn given_up(repo: &Repo, case: Sample, at: Action, spoiled: Option<Spoiled>) -> Result<()> {
     for cut_offs in 1..=3 {
-        let run = stopped(repo, case, at, End::Error, unsigned)?.context("missing run")?;
+        let run = stopped(repo, case, at, End::Error, spoiled)?.context("missing run")?;
         assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Interrupted));
         assert_eq!(repo.unfinished()?.len(), usize::from(cut_offs < 3));
         let is_over = !repo.inspect(1, false)?["outcome"].is_null();
@@ -304,20 +306,23 @@ test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
     Ok(())
 }
 
-fn unsigned_verdict(case: Sample) -> Result<()> {
-    for (at, unsigned) in [
-        (Action::Repair, Action::Judge),
-        (Action::Land, Action::Judge),
-        (Action::Land, Action::Review),
+fn spoiled_panel(case: Sample) -> Result<()> {
+    let missing = Some("panel incomplete");
+    let related = Some("panel lacked family independence");
+    for (at, action, voter, expected) in [
+        (Action::Repair, Action::Judge, None, None),
+        (Action::Land, Action::Judge, None, missing),
+        (Action::Land, Action::Review, None, missing),
+        (Action::Land, Action::Review, Some(ERGO), related),
     ] {
+        let spoiled = Some((action, voter));
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
-        let is_resumed = at == Action::Repair;
-        if is_resumed {
-            given_up(&repo, case, at, Some(unsigned))?;
+        if expected.is_none() {
+            given_up(&repo, case, at, spoiled)?;
             assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
         } else {
-            let run = stopped(&repo, case, at, End::Error, Some(unsigned))?;
+            let run = stopped(&repo, case, at, End::Error, spoiled)?;
             assert!(run.is_some_and(|run| run.outcome == Outcome::Ready));
         }
         let mut state = repo.state()?;
@@ -325,8 +330,7 @@ fn unsigned_verdict(case: Sample) -> Result<()> {
         repo.save(&state)?;
         let refusal = repo.review(state.sequence).err();
         let refusal = refusal.map(|error| error.root_cause().to_string());
-        let expected = (!is_resumed).then_some("panel incomplete");
-        assert_eq!(refusal.as_deref(), expected, "{unsigned:?}");
+        assert_eq!(refusal.as_deref(), expected, "{spoiled:?}");
     }
     Ok(())
 }
@@ -336,7 +340,7 @@ fn stopped(
     case: Sample,
     at: Action,
     end: End,
-    unsigned: Option<Action>,
+    spoiled: Option<Spoiled>,
 ) -> Result<Option<symbiote_engine::Record>> {
     STOP.store(false, Ordering::Relaxed);
     Controller {
@@ -356,7 +360,7 @@ fn stopped(
         repo,
         end,
         at,
-        unsigned,
+        spoiled,
     })
 }
 
@@ -411,7 +415,7 @@ struct Interrupt<'a> {
     repo: &'a Repo,
     end: End,
     at: Action,
-    unsigned: Option<Action>,
+    spoiled: Option<Spoiled>,
 }
 
 impl Workers for Interrupt<'_> {
@@ -434,8 +438,12 @@ impl Workers for Interrupt<'_> {
                 Some(done) => (Some(Action::Review), &mut done.1.meter.calls),
                 None => (step.action(), &mut sheet.meter.calls),
             };
-            if action == self.unsigned {
-                votes.pop();
+            if let Some((_, voter)) = self.spoiled.filter(|(of, _)| action == Some(*of)) {
+                let vote = votes.pop().zip(voter);
+                votes.extend(vote.map(|(vote, model)| symbiote_engine::Meter {
+                    model: Some(model.into()),
+                    ..vote
+                }));
             }
             return reply;
         }
