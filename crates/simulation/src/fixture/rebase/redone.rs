@@ -62,7 +62,7 @@ fn redone(case: Sample, after: After) -> Result<()> {
     let fix = run.ticket.proposal.context("no proposal")?.commit;
     repo.git(&["merge", "-q", "--squash", &fix])?;
     commit(&repo, &[("helper.ts", MIXED)])?;
-    repo.done(1, Some(&repo.base()?.head), None)?;
+    repo.done(1, None, Some(&repo.base()?.head), None)?;
     let later = text(&repo)? + LATER;
     commit(&repo, &[(case.path, &later)])?;
     if after == After::NeededElsewhere {

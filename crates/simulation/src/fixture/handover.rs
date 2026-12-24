@@ -44,22 +44,30 @@ pub(super) fn replay() -> Result<()> {
         check_stages(&repo, checks)?;
         assert_eq!(fix["proof"]["claim"]["probe"], case.probe);
         assert!(repo.next(LEASE_MS)?.is_none(), "handed out twice");
-        let again = repo.next(1 + LEASE_MS)?;
-        assert_eq!(again, Some(fix.clone()), "an abandoned fix is stuck");
+        let mut again = repo
+            .next(1 + LEASE_MS)?
+            .context("an abandoned fix is stuck")?;
+        assert_eq!(
+            (&fix["claim"], &again["claim"]),
+            (&json!(1), &json!(1 + LEASE_MS))
+        );
+        again["claim"] = json!(1);
+        assert_eq!(again, fix, "handed out another fix");
         let commit = fix["proposal"]["commit"].as_str();
         assert!(commit.is_some());
         moved_base(&repo, is_merged)?;
+        let now = Some(1 + LEASE_MS);
         assert!(
-            repo.done(1, commit, None).is_err(),
+            repo.done(1, now, commit, None).is_err(),
             "counted before it was merged"
         );
         assert!(
-            repo.done(1, None, Some(" ")).is_err(),
+            repo.done(1, now, None, Some(" ")).is_err(),
             "turned down without a reason"
         );
-        settle(&repo, commit.filter(|_| is_merged))?;
+        settle(&repo, now, commit.filter(|_| is_merged))?;
         assert!(repo.state()?.waiting.is_empty());
-        assert!(repo.done(1, commit, None).is_err(), "answered twice");
+        assert!(repo.done(1, now, commit, None).is_err(), "answered twice");
     }
     Ok(())
 }
@@ -105,12 +113,19 @@ fn check_stages(repo: &Repo, checks: usize) -> Result<()> {
     Ok(())
 }
 
-fn settle(repo: &Repo, commit: Option<&str>) -> Result<()> {
+fn settle(repo: &Repo, claim: Option<u64>, commit: Option<&str>) -> Result<()> {
     let why = commit.is_none().then_some("The limit is a floor by design");
     if let Some(commit) = commit {
         repo.git(&["merge", "-q", "--ff-only", commit])?;
     }
-    let record = repo.done(1, commit, why)?;
+    let before = repo.state()?.waiting;
+    for late in [Some(1), None] {
+        let answer = repo.done(1, late, commit, why);
+        assert!(answer.is_err(), "an old claim answered for a newer one");
+        assert_eq!(repo.state()?.waiting, before);
+        assert!(repo.inspect(1, false)?["delivery"].is_null());
+    }
+    let record = repo.done(1, claim, commit, why)?;
     let outcome = [Outcome::Declined, Outcome::Landed][usize::from(commit.is_some())];
     assert_eq!(record.outcome, outcome);
     assert_eq!(repo.inspect(1, false)?["delivery"]["merged"], json!(commit));

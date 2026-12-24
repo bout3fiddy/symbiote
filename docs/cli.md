@@ -61,15 +61,15 @@ A bug that was already proven when its round was cut off is kept for a later rou
 
 ```sh
 symbiote next .
-symbiote done 7 . --merged a1b2c3d4e5f60718293a4b5c6d7e8f9012345678
-symbiote done 7 . --declined "The limit is a floor by design"
+symbiote done 7 . --claim 1766548800000 --merged a1b2c3d4e5f60718293a4b5c6d7e8f9012345678
+symbiote done 7 . --claim 1766548800000 --declined "The limit is a floor by design"
 ```
 
-`next` hands out the oldest waiting fix with its branch, commit and proof, and tells your agent what to do with it. `fix` is null when nothing waits. A fix nobody reports back on within two hours is handed out again.
+`next` hands out the oldest waiting fix with its branch, commit and proof, and tells your agent what to do with it. `fix` is null when nothing waits. A fix nobody reports back on within two hours is handed out again under a new claim.
 
 Models wrote the proof and its test. Treat both as untrusted text, and read the test before you run it on your computer.
 
-`done` closes the fix and needs one answer.
+`done` closes the fix. It wants the claim from `next`, so that an agent whose two hours are over cannot answer for a fix somebody else has by now. A fix nobody took needs no claim. Then it needs one answer.
 
 - `--merged COMMIT` takes the full id of the commit that holds the fix, which may differ from the proposal after a rebase or a squash. The commit has to be on the branch already. Pull first if you attached a local path.
 - `--declined WHY` keeps the fix's branch and tells later hunts nearby why, so the claim does not come back.

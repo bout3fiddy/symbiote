@@ -12,10 +12,10 @@ impl Repo {
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
         ensure!(state.sequence > 0, "Symbiote never hunted here, {ATTACHED}");
-        let Some(id) = state.waiting.take(now_ms) else {
+        let Some((id, claim)) = state.waiting.take(now_ms) else {
             return Ok(None);
         };
-        assert!(state.waiting.contains(id));
+        assert!(state.waiting.is_held(id, Some(claim)));
         assert!(state.open_fixes().all(|job| job.id != id));
         self.save(&state)?;
         let run = self.inspect(id, true)?;
@@ -25,7 +25,7 @@ impl Repo {
         assert_eq!(trace.outcome, Some(Outcome::Ready));
         assert!(trace.run.proposal.is_some());
         Ok(Some(json!({
-            "id": id, "title": trace.title, "target": trace.run.target,
+            "id": id, "claim": claim, "title": trace.title, "target": trace.run.target,
             "changed": trace.changed, "base": trace.run.base, "proposal": trace.run.proposal,
             "checkout": self.root, "clean_suite": trace.clean_suite(), "proof": candidate["proof"],
         })))
@@ -106,10 +106,20 @@ impl Repo {
         Ok(landed)
     }
 
-    pub fn done(&self, id: u64, merged: Option<&str>, why: Option<&str>) -> Result<Record> {
+    pub fn done(
+        &self,
+        id: u64,
+        claim: Option<u64>,
+        merged: Option<&str>,
+        why: Option<&str>,
+    ) -> Result<Record> {
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
         ensure!(state.waiting.contains(id), "fix {id} is not waiting");
+        ensure!(
+            state.waiting.is_held(id, claim),
+            "only the claim that symbiote next gave last can answer for fix {id}"
+        );
         assert!(state.open_fixes().all(|job| job.id != id));
         if let Some(commit) = merged {
             ensure!(sha(commit), "expected a full commit id");

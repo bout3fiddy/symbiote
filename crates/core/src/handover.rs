@@ -22,7 +22,7 @@ impl Handover {
         assert!(known.is_none(), "a fix was offered twice");
     }
 
-    pub fn take(&mut self, now_ms: u64) -> Option<u64> {
+    pub fn take(&mut self, now_ms: u64) -> Option<(u64, u64)> {
         let is_free = |fix: &Fix| match fix {
             Fix::Waiting => true,
             Fix::Taken { at_ms } => now_ms.saturating_sub(*at_ms) >= LEASE_MS,
@@ -31,7 +31,16 @@ impl Handover {
         *fix = Fix::Taken { at_ms: now_ms };
         assert!(*id > 0);
         assert!(!is_free(fix));
-        Some(*id)
+        Some((*id, now_ms))
+    }
+
+    pub fn is_held(&self, id: u64, claim: Option<u64>) -> bool {
+        assert!(id > 0);
+        assert!(self.0.keys().all(|id| *id > 0));
+        self.0.get(&id).is_some_and(|fix| match fix {
+            Fix::Waiting => claim.is_none(),
+            Fix::Taken { at_ms } => claim == Some(*at_ms),
+        })
     }
 
     pub fn settle(&mut self, id: u64) {

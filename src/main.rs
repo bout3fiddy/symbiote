@@ -159,7 +159,8 @@ fn done(answer: &Answer, json: bool) -> Result<()> {
     assert!(answer.merged.is_none() || answer.declined.is_none());
     let repo = answer.run.repo()?;
     let merged = answer.merged.as_deref();
-    let record = repo.done(answer.run.id, merged, answer.declined.as_deref())?;
+    let declined = answer.declined.as_deref();
+    let record = repo.done(answer.run.id, answer.claim, merged, declined)?;
     assert_eq!(record.ticket.id, answer.run.id);
     let _ = service::notify(&repo);
     report(json!(record), json);
@@ -410,6 +411,8 @@ struct Run {
 struct Answer {
     #[command(flatten)]
     run: Run,
+    #[arg(long,value_name="NUMBER",help=help::CLAIM)]
+    claim: Option<u64>,
     #[arg(long,value_name="COMMIT",help=help::MERGED)]
     merged: Option<String>,
     #[arg(long,value_name="WHY",help=help::DECLINED)]
