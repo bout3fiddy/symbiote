@@ -8,6 +8,7 @@ type Call<'a> = (&'a str, Option<&'a str>, u64);
 const DAY_MS: u64 = 86_400_000;
 const TOLD: &str = "carried over";
 const OUTDATED: u64 = 11;
+const FALSE_ALARM: u64 = 13;
 
 pub(super) fn replay() -> Result<()> {
     let dir = tempdir()?;
@@ -82,6 +83,9 @@ fn record(
     if !stages.is_null() {
         run["stages"] = stages;
     }
+    if id == FALSE_ALARM {
+        run["feedback"] = json!(Feedback::FalsePositive);
+    }
     if id == OUTDATED {
         run["harness_epoch"] = json!(symbiote_core::HARNESS_EPOCH - 1);
     }
@@ -151,6 +155,9 @@ fn finished(repo: &Repo) -> Result<()> {
     ];
     cut[3]["meter"]["reason"] = "incomplete_inference".into();
     record(repo, 6, 0, Outcome::Interrupted, json!(cut))?;
+    let unwanted = json!(cut[..2]);
+    record(repo, FALSE_ALARM, 0, Outcome::Landed, unwanted.clone())?;
+    record(repo, 14, 0, Outcome::Declined, unwanted)?;
     for id in 7..=8 {
         record(repo, id, 0, Outcome::Interrupted, Value::Null)?;
     }
@@ -163,10 +170,10 @@ fn finished(repo: &Repo) -> Result<()> {
 
 fn check_tallies(jobs: &Value) -> Result<()> {
     for (job, model, unsound, sound, [voted, open], usd) in [
-        ("hunt", DEEPSEEK, [0, 0], [1, 1], [0, 0], 205),
-        ("hunt", ERGO, [0, 0], [0, 2], [0, 0], 1006),
+        ("hunt", DEEPSEEK, [0, 0], [1, 1], [0, 0], 410),
+        ("hunt", ERGO, [0, 0], [0, 4], [0, 0], 1012),
         ("hunt", KIMI, [0, 0], [0, 0], [0, 0], 9),
-        ("judge", GLM, [0, 0], [1, 1], [0, 1], 20),
+        ("judge", GLM, [0, 1], [1, 1], [0, 2], 40),
         ("judge", QWEN, [0, 0], [0, 0], [0, 0], 0),
         ("repair", ERGO, [0, 0], [1, 1], [0, 0], 70),
         ("repair", GLM, [0, 0], [0, 2], [2, 0], 40),
@@ -174,7 +181,7 @@ fn check_tallies(jobs: &Value) -> Result<()> {
         ("repair", KIMI, [0, 0], [0, 0], [0, 1], 50),
         ("review", DEEPSEEK, [0, 3], [0, 0], [0, 0], 3),
         ("review", GLM, [0, 0], [1, 1], [0, 0], 3),
-        ("review", KIMI, [0, 1], [1, 1], [0, 0], 10),
+        ("review", KIMI, [0, 2], [1, 1], [0, 0], 12),
         ("review", ERGO, [2, 2], [0, 0], [2, 0], 2),
         ("review", MIMO, [0, 2], [0, 0], [2, 0], 2),
         ("review", QWEN, [2, 2], [1, 1], [2, 0], 18),
