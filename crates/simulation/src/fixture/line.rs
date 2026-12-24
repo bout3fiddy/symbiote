@@ -186,6 +186,7 @@ fn grown(repo: &Repo) -> Result<u64> {
         let formula = name.map(|name| Formula {
             file: "total.tla".into(),
             name: name.into(),
+            definition: String::new(),
         });
         let invariant = Invariant {
             formula,
@@ -195,7 +196,7 @@ fn grown(repo: &Repo) -> Result<u64> {
     };
     let (named, invariant) = (invariant(Some("Total"))?, invariant(None)?);
     assert_ne!(named, invariant, "a formula was lost");
-    let places = |files: &[(&str, &str)], after: Option<u64>| {
+    let places = |files: &[(&str, &str)]| {
         let place = |(path, oid): &(&str, &str)| Place {
             path: (*path).into(),
             oid: (*oid).into(),
@@ -204,22 +205,17 @@ fn grown(repo: &Repo) -> Result<u64> {
         let files = Files {
             how: "it adds the parts up".into(),
             files: files.iter().map(place).collect(),
-            after,
         };
         draft(Some(invariant), PROMISE, Body::Files(files))
     };
     let (one, two) = (("one.ts", "a"), ("two.ts", "a"));
-    let files = repo.add_row(&places(&[one, two], None))?;
-    assert_eq!(repo.add_row(&places(&[two, one], None))?, files);
-    for other in [
-        places(&[one], None),
-        places(&[one, ("two.ts", "b")], None),
-        places(&[one, two], Some(files)),
-    ] {
+    let files = repo.add_row(&places(&[one, two]))?;
+    assert_eq!(repo.add_row(&places(&[two, one]))?, files);
+    for other in [places(&[one]), places(&[one, ("two.ts", "b")])] {
         assert_ne!(repo.add_row(&other)?, files, "{other:?}");
     }
     for count in [0, 13] {
-        assert!(repo.add_row(&places(&vec![one; count], None)).is_err());
+        assert!(repo.add_row(&places(&vec![one; count])).is_err());
     }
     let above = repo.above(files)?;
     let above: Vec<_> = above.iter().map(|row| row.id).collect();
@@ -230,7 +226,7 @@ fn grown(repo: &Repo) -> Result<u64> {
     assert_eq!((row.is_reported, row.harm), (true, Some(High)));
     let row = offered.iter().find(|row| row.id == first);
     assert!(!row.context("the document is not offered")?.is_reported);
-    assert_eq!(repo.rows(Some(Kind::Files), None)?.len(), 4);
+    assert_eq!(repo.rows(Some(Kind::Files), None)?.len(), 3);
     let older = repo.rows(None, Some(named))?;
     assert_eq!(older[0].id, promise);
     Ok(files)

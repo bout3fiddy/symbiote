@@ -9,10 +9,10 @@ METHOD:
 2. For a formal spec, first work out from its comments and actions who and what in the real program it stands for. Then write one sentence for each name in request.checks: the promise behind it, not the formula read aloud.
 - If the definition is only a flag or a count, go to the actions that change it: the mistake they record is what must never happen.
 - A switch that the configuration sets to FALSE is a known mistake: what goes wrong with it on shows what the name protects. The program has no such switch, so never mention it.
-- Small numbers, and variables that only keep count for the proof, belong to the model: say "its limit", and say what happens to the thing that is counted.
+- Small numbers keep the model finite and are not real: say "its limit".
 - Hold the sentence against definition and comments: it claims no more and no less, and it names every exception, such as what begins the thing anew.
 Every name has to come back: in invariants, or in left_out with the reason if it only checks types, only helps the model, or is in request.known already.
-3. One sentence each, understood without the document: who or what, by the name its users would give it, when, and what always or never holds. It must be possible to show a violation from the outside. Leave out truisms, wording, layout, and what no test could show. No file names and no names from the code.
+3. One sentence each, understood without the document: who or what, by the name its users would give it, when, and what always or never holds. It must be possible to show a violation from the outside. Leave out truisms, wording, layout, and what no test could show. No file names and no names from the code. A sentence about flags, counters, lists, or states still speaks of the model: say what happens to people and their things instead.
 4. harm says what people lose if it breaks. critical: data or rights in the wrong hands, or lost work. high: an action done twice, in the wrong name, or not at all, or a stuck program. medium: a wrong result that somebody notices and can repair. low: the rest.
 5. request.known lists invariants that are written down already, those from a spec with their name. Leave out what says the same in other words.
 

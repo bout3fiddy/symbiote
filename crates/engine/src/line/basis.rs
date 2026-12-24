@@ -4,7 +4,7 @@ use crate::project::{Basis, CONFIGURATION, SPEC};
 use crate::{Plan, Ticket};
 use serde_json::{Map, Value};
 use symbiote_core::Step;
-use symbiote_core::intent::{Entry, INVARIANTS_MAX, checked_names, says};
+use symbiote_core::intent::{Entry, INVARIANTS_MAX, checked_names, definition, says};
 use symbiote_core::line::rest_ms;
 
 const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
@@ -54,6 +54,10 @@ impl Row {
                 let formula = invariant.formula.as_ref();
                 tell("formula", json!(formula.map(|formula| &formula.name)));
                 tell("source", json!(formula.map(|formula| &formula.file)));
+                tell(
+                    "definition",
+                    json!(formula.map(|formula| &formula.definition)),
+                );
             }
             Body::Files(place) => {
                 let file = |file: &Place| json!({"path": file.path, "why": file.why});
@@ -193,7 +197,11 @@ pub(crate) fn write_down(
             Entry::Invariant(told) => {
                 let name = told.formula.clone().filter(|_| source.ends_with(SPEC));
                 let file = source.to_owned();
-                let formula = name.map(|name| Formula { file, name });
+                let formula = name.map(|name| Formula {
+                    file,
+                    definition: definition(&basis.text, &name),
+                    name,
+                });
                 let harm = told.harm;
                 (&told.words, Body::Invariant(Invariant { formula, harm }))
             }
@@ -205,14 +213,7 @@ pub(crate) fn write_down(
                 };
                 let files = place.files.iter().map(file).collect::<Result<_>>()?;
                 let how = place.how.clone();
-                (
-                    &basis.words,
-                    Body::Files(Files {
-                        how,
-                        files,
-                        after: None,
-                    }),
-                )
+                (&basis.words, Body::Files(Files { how, files }))
             }
         };
         let draft = Draft {

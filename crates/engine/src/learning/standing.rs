@@ -87,6 +87,10 @@ impl Trace {
         let mut next: Option<&Stage> = None;
         for stage in stages.filter(|stage| !is_lost(stage)) {
             let (job, meter) = (stage.action, &stage.meter);
+            let is_front = matches!(job, Action::Read | Action::Derive | Action::Find);
+            if let Some(model) = meter.model.as_ref().filter(|_| is_front) {
+                standings.tried(job, model, Truth::Shown(true), false, weight);
+            }
             let is_open = next.is_none() && outcome == Outcome::Interrupted;
             let is_approved = match job {
                 Action::Judge | Action::Review => is_passed(stage),

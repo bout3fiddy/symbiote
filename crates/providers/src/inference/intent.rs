@@ -99,7 +99,8 @@ fn list<T: DeserializeOwned>(data: &Value, key: &str, count_max: usize) -> Vec<R
     entries
 }
 
-fn sorted<T>(checked: impl Iterator<Item = Result<T, String>>) -> (Vec<T>, Vec<String>) {
+fn sorted<T>(checked: impl ExactSizeIterator<Item = Result<T, String>>) -> (Vec<T>, Vec<String>) {
+    let count = checked.len();
     let (mut good, mut bad) = (vec![], vec![]);
     for (at, entry) in checked.enumerate() {
         match entry {
@@ -107,7 +108,7 @@ fn sorted<T>(checked: impl Iterator<Item = Result<T, String>>) -> (Vec<T>, Vec<S
             Err(why) => bad.push(format!("entry {}: {why}", at + 1)),
         }
     }
-    assert!(good.len() <= INVARIANTS_MAX.max(PLACES_MAX));
+    assert_eq!(good.len() + bad.len(), count);
     assert!(bad.iter().all(|why| !why.is_empty()));
     (good, bad)
 }
@@ -126,7 +127,9 @@ fn invariants(data: &Value, checks: &[String]) -> Checked {
     if checks.is_empty() {
         return (good.into_iter().map(Entry::Invariant).collect(), bad, None);
     }
-    let all = list::<Skipped>(data, "left_out", checks.len()).into_iter();
+    let left_out = !data["left_out"].is_null();
+    let all = left_out.then(|| list::<Skipped>(data, "left_out", checks.len()));
+    let all = all.unwrap_or_default().into_iter();
     let (skipped, wrong) = sorted(all.map(|entry| entry?.checked(checks)));
     bad.extend(wrong.iter().map(|why| format!("left_out, {why}")));
     let is_written = |name: &&String| good.iter().any(|rule| rule.formula.as_ref() == Some(name));

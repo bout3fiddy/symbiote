@@ -1,4 +1,4 @@
-use crate::Severity;
+use crate::{Severity, clipped};
 use serde::{Deserialize, Serialize};
 
 pub const BEHAVIOURS_MAX: usize = 12;
@@ -6,6 +6,7 @@ pub const INVARIANTS_MAX: usize = 24;
 pub const PLACES_MAX: usize = 12;
 pub const SENTENCE_CHARS_MAX: usize = 300;
 const QUOTE_CHARS_MIN: usize = 20;
+const DEFINITION_BYTES_MAX: usize = 4 * 1024;
 pub const HOW_CHARS_MAX: usize = 1500;
 const _: () = {
     assert!(BEHAVIOURS_MAX <= INVARIANTS_MAX);
@@ -74,7 +75,7 @@ pub struct Skipped {
     pub why: String,
 }
 
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     let words: Vec<_> = text.split_whitespace().collect();
     let plain = words.join(" ").to_lowercase();
     assert!(!plain.contains(['\n', '\t']));
@@ -85,6 +86,10 @@ fn plain(text: &str) -> String {
 pub fn says(text: &str, quote: &str) -> bool {
     let quote = plain(quote);
     !quote.is_empty() && plain(text).contains(&quote)
+}
+
+pub fn is_same(one: &str, other: &str) -> bool {
+    plain(one) == plain(other)
 }
 
 pub fn checked_names(configuration: &str) -> Vec<String> {
@@ -109,9 +114,19 @@ pub fn checked_names(configuration: &str) -> Vec<String> {
     names
 }
 
-pub fn names(text: &str, name: &str) -> bool {
-    let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
-    !name.is_empty() && words.any(|word| word == name)
+pub fn definition(module: &str, name: &str) -> String {
+    assert!(!name.is_empty());
+    let is_first = |line: &&str| {
+        let rest = line.strip_prefix(name).map(str::trim_start);
+        rest.is_some_and(|rest| rest.starts_with("=="))
+    };
+    let mut lines = module.lines().skip_while(|line| !is_first(line));
+    let first = lines.next();
+    let more = lines.take_while(|line| line.is_empty() || line.starts_with(char::is_whitespace));
+    let text = first.into_iter().chain(more).collect::<Vec<_>>().join("\n");
+    let text = clipped(text.trim_end(), DEFINITION_BYTES_MAX);
+    assert!(text.is_empty() || text.starts_with(name));
+    text.to_owned()
 }
 
 pub fn brief(text: &str, chars_max: usize) -> Result<String, String> {
@@ -149,7 +164,7 @@ impl Behaviour {
         if !says(text, &quote) {
             return Err("quote is not in text: copy one unbroken passage, signs included".into());
         }
-        let is_whole = plain(text) == plain(&quote);
+        let is_whole = is_same(text, &quote);
         if !is_whole && quote.chars().count() < QUOTE_CHARS_MIN {
             return Err(format!("quote has less than {QUOTE_CHARS_MIN} characters"));
         }
@@ -163,9 +178,12 @@ impl Invariant {
     pub fn checked(self, checks: &[String]) -> Result<Self, String> {
         let words = sentence(&self.words).map_err(|why| format!("words {why}"))?;
         let formula = self.formula.filter(|name| !name.trim().is_empty());
+        if formula.is_none() && !checks.is_empty() {
+            return Err("has no formula: copy the name from request.checks".into());
+        }
         if let Some(name) = formula.as_ref().filter(|name| !checks.contains(name)) {
             return Err(format!(
-                "formula {name:.80} is not in request.checks, copy it or use null"
+                "formula {name:.80} is not in request.checks, copy one of them"
             ));
         }
         assert!(words.chars().count() <= SENTENCE_CHARS_MAX);

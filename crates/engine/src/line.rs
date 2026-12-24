@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
-use symbiote_core::intent::PLACES_MAX;
+use symbiote_core::intent::{PLACES_MAX, plain};
 use symbiote_core::line::{Kind, OPEN_MAX, Waiting, line_up};
 use symbiote_core::{Claim, Outcome, Severity};
 
@@ -76,6 +76,7 @@ pub struct Behaviour {
 pub struct Formula {
     pub file: String,
     pub name: String,
+    pub definition: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,7 +99,6 @@ pub struct Place {
 pub struct Files {
     pub how: String,
     pub files: Vec<Place>,
-    pub after: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -186,15 +186,20 @@ impl Row {
 
 impl Draft {
     fn same(&self) -> String {
-        let words = self.words.split_whitespace().collect::<Vec<_>>();
-        let words = words.join(" ").to_lowercase();
+        let words = plain(&self.words);
         let same = match &self.body {
             Body::Project(document) => json!([document.path, document.oid, document.part]),
             Body::Behaviour(_) => json!([words]),
-            Body::Invariant(invariant) => json!([words, invariant.formula]),
+            Body::Invariant(invariant) => {
+                let formula = invariant.formula.as_ref();
+                json!([
+                    words,
+                    formula.map(|rule| (&rule.file, &rule.name, plain(&rule.definition)))
+                ])
+            }
             Body::Files(place) => {
                 let files = place.files.iter().map(|file| (&file.path, &file.oid));
-                json!([self.parent, files.collect::<BTreeSet<_>>(), place.after])
+                json!([self.parent, files.collect::<BTreeSet<_>>()])
             }
             Body::Bug(bug) => {
                 let claim = bug.claim.as_ref();

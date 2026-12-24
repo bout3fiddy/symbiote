@@ -1,14 +1,15 @@
 use super::*;
-use crate::project::{Inventory, SPEC};
+use crate::project::{CONFIGURATION, Inventory, SPEC};
 use symbiote_core::clipped;
-use symbiote_core::intent::{names, says};
+use symbiote_core::intent::{checked_names, definition, is_same, says};
 
 const PART_BYTES_MAX: usize = 8 * 1024;
 const REPLACED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
     WHERE kind = 'project' AND body ->> '$.path' = ?1 AND body ->> '$.oid' <> ?2
-        AND state <> 'taken'";
+        AND (state = 'waiting' OR state = 'done' AND NOT EXISTS (
+            SELECT 1 FROM line WHERE state = 'taken' AND kind IN ('behaviour', 'invariant')))";
 const RESTING: &str = "SELECT record FROM line
-    WHERE kind IN ('behaviour', 'invariant') AND coalesce(outcome, '') <> 'stale'
+    WHERE kind IN ('behaviour', 'invariant')
         AND ?1 IN (body ->> '$.source', body ->> '$.formula.file')";
 const LOST: &str = "WITH RECURSIVE below (id) AS (
         SELECT value FROM json_each(?1)
@@ -17,7 +18,7 @@ const LOST: &str = "WITH RECURSIVE below (id) AS (
     UPDATE line SET state = 'done', outcome = 'stale'
     WHERE id IN (SELECT id FROM below) AND (
         state = 'waiting' AND kind <> 'bug'
-        OR state = 'done' AND id IN (SELECT value FROM json_each(?1))
+        OR state = 'done' AND kind IN ('behaviour', 'invariant')
     )";
 const _: () = assert!(PART_BYTES_MAX * 2 < crate::SOURCE_BYTES_MAX);
 
@@ -43,10 +44,11 @@ impl Row {
         assert!(!self.words.is_empty());
         match &self.body {
             Body::Behaviour(told) => told.quote.is_empty() || says(text, &told.quote),
-            Body::Invariant(told) => {
-                let formula = told.formula.as_ref();
-                formula.is_none_or(|formula| names(text, &formula.name))
-            }
+            Body::Invariant(told) => told.formula.as_ref().is_none_or(|formula| {
+                let (module, by) = text.rsplit_once(CONFIGURATION).unwrap_or((text, ""));
+                let now = definition(module, &formula.name);
+                checked_names(by).contains(&formula.name) && is_same(&now, &formula.definition)
+            }),
             Body::Project(_) | Body::Files(_) | Body::Bug(_) => true,
         }
     }
@@ -62,7 +64,10 @@ impl Repo {
         let gone: Vec<_> = gone
             .map(|(path, _)| (path.clone(), String::new()))
             .collect();
-        found.retain(|path, version| !known.contains(&(path.clone(), version.clone())));
+        found.retain(|path, version| {
+            let known = known.iter().filter(|(one, _)| one == path);
+            !known.map(|(_, version)| version).eq([&*version])
+        });
         let mut changed = Vec::with_capacity(gone.len() + found.len());
         for (path, version) in gone.into_iter().chain(found) {
             let is_gone = version.is_empty();

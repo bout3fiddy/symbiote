@@ -1,7 +1,8 @@
 use super::*;
+use symbiote_core::Severity;
 use symbiote_core::intent;
 use symbiote_core::line::{Kind, rest_ms};
-use symbiote_engine::line::{Body, Progress, Row, SYMBIOTE};
+use symbiote_engine::line::{Body, Draft, Invariant, Progress, Row, SYMBIOTE};
 use symbiote_providers::boundless::{decode, encode};
 
 const GUIDE: &str = "docs/upper-limit.md";
@@ -23,8 +24,11 @@ pub(super) fn replay() -> Result<()> {
     walked()?;
     in_parts()?;
     renewed()?;
+    late()?;
+    unchecked()?;
     mended()?;
     counted()?;
+    many()?;
     strict();
     put_off()?;
     cut_at_each_save()?;
@@ -164,6 +168,12 @@ fn walked() -> Result<()> {
         seen.extend(asked);
     }
     assert_eq!(repo.state()?.budget.rounds, 0, "took a round of the day");
+    let jobs = &repo.report(50)?["standings"];
+    for (job, count) in [("read", 1.0), ("derive", 2.0), ("find", 3.0)] {
+        let models = jobs[job].as_object().context("nobody tried")?.values();
+        let tries = models.filter_map(|model| model["sound"]["tries"].as_f64());
+        assert_eq!(tries.sum::<f64>().round(), count, "{job}");
+    }
     let passage: Value = serde_json::from_str(
         seen[0].1["messages"][1]["content"]
             .as_str()
@@ -290,9 +300,7 @@ fn renewed() -> Result<()> {
     commit(&repo, GUIDE, Some(&text(LATER)))?;
     round(&repo, two)?;
     round(&repo, two)?;
-    let ends = |kind| -> Result<Vec<_>> {
-        Ok(listed(&repo, kind)?.iter().map(|row| row.outcome).collect())
-    };
+    let ends = |kind| ends(&repo, kind);
     assert_eq!(waiting(&repo)?, 2, "one promise and one invariant");
     commit(&repo, GUIDE, Some(&text("Something else")))?;
     let (_, asked) = round(&repo, answers)?;
@@ -322,9 +330,116 @@ fn renewed() -> Result<()> {
     commit(&repo, GUIDE, None)?;
     let (_, asked) = round(&repo, answers)?;
     assert_eq!(asked[0].0, "hunt", "worked for a document that is gone");
-    assert_eq!(ends(Kind::Invariant)?, [Some(Written), Some(Stale)]);
+    assert_eq!(ends(Kind::Invariant)?, [Some(Stale), Some(Stale)]);
     assert_eq!(ends(Kind::Files)?, [Some(Stale)]);
     assert_eq!(waiting(&repo)?, 0);
+    Ok(())
+}
+
+fn ends(repo: &Repo, kind: Kind) -> Result<Vec<Option<Outcome>>> {
+    Ok(listed(repo, kind)?.iter().map(|row| row.outcome).collect())
+}
+
+fn promised(step: &str, tries: usize, request: &Value, quote: &str) -> Value {
+    match step {
+        "read" => json!({"behaviours":[{"words":"The limit holds.","quote":quote}]}),
+        "derive" => json!({"invariants":[{"words":"A shown number is never above its limit.",
+            "harm":"high"}]}),
+        _ => answers(step, tries, request),
+    }
+}
+
+fn late() -> Result<()> {
+    use Outcome::{Stale, Written};
+    const SECOND: &str = "No number above the limit, ever";
+    const THIRD: &str = "Every number stays below the limit";
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let second: Answers = |step, tries, request| promised(step, tries, request, SECOND);
+    let third: Answers = |step, tries, request| promised(step, tries, request, THIRD);
+    let next = |answers| Ok::<_, anyhow::Error>(round(&repo, answers)?.1[0].0);
+    commit(&repo, GUIDE, Some(TEXT))?;
+    assert_eq!(next(answers)?, "read");
+    let taken = "UPDATE line SET state = 'taken', run = 1 WHERE id = 2";
+    assert_eq!(repo.write(taken, [])?, 1);
+    commit(&repo, GUIDE, Some(SECOND))?;
+    assert_eq!(next(second)?, "read");
+    assert_eq!(ends(&repo, Kind::Behaviour)?, [None, None]);
+    repo.add_row(&Draft {
+        parent: Some(2),
+        words: "It came late.".into(),
+        body: Body::Invariant(Invariant {
+            formula: None,
+            harm: Severity::High,
+        }),
+        added_by: SYMBIOTE.into(),
+    })?;
+    let done = "UPDATE line SET state = 'done', outcome = 'written' WHERE id = 2";
+    assert_eq!(repo.write(done, [])?, 1);
+    assert_eq!(next(second)?, "derive");
+    assert_eq!(ends(&repo, Kind::Behaviour)?, [Some(Stale), Some(Written)]);
+    assert_eq!(ends(&repo, Kind::Invariant)?, [Some(Stale), None]);
+    assert_eq!(ends(&repo, Kind::Project)?, [Some(Stale), Some(Written)]);
+    assert_eq!(next(second)?, "find");
+    commit(&repo, GUIDE, Some(THIRD))?;
+    for step in ["read", "derive", "find"] {
+        assert_eq!(next(third)?, step, "an edited promise is lost");
+    }
+    let stale = Some(Stale);
+    assert_eq!(ends(&repo, Kind::Invariant)?, [stale, stale, Some(Written)]);
+    assert_eq!(ends(&repo, Kind::Files)?, [stale, None]);
+    Ok(())
+}
+
+fn unchecked() -> Result<()> {
+    use Outcome::{Stale, Written};
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let next = || Ok::<_, anyhow::Error>(round(&repo, answers)?.1.remove(0));
+    let by = "formal/UpperLimit.cfg";
+    commit(&repo, by, Some(CHECKED_BY))?;
+    commit(&repo, SPEC, Some(MODULE))?;
+    assert_eq!(next()?.0, "derive");
+    let told = request(&next()?)?;
+    assert_eq!(told["formula"], "NeverAbove");
+    assert_eq!(told["definition"], "NeverAbove == shown <= limit");
+    commit(&repo, SPEC, Some(&MODULE.replace(" <= ", "\n  <=  ")))?;
+    let known = json!(["A shown number is never above its limit. (NeverAbove)"]);
+    let (step, asked) = next()?;
+    assert_eq!(
+        (step, &request(&(step, asked))?["known"]),
+        ("derive", &known)
+    );
+    assert_eq!(ends(&repo, Kind::Invariant)?, [Some(Written)]);
+    let other = CHECKED_BY.replace("NeverAbove", "\\* NeverAbove\n");
+    let nothing: Answers = |step, _, request| {
+        assert_eq!(
+            (step, &request["checks"]),
+            ("derive", &json!(["Types", "Settles"]))
+        );
+        let left_out = ["Types", "Settles"].map(|name| json!({"name":name,"why":"It helps."}));
+        json!({"invariants":[],"left_out":left_out})
+    };
+    commit(&repo, by, Some(&other))?;
+    assert_eq!(round(&repo, nothing)?.0, Outcome::NoFinding);
+    assert_eq!(ends(&repo, Kind::Invariant)?, [Some(Stale)]);
+    assert_eq!(ends(&repo, Kind::Files)?, [Some(Stale)]);
+    commit(&repo, by, Some(CHECKED_BY))?;
+    for step in ["derive", "find"] {
+        assert_eq!(next()?.0, step, "a name came back");
+    }
+    commit(
+        &repo,
+        SPEC,
+        Some(&MODULE.replace("<= limit", "<= limit + 1")),
+    )?;
+    let (step, asked) = next()?;
+    assert_eq!(
+        (step, &request(&(step, asked))?["known"]),
+        ("derive", &json!([]))
+    );
+    let stale = Some(Stale);
+    assert_eq!(ends(&repo, Kind::Invariant)?, [stale, stale, None]);
     Ok(())
 }
 
@@ -401,7 +516,7 @@ fn counted() -> Result<()> {
             .contains("Settles is neither in invariants nor in left_out")
     );
     let told = "1 of 3 checked names written down. Left out Types: It checks only types. \
-        Refused: entry 2: formula shown is not in request.checks, copy it or use null; \
+        Refused: entry 2: formula shown is not in request.checks, copy one of them; \
         Settles is neither in invariants nor in left_out.";
     assert_eq!(repo.inspect(1, false)?["covered"], told);
     assert_eq!(listed(&repo, Kind::Invariant)?.len(), 1);
@@ -415,6 +530,38 @@ fn counted() -> Result<()> {
     ] {
         assert!(told.contains(reason), "not told: {reason}");
     }
+    Ok(())
+}
+
+fn many() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let checked: String = (0..30).map(|at| format!("INVARIANT Rule{at}\n")).collect();
+    commit(&repo, "formal/UpperLimit.cfg", Some(&checked))?;
+    commit(&repo, SPEC, Some(MODULE))?;
+    let all: Answers = |step, _, request| {
+        assert_eq!(step, "derive");
+        let names = request["checks"].as_array().expect("no names").iter();
+        let left_out = names.map(|name| json!({"name":name,"why":"It helps the model."}));
+        json!({"invariants":[],"left_out":left_out.collect::<Vec<_>>()})
+    };
+    let (outcome, asked) = round(&repo, all)?;
+    assert_eq!((outcome, asked.len()), (Outcome::NoFinding, 1));
+    commit(
+        &repo,
+        "formal/UpperLimit.cfg",
+        Some("INVARIANT NeverAbove\n"),
+    )?;
+    let bare: Answers = |_, tries, _| {
+        let name = (tries > 0).then_some("NeverAbove");
+        json!({"invariants":[{"words":"A shown number is never above its limit.",
+            "formula":name,"harm":"high"}]})
+    };
+    let (outcome, asked) = round(&repo, bare)?;
+    assert_eq!((outcome, asked.len()), (Outcome::Written, 2));
+    let told = asked[1].1.to_string();
+    assert!(told.contains("entry 1: has no formula"), "{told}");
+    assert!(!told.contains("left_out,"), "nothing left out was refused");
     Ok(())
 }
 

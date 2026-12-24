@@ -201,7 +201,6 @@ fn files(oid: &str) -> Body {
     Body::Files(Files {
         how: "it adds the parts up".into(),
         files: vec![Place { path, oid, why }],
-        after: None,
     })
 }
 
