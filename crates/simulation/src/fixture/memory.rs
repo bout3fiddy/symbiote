@@ -200,7 +200,7 @@ impl EpisodicModel {
                 "const f1 = (a: number, b: number) => Math.max(a, b + 1)",
             ]]),
             7 => {
-                assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong second writer");
+                assert_eq!(model, "glm-5.3", "wrong second writer");
                 edits(&[[
                     "other.ts",
                     "const f1 = (a: number, b: number) => Math.max(a, b)",
@@ -208,7 +208,7 @@ impl EpisodicModel {
                 ]])
             }
             8 => {
-                assert_eq!(model, "glm-5.3", "wrong reviewer");
+                assert_eq!(model, "moonshotai/kimi-k3.1-pro", "wrong reviewer");
                 json!({"approve":true,"reason":"supported","summary":"fixes f1"})
             }
             9 => {

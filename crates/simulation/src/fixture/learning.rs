@@ -116,6 +116,9 @@ fn reintroduce(repo: &Repo, case: Sample, first: String) -> Result<()> {
         emit: &mut |_| {},
     };
     repo.feedback(1, Feedback::Regressed)?;
+    let sql = "UPDATE stage SET record = json_set(record, '$.result', 'existing_test')
+        WHERE run = 1 AND record ->> '$.action' = 'hunt'";
+    assert_eq!(repo.write(sql, [])?, 1, "only its row names the finder");
     fs::write(root.join(case.path), case.source)?;
     fs::write(root.join("limit.py"), case.source)?;
     repo.git(&["add", case.path, "limit.py"])?;
@@ -199,13 +202,13 @@ fn check_standings(report: &Value) -> Result<()> {
         };
         [of("unsound"), of("sound")]
     };
-    let fixes = row("repair", ERGO);
-    assert_eq!(fixes, [[0.0; 2], [1.0, 2.0]], "a fix that came back held");
+    let fixes = [ERGO, GLM].map(|model| row("repair", model)[1]);
+    assert_eq!(fixes, [[0.0, 1.0], [1.0; 2]], "a fix that came back held");
     let judged = row("judge", GLM);
     assert_eq!(judged, [[0.0; 2], [2.0; 2]], "a real bug counted as false");
     for (model, unsound, sound) in [
-        (GLM, [0.0, 1.0], [1.0; 2]),
-        (KIMI, [0.0, 1.0], [0.0; 2]),
+        (GLM, [0.0, 1.0], [0.0; 2]),
+        (KIMI, [0.0, 1.0], [1.0; 2]),
         (DEEPSEEK, [0.0; 2], [1.0; 2]),
     ] {
         let reviewed = row("review", model);

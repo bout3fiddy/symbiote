@@ -8,7 +8,7 @@ Read [TIGER_STYLE.md](TIGER_STYLE.md) before you write code. The rules that surp
 - Every new rule needs a scenario in `crates/simulation` that fails without it.
 - Everything has a limit: loops, queues, reads and waits.
 - Functions stay within 70 lines, and each crate averages two assertions per function.
-- Model names only stand in `crates/providers/src/catalog.rs` and the settings in `crates/core/src/knobs.rs`.
+- Model names only stand in `crates/providers/src/catalog.rs`. Settings are in `crates/core/src/knobs.rs`.
 - Nothing that belongs to one project, and no key or transcript, goes into the repository.
 
 Where things go:

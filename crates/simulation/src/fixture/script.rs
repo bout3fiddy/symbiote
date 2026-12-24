@@ -1,6 +1,5 @@
 use super::*;
 use symbiote_core::model_family;
-use symbiote_providers::catalog::ERGO;
 
 pub(super) fn script(case: Sample) -> Result<Team<Script, Disposable>> {
     Ok(Team {
@@ -13,6 +12,7 @@ pub(super) struct Script {
     case: Sample,
     pub(super) calls: usize,
     pub(super) first: String,
+    author: String,
     voter: String,
     prefix_system: String,
     prefix_user: [String; 2],
@@ -80,6 +80,7 @@ impl Script {
             case,
             calls: 0,
             first: String::new(),
+            author: String::new(),
             voter: String::new(),
             prefix_system: String::new(),
             prefix_user: Default::default(),
@@ -124,10 +125,13 @@ impl Script {
         let is_free = |other: &str| model_family(model) != model_family(other);
         match self.calls {
             0 => self.first = model.into(),
-            2 => assert_eq!(model, ERGO, "wrong fixer"),
+            2 => self.author = model.into(),
             call => {
                 assert!(is_free(&self.first), "{model} judged its own find");
-                assert!(call == 1 || is_free(ERGO), "{model} reviewed its own fix");
+                assert!(
+                    call == 1 || is_free(&self.author),
+                    "{model} reviewed its own fix"
+                );
                 assert!(call != 4 || is_free(&self.voter), "{model} voted twice");
                 self.voter = model.into();
             }

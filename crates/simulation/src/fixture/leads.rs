@@ -128,7 +128,7 @@ impl Model for LeadsModel<'_> {
         } else if stage.contains("RAW PROPOSED") {
             json!({"approve":true,"reason":"supported"})
         } else if stage.contains("Fix ONLY the single proven") {
-            let is_own = self.finder == ERGO && self.trial.is_none();
+            let is_own = self.finder == ERGO;
             let before_last = messages[messages.len() - 2]["content"].to_string();
             let is_continued = before_last.contains("so it is proven");
             assert_eq!(is_continued, is_own, "the finder read it all again");

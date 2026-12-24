@@ -13,21 +13,11 @@ pub enum Effort {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Writer {
-    Ergo,
-    Kimi,
-    Glm,
-    Deepseek,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 pub struct Knobs {
     pub hunt: Effort,
     pub judge: Effort,
     pub repair: [Effort; 2],
     pub review: Effort,
-    pub writers: [Writer; 2],
 }
 
 pub const KNOBS: Knobs = Knobs {
@@ -35,10 +25,9 @@ pub const KNOBS: Knobs = Knobs {
     judge: Effort::High,
     repair: [Effort::High; 2],
     review: Effort::High,
-    writers: [Writer::Ergo, Writer::Kimi],
 };
 
-pub const SOURCES: [(&str, &str); 5] = [
+pub const SOURCES: [(&str, &str); 4] = [
     (
         "hunt",
         "arXiv 2610.35987: low found 5% of the bugs, high 13%, xhigh 17% for 2.4 times as much",
@@ -51,10 +40,6 @@ pub const SOURCES: [(&str, &str); 5] = [
     (
         "review",
         "arXiv 2611.33639: Opus let 67% of bad patches through on low, 41% on high",
-    ),
-    (
-        "writers",
-        "first draft, then the rest; reviewers passed 25 of 27 first drafts, runs 600 to 690",
     ),
 ];
 

@@ -179,7 +179,7 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         let moot = AtomicFlag::default();
         let sandbox = &mut self.sandbox;
         sheet.moot = Some(moot.clone());
-        let own = |(hunter, _): &(String, Value)| hunter == catalog::author(plan.knobs.writers[0]);
+        let own = |(hunter, _): &(String, Value)| hunter == inference::writers(plan)[0];
         spent.thread = sheet.thread.take().filter(own);
         let verdict = |model: &mut M| {
             let ask =

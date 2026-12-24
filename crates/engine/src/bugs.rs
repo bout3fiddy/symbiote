@@ -154,12 +154,17 @@ impl Repo {
     pub(crate) fn finders(&self, run: &Trace) -> Result<Vec<String>> {
         assert_ne!(run.run.bug, Some(0));
         let db = self.store().open()?;
-        let tries = run.run.bug.map_or(Ok(vec![]), |bug| runs_on(&db, bug))?;
+        let key = run.fingerprint.as_ref();
+        let same = key.map_or(Ok(vec![]), |key| runs_with(&db, key))?;
         let sql = "SELECT json_quote(finder) FROM bug WHERE id = ?1 AND finder IS NOT NULL";
-        let first = rows::<String>(&db, sql, [run.run.bug])?;
-        assert!(first.len() <= 1);
-        let hunters = tries.iter().chain([run]).flat_map(Trace::finders);
-        let finders: BTreeSet<_> = hunters.cloned().chain(first).collect();
+        let mut finders = BTreeSet::new();
+        for run in same.iter().chain([run]) {
+            let tries = run.run.bug.map_or(Ok(vec![]), |bug| runs_on(&db, bug))?;
+            let first = rows::<String>(&db, sql, [run.run.bug])?;
+            assert!(first.len() <= 1);
+            let hunters = tries.iter().chain([run]).flat_map(Trace::finders);
+            finders.extend(hunters.cloned().chain(first));
+        }
         assert!(finders.iter().all(|model| !model.is_empty()));
         Ok(finders.into_iter().collect())
     }

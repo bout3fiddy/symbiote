@@ -1,9 +1,9 @@
 use super::tools::page;
-use crate::catalog::{MODELS, author, resolve};
+use crate::catalog::{MODELS, resolve};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use symbiote_core::{Action, Lens, Step, knobs::Writer};
+use symbiote_core::{Action, Lens, Step, model_family};
 use symbiote_engine::{Plan, Sheet, Snapshot};
 
 const COMPANION_CHARS_MAX: usize = 64000;
@@ -43,7 +43,7 @@ pub(super) fn prepare<'a>(
         ),
         Step::Judge(proof) => ("", include_str!("../../prompts/judge.txt"), json!(proof)),
         Step::Repair(proof) => (
-            writer(plan.knobs.writers, sheet),
+            writer(plan, sheet),
             include_str!("../../prompts/repair.txt"),
             json!(proof),
         ),
@@ -78,13 +78,19 @@ pub(super) fn hunt(plan: &Plan, lens: Lens, sheet: &mut Sheet) -> Value {
     stage
 }
 
-fn writer(writers: [Writer; 2], sheet: &Sheet) -> &'static str {
+pub(crate) fn writers(plan: &Plan) -> Vec<&'static str> {
+    let writers = plan.standings.line(Action::Repair, MODELS, &[]);
+    assert!(writers.len() > 1);
+    assert_ne!(model_family(writers[0]), model_family(writers[1]));
+    writers
+}
+
+fn writer(plan: &Plan, sheet: &Sheet) -> &'static str {
     if let Some((writer, _)) = &sheet.thread {
         return resolve(writer).expect("registered writer").id;
     }
     let retries = sheet.correction.as_ref().and_then(|c| c["retry"].as_u64());
-    let writer = author(writers[usize::from(retries.unwrap_or(0) > 0)]);
-    assert_ne!(writers[0], writers[1]);
+    let writer = writers(plan)[usize::from(retries.unwrap_or(0) > 0)];
     assert!(resolve(writer).is_some());
     writer
 }

@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_providers::catalog::{ERGO, GLM};
 
 pub(super) fn diagnostic_replay() -> Result<()> {
     for reject_review in [false, true] {
@@ -73,8 +74,8 @@ impl Model for CheckRetry {
                 let earlier = ["special-cased inputs", "missing general fix"]
                     .map(|verdict| q["messages"].to_string().contains(verdict));
                 let expected = match turn {
-                    7 | 10 => [true, false],
-                    8 => [false, true],
+                    7 => [true, false],
+                    8 | 10 => [false, true],
                     6 | 9 => [true; 2],
                     _ => [false; 2],
                 };
@@ -93,8 +94,7 @@ impl Model for CheckRetry {
                         let corr = if turn == 6 {
                             continued(&q, c.after, "\"retry\":1")?
                         } else {
-                            let writer = "moonshotai/kimi-k3.1-pro";
-                            assert_eq!(q["model"], writer, "second rejection kept its writer");
+                            assert_eq!(q["model"], GLM, "second rejection kept its writer");
                             assert_eq!(q["messages"].as_array().map(Vec::len), Some(3));
                             payload["correction"].clone()
                         };
@@ -118,7 +118,7 @@ impl Model for CheckRetry {
 }
 
 fn continued(q: &Value, draft: &str, problem: &str) -> Result<Value> {
-    repairs::corrected(q, draft, problem)?;
+    repairs::corrected(q, ERGO, draft, problem)?;
     let messages = q["messages"].as_array().context("missing messages")?;
     assert!(messages.len() > 4, "writer lost its conversation");
     let refused = messages.last().and_then(|m| m["content"].as_str());

@@ -30,10 +30,8 @@ impl Known {
         }
         let is_same = |run: &Trace| run.fingerprint.as_deref() == Some(fingerprint);
         assert!(runs.iter().all(is_same));
-        let mut finders: Vec<_> = bug.finder.iter().cloned().collect();
-        for run in &runs {
-            finders.extend(repo.finders(run)?);
-        }
+        let mut finders = repo.finders(&runs[0])?;
+        finders.extend(bug.finder.clone());
         assert!(finders.iter().all(|model| !model.is_empty()));
         let mut failures = Vec::new();
         let (mut approval, mut patch) = (None, None);

@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_providers::catalog::ERGO;
 
 const FIX: [&str; 3] = ["range.ts", "Math.max", "Math.min"];
 const TEST: &str = "range.test.ts";
@@ -153,7 +154,7 @@ impl Model for HardenModel {
                     edits(&[FIX, [TEST, EQUAL, &idle]])
                 }
                 4 => {
-                    repairs::corrected(&q, "expect(1).toBe(1)", "reverted")?;
+                    repairs::corrected(&q, ERGO, "expect(1).toBe(1)", "reverted")?;
                     let bound = format!("{EQUAL}\n  expect(clampToMaximum(20, 10)).toBe(10)");
                     let spec = "INVARIANT: base\nINVARIANT: clamp_min";
                     edits(&[

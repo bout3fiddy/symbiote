@@ -1,7 +1,7 @@
 use super::*;
-use symbiote_core::knobs::{Effort, KNOBS, Knobs, Trial, Writer};
+use symbiote_core::knobs::{Effort, KNOBS, Knobs, Trial};
 use symbiote_core::{Claim, Lens, Proof};
-use symbiote_providers::catalog::{CONTEXT_BYTES_MAX, DEEPSEEK, ERGO, GLM, KIMI, author};
+use symbiote_providers::catalog::{CONTEXT_BYTES_MAX, DEEPSEEK, ERGO, GLM, KIMI};
 
 const CROWD_BYTES: usize = CONTEXT_BYTES_MAX - 20 * 1024;
 
@@ -9,7 +9,6 @@ pub(super) const TRIAL: Trial = Trial {
     name: "fixture",
     b: Knobs {
         repair: [Effort::Low, Effort::High],
-        writers: [Writer::Kimi, Writer::Ergo],
         ..KNOBS
     },
 };
@@ -213,51 +212,46 @@ fn dispute(turn: usize, q: &Value) -> Result<Value> {
 }
 
 fn rewrite(turn: usize, q: &Value, c: Sample, knobs: Knobs) -> Result<Value> {
-    let [writer, next] = knobs.writers.map(author);
-    let corrected = |q, draft, problem| corrected_by(writer, q, draft, problem);
     Ok(match turn {
         8 => {
-            assert_eq!(q["model"], writer, "wrong first writer");
+            assert_eq!(q["model"], ERGO, "wrong first writer");
             assert_eq!(q["reasoning_effort"], json!(knobs.repair[0]));
             edits(&[[c.path, c.before, "Math.max.bind(null, 30)"]])
         }
         9 => {
-            corrected(q, "Math.max.bind(null, 30)", "\"probe\":")?;
+            corrected(q, ERGO, "Math.max.bind(null, 30)", "\"probe\":")?;
             edits(&[[c.path, "NONEXISTENT", c.after]])
         }
         10 => {
-            corrected(q, "NONEXISTENT", "before substring not found")?;
+            corrected(q, ERGO, "NONEXISTENT", "before substring not found")?;
             json!({"edits":"range.ts"})
         }
         11 => {
-            corrected(q, "range.ts", "invalid edit JSON: invalid type")?;
+            corrected(q, ERGO, "range.ts", "invalid edit JSON: invalid type")?;
             edits(&[["other.ts", c.before, c.after]])
         }
         12 => {
-            corrected(q, "other.ts", "not an editable or hardening path")?;
+            corrected(q, ERGO, "other.ts", "not an editable or hardening path")?;
             edits(&[[c.path, "null, 30", "null, 40"]])
         }
         13 => {
-            corrected(q, "null, 40", "\"probe\":")?;
+            corrected(q, ERGO, "null, 40", "\"probe\":")?;
             edits(&[[c.path, "null, 40", "null, 50"]])
         }
         14 => {
-            corrected(q, "null, 50", "\"probe\":")?;
+            corrected(q, ERGO, "null, 50", "\"probe\":")?;
             edits(&[[c.path, "null, 50", "null, 60"]])
         }
         15 => {
             let payload = merge_payload(q)?;
             let refused = &payload["correction"]["prior"]["replace_patch"];
-            assert_eq!(q["model"], next, "a refused writer went on");
+            assert_eq!(q["model"], GLM, "a refused writer went on");
             assert_eq!(q["reasoning_effort"], json!(knobs.repair[1]));
             assert_eq!(refused["edits"].as_array().map(Vec::len), Some(4));
             edits(&[[c.path, "Math.max.bind(null, 60)", c.after]])
         }
         16 | 17 => {
-            let models = [ERGO, GLM, KIMI, DEEPSEEK];
-            let independent = |model: &&str| ![ERGO, next].contains(model);
-            let models: Vec<_> = models.into_iter().filter(independent).collect();
-            assert_eq!(q["model"], models[turn - 16], "wrong reviewer");
+            assert_eq!(q["model"], [KIMI, DEEPSEEK][turn - 16], "wrong reviewer");
             json!({"approve":true,"reason":"supported"})
         }
 
@@ -265,11 +259,7 @@ fn rewrite(turn: usize, q: &Value, c: Sample, knobs: Knobs) -> Result<Value> {
     })
 }
 
-pub(super) fn corrected(q: &Value, draft: &str, problem: &str) -> Result<()> {
-    corrected_by(ERGO, q, draft, problem)
-}
-
-fn corrected_by(writer: &str, q: &Value, draft: &str, problem: &str) -> Result<()> {
+pub(super) fn corrected(q: &Value, writer: &str, draft: &str, problem: &str) -> Result<()> {
     assert_eq!(q["model"], writer, "correction changed the writer");
     assert_eq!(q["reasoning_effort"], "high");
     assert_ne!(q["tool_choice"], "none");

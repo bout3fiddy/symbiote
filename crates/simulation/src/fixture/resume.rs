@@ -218,7 +218,7 @@ fn tries_on(repo: &Repo, target: &str) -> Result<Option<u64>> {
 }
 
 fn kept_side(case: Sample) -> Result<()> {
-    for (id, side, writer) in [(2, "a", ERGO), (1, "b", KIMI)] {
+    for (id, side) in [(2, "a"), (1, "b")] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
         if id == 1 {
@@ -234,10 +234,6 @@ fn kept_side(case: Sample) -> Result<()> {
         assert_eq!((run.ticket.id, run.outcome), (id, Outcome::Ready));
         let run = repo.inspect(id, false)?;
         assert_eq!(run["trial"], origin["trial"], "a run changed sides");
-        let stages = run["stages"].as_array().context("no stages")?;
-        let repair = stages.iter().find(|stage| stage["action"] == "repair");
-        let repair = repair.context("no repair")?;
-        assert_eq!(repair["meter"]["model"], writer, "side {side}");
     }
     Ok(())
 }
@@ -665,11 +661,11 @@ impl Model for DynamicModel {
                             "lost why the trial failed: {trial}"
                         );
                         assert_eq!(payload["judge_reasons"], json!(["mechanism holds"]));
-                        assert_eq!(q["model"], "amazon/ergo");
+                        assert_eq!(q["model"], KIMI, "a failed writer went first again");
                         edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]])
                     }
                     1 => {
-                        repairs::corrected(&q, "Math.max.bind(null, 50)", "\"probe\":")?;
+                        repairs::corrected(&q, KIMI, "Math.max.bind(null, 50)", "\"probe\":")?;
                         edits(&[["helper.ts", "Math.max", "Math.min"]])
                     }
                     _ => bail!("unexpected resume-round turn {turn}"),

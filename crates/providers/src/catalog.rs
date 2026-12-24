@@ -1,5 +1,5 @@
 use crate::model::Effort;
-use symbiote_core::{knobs::Writer, model_family};
+use symbiote_core::model_family;
 
 pub const ERGO: &str = "amazon/ergo";
 pub const GLM: &str = "glm-5.3";
@@ -33,17 +33,6 @@ pub struct Profile {
     input_nano: u64,
     cached_hundredths: u64,
     output_nano: u64,
-}
-
-pub fn author(writer: Writer) -> &'static str {
-    let id = match writer {
-        Writer::Ergo => ERGO,
-        Writer::Kimi => KIMI,
-        Writer::Glm => GLM,
-        Writer::Deepseek => DEEPSEEK,
-    };
-    assert!(MODELS.contains(&id));
-    id
 }
 
 pub fn resolve(id: &str) -> Option<Profile> {

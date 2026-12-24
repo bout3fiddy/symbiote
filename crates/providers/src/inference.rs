@@ -10,6 +10,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use context::writers;
 use exchange::Exchange;
 use serde::Deserialize;
 use serde_json::{Value, json};

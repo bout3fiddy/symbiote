@@ -179,7 +179,7 @@ impl Model for Refusing {
 }
 
 fn check_seats(repo: &Repo) -> Result<()> {
-    let plan = repo.plan(repo.discover(None)?, Runtime::Bun, "", 0)?;
+    let mut plan = repo.plan(repo.discover(None)?, Runtime::Bun, "", 0)?;
     assert_ne!(plan.standings, Standings::default());
     let misses = |name: &str| {
         let mut rows = plan.standings.rows();
@@ -188,24 +188,38 @@ fn check_seats(repo: &Repo) -> Result<()> {
     };
     assert!(misses(DEEPSEEK).is_some(), "old misses forgotten");
     assert!(misses(DEEPSEEK) < misses(KIMI), "old misses in full");
-    let snapshot = repo.snapshot(&plan)?;
-    let proof = symbiote_core::Proof {
+    let repair = Step::Repair(symbiote_core::Proof {
         claim: symbiote_core::Claim::default(),
         failure: "x".into(),
         judge_reasons: vec![],
-    };
-    for (step, line) in [
-        (Step::Hunt, [DEEPSEEK, GLM, KIMI, INKLING]),
-        (Step::Repair(proof), [ERGO, DEEPSEEK, INKLING, QWEN]),
-    ] {
-        let mut team = Team {
-            model: Refusing(vec![]),
-            sandbox: Disposable::new(sample(Runtime::Bun))?,
-        };
-        let mut sheet = symbiote_engine::Sheet::default();
-        let reply = team.execute(&step, &plan, &snapshot, &mut sheet);
-        assert!(reply.is_err());
-        assert_eq!(team.model.0, line, "wrong stand-ins");
+    });
+    check_line(
+        repo,
+        &plan,
+        (&Step::Hunt, 0),
+        [DEEPSEEK, GLM, KIMI, INKLING],
+    )?;
+    check_line(repo, &plan, (&repair, 0), [ERGO, DEEPSEEK, INKLING, QWEN])?;
+    check_line(repo, &plan, (&repair, 1), [DEEPSEEK, ERGO, INKLING, QWEN])?;
+    for _ in 0..9 {
+        let standings = &mut plan.standings;
+        standings.tried(Action::Repair, KIMI, true, true, 1.0);
     }
+    check_line(repo, &plan, (&repair, 0), [DEEPSEEK, INKLING, KIMI, ERGO])?;
+    check_line(repo, &plan, (&repair, 1), [KIMI, DEEPSEEK, ERGO, INKLING])
+}
+
+fn check_line(repo: &Repo, plan: &Plan, (step, retry): (&Step, u8), line: [&str; 4]) -> Result<()> {
+    let mut team = Team {
+        model: Refusing(vec![]),
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    };
+    let mut sheet = symbiote_engine::Sheet {
+        correction: (retry > 0).then(|| json!({"retry":retry})),
+        ..Default::default()
+    };
+    let reply = team.execute(step, plan, &repo.snapshot(plan)?, &mut sheet);
+    assert!(reply.is_err());
+    assert_eq!(team.model.0, line, "{:?} {retry}", step.action());
     Ok(())
 }
