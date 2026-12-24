@@ -86,16 +86,23 @@ fn check_length(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
 fn check_pieces(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let start = "{\"finding\":null,\"covered\":\"two";
     let whole = "{\"finding\":null,\"covered\":\"two words\"}";
-    let twice = [start, start, whole];
-    for pieces in [&[start, " words", "\"}"][..], &[whole, "\n"], &twice] {
+    let end = [" words", "\"}"];
+    for (pieces, takeovers) in [
+        ([&[start], &end[..]].concat(), 0),
+        (vec![whole, "\n"], 0),
+        ([&[start; 3], &end[..]].concat(), 1),
+    ] {
         let mut team = Team {
-            model: PiecesModel(pieces.to_vec()),
+            model: PiecesModel(pieces),
             sandbox: Disposable::new(sample(Runtime::Bun))?,
         };
         let mut sheet = symbiote_engine::Sheet::default();
         let reply = team.execute(&Step::Hunt, plan, snapshot, &mut sheet)?;
         assert_eq!(reply, Reply::Hunt(None));
         assert_eq!(sheet.covered.as_deref(), Some("two words"));
+        let calls = sheet.meter.calls.iter();
+        let handed = calls.filter(|call| call.instead_of.is_some());
+        assert_eq!(handed.count(), takeovers, "an old piece in a new answer");
     }
     Ok(())
 }
