@@ -12,6 +12,7 @@ const DECLINED: usize = 100;
 
 pub(super) fn replay() -> Result<()> {
     in_order();
+    unread()?;
     named()?;
     for is_moving in [false, true] {
         searched(is_moving).with_context(|| format!("main moves: {is_moving}"))?;
@@ -79,6 +80,14 @@ fn in_order() {
     ]);
     let ids: Vec<_> = line.iter().map(|bug| bug.id).collect();
     assert_eq!(ids, [8, 7, 6, 4, 5, 3, 2, 1]);
+}
+
+fn unread() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    assert!(repo.bugs(None)?.is_empty());
+    assert!(!repo.state_dir.exists(), "a look at the list left a file");
+    Ok(())
 }
 
 fn named() -> Result<()> {

@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::ops::Range;
 use std::path::Path;
 use std::thread;
 use symbiote_core::dispatch::Fault;
@@ -17,6 +18,8 @@ use tempfile::tempdir;
 
 const NEVER: usize = usize::MAX;
 const TOKENS: (u32, u32, u32) = (1_000, 800, 7);
+const EARLIER_MS: u64 = 9_000;
+const LAG_MS: u64 = 3_000;
 const LINES_MAX: usize = 64;
 const LINE_BYTES_MAX: u64 = 4_096;
 const BODY_BYTES_MAX: usize = 1 << 20;
@@ -193,20 +196,23 @@ fn price(profile: Profile) -> Result<u64> {
 }
 
 fn serve(listener: &TcpListener, home: &Path, scene: &Scene) -> Result<usize> {
-    let (mut asked, mut looks, mut rows) = (0, 0, vec![]);
+    let (mut asked, mut looks, mut rows, mut is_blind) = (0, 0, vec![], false);
     loop {
         let (mut stream, _) = listener.accept()?;
         let (line, body) = read(&stream)?;
         if line.starts_with("POST /v1/chat/completions ") {
-            let own = row(home, &serde_json::from_slice(&body)?, asked)?;
+            let model = &serde_json::from_slice::<Value>(&body)?["model"];
+            let now = now_ms()?;
             if rows.is_empty() {
-                let mut other = own.clone();
-                other["id"] = json!("req_other");
-                other["created_at"] = json!("2026-01-01T00:00:00.000Z");
-                other["output_tokens"] = json!(1_000_000);
-                rows.push(other);
+                rows.push(row(home, "other", model, 1_000_000, now - EARLIER_MS)?);
             }
-            rows.push(own);
+            rows.push(row(
+                home,
+                &asked.to_string(),
+                model,
+                TOKENS.2,
+                now + LAG_MS,
+            )?);
             let answer = [scene.answer, Whole][asked];
             asked += 1;
             reply(&mut stream, answer)?;
@@ -214,25 +220,40 @@ fn serve(listener: &TcpListener, home: &Path, scene: &Scene) -> Result<usize> {
             looks += 1;
             let is_shown = looks >= scene.listed_at;
             let rows = &rows[..if is_shown { rows.len() } else { 1 }];
+            let span = span_ms(&line)?;
+            let rows = rows.iter().filter(|(at_ms, _)| span.contains(at_ms));
+            let rows: Vec<_> = rows.map(|(_, row)| row).collect();
+            is_blind |= rows.is_empty();
             let list = json!({"data": rows, "has_more": scene.list == List::Endless});
             let code = [200, 500][usize::from(scene.list == List::Down)];
             status(&mut stream, code, &list.to_string())?;
         } else {
             assert_eq!(line, "");
+            ensure!(!is_blind, "looked where nothing can stand");
             return Ok(asked);
         }
     }
 }
 
-fn row(home: &Path, request: &Value, nr: usize) -> Result<Value> {
+fn span_ms(line: &str) -> Result<Range<u64>> {
+    let number = |name: &str| -> Result<u64> {
+        let (_, rest) = line.split_once(name).context("no time span")?;
+        let secs = rest.split('&').next().unwrap_or_default();
+        Ok(secs.parse::<u64>()? * 1000)
+    };
+    Ok(number("&start=")?..number("&end=")?)
+}
+
+fn row(home: &Path, nr: &str, model: &Value, output: u32, at_ms: u64) -> Result<(u64, Value)> {
     let sql = "SELECT json_quote(strftime('%Y-%m-%dT%H:%M:%fZ', ?1 / 1000.0, 'unixepoch'))";
-    let stamp: Vec<String> = store(home).read(sql, [now_ms()?])?;
-    let (input, cached, output) = TOKENS;
-    Ok(json!({
+    let stamp: Vec<String> = store(home).read(sql, [at_ms])?;
+    let (input, cached, _) = TOKENS;
+    let row = json!({
         "id": format!("req_{nr}"), "created_at": stamp[0], "duration_ms": 1,
-        "model": request["model"], "input_tokens": input, "cached_tokens": cached,
+        "model": model, "input_tokens": input, "cached_tokens": cached,
         "output_tokens": output,
-    }))
+    });
+    Ok((at_ms, row))
 }
 
 fn read(stream: &TcpStream) -> Result<(String, Vec<u8>)> {

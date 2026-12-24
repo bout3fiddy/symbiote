@@ -23,6 +23,7 @@ pub(super) fn replay() -> Result<()> {
     never_listed()?;
     overlapping()?;
     failed_together()?;
+    beyond_reach()?;
     seconds_apart()?;
     cut_short()?;
     without_end()?;
@@ -212,6 +213,23 @@ fn failed_together() -> Result<()> {
         let again = pace.send("any", Some(&origin("a", 1)))?;
         pace.settle(&again.ok().context("still blocked")?, &Charge::Refused)?;
     }
+    Ok(())
+}
+
+fn beyond_reach() -> Result<()> {
+    let dir = tempdir()?;
+    let pace = Pace::acquire_in(dir.path(), None)?;
+    for (run, gap_ms) in (1..).zip([4_000, 4_500, 4_500, 4_500, MINUTE_MS]) {
+        let sent = pace.send("any", Some(&origin("a", run)))?;
+        pace.ended(&sent.ok().context("held back")?)?;
+        pass(dir.path(), gap_ms)?;
+    }
+    let lost = pace.due()?;
+    let failed = |sent: &Sent| row(&sent.id.to_string(), sent, 0);
+    let rows: Vec<_> = lost[1..].iter().map(failed).collect();
+    assert_eq!(rows.len(), 4);
+    let guess = pace.claim(&lost[0], Some(&rows))?;
+    assert_eq!(guess, None, "counted what an unseen request explains");
     Ok(())
 }
 

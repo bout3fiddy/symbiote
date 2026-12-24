@@ -1,6 +1,6 @@
 use super::*;
 use symbiote_engine::BudgetStop;
-use symbiote_providers::catalog::{ERGO, GLM, KIMI};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
 use symbiote_providers::model::{Finish, Usage};
 
 pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
@@ -165,11 +165,14 @@ fn interrupted_panel(
     let mut sheet = symbiote_engine::Sheet::default();
     assert!(team.execute(review, plan, snap, &mut sheet)? == Reply::Review(true));
     let votes = sheet.meter.calls.iter().map(|call| call.reason.as_deref());
-    let expected = ["approved", "invalid_vote", "approved"].map(Some);
+    let expected = ["approved", "invalid_vote", "rejected", "approved"].map(Some);
     assert!(votes.eq(expected), "one reviewer decided alone");
     let replaced = sheet.meter.calls.iter().map(|call| &call.instead_of);
-    let expected = [None, None, Some(GLM.to_owned())];
-    assert!(replaced.eq(&expected), "a nameless stand-in");
+    let expected = [None, None, Some(GLM.to_owned()), None];
+    assert!(
+        replaced.eq(&expected),
+        "not every stand-in, or not only they"
+    );
     Ok(())
 }
 
@@ -215,13 +218,15 @@ impl Model for ParallelPanelModel {
             let garbled = matches!(self.faults, Faults::Garbled);
             let reviewing = instr.contains("PROPOSED REPLACEMENTS");
             let refuses = if reviewing { GLM } else { ERGO };
+            let last = if garbled { DEEPSEEK } else { KIMI };
             assert_eq!(
                 stage_val.get("dispute").is_some(),
-                self.faults == Faults::None && model == KIMI,
+                model == last,
                 "only the tie-breaker hears of the dispute"
             );
-            let reply = if model == refuses {
-                let reason = if garbled { "unsure" } else { "ambiguous" };
+            let reply = if model == refuses || garbled && model == KIMI {
+                let is_vote = !garbled || model == KIMI;
+                let reason = ["unsure", "ambiguous"][usize::from(is_vote)];
                 json!({"approve": false, "reason": reason, "summary": "unclear"})
             } else {
                 let rule = "retry_race";
