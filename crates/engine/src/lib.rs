@@ -5,6 +5,7 @@ mod bugs;
 pub mod database;
 mod git;
 mod handover;
+mod invariants;
 mod journal;
 mod learning;
 pub mod line;

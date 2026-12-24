@@ -1,0 +1,30 @@
+use crate::Repo;
+use anyhow::Result;
+use serde_json::{Value, json};
+
+const INVARIANTS: &str = include_str!("invariants.sql");
+const MARK: &str = "SELECT json_array(kind, state, count(*), max(id), sum(tries), max(run))
+    FROM line GROUP BY kind, state";
+const MARK_ROWS_MAX: usize = 24;
+
+impl Repo {
+    pub fn invariants(&self, most: u32) -> Result<Value> {
+        assert!(most > 0);
+        let found: Option<Value> = self.read(INVARIANTS, [most])?.pop();
+        let none = json!({"behaviours": [], "invariants": [],
+            "behaviours_total": 0, "invariants_total": 0});
+        let found = found.unwrap_or(none);
+        let count = |name: &str| found[name].as_array().map_or(0, Vec::len) as u64;
+        assert!(count("invariants") <= u64::from(most));
+        assert!(found["invariants_total"].as_u64() >= Some(count("invariants")));
+        assert!(found["behaviours_total"].as_u64() >= Some(count("behaviours")));
+        Ok(found)
+    }
+
+    pub fn line_mark(&self) -> Result<Vec<Value>> {
+        let mark: Vec<Value> = self.read(MARK, [])?;
+        assert!(mark.len() <= MARK_ROWS_MAX);
+        assert!(mark.iter().all(|group| group[2].as_u64() > Some(0)));
+        Ok(mark)
+    }
+}

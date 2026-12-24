@@ -51,6 +51,7 @@ struct Sheet<'a> {
     runs: Vec<&'a Run>,
     code: Option<&'a Code>,
     map: Option<&'a Map>,
+    invariants: u64,
 }
 
 pub struct Yard {
@@ -67,6 +68,8 @@ pub struct Yard {
     map: Map,
     map_version: u64,
     map_of: Option<(String, usize)>,
+    line: Option<Vec<Value>>,
+    line_version: u64,
     budget: Value,
     followers: Vec<mpsc::SyncSender<News>>,
     reading: bool,
@@ -107,6 +110,8 @@ impl Yard {
             map: Map::default(),
             map_version: 0,
             map_of: None,
+            line: None,
+            line_version: 0,
             budget: Value::Null,
             followers: vec![],
             reading: false,
@@ -225,6 +230,7 @@ impl Yard {
                 .collect(),
             code: (self.code_version > since).then_some(&self.code),
             map: (self.map_version > since).then_some(&self.map),
+            invariants: self.line_version,
         };
         assert!(sheet.runs.len() <= self.runs.kept.len());
         serde_json::to_vec(&sheet).unwrap_or_default()
@@ -234,6 +240,12 @@ impl Yard {
         assert!(self.version > 0);
         if self.runs.poll(&self.repo, self.version + 1) {
             self.redraw();
+            self.step();
+        }
+        let line = self.repo.line_mark().ok();
+        if line != self.line {
+            self.line = line;
+            self.line_version = self.version + 1;
             self.step();
         }
         if !self.reading && due(self.head_at, HEAD_BEAT) {
