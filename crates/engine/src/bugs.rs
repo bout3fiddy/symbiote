@@ -20,6 +20,11 @@ const WAITING: &str = "SELECT json_array(id, kind, tries, claim ->> '$.severity'
     WHERE closed IS NULL AND NOT is_held AND coalesce(runtime, ?1) = ?1
         AND (target IS NULL OR target NOT IN (SELECT value FROM json_each(?2)))
         AND (claim IS NULL OR target IN (SELECT value FROM json_each(?3)))";
+const RELATED: &str = "SELECT record FROM trace WHERE id IN (
+    SELECT id FROM run WHERE id = ?1 OR record ->> '$.fingerprint' = ?2
+    UNION SELECT id FROM run WHERE record ->> '$.run.bug' IN (
+        SELECT record ->> '$.run.bug' FROM run WHERE id = ?1 OR record ->> '$.fingerprint' = ?2
+    )) ORDER BY id";
 const _: () = {
     assert!(WORDS_CHARS_MAX * 4 < BUG_BYTES_MAX);
     assert!(TITLE_BYTES_MAX < WORDS_CHARS_MAX);
@@ -49,14 +54,24 @@ pub(crate) fn runs_on(db: &Connection, bug: u64) -> Result<Vec<Trace>> {
     Ok(runs)
 }
 
-pub(crate) fn runs_with(db: &Connection, fingerprint: &str) -> Result<Vec<Trace>> {
-    assert_eq!(fingerprint.len(), 64);
-    let sql = "SELECT record FROM trace
-        WHERE id IN (SELECT id FROM run WHERE record ->> '$.fingerprint' = ?1) ORDER BY id";
-    let runs = rows::<Trace>(db, sql, [fingerprint])?;
+pub(crate) fn related(
+    db: &Connection,
+    run: Option<u64>,
+    fingerprint: Option<&str>,
+) -> Result<(Vec<Trace>, Vec<String>)> {
+    assert!(run.is_some() || fingerprint.is_some());
+    assert!(fingerprint.is_none_or(|key| key.len() == 64));
+    let runs = rows::<Trace>(db, RELATED, (run, fingerprint))?;
     runs.iter().try_for_each(|run| run.validate(run.run.id))?;
+    let bugs: Vec<_> = runs.iter().filter_map(|run| run.run.bug).collect();
+    let sql = "SELECT json_quote(finder) FROM bug
+        WHERE finder IS NOT NULL AND id IN (SELECT value FROM json_each(?1))";
+    let mut finders = rows::<String>(db, sql, [json!(bugs).to_string()])?;
+    finders.extend(runs.iter().flat_map(Trace::finders).cloned());
+    let finders = BTreeSet::from_iter(finders);
     assert!(runs.is_sorted_by_key(|run| run.run.id));
-    Ok(runs)
+    assert!(finders.iter().all(|model| !model.is_empty()));
+    Ok((runs, finders.into_iter().collect()))
 }
 
 pub(crate) fn tried(db: &Connection, bug: u64) -> Result<Vec<Tried>> {
@@ -153,20 +168,13 @@ impl Repo {
 
     pub(crate) fn finders(&self, run: &Trace) -> Result<Vec<String>> {
         assert_ne!(run.run.bug, Some(0));
-        let db = self.store().open()?;
-        let key = run.fingerprint.as_ref();
-        let mut runs = key.map_or(Ok(vec![]), |key| runs_with(&db, key))?;
-        let bugs = runs.iter().chain([run]).filter_map(|run| run.run.bug);
-        let sql = "SELECT json_quote(finder) FROM bug WHERE id = ?1 AND finder IS NOT NULL";
-        let mut finders = BTreeSet::new();
-        for bug in bugs.collect::<BTreeSet<_>>() {
-            runs.extend(runs_on(&db, bug)?);
-            finders.extend(rows::<String>(&db, sql, [bug])?);
-        }
-        let hunters = runs.iter().chain([run]).flat_map(Trace::finders);
-        finders.extend(hunters.cloned());
-        assert!(finders.iter().all(|model| !model.is_empty()));
-        Ok(finders.into_iter().collect())
+        let key = run.fingerprint.as_deref();
+        let (runs, finders) = related(&self.store().open()?, Some(run.run.id), key)?;
+        ensure!(
+            runs.iter().any(|saved| saved.run.id == run.run.id),
+            "missing trace"
+        );
+        Ok(finders)
     }
 
     pub(crate) fn is_open(&self, bug: u64) -> Result<bool> {

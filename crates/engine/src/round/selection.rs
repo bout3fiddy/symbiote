@@ -22,13 +22,12 @@ pub(super) struct Known {
 
 impl Known {
     fn new(repo: &Repo, bug: &Bug, fingerprint: &str) -> Result<Option<Self>> {
-        let runs = bugs::runs_with(&repo.store().open()?, fingerprint)?;
+        let db = repo.store().open()?;
+        let (mut runs, mut finders) = bugs::related(&db, None, Some(fingerprint))?;
+        runs.retain(|run| run.fingerprint.as_deref() == Some(fingerprint));
         if !runs.iter().any(Trace::is_reproduced) {
             return Ok(None);
         }
-        let is_same = |run: &Trace| run.fingerprint.as_deref() == Some(fingerprint);
-        assert!(runs.iter().all(is_same));
-        let mut finders = repo.finders(&runs[0])?;
         finders.extend(bug.finder.clone());
         assert!(finders.iter().all(|model| !model.is_empty()));
         let mut failures = Vec::new();
