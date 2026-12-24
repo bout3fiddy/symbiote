@@ -1,5 +1,5 @@
 mod attempts;
-mod next;
+pub(crate) mod next;
 mod selection;
 
 use super::*;

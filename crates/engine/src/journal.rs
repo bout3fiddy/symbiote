@@ -1,5 +1,6 @@
 use crate::database::{self, Saving, rows};
-use crate::{Plan, Repo, Sheet, Ticket, bugs, learning::Advice, round::clipped};
+use crate::round::{clipped, next};
+use crate::{Plan, Repo, Sheet, Ticket, bugs, learning::Advice};
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -105,6 +106,17 @@ impl Stage {
         assert!(label.len() <= 64);
         self.duration_ms = Some(duration_ms);
         self.result = label.to_owned();
+    }
+
+    fn measure(&mut self, label: &str, meter: Meter) -> Result<()> {
+        assert!(self.meter.is_idle());
+        assert!(meter.calls.iter().all(|call| call.calls.is_empty()));
+        ensure!(self.duration_ms.is_none(), "this stage has ended");
+        let duration_ms = now()?.saturating_sub(self.started_ms);
+        self.finish(label, meter.duration_ms.unwrap_or(duration_ms));
+        self.meter = meter;
+        assert!(self.duration_ms.is_some());
+        Ok(())
     }
 }
 
@@ -263,6 +275,11 @@ impl Meter {
             .push(label.chars().take(READ_CHARS_MAX).collect());
     }
 
+    pub(crate) fn is_idle(&self) -> bool {
+        assert!(self.calls.iter().all(|call| call.checks.is_empty()));
+        self.calls.is_empty() && self.checks.is_empty()
+    }
+
     pub(crate) fn nano_usd(&self) -> u64 {
         let bills = match &self.calls[..] {
             [] => std::slice::from_ref(self),
@@ -337,37 +354,34 @@ impl Trace {
             .filter_map(|s| s.meter.summary.as_ref())
     }
 
-    pub(crate) fn rebase_resolved(&self) -> Result<()> {
-        assert!(self.prior_attempts.len() <= STAGES_MAX);
-        ensure!(
-            self.prior_attempts
-                .last()
-                .is_none_or(|s| s.duration_ms.is_some()
-                    && !matches!(s.result.as_str(), "unknown" | "pending")),
-            "interrupted rebase needs reconciliation"
-        );
-        Ok(())
-    }
-
-    pub(crate) fn begin_rebase_stage(&mut self, action: Action, started_ms: u64) -> Result<()> {
-        self.rebase_resolved()?;
-        self.prior_attempts.pop_if(|last| {
-            matches!(last.result.as_str(), "error" | "interrupted") && last.meter.calls.is_empty()
-        });
-        ensure!(
-            self.prior_attempts.len() < STAGES_MAX,
-            "rebase history full"
-        );
+    pub(crate) fn begin_recheck(&mut self, action: Action) -> Result<()> {
+        assert!(self.run.proposal.is_some());
         assert!(matches!(
             action,
             Action::Prove | Action::Verify | Action::Review
         ));
-        let stage = Stage::pending(action, started_ms);
-        assert!(stage.duration_ms.is_none());
-        assert_eq!(stage.result, "pending");
-        self.prior_attempts.push(stage);
+        let last = self.prior_attempts.last();
+        let is_done = last.is_none_or(|stage| stage.duration_ms.is_some());
+        ensure!(is_done, "a re-check is running");
+        let is_idle = |stage: &mut Stage| stage.result == "error" && stage.meter.is_idle();
+        self.prior_attempts.pop_if(is_idle);
+        ensure!(self.prior_attempts.len() < STAGES_MAX, "history full");
+        self.prior_attempts.push(Stage::pending(action, now()?));
         assert!(self.prior_attempts.len() <= STAGES_MAX);
         Ok(())
+    }
+
+    pub(crate) fn rechecked(
+        &mut self,
+        sheet: Sheet,
+        reply: Result<&Reply, &anyhow::Error>,
+    ) -> Result<()> {
+        assert!(self.run.proposal.is_some());
+        let (label, meter) = self.told(sheet, reply.map(Some));
+        let last = self.prior_attempts.last_mut();
+        let last = last.context("missing re-check")?;
+        assert_ne!(last.action, Action::Repair);
+        last.measure(label, meter)
     }
 
     pub(crate) fn final_verification(&self) -> Option<&Stage> {
@@ -547,11 +561,21 @@ impl Trace {
 
     pub(crate) fn measured(
         &mut self,
-        mut sheet: Sheet,
+        sheet: Sheet,
         reply: Result<Option<&Reply>, &anyhow::Error>,
     ) -> Result<()> {
         ensure!(self.is_pending(), "missing pending stage");
         assert!(self.outcome.is_none());
+        let (label, meter) = self.told(sheet, reply);
+        let last = self.stages.last_mut().context("missing stage")?;
+        last.measure(label, meter)
+    }
+
+    fn told(
+        &mut self,
+        mut sheet: Sheet,
+        reply: Result<Option<&Reply>, &anyhow::Error>,
+    ) -> (&'static str, Meter) {
         let label = match reply {
             Ok(Some(reply)) => self.reply(reply, &mut sheet),
             Ok(None) => "completed",
@@ -560,12 +584,9 @@ impl Trace {
                 "error"
             }
         };
-        let last = self.stages.last_mut().context("missing stage")?;
-        let duration_ms = now()?.saturating_sub(last.started_ms);
-        last.finish(label, sheet.meter.duration_ms.unwrap_or(duration_ms));
-        last.meter = sheet.meter;
-        assert!(!self.is_pending());
-        Ok(())
+        assert!(!label.is_empty());
+        assert_ne!(label, "pending");
+        (label, sheet.meter)
     }
 
     fn cut_off(&mut self) -> Result<()> {
@@ -629,7 +650,7 @@ impl Trace {
         assert!(self.changed.len() <= crate::learning::FILES_PER_REPAIR);
     }
 
-    pub(crate) fn reply(&mut self, reply: &Reply, sheet: &mut Sheet) -> &'static str {
+    fn reply(&mut self, reply: &Reply, sheet: &mut Sheet) -> &'static str {
         if let Some(note) = sheet.covered.take() {
             self.covered = Some(note);
         }
@@ -726,11 +747,8 @@ pub(crate) fn update(
     trace.validate(run.id)?;
     let record = database::record(&trace, TRACE_BYTES_MAX)?;
     db.execute("INSERT INTO trace (record) VALUES (?1)", [record])?;
-    if trace.outcome.is_some() {
-        db.execute("DELETE FROM next WHERE run = ?1", [run.id])?;
-        trace.run.bug.map_or(Ok(()), |bug| bugs::settle(db, bug))?;
-    }
-    Ok(())
+    let ended = trace.outcome.and(trace.run.bug);
+    ended.map_or(Ok(()), |bug| bugs::settle(db, bug))
 }
 
 pub(crate) fn prove(db: &Saving<'_>, id: u64, proof: &Value) -> Result<()> {
@@ -754,8 +772,9 @@ pub(crate) fn close_recheck(db: &Saving<'_>, id: u64) -> Result<()> {
         let last = last.context("missing re-check")?;
         assert_eq!(last.result, "pending");
         last.finish("interrupted", now()?.saturating_sub(last.started_ms));
-        trace.rebase_resolved()
-    })
+        Ok(())
+    })?;
+    next::cut_off(db, id).map(|_| ())
 }
 
 pub(crate) fn explain(db: &Saving<'_>, id: u64, reason: &str) -> Result<()> {

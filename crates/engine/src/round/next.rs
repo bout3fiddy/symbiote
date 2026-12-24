@@ -1,4 +1,5 @@
 use super::*;
+use rusqlite::OptionalExtension;
 
 const NEXT_BYTES_MAX: usize = journal::PROOF_BYTES_MAX;
 const _: () = {
@@ -8,8 +9,8 @@ const _: () = {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Next {
-    pub(super) step: Step,
+pub(crate) struct Next {
+    pub(crate) step: Step,
     pub(super) hunter: Option<String>,
     pub(super) attempts: Attempts,
     pub(super) early: Option<(Reply, Sheet)>,
@@ -17,7 +18,7 @@ pub(super) struct Next {
 }
 
 impl Next {
-    pub(super) fn first(plan: &Plan) -> Self {
+    pub(crate) fn first(plan: &Plan) -> Self {
         assert!(!plan.target.is_empty());
         assert!(plan.editable.contains_key(&plan.target));
         Self {
@@ -29,7 +30,7 @@ impl Next {
         }
     }
 
-    pub(super) fn save(&self, db: &Saving<'_>, run: u64) -> Result<()> {
+    pub(crate) fn save(&self, db: &Saving<'_>, run: u64) -> Result<()> {
         assert!(run > 0);
         let record = database::record(self, NEXT_BYTES_MAX)?;
         let sql = "INSERT OR REPLACE INTO next (run, record) VALUES (?1, ?2)";
@@ -37,6 +38,14 @@ impl Next {
         assert_eq!(saved, 1);
         Ok(())
     }
+}
+
+pub(crate) fn cut_off(db: &Saving<'_>, run: u64) -> Result<Option<u32>> {
+    assert!(run > 0);
+    let sql = "UPDATE next SET cut_offs = cut_offs + 1 WHERE run = ?1 RETURNING cut_offs";
+    let cut_offs = db.query_row(sql, [run], |row| row.get(0)).optional()?;
+    assert!(cut_offs.is_none_or(|count| count > 0));
+    Ok(cut_offs)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -48,6 +57,15 @@ pub struct Unfinished {
 }
 
 impl Repo {
+    pub(crate) fn saved_step(&self, run: u64) -> Result<Option<(u32, Value)>> {
+        assert!(run > 0);
+        let sql = "SELECT json_array(cut_offs, json(record)) FROM next WHERE run = ?1";
+        let mut saved = self.read::<(u32, Value)>(sql, [run])?;
+        assert!(saved.len() <= 1);
+        assert!(saved.iter().all(|(_, next)| next.is_object()));
+        Ok(saved.pop())
+    }
+
     pub(super) fn cut_off(&self) -> Result<Option<(u64, Value)>> {
         let sql = "SELECT json_array(id, json(record)) FROM unfinished
             WHERE after_ms <= ?1 ORDER BY id LIMIT 1";

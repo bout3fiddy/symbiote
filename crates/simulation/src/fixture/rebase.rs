@@ -3,6 +3,7 @@ use super::*;
 mod alone;
 mod crash;
 mod gates;
+mod independent;
 mod interrupted;
 mod patient;
 mod queued;
@@ -29,6 +30,7 @@ enum Change {
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
     interrupted::replay(case)?;
+    independent::replay(case)?;
     patient::replay(case)?;
     gates::replay(case)?;
     moved_base(case)?;
@@ -337,6 +339,7 @@ struct RebaseProbe {
     inner: Team<ReviewCounter, Disposable>,
     verify_fast: Option<bool>,
     verify_calls: u32,
+    excluded: Vec<String>,
 }
 
 impl RebaseProbe {
@@ -353,6 +356,7 @@ impl RebaseProbe {
             dispatches: 0,
             verify_calls: 0,
             verify_fast: None,
+            excluded: vec![],
         })
     }
 }
@@ -373,6 +377,9 @@ impl Workers for RebaseProbe {
         if matches!(step, Step::Verify(_)) {
             self.verify_fast = Some(sheet.fast);
             self.verify_calls += 1;
+        }
+        if matches!(step, Step::Review(_)) {
+            self.excluded.clone_from(&sheet.exclude_models);
         }
         self.inner.execute(step, plan, snapshot, sheet)
     }
@@ -409,14 +416,14 @@ impl Model for ReviewCounter {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |_q| {
             self.reviews += 1;
-            assert!(self.reviews <= 2);
+            assert!(self.reviews <= 2 * interrupted::CUT_OFFS as usize);
             let yes = json!({"approve":true,"reason":"supported"});
             match self.verdict {
                 Verdict::Reject => Ok(response(
                     json!({"approve":false,"reason":"overfit","summary":"too narrow"}),
                 )),
                 Verdict::Approve => Ok(response(yes)),
-                Verdict::Interrupted if self.reviews == 1 => Ok(metered_response(
+                Verdict::Interrupted if self.reviews % 2 == 1 => Ok(metered_response(
                     yes,
                     json!({"input_tokens":100, "output_tokens":20, "cost_usd":interrupted::USD}),
                 )),

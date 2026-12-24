@@ -28,7 +28,7 @@ pub(crate) fn seal(ticket: &Ticket, candidate: &impl Serialize, trace: &Trace) -
     ))
 }
 
-pub(crate) fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
+pub(crate) fn validate(trace: &Trace, candidate: &Value, finders: &[String]) -> Result<()> {
     ensure!(
         trace.outcome == Some(Outcome::Ready) && trace.feedback != Some(Feedback::FalsePositive),
         "proposal is not ready"
@@ -59,10 +59,10 @@ pub(crate) fn validate(trace: &Trace, candidate: &Value) -> Result<()> {
                 )),
         "probe mismatch"
     );
-    verify_stages(trace, failure)
+    verify_stages(trace, failure, finders)
 }
 
-fn verify_stages(trace: &Trace, failure: &str) -> Result<()> {
+fn verify_stages(trace: &Trace, failure: &str, finders: &[String]) -> Result<()> {
     let end = trace
         .stages
         .iter()
@@ -101,33 +101,35 @@ fn verify_stages(trace: &Trace, failure: &str) -> Result<()> {
     let reviewer = check(Action::Review, "approved")?;
     check(Action::Publish, "completed")?;
     ensure!(stages.next().is_none(), "extra evidence");
-    validate_review(trace, author, judge, reviewer)?;
+    validate_review(finders, author, judge, reviewer)?;
     validate_checks(prove, verify, failure)
 }
 
 fn validate_review(
-    trace: &Trace,
+    finders: &[String],
     author: &str,
     judge: &crate::Meter,
     reviewer: &crate::Meter,
 ) -> Result<()> {
     assert!(!author.is_empty());
-    let finder = trace
-        .stages
-        .iter()
-        .rev()
-        .find(|s| s.action == Action::Hunt)
-        .and_then(|s| s.meter.model.as_deref());
+    assert!(finders.iter().all(|model| !model.is_empty()));
     let author_family = symbiote_core::model_family(author);
-    let finder_family = finder.map(symbiote_core::model_family);
+    let is_finder = |family: &str| {
+        let mut found = finders
+            .iter()
+            .map(|model| symbiote_core::model_family(model));
+        found.any(|finder| finder == family)
+    };
     ensure!(
-        judge.model.as_deref().is_some_and(|id| {
-            !id.is_empty() && finder_family != Some(symbiote_core::model_family(id))
-        }) && reviewer.model.as_deref().is_some_and(|id| {
-            !id.is_empty()
-                && symbiote_core::model_family(id) != author_family
-                && finder_family != Some(symbiote_core::model_family(id))
-        }),
+        judge
+            .model
+            .as_deref()
+            .is_some_and(|id| { !id.is_empty() && !is_finder(symbiote_core::model_family(id)) })
+            && reviewer.model.as_deref().is_some_and(|id| {
+                !id.is_empty()
+                    && symbiote_core::model_family(id) != author_family
+                    && !is_finder(symbiote_core::model_family(id))
+            }),
         "independent review missing"
     );
     let distinct_approvals = |stage: &crate::Meter, forbid_author: bool| -> Result<usize> {
@@ -144,7 +146,7 @@ fn validate_review(
                 .context("missing voter")?;
             let family = symbiote_core::model_family(id);
             ensure!(
-                finder_family != Some(family) && (!forbid_author || family != author_family),
+                !is_finder(family) && (!forbid_author || family != author_family),
                 "panel lacked family independence"
             );
             families.insert(family);
@@ -212,7 +214,11 @@ impl Repo {
 
     fn gather(&self, trace: Trace, inventory: &crate::Inventory) -> Result<Bundle> {
         let info = self.inspect(trace.run.id, true)?;
-        validate(&trace, &info["evidence"]["candidate"])?;
+        validate(
+            &trace,
+            &info["evidence"]["candidate"],
+            &self.finders(&trace)?,
+        )?;
         let runtime = trace.runtime.context("missing runtime")?;
         self.validate_proposal(&trace.run)?;
         let regression = self.regression(&trace, inventory, runtime, &info)?;

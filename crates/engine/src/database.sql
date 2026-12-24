@@ -83,8 +83,9 @@ FROM bug;
 
 DROP VIEW IF EXISTS unfinished;
 CREATE VIEW unfinished AS
-SELECT run AS id, cut_offs, after_ms, record FROM next
-WHERE run NOT IN (SELECT value ->> '$.id' FROM state, json_each(state.record, '$.jobs'));
+SELECT run.id, cut_offs, after_ms, next.record FROM next JOIN run ON run.id = next.run
+WHERE run.record ->> '$.outcome' IS NULL
+  AND run.id NOT IN (SELECT value ->> '$.id' FROM state, json_each(state.record, '$.jobs'));
 
 DROP VIEW IF EXISTS trace;
 CREATE VIEW trace AS
@@ -129,5 +130,5 @@ BEGIN
   FROM json_each(new.record, '$.prior_attempts');
 END;
 
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 COMMIT;

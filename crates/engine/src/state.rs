@@ -1,9 +1,8 @@
 use crate::acceptance::Delivery;
 use crate::database::{self, Saving};
 use crate::git::{Base, Repo};
-use crate::{Trace, journal};
+use crate::{Trace, journal, round::next};
 use anyhow::{Context, Result, ensure};
-use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
@@ -458,8 +457,7 @@ impl State {
             self.save(db)?;
             return Ok(Record { ticket, outcome });
         }
-        let sql = "UPDATE next SET cut_offs = cut_offs + 1 WHERE run = ?1 RETURNING cut_offs";
-        let cut_offs = db.query_row(sql, [id], |row| row.get(0)).optional()?;
+        let cut_offs = next::cut_off(db, id)?;
         let cut_offs = cut_offs.filter(|_| run.prior_attempts.len() < journal::STAGES_MAX);
         let Some(wait_ms) = cut_offs.and_then(retry_ms) else {
             return self.finish(db, ticket, Outcome::Interrupted);
@@ -482,6 +480,7 @@ impl State {
     ) -> Result<Record> {
         assert!(ticket.id <= self.sequence);
         journal::update(db, &ticket, |trace| trace.complete(outcome))?;
+        db.execute("DELETE FROM next WHERE run = ?1", [ticket.id])?;
         if outcome != Outcome::Ready {
             self.waiting.settle(ticket.id);
         }

@@ -49,11 +49,8 @@ pub(super) fn replay() -> Result<()> {
 fn check(way: Way, whole: &Life, saves: u64, is_frail: bool) -> Result<()> {
     let cut = live(way, saves, is_frail)?;
     assert_eq!(cut.end, whole.end, "{way:?} {saves} {is_frail}");
-    let most = match way {
-        Way::Moved => 3,
-        _ => u32::from(!is_frail),
-    };
     let again = cut.work - whole.work;
+    let most = u32::from(!is_frail);
     assert!(again <= most, "{way:?} {saves} {is_frail}: {again} again");
     Ok(())
 }

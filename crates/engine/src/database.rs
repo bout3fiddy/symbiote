@@ -6,7 +6,7 @@ use std::time::Duration;
 
 const FILE: &str = "symbiote.db";
 const SCHEMA: &str = include_str!("database.sql");
-const SCHEMA_VERSION: u32 = 3;
+const SCHEMA_VERSION: u32 = 4;
 const WAIT: Duration = Duration::from_secs(10);
 const ROWS_MAX: usize = crate::journal::WINDOW_MAX as usize;
 const ROW_BYTES_MAX: usize = 8 * 1024 * 1024;

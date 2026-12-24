@@ -297,6 +297,33 @@ impl Step {
         }
         Ok(next)
     }
+
+    pub fn recheck(
+        self,
+        reply: Reply,
+        known: &Candidate,
+        is_touched: bool,
+    ) -> Result<Self, WrongPhase> {
+        let is_review = matches!(self, Self::Review(_));
+        assert!(is_review || matches!(self, Self::Prove(_) | Self::Verify(_)));
+        let lost = if is_review {
+            Outcome::Rejected
+        } else {
+            Outcome::Stale
+        };
+        let next = match self.advance(reply)? {
+            Self::Judge(proof) => {
+                let mut fix = known.clone();
+                fix.proof.failure = proof.failure;
+                Self::Verify(fix)
+            }
+            Self::Review(fix) if !is_touched => Self::Publish(fix),
+            Self::Stop(_) => Self::Stop(lost),
+            next => next,
+        };
+        assert!(!matches!(next, Self::Judge(_) | Self::Repair(_)));
+        Ok(next)
+    }
 }
 
 pub const REPAIRS_MAX: u8 = 3;
