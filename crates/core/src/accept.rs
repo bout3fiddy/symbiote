@@ -55,6 +55,12 @@ pub fn may_rerun(attempts: u64, is_main: bool) -> bool {
     attempts < limit
 }
 
+pub fn may_rerun_main(gate: Gate, landing: usize, is_merged: bool) -> bool {
+    assert!(landing <= UNSETTLED_MAX);
+    assert!(!is_merged || landing > 0);
+    gate == Gate::Failed && (is_merged || landing == 0)
+}
+
 pub fn is_refused(
     failed: &[String],
     earlier: &[String],

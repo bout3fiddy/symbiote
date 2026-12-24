@@ -109,7 +109,7 @@ impl History {
         let lens = trace.lens.unwrap_or(symbiote_core::Lens::Break);
         let cell = |r: &&symbiote_core::BanditRun| r.target == trace.run.target && r.lens == lens;
         let misses = self.runs.iter().filter(cell).filter(|r| r.missed).count();
-        assert!(misses <= FREE_MISSES_MAX);
+        assert!(misses == 0 || symbiote_core::is_free_miss(misses - 1));
         let run = symbiote_core::BanditRun {
             target: trace.run.target.clone(),
             lens,
@@ -118,7 +118,7 @@ impl History {
             ended_ms: trace.finished_ms,
             in_flight: false,
             epoch: trace.harness_epoch,
-            missed: has_failed && misses < FREE_MISSES_MAX,
+            missed: has_failed && symbiote_core::is_free_miss(misses),
         };
         let also = trace.also.iter().map(|also| symbiote_core::BanditRun {
             lens: also.lens,

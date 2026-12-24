@@ -15,7 +15,7 @@ use std::fs::File;
 use std::process::Command;
 use symbiote_core::{
     Outcome,
-    accept::{Gate, Merge, Next, Phase, TRIES_MAX, UNSETTLED_MAX, is_refused},
+    accept::{Gate, Merge, Next, Phase, TRIES_MAX, UNSETTLED_MAX, is_refused, may_rerun_main},
 };
 
 const POLICY_BYTES_MAX: usize = 16384;
@@ -505,10 +505,9 @@ impl State {
         assert!(sha(head));
         assert!(!policy.branch.starts_with("symbiote/"));
         let gate = remote.checks(policy, &policy.branch, head)?;
-        if gate != Gate::Failed || !self.landing.is_empty() {
-            return Ok(gate);
-        }
-        let is_again = remote.rerun(policy, &policy.branch, head)?;
+        let may_rerun = may_rerun_main(gate, self.landing.len(), false);
+        let is_again = may_rerun && remote.rerun(policy, &policy.branch, head)?;
+        assert!(!is_again || self.landing.is_empty());
         Ok(if is_again { Gate::Running } else { gate })
     }
 

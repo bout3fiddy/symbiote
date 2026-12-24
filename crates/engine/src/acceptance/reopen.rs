@@ -1,6 +1,6 @@
 use super::*;
+use crate::bugs::Bug;
 use crate::state::{HISTORY_MAX, REASON_BYTES_MAX, Undo};
-use crate::{bugs::Bug, learning::FREE_MISSES_MAX};
 use symbiote_core::clipped;
 
 impl Repo {
@@ -15,11 +15,7 @@ impl Repo {
         let mut remote = open()?;
         let head = remote.current(&policy)?;
         ensure!(sha(&head), "invalid default branch head");
-        let gate = remote.checks(&policy, &policy.branch, &head)?;
-        if gate == Gate::Failed {
-            remote.rerun(&policy, &policy.branch, &head)?;
-        }
-        if gate != Gate::Passed {
+        if state.main_gate(&policy, &head, &mut remote)? != Gate::Passed {
             return Ok(None);
         }
         state.release();
@@ -72,12 +68,13 @@ impl State {
         assert!(id <= self.sequence);
         let place = (&missed.run.target, missed.lens);
         let misses = journal::traces(db, HISTORY_MAX as u64)?;
-        let misses = misses.iter().filter(|run| {
-            run.outcome == Some(Outcome::Interrupted)
+        let earlier = misses.iter().filter(|run| {
+            run.run.id != id
+                && run.outcome == Some(Outcome::Interrupted)
                 && run.fingerprint.is_none()
                 && (&run.run.target, run.lens) == place
         });
-        if misses.count() <= FREE_MISSES_MAX {
+        if symbiote_core::is_free_miss(earlier.count()) {
             self.put_back(missed.lens.unwrap_or_default(), &missed.run.target);
         }
         Ok(())

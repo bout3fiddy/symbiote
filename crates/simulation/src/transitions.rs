@@ -1,11 +1,11 @@
 use super::{Observation, REPLAYS, Reply, Step, sample_claim};
 use symbiote_core::{
     Action,
-    accept::may_rerun,
+    accept::{Gate, may_rerun, may_rerun_main},
     ballot::{Reason, Vote, verdict},
     clean_suite,
     dispatch::{Attempts, CORRECTIONS_MAX, Corrections, Decision, Fault, Flow, is_cut},
-    reproduced,
+    is_free_miss, reproduced,
 };
 
 pub(super) fn replay() {
@@ -18,8 +18,21 @@ pub(super) fn replay() {
     corrections();
     flow();
     rate_limits();
+    reruns();
+}
+
+fn reruns() {
     let reruns = |is_main| (1..=9).filter(|&n| may_rerun(n, is_main)).count();
     assert_eq!([false, true].map(reruns), [1, 3], "main gave up too early");
+    use Gate::{Failed, Missing, Passed, Running};
+    for gate in [Missing, Running, Failed, Passed] {
+        for (landing, is_merged, is_free) in [(0, false, true), (1, false, false), (1, true, true)]
+        {
+            let is_again = may_rerun_main(gate, landing, is_merged);
+            assert_eq!(is_again, is_free && gate == Failed, "{gate:?} {landing}");
+        }
+    }
+    assert_eq!([0, 1, 2].map(is_free_miss), [true, true, false]);
 }
 
 fn start() {

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 pub const FILE_HALF_LIFE_MS: f64 = 7.0 * 86_400_000.0;
 pub const HUNTER_HALF_LIFE_MS: f64 = 86_400_000.0;
 pub const HARNESS_EPOCH: u32 = 2;
+const FREE_MISSES_MAX: usize = 2;
 const UCB_STALE_EPOCH_DISCOUNT: f64 = 0.25;
 const UCB_PRIOR_BUGS: f64 = 0.2;
 const UCB_CELL_EXPLORE: f64 = 0.5;
@@ -102,6 +103,13 @@ fn hunts<'a>(
     let bugs_per_hunt = (bugs + UCB_PRIOR_BUGS) / (n + 1.0);
     assert!(bugs_per_hunt > 0.0 && bugs_per_hunt < 1.0);
     (n, bugs_per_hunt)
+}
+
+pub fn is_free_miss(earlier: usize) -> bool {
+    const { assert!(FREE_MISSES_MAX > 0) };
+    let is_free = earlier < FREE_MISSES_MAX;
+    assert!(is_free || earlier > 0);
+    is_free
 }
 
 pub fn pick_model(

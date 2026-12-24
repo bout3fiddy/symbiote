@@ -242,9 +242,8 @@ impl Repo {
         assert_eq!(job.id, run.id);
         assert_eq!(job.base, run.base.head);
         let pending = |job: &Delivery| json!({"pending":job,"gate":gate});
-        if (gate, next) == (Gate::Failed, Next::Learn)
-            && remote.rerun(&policy, &policy.branch, &current)?
-        {
+        let may_rerun = next == Next::Learn && may_rerun_main(gate, state.landing.len(), true);
+        if may_rerun && remote.rerun(&policy, &policy.branch, &current)? {
             return Ok(json!({"pending":job,"gate":Gate::Running,"rerun":true}));
         }
         if settling && let Some(reason) = self.refusal(lock, state, &mut job)? {
