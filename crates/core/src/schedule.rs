@@ -50,9 +50,16 @@ impl Unfinished {
             after_ms,
             ..self
         };
+        assert!(cut_offs > self.cut_offs || self.is_given_up());
+        assert!(by != CutOff::Killed || left.is_due(0));
         assert!(cut_offs > 0);
         assert_eq!(left.is_given_up(), wait_ms == 0);
         left
+    }
+
+    pub fn is_due(self, now_ms: u64) -> bool {
+        assert!(self.after_ms == 0 || self.cut_offs > 0);
+        self.after_ms <= now_ms
     }
 
     pub fn is_given_up(self) -> bool {

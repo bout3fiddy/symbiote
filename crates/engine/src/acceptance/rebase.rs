@@ -4,7 +4,7 @@ use crate::{
     BudgetStop, Meter, Plan, Sheet, Snapshot, Trace, Workers,
     journal::{STAGES_MAX, Stage},
 };
-use symbiote_core::schedule::{CutOff, Unfinished};
+use symbiote_core::schedule::Unfinished;
 use symbiote_core::{Action, Candidate, Reply, Step};
 
 const RECHECKS_MAX: usize = 3;
@@ -57,7 +57,10 @@ impl Repo {
             return Ok(None);
         };
         assert_ne!(earlier, job.base);
-        if self.base()?.head != job.base {
+        let saved = self.saved_step(job.id)?;
+        let now = crate::now_ms()?;
+        let is_due = saved.as_ref().is_none_or(|(left, _)| left.is_due(now));
+        if !is_due || self.base()?.head != job.base {
             return Ok(None);
         }
         let trace = self.trace(job.id)?.context("missing trace")?;
@@ -66,7 +69,7 @@ impl Repo {
         };
         ensure!(rebase.tree == job.tree, Unfit(job.id));
         let is_touched = rebase.overlaps(self, &trace, &earlier)?;
-        let (after, saved) = (job.rechecked_after, self.saved_step(job.id)?);
+        let after = job.rechecked_after;
         let resumed = rebase.resume(&trace, after, saved, is_touched);
         let (left, step) = resumed.context(Unfit(job.id))?;
         let is_full = trace.prior_attempts.len() + RECHECKS_MAX > STAGES_MAX;
@@ -243,9 +246,8 @@ impl Rebase {
             let reply = match reply {
                 Ok(reply) => reply,
                 Err(error) => {
-                    let by = BudgetStop::cut_off(&error)?;
-                    if !is_idle || by == CutOff::Unpriced {
-                        next::cut_off(db, run.id, by)?;
+                    if !is_idle {
+                        next::cut_off(db, run.id, BudgetStop::cut_off(&error)?)?;
                     }
                     return Ok(Err(error));
                 }

@@ -413,7 +413,10 @@ fn follow(
     let mut errors = 0;
     for _ in 0..SETTLE_STEPS_MAX {
         match repo.accept_with(id, || Ok(&mut *host), Some(&mut *probe)) {
-            Err(_) => errors += 1,
+            Err(_) => {
+                errors += 1;
+                waited(repo)?;
+            }
             Ok(step) => {
                 if let Some(outcome) = step["outcome"].as_str() {
                     return Ok((outcome.to_owned(), errors));
@@ -422,6 +425,11 @@ fn follow(
         }
     }
     bail!("a moved fix never settled")
+}
+
+fn waited(repo: &Repo) -> Result<usize> {
+    let sql = "UPDATE next SET after_ms = 0 WHERE after_ms > ?1";
+    repo.write(sql, [symbiote_engine::now_ms()?])
 }
 
 fn counted_preflight(repo: &Repo) -> Result<()> {

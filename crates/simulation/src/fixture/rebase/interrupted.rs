@@ -51,6 +51,7 @@ fn cut_short(root: &Path, case: Sample) -> Result<(Repo, u64, MemHost, RebasePro
     assert!(cut.is_err(), "an unknown review counted");
     assert_eq!((probe.dispatches, host.merges), (3, 0));
     probe.inner.model.verdict = Verdict::Approve;
+    assert_eq!(waited(&repo)?, 1);
     Ok((repo, id, host, probe))
 }
 
@@ -191,8 +192,12 @@ fn lost(case: Sample) -> Result<()> {
     for _ in 0..2 {
         step()?;
     }
-    for _ in 0..CUT_OFFS {
+    for cut_off in 1..=CUT_OFFS {
         assert!(step().is_err(), "an unknown review counted");
+        if cut_off < CUT_OFFS {
+            assert!(step()?["pending"].is_object(), "did not wait");
+            assert_eq!(waited(&repo)?, 1, "how long to wait is unknown");
+        }
     }
     let closed = step()?;
     assert_eq!(closed["outcome"], "stale", "waits for ever");

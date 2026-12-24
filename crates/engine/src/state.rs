@@ -500,7 +500,7 @@ impl State {
         assert!(self.asks.len() <= HISTORY_MAX);
         assert!(self.jobs.len() <= WORKERS_MAX);
         let is_running = |id| self.jobs.iter().any(|job| job.ticket.id == id);
-        let mut due = self.asks.iter().filter(|ask| ask.after_ms <= now);
+        let mut due = self.asks.iter().filter(|ask| ask.is_due(now));
         due.find(|ask| !is_running(ask.id)).map(|ask| ask.id)
     }
 
