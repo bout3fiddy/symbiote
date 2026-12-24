@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_core::bug::is_miss;
 
 pub(super) struct Question {
     pub(super) plan: Plan,
@@ -23,6 +24,10 @@ impl Question {
     }
 }
 
+fn is_real(end: Outcome) -> bool {
+    !is_miss(end) && !matches!(end, Outcome::Duplicate | Outcome::Interrupted)
+}
+
 impl Round {
     pub(super) fn question(
         &mut self,
@@ -30,13 +35,11 @@ impl Round {
         run: &Trace,
         outcome: Outcome,
     ) -> Result<Option<(Sheet, Questions)>> {
-        use Outcome::{Duplicate, NoFinding, Refuted, Unproven};
         let thread = self.hunted.take();
         assert!(run.outcome.is_none());
-        let finder = run.finders().last().cloned();
-        let is_miss = matches!(outcome, NoFinding | Duplicate | Refuted | Unproven);
+        let finder = repo.finder(run)?;
         let more = match &finder {
-            Some(_) if !is_miss => repo.evidence(run.run.id)?.map(|seen| seen.claim),
+            Some(_) if is_real(outcome) => repo.evidence(run.run.id)?.map(|seen| seen.claim),
             _ => None,
         };
         let (lens, target) = (self.plan.lens.other(), &self.plan.target);
@@ -95,9 +98,9 @@ impl Controller<'_> {
         ensure!(run.has_room(), "history full");
         let seen = self.repo.evidence(run.run.id)?;
         let claim = seen.context("missing find")?.claim;
-        let finder = run.finders().last().context("missing finder")?;
-        let (plan, snapshot) = self.rebuild(run, Some(&claim), Some(finder))?;
-        let model = Some(finder.clone());
+        let model = self.repo.finder(run)?;
+        ensure!(model.is_some(), "missing finder");
+        let (plan, snapshot) = self.rebuild(run, Some(&claim), model.as_deref())?;
         let job = Intent {
             ticket: run.run.clone(),
             action: Action::Hunt,
@@ -126,6 +129,20 @@ impl Controller<'_> {
 }
 
 impl Repo {
+    fn finder(&self, run: &Trace) -> Result<Option<String>> {
+        let Some(bug) = run.run.bug else {
+            return Ok(None);
+        };
+        let mut runs = bugs::runs_on(&self.store().open()?, bug)?;
+        runs.retain(|seen| seen.run.id <= run.run.id);
+        let (own, earlier) = runs.split_last().context("missing trace")?;
+        assert_eq!(own.run.id, run.run.id);
+        assert!(earlier.iter().all(|seen| seen.outcome.is_some()));
+        let is_asked = earlier.iter().filter_map(|seen| seen.outcome).any(is_real);
+        let finder = runs.iter().flat_map(Trace::finders).last();
+        Ok(finder.filter(|_| !is_asked).cloned())
+    }
+
     fn found_more(
         &self,
         run: &Ticket,
