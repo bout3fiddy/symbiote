@@ -165,29 +165,77 @@ pub(super) fn search_context(
     if !searched.insert(key.clone()) {
         return Err("repeated search");
     }
-    let SearchKey {
-        query,
-        ignore_case,
-        slot_filter,
-        prefix_filter,
-        skip,
-    } = key;
-    assert!(skip <= SEARCH_SKIP_MAX);
-    assert!(!query.is_empty());
-    let needle = if ignore_case {
-        query.to_lowercase()
+    let needle = if key.ignore_case {
+        key.query.to_lowercase()
     } else {
-        query.to_owned()
+        key.query.clone()
     };
-    let mut hits = Vec::new();
-    let mut seen_matches = 0usize;
-    let mut truncated = false;
-    let iter: Box<dyn Iterator<Item = (usize, &String)>> = match slot_filter {
+    let mut found = scan(&key, &[vec![needle.clone()]], plan, snapshot);
+    let parts = parts(&needle);
+    if found.seen == 0 && !parts.is_empty() {
+        found = scan(&key, &parts, plan, snapshot);
+    }
+    let Found {
+        hits, truncated, ..
+    } = found;
+    assert!(hits.len() <= SEARCH_HITS_MAX);
+    assert!(!truncated || hits.len() == SEARCH_HITS_MAX);
+    let mut out = json!({"query": key.query, "hits": hits, "truncated": truncated});
+    if truncated {
+        out["next_skip"] = json!(key.skip + hits.len());
+    }
+    Ok(out)
+}
+
+fn parts(needle: &str) -> Vec<Vec<String>> {
+    assert!(!needle.is_empty());
+    let choices = if needle.contains("||") {
+        vec![needle]
+    } else {
+        needle.split('|').collect()
+    };
+    let parts: Vec<Vec<String>> = choices
+        .into_iter()
+        .map(|choice| choice.split(".*").map(unescaped).collect())
+        .filter(|words: &Vec<String>| words.iter().any(|word| !word.trim().is_empty()))
+        .collect();
+    assert!(parts.len() <= needle.len());
+    if parts == [[needle]] {
+        Vec::new()
+    } else {
+        parts
+    }
+}
+
+fn unescaped(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut letters = text.chars().peekable();
+    while let Some(letter) = letters.next() {
+        let next = letters.next_if(|next| letter == '\\' && next.is_ascii_punctuation());
+        plain.push(next.unwrap_or(letter));
+    }
+    assert!(plain.len() <= text.len());
+    assert_eq!(plain.is_empty(), text.is_empty());
+    plain
+}
+
+#[derive(Default)]
+struct Found {
+    hits: Vec<Value>,
+    seen: usize,
+    truncated: bool,
+}
+
+fn scan(key: &SearchKey, needles: &[Vec<String>], plan: &Plan, snapshot: &Snapshot) -> Found {
+    assert!(key.skip <= SEARCH_SKIP_MAX);
+    assert!(!needles.is_empty());
+    let mut found = Found::default();
+    let iter: Box<dyn Iterator<Item = (usize, &String)>> = match key.slot_filter {
         Some(s) => Box::new(plan.context.get(s).into_iter().map(move |p| (s, p))),
         None => Box::new(plan.context.iter().enumerate().take(SEARCH_FILES_MAX)),
     };
     for (slot, path) in iter {
-        if let Some(prefix) = &prefix_filter
+        if let Some(prefix) = &key.prefix_filter
             && !path.starts_with(prefix.as_str())
         {
             continue;
@@ -196,35 +244,30 @@ pub(super) fn search_context(
             continue;
         };
         if matches_in_file(
-            &mut hits,
-            &mut seen_matches,
+            &mut found.hits,
+            &mut found.seen,
             &SearchFile {
                 slot,
                 path,
                 file: &file,
-                needle: &needle,
-                ignore_case,
-                skip,
+                needles,
+                ignore_case: key.ignore_case,
+                skip: key.skip,
             },
         ) {
-            truncated = true;
+            found.truncated = true;
             break;
         }
     }
-    assert!(hits.len() <= SEARCH_HITS_MAX);
-    assert!(!truncated || hits.len() == SEARCH_HITS_MAX);
-    let mut out = json!({"query": query, "hits": hits, "truncated": truncated});
-    if truncated {
-        out["next_skip"] = json!(skip + hits.len());
-    }
-    Ok(out)
+    assert!(found.seen >= found.hits.len());
+    found
 }
 
 struct SearchFile<'a> {
     slot: usize,
     path: &'a str,
     file: &'a str,
-    needle: &'a str,
+    needles: &'a [Vec<String>],
     ignore_case: bool,
     skip: usize,
 }
@@ -238,19 +281,21 @@ fn matches_in_file(
         slot,
         path,
         file,
-        needle,
+        needles,
         ignore_case,
         skip,
     } = *input;
-    assert!(!needle.is_empty());
+    assert!(needles.iter().all(|words| !words.is_empty()));
     assert!(hits.len() <= SEARCH_HITS_MAX);
     let mut offset = 0usize;
     for (line_idx, line) in file.split_inclusive('\n').enumerate() {
-        let matched = if ignore_case {
-            line.to_lowercase().contains(needle)
-        } else {
-            line.contains(needle)
-        };
+        let lowered = ignore_case.then(|| line.to_lowercase());
+        let text = lowered.as_deref().unwrap_or(line);
+        let matched = needles.iter().any(|words| {
+            let mut words = words.iter();
+            let rest = words.try_fold(text, |rest, word| Some(rest.split_once(word.as_str())?.1));
+            rest.is_some()
+        });
         if matched {
             if *seen_matches < skip {
                 *seen_matches += 1;

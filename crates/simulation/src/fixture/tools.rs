@@ -16,6 +16,7 @@ pub(super) fn replay_models(repo: &Repo) -> Result<()> {
     check_context(&ds_plan, &ds_snap)?;
     check_parallel(&ds_plan, &ds_snap)?;
     check_pages(&ds_plan, &ds_snap)?;
+    check_search(&ds_plan, &ds_snap)?;
     ds_plan.hunter_model = Some("amazon/ergo".into());
     let mut ergo_team = Team {
         model: ErgoToolsModel { saw_tools: false },
@@ -237,6 +238,71 @@ impl Model for PagesModel {
             });
             Ok(json!({"choices":[{"finish_reason":"tool_calls",
                 "message":{"content":"","tool_calls":calls}}]}))
+        })
+    }
+}
+
+fn check_search(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+    let file = snapshot.path().join(&plan.context[0]);
+    let kept = fixture_text(&file)?;
+    let lines = [
+        "apple(1)",
+        "type Sign = 'x'|'y'",
+        "pear = 'x'",
+        "first then last",
+        "last then first",
+    ];
+    fs::write(&file, lines.join("\n"))?;
+    let asked = vec![
+        (json!({"search":"apple|pear"}), vec![1, 3]),
+        (json!({"search":"apple|pear","skip":1}), vec![3]),
+        (
+            json!({"search":"APPLE|PEAR","ignore_case":true}),
+            vec![1, 3],
+        ),
+        (json!({"search":"apple\\(|plum"}), vec![1]),
+        (json!({"search":"first.*last"}), vec![4]),
+        (json!({"search":"'x'|'y'"}), vec![2]),
+        (json!({"search":"pear || plum"}), vec![]),
+        (json!({"search":"plum"}), vec![]),
+    ];
+    let mut team = Team {
+        model: SearchModel(asked),
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+    };
+    let mut meter = symbiote_engine::Meter::default();
+    let reply = team.execute(&Step::Hunt, plan, snapshot, &mut meter)?;
+    assert_eq!(reply, Reply::Hunt(None));
+    fs::write(&file, kept)?;
+    Ok(())
+}
+
+struct SearchModel(Vec<(Value, Vec<u64>)>);
+
+impl Model for SearchModel {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let messages = request["messages"].as_array().context("missing messages")?;
+            let answers = messages.iter().filter(|m| m["role"] == "tool");
+            let answers: Vec<&str> = answers.filter_map(|m| m["content"].as_str()).collect();
+            if !answers.is_empty() {
+                assert_eq!(answers.len(), self.0.len());
+                for (answer, (asked, lines)) in answers.into_iter().zip(&self.0) {
+                    let answer: Value = serde_json::from_str(answer)?;
+                    let hits = answer["hits"].as_array().context("missing hits")?;
+                    let found = hits.iter().filter_map(|hit| hit["line"].as_u64());
+                    assert_eq!(&found.collect::<Vec<_>>(), lines, "wrong lines for {asked}");
+                }
+                return Ok(response(json!({"finding":null,"covered":"ok"})));
+            }
+            let calls = self.0.iter().enumerate().map(|(index, (asked, _))| {
+                let mut asked = asked.clone();
+                asked["slot"] = json!(0);
+                json!({"id":format!("find_{index}"),"type":"function",
+                    "function":{"name":"search_code","arguments":asked.to_string()}})
+            });
+            Ok(json!({"choices":[{"finish_reason":"tool_calls",
+                "message":{"content":"","tool_calls":calls.collect::<Vec<_>>()}}]}))
         })
     }
 }

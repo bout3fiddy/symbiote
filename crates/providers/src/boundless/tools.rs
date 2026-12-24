@@ -42,8 +42,8 @@ fn reading() -> Value {
             "function": {
                 "name": "search_code",
                 "description": concat!(
-                    "Search across catalog files for an exact or ",
-                    "case-insensitive substring."
+                    "Search catalog files for exact text. Without an exact hit, one|two finds ",
+                    "lines with either, and one.*two lines with both in that order."
                 ),
                 "parameters": {
                     "type": "object",
