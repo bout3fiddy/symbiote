@@ -9,6 +9,7 @@ mod patient;
 mod queued;
 mod redone;
 mod reopened;
+mod twisted;
 mod unlocked;
 
 const SETTLE_STEPS_MAX: usize = 16;
@@ -31,6 +32,7 @@ pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
     interrupted::replay(case)?;
     independent::replay(case)?;
+    twisted::replay(case)?;
     patient::replay(case)?;
     gates::replay(case)?;
     moved_base(case)?;
@@ -333,7 +335,15 @@ impl Change {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Twist {
+    Late,
+    Dirty,
+    Reworded,
+}
+
 struct RebaseProbe {
+    twist: Option<Twist>,
     down: u32,
     dispatches: u32,
     inner: Team<ReviewCounter, Disposable>,
@@ -352,6 +362,7 @@ impl RebaseProbe {
                 },
                 sandbox: Disposable::new(case)?,
             },
+            twist: None,
             down: 0,
             dispatches: 0,
             verify_calls: 0,
@@ -381,8 +392,29 @@ impl Workers for RebaseProbe {
         if matches!(step, Step::Review(_)) {
             self.excluded.clone_from(&sheet.exclude_models);
         }
-        self.inner.execute(step, plan, snapshot, sheet)
+        let reply = self.inner.execute(step, plan, snapshot, sheet)?;
+        Ok(twisted::reply(&mut self.twist, reply, &mut sheet.meter))
     }
+}
+
+fn follow(
+    repo: &Repo,
+    id: u64,
+    host: &mut MemHost,
+    probe: &mut RebaseProbe,
+) -> Result<(String, u32)> {
+    let mut errors = 0;
+    for _ in 0..SETTLE_STEPS_MAX {
+        match repo.accept_with(id, || Ok(&mut *host), Some(&mut *probe)) {
+            Err(_) => errors += 1,
+            Ok(step) => {
+                if let Some(outcome) = step["outcome"].as_str() {
+                    return Ok((outcome.to_owned(), errors));
+                }
+            }
+        }
+    }
+    bail!("a moved fix never settled")
 }
 
 fn counted_preflight(repo: &Repo) -> Result<symbiote_engine::acceptance::Policy> {

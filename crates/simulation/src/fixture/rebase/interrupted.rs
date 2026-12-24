@@ -2,8 +2,94 @@ use super::*;
 
 pub(super) const USD: f64 = 0.125;
 pub(super) const CUT_OFFS: u32 = 3;
+const ATTEMPTS: u32 = 22;
 
 pub(super) fn replay(case: Sample) -> Result<()> {
+    lost(case)?;
+    killed(case)?;
+    moved_twice(case)?;
+    crowded(case)
+}
+
+fn moved_twice(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
+    advance(&repo, case, Change::Overlap)?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    let mut probe = RebaseProbe::new(case, Verdict::Interrupted)?;
+    for _ in 0..2 {
+        repo.accept_with(id, || Ok(&mut host), Some(&mut probe))?;
+    }
+    let cut = repo.accept_with(id, || Ok(&mut host), Some(&mut probe));
+    assert!(cut.is_err(), "an unknown review counted");
+    assert_eq!(probe.dispatches, 3);
+    advance(&repo, case, Change::Disjoint)?;
+    host.main = repo.base()?.head;
+    probe.inner.model.verdict = Verdict::Approve;
+    let settled = follow(&repo, id, &mut host, &mut probe)?;
+    assert_eq!(settled, ("landed".to_owned(), 0));
+    assert_eq!(probe.dispatches, 6, "kept a step of an older main");
+    assert_eq!(host.merges, 1);
+    Ok(())
+}
+
+fn crowded(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    let sql =
+        "INSERT INTO attempt (run, nr, record) SELECT run, ?1, record FROM stage WHERE nr = 0";
+    for nr in 0..ATTEMPTS {
+        repo.write(sql, [nr])?;
+    }
+    advance(&repo, case, Change::Disjoint)?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    let settled = follow(&repo, id, &mut host, &mut probe)?;
+    assert_eq!(settled, ("stale".to_owned(), 0), "no room for a re-check");
+    assert_eq!((probe.dispatches, host.merges), (0, 0));
+    reopened::check_reopened(&repo, id)
+}
+
+fn killed(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    advance(&repo, case, Change::Disjoint)?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    let mut step = || repo.accept_with(id, || Ok(&mut host), Some(&mut probe));
+    for _ in 0..2 {
+        step()?;
+    }
+    assert!(
+        repo.unfinished()?.is_empty(),
+        "took a fix for a cut-off run"
+    );
+    crash::light(&repo, 1)?;
+    for _ in 0..CUT_OFFS {
+        assert!(step().is_err(), "outlived its last save");
+        crash::refuel(&repo, crash::SAVES_MAX)?;
+        Repo::open(&repo.root)?.recover_workers()?;
+        crash::refuel(&repo, 1)?;
+    }
+    crash::refuel(&repo, crash::SAVES_MAX)?;
+    assert_eq!(step()?["outcome"], "stale", "kills the service for ever");
+    assert_eq!((probe.dispatches, host.merges), (CUT_OFFS, 0));
+    reopened::check_reopened(&repo, id)
+}
+
+fn lost(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let id = proposal(&repo, case, Change::Overlap)?.ticket.id;

@@ -77,7 +77,6 @@ impl Repo {
             state.track(job);
             self.change(|db| {
                 rebase.record(db, &trace.run, |t| replace_evidence(t, is_touched))?;
-                db.execute("DELETE FROM next WHERE run = ?1", [job.id])?;
                 state.save(db)
             })?;
         }
