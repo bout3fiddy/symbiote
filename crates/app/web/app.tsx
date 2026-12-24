@@ -74,7 +74,7 @@ function Body({ facts, view, rest, now, size }: { facts: Facts; view: string; re
     case 'code': return <CodeView facts={facts} area={rest} key={rest} />
     case 'file': return <FileView facts={facts} path={rest} now={now} key={rest} />
     case 'invariants': return <Invariants facts={facts} area={rest} size={size} key={rest} />
-    case 'invariant': return <InvariantView facts={facts} id={Number(rest)} now={now} key={rest} />
+    case 'invariant': return <InvariantView facts={facts} id={Number(rest)} now={now} size={size} key={rest} />
     case 'bugs': return <Bugs facts={facts} kind={rest} now={now} key={rest} />
     case 'bug': return <BugView facts={facts} id={Number(rest)} now={now} key={rest} />
     case 'run': return <RunView facts={facts} id={Number(rest)} key={rest} />

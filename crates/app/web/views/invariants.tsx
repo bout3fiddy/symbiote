@@ -5,7 +5,7 @@ import { Head } from '../head'
 import type { Kind, Rule } from '../invariants'
 import { blocks_of, held_by, kinds, line_of, looked, rules_of, said_of, take, touched, want, words } from '../invariants'
 import { to_area, to_file, to_invariant, to_run, to_view } from '../links'
-import { Area, Choice, Empty, Field, Key, Panel, Row, State, Words } from '../parts'
+import { Area, Choice, Empty, Field, Key, Panel, Row, State, Tally, Words } from '../parts'
 import type { Behaviour, Line, Taken } from '../store'
 import { ask } from '../store'
 import { Whole, Wide } from '../whole'
@@ -29,8 +29,8 @@ export const Unread = () => <Empty title="The invariants cannot be read" body="S
 
 export const More = ({ count, one }: { count: number; one: string }) => (count > 0 ? <Words kind="small" tone="quiet">{`${many(count, `more ${one}`)} not shown. The open ones come first.`}</Words> : null)
 
-export function RuleRows({ rules, note, plain = false }: { rules: Rule[]; note: (rule: Rule) => string; plain?: boolean }) {
-  const [more, grow] = useState(8)
+export function RuleRows({ rules, note, plain = false, first = 8 }: { rules: Rule[]; note: (rule: Rule) => string; plain?: boolean; first?: number }) {
+  const [more, grow] = useState(first)
   return (
     <>
       <div class="list">{rules.slice(0, more).map((r, k) => <Row key={r.id} href={to_invariant(r.id)} title={r.words} note={note(r)} end={plain ? <span /> : <State kind={r.kind} word={r.said} />} last={k === Math.min(more, rules.length) - 1} />)}</div>
@@ -42,6 +42,17 @@ export function RuleRows({ rules, note, plain = false }: { rules: Rule[]; note: 
 export const Sides = ({ value }: { value: 'Files' | 'Invariants' }) => <Choice options={['Files', 'Invariants']} value={value} hrefs={[to_view('code'), to_view('invariants')]} />
 
 const present = (rules: Rule[]) => kinds.filter((kind) => kind !== 'working' || rules.some((r) => r.kind === kind))
+
+function Counts({ rules }: { rules: Rule[] }) {
+  const count = (kind: Kind) => rules.filter((r) => r.kind === kind).length
+  const notes: [Kind, string][] = [
+    ['open', count('open') ? 'a test shows each one' : 'no test shows one'],
+    ['working', 'right now'],
+    ['bare', `${Math.round((100 * count('bare')) / rules.length)}% of them all`],
+    ['checked', `and ${count('fixed')} with a bug fixed`],
+  ]
+  return <div class="days">{notes.map(([kind, note]) => <Tally key={kind} value={count(kind).toLocaleString('en-GB')} name={words[kind]} note={note} />)}</div>
+}
 
 function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boolean; narrow: boolean }) {
   const [kind, turn] = useState<Kind | ''>('')
@@ -100,7 +111,7 @@ function Map_of({ facts, rules, area, narrow }: { facts: Facts; rules: Rule[]; a
           {loose.length > 0 && <Area name="No files yet" bugs={0} files={blocks_of(loose)} wide={wide} tall={placed ? 110 : 380} chosen={chosen} />}
         </>
       )}</Wide></div>
-      {picked && <div class="picked"><Panel title="" note=""><Row last href={to_invariant(picked.id)} title={picked.words} note={`${picked.harm} harm, ${touched([picked], 3)}`} end={<State kind={picked.kind} word={picked.said} />} /></Panel></div>}
+      {picked && <div class="picked"><Panel title="" note=""><Row last href={to_invariant(picked.id)} title={picked.words} note={`${touched([picked], 3)}, ${picked.harm} if it breaks`} end={<State kind={picked.kind} word={picked.said} />} /></Panel></div>}
       <div class="under"><Key>{present(rules).map((kind) => <State key={kind} kind={kind} word={words[kind]} />)}</Key>{!narrow && <Words kind="small" tone="quiet">Each block is an invariant. The bigger it is, the worse if it breaks.</Words>}</div>
     </div>
   )
@@ -114,26 +125,31 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
   const broken = inside.filter((r) => r.kind === 'open')
   const seen = inside.filter((r) => !['bare', 'working'].includes(r.kind)).length
   const none = found && !behaviours.length && !rules.length
+  const counted = size >= 1100 && inside.length > 0
+  const drawn = rules.length > 0 && facts.stations.length > 0
+  const map = drawn && <Map_of key="map" facts={facts} rules={rules} area={area} narrow={size < 700} />
+  const beside = drawn && (
+    <div key="beside" class="beside">
+      <Panel bare title="Broken now" note={broken.length ? 'A failing test shows each one. The worst is first.' : ''}>
+        {broken.length ? <RuleRows plain first={size < 1000 ? 3 : 8} rules={broken} note={(r) => r.flaws.find((f) => f.kind === 'open')!.words} /> : <Empty title="No known break" body="An invariant shows here once a test proves that it can fail." />}
+      </Panel>
+    </div>
+  )
   return (
     <>
-      <Head title={area || 'Invariants'} back={area ? 'Invariants' : ''} to={to_view('invariants')} note={inside.length ? `${many(inside.length, 'rule')} that must always hold, ${Math.round((100 * seen) / inside.length)}% looked at` : 'What must always hold'} bugs={broken.length ? `${broken.length} broken now` : ''} />
+      <Head title={area || 'Invariants'} back={area ? 'Invariants' : ''} to={to_view('invariants')} note={inside.length ? `${many(inside.length, 'rule')} that must always hold${counted ? '' : `, ${Math.round((100 * seen) / inside.length)}% looked at`}` : 'What must always hold'} bugs={broken.length && !counted ? `${broken.length} broken now` : ''}>
+        {counted && <Counts rules={inside} />}
+      </Head>
       <div class="grid">
         <div class="full">
           <Sides value="Invariants" />
           {found === undefined && <div class="wait" />}
           {found === null && <Unread />}
-          {none && <Empty title="No invariant yet" body="What must always hold here shows with its files as soon as Symbiote has read what the project promises." />}
+          {none && <Empty title="No invariant yet" body="They show here once Symbiote has read what the project promises." />}
           <More count={more} one="invariant" />
           <More count={more_behaviours} one="behaviour" />
         </div>
-        {rules.length > 0 && facts.stations.length > 0 && <Map_of facts={facts} rules={rules} area={area} narrow={size < 700} />}
-        {rules.length > 0 && facts.stations.length > 0 && (
-          <div class="beside">
-            <Panel bare title="Broken now" note={broken.length ? 'A failing test shows each one. The worst is first.' : ''}>
-              {broken.length ? <RuleRows plain rules={broken} note={(r) => r.flaws.find((f) => f.kind === 'open')!.words} /> : <Empty title="No known break" body="An invariant shows here once a test proves that it can fail." />}
-            </Panel>
-          </div>
-        )}
+        {size < 1000 ? [beside, map] : [map, beside]}
         {behaviours.length + rules.length > 0 && <div class="full"><Behaviours behaviours={behaviours} rules={inside} whole={!area} narrow={size < 700} /></div>}
       </div>
     </>
@@ -142,7 +158,7 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
 
 const looks: Record<string, string> = { waiting: 'Waits for its turn', taken: 'Being checked', no_finding: 'No break found', written: 'Suspected a bug', interrupted: 'Cut off', stale: 'Left out, the text or the files have changed' }
 
-export function InvariantView({ facts, id, now }: { facts: Facts; id: number; now: number }) {
+export function InvariantView({ facts, id, now, size }: { facts: Facts; id: number; now: number; size: number }) {
   const found = use_rules(facts)
   const rule = found?.rules.find((r) => r.id === id)
   if (found === undefined) return <div class="grid"><div class="full"><div class="wait" /></div></div>
@@ -154,36 +170,41 @@ export function InvariantView({ facts, id, now }: { facts: Facts; id: number; no
   const kin = found.rules.filter((r) => r.behaviour === behaviour && r !== rule)
   const known = [...new Set(flaws.flatMap((f) => f.known ?? []))]
   const checked = last && looked(last) ? ran(last)?.finished_ms : null
-  const unseen = rule.looks.some(looked) ? 'The files as they are now still have to be checked.' : 'Nobody has tried to break it yet.'
+  const again = rule.kind === 'bare' && rule.looks.some(looked)
+  const map = (
+    <div key="map" class="map">
+      <div class="tiles" onClick={(e) => {
+        const path = (e.target as Element).closest('[data-file]')?.getAttribute('data-file')
+        if (path) location.hash = to_file(path)
+      }}><Wide>{(wide) => <Whole facts={facts} wide={wide} lit={files.length ? files.map((f) => f.path) : ['']} />}</Wide></div>
+    </div>
+  )
+  const beside = (
+    <div key="beside" class="beside">
+      {flaws.length > 0 && <Panel bare title="Bugs found for it" note="">
+        {known.length > 0 && <BugRows bugs={known} now={now} area_of={() => ''} />}
+        {flaws.filter((f) => !f.known).map((f) => <Row key={f.id} last href={f.run ? to_run(f.run) : ''} title={f.words} note="" end={<State kind={f.kind} word={f.kind === 'working' ? 'Being tested' : ''} />} />)}
+        <More count={rule.bugs_total - flaws.length} one="bug" />
+      </Panel>}
+      <Panel bare title="Files it touches" note={files.length > 1 ? 'The likeliest place for a bug is first.' : ''}>
+        {files.length ? <div class="list">{files.map((f, k) => <Row key={f.path} href={to_file(f.path)} title={base(f.path)} note={f.why} end={<FileState file={facts.by_path.get(f.path)} />} last={k === files.length - 1} />)}</div> : <Empty title="No files yet" body={rule.outcome === 'no_finding' ? 'Symbiote found no file that decides this.' : 'Symbiote still has to find where this is decided.'} />}
+      </Panel>
+    </div>
+  )
   return (
     <>
       <Head title={rule.words} back={rule.area || 'Invariants'} to={to_area('invariants', rule.area)} live={rule.kind === 'working'} note={[...(rule.kind === 'open' ? [] : [rule.said]), many(files.length, 'file'), ...(checked ? [`looked at ${ago(checked, now)}`] : [])].join(', ')} bugs={rule.kind === 'open' ? rule.said : ''} />
       <div class="grid">
-        <div class="map">
-          <div class="tiles" onClick={(e) => {
-            const path = (e.target as Element).closest('[data-file]')?.getAttribute('data-file')
-            if (path) location.hash = to_file(path)
-          }}><Wide>{(wide) => <Whole facts={facts} wide={wide} lit={files.length ? files.map((f) => f.path) : ['']} />}</Wide></div>
-        </div>
-        <div class="beside">
-          <Panel bare title="Files it touches" note={files.length > 1 ? 'The likeliest place for a bug is first.' : ''}>
-            {files.length ? <div class="list">{files.map((f, k) => <Row key={f.path} href={to_file(f.path)} title={base(f.path)} note={f.why} end={<FileState file={facts.by_path.get(f.path)} />} last={k === files.length - 1} />)}</div> : <Empty title="No files yet" body={rule.outcome === 'no_finding' ? 'Symbiote found no file that decides this.' : 'Symbiote still has to find where this is decided.'} />}
-          </Panel>
-        </div>
+        {size < 1000 ? [beside, map] : [map, beside]}
         <div class="half">
-          <Panel title="Bugs found for it" note="">
-            {known.length > 0 && <BugRows bugs={known} now={now} area_of={() => ''} />}
-            {flaws.filter((f) => !f.known).map((f) => <Row key={f.id} last href={f.run ? to_run(f.run) : ''} title={f.words} note="" end={<State kind={f.kind} word={f.kind === 'working' ? 'Being tested' : ''} />} />)}
-            {flaws.length === 0 && <Empty title="No bug found" body={rule.kind === 'checked' ? 'Symbiote looked for a way to break it and found none.' : unseen} />}
-            <More count={rule.bugs_total - flaws.length} one="bug" />
-          </Panel>
-          {last && <Panel title="Checks" note="Newest first. Finding no break does not prove that there is none.">
+          <Panel title="Checks" note={again ? 'The files as they are now still have to be checked.' : last ? 'Newest first. Finding no break does not prove that there is none.' : ''}>
+            {!last && <Empty title="No check yet" body="Nobody has tried to break it yet." />}
             <div class="list">{rule.looks.slice(0, 12).map((look, k) => {
               const run = ran(look)
               return <Row key={k} href={run ? to_run(run.id) : ''} title={looks[look.outcome ?? look.state] ?? 'Ended early'} note="" end={<Words kind="small" tone="quiet">{run ? ago(run.finished_ms ?? run.started_ms, now) : ''}</Words>} last={k === Math.min(12, rule.looks.length) - 1} />
             })}</div>
             {rule.looks_total > 12 && <Words kind="small" tone="quiet">{`${many(rule.looks_total - 12, 'earlier check')} not shown.`}</Words>}
-          </Panel>}
+          </Panel>
           <Panel title="Where it comes from" note="">
             <div class="list">
               {behaviour && <Row title={behaviour.source} note={behaviour.quote ? `“${behaviour.quote}”` : 'Read from here'} end={<span />} />}

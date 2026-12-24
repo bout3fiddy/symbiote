@@ -18,7 +18,7 @@ main { padding-bottom: var(--spacing-l); }
 main > [layer-name='Empty'] { margin: var(--spacing-l); }
 .band { width: 100%; }
 .named { position: relative; width: 100%; max-width: calc(1440px - 2 * var(--spacing-l)); min-height: 112px; margin: 0 auto; }
-.name { display: flex; flex-direction: column; gap: var(--spacing-xs); max-width: 62ch; }
+.name { display: flex; flex-direction: column; gap: var(--spacing-xs); max-width: 90ch; }
 .name:has(+ .stages) { max-width: 28%; }
 .stages { position: absolute; inset: -28px 0 -72px 29%; display: flex; }
 .name:has(+ .days) { max-width: 46%; }
