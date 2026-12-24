@@ -6,6 +6,7 @@ use symbiote_core::intent::{checked_names, definition, is_same, says};
 const PART_BYTES_MAX: usize = 8 * 1024;
 const REPLACED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
     WHERE kind = 'project' AND body ->> '$.path' = ?1 AND body ->> '$.oid' <> ?2
+        AND outcome IS NOT 'stale'
         AND (state = 'waiting' OR state = 'done' AND NOT EXISTS (
             SELECT 1 FROM line WHERE state = 'taken' AND kind IN ('behaviour', 'invariant')))";
 const RESTING: &str = "SELECT record FROM line
@@ -97,12 +98,15 @@ pub(crate) fn lose(db: &Saving<'_>, rows: &[u64]) -> Result<()> {
 fn renew(db: &Saving<'_>, path: &str, version: &str, text: Option<&str>) -> Result<()> {
     assert_eq!(version.is_empty(), text.is_none());
     assert!(!path.is_empty());
-    db.execute(REPLACED, (path, version))?;
-    let resting = rows::<Row>(db, RESTING, [path])?;
-    let left = resting
-        .iter()
-        .filter(|row| !row.is_said(text.unwrap_or_default()));
-    lose(db, &left.map(|row| row.id).collect::<Vec<_>>())?;
+    let replaced = db.execute(REPLACED, (path, version))?;
+    let resting = rows::<Row>(db, RESTING, [path])?.into_iter();
+    let is_said = |row: &Row| row.is_said(text.unwrap_or_default());
+    let (said, left): (Vec<_>, Vec<_>) = resting.partition(is_said);
+    let ids = |rows: Vec<Row>| rows.iter().map(|row| row.id).collect::<Vec<_>>();
+    lose(db, &ids(left))?;
+    if replaced > 0 {
+        reopen(db, &ids(said))?;
+    }
     let parts = match text {
         Some(text) if path.ends_with(SPEC) => vec![text],
         Some(text) => parts(text),

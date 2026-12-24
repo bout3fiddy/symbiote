@@ -5,7 +5,7 @@ use crate::{Plan, Ticket};
 use serde_json::{Map, Value};
 use symbiote_core::Step;
 use symbiote_core::intent::{Entry, INVARIANTS_MAX, checked_names, definition, says};
-use symbiote_core::line::rest_ms;
+use symbiote_core::line::due_again;
 
 const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
 const KNOWN_MAX: u32 = 1024;
@@ -21,6 +21,8 @@ const NEIGHBOURS: &str = "SELECT record FROM line WHERE kind = 'files' AND paren
         SELECT near.id FROM line JOIN line AS near ON near.parent = line.parent
         WHERE line.id = ?1 AND near.id <> ?1 AND near.kind = 'invariant'
     ) ORDER BY id DESC LIMIT ?2";
+const UNTRIED: &str = "UPDATE line SET tries = tries - 1
+    WHERE id = ?1 AND state = 'taken' AND run = ?2";
 const _: () = assert!(KNOWN_BYTES_MAX[0] < KNOWN_BYTES_MAX[1]);
 
 impl Row {
@@ -244,9 +246,16 @@ pub(crate) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
         return Ok(());
     };
     assert_eq!(Some(row.id), ticket.row);
-    put_back(
-        db,
-        &row,
-        crate::now_ms()?.saturating_add(rest_ms(row.tries)),
+    let due = due_again(row.tries, crate::now_ms()?);
+    due.map_or_else(
+        || done(db, &row, Outcome::Interrupted),
+        |due| put_back(db, &row, due),
     )
+}
+
+pub(crate) fn untried(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
+    assert!(ticket.id > 0);
+    let given = db.execute(UNTRIED, (ticket.row, ticket.id))?;
+    assert!(given <= 1);
+    Ok(())
 }

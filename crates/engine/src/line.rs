@@ -4,7 +4,7 @@ mod documents;
 use crate::database::{self, Saving, rows};
 use crate::{PROBE_BYTES_MAX, Repo, Runtime, Undo};
 use anyhow::{Context, Result, bail, ensure};
-pub(crate) use basis::{rest, write_down};
+pub(crate) use basis::{rest, untried, write_down};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -34,6 +34,14 @@ const DONE: &str = "UPDATE line SET state = 'done', outcome = ?4
     WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3";
 const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?4
     WHERE id = ?1 AND state = 'taken' AND run = ?2 AND tries = ?3";
+const REOPEN: &str = "WITH RECURSIVE below (id) AS (
+        SELECT line.id FROM json_each(?1) JOIN line ON line.id = value
+        WHERE outcome IS NOT 'stale'
+        UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
+        WHERE outcome IS NOT 'stale'
+    )
+    UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
+    WHERE id IN (SELECT id FROM below) AND kind <> 'bug' AND outcome = 'interrupted'";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE id = ?1 AND state = 'waiting'";
 const OFFERED: &str = "WITH RECURSIVE up (id, kind, tries, is_reported, harm, parent) AS (
@@ -231,12 +239,22 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
     }
     let record = database::record(draft, ROW_BYTES_MAX)?;
     let id = db.query_row(ADD, (record, draft.same()), |row| row.get(0))?;
+    if draft.added_by == AGENT {
+        reopen(db, &[id])?;
+    }
     let sql = "SELECT count(*) FROM line WHERE state <> 'done'";
     let open: u32 = db.query_row(sql, [], |row| row.get(0))?;
     ensure!(open <= OPEN_MAX, "{OPEN_MAX} rows are open already");
     assert!(id > 0);
     assert!(open <= OPEN_MAX);
     Ok(id)
+}
+
+fn reopen(db: &Saving<'_>, rows: &[u64]) -> Result<()> {
+    assert!(rows.iter().all(|row| *row > 0));
+    let opened = db.execute(REOPEN, [json!(rows).to_string()])?;
+    assert!(opened == 0 || !rows.is_empty());
+    Ok(())
 }
 
 pub(crate) fn row(db: &Connection, id: u64) -> Result<Row> {
@@ -275,7 +293,7 @@ pub fn done(db: &Saving<'_>, row: &Row, outcome: Outcome) -> Result<()> {
 
 pub fn put_back(db: &Saving<'_>, row: &Row, after_ms: u64) -> Result<()> {
     assert_eq!(row.state, Progress::Taken);
-    assert!(row.tries > 0);
+    assert!(row.run.is_some());
     let waiting = db.execute(PUT_BACK, (row.id, row.run, row.tries, after_ms))?;
     changed(waiting, row.id)
 }

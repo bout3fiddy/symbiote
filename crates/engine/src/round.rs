@@ -46,7 +46,10 @@ impl Controller<'_> {
             Ok(rebuilt) => rebuilt,
             Err(error) => {
                 eprintln!("Run {id} can't go on: {error:#}");
-                let ended = |db: &Saving<'_>| state.finish(db, run.run, Outcome::Interrupted);
+                let ended = |db: &Saving<'_>| {
+                    line::untried(db, &run.run)?;
+                    state.finish(db, run.run, Outcome::Interrupted)
+                };
                 return self.repo.change(ended).map(Some);
             }
         };
@@ -532,6 +535,9 @@ impl Round {
                 return self.state.leave(db, id, BudgetStop::cut_off(error)?);
             }
             self.state.drop_job(id)?;
+            if BudgetStop::is_pause(error) {
+                line::untried(db, &ticket)?;
+            }
             self.state.finish(db, ticket, Outcome::Interrupted)
         })?;
         assert_eq!(run.outcome, Outcome::Interrupted);

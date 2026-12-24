@@ -2,8 +2,9 @@ use super::*;
 use std::collections::BTreeSet;
 use symbiote_core::Severity;
 use symbiote_core::intent;
-use symbiote_core::line::{Kind, rest_ms};
-use symbiote_engine::line::{Body, Draft, Invariant, Progress, Row, SYMBIOTE};
+use symbiote_core::line::{Kind, due_again};
+use symbiote_engine::BudgetStop;
+use symbiote_engine::line::{AGENT, Body, Draft, Invariant, Progress, Row, SYMBIOTE};
 use symbiote_providers::boundless::{decode, encode};
 
 const GUIDE: &str = "docs/upper-limit.md";
@@ -63,6 +64,9 @@ impl Model for Writer {
             "{step} with tools"
         );
         self.asked.push((step, request.clone()));
+        if answer == "paused" {
+            return Err(BudgetStop("paused").into());
+        }
         decode(input.profile, response(answer))
     }
 }
@@ -650,22 +654,67 @@ fn put_off() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     commit(&repo, GUIDE, Some(TEXT))?;
-    let wrong: Answers = |_, _, _| json!({"behaviours":"none","finding":null});
-    for tries in 1..=4 {
+    assert_eq!(round(&repo, answers)?.1[0].0, "read");
+    let wrong: Answers = |_, _, _| json!({"invariants":"none","finding":null});
+    let paused: Answers = |_, _, _| json!("paused");
+    let promise = || Ok::<_, anyhow::Error>(listed(&repo, Kind::Behaviour)?.remove(0));
+    let fails = |answers, tries| -> Result<()> {
         let now = symbiote_engine::now_ms()?;
-        let (outcome, asked) = round(&repo, wrong)?;
-        assert_eq!((outcome, asked[0].0), (Outcome::Interrupted, "read"));
-        let [row] = &listed(&repo, Kind::Project)?[..] else {
-            bail!("rows")
-        };
+        let (outcome, asked) = round(&repo, answers)?;
+        assert_eq!((outcome, asked[0].0), (Outcome::Interrupted, "derive"));
+        let row = promise()?;
         assert_eq!((row.tries, row.state), (tries, Progress::Waiting));
-        assert!(row.after_ms >= now + rest_ms(tries), "did not wait");
+        assert!(due_again(tries, now) <= Some(row.after_ms), "did not wait");
         assert_eq!(round(&repo, wrong)?.1[0].0, "hunt", "did not wait");
         repo.write("UPDATE line SET after_ms = 0", [])?;
-    }
-    let run = repo.inspect(1, false)?;
+        Ok(())
+    };
+    fails(wrong, 1)?;
+    fails(paused, 1)?;
+    killed(&repo, 3)?;
+    repo.write("UPDATE next SET record = '{}'", [])?;
+    assert_eq!(round(&repo, wrong)?.0, Outcome::Interrupted);
+    assert_eq!(promise()?.tries, 1, "a restart was a try");
+    repo.write("UPDATE line SET after_ms = 0", [])?;
+    killed(&repo, 3)?;
+    fails(wrong, 2)?;
+    assert_eq!(round(&repo, wrong)?.0, Outcome::Interrupted);
+    let row = promise()?;
+    assert_eq!((row.tries, row.outcome), (3, Some(Outcome::Interrupted)));
+    let run = repo.inspect(row.run.context("no last run")?, false)?;
     assert_eq!(run["stages"][0]["meter"]["reason"], "invalid_row");
+    assert_eq!(round(&repo, wrong)?.1[0].0, "hunt", "a fourth try");
+    let again = Draft {
+        parent: row.parent,
+        words: row.words.clone(),
+        body: row.body.clone(),
+        added_by: AGENT.into(),
+    };
+    assert_eq!(repo.add_row(&again)?, row.id);
+    let row = promise()?;
+    assert_eq!((row.tries, row.state), (0, Progress::Waiting));
+    let given_up = "UPDATE line SET state = 'done', outcome = 'interrupted' WHERE id = ?1";
+    assert_eq!(repo.write(given_up, [row.id])?, 1);
+    commit(&repo, GUIDE, Some(&format!("{TEXT}\nMore.\n")))?;
+    let (outcome, asked) = round(&repo, answers)?;
+    assert_eq!((outcome, asked[0].0), (Outcome::Written, "derive"));
     Ok(())
+}
+
+fn killed(repo: &Repo, save: u32) -> Result<Asked> {
+    repo.write("CREATE TABLE IF NOT EXISTS cut (left INTEGER)", [])?;
+    repo.write("DELETE FROM cut", [])?;
+    repo.write("INSERT INTO cut VALUES (?1)", [save])?;
+    let sql = "CREATE TRIGGER cut_off BEFORE INSERT ON state BEGIN
+        UPDATE cut SET left = left - 1;
+        SELECT raise(ABORT, 'cut off') WHERE (SELECT left FROM cut) = 0;
+    END";
+    repo.write(sql, [])?;
+    let (first, asked) = tried(repo, answers)?;
+    assert_eq!(first.is_err(), save < 5, "{save}");
+    repo.write("DROP TRIGGER cut_off", [])?;
+    repo.recover_workers()?;
+    Ok(asked)
 }
 
 fn cut_at_each_save() -> Result<()> {
@@ -675,18 +724,7 @@ fn cut_at_each_save() -> Result<()> {
         assert!(repo.rows(None, None)?.is_empty());
         drop(repo.lock()?);
         repo.save(&repo.state()?)?;
-        let sql = "CREATE TABLE cut (left INTEGER)";
-        repo.write(sql, [])?;
-        repo.write("INSERT INTO cut VALUES (?1)", [save])?;
-        let sql = "CREATE TRIGGER cut_off BEFORE INSERT ON state BEGIN
-            UPDATE cut SET left = left - 1;
-            SELECT raise(ABORT, 'cut off') WHERE (SELECT left FROM cut) = 0;
-        END";
-        repo.write(sql, [])?;
-        let (first, mut asked) = tried(&repo, answers)?;
-        assert_eq!(first.is_err(), save < 5, "{save}");
-        repo.write("DROP TRIGGER cut_off", [])?;
-        repo.recover_workers()?;
+        let mut asked = killed(&repo, save)?;
         if save < 5 {
             let (outcome, more) = round(&repo, answers)?;
             assert_eq!(outcome, Outcome::Written);

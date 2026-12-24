@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
 pub const OPEN_MAX: u32 = 65_536;
-const RESTS_MS: [u64; 3] = [600_000, 2_400_000, 86_400_000];
+const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
 const SEATS: [(Kind, usize, usize); 8] = [
     (Kind::Approval, 1, usize::MAX),
     (Kind::Fix, usize::MAX, usize::MAX),
@@ -17,7 +17,6 @@ const SEATS: [(Kind, usize, usize); 8] = [
 const _: () = {
     assert!(OPEN_MAX > 10_000);
     assert!(RESTS_MS[0] < RESTS_MS[1]);
-    assert!(RESTS_MS[1] < RESTS_MS[2]);
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,12 +41,12 @@ pub struct Waiting {
     pub harm: Option<Severity>,
 }
 
-pub fn rest_ms(tries: u32) -> u64 {
-    assert!(tries > 0);
-    let rest = RESTS_MS.get(tries as usize - 1);
-    let rest = rest.copied().unwrap_or(RESTS_MS[RESTS_MS.len() - 1]);
-    assert!(rest >= RESTS_MS[0]);
-    rest
+pub fn due_again(tries: u32, now_ms: u64) -> Option<u64> {
+    let rest = RESTS_MS.get(tries.saturating_sub(1) as usize);
+    let due = rest.map(|rest| now_ms.saturating_add(*rest));
+    assert!(due.is_none_or(|due| due >= now_ms));
+    assert_eq!(due.is_none(), tries as usize > RESTS_MS.len());
+    due
 }
 
 pub fn line_up(mut waiting: Vec<Waiting>, taken: &[Kind]) -> Vec<Waiting> {

@@ -1,6 +1,6 @@
 use super::*;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, Waiting, line_up, rest_ms};
+use symbiote_core::line::{Kind, Waiting, due_again, line_up};
 use symbiote_engine::line::{
     AGENT, Behaviour, Body, Bug, Document, Draft, Files, Formula, Invariant, Place, Progress, Row,
     SYMBIOTE, done, put_back, take, withdraw,
@@ -131,9 +131,9 @@ fn seated() {
 }
 
 fn rested() {
-    let rests = [1, 2, 3, 4, u32::MAX].map(rest_ms);
-    let day = 24 * 60 * 60 * 1000;
-    assert_eq!(rests, [day / 144, day / 36, day, day, day]);
+    let due = [0, 1, 2, 3, 4, u32::MAX].map(|tries| due_again(tries, 5));
+    let [first, second] = [600_005, 2_400_005].map(Some);
+    assert_eq!(due, [first, first, second, None, None, None]);
 }
 
 fn draft(parent: Option<u64>, words: &str, body: Body) -> Draft {

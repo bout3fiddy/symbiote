@@ -58,6 +58,11 @@ pub struct BudgetStop(pub &'static str);
 impl BudgetStop {
     pub const UNPRICED: Self = Self("an earlier request has no known price");
 
+    pub(crate) fn is_pause(error: &anyhow::Error) -> bool {
+        let stop = error.downcast_ref::<Self>();
+        stop.is_some_and(|stop| *stop != Self::UNPRICED)
+    }
+
     pub(crate) fn cut_off(error: &anyhow::Error) -> Result<CutOff> {
         if error.downcast_ref() == Some(&Self::UNPRICED) {
             return Ok(CutOff::Unpriced);
