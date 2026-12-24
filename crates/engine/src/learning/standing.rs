@@ -72,6 +72,9 @@ impl Trace {
 
     pub(crate) fn rate(&self, standings: &mut Standings, weight: f64) {
         assert!((0.0..=1.0).contains(&weight));
+        if self.harness_epoch < symbiote_core::HARNESS_EPOCH {
+            return;
+        }
         self.bill(standings, weight);
         let Some(outcome) = self.outcome else { return };
         if let Some((model, is_confirmed)) = self.hunted() {

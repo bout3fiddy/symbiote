@@ -7,6 +7,7 @@ type Call<'a> = (&'a str, Option<&'a str>, u64);
 
 const DAY_MS: u64 = 86_400_000;
 const TOLD: &str = "carried over";
+const OUTDATED: u64 = 11;
 
 pub(super) fn replay() -> Result<()> {
     let dir = tempdir()?;
@@ -25,7 +26,7 @@ pub(super) fn replay() -> Result<()> {
     check_tallies(&report["standings"])?;
     let stood_in = &report["stages"]["review"]["models"][ERGO];
     let name = format!("instead_of_{MIMO}");
-    assert_eq!(stood_in[name], 2, "hid a takeover: {stood_in}");
+    assert_eq!(stood_in[name], 3, "hid a takeover: {stood_in}");
     check_seats(&repo)
 }
 
@@ -80,6 +81,9 @@ fn record(
     }
     if !stages.is_null() {
         run["stages"] = stages;
+    }
+    if id == OUTDATED {
+        run["harness_epoch"] = json!(symbiote_core::HARNESS_EPOCH - 1);
     }
     run["prior_attempts"] = match outcome {
         Some(Outcome::Rejected) => json!([stage("review", "error", &[(QWEN, None, 13)])]),
@@ -143,9 +147,11 @@ fn finished(repo: &Repo) -> Result<()> {
     for id in 7..=8 {
         record(repo, id, 0, Outcome::Interrupted, Value::Null)?;
     }
-    record(repo, 9, 0, Outcome::Rejected, json!([draft, refusal]))?;
+    for id in [9, OUTDATED] {
+        record(repo, id, 0, Outcome::Rejected, json!([draft, refusal]))?;
+    }
     let running = stage("hunt", "pending", &[(KIMI, None, 9)]);
-    record(repo, 10, 0, None, json!([running]))
+    record(repo, 12, 0, None, json!([running]))
 }
 
 fn check_tallies(jobs: &Value) -> Result<()> {
