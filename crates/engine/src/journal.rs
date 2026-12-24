@@ -522,7 +522,7 @@ impl Trace {
         Ok(())
     }
 
-    fn new(run: &Ticket) -> Result<Self> {
+    pub(crate) fn new(run: &Ticket) -> Result<Self> {
         assert!(run.id > 0);
         assert!(run.proposal.is_none());
         Ok(Self {
@@ -737,21 +737,22 @@ pub(crate) fn traces(db: &Connection, last: u64) -> Result<Vec<Trace>> {
 
 pub(crate) fn update(
     db: &Saving<'_>,
-    run: &Ticket,
+    id: u64,
     f: impl FnOnce(&mut Trace) -> Result<()>,
 ) -> Result<()> {
-    let mut trace = match trace(db, run.id)? {
-        Some(t) => t,
-        None => Trace::new(run)?,
-    };
-    let known = trace.stages.len() + trace.prior_attempts.len();
-    trace.run = run.clone();
-    f(&mut trace)?;
-    assert_eq!(run.id, trace.run.id);
+    let mut run = trace(db, id)?.context("missing trace")?;
+    let known = run.stages.len() + run.prior_attempts.len();
+    f(&mut run)?;
+    assert_eq!(id, run.run.id);
+    assert!(run.stages.len() + run.prior_attempts.len() >= known);
+    save(db, &run)
+}
+
+pub(crate) fn save(db: &Saving<'_>, trace: &Trace) -> Result<()> {
+    assert!(trace.run.id > 0);
     assert!(trace.outcome.is_none() || !trace.is_pending());
-    assert!(trace.stages.len() + trace.prior_attempts.len() >= known);
-    trace.validate(run.id)?;
-    let record = database::record(&trace, TRACE_BYTES_MAX)?;
+    trace.validate(trace.run.id)?;
+    let record = database::record(trace, TRACE_BYTES_MAX)?;
     db.execute("INSERT INTO trace (record) VALUES (?1)", [record])?;
     let ended = trace.outcome.and(trace.run.bug);
     ended.map_or(Ok(()), |bug| bugs::settle(db, bug))
@@ -773,7 +774,7 @@ pub(crate) fn close_recheck(db: &Saving<'_>, id: u64) -> Result<()> {
     if last.is_none_or(|stage| stage.duration_ms.is_some()) {
         return Ok(());
     }
-    update(db, &trace.run, |trace| {
+    update(db, id, |trace| {
         let last = trace.prior_attempts.last_mut();
         let last = last.context("missing re-check")?;
         assert_eq!(last.result, "pending");
@@ -785,8 +786,7 @@ pub(crate) fn close_recheck(db: &Saving<'_>, id: u64) -> Result<()> {
 
 pub(crate) fn explain(db: &Saving<'_>, id: u64, reason: &str) -> Result<()> {
     assert!(!reason.is_empty());
-    let run = trace(db, id)?.context("missing trace")?.run;
-    update(db, &run, |trace| {
+    update(db, id, |trace| {
         assert!(trace.delivery.is_some());
         let last = trace.stages.last_mut().context("missing stage")?;
         last.meter.summary = Some(clipped(reason, crate::state::REASON_BYTES_MAX));
@@ -834,7 +834,7 @@ impl Repo {
             "regressed requires landed repair"
         );
         self.change(|db| {
-            update(db, &t.run, |t| {
+            update(db, id, |t| {
                 t.feedback = Some(feedback);
                 assert!(t.outcome.is_some());
                 assert!(t.fingerprint.is_some());

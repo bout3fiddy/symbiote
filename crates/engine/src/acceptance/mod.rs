@@ -496,7 +496,7 @@ impl State {
         assert!(self.open_fixes().all(|open| open.id != id));
         assert_eq!(receipt.merged.is_some(), receipt.outcome == Outcome::Landed);
         let run = journal::trace(db, id)?.context("missing trace")?.run;
-        journal::update(db, &run, |trace| {
+        journal::update(db, id, |trace| {
             trace.delivery = Some(receipt.clone());
             Ok(())
         })?;

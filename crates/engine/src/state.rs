@@ -428,7 +428,7 @@ impl State {
     pub(crate) fn begin(&mut self, db: &Saving<'_>, job: Intent) -> Result<()> {
         assert!(job.ticket.proposal.is_none());
         assert_ne!(job.action, Action::Plan);
-        journal::update(db, &job.ticket, |trace| trace.begin(job.action))?;
+        journal::update(db, job.ticket.id, |trace| trace.begin(job.action))?;
         self.take(db, job)
     }
 
@@ -463,7 +463,7 @@ impl State {
             return self.finish(db, ticket, Outcome::Interrupted);
         };
         assert!(wait_ms > 0);
-        journal::update(db, &ticket, Trace::set_aside)?;
+        journal::update(db, id, Trace::set_aside)?;
         let sql = "UPDATE next SET after_ms = ?2 WHERE run = ?1";
         let saved = db.execute(sql, (id, journal::now()? + wait_ms))?;
         assert_eq!(saved, 1);
@@ -479,7 +479,7 @@ impl State {
         outcome: Outcome,
     ) -> Result<Record> {
         assert!(ticket.id <= self.sequence);
-        journal::update(db, &ticket, |trace| trace.complete(outcome))?;
+        journal::update(db, ticket.id, |trace| trace.complete(outcome))?;
         db.execute("DELETE FROM next WHERE run = ?1", [ticket.id])?;
         if outcome != Outcome::Ready {
             self.waiting.settle(ticket.id);

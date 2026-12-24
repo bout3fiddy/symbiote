@@ -183,13 +183,13 @@ impl Round {
         }
         self.state.reserve(&self.plan, &self.ticket, is_known);
         let job = self.job(Action::Plan);
+        let mut run = Trace::new(&self.ticket)?;
+        run.planned(&self.plan, is_known || self.plan.guards.is_empty());
+        let claim = self.next.step.claim();
+        claim.into_iter().for_each(|claim| run.claimed(claim));
+        assert!(!run.is_pending());
         controller.repo.change(|db| {
-            journal::update(db, &self.ticket, |trace| {
-                trace.planned(&self.plan, is_known || self.plan.guards.is_empty());
-                let claim = self.next.step.claim();
-                claim.into_iter().for_each(|claim| trace.claimed(claim));
-                Ok(())
-            })?;
+            journal::save(db, &run)?;
             self.next.save(db, self.ticket.id)?;
             self.evidence(db, &self.next.step)?;
             self.state.take(db, job)
@@ -378,7 +378,8 @@ impl Round {
         }
         let is_published = matches!(step, Step::Publish(_));
         assert_eq!(self.ticket.proposal.is_some(), is_published);
-        journal::update(db, &self.ticket, |trace| {
+        journal::update(db, self.ticket.id, |trace| {
+            trace.run.clone_from(&self.ticket);
             if !trace.is_pending() {
                 trace.begin(step.action().context("terminal step")?)?;
             }
@@ -514,7 +515,7 @@ impl Round {
         assert!(self.lock.is_some());
         let (id, ticket) = (self.ticket.id, self.ticket);
         let run = controller.repo.change(|db| {
-            journal::update(db, &ticket, |trace| trace.measured(sheet, Err(error)))?;
+            journal::update(db, id, |trace| trace.measured(sheet, Err(error)))?;
             if ticket.bug.is_some() {
                 return self.state.leave(db, id);
             }
@@ -613,7 +614,8 @@ impl Repo {
             }
             state.drop_job(run.id)?;
             state.save(db)?;
-            journal::update(db, run, |trace| {
+            journal::update(db, run.id, |trace| {
+                assert_eq!(trace.run.bug, run.bug);
                 let mut stages = trace.stages.iter_mut();
                 let asked = |stage: &&mut journal::Stage| {
                     matches!(stage.action, Action::Hunt | Action::Judge)

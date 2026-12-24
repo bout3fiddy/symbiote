@@ -197,7 +197,7 @@ impl Rebase {
         assert!(sheet.meter.is_idle());
         assert!(sheet.baseline_before.is_none());
         let lock = repo.transaction(true)?;
-        repo.change(|db| journal::update(db, run, |trace| trace.begin_recheck(action)))?;
+        repo.change(|db| journal::update(db, run.id, |trace| trace.begin_recheck(action)))?;
         drop(lock);
         let reply = workers.execute(&step, &self.plan, &self.snapshot, &mut sheet);
         assert!(sheet.baseline_observed.is_none());
@@ -205,7 +205,7 @@ impl Rebase {
         let is_idle = sheet.meter.is_idle();
         let _lock = repo.transaction(true)?;
         repo.change(|db| {
-            journal::update(db, run, |trace| trace.rechecked(sheet, reply.as_ref()))?;
+            journal::update(db, run.id, |trace| trace.rechecked(sheet, reply.as_ref()))?;
             let reply = match reply {
                 Ok(reply) => reply,
                 Err(error) if is_idle => return Ok(Err(error)),
@@ -293,7 +293,10 @@ impl Rebase {
         assert!(ticket.proposal.is_some());
         let proof = json!({"run": ticket, "candidate": self.candidate});
         journal::prove(db, ticket.id, &proof)?;
-        journal::update(db, ticket, |t| {
+        journal::update(db, ticket.id, |t| {
+            assert_eq!(t.run.bug, ticket.bug);
+            assert_eq!(t.run.target, ticket.target);
+            t.run.clone_from(ticket);
             update(t)?;
             t.seal = Some(seal(ticket, &self.candidate, t)?);
             Ok(())
