@@ -146,12 +146,6 @@ impl Exchange<'_> {
         let mut chat = Conversation::open(&self, stage, sheet.thread.take(), bench)?;
         for index in 0..=self.max_turns + CORRECTIONS_MAX {
             assert!(!line.contains(&self.id));
-            let meter = &mut sheet.meter;
-            if model.is_resting(self.id)
-                && let Some(next) = chat.hand_over(self.id, &mut line, model, meter, false)
-            {
-                (self.id, profile) = (next.id, next);
-            }
             let turn = Turn {
                 index,
                 message_bytes: chat.bytes(model)?,
@@ -166,8 +160,7 @@ impl Exchange<'_> {
                 Ok(reply) => reply,
                 Err(error) if error.is::<BudgetStop>() => return Err(error),
                 Err(error) => {
-                    let meter = &mut sheet.meter;
-                    let next = chat.hand_over(self.id, &mut line, model, meter, true);
+                    let next = chat.hand_over(self.id, &mut line, &mut sheet.meter);
                     profile = next.ok_or(error)?;
                     self.id = profile.id;
                     continue;
@@ -308,13 +301,10 @@ impl<'a> Conversation<'a> {
         &mut self,
         from: &str,
         line: &mut Vec<&'static str>,
-        model: &impl ModelProvider,
         meter: &mut Meter,
-        forced: bool,
     ) -> Option<Profile> {
         assert!(line.len() <= PANEL.len());
-        let healthy = line.iter().position(|id| !model.is_resting(id));
-        let next = line.remove(healthy.or((forced && !line.is_empty()).then_some(0))?);
+        let next = (!line.is_empty()).then(|| line.remove(0))?;
         assert_ne!(meter.model.as_deref(), Some(next));
         assert_ne!(from, next);
         self.instead_of.get_or_insert_with(|| from.to_owned());

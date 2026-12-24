@@ -6,9 +6,6 @@ const RETRY_STEP_SECS: u64 = 2;
 pub const PATIENCE_MS: u64 = 45_000;
 const READ_BYTES_PER_MS: usize = 10;
 const MS_PER_BYTE: u64 = 20;
-const LAG_MS_MAX: u64 = 30_000;
-const LAG_MS_RESTING: u64 = 15_000;
-const MS_PER_LAG_MS: u64 = 20;
 pub const ATTEMPTS_MAX: u64 = 1 + REFUSALS_MAX + CAPACITY_RETRIES_MAX + LOST_RETRIES_MAX + 1;
 const _: () = {
     assert!(REFUSALS_MAX * (REFUSALS_MAX + 1) / 2 <= WAIT_SECS_MAX);
@@ -39,10 +36,9 @@ pub struct Flow {
 }
 
 impl Flow {
-    pub fn new(sent_bytes: usize, lag_ms: u64) -> Self {
-        assert!(lag_ms <= LAG_MS_MAX);
-        let until_ms = PATIENCE_MS - lag_ms + (sent_bytes / READ_BYTES_PER_MS) as u64;
-        assert!(until_ms >= PATIENCE_MS - LAG_MS_MAX);
+    pub fn new(sent_bytes: usize) -> Self {
+        let until_ms = PATIENCE_MS + (sent_bytes / READ_BYTES_PER_MS) as u64;
+        assert!(until_ms >= PATIENCE_MS);
         Self {
             first_ms: None,
             until_ms,
@@ -61,27 +57,10 @@ impl Flow {
         assert_eq!(self.first_ms.is_some(), self.bytes > 0);
         now_ms >= self.until_ms
     }
-
-    pub fn clear_ms(&self, spent_ms: u64, now_ms: u64) -> u64 {
-        let lag_ms = (spent_ms + PATIENCE_MS).saturating_sub(self.until_ms);
-        let clear_ms = now_ms + lag_ms.min(LAG_MS_MAX) * MS_PER_LAG_MS;
-        assert!(clear_ms >= now_ms);
-        assert!(self::lag_ms(clear_ms, now_ms) <= lag_ms);
-        clear_ms
-    }
 }
 
 pub fn is_cut(stopped: bool, moot: bool, is_followup: bool) -> bool {
     stopped || moot && !is_followup
-}
-
-pub fn lag_ms(clear_ms: u64, now_ms: u64) -> u64 {
-    let lag_ms = clear_ms.saturating_sub(now_ms) / MS_PER_LAG_MS;
-    lag_ms.min(LAG_MS_MAX)
-}
-
-pub fn is_resting(clear_ms: u64, now_ms: u64) -> bool {
-    lag_ms(clear_ms, now_ms) >= LAG_MS_RESTING
 }
 
 #[derive(Default)]

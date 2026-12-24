@@ -18,7 +18,6 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
             phase: 0,
             turn: 0,
             messages: 0,
-            resting: &[],
         },
         sandbox: Disposable::new(case)?,
     };
@@ -46,12 +45,11 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     repo.policy(Some(&policy))?;
     team.model.phase = 1;
     team.model.turn = 0;
-    team.model.resting = &[ERGO, FIXER, HUNTER];
     let r2 = controller.round(&mut team)?;
     let r2 = r2.context("missing phase 1 round")?;
     assert!(r2.outcome == Outcome::NoFinding, "expected no finding");
-    credited(&repo, r2.ticket.id, &[("hunt", SECOND)])?;
-    stood_in(&repo, r2.ticket.id, &[(FIXER, SECOND)])?;
+    credited(&repo, r2.ticket.id, &[("hunt", FIXER)])?;
+    stood_in(&repo, r2.ticket.id, &[])?;
     fs::write(&policy, r#"{"include":["range.ts","other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
     let (hb, hg) = team.hunters();
@@ -151,14 +149,9 @@ struct RolloverModel {
     phase: usize,
     turn: usize,
     messages: usize,
-    resting: &'static [&'static str],
 }
 
 impl Model for RolloverModel {
-    fn is_resting(&self, model: &str) -> bool {
-        self.resting.contains(&model)
-    }
-
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
             let turn = self.turn;

@@ -108,8 +108,6 @@ fn panel_repair(plan: &Plan, snap: &Snapshot) -> Result<()> {
     let rules = [&jsheet, &vsheet].map(|sheet| sheet.meter.rule_id.as_deref());
     assert_eq!(rules, [None, Some("retry_race")], "the fix lost its rule");
     interrupted_panel(team.model.clone(), plan, snap, &review)?;
-    let judge = Step::Judge(proof.clone());
-    resting_panel(team.model.clone(), plan, snap, [&judge, &review])?;
     let mut rsheet = symbiote_engine::Sheet::default();
     let repair = team.execute(&Step::Repair(proof), plan, snap, &mut rsheet)?;
     assert!(matches!(repair, Reply::Repair(_)));
@@ -169,38 +167,9 @@ fn interrupted_panel(
     Ok(())
 }
 
-fn resting_panel(
-    mut model: ParallelPanelModel,
-    plan: &Plan,
-    snap: &Snapshot,
-    steps: [&Step; 2],
-) -> Result<()> {
-    for (resting, judge, reviewers) in [
-        (&[FIXER][..], HUNTER, [ERGO, SECOND]),
-        (&[SECOND], HUNTER, [ERGO, HUNTER]),
-        (&[SECOND, HUNTER], FIXER, [ERGO, FIXER]),
-        (&[FIXER, SECOND, HUNTER], ERGO, [ERGO, SECOND]),
-    ] {
-        model.faults = Faults::Resting(resting);
-        let mut team = Team {
-            model: model.clone(),
-            sandbox: Disposable::new(sample(Runtime::Bun))?,
-        };
-        for (step, voters) in steps.into_iter().zip([&[judge][..], &reviewers]) {
-            let mut sheet = symbiote_engine::Sheet::default();
-            team.execute(step, plan, snap, &mut sheet)?;
-            let calls = sheet.meter.calls.iter();
-            let asked = calls.filter_map(|call| call.model.as_deref());
-            assert!(asked.eq(voters.iter().copied()), "asked a resting voter");
-        }
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Faults {
     None,
-    Resting(&'static [&'static str]),
     Garbled,
     FirstUnknown,
     BudgetThenUnknown,
@@ -214,10 +183,6 @@ struct ParallelPanelModel {
 }
 
 impl Model for ParallelPanelModel {
-    fn is_resting(&self, model: &str) -> bool {
-        matches!(self.faults, Faults::Resting(models) if models.contains(&model))
-    }
-
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |request| {
             let model = request["model"].as_str().unwrap_or("");
@@ -245,7 +210,6 @@ impl Model for ParallelPanelModel {
                 ));
             }
             let garbled = matches!(self.faults, Faults::Garbled);
-            let agreed = matches!(self.faults, Faults::Resting(_));
             let reviewing = instr.contains("PROPOSED REPLACEMENTS");
             let (refuses, decides) = if reviewing {
                 (SECOND, HUNTER)
@@ -257,7 +221,7 @@ impl Model for ParallelPanelModel {
                 self.faults == Faults::None && model == decides,
                 "only the tie-breaker hears of the dispute"
             );
-            let reply = if !agreed && model == refuses {
+            let reply = if model == refuses {
                 let reason = if garbled { "unsure" } else { "ambiguous" };
                 json!({"approve": false, "reason": reason, "summary": "unclear"})
             } else {

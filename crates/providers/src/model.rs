@@ -30,10 +30,6 @@ pub trait ModelProvider {
 
     fn cancel_on(&mut self, _: Arc<AtomicBool>) {}
 
-    fn is_resting(&self, _: &str) -> bool {
-        false
-    }
-
     fn run_parallel<T: Send>(
         &mut self,
         first: impl FnOnce(&mut Self) -> Result<T> + Send,

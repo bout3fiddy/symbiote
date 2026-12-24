@@ -42,7 +42,7 @@ pub(super) fn evaluate(
     let order = if is_review { REVIEWERS } else { JUDGES };
     voters.sort_by_cached_key(|id| {
         let seat = order.iter().position(|other| other == id);
-        (seat.is_none(), model.is_resting(id), seat)
+        (seat.is_none(), seat)
     });
     assert!(voters.is_sorted_by_key(|id| !order.contains(id)));
     assert_ne!(voters[0], voters[1]);
