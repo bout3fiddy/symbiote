@@ -24,9 +24,8 @@ impl Repo {
                 .windows(2)
                 .all(|pair| pair[0].run.id > pair[1].run.id)
         );
-        let sql = "SELECT json_group_array(id) FROM bug WHERE words IS NOT NULL";
-        let reported = self.read::<BTreeSet<u64>>(sql, [])?.pop();
-        let reported = reported.unwrap_or_default();
+        let sql = "SELECT json_quote(id) FROM bug WHERE words IS NOT NULL";
+        let reported: BTreeSet<_> = self.read::<u64>(sql, [])?.into_iter().collect();
         for trace in traces {
             if trace.run.base.branch == base.branch
                 && let Some(outcome) = trace.outcome

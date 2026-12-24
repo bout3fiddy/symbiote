@@ -28,6 +28,11 @@ pub(super) fn replay() -> Result<()> {
     assert_eq!(repo.write(swollen, [])?, 1);
     let refused = repo.state().err().context("decoded an oversized row")?;
     assert!(format!("{refused:#}").contains("row exceeds"));
+    let endless = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < 40)
+        SELECT json_quote(hex(zeroblob(4000000))) FROM nr";
+    let refused = repo.read::<serde::de::IgnoredAny>(endless, []);
+    let refused = refused.err().context("read without end")?;
+    assert!(format!("{refused:#}").contains("exceeds its bytes"));
     repo.write("PRAGMA user_version = 99", [])?;
     let refused = repo.state().err().context("read a newer database")?;
     assert!(format!("{refused:#}").contains("newer Symbiote"));

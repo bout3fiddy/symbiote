@@ -1,7 +1,7 @@
 use super::*;
 use resume::{AnyStage, queue};
 use symbiote_core::Severity::{self, High, Low};
-use symbiote_core::bug::{Kind, Waiting, line_up};
+use symbiote_core::bug::{Kind, LINE_MAX, Waiting, line_up};
 use symbiote_providers::boundless::{decode, encode};
 
 const WORDS: &str = "I asked for 12 with a limit of 9 and got 12 back, it should be 9";
@@ -296,7 +296,7 @@ fn crowded() -> Result<()> {
     let repo = start(dir.path(), case)?;
     let oldest = repo.report_bug(WORDS, Some(case.path), None)?;
     let crowd = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < ?1)
-        INSERT INTO bug (words, target, runtime, claim)
+        INSERT OR IGNORE INTO bug (words, target, runtime, claim)
         SELECT iif(n % 2, 'report ' || n, NULL), 'gone.ts', 'bun',
             iif(n % 2, NULL, json_object('title', 'find ' || n, 'probe', 'probe ' || n)) FROM nr";
     assert_eq!(repo.write(crowd, [CROWD])?, CROWD);
@@ -320,6 +320,10 @@ fn crowded() -> Result<()> {
     let (end, _, _) = round(&repo, Reporter::new(&repo, case))?;
     assert_eq!(end, Outcome::Ready);
     assert_eq!(repo.inspect(1, false)?["run"]["bug"], oldest["id"]);
+    repo.write(crowd, [LINE_MAX])?;
+    let refused = repo.report_bug("one too many", None, None);
+    let refused = refused.err().context("a line without end")?;
+    assert!(format!("{refused:#}").contains("open already"));
     Ok(())
 }
 

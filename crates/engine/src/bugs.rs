@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use symbiote_core::bug::{Tried, Waiting, closes, line_up};
+use symbiote_core::bug::{LINE_MAX, Tried, Waiting, closes, line_up};
 use symbiote_core::{Action, Claim, Outcome};
 
 const WORDS_CHARS_MAX: usize = 2000;
@@ -15,11 +15,10 @@ const LISTED_MAX: u32 = 100;
 const ADD: &str = "INSERT INTO bug (words, target, runtime, claim, finder, undo)
     SELECT ?1 ->> '$.words', ?1 ->> '$.target', ?1 ->> '$.runtime',
         ?1 ->> '$.claim', ?1 ->> '$.finder', ?1 ->> '$.undo'
-    WHERE true
+    WHERE (SELECT count(*) FROM bug WHERE closed IS NULL) < ?2
     ON CONFLICT (same) WHERE closed IS NULL DO UPDATE SET closed = closed
     RETURNING id";
-const WAITING: &str = "SELECT json_group_array(json_array(id, kind, tries, claim ->> '$.severity'))
-    FROM bugs
+const WAITING: &str = "SELECT json_array(id, kind, tries, claim ->> '$.severity') FROM bugs
     WHERE closed IS NULL AND NOT is_held AND coalesce(runtime, ?1) = ?1
         AND (target IS NULL OR target NOT IN (SELECT value FROM json_each(?2)))
         AND (claim IS NULL OR target IN (SELECT value FROM json_each(?3)))";
@@ -91,9 +90,10 @@ pub(crate) fn add(db: &Saving<'_>, bug: &Bug) -> Result<u64> {
     assert_eq!(bug.id, 0);
     assert!(bug.closed.is_none());
     let record = database::record(bug, BUG_BYTES_MAX)?;
-    let id = db.query_row(ADD, [record], |row| row.get(0))?;
-    assert!(id > 0);
-    Ok(id)
+    let added = db.query_row(ADD, (record, LINE_MAX), |row| row.get(0));
+    let id = added.optional()?;
+    assert_ne!(id, Some(0));
+    id.with_context(|| format!("{LINE_MAX} bugs are open already"))
 }
 
 pub(crate) fn adopt(
@@ -133,8 +133,7 @@ impl Repo {
         let paths: Vec<_> = editable.keys().collect();
         let [runtime, busy, paths] = [json!(runtime), json!(busy), json!(paths)];
         let params = (runtime.as_str(), busy.to_string(), paths.to_string());
-        let waiting = self.read(WAITING, params)?.pop();
-        Ok(line_up(waiting.unwrap_or_default()))
+        self.read(WAITING, params).map(line_up)
     }
 
     pub(crate) fn bug(&self, id: u64) -> Result<Bug> {

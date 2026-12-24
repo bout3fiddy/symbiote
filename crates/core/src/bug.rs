@@ -3,10 +3,12 @@ use serde::Deserialize;
 use std::cmp::Reverse;
 
 pub const NANO_USD_MAX: u64 = 1_500_000_000;
+pub const LINE_MAX: u32 = 65_536;
 const RUNS_MAX: usize = 3;
 const _: () = {
     assert!(RUNS_MAX > 1);
     assert!(NANO_USD_MAX > 0);
+    assert!(LINE_MAX > 10_000);
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

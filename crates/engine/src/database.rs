@@ -1,5 +1,5 @@
 use crate::Repo;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, Params, Transaction, TransactionBehavior};
 use serde::{Serialize, de::DeserializeOwned};
 use std::time::Duration;
@@ -8,11 +8,11 @@ const FILE: &str = "symbiote.db";
 const SCHEMA: &str = include_str!("database.sql");
 const SCHEMA_VERSION: u32 = 4;
 const WAIT: Duration = Duration::from_secs(10);
-const ROWS_MAX: usize = crate::journal::WINDOW_MAX as usize;
 const ROW_BYTES_MAX: usize = 8 * 1024 * 1024;
+const READ_BYTES_MAX: usize = crate::journal::WINDOW_MAX as usize * 64 * 1024;
 const _: () = {
     assert!(SCHEMA_VERSION > 0);
-    assert!(ROWS_MAX > crate::state::HISTORY_MAX);
+    assert!(READ_BYTES_MAX > ROW_BYTES_MAX);
     assert!(ROW_BYTES_MAX > crate::state::STATE_BYTES_MAX);
     assert!(ROW_BYTES_MAX > crate::journal::PROOF_BYTES_MAX + crate::journal::TRACE_BYTES_MAX);
 };
@@ -36,14 +36,15 @@ pub(crate) fn rows<T: DeserializeOwned>(
     assert!(query.readonly());
     assert_eq!(query.column_count(), 1);
     let mut rows = query.query(params)?;
-    let mut found = vec![];
+    let (mut found, mut left) = (vec![], READ_BYTES_MAX);
     while let Some(row) = rows.next()? {
-        ensure!(found.len() < ROWS_MAX, "more than {ROWS_MAX} records");
         let text = row.get_ref(0)?.as_str()?;
         ensure!(
             text.len() <= ROW_BYTES_MAX,
             "row exceeds {ROW_BYTES_MAX} bytes"
         );
+        let rest = left.checked_sub(text.len());
+        left = rest.context("a read exceeds its bytes")?;
         found.push(serde_json::from_str(text)?);
     }
     Ok(found)
