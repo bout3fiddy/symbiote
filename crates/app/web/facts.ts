@@ -1,6 +1,6 @@
-import type { Atlas, Code, File, Run, Step, Yard } from './store'
+import type { Atlas, Code, End, File, Run, Step, Yard } from './store'
 
-export type BugKind = 'open' | 'ready' | 'fixed' | 'quiet'
+export type BugKind = NonNullable<End['bug']>[0]
 export type Bug = { id: number; title: string; file: string; kind: BugKind; word: string; story: string; severity: string; runs: Run[]; first_ms: number; last_ms: number; fixed_ms: number; gone: boolean }
 export type Rated = File & { area: string; open: number; fixed: number; checks: number; checked_ms: number; risk: number; why: string; state: string }
 
@@ -9,9 +9,6 @@ export type Use = { from: string; to: string; count: number }
 export type Station = { name: string; words: string[]; lines: number; files: number; open: number; checked: number; lines_checked: number }
 
 const day = 86_400_000
-const proving = new Set(['ready', 'landed', 'merged', 'declined', 'stale', 'rejected', 'regression', 'no_repair'])
-const deciding = new Set([...proving, 'refuted', 'duplicate', 'unproven'])
-const open_words: Record<string, string> = { regression: 'Fix broke a test', rejected: 'Fix turned down', stale: 'Fix outdated', no_repair: 'No fix yet' }
 
 export const base = (file: string) => file.slice(file.lastIndexOf('/') + 1)
 export const many = (n: number, one: string, more = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : more}`
@@ -29,7 +26,7 @@ export const time = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { h
 export const date = (ms: number) => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
 export const ago = (ms: number, now: number) => (ms ? `${span(Math.max(0, now - ms))} ago` : 'never')
 
-const wins = new Set(['found', 'no_finding', 'reproduced', 'approved', 'proposed', 'passed', 'completed', 'reconciled'])
+const wins = new Set(['found', 'existing_test', 'no_finding', 'reproduced', 'approved', 'proposed', 'passed', 'completed', 'reconciled'])
 export const won = (step: Step) => wins.has(step.result)
 const useless = new Set(['error', 'interrupted', 'invalid_probe', 'no_valid_edit', 'failed', 'pending'])
 export const useful = (step: Step) => !useless.has(step.result)
@@ -52,30 +49,23 @@ export function track(run: Run, going: boolean): string[] {
     const end = run.steps.findLast((s) => s.action === action)
     if (!end) return k < reached ? 'done' : going && k === 0 && reached < 0 ? 'now' : 'wait'
     if (end.ms === null) return going ? 'now' : 'fail'
-    return won(end) && !(action === 'publish' && run.outcome === 'rejected') ? 'done' : 'fail'
+    return won(end) && !(action === 'publish' && run.end.kind === 'failed') ? 'done' : 'fail'
   })
 }
 
 export function bugs_of(runs: Iterable<Run>): Bug[] {
   const groups = new Map<string, Run[]>()
   for (const run of [...runs].sort((a, b) => a.id - b.id)) {
-    if (!run.title || run.outcome === 'no_finding') continue
+    if (!run.title || run.end.kind === 'clean') continue
     const key = `${run.file}\n${run.title}`
     groups.set(key, [...(groups.get(key) ?? []), run])
   }
   return [...groups.values()].map((group) => {
-    const landed = group.find((r) => r.outcome === 'landed' || r.outcome === 'merged')
-    const last = group.findLast((r) => deciding.has(r.outcome ?? ''))?.outcome ?? ''
-    const proved = group.some((r) => proving.has(r.outcome ?? '') || r.steps.some((s) => s.action === 'prove' && s.result === 'reproduced'))
+    const landed = group.find((r) => r.end.kind === 'fixed')
+    const last = (landed ?? group.findLast((r) => r.end.bug))?.end.bug ?? ['open', 'Open']
+    const proved = group.some((r) => r.steps.some((s) => s.action === 'prove' && s.result === 'reproduced'))
     const said = group.findLast((r) => r.story) ?? group.at(-1)!
-    const [kind, word]: [BugKind, string] = landed
-      ? ['fixed', 'Fixed']
-      : last === 'refuted' ? ['quiet', 'Not a bug']
-      : last === 'duplicate' ? ['quiet', 'Known already']
-      : last === 'declined' ? ['quiet', 'Declined']
-      : !proved ? ['quiet', 'Not proved']
-      : last === 'ready' ? ['ready', 'Fix ready']
-      : ['open', open_words[last] ?? 'Open']
+    const [kind, word]: [BugKind, string] = last[0] !== 'open' || proved ? last : ['quiet', 'Not proved']
     return {
       id: group[0]!.id, title: group[0]!.title!, file: said.home, kind, word, story: said.story ?? '', severity: said.severity ?? '', runs: group,
       first_ms: group[0]!.started_ms, last_ms: Math.max(...group.map((r) => r.finished_ms ?? r.started_ms)), fixed_ms: landed?.finished_ms ?? 0, gone: false,
@@ -85,7 +75,7 @@ export function bugs_of(runs: Iterable<Run>): Bug[] {
 
 function past(bugs: Bug[], runs: Run[]): Bug[] {
   const landed = new Map<string, number>()
-  for (const run of runs) if (run.outcome === 'landed') for (const file of [run.home, run.file]) landed.set(file, Math.max(landed.get(file) ?? 0, run.finished_ms ?? 0))
+  for (const run of runs) if (run.end.kind === 'fixed') for (const file of [run.home, run.file]) landed.set(file, Math.max(landed.get(file) ?? 0, run.finished_ms ?? 0))
   return bugs.map((bug) => {
     const newest = bug.runs.at(-1)!.steps.at(-1)?.result
     const later = Math.max(landed.get(bug.file) ?? 0, landed.get(bug.runs[0]!.file) ?? 0)
@@ -133,26 +123,7 @@ export function rate(code: Code, map: Atlas | null, runs: Run[], bugs: Bug[], ac
   })
 }
 
-const garbled = new Set(['expected_json', 'repeated_page', 'incomplete'])
-
-export function ending(run: Run, going: boolean): string {
-  switch (run.outcome) {
-    case 'no_finding': return 'Nothing found'
-    case 'ready': return 'Fix ready'
-    case 'landed': case 'merged': return 'Bug fixed'
-    case 'declined': return 'Fix declined'
-    case 'refuted': case 'unproven': case 'duplicate': return 'False alarm'
-    case 'no_repair': case 'regression': case 'rejected': case 'stale': return 'Fix failed'
-    case 'baseline_failed': return 'Tests already failing'
-  }
-  if (going) return 'Running'
-  const bad = run.steps.findLast((s) => s.result === 'error' || s.result === 'interrupted') ?? run.steps.at(-1)
-  const reason = bad?.reason ?? ''
-  if (reason === 'incomplete_inference') return 'Reply cut off'
-  if (reason === 'provider_budget_paused' || reason === 'http_429') return 'Out of budget'
-  if (garbled.has(reason) || reason.startsWith('invalid_')) return 'Unusable reply'
-  return 'Stopped early'
-}
+export const ending = (run: Run, going: boolean) => (going ? 'Running' : run.end.said)
 
 export type Facts = { yard: Yard; runs: Run[]; bugs: Bug[]; files: Rated[]; areas: string[]; by_path: Map<string, Rated>; going: Run[]; near: Map<string, Near[]>; stations: Station[]; uses: Use[] }
 

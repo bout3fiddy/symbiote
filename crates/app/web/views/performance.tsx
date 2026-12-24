@@ -1,22 +1,24 @@
 import type { Facts } from '../facts'
-import { ending, many, money, order, span, spent, step_names, tries, useful } from '../facts'
+import { many, money, order, span, spent, step_names, tries, useful } from '../facts'
 import { Head } from '../head'
 import { Bars, Columns, Figure, Panel } from '../parts'
 import { Probe } from '../probe'
+import type { Run } from '../store'
 import { day_name } from './shared'
 
-const tones: Record<string, string> = { 'Nothing found': 'plain', 'Bug fixed': 'good', 'False alarm': 'plain', 'Fix failed': 'bug', 'Tests already failing': 'dim', 'Unusable reply': 'dim', 'Reply cut off': 'dim', 'Out of budget': 'dim', 'Stopped early': 'dim' }
-const lost = new Set(['Unusable reply', 'Reply cut off', 'Out of budget', 'Stopped early', 'Tests already failing'])
+const tones: Partial<Record<Run['end']['kind'], string>> = { clean: 'plain', alarm: 'plain', fixed: 'good', failed: 'bug' }
+const lost = (run: Run) => run.end.kind === 'lost' || run.end.kind === 'paused'
 
 export function Performance({ facts, now }: { facts: Facts; now: number }) {
   const runs = facts.runs.filter((r) => !facts.yard.active.includes(r.id))
   const total = runs.reduce((sum, r) => sum + spent(r), 0)
   const fixed = facts.bugs.filter((b) => b.kind === 'fixed').length
   const real = facts.bugs.filter((b) => b.kind !== 'quiet').length
-  const ends = new Map<string, number>()
-  for (const run of runs) ends.set(ending(run, false), (ends.get(ending(run, false)) ?? 0) + 1)
-  const most = Math.max(1, ...ends.values())
-  const wasted = runs.filter((r) => lost.has(ending(r, false)))
+  const by_end = new Map<string, Run[]>()
+  for (const run of runs) by_end.set(run.end.said, [...(by_end.get(run.end.said) ?? []), run])
+  const ends = [...by_end].sort((a, b) => b[1].length - a[1].length)
+  const most = Math.max(1, ends[0]?.[1].length ?? 0)
+  const wasted = runs.filter(lost)
   const steps = order.map((action) => {
     const all = runs.flatMap((r) => r.steps.filter((s) => s.action === action && s.ms !== null))
     const good = all.filter(useful).length
@@ -56,7 +58,7 @@ export function Performance({ facts, now }: { facts: Facts; now: number }) {
       </div>
       <div class="half">
         <Panel title="How runs end" note="Pale ones gave no answer, so their cost was lost.">
-          <Bars rows={[...ends].sort((a, b) => b[1] - a[1]).map(([name, n]) => ({ name, said: `${n}, ${money(runs.filter((r) => ending(r, false) === name).reduce((sum, r) => sum + spent(r), 0))}`, href: '', parts: [{ share: n / most, tone: tones[name] ?? 'dim' }] }))} />
+          <Bars rows={ends.map(([name, own]) => ({ name, said: `${own.length}, ${money(own.reduce((sum, r) => sum + spent(r), 0))}`, href: '', parts: [{ share: own.length / most, tone: tones[own[0]!.end.kind] ?? 'dim' }] }))} />
         </Panel>
       </div>
       <div class="half">

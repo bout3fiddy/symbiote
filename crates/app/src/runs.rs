@@ -1,3 +1,4 @@
+use crate::ends::End;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -34,7 +35,7 @@ pub struct Run {
     pub lens: String,
     pub started_ms: u64,
     pub finished_ms: Option<u64>,
-    pub outcome: Option<String>,
+    pub end: End,
     pub title: Option<String>,
     pub severity: Option<String>,
     pub story: Option<String>,
@@ -163,6 +164,14 @@ fn near(trace: &Value) -> Vec<String> {
     out
 }
 
+fn last_reason(steps: &[Step]) -> &str {
+    assert!(steps.len() <= STEPS_MAX);
+    let is_bad = |step: &&Step| matches!(&*step.result, "error" | "interrupted");
+    let last = steps.iter().rfind(is_bad).or(steps.last());
+    last.and_then(|step| step.reason.as_deref())
+        .unwrap_or_default()
+}
+
 #[derive(Deserialize)]
 struct Head {
     id: u64,
@@ -199,7 +208,7 @@ fn summary(trace: &Value, proof: &Value) -> Result<Run> {
         lens: text(&trace["lens"]).unwrap_or_default(),
         started_ms: trace["started_ms"].as_u64().unwrap_or(0),
         finished_ms: trace["finished_ms"].as_u64(),
-        outcome: text(&trace["outcome"]),
+        end: End::of(Option::deserialize(&trace["outcome"])?, last_reason(&steps)),
         title,
         severity: text(&claim["severity"]),
         story: text(&claim["claim"]),
@@ -214,7 +223,11 @@ fn summary(trace: &Value, proof: &Value) -> Result<Run> {
 impl Runs {
     fn working(&self, repo: &Repo) -> Option<Vec<u64>> {
         let state = repo.state().ok()?;
-        let is_over = |id: &u64| self.kept.get(id).is_some_and(|run| run.1.outcome.is_some());
+        let is_over = |id: &u64| {
+            self.kept
+                .get(id)
+                .is_some_and(|run| run.1.finished_ms.is_some())
+        };
         let ids = state.jobs.iter().map(|job| job.ticket.id);
         let mut ids: Vec<u64> = ids.filter(|id| !is_over(id)).collect();
         ids.sort_unstable();

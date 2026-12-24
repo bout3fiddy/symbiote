@@ -70,7 +70,7 @@ export function FileView({ facts, path, now }: { facts: Facts; path: string; now
       {runs.length > 0 && (
         <div class="half">
           <Panel title="Runs" note={`${many(runs.length, 'run')}, ${money(runs.reduce((sum, r) => sum + spent(r), 0))} in all.`}>
-            <div class="list">{runs.slice(0, 6).map((r, k) => <Row key={r.id} href={to_run(r.id)} title={ending(r, facts.yard.active.includes(r.id))} note={r.outcome === 'no_finding' ? '' : r.title ?? ''} end={<Words kind="small" tone="quiet">{ago(r.finished_ms ?? r.started_ms, now)}</Words>} last={k === Math.min(6, runs.length) - 1} />)}</div>
+            <div class="list">{runs.slice(0, 6).map((r, k) => <Row key={r.id} href={to_run(r.id)} title={ending(r, facts.yard.active.includes(r.id))} note={r.end.kind === 'clean' ? '' : r.title ?? ''} end={<Words kind="small" tone="quiet">{ago(r.finished_ms ?? r.started_ms, now)}</Words>} last={k === Math.min(6, runs.length) - 1} />)}</div>
           </Panel>
         </div>
       )}

@@ -881,6 +881,7 @@ dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+ "symbiote-core",
  "symbiote-engine",
 ]
 

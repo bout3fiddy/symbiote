@@ -10,7 +10,7 @@ import { useClock } from '../store'
 const hour = 3_600_000
 
 function Proof({ point, facts, now }: { point: Point; facts: Facts; now: number }) {
-  if (point.kind === 'stuck') return <Tries tries={point.bugs[0]!.runs.filter((r) => r.steps.length > 0).slice(-6).map((r) => (fell(r.outcome) ? { name: 'Failed', tone: 'bug' } : { name: 'No result', tone: 'dim' }))} />
+  if (point.kind === 'stuck') return <Tries tries={point.bugs[0]!.runs.filter((r) => r.steps.length > 0).slice(-6).map((r) => (fell(r) ? { name: 'Failed', tone: 'bug' } : { name: 'No result', tone: 'dim' }))} />
   if (point.kind === 'money') {
     const hours = Array.from({ length: 24 }, (_, k) => {
       const from = now - (24 - k) * hour
@@ -31,7 +31,7 @@ function Proof({ point, facts, now }: { point: Point; facts: Facts; now: number 
 
 function last_day(facts: Facts, now: number): { value: string; name: string; note: string }[] {
   const from = now - 24 * hour
-  const clean = facts.runs.filter((r) => (r.finished_ms ?? 0) > from && r.outcome === 'no_finding')
+  const clean = facts.runs.filter((r) => (r.finished_ms ?? 0) > from && r.end.kind === 'clean')
   const usd = facts.runs.flatMap(tries).filter((s) => s.started_ms > from).reduce((sum, s) => sum + s.usd, 0)
   const seen = facts.files.filter((f) => f.checks > 0).length
   return [

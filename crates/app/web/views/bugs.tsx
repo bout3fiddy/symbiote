@@ -45,7 +45,7 @@ export function Bugs({ facts, kind, now }: { facts: Facts; kind: string; now: nu
 export function BugView({ facts, id, now }: { facts: Facts; id: number; now: number }) {
   const [view, turn] = useState('The code')
   const bug = facts.bugs.find((b) => b.id === id)
-  const best = bug?.runs.findLast((r) => r.outcome === 'landed') ?? bug?.runs.findLast((r) => r.story) ?? bug?.runs.at(-1)
+  const best = bug?.runs.findLast((r) => r.end.kind === 'fixed') ?? bug?.runs.findLast((r) => r.story) ?? bug?.runs.at(-1)
   const told = use_told(best)
   if (!bug || !best) return <Empty title="That bug is not here" body="It may have been renamed by a later run." />
   const place = facts.by_path.get(bug.file)

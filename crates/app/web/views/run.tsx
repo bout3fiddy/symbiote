@@ -18,7 +18,7 @@ export function RunView({ facts, id }: { facts: Facts; id: number }) {
   const end = run.finished_ms ?? now
   return (
     <>
-    <Head title={going ? `Working on ${base(run.file)}` : ending(run, false)} back={base(run.file)} to={to_file(run.file)} live={going} note={run.title && run.outcome !== 'no_finding' ? run.title : `Run ${run.id}`} />
+    <Head title={going ? `Working on ${base(run.file)}` : ending(run, false)} back={base(run.file)} to={to_file(run.file)} live={going} note={run.title && run.end.kind !== 'clean' ? run.title : `Run ${run.id}`} />
     <div class="grid">
       <div class="full">
         <div class="figures">

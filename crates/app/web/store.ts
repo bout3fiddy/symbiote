@@ -1,9 +1,13 @@
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks'
 
 export type Step = { action: string; started_ms: number; ms: number | null; result: string; reason: string | null; model: string | null; usd: number; tokens: number }
+export type End = {
+  kind: 'clean' | 'alarm' | 'failed' | 'ready' | 'fixed' | 'declined' | 'paused' | 'lost'; said: string
+  bug: ['open' | 'ready' | 'fixed' | 'quiet', string] | null
+}
 export type Run = {
   id: number; file: string; home: string; lens: string; started_ms: number; finished_ms: number | null
-  outcome: string | null; title: string | null; severity: string | null; story: string | null; steps: Step[]; earlier: Step[]; noted: boolean
+  end: End; title: string | null; severity: string | null; story: string | null; steps: Step[]; earlier: Step[]; noted: boolean
 }
 export type Fn = { name: string; line: number; lines: number; branches: number }
 export type File = {

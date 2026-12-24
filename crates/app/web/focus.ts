@@ -1,16 +1,16 @@
 import type { Bug, Facts } from './facts'
 import { ago, base, many, money, spent, stage_of } from './facts'
 import { root_of } from './links'
+import type { Run } from './store'
 
-const failed = new Set(['rejected', 'no_repair', 'regression', 'stale'])
 const day = 86_400_000
 const stuck_max = 3
 
 export type Point = { kind: 'stopped' | 'stuck' | 'waiting' | 'recheck' | 'money' | 'unread'; tone: 'bug' | 'good' | 'plain'; title: string; quote: string; note: string; act: string; href: string; bugs: Bug[]; files: string[] }
 
-export const fell = (outcome: string | null) => failed.has(outcome ?? '')
-export const paused = (run: Facts['runs'][number]) => run.outcome === 'interrupted' && run.steps.some((s) => s.reason === 'provider_budget_paused')
-const tries = (bug: Bug) => bug.runs.filter((r) => fell(r.outcome)).length
+export const fell = (run: Run) => run.end.kind === 'failed'
+export const paused = (run: Run) => run.end.kind === 'paused'
+const tries = (bug: Bug) => bug.runs.filter(fell).length
 const cost = (bug: Bug) => bug.runs.reduce((sum, r) => sum + spent(r), 0)
 const last_seen = (facts: Facts) => Math.max(0, ...facts.runs.map((r) => r.finished_ms ?? r.started_ms))
 const stopped = (facts: Facts) => facts.runs.length > 0 && !facts.yard.running && facts.going.length === 0

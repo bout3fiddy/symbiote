@@ -61,7 +61,7 @@ def manifest_errors(path, manifest):
         "symbiote-simulation": {
             "symbiote-core", "symbiote-engine", "symbiote-providers", "symbiote-service",
         },
-        "symbiote-app": {"symbiote-engine"},
+        "symbiote-app": {"symbiote-core", "symbiote-engine"},
     }
     if manifest["lints"].get("workspace") is not True:
         yield "inherit the workspace lints"

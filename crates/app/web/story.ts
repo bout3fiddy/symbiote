@@ -22,7 +22,7 @@ export function doing(run: Run): string {
   const last = run.steps.at(-1)
   if (last?.ms !== null && last?.ms !== undefined) return 'Getting the next step ready'
   return {
-    baseline: 'Checking that the tests pass first', hunt: 'Reading the file for a bug', prove: 'Writing a test that shows the bug', judge: 'Asking a second model if the bug is real',
+    baseline: 'Checking that the tests pass first', discover: 'Looking for the file this is about', hunt: 'Reading the file for a bug', prove: 'Writing a test that shows the bug', judge: 'Asking a second model if the bug is real',
     repair: 'Writing a fix', verify: 'Testing the fix', review: 'Having the fix reviewed', publish: 'Merging the fix',
   }[last?.action ?? 'hunt'] ?? 'Working'
 }
@@ -40,23 +40,34 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
   const tests = (stage?.meter?.checks ?? []).filter((c) => c.phase === 'probe')
   const failed = tests.filter((c) => c.code !== 0).length
   const extra = told ? proof_of(told) : null
+  const title = run.title ?? 'no name given'
   const found: Record<string, [string, string, Tone]> = {
     'baseline passed': ['The project’s tests passed before starting', '', 'dim'],
     'baseline failed': ['The project’s own tests were already failing', said, 'bug'],
-    'hunt found': [`Suspected a bug: ${run.title ?? 'no name given'}`, run.story ?? '', 'bug'],
+    'baseline recurrence': [`A bug that was fixed before is back: ${title}`, run.story ?? '', 'bug'],
+    'baseline existing_test': [`One of the project’s own tests fails: ${title}`, run.story ?? '', 'bug'],
+    'discover located': ['Found the file this is about', '', 'dim'],
+    'discover no_finding': ['Found no file this could be about', said, 'dim'],
+    'hunt found': [`Suspected a bug: ${title}`, run.story ?? '', 'bug'],
+    'hunt existing_test': [`One of the project’s own tests shows a bug: ${title}`, run.story ?? '', 'bug'],
+    'hunt duplicate': ['Found only a bug that was known already', '', 'dim'],
     'hunt no_finding': [`Read ${base(run.file)} and found nothing wrong`, told?.run.covered ?? '', 'good'],
     'prove reproduced': [tests.length ? `A new test failed ${failed} out of ${tests.length} times, which proves the bug` : 'A new test failed, which proves the bug', '', 'bug'],
     'prove did_not_fail': ['The new test passed, so the bug was not proved', '', 'dim'],
     'prove invalid_probe': ['The new test did not run properly', '', 'dim'],
+    'prove inconsistent': ['The new test failed only some of the time', '', 'dim'],
     'judge approved': ['A second model agreed that the bug is real', said, 'bug'],
     'judge rejected': ['A second model said this is not a bug', said, 'dim'],
     'judge duplicate': ['The same bug was already known', said, 'dim'],
+    'judge invalid_probe': ['A second model said the test proves nothing', said, 'dim'],
     'repair proposed': ['Wrote a fix', extra?.edit?.invariant ?? '', 'good'],
     'repair no_valid_edit': ['Could not write a fix that fits the code', said, 'bug'],
     'verify passed': ['The fix works and every other test still passes', '', 'good'],
     'verify checks_failed': ['The fix broke another test', said, 'bug'],
+    'verify probe_failed': ['The bug is still there with the fix', said, 'bug'],
     'review approved': ['A reviewer accepted the fix', said, 'good'],
     'review rejected': ['A reviewer turned the fix down', said, 'bug'],
+    'review invalid_probe': ['A reviewer said the test proves nothing', said, 'dim'],
     'publish completed': ['Sent the fix to be merged', '', 'good'],
   }
   const known = found[`${step.action} ${step.result}`]
@@ -64,7 +75,7 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
   if (known && step.action === 'review' && step.result === 'rejected') return { title: known[0], body: reasons(said), tone: known[2] }
   if (known) return { title: known[0], body: prose(known[1]), tone: known[2] }
   if (step.ms === null) return { title: doing(run), body: [], tone: 'work' }
-  const name = { baseline: 'Testing the project', hunt: 'Reading the file', prove: 'Proving the bug', judge: 'Checking the bug', repair: 'Writing the fix', verify: 'Testing the fix', review: 'Reviewing the fix', publish: 'Merging the fix' }[step.action] ?? 'This step'
+  const name = { baseline: 'Testing the project', discover: 'Finding the file', hunt: 'Reading the file', prove: 'Proving the bug', judge: 'Checking the bug', repair: 'Writing the fix', verify: 'Testing the fix', review: 'Reviewing the fix', publish: 'Merging the fix' }[step.action] ?? 'This step'
   const why = { expected_json: 'The model’s reply could not be read.', incomplete_inference: 'The model’s reply was cut off.', provider_budget_paused: 'The budget for models had run out.', http_429: 'The model service asked for a pause.' }[step.reason ?? '']
   return { title: `${name} did not finish`, body: prose(why ?? said), tone: 'dim' }
 }

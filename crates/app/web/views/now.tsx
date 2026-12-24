@@ -55,7 +55,7 @@ export function Now({ facts, focus, size }: { facts: Facts; focus: string; size:
     const from = day + k * 3_600_000
     const ended = runs.filter((r) => r.finished_ms && r.finished_ms >= from && r.finished_ms < from + 3_600_000)
     const within = (ms: number) => ms >= from && ms < from + 3_600_000
-    return { name: time(from), parts: [{ value: ended.filter((r) => r.outcome === 'no_finding').length, tone: 'dim' }, { value: real.filter((b) => within(b.first_ms)).length, tone: 'bug' }, { value: fixed.filter((b) => within(b.fixed_ms)).length, tone: 'good' }] }
+    return { name: time(from), parts: [{ value: ended.filter((r) => r.end.kind === 'clean').length, tone: 'dim' }, { value: real.filter((b) => within(b.first_ms)).length, tone: 'bug' }, { value: fixed.filter((b) => within(b.fixed_ms)).length, tone: 'good' }] }
   })
   const purse = limits(yard)
   const latest = runs.flatMap((run) => run.steps.map((step, k) => ({ run, step, k, at: step.started_ms + (step.ms ?? 0) })))
