@@ -225,7 +225,6 @@ fn round(
     edit: Value,
     why: Option<&'static str>,
 ) -> Result<symbiote_engine::Record> {
-    let delivery = repo.automatic()?.then(|| repo.github_policy());
     let mut team = Team {
         model: Redoer {
             case,
@@ -237,10 +236,7 @@ fn round(
     };
     let mut controller = Controller {
         repo,
-        options: Options {
-            delivery: delivery.transpose()?,
-            ..options()
-        },
+        options: options(),
         emit: &mut |_| {},
     };
     let run = controller.round(&mut team)?.context("missing round")?;

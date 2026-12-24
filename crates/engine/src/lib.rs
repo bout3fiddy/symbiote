@@ -93,7 +93,6 @@ pub struct Questions {
 }
 
 pub struct Options {
-    pub delivery: Option<acceptance::Policy>,
     pub day: u64,
     pub rounds_per_day: u32,
     pub runtime: Option<Runtime>,

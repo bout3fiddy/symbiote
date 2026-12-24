@@ -3,7 +3,7 @@ use charges::{Paid, Tally};
 use early::{Checks, Fault};
 use resume::told;
 use std::sync::atomic::{AtomicU64, Ordering};
-use symbiote_engine::{Questions, Sheet, Work, acceptance::Policy};
+use symbiote_engine::{Questions, Sheet, Work};
 
 pub(super) const TABLES: [&str; 4] = ["state", "run", "bug", "next"];
 const THREADS: usize = 8;
@@ -129,7 +129,6 @@ pub(super) fn lives(repo: &Repo) -> Result<()> {
 struct Scene {
     repo: Repo,
     case: Sample,
-    policy: Option<Policy>,
     host: MemHost,
     team: Mortal,
     is_moved: bool,
@@ -139,9 +138,9 @@ impl Scene {
     fn new(root: &Path, way: Way, death: Death) -> Result<Self> {
         let case = sample(Runtime::Python);
         let repo = init(root, case)?;
-        let is_merged = way != Way::Handed;
-        let policy = is_merged.then(|| crate::delivery::preflight(&repo));
-        let policy = policy.transpose()?;
+        if way != Way::Handed {
+            crate::delivery::preflight(&repo)?;
+        }
         fs::create_dir_all(&repo.state_dir)?;
         fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
         let model = Paid::new(case, &repo, death.is_frail)?;
@@ -150,7 +149,6 @@ impl Scene {
         let frail = || death.is_frail.then(|| Repo::open(root)).transpose();
         Ok(Self {
             case,
-            policy,
             host: MemHost {
                 main: repo.base()?.head,
                 frail: frail()?,
@@ -211,10 +209,7 @@ impl Scene {
         }
         let mut controller = Controller {
             repo: &self.repo,
-            options: Options {
-                delivery: self.policy.clone(),
-                ..options()
-            },
+            options: options(),
             emit: &mut |_| {},
         };
         controller.round(&mut self.team).map(|_| ())

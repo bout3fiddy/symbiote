@@ -27,10 +27,10 @@ fn waiting(case: Sample, event: Event, index: usize) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let samples = [another(case, "other"), another(case, "third"), case];
-    let ready = fill(&repo, &samples[..2])?;
+    fill(&repo, &samples[..2])?;
     let mut fixes = vec![];
     for sample in samples {
-        fixes.push((propose(&repo, sample, &ready)?, sample));
+        fixes.push((propose(&repo, sample)?, sample));
     }
     let mut run = Burst {
         host: MemHost {

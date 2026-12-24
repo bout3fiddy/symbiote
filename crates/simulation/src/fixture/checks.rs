@@ -318,13 +318,12 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
             flaky_call: 1 + usize::from(delivered),
         },
     };
-    let delivery = delivered.then(|| crate::delivery::preflight(&repo));
+    if delivered {
+        crate::delivery::preflight(&repo)?;
+    }
     let mut ctl = Controller {
         repo: &repo,
-        options: Options {
-            delivery: delivery.transpose()?,
-            ..options()
-        },
+        options: options(),
         emit: &mut |_| {},
     };
     let run = ctl.round(&mut team)?.context("missing flake run")?;

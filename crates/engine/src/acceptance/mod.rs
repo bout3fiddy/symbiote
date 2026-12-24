@@ -282,11 +282,15 @@ pub trait Remote {
 
 impl Repo {
     pub fn automatic(&self) -> Result<bool> {
+        Ok(self.delivery_policy()?.is_some())
+    }
+
+    pub(crate) fn delivery_policy(&self) -> Result<Option<Policy>> {
         let file = self.state_dir.join("github.json");
         if !file.try_exists()? && !file.is_symlink() {
-            return Ok(false);
+            return Ok(None);
         }
-        Ok(self.binding()?.automatic)
+        Ok(Some(self.binding()?).filter(|policy| policy.automatic))
     }
 
     fn verify_project(&self, policy: &Policy, tree: &str) -> Result<Option<String>> {
@@ -360,15 +364,11 @@ impl Repo {
         Ok(p)
     }
 
-    pub fn start_work(&self) -> Result<Option<Policy>> {
+    pub fn start_work(&self) -> Result<()> {
         let _lock = self.transaction(true)?;
         let state = self.state()?;
         ensure!(state.jobs.is_empty(), "outstanding work");
-        let policy = match self.automatic()? {
-            true => Some(self.binding()?),
-            false => None,
-        };
-        assert!(policy.as_ref().is_none_or(|p| p.automatic));
+        let policy = self.delivery_policy()?;
         ensure!(policy.is_none() || self.clean()?, "clean checkout required");
         if state.delivery.is_none() {
             self.refresh()?;
@@ -376,7 +376,7 @@ impl Repo {
         let base = self.base()?;
         let fits = policy.as_ref().is_none_or(|p| p.branch == base.branch);
         ensure!(fits, "wrong branch");
-        Ok(policy)
+        Ok(())
     }
     pub fn github_policy(&self) -> Result<Policy> {
         self.binding()

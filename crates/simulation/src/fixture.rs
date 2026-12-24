@@ -289,7 +289,6 @@ fn check_runtime(runtime: Runtime) -> Result<()> {
 
 fn options() -> Options {
     Options {
-        delivery: None,
         day: 1,
         rounds_per_day: 10,
         runtime: None,

@@ -232,17 +232,14 @@ fn check_history(
 }
 
 fn proposal(repo: &Repo, case: Sample, mode: Change) -> Result<symbiote_engine::Record> {
-    let pre = if mode == Change::Disjoint {
-        counted_preflight(repo)?
+    if mode == Change::Disjoint {
+        counted_preflight(repo)?;
     } else {
-        crate::delivery::preflight(repo)?
-    };
+        crate::delivery::preflight(repo)?;
+    }
     let mut ctl = Controller {
         repo,
-        options: Options {
-            delivery: Some(pre),
-            ..options()
-        },
+        options: options(),
         emit: &mut |_| {},
     };
     let run = if mode == Change::CatalogShift {
@@ -427,7 +424,7 @@ fn follow(
     bail!("a moved fix never settled")
 }
 
-fn counted_preflight(repo: &Repo) -> Result<symbiote_engine::acceptance::Policy> {
+fn counted_preflight(repo: &Repo) -> Result<()> {
     const SCRIPT: &str = "cat >/dev/null\n\
         echo \"$1\" >> verify-count\n\
         test ! -f fail-verify || exit 1\n\
@@ -440,7 +437,7 @@ fn counted_preflight(repo: &Repo) -> Result<symbiote_engine::acceptance::Policy>
     let mut config: Value = serde_json::from_slice(&fixture_bytes(&policy)?)?;
     config["verifier_sha256"] = json!(DIGEST);
     fs::write(policy, serde_json::to_vec(&config)?)?;
-    repo.start_work()?.context("missing policy")
+    repo.start_work()
 }
 
 fn verifier_calls(repo: &Repo) -> Result<usize> {

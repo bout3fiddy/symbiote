@@ -76,10 +76,10 @@ pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
 pub(super) fn check_handoff(case: Sample) -> Result<()> {
     let queued = tempdir()?;
     let checkout = init(queued.path(), case)?;
+    crate::delivery::preflight(&checkout)?;
     let mut automatic = Controller {
         repo: &checkout,
         options: Options {
-            delivery: Some(crate::delivery::preflight(&checkout)?),
             rounds_per_day: 1,
             ..options()
         },

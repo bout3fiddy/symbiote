@@ -93,12 +93,10 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
         team: Team { model, sandbox },
         early,
     };
+    crate::delivery::preflight(repo)?;
     let run = Controller {
         repo,
-        options: Options {
-            delivery: Some(crate::delivery::preflight(repo)?),
-            ..options()
-        },
+        options: options(),
         emit: &mut |_| {},
     }
     .round(&mut pair)?

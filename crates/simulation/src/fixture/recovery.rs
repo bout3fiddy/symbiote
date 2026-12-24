@@ -144,7 +144,7 @@ fn side_by_side(is_learning: bool) -> Result<()> {
     let policy = dir.path().join(".git/policy.json");
     fs::write(&policy, json!({"learning": is_learning}).to_string())?;
     repo.policy(Some(&policy))?;
-    let base = crate::delivery::preflight(&repo)?;
+    crate::delivery::preflight(&repo)?;
     repo.report_bug("a limit is not kept", None, None)?;
     let lease = repo.lease()?;
     assert!(repo.running()?);
@@ -157,15 +157,11 @@ fn side_by_side(is_learning: bool) -> Result<()> {
             let (release, gate) = mpsc::sync_channel(1);
             let mut worker = Wait(tx.clone(), gate);
             releases.push(release);
-            let delivery = Some(base.clone());
             let project = &repo;
             jobs.push(scope.spawn(move || {
                 Controller {
                     repo: project,
-                    options: Options {
-                        delivery,
-                        ..options()
-                    },
+                    options: options(),
                     emit: &mut |_| {},
                 }
                 .round(&mut worker)

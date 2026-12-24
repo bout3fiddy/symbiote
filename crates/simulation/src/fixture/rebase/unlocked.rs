@@ -60,7 +60,38 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         check(case, event).with_context(|| format!("{event:?} during a re-check"))?;
     }
     late_answer(case, false)?;
-    late_answer(case, true)
+    late_answer(case, true)?;
+    new_policy(case)
+}
+
+fn new_policy(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    crate::delivery::preflight(&repo)?;
+    let file = repo.state_dir.join("github.json");
+    let old = fixture_text(&file)?;
+    let mut controller = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |event| {
+            let action = Action::Review;
+            if matches!(event, Event::Dispatch { action: now, .. } if now == action) {
+                fs::write(&file, old.replace("tests", "all tests")).expect("no new policy");
+            }
+        },
+    };
+    let run = controller.round(&mut script(case)?)?.context("no run")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let policy = json!(repo.github_policy()?);
+    assert_eq!(policy["checks"], json!(["all tests"]));
+    let fix = json!(repo.state()?.delivery);
+    assert_eq!(fix["policy"], policy, "opened a fix under an old policy");
+    advance(&repo, case, Change::Disjoint)?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    reopened::settle(&repo, 1, case, &mut host).map(drop)
 }
 
 struct Killed;
@@ -119,12 +150,10 @@ impl Workers for Late<'_> {
 }
 
 fn round(repo: &Repo, workers: &mut impl Workers) -> Result<Option<Outcome>> {
+    crate::delivery::preflight(repo)?;
     let mut controller = Controller {
         repo,
-        options: Options {
-            delivery: Some(crate::delivery::preflight(repo)?),
-            ..options()
-        },
+        options: options(),
         emit: &mut |_| {},
     };
     Ok(controller.round(workers)?.map(|run| run.outcome))

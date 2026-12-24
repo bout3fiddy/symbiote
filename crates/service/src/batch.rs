@@ -6,7 +6,6 @@ use symbiote_core::schedule::{
     Batch, Completion, DELIVERY_WAIT_SECS, READY_QUEUE_MAX, WORKERS_MAX, after_batch, hold,
     sync_due,
 };
-use symbiote_engine::acceptance::Policy;
 use symbiote_engine::{Controller, Options, now_ms};
 use symbiote_providers::seeds;
 
@@ -175,7 +174,6 @@ struct Pool<'a, H> {
 
 struct Flight {
     delivery: bool,
-    policy: Option<Policy>,
     ramp_baseline: Account,
     last_ramp: Instant,
 }
@@ -218,9 +216,9 @@ impl<H: Host> Pool<'_, H> {
             settings,
             host,
         } = self.service;
+        repo.start_work()?;
         let mut flight = Flight {
             delivery: active,
-            policy: repo.start_work()?,
             ramp_baseline: self.pace.account_snapshot(),
             last_ramp: Instant::now(),
         };
@@ -256,11 +254,11 @@ impl<H: Host> Pool<'_, H> {
         let mut first_error = None;
         std::thread::scope(|scope| -> Result<()> {
             let (sender, receiver) = mpsc::sync_channel::<Message>(WORKERS_MAX);
-            let spawn = |policy: Option<Policy>, stagger_ms: u64| {
+            let spawn = |stagger_ms: u64| {
                 let sender = sender.clone();
                 scope.spawn(move || {
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        self.worker(policy, stagger_ms)
+                        self.worker(stagger_ms)
                     }));
                     if let Err(mpsc::SendError(Err(panic))) = sender.send(result) {
                         std::panic::resume_unwind(panic);
@@ -272,7 +270,7 @@ impl<H: Host> Pool<'_, H> {
                 let admitted = batch.start(initial);
                 assert!(admitted);
                 let stagger_ms = (index as u64 * STAGGER_MS).min(STAGGER_MS_MAX);
-                spawn(flight.policy.clone(), stagger_ms);
+                spawn(stagger_ms);
             }
             assert_eq!(batch.active(), initial);
             if is_single {
@@ -293,7 +291,7 @@ impl<H: Host> Pool<'_, H> {
                 while !self.service.stopped() && batch.start(width) {
                     assert!(!is_single);
                     assert!(!batch.draining());
-                    spawn(flight.policy.clone(), 0);
+                    spawn(0);
                 }
             }
             Ok(())
@@ -308,7 +306,7 @@ impl<H: Host> Pool<'_, H> {
         }
     }
 
-    fn worker(&self, delivery: Option<Policy>, stagger_ms: u64) -> WorkerResult {
+    fn worker(&self, stagger_ms: u64) -> WorkerResult {
         assert!(stagger_ms <= STAGGER_MS_MAX);
         let mut left_ms = stagger_ms;
         while left_ms > 0 && !self.service.stopped() {
@@ -329,7 +327,6 @@ impl<H: Host> Pool<'_, H> {
         let mut controller = Controller {
             repo,
             options: Options {
-                delivery,
                 day: now_ms()? / DAY_MS,
                 rounds_per_day: settings.rounds_per_day,
                 runtime: settings.runtime,

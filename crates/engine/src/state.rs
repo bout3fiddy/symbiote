@@ -184,6 +184,7 @@ impl Repo {
         }
     }
     pub fn lease(&self) -> Result<File> {
+        assert!(self.state_dir.is_absolute());
         fs::create_dir_all(&self.state_dir)?;
         let file = File::options()
             .write(true)

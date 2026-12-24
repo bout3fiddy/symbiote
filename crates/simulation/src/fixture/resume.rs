@@ -423,10 +423,10 @@ fn stopped(
     spoiled: Option<Spoiled>,
 ) -> Result<Option<symbiote_engine::Record>> {
     STOP.store(false, Ordering::Relaxed);
+    crate::delivery::preflight(repo)?;
     Controller {
         repo,
         options: Options {
-            delivery: Some(crate::delivery::preflight(repo)?),
             stop: || STOP.load(Ordering::Relaxed),
             ..options()
         },
@@ -472,12 +472,10 @@ fn next_round(
         model: AnyStage(case, verdict),
         sandbox: Disposable::new(case)?,
     };
+    crate::delivery::preflight(repo)?;
     let run = Controller {
         repo,
-        options: Options {
-            delivery: Some(crate::delivery::preflight(repo)?),
-            ..options()
-        },
+        options: options(),
         emit: &mut |event| {
             if let Event::Dispatch { action, .. } = event {
                 actions.push(action)

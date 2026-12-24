@@ -1,6 +1,5 @@
 use super::*;
 use symbiote_core::accept::Phase;
-use symbiote_engine::acceptance::Policy;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Main {
@@ -42,8 +41,8 @@ pub(super) fn replay(case: Sample) -> Result<()> {
 fn burst(case: Sample, main: Main) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    let ready = fill(&repo, &[another(case, "other")])?;
-    let first = propose(&repo, another(case, "other"), &ready)?;
+    fill(&repo, &[another(case, "other")])?;
+    let first = propose(&repo, another(case, "other"))?;
     let mut run = Burst {
         host: MemHost {
             main: repo.base()?.head,
@@ -53,7 +52,7 @@ fn burst(case: Sample, main: Main) -> Result<()> {
         repo,
     };
     run.step(first)?;
-    let second = propose(&run.repo, case, &ready)?;
+    let second = propose(&run.repo, case)?;
     run.step(first)?;
     assert_eq!(run.host.merges, 1);
     (run.host.main_running, run.host.branch_running) = (true, true);
@@ -267,7 +266,7 @@ pub(super) fn another(case: Sample, name: &str) -> Sample {
     }
 }
 
-pub(super) fn fill(repo: &Repo, more: &[Sample]) -> Result<Policy> {
+pub(super) fn fill(repo: &Repo, more: &[Sample]) -> Result<()> {
     for case in more {
         fs::write(repo.root.join(case.path), case.source)?;
         repo.git(&["add", case.path])?;
@@ -276,13 +275,10 @@ pub(super) fn fill(repo: &Repo, more: &[Sample]) -> Result<Policy> {
     counted_preflight(repo)
 }
 
-pub(super) fn propose(repo: &Repo, case: Sample, ready: &Policy) -> Result<u64> {
+pub(super) fn propose(repo: &Repo, case: Sample) -> Result<u64> {
     let mut ctl = Controller {
         repo,
-        options: Options {
-            delivery: Some(ready.clone()),
-            ..options()
-        },
+        options: options(),
         emit: &mut |_| {},
     };
     let run = ctl

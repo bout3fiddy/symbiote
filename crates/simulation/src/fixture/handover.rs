@@ -24,7 +24,8 @@ pub(super) fn replay() -> Result<()> {
         fs::write(dir.path().join("draft.md"), "unsaved")?;
         assert!(!repo.clean()?, "expected unsaved work in the checkout");
         assert!(repo.next(1).is_err(), "an unknown project looks empty");
-        assert!(repo.start_work()?.is_none());
+        repo.start_work()?;
+        assert!(!repo.automatic()?);
         let mut controller = Controller {
             repo: &repo,
             options: options(),

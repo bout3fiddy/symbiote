@@ -30,10 +30,6 @@ impl Controller<'_> {
     pub fn round(&mut self, workers: &mut impl Workers) -> Result<Option<Record>> {
         let lock = self.repo.transaction(true)?;
         let mut state = self.repo.state()?;
-        ensure!(
-            self.repo.automatic()? == self.options.delivery.is_some(),
-            "the delivery policy changed"
-        );
         if state.queue.len() + state.jobs.len() >= state::HISTORY_MAX {
             return Ok(None);
         }
@@ -160,7 +156,7 @@ impl Controller<'_> {
     fn inventory(&self) -> Result<Inventory> {
         let inventory = self.repo.discover(self.options.runtime)?;
         assert!(!inventory.choices.is_empty());
-        if let Some(policy) = &self.options.delivery {
+        if let Some(policy) = self.repo.delivery_policy()? {
             ensure!(
                 !inventory.guidance.proposals_only
                     && inventory.base.branch == policy.branch
@@ -264,7 +260,7 @@ impl Round {
         let (step, finders) = (self.next.step.clone(), repo.finders(&run)?);
         let attempts = &mut self.next.attempts;
         let mut sheet = attempts.sheet(&step, &self.state, &self.plan, finders);
-        sheet.fast = controller.options.delivery.is_some();
+        sheet.fast = controller.repo.automatic()?;
         let begun = run.stages.last().context("missing stage")?.started_ms;
         sheet.origin = repo.origin(run.run.id, begun);
         drop(self.lock.take());
@@ -530,15 +526,19 @@ impl Round {
         assert!(self.next.early.is_none());
         let run = repo.trace(id)?.context("missing trace")?;
         let mut asked = self.question(repo, &run, outcome)?;
-        match &controller.options.delivery {
+        match repo.delivery_policy()? {
             _ if outcome != Outcome::Ready => {}
             None => self.state.waiting.offer(id),
             Some(policy) if run.clean_suite() => {
-                let fix = Delivery::prepare(repo, &self.ticket, policy.clone())?;
+                let fix = Delivery::prepare(repo, &self.ticket, policy)?;
                 self.state.enqueue(fix);
             }
             Some(_) => {}
         }
+        let is_offered = self.state.waiting.contains(id);
+        let is_enqueued = self.state.open_fixes().any(|fix| fix.id == id);
+        assert!(!is_offered || !is_enqueued, "handed on twice");
+        assert!(outcome == Outcome::Ready || !is_offered && !is_enqueued);
         self.state.drop_job(id)?;
         let job = self.job(Action::Hunt);
         let run = repo.change(|db| {

@@ -141,12 +141,10 @@ fn mended(case: Sample) -> Result<()> {
         model: Mender { case, turn: 0 },
         sandbox: Disposable::new(case)?,
     };
+    crate::delivery::preflight(&repo)?;
     let mut ctl = Controller {
         repo: &repo,
-        options: Options {
-            delivery: Some(crate::delivery::preflight(&repo)?),
-            ..options()
-        },
+        options: options(),
         emit: &mut |_| {},
     };
     let run = ctl.round(&mut team)?.context("missing mended run")?;

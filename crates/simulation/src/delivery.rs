@@ -149,18 +149,21 @@ fn configure(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-pub fn preflight(repo: &Repo) -> Result<Policy> {
+pub fn preflight(repo: &Repo) -> Result<()> {
     configure(repo)?;
-    assert!(repo.start_work()?.is_none(), "merged without permission");
+    repo.start_work()?;
+    assert!(!repo.automatic()?, "merged without permission");
     let path = repo.state_dir.join("github.json");
     let mut policy: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
     policy["automatic"] = json!(true);
     policy["default_checks"] = json!(["default"]);
     fs::write(&path, serde_json::to_vec(&policy)?)?;
-    let policy = repo.start_work()?.context("missing policy")?;
+    repo.start_work()?;
+    assert!(repo.automatic()?);
+    let policy = repo.github_policy()?;
     assert!(policy.required("main") == ["default"]);
     assert!(policy.required("proposal") == ["tests"]);
-    Ok(policy)
+    Ok(())
 }
 
 pub(super) fn reject_unclean(repo: &Repo, id: u64) -> Result<()> {

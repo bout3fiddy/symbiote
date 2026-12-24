@@ -1,7 +1,6 @@
 use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use symbiote_engine::BudgetStop;
-use symbiote_engine::acceptance::Policy;
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO};
 
@@ -63,13 +62,13 @@ fn unasked() -> Result<()> {
     let dir = tempdir()?;
     let repo = two_files(dir.path())?;
     let mut team = team(&repo, End::Answered, true, 1)?;
-    let ready = crate::delivery::preflight(&repo)?;
-    let done = catch_unwind(AssertUnwindSafe(|| round(&repo, &mut team, &ready)));
+    crate::delivery::preflight(&repo)?;
+    let done = catch_unwind(AssertUnwindSafe(|| round(&repo, &mut team)));
     assert!(done.is_err());
     assert_eq!(repo.recover_workers()?.len(), 1);
     assert_eq!(repo.state()?.asks.len(), 1);
     assert_eq!(repo.write("UPDATE run SET proof = NULL", [])?, 1);
-    let done = round(&repo, &mut team, &ready)?;
+    let done = round(&repo, &mut team)?;
     assert_eq!(done, (Outcome::Ready, None));
     assert_eq!(team.model.asked, 0, "asked about a lost find");
     assert!(repo.state()?.asks.is_empty(), "stuck on a lost find");
@@ -80,10 +79,10 @@ fn asked_again(falls: usize, is_killed: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = two_files(dir.path())?;
     let mut team = team(&repo, End::Answered, is_killed, falls)?;
-    let ready = crate::delivery::preflight(&repo)?;
+    crate::delivery::preflight(&repo)?;
     let mut sealed = Value::Null;
     for fall in 1..=falls {
-        let done = catch_unwind(AssertUnwindSafe(|| round(&repo, &mut team, &ready)));
+        let done = catch_unwind(AssertUnwindSafe(|| round(&repo, &mut team)));
         assert_eq!(done.is_err(), is_killed);
         if let Ok(done) = done {
             let first = (fall == 1).then_some(Action::Hunt);
@@ -107,7 +106,7 @@ fn asked_again(falls: usize, is_killed: bool) -> Result<()> {
         sealed = now;
     }
     if falls < 3 {
-        let done = round(&repo, &mut team, &ready)?;
+        let done = round(&repo, &mut team)?;
         assert_eq!(done, (Outcome::Ready, None), "did other work first");
         assert_eq!(team.model.asked, 3, "stopped after a find");
         assert_eq!(open_bugs(&repo, false)?.len(), 2, "a find was lost");
@@ -132,8 +131,8 @@ fn lead(end: End) -> Result<()> {
     let dir = tempdir()?;
     let repo = two_files(dir.path())?;
     let mut team = team(&repo, end, false, 0)?;
-    let ready = crate::delivery::preflight(&repo)?;
-    let first = round(&repo, &mut team, &ready)?;
+    crate::delivery::preflight(&repo)?;
+    let first = round(&repo, &mut team)?;
     assert_eq!(first, (Outcome::Ready, Some(Action::Hunt)));
     let is_paused = end == End::Paused;
     let asked = 3 - usize::from(is_paused);
@@ -176,7 +175,7 @@ fn lead(end: End) -> Result<()> {
     let mut state = repo.state()?;
     assert!(state.delivery.take().is_some() && state.queue.is_empty());
     repo.save(&state)?;
-    let second = round(&repo, &mut team, &ready)?;
+    let second = round(&repo, &mut team)?;
     assert_eq!(second, (Outcome::Ready, Some(Action::Prove)));
     let next = repo.inspect(2, false)?;
     assert_eq!(next["run"]["target"], json!(elsewhere));
@@ -192,15 +191,11 @@ fn lead(end: End) -> Result<()> {
 fn round(
     repo: &Repo,
     team: &mut Team<LeadsModel<'_>, Disposable>,
-    ready: &Policy,
 ) -> Result<(Outcome, Option<Action>)> {
     let mut first = None;
     let run = Controller {
         repo,
-        options: Options {
-            delivery: Some(ready.clone()),
-            ..options()
-        },
+        options: options(),
         emit: &mut |event| {
             if let Event::Dispatch { action, .. } = event {
                 first.get_or_insert(action);
