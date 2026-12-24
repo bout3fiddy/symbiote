@@ -479,7 +479,6 @@ impl State {
         assert_eq!(job.action, Action::Hunt);
         let id = job.ticket.id;
         if is_kept && !self.asks.iter().any(|ask| ask.id == id) {
-            ensure!(self.asks.len() < HISTORY_MAX, "too many open questions");
             self.asks.push(Unfinished {
                 id,
                 ..Unfinished::default()

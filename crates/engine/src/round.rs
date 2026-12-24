@@ -92,7 +92,8 @@ impl Controller<'_> {
         mut state: State,
         workers: &mut impl Workers,
     ) -> Result<Option<Round>> {
-        if !self.reserve(&mut state)? {
+        let open = state.asks.len() + state.jobs.len() + self.repo.unfinished()?.len();
+        if open >= state::HISTORY_MAX || !self.reserve(&mut state)? {
             return Ok(None);
         }
         let inventory = self.inventory()?;

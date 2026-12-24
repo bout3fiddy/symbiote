@@ -24,7 +24,8 @@ pub(super) fn replay() -> Result<()> {
         let told = format!("{falls} times, killed: {is_killed}");
         asked_again(falls, is_killed).context(told)?;
     }
-    unasked()
+    unasked()?;
+    crowded()
 }
 
 fn two_files(dir: &Path) -> Result<Repo> {
@@ -72,6 +73,30 @@ fn unasked() -> Result<()> {
     assert_eq!(done, (Outcome::Ready, None));
     assert_eq!(team.model.asked, 0, "asked about a lost find");
     assert!(repo.state()?.asks.is_empty(), "stuck on a lost find");
+    Ok(())
+}
+
+fn crowded() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = two_files(dir.path())?;
+    let mut team = team(&repo, End::Answered, true, 0)?;
+    crate::delivery::preflight(&repo)?;
+    let mut state = repo.state()?;
+    let after_ms = symbiote_engine::now_ms()? + 86_400_000;
+    let ask = |id| symbiote_engine::Unfinished {
+        id,
+        cut_offs: 1,
+        after_ms,
+    };
+    (state.sequence, state.asks) = (50, (1..=50).map(ask).collect());
+    repo.save(&state)?;
+    let full = round(&repo, &mut team).err().map(|error| error.to_string());
+    assert_eq!(full.as_deref(), Some("missing run"), "took on too much");
+    assert_eq!(repo.state()?.asks, state.asks, "forgot a question");
+    state.asks.pop();
+    repo.save(&state)?;
+    assert_eq!(round(&repo, &mut team)?.0, Outcome::Ready);
+    assert_eq!(repo.state()?.asks, state.asks);
     Ok(())
 }
 
