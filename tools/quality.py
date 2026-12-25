@@ -11,16 +11,23 @@ OVER = ("refuted", "unproven", "duplicate", "rejected", "declined", "no_repair",
 NO = ("duplicate", "invalid_probe")
 ROWS = """SELECT line.id, line.parent, CASE WHEN line.added_by IN ('agent', 'symbiote') THEN NULL
         WHEN line.kind = 'behaviour' AND up.kind = 'project' THEN 'read'
-        WHEN line.kind = 'invariant' THEN 'derive' WHEN line.kind = 'files' THEN 'find' END,
+        WHEN line.kind = 'invariant' THEN 'derive' WHEN line.kind = 'files' THEN 'find'
+        WHEN hunt.id > 0 AND coalesce(line.outcome, '') NOT IN ('interrupted', 'stale')
+            THEN 'hunt' END,
     line.added_by, line.added_ms, CASE
         WHEN line.kind = 'invariant' AND line.outcome = 'disputed' THEN 'kept'
+        WHEN line.kind = 'bug' THEN iif(line.outcome IN ('refuted', 'unproven', 'duplicate',
+            'rejected', 'declined', 'no_repair', 'landed'), 'refused', NULL)
         WHEN line.body ->> '$.wrong' <> '' AND line.id IN (SELECT files.parent FROM trace
             JOIN line AS bug ON bug.id = trace.record ->> '$.run.bug'
             JOIN line AS files ON files.id = bug.parent
             WHERE trace.record ->> '$.outcome' = 'disputed') THEN 'landed'
         WHEN line.body ->> '$.wrong' <> '' OR line.kind <> 'files' AND line.outcome = 'declined'
             THEN 'refused' END
-    FROM line JOIN line AS up ON up.id = line.parent ORDER BY line.id DESC"""
+    FROM line LEFT JOIN line AS up ON up.id = line.parent
+    LEFT JOIN run AS hunt ON hunt.id = line.body ->> '$.hunt'
+        AND hunt.record ->> '$.run.bug' IS NOT line.id
+    ORDER BY line.id DESC"""
 
 
 def ended(end, is_fixed):
@@ -54,6 +61,7 @@ def results(run, fixed):
     is_back = run.get("feedback") in ("regressed", "false-positive")
     end = "fixed" if run["outcome"] == "landed" and not is_back else run["outcome"]
     is_fixed = end == "fixed" or bug in fixed
+    is_listed = not bug and "found" in [s["result"] for s in stages if s["action"] == "hunt"]
     for at, stage in enumerate(stages):
         step, result, meter = stage["action"], stage["result"], stage["meter"]
         if result in ("error", "interrupted", "pending"):
@@ -68,7 +76,7 @@ def results(run, fixed):
             is_empty = result == "no_valid_edit"
             word = drafted([] if is_empty else stages[at + 1 :], end, is_fixed)
             yield step, meter["model"], "refused" if is_empty and word == "kept" else word, None
-        elif step in STEPS[:4] and at == 0:
+        elif step in STEPS[:4] and at == 0 and not is_listed:
             word = "landed" if end == "fixed" else ended(end, is_fixed)
             if step == "hunt" or result == "no_finding":
                 yield step, meter["model"], "nothing" if result == "no_finding" else word, None
@@ -87,7 +95,7 @@ def main(path, first=0, last=2**62):
     right = set(fixed)
     for row, parent, step, model, added_ms, end in db.execute(ROWS):
         right |= {parent} if row in right else set()
-        word = end or ("landed" if row in right else "kept")
+        word = "landed" if row in fixed else end or ("landed" if row in right else "kept")
         if step and begun // 1000 <= added_ms // 1000 <= over // 1000:
             count.update([(step, model, word), (step, "all", word)])
     for run in runs:

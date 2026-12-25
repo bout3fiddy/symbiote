@@ -1,5 +1,5 @@
 use super::hunt::{Crew, files, found, nothing, one, told_otherwise, work};
-use super::intent::{commit, cut_off, ends, listed, revive};
+use super::intent::{commit, cut_off, ends, listed, quarters, revive};
 use super::*;
 use symbiote_core::FINDS_MAX;
 use symbiote_core::line::Kind;
@@ -158,10 +158,8 @@ fn three_finds(is_landed_first: bool) -> Result<()> {
     }
     assert_eq!(ends(&repo, Kind::Files)?[0], Some(Outcome::Written));
     assert_eq!(files(&repo)?.parent, place.parent, "no look after a fix");
-    let models = &repo.report(50)?["standings"]["hunt"];
-    let models = models.as_object().context("nobody hunted")?.values();
-    let mut missed = models.filter_map(|model| model["unsound"]["tries"].as_f64());
-    assert!(missed.all(|tries| tries == 0.0), "a find counts as a miss");
+    let ended = quarters(&repo, "hunt")?;
+    assert_eq!(ended, [0, 4, 4], "not judged find by find");
     Ok(())
 }
 
