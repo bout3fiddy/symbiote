@@ -12,7 +12,8 @@ const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
 const KNOWN_MAX: u32 = 1024;
 const NEIGHBOURS_MAX: u32 = 3;
 const KNOWN: &str = "SELECT json_quote(line.words
-        || coalesce(' (' || (line.body ->> '$.formula.name') || ')', '')
+        || coalesce(' (' || (line.body ->> '$.formula.name') || ' in '
+            || (line.body ->> '$.formula.file') || ')', '')
         || iif(line.outcome = 'declined', ' (declined by a person)', ''))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     WHERE line.kind = ?1 AND coalesce(line.outcome, '') <> 'stale'
@@ -184,14 +185,17 @@ impl Repo {
                 let known = known(Kind::Behaviour, KNOWN_BYTES_MAX[0])?;
                 request.insert("known".into(), json!(known));
             }
+            Step::Derive if matches!(row.body, Body::Project(_)) => {
+                if let Some((_, by)) = text.rsplit_once(CONFIGURATION) {
+                    let written = self.ruled(source.unwrap_or_default(), text)?;
+                    checks = checked_names(by);
+                    checks.retain(|name| !written.contains(name));
+                    request.insert("checks".into(), json!(checks));
+                }
+            }
             Step::Derive => {
                 let known = known(Kind::Invariant, KNOWN_BYTES_MAX[1])?;
                 request.insert("known".into(), json!(known));
-                let is_spec = matches!(row.body, Body::Project(_));
-                if let Some((_, by)) = text.rsplit_once(CONFIGURATION).filter(|_| is_spec) {
-                    checks = checked_names(by);
-                    request.insert("checks".into(), json!(checks));
-                }
             }
             _ => {
                 let near = self.read::<Row>(NEIGHBOURS, (row.id, NEIGHBOURS_MAX))?;
@@ -236,7 +240,11 @@ pub(crate) fn write_down(
     assert_eq!(plan.base, ticket.base);
     let row = taken(db, ticket)?.context("another run has the row")?;
     let basis = plan.basis.as_ref().context("no row to write below")?;
-    let source = basis.source.as_deref().unwrap_or_default();
+    let source = match &row.body {
+        Body::Project(document) => &document.path,
+        Body::Behaviour(promise) => &promise.source,
+        _ => "",
+    };
     let below = |entry: &Entry| {
         let (words, body) = match entry {
             Entry::Behaviour(told) => {

@@ -462,7 +462,7 @@ impl Round {
 
     fn adopt(&mut self, db: &Saving<'_>, reply: &mut Reply, sheet: &mut Sheet) -> Result<()> {
         if let Reply::Rows(entries) = &*reply {
-            let model = sheet.meter.model.as_deref().context("no writer")?;
+            let model = sheet.meter.model.as_deref().unwrap_or(line::SYMBIOTE);
             return line::write_down(db, (&self.ticket, &self.plan), entries, model);
         }
         let (None, Reply::Hunt(Some(claim)) | Reply::Recurrence(claim)) =

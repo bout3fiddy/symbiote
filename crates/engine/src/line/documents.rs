@@ -23,10 +23,20 @@ const LOST: &str = "WITH RECURSIVE below (id) AS (
         state = 'waiting' AND kind <> 'bug'
         OR state = 'done' AND kind IN ('behaviour', 'invariant') AND outcome <> 'declined'
     )";
-const MOVED: &str = "UPDATE OR IGNORE line
-    SET body = json_replace(body, '$.source', ?2, '$.formula.file', ?2),
-        same = json_replace(same, '$[1][0]', ?2)
-    WHERE id = ?1";
+const VERSIONS: &str = "SELECT DISTINCT json_array(body ->> '$.path', body ->> '$.oid') FROM line
+    WHERE kind = 'project' AND coalesce(outcome, '') <> 'stale'";
+const RENAMED: &str = "UPDATE OR IGNORE line
+    SET body = json_replace(body, '$.path', ?2, '$.source', ?2, '$.formula.file', ?2),
+        words = iif(kind = 'project', ?2 || substr(words, length(?1) + 1), words),
+        same = CASE kind
+            WHEN 'project' THEN json_replace(same, '$[0]', ?2)
+            ELSE json_replace(same, '$[1][0]', ?2)
+        END
+    WHERE kind IN ('project', 'behaviour', 'invariant')
+        AND ?1 IN (body ->> '$.path', body ->> '$.source', body ->> '$.formula.file')";
+const READ_AGAIN: &str = "UPDATE line
+    SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
+    WHERE kind = 'project' AND body ->> '$.path' = ?1 AND state = 'done' AND outcome <> 'stale'";
 const _: () = assert!(PART_BYTES_MAX * 2 < crate::SOURCE_BYTES_MAX);
 
 pub(crate) fn parts(text: &str) -> Vec<&str> {
@@ -68,10 +78,9 @@ impl Row {
 
 impl Repo {
     pub(crate) fn study(&self, inventory: &Inventory) -> Result<()> {
-        let sql = "SELECT DISTINCT json_array(body ->> '$.path', body ->> '$.oid') FROM line
-            WHERE kind = 'project' AND coalesce(outcome, '') <> 'stale'";
-        let known: BTreeSet<(String, String)> = self.read(sql, [])?.into_iter().collect();
         let documents = inventory.documents();
+        self.rename(&documents)?;
+        let known = self.versions()?;
         let mut found = documents.clone();
         let gone = known.iter().filter(|(path, _)| !found.contains_key(path));
         let gone: Vec<_> = gone
@@ -93,43 +102,85 @@ impl Repo {
         if changed.is_empty() {
             return Ok(());
         }
-        let moved = self.moved(&changed, &documents)?;
-        assert!(moved.iter().all(|(_, path)| documents.contains_key(path)));
+        let again = self.said_elsewhere(&changed, &documents)?;
         self.change(|db| {
-            for (row, path) in moved {
-                db.execute(MOVED, (row, path))?;
+            for (path, version, text) in &changed {
+                renew(db, path, version, text.as_deref())?;
             }
-            let mut changed = changed.iter();
-            changed.try_for_each(|(path, version, text)| renew(db, path, version, text.as_deref()))
+            let mut again = again.iter();
+            again.try_for_each(|path| Ok(db.execute(READ_AGAIN, [path]).map(drop)?))
         })
     }
-}
 
-impl Repo {
-    fn moved(
+    fn versions(&self) -> Result<BTreeSet<(String, String)>> {
+        let known: BTreeSet<(String, String)> = self.read(VERSIONS, [])?.into_iter().collect();
+        assert!(known.iter().all(|(path, _)| !path.is_empty()));
+        assert!(known.iter().all(|(_, version)| !version.is_empty()));
+        Ok(known)
+    }
+
+    fn rename(&self, documents: &BTreeMap<String, String>) -> Result<()> {
+        let known = self.versions()?;
+        let is_new = |path: &str| known.iter().all(|(one, _)| one != path);
+        let gone = known
+            .iter()
+            .filter(|(path, _)| !documents.contains_key(path));
+        let renamed = gone.filter_map(|(from, version)| {
+            let mut same = documents.iter().filter(|(_, now)| *now == version);
+            same.find(|(to, _)| is_new(to)).map(|(to, _)| (to, from))
+        });
+        let renamed: BTreeMap<_, _> = renamed.collect();
+        assert!(renamed.len() <= known.len());
+        assert!(renamed.iter().all(|(to, from)| to != from));
+        if renamed.is_empty() {
+            return Ok(());
+        }
+        self.change(|db| {
+            let mut renamed = renamed.iter();
+            renamed.try_for_each(|(to, from)| Ok(db.execute(RENAMED, (from, to)).map(drop)?))
+        })
+    }
+
+    fn said_elsewhere(
         &self,
         changed: &[(String, String, Option<String>)],
         documents: &BTreeMap<String, String>,
-    ) -> Result<Vec<(u64, String)>> {
-        let (mut lost, mut moved) = (vec![], vec![]);
+    ) -> Result<Vec<String>> {
+        let mut lost = vec![];
         for (path, _, text) in changed {
             let is_lost = |row: &Row| {
-                row.outcome != Some(Outcome::Stale) && !row.is_said(text.as_deref().unwrap_or(""))
+                let is_open = !matches!(row.outcome, Some(Outcome::Stale | Outcome::Declined));
+                let is_promise = matches!(row.body, Body::Behaviour(_));
+                is_promise && is_open && !row.is_said(text.as_deref().unwrap_or_default())
             };
             lost.extend(self.read(RESTING, [path])?.into_iter().filter(is_lost));
         }
-        let count = lost.len();
+        let mut again = vec![];
         for (path, version) in documents {
             if lost.is_empty() {
                 break;
             }
             let text = self.document(version)?;
-            let held = lost.extract_if(.., |row| row.is_said(&text));
-            moved.extend(held.map(|row| (row.id, path.clone())));
+            if lost.extract_if(.., |row| row.is_said(&text)).count() > 0 {
+                again.push(path.clone());
+            }
         }
-        assert_eq!(lost.len() + moved.len(), count);
-        assert!(moved.iter().all(|(row, _)| *row > 0));
-        Ok(moved)
+        assert!(again.len() <= documents.len());
+        assert!(again.iter().all(|path| documents.contains_key(path)));
+        Ok(again)
+    }
+
+    pub(super) fn ruled(&self, source: &str, text: &str) -> Result<BTreeSet<String>> {
+        let rows = self.read::<Row>(RESTING, [source])?.into_iter();
+        let rows = rows.filter(|row| row.outcome != Some(Outcome::Stale) && row.is_said(text));
+        let names = rows.filter_map(|row| match row.body {
+            Body::Invariant(rule) => rule.formula.map(|formula| formula.name),
+            _ => None,
+        });
+        let names: BTreeSet<_> = names.collect();
+        assert!(!source.is_empty());
+        assert!(names.iter().all(|name| !name.is_empty()));
+        Ok(names)
     }
 }
 
@@ -147,11 +198,13 @@ impl Repo {
             return Ok(());
         };
         assert!(!source.is_empty());
-        let now = self.discover(None)?.documents().remove(source);
-        if now.as_ref() == plan.documents.get(source) {
+        let mut now = self.discover(None)?.documents();
+        let version = plan.documents.get(source);
+        if now.values().any(|one| Some(one) == version) {
             return Ok(());
         }
-        let text = now.map(|now| self.document(&now)).transpose()?;
+        let text = now.remove(source).map(|now| self.document(&now));
+        let text = text.transpose()?;
         let text = text.unwrap_or_default();
         let is_said = self.above(row)?.iter().all(|row| row.is_said(&text));
         let is_checked = |name: &String| is_checked(&text, name, &definition(&basis.text, name));

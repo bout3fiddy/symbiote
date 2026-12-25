@@ -74,7 +74,14 @@ pub enum Entry {
 #[serde(deny_unknown_fields)]
 pub struct Skipped {
     pub name: String,
-    pub why: String,
+    pub why: Reason,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    Types,
+    Helper,
 }
 
 pub fn squeezed(text: &str) -> String {
@@ -113,8 +120,8 @@ pub fn settled(definition: &str) -> String {
 pub fn is_defined(module: &str, name: &str, earlier: &str) -> bool {
     let now = definition(module, name);
     assert!(!name.is_empty());
-    let own = now.split(GAP).next().unwrap_or_default();
-    settled(&now) == settled(earlier) || settled(own) == settled(earlier)
+    assert!(now.is_empty() || now.starts_with(name));
+    settled(&now) == settled(earlier)
 }
 
 pub fn checked_names(configuration: &str) -> Vec<String> {
@@ -242,12 +249,9 @@ impl Skipped {
         if !checks.contains(&self.name) {
             return Err(format!("{:.80} is not in request.checks", self.name));
         }
-        let why = brief(&self.why, SENTENCE_CHARS_MAX);
-        let why = why.map_err(|why| format!("why of {} {why}", self.name))?;
-        let why = why.trim_end_matches('.').to_owned();
         assert!(checks.contains(&self.name));
-        assert!(!why.contains('\n'));
-        Ok(Self { why, ..self })
+        assert!(!self.name.is_empty());
+        Ok(self)
     }
 }
 

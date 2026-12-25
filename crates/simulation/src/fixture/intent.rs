@@ -38,6 +38,7 @@ pub(super) fn replay() -> Result<()> {
     mended()?;
     counted()?;
     many()?;
+    namesakes()?;
     empty()?;
     strict();
     put_off()?;
@@ -45,10 +46,12 @@ pub(super) fn replay() -> Result<()> {
     rested()
 }
 
+type Changes<'a> = &'a [(&'a str, Option<&'a str>)];
+
 struct Writer<'a> {
     asked: Asked,
     answers: Answers,
-    meanwhile: Option<(&'a Repo, &'a str, String)>,
+    meanwhile: Option<(&'a Repo, Changes<'a>)>,
 }
 
 impl Model for Writer<'_> {
@@ -65,8 +68,9 @@ impl Model for Writer<'_> {
         let step = step.map_or("hunt", |(_, step)| *step);
         let tries = self.asked.iter().filter(|(known, _)| *known == step);
         let answer = (self.answers)(step, tries.count(), &stage["request"]);
-        if let Some((repo, path, text)) = self.meanwhile.take() {
-            commit(repo, path, Some(&text))?;
+        if let Some((repo, changes)) = self.meanwhile.take() {
+            let mut changes = changes.iter();
+            changes.try_for_each(|(path, text)| commit(repo, path, *text))?;
         }
         let is_talk = matches!(step, "read" | "derive");
         assert_eq!(
@@ -93,10 +97,14 @@ pub(super) fn answers(step: &str, _: usize, request: &Value) -> Value {
         "derive" if is_promise => json!({"invariants":[
             {"words":"Two limits at once keep the lower one.","harm":"medium"},
             {"words":"A new limit counts for the next number.","harm":"low"}]}),
-        "derive" => json!({"invariants":[{"words":"A shown number is never above its limit.",
-            "formula":"NeverAbove","harm":"high"}],
-            "left_out":[{"name":"Types","why":"It checks only types."},
-                {"name":"Settles","why":"It helps the model."}]}),
+        "derive" => {
+            let rule = json!({"words":"A shown number is never above its limit.",
+                "formula":"NeverAbove","harm":"high"});
+            let checks = request["checks"].as_array().map_or(&[][..], Vec::as_slice);
+            let (rules, others): (Vec<_>, Vec<_>) =
+                checks.iter().partition(|name| **name == "NeverAbove");
+            json!({"invariants":vec![rule; rules.len()], "left_out":left_out(&others)})
+        }
         "find" => json!({"how":HOW,"files":[{"path":"range.ts","why":"It clamps."},
             {"path":"./other.ts","why":"It hands the number on."}]}),
         _ => json!({"finding":null,"covered":"nothing"}),
@@ -133,26 +141,34 @@ pub(super) fn project(root: &Path) -> Result<Repo> {
     Ok(repo)
 }
 
+fn left_out(names: &[&Value]) -> Value {
+    let why = |name: &Value| ["helper", "types"][usize::from(*name == "Types")];
+    let names = names.iter();
+    names
+        .map(|name| json!({"name":name,"why":why(name)}))
+        .collect()
+}
+
 fn round(repo: &Repo, answers: Answers) -> Result<(Outcome, Asked)> {
     let (outcome, asked) = tried(repo, answers)?;
     Ok((outcome?, asked))
 }
 
 fn tried(repo: &Repo, answers: Answers) -> Result<(Result<Outcome>, Asked)> {
-    tried_while(repo, answers, None)
+    tried_while(repo, answers, &[])
 }
 
 fn tried_while(
     repo: &Repo,
     answers: Answers,
-    changed: Option<(&str, String)>,
+    changes: Changes<'_>,
 ) -> Result<(Result<Outcome>, Asked)> {
     let mut team = Team {
         sandbox: Disposable::new(sample(Runtime::Bun))?,
         model: Writer {
             asked: vec![],
             answers,
-            meanwhile: changed.map(|(path, text)| (repo, path, text)),
+            meanwhile: Some((repo, changes)),
         },
     };
     let run = Controller {
@@ -218,8 +234,8 @@ fn walked() -> Result<()> {
     assert_eq!(passage["document"], SPEC);
     assert!(text.starts_with(MODULE) && text.ends_with(CHECKED_BY));
     assert_eq!(request(&seen[1])?["known"], json!([]));
-    let known = json!(["A shown number is never above its limit. (NeverAbove)"]);
-    assert_eq!(request(&seen[2])?["known"], known);
+    let known = "A shown number is never above its limit. (NeverAbove in formal/UpperLimit.tla)";
+    assert_eq!(request(&seen[2])?["known"], json!([known]));
     let told = request(&seen[7])?;
     assert_eq!(told["neighbours"][0]["how"], HOW);
     assert_eq!(told["invariant"], "A new limit counts for the next number.");
@@ -275,8 +291,10 @@ fn in_reach() -> Result<()> {
     };
     let (_, mut asked) = round(&repo, named)?;
     assert_eq!(asked[0].0, "derive");
-    while asked[0].0 != "find" {
-        asked = round(&repo, named)?.1;
+    for _ in 0..8 {
+        if asked[0].0 != "find" {
+            asked = round(&repo, named)?.1;
+        }
     }
     let told = asked[1].1.to_string();
     for path in [SPEC, "src/simulation/world.ts"] {
@@ -497,11 +515,10 @@ fn unchecked() -> Result<()> {
     assert_eq!(told["formula"], "NeverAbove");
     assert_eq!(told["definition"], "NeverAbove == shown <= limit");
     commit(&repo, SPEC, Some(&MODULE.replace(" <= ", "\n  <=  ")))?;
-    let known = json!(["A shown number is never above its limit. (NeverAbove)"]);
     let (step, asked) = next()?;
     assert_eq!(
-        (step, &request(&(step, asked))?["known"]),
-        ("derive", &known)
+        (step, &request(&(step, asked))?["checks"]),
+        ("derive", &json!(["Types", "Settles"]))
     );
     assert_eq!(ends(&repo, Kind::Invariant)?, [Some(Written)]);
     let other = CHECKED_BY.replace("NeverAbove", "\\* NeverAbove\n");
@@ -510,7 +527,7 @@ fn unchecked() -> Result<()> {
             (step, &request["checks"]),
             ("derive", &json!(["Types", "Settles"]))
         );
-        let left_out = ["Types", "Settles"].map(|name| json!({"name":name,"why":"It helps."}));
+        let left_out = ["Types", "Settles"].map(|name| json!({"name":name,"why":"helper"}));
         json!({"invariants":[],"left_out":left_out})
     };
     commit(&repo, by, Some(&other))?;
@@ -528,8 +545,8 @@ fn unchecked() -> Result<()> {
     )?;
     let (step, asked) = next()?;
     assert_eq!(
-        (step, &request(&(step, asked))?["known"]),
-        ("derive", &json!([]))
+        (step, &request(&(step, asked))?["checks"]),
+        ("derive", &json!(["Types", "NeverAbove", "Settles"]))
     );
     let stale = Some(Stale);
     assert_eq!(ends(&repo, Kind::Invariant)?, [stale, stale, None]);
@@ -554,7 +571,7 @@ fn helped() -> Result<()> {
     let told = request(&next()?)?;
     let whole = "NeverAbove == shown <= Most \\/ state = \"Off\"\n\nMost == limit";
     assert_eq!(told["definition"], whole);
-    let none = json!([]);
+    let all = json!(["Types", "NeverAbove", "Settles"]);
     for (most, state) in [
         ("limit + 1", "Off"),
         ("limit + 1", "off"),
@@ -563,18 +580,19 @@ fn helped() -> Result<()> {
     ] {
         commit(&repo, SPEC, Some(&module(most, state)))?;
         let asked = next()?;
-        assert_eq!((asked.0, &request(&asked)?["known"]), ("derive", &none));
+        assert_eq!((asked.0, &request(&asked)?["checks"]), ("derive", &all));
     }
     let other = module("limit + 1", "o  ff").replace("Unused == 1", "Unused == 2");
     commit(&repo, SPEC, Some(&other))?;
     let asked = next()?;
     assert_eq!(asked.0, "derive");
-    assert_ne!(request(&asked)?["known"], none, "another rule changed");
+    let rest = json!(["Types", "Settles"]);
+    assert_eq!(request(&asked)?["checks"], rest, "another rule changed");
     assert_eq!(next()?.0, "find");
     commit(&repo, SPEC, Some(&module("limit + 2", "off")))?;
     assert_eq!(next()?.0, "derive");
-    let limit = Some((SPEC, module("limit + 3", "off")));
-    let (outcome, asked) = tried_while(&repo, answers, limit)?;
+    let limit = module("limit + 3", "off");
+    let (outcome, asked) = tried_while(&repo, answers, &[(SPEC, Some(&limit))])?;
     assert_eq!((asked[0].0, outcome?), ("find", Outcome::NoFinding));
     let files = listed(&repo, Kind::Files)?.len();
     assert_eq!(files, 2, "files for an old rule");
@@ -589,12 +607,21 @@ fn meanwhile() -> Result<()> {
         let dir = tempdir()?;
         let repo = start(dir.path())?;
         commit(&repo, GUIDE, Some(TEXT))?;
-        let (ended, asked) = tried_while(&repo, answers, Some((GUIDE, text.into())))?;
+        let (ended, asked) = tried_while(&repo, answers, &[(GUIDE, Some(text))])?;
         assert_eq!((asked[0].0, ended?), ("read", outcome));
         assert_eq!(listed(&repo, Kind::Behaviour)?.len(), 1 - lost);
         let note = format!("{GUIDE} changed meanwhile, {lost} of 1 left out.");
         assert_eq!(repo.inspect(1, false)?["covered"], note);
     }
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, GUIDE, Some(TEXT))?;
+    let renamed = [("docs/other.md", Some(TEXT)), (GUIDE, None)];
+    let (ended, _) = tried_while(&repo, answers, &renamed)?;
+    assert_eq!(ended?, Outcome::Written, "a new name lost the promise");
+    let asked = round(&repo, answers)?.1;
+    let source = &request(&asked[0])?["source"];
+    assert_eq!((asked[0].0, source), ("derive", &json!("docs/other.md")));
     Ok(())
 }
 
@@ -634,56 +661,62 @@ fn moved() -> Result<()> {
         Ok(())
     };
     steps(&["derive", "read", "derive", "find"])?;
+    let count = repo.rows(None, None)?.len();
     for (path, text) in OTHER.into_iter().zip([TEXT, MODULE, CHECKED_BY]) {
         commit(&repo, path, Some(text))?;
     }
     for path in [GUIDE, SPEC, "formal/UpperLimit.cfg"] {
         commit(&repo, path, None)?;
     }
-    steps(&["derive", "read", "hunt"])?;
+    steps(&["hunt"])?;
+    assert_eq!(repo.rows(None, None)?.len(), count, "read again for a name");
     let (_, asked) = round(&repo, answers)?;
-    assert_eq!(
-        request(&asked[0])?["source"],
-        OTHER[0],
-        "looked in a file that is gone"
-    );
+    let source = &request(&asked[0])?["source"];
+    assert_eq!((asked[0].0, source), ("find", &json!(OTHER[0])));
     steps(&["hunt", "find", "hunt"])?;
-    let (promises, rules) = (
-        listed(&repo, Kind::Behaviour)?,
-        listed(&repo, Kind::Invariant)?,
-    );
-    assert_eq!((promises.len(), rules.len()), (1, 3), "written down twice");
-    let mut rows = promises.iter().chain(&rules);
-    assert!(rows.all(|row| row.outcome == Some(Outcome::Written)));
-    let (Body::Behaviour(promise), Body::Invariant(rule)) = (&promises[0].body, &rules[0].body)
-    else {
-        bail!("other rows")
-    };
-    let file = rule.formula.as_ref().map(|formula| &*formula.file);
-    assert_eq!((&*promise.source, file), (OTHER[0], Some(OTHER[1])));
-    let made_from = repo.above(rules[1].id)?;
-    let made_from: Vec<_> = made_from.iter().map(|row| &*row.words).collect();
-    assert_eq!(
-        made_from[1..],
-        [&*promises[0].words, GUIDE],
-        "another parent"
-    );
-    let shown = repo.invariants(10)?;
-    let groups = shown["behaviours"].as_array().context("no groups")?;
-    let sources: BTreeSet<_> = groups.iter().map(|one| one["source"].as_str()).collect();
-    assert_eq!(sources, BTreeSet::from([Some(OTHER[0]), Some(OTHER[1])]));
+    for row in listed(&repo, Kind::Invariant)? {
+        let above = repo.above(row.id)?;
+        let Body::Project(document) = &above[above.len() - 1].body else {
+            bail!("no document")
+        };
+        let source = match (&above[0].body, &above[1].body) {
+            (Body::Invariant(rule), Body::Project(_)) => {
+                let formula = rule.formula.as_ref();
+                formula.map(|formula| (&formula.file, OTHER[1]))
+            }
+            (_, Body::Behaviour(promise)) => Some((&promise.source, OTHER[0])),
+            _ => None,
+        };
+        let (source, other) = source.context("no source")?;
+        assert_eq!((&**source, &*document.path), (other, other));
+        assert_eq!(
+            above[above.len() - 1].words,
+            other,
+            "the old name stands above"
+        );
+    }
     commit(&repo, GUIDE, Some(TEXT))?;
     steps(&["read"])?;
-    commit(&repo, OTHER[0], None)?;
-    steps(&["hunt"])?;
-    assert_eq!(ends(&repo, Kind::Behaviour)?, [Some(Outcome::Written)]);
-    commit(&repo, GUIDE, None)?;
-    steps(&["hunt"])?;
+    let written = Some(Outcome::Written);
     assert_eq!(
         ends(&repo, Kind::Behaviour)?,
-        [Some(Outcome::Stale)],
-        "nobody says it"
+        [written],
+        "written down twice"
     );
+    commit(&repo, OTHER[0], None)?;
+    steps(&["read", "derive"])?;
+    let stale = Some(Outcome::Stale);
+    assert_eq!(ends(&repo, Kind::Behaviour)?, [stale, written]);
+    let promise = &listed(&repo, Kind::Behaviour)?[1];
+    let Body::Behaviour(said) = &promise.body else {
+        bail!("no promise")
+    };
+    let above = repo.above(promise.id)?;
+    assert_eq!((&*said.source, &*above[1].words), (GUIDE, GUIDE));
+    commit(&repo, GUIDE, None)?;
+    steps(&["hunt"])?;
+    let ends = ends(&repo, Kind::Behaviour)?;
+    assert_eq!(ends, [stale, stale], "nobody says it");
     Ok(())
 }
 
@@ -769,7 +802,7 @@ fn counted() -> Result<()> {
         }
         "derive" => {
             let names = ["Types", "Settles"].into_iter().take(tries);
-            let left_out = names.map(|name| json!({"name":name,"why":"It checks only types."}));
+            let left_out = names.map(|name| json!({"name":name,"why":"types"}));
             json!({"invariants":[
                 {"words":"A shown number is never above its limit.","formula":"NeverAbove",
                     "harm":"high"},
@@ -790,8 +823,8 @@ fn counted() -> Result<()> {
     let told = asked[2].1.to_string();
     assert!(told.contains("Settles is neither in invariants nor in left_out"));
     let told = "Refused: entry 2: formula shown is not in request.checks, copy one of them. \
-        1 of 3 checked names written down. Left out Types: It checks only types. \
-        Left out Settles: It checks only types.";
+        1 of 3 checked names written down. Left out Types: it only checks types. \
+        Left out Settles: it only checks types.";
     assert_eq!(repo.inspect(1, false)?["covered"], told);
     assert_eq!(listed(&repo, Kind::Invariant)?.len(), 1);
     let (outcome, asked) = round(&repo, some)?;
@@ -816,7 +849,7 @@ fn many() -> Result<()> {
     let all: Answers = |step, _, request| {
         assert_eq!(step, "derive");
         let names = request["checks"].as_array().expect("no names").iter();
-        let left_out = names.map(|name| json!({"name":name,"why":"It helps the model."}));
+        let left_out = names.map(|name| json!({"name":name,"why":"helper"}));
         json!({"invariants":[],"left_out":left_out.collect::<Vec<_>>()})
     };
     let (outcome, asked) = round(&repo, all)?;
@@ -836,6 +869,45 @@ fn many() -> Result<()> {
     let told = asked[1].1.to_string();
     assert!(told.contains("entry 1: has no formula"), "{told}");
     assert!(!told.contains("left_out,"), "nothing left out was refused");
+    commit(&repo, SPEC, Some(&format!("{MODULE}More words.\n")))?;
+    let (outcome, asked) = round(&repo, answers)?;
+    assert_eq!((outcome, asked.len()), (Outcome::NoFinding, 0));
+    let covered = &repo.inspect(3, false)?["covered"];
+    assert_eq!(covered, "Every checked name has its rule already.");
+    Ok(())
+}
+
+fn namesakes() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let both: Answers = |_, tries, request| {
+        assert_eq!(
+            request["checks"],
+            json!(["Once"]),
+            "a namesake was taken for it"
+        );
+        let source = request["source"].as_str().unwrap_or_default();
+        match tries {
+            0 => json!({"invariants":[],"left_out":[{"name":"Once","why":"known already"}]}),
+            _ => json!({"invariants":[{"words":format!("{source} holds once."),
+                "formula":"Once","harm":"high"}]}),
+        }
+    };
+    for (at, name) in (1..).zip(["Asked", "Given"]) {
+        let module = format!("---- MODULE {name} ----\nOnce == {name} <= {at}\n====\n");
+        commit(
+            &repo,
+            &format!("formal/{name}.cfg"),
+            Some("INVARIANT Once\n"),
+        )?;
+        commit(&repo, &format!("formal/{name}.tla"), Some(&module))?;
+        let (outcome, asked) = round(&repo, both)?;
+        assert_eq!((outcome, asked.len()), (Outcome::Written, 2));
+        let told = asked[1].1.to_string();
+        assert!(told.contains("unknown variant `known already`"), "{told}");
+        assert_eq!(listed(&repo, Kind::Invariant)?.len(), at);
+        assert!(at < 2 || told.contains("Given.tla"));
+    }
     Ok(())
 }
 
@@ -889,8 +961,7 @@ fn strict() {
         ("a  b", "a b", &*whole, false),
         ("Held == 1", "Held == 2", &*whole, false),
         ("Held == 1", "Other == 1", &*whole, false),
-        ("Held == 1", "Held == 2", own, true),
-        ("a  b", "a b", own, false),
+        ("==", "==", own, false),
     ] {
         let now = intent::is_defined(&module.replace(from, to), "Kept", earlier);
         assert_eq!(now, is_same, "{from} to {to}");

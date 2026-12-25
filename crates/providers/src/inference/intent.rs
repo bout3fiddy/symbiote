@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::intent::{
     BEHAVIOURS_MAX, Behaviour, Entry, HOW_CHARS_MAX, INVARIANTS_MAX, Invariant, PLACES_MAX, Place,
-    Places, Skipped, squeezed,
+    Places, Reason, Skipped, squeezed,
 };
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::standing::Seat;
@@ -25,6 +25,13 @@ pub(super) fn write(
 ) -> Result<Reply> {
     let job = step.action().context("nothing to write")?;
     let basis = plan.basis.as_ref().context("no row to work from")?;
+    if basis.request["checks"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
+    {
+        sheet.covered = Some("Every checked name has its rule already.".into());
+        return Ok(Reply::Rows(vec![]));
+    }
     let id = plan.standings.pick(job, Seat::Trial, MODELS, &[]);
     let id = id.expect("a model for each job");
     let spares = plan.standings.line(job, MODELS, &[id.to_owned()]);
@@ -154,9 +161,10 @@ fn invariants(data: &Value, checks: &[String]) -> Checked {
     let kept = if lost.is_empty() { good } else { vec![] };
     let lost = lost.iter();
     bad.extend(lost.map(|name| format!("{name} is neither in invariants nor in left_out")));
-    let why = skipped
-        .iter()
-        .map(|one| format!(" Left out {}: {}.", one.name, one.why));
+    let why = skipped.iter().map(|one| match one.why {
+        Reason::Types => format!(" Left out {}: it only checks types.", one.name),
+        Reason::Helper => format!(" Left out {}: it only helps the model.", one.name),
+    });
     let why: String = why.collect();
     let note = format!(
         "{written} of {} checked names written down.{why}",
