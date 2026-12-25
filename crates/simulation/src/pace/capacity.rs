@@ -1,4 +1,5 @@
 use super::ledger;
+use crate::copies::FOLDERS;
 use crate::samples::Sample;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -10,9 +11,10 @@ use symbiote_core::pace::{Account, DAY_MS, HOUR_MS, Month};
 use symbiote_core::request::Charge;
 use symbiote_core::schedule::WORKERS_MAX;
 use symbiote_core::{Lens, Reply, Step};
-use symbiote_engine::{RUNNER, Repo, Sheet, now_ms};
+use symbiote_engine::{Plan, RUNNER, Repo, Sheet, now_ms};
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::check_sandbox;
+use symbiote_providers::machine::Machine;
 use symbiote_providers::sandbox::{Availability, Capacity, Monthly, Sandbox, Unavailable};
 use tempfile::tempdir;
 
@@ -243,7 +245,11 @@ fn monthly_rate() {
 struct ScriptedRunner(u32);
 
 impl Sandbox for ScriptedRunner {
-    fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+    fn machine(&self) -> &dyn Machine {
+        &FOLDERS
+    }
+
+    fn run(&mut self, _: &Plan, root: &Path) -> Result<Vec<u8>> {
         assert!(root.join(RUNNER).is_file());
         assert!(self.0 < 2);
         self.0 += 1;

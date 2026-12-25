@@ -41,7 +41,6 @@ pub(super) fn replay() -> Result<()> {
     disputed()?;
     last_word()?;
     handed_in()?;
-    read_on()?;
     never_judged()?;
     known_already()?;
     passed_by()?;
@@ -955,44 +954,6 @@ fn handed_in() -> Result<()> {
     Ok(())
 }
 
-fn read_on() -> Result<()> {
-    let path = format!("{}.ts", "long".repeat(27));
-    let mut meter = symbiote_engine::Meter::default();
-    meter.calls.push(Default::default());
-    let page = "x".repeat(32_768);
-    meter.note_read(&json!({"path":path,"excerpt":page,"next_byte":90_000}));
-    assert_eq!(meter.read_up_to(&path, 60_000), 90_000, "cut a long path");
-    let rest = json!({"read":"other.ts","offset":32_768});
-    let why = json!({"finding":null,"covered":"Unread: only comments. Checked limits."});
-    for (hunts, whole, end) in [
-        (vec![rest.clone(), nothing()], 2, Outcome::NoFinding),
-        (vec![nothing(), rest, nothing()], 2, Outcome::NoFinding),
-        (vec![nothing(), why.clone()], 1, Outcome::NoFinding),
-        (vec![nothing(), nothing(), why], 1, Outcome::NoFinding),
-        (vec![nothing(); 7], 0, Outcome::Interrupted),
-    ] {
-        let dir = tempdir()?;
-        let repo = one(dir.path())?;
-        let long = format!("export const other = 1\n{}", "// more\n".repeat(4200));
-        commit(&repo, "other.ts", Some(&long))?;
-        let (outcome, crew) = work(&repo, &hunts, "")?;
-        assert_eq!(outcome, end);
-        let reminder = format!("other.ts from byte 32768 of {}", long.len());
-        let is_told = |call: &&Call| call.messages.contains(&reminder);
-        let told = crew.asked.iter().filter(is_told).count();
-        assert_eq!(
-            told,
-            hunts.iter().skip_while(|hunt| **hunt != nothing()).count() - 1
-        );
-        let Body::Files(place) = files(&repo)?.body else {
-            bail!("no files")
-        };
-        let whole = (end == Outcome::NoFinding).then_some(whole);
-        assert_eq!((place.files.len(), place.read), (2, whole));
-    }
-    Ok(())
-}
-
 fn never_judged() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
@@ -1350,9 +1311,10 @@ fn paused() -> Result<()> {
             (Outcome::Interrupted, vec!["hunt"])
         );
         let row = files(&repo)?;
-        assert_eq!((row.state, row.tries), (Progress::Waiting, 0));
-        assert!(due_again(0, now) <= Some(row.after_ms), "did not wait");
-        at_once(&repo)?;
+        assert_eq!((row.state, row.tries), (Progress::Taken, 1), "gave it up");
+        let after = repo.read::<u64>("SELECT json_quote(after_ms) FROM next", [])?;
+        assert!(Some(now) < after.first().copied(), "did not wait");
+        wake(&repo)?;
     }
     assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
     assert_eq!(files(&repo)?.tries, 1);

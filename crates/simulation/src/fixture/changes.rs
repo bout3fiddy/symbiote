@@ -487,11 +487,11 @@ fn unread_first() -> Result<()> {
     touch(&repo, OTHER)?;
     learn(&repo)?;
     let short: Answers = |_, tries, _| {
-        let why = ["Checked limits.", "Unread: only comments."][tries.min(1)];
-        json!({"finding":null,"covered":why})
+        assert_eq!(tries, 0, "sent back");
+        json!({"finding":null,"covered":"Checked limits."})
     };
     let whole: Answers = |_, tries, _| match tries {
-        0 => json!({"read":RANGE,"offset":32_768}),
+        0 => json!({"command":"cat range.ts"}),
         _ => json!({"finding":null}),
     };
     let look = |answers| next(&repo, answers).and_then(|_| hunted(&repo));
@@ -499,8 +499,9 @@ fn unread_first() -> Result<()> {
         .map(look)
         .into_iter()
         .collect::<Result<Vec<_>>>()?;
-    let forget = "UPDATE line SET body = json_remove(body, '$.read') WHERE run = 2";
-    assert_eq!(repo.write(forget, [])?, 1);
+    let partly = "UPDATE line SET body = iif(run = 2, json_remove(body, '$.read'),
+        json_set(body, '$.read', run = 1)) WHERE kind = 'files' AND run IS NOT NULL";
+    assert_eq!(repo.write(partly, [])?, 4);
     let read: Vec<_> = looks(&repo, false)?
         .iter()
         .map(|look| look.1.read)

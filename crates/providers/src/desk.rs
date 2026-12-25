@@ -1,0 +1,173 @@
+use crate::machine::{self, Copy, Limits, Machine};
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::time::Instant;
+use symbiote_core::FileEdit;
+use symbiote_engine::process::{KILLED, Ran, TIMED_OUT};
+use symbiote_engine::{Plan, Snapshot};
+
+const SECS: u64 = 120;
+const SECS_MAX: u64 = 900;
+const HEAD_BYTES: usize = 12 * 1024;
+const TAIL_BYTES: usize = 20 * 1024;
+const DIFF_BYTES_MAX: usize = 2 * 1024 * 1024;
+const OWN_SECS: u64 = 120;
+const COMMAND: &str = "cat >\"$HOME/.command\"; exec bash \"$HOME/.command\" </dev/null";
+const PLACE: &str = "set -e
+python3 -c 'import json, pathlib, sys
+for path, text in json.load(sys.stdin).items():
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(text.encode())'
+git add -A
+git -c user.name=symbiote -c user.email=symbiote@localhost commit -qm symbiote --allow-empty
+git rev-parse HEAD";
+const DIFF: &str = "set -e; given=(); while IFS= read -r line; do given+=(\"$line\"); done
+git add -A
+git diff --cached --binary --no-renames --no-color --no-ext-diff \"${given[0]}\" \\
+    -- . \"${given[@]:1}\"";
+const LOST: &str = "your copy has no usable Git history any more. Bring it back, the fix is the \
+    difference between your files and the commit you started from";
+const _: () = {
+    assert!(SECS <= SECS_MAX);
+    assert!(HEAD_BYTES < TAIL_BYTES);
+    assert!(TAIL_BYTES < DIFF_BYTES_MAX);
+};
+
+pub(crate) struct Desk<'a> {
+    pub machine: &'a dyn Machine,
+    pub place: (&'a Plan, &'a Snapshot),
+    pub name: String,
+    pub files: &'a BTreeMap<String, String>,
+    pub original: Option<String>,
+}
+
+fn own(kept: usize) -> Limits {
+    assert!(kept > 0);
+    assert!(kept <= DIFF_BYTES_MAX);
+    Limits {
+        kept: [kept, 0],
+        secs: OWN_SECS,
+        is_online: false,
+    }
+}
+
+impl<'a> Desk<'a> {
+    fn copy(&self) -> Copy<'a> {
+        assert!(!self.name.is_empty());
+        Copy::known(self.machine, self.name.clone())
+    }
+
+    pub(crate) fn is_there(&self) -> Result<bool> {
+        assert!(self.original.is_some());
+        let is_there = machine::names(self.machine)?.contains(&self.name);
+        if is_there {
+            self.copy().end()?;
+        }
+        Ok(is_there)
+    }
+
+    pub(crate) fn open(&mut self) -> Result<Copy<'a>> {
+        if self.original.is_some() {
+            return Ok(self.copy());
+        }
+        let (plan, snapshot) = self.place;
+        machine::prepare(self.machine, plan, snapshot)?;
+        self.close()?;
+        let copy = Copy::of(self.machine, plan, self.name.clone())?;
+        let files = json!(self.files).to_string().into_bytes();
+        let commit = String::from_utf8(copy.must(PLACE, files, own(HEAD_BYTES))?)?;
+        let commit = commit.trim().to_owned();
+        assert!(commit.len() >= 40);
+        assert!(commit.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        self.original = Some(commit);
+        Ok(copy)
+    }
+
+    pub(crate) fn close(&self) -> Result<()> {
+        assert!(!self.name.starts_with("base-"));
+        if machine::names(self.machine)?.contains(&self.name) {
+            self.copy().drop()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn run(&mut self, command: &str, secs: Option<u64>) -> Result<String> {
+        assert!(!command.is_empty());
+        let limits = Limits {
+            kept: [HEAD_BYTES, TAIL_BYTES],
+            secs: secs.unwrap_or(SECS).clamp(1, SECS_MAX),
+            is_online: false,
+        };
+        let copy = self.open()?;
+        let started = Instant::now();
+        let ran = copy.run(COMMAND, command.into(), limits)?;
+        let is_late = started.elapsed().as_secs() >= limits.secs;
+        let is_full = ran.code != KILLED && copy.fault(&ran)?.is_some();
+        let why = match ran.code {
+            TIMED_OUT if is_late => format!(". Ended by the machine after {} s", limits.secs),
+            KILLED => ". It was killed, most often because it needed too much memory".into(),
+            _ if is_full => ". The machine's disk is full, which is no fault of the code".into(),
+            _ => String::new(),
+        };
+        assert!(ran.size >= ran.head.len() + ran.tail.len());
+        Ok(told(&ran, &why))
+    }
+
+    pub(crate) fn edits(&mut self) -> Result<Result<Vec<FileEdit>, String>> {
+        let copy = self.open()?;
+        let original = self.original.as_ref().context("no original")?;
+        let own_files = self
+            .files
+            .keys()
+            .map(|path| format!(":(exclude,top,literal){path}\n"));
+        let given = format!("{original}\n{}", own_files.collect::<String>());
+        let ran = copy.run(DIFF, given.into(), own(DIFF_BYTES_MAX))?;
+        if let Some(fault) = copy.fault(&ran)? {
+            return Err(fault.into());
+        }
+        let said = String::from_utf8_lossy(&ran.head);
+        if ran.code != 0 {
+            return Ok(Err(format!("{LOST}. Git said: {said:.400}")));
+        }
+        if ran.size > ran.head.len() {
+            let size = ran.size;
+            return Ok(Err(format!(
+                "the difference has {size} bytes: remove what is no fix"
+            )));
+        }
+        if said.trim().is_empty() {
+            return Ok(Err("your copy is unchanged: make the fix there".into()));
+        }
+        assert!(!original.is_empty());
+        let (plan, snapshot) = self.place;
+        let edits = snapshot.edits(plan, &said);
+        Ok(edits.map_err(|why| format!("{why:#}")))
+    }
+}
+
+fn told(ran: &Ran, why: &str) -> String {
+    let [head, tail] = [&ran.head, &ran.tail].map(|part| String::from_utf8_lossy(part));
+    let left_out = ran.size - ran.head.len() - ran.tail.len();
+    let cut = match left_out {
+        0 => String::new(),
+        _ => format!("\n[{left_out} bytes left out here]\n"),
+    };
+    let told = format!("exit {}{why}\n{head}{cut}{tail}", ran.code);
+    assert!(told.starts_with("exit "));
+    assert!(left_out > 0 || cut.is_empty());
+    told
+}
+
+pub(crate) fn asked(arguments: &str) -> Option<(String, Option<u64>)> {
+    let args: Value = serde_json::from_str(arguments).ok()?;
+    let command = args["command"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())?;
+    assert!(!command.is_empty());
+    let secs = &args["seconds"];
+    let secs = secs.as_u64().or_else(|| secs.as_str()?.parse().ok());
+    assert!(args.is_object());
+    Some((command.to_owned(), secs))
+}

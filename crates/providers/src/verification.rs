@@ -3,6 +3,7 @@ mod quick;
 mod verify;
 
 use crate::Probe;
+use crate::machine::script;
 use crate::sandbox::{OUTPUT_BYTES_MAX, Sandbox};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -12,7 +13,7 @@ use symbiote_core::REPLAYS;
 use symbiote_engine::{Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded};
 
 pub use differential::known_failures;
-pub use verify::{check, experiment};
+pub use verify::check;
 
 const RESULT: &str = "SYMBIOTE_RESULT=";
 const CHECK_DIAGNOSTIC_BYTES_MAX: usize = 16 * 1024;
@@ -80,23 +81,18 @@ fn results(output: Vec<u8>) -> Result<ResultSet> {
 
 fn run_once(
     sandbox: &mut impl Sandbox,
-    snapshot: &Snapshot,
+    (plan, snapshot): (&Plan, &Snapshot),
     config: &serde_json::Value,
 ) -> Result<ResultSet> {
     assert!(config.is_object());
     assert!(config["expected"].is_object());
     assert!(config["recipe"].is_object());
-    let quoted = serde_json::to_string(&config.to_string())?;
+    let script = script(config)?;
     ensure!(
-        quoted.len() <= RUNNER_BYTES_MAX - include_str!("runner.py").len() - 64,
+        script.len() <= RUNNER_BYTES_MAX,
         "oversized runner configuration"
     );
-    let script = format!(
-        "import json\nconfig = json.loads({quoted})\n{}",
-        include_str!("runner.py")
-    );
     let file = snapshot.path().join(RUNNER);
-    assert!(script.len() <= RUNNER_BYTES_MAX);
     assert_eq!(file.parent(), Some(snapshot.path()));
     let mut runner = fs::File::create_new(&file)?;
     let write = std::io::Write::write_all(&mut runner, script.as_bytes());
@@ -105,7 +101,7 @@ fn run_once(
         fs::remove_file(file)?;
         return Err(error.into());
     }
-    let output = sandbox.run(snapshot.path());
+    let output = sandbox.run(plan, snapshot.path());
     fs::remove_file(file)?;
     results(output?)
 }
@@ -214,7 +210,6 @@ const _: () = {
     assert!(REPLAYS <= TIMING_SLOTS_MAX);
     assert!(TIMING_SLOTS_MAX <= TIMINGS_MAX);
     assert!(NEIGHBORS_MAX <= TIMING_SLOTS_MAX);
-    assert!(include_str!("runner.py").len() + 64 < RUNNER_BYTES_MAX);
     assert!(RESULT.len() < OUTPUT_BYTES_MAX);
     assert!(CHECK_DIAGNOSTIC_BYTES_MAX < OUTPUT_BYTES_MAX);
     assert!(REPLAYS > 1);

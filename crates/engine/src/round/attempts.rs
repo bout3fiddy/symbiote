@@ -17,16 +17,11 @@ pub(super) struct Attempts {
     last_edit_hash: Option<String>,
     pub(super) approval: Option<Sheet>,
     approved_patch: Option<String>,
-    #[serde(skip)]
-    pub(super) thread: Option<(String, Value)>,
-    #[serde(skip)]
-    panel: Vec<(String, Value)>,
 }
 
 impl Attempts {
     fn resume(&mut self, known: Known) {
         assert!(!self.retries.known);
-        assert!(self.thread.is_none());
         assert_eq!(self.retries.repairs, 0);
         self.retries.known = true;
         self.approval = known.approval;
@@ -72,17 +67,7 @@ impl Attempts {
                     .is_none_or(|m| exclude_models.contains(m))
             );
         }
-        let is_repair = matches!(step, Step::Repair(_));
-        let is_hunt = matches!(step, Step::Hunt);
-        let thread = self.thread.take_if(|_| is_repair || is_hunt);
-        assert!(thread.is_none() || is_repair == self.correction.is_some());
-        let panel = match step {
-            Step::Review(_) => self.panel.clone(),
-            _ => vec![],
-        };
         Sheet {
-            thread,
-            panel,
             correction: self.correction.take(),
             exclude_models,
             ..Default::default()
@@ -100,12 +85,6 @@ impl Attempts {
             assert!(self.approved_proof.is_none());
             (self.approval, self.approved_patch) = (None, None);
             self.failures.clear();
-        }
-        if matches!(step, Step::Hunt | Step::Repair(_)) {
-            self.thread = sheet.thread.take();
-        }
-        if matches!(step, Step::Review(_)) {
-            self.panel = std::mem::take(&mut sheet.panel);
         }
         if let (Step::Judge(proof), Reply::Judge(true)) = (step, &*reply) {
             assert!(self.approved_proof.is_none());
@@ -160,8 +139,6 @@ impl Attempts {
         let is_test = matches!(step, Step::Prove(_) | Step::Judge(_));
         assert_eq!(matches!(revise, Step::Hunt), is_test);
         assert!(self.retries.repairs < REPAIRS_MAX);
-        self.thread
-            .take_if(|_| self.retries.repairs == REPAIRS_MAX / 2);
         if matches!(revise, Step::Repair(_)) {
             assert!(self.approved_proof.is_some());
         }
@@ -197,6 +174,11 @@ impl Attempts {
             "failed_guard": details["failed_guard"],
         }));
         Some(revise)
+    }
+
+    pub(super) fn is_for_another(&self) -> bool {
+        assert!(self.retries.repairs <= REPAIRS_MAX);
+        self.retries.repairs == REPAIRS_MAX / 2
     }
 
     pub(super) fn untested(&mut self, fix: &Candidate, why: &str) {

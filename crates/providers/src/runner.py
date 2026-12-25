@@ -1,42 +1,13 @@
 import ast
 import hashlib
-import io
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import time
-import urllib.request
-import zipfile
 
-ARCHIVES = {
-    "bun": (
-        "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip",
-        "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e",
-    ),
-    "go": (
-        "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",
-        "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
-    ),
-    "zig": (
-        "https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz",
-        "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239",
-    ),
-    "node": (
-        "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz",
-        "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17",
-    ),
-    "rust": (
-        "https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init",
-        "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13",
-    ),
-}
-DOWNLOAD_BYTES_MAX = 128 * 1024 * 1024
-EXECUTABLE_BYTES_MAX = 256 * 1024 * 1024
 PATCHED_SOURCE_BYTES_MAX = 1024 * 1024
-DOWNLOAD_TIMEOUT_SECS = 60
 OUTPUT_BYTES_MAX = 12 * 1024
 DIAGNOSTIC_BYTES_MAX = 16 * 1024
 DIAGNOSTIC_HEAD_BYTES = 4 * 1024
@@ -351,67 +322,22 @@ def prepend(directory):
     os.environ["PATH"] = str(directory) + os.pathsep + os.environ["PATH"]
 
 
-def provision(runtime, work):
-    program = {"rust": "cargo"}.get(runtime, runtime)
-    if shutil.which(program):
-        version = (
-            "const [a,b]=process.versions.node.split('.').map(Number);"
-            "process.exit(+(a<22||a===22&&b<18))"
-        )
-        if runtime != "node" or command(["node", "-e", version], 10):
-            return
-    if os.environ.get("SYMBIOTE_OFFLINE") == "1":
-        raise RuntimeError(program)
-    url, digest = ARCHIVES[runtime]
-    with urllib.request.urlopen(url, timeout=DOWNLOAD_TIMEOUT_SECS) as response:
-        body = read_bounded(response, DOWNLOAD_BYTES_MAX)
-    if hashlib.sha256(body).hexdigest() != digest:
-        raise ValueError("unexpected toolchain archive")
-    if runtime == "bun":
-        path = work / "bun"
-        with zipfile.ZipFile(io.BytesIO(body)) as archive:
-            with archive.open("bun-linux-x64/bun") as executable:
-                path.write_bytes(read_bounded(executable, EXECUTABLE_BYTES_MAX))
-        path.chmod(0o700)
-        prepend(work)
-    elif runtime == "rust":
-        path = work / "rustup-init"
-        path.write_bytes(body)
-        path.chmod(0o700)
-        if not command([str(path), "-y", "--profile", "minimal", "--no-modify-path"], SETUP_SECS):
-            raise RuntimeError("rustup")
-        prepend(Path.home() / ".cargo/bin")
-    else:
-        path = work / "archive"
-        path.write_bytes(body)
-        args = ["tar", "-xf", str(path), "--strip-components=1", "-C", str(work)]
-        if not command(args, SETUP_SECS):
-            raise RuntimeError("archive")
-        prepend(work if runtime == "zig" else work / "bin")
-
-
-def prepare(work):
-    runtime = RECIPE["runtime"]
-    if runtime in ARCHIVES:
-        provision(runtime, work)
-    if runtime == "python" and RECIPE["setup"]:
+def prepare():
+    if RECIPE["runtime"] == "python" and RECIPE["setup"]:
+        venv = Path.home() / "venv"
         if RECIPE["setup"][0][0] == "uv":
-            if not shutil.which("uv"):
-                args = ["python3", "-m", "pip", "install", "--target", str(work), "uv"]
-                if not command(args, SETUP_SECS):
-                    raise RuntimeError("uv")
-                prepend(work / "bin")
-            prepend(Path.cwd() / ".venv/bin")
-        else:
-            if not command(["python3", "-m", "venv", str(work / "venv")], SETUP_SECS):
-                raise RuntimeError("venv")
-            prepend(work / "venv/bin")
+            venv = Path.cwd() / ".venv"
+        elif not command(["python3", "-m", "venv", str(venv)], SETUP_SECS):
+            raise RuntimeError("venv")
+        prepend(venv / "bin")
     if not group("setup", RECIPE["setup"], SETUP_SECS):
-        return False
-    if runtime == "python":
+        raise SystemExit(CHECK_DIAGNOSTIC[0] if CHECK_DIAGNOSTIC else "setup failed")
+
+
+def python_paths():
+    if RECIPE["runtime"] == "python":
         os.environ["PYTHONPATH"] = os.pathsep.join(map(str, [Path.cwd(), Path.cwd() / "src"]))
         os.environ.pop("PYTHONOPTIMIZE", None)
-    return True
 
 
 def bun_summary(output):
@@ -615,47 +541,33 @@ def main():
     Path(__file__).unlink()
     os.environ["NO_COLOR"] = "1"
     os.environ.pop("FORCE_COLOR", None)
+    if "prepare" in config:
+        return prepare()
+    python_paths()
     if "seeds" in config:
-        with tempfile.TemporaryDirectory() as work:
-            if not prepare(Path(work)):
-                raise ValueError("simulator setup failed")
-            print(
-                "SEEDS="
-                + json.dumps(
-                    seeds(
-                        *config["seeds"],
-                        config["seeds_command"],
-                        bool(config.get("seeds_mutant")),
-                    )
-                )
-            )
+        is_mutant = bool(config.get("seeds_mutant"))
+        found = seeds(*config["seeds"], config["seeds_command"], is_mutant)
+        print("SEEDS=" + json.dumps(found))
         return
     unchanged()
-    with tempfile.TemporaryDirectory() as work:
+    if not Path(".git").exists():
         if not command(["git", "init", "-q"], SETUP_SECS):
             raise RuntimeError("git init")
         if not command(["git", "add", "-f", "."], SETUP_SECS):
             raise RuntimeError("git add")
-        ready = prepare(Path(work))
-        run_suite = bool(config["suite"])
-        probes = []
-        probe_passed = True
-        if config["probe"] is not None:
-            probes = (
-                probe_runs(config["probe"], config["replays"])
-                if ready
-                else [{"code": 2, "output": ""}] * config["replays"]
-            )
-            probe_passed = all(p["code"] == 0 for p in probes)
-        if run_suite and config["probe"] is not None and not probe_passed:
-            checks = False
-        else:
-            checks = ready and (not run_suite or group("check", RECIPE["checks"], CHECK_SECS))
-        unchanged()
-        guards = []
-        if checks or SUITE_ONLY_FAIL[0]:
-            for index, text in enumerate(config["guards"]):
-                guards.extend(probe_runs(text, 1, index))
+    elif not command(["git", "add", "-A"], SETUP_SECS):
+        raise RuntimeError("git add")
+    probes = []
+    if config["probe"] is not None:
+        probes = probe_runs(config["probe"], config["replays"])
+    checks = all(probe["code"] == 0 for probe in probes) or not config["suite"]
+    if checks and config["suite"]:
+        checks = group("check", RECIPE["checks"], CHECK_SECS)
+    unchanged()
+    guards = []
+    if checks or SUITE_ONLY_FAIL[0]:
+        for index, text in enumerate(config["guards"]):
+            guards.extend(probe_runs(text, 1, index))
     emit_results(checks, probes, guards)
 
 

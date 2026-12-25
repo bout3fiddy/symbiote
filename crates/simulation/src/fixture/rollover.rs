@@ -99,7 +99,7 @@ impl Model for RolloverModel {
                     "started over at turn {turn}"
                 );
                 let (answer, cost) = match turn {
-                    0 => (json!({"search":"clampToMaximum"}), 0.01),
+                    0 => (json!({"command":"grep -n clampToMaximum range.ts"}), 0.01),
                     1 | 3 | 5 => bail!("Boundless HTTP 502"),
                     2 => (
                         json!({"finding":{"title":"upper bound","probe":probe}}),
@@ -147,7 +147,6 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
             stage_calls: 0,
             saw_mend: false,
             saw_patch_error: false,
-            saw_skip: false,
             judge_turns: 0,
             case,
         },
@@ -171,13 +170,9 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
     let stages = trace["stages"].as_array().context("missing stages")?;
     let calls = stages.iter().map(|stage| &stage["meter"]["calls"]);
     let why = calls.filter_map(Value::as_array).flatten();
-    let told = |call: &Value| call["summary"].to_string().contains("not found");
+    let told = |call: &Value| call["summary"].to_string().contains("unchanged");
     assert!(why.into_iter().any(told), "refusal lost");
-    assert!(
-        team.model.saw_skip,
-        "outcome={:?} mend={} patch_error={} skip={}",
-        run.outcome, team.model.saw_mend, team.model.saw_patch_error, team.model.saw_skip
-    );
+    assert!(team.model.saw_mend, "ended as {:?}", run.outcome);
     Ok(())
 }
 
@@ -187,7 +182,6 @@ struct MendTurnsModel {
     stage_calls: usize,
     saw_mend: bool,
     saw_patch_error: bool,
-    saw_skip: bool,
     judge_turns: usize,
     case: Sample,
 }
@@ -217,7 +211,7 @@ impl Model for MendTurnsModel {
             if inst.contains("Fix ONLY the single proven") {
                 if payload["correction"]["patch_error"]
                     .as_str()
-                    .is_some_and(|s| s.contains("before substring not found"))
+                    .is_some_and(|s| s.contains("your copy is unchanged"))
                 {
                     self.saw_patch_error = true;
                     return Ok(response(self.case.fix()));
@@ -260,20 +254,7 @@ impl MendTurnsModel {
         assert_eq!(told("You are out of turns"), t >= 60, "stopped at {t}");
         if t < 60 {
             self.judge_turns += 1;
-            if t == 1 {
-                if let Some(last) = msgs.last().and_then(|m| m["content"].as_str())
-                    && last.contains("next_skip")
-                {
-                    self.saw_skip = true;
-                }
-                return Ok(response(
-                    json!({"search":"line_","prefix":"other.ts","skip":24}),
-                ));
-            }
-            if t == 0 {
-                return Ok(response(json!({"search":"line_","prefix":"other.ts"})));
-            }
-            return Ok(response(json!({"search":format!("probe_sym_{t}")})));
+            return Ok(response(json!({"command":format!(": {t}")})));
         }
         Ok(response(
             json!({"approve":true,"reason":"supported","summary":"line 1 uses Math.max"}),

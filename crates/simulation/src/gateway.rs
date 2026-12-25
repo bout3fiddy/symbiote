@@ -26,14 +26,13 @@ fn context_policy() -> Result<()> {
         effort: profile.effort(symbiote_providers::model::Effort::High, false),
         max_tokens: profile.tokens_max,
         can_call: false,
-        can_test: false,
         origin: None,
     };
     let encoded = encode(request)?;
     assert_eq!(encoded["messages"][0]["content"], "small");
     assert_eq!(encoded["max_tokens"], profile.tokens_max);
     assert_eq!(encoded["tool_choice"], "none");
-    assert_eq!(encoded["tools"].as_array().map(Vec::len), Some(2));
+    assert_eq!(encoded["tools"].as_array().map(Vec::len), Some(1));
     let oversize = Request {
         max_tokens: profile.tokens_max + 1,
         ..request
@@ -167,12 +166,12 @@ fn parallel_tools() -> Result<()> {
         "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"and helper\"}}]}\n\n",
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\
             \"id\":\"call_a\",\"type\":\"function\",\
-            \"function\":{\"name\":\"read_page\",\
+            \"function\":{\"name\":\"run\",\
             \"arguments\":\"{\\\"read\\\":0\"}}]}}]}\n\n",
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\
             \"function\":{\"arguments\":\",\\\"offset\\\":0}\"}},\
             {\"index\":1,\"id\":\"call_b\",\"type\":\"function\",\
-            \"function\":{\"name\":\"search_code\",\
+            \"function\":{\"name\":\"run\",\
             \"arguments\":\"{\\\"search\\\":\"}}]}}]}\n\n",
         "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\
             \"function\":{\"arguments\":\"\\\"clamp\\\"}\"}}]},\
@@ -190,10 +189,10 @@ fn parallel_tools() -> Result<()> {
             .as_array()
             .is_some_and(|calls| calls.len() == 2
                 && calls[0]["id"] == "call_a"
-                && calls[0]["function"]["name"] == "read_page"
+                && calls[0]["function"]["name"] == "run"
                 && calls[0]["function"]["arguments"] == "{\"read\":0,\"offset\":0}"
                 && calls[1]["id"] == "call_b"
-                && calls[1]["function"]["name"] == "search_code"
+                && calls[1]["function"]["name"] == "run"
                 && calls[1]["function"]["arguments"] == "{\"search\":\"clamp\"}")
     );
     assert!(

@@ -49,6 +49,9 @@ fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
     assert_eq!(recipe.runtime, Runtime::Zig);
     let has = |file: &str| paths.contains(&file);
     recipe.probe_path = format!("{stem}.symbiote.zig");
+    if has("build.zig.zon") {
+        recipe.setup.push(argv("zig build --fetch"));
+    }
     recipe.checks.push(if has("build.zig") {
         argv("zig build test")
     } else {

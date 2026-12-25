@@ -49,6 +49,7 @@ pub(super) fn replay() -> Result<()> {
     empty()?;
     strict();
     put_off()?;
+    paused()?;
     cut_at_each_save()?;
     told_first()?;
     rested()
@@ -101,12 +102,7 @@ impl Model for Writer<'_> {
         let tries = tries.count();
         let answer = by_rule(&told, |told| (self.answers)(step, tries, told));
         self.meanwhile.take().map_or(Ok(()), |change| change())?;
-        let is_talk = matches!(step, "read" | "derive");
-        assert_eq!(
-            request["tool_choice"] == "none",
-            is_talk,
-            "{step} with tools"
-        );
+        assert_ne!(request["tool_choice"], "none", "{step} without a copy");
         self.asked.push((step, request.clone()));
         if answer == "paused" {
             return Err(BudgetStop("paused").into());
@@ -328,8 +324,6 @@ fn walked() -> Result<()> {
     let count = rows(&repo, None)?.len();
     let (outcome, asked) = round(&repo, answers)?;
     assert_eq!((asked[0].0, outcome), ("hunt", Outcome::NoFinding));
-    let files = merge_payload(&asked[0].1)?["catalog"].to_string();
-    assert!(files.contains("UpperLimit.tla") && !files.contains("upper-limit.md"));
     commit(&repo, "third.ts", Some("export const third = 3\n"))?;
     round(&repo, answers)?;
     assert_eq!(rows(&repo, None)?.len(), count, "one version, two rows");
@@ -1235,13 +1229,35 @@ fn strict() {
     }
 }
 
+fn paused() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, GUIDE, Some(TEXT))?;
+    assert_eq!(round(&repo, answers)?.1[0].0, "read");
+    let paused: Answers = |_, _, _| json!("paused");
+    let nothing: Answers = |_, _, _| json!({"finding":null});
+    let promise = || Ok::<_, anyhow::Error>(listed(&repo, Kind::Behaviour)?.remove(0));
+    for _ in 0..=symbiote_core::line::LOOKS_MAX {
+        let (outcome, asked) = round(&repo, paused)?;
+        assert_eq!((outcome, asked[0].0), (Outcome::Interrupted, "derive"));
+        let row = promise()?;
+        assert_eq!((row.tries, row.state), (1, Progress::Taken), "gave it up");
+        assert_eq!(round(&repo, nothing)?.1[0].0, "hunt", "did not wait");
+        look_again(&repo)?;
+        wake(&repo)?;
+    }
+    let (outcome, asked) = round(&repo, answers)?;
+    assert_eq!((outcome, asked[0].0), (Outcome::Written, "derive"));
+    assert_eq!((promise()?.tries, promise()?.state), (1, Progress::Done));
+    Ok(())
+}
+
 fn put_off() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     commit(&repo, GUIDE, Some(TEXT))?;
     assert_eq!(round(&repo, answers)?.1[0].0, "read");
     let wrong: Answers = |_, _, _| json!({"invariants":"none","finding":null});
-    let paused: Answers = |_, _, _| json!("paused");
     let lost: Answers = |_, _, _| json!("lost");
     let promise = || Ok::<_, anyhow::Error>(listed(&repo, Kind::Behaviour)?.remove(0));
     let fails = |answers, tries| -> Result<()> {
@@ -1256,7 +1272,6 @@ fn put_off() -> Result<()> {
         Ok(())
     };
     fails(wrong, 1)?;
-    fails(paused, 1)?;
     killed(&repo)?;
     repo.write("UPDATE next SET record = '{}'", [])?;
     assert_eq!(round(&repo, wrong)?.0, Outcome::Interrupted);

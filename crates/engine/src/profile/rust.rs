@@ -69,7 +69,10 @@ fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
         .to_string_lossy()
         .into_owned();
     recipe.package = Some(manifest.clone());
-    let mut cmd = cargo_test(has("Cargo.lock"));
+    let is_locked = has("Cargo.lock");
+    let fetch = ["cargo fetch", "cargo fetch --locked"][usize::from(is_locked)];
+    recipe.setup.push(argv(fetch));
+    let mut cmd = cargo_test(is_locked);
     let mut suite = cmd.clone();
     suite.extend(argv("--workspace --no-fail-fast"));
     recipe.checks.push(suite);
@@ -78,7 +81,7 @@ fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
         "--test symbiote_probe -- --exact symbiote_probe --nocapture",
     ));
     assert!(Path::new(&recipe.probe_path).starts_with(parent));
-    assert_eq!(cmd.iter().any(|arg| arg == "--locked"), has("Cargo.lock"));
+    assert_eq!(cmd.iter().any(|arg| arg == "--locked"), is_locked);
     assert!(!cmd.iter().any(|arg| arg == "--workspace"));
     Ok(cmd)
 }

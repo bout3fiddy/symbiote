@@ -1,14 +1,14 @@
-use super::tools::page;
-use crate::catalog::{MODELS, resolve};
+use crate::catalog::MODELS;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use symbiote_core::standing::Seat;
-use symbiote_core::{Action, Lens, Step};
+use symbiote_core::{Action, Lens, Step, clipped};
 use symbiote_engine::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX};
-use symbiote_engine::{Meter, Plan, Sheet, Snapshot};
+use symbiote_engine::{Plan, SOURCE_BYTES_MAX, Sheet, Snapshot, bounded};
 
 const COMPANION_CHARS_MAX: usize = 64000;
+const PAGE_BYTES: usize = 32 * 1024;
 const REPORTED: &str = "This work is about one bug that someone who uses this project reported. \
     Find, judge, fix, or review that bug and no other, whatever its kind. report has their words. \
     They may be wrong about the cause and the place. how and files, when present, come from an \
@@ -118,9 +118,6 @@ fn repairing() -> String {
 }
 
 fn writer(plan: &Plan, sheet: &Sheet) -> &'static str {
-    if let Some((writer, _)) = &sheet.thread {
-        return resolve(writer).expect("registered writer").id;
-    }
     let earlier = &sheet.writers;
     let seat = [Seat::Trial, Seat::Known][usize::from(!earlier.is_empty())];
     let writer = plan.standings.pick(Action::Repair, seat, MODELS, earlier);
@@ -173,8 +170,11 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         stage["request"] = json!(asked.join("\n\n"));
     }
     if let Step::Repair(proof) = step {
-        stage["editable_slots"] = json!(slots(plan, &plan.editable));
-        stage["hardening_slots"] = json!(slots(plan, &plan.hardening));
+        let open = plan
+            .hardening
+            .keys()
+            .filter(|path| !plan.closed.contains(*path));
+        stage["hardening_files"] = json!(folders(open));
         if let Ok(path) = &plan.kept_test {
             stage["test_file"] = json!(path);
         }
@@ -189,96 +189,64 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     stage
 }
 
-fn excerpt(source: &str, count: usize) -> Result<String> {
+pub(super) fn read_source(snapshot: &Snapshot, path: &str) -> Result<String> {
+    assert!(!path.is_empty());
+    let source = bounded(&snapshot.path().join(path), SOURCE_BYTES_MAX)?;
+    Ok(String::from_utf8(source)?)
+}
+
+fn page(text: &str) -> &str {
+    let page = clipped(text, PAGE_BYTES);
+    assert!(page.len() <= PAGE_BYTES);
+    assert!(text.starts_with(page));
+    page
+}
+
+fn excerpt(source: &str, count: usize) -> String {
     let share = COMPANION_CHARS_MAX / count.max(1);
     assert!(share <= COMPANION_CHARS_MAX);
-    Ok(page(source, 0)?.chars().take(share).collect())
+    page(source).chars().take(share).collect()
 }
 
-pub(super) fn unread(
-    plan: &Plan,
-    snapshot: &Snapshot,
-    meter: &Meter,
-) -> Result<(usize, Vec<String>)> {
+fn companions(snapshot: &Snapshot) -> Vec<Value> {
     let count = snapshot.companions.len();
-    let mut shown = vec![(
-        &plan.target,
-        &snapshot.source,
-        page(&snapshot.source, 0)?.len(),
-    )];
-    for file in snapshot.companions.iter().filter(|_| plan.basis.is_some()) {
-        shown.push((
-            &file.path,
-            &file.source,
-            excerpt(&file.source, count)?.len(),
-        ));
-    }
-    assert!(shown.len() <= count + 1);
-    assert!(plan.basis.is_some() || shown.len() == 1);
-    let left = shown.iter().filter_map(|(path, source, shown)| {
-        let (end, size) = (meter.read_up_to(path, *shown), source.len());
-        (end < size).then(|| format!("{path} from byte {end} of {size}"))
-    });
-    let left: Vec<_> = left.collect();
-    assert!(left.len() <= shown.len());
-    Ok((shown.len() - left.len(), left))
-}
-
-fn companions(snapshot: &Snapshot) -> Result<Vec<Value>> {
-    let count = snapshot.companions.len();
-    let companions = snapshot
-        .companions
-        .iter()
-        .map(|c| {
-            let excerpt = excerpt(&c.source, count)?;
-            let next_byte = excerpt.len();
-            Ok(json!({
-                "path": c.path,
-                "size": c.source.len(),
-                "next_byte": next_byte,
-                "source": excerpt,
-            }))
+    let companions = snapshot.companions.iter().map(|file| {
+        let source = excerpt(&file.source, count);
+        json!({
+            "path": file.path,
+            "size": file.source.len(),
+            "next_byte": source.len(),
+            "source": source,
         })
-        .collect::<Result<Vec<_>>>()?;
-    assert_eq!(companions.len(), snapshot.companions.len());
-    Ok(companions)
+    });
+    let companions: Vec<_> = companions.collect();
+    assert_eq!(companions.len(), count);
+    companions
 }
 
-fn slots(plan: &Plan, chosen: &BTreeMap<String, String>) -> Vec<usize> {
-    let paths = plan.context.iter().enumerate();
-    let picked = paths.filter(|(_, path)| chosen.contains_key(*path));
-    let slots: Vec<usize> = picked.map(|(slot, _)| slot).collect();
-    assert!(slots.len() <= plan.context.len());
-    assert!(slots.len() <= chosen.len());
-    slots
-}
-
-pub(super) fn catalog(plan: &Plan) -> BTreeMap<&str, String> {
+fn folders<'a>(paths: impl Iterator<Item = &'a String>) -> BTreeMap<&'a str, String> {
     let mut folders = BTreeMap::<&str, String>::new();
-    for (slot, path) in plan.context.iter().enumerate() {
+    for path in paths {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         assert!(!name.is_empty() && !name.contains('/'));
         let files = folders.entry(folder).or_default();
         let gap = if files.is_empty() { "" } else { " " };
-        *files += &format!("{gap}{slot} {name}");
+        *files += &format!("{gap}{name}");
     }
-    assert!(folders.len() <= plan.context.len());
+    assert!(folders.values().all(|files| !files.is_empty()));
     folders
 }
 
-pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, step: &Step) -> Result<String> {
+pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, step: &Step) -> String {
     let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
     let mut prefix = match step {
         Step::Find => {
             json!({"runtime": plan.recipe.runtime, "package": snapshot.package})
         }
-        _ => focused(plan, snapshot)?,
+        _ => focused(plan, snapshot),
     };
-    if !is_vote {
-        prefix["catalog"] = json!(catalog(plan));
-    }
     if !is_vote && !matches!(step, Step::Find) {
-        prefix["companions"] = json!(companions(snapshot)?);
+        prefix["companions"] = json!(companions(snapshot));
     }
     if !snapshot.repo_docs.is_empty() {
         let docs = snapshot.repo_docs.iter();
@@ -286,23 +254,24 @@ pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, step: &Step) -> Result<St
         prefix["repo_docs"] = docs.collect();
     }
     let prefix = prefix.to_string();
-    assert!(is_vote || prefix.starts_with("{\"catalog\""));
-    Ok(prefix)
+    assert!(prefix.starts_with('{'));
+    prefix
 }
 
-fn focused(plan: &Plan, snapshot: &Snapshot) -> Result<Value> {
-    let source = page(&snapshot.source, 0)?;
+fn focused(plan: &Plan, snapshot: &Snapshot) -> Value {
+    let source = page(&snapshot.source);
     assert!(source.len() <= snapshot.source.len());
     let mut focused = json!({
         "path": plan.target,
         "probe_path": snapshot.probe_path,
+        "probe_command": plan.recipe.probe_command.join(" "),
         "runtime": plan.recipe.runtime,
         "project_probe_format": plan.recipe.probe_format,
         "package": snapshot.package,
         "source": source,
         "source_size": snapshot.source.len(),
         "source_next_byte": source.len(),
-        "neighbor": snapshot.neighbor.as_deref().map(|s| page(s, 0)).transpose()?,
+        "neighbor": snapshot.neighbor.as_deref().map(page),
         "max_files": plan.files_max(),
     });
     if let Some(diff) = &plan.change_diff {
@@ -312,6 +281,6 @@ fn focused(plan: &Plan, snapshot: &Snapshot) -> Result<Value> {
         focused["focus"] = json!(focus);
     }
     assert!(focused["path"].is_string());
-    assert!(focused["catalog"].is_null());
-    Ok(focused)
+    assert!(focused["companions"].is_null());
+    focused
 }

@@ -155,7 +155,7 @@ fn check(whole: &Life, cut: &Life) -> Result<bool> {
     let asked = runs.iter().flat_map(Told::questions);
     let asked = asked.filter(|text| !text.is_null()).count();
     ensure!(!cut.stopped.is_empty() || asked == whole.requests);
-    let paid = [cut.requests, asked + cut.unsaved];
+    let paid = [cut.requests + cut.tally.reused, asked + cut.unsaved];
     ensure!(
         paid[0] == paid[1],
         "a saved answer was asked for again: {paid:?}"

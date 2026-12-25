@@ -3,12 +3,12 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, Params, Transaction, TransactionBehavior};
 use serde::{Serialize, de::DeserializeOwned};
 use std::io::ErrorKind::AlreadyExists;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 pub(crate) const FILE: &str = "symbiote.db";
 const SCHEMA: &str = include_str!("database.sql");
-const SCHEMA_VERSION: u32 = 15;
+const SCHEMA_VERSION: u32 = 16;
 const WAIT: Duration = Duration::from_secs(10);
 const ROW_BYTES_MAX: usize = 8 * 1024 * 1024;
 const READ_BYTES_MAX: usize = crate::journal::WINDOW_MAX as usize * 64 * 1024;
@@ -126,9 +126,13 @@ impl Database {
     }
 }
 
+pub(crate) fn store(state_dir: &Path) -> Database {
+    Database::new(state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
+}
+
 impl Repo {
     pub fn store(&self) -> Database {
-        Database::new(self.state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
+        store(&self.state_dir)
     }
 
     pub fn read<T: DeserializeOwned>(&self, sql: &str, params: impl Params) -> Result<Vec<T>> {

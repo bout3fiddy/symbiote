@@ -1,4 +1,4 @@
-use crate::Sandbox;
+use crate::{Sandbox, machine::script};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::fs;
@@ -23,11 +23,8 @@ pub(crate) fn simulate(
         "seeds_command": command,
         "seeds_mutant": slice.undone.is_some(),
     });
-    let config = serde_json::to_string(&config.to_string())?;
-    let runner = include_str!("runner.py");
-    let script = format!("import json\nconfig=json.loads({config})\n{runner}");
-    fs::write(root.join(RUNNER), script)?;
-    let text = String::from_utf8(vm.run(root)?)?;
+    fs::write(root.join(RUNNER), script(&config)?)?;
+    let text = String::from_utf8(vm.run(plan, root)?)?;
     let mut lines = text.lines().filter_map(|line| line.strip_prefix("SEEDS="));
     let line = lines.next().context("invalid simulation output")?;
     ensure!(lines.next().is_none(), "multiple simulation outputs");

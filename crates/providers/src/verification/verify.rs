@@ -95,7 +95,7 @@ fn run(
     assert!(!paths.is_empty());
     assert_eq!(originals.is_empty(), !matches!(step, Step::Verify(_)));
     let outcome = configuration(plan, snapshot, step, &paths, probe, options)
-        .and_then(|config| run_once(sandbox, snapshot, &config));
+        .and_then(|config| run_once(sandbox, (plan, snapshot), &config));
     if let Step::Verify(candidate) = step {
         assert_eq!(paths.len(), originals.len());
         restore_snapshot(snapshot, plan, originals, candidate)?;
@@ -207,36 +207,6 @@ fn configuration(
     Ok(config)
 }
 
-pub fn experiment(
-    sandbox: &mut impl Sandbox,
-    (plan, snapshot): (&Plan, &Snapshot),
-    (claim, target): (Claim, &str),
-) -> Result<serde_json::Value> {
-    assert!(claim.existing.is_none());
-    assert!(!claim.probe.is_empty());
-    let options = Checks {
-        hardening: false,
-        is_fast: false,
-    };
-    let (paths, probe) = ([plan.target.clone()], claim.probe.clone());
-    let step = Step::Prove(claim);
-    let mut config = configuration(plan, snapshot, &step, &paths, Some(&probe), options)?;
-    let recipe = plan.recipe_beside(target)?;
-    let is_free = !snapshot.path().join(&recipe.probe_path).exists();
-    ensure!(is_free, "probe path already exists");
-    config["replays"] = json!(1);
-    config["probe_path"] = json!(recipe.probe_path);
-    config["recipe"] = json!(recipe);
-    let mut verdict = run_once(sandbox, snapshot, &config)?;
-    ensure!(verdict.checks, "sandbox preparation failed");
-    let ran = verdict.probes.pop().context("missing test run")?;
-    ensure!(verdict.probes.is_empty(), "wrong replay count");
-    assert_eq!(config["suite"], false);
-    let mut answer = json!(ran);
-    answer["verdict"] = json!(ran.told(plan.recipe.runtime));
-    Ok(answer)
-}
-
 fn kept_test_fault(
     sandbox: &mut impl Sandbox,
     (plan, snapshot): (&Plan, &Snapshot),
@@ -264,7 +234,7 @@ fn kept_test_fault(
         };
         let (_, originals) = apply_patches(snapshot, patches.clone())?;
         let config = configuration(plan, snapshot, &step, target, Some(&test.probe), options);
-        let ran = config.and_then(|config| run_once(sandbox, snapshot, &config));
+        let ran = config.and_then(|config| run_once(sandbox, (plan, snapshot), &config));
         restore_files(snapshot, originals)?;
         let mut ran = ran?;
         ensure!(ran.checks, "sandbox preparation failed");

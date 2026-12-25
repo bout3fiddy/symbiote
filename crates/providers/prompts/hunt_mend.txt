@@ -10,7 +10,7 @@ Inspect correction.prior.repair_probe, correction.review_summary, correction.pro
 - If the probe did not load, mend its syntax, imports, and setup while preserving the real caller path. Write its imports from the folder of path.
 - If judges refused the probe, take their reasons as leads and check them in the code. Write a probe that shows the same defect through a real caller, asserts what the person gets and not how the code does it, and passes with any correct fix. Being refused does not say that the claim is wrong.
 - If more than one test failed, keep the one that shows the defect. Correct each other test until it passes on unmodified code, or drop it.
-- Run the mended probe with run_test, read its verdict, and mend it again until it counts, failing for the reason the claim gives. This is the last try.
+- The mended probe counts if it fails on an assertion, three times alike, on the unchanged code, for the reason the claim gives. In your copy, probe_command runs it at probe_path. This is the last try.
 - Withdraw only if a probe that runs shows that the code does the right thing. A probe that is hard to mend is no reason.
 
 OUTPUT:

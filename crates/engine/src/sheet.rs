@@ -7,6 +7,7 @@ pub struct Origin {
     pub project: String,
     pub run: u64,
     pub attempt: u64,
+    pub step: String,
 }
 
 #[derive(Default, Debug, Serialize, Deserialize)]
@@ -29,10 +30,6 @@ pub struct Sheet {
     pub judge_summaries: Vec<String>,
     pub fast: bool,
     #[serde(skip)]
-    pub thread: Option<(String, Value)>,
-    #[serde(skip)]
-    pub panel: Vec<(String, Value)>,
-    #[serde(skip)]
     pub origin: Option<Origin>,
 }
 
@@ -40,16 +37,5 @@ impl Repo {
     pub fn project(&self) -> String {
         assert!(self.state_dir.is_absolute());
         self.state_dir.display().to_string()
-    }
-
-    pub(crate) fn origin(&self, run: u64, attempt: u64) -> Option<Origin> {
-        assert!(run > 0);
-        assert!(attempt > 0);
-        let project = self.project();
-        Some(Origin {
-            project,
-            run,
-            attempt,
-        })
     }
 }

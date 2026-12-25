@@ -1,7 +1,8 @@
 use super::exchange::Exchange;
 use super::panel::quoted;
-use super::{SUMMARY_CHARS_MAX, TURNS_MAX, clean_summary, context};
+use super::{SUMMARY_CHARS_MAX, clean_summary, context, speaker};
 use crate::catalog::MODELS;
+use crate::machine::Machine;
 use crate::model::ModelProvider;
 use anyhow::{Context, Result, ensure};
 use serde::de::DeserializeOwned;
@@ -26,7 +27,7 @@ type Checked = (Vec<Entry>, Vec<String>, Option<String>);
 pub(super) fn write(
     model: &mut impl ModelProvider,
     step: &Step,
-    (plan, snapshot): (&Plan, &Snapshot),
+    (plan, snapshot, machine): (&Plan, &Snapshot, &dyn Machine),
     sheet: &mut Sheet,
 ) -> Result<Reply> {
     let job = step.action().context("nothing to write")?;
@@ -42,7 +43,6 @@ pub(super) fn write(
     let id = id.expect("a model for each job");
     let without = [&sheet.exclude_models[..], &[id.to_owned()]].concat();
     let spares = plan.standings.line(job, MODELS, &without);
-    let can_read = matches!(step, Step::Find);
     let is_whole = !basis.sentences.is_empty();
     let (told, prefix) = match step {
         Step::Read => (include_str!("../../prompts/read.txt"), passage(basis)),
@@ -50,27 +50,28 @@ pub(super) fn write(
         Step::Derive => (include_str!("../../prompts/derive.txt"), passage(basis)),
         _ => (
             include_str!("../../prompts/find.txt"),
-            context::prefix(plan, snapshot, step)?,
+            context::prefix(plan, snapshot, step),
         ),
     };
     assert!(!spares.contains(&id));
     let origin = sheet.origin.clone();
     let task = Exchange {
         id,
+        who: &speaker(step)?,
         prefix: &prefix,
-        max_turns: TURNS_MAX,
-        can_read,
         effort: KNOBS.hunt,
         spares: &spares,
         plan,
         snapshot,
         origin: origin.as_ref(),
+        machine,
+        files: &BTreeMap::new(),
     };
     sheet.meter.model = Some(id.to_owned());
     let stage = json!({"instructions": told, "request": basis.request});
     let mut kept = BTreeMap::new();
     let mut is_told = false;
-    let done = task.checked(model, &stage, sheet, None, |data, sheet: &mut Sheet| {
+    let done = task.checked(model, &stage, sheet, |data, sheet, _| {
         let (mut wrong, mut notes) = (vec![], vec![]);
         for (row, (good, bad, note)) in answers(&data, basis, (step, plan, snapshot)) {
             if bad.is_empty() || !good.is_empty() {
@@ -88,7 +89,6 @@ pub(super) fn write(
     })?;
     let why = done.err().filter(|_| kept.is_empty());
     ensure!(why.is_none(), "invalid row: {}", why.unwrap_or_default());
-    sheet.thread = None;
     assert!(kept.len() <= basis.rows.len());
     Ok(Reply::Rows(kept.into_iter().collect()))
 }

@@ -26,6 +26,7 @@ pub(in crate::fixture) struct Told {
 pub(in crate::fixture) struct Tally {
     pub runs: Vec<Told>,
     pub lost: Vec<Value>,
+    pub reused: usize,
 }
 
 impl Told {
@@ -204,12 +205,24 @@ impl<M> Paid<M> {
         for id in 1..=repo.last_run()? {
             let run = repo.inspect(id, false)?;
             let list = |name: &str| run[name].as_array().into_iter().flatten();
+            let mut heard = BTreeMap::new();
             let mut told = |stage: &&Value| -> Result<Option<Value>> {
                 let mut asked = vec![];
                 for (_, call) in calls(stage) {
                     let nr = self.paid(id, (stage, call), &rows)?;
                     paid.extend(nr);
-                    let question = nr.and_then(|nr| self.asked.get(&nr));
+                    let is_heard = nr.is_none() && call["reason"] != "no_known_price";
+                    let model = call["model"].to_string();
+                    let question = match nr {
+                        Some(nr) => self.asked.get(&nr).cloned(),
+                        None => heard.get(&model).filter(|_| is_heard).cloned(),
+                    };
+                    let is_last = stage["result"] != "error";
+                    if is_heard && !is_last {
+                        continue;
+                    }
+                    tally.reused += usize::from(is_heard && question.is_some());
+                    heard.extend(question.clone().map(|question| (model, question)));
                     asked.push(json!([question, call["reason"]]));
                 }
                 if stage["result"] == "interrupted" {

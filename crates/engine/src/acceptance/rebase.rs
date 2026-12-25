@@ -1,5 +1,7 @@
 use super::{evidence::has_shown, turn::Claimed, turn::Step as Turn, turn::is_next, *};
-use crate::{BudgetStop, Meter, Plan, Sheet, Snapshot, Trace, Workers, journal::Stage};
+use crate::{
+    BudgetStop, Meter, Origin, Plan, Sheet, Snapshot, Trace, Workers, journal::Stage, talk,
+};
 use std::collections::BTreeSet;
 use symbiote_core::{
     Action, Candidate, Reply, Step,
@@ -303,7 +305,9 @@ impl Rebase {
             ensure!(!repo.is_paused()?, "paused");
             line::write(db, &moved.row, None)?;
             journal::update(db, run.id, |trace| {
-                sheet.origin = repo.origin(run.id, trace.begin_late(action)?);
+                let attempt = (run.id, trace.begin_late(action)?);
+                let step = (&step, trace.stages.len(), &self.plan);
+                sheet.origin = Some(Origin::new(repo, attempt, step));
                 Ok(())
             })
         })?;
@@ -312,13 +316,16 @@ impl Rebase {
         assert!(sheet.baseline_observed.is_none());
         let reply = reply.and_then(|reply| settled(reply, &sheet.meter));
         let failure = reply.as_ref().err();
-        let lost = failure.map(|error| BudgetStop::cut_off(error, &sheet.meter));
+        let lost = failure.map(BudgetStop::cut_off);
         let job = &mut moved.job;
         job.left = job.left.tried(lost.transpose()?, sheet.meter.is_idle());
         if let Ok(Reply::Prove(probes)) = &reply {
             job.failure = reproduced(probes).map(str::to_owned);
         }
         moved.save(repo, |db| {
+            if reply.is_ok() {
+                talk::forget(db, run.id, "*")?;
+            }
             journal::update(db, run.id, |trace| trace.rechecked(sheet, reply.as_ref()))
         })?;
         let is_own = step.advance(reply?).is_ok();

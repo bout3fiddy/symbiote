@@ -209,7 +209,9 @@ impl<H: Host> Pool<'_, H> {
     ) -> Result<Option<Completion>> {
         let Service { settings, host, .. } = self.service;
         self.service.mark("working", 0)?;
-        let hunters = host.workers(self.pace)?.models();
+        let team = host.workers(self.pace)?;
+        team.tidy(&self.service.repo.project())?;
+        let hunters = team.models();
         let mut batch = Batch::new(settings.once || settings.auto_land);
         let (mut width, mut first_error) = (self.pace.width(), None);
         ensure!((1..=WORKERS_MAX).contains(&width), "invalid allowance");

@@ -1,14 +1,15 @@
-use super::tools::read_source;
+use super::context::read_source;
 use super::{Exchange, ModelProvider, SUMMARY_CHARS_MAX, clean_summary};
 use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Reply, Step, model_family};
-use symbiote_engine::{Basis, BudgetStop, Plan, Sheet, Snapshot};
+use symbiote_engine::{Basis, BudgetStop, Origin, Plan, Sheet, Snapshot};
 
 const QUOTE_CHARS_MIN: usize = 12;
 const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of the invariant, and \
@@ -53,8 +54,14 @@ pub(super) fn evaluate(
     let mut heard = sheet.exclude_models.clone();
     let voters = standings.line(job, MODELS, &heard);
     ensure!(voters.len() >= VOTERS_MAX, "insufficient independent panel");
+    let mut begun = begun(task)?;
     let mut pick = |seat| {
-        let voter = standings.pick(job, seat, MODELS, &heard)?;
+        let known = begun.pop_front().filter(|voter| {
+            let is_same = |other: &String| model_family(other) == model_family(voter);
+            !heard.iter().any(is_same)
+        });
+        let known = known.and_then(|voter| MODELS.iter().find(|model| **model == voter).copied());
+        let voter = known.or_else(|| standings.pick(job, seat, MODELS, &heard))?;
         assert!(!heard.iter().any(|known| known == voter));
         heard.push(voter.to_owned());
         Some(voter)
@@ -68,13 +75,7 @@ pub(super) fn evaluate(
         summaries: Vec::with_capacity(VOTERS_MAX),
         silent: Vec::new(),
     };
-    let mut earlier = std::mem::take(&mut sheet.panel);
-    let mut sheet_of = |voter: &str| Sheet {
-        thread: earlier.extract_if(.., |(id, _)| id == voter).next(),
-        ..Default::default()
-    };
-    let mut first = sheet_of(one);
-    let mut second = two.map(&mut sheet_of).unwrap_or_default();
+    let (mut first, mut second) = (Sheet::default(), Sheet::default());
     let (left, right) = match two {
         Some(two) => model.run_parallel(
             |worker| vote(worker, task, one, stage, &mut first),
@@ -97,7 +98,7 @@ pub(super) fn evaluate(
         let Some(voter) = pick(seat) else { break };
         let mut payload = stage.clone();
         ballot.dispute(&task.plan.target, &mut payload);
-        let mut local = sheet_of(voter);
+        let mut local = Sheet::default();
         let vote = vote(model, task, voter, &payload, &mut local).flatten();
         if let Some(call) = local.meter.calls.first_mut() {
             call.instead_of = ballot.silent.pop();
@@ -109,6 +110,19 @@ pub(super) fn evaluate(
         Reply::WrongInvariant | Reply::SourcesDisagree if !is_ours => Reply::Judge(false),
         reply => reply,
     })
+}
+
+fn begun(task: Exchange<'_>) -> Result<VecDeque<String>> {
+    let known = task.origin.map(Origin::begun).transpose()?;
+    let known = known.unwrap_or_default().into_iter();
+    assert!(!task.who.is_empty());
+    let voters = known.filter_map(|who| {
+        let (job, voter) = who.split_once(' ')?;
+        (job == task.who).then(|| voter.to_owned())
+    });
+    let voters: VecDeque<_> = voters.collect();
+    assert!(voters.iter().all(|voter| !voter.is_empty()));
+    Ok(voters)
 }
 
 fn rule_of(task: Exchange<'_>) -> Option<&str> {
@@ -190,12 +204,14 @@ fn vote(
 ) -> Result<Result<Value>> {
     assert!(!voter.is_empty());
     assert!(local.meter.calls.is_empty());
+    let who = format!("{} {voter}", task.who);
     let task = Exchange {
         id: voter,
+        who: &who,
         spares: &[],
         ..task
     };
-    let outcome = task.checked(model, stage, local, None, |vote, _| {
+    let outcome = task.checked(model, stage, local, |vote, _, _| {
         Ok(with_quotes(task, vote))
     });
     assert!(
@@ -235,7 +251,6 @@ impl Ballot {
         assert!(!self.silent.iter().any(|known| known == voter));
         let start = sheet.meter.calls.len();
         sheet.meter.calls.extend(local.meter.calls);
-        sheet.panel.extend(local.thread);
         let last = sheet.meter.calls[start..].last_mut();
         let vote = match outcome {
             Ok(v) => v,

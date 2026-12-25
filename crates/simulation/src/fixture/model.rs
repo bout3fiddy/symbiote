@@ -10,5 +10,9 @@ pub(super) fn scripted(
     let payload = encode(request)?;
     assert_eq!(payload["model"], request.profile.id);
     assert_eq!(payload["max_tokens"], request.max_tokens);
-    decode(request.profile, answer(payload)?)
+    let reply = answer(payload)?;
+    let said = reply["choices"][0]["message"]["content"].as_str();
+    let said = said.map(serde_json::from_str::<Value>);
+    copies::hand_in(&said.and_then(Result::ok).unwrap_or_default());
+    decode(request.profile, reply)
 }

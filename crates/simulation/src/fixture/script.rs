@@ -98,14 +98,12 @@ impl Script {
             .context("missing prefix")?;
         let is_vote = matches!(self.calls, 1 | 3 | 4);
         let tools = request["tools"].as_array().context("missing tools")?;
-        assert_eq!(tools.len(), 3 - usize::from(is_vote), "wrong tools");
-        for part in ["catalog", "companions"] {
-            assert_eq!(
-                payload[part].is_null(),
-                is_vote,
-                "{part} in the wrong place"
-            );
-        }
+        assert_eq!(tools.len(), 1, "wrong tools");
+        assert_eq!(
+            payload["companions"].is_null(),
+            is_vote,
+            "in the wrong place"
+        );
         let kept = &mut self.prefix_user[usize::from(is_vote)];
         if self.prefix_system.is_empty() {
             self.prefix_system = sys.to_owned();
@@ -156,7 +154,11 @@ impl Disposable {
 }
 
 impl Sandbox for Disposable {
-    fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+    fn machine(&self) -> &dyn Machine {
+        &FOLDERS
+    }
+
+    fn run(&mut self, _: &Plan, root: &Path) -> Result<Vec<u8>> {
         const OUTPUT_BYTES_MAX: usize = 128 * 1024;
         const TIMEOUT_SECONDS: u64 = 180;
         self.trips += 1;
@@ -255,7 +257,11 @@ fn copy_tests(runtime: Runtime, root: &Path, destination: &Path) -> Result<()> {
 pub(super) struct Checks(pub(super) Sample);
 
 impl Sandbox for Checks {
-    fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+    fn machine(&self) -> &dyn Machine {
+        &FOLDERS
+    }
+
+    fn run(&mut self, _: &Plan, root: &Path) -> Result<Vec<u8>> {
         let source = fixture_text(root.join(self.0.path))?;
         let probe = if source.contains(self.0.before) {
             json!({"code":1,"output":"AssertionError: 12 != 9"})

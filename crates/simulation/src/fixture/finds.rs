@@ -211,6 +211,7 @@ fn hears_nothing(crew: &Crew<'_>) -> Result<()> {
 fn started_anew(repo: &Repo, team: &mut Hunters) -> Result<Outcome> {
     for _ in 0..STEPS_MAX {
         let mut held = Held::new();
+        repo.write("DELETE FROM talk", [])?;
         let task = pick(repo, &mut held, team)?;
         if let Some(end) = act(repo, &mut held, task, team)? {
             return Ok(end);
@@ -336,7 +337,7 @@ fn out_of_turns() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let mut hunts: Vec<_> = (0..59)
-        .map(|at| json!({"search":format!("way {at}")}))
+        .map(|at| json!({"command":format!(": way {at}")}))
         .collect();
     hunts.insert(30, find("first way"));
     hunts.push(nothing());

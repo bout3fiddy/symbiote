@@ -16,10 +16,8 @@ pub(super) fn replay_models(repo: &Repo) -> Result<()> {
 
     check_length(&ds_plan, &ds_snap)?;
     check_pieces(&ds_plan, &ds_snap)?;
-    check_context(&ds_plan, &ds_snap)?;
+    check_context(repo, &ds_plan, &ds_snap)?;
     check_parallel(&ds_plan, &ds_snap)?;
-    check_pages(&ds_plan, &ds_snap)?;
-    check_search(&ds_plan, &ds_snap)?;
     ds_plan.hunter_model = Some("amazon/ergo".into());
     let mut ergo_team = Team {
         model: ErgoToolsModel { saw_tools: false },
@@ -120,16 +118,26 @@ impl Model for PiecesModel {
     }
 }
 
-fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+fn check_context(repo: &Repo, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+    let run = repo.last_run()?;
     let mut team = Team {
         model: LongThoughtModel { calls: 0 },
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
-    let mut sheet = symbiote_engine::Sheet::default();
+    let own = |step: &str| symbiote_engine::Origin {
+        project: repo.project(),
+        run,
+        attempt: 1,
+        step: step.into(),
+    };
+    let mut sheet = symbiote_engine::Sheet {
+        origin: Some(own("first")),
+        ..Default::default()
+    };
     let reply = team.execute(&symbiote_core::Step::Hunt, plan, snapshot, &mut sheet)?;
     assert_eq!(team.model.calls, 10, "started over to look for more");
     assert!(matches!(reply, Reply::Hunt(Some(_))));
-    sheet.meter = Default::default();
+    (sheet.meter, sheet.origin) = (Default::default(), Some(own("next")));
     let again = team.execute(&Step::Hunt, plan, snapshot, &mut sheet);
     assert!(again.is_err());
     assert_eq!(
@@ -169,8 +177,8 @@ impl Model for LongThoughtModel {
             }
             let long = "s".repeat(if is_warned { 60 * 1024 } else { 9 });
             let thought = "t".repeat(if matches!(self.calls, 7 | 8) { 20 } else { 120 } * 1024);
-            let search = json!({"search":format!("{long}_{}", self.calls)});
-            Ok(thinking(response(search), &thought))
+            let command = json!({"command":format!(": {long}_{}", self.calls)});
+            Ok(thinking(response(command), &thought))
         })
     }
 }
@@ -196,112 +204,6 @@ fn check_parallel(ds_plan: &Plan, ds_snap: &Snapshot) -> Result<()> {
     );
 
     Ok(())
-}
-
-fn check_pages(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
-    let file = snapshot.path().join(&plan.context[0]);
-    let kept = fixture_text(&file)?;
-    let text = format!("{}é{}", "x".repeat(99), "x".repeat(40 * 1024));
-    fs::write(&file, text)?;
-    let mut team = Team {
-        model: PagesModel(vec![], plan.context[0].clone()),
-        sandbox: Disposable::new(sample(Runtime::Bun))?,
-    };
-    let mut sheet = symbiote_engine::Sheet::default();
-    let reply = team.execute(&Step::Hunt, plan, snapshot, &mut sheet)?;
-    assert_eq!(reply, Reply::Hunt(None));
-    let ends = [32 * 1024, 99 + 8 * 1024];
-    assert_eq!(team.model.0, ends, "a look into the middle of a file grew");
-    fs::write(&file, kept)?;
-    Ok(())
-}
-
-struct PagesModel(Vec<u64>, String);
-
-impl Model for PagesModel {
-    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
-        model::scripted(input, |request| {
-            let messages = request["messages"].as_array().context("missing messages")?;
-            let mut errors = vec![];
-            for page in messages.iter().filter(|m| m["role"] == "tool") {
-                let page: Value = serde_json::from_str(page["content"].as_str().unwrap_or(""))?;
-                self.0.extend(page["next_byte"].as_u64());
-                errors.extend(page["error"].as_str().map(str::to_owned));
-            }
-            if !self.0.is_empty() {
-                assert_eq!(errors, ["unknown tool"]);
-                return Ok(response(json!({"finding":null,"covered":"ok"})));
-            }
-            Ok(tool_calls(&[
-                ("read_page", json!({"read":"0"})),
-                ("read_page", json!({"slot":self.1,"offset":100})),
-                ("open_file", json!({"read":"0"})),
-            ]))
-        })
-    }
-}
-
-fn check_search(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
-    let file = snapshot.path().join(&plan.context[0]);
-    let kept = fixture_text(&file)?;
-    let lines = [
-        "apple(1)",
-        "type Sign = 'x'|'y'",
-        "pear = 'x'",
-        "first then last",
-        "last then first",
-    ];
-    fs::write(&file, lines.join("\n"))?;
-    let asked = vec![
-        (json!({"query":"apple|pear"}), vec![1, 3]),
-        (json!({"search":"apple|pear","skip":1}), vec![3]),
-        (
-            json!({"search":"APPLE|PEAR","ignore_case":true}),
-            vec![1, 3],
-        ),
-        (json!({"search":"apple\\(|plum"}), vec![1]),
-        (json!({"search":"first.*last"}), vec![4]),
-        (json!({"search":"'x'|'y'"}), vec![2]),
-        (json!({"search":"pear || plum"}), vec![]),
-        (json!({"search":"plum"}), vec![]),
-    ];
-    let mut team = Team {
-        model: SearchModel(asked),
-        sandbox: Disposable::new(sample(Runtime::Bun))?,
-    };
-    let mut sheet = symbiote_engine::Sheet::default();
-    let reply = team.execute(&Step::Hunt, plan, snapshot, &mut sheet)?;
-    assert_eq!(reply, Reply::Hunt(None));
-    fs::write(&file, kept)?;
-    Ok(())
-}
-
-struct SearchModel(Vec<(Value, Vec<u64>)>);
-
-impl Model for SearchModel {
-    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
-        model::scripted(input, |request| {
-            let messages = request["messages"].as_array().context("missing messages")?;
-            let answers = messages.iter().filter(|m| m["role"] == "tool");
-            let answers: Vec<&str> = answers.filter_map(|m| m["content"].as_str()).collect();
-            if !answers.is_empty() {
-                assert_eq!(answers.len(), self.0.len());
-                for (answer, (asked, lines)) in answers.into_iter().zip(&self.0) {
-                    let answer: Value = serde_json::from_str(answer)?;
-                    let hits = answer["hits"].as_array().context("missing hits")?;
-                    let found = hits.iter().filter_map(|hit| hit["line"].as_u64());
-                    assert_eq!(&found.collect::<Vec<_>>(), lines, "wrong lines for {asked}");
-                }
-                return Ok(response(json!({"finding":null,"covered":"ok"})));
-            }
-            let calls = self.0.iter().map(|(asked, _)| {
-                let mut asked = asked.clone();
-                asked["slot"] = json!(0);
-                ("search_code", asked)
-            });
-            Ok(tool_calls(&calls.collect::<Vec<_>>()))
-        })
-    }
 }
 
 struct LengthWrapModel {
@@ -373,7 +275,7 @@ impl Model for ParallelToolsModel {
 
 impl ParallelToolsModel {
     fn start(&mut self, request: Value, usage: Value) -> Result<Value> {
-        assert!(request["tools"].as_array().is_some_and(|t| t.len() == 3));
+        assert!(request["tools"].as_array().is_some_and(|t| t.len() == 1));
         assert!(request.get("tool_choice").is_none());
         assert!(
             request["reasoning_effort"] == "high",
@@ -381,8 +283,8 @@ impl ParallelToolsModel {
         );
         self.tools_turn0 = request["tools"].clone();
         let mut reply = tool_calls(&[
-            ("read_page", json!({"read":0,"offset":0})),
-            ("search_code", json!({"search":"return"})),
+            ("run", json!({"command":"ls"})),
+            ("run", json!({"command":"echo same; exit 3"})),
         ]);
         reply["usage"] = usage;
         Ok(thinking(reply, "check target and callers"))
@@ -404,14 +306,14 @@ impl ParallelToolsModel {
         assert!(
             msgs[4]["content"]
                 .as_str()
-                .is_some_and(|s| s.contains("excerpt"))
+                .is_some_and(|s| s.starts_with("exit 0\n"))
         );
         assert!(msgs[5]["role"] == "tool");
         assert!(msgs[5]["tool_call_id"] == "call_1");
         assert!(
             msgs[5]["content"]
                 .as_str()
-                .is_some_and(|s| s.contains("hits")),
+                .is_some_and(|s| s == "exit 3\nsame\n"),
             "parallel tool history mismatch: {msgs:?}"
         );
         self.saw_parallel_tool_results = true;
@@ -448,7 +350,7 @@ impl Model for ErgoToolsModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |request| {
             assert!(request["model"] == "amazon/ergo");
-            assert!(request["tools"].as_array().is_some_and(|t| t.len() == 3));
+            assert!(request["tools"].as_array().is_some_and(|t| t.len() == 1));
             assert!(
                 request.get("tool_choice").is_none(),
                 "amazon/ergo should receive native tools: {request}"

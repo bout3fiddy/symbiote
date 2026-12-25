@@ -165,7 +165,11 @@ impl Workers for Quiet {
 struct Stored(Vec<Answer>);
 
 impl Sandbox for Stored {
-    fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+    fn machine(&self) -> &dyn Machine {
+        &FOLDERS
+    }
+
+    fn run(&mut self, _: &Plan, root: &Path) -> Result<Vec<u8>> {
         let is_suite = fixture_text(root.join(RUNNER))?.contains(r#"\"suite\":true"#);
         let tell = |(code, output): &Answer| json!({"code": code, "output": output});
         let check = json!({"phase": "check", "index": 0, "code": 0, "duration_ms": 1});

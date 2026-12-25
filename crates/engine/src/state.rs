@@ -4,7 +4,7 @@ use crate::git::{Base, Repo};
 use crate::journal;
 use crate::line::{self, Progress};
 use crate::round::next;
-use crate::{Plan, Trace};
+use crate::{Plan, Trace, talk};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -191,6 +191,7 @@ pub(crate) fn finish(db: &Saving<'_>, ticket: Ticket, outcome: Outcome) -> Resul
     if !matches!(outcome, Outcome::Interrupted | Outcome::Stale) {
         db.execute("DELETE FROM next WHERE run = ?1", [ticket.id])?;
     }
+    talk::forget(db, ticket.id, "*")?;
     if ticket.row.is_some() && ticket.bug.is_none() {
         line::settle(db, &ticket, outcome)?;
     }

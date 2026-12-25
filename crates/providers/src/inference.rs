@@ -2,18 +2,20 @@ mod context;
 mod exchange;
 mod intent;
 mod panel;
-mod tools;
 
 use crate::{
     catalog::MODELS,
+    desk::Desk,
+    machine::Machine,
     model::{
         Effort, Finish, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request, Response,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
-use exchange::{Exchange, fits};
+use exchange::{Exchange, is_spent};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::time::Instant;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Action, Claim, Edit, Reply, Step, clipped};
@@ -22,7 +24,6 @@ use symbiote_engine::{
 };
 
 const TURNS_MAX: usize = 60;
-const TESTS_MAX: usize = 8;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
 const DRAFT_PROJECTION_CHARS_MAX: usize = 16 * 1024;
@@ -30,21 +31,17 @@ const JSON_OBJECT_TRIES_MAX: usize = 64;
 const JSON_TEXT_BYTES_MAX: usize = 2 * REPLY_BYTES_MAX as usize;
 const _: () = {
     assert!(CLAIM_TEXT_CHARS_MAX >= SUMMARY_CHARS_MAX);
-    assert!(TESTS_MAX < TURNS_MAX);
     assert!(DRAFT_PROJECTION_CHARS_MAX * 4 <= REASONING_ECHO_BYTES_MAX);
 };
-
-pub type Bench<'a> = dyn Fn((Claim, &str)) -> Result<Value> + 'a;
 
 pub fn ask(
     model: &mut impl ModelProvider,
     step: &Step,
-    (plan, snapshot): (&Plan, &Snapshot),
+    (plan, snapshot, machine): (&Plan, &Snapshot, &dyn Machine),
     sheet: &mut Sheet,
-    bench: Option<&Bench<'_>>,
 ) -> Result<Reply> {
     if step.is_front() {
-        return intent::write(model, step, (plan, snapshot), sheet);
+        return intent::write(model, step, (plan, snapshot, machine), sheet);
     }
     let is_mend = matches!(step, Step::Hunt)
         && sheet
@@ -53,18 +50,17 @@ pub fn ask(
             .is_some_and(|c| c.get("prior").and_then(|p| p.get("repair_probe")).is_some());
 
     let (id, message) = context::prepare(step, plan, sheet, is_mend)?;
-    let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
-    let prefix = context::prefix(plan, snapshot, step)?;
+    let prefix = context::prefix(plan, snapshot, step);
     let job = [Action::Hunt, Action::Repair][usize::from(matches!(step, Step::Repair(_)))];
     let without = [&sheet.exclude_models[..], &sheet.writers, &[id.to_owned()]].concat();
     let spares = plan.standings.line(job, MODELS, &without);
     assert!(!spares.contains(&id));
     let origin = sheet.origin.clone();
+    let files = standing(step, plan, snapshot)?;
     let task = Exchange {
         id,
+        who: &speaker(step)?,
         prefix: &prefix,
-        max_turns: TURNS_MAX,
-        can_read: true,
         effort: match step {
             Step::Judge(_) => KNOBS.judge,
             Step::Review(_) => KNOBS.review,
@@ -75,76 +71,84 @@ pub fn ask(
         plan,
         snapshot,
         origin: origin.as_ref(),
+        machine,
+        files: &files,
     };
-    if is_vote {
+    if matches!(step, Step::Judge(_) | Step::Review(_)) {
         assert!(!is_mend);
         return panel::evaluate(model, step, task, &message, sheet);
     }
     sheet.meter.model = Some(id.to_owned());
     match step {
-        Step::Hunt => hunt(model, task, &message, sheet, bench).map(Reply::Hunt),
-        Step::Repair(_) => repair(model, task, &message, sheet, bench),
+        Step::Hunt => hunt(model, task, &message, sheet).map(Reply::Hunt),
+        Step::Repair(_) => repair(model, task, &message, sheet),
         _ => bail!("invalid response stage"),
     }
 }
 
-const READ_ON: &str = "Before you end without a finding: only the beginning of some files was \
-    read. Read on where it says, or begin covered with \"Unread:\" and one sentence on why the \
-    rest cannot matter here:";
+fn speaker(step: &Step) -> Result<String> {
+    let action = json!(step.action().context("no job")?);
+    let who = action.as_str().context("no name")?.to_owned();
+    assert!(!who.is_empty());
+    assert!(!who.contains(' '));
+    Ok(who)
+}
+
+fn standing(step: &Step, plan: &Plan, snapshot: &Snapshot) -> Result<BTreeMap<String, String>> {
+    let mut files = BTreeMap::new();
+    if let Step::Review(fix) = step {
+        let fixed = snapshot.try_patched(plan, &fix.edit);
+        let fixed = fixed.map_err(anyhow::Error::msg)?.into_iter();
+        files.extend(fixed.map(|file| (file.path, file.contents)));
+        assert!(!files.is_empty());
+    }
+    let claim = step.claim().filter(|claim| claim.existing.is_none());
+    if let Some(claim) = claim {
+        let before = files.insert(snapshot.probe_path.clone(), claim.probe.clone());
+        assert!(before.is_none());
+    }
+    Ok(files)
+}
 
 fn hunt(
     model: &mut impl ModelProvider,
-    mut task: Exchange<'_>,
+    task: Exchange<'_>,
     stage: &Value,
     sheet: &mut Sheet,
-    bench: Option<&Bench<'_>>,
 ) -> Result<Option<Claim>> {
     let is_mend = !stage["correction"].is_null();
-    let is_more = sheet.thread.is_some();
-    assert!(!is_more || !is_mend);
-    let said = sheet.thread.iter().flat_map(|(_, said)| said.as_array());
-    let is_turn = |one: &&Value| one["Assistant"].is_string() || one["Calls"].is_object();
-    task.max_turns = TURNS_MAX.saturating_sub(said.flatten().filter(is_turn).count());
-    let is_over = |said: &Value| task.max_turns == 0 || !fits(said);
-    if sheet.thread.take_if(|(_, said)| is_over(said)).is_some() {
+    if let Some(own) = task.origin
+        && is_spent(own, task.who)?
+    {
+        own.forget(task.who)?;
         return Ok(None);
     }
-    let is_search = !is_mend && !is_more && task.plan.undo.is_none();
-    let (mut reminders, mut is_partial) = (0, false);
-    let done = task.checked(model, stage, sheet, bench, |data, sheet: &mut Sheet| {
+    let done = task.checked(model, stage, sheet, |data, sheet, _| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
         sheet.covered = note.or(sheet.covered.take());
         let is_own = data["finding"]["breaks_invariant"].as_bool();
         sheet.is_other = is_own == Some(false);
-        let found = lead(task.plan, data);
-        is_partial = false;
-        if is_search && matches!(found, Ok(None)) {
-            let (read, left) = context::unread(task.plan, task.snapshot, &sheet.meter)?;
-            sheet.read = Some(read);
-            let why = sheet.covered.as_deref().unwrap_or_default();
-            let why = why.split_once("Unread:").unwrap_or_default().1;
-            is_partial = !left.is_empty() && why.trim().is_empty();
-            if is_partial {
-                reminders += 1;
-                return Ok(Err(anyhow::anyhow!("{READ_ON} {}.", left.join(", "))));
-            }
-        }
-        Ok(found.and_then(|found| {
+        let found = lead(task.plan, data).and_then(|found| {
             ensure!(
                 is_own.is_some() || is_mend || task.plan.basis.is_none() || found.is_none(),
                 "invalid finding: breaks_invariant has to be true or false"
             );
             Ok(found)
-        }))
+        });
+        Ok(found)
     })?;
-    let found = if is_partial && reminders == 1 {
-        None
-    } else {
-        done?
-    };
+    let found = done?;
     let mut basis = task.plan.basis.iter();
     let is_told = basis.any(|basis| basis.request["report"].is_string());
-    sheet.thread.take_if(|_| is_mend || is_told);
+    if let Some(own) = task.origin
+        && (is_mend || is_told)
+    {
+        own.forget(task.who)?;
+    }
+    if found.is_none() && !is_mend && task.plan.undo.is_none() {
+        let count = task.snapshot.companions.len();
+        sheet.read = Some(1 + task.plan.basis.as_ref().map_or(0, |_| count));
+    }
     let (target, claim) = found.unzip();
     sheet.target = target.filter(|path| !is_mend && *path != task.plan.target);
     assert!(sheet.target.is_none() || claim.is_some());
@@ -175,51 +179,38 @@ fn repair(
     task: Exchange<'_>,
     stage: &Value,
     sheet: &mut Sheet,
-    bench: Option<&Bench<'_>>,
 ) -> Result<Reply> {
     assert!(stage["evidence"].is_object());
-    let refused = &stage["correction"]["prior"]["replace_patch"];
-    let refused: Option<Edit> = serde_json::from_value(refused.clone()).ok();
-    let draft = task.checked(model, stage, sheet, bench, |data, _| {
-        let edit = proposal(data, task.plan, task.snapshot, refused.as_ref());
+    let draft = task.checked(model, stage, sheet, |data, _, desk| {
+        let edit = proposal(&data, desk)?;
         Ok(edit.map_err(|why| json!({"patch_error": why})))
     })?;
-    assert_eq!(draft.is_ok(), sheet.thread.is_some());
     if let Err(problem) = &draft {
         sheet.meter.reason = Some("invalid_edit".into());
         sheet.correction = Some(problem.clone());
     }
+    assert!(draft.is_ok() || sheet.correction.is_some());
     Ok(Reply::Repair(draft.ok()))
 }
 
-fn proposal(
-    data: Value,
-    plan: &Plan,
-    snapshot: &Snapshot,
-    last: Option<&Edit>,
-) -> Result<Edit, String> {
-    let mut edit: Edit =
-        serde_json::from_value(data).map_err(|why| format!("invalid edit JSON: {why}"))?;
-    edit.invariant = clean_summary(edit.invariant.take());
-    let mut fits = snapshot.try_patched(plan, &edit);
-    if fits.is_err()
-        && let Some(last) = last
-    {
-        let edits = [last.edits.as_slice(), &edit.edits].concat();
-        let whole = Edit {
-            edits,
-            test: edit.test.clone().or(last.test.clone()),
-            invariant: edit.invariant.clone(),
-        };
-        if let Ok(patches) = snapshot.try_patched(plan, &whole) {
-            (edit, fits) = (whole, Ok(patches));
-        }
-    }
-    let patches = fits?;
-    assert!(!patches.is_empty());
-    assert!(patches.len() <= plan.files_max());
-    snapshot.kept_tests(plan, &edit)?;
-    Ok(edit)
+fn proposal(data: &Value, desk: &mut Desk<'_>) -> Result<Result<Edit, String>> {
+    let edits = match desk.edits()? {
+        Ok(edits) => edits,
+        Err(why) => return Ok(Err(why)),
+    };
+    assert!(!edits.is_empty());
+    let text = |key: &str| data[key].as_str().map(str::to_owned);
+    let edit = Edit {
+        edits,
+        test: text("test"),
+        invariant: clean_summary(text("invariant")),
+    };
+    let (plan, snapshot) = desk.place;
+    let fits = snapshot.try_patched(plan, &edit).and_then(|patches| {
+        assert!(patches.len() <= plan.files_max());
+        snapshot.kept_tests(plan, &edit)
+    });
+    Ok(fits.map(|_| edit))
 }
 
 fn clean_text(text: Option<String>, max: usize) -> Option<String> {
@@ -468,8 +459,7 @@ struct ReachVerdict {
 pub fn check_reachability(
     model: &mut impl ModelProvider,
     advisory: &symbiote_core::advisory::AdvisoryRecord,
-    plan: &Plan,
-    snapshot: &Snapshot,
+    (plan, snapshot, machine): (&Plan, &Snapshot, &dyn Machine),
     sheet: &mut Sheet,
 ) -> Result<(bool, Option<String>)> {
     let judges = plan.standings.line(Action::Judge, MODELS, &[]);
@@ -477,7 +467,6 @@ pub fn check_reachability(
     assert!(!spares.contains(&id));
     let prefix = json!({
         "runtime": plan.recipe.runtime,
-        "catalog": context::catalog(plan),
     })
     .to_string();
     let advisory_text = format!(
@@ -500,14 +489,15 @@ pub fn check_reachability(
 
     let data = Exchange {
         id,
+        who: "reach",
         prefix: &prefix,
-        max_turns: TURNS_MAX,
-        can_read: true,
         effort: Effort::High,
         spares,
         plan,
         snapshot,
         origin: None,
+        machine,
+        files: &BTreeMap::new(),
     }
     .run(model, &stage, sheet)?;
     match serde_json::from_value::<ReachVerdict>(data) {

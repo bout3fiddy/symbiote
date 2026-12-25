@@ -702,7 +702,6 @@ impl<'a> Reporter<'a> {
 
     fn locate(&mut self, request: &Value) -> Result<Value> {
         let start = merge_payload(request)?;
-        assert!(start["catalog"].is_object());
         for part in ["path", "source", "neighbor", "companions", "focus"] {
             assert!(start[part].is_null(), "{part} hints at a file");
         }

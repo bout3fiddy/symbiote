@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 pub const WAIT_SECS_MAX: u64 = 900;
 const REFUSALS_MAX: u64 = 41;
 const CAPACITY_RETRIES_MAX: u64 = 2;
@@ -131,7 +133,7 @@ fn delayed(counter: &mut u64, limit: u64) -> Decision {
     Decision::RetryAfter(delay)
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Corrections {
     asked: usize,
     silent: usize,

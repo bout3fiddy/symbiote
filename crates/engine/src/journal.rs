@@ -14,6 +14,7 @@ pub(crate) const TRACE_BYTES_MAX: usize = 1024 * 1024;
 pub(crate) const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
 pub const WINDOW_MAX: u64 = 4096;
 const BATCH_MAX: u64 = 64;
+const COMMAND_BYTES_MAX: usize = 200;
 const _: () = {
     assert!(STAGES_MAX > 7 + 3 * symbiote_core::REPAIRS_MAX as usize);
     assert!(PROOF_BYTES_MAX > crate::PROBE_BYTES_MAX);
@@ -264,39 +265,20 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
 }
 
 impl Meter {
-    pub fn note_read(&mut self, found: &Value) {
+    pub fn note_command(&mut self, command: &str, known: &[String]) {
         let Some(call) = self.calls.last_mut() else {
             return;
         };
-        let label = match (&found["path"], &found["query"]) {
-            (Value::String(path), _) => {
-                let next = found["next_byte"].as_u64().unwrap_or_default();
-                let excerpt = found["excerpt"].as_str().unwrap_or_default().len() as u64;
-                format!("{path}@{}-{next}", next.saturating_sub(excerpt))
-            }
-            (_, Value::String(query)) => format!("?{query}"),
-            _ => format!("!{}", found["code"]),
-        };
-        assert!(label.len() > 1);
         assert!(call.calls.is_empty());
-        call.reads.push(label);
-    }
-
-    pub fn read_up_to(&self, path: &str, shown: usize) -> usize {
-        assert!(!path.is_empty());
-        let reads = self.calls.iter().flat_map(|call| &call.reads);
-        let pages = reads.filter_map(|read| {
-            let (_, pages) = read.rsplit_once('@').filter(|(one, _)| *one == path)?;
-            let (from, to) = pages.split_once('-')?;
-            let (from, to) = (from.parse::<usize>().ok()?, to.parse().ok()?);
-            (from <= to).then_some((from, to))
-        });
-        let mut pages: Vec<_> = pages.collect();
-        pages.sort_unstable();
-        let read_on = |end: usize, (from, to)| if from <= end { end.max(to) } else { end };
-        let end = pages.into_iter().fold(shown, read_on);
-        assert!(end >= shown);
-        end
+        let is_part = |c: char| c.is_alphanumeric() || "/._-@+".contains(c);
+        let words = command.split(|c| !is_part(c));
+        let paths = words.map(|word| word.trim_start_matches("./"));
+        let paths = paths.filter(|path| known.iter().any(|one| one == path));
+        let paths = paths.map(str::to_owned);
+        let ran = format!("?{}", clipped(command, COMMAND_BYTES_MAX));
+        assert!(!command.is_empty());
+        call.reads.extend(std::iter::once(ran).chain(paths));
+        call.reads.dedup();
     }
 
     pub(crate) fn is_idle(&self) -> bool {

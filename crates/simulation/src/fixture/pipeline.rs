@@ -155,7 +155,7 @@ impl Model for RecoveryModel {
                     .unwrap_or("");
                 if self.judge_calls <= 3 {
                     assert!(!last.contains("out of turns"), "gave up reading too early");
-                    return Ok(metered_response(json!({"read":9999}), usage));
+                    return Ok(metered_response(json!({"command":9999}), usage));
                 }
                 if self.judge_calls == 4 {
                     assert!(last.contains("out of turns"), "endless failed reads");

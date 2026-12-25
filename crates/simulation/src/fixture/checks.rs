@@ -426,7 +426,11 @@ struct FlakySandbox {
 }
 
 impl Sandbox for FlakySandbox {
-    fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+    fn machine(&self) -> &dyn Machine {
+        &FOLDERS
+    }
+
+    fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
         let runner = fixture_text(root.join(RUNNER))?;
         let is_suite = runner.contains(r#"\"suite\":true"#);
         if is_suite {
@@ -448,6 +452,6 @@ impl Sandbox for FlakySandbox {
                 return Ok(format!("SYMBIOTE_RESULT={result}\n").into_bytes());
             }
         }
-        self.inner.run(root)
+        self.inner.run(plan, root)
     }
 }

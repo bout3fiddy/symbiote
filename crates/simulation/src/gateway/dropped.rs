@@ -135,6 +135,7 @@ fn converse(model: &mut Boundless<'_>, pace: &Pace, home: &Path, scene: &Scene) 
         project: "a".into(),
         run: 7,
         attempt: 5,
+        step: "any".into(),
     };
     let (reply, spent) = ask(model, profile, &origin);
     let end = match &reply {
@@ -183,7 +184,6 @@ fn ask(
         max_tokens: 100,
         messages: &[Message::User("find a bug".into())],
         can_call: false,
-        can_test: false,
         origin: Some(origin),
     });
     (reply, model.take_failure_usage())

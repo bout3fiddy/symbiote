@@ -1,11 +1,12 @@
+use crate::machine::{self, Machine, Vm};
 use anyhow::{Context, Result, ensure};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::fmt;
 use std::path::Path;
 use std::process::Command;
 use symbiote_core::pace::{Account, DAY_MS, MAX_PERIOD_MS, Month};
 use symbiote_core::schedule::WORKERS_MAX;
-use symbiote_engine::process;
+use symbiote_engine::{Plan, Snapshot, process};
 
 pub(crate) const OUTPUT_BYTES_MAX: usize = 256 * 1024;
 pub const ARCHIVE_BYTES_MAX: usize = 128 * 1024 * 1024;
@@ -29,7 +30,47 @@ impl fmt::Display for Unavailable {
 impl std::error::Error for Unavailable {}
 
 pub trait Sandbox: Send {
-    fn run(&mut self, root: &Path) -> Result<Vec<u8>>;
+    fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>>;
+    fn machine(&self) -> &dyn Machine;
+    fn prepare(&mut self, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+        assert_eq!(plan.recipe.probe_path, snapshot.probe_path);
+        Ok(())
+    }
+}
+
+pub struct Local;
+
+impl Sandbox for Local {
+    fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
+        machine::check(self.machine(), plan, root)
+    }
+
+    fn machine(&self) -> &dyn Machine {
+        &Vm
+    }
+
+    fn prepare(&mut self, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+        machine::prepare(self.machine(), plan, snapshot)
+    }
+}
+
+impl Capacity for Local {
+    fn name(&self) -> &'static str {
+        "local"
+    }
+
+    fn available(&self) -> Result<Availability> {
+        let count = std::thread::available_parallelism()?.get();
+        let copies = machine::names(self.machine())?.len();
+        assert!(count > 0);
+        Ok(Availability {
+            parallel_starts: count.min(WORKERS_MAX),
+            blocked: None,
+            retry_at_ms: 0,
+            monthly: None,
+            details: json!({"copies": copies}),
+        })
+    }
 }
 
 pub trait Capacity: Send + Sync {

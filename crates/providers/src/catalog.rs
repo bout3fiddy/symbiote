@@ -106,23 +106,23 @@ impl Profile {
     pub fn discipline(self) -> &'static str {
         let prompt = match model_family(self.id) {
             "deepseek" => {
-                "Work zero-shot without scripted chain-of-thought prose. Batch independent \
-                read_page and search_code tool calls in parallel; do not re-read unchanged spans \
+                "Work zero-shot without scripted chain-of-thought prose. Put \
+                independent reads and searches into one command; do not re-read unchanged spans \
                 and drop a lead after 2 checks without narrowing evidence."
             }
             "ergo" => {
-                "Batch read_page and search_code tool calls to verify callers and guards directly. \
-                Keep rationale terse and citation-dense; when finished, emit one raw JSON object \
-                with zero prose, Markdown, or shell commands."
+                "Put several reads and searches into one command to verify callers and guards \
+                directly. Keep rationale terse and citation-dense; when finished, emit one raw \
+                JSON object with zero prose or Markdown."
             }
             "glm" => {
-                "Follow leading constraints strictly. Batch read_page and search_code tool calls \
-                to verify every symbol and caller directly before answering, and strip unrelated \
+                "Follow leading constraints strictly. Put several reads and searches into one \
+                command to verify every symbol and caller directly before answering, and strip unrelated \
                 changes or debug residue from any patch."
             }
             "kimi" => {
-                "Verify interprocedural callers, invariants, and sibling call sites directly using \
-                batched read_page and search_code tool calls before deciding. Keep verdicts and \
+                "Verify interprocedural callers, invariants, and sibling call sites directly, \
+                several in one command, before deciding. Keep verdicts and \
                 diffs minimal, citation-backed, and free of residue."
             }
             _ => {

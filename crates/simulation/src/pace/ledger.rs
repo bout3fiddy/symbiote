@@ -42,6 +42,7 @@ fn origin(project: &str, run: u64) -> Origin {
         project: project.into(),
         run,
         attempt: 5,
+        step: "any".into(),
     }
 }
 

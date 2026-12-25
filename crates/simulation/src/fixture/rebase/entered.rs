@@ -51,6 +51,7 @@ impl Till {
             project: self.repo.project(),
             run: self.run,
             attempt,
+            step: "any".into(),
         };
         let sent = self.pace.send("any", Some(&origin))?;
         sent.ok().context("held back")

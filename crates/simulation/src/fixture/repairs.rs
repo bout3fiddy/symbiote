@@ -95,26 +95,26 @@ impl Model for Repair {
             let turn = self.0;
             self.0 += 1;
             let answer = match turn {
-                0 => json!({"read":999}),
-                1 => json!({"read":0}),
-                2 => json!({"read":0}),
+                0 => json!({"command":""}),
+                1 => json!({"command":format!("cat {}", c.path)}),
+                2 => json!({"command":"ls nowhere"}),
                 3 => {
                     let messages = q["messages"].as_array().context("missing turns")?;
                     assert!(
                         messages[4]["content"]
                             .as_str()
-                            .is_some_and(|s| s.contains("invalid context slot"))
+                            .is_some_and(|s| s.starts_with("Nothing ran"))
                     );
                     assert!(
                         messages[6]["content"]
                             .as_str()
-                            .is_some_and(|s| s.contains("excerpt"))
+                            .is_some_and(|s| s.contains(c.source.trim()))
                     );
                     assert!(
                         messages[8]["content"]
                             .as_str()
-                            .is_some_and(|s| s.contains("repeated page")),
-                        "missing read correction"
+                            .is_some_and(|s| s.contains("No such file")),
+                        "hid what went wrong"
                     );
                     json!({
                         "finding":{
@@ -197,28 +197,28 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
             edits(&[[c.path, "NONEXISTENT", c.after]])
         }
         10 => {
-            corrected(q, ERGO, "NONEXISTENT", "before substring not found")?;
+            corrected(q, ERGO, "NONEXISTENT", "your copy is unchanged")?;
             json!({"edits":"range.ts"})
         }
         11 => {
-            corrected(q, ERGO, "range.ts", "invalid edit JSON: invalid type")?;
+            corrected(q, ERGO, "range.ts", "your copy is unchanged")?;
             edits(&[["other.ts", c.before, c.after]])
         }
         12 => {
-            corrected(q, ERGO, "other.ts", "not an editable or hardening path")?;
-            edits(&[[c.path, "null, 30", "null, 40"]])
+            corrected(q, ERGO, "other.ts", "your copy is unchanged")?;
+            edits(&[[c.path, c.before, "Math.max.bind(null, 40)"]])
         }
         13 => {
             corrected(q, ERGO, "null, 40", "\"probe_output\":\"error")?;
-            edits(&[[c.path, "null, 40", "null, 50"]])
+            edits(&[[c.path, c.before, "Math.max.bind(null, 50)"]])
         }
         14 => {
             let payload = merge_payload(q)?;
             let refused = &payload["correction"]["prior"]["replace_patch"];
             assert_eq!(q["model"], GLM, "a refused writer went on");
             assert_eq!(q["reasoning_effort"], json!(KNOBS.repair));
-            assert_eq!(refused["edits"].as_array().map(Vec::len), Some(3));
-            edits(&[[c.path, "Math.max.bind(null, 50)", c.after]])
+            assert_eq!(refused["edits"].as_array().map(Vec::len), Some(1));
+            c.fix()
         }
         15 | 16 => {
             assert_eq!(q["model"], [KIMI, DEEPSEEK][turn - 15], "wrong reviewer");

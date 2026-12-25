@@ -31,11 +31,13 @@ pub use project::{Inventory, SOURCE_BYTES_MAX};
 pub const PROBE_BYTES_MAX: usize = 32 * 1024;
 pub const TITLE_BYTES_MAX: usize = 160;
 mod state;
+mod talk;
 
 pub use git::{Base, Repo, command as git_command};
 pub use journal::now as now_ms;
 pub use project::{Basis, Patch, Plan, RUNNER, Snapshot, normalized_text};
 pub use state::{Proposal, Record, Ticket, Undo, atomic};
+pub use talk::open_talks;
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -65,15 +67,11 @@ impl BudgetStop {
         stop.is_some_and(|stop| ![Self::LOST, Self::UNPRICED].contains(stop))
     }
 
-    pub(crate) fn cut_off(error: &anyhow::Error, meter: &Meter) -> Result<CutOff> {
+    pub(crate) fn cut_off(error: &anyhow::Error) -> Result<CutOff> {
         if error.downcast_ref() == Some(&Self::UNPRICED) {
             return Ok(CutOff::Unpriced);
         }
-        let is_paid = meter
-            .bills()
-            .iter()
-            .any(|bill| bill.output_tokens.is_some());
-        let is_pause = !is_paid && Self::is_pause(error);
+        let is_pause = Self::is_pause(error);
         now_ms().map([CutOff::Failed, CutOff::Paused][usize::from(is_pause)])
     }
 }
@@ -97,6 +95,10 @@ pub trait Workers {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply>;
+    fn tidy(&self, project: &str) -> Result<()> {
+        assert!(!project.is_empty());
+        Ok(())
+    }
 }
 
 pub struct Options {

@@ -62,6 +62,7 @@ fn test_command(recipe: &Recipe, path: &str, title: Option<&str>) -> Vec<String>
 fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
     assert_eq!(recipe.runtime, Runtime::Go);
     recipe.probe_path = format!("{}_symbiote_test.go", project.stem);
+    recipe.setup.push(argv("go mod download"));
     recipe.checks.push(argv("go test -count=1 ./..."));
     let cmd = test_command(recipe, &recipe.probe_path, Some("TestSymbiote"));
     assert!(recipe.runtime.is_test(&recipe.probe_path));

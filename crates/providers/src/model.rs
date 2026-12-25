@@ -57,7 +57,6 @@ pub struct Request<'a> {
     pub max_tokens: u32,
     pub messages: &'a [Message],
     pub can_call: bool,
-    pub can_test: bool,
     pub origin: Option<&'a Origin>,
 }
 

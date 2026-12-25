@@ -142,9 +142,11 @@ impl<W: Workers> Workers for Shift<'_, W> {
             return Ok(Reply::Baseline);
         }
         let is_over = *step == Step::Hunt && !switches.is_asked_on.load(Ordering::Relaxed);
-        let reply = team.execute(step, plan, snapshot, sheet);
-        sheet.thread.take_if(|_| is_over);
-        reply
+        let reply = team.execute(step, plan, snapshot, sheet)?;
+        if let Some(own) = sheet.origin.as_ref().filter(|_| is_over) {
+            own.forget("hunt")?;
+        }
+        Ok(reply)
     }
 }
 
@@ -311,6 +313,7 @@ fn attached(
         project: repo.project(),
         run: u64::MAX >> 1,
         attempt: 1,
+        step: "any".into(),
     };
     let pace = Pace::acquire_in(home.path(), None)?;
     let killed = pace.send("any", Some(&asker))?;
@@ -536,6 +539,7 @@ fn crowded(case: Sample) -> Result<()> {
             project: "elsewhere".into(),
             run: 1,
             attempt: 1,
+            step: "any".into(),
         };
         let pace = Pace::acquire_in(seen.home, None)?;
         let send = |_| {

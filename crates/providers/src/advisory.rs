@@ -1,6 +1,6 @@
 pub(crate) mod osv;
 
-use crate::{ModelProvider, inference::check_reachability};
+use crate::{ModelProvider, inference::check_reachability, machine::Machine};
 use anyhow::Result;
 use symbiote_core::advisory::{ADVISORIES_MAX, AdvisoryRecord};
 use symbiote_engine::{Plan, Sheet, Snapshot, advisory::Verdict};
@@ -8,8 +8,7 @@ use symbiote_engine::{Plan, Sheet, Snapshot, advisory::Verdict};
 pub(crate) fn assess(
     model: &mut impl ModelProvider,
     items: &[AdvisoryRecord],
-    plan: &Plan,
-    snapshot: &Snapshot,
+    place: (&Plan, &Snapshot, &dyn Machine),
 ) -> Result<Vec<Verdict>> {
     assert!(!items.is_empty());
     assert!(items.len() <= ADVISORIES_MAX);
@@ -17,7 +16,7 @@ pub(crate) fn assess(
     for item in items {
         assert!(item.reachable.is_none());
         let mut sheet = Sheet::default();
-        let (reachable, reason) = check_reachability(model, item, plan, snapshot, &mut sheet)?;
+        let (reachable, reason) = check_reachability(model, item, place, &mut sheet)?;
         results.push(Verdict { reachable, reason });
     }
     assert_eq!(items.len(), results.len());

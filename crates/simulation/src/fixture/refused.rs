@@ -102,7 +102,7 @@ fn read_again() -> Result<()> {
     let (mut newest, mut drafts) = (String::new(), vec![]);
     for call in &crew.asked {
         if call.step == "repair" {
-            newest = format!(r#"\"{}\""#, drafted(&call.messages));
+            newest = format!("{}(n, limit)", drafted(&call.messages));
             continue;
         }
         assert_eq!(call.step, "review");

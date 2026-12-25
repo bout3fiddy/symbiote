@@ -75,7 +75,7 @@ pub fn encode(request: Request<'_>) -> Result<Value> {
         serde_json::to_vec(&payload["messages"])?.len() <= profile.context_bytes_max,
         "context full"
     );
-    payload["tools"] = tools_schema(request.can_test);
+    payload["tools"] = tools_schema();
     if !request.can_call {
         payload["tool_choice"] = json!("none");
     }

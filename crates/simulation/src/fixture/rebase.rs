@@ -105,7 +105,7 @@ fn moved_base(case: Sample) -> Result<()> {
             reopened::check_reopened(&repo, id)?;
             continue;
         }
-        assert_eq!(first["pending"]["base"], moved_head);
+        assert_eq!(first["pending"]["base"], moved_head, "{mode:?}: {first}");
         assert_eq!(first["pending"]["phase"], "preparing");
         deliver(&repo, id, &mut host, &mut rebaser)?;
         assert!(host.branch.is_some());
@@ -319,13 +319,10 @@ fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
             repo.git(&["add", "range.ts"])?;
         }
         Change::Moot => {
-            let renamed = case
-                .source
-                .replace("export const clampToMaximum", "export const old");
-            assert_ne!(renamed, case.source);
+            let old = format!("namespace old {{\n{}}}\n", case.source);
             let sound = "export const clampToMaximum = (n: number, limit: number) => \
                 Math.min(n, limit)\n";
-            fs::write(repo.root.join("range.ts"), format!("{renamed}{sound}"))?;
+            fs::write(repo.root.join("range.ts"), format!("{old}{sound}"))?;
             repo.git(&["add", "range.ts"])?;
         }
         Change::Conflict => {
@@ -504,18 +501,18 @@ impl Model for ReviewCounter {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |_q| {
             self.reviews += 1;
-            assert!(self.reviews <= 2 * interrupted::CUT_OFFS as usize);
+            assert!(self.reviews <= 1 + interrupted::CUT_OFFS as usize);
             let yes = json!({"approve":true,"reason":"supported"});
             match self.verdict {
                 Verdict::Reject => Ok(response(
                     json!({"approve":false,"reason":"overfit","summary":"too narrow"}),
                 )),
                 Verdict::Approve => Ok(response(yes)),
-                Verdict::Interrupted if self.reviews % 2 == 1 => Ok(metered_response(
+                Verdict::Interrupted if self.reviews == 1 => Ok(metered_response(
                     yes,
                     json!({"input_tokens":100, "output_tokens":20, "cost_usd":interrupted::USD}),
                 )),
-                Verdict::Interrupted => Err(symbiote_engine::BudgetStop("cancelled").into()),
+                Verdict::Interrupted => Err(symbiote_engine::BudgetStop::LOST.into()),
             }
         })
     }
@@ -725,8 +722,7 @@ struct CatalogShiftModel {
 
 impl Model for CatalogShiftModel {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
-        model::scripted(input, |q| {
-            let payload = merge_payload(&q)?;
+        model::scripted(input, |_| {
             let call = self.calls;
             self.calls += 1;
             let answer = match call {
@@ -743,15 +739,7 @@ impl Model for CatalogShiftModel {
                     })
                 }
                 1 | 2 | 4 | 5 => json!({"approve":true,"reason":"supported"}),
-                3 => {
-                    let slot = catalog_slot(&payload, self.case.path)?;
-                    assert!(
-                        payload["editable_slots"]
-                            .to_string()
-                            .contains(&slot.to_string())
-                    );
-                    self.case.fix()
-                }
+                3 => self.case.fix(),
                 _ => bail!("unexpected call {call}"),
             };
             Ok(response(answer))

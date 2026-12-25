@@ -1,123 +1,39 @@
 use crate::Team;
 use crate::advisory::{self, osv::Osv};
-use crate::boat::Boat;
 use crate::boundless::{Boundless, check_key};
 use crate::budget::{self, Pace};
-use crate::e2b::E2b;
-use crate::sandbox::{Availability, Capacity, Sandbox, Unavailable};
-use crate::settings;
-use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use crate::sandbox::{Capacity, Local, Sandbox};
+use anyhow::Result;
 use serde_json::Value;
-use std::path::Path;
 use symbiote_core::advisory::AdvisoryRecord;
 use symbiote_engine::advisory::{AdvisoryLedger, Reachability, Verdict, scan};
-use symbiote_engine::{Plan, Repo, Runtime, Snapshot, Workers, storage_home};
+use symbiote_engine::{Plan, Repo, Runtime, Snapshot, Workers};
 
 pub const ADVISORIES_HELP: &str =
     "Scan locked dependencies against OSV advisories (cached by lockfile hash)";
 pub const REFRESH_HELP: &str = "Bypass lockfile hash cache and re-query OSV";
 pub const LOGIN_HELP: &str =
-    "Check that BOUNDLESS_API_KEY is set and log in to the sandbox provider";
+    "Check that BOUNDLESS_API_KEY is set and that this machine can make project copies";
 pub const BUDGET_HELP: &str = "Show estimated model allowance and sandbox provider capacity";
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct SandboxConfig {
-    provider: Option<String>,
-    template: Option<String>,
-    concurrency: Option<usize>,
-}
-
-enum SelectedSandbox {
-    Boat(Boat),
-    E2b(E2b),
-}
-
-impl Sandbox for SelectedSandbox {
-    fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
-        match self {
-            Self::Boat(provider) => provider.run(root),
-            Self::E2b(provider) => provider.run(root),
-        }
-    }
-}
-
-impl Capacity for SelectedSandbox {
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Boat(provider) => provider.name(),
-            Self::E2b(provider) => provider.name(),
-        }
-    }
-
-    fn unavailable(&self) -> Unavailable {
-        match self {
-            Self::Boat(provider) => provider.unavailable(),
-            Self::E2b(provider) => provider.unavailable(),
-        }
-    }
-
-    fn available(&self) -> Result<Availability> {
-        match self {
-            Self::Boat(provider) => provider.available(),
-            Self::E2b(provider) => provider.available(),
-        }
-    }
-}
 
 pub fn workers(pace: &Pace, stop: fn() -> bool) -> Result<impl Workers + '_> {
     Ok(Team {
         model: Boundless::from_env(pace, stop)?,
-        sandbox: selected_sandbox()?,
+        sandbox: Local,
     })
 }
 
 pub fn pace() -> Result<Pace> {
-    Pace::acquire(selected_sandbox()?)
+    Pace::acquire(Local)
 }
 
 pub fn login() -> Result<()> {
     check_key()?;
-    match selected_sandbox()? {
-        SelectedSandbox::Boat(_) => Boat::login(),
-        SelectedSandbox::E2b(_) => E2b::login(),
-    }
+    Local.available().map(drop)
 }
 
 pub fn budget() -> Result<Value> {
-    let selected = selected_sandbox()?;
-    budget::status(&selected, "boundless")
-}
-
-fn selected_sandbox() -> Result<SelectedSandbox> {
-    let mut config: SandboxConfig = settings::read(&storage_home()?, "sandbox.json")?;
-    if let Ok(value) = std::env::var("SYMBIOTE_SANDBOX")
-        && !value.is_empty()
-    {
-        config.provider = Some(value);
-    }
-    if let Ok(value) = std::env::var("SYMBIOTE_E2B_TEMPLATE")
-        && !value.is_empty()
-    {
-        config.template = Some(value);
-    }
-    if let Ok(value) = std::env::var("SYMBIOTE_E2B_CONCURRENCY")
-        && !value.is_empty()
-    {
-        let parsed: usize = value.parse().context("invalid SYMBIOTE_E2B_CONCURRENCY")?;
-        config.concurrency = Some(parsed);
-    }
-    let provider = config.provider.as_deref().unwrap_or("e2b");
-    assert!(!provider.is_empty());
-    match provider {
-        "e2b" => Ok(SelectedSandbox::E2b(E2b::new(
-            config.template,
-            config.concurrency,
-        )?)),
-        "boat" => Ok(SelectedSandbox::Boat(Boat)),
-        other => bail!("unsupported sandbox provider {other}"),
-    }
+    budget::status(&Local, "boundless")
 }
 
 pub fn advisories(
@@ -147,7 +63,7 @@ impl Reachability for Review {
     ) -> Result<Vec<Verdict>> {
         let pace = Pace::inference()?;
         let mut model = Boundless::from_env(&pace, self.0)?;
-        let result = advisory::assess(&mut model, items, plan, snapshot);
+        let result = advisory::assess(&mut model, items, (plan, snapshot, Local.machine()));
         pace.finish()?;
         result
     }

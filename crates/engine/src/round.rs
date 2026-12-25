@@ -175,17 +175,23 @@ impl Controller<'_> {
             done => done,
         };
         assert_eq!(done.run(), id);
-        Ok(match done {
+        let done = match done {
             Turn::Step(round) => ControlFlow::Continue(round),
             Turn::Ended(run) => ControlFlow::Break(*run),
             Turn::Recheck(fix) => ControlFlow::Break(fix.work(self.repo, workers)),
-        })
+        };
+        if let Err(error) = workers.tidy(&self.repo.project()) {
+            eprintln!("Left copies of the project behind: {error:#}");
+        }
+        Ok(done)
     }
 
     fn again(&self, run: &Trace, next: Value) -> Result<(Plan, Snapshot, Next)> {
         assert!(run.outcome.is_none());
         let mut next: Next = serde_json::from_value(next).context("saved by another version")?;
+        let is_heard = |db: &Saving<'_>| talk::has(db, run.run.id, "hunt");
         let is_lost = next.step == Step::Hunt && run.has_listed();
+        let is_lost = is_lost && !self.repo.change(is_heard)?;
         ensure!(!is_lost, "the conversation of this hunt is gone");
         let row = run.run.bug.map(|bug| self.repo.row(bug)).transpose()?;
         let known = row.as_ref().and_then(|row| row.bug().ok()?.claim.as_ref());
@@ -409,7 +415,8 @@ impl Round {
                 .writers
                 .extend(drafts.filter_map(|stage| stage.meter.model.clone()));
         }
-        sheet.origin = repo.origin(run.run.id, run.latest());
+        let nth = (&step, run.stages.len(), &self.plan);
+        sheet.origin = Some(Origin::new(repo, (run.run.id, run.latest()), nth));
         let given = match step {
             Step::Repair(_) => repo.given(Kind::Fix, self.ticket.bug)?,
             Step::Review(_) => repo.given(Kind::Approval, self.row.as_ref().map(|row| row.id))?,
@@ -512,10 +519,14 @@ impl Round {
         let revise = self.next.attempts.retry(&step, &reply, &sheet);
         let is_partial = sheet.meter.differential_pass || sheet.fast;
         self.note(db, (&step, &reply), sheet, changed)?;
+        if revise.is_some() && self.next.attempts.is_for_another() {
+            talk::forget(db, self.ticket.id, "repair")?;
+        }
         self.next.step = match revise {
             Some(next) if !self.is_overspent(db, &next)? => next,
             _ => self.advance(db, step, reply, is_partial)?,
         };
+        talk::keep(db, self.ticket.id, &self.next.step)?;
         self.hand_on(db, refused)?;
         let is_judged = matches!(self.next.step, Step::Judge(_));
         assert!(!is_judged || self.row.is_some());
@@ -640,8 +651,8 @@ impl Round {
         let run = journal::trace(db, self.ticket.id)?.context("missing trace")?;
         assert!(run.outcome.is_none());
         let hunts = run.stages.iter().filter(|s| s.action == Action::Hunt);
-        let is_open =
-            self.next.attempts.thread.is_some() && hunts.count() < symbiote_core::FINDS_MAX;
+        let is_open = hunts.count() < symbiote_core::FINDS_MAX;
+        let is_open = is_open && talk::has(db, self.ticket.id, "hunt")?;
         assert!(!is_open || self.ticket.row.is_some());
         Ok(next.hunt_on(is_open, run.has_listed()))
     }
@@ -717,14 +728,11 @@ impl Round {
     ) -> Result<Record> {
         assert!(self.ticket.proposal.is_none());
         let (id, ticket) = (self.ticket.id, self.ticket);
-        let by = BudgetStop::cut_off(error, &sheet.meter)?;
+        let by = BudgetStop::cut_off(error)?;
         let run = controller.repo.change(|db| {
             journal::update(db, id, |trace| trace.measured(sheet, Err(error)))?;
-            if ticket.bug.is_some() {
+            if ticket.bug.is_some() || matches!(by, CutOff::Paused(_)) {
                 return state::leave(db, id, by);
-            }
-            if matches!(by, CutOff::Paused(_)) {
-                line::untried(db, &ticket)?;
             }
             state::finish(db, ticket, Outcome::Interrupted)
         })?;

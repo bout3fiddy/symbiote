@@ -3,7 +3,11 @@ use super::*;
 struct Cut;
 
 impl Sandbox for Cut {
-    fn run(&mut self, _: &Path) -> Result<Vec<u8>> {
+    fn machine(&self) -> &dyn Machine {
+        &FOLDERS
+    }
+
+    fn run(&mut self, _: &Plan, _: &Path) -> Result<Vec<u8>> {
         panic!("killed during simulation")
     }
 }
@@ -11,7 +15,11 @@ impl Sandbox for Cut {
 struct Says(&'static str);
 
 impl Sandbox for Says {
-    fn run(&mut self, _: &Path) -> Result<Vec<u8>> {
+    fn machine(&self) -> &dyn Machine {
+        &FOLDERS
+    }
+
+    fn run(&mut self, _: &Plan, _: &Path) -> Result<Vec<u8>> {
         Ok(self.0.into())
     }
 }
@@ -19,11 +27,15 @@ impl Sandbox for Says {
 struct Undone(Disposable, Sample);
 
 impl Sandbox for Undone {
-    fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+    fn machine(&self) -> &dyn Machine {
+        &FOLDERS
+    }
+
+    fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
         let source = fixture_text(root.join(self.1.path))?;
         assert!(source.contains(self.1.before), "the known fix stayed in");
         assert!(source.contains("def unrelated_helper"), "an older commit");
-        self.0.run(root)
+        self.0.run(plan, root)
     }
 }
 

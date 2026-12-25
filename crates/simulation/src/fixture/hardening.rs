@@ -98,10 +98,10 @@ fn asked_again(case: Sample, test: &str) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     repo.add_row(&resume::found(case, None)?.draft())?;
-    let only = json!({"test":NAME,"edits":[{"path":TEST,"before":"","after":test}]});
+    let whole = named(case, [TEST, NAME, test]);
     let model = Keeper {
         case,
-        fixes: vec![case.fix(), only],
+        fixes: vec![case.fix(), whole],
         told: String::new(),
     };
     let sandbox = Disposable::new(case)?;
@@ -126,7 +126,7 @@ fn asked_again(case: Sample, test: &str) -> Result<()> {
     assert_eq!(run.outcome, Outcome::Ready);
     assert!(team.model.told.contains("no fix without its test"));
     let changed = &repo.inspect(run.ticket.id, false)?["changed"];
-    assert_eq!(*changed, json!([case.path, TEST]), "the waiting fix");
+    assert_eq!(*changed, json!([TEST, case.path]), "the waiting fix");
     let fixes = repo.rows(Some(Kind::Fix), None)?;
     let [fix, old] = &fixes[..] else {
         bail!("the next fix took the place of the approved one")
@@ -166,14 +166,14 @@ fn kept_replay() -> Result<()> {
     ] {
         assert_eq!(
             keep(case, "", &[first, good.clone()], told)?,
-            [case.path, TEST]
+            [TEST, case.path]
         );
     }
     let same = [fix(&test(NAME, &red)), named(case, [TEST, OTHER, &other])];
     let there = file(&test(NAME, &idle));
     assert_eq!(
         keep(case, &there, &same, "once in its file")?,
-        [case.path, TEST]
+        [TEST, case.path]
     );
     Ok(())
 }

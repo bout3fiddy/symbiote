@@ -1,0 +1,114 @@
+use crate::database::{self, Database, Saving, rows};
+use crate::{Origin, Plan, Repo};
+use anyhow::Result;
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use symbiote_core::Step;
+
+const TALK_BYTES_MAX: usize = 4 * 1024 * 1024;
+const SAVED: &str = "INSERT INTO talk (run, who, step, record) VALUES (?1, ?2, ?3, ?4)
+    ON CONFLICT (run, who) DO UPDATE SET step = excluded.step, record = excluded.record";
+const ENDED: &str = "DELETE FROM talk
+    WHERE run IN (SELECT id FROM run WHERE record ->> '$.outcome' IS NOT NULL)
+        AND run NOT IN (SELECT run FROM line
+            WHERE kind = 'approval' AND state <> 'done' AND run IS NOT NULL)";
+const _: () = assert!(TALK_BYTES_MAX < 8 * 1024 * 1024);
+
+impl Origin {
+    pub(crate) fn new(
+        repo: &Repo,
+        (run, attempt): (u64, u64),
+        step: (&Step, usize, &Plan),
+    ) -> Self {
+        assert!(run > 0);
+        assert!(attempt > 0);
+        let (step, nr, plan) = step;
+        let same = json!([step, nr, plan.base.head]).to_string();
+        Self {
+            project: repo.project(),
+            run,
+            attempt,
+            step: format!("{:x}", Sha256::digest(same)),
+        }
+    }
+
+    fn store(&self) -> Database {
+        assert!(self.run > 0);
+        assert!(!self.step.is_empty());
+        database::store(Path::new(&self.project))
+    }
+
+    pub fn talk(&self, who: &str) -> Result<Option<(bool, Value)>> {
+        assert!(!who.is_empty());
+        let sql = "SELECT json_array(json(iif(step = ?3, 'true', 'false')), json(record))
+            FROM talk WHERE run = ?1 AND who = ?2";
+        let mut talk = self.store().read(sql, (self.run, who, &self.step))?;
+        assert!(talk.len() <= 1);
+        Ok(talk.pop())
+    }
+
+    pub fn begun(&self) -> Result<Vec<String>> {
+        let sql = "SELECT json_quote(who) FROM talk WHERE run = ?1 AND step = ?2 ORDER BY rowid";
+        let begun = self.store().read::<String>(sql, (self.run, &self.step))?;
+        assert!(begun.iter().all(|who| !who.is_empty()));
+        Ok(begun)
+    }
+
+    pub fn save(&self, who: &str, talk: &impl Serialize) -> Result<()> {
+        assert!(!who.is_empty());
+        let record = database::record(talk, TALK_BYTES_MAX)?;
+        let row = (self.run, who, &self.step, record);
+        let saved = self.store().change(|db| Ok(db.execute(SAVED, row)?))?;
+        assert_eq!(saved, 1);
+        Ok(())
+    }
+
+    pub fn forget(&self, who: &str) -> Result<()> {
+        self.store().change(|db| forget(db, self.run, who))
+    }
+}
+
+pub fn open_talks(project: &str) -> Result<Vec<(u64, String)>> {
+    let store = database::store(Path::new(project));
+    let sql = "SELECT json_array(run, who) FROM talk ORDER BY run";
+    if store.read::<Value>(sql, [])?.is_empty() {
+        return Ok(vec![]);
+    }
+    let open: Vec<(u64, String)> = store.change(|db| {
+        db.execute(ENDED, [])?;
+        rows(db, sql, [])
+    })?;
+    assert!(open.iter().all(|(run, _)| *run > 0));
+    assert!(open.is_sorted_by(|one, next| one.0 <= next.0));
+    Ok(open)
+}
+
+pub(crate) fn has(db: &Saving<'_>, run: u64, who: &str) -> Result<bool> {
+    let sql = "SELECT json_quote(who) FROM talk WHERE run = ?1 AND who = ?2";
+    let found = rows::<String>(db, sql, (run, who))?;
+    assert!(found.len() <= 1);
+    assert!(run > 0);
+    Ok(!found.is_empty())
+}
+
+pub(crate) fn forget(db: &Saving<'_>, run: u64, who: &str) -> Result<()> {
+    assert!(run > 0);
+    assert!(!who.is_empty());
+    let sql = "DELETE FROM talk WHERE run = ?1 AND who GLOB ?2";
+    db.execute(sql, (run, who)).map(drop).map_err(Into::into)
+}
+
+pub(crate) fn keep(db: &Saving<'_>, run: u64, next: &Step) -> Result<()> {
+    assert!(run > 0);
+    let own = match next {
+        Step::Hunt => "hunt",
+        Step::Repair(_) | Step::Verify(_) | Step::Review(_) => "re[pv]*",
+        _ => "",
+    };
+    let sql = "DELETE FROM talk WHERE run = ?1 AND who NOT GLOB ?2";
+    db.execute(sql, (run, own))?;
+    assert!(own.is_empty() || !own.ends_with('?'));
+    Ok(())
+}

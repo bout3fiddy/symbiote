@@ -1,0 +1,287 @@
+use super::*;
+use std::sync::Mutex;
+use symbiote_core::{Claim, Proof};
+use symbiote_providers::sandbox::Unavailable;
+
+const NOTE: &str = "notes.txt";
+const LOST: &str = "no usable Git history";
+const FULL: &str = "disk is full, which is no fault of the code";
+const KILLED: &str = "needed too much memory";
+const WIDE: usize = 3 * 1024 * 1024;
+
+pub(super) fn replay() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let choices = repo.discover(Some(Runtime::Bun))?;
+    let lens = Some(symbiote_core::Lens::Break);
+    let plan = repo.plan_for_target(choices, Runtime::Bun, case.path, lens, None)?;
+    let snapshot = repo.snapshot(&plan)?;
+    look_around((&plan, &snapshot), case)?;
+    fix_there((&plan, &snapshot), case)?;
+    machine_fails((&plan, &snapshot), case)
+}
+
+pub(super) struct Watched {
+    pub(super) open: Mutex<Vec<String>>,
+    fails: Option<(&'static str, i32)>,
+}
+
+impl Watched {
+    pub(super) fn new(fails: Option<(&'static str, i32)>) -> Self {
+        assert!(fails.is_none_or(|(_, code)| code > 0));
+        Self {
+            open: Mutex::new(vec![]),
+            fails,
+        }
+    }
+
+    pub(super) fn note(&self, args: &[&str]) {
+        let mut open = self.open.lock().expect("no panic with the names");
+        match args {
+            ["from", _, name] => open.push((*name).to_owned()),
+            ["drop", name] => open.retain(|known| known != name),
+            _ => {}
+        }
+        assert!(!args.is_empty());
+    }
+}
+
+impl Machine for Watched {
+    fn call(
+        &self,
+        args: &[&str],
+        input: Vec<u8>,
+        kept: [usize; 2],
+        secs: u64,
+    ) -> Result<process::Ran> {
+        let is_free = args[0] == "free" && self.fails.is_some_and(|(_, code)| code == 1);
+        let asked = String::from_utf8_lossy(&input).into_owned();
+        let mut ran = FOLDERS.call(args, input, kept, secs)?;
+        self.note(args);
+        let last = args[args.len() - 1];
+        if let Some((_, code)) = self.fails.filter(|(words, _)| {
+            args[0] == "run" && (last.contains(words) || asked.contains(words))
+        }) {
+            ran.code = code;
+        }
+        if is_free {
+            (ran.head, ran.size) = (b"1\n".into(), 2);
+        }
+        Ok(ran)
+    }
+}
+
+struct Desk(Watched);
+
+impl Sandbox for Desk {
+    fn machine(&self) -> &dyn Machine {
+        &self.0
+    }
+
+    fn run(&mut self, _: &Plan, _: &Path) -> Result<Vec<u8>> {
+        bail!("nothing to prove here")
+    }
+}
+
+struct Typist {
+    says: Vec<Value>,
+    heard: Vec<Vec<String>>,
+}
+
+impl Model for Typist {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |request| {
+            let messages = request["messages"].as_array().context("missing messages")?;
+            let is_new = |one: &&Value| one["role"] != "assistant";
+            let new = messages.iter().rev().take_while(is_new);
+            let new = new.filter_map(|one| one["content"].as_str().map(str::to_owned));
+            let mut new: Vec<_> = new.collect();
+            new.reverse();
+            self.heard.push(new);
+            assert!(
+                !self.says.is_empty(),
+                "asked again: {:?}",
+                self.heard.last()
+            );
+            Ok(match self.says.remove(0) {
+                Value::Array(commands) => {
+                    let calls = commands.iter().map(|one| match one {
+                        Value::String(text) => ("run", json!({"command":text})),
+                        _ => (one["name"].as_str().unwrap_or("run"), one.clone()),
+                    });
+                    tool_calls(&calls.collect::<Vec<_>>())
+                }
+                answer => response(answer),
+            })
+        })
+    }
+}
+
+type Told = (Result<Reply>, Vec<Vec<String>>, Sheet);
+
+fn talk(step: &Step, (plan, snapshot): (&Plan, &Snapshot), says: &[Value], own: Watched) -> Told {
+    assert!(!says.is_empty());
+    let mut team = Team {
+        model: Typist {
+            says: says.to_vec(),
+            heard: vec![],
+        },
+        sandbox: Desk(own),
+    };
+    let mut sheet = Sheet::default();
+    let reply = team.execute(step, plan, snapshot, &mut sheet);
+    let open = team.sandbox.0.open.lock().expect("no panic with the names");
+    assert_eq!(*open, Vec::<String>::new(), "left a copy behind");
+    (reply, team.model.heard, sheet)
+}
+
+fn look_around(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
+    let nothing = json!({"finding":null,"covered":"ok"});
+    let says = [
+        json!([
+            format!("cat {}", case.path),
+            format!("echo one >{NOTE}; cd /; exit 3")
+        ]),
+        json!([format!("cat {NOTE}; pwd; wc -c; exit 124"), "seq 1 20000"]),
+        json!([{"name":"open_file","command":"ls"}, {"command":""}, {"command":["ls"]}]),
+        json!(vec!["echo so many"; 9]),
+        json!([{"command":"echo late","seconds":"900000"}]),
+        nothing,
+    ];
+    let (reply, heard, sheet) = talk(&Step::Hunt, place, &says, Watched::new(None));
+    assert_eq!(reply?, Reply::Hunt(None));
+    assert_eq!(heard[1][0], format!("exit 0\n{}", case.source));
+    assert_eq!(heard[1][1], "exit 3\n");
+    let known: Vec<_> = heard[2][0].lines().collect();
+    assert_eq!(
+        (known[0], known[1]),
+        ("exit 124", "one"),
+        "lost what it wrote"
+    );
+    assert!(
+        known[2].ends_with("/project"),
+        "started elsewhere: {}",
+        known[2]
+    );
+    assert_eq!(known[3].trim(), "0", "read what was not meant for it");
+    let long = &heard[2][1];
+    assert!(long.starts_with("exit 0\n1\n2\n") && long.ends_with("\n19999\n20000\n"));
+    assert!(
+        long.contains(" bytes left out here]"),
+        "hid what is missing"
+    );
+    assert!(long.len() < 34 * 1024, "{} bytes", long.len());
+    let is_told = |text: &String| text.starts_with("Nothing ran.");
+    assert_eq!(heard[3].iter().filter(|text| is_told(text)).count(), 3);
+    assert_eq!(heard[4][7], "exit 0\nso many\n");
+    assert_eq!(heard[4][8], "At most 8 commands in one turn.");
+    assert_eq!(heard[5], ["exit 0\nlate\n"]);
+    let reads = sheet.meter.calls.iter().flat_map(|call| &call.reads);
+    let reads: Vec<_> = reads.collect();
+    assert!(
+        reads.contains(&&case.path.to_owned()),
+        "no trace: {reads:?}"
+    );
+    assert!(
+        !place.1.path().join(NOTE).exists(),
+        "wrote outside its copy"
+    );
+    assert_eq!(fixture_text(place.1.path().join(case.path))?, case.source);
+    Ok(())
+}
+
+fn proven(case: Sample) -> Step {
+    let claim = Claim {
+        title: "upper bound".into(),
+        probe: case.probe.into(),
+        ..Claim::default()
+    };
+    Step::Repair(Proof {
+        claim,
+        failure: "Expected: 9\nReceived: 12".into(),
+        judge_reasons: vec![],
+    })
+}
+
+fn fix_there(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
+    let fixed = case.source.replace(case.before, case.after);
+    let write = format!("cat >{} <<'END'\n{fixed}END\n", case.path);
+    let commit = "git add -A; git -c user.name=a -c user.email=a@b commit -qm mine";
+    let probe = &place.1.probe_path;
+    let done = json!({"invariant":"The limit holds."});
+    let says = [
+        done.clone(),
+        json!([format!(
+            "cat {probe}; {write}echo x >{NOTE}; {commit}; git status -s"
+        )]),
+        done.clone(),
+        json!([format!(
+            "rm {NOTE}; echo x >>{probe}; echo y >new.txt; git add new.txt"
+        )]),
+        done.clone(),
+        json!([format!("rm new.txt; head -c {WIDE} /dev/urandom >wide.bin")]),
+        done.clone(),
+        json!(["rm wide.bin; mv .git .gone"]),
+        done.clone(),
+        json!(["mv .gone .git; echo .gone >>.gitignore"]),
+        done.clone(),
+        json!(["rm .gitignore"]),
+        done,
+    ];
+    let (reply, heard, _) = talk(&proven(case), place, &says, Watched::new(None));
+    let Reply::Repair(Some(fix)) = reply? else {
+        bail!("no fix: {heard:?}")
+    };
+    assert_eq!(fix.invariant.as_deref(), Some("The limit holds."));
+    assert_eq!(fix.edits.len(), 1, "more than the fix");
+    assert_eq!(fix.edits[0].path, case.path);
+    let files = place.1.try_patched(place.0, &fix);
+    let files = files.map_err(anyhow::Error::msg)?;
+    assert_eq!(files[0].contents, fixed);
+    let said = |at: usize| heard[at].last().map_or("", String::as_str);
+    assert!(said(1).contains("your copy is unchanged"), "{}", said(1));
+    assert!(said(2).contains(case.probe.trim()), "no failing test there");
+    assert!(
+        said(3).contains(&format!("{NOTE} is not an editable")),
+        "{}",
+        said(3)
+    );
+    assert!(
+        said(5).contains("new.txt is not an editable"),
+        "{}",
+        said(5)
+    );
+    assert!(
+        said(7).contains("bytes: remove what is no fix"),
+        "{}",
+        said(7)
+    );
+    assert!(said(9).contains(LOST), "{}", said(9));
+    assert!(
+        said(11).contains(".gitignore is not an editable"),
+        "{}",
+        said(11)
+    );
+    Ok(())
+}
+
+fn machine_fails(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
+    let nothing = json!({"finding":null,"covered":"ok"});
+    for (code, words) in [(1, FULL), (137, KILLED)] {
+        let says = [json!(["echo hungry"]), nothing.clone()];
+        let own = Watched::new(Some(("echo hungry", code)));
+        let (reply, heard, _) = talk(&Step::Hunt, place, &says, own);
+        assert_eq!(reply?, Reply::Hunt(None));
+        assert!(heard[1][0].contains(words), "{}", heard[1][0]);
+        let fixed = json!([format!("echo >>{}", case.path)]);
+        for part in ["git diff --cached", "git add -A\ngit -c"] {
+            let own = Watched::new(Some((part, code)));
+            let says = [fixed.clone(), json!({})];
+            let (reply, ..) = talk(&proven(case), place, &says, own);
+            let error = reply.expect_err("a verdict from a broken machine");
+            assert!(error.is::<Unavailable>(), "{part} {code}: {error:#}");
+        }
+    }
+    Ok(())
+}

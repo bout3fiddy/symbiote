@@ -1,0 +1,274 @@
+use crate::sandbox::{OUTPUT_BYTES_MAX, Unavailable, archive};
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use symbiote_engine::process::{self, KILLED, Ran};
+use symbiote_engine::{Plan, RUNNER, Snapshot, open_talks};
+
+const TOOL: &str = "/usr/local/sbin/copy";
+const STARTED: &[u8] = b"symbiote:started\n";
+const WAIT_SECS: u64 = 60;
+const VERB_SECS: u64 = 120;
+const PREPARE_SECS: u64 = 1500;
+const CHECK_SECS: u64 = 3000;
+const SPARE_BYTES: u64 = 512 * 1024 * 1024;
+const BASES_MAX: usize = 6;
+const NAME_CHARS: usize = 12;
+const NOTE_BYTES_MAX: usize = 4 * 1024;
+const MACHINE: Unavailable = Unavailable("machine_unavailable");
+const FULL: Unavailable = Unavailable("machine_out_of_disk");
+const CROWDED: Unavailable = Unavailable("machine_out_of_memory");
+const START: &str = "exec 2>&1; printf 'symbiote:started\\n'; eval \"$1\"";
+const UNPACK: &str = "set -e; tar -xzmf -; git init -q -b main; git add -Af .
+    git -c user.name=symbiote -c user.email=symbiote@localhost commit -qm project";
+const PREPARE: &str = "set -e; cat >.symbiote-run.py; python3 .symbiote-run.py
+    git ls-files -o --exclude-standard --directory | sed 's|^|/|' >>.git/info/exclude
+    git -c user.name=symbiote -c user.email=symbiote@localhost commit -qam ready --allow-empty";
+const CHECK: &str = "set -e; git ls-files -z | xargs -0r rm -f --
+    tar -xzmf -; exec python3 .symbiote-run.py";
+const _: () = {
+    assert!(RUNNER.len() == ".symbiote-run.py".len());
+    assert!(WAIT_SECS < VERB_SECS);
+    assert!(VERB_SECS < PREPARE_SECS);
+    assert!(BASES_MAX > 1);
+};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+pub trait Machine: Sync {
+    fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran>;
+}
+
+pub struct Vm;
+
+impl Machine for Vm {
+    fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran> {
+        assert!(!args.is_empty());
+        assert!(secs > WAIT_SECS);
+        let mut tool = Command::new("sudo");
+        let tool = tool.args(["-n", TOOL]).args(args).current_dir("/");
+        process::ended(tool, input, kept, secs)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    pub kept: [usize; 2],
+    pub secs: u64,
+    pub is_online: bool,
+}
+
+pub(crate) struct Copy<'a> {
+    machine: &'a dyn Machine,
+    pub name: String,
+}
+
+pub(crate) fn digest(value: &Value) -> String {
+    let mut hash = format!("{:x}", Sha256::digest(value.to_string()));
+    hash.truncate(NAME_CHARS);
+    assert_eq!(hash.len(), NAME_CHARS);
+    assert!(hash.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+    hash
+}
+
+pub(crate) fn passing() -> String {
+    let nr = NEXT.fetch_add(1, Ordering::Relaxed);
+    assert!(nr < u64::MAX);
+    format!("temp-{}-{nr}", std::process::id())
+}
+
+pub(crate) fn kept(project: &str, run: u64, who: &str) -> String {
+    assert!(run > 0);
+    assert!(!who.is_empty());
+    format!(
+        "talk-{}-{run}-{}",
+        digest(&json!(project)),
+        digest(&json!(who))
+    )
+}
+
+fn verb(machine: &dyn Machine, args: &[&str]) -> Result<String> {
+    let ran = machine.call(args, vec![], [NOTE_BYTES_MAX * BASES_MAX, 0], VERB_SECS)?;
+    ensure!(ran.code == 0, "copy {} exited with {}", args[0], ran.code);
+    assert_eq!(ran.head.len(), ran.size);
+    Ok(String::from_utf8(ran.head)?)
+}
+
+pub(crate) fn names(machine: &dyn Machine) -> Result<Vec<String>> {
+    let names = verb(machine, &["list"]).context(MACHINE)?;
+    let names: Vec<_> = names.lines().map(str::to_owned).collect();
+    assert!(names.iter().all(|name| !name.is_empty()));
+    Ok(names)
+}
+
+impl<'a> Copy<'a> {
+    pub(crate) fn known(machine: &'a dyn Machine, name: String) -> Self {
+        assert!(!name.is_empty());
+        assert!(!name.starts_with('-'));
+        Self { machine, name }
+    }
+
+    pub(crate) fn of(machine: &'a dyn Machine, plan: &Plan, name: String) -> Result<Self> {
+        let copy = Self::known(machine, name);
+        verb(machine, &["from", &base(plan), &copy.name]).context(MACHINE)?;
+        Ok(copy)
+    }
+
+    pub(crate) fn end(&self) -> Result<()> {
+        verb(self.machine, &["end", &self.name]).map(drop)
+    }
+
+    pub(crate) fn drop(self) -> Result<()> {
+        verb(self.machine, &["drop", &self.name]).map(drop)
+    }
+
+    pub(crate) fn run(&self, command: &str, input: Vec<u8>, limits: Limits) -> Result<Ran> {
+        assert!(!command.is_empty());
+        let Limits {
+            kept: [head, tail],
+            secs,
+            is_online,
+        } = limits;
+        let net = ["off", "on"][usize::from(is_online)];
+        let shown = secs.to_string();
+        let args = [
+            "run", &self.name, net, &shown, "bash", "-c", START, "bash", command,
+        ];
+        let kept = [head + STARTED.len(), tail];
+        let ran = self.machine.call(&args, input, kept, secs + WAIT_SECS);
+        let mut ran = ran.context(MACHINE)?;
+        ensure!(ran.head.starts_with(STARTED), MACHINE);
+        ran.head.drain(..STARTED.len());
+        ran.size -= STARTED.len();
+        assert!(ran.head.len() <= head);
+        Ok(ran)
+    }
+
+    pub(crate) fn fault(&self, ran: &Ran) -> Result<Option<Unavailable>> {
+        if ran.code == 0 {
+            return Ok(None);
+        }
+        if ran.code == KILLED {
+            return Ok(Some(CROWDED));
+        }
+        let free: u64 = verb(self.machine, &["free"])?.trim().parse()?;
+        assert!(SPARE_BYTES > 0);
+        Ok((free < SPARE_BYTES).then_some(FULL))
+    }
+
+    pub(crate) fn must(&self, command: &str, input: Vec<u8>, limits: Limits) -> Result<Vec<u8>> {
+        let ran = self.run(command, input, limits)?;
+        if let Some(fault) = self.fault(&ran)? {
+            return Err(fault.into());
+        }
+        let said = String::from_utf8_lossy(&ran.head);
+        ensure!(ran.code == 0, "exited with {}: {said:.2000}", ran.code);
+        ensure!(ran.size == ran.head.len(), "oversized output");
+        Ok(ran.head)
+    }
+}
+
+fn base(plan: &Plan) -> String {
+    let (recipe, undo) = (&plan.recipe, plan.undo.as_ref());
+    let undo = undo.map(|undo| &undo.commit);
+    assert!(!plan.base.head.is_empty());
+    let same = json!([plan.base.head, recipe.runtime, recipe.setup, undo]);
+    format!("base-{}", digest(&same))
+}
+
+pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+    let base = base(plan);
+    if names(machine)?.contains(&base) {
+        return Ok(());
+    }
+    let draft = Copy::known(machine, passing());
+    let config = json!({"recipe": plan.recipe, "prepare": true});
+    let limits = Limits {
+        kept: [NOTE_BYTES_MAX, 0],
+        secs: PREPARE_SECS,
+        is_online: false,
+    };
+    verb(machine, &["new", &draft.name]).context(MACHINE)?;
+    let ready = (|| {
+        draft.must(UNPACK, archive(snapshot.path())?, limits)?;
+        let is_online = true;
+        let script = script(&config)?.into_bytes();
+        let limits = Limits {
+            is_online,
+            ..limits
+        };
+        draft.must(PREPARE, script, limits)?;
+        verb(machine, &["publish", &draft.name, &base])
+    })();
+    let bases = names(machine)?;
+    assert!(base.starts_with("base-"));
+    if ready.is_err() || !bases.contains(&base) {
+        let _ = draft.drop();
+    }
+    ensure!(
+        ready.is_ok() || bases.contains(&base),
+        ready
+            .err()
+            .context("no reason")?
+            .context("sandbox preparation failed")
+    );
+    let old = bases.iter().filter(|name| name.starts_with("base-"));
+    for name in old.filter(|name| **name != base).skip(BASES_MAX - 1) {
+        verb(machine, &["drop", name])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn script(config: &Value) -> Result<String> {
+    assert!(config.is_object());
+    let quoted = serde_json::to_string(&config.to_string())?;
+    let runner = include_str!("runner.py");
+    let script = format!("import json\nconfig = json.loads({quoted})\n{runner}");
+    assert!(script.len() > runner.len());
+    Ok(script)
+}
+
+pub(crate) fn tidy(machine: &dyn Machine, project: &str) -> Result<()> {
+    assert!(!project.is_empty());
+    let own = format!("talk-{}-", digest(&json!(project)));
+    let names = names(machine)?;
+    let open = open_talks(project)?;
+    let open: Vec<_> = open
+        .iter()
+        .map(|(run, who)| kept(project, *run, who))
+        .collect();
+    assert!(open.iter().all(|name| name.starts_with(&own)));
+    let is_left = |name: &&String| {
+        let mut parts = name.split('-');
+        let maker = parts
+            .next()
+            .filter(|kind| *kind == "temp")
+            .and(parts.next());
+        let is_alone = |pid: &str| {
+            pid != std::process::id().to_string() && !Path::new("/proc").join(pid).exists()
+        };
+        name.starts_with(&own) && !open.contains(name) || maker.is_some_and(is_alone)
+    };
+    for name in names.iter().filter(is_left) {
+        Copy::known(machine, name.clone()).drop()?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
+    assert!(root.join(RUNNER).is_file());
+    let limits = Limits {
+        kept: [OUTPUT_BYTES_MAX, 0],
+        secs: CHECK_SECS,
+        is_online: false,
+    };
+    let files = archive(root)?;
+    assert!(!files.is_empty());
+    let copy = Copy::of(machine, plan, passing())?;
+    let output = copy.must(CHECK, files, limits);
+    copy.drop()?;
+    output
+}

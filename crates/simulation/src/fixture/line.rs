@@ -231,6 +231,7 @@ fn mixed() -> Result<()> {
             project: queue.0.project(),
             run: queue.begin(first.id, Some(first.step))?,
             attempt: 1,
+            step: "any".into(),
         };
         sent += usize::from(pace.send("any", Some(&origin))?.is_ok());
     }

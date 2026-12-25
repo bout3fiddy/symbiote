@@ -1,3 +1,4 @@
+use crate::copies::FOLDERS;
 use crate::fixture::init;
 use crate::samples::{Sample, sample};
 use anyhow::{Context, Result};
@@ -6,6 +7,7 @@ use std::fs;
 use std::path::Path;
 use symbiote_core::{Candidate, Claim, Edit, Observation, Proof, REPLAYS, Reply, Step};
 use symbiote_engine::{Plan, RUNNER, Runtime, Sheet, Snapshot, bounded};
+use symbiote_providers::machine::Machine;
 use symbiote_providers::{Sandbox, check_sandbox};
 use tempfile::tempdir;
 
@@ -189,7 +191,11 @@ struct Capture {
 }
 
 impl Sandbox for Capture {
-    fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+    fn machine(&self) -> &dyn Machine {
+        &FOLDERS
+    }
+
+    fn run(&mut self, _: &Plan, root: &Path) -> Result<Vec<u8>> {
         assert!(self.calls < 2);
         self.calls += 1;
         let script = String::from_utf8(bounded(&root.join(RUNNER), RUNNER_BYTES_MAX)?)?;

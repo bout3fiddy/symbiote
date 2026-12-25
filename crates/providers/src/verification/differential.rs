@@ -115,7 +115,7 @@ fn run_suite(
         "probe_path": snapshot.probe_path,
         "target": plan.target,
     });
-    run_once(sandbox, snapshot, &config)
+    run_once(sandbox, (plan, snapshot), &config)
 }
 
 fn targeted(plan: &Plan, snapshot: &Snapshot, newly_broken: &[[String; 2]]) -> Recipe {

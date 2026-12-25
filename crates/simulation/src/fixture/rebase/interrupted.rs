@@ -243,13 +243,13 @@ fn lost(case: Sample) -> Result<()> {
         "a finished step was repeated"
     );
     assert_eq!(probe.verify_fast, Some(true));
-    assert_eq!(probe.inner.model.reviews, 2 * CUT_OFFS as usize);
+    assert_eq!(probe.inner.model.reviews, 1 + CUT_OFFS as usize);
     let stopped = repo.inspect(id, false)?;
     assert_eq!(stopped["stages"], original["stages"]);
     check_history(&stopped)?;
     let charged = cost(&repo)?;
     let paid = charged - initial_cost;
-    assert!((paid - USD * f64::from(CUT_OFFS)).abs() < 1e-12);
+    assert!((paid - USD).abs() < 1e-12, "paid {paid} for one answer");
     assert_eq!(host.merges, 0);
     assert!(host.branch.is_none());
     reopened::check_reopened(&repo, id)
@@ -271,13 +271,14 @@ fn check_history(trace: &Value) -> Result<()> {
         json!([["prove", "reproduced"], ["verify", "passed"]])
     );
     assert_eq!(reviews.len(), CUT_OFFS as usize);
-    for review in reviews {
+    for (nr, review) in reviews.iter().enumerate() {
         assert_eq!(review["action"], "review");
         assert_eq!(review["result"], "error");
         let calls = review["meter"]["calls"].as_array();
         let calls = calls.context("missing calls")?;
         assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0]["reported_usd"], USD);
+        let paid = [json!(USD), Value::Null][usize::from(nr > 0)].clone();
+        assert_eq!(calls[0]["reported_usd"], paid);
         assert_eq!(calls[1]["reason"], "provider_failure");
     }
     Ok(())

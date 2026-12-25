@@ -921,23 +921,17 @@ impl Model for DynamicModel {
 impl DynamicModel {
     fn failed_search(&self, messages: &[Value], turn: usize) -> Result<Value> {
         Ok(match turn {
-            0 => json!({"search":"Math.max"}),
+            0 => json!({"command":"grep -rn Math.max ."}),
             1 => {
                 let hits = messages[4]["content"]
                     .as_str()
                     .context("missing search response")?;
                 assert!(hits.contains("helper.ts"));
                 assert!(hits.contains("Math.max"), "search missed helper.ts: {hits}");
-                json!({"search":"Math.max"})
+                json!({"command":"grep -rn nowhere ."})
             }
             2 => {
-                let err = messages[6]["content"]
-                    .as_str()
-                    .context("missing repeated search error")?;
-                assert!(
-                    err.contains("repeated search"),
-                    "expected repeated search error: {err}"
-                );
+                assert_eq!(messages[6]["content"], "exit 1\n", "hid how it ended");
                 json!({"finding":{"title":"helper uses max","probe":self.probe}})
             }
             3 => json!({"approve":true,"reason":"supported","summary":"mechanism holds"}),

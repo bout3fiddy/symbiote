@@ -7,6 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
+const CHUNK_BYTES: usize = 16 * 1024;
+pub const TIMED_OUT: i32 = 124;
+pub const KILLED: i32 = 137;
+const _: () = assert!(TIMED_OUT < KILLED);
 
 pub fn guarded(cmd: &mut Command) -> &mut Command {
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -33,14 +37,62 @@ pub fn untrusted(cmd: &mut Command) -> &mut Command {
         .env_remove("E2B_ACCESS_TOKEN")
 }
 
+pub struct Ran {
+    pub code: i32,
+    pub head: Vec<u8>,
+    pub tail: Vec<u8>,
+    pub size: usize,
+}
+
+impl Ran {
+    fn read(stream: &mut impl Read, [head_max, tail_max]: [usize; 2]) -> std::io::Result<Self> {
+        let mut ran = Self {
+            code: 0,
+            head: vec![],
+            tail: vec![],
+            size: 0,
+        };
+        let mut chunk = [0; CHUNK_BYTES];
+        loop {
+            let count = stream.read(&mut chunk)?;
+            if count == 0 {
+                break;
+            }
+            let room = (head_max - ran.head.len()).min(count);
+            ran.head.extend(&chunk[..room]);
+            ran.tail.extend(&chunk[room..count]);
+            if ran.tail.len() > 2 * tail_max {
+                ran.tail.drain(..ran.tail.len() - tail_max);
+            }
+            ran.size = ran.size.saturating_add(count);
+            assert!(ran.head.len() <= head_max);
+        }
+        ran.tail.drain(..ran.tail.len().saturating_sub(tail_max));
+        assert!(ran.head.len() + ran.tail.len() <= ran.size);
+        Ok(ran)
+    }
+}
+
 pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Result<Vec<u8>> {
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let ran = ended(cmd, input, [limit, 0], seconds)?;
+    let failed = || format!("{program} failed");
+    let is_fit = || -> Result<()> {
+        ensure!(ran.size <= limit, "{program} output exceeded {limit} bytes");
+        ensure!(ran.code == 0, "{program} exited with status {}", ran.code);
+        Ok(())
+    };
+    is_fit().with_context(failed)?;
+    assert_eq!(ran.head.len(), ran.size);
+    assert!(ran.tail.is_empty());
+    Ok(ran.head)
+}
+
+pub fn ended(cmd: &mut Command, input: Vec<u8>, kept: [usize; 2], seconds: u64) -> Result<Ran> {
     let program = cmd.get_program().to_string_lossy().into_owned();
     let deadline = Instant::now()
         .checked_add(Duration::from_secs(seconds))
         .context("subprocess deadline overflow")?;
-    let read_limit = u64::try_from(limit)?
-        .checked_add(1)
-        .context("output limit overflow")?;
     let mut child = guarded(cmd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -48,36 +100,30 @@ pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Res
         .spawn()
         .with_context(|| format!("cannot start {program}"))?;
     let mut stdin = child.stdin.take().context("missing stdin")?;
-    let stdout = child.stdout.take().context("missing stdout")?;
+    let mut stdout = child.stdout.take().context("missing stdout")?;
     let (writer, written) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let _ = writer.send(stdin.write_all(&input));
     });
     let (reader, output) = mpsc::sync_channel(1);
     thread::spawn(move || {
-        let mut bytes = vec![];
-        let result = stdout.take(read_limit).read_to_end(&mut bytes);
-        let _ = reader.send(result.map(|count| (count, bytes)));
+        let _ = reader.send(Ran::read(&mut stdout, kept));
     });
     let remaining = || deadline.saturating_duration_since(Instant::now());
-    let result = (|| -> Result<Vec<u8>> {
-        let (count, bytes) = output
+    let result = (|| -> Result<Ran> {
+        let mut ran = output
             .recv_timeout(remaining())
             .context("stdout timed out")??;
-        assert_eq!(count, bytes.len());
-        assert!(count as u64 <= read_limit);
-        ensure!(
-            bytes.len() <= limit,
-            "{program} output exceeded {limit} bytes"
-        );
+        assert!(ran.head.len() <= kept[0]);
+        assert!(ran.tail.len() <= kept[1]);
         written
             .recv_timeout(remaining())
             .context("stdin timed out")??;
         let mut pause = Duration::from_micros(100);
         loop {
             if let Some(status) = child.try_wait()? {
-                ensure!(status.success(), "{program} exited with {status}");
-                return Ok(bytes);
+                ran.code = status.code().unwrap_or(KILLED);
+                return Ok(ran);
             }
             ensure!(!remaining().is_zero(), "{program} timed out");
             thread::sleep(pause.min(remaining()));

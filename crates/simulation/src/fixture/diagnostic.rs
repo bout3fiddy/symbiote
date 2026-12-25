@@ -39,7 +39,10 @@ test("preserves equal five", () => {
         };
         let mut held = Held::new();
         let r = loop {
-            held.retain(|_, _| !is_forgotten);
+            held.clear();
+            if is_forgotten {
+                repo.write("DELETE FROM talk", [])?;
+            }
             let task = ctl.pick(&mut held, team.models())?.context("no work")?;
             let run = task.run;
             match ctl.work(task, &mut OneFind(&mut team))? {
@@ -147,7 +150,9 @@ impl Model for CheckRetry {
                             continued(&q, "Math.min", "review_rejection")?
                         };
                         assert_eq!(corr["retry"], retry);
-                        assert_eq!(corr["prior"]["replace_patch"], draft(retry - 1));
+                        let refused = &corr["prior"]["replace_patch"]["edits"][0]["after"];
+                        let after = ["Math.min", LIMITED][(retry - 1) % 2];
+                        assert_eq!(*refused, json!(c.source.replace(c.before, after)));
                         assert_eq!(
                             (&corr["review_rejection"], &corr["reason"]),
                             (&json!("overfit"), &json!("overfit"))

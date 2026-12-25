@@ -91,6 +91,14 @@ CREATE TABLE next (
   record TEXT NOT NULL CHECK (json_type(record) = 'object')
 ) STRICT;
 
+CREATE TABLE talk (
+  run INTEGER NOT NULL REFERENCES run (id),
+  who TEXT NOT NULL CHECK (who <> ''),
+  step TEXT NOT NULL CHECK (step <> ''),
+  record TEXT NOT NULL CHECK (json_type(record) = 'object'),
+  PRIMARY KEY (run, who)
+) STRICT;
+
 CREATE INDEX stage_open ON stage (run) WHERE record ->> '$.duration_ms' IS NULL;
 CREATE INDEX attempt_open ON attempt (run) WHERE record ->> '$.duration_ms' IS NULL;
 
@@ -157,5 +165,5 @@ BEGIN
   FROM json_each(new.record, '$.prior_attempts');
 END;
 
-PRAGMA user_version = 15;
+PRAGMA user_version = 16;
 COMMIT;

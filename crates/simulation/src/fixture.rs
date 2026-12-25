@@ -16,15 +16,17 @@ use symbiote_engine::{
 use symbiote_providers::{Model, Request, Response, Sandbox, Team};
 use tempfile::tempdir;
 
+use crate::copies::{self, FOLDERS};
 use crate::samples::{Sample, edits, sample};
 use symbiote_engine::{Access, Held, Runtime, connect};
+use symbiote_providers::machine::Machine;
 
 mod advisory;
 mod app;
-mod bench;
 mod changes;
 mod checks;
 mod database;
+mod desk;
 mod diagnostic;
 mod durability;
 mod failures;
@@ -59,6 +61,7 @@ mod seeds;
 mod service;
 mod standings;
 mod stored;
+mod talk;
 mod together;
 mod told;
 mod tools;
@@ -86,9 +89,11 @@ impl<W: Workers> Workers for OneFind<'_, W> {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
-        let reply = self.0.execute(step, plan, snapshot, sheet);
-        sheet.thread.take_if(|_| *step == Step::Hunt);
-        reply
+        let reply = self.0.execute(step, plan, snapshot, sheet)?;
+        if let (Step::Hunt, Some(own)) = (step, &sheet.origin) {
+            own.forget("hunt")?;
+        }
+        Ok(reply)
     }
 }
 
@@ -122,7 +127,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 38] = [
+const SCENES: [Scene; 39] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -146,7 +151,8 @@ const SCENES: [Scene; 38] = [
     ("panel", panel::efficiency_pool_and_panel_replay),
     ("durability", durability::north_star_durability_replay),
     ("standings", standings::replay),
-    ("test bench", bench::replay),
+    ("command line", desk::replay),
+    ("killed in conversation", talk::replay),
     ("line of rows", line::replay),
     ("map of invariants", invariants::replay),
     ("from document to files", intent::replay),
@@ -264,18 +270,6 @@ fn set_aside(repo: &Repo) -> Result<()> {
     repo.write(sql, []).map(drop)
 }
 
-fn catalog_slot(payload: &Value, path: &str) -> Result<u64> {
-    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let files = payload["catalog"][folder].as_str();
-    let mut words = files.context("missing folder in catalog")?.split(' ');
-    while let (Some(slot), Some(file)) = (words.next(), words.next()) {
-        if file == name {
-            return Ok(slot.parse()?);
-        }
-    }
-    bail!("missing {path} in catalog")
-}
-
 fn learn(repo: &Repo) -> Result<()> {
     let mut controller = Controller {
         repo,
@@ -391,7 +385,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     let github = crate::delivery::replay(&repo, repo.last_run()?)?;
     first_run::check_handoff(case)?;
     first_run::confirm_landing(&repo, case)?;
-    Ok(Replay {
+    let replay = Replay {
         github,
         runtime,
         actions,
@@ -400,7 +394,9 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
         remote_refresh: remote::remote_scenario()?,
         learning: learning::learning_scenario()?,
         landed: true,
-    })
+    };
+    FOLDERS.clear()?;
+    Ok(replay)
 }
 
 fn check_runtime(runtime: Runtime) -> Result<()> {
@@ -454,9 +450,9 @@ fn fixture_repo(root: &Path) -> Result<Repo> {
 }
 
 fn response(answer: Value) -> Value {
-    let tools = [("read", "read_page"), ("search", "search_code")];
-    if let Some((_, name)) = tools.iter().find(|(key, _)| answer.get(key).is_some()) {
-        return tool_calls(&[(name, answer)]);
+    copies::hand_in(&answer);
+    if answer.get("command").is_some() {
+        return tool_calls(&[("run", answer)]);
     }
     let message = json!({"content": answer.to_string()});
     json!({"choices": [{"finish_reason": "stop", "message": message}]})
