@@ -27,7 +27,7 @@ export type Behaviour = { id: number; kind: 'project' | 'behaviour'; words: stri
 export type Line = { behaviours: Behaviour[]; behaviours_total: number; invariants: Invariant[]; invariants_total: number }
 export type Budget = Record<string, Record<string, unknown> | boolean | number>
 export type Yard = {
-  boot: number; version: number; now_ms: number; project: string; branch: string; reading: boolean; running: boolean
+  boot: number; version: number; now_ms: number; project: string; branch: string; reading: boolean; running: boolean; paused: boolean
   active: number[]; budget: Budget | null; runs: Map<number, Run>; code: Code | null; map: Atlas | null; invariants: number; ahead_ms: number
 }
 type Sheet = Omit<Yard, 'runs' | 'ahead_ms'> & { runs: Run[] }

@@ -46,6 +46,7 @@ struct Sheet<'a> {
     branch: &'a str,
     reading: bool,
     running: bool,
+    paused: bool,
     active: &'a [u64],
     budget: &'a Value,
     runs: Vec<&'a Run>,
@@ -74,6 +75,7 @@ pub struct Yard {
     followers: Vec<mpsc::SyncSender<News>>,
     reading: bool,
     running: bool,
+    paused: bool,
     asking: bool,
     head_at: Option<Instant>,
     budget_at: Option<Instant>,
@@ -116,6 +118,7 @@ impl Yard {
             followers: vec![],
             reading: false,
             running: false,
+            paused: false,
             asking: false,
             head_at: None,
             budget_at: None,
@@ -222,6 +225,7 @@ impl Yard {
             branch: &self.branch,
             reading: self.reading,
             running: self.running,
+            paused: self.paused,
             active: &self.runs.active,
             budget: &self.budget,
             runs: runs
@@ -252,8 +256,9 @@ impl Yard {
             self.head_at = Some(Instant::now());
             self.read_code();
             let running = self.repo.running().unwrap_or(false);
-            if running != self.running {
-                self.running = running;
+            let paused = self.repo.is_paused().unwrap_or(false);
+            if (running, paused) != (self.running, self.paused) {
+                (self.running, self.paused) = (running, paused);
                 self.step();
             }
         }

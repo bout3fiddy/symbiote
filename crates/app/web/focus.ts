@@ -51,6 +51,7 @@ export function doing(facts: Facts, now: number): { kind: 'open' | 'working' | '
   if (going.length) return { kind: 'working', word: 'Working', note: `${many(going.length, 'file')} being worked on` }
   if (learning.length) return { kind: 'working', word: 'Working', note: step_doing(learning[0]!) }
   if (!every.length) return { kind: 'quiet', word: 'Not started', note: files.length ? `${many(files.length, 'file')} in ${many(areas.length, 'area')}` : 'Reading the code' }
+  if (yard.paused) return { kind: 'open', word: 'Paused', note: 'Nothing new starts until it is resumed' }
   if (stopped(facts)) return { kind: 'open', word: 'Stopped', note: `Last seen ${ago(last_seen(facts), now)}` }
   const wait = Number(yard.budget?.wait_ms ?? 0)
   return { kind: 'quiet', word: 'Waiting', note: wait > 0 ? `For its allowance, back in ${Math.max(1, Math.round(wait / 60_000))} min` : 'The next file starts soon' }
