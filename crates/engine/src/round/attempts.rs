@@ -1,5 +1,5 @@
 use super::*;
-use crate::{bugs, normalized_text};
+use crate::normalized_text;
 use std::collections::BTreeSet;
 use symbiote_core::{REPAIRS_MAX, Retries, clipped};
 
@@ -148,7 +148,7 @@ impl Attempts {
         {
             let inserted = self.failed_edit_hashes.insert(h);
             assert!(inserted);
-            assert!(self.failed_edit_hashes.len() <= journal::STAGES_MAX);
+            assert!(self.retries.repairs <= REPAIRS_MAX);
         }
         let detail = |c: &Value| {
             let told = ["patch_error", "check_diagnostic", "probe"].map(|key| c.get(key).cloned());
@@ -237,7 +237,7 @@ impl Attempts {
 
 impl Round {
     pub(super) fn resume(&mut self, known: Known) {
-        let refused = known.refused.iter().rev().take(bugs::REFUSALS_MAX);
+        let refused = known.refused.iter();
         let refused = refused.filter_map(|edit| self.snapshot.patched(&self.plan, edit));
         let refused: BTreeSet<_> = refused
             .map(|patches: Vec<_>| patch_digest(&patches))

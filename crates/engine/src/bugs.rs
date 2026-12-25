@@ -9,7 +9,7 @@ use symbiote_core::bug::{Tried, closes, is_miss};
 use symbiote_core::line::LOOKS_MAX;
 use symbiote_core::{Outcome, Reply};
 
-pub(crate) const REFUSALS_MAX: usize = 8;
+const REFUSALS_MAX: usize = 8;
 const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.id = line.parent
     WHERE line.id = ?1 AND above.state = 'taken'
         AND (above.kind = 'bug' OR above.run = line.body ->> '$.hunt')";

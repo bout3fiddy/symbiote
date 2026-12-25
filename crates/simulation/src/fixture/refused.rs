@@ -13,6 +13,7 @@ pub(super) fn replay() -> Result<()> {
         fix(kind).with_context(|| format!("a refused {kind:?}"))?;
     }
     overtaken()?;
+    nine_times()?;
     last_round()?;
     for (kind, is_merged) in [(Kind::Proof, false), (Kind::Bug, false), (Kind::Bug, true)] {
         bug(kind, is_merged).with_context(|| format!("a refused {kind:?}, {is_merged}"))?;
@@ -94,6 +95,29 @@ fn overtaken() -> Result<()> {
     assert_eq!(outcome, Outcome::Ready);
     assert_eq!(told(&crew, "repair", PATCH), [true], "the patch is gone");
     assert_eq!(told(&crew, "review", WHY), [false; 2]);
+    Ok(())
+}
+
+fn nine_times() -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, row) = ready(dir.path(), Kind::Fix)?;
+    refuse(&repo, row, WHY, false)?;
+    let first = repo.last_run()?;
+    let mut run = repo.inspect(first, true)?;
+    let reason = |nr: u64| format!("Reason {nr}.");
+    for nr in 2..=9 {
+        run["run"]["id"] = json!(first + nr - 1);
+        run["delivery"]["note"] = json!(reason(nr));
+        let after = &mut run["evidence"]["candidate"]["edit"]["edits"][0]["after"];
+        assert!(after.is_string());
+        *after = json!(format!("Math.max.bind(null, {nr})"));
+        keep(&repo, &run)?;
+    }
+    at_once(&repo)?;
+    let (outcome, crew) = work(&repo, &[], "supported")?;
+    assert_eq!(outcome, Outcome::Ready);
+    let drafts = told(&crew, "repair", &reason(9));
+    assert_eq!(drafts, [true; 2], "the very first patch again");
     Ok(())
 }
 
