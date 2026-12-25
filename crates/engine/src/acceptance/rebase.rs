@@ -52,11 +52,12 @@ impl Repo {
 
     pub fn is_recheck_due(&self, now_ms: u64) -> bool {
         assert!(now_ms > 0);
-        self.next_recheck(now_ms).is_ok_and(|next| next.is_some())
+        self.next_recheck(now_ms, &|_| false)
+            .is_ok_and(|next| next.is_some())
     }
 
-    pub fn take_recheck(&self, now_ms: u64) -> Option<Recheck> {
-        let taken = self.next_recheck(now_ms).and_then(|next| {
+    pub fn take_recheck(&self, now_ms: u64, is_out: &impl Fn(&u64) -> bool) -> Option<Recheck> {
+        let taken = self.next_recheck(now_ms, is_out).and_then(|next| {
             let Some((ticket, until_ms)) = next else {
                 return Ok(None);
             };
@@ -70,7 +71,11 @@ impl Repo {
         })
     }
 
-    fn next_recheck(&self, now_ms: u64) -> Result<Option<(Ticket, u64)>> {
+    fn next_recheck(
+        &self,
+        now_ms: u64,
+        is_out: &impl Fn(&u64) -> bool,
+    ) -> Result<Option<(Ticket, u64)>> {
         let (open, real_ms) = (self.deliveries()?, crate::now_ms()?);
         let is_unproven = |job: &Approval| {
             let is_pushed = matches!(job.phase, Phase::Checking(_));
@@ -78,6 +83,7 @@ impl Repo {
         };
         let is_due = |row: &&Row| {
             row.state == Progress::Waiting
+                && !row.run.as_ref().is_some_and(is_out)
                 && row.approval().is_ok_and(is_unproven)
                 && is_next(&open, row.id, now_ms)
         };

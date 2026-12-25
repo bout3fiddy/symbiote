@@ -49,6 +49,8 @@ fn beside(case: Sample) -> Result<()> {
     let checked = controller.work(first, &mut probe)?;
     let checked = checked.break_value().context("not one step a task")?;
     assert_eq!((checked.ticket.id, probe.dispatches), (id, 1));
+    let again = controller.pick(&mut held, models)?;
+    assert!(again.is_none_or(|again| again.run != id));
     Ok(())
 }
 
@@ -65,7 +67,9 @@ fn outrun(case: Sample) -> Result<()> {
     for _ in 0..2 {
         deliver(&repo, id, &mut host, &mut probe)?;
     }
-    let fix = repo.take_recheck(ANY_TIME).context("nothing to check")?;
+    let fix = repo
+        .take_recheck(ANY_TIME, &|_| false)
+        .context("nothing to check")?;
     advance(&repo, case, Change::Disjoint)?;
     host.main = repo.base()?.head;
     assert!(fix.run(&repo, &mut probe).is_err(), "checked another main");

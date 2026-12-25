@@ -332,7 +332,7 @@ impl Scene {
             self.host.main = self.repo.base()?.head;
             self.is_moved = true;
         }
-        if let Some(fix) = self.repo.take_recheck(ANY_TIME) {
+        if let Some(fix) = self.repo.take_recheck(ANY_TIME, &|_| false) {
             return fix.run(&self.repo, &mut self.team);
         }
         if let Some(fix) = self.repo.due_delivery(ANY_TIME)? {
