@@ -20,9 +20,12 @@ pub(super) fn replay() -> Result<()> {
         "/usr/bin:/bin",
         "searches the project"
     );
+    let own = std::env::var_os("PATH").context("no search path")?;
     let mut git = Command::new("git");
     let mut set = process::guarded(&mut git).get_envs();
-    assert!(set.any(|(name, _)| name == "PATH"), "keeps the search path");
+    let is_set = set.any(|(name, _)| name == "PATH");
+    let is_due = process::absolute(&own) != own;
+    assert_eq!(is_set, is_due, "sets the search path only to leave out");
     converted_history(&repo, case)?;
     linked_files(&repo, case)
 }
