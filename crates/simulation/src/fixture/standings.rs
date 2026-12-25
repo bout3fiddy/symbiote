@@ -283,15 +283,17 @@ fn above() -> Result<()> {
         (28, "derive", ERGO, 12),
         (29, "find", DEEPSEEK, 13),
     ];
-    for (id, bug) in [(31, 9), (32, 10), (FALSE_ALARM, 15)] {
+    for (id, bug) in [(30, 18), (31, 9), (32, 10), (33, 18), (FALSE_ALARM, 15)] {
         let stages = json!([stage("hunt", "found", &[(ERGO, None, 1)])]);
-        record(&repo, id, 0, Outcome::Landed, stages)?;
+        let end = [Outcome::Landed, Outcome::Stale][usize::from(id == 30)];
+        record(&repo, id, 0, end, stages)?;
         placed(&repo, id, "bug", bug)?;
     }
+    placed(&repo, 30, "row", 17)?;
     let rows = [
         (1, "project", None, 0, "written"),
         (2, "behaviour", Some(1), 21, "written"),
-        (3, "invariant", Some(2), 22, "written"),
+        (3, "invariant", Some(2), 22, "interrupted"),
         (4, "invariant", Some(2), 22, "written"),
         (5, "files", Some(3), 23, "no_finding"),
         (6, "files", Some(4), 24, "refuted"),
@@ -301,20 +303,24 @@ fn above() -> Result<()> {
         (10, "bug", Some(8), 0, "landed"),
         (11, "project", None, 0, "written"),
         (12, "behaviour", Some(11), 27, "written"),
-        (13, "invariant", Some(12), 28, "written"),
+        (13, "invariant", Some(12), 28, "interrupted"),
         (14, "files", Some(13), 29, "written"),
         (15, "bug", Some(14), 0, "landed"),
+        (16, "behaviour", Some(10), 29, "written"),
+        (17, "files", Some(13), 29, "found"),
+        (18, "bug", None, 0, "landed"),
     ];
     laid_out(&repo, &steps, &rows)?;
+    refused(&repo, 4)?;
     let each = [
         ("read", GLM, [0, 0], [1, 1], 0, 1),
         ("read", MIMO, [0, 0], [0, 0], 1, 1),
-        ("derive", KIMI, [0, 0], [1, 1], 0, 1),
+        ("derive", KIMI, [0, 0], [1, 1], 1, 1),
         ("derive", ERGO, [0, 0], [0, 0], 1, 1),
         ("find", QWEN, [0, 0], [1, 1], 2, 3),
         ("find", INKLING, [0, 0], [0, 0], 1, 1),
-        ("find", DEEPSEEK, [0, 0], [0, 0], 1, 1),
-        ("hunt", ERGO, [0, 1], [2, 2], 0, 3),
+        ("find", DEEPSEEK, [0, 0], [1, 1], 1, 1),
+        ("hunt", ERGO, [0, 1], [4, 4], 0, 5),
     ];
     check_tallies(&repo.report(50)?["standings"], &each)
 }
@@ -332,6 +338,7 @@ fn declined() -> Result<()> {
         (27, "derive", INKLING, 9),
         (28, "derive", DEEPSEEK, 9),
         (29, "find", ERGO, 12),
+        (30, "derive", GLM, 9),
     ];
     let rows = [
         (1, "project", None, 0, "written"),
@@ -347,18 +354,27 @@ fn declined() -> Result<()> {
         (11, "files", Some(10), 0, "declined"),
         (12, "invariant", Some(9), 28, "declined"),
         (13, "files", Some(12), 29, "declined"),
+        (14, "invariant", Some(9), 27, "stale"),
+        (15, "invariant", Some(9), 30, "written"),
+        (16, "invariant", Some(9), 30, "written"),
+        (17, "invariant", Some(9), 30, "written"),
+        (18, "invariant", Some(9), 30, "written"),
+        (19, "invariant", Some(9), 30, "written"),
     ];
     laid_out(&repo, &steps, &rows)?;
+    refused(&repo, 14)?;
+    refused(&repo, 19)?;
     let formula = "UPDATE line SET body = json_set(body, '$.formula', 'Rule') WHERE parent = ?1";
-    assert_eq!(repo.write(formula, [9])?, 2);
+    assert_eq!(repo.write(formula, [9])?, 8);
     let each = [
         ("read", INKLING, [0, 0], [0, 0], 1, 1),
         ("read", QWEN, [0, 0], [0, 0], 1, 1),
         ("read", KIMI, [0, 1], [0, 0], 0, 1),
         ("derive", MIMO, [0, 0], [0, 0], 1, 1),
         ("derive", QWEN, [0, 1], [0, 0], 0, 1),
-        ("derive", INKLING, [0, 0], [0, 0], 1, 1),
+        ("derive", INKLING, [0, 1], [0, 0], 1, 1),
         ("derive", DEEPSEEK, [0, 1], [0, 0], 0, 1),
+        ("derive", GLM, [0, 1], [1, 1], 3, 1),
         ("find", KIMI, [0, 0], [0, 0], 1, 1),
         ("find", ERGO, [0, 0], [0, 0], 1, 1),
     ];
@@ -368,24 +384,26 @@ fn declined() -> Result<()> {
 type Placed<'a> = (u64, &'a str, Option<u64>, u64, &'a str);
 
 fn laid_out(repo: &Repo, steps: &[(u64, &str, &str, u64)], rows: &[Placed<'_>]) -> Result<()> {
-    let second_ms = |run: u64| run * 1000;
     for (id, step, model, row) in steps {
         let stages = json!([stage(step, "written", &[(model, None, 1)])]);
         record(repo, *id, 0, Outcome::Written, stages)?;
         placed(repo, *id, "row", *row)?;
-        let sql = "UPDATE run SET record = json_set(record, '$.started_ms', ?2 + 400,
-            '$.finished_ms', ?2 + 900) WHERE id = ?1";
-        assert_eq!(repo.write(sql, (id, second_ms(*id)))?, 1);
     }
     for (id, kind, parent, run, outcome) in rows {
         let writer = steps.iter().find(|step| step.0 == *run);
         let writer = writer.map_or("agent", |step| step.2);
         let sql = "INSERT INTO line
-            (id, kind, parent, added_by, added_ms, outcome, words, body, same, state)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'x', '{}', ?1, 'done')";
-        let row = (id, kind, parent, writer, second_ms(*run), outcome);
+            (id, kind, parent, added_by, outcome, words, body, same, state)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'x', '{}', ?1, 'done')";
+        let row = (id, kind, parent, writer, outcome);
         assert_eq!(repo.write(sql, row)?, 1);
     }
+    Ok(())
+}
+
+fn refused(repo: &Repo, row: u64) -> Result<()> {
+    let sql = "UPDATE line SET body = json_set(body, '$.wrong', 'Too strong.') WHERE id = ?1";
+    assert_eq!(repo.write(sql, [row])?, 1);
     Ok(())
 }
 
@@ -436,8 +454,9 @@ fn check_tallies(jobs: &Value, rows: &[Row<'_>]) -> Result<()> {
     }
     let jobs = jobs.as_object().context("no standings")?;
     let models = jobs.values().filter_map(Value::as_object);
-    let paid = models.flat_map(|models| models.values().filter(|row| row["usd"] != 0.0));
-    assert_eq!(paid.count(), rows.len(), "work nobody expected");
+    let is_used = |row: &&Value| row["usd"] != 0.0 || row["open"] != 0.0;
+    let used = models.flat_map(|models| models.values().filter(is_used));
+    assert_eq!(used.count(), rows.len(), "work nobody expected");
     Ok(())
 }
 

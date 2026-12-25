@@ -151,14 +151,13 @@ impl Trace {
                     (Action::Repair, "no_valid_edit") => Truth::Shown(false),
                     (Action::Repair, _) => drafted(&stages[at + 1..], fate),
                     (Action::Judge | Action::Review, end) => fate.proves(job, end == "approved"),
-                    (job, _) if job.is_front() => {
-                        let is_right = proven.steps.get(&self.run.id);
-                        is_right.map_or(Truth::Open, |is_right| Truth::Shown(*is_right))
-                    }
+                    (job, _) if job.is_front() => Truth::Open,
                     _ => continue,
                 };
                 let heard = heard(stage);
-                standings.voted(job, &heard, truth, weight);
+                if self.outcome != Some(Outcome::Written) {
+                    standings.voted(job, &heard, truth, weight);
+                }
                 let is_silent = |model: &&str| !heard.iter().any(|(known, _)| known == model);
                 for model in asked(stage).into_iter().filter(is_silent) {
                     standings.tried(job, model, Truth::Open, false, weight);

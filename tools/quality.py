@@ -9,9 +9,14 @@ STEPS = ("read", "derive", "find", "hunt", "judge", "repair", "review")
 SIDE_WORK = {"judge": "repair", "repair": "review"}
 OVER = ("refuted", "unproven", "duplicate", "rejected", "declined", "no_repair", "landed")
 NO = ("duplicate", "invalid_probe")
-WRONG = """kind <> 'files' AND outcome IS 'declined' AND (body ->> '$.formula' IS NOT NULL OR NOT
-    EXISTS (SELECT 1 FROM line AS files WHERE files.parent = line.id
-        AND files.outcome = 'declined'))"""
+ROWS = """SELECT line.id, line.parent, CASE WHEN line.added_by IN ('agent', 'symbiote') THEN NULL
+        WHEN line.kind = 'behaviour' AND up.kind = 'project' THEN 'read'
+        WHEN line.kind = 'invariant' THEN 'derive' WHEN line.kind = 'files' THEN 'find' END,
+    line.added_by, line.added_ms, line.body ->> '$.wrong' IS NOT NULL
+        OR line.kind <> 'files' AND line.outcome IS 'declined'
+        AND (line.body ->> '$.formula' IS NOT NULL OR NOT EXISTS (SELECT 1 FROM line AS files
+            WHERE files.parent = line.id AND files.outcome = 'declined'))
+    FROM line JOIN line AS up ON up.id = line.parent ORDER BY line.id DESC"""
 
 
 def ended(end, is_fixed):
@@ -40,18 +45,7 @@ def voted(vote, panel, step, end, is_fixed):
     return "landed" if is_right else "refused" if end in OVER else "kept"
 
 
-def written(run, model, rows, right):
-    begun, over = run["started_ms"] // 1000, (run["finished_ms"] or 0) // 1000
-    own = [
-        (row in right, is_wrong)
-        for row, parent, writer, added, is_wrong in rows
-        if (parent, writer) == (run["run"].get("row"), model) and begun <= added <= over
-    ]
-    is_right, is_wrong = max(own, default=(False, False))
-    return "landed" if is_right else "refused" if is_wrong else "kept"
-
-
-def results(run, fixed, rows, right):
+def results(run, fixed):
     stages, bug = run["stages"], run["run"].get("bug")
     is_back = run.get("feedback") in ("regressed", "false-positive")
     end = "fixed" if run["outcome"] == "landed" and not is_back else run["outcome"]
@@ -72,9 +66,8 @@ def results(run, fixed, rows, right):
             yield step, meter["model"], "refused" if is_empty and word == "kept" else word, None
         elif step in STEPS[:4] and at == 0:
             word = "landed" if end == "fixed" else ended(end, is_fixed)
-            if step != "hunt":
-                word = written(run, meter["model"], rows, right)
-            yield step, meter["model"], "nothing" if result == "no_finding" else word, None
+            if step == "hunt" or result == "no_finding":
+                yield step, meter["model"], "nothing" if result == "no_finding" else word, None
 
 
 def main(path, first=0, last=2**62):
@@ -83,15 +76,19 @@ def main(path, first=0, last=2**62):
     is_good = lambda run: run.get("feedback") not in ("regressed", "false-positive")
     fixed = {run["run"].get("bug") for run in runs if run["outcome"] == "landed" and is_good(run)}
     fixed.discard(None)
-    select = f"SELECT id, parent, added_by, added_ms / 1000, {WRONG} FROM line ORDER BY id DESC"
-    rows, right = db.execute(select).fetchall(), set(fixed)
-    for row, parent, *_ in rows:
-        right |= {parent} if row in right else set()
+    looked = {run["run"].get("row") for run in runs if run["run"].get("bug") in fixed}
     count, usd, whys = collections.Counter(), collections.Counter(), collections.Counter()
+    runs = [run for run in runs if int(first) <= run["run"]["id"] <= int(last)]
+    begun = min((run["started_ms"] for run in runs), default=0)
+    over = max((run["finished_ms"] or 2**62 for run in runs), default=0)
+    right = set(fixed)
+    for row, parent, step, model, added_ms, is_wrong in db.execute(ROWS):
+        right |= {parent} if row in right else set()
+        word = "landed" if row in right | looked else "refused" if is_wrong else "kept"
+        if step and begun // 1000 <= added_ms // 1000 <= over // 1000:
+            count.update([(step, model, word), (step, "all", word)])
     for run in runs:
-        if not int(first) <= run["run"]["id"] <= int(last):
-            continue
-        for step, model, word, why in results(run, fixed, rows, right):
+        for step, model, word, why in results(run, fixed):
             for model in (model or "unknown", "all"):
                 count[step, model, word] += 1
                 whys.update([(step, model, why)])

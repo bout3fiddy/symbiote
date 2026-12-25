@@ -40,6 +40,8 @@ impl Repo {
                 history.record(trace, outcome, &base, is_free);
             }
         }
+        let weigh = |added_ms| weight(now_ms.saturating_sub(added_ms));
+        history.proven.rate(&mut history.standings, weigh);
         assert!(trace_count as u64 <= TRAINING_RUNS);
         assert!(history.runs.len() <= 2 * trace_count);
         assert!(history.landed.len() + history.open.len() + history.refuted.len() <= trace_count);
