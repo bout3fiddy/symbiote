@@ -1329,8 +1329,23 @@ fn cut_at_each_save() -> Result<()> {
 fn told_first() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
+    let bug = |words: &str, runtime| Draft {
+        parent: None,
+        words: words.into(),
+        body: Body::Bug(Bug {
+            runtime,
+            ..Bug::default()
+        }),
+        added_by: AGENT.into(),
+        run: None,
+    };
+    let landed = repo.add_row(&bug("The total was off by two", None))?;
+    let over = "UPDATE line SET state = 'done', outcome = 'landed' WHERE id = ?1";
+    assert_eq!(repo.write(over, [landed])?, 1);
     commit(&repo, GUIDE, Some(TEXT))?;
     assert_eq!(round(&repo, answers)?.1[0].0, "read");
+    let below = "UPDATE line SET parent = ?1 WHERE kind = 'behaviour'";
+    assert_eq!(repo.write(below, [landed])?, 1);
     killed(&repo)?;
     let begun = repo.unfinished()?;
     assert_eq!(begun.len(), 1);
@@ -1347,20 +1362,25 @@ fn told_first() -> Result<()> {
         added_by: AGENT.into(),
         run: None,
     })?;
-    assert_eq!(round(&repo, answers)?.1[0].0, "find", "a rule waited");
+    let out = "INSERT INTO line (kind, words, body, same, added_by, run)
+        VALUES ('proof', 'x', '{\"step\":{\"repair\":{}}}', 'x', 'agent', 1)";
+    assert_eq!(repo.write(out, [])?, 1);
+    let mut held = Held::from([(1, None)]);
+    let mut team = Team {
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+        model: writer(answers),
+    };
+    let mut emit = |_| {};
+    let mut controller = controller(&repo, &mut emit);
+    let task = controller.pick(&mut held, team.models())?;
+    let done = controller.work(task.context("no work")?, &mut team)?;
+    assert!(done.is_break());
+    assert_eq!(team.model.asked[0].0, "find", "a rule waited");
+    assert_eq!(repo.write("DELETE FROM line WHERE kind = 'proof'", [])?, 1);
     assert_eq!(round(&repo, answers)?.1[0].0, "hunt", "its files waited");
     assert_eq!(repo.unfinished()?, begun);
     commit(&repo, "d.md", Some(TEXT))?;
-    repo.add_row(&Draft {
-        parent: None,
-        words: "The total is off by one".into(),
-        body: Body::Bug(Bug {
-            runtime: Some(Runtime::Zig),
-            ..Bug::default()
-        }),
-        added_by: AGENT.into(),
-        run: None,
-    })?;
+    repo.add_row(&bug("The total is off by one", Some(Runtime::Zig)))?;
     wake(&repo)?;
     let asked = round(&repo, answers)?.1;
     assert_eq!(

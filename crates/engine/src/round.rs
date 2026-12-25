@@ -113,10 +113,9 @@ impl Controller<'_> {
         }
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
         let due = self.repo.due(&is_out)?;
-        let first = self.repo.offered(now_ms()?)?.into_iter().next();
-        let first = first.filter(|row| row.is_reported && row.kind < Kind::Proof);
-        let is_told = first.is_some() && due.is_some_and(|(_, is_told)| !is_told);
-        if is_told && let Some(round) = self.start(self.repo.state()?, hunters, true, tried)? {
+        if due.is_some_and(|(_, is_told)| !is_told)
+            && let Some(round) = self.start(self.repo.state()?, hunters, true, tried)?
+        {
             return Box::new(round).begin(self).map(Some);
         }
         let Some((id, _)) = due else {
@@ -214,9 +213,9 @@ impl Controller<'_> {
         if ready + begun >= state::HISTORY_MAX {
             return Ok(None);
         }
-        let is_open = has_seat(Action::Hunt, &self.repo.steps()?);
+        let is_open = !is_told && has_seat(Action::Hunt, &self.repo.steps()?);
         let mut offered = self.repo.offered(now_ms()?)?.into_iter();
-        let is_new = offered.any(|row| row.kind <= Kind::Bug);
+        let is_new = offered.any(|row| row.kind <= Kind::Bug && (row.is_reported || !is_told));
         let is_idle = is_open && self.repo.is_quiet(now_ms()?, &BTreeSet::new())?;
         if !is_new && !is_idle {
             return Ok(None);
