@@ -49,17 +49,16 @@ impl End {
     pub fn of(outcome: Option<Outcome>, reason: &str) -> Self {
         use Standing::{Fixed, Open, Quiet, Ready};
         let failed = |word| (Kind::Failed, "Fix failed", Some((Open, word)));
-        let alarm = |state, word| (Kind::Alarm, "False alarm", Some((state, word)));
+        let alarm = (Kind::Alarm, "False alarm", Some((Quiet, "Not a bug")));
+        let aside = |word| (Kind::Aside, word, Some((Quiet, word)));
         let (kind, said, bug) = match outcome {
             Some(Outcome::Written) => (Kind::Clean, "Written down", None),
             Some(Outcome::NoFinding) => (Kind::Clean, "Nothing found", None),
-            Some(_) if reason == "false-positive" => alarm(Quiet, "Not a bug"),
-            Some(Outcome::Unproven) => alarm(Quiet, "Not proved"),
-            Some(Outcome::Refuted) => alarm(Quiet, "Not a bug"),
+            Some(_) if reason == "false-positive" => alarm,
+            Some(Outcome::Refuted) => alarm,
+            Some(Outcome::Unproven) => aside("Not proved"),
+            Some(Outcome::Duplicate) => aside("Known already"),
             Some(Outcome::Disputed) => (Kind::Aside, "Unclear rule", Some((Open, DISPUTED))),
-            Some(Outcome::Duplicate) => {
-                (Kind::Aside, "Known already", Some((Quiet, "Known already")))
-            }
             Some(Outcome::NoRepair) => failed("No fix yet"),
             Some(Outcome::Regression) => failed("Fix broke a test"),
             Some(Outcome::Rejected) => failed("Fix turned down"),
