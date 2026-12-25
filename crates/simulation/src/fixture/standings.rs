@@ -365,7 +365,7 @@ fn declined() -> Result<()> {
         (16, "invariant", Some(9), 30, "written"),
         (17, "invariant", Some(9), 30, "written"),
         (18, "invariant", Some(9), 30, "written"),
-        (19, "invariant", Some(9), 30, "written"),
+        (19, "invariant", Some(9), 30, "stale"),
         (20, "invariant", Some(9), 30, "disputed"),
     ];
     laid_out(&repo, &steps, &rows)?;
@@ -381,9 +381,9 @@ fn declined() -> Result<()> {
         ("read", KIMI, [0, 4], [0, 0], 0, 1),
         ("derive", MIMO, [0, 4], [0, 0], 0, 1),
         ("derive", QWEN, [0, 4], [0, 0], 0, 1),
-        ("derive", INKLING, [0, 4], [0, 0], 1, 1),
+        ("derive", INKLING, [0, 1], [0, 0], 1, 1),
         ("derive", DEEPSEEK, [0, 4], [0, 0], 0, 1),
-        ("derive", GLM, [0, 4], [1, 1], 4, 1),
+        ("derive", GLM, [0, 1], [1, 1], 4, 1),
         ("find", KIMI, [0, 0], [0, 0], 1, 4),
         ("find", ERGO, [0, 0], [0, 0], 5, 2),
         ("find", GLM, [0, 0], [0, 0], 0, 1),

@@ -12,8 +12,8 @@ const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
             WHEN line.kind = 'files' THEN 'find' END,
         line.added_by, line.added_ms, CASE
             WHEN line.kind = 'invariant' AND line.outcome = 'disputed' THEN 'disputed'
-            WHEN line.body ->> '$.wrong' IS NOT NULL
-                OR line.kind <> 'files' AND line.outcome = 'declined' THEN 'wrong' END)
+            WHEN line.kind <> 'files' AND line.outcome = 'declined' THEN 'wrong'
+            WHEN line.body ->> '$.wrong' IS NOT NULL THEN 'refused' END)
     FROM line JOIN line AS up ON up.id = line.parent
     WHERE line.added_ms / 1000 >= ?1 / 1000 ORDER BY line.id DESC";
 
@@ -75,7 +75,9 @@ impl Repo {
             let (truth, share) = match verdict.as_deref() {
                 Some("disputed") => (Truth::Open, UNTESTED),
                 _ if right.contains(&id) => (Truth::Shown(true), 1.0),
-                Some(_) => (Truth::Shown(disputed.contains(&id)), 1.0),
+                Some(_) if disputed.contains(&id) => (Truth::Shown(true), 1.0),
+                Some("wrong") => (Truth::Shown(false), 1.0),
+                Some(_) => (Truth::Shown(false), UNTESTED),
                 None if has_held => (Truth::Shown(true), UNTESTED),
                 None => (Truth::Open, UNTESTED),
             };
