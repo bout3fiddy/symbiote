@@ -98,7 +98,7 @@ impl Trace {
             assert!(!is_refused || receipt.merged.is_none());
             is_refused || receipt.broke_main()
         };
-        assert!(self.outcome.is_some());
+        assert!(self.outcome.is_none() || self.finished_ms.is_some());
         Fate {
             is_real,
             is_landed,
@@ -109,23 +109,26 @@ impl Trace {
     }
 
     pub(crate) fn hunted(&self, proven: &Proven) -> Option<(&String, Truth)> {
-        let outcome = self.outcome.filter(|_| !self.has_listed())?;
+        if self.has_listed() {
+            return None;
+        }
         let is_first = |s: &&Stage| matches!(s.action, Action::Hunt | Action::Prove);
         let first = self.stages.iter().find(is_first)?;
         let has_votes = self.stages.iter().any(|s| s.action == Action::Judge);
+        let is_over = !matches!(self.outcome, None | Some(Outcome::Duplicate));
         let truth = match self.fate(proven).proves(Action::Hunt, true) {
-            Truth::Open if !has_votes => Truth::Shown(false),
+            Truth::Open if is_over && !has_votes => Truth::Shown(false),
             truth => truth,
         };
         let is_silent = |call: &&Meter| call.reason.as_deref() == Some("no_answer");
         let silent = first.meter.calls.iter().find(is_silent);
         let is_missed = truth == Truth::Shown(false);
         let hunter = silent.filter(|_| is_missed).unwrap_or(&first.meter);
-        assert!(self.finished_ms.is_some());
-        let is_counted = match outcome {
+        assert!(self.outcome.is_none() || self.finished_ms.is_some());
+        let is_counted = match self.outcome {
             _ if truth == Truth::Shown(true) => true,
-            Outcome::Interrupted => self.stages.iter().any(is_failed_hunt),
-            Outcome::Stale => false,
+            Some(Outcome::Interrupted) => self.stages.iter().any(is_failed_hunt),
+            Some(Outcome::Stale) => false,
             _ => true,
         };
         let model = hunter.model.as_ref()?;
@@ -138,9 +141,6 @@ impl Trace {
             return;
         }
         self.bill(standings, weight);
-        if self.outcome.is_none() {
-            return;
-        }
         if let Some((model, truth)) = self.hunted(proven) {
             let is_right = truth == Truth::Shown(true);
             standings.tried(Action::Hunt, model, truth, is_right, weight);

@@ -1,12 +1,22 @@
 use super::*;
 use crate::{Base, Trace};
-use symbiote_core::standing::weight;
+use symbiote_core::standing::{Standings, weight};
 use symbiote_core::{Action, Feedback, Outcome};
 
 const OPEN: &str = "SELECT json_array(body ->> '$.target', body ->> '$.claim.title') FROM line
     WHERE kind = 'bug' AND state <> 'done' AND body ->> '$.claim' IS NOT NULL ORDER BY id DESC";
 
 impl Repo {
+    pub(crate) fn standings(&self, learning: bool) -> Result<Standings> {
+        let policy = Guidance {
+            learning,
+            ..Guidance::default()
+        };
+        let standings = self.history(&policy)?.standings;
+        assert!(learning || standings.rows().next().is_none());
+        Ok(standings)
+    }
+
     pub(crate) fn history(&self, policy: &Guidance) -> Result<History> {
         let mut history = History::default();
         if !policy.learning {
@@ -37,9 +47,13 @@ impl Repo {
             ) SELECT json_quote(id) FROM below";
         let reported: BTreeSet<_> = self.read::<u64>(sql, [])?.into_iter().collect();
         for trace in traces {
-            if trace.run.base.branch == base.branch
-                && let Some(outcome) = trace.outcome
-            {
+            if trace.run.base.branch != base.branch {
+                continue;
+            }
+            let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
+            assert!(age_ms == 0 || trace.outcome.is_some());
+            trace.rate(&mut history.standings, weight(age_ms), &history.proven);
+            if let Some(outcome) = trace.outcome {
                 let is_open = trace
                     .run
                     .bug
@@ -47,8 +61,6 @@ impl Repo {
                     .is_none_or(|row| !reported.contains(&row));
                 let first = trace.stages.first();
                 let is_free = is_open && first.is_none_or(|stage| !stage.action.is_front());
-                let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
-                trace.rate(&mut history.standings, weight(age_ms), &history.proven);
                 history.record(trace, outcome, &base, is_free);
             }
         }

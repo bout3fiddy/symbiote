@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use symbiote_core::line::{Kind, Waiting, has_seat};
 use symbiote_core::schedule::{CutOff, WORKERS_MAX};
-use symbiote_core::{Claim, Lens, Proof, Slice, Verdict};
+use symbiote_core::{Claim, Lens, Proof, REPAIRS_MAX, Slice, Verdict};
 
 const HELD_MAX: usize = 2 * WORKERS_MAX;
 const MISSES_MAX: usize = 3;
@@ -398,6 +398,22 @@ impl Round {
         sheet.fast = controller.repo.automatic()?;
         if matches!(step, Step::Repair(_) | Step::Review(_)) {
             repo.remind(&run, &mut sheet)?;
+        }
+        if matches!(step, Step::Judge(_) | Step::Repair(_) | Step::Review(_)) {
+            self.plan.standings = repo.standings(self.plan.advice.learning)?;
+        }
+        let retries = sheet
+            .correction
+            .as_ref()
+            .and_then(|told| told["retry"].as_u64());
+        if retries >= Some(u64::from(REPAIRS_MAX / 2)) {
+            let drafts = run
+                .stages
+                .iter()
+                .filter(|stage| stage.action == Action::Repair);
+            sheet
+                .writers
+                .extend(drafts.filter_map(|stage| stage.meter.model.clone()));
         }
         let begun = run.latest();
         sheet.origin = repo.origin(run.run.id, begun);

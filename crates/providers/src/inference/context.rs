@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use symbiote_core::standing::Seat;
-use symbiote_core::{Action, Lens, REPAIRS_MAX, Step, model_family};
+use symbiote_core::{Action, Lens, Step};
 use symbiote_engine::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX};
 use symbiote_engine::{Meter, Plan, Sheet, Snapshot};
 
@@ -110,26 +110,16 @@ fn repairing() -> String {
     told
 }
 
-fn writers(plan: &Plan) -> [&'static str; 2] {
-    let pick = |seat, without: &[String]| {
-        let writer = plan.standings.pick(Action::Repair, seat, MODELS, without);
-        writer.expect("a writer")
-    };
-    let first = pick(Seat::Trial, &[]);
-    let other = pick(Seat::Known, &[first.to_owned()]);
-    assert!(MODELS.contains(&other));
-    assert_ne!(model_family(first), model_family(other));
-    [first, other]
-}
-
 fn writer(plan: &Plan, sheet: &Sheet) -> &'static str {
     if let Some((writer, _)) = &sheet.thread {
         return resolve(writer).expect("registered writer").id;
     }
-    let retries = sheet.correction.as_ref().and_then(|c| c["retry"].as_u64());
-    let is_other = retries.unwrap_or(0) >= u64::from(REPAIRS_MAX / 2);
-    let writer = writers(plan)[usize::from(is_other)];
-    assert!(resolve(writer).is_some());
+    let earlier = &sheet.writers;
+    let seat = [Seat::Trial, Seat::Known][usize::from(!earlier.is_empty())];
+    let writer = plan.standings.pick(Action::Repair, seat, MODELS, earlier);
+    let writer = writer.expect("a writer");
+    assert!(MODELS.contains(&writer));
+    assert!(!earlier.iter().any(|model| model == writer));
     writer
 }
 

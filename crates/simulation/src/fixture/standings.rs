@@ -1,6 +1,7 @@
 use super::*;
-use symbiote_core::Feedback;
+use symbiote_core::line::Kind;
 use symbiote_core::standing::{Standings, Truth};
+use symbiote_core::{Feedback, REPAIRS_MAX};
 use symbiote_providers::catalog::{
     DEEPSEEK, ERGO, GLM, GLM_FLASH, INKLING, KIMI, MIMO, MODELS, QWEN,
 };
@@ -35,6 +36,7 @@ pub(super) fn replay() -> Result<()> {
     declined()?;
     last_word()?;
     handed_in()?;
+    three_times()?;
     let report = repo.report(50)?;
     check_tallies(&report["standings"], &TALLIES)?;
     let stood_in = &report["stages"]["review"]["models"][ERGO];
@@ -43,7 +45,7 @@ pub(super) fn replay() -> Result<()> {
     check_seats(&repo)
 }
 
-fn stage(action: &str, result: &str, calls: &[Call<'_>]) -> Value {
+pub(super) fn stage(action: &str, result: &str, calls: &[Call<'_>]) -> Value {
     assert_eq!(calls.is_empty(), action == "verify");
     let calls: Vec<_> = calls
         .iter()
@@ -73,7 +75,7 @@ fn stage(action: &str, result: &str, calls: &[Call<'_>]) -> Value {
     })
 }
 
-fn record(
+pub(super) fn record(
     repo: &Repo,
     id: u64,
     days: u64,
@@ -576,12 +578,41 @@ fn handed_in() -> Result<()> {
         ("find", QWEN, [0, 0], [4, 4], 0, 1),
         ("find", INKLING, [0, 0], [0, 0], 1, 1),
         ("hunt", ERGO, [0, 8], [4, 4], 5, 1),
-        ("hunt", MIMO, [0, 4], [4, 4], 4, 1),
+        ("hunt", MIMO, [0, 0], [4, 4], 8, 1),
         ("hunt", DEEPSEEK, [0, 0], [4, 4], 0, 1),
         ("hunt", KIMI, [0, 0], [0, 0], 1, 1),
         ("hunt", GLM_FLASH, [0, 4], [0, 0], 0, 1),
     ];
     check_quarters(&repo.report(50)?["standings"], &each)
+}
+
+fn three_times() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = hunt::one(dir.path())?;
+    let draft = |model: &&str| stage("repair", "proposed", &[(*model, None, 1)]);
+    let review = |end| stage("review", end, &[(QWEN, Some(end), 1)]);
+    let others = MODELS.iter().filter(|model| **model != ERGO);
+    let refused = others.flat_map(|model| [draft(model), stage("verify", "checks_failed", &[])]);
+    let stages = json!(Vec::from_iter(
+        refused.chain([draft(&ERGO), review("approved")])
+    ));
+    for id in 21..=25 {
+        record(&repo, id, 0, Outcome::Landed, stages.clone())?;
+    }
+    let find = hunt::found("upper bound", sample(Runtime::Bun).probe);
+    let (end, _) = hunt::work(&repo, &[find], "no edit")?;
+    assert_eq!(end, Outcome::NoRepair);
+    let bug = intent::listed(&repo, Kind::Bug)?.remove(0);
+    let run = repo.inspect(bug.run.context("no run")?, false)?;
+    let drafts = run["stages"].as_array().context("no stages")?.iter();
+    let drafts = drafts.filter(|stage| stage["action"] == "repair");
+    let writers: Vec<_> = drafts
+        .map(|stage| stage["meter"]["model"].as_str())
+        .collect();
+    assert_eq!(writers.len(), REPAIRS_MAX as usize);
+    let is_best = |(at, writer): (usize, &Option<&str>)| (at < 3) == (*writer == Some(ERGO));
+    assert!(writers.iter().enumerate().all(is_best), "{writers:?}");
+    Ok(())
 }
 
 type Placed<'a> = (u64, &'a str, Option<u64>, u64, &'a str);
@@ -623,7 +654,7 @@ fn placed(repo: &Repo, run: u64, key: &str, id: u64) -> Result<()> {
 const TALLIES: [Row<'_>; 22] = [
     ("hunt", DEEPSEEK, [0, 0], [1, 1], 1, 410),
     ("hunt", ERGO, [0, 3], [0, 0], 0, 1012),
-    ("hunt", KIMI, [0, 0], [1, 1], 0, 15),
+    ("hunt", KIMI, [0, 0], [1, 1], 1, 15),
     ("hunt", MIMO, [0, 0], [0, 0], 1, 6),
     ("judge", GLM, [0, 1], [1, 1], 2, 40),
     ("judge", INKLING, [0, 0], [1, 1], 1, 2),
@@ -702,38 +733,71 @@ fn check_seats(repo: &Repo) -> Result<()> {
     };
     let (judge, repair) = (Step::Judge(proof.clone()), Step::Repair(proof));
     let everyone = [INKLING, GLM, KIMI, QWEN, ERGO, DEEPSEEK, MIMO];
-    check_line(repo, &plan, (&judge, 0), &everyone)?;
-    check_line(repo, &plan, (&Step::Hunt, 0), &[KIMI, DEEPSEEK, MIMO, GLM])?;
-    for retry in [0, 2] {
-        let line = [GLM_FLASH, ERGO, DEEPSEEK, QWEN];
-        check_line(repo, &plan, (&repair, retry), &line)?;
-    }
-    check_line(repo, &plan, (&repair, 3), &[ERGO, GLM, DEEPSEEK, QWEN])?;
+    check_line(repo, &plan, (&judge, &[]), &everyone)?;
+    check_line(
+        repo,
+        &plan,
+        (&Step::Hunt, &[]),
+        &[KIMI, DEEPSEEK, MIMO, GLM],
+    )?;
+    let line = [GLM_FLASH, ERGO, DEEPSEEK, QWEN];
+    check_line(repo, &plan, (&repair, &[]), &line)?;
+    check_line(
+        repo,
+        &plan,
+        (&repair, &[GLM_FLASH]),
+        &[ERGO, GLM, DEEPSEEK, QWEN],
+    )?;
     for _ in 0..9 {
         let standings = &mut plan.standings;
         standings.tried(Action::Repair, KIMI, Truth::Shown(true), true, 1.0);
     }
-    check_line(repo, &plan, (&repair, 0), &[GLM_FLASH, KIMI, ERGO, INKLING])?;
-    check_line(repo, &plan, (&repair, 3), &[KIMI, ERGO, INKLING, GLM_FLASH])?;
+    check_line(
+        repo,
+        &plan,
+        (&repair, &[]),
+        &[GLM_FLASH, KIMI, ERGO, INKLING],
+    )?;
+    check_line(
+        repo,
+        &plan,
+        (&repair, &[GLM_FLASH]),
+        &[KIMI, ERGO, INKLING, GLM_FLASH],
+    )?;
     for model in MODELS.repeat(5) {
         let standings = &mut plan.standings;
         standings.tried(Action::Repair, model, Truth::Open, false, 1.0);
     }
-    check_line(repo, &plan, (&repair, 0), &[KIMI, ERGO, GLM_FLASH, INKLING])?;
-    check_line(repo, &plan, (&repair, 3), &[ERGO, KIMI, GLM_FLASH, INKLING])
+    check_line(
+        repo,
+        &plan,
+        (&repair, &[]),
+        &[KIMI, ERGO, GLM_FLASH, INKLING],
+    )?;
+    check_line(
+        repo,
+        &plan,
+        (&repair, &[KIMI]),
+        &[ERGO, KIMI, GLM_FLASH, INKLING],
+    )
 }
 
-fn check_line(repo: &Repo, plan: &Plan, (step, retry): (&Step, u8), line: &[&str]) -> Result<()> {
+fn check_line(
+    repo: &Repo,
+    plan: &Plan,
+    (step, writers): (&Step, &[&str]),
+    line: &[&str],
+) -> Result<()> {
     let mut team = Team {
         model: Refusing(vec![]),
         sandbox: Disposable::new(sample(Runtime::Bun))?,
     };
     let mut sheet = symbiote_engine::Sheet {
-        correction: (retry > 0).then(|| json!({"retry":retry})),
+        writers: writers.iter().map(|model| model.to_string()).collect(),
         ..Default::default()
     };
     let reply = team.execute(step, plan, &repo.snapshot(plan)?, &mut sheet);
     assert!(reply.is_err());
-    assert_eq!(team.model.0, line, "{:?} {retry}", step.action());
+    assert_eq!(team.model.0, line, "{:?} after {writers:?}", step.action());
     Ok(())
 }

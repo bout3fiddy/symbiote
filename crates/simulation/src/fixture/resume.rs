@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::Feedback;
 use symbiote_core::line::{Kind, STANDING};
 use symbiote_engine::line::{AGENT, Progress};
-use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MIMO};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 const STEPS: [Action; 7] = [
@@ -764,13 +764,13 @@ impl Model for DynamicModel {
                             "lost why the trial failed: {trial}"
                         );
                         assert_eq!(payload["judge_reasons"], json!(["mechanism holds"]));
-                        assert_eq!(q["model"], KIMI, "a failed writer went first again");
+                        assert_eq!(q["model"], MIMO, "a failed writer went first again");
                         edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]])
                     }
                     1 => {
                         repairs::corrected(
                             &q,
-                            KIMI,
+                            MIMO,
                             "Math.max.bind(null, 50)",
                             "\"probe_output\":",
                         )?;

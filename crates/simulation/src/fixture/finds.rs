@@ -1,10 +1,12 @@
 use super::hunt::{Crew, files, found, nothing, one, told_otherwise, work};
 use super::intent::{commit, cut_off, ends, listed, quarters, revive};
+use super::standings::{record, stage};
 use super::*;
 use symbiote_core::FINDS_MAX;
 use symbiote_core::line::Kind;
 use symbiote_engine::line::Progress;
 use symbiote_engine::{Task, now_ms};
+use symbiote_providers::catalog::ERGO;
 
 const ASKED: &str = "Is the same mistake anywhere else in this project";
 const PASSED: &str = "UPDATE line SET state = 'done', outcome = 'no_finding'
@@ -30,7 +32,8 @@ pub(super) fn replay() -> Result<()> {
     }
     all_stale()?;
     asked_by_a_person()?;
-    asked_about_another()
+    asked_about_another()?;
+    side_by_side()
 }
 
 fn team(hunts: &[Value], verdict: &'static str) -> Result<Hunters> {
@@ -485,5 +488,29 @@ fn asked_about_another() -> Result<()> {
     assert_eq!(bugs[1].outcome, None, "a known bug answered for another");
     let place = files(&repo)?;
     assert_eq!((place.state, place.tries), (Progress::Waiting, 1));
+    Ok(())
+}
+
+fn side_by_side() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let mut hunters = team(&[find("first way"), nothing()], "")?;
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
+    let mut held = Held::new();
+    let mut crew = team(&[], "no edit")?;
+    let mut next = || -> Result<Option<String>> {
+        let asked = crew.model.asked.len();
+        let task = pick(&repo, &mut held, &crew)?;
+        assert_eq!(act(&repo, &mut held, task, &mut crew)?, None);
+        let draft = crew.model.asked.get(asked);
+        let draft = draft.filter(|call| call.step == "repair");
+        Ok(draft.map(|call| call.model.clone()))
+    };
+    assert_eq!([next()?, next()?], [None, None], "drafted before the vote");
+    let failed = stage("repair", "no_valid_edit", &[(ERGO, None, 1)]);
+    record(&repo, 21, 0, None, json!([failed]))?;
+    let writers = [next()?, next()?].map(Option::unwrap_or_default);
+    let is_new = writers[0] != writers[1] && !writers.iter().any(|model| model == ERGO);
+    assert!(is_new, "a failed draft was not seen: {writers:?}");
     Ok(())
 }

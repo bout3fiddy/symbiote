@@ -77,7 +77,7 @@ However many drafts a model writes in one round, only its last one counts, and i
 
 Price only decides between models whose results are equally good, as far as the numbers can tell. What tests, a merged fix or you have shown counts in full, the word of a single model about an invariant counts a quarter, and votes on a find or a fix do not count at all. A result counts half as much after a week, and not at all once Symbiote itself works in a very different way.
 
-The first draft of a fix and the second vote go to a model that has had few tries so far, so new ones get their chance, and otherwise to the highest-ranked model. A refused draft goes back to its writer for up to three drafts, and then the highest-ranked other model writes up to three more. When a model fails in the middle of its work, the next-ranked model takes over.
+The first draft of a fix and the second vote go to a model that has had few tries so far, so new ones get their chance, and otherwise to the highest-ranked model. A refused draft goes back to its writer for up to three drafts, and then the highest-ranked model that hasn't written in this round takes over. Symbiote reads the ranking again before every vote and every draft, and a draft that failed counts at once. When a model fails in the middle of its work, the next-ranked model takes over.
 
 ### Earlier findings and fixes
 
@@ -115,7 +115,7 @@ symbiote report . --last 100 --json
 
 `inbox` lists what needs you, `inspect` shows one round step by step, and `report` adds up outcomes, times, tokens and cost. Unknown costs stay unknown.
 
-Under `standings`, `report` lists for each job and model how many tries were right and what all of them cost, failed ones included. `open` counts the work that only votes have judged so far, and requests that failed. A hunt counts once for each find it reported, and as one wrong try if it found nothing. A find is wrong when its test doesn't fail on the commit it was found on, or when the bug was known.
+Under `standings`, `report` lists for each job and model how many tries were right and what all of them cost, failed ones included. `open` counts the work that only votes have judged so far, also in rounds that are still running, and requests that failed. A hunt counts once for each find it reported, and as one wrong try if it found nothing. A find is wrong when its test doesn't fail on the commit it was found on. A bug that was already known counts as open.
 
 What `read`, `derive` and `find` wrote down counts one by one, too: right when a fix came of it, and wrong when you refused it. While a rule waits for your word, because two sources of your project disagree or models refused it twice, no model gains or loses by it. After that only your word counts: `refuse` makes its writer wrong, and `refuse` with `--source-is-wrong` makes its writer right. Everything else counts as a quarter of a try: right for a rule that a model of another family verified against its source before it looked for the files, wrong for one that models refused, open for the rest. That covers only the rounds you ask for with `--last`, while model selection uses the full record, where recent rounds have more weight.
 

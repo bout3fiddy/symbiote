@@ -19,6 +19,8 @@ pub struct Sheet {
     pub baseline_observed: Option<(Vec<[String; 2]>, bool)>,
     pub covered: Option<String>,
     #[serde(skip)]
+    pub writers: Vec<String>,
+    #[serde(skip)]
     pub target: Option<String>,
     #[serde(skip)]
     pub is_other: bool,

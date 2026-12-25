@@ -124,6 +124,9 @@ impl Model for Crew<'_> {
                 let vote = judged(self.verdict, asked, is_corrected);
                 decode(input.profile, metered_response(vote, paid))
             }
+            "repair" if self.verdict == "no edit" => {
+                decode(input.profile, response(json!({"edits":"range.ts"})))
+            }
             "repair" => {
                 let mut fix = sample(Runtime::Bun).fix();
                 fix["invariant"] = json!(LEARNT);
@@ -131,7 +134,7 @@ impl Model for Crew<'_> {
                 decode(input.profile, metered_response(fix, paid))
             }
             "judge" | "review" => {
-                let is_late = step == "judge" && self.verdict == "incomplete";
+                let is_late = matches!(self.verdict, "incomplete" | "no edit") && step == "judge";
                 let verdict = if is_late { "supported" } else { self.verdict };
                 let mut vote = AnyStage(sample(Runtime::Bun), verdict).complete(input)?;
                 (vote.usage.input_tokens, vote.usage.output_tokens) = (Some(10), Some(5));

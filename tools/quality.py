@@ -7,7 +7,7 @@ USAGE = "quality.py <symbiote.db> [first run] [last run]"
 WORDS = ("landed", "kept", "corrected", "refused", "nothing")
 STEPS = ("read", "derive", "find", "hunt", "judge", "repair", "review")
 SIDE_WORK = {"judge": "repair", "repair": "review"}
-OVER = ("refuted", "unproven", "duplicate", "rejected", "declined", "no_repair", "landed")
+OVER = ("refuted", "unproven", "rejected", "declined", "no_repair", "landed")
 NO = ("duplicate", "invalid_probe")
 ROWS = """SELECT line.id, line.parent, CASE WHEN line.added_by IN ('agent', 'symbiote') THEN NULL
         WHEN line.kind = 'behaviour' AND up.kind = 'project' THEN 'read'
@@ -16,7 +16,7 @@ ROWS = """SELECT line.id, line.parent, CASE WHEN line.added_by IN ('agent', 'sym
             THEN 'hunt' END,
     line.added_by, line.added_ms, CASE
         WHEN line.kind = 'invariant' AND line.outcome = 'disputed' THEN 'kept'
-        WHEN line.kind = 'bug' THEN iif(line.outcome IN ('refuted', 'unproven', 'duplicate',
+        WHEN line.kind = 'bug' THEN iif(line.outcome IN ('refuted', 'unproven',
             'rejected', 'declined', 'no_repair', 'landed'), 'refused', NULL)
         WHEN line.body ->> '$.is_source_wrong' THEN 'landed'
         WHEN line.body ->> '$.wrong' <> '' OR line.kind <> 'files' AND line.outcome = 'declined'

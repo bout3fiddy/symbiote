@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_providers::catalog::{ERGO, GLM};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
 
 const LIMITED: &str = "Math.min.bind(null, 99)";
 const VERDICTS: [&str; 2] = ["special-cased inputs", "missing general fix"];
@@ -110,7 +110,7 @@ impl Model for CheckRetry {
                     6 | 9 => {
                         let retry = turn / 3 - 1;
                         let corr = if self.is_forgotten {
-                            afresh(&q, ERGO)?
+                            afresh(&q, [GLM, KIMI][retry - 1])?
                         } else {
                             continued(&q, "Math.min", "review_rejection")?
                         };
@@ -125,7 +125,8 @@ impl Model for CheckRetry {
                         draft(retry)
                     }
                     10 => {
-                        let corr = afresh(&q, GLM)?;
+                        let writer = [GLM, DEEPSEEK][usize::from(self.is_forgotten)];
+                        let corr = afresh(&q, writer)?;
                         let why = corr["patch_error"].as_str().context("tested again")?;
                         assert!(why.contains("matches a prior failed attempt"), "{corr}");
                         assert_eq!(corr["retry"], 3);

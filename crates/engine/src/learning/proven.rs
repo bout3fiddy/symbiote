@@ -15,8 +15,8 @@ const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
         line.added_by, line.added_ms, CASE
             WHEN line.kind = 'invariant' AND line.outcome = 'disputed' THEN 'disputed'
             WHEN line.body ->> '$.is_source_wrong' THEN 'right'
-            WHEN line.kind = 'bug' AND line.state = 'done' THEN iif(line.outcome = 'duplicate'
-                OR line.outcome IN ('unproven', 'no_finding')
+            WHEN line.kind = 'bug' AND line.state = 'done' THEN iif(
+                line.outcome IN ('unproven', 'no_finding')
                 AND proof.record -> '$.run.base' = hunt.record -> '$.run.base', 'wrong', 'open')
             WHEN line.body ->> '$.wrong' IS NOT NULL
                 THEN iif(line.outcome = 'declined', 'wrong', 'refused')
