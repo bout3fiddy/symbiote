@@ -268,10 +268,20 @@ fn missed() -> Result<()> {
     let base = repo.discover(Some(Runtime::Bun))?;
     let plan = repo.plan_for_target(base, Runtime::Bun, case.path, None, None)?;
     assert!(plan.advice.covered_notes.is_empty(), "misled later hunts");
-    let mut free = Reporter::new(&repo, case);
-    (free.words, free.finds) = (None, false);
-    let (_, actions, _) = round(&repo, free)?;
-    assert_eq!(actions, [Action::Hunt], "never let go of a report");
+    let changed = format!("{}\n", case.source);
+    fs::write(repo.root.join(case.path), changed)?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "newer"])?;
+    let over = "UPDATE line SET state = 'done', outcome = 'no_finding',
+        run = (SELECT max(id) FROM run) WHERE kind = 'files' AND state = 'waiting'";
+    for is_dry in [false, true] {
+        if is_dry {
+            assert!(repo.write(over, [])? > 1);
+        }
+        let mut free = Reporter::new(&repo, case);
+        (free.words, free.finds) = (None, false);
+        let (_, actions, _) = round(&repo, free)?;
+        assert_eq!(actions, [Action::Hunt], "never let go of a report");
+    }
     Ok(())
 }
 

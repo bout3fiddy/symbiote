@@ -6,12 +6,12 @@ use symbiote_core::line::{STANDING, has_seat};
 
 const RULES: &str = "SELECT record FROM line WHERE kind = 'invariant' AND added_by = 'symbiote'";
 const NEWEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.id = place.parent
-    WHERE (rule.outcome NOT IN ('stale', 'declined', 'disputed')
-            OR rule.kind = 'bug' AND rule.state = 'taken')
+    WHERE iif(rule.kind = 'bug', place.state <> 'done',
+            rule.outcome NOT IN ('stale', 'declined', 'disputed'))
         AND place.outcome IS NOT 'stale'
     ORDER BY place.id";
 const OLDEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.id = place.parent
-    WHERE rule.outcome NOT IN ('stale', 'declined', 'disputed') AND place.state = 'done'
+    WHERE rule.outcome = 'written' AND place.state = 'done'
         AND place.outcome NOT IN ('stale', 'written')
         AND place.body ->> '$.files[0].path' NOT IN (SELECT value FROM json_each(?1))
         AND EXISTS (
