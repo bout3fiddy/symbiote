@@ -218,9 +218,10 @@ pub(crate) fn answer(db: &Saving<'_>, row: &Row) -> Result<Option<Outcome>> {
     let ends = rows::<Option<Outcome>>(db, ENDS, [row.id])?;
     let is_open = run.outcome.is_none() || ends.contains(&None);
     let rank = |end: &Outcome| {
+        use Outcome::{Disputed, Landed, Stale, Written};
         let is = |one| *end == one;
-        let is_kept = is(Outcome::Written) || is_real(*end);
-        (is(Outcome::Disputed), is(Outcome::Landed), is_kept)
+        let is_kept = is(Written) || is_real(*end);
+        (is(Disputed), is(Landed), is_kept && !is(Stale), !is(Stale))
     };
     let end = ends.into_iter().flatten().max_by_key(rank);
     assert!(is_open || end.is_some());

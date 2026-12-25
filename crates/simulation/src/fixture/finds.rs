@@ -1,5 +1,5 @@
 use super::hunt::{Crew, files, found, nothing, one, told_otherwise, work};
-use super::intent::{cut_off, ends, listed, revive};
+use super::intent::{commit, cut_off, ends, listed, revive};
 use super::*;
 use symbiote_core::FINDS_MAX;
 use symbiote_core::line::Kind;
@@ -23,6 +23,9 @@ pub(super) fn replay() -> Result<()> {
     for is_early in [false, true] {
         wrong_rule("wrong_invariant", Outcome::Declined, is_early)?;
         wrong_rule("sources_disagree", Outcome::Disputed, is_early)?;
+    }
+    for (hunts, is_out) in [(1, false), (1, true), (2, false)] {
+        gone_stale(hunts, is_out)?;
     }
     asked_by_a_person()
 }
@@ -226,6 +229,11 @@ fn cut_at_each_save() -> Result<()> {
         }
         let row = files(&repo)?;
         assert_eq!((row.state, row.tries), (Progress::Waiting, 1), "at {save}");
+        if let Some(bug) = listed(&repo, Kind::Bug)?.first() {
+            let mut next = team(&[nothing()], "")?;
+            assert_eq!(hunted(&repo, &mut next)?, Outcome::NoFinding);
+            assert_ne!(next.model.asked[0].model, bug.added_by, "at {save}");
+        }
         assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
     }
     Ok(())
@@ -277,6 +285,50 @@ fn never_tired() -> Result<()> {
     assert!(asked[0].request.is_empty(), "not a rule of every program");
     assert_eq!(listed(&repo, Kind::Bug)?.len(), 1);
     Ok(())
+}
+
+fn gone_stale(hunts: usize, is_out: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let place = files(&repo)?.id;
+    commit(&repo, "third.ts", Some("export const third = 3\n"))?;
+    let mut first = find("first way");
+    first["finding"]["target"] = json!("third.ts");
+    let is_alone = is_out || hunts == 2;
+    let second = [find("second way"), nothing()][usize::from(is_alone)].clone();
+    let mut hunters = team(&[first, second, nothing()], "")?;
+    let mut held = Held::new();
+    let mut hunt = pick(&repo, &mut held, &hunters)?;
+    if is_out {
+        assert_eq!(act(&repo, &mut held, hunt, &mut hunters)?, None);
+        hunt = pick(&repo, &mut held, &hunters)?;
+        assert_eq!(lose(&repo, &mut held)?, Outcome::NoFinding);
+    }
+    let end = finish(&repo, &mut held, hunt, &mut hunters)?;
+    assert_eq!(end, Outcome::Written);
+    if !is_out {
+        let end = [Outcome::Refuted, Outcome::NoFinding][usize::from(is_alone)];
+        assert_eq!(lose(&repo, &mut held)?, end);
+    }
+    assert_eq!(ends(&repo, Kind::Bug)?[0], Some(Outcome::Stale));
+    if hunts == 2 {
+        let mut again = team(&[find("second way"), nothing()], "")?;
+        assert_eq!(hunted(&repo, &mut again)?, Outcome::Written);
+        assert_eq!(work(&repo, &[], "wrong_behavior")?.0, Outcome::Refuted);
+    }
+    let rows = listed(&repo, Kind::Files)?;
+    let row = rows.iter().find(|row| row.id == place);
+    let row = row.context("no place")?;
+    let own = (row.state, row.tries as usize, row.outcome);
+    assert_eq!(own, (Progress::Waiting, hunts, None), "never looked again");
+    Ok(())
+}
+
+fn lose(repo: &Repo, held: &mut Held) -> Result<Outcome> {
+    commit(repo, "third.ts", None)?;
+    let mut others = team(&[nothing()], "wrong_behavior")?;
+    let task = pick(repo, held, &others)?;
+    finish(repo, held, task, &mut others)
 }
 
 fn wrong_rule(verdict: &'static str, end: Outcome, is_early: bool) -> Result<()> {

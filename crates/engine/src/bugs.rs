@@ -120,11 +120,8 @@ pub(crate) fn withdraw(db: &Saving<'_>, bug: u64, end: Outcome) -> Result<()> {
     if above.bug().is_ok() {
         return line::done(db, &above, end);
     }
-    match line::answer(db, &above)? {
-        None => Ok(()),
-        Some(Outcome::Stale) => line::put_back(db, &above, 0),
-        Some(end) => line::looked(db, &above, end, true),
-    }
+    let end = line::answer(db, &above)?;
+    end.map_or(Ok(()), |end| line::looked(db, &above, end, true))
 }
 
 pub(crate) fn list(db: &Saving<'_>, bug: Bug, parent: Option<u64>) -> Result<Option<u64>> {

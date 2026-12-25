@@ -120,7 +120,7 @@ pub fn looked(end: Outcome, is_claimed: bool, is_told: bool, tries: u32) -> Opti
     assert_ne!(end, Outcome::Ready);
     assert!(is_claimed || !is_real(end) && end != Outcome::Interrupted);
     let is_missed = [is_refused(end, is_claimed), is_miss(end)][usize::from(is_told)];
-    if is_missed && tries < LOOKS_MAX {
+    if (is_missed || end == Outcome::Stale) && tries < LOOKS_MAX {
         return None;
     }
     let answer = match end {

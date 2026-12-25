@@ -106,6 +106,7 @@ WHERE look.kind = 'files' AND stage.record ->> '$.action' = 'hunt' AND model IS 
   AND (
     run.record ->> '$.outcome' <> 'interrupted'
     OR bug.id IS NOT NULL OR look.outcome = 'interrupted'
+    OR run.id IN (SELECT body ->> '$.hunt' FROM line WHERE kind = 'bug')
   );
 
 CREATE VIEW trace AS
