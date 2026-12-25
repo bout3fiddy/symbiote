@@ -57,14 +57,14 @@ pub(crate) fn related(
     Ok((runs, finders.into_iter().collect()))
 }
 
-pub(crate) fn tried(db: &Connection, bug: u64) -> Result<Vec<Tried>> {
-    let runs = runs_on(db, bug)?;
+pub(crate) fn tried(runs: &[Trace]) -> Vec<Tried> {
+    assert!(runs.iter().all(|run| run.run.bug.is_some()));
     assert!(runs.is_sorted_by_key(|run| run.run.id));
     let tried = runs.iter().map(|run| Tried {
         outcome: run.verdict(),
         nano_usd: run.nano_usd(),
     });
-    Ok(tried.collect())
+    tried.collect()
 }
 
 pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
@@ -75,7 +75,8 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     if row.state == Progress::Done || is_taken && row.run != Some(run) {
         return Ok(());
     }
-    let tried = tried(db, bug)?;
+    let mut runs = runs_on(db, bug)?;
+    let tried = tried(&runs);
     let Some(end) = closes(row.report().is_some(), &tried) else {
         let is_missed = tried
             .last()
@@ -102,8 +103,7 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
         return Ok(());
     };
     assert_eq!(files.state, Progress::Taken);
-    let last = runs_on(db, bug)?.pop();
-    if let Some(run) = last.filter(Trace::is_invariant_wrong) {
+    if let Some(run) = runs.pop().filter(Trace::is_invariant_wrong) {
         return line::decline(db, &files, run.last_word());
     }
     let end = line::answer(db, &files)?;

@@ -386,6 +386,14 @@ impl Step {
         Ok(next)
     }
 
+    pub fn untested(self) -> Self {
+        assert!(!self.is_front());
+        match self {
+            Self::Verify(fix) | Self::Review(fix) | Self::Publish(fix) => Self::Repair(fix.proof),
+            step => step,
+        }
+    }
+
     pub fn hunt_on(self, is_open: bool, is_listed: bool) -> Self {
         assert_ne!(self, Self::Baseline);
         assert!(!is_listed || self.claim().is_none());

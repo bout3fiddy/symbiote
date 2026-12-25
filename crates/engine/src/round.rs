@@ -197,7 +197,7 @@ impl Controller<'_> {
             && let Err(why) = snapshot.kept_test(&plan, &fix.edit)
         {
             next.attempts.untested(fix, &why);
-            next.step = Step::Repair(fix.proof.clone());
+            next.step = next.step.untested();
         }
         Ok((plan, snapshot, next))
     }
@@ -684,7 +684,7 @@ impl Round {
             return Ok(false);
         }
         let bug = self.ticket.bug.context("repair without a bug")?;
-        let runs = bugs::tried(db, bug)?;
+        let runs = bugs::tried(&bugs::runs_on(db, bug)?);
         assert!(runs.last().is_some_and(|run| run.outcome.is_none()));
         assert!(runs.iter().rev().skip(1).all(|run| run.outcome.is_some()));
         Ok(nano_usd(&runs) >= NANO_USD_MAX)
