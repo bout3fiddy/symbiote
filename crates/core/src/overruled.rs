@@ -20,10 +20,25 @@ fn is_whole(text: &str) -> bool {
 pub fn test_text<'a>(source: &'a str, name: &str) -> Option<&'a str> {
     let ways = ["'N'", "\"N\"", "`N`", " N("].map(|way| way.replace('N', name));
     let found = ways.iter().flat_map(|way| source.match_indices(&**way));
-    let [(at, way)] = found.collect::<Vec<_>>()[..] else {
+    let [(at, _)] = found.collect::<Vec<_>>()[..] else {
         return None;
     };
-    let source = &source[source[..at].rfind('\n').map_or(0, |end| end + 1)..];
+    let start = source[..at].rfind('\n').map_or(0, |end| end + 1);
+    let (above, source) = source.split_at(start);
+    let head = source[..at - start].trim_start();
+    let is_noted = above
+        .rfind("/*")
+        .is_some_and(|open| !above[open + 2..].contains("*/"));
+    let is_even = |mark: &str| above.matches(mark).count().is_multiple_of(2);
+    let is_code = !is_noted && ["`", "\"\"\"", "'''"].into_iter().all(is_even);
+    let above = above.trim_end().rsplit('\n').next()?.trim();
+    let is_test = match head {
+        "test(" | "it(" | "test " => true,
+        "def" | "async def" => name.starts_with("test"),
+        "func" => name.starts_with("Test"),
+        "fn" | "async fn" => above.starts_with("#[") && above.ends_with("test]"),
+        _ => false,
+    };
     let deep = |line: &str| line.len() - line.trim_start().len();
     let first = source.lines().next()?;
     let is_inside = |line: &str| line.trim().is_empty() || deep(line) > deep(first);
@@ -37,14 +52,23 @@ pub fn test_text<'a>(source: &'a str, name: &str) -> Option<&'a str> {
         end += line.len();
     }
     let text = source[..end].trim_end();
-    let is_ended = match way.strip_prefix(' ') {
-        Some(_) if by_depth => text.contains('\n'),
-        Some(_) => text.ends_with('}'),
-        None => text.ends_with(['}', ')', ';']),
+    let [from, to] = [['{', '}'], ['(', ')']][usize::from(head.ends_with('('))];
+    let mut open = 0;
+    let closes = text.chars().filter(|mark| {
+        open += i32::from(*mark == from) - i32::from(*mark == to);
+        *mark == to && open == 0
+    });
+    let is_ended = match by_depth {
+        true => text.contains('\n'),
+        false => closes.count() == 1 && text.trim_end_matches(';').ends_with(to),
     };
+    let bare = text.replacen(name, "", 1);
+    let mut own = bare.lines().filter(|line| deep(line) == deep(first));
+    let is_alone = own.all(|line| !line.trim_end_matches(';').contains(';'));
     let next = lines.find(|line| !line.trim().is_empty());
     assert!(text.contains(name));
-    (is_ended && is_whole(text) && !next.is_some_and(is_inside)).then_some(text)
+    let is_whole = is_ended && is_alone && is_whole(text) && !next.is_some_and(is_inside);
+    (is_test && is_code && is_whole).then_some(text)
 }
 
 pub fn keeps_tests(

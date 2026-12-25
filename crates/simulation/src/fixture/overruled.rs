@@ -178,6 +178,10 @@ fn outside() -> Result<()> {
     assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
     let kept = repo.git(&["show", &format!("HEAD:{FAR}")])?;
     assert_eq!(kept.trim_end(), far.replace(STAYS, goes).trim_end());
+    let rows = json!(repo.above(bug)?).to_string();
+    for told in [WORDS, OLD, STAYS] {
+        assert!(rows.contains(told), "forgot {told}");
+    }
     Ok(())
 }
 
@@ -187,12 +191,16 @@ fn refused() -> Result<()> {
     let is_refused = |names: &[&str]| say(&repo, WORDS, None, names).is_err();
     switch_on(&repo)?;
     commit(&repo, "more.test.ts", Some(&format!("{TESTS}{TESTS}")))?;
+    let line = format!("test('one', () => {{}}); test('two', () => {{}})\n{TESTS}");
+    commit(&repo, "line.test.ts", Some(&line))?;
     for names in [
         "a number above its limit stays",
         "range.test.ts:a number above",
         "range.ts:clampToMaximum",
         "gone.test.ts:a number above its limit stays",
         "more.test.ts:a number above its limit stays",
+        "line.test.ts:one",
+        "line.test.ts:two",
     ] {
         assert!(is_refused(&[NAMED, names]), "took {names}");
     }
