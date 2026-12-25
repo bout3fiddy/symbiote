@@ -595,7 +595,7 @@ fn finish(repo: &Repo, case: Sample, verdict: &'static str) -> Result<(Outcome, 
     Ok((run.outcome, *actions.last().context("no stage ran")?))
 }
 
-fn next_round(
+pub(super) fn next_round(
     repo: &Repo,
     case: Sample,
     verdict: &'static str,

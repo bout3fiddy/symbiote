@@ -125,6 +125,7 @@ impl Repo {
             Some((action, Some(is_good))) => Some((action, is_good)),
             None => None,
         };
+        assert!(!trace.changed.is_empty());
         let is_touched = self.is_touched(trace, earlier)?;
         let step = Step::after_recheck(fix, done, is_touched);
         let is_ended = matches!(step, Step::Stop(_) | Step::Publish(_));
@@ -153,11 +154,9 @@ impl Repo {
         })
     }
 
-    fn is_touched(&self, trace: &Trace, earlier: &str) -> Result<bool> {
+    pub(crate) fn is_touched(&self, trace: &Trace, earlier: &str) -> Result<bool> {
         let base = &trace.run.base.head;
         assert!(sha(earlier));
-        assert_ne!(earlier, base);
-        assert!(!trace.changed.is_empty());
         let diff = self.git(&["diff", "--name-only", "--no-renames", "-z", earlier, base])?;
         let moved: BTreeSet<&str> = diff.split_terminator('\0').collect();
         let mut own = trace.changed.iter().chain(&trace.companions);

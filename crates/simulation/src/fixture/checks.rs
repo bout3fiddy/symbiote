@@ -1,7 +1,7 @@
 use super::*;
 use symbiote_core::{Claim, Observation, REPLAYS};
 use symbiote_engine::Sheet;
-use symbiote_providers::check_sandbox;
+use symbiote_providers::{catalog::MODELS, check_sandbox};
 
 pub(super) const RANGE_TEST: &str = r#"import { test } from "bun:test"
 import { strict as assert } from "node:assert"
@@ -11,27 +11,10 @@ test("smaller values", () => assert.equal(clampToMaximum(9, 9), 9))
 "#;
 
 pub(super) fn existing_test_history() -> Result<()> {
+    unfixable()?;
     let dir = tempdir()?;
-    let case = Sample {
-        metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
-        ..sample(Runtime::Bun)
-    };
-    let repo = init(dir.path(), case)?;
-    fs::write(repo.root.join("range.test.ts"), RANGE_TEST)?;
-    repo.git(&["add", "range.test.ts"])?;
-    repo.git(&[
-        "-c",
-        "commit.gpgSign=false",
-        "commit",
-        "-qm",
-        "existing assertion",
-    ])?;
-    let policy = dir.path().join(".git/policy.json");
-    fs::write(
-        &policy,
-        r#"{"include":["range.ts"],"references":["range.test.ts"]}"#,
-    )?;
-    repo.policy(Some(&policy))?;
+    let case = sample(Runtime::Bun);
+    let repo = red(dir.path(), case)?;
     let plan = || {
         repo.plan_for_target(
             repo.discover(Some(Runtime::Bun))?,
@@ -63,6 +46,49 @@ pub(super) fn existing_test_history() -> Result<()> {
     run["evidence"]["candidate"]["proof"]["claim"]["title"] = json!("tampered");
     keep(&repo, &run)?;
     assert!(plan().is_err(), "changed existing proof was trusted");
+    Ok(())
+}
+
+fn red(root: &Path, case: Sample) -> Result<Repo> {
+    let case = Sample {
+        metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
+        ..case
+    };
+    let repo = init(root, case)?;
+    intent::commit(&repo, "range.test.ts", Some(RANGE_TEST))?;
+    let policy = root.join(".git/policy.json");
+    fs::write(
+        &policy,
+        r#"{"include":["range.ts"],"references":["range.test.ts"]}"#,
+    )?;
+    repo.policy(Some(&policy))?;
+    Ok(repo)
+}
+
+fn unfixable() -> Result<()> {
+    let dir = tempdir()?;
+    let case = Sample {
+        after: "Math.max.bind(null, 50)",
+        ..sample(Runtime::Bun)
+    };
+    let repo = red(dir.path(), case)?;
+    let is_due = || -> Result<bool> {
+        let key = format!("{}:Bun", repo.base()?.head);
+        observed(&repo, &key, json!([["range.test.ts", "upper bound"]]))?;
+        let (_, first) = repo.first(repo.discover(None)?, MODELS)?;
+        Ok(first.is_some_and(|(step, _)| step == Action::Prove))
+    };
+    for _ in 0..3 {
+        assert!(is_due()?, "gave up too early");
+        let (run, _) = resume::next_round(&repo, case, "supported")?;
+        assert_eq!(run.outcome, Outcome::NoRepair);
+    }
+    assert!(!is_due()?, "the same test on the same main once more");
+    intent::commit(&repo, "notes.md", Some("Something else."))?;
+    assert!(!is_due()?, "nothing the test touches has changed");
+    let later = format!("{}export const later = 1\n", case.source);
+    intent::commit(&repo, case.path, Some(&later))?;
+    assert!(is_due()?, "never looks at that test again");
     Ok(())
 }
 
