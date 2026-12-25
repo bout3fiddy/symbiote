@@ -589,7 +589,7 @@ fn withdrawn_at_last() -> Result<()> {
             repo.recover_workers()?;
             let is_saved = listed(&repo, Kind::Bug)?.len() > bugs;
             let left = &hunts[usize::from(is_saved)..];
-            assert_eq!(work(&repo, left, "")?.0, Outcome::NoFinding);
+            assert_eq!(work_as(&repo, Crew::new(left, ""))?.0, Outcome::NoFinding);
         }
         let row = files(&repo)?;
         let end = (row.outcome, row.tries);
