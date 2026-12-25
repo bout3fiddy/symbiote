@@ -36,6 +36,7 @@ pub(super) fn replay() -> Result<()> {
     outlived()?;
     another_rule()?;
     own_report()?;
+    outside()?;
     fixed_already()?;
     let steps = one_bug("")?;
     for reached in ["judge", "ready"] {
@@ -134,11 +135,56 @@ fn rewritten() -> Result<()> {
     bail!("nobody looks there again")
 }
 
+fn outside() -> Result<()> {
+    const FAR: &str = "tests/range.e2e.ts";
+    const STAYS: &str = "expect(clampToMaximum(200, 100)).toBe(200)";
+    let dir = tempdir()?;
+    let (repo, bug) = start(dir.path())?;
+    let policy = repo.root.join(".git/policy.json");
+    fs::write(
+        &policy,
+        r#"{"max_files":3,"retain_regression":true,
+            "include":["range.ts","range.test.ts","more.test.ts"]}"#,
+    )?;
+    repo.policy(Some(&policy))?;
+    let far = TESTS.replace("bun:test", "a-browser").replace(OLD, STAYS);
+    commit(&repo, FAR, Some(&far))?;
+    commit(&repo, "more.test.ts", Some(TESTS))?;
+    let [more, other] = ["more.test.ts", FAR].map(|path| NAMED.replace(TEST, path));
+    say(&repo, WORDS, None, &[NAMED, &more, &other])?;
+    let new = "expect(clampToMaximum(20, 10)).toBe(10)";
+    let goes = "expect(clampToMaximum(200, 100)).toBe(100)";
+    let due = [["more.test.ts", OLD, new], [FAR, STAYS, goes]];
+    let fix = |more: &[[&str; 3]]| rewrite(new, &[&due, more].concat());
+    let mut crew = Crew::new(&[], "supported");
+    crew.fixes = vec![
+        fix(&[]),
+        fix(&[[FAR, "", "test('one more', () => {})"]]),
+        fix(&[[FAR, "(5, 5)).toBe(5)", "(5, 5)).toBeDefined()"]]),
+    ];
+    let (outcome, crew) = work_as(&repo, crew)?;
+    assert_eq!((outcome, crew.fixes.len()), (Outcome::Ready, 0));
+    let refused = "outside the policy's paths nothing else changes";
+    let mut told = crew.asked.iter().map(|call| &call.messages);
+    assert!(
+        told.any(|told| told.contains(refused)),
+        "nobody was told why"
+    );
+    for call in crew.asked.iter().filter(|call| call.step == "review") {
+        assert!(call.request.contains(STAYS) && call.messages.contains(goes));
+    }
+    let run = repo.above(bug)?[0].run.context("no run")?;
+    repo.review(run)?;
+    assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
+    let kept = repo.git(&["show", &format!("HEAD:{FAR}")])?;
+    assert_eq!(kept.trim_end(), far.replace(STAYS, goes).trim_end());
+    Ok(())
+}
+
 fn refused() -> Result<()> {
     let dir = tempdir()?;
     let (repo, bug) = start(dir.path())?;
     let is_refused = |names: &[&str]| say(&repo, WORDS, None, names).is_err();
-    assert!(is_refused(&[NAMED]), "the policy opens no test");
     switch_on(&repo)?;
     commit(&repo, "more.test.ts", Some(&format!("{TESTS}{TESTS}")))?;
     for names in [

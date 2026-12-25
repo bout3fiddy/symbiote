@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
-use symbiote_core::{Claim, Overruled, keeps_tests};
+use symbiote_core::{Claim, keeps_tests};
 
 const TEST_NAME_CHARS_MAX: usize = 80;
 
@@ -86,8 +86,13 @@ impl Snapshot {
         };
         let overruled = plan.overruled.iter().filter_map(|test| {
             let file = files.iter().find(|file| file.path == test.path)?;
-            let is_new = !file.contents.contains(&test.text);
-            is_new.then(|| claim(&test.name, file))
+            let folder = test
+                .path
+                .rfind('/')
+                .filter(|_| plan.closed.contains(&test.path));
+            let run = &test.path[folder.map_or(0, |end| end + 1)..];
+            let is_run = plan.recipe.test_command(run, None).is_some();
+            (is_run && !file.contents.contains(&test.text)).then(|| claim(&test.name, file))
         });
         let mut tests: Vec<_> = overruled.collect();
         let Ok(own) = &plan.kept_test else {
@@ -213,13 +218,14 @@ impl Edits {
         for file in files {
             let original = &originals[&file.path];
             if plan.hardening.contains_key(&file.path) {
-                hardening_touched += 1;
+                let is_named = plan.overruled.iter().any(|test| test.path == file.path);
+                hardening_touched += usize::from(!is_named);
                 if hardening_touched > HARDENING_FILES_MAX {
                     return Err(format!(
                         "edit touches more than {HARDENING_FILES_MAX} hardening files"
                     ));
                 }
-                check_hardening(file, original, &plan.overruled)?;
+                check_hardening(file, original, plan)?;
             } else if nonempty(original).saturating_sub(nonempty(&file.contents))
                 > PROD_NET_DELETED_LINES_MAX
             {
@@ -262,7 +268,7 @@ fn nonempty(text: &str) -> usize {
     text.lines().filter(|l| !l.trim().is_empty()).count()
 }
 
-fn check_hardening(file: &Patch, orig: &str, tests: &[Overruled]) -> Result<(), String> {
+fn check_hardening(file: &Patch, orig: &str, plan: &Plan) -> Result<(), String> {
     let new_nonempty = nonempty(&file.contents);
     let orig_nonempty = nonempty(orig);
     let added_lines = new_nonempty.saturating_sub(orig_nonempty);
@@ -274,15 +280,16 @@ fn check_hardening(file: &Patch, orig: &str, tests: &[Overruled]) -> Result<(), 
             file.path
         ));
     }
-    if !keeps_tests(&file.path, (orig, &file.contents), tests) {
+    let is_open = !plan.closed.contains(&file.path);
+    if !keeps_tests(&file.path, (orig, &file.contents), &plan.overruled, is_open) {
         return Err(format!(
             "hardening edit in {} must keep every line and add new ones after the last line \
                      of code, where only closing brackets may follow. Only a test in overruled is \
-                     rewritten, in its place",
+                     rewritten, in its place, and outside the policy's paths nothing else changes",
             file.path
         ));
     }
-    assert!(added_lines > 0 || !tests.is_empty());
+    assert!(added_lines > 0 || !plan.overruled.is_empty());
     let skip_tokens = [
         "test.skip(",
         "it.skip(",

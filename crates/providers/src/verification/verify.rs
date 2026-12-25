@@ -42,7 +42,9 @@ pub fn check(
             .context("invalid edit")?,
         _ => Vec::new(),
     };
-    hardening.retain(|patch| plan.hardening.contains_key(&patch.path));
+    hardening.retain(|Patch { path, .. }| {
+        plan.hardening.contains_key(path) && !plan.closed.contains(path)
+    });
     assert!(hardening.is_empty() || matches!(step, Step::Verify(_)));
     assert!(hardening.len() <= plan.hardening.len());
     let options = Checks {

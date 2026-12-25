@@ -207,7 +207,7 @@ impl Repo {
             return Ok(true);
         }
         let (all, rows) = (rows, resting(rows));
-        plan.overruled = self.overruled(all, &plan.base.head);
+        self.overrule(plan, all)?;
         let Some((row, step)) = rows.first().and_then(|row| Some((row, row.step()?))) else {
             let request = told(all);
             plan.basis = (!request.is_empty()).then(|| Basis {

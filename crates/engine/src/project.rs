@@ -101,6 +101,7 @@ pub struct Plan {
     pub undo: Option<crate::Undo>,
     pub basis: Option<Basis>,
     pub overruled: Vec<symbiote_core::Overruled>,
+    pub closed: BTreeSet<String>,
     pub(crate) documents: std::collections::BTreeMap<String, String>,
     config: (Config, serde_json::Value),
     files: Vec<File>,

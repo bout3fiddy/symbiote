@@ -185,12 +185,11 @@ impl Repo {
         )?;
         let runtime = trace.runtime.context("missing runtime")?;
         self.validate_proposal(&trace.run)?;
-        self.validate_scope(&trace, inventory, runtime, &info)?;
+        let tests = self.overruled_for(&trace.run)?;
+        self.validate_scope(&trace, inventory, (runtime, &tests), &info)?;
         let clean_suite = trace.clean_suite();
         let ticket = trace.run;
         let base = &ticket.base.head;
-        let rows = ticket.bug.or(ticket.row).map(|row| self.above(row));
-        let tests = self.overruled(&rows.transpose()?.unwrap_or_default(), base);
         let commit = &ticket.proposal.as_ref().context("missing proposal")?.commit;
         let mut paths = trace.changed;
         paths.sort();
@@ -204,7 +203,9 @@ impl Repo {
         for path in paths {
             let eligible = scope.get(path.as_str()) == Some(&"eligible");
             let is_test = !eligible && runtime.is_test(&path);
-            files.push(self.bundle_file(path, (base, commit), (eligible, is_test), &tests)?);
+            let is_open = inventory.guidance.takes_checks(runtime, &path);
+            let is = (eligible, is_test, is_open);
+            files.push(self.bundle_file(path, (base, commit), is, &tests)?);
         }
         assert_eq!(files.len(), actual.split_terminator('\0').count());
         assert!(!files.is_empty());
@@ -249,7 +250,7 @@ impl Repo {
         &self,
         trace: &Trace,
         inventory: &crate::Inventory,
-        runtime: crate::Runtime,
+        (runtime, tests): (crate::Runtime, &[Overruled]),
         info: &Value,
     ) -> Result<()> {
         let ticket = &trace.run;
@@ -281,11 +282,12 @@ impl Repo {
         }
         let guidance = &inventory.guidance;
         let is_eligible = |path: &String| scope.get(path.as_str()) == Some(&"eligible");
-        let is_allowed = |path: &String| is_eligible(path) || guidance.takes_checks(runtime, path);
+        let is_named = |path: &String| tests.iter().any(|test| test.path == *path);
+        let is_open = |path: &String| is_eligible(path) || guidance.takes_checks(runtime, path);
         ensure!(
             (1..=guidance.fix_files_max()).contains(&paths.len())
                 && (ticket.undo.is_some() || paths.iter().any(is_eligible))
-                && paths.iter().all(is_allowed),
+                && paths.iter().all(|path| is_open(path) || is_named(path)),
             "repair outside policy"
         );
         Ok(())
@@ -295,7 +297,7 @@ impl Repo {
         &self,
         path: String,
         (base, commit): (&str, &str),
-        (eligible, is_test): (bool, bool),
+        (eligible, is_test, is_open): (bool, bool, bool),
         tests: &[Overruled],
     ) -> Result<crate::Patch> {
         let entry = self.git(&["--literal-pathspecs", "ls-tree", "-z", commit, "--", &path])?;
@@ -327,7 +329,7 @@ impl Repo {
                 FILE_BYTES_MAX,
             )?)?;
             ensure!(
-                keeps_tests(&path, (&before, &contents), tests),
+                keeps_tests(&path, (&before, &contents), tests, is_open),
                 "hardening edit weakened existing assertions"
             );
         }

@@ -28,14 +28,15 @@ pub fn test_text<'a>(source: &'a str, name: &str) -> Option<&'a str> {
     let first = source.lines().next()?;
     let is_inside = |line: &str| line.trim().is_empty() || deep(line) > deep(first);
     let by_depth = first.trim_end().ends_with(':');
+    let is_end = |line: &str| !by_depth && line.trim_start().starts_with(['}', ')', ']']);
+    let is_part = |line: &str| is_inside(line) || is_end(line) && deep(line) == deep(first);
     let mut lines = source.split_inclusive('\n').peekable();
     let mut end = lines.next()?.len();
     let is_open = |end: usize| by_depth || !is_whole(&source[..end]);
-    while let Some(line) = lines.next_if(|line| is_open(end) && is_inside(line)) {
+    while let Some(line) = lines.next_if(|line| is_open(end) && is_part(line)) {
         end += line.len();
     }
-    let last = lines.next_if(|line| !by_depth && is_open(end) && deep(line) == deep(first));
-    let text = source[..end + last.map_or(0, str::len)].trim_end();
+    let text = source[..end].trim_end();
     let is_ended = match way.strip_prefix(' ') {
         Some(_) if by_depth => text.contains('\n'),
         Some(_) => text.ends_with('}'),
@@ -46,7 +47,12 @@ pub fn test_text<'a>(source: &'a str, name: &str) -> Option<&'a str> {
     (is_ended && is_whole(text) && !next.is_some_and(is_inside)).then_some(text)
 }
 
-pub fn keeps_tests(path: &str, (before, after): (&str, &str), tests: &[Overruled]) -> bool {
+pub fn keeps_tests(
+    path: &str,
+    (before, after): (&str, &str),
+    tests: &[Overruled],
+    is_open: bool,
+) -> bool {
     assert_ne!(before, after);
     let mut due = before.to_owned();
     for test in tests.iter().filter(|test| test.path == path) {
@@ -55,5 +61,5 @@ pub fn keeps_tests(path: &str, (before, after): (&str, &str), tests: &[Overruled
             due = due.replacen(&test.text, text, 1);
         }
     }
-    due == after || is_strictly_additive(&due, after)
+    due == after || is_open && is_strictly_additive(&due, after)
 }

@@ -78,6 +78,11 @@ fn borders() {
             "a",
             "test('a', () => c());",
         ),
+        (
+            "test('a', ({\n  b,\n}) => {\n  c()\n})\n\nc()\n",
+            "a",
+            "test('a', ({\n  b,\n}) => {\n  c()\n})",
+        ),
     ] {
         assert_eq!(test_text(source, name), Some(text));
     }
@@ -112,7 +117,8 @@ fn rewritten() {
         text: OLD.into(),
     };
     let new = "test('old', () => {\n  c()\n})";
-    let keeps = |path, before: &str, after: &str| keeps_tests("a", (before, after), &[test(path)]);
+    let keeps =
+        |path, before: &str, after: &str| keeps_tests("a", (before, after), &[test(path)], true);
     let rewritten = source.replace(OLD, new);
     let longer = format!("{rewritten}\ntest('new', () => d())\n");
     assert!(keeps("a", &source, &rewritten) && keeps("a", &source, &longer));

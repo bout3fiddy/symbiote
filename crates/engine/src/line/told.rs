@@ -1,12 +1,8 @@
 use super::documents::renew;
 use super::whole::WHOLE;
 use super::*;
-use crate::profile::Choice;
 use crate::project::Inventory;
-use crate::{
-    HARDENING_ADDED_BYTES_MAX, HARDENING_FILES_MAX, PROBE_BYTES_MAX, Plan, Sheet, Snapshot,
-    TITLE_BYTES_MAX, Trace, journal,
-};
+use crate::{PROBE_BYTES_MAX, Plan, Sheet, Snapshot, TITLE_BYTES_MAX, Ticket, Trace, journal};
 use anyhow::anyhow;
 use symbiote_core::{Edit, Reply, clipped, test_text};
 
@@ -492,25 +488,17 @@ impl Repo {
         let mut tests = Vec::with_capacity(told.len());
         for told in told {
             let (path, name) = told.split_once(':').context("name it as FILE:NAME")?;
-            let is_open = |choice: &Choice| found.guidance.takes_checks(choice.runtime, path);
             let text = self.test_at(&found.base.head, path, name);
-            let text = text.filter(|_| found.choices.iter().any(is_open));
-            let why = || {
-                format!(
-                    "{path} has no test {name:?} that a fix may change, once and with clear borders"
-                )
-            };
+            let why = || format!("{path} has no test {name:?}, once and with clear borders");
             let (path, name, text) = (path.into(), name.into(), text.with_context(why)?);
             tests.push(Overruled { path, name, text });
         }
-        let files: BTreeSet<_> = tests.iter().map(|test| &test.path).collect();
         let bytes: usize = tests.iter().map(|test| test.text.len()).sum();
         assert_eq!(tests.len(), told.len());
-        assert!(files.len() <= tests.len());
+        assert!(tests.iter().all(|test| test.text.contains(&test.name)));
         ensure!(
-            files.len() <= HARDENING_FILES_MAX && bytes <= files.len() * HARDENING_ADDED_BYTES_MAX,
-            "name tests in {HARDENING_FILES_MAX} files at most, \
-                {HARDENING_ADDED_BYTES_MAX} bytes for each"
+            bytes <= PROBE_BYTES_MAX,
+            "name tests of {PROBE_BYTES_MAX} bytes at most, all together"
         );
         Ok(tests)
     }
@@ -532,6 +520,32 @@ impl Repo {
         assert!(rows.len() <= ABOVE_MAX);
         assert!(tests.iter().all(|test| test.text.contains(&test.name)));
         tests
+    }
+
+    pub(crate) fn overruled_for(&self, run: &Ticket) -> Result<Vec<Overruled>> {
+        let rows = run.bug.or(run.row).map(|row| self.above(row)).transpose()?;
+        assert!(run.id > 0);
+        assert!(rows.iter().all(|rows| !rows.is_empty()));
+        Ok(self.overruled(&rows.unwrap_or_default(), &run.base.head))
+    }
+
+    pub(super) fn overrule(&self, plan: &mut Plan, rows: &[Row]) -> Result<()> {
+        assert!(plan.closed.is_empty());
+        plan.overruled = self.overruled(rows, &plan.base.head);
+        for Overruled { path, .. } in &plan.overruled {
+            if plan.editable.contains_key(path) || plan.hardening.contains_key(path) {
+                continue;
+            }
+            let entry = self.git(&["ls-tree", &plan.base.head, "--", path])?;
+            let mode = entry.split_whitespace().next().context("missing mode")?;
+            plan.hardening.insert(path.clone(), mode.to_owned());
+            plan.closed.insert(path.clone());
+            if !plan.context.contains(path) {
+                plan.context.push(path.clone());
+            }
+        }
+        assert!(plan.closed.len() <= plan.overruled.len());
+        Ok(())
     }
 
     fn lapsed(&self, bug: &Row) -> Result<Option<String>> {
@@ -597,7 +611,7 @@ impl Repo {
         };
         let runtime = bug.runtime.unwrap_or(found.selection());
         let mut plan = self.plan_for_target(found, runtime, &target, None, None)?;
-        plan.overruled = self.overruled(&self.above(row.id)?, &plan.base.head);
+        self.overrule(&mut plan, &self.above(row.id)?)?;
         plan.take_back(bug.undo);
         plan.keep_to(&claim);
         assert_eq!(plan.target, target);

@@ -121,8 +121,11 @@ impl Repo {
         ensure!(run.clean_suite(), "clean project checks required to land");
         let guidance = &inventory.guidance;
         let runtime = run.runtime.context("missing runtime")?;
-        let is_allowed =
-            |path: &String| guidance.selected(path) || guidance.takes_checks(runtime, path);
+        let tests = self.overruled_for(&run.run)?;
+        let is_allowed = |path: &String| {
+            let is_named = tests.iter().any(|test| test.path == *path);
+            is_named || guidance.selected(path) || guidance.takes_checks(runtime, path)
+        };
         ensure!(
             (1..=guidance.fix_files_max()).contains(&run.changed.len())
                 && run.changed.iter().all(is_allowed),

@@ -183,10 +183,8 @@ impl Planning<'_> {
         self.repo
             .populate_episodic(&self.history, base, focus, &mut advice);
         let change_diff = excerpt(self.repo, &base.head, primary);
-        let editable = targets
-            .iter()
-            .map(|f| (f.path.clone(), f.mode.clone()))
-            .collect();
+        let editable = targets.iter().map(|f| (f.path.clone(), f.mode.clone()));
+        let editable = editable.collect();
         let context = context_paths(files, guidance, config, runtime);
         let missed_tests = self.missed_tests(&context);
         let own = self.inventory.own_test(&recipe, primary);
@@ -220,6 +218,7 @@ impl Planning<'_> {
             undo: None,
             basis: None,
             overruled: Vec::new(),
+            closed: BTreeSet::new(),
             documents: self.inventory.documents(),
             config: Default::default(),
             files: Vec::new(),
