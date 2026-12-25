@@ -114,7 +114,7 @@ fn validate_review(
 ) -> Result<()> {
     assert!(!author.is_empty());
     let related = [finders, &[author.to_owned()]].concat();
-    let is_by_hand = reviewer.model.as_deref() == Some(AGENT);
+    let is_by_hand = author != AGENT && reviewer.model.as_deref() == Some(AGENT);
     ensure!(
         !judge.is_approved_by(finders) && !reviewer.is_approved_by(&related),
         "panel lacked family independence"

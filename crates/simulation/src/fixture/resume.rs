@@ -2,7 +2,7 @@ use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::Feedback;
 use symbiote_core::line::{Kind, STANDING};
-use symbiote_engine::line::Progress;
+use symbiote_engine::line::{AGENT, Progress};
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -489,6 +489,7 @@ fn spoiled_panel(case: Sample) -> Result<()> {
         (Action::Land, Action::Review, Some(GLM), missing),
         (Action::Land, Action::Judge, Some(KIMI), related),
         (Action::Land, Action::Review, Some(ERGO), related),
+        (Action::Land, Action::Review, Some(AGENT), missing),
     ] {
         let spoiled = Some((action, voter));
         let dir = tempdir()?;
@@ -595,7 +596,11 @@ impl Workers for Interrupt<'_> {
         if !is_cut || self.end == End::Stop {
             let reply = self.inner.execute(step, plan, snapshot, sheet);
             let spoiled = self.spoiled.filter(|(of, _)| step.action() == Some(*of));
-            if let Some(((_, voter), vote)) = spoiled.zip(sheet.meter.calls.last_mut()) {
+            let is_by_hand = self.spoiled == Some((Action::Review, Some(AGENT)));
+            if is_by_hand && matches!(step, Step::Repair(_) | Step::Review(_)) {
+                sheet.meter.calls.clear();
+                sheet.meter.model = Some(AGENT.into());
+            } else if let Some(((_, voter), vote)) = spoiled.zip(sheet.meter.calls.last_mut()) {
                 match voter {
                     Some(model) => vote.model = Some(model.into()),
                     None => vote.reason = Some("rejected".into()),
