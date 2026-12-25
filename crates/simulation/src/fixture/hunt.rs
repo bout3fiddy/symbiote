@@ -8,7 +8,7 @@ use symbiote_core::line::{Kind, LOOKS_MAX, due_again};
 use symbiote_engine::BudgetStop;
 use symbiote_engine::line::{AGENT, Body, Bug, Draft, Progress, Row};
 use symbiote_providers::boundless::{decode, encode};
-use symbiote_providers::catalog::MODELS;
+use symbiote_providers::catalog::{GLM, GLM_FLASH, MIMO, MODELS};
 
 const FIRST: &str = "A shown number is never above its limit.";
 const SECOND: &str = "Two limits at once keep the lower one.";
@@ -33,6 +33,7 @@ pub(super) fn replay() -> Result<()> {
     wrong_promise()?;
     wrong_words()?;
     own_words()?;
+    well_known()?;
     vetoed()?;
     disputed()?;
     handed_in()?;
@@ -585,6 +586,39 @@ fn own_words() -> Result<()> {
         "the author read it again"
     );
     given_up(&repo, &author)
+}
+
+fn well_known() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
+    commit(&repo, SPEC, Some(MODULE))?;
+    assert_eq!(work(&repo, &[], "")?.1.steps(), ["derive"]);
+    let own = "UPDATE line SET added_by = ?1 WHERE kind = 'invariant' AND state = 'waiting'";
+    assert_eq!(repo.write(own, [GLM])?, 1);
+    let known = "INSERT INTO line (id, kind, parent, same, words, body, added_by, state, outcome)
+        SELECT ?1 + id, kind, iif(id = 1, 1, ?1 + 1), ?1, 'known', '{}', ?2, 'done', outcome
+        FROM (SELECT 1 AS id, 'files' AS kind, 'stale' AS outcome UNION SELECT 2, 'bug', 'landed')";
+    let merged = "INSERT INTO run SELECT ?1, json_set(record, '$.run.id', ?1,
+        '$.run.bug', ?1 + 2, '$.outcome', 'landed'), NULL, ?1 FROM run WHERE id = 1";
+    let mut at = 100;
+    for model in MODELS {
+        let count = match *model {
+            GLM => 12,
+            GLM_FLASH => 11,
+            MIMO => 8,
+            _ => 4,
+        };
+        for _ in 0..count {
+            assert_eq!(repo.write(known, (at, model))?, 2);
+            assert_eq!(repo.write(merged, [at])?, 1);
+            at += 10;
+        }
+    }
+    let (_, crew) = work(&repo, &[], "")?;
+    let reader = (crew.asked[0].step, &*crew.asked[0].model);
+    assert_eq!(reader, ("find", MIMO), "not the best of the others");
+    Ok(())
 }
 
 fn given_up(repo: &Repo, author: &str) -> Result<()> {
