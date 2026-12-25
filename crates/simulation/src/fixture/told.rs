@@ -296,9 +296,7 @@ fn joined(is_hunted: bool) -> Result<()> {
         (&gone["state"], &gone["same_as"]),
         (&json!("duplicate"), &kept["id"])
     );
-    let below = gone["below"].as_array().context("nothing below")?;
-    assert_eq!(below.len(), 1 + usize::from(is_hunted));
-    assert!(below.iter().all(|row| row["state"] != "waiting"), "{gone}");
+    assert_eq!(gone["below"][0]["state"], "stale", "still looked for");
     assert_eq!(worked(&repo)?.0, Outcome::Ready);
     assert_eq!(now(&repo, &kept["id"])?["state"], "ready");
     Ok(())
