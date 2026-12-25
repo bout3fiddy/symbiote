@@ -62,7 +62,7 @@ pub(super) fn write(
             _ => places(&data, plan),
         };
         let refused = (!bad.is_empty()).then(|| format!("Refused: {}.", bad.join("; ")));
-        let notes: Vec<_> = note.into_iter().chain(refused).collect();
+        let notes: Vec<_> = refused.into_iter().chain(note).collect();
         sheet.covered = clean_summary(Some(notes.join(" ")));
         kept = good;
         let is_done = bad.is_empty() || is_told && !kept.is_empty();
@@ -113,20 +113,31 @@ fn sorted<T>(checked: impl ExactSizeIterator<Item = Result<T, String>>) -> (Vec<
     (good, bad)
 }
 
+fn reason(data: &Value, is_empty: bool) -> Option<String> {
+    let why = data["why"].as_str().map(str::trim);
+    let why = why.filter(|why| !why.is_empty());
+    let why = is_empty.then(|| why.unwrap_or("Nothing written, no reason given."));
+    assert_eq!(why.is_some(), is_empty);
+    assert!(why.is_none_or(|why| !why.is_empty()));
+    why.map(str::to_owned)
+}
+
 fn behaviours(data: &Value, text: &str) -> Checked {
     let key = ["behaviours", "behaviors"][usize::from(data["behaviors"].is_array())];
     let all = list::<Behaviour>(data, key, BEHAVIOURS_MAX).into_iter();
     let (good, bad) = sorted(all.map(|entry| entry?.checked(text).map(Entry::Behaviour)));
     assert!(good.len() <= BEHAVIOURS_MAX);
     assert!(good.iter().all(|one| matches!(one, Entry::Behaviour(_))));
-    (good, bad, None)
+    let why = reason(data, good.is_empty() && bad.is_empty());
+    (good, bad, why)
 }
 
 fn invariants(data: &Value, checks: &[String]) -> Checked {
     let all = list::<Invariant>(data, "invariants", INVARIANTS_MAX).into_iter();
     let (good, mut bad) = sorted(all.map(|entry| entry?.checked(checks)));
     if checks.is_empty() {
-        return (good.into_iter().map(Entry::Invariant).collect(), bad, None);
+        let why = reason(data, good.is_empty() && bad.is_empty());
+        return (good.into_iter().map(Entry::Invariant).collect(), bad, why);
     }
     let left_out = !data["left_out"].is_null();
     let all = left_out.then(|| list::<Skipped>(data, "left_out", checks.len()));
@@ -168,7 +179,9 @@ fn places(data: &Value, plan: &Plan) -> Checked {
     assert!(files.len() <= PLACES_MAX);
     let how = brief(data["how"].as_str().unwrap_or_default(), HOW_CHARS_MAX);
     let how = how.map_err(|why| bad.push(format!("how {why}"))).ok();
-    let good = how.clone().filter(|_| !files.is_empty());
-    let good = good.map(|how| Entry::Files(Places { how, files }));
-    (good.into_iter().collect(), bad, how)
+    if files.is_empty() {
+        return (vec![], bad, how);
+    }
+    let good = how.map(|how| Entry::Files(Places { how, files }));
+    (good.into_iter().collect(), bad, None)
 }

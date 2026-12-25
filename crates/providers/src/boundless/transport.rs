@@ -418,7 +418,7 @@ impl<'a> Boundless<'a> {
         } else if known.is_some() {
             error.context(Fault::Lost)
         } else {
-            error.context(BudgetStop("a lost reply without a known charge"))
+            error.context(BudgetStop::LOST)
         })
     }
 }

@@ -37,6 +37,7 @@ pub(super) fn replay() -> Result<()> {
     mended()?;
     counted()?;
     many()?;
+    empty()?;
     strict();
     put_off()?;
     cut_at_each_save()?;
@@ -75,6 +76,9 @@ impl Model for Writer<'_> {
         self.asked.push((step, request.clone()));
         if answer == "paused" {
             return Err(BudgetStop("paused").into());
+        }
+        if answer == "lost" {
+            return Err(BudgetStop::LOST.into());
         }
         decode(input.profile, response(answer))
     }
@@ -708,10 +712,8 @@ fn mended() -> Result<()> {
         bail!("no files")
     };
     assert_eq!(place.files.len(), 1, "threw away what was right");
-    let told = json!(format!(
-        "{HOW} Refused: entry 2: gone.ts is no production code in catalog that can be \
-        repaired here."
-    ));
+    let told =
+        "Refused: entry 2: gone.ts is no production code in catalog that can be repaired here.";
     assert_eq!(repo.inspect(5, false)?["covered"], told);
     Ok(())
 }
@@ -746,9 +748,9 @@ fn counted() -> Result<()> {
     );
     let told = asked[2].1.to_string();
     assert!(told.contains("Settles is neither in invariants nor in left_out"));
-    let told = "1 of 3 checked names written down. Left out Types: It checks only types. \
-        Left out Settles: It checks only types. \
-        Refused: entry 2: formula shown is not in request.checks, copy one of them.";
+    let told = "Refused: entry 2: formula shown is not in request.checks, copy one of them. \
+        1 of 3 checked names written down. Left out Types: It checks only types. \
+        Left out Settles: It checks only types.";
     assert_eq!(repo.inspect(1, false)?["covered"], told);
     assert_eq!(listed(&repo, Kind::Invariant)?.len(), 1);
     let (outcome, asked) = round(&repo, some)?;
@@ -796,6 +798,30 @@ fn many() -> Result<()> {
     Ok(())
 }
 
+fn empty() -> Result<()> {
+    const WHY: &str = "It says how to work on the project.";
+    const UNTOLD: &str = "Nothing written, no reason given.";
+    let nothing: Answers = |_, _, _| json!({"behaviours":[],"invariants":[],"files":[],"how":WHY});
+    let because: Answers = |_, _, _| json!({"behaviours":[],"invariants":[],"why":WHY});
+    let ends = |before: &[&str], end, told: &str| -> Result<()> {
+        let dir = tempdir()?;
+        let repo = start(dir.path())?;
+        commit(&repo, GUIDE, Some(TEXT))?;
+        for step in before {
+            assert_eq!(round(&repo, answers)?.1[0].0, *step);
+        }
+        assert_eq!(round(&repo, end)?.0, Outcome::NoFinding);
+        let run = repo.inspect(before.len() as u64 + 1, false)?;
+        assert_eq!(run["covered"], told, "after {before:?}");
+        Ok(())
+    };
+    ends(&[], because, WHY)?;
+    ends(&[], nothing, UNTOLD)?;
+    ends(&["read"], because, WHY)?;
+    ends(&["read"], nothing, UNTOLD)?;
+    ends(&["read", "derive"], nothing, WHY)
+}
+
 fn strict() {
     let quoted = |text: &str, quote: &str| {
         let (words, quote) = ("It holds.".into(), quote.into());
@@ -823,6 +849,7 @@ fn put_off() -> Result<()> {
     assert_eq!(round(&repo, answers)?.1[0].0, "read");
     let wrong: Answers = |_, _, _| json!({"invariants":"none","finding":null});
     let paused: Answers = |_, _, _| json!("paused");
+    let lost: Answers = |_, _, _| json!("lost");
     let promise = || Ok::<_, anyhow::Error>(listed(&repo, Kind::Behaviour)?.remove(0));
     let fails = |answers, tries| -> Result<()> {
         let now = symbiote_engine::now_ms()?;
@@ -843,7 +870,7 @@ fn put_off() -> Result<()> {
     assert_eq!(promise()?.tries, 1, "a restart was a try");
     repo.write("UPDATE line SET after_ms = 0", [])?;
     killed(&repo, 3)?;
-    fails(wrong, 2)?;
+    fails(lost, 2)?;
     assert_eq!(round(&repo, wrong)?.0, Outcome::Interrupted);
     let row = promise()?;
     assert_eq!((row.tries, row.outcome), (3, Some(Outcome::Interrupted)));

@@ -56,11 +56,12 @@ impl std::error::Error for StreamFailure {}
 pub struct BudgetStop(pub &'static str);
 
 impl BudgetStop {
+    pub const LOST: Self = Self("a lost reply without a known charge");
     pub const UNPRICED: Self = Self("an earlier request has no known price");
 
     pub(crate) fn is_pause(error: &anyhow::Error) -> bool {
         let stop = error.downcast_ref::<Self>();
-        stop.is_some_and(|stop| *stop != Self::UNPRICED)
+        stop.is_some_and(|stop| ![Self::LOST, Self::UNPRICED].contains(stop))
     }
 
     pub(crate) fn cut_off(error: &anyhow::Error) -> Result<CutOff> {
