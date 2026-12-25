@@ -88,7 +88,7 @@ impl Repo {
         let end = row.outcome.filter(|end| !is_open(end));
         match (end.or(trace.outcome), fix) {
             (Some(Outcome::Ready), Some(fix)) => self.turn_down(fix, Outcome::Rejected, why, open),
-            (Some(Outcome::Landed), _) => {
+            (Some(Outcome::Landed | Outcome::Declined), _) => {
                 self.change(|db| journal::refuse(db, run, Feedback::Regressed, why))
             }
             (None, _) => bail!("it is still under review, refuse it once it waits to be merged"),

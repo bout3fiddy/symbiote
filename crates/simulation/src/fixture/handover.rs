@@ -245,5 +245,20 @@ fn settle(repo: &Repo, id: u64, claim: Option<u32>, commit: Option<&str>) -> Res
     let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun)?;
     let told = plan.advice.refuted_claims.first();
     assert_eq!(told.and_then(|claim| claim.reason.as_deref()), why);
+    let known = wrong(repo)?;
+    refuse(repo, before[0].id, "It breaks the floor.", false)?;
+    let is_new = wrong(repo)?.map(|now| now - known[0]);
+    assert_eq!((known, is_new), ([0.0; 2], [1.0, 2.0]), "a person's word");
     Ok(())
+}
+
+fn wrong(repo: &Repo) -> Result<[f64; 2]> {
+    let jobs = &repo.report(8)?["standings"];
+    let tries = |job: &str| {
+        let models = jobs[job].as_object().into_iter().flatten();
+        let tries = models.filter_map(|(_, tally)| tally["unsound"]["tries"].as_f64());
+        tries.sum::<f64>().round()
+    };
+    assert!(jobs.is_object());
+    Ok(["repair", "review"].map(tries))
 }
