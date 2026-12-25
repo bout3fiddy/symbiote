@@ -94,15 +94,17 @@ impl Repo {
         why: &str,
         open: impl FnOnce() -> Result<R>,
     ) -> Result<()> {
+        assert!(matches!(outcome, Outcome::Rejected | Outcome::Declined));
+        let is_sent = |fix: &Row| fix.approval().map(|job| job.phase.sha().is_some());
+        let remote = is_sent(&fix)?.then(open).transpose()?;
+        let fix = self.row(fix.id)?;
+        let is_same = fix.outcome.is_none() && (remote.is_some() || !is_sent(&fix)?);
         let job = fix.approval()?.clone();
         ensure!(
-            !matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_)),
+            is_same && !matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_)),
             "it is being merged, try again soon"
         );
-        let is_open = job.phase.sha().is_some();
-        assert!(!is_open || job.policy.is_some());
-        assert!(matches!(outcome, Outcome::Rejected | Outcome::Declined));
-        let remote = is_open.then(open).transpose()?;
+        assert!(job.phase.sha().is_none() || job.policy.is_some());
         let repository = self.root.display().to_string();
         let receipt = Receipt {
             repository: job

@@ -168,7 +168,11 @@ fn turned_down(case: Sample) -> Result<()> {
     let why = "It is too wide.";
     assert!(refuse(&repo, fix.id, why, false).is_err(), "left it open");
     assert_eq!(repo.approvals()?, std::slice::from_ref(&fix));
-    let ended = repo.refuse(fix.id, (why, false), || Ok(&mut host))?;
+    let ended = repo.refuse(fix.id, (why, false), || {
+        let looked = "UPDATE line SET takes = takes + 1 WHERE kind = 'approval'";
+        assert_eq!(repo.write(looked, [])?, 1);
+        Ok(&mut host)
+    })?;
     assert_eq!(ended.outcome, Some(Outcome::Rejected));
     assert_eq!((host.branch, host.merges, host.deletes), (None, 0, 1));
     reopened::check_reopened(&repo, id)
