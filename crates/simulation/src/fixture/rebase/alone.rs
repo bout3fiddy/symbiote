@@ -128,7 +128,7 @@ fn sound(case: Sample) -> String {
     format!("{old}export const {name} = (n: number, limit: number) => Math.min(n, limit)\n")
 }
 
-fn move_main(run: &mut Burst, path: &str, text: &str) -> Result<()> {
+pub(super) fn move_main(run: &mut Burst, path: &str, text: &str) -> Result<()> {
     fs::write(run.repo.root.join(path), text)?;
     run.repo.git(&["add", path])?;
     run.repo.git(&[

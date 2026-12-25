@@ -1,5 +1,6 @@
 use super::*;
 use crate::fuse::{self, Cut, SAVES_MAX};
+use std::path::PathBuf;
 use symbiote_core::accept::LEASE_MS;
 use symbiote_engine::{line::Progress, now_ms};
 
@@ -99,9 +100,15 @@ fn raced(during: &str) -> Result<()> {
     let (repo, id, commit) = proposed(dir.path())?;
     let (root, base) = (repo.root.display(), repo.base()?.head);
     let answer = repo.state_dir.join("answer");
-    let symbiote = std::env::current_exe()?;
+    let running = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
+    let symbiote = if running.exists() {
+        running
+    } else {
+        std::env::current_exe()?
+    };
     let decline = format!(
-        "'{}' done {id} '{root}' --declined no >/dev/null 2>&1 </dev/null; echo $? >>'{}'; cat",
+        "('{}' done {id} '{root}' --declined no >/dev/null </dev/null && echo declined) \
+            >>'{}' 2>&1; cat",
         symbiote.display(),
         answer.display()
     );
@@ -115,8 +122,8 @@ fn raced(during: &str) -> Result<()> {
     fs::write(&source, fixture_text(&source)?)?;
     let landed = repo.land_run(id);
     let first = fixture_text(&answer)?;
-    let is_declined = first.starts_with('0');
-    assert!(is_declined || first.starts_with('1'), "{first}");
+    let is_declined = first.starts_with("declined");
+    assert!(is_declined || first.contains("is not waiting"), "{first}");
     assert_eq!(landed.is_err(), is_declined, "both won");
     assert_eq!(is_declined, during == "clean");
     let (head, outcome) = if is_declined {

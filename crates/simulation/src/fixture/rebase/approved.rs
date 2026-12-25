@@ -1,3 +1,4 @@
+use super::alone::move_main;
 use super::queued::{Burst, another, fill, propose};
 use super::*;
 use symbiote_core::accept::Phase;
@@ -163,8 +164,7 @@ fn away(case: Sample) -> Result<()> {
 fn paused(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let (mut run, [first, second]) = two(dir.path(), case)?;
-    advance(&run.repo, case, Change::Disjoint)?;
-    run.host.main = run.repo.base()?.head;
+    move_main(&mut run, "notes.md", "someone else was here\n")?;
     run.step(first)?;
     assert!(run.repo.pause(true)?.is_empty());
     for next in [None, Some(second)] {
