@@ -12,6 +12,7 @@ use paths::{
 pub use snapshot::Snapshot;
 use snapshot::snapshot_source;
 
+use crate::Working;
 use crate::git::{Base, Repo, command as git_command, text};
 use crate::learning::{Advice, Guidance};
 use crate::profile::{Choice, Config, Recipe, Runtime, choices, test_stem};
@@ -19,7 +20,7 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::Path;
-use symbiote_core::{Edit, FileEdit, clipped};
+use symbiote_core::{Action, Edit, FileEdit, clipped};
 
 const TREE_BYTES_MAX: usize = 8 * 1024 * 1024;
 pub(crate) const FILES_MAX: usize = 25_000;
@@ -359,11 +360,15 @@ impl Repo {
         Ok(plan)
     }
 
-    pub(crate) fn held_files(&self) -> Result<BTreeSet<String>> {
+    pub(crate) fn held_files(&self, step: Action) -> Result<BTreeSet<String>> {
+        let is_held = |run: &Working| match run.action {
+            Action::Hunt => step == Action::Hunt,
+            action => !action.is_front(),
+        };
         let mut out = BTreeSet::new();
         let cut_off = self.unfinished()?.into_iter().map(|run| run.id);
-        let working = self.working()?.into_iter();
-        let working = working.filter(crate::Working::is_placed).map(|run| run.id);
+        let working = self.working()?.into_iter().filter(is_held);
+        let working = working.map(|run| run.id);
         let approved = self.approvals()?;
         let approved = approved.iter().filter_map(|row| row.run);
         let open: Vec<u64> = approved.chain(cut_off).chain(working).collect();

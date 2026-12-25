@@ -537,6 +537,14 @@ impl Trace {
         stages.any(|s| s.action == Action::Prove && s.result == "reproduced")
     }
 
+    pub(crate) fn has_listed(&self) -> bool {
+        assert!(self.stages.len() <= STAGES_MAX);
+        let is_find = |s: &Stage| s.action == Action::Hunt && s.result == "found";
+        let has_listed = self.run.bug.is_none() && self.stages.iter().any(is_find);
+        assert!(!has_listed || self.run.row.is_some());
+        has_listed
+    }
+
     pub(crate) fn finders(&self) -> impl Iterator<Item = &String> {
         assert!(self.stages.len() <= STAGES_MAX);
         let stages = self.stages.iter();
@@ -747,6 +755,7 @@ impl Trace {
             }
             Reply::Rows(rows) if !rows.is_empty() => "written",
             Reply::Rows(_) | Reply::Hunt(None) => "no_finding",
+            Reply::Listed => "found",
             Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",
             Reply::InvalidProbe => "invalid_probe",
             Reply::WrongInvariant => "wrong_invariant",

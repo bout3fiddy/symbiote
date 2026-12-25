@@ -38,7 +38,8 @@ const SIBLINGS: &str = "SELECT json_quote(near.body ->> '$.quote')
 const PUT_OFF: &str = "UPDATE line SET misses = ?2, after_ms = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const UNTRIED: &str = "UPDATE line SET tries = tries - 1
-    WHERE id = ?1 AND state = 'taken' AND run = ?2";
+    WHERE id = ?1 AND state = 'taken' AND run = ?2
+        AND NOT EXISTS (SELECT 1 FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = ?2)";
 const _: () = assert!(KNOWN_BYTES_MAX[0] < KNOWN_BYTES_MAX[1]);
 
 impl Row {

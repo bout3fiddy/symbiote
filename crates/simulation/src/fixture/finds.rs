@@ -1,0 +1,327 @@
+use super::hunt::{Crew, files, found, nothing, one, told_otherwise, work};
+use super::intent::{cut_off, ends, listed, revive};
+use super::*;
+use symbiote_core::FINDS_MAX;
+use symbiote_core::line::Kind;
+use symbiote_engine::Task;
+use symbiote_engine::line::Progress;
+
+const ASKED: &str = "Is the same mistake anywhere else in this project";
+const PASSED: &str = "UPDATE line SET state = 'done', outcome = 'no_finding'
+    WHERE kind = 'files' AND added_by <> 'symbiote'";
+
+type Hunters = Team<Crew<'static>, Disposable>;
+
+pub(super) fn replay() -> Result<()> {
+    three_finds(false)?;
+    three_finds(true)?;
+    other_promises()?;
+    cut_at_each_save()?;
+    out_of_turns()?;
+    out_of_money()?;
+    never_tired()?;
+    for is_early in [false, true] {
+        wrong_rule("wrong_invariant", Outcome::Declined, is_early)?;
+        wrong_rule("sources_disagree", Outcome::Disputed, is_early)?;
+    }
+    asked_by_a_person()
+}
+
+fn team(hunts: &[Value], verdict: &'static str) -> Result<Hunters> {
+    Ok(Team {
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+        model: Crew::new(hunts, verdict),
+    })
+}
+
+fn find(title: &str) -> Value {
+    let probe = sample(Runtime::Bun).probe;
+    found(title, &format!("{probe}\nexport const way = '{title}'\n"))
+}
+
+fn pick(repo: &Repo, held: &mut Held, team: &Hunters) -> Result<Task> {
+    let mut controller = Controller {
+        repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let task = controller.pick(held, team.models())?;
+    task.context("no work")
+}
+
+fn act(repo: &Repo, held: &mut Held, task: Task, team: &mut Hunters) -> Result<Option<Outcome>> {
+    let run = task.run;
+    let mut controller = Controller {
+        repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let left = match controller.work(task, team)? {
+        ControlFlow::Continue(round) => {
+            held.insert(run, Some(round));
+            return Ok(None);
+        }
+        ControlFlow::Break(run) => run,
+    };
+    held.remove(&run);
+    Ok(Some(left.outcome))
+}
+
+fn finish(repo: &Repo, held: &mut Held, first: Task, team: &mut Hunters) -> Result<Outcome> {
+    let (run, mut task) = (first.run, first);
+    for _ in 0..STEPS_MAX {
+        if let Some(end) = act(repo, held, task, team)? {
+            return Ok(end);
+        }
+        task = pick(repo, held, team)?;
+        assert_eq!(task.run, run, "another run came first");
+    }
+    bail!("run {run} never ends")
+}
+
+fn hunted(repo: &Repo, team: &mut Hunters) -> Result<Outcome> {
+    let mut held = Held::new();
+    let task = pick(repo, &mut held, team)?;
+    finish(repo, &mut held, task, team)
+}
+
+fn landed(repo: &Repo, at: usize) -> Result<()> {
+    let bug = &listed(repo, Kind::Bug)?[at];
+    assert_eq!(
+        repo.land_run(bug.run.context("no fix")?)?.outcome,
+        Outcome::Landed
+    );
+    Ok(())
+}
+
+fn three_finds(is_landed_first: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let mut held = Held::new();
+    let hunts = [
+        find("first way"),
+        find("first way"),
+        find("second way"),
+        nothing(),
+    ];
+    let mut hunters = team(&hunts, "")?;
+    let hunt = pick(&repo, &mut held, &hunters)?;
+    let run = hunt.run;
+    assert_eq!(act(&repo, &mut held, hunt, &mut hunters)?, None);
+    let hunt = pick(&repo, &mut held, &hunters)?;
+    assert_eq!(hunt.run, run, "the hunt lost its conversation");
+    let verdict = ["wrong_behavior", "supported"][usize::from(is_landed_first)];
+    let mut others = team(&[], verdict)?;
+    let proof = pick(&repo, &mut held, &others)?;
+    let bug = listed(&repo, Kind::Bug)?.remove(0);
+    let place = files(&repo)?;
+    let is_theirs = (bug.run, bug.state, bug.parent);
+    let own = (Some(proof.run), Progress::Taken, Some(place.id));
+    assert_eq!(is_theirs, own, "the first find waited for the others");
+    let end = finish(&repo, &mut held, proof, &mut others)?;
+    assert_eq!(act(&repo, &mut held, hunt, &mut hunters)?, None);
+    if is_landed_first {
+        assert_eq!(end, Outcome::Ready);
+        landed(&repo, 0)?;
+    } else {
+        assert_eq!(end, Outcome::Refuted);
+    }
+    assert_eq!(files(&repo)?.state, Progress::Taken, "the hunt goes on");
+    let hunt = pick(&repo, &mut held, &hunters)?;
+    assert_eq!(hunt.run, run, "the hunt lost its conversation");
+    let end = finish(&repo, &mut held, hunt, &mut hunters)?;
+    assert_eq!(end, Outcome::Written);
+    let bugs = listed(&repo, Kind::Bug)?;
+    let words = bugs.iter().map(|bug| &*bug.words).collect::<Vec<_>>();
+    assert_eq!(words, ["first way", "second way"], "one twice");
+    assert_eq!(files(&repo)?.state, Progress::Taken, "a find is still open");
+    let asked = &hunters.model.asked;
+    let is_asked = |call: &&hunt::Call| call.messages.contains(ASKED);
+    assert_eq!((asked.len(), asked.iter().filter(is_asked).count()), (4, 3));
+    for bug in &bugs {
+        assert_eq!(
+            (bug.parent, &bug.added_by),
+            (Some(place.id), &asked[0].model)
+        );
+    }
+    let map = repo.invariants(10)?;
+    assert_eq!(map["invariants"][0]["bugs_total"], 2, "{map}");
+    if is_landed_first {
+        let (end, _) = work(&repo, &[json!({"finding":null})], "")?;
+        assert_eq!(end, Outcome::NoFinding);
+    } else {
+        assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
+        landed(&repo, 1)?;
+    }
+    assert_eq!(ends(&repo, Kind::Files)?[0], Some(Outcome::Written));
+    assert_eq!(files(&repo)?.parent, place.parent, "no look after a fix");
+    let models = &repo.report(50)?["standings"]["hunt"];
+    let models = models.as_object().context("nobody hunted")?.values();
+    let mut missed = models.filter_map(|model| model["unsound"]["tries"].as_f64());
+    assert!(missed.all(|tries| tries == 0.0), "a find counts as a miss");
+    Ok(())
+}
+
+fn other_promises() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let ended = [None, Some(Outcome::Interrupted)];
+    for (tries, (title, end)) in ["another promise", "one more"]
+        .iter()
+        .zip(ended)
+        .enumerate()
+    {
+        let mut other = find(title);
+        other["finding"]["breaks_invariant"] = json!(false);
+        other["finding"]["target"] = json!("other.ts");
+        let mut hunters = team(&[other, nothing()], "")?;
+        assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
+        let bugs = listed(&repo, Kind::Bug)?;
+        let Body::Bug(bug) = &bugs[tries].body else {
+            bail!("no bug")
+        };
+        let place = (bugs[tries].parent, bug.target.as_deref());
+        assert_eq!(place, (None, Some("other.ts")));
+        let row = files(&repo)?;
+        assert_eq!((row.tries as usize, row.outcome), (tries + 1, end));
+        let map = repo.invariants(10)?;
+        let shown = &map["invariants"][0]["bugs"][0];
+        assert_eq!(
+            (&shown["words"], &shown["is_other"]),
+            (&json!(title), &json!(true))
+        );
+        let (end, crew) = work(&repo, &[], "wrong_behavior")?;
+        assert_eq!(end, Outcome::Refuted);
+        assert!(crew.asked.iter().all(|call| call.request.is_empty()));
+    }
+    Ok(())
+}
+
+fn cut_at_each_save() -> Result<()> {
+    use Outcome::{Interrupted, Written};
+    let hunts = [find("first way"), find("second way"), nothing()];
+    for (save, saved, end) in [
+        (1, 0, Written),
+        (2, 0, Written),
+        (3, 1, Interrupted),
+        (4, 2, Interrupted),
+        (5, 2, Written),
+    ] {
+        let dir = tempdir()?;
+        let repo = one(dir.path())?;
+        cut_off(&repo, save)?;
+        let first = hunted(&repo, &mut team(&hunts, "")?);
+        assert!(first.is_err(), "not cut off at save {save}");
+        revive(&repo)?;
+        let bugs = listed(&repo, Kind::Bug)?.len();
+        assert_eq!(bugs, saved, "lost a find at save {save}");
+        let left = if saved == 0 { &hunts[..] } else { &[] };
+        let mut hunters = team(left, "")?;
+        assert_eq!(hunted(&repo, &mut hunters)?, end, "cut at save {save}");
+        assert_eq!(hunters.model.asked.len(), left.len(), "paid again");
+        for bug in listed(&repo, Kind::Bug)? {
+            let row = files(&repo)?;
+            assert_eq!((row.state, bug.state), (Progress::Taken, Progress::Waiting));
+            assert_eq!(work(&repo, &[], "wrong_behavior")?.0, Outcome::Refuted);
+        }
+        let row = files(&repo)?;
+        assert_eq!((row.state, row.tries), (Progress::Waiting, 1), "at {save}");
+        assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
+    }
+    Ok(())
+}
+
+fn out_of_turns() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let mut hunts: Vec<_> = (0..59)
+        .map(|at| json!({"search":format!("way {at}")}))
+        .collect();
+    hunts.insert(30, find("first way"));
+    hunts.push(nothing());
+    let mut hunters = team(&hunts, "")?;
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
+    let asked = &hunters.model.asked;
+    let is_last = |call: &hunt::Call| call.messages.contains("You are out of turns");
+    assert_eq!(asked.len(), hunts.len());
+    assert_eq!(
+        asked.iter().position(is_last),
+        Some(60),
+        "more turns than a hunt has"
+    );
+    Ok(())
+}
+
+fn out_of_money() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let mut hunters = team(&[find("first way"), Value::Null], "")?;
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Interrupted);
+    let row = files(&repo)?;
+    assert_eq!((row.state, row.tries), (Progress::Taken, 1), "hunted again");
+    assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
+    landed(&repo, 0)?;
+    let ends = ends(&repo, Kind::Files)?;
+    assert_eq!(ends, [Some(Outcome::Written), None]);
+    Ok(())
+}
+
+fn never_tired() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    assert_eq!(repo.write(PASSED, [])?, 1);
+    let mut hunters = team(&vec![find("the only way"); 2 * FINDS_MAX], "")?;
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
+    let asked = &hunters.model.asked;
+    assert_eq!(asked.len(), FINDS_MAX);
+    assert!(asked[0].request.is_empty(), "not a rule of every program");
+    assert_eq!(listed(&repo, Kind::Bug)?.len(), 1);
+    Ok(())
+}
+
+fn wrong_rule(verdict: &'static str, end: Outcome, is_early: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    told_otherwise(&repo)?;
+    let mut held = Held::new();
+    let hunts = [find("first way"), find("second way"), nothing()];
+    let mut hunters = team(&hunts, "")?;
+    let mut hunt = pick(&repo, &mut held, &hunters)?;
+    let steps = if is_early { 1 } else { hunts.len() };
+    for step in 1..=steps {
+        let is_last = act(&repo, &mut held, hunt, &mut hunters)?.is_some();
+        assert_eq!(is_last, step == hunts.len());
+        hunt = pick(&repo, &mut held, &hunters)?;
+    }
+    let mut others = team(&[], verdict)?;
+    let (proof, hunt) = if is_early {
+        (pick(&repo, &mut held, &others)?, Some(hunt))
+    } else {
+        (hunt, None)
+    };
+    finish(&repo, &mut held, proof, &mut others)?;
+    assert_eq!(files(&repo)?.outcome, Some(end), "waited for the others");
+    if let Some(hunt) = hunt {
+        let end = finish(&repo, &mut held, hunt, &mut hunters)?;
+        assert_eq!(end, Outcome::Written);
+    }
+    let bugs = ends(&repo, Kind::Bug)?;
+    assert!(bugs.len() == 2 && bugs[1].is_none(), "lost a find");
+    assert_eq!(work(&repo, &[], "wrong_behavior")?.0, Outcome::Refuted);
+    assert_eq!(files(&repo)?.outcome, Some(end));
+    Ok(())
+}
+
+fn asked_by_a_person() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let id = report(&repo, "The limit is not kept.", None, None)?["id"].clone();
+    assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
+    let mut hunters = team(&[find("first way")], "supported")?;
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Ready);
+    let steps = hunters.model.steps();
+    assert_eq!(steps.iter().filter(|step| **step == "hunt").count(), 1);
+    let told = reports(&repo, None)?;
+    assert_eq!((&told[0]["id"], &told[0]["state"]), (&id, &json!("ready")));
+    Ok(())
+}

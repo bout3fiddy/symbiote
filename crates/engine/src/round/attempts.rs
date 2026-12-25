@@ -87,9 +87,9 @@ impl Attempts {
         let is_checked = matches!(step, Step::Verify(_) | Step::Repair(_));
         assert!(baseline_before.is_none() || is_checked);
         let is_repair = matches!(step, Step::Repair(_));
-        let is_judge = matches!(step, Step::Judge(_));
-        let thread = self.thread.take_if(|_| is_repair || is_judge);
-        assert!(thread.is_none() || is_judge || self.correction.is_some());
+        let is_hunt = matches!(step, Step::Hunt);
+        let thread = self.thread.take_if(|_| is_repair || is_hunt);
+        assert!(thread.is_none() || is_repair == self.correction.is_some());
         self.continued |= is_repair && thread.is_some();
         let panel = match step {
             Step::Repair(_) | Step::Review(_) => self.panel.clone(),
@@ -133,10 +133,11 @@ impl Attempts {
         if reply.repair_failed() {
             self.failure(step, sheet)
         }
+        let target = sheet.target.as_ref().unwrap_or(&plan.target);
         if let Reply::Hunt(Some(claim)) = reply
             && let Some(other) = plan
                 .blocked
-                .get(&journal::fingerprint(&plan.target, &claim.probe))
+                .get(&journal::fingerprint(target, &claim.probe))
         {
             sheet.meter.reason = Some(format!("same_as_{other}"));
             sheet.meter.summary = Some(claim.title.clone());

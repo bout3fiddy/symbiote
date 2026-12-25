@@ -3,8 +3,9 @@ use super::documents::{READ_AGAIN, lose};
 use super::*;
 use crate::{Plan, Ticket, Trace, journal, state::REASON_BYTES_MAX};
 use serde_json::Value;
-use symbiote_core::clipped;
+use symbiote_core::bug::is_real;
 use symbiote_core::line::{LOOKS_MAX, is_refused, looked as looked_enough};
+use symbiote_core::{FINDS_MAX, clipped};
 
 const LOOKS: &str = "WITH RECURSIVE below (id) AS (
         SELECT id FROM line WHERE id = ?1 OR kind = 'files'
@@ -20,12 +21,17 @@ const LOOKS: &str = "WITH RECURSIVE below (id) AS (
     ) ORDER BY id";
 const SEARCHERS: &str = "SELECT DISTINCT json_quote(model) FROM looked
     WHERE same = (SELECT same FROM line WHERE id = ?1)";
-const PASSED_BY: &str = "SELECT count(*) FROM run JOIN line ON line.id = run.record ->> '$.run.bug'
-    WHERE run.record ->> '$.run.row' = ?1 AND line.parent IS NOT ?1";
+const PASSED_BY: &str = "SELECT count(*) FROM line JOIN run ON run.id = line.body ->> '$.hunt'
+    WHERE line.kind = 'bug' AND line.parent IS NOT ?1
+        AND run.record ->> '$.run.row' = ?1 AND run.id <> ?2";
+const HUNTED: &str = "SELECT json_quote(parent) FROM line
+    WHERE kind = 'bug' AND body ->> '$.hunt' = ?1";
+const ENDS: &str = "SELECT json_quote(outcome) FROM line
+    WHERE kind IN ('files', 'bug') AND parent = ?1 ORDER BY id";
 const ANSWERS: &str = "SELECT count(*) FROM run
     WHERE record ->> '$.run.row' = ?1 AND record ->> '$.run.bug' IS NOT ?1
         AND (coalesce(record ->> '$.outcome', '') NOT IN ('interrupted', 'written')
-            OR record ->> '$.run.bug' IS NOT NULL)";
+            OR id IN (SELECT body ->> '$.hunt' FROM line WHERE kind = 'bug'))";
 const SEEN: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state = 'taken'";
 const READ: &str = "UPDATE line SET body = json_set(body, '$.read', ?3)
@@ -161,8 +167,6 @@ fn close(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
     let run = journal::trace(db, run)?.context("missing trace")?;
     let is_miss = run.run.bug.is_none() && run.outcome == Some(Outcome::NoFinding);
     assert!(end != Outcome::NoFinding || is_miss);
-    let is_answered = matches!(end, Outcome::Written | Outcome::Declined);
-    assert!(!is_answered || run.run.bug.is_some());
     let is_known = end == Outcome::Duplicate && report(db, row)?.is_some();
     assert!(!is_refused(end, true) || is_miss || is_known || row.tries >= LOOKS_MAX);
     conclude(db, row, end, run.run.bug)
@@ -173,7 +177,8 @@ pub(crate) fn decline(db: &Saving<'_>, row: &Row, why: Option<&String>) -> Resul
     assert!(row.tries > 0);
     let rule = super::row(db, row.parent.context("no invariant")?)?;
     if !matches!(rule.body, Body::Invariant(_)) {
-        return looked(db, row, Outcome::Refuted, true);
+        let end = answer(db, row)?;
+        return end.map_or(Ok(()), |end| looked(db, row, end, true));
     }
     if matches!(rule.outcome, Some(Outcome::Stale | Outcome::Declined)) {
         return close(db, row, Outcome::Stale);
@@ -206,11 +211,27 @@ pub(super) fn refuse(db: &Saving<'_>, rule: u64, (last, why): (Outcome, &str)) -
     Ok(rule)
 }
 
+pub(crate) fn answer(db: &Saving<'_>, row: &Row) -> Result<Option<Outcome>> {
+    assert_eq!(row.state, Progress::Taken);
+    let run = row.run.context("nobody has the row")?;
+    let run = journal::trace(db, run)?.context("missing trace")?;
+    let ends = rows::<Option<Outcome>>(db, ENDS, [row.id])?;
+    let is_open = run.outcome.is_none() || ends.contains(&None);
+    let rank = |end: &Outcome| {
+        let is = |one| *end == one;
+        let is_kept = is(Outcome::Written) || is_real(*end);
+        (is(Outcome::Disputed), is(Outcome::Landed), is_kept)
+    };
+    let end = ends.into_iter().flatten().max_by_key(rank);
+    assert!(is_open || end.is_some());
+    Ok(end.filter(|end| !is_open || *end == Outcome::Disputed))
+}
+
 pub(crate) fn passed_by(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
-    assert!(ticket.bug.is_some());
     let row = taken(db, ticket)?.context("another run has the row")?;
     assert!(matches!(row.body, Body::Files(_)));
-    let before: u32 = db.query_row(PASSED_BY, [row.id], |row| row.get(0))?;
+    assert_eq!(row.run, Some(ticket.id));
+    let before: u32 = db.query_row(PASSED_BY, (row.id, ticket.id), |row| row.get(0))?;
     let is_told = report(db, &row)?.is_some();
     if before > 0 && !is_told || tries(db, &row)?[0] >= LOOKS_MAX {
         close(db, &row, Outcome::Interrupted)
@@ -222,11 +243,20 @@ pub(crate) fn passed_by(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
 pub(crate) fn settle(db: &Saving<'_>, ticket: &Ticket, end: Outcome) -> Result<()> {
     assert!(ticket.row.is_some());
     assert!(ticket.bug.is_none());
-    if end == Outcome::Interrupted {
-        return rest(db, ticket);
-    }
     let row = taken(db, ticket)?.filter(|row| matches!(row.body, Body::Files(_)));
-    row.map_or(Ok(()), |row| looked(db, &row, end, false))
+    let finds = rows::<Option<u64>>(db, HUNTED, [ticket.id])?;
+    assert!(finds.len() <= FINDS_MAX);
+    match row {
+        None if end == Outcome::Interrupted => rest(db, ticket),
+        None => Ok(()),
+        Some(row) if finds.contains(&ticket.row) => {
+            let end = answer(db, &row)?;
+            end.map_or(Ok(()), |end| looked(db, &row, end, true))
+        }
+        Some(_) if !finds.is_empty() => passed_by(db, ticket),
+        Some(_) if end == Outcome::Interrupted => rest(db, ticket),
+        Some(row) => looked(db, &row, end, false),
+    }
 }
 
 impl Repo {

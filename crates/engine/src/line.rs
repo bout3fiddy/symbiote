@@ -12,7 +12,7 @@ use crate::{Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{missed, put_off, standing, untried, write_down};
 use changes::look_again;
-pub(crate) use looks::{decline, look_at, looked, note_read, passed_by, settle};
+pub(crate) use looks::{answer, decline, look_at, looked, note_read, passed_by, settle};
 pub(crate) use rule::leave_behind;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -207,6 +207,7 @@ pub struct Bug {
     pub runtime: Option<Runtime>,
     pub claim: Option<Claim>,
     pub finder: Option<String>,
+    pub hunt: Option<u64>,
     pub undo: Option<Undo>,
 }
 
@@ -307,7 +308,7 @@ impl Row {
 }
 
 impl Draft {
-    fn same(&self) -> String {
+    pub(crate) fn same(&self) -> String {
         let words = plain(&self.words);
         let same = match &self.body {
             Body::Project(document) => json!([document.path, document.oid, document.part]),

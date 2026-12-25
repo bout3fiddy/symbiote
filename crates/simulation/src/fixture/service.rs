@@ -42,6 +42,7 @@ struct Switches {
     is_muddled: AtomicBool,
     is_fruitless: AtomicBool,
     is_held: AtomicBool,
+    is_asked_on: AtomicBool,
 }
 
 struct Stage {
@@ -143,7 +144,10 @@ impl<W: Workers> Workers for Shift<'_, W> {
         if matches!(step, Step::Baseline) {
             return Ok(Reply::Baseline);
         }
-        team.execute(step, plan, snapshot, sheet)
+        let is_over = *step == Step::Hunt && !switches.is_asked_on.load(Ordering::Relaxed);
+        let reply = team.execute(step, plan, snapshot, sheet);
+        sheet.thread.take_if(|_| is_over);
+        reply
     }
     fn execute_both(
         &mut self,
@@ -407,19 +411,20 @@ fn single(case: Sample) -> Result<()> {
     let refused = refused.expect_err("worked without a sandbox");
     assert!(refused.is::<Unavailable>(), "{refused:#}");
     assert_eq!(repo.base()?.head, base);
-    stage
-        .upstream
-        .switches
-        .is_down
-        .store(false, Ordering::Relaxed);
-    symbiote_service::run(&repo, &settings, &stage)?;
+    let switches = &stage.upstream.switches;
+    switches.is_down.store(false, Ordering::Relaxed);
+    switches.is_asked_on.store(true, Ordering::Relaxed);
+    for (round, outcome) in [(1, Outcome::Written), (2, Outcome::Landed)] {
+        symbiote_service::run(&repo, &settings, &stage)?;
+        assert_eq!(repo.last_run()?, round);
+        assert_eq!(repo.inspect(round, false)?["outcome"], json!(outcome));
+    }
     drop(stage);
     let told: Vec<Value> = heard.iter().collect();
     let landed = told.iter().filter(|told| told["event"] == "landed");
     let landed: Vec<_> = landed.map(|told| told["run"]["outcome"].clone()).collect();
     assert_eq!(landed, ["landed"], "{told:?}");
     assert_ne!(repo.base()?.head, base);
-    assert_eq!(repo.last_run()?, 1);
     attached(&repo, true, 2, |seen| {
         seen.until("sandbox_unavailable")?;
         let left = untold(seen.home)?;
@@ -428,7 +433,7 @@ fn single(case: Sample) -> Result<()> {
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
         assert_eq!(seen.until("complete")?["wait_secs"], DAY_SECS);
-        assert_eq!(repo.last_run()?, 2);
+        assert_eq!(repo.last_run()?, 3);
         Ok(())
     })
 }

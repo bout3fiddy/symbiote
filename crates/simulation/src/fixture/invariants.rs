@@ -376,10 +376,12 @@ fn below(repo: &Repo, rule: u64, (words, _, looks, bugs): &Case) -> Result<u64> 
     for (how, run) in *bugs {
         let words = format!("{words}, {how}");
         let above = first.filter(|_| *run != OTHER);
-        let bug = add(repo, above, &words, Body::Bug(Bug::default()))?;
+        let mut find = Bug::default();
         if above.is_none() {
-            keep(repo, &json!({"run":{"id":run,"row":first,"bug":bug}}))?;
+            keep(repo, &json!({"run":{"id":run,"row":first}}))?;
+            find.hunt = Some(*run);
         }
+        let bug = add(repo, above, &words, Body::Bug(find))?;
         end(repo, bug, how, *run)?;
     }
     Ok(rule)

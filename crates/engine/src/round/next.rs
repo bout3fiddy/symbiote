@@ -49,13 +49,6 @@ pub struct Working {
     pub model: Option<String>,
 }
 
-impl Working {
-    pub(crate) fn is_placed(&self) -> bool {
-        assert!(self.id > 0);
-        !self.action.is_front()
-    }
-}
-
 const LEFT: &str = "json_object('id', run, 'cut_offs', cut_offs, 'after_ms', after_ms)";
 const UNFINISHED: &str = "SELECT
         json_object('id', id, 'cut_offs', max(cut_offs), 'after_ms', max(after_ms))

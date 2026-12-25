@@ -106,7 +106,7 @@ impl Trace {
     }
 
     pub(crate) fn hunted(&self, proven: &Proven) -> Option<(&String, Truth)> {
-        let outcome = self.outcome?;
+        let outcome = self.outcome.filter(|end| *end != Outcome::Written)?;
         let is_first = |s: &&Stage| matches!(s.action, Action::Hunt | Action::Prove);
         let first = self.stages.iter().find(is_first)?;
         let has_votes = self.stages.iter().any(|s| s.action == Action::Judge);

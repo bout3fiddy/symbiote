@@ -113,7 +113,8 @@ fn asked_again(case: Sample, test: &str) -> Result<()> {
     let mut is_on = false;
     let run = loop {
         let task = ctl.pick(&mut Held::new(), team.models())?;
-        if let ControlFlow::Break(run) = ctl.work(task.context("no step")?, &mut team)? {
+        let task = task.context("no step")?;
+        if let ControlFlow::Break(run) = ctl.work(task, &mut OneFind(&mut team))? {
             break run;
         }
         if team.model.fixes.len() == 1 && !std::mem::replace(&mut is_on, true) {

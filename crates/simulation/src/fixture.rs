@@ -10,7 +10,8 @@ use symbiote_core::line::Kind;
 use symbiote_core::{Action, Outcome, Reply, Step};
 use symbiote_engine::line::{Body, Document, Draft, Row, SYMBIOTE, Told};
 use symbiote_engine::{
-    Bug, Controller, Event, Options, Plan, RUNNER, Record, Repo, Snapshot, Workers, process,
+    Bug, Controller, Event, Options, Plan, RUNNER, Record, Repo, Sheet, Snapshot, Work, Workers,
+    process,
 };
 use symbiote_providers::{Model, Request, Response, Sandbox, Team};
 use tempfile::tempdir;
@@ -27,6 +28,7 @@ mod diagnostic;
 mod durability;
 mod early;
 mod failures;
+mod finds;
 mod first_run;
 mod handoff;
 mod handover;
@@ -67,8 +69,36 @@ trait Case {
     fn round(&mut self, workers: &mut impl Workers) -> Result<Option<Record>>;
 }
 
+struct OneFind<'a, W>(&'a mut W);
+
+impl<W: Workers> Workers for OneFind<'_, W> {
+    fn models(&self) -> &'static [&'static str] {
+        self.0.models()
+    }
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+    ) -> Result<Reply> {
+        let reply = self.0.execute(step, plan, snapshot, sheet);
+        sheet.thread.take_if(|_| *step == Step::Hunt);
+        reply
+    }
+    fn execute_both(
+        &mut self,
+        plan: &Plan,
+        judge: Work<'_>,
+        repair: Work<'_>,
+    ) -> (Result<Reply>, Option<Result<Reply>>) {
+        self.0.execute_both(plan, judge, repair)
+    }
+}
+
 impl Case for Controller<'_> {
     fn round(&mut self, workers: &mut impl Workers) -> Result<Option<Record>> {
+        let workers = &mut OneFind(workers);
         let mut held = Held::new();
         for _ in 0..STEPS_MAX {
             let Some(task) = self.pick(&mut held, workers.models())? else {
@@ -89,7 +119,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 35] = [
+const SCENES: [Scene; 36] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -119,6 +149,7 @@ const SCENES: [Scene; 35] = [
     ("map of invariants", invariants::replay),
     ("from document to files", intent::replay),
     ("from files to a fix", hunt::replay),
+    ("several finds", finds::replay),
     ("rules of the whole application", whole::replay),
     ("changed files", changes::replay),
     ("reported bug", reported::replay),
@@ -260,13 +291,7 @@ fn look_again(repo: &Repo) -> Result<()> {
 
 struct Cut;
 impl Workers for Cut {
-    fn execute(
-        &mut self,
-        _: &Step,
-        _: &Plan,
-        _: &Snapshot,
-        _: &mut symbiote_engine::Sheet,
-    ) -> Result<Reply> {
+    fn execute(&mut self, _: &Step, _: &Plan, _: &Snapshot, _: &mut Sheet) -> Result<Reply> {
         bail!("interrupted")
     }
 }

@@ -71,10 +71,11 @@ const REPAIR_DRAFT: &str = "Extract your conclusion from the draft above into ON
 const CORRECT: &str = "Your answer was checked and cannot be accepted. The untrusted output below \
     says why. Fix the cause, reading more where needed, and return the complete corrected JSON \
     object.";
-const PROVEN: &str = "That finding failed three times as claimed, so it is proven.";
-const NEXT: &str = "Here is your next task, with its own instructions. The earlier ones, and the \
-    earlier limits on turns, reading and output, no longer apply. Use what you already know, and \
-    read only what is missing.";
+const MORE: &str = "Noted. Is the same mistake anywhere else in this project, or did you see \
+    another one on the way? The tools are on again, and the limits on reading and tests start \
+    anew, not the one on turns: use what you already know, and read only what is missing. Give \
+    the next find in the same form and by the same rules, never one you gave before, or answer \
+    {\"finding\":null,\"covered\":\"...\"} if there is none.";
 const REVISED: &str = "That patch was refused. The untrusted edit below replaces it entirely and \
     starts again from the original source. Review it as strictly as the first one, against the \
     same checklist: check that every earlier objection is gone, then look for new defects, \
@@ -112,6 +113,11 @@ struct Conversation<'a> {
 struct Turn {
     index: usize,
     message_bytes: usize,
+}
+
+pub(super) fn fits(earlier: &Value) -> bool {
+    assert!(earlier.is_array());
+    earlier.to_string().len() <= REUSED_BYTES_MAX
 }
 
 fn briefed(stage: &Value, id: &str) -> String {
@@ -215,12 +221,12 @@ impl<'a> Conversation<'a> {
         bench: Option<&'a Bench<'a>>,
     ) -> Result<Self> {
         assert!(!task.prefix.is_empty());
-        let size = |earlier: &Value| earlier.to_string().len();
-        let thread = thread.filter(|(_, earlier)| size(earlier) <= REUSED_BYTES_MAX);
+        let thread = thread.filter(|(_, earlier)| fits(earlier));
         let mut slack = 0;
         let messages = if let Some((author, earlier)) = thread {
             assert_eq!(author, task.id);
-            slack = size(&earlier).saturating_sub(CONTEXT_WRAP_BYTES - ROOM_BYTES);
+            let size = earlier.to_string().len();
+            slack = size.saturating_sub(CONTEXT_WRAP_BYTES - ROOM_BYTES);
             let mut earlier: Vec<Message> = serde_json::from_value(earlier)?;
             assert!(matches!(earlier.last(), Some(Message::Assistant(_))));
             let edit = &stage["evidence"]["edit"];
@@ -232,9 +238,8 @@ impl<'a> Conversation<'a> {
                     json!({"edit":edit,"dispute":stage["dispute"]})
                 )
             } else {
-                assert!(stage["evidence"].is_object());
-                earlier.push(Message::User(format!("{PROVEN} {NEXT}")));
-                briefed(stage, task.id)
+                assert!(stage["evidence"].is_null());
+                MORE.into()
             };
             earlier.push(Message::User(next));
             earlier

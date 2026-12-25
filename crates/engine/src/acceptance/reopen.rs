@@ -47,6 +47,7 @@ impl Repo {
             runtime: Some(runtime),
             claim: Some(claim),
             finder,
+            hunt: None,
             undo,
         };
         assert!(bug.undo.is_some());

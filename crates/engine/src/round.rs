@@ -5,7 +5,7 @@ mod selection;
 use super::*;
 use attempts::Attempts;
 use database::Saving;
-use line::{Body, Draft, Progress, Row, SYMBIOTE};
+use line::{Body, Bug, Draft, Progress, Row, SYMBIOTE};
 use next::Next;
 pub use next::{Unfinished, Working};
 use selection::{Known, Selection};
@@ -183,6 +183,8 @@ impl Controller<'_> {
     fn again(&self, run: &Trace, next: Value) -> Result<(Plan, Snapshot, Next)> {
         assert!(run.outcome.is_none());
         let mut next: Next = serde_json::from_value(next).context("saved by another version")?;
+        let is_lost = next.step == Step::Hunt && run.has_listed();
+        ensure!(!is_lost, "the conversation of this hunt is gone");
         let (plan, snapshot) = self.rebuild(run, next.step.claim(), next.hunter.as_deref())?;
         if let Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix) = &next.step
             && let Err(why) = snapshot.kept_test(&plan, &fix.edit)
@@ -262,9 +264,6 @@ impl Controller<'_> {
             ensure!(reserved.is_ok(), "system day precedes the last hunt");
             assert!((1..=limit).contains(&state.budget.rounds));
         }
-        let mut working = self.repo.working()?.into_iter().filter(Working::is_placed);
-        let is_busy = working.any(|run| run.target == plan.target);
-        assert!(!is_busy || step.is_front());
         self.open(state, plan, step, selection).map(Some)
     }
 
@@ -546,8 +545,11 @@ impl Round {
         assert!(revise.is_none() || ahead.is_none());
         let is_partial = sheet.meter.differential_pass || sheet.fast;
         self.note(db, (&step, &reply), sheet, changed, is_moved)?;
-        self.next.step = match revise {
-            Some(next) if !self.is_overspent(db, &next)? => next,
+        self.next.step = match (revise, &reply) {
+            (Some(next), _) if !self.is_overspent(db, &next)? => next,
+            (_, Reply::Hunt(None) | Reply::Listed | Reply::KnownFinding) if step == Step::Hunt => {
+                self.hunt_on(db, &reply)?
+            }
             _ => self.advance(db, step, reply, is_partial)?,
         };
         self.hand_on(db, refused)?;
@@ -673,6 +675,16 @@ impl Round {
         Ok(next)
     }
 
+    fn hunt_on(&self, db: &Saving<'_>, reply: &Reply) -> Result<Step> {
+        let run = journal::trace(db, self.ticket.id)?.context("missing trace")?;
+        assert!(run.outcome.is_none());
+        let hunts = run.stages.iter().filter(|s| s.action == Action::Hunt);
+        let is_open = self.next.attempts.thread.is_some();
+        assert!(!is_open || self.ticket.row.is_some());
+        let hunts = is_open.then(|| hunts.count());
+        Ok(Step::hunt_on(reply, hunts, run.has_listed()))
+    }
+
     fn adopt(&mut self, db: &Saving<'_>, reply: &mut Reply, sheet: &mut Sheet) -> Result<()> {
         if let Reply::Rows(entries) = &*reply {
             assert!(entries.is_empty() || sheet.meter.model.is_some());
@@ -688,19 +700,35 @@ impl Round {
             return Ok(());
         };
         assert!(self.ticket.proposal.is_none());
-        let finder = sheet.meter.model.clone();
+        let target = sheet.target.take();
+        let bug = Bug {
+            target: target.or_else(|| Some(self.plan.target.clone())),
+            runtime: Some(self.plan.recipe.runtime),
+            claim: Some(claim.clone()),
+            finder: sheet.meter.model.clone(),
+            hunt: self.ticket.row.map(|_| self.ticket.id),
+            undo: None,
+        };
         let parent = self.ticket.row.filter(|_| !sheet.is_other);
-        self.ticket.bug = bugs::adopt(db, &self.plan, claim, finder, parent)?;
+        let is_listed = self.next.attempts.thread.is_some();
+        assert!(!is_listed || bug.hunt.is_some());
+        let found = match is_listed {
+            true => bugs::list(db, bug, parent)?,
+            false => bugs::adopt(db, &self.plan, bug, parent)?,
+        };
+        self.ticket.bug = found.filter(|_| !is_listed);
         if self.ticket.bug.is_some() && parent != self.ticket.row {
             line::passed_by(db, &self.ticket)?;
         }
         self.take(db)?;
-        if self.ticket.bug.is_none() {
-            sheet.meter.reason = Some("open_bug".into());
+        if is_listed || found.is_none() {
             sheet.meter.summary = Some(claim.title.clone());
+            *reply = Reply::Listed;
+        }
+        if found.is_none() {
+            sheet.meter.reason = Some("open_bug".into());
             *reply = Reply::KnownFinding;
         }
-        assert!(self.ticket.bug.is_some() || sheet.meter.reason.is_some());
         Ok(())
     }
 
@@ -717,6 +745,9 @@ impl Round {
     }
 
     fn refocus(&mut self, repo: &Repo, reply: &Reply, sheet: &mut Sheet) -> Result<bool> {
+        if sheet.thread.is_some() {
+            return Ok(false);
+        }
         let found = sheet.target.take().filter(|_| self.ticket.bug.is_none());
         if sheet.is_other && self.ticket.bug.is_none() {
             self.plan.basis = None;

@@ -103,7 +103,7 @@ fn hunting(plan: &Plan) -> String {
     told
 }
 
-pub(crate) fn writers(plan: &Plan) -> [&'static str; 2] {
+fn writers(plan: &Plan) -> [&'static str; 2] {
     let pick = |seat, without: &[String]| {
         let writer = plan.standings.pick(Action::Repair, seat, MODELS, without);
         writer.expect("a writer")

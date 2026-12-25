@@ -128,20 +128,14 @@ fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let mut sheet = symbiote_engine::Sheet::default();
     let reply = team.execute(&symbiote_core::Step::Hunt, plan, snapshot, &mut sheet)?;
     assert_eq!(team.model.calls, 10, "started over to look for more");
-    let symbiote_core::Reply::Hunt(Some(claim)) = reply else {
-        bail!("missing find");
-    };
-    let repair = Step::Repair(symbiote_core::Proof {
-        claim,
-        failure: "x".into(),
-        judge_reasons: vec![],
-    });
+    assert!(matches!(reply, Reply::Hunt(Some(_))));
     sheet.meter = Default::default();
-    assert!(team.execute(&repair, plan, snapshot, &mut sheet).is_err());
+    let again = team.execute(&Step::Hunt, plan, snapshot, &mut sheet);
+    assert!(again.is_err());
     assert_eq!(
         team.model.calls,
         12 + 3,
-        "a long hunt left the repair no room"
+        "a long hunt left the next find no room"
     );
     Ok(())
 }

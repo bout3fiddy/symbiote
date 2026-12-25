@@ -107,14 +107,15 @@ impl Selection {
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
-        let busy = repo.held_files()?;
+        let busy = repo.held_files(Action::Hunt)?;
+        let held = repo.held_files(Action::Prove)?;
         let mut offered = repo.offered(now_ms()?)?;
         offered.retain(|row| row.starts(is_told, can_hunt));
         let seen = offered.iter().map(|row| row.id).collect();
         let mut selected = Self::default();
         let is_first = offered.first().is_some_and(|row| row.is_reported);
         if !is_first && has_seat(Action::Prove, &repo.steps()?) {
-            selected.baseline(repo, (state, &busy), plan)?;
+            selected.baseline(repo, (state, &held), plan)?;
         }
         for next in offered {
             if selected.start.is_some() {
@@ -122,7 +123,7 @@ impl Selection {
             }
             *tried = Some(Tried::Row(next));
             match next.step {
-                Action::Prove => selected.take_up(repo, plan, &next, &busy)?,
+                Action::Prove => selected.take_up(repo, plan, &next, &held, hunters)?,
                 _ => selected.follow(repo, plan, &next, &busy, hunters)?,
             }
         }
@@ -139,7 +140,7 @@ impl Selection {
         assert_eq!(selected.start.is_some(), is_placed);
         assert!(selected.start.is_some() || selected.known.is_none());
         if let Some(Step::Prove(claim)) = &selected.start {
-            assert!(!busy.contains(&plan.target));
+            assert!(!held.contains(&plan.target));
             assert!(plan.editable.contains_key(&plan.target));
             plan.keep_to(claim);
         }
@@ -208,7 +209,8 @@ impl Selection {
         repo: &Repo,
         plan: &mut Plan,
         next: &Waiting,
-        busy: &BTreeSet<String>,
+        held: &BTreeSet<String>,
+        hunters: &[&str],
     ) -> Result<()> {
         assert!(self.start.is_none());
         let id = next.id;
@@ -220,10 +222,10 @@ impl Selection {
         let runs = bugs::runs_on(&repo.store().open()?, id)?;
         let seen = self.seen(repo, row.bug()?, &runs)?;
         let seen = seen.context("no claim")?;
-        if busy.contains(&seen.0) {
+        if held.contains(&seen.0) {
             return Ok(());
         }
-        self.prove(repo, plan, (&row, &runs), seen)?;
+        self.prove(repo, plan, (&row, &runs), seen, hunters)?;
         assert!(self.bug.is_none_or(|bug| bug == id));
         assert_eq!(self.bug.is_some(), self.start.is_some());
         if self.bug.is_none() {
@@ -235,7 +237,7 @@ impl Selection {
     fn baseline(
         &mut self,
         repo: &Repo,
-        (state, busy): (&State, &BTreeSet<String>),
+        (state, held): (&State, &BTreeSet<String>),
         plan: &mut Plan,
     ) -> Result<()> {
         assert!(self.start.is_none());
@@ -256,7 +258,7 @@ impl Selection {
                 continue;
             };
             let key = journal::claim_fingerprint(&focused.target, &probe, Some(path), title);
-            if focused.blocked.contains_key(&key) || busy.contains(&focused.target) {
+            if focused.blocked.contains_key(&key) || held.contains(&focused.target) {
                 continue;
             }
             let claim = Claim {
@@ -267,7 +269,13 @@ impl Selection {
             };
             assert_eq!(focused.base, plan.base);
             assert!(focused.kept_test.is_err());
-            self.bug = repo.change(|db| bugs::adopt(db, &focused, &claim, None, None))?;
+            let bug = Bug {
+                target: Some(focused.target.clone()),
+                runtime: Some(focused.recipe.runtime),
+                claim: Some(claim.clone()),
+                ..Bug::default()
+            };
+            self.bug = repo.change(|db| bugs::adopt(db, &focused, bug, None))?;
             if self.bug.is_some() {
                 *plan = focused;
                 self.start = Some(Step::Prove(claim));
@@ -295,6 +303,7 @@ impl Selection {
         plan: &mut Plan,
         (row, runs): (&Row, &[Trace]),
         (target, claim): (String, Claim),
+        hunters: &[&str],
     ) -> Result<()> {
         let bug = row.bug()?;
         assert!(self.start.is_none());
@@ -307,7 +316,9 @@ impl Selection {
         }
         let lens = runs.last().and_then(|run| run.lens);
         let found = repo.discover(Some(runtime))?;
-        let mut focused = repo.plan_for_target(found, runtime, &target, lens, None)?;
+        let finder = bug.finder.as_deref();
+        let finder = finder.filter(|model| hunters.contains(model));
+        let mut focused = repo.plan_for_target(found, runtime, &target, lens, finder)?;
         focused.take_back(bug.undo.clone());
         repo.rest_on(&mut focused, &repo.above(row.id)?)?;
         assert_eq!(focused.target, target);

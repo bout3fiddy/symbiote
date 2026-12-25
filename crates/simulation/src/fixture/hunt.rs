@@ -63,20 +63,20 @@ pub(super) fn replay() -> Result<()> {
 
 pub(super) struct Call {
     step: &'static str,
-    model: String,
+    pub(super) model: String,
     pub(super) request: String,
-    messages: String,
+    pub(super) messages: String,
 }
 
 pub(super) struct Crew<'a> {
-    hunts: Vec<Value>,
+    pub(super) hunts: Vec<Value>,
     verdict: &'static str,
     pub(super) asked: Vec<Call>,
     meanwhile: &'a dyn Fn() -> Result<()>,
 }
 
 impl Crew<'_> {
-    fn new(hunts: &[Value], verdict: &'static str) -> Self {
+    pub(super) fn new(hunts: &[Value], verdict: &'static str) -> Self {
         Self {
             hunts: hunts.to_vec(),
             verdict,
@@ -248,7 +248,7 @@ fn work_as<'a>(repo: &Repo, model: Crew<'a>) -> Result<(Outcome, Crew<'a>)> {
     Ok((run.outcome, team.model))
 }
 
-fn one(root: &Path) -> Result<Repo> {
+pub(super) fn one(root: &Path) -> Result<Repo> {
     let repo = start(root)?;
     commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
     commit(&repo, SPEC, Some(MODULE))?;
@@ -264,7 +264,7 @@ fn one(root: &Path) -> Result<Repo> {
     Ok(repo)
 }
 
-fn files(repo: &Repo) -> Result<Row> {
+pub(super) fn files(repo: &Repo) -> Result<Row> {
     let rows = listed(repo, Kind::Files)?;
     rows.into_iter().next_back().context("no files row")
 }
@@ -709,7 +709,7 @@ fn vetoed() -> Result<()> {
     Ok(())
 }
 
-fn told_otherwise(repo: &Repo) -> Result<()> {
+pub(super) fn told_otherwise(repo: &Repo) -> Result<()> {
     commit(repo, OTHER, Some(&format!("For now {OTHERWISE}.\n")))?;
     set_aside(repo)
 }
@@ -1236,7 +1236,8 @@ fn unsaid() -> Result<()> {
     };
     while listed(&repo, Kind::Fix)?.is_empty() {
         let task = controller.pick(&mut Held::new(), team.models())?;
-        let done = controller.work(task.context("no work")?, &mut team)?;
+        let task = task.context("no work")?;
+        let done = controller.work(task, &mut OneFind(&mut team))?;
         assert!(done.is_continue(), "ended without a fix");
     }
     let later = "UPDATE line SET after_ms = 1 << 52 WHERE kind = 'fix' AND state = 'waiting'";

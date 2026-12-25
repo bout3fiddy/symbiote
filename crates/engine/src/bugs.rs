@@ -5,13 +5,15 @@ use anyhow::{Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use symbiote_core::Outcome;
 use symbiote_core::bug::{Tried, closes, is_miss};
 use symbiote_core::line::LOOKS_MAX;
-use symbiote_core::{Claim, Outcome};
 
 const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.id = line.parent
-    WHERE line.id = ?1 AND above.state = 'taken' AND (above.kind = 'bug'
-        OR above.run IN (SELECT id FROM run WHERE record ->> '$.run.bug' = ?1))";
+    WHERE line.id = ?1 AND above.state = 'taken'
+        AND (above.kind = 'bug' OR above.run = line.body ->> '$.hunt')";
+const KNOWN: &str = "SELECT count(*) > 0 FROM line WHERE kind = 'bug' AND same = ?1
+    AND (state <> 'done' OR body ->> '$.hunt' = ?2)";
 const SEARCHERS: &str = "SELECT json_quote(added_by) FROM line WHERE id = ?1 AND kind = 'invariant'
     UNION SELECT json_quote(model) FROM (
         SELECT stage.record ->> '$.meter.model' AS model FROM run JOIN stage ON stage.run = run.id
@@ -101,41 +103,50 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     };
     assert_eq!(files.state, Progress::Taken);
     let last = runs_on(db, bug)?.pop();
-    match last.filter(Trace::is_invariant_wrong) {
-        Some(run) => line::decline(db, &files, run.last_word()),
-        None => line::looked(db, &files, end, true),
+    if let Some(run) = last.filter(Trace::is_invariant_wrong) {
+        return line::decline(db, &files, run.last_word());
     }
+    let end = line::answer(db, &files)?;
+    end.map_or(Ok(()), |end| line::looked(db, &files, end, true))
 }
 
 pub(crate) fn withdraw(db: &Saving<'_>, bug: u64, end: Outcome) -> Result<()> {
     assert!(matches!(end, Outcome::Stale | Outcome::Interrupted));
     line::withdraw(db, bug, end)?;
-    let above = rows::<Row>(db, FINDER, [bug])?.pop();
-    assert!(above.iter().all(|row| row.state == Progress::Taken));
-    match above {
-        None => Ok(()),
-        Some(report) if report.bug().is_ok() => line::done(db, &report, end),
-        Some(files) if end == Outcome::Stale => line::put_back(db, &files, 0),
-        Some(files) => line::looked(db, &files, end, true),
+    let Some(above) = rows::<Row>(db, FINDER, [bug])?.pop() else {
+        return Ok(());
+    };
+    assert_eq!(above.state, Progress::Taken);
+    if above.bug().is_ok() {
+        return line::done(db, &above, end);
     }
+    match line::answer(db, &above)? {
+        None => Ok(()),
+        Some(Outcome::Stale) => line::put_back(db, &above, 0),
+        Some(end) => line::looked(db, &above, end, true),
+    }
+}
+
+pub(crate) fn list(db: &Saving<'_>, bug: Bug, parent: Option<u64>) -> Result<Option<u64>> {
+    assert!(bug.claim.is_some());
+    assert!(bug.hunt.is_some());
+    let hunt = bug.hunt;
+    let draft = Draft {
+        parent,
+        ..bug.draft()
+    };
+    let is_known: bool = db.query_row(KNOWN, (draft.same(), hunt), |row| row.get(0))?;
+    (!is_known).then(|| line::add(db, &draft)).transpose()
 }
 
 pub(crate) fn adopt(
     db: &Saving<'_>,
     plan: &Plan,
-    claim: &Claim,
-    finder: Option<String>,
+    bug: Bug,
     parent: Option<u64>,
 ) -> Result<Option<u64>> {
     assert!(plan.editable.contains_key(&plan.target));
-    assert!(claim.probe.len() <= crate::PROBE_BYTES_MAX);
-    let bug = Bug {
-        target: Some(plan.target.clone()),
-        runtime: Some(plan.recipe.runtime),
-        claim: Some(claim.clone()),
-        finder,
-        undo: None,
-    };
+    assert_eq!(bug.target.as_ref(), Some(&plan.target));
     let draft = Draft {
         parent,
         ..bug.draft()

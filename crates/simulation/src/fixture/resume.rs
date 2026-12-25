@@ -196,7 +196,7 @@ fn paused(case: Sample) -> Result<()> {
         if *step == Action::Judge {
             assert_eq!(repo.pause(true)?, [run], "hid a step at work");
         }
-        let ControlFlow::Continue(round) = controller.work(task, &mut team)? else {
+        let ControlFlow::Continue(round) = controller.work(task, &mut OneFind(&mut team))? else {
             bail!("lost what {step:?} found")
         };
         held.insert(run, Some(round));
@@ -350,6 +350,7 @@ fn found_twice(case: Sample) -> Result<()> {
         let mut run = repo.inspect(1, false)?;
         assert_eq!(told(&run["stages"])[1], json!(["hunt", "found"]));
         let mut finders = vec![json!(first), run["stages"][1]["meter"]["model"].clone()];
+        assert_eq!(finders[0], finders[1], "somebody else mends the test");
         let judge = &mut run["stages"][3]["meter"]["calls"][0];
         assert_eq!(judge["reason"], "approved");
         match past {
@@ -632,8 +633,6 @@ impl Model for AnyStage {
                 let reason = Some(self.1).filter(|v| !matches!(*v, "" | "supported"));
                 json!({"approve":reason.is_none(),"reason":reason.unwrap_or("supported")})
             } else {
-                let is_mend = stage.contains("did not produce a deterministic assertion");
-                assert!(!is_mend || q["model"] == "amazon/ergo", "{}", q["model"]);
                 let probe = self.0.probe;
                 json!({"finding":{"title":"upper bound","probe":probe,"breaks_invariant":true}})
             }))

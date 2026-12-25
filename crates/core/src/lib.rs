@@ -194,6 +194,7 @@ pub enum Reply {
     Baseline,
     Recurrence(Claim),
     Hunt(Option<Claim>),
+    Listed,
     KnownFinding,
     Prove([Observation; REPLAYS]),
     Judge(bool),
@@ -375,6 +376,18 @@ impl Step {
         Ok(next)
     }
 
+    pub fn hunt_on(reply: &Reply, hunts: Option<usize>, is_listed: bool) -> Self {
+        assert!(!matches!(reply, Reply::Hunt(Some(_))));
+        assert!(hunts.is_none_or(|hunts| (1..=FINDS_MAX).contains(&hunts)));
+        let is_more = hunts.is_some_and(|hunts| hunts < FINDS_MAX);
+        match reply {
+            Reply::Listed | Reply::KnownFinding if is_more => Self::Hunt,
+            _ if is_listed => Self::Stop(Outcome::Written),
+            Reply::KnownFinding => Self::Stop(Outcome::Duplicate),
+            _ => Self::Stop(Outcome::NoFinding),
+        }
+    }
+
     pub fn recheck(
         self,
         reply: Reply,
@@ -421,6 +434,7 @@ impl Step {
     }
 }
 
+pub const FINDS_MAX: usize = 5;
 pub const REPAIRS_MAX: u8 = 3;
 
 #[derive(Default, Serialize, Deserialize)]

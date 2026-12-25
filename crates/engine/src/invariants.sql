@@ -1,15 +1,13 @@
-WITH origin AS MATERIALIZED (
-  SELECT record ->> '$.run.bug' AS bug, min(record ->> '$.run.row') AS look FROM run GROUP BY bug
-),
-found AS MATERIALIZED (
+WITH found AS MATERIALIZED (
   SELECT
     bug.id, bug.run, bug.words, bug.state, bug.outcome, files.id AS look, files.parent AS of,
     bug.parent IS NULL AS is_other,
     coalesce(bug.outcome IN (
       'landed', 'refuted', 'unproven', 'duplicate', 'declined', 'no_finding'
     ), false) AS is_settled
-  FROM line AS bug LEFT JOIN origin ON origin.bug = bug.id
-  JOIN line AS files ON files.kind = 'files' AND files.id = coalesce(bug.parent, origin.look)
+  FROM line AS bug JOIN line AS files ON files.kind = 'files' AND files.id = coalesce(
+    bug.parent, (SELECT record ->> '$.run.row' FROM run WHERE id = bug.body ->> '$.hunt')
+  )
   WHERE bug.kind = 'bug'
 ),
 bug AS (SELECT * FROM found WHERE NOT is_other),

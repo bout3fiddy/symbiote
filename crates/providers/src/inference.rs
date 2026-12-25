@@ -11,8 +11,7 @@ use crate::{
     },
 };
 use anyhow::{Context, Result, bail, ensure};
-pub(crate) use context::writers;
-use exchange::Exchange;
+use exchange::{Exchange, fits};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -96,13 +95,22 @@ const READ_ON: &str = "Before you end without a finding: only the beginning of s
 
 fn hunt(
     model: &mut impl ModelProvider,
-    task: Exchange<'_>,
+    mut task: Exchange<'_>,
     stage: &Value,
     sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
 ) -> Result<Option<Claim>> {
     let is_mend = !stage["correction"].is_null();
-    let is_search = !is_mend && task.plan.undo.is_none();
+    let is_more = sheet.thread.is_some();
+    assert!(!is_more || !is_mend);
+    let said = sheet.thread.iter().flat_map(|(_, said)| said.as_array());
+    let is_turn = |one: &&Value| one["Assistant"].is_string() || one["Calls"].is_object();
+    task.max_turns = TURNS_MAX.saturating_sub(said.flatten().filter(is_turn).count());
+    let is_over = |said: &Value| task.max_turns == 0 || !fits(said);
+    if sheet.thread.take_if(|(_, said)| is_over(said)).is_some() {
+        return Ok(None);
+    }
+    let is_search = !is_mend && !is_more && task.plan.undo.is_none();
     let (mut reminders, mut is_partial) = (0, false);
     let done = task.checked(model, stage, sheet, bench, |_, data, sheet: &mut Sheet| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
@@ -135,7 +143,9 @@ fn hunt(
     } else {
         done?
     };
-    sheet.thread.take_if(|_| is_mend);
+    let mut basis = task.plan.basis.iter();
+    let is_told = basis.any(|basis| basis.request["report"].is_string());
+    sheet.thread.take_if(|_| is_mend || is_told);
     let (target, claim) = found.unzip();
     sheet.target = target.filter(|path| !is_mend && *path != task.plan.target);
     assert!(sheet.target.is_none() || claim.is_some());
