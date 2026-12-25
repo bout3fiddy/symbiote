@@ -13,6 +13,8 @@ const FIRST: &str = "A shown number is never above its limit.";
 const SECOND: &str = "Two limits at once keep the lower one.";
 const MISREAD: &str = "The definition speaks of the owner.";
 const DEFINITION: &str = "NeverAbove == shown <= limit";
+const COMMENT: &str = "What is shown stays at or below the limit";
+const UNQUOTED: &str = "both copied letter by letter from there";
 const LEARNT: &str = "Whoever hands on a number hands on the limit as well.";
 const STUCK: &str = "CREATE TRIGGER stuck BEFORE INSERT ON stage
     WHEN new.record ->> '$.action' = 'judge' BEGIN SELECT raise(ABORT, 'stuck'); END";
@@ -24,6 +26,7 @@ pub(super) fn replay() -> Result<()> {
     turned_down()?;
     wrong_sentence()?;
     wrong_promise()?;
+    wrong_words()?;
     vetoed()?;
     disputed()?;
     handed_in()?;
@@ -102,10 +105,12 @@ impl Model for Crew<'_> {
             messages: request["messages"].to_string(),
         });
         match step {
-            "judge" if matches!(self.verdict, "wrong_invariant" | "sources_disagree") => decode(
-                input.profile,
-                response(json!({"approve":false,"reason":self.verdict,"summary":MISREAD})),
-            ),
+            "judge" if self.verdict.starts_with("wrong") || self.verdict == "sources_disagree" => {
+                let is_corrected = request["messages"].to_string().contains(UNQUOTED);
+                let asked = stage["request"].as_str().unwrap_or_default();
+                let vote = judged(self.verdict, asked, is_corrected);
+                decode(input.profile, response(vote))
+            }
             "repair" => {
                 let mut fix = sample(Runtime::Bun).fix();
                 fix["invariant"] = json!(LEARNT);
@@ -128,6 +133,27 @@ impl Model for Crew<'_> {
             _ => decode(input.profile, response(answers(step, 0, &stage["request"]))),
         }
     }
+}
+
+fn judged(verdict: &str, request: &str, is_corrected: bool) -> Value {
+    let (asked, told) = request.split_once('\n').unwrap_or_default();
+    let told: Value = serde_json::from_str(told).unwrap_or_default();
+    let is_told = asked.contains("a probe in which nobody did that");
+    let rule = told["invariant"].as_str().unwrap_or_default();
+    let quote = [&told["definition"], &told["quote"]].map(Value::as_str);
+    let source = quote[0].or(quote[1]).unwrap_or_default();
+    let (reason, rule, source) = match verdict {
+        "wrong probe" if is_told => ("wrong_behavior", "", ""),
+        "wrong rule" | "wrong source" | "wrong twice" if is_corrected => ("wrong_behavior", "", ""),
+        "wrong rule" => ("wrong_invariant", "nobody wrote this", source),
+        "wrong source" => ("wrong_invariant", rule, "nobody wrote this"),
+        "wrong twice" => ("wrong_invariant", "above its limit", "limit"),
+        "wrong comment" => ("wrong_invariant", rule, COMMENT),
+        "wrong probe" => ("wrong_invariant", rule, source),
+        _ => (verdict, rule, source),
+    };
+    json!({"approve":false,"reason":reason,"summary":MISREAD,
+        "quotes":{"rule":rule,"source":source}})
 }
 
 pub(super) fn nothing() -> Value {
@@ -319,7 +345,8 @@ fn turned_down() -> Result<()> {
         for known in earlier {
             assert!(told.request.contains(known), "{known} not told");
         }
-        assert_eq!(told.request.contains("wrong_behavior"), tries > 1);
+        let (_, looks) = told.request.split_once('\n').context("no request")?;
+        assert_eq!(looks.contains("wrong_behavior"), tries > 1);
         assert!(!models.contains(&told.model), "{} again", told.model);
         models.push(told.model.clone());
         let bugs = listed(&repo, Kind::Bug)?;
@@ -403,7 +430,68 @@ fn wrong_promise() -> Result<()> {
     let (_, crew) = work(&repo, &[], "")?;
     assert_eq!(crew.steps(), ["derive"]);
     let told = &crew.asked[0].messages;
-    assert!(told.contains(&format!("(declined: {MISREAD}")), "{told}");
+    let quote = "a number **NEVER** gets past the limit";
+    let why = format!("(declined: The rule says “{SECOND}”, its source says “{quote}”. {MISREAD}");
+    assert!(told.contains(&why), "{told}");
+    Ok(())
+}
+
+fn wrong_words() -> Result<()> {
+    const REVERSED: &str = "A shown number is never below its limit.";
+    use Outcome::{Declined, Refuted, Stale, Written};
+    for verdict in ["wrong probe", "wrong rule", "wrong source", "wrong twice"] {
+        let dir = tempdir()?;
+        let repo = one(dir.path())?;
+        let hunt = found("upper bound", sample(Runtime::Bun).probe);
+        let (outcome, crew) = work(&repo, &[hunt], verdict)?;
+        assert_eq!(outcome, Refuted, "{verdict}");
+        let judges = crew.asked.iter().filter(|call| call.step == "judge");
+        let corrected = judges
+            .clone()
+            .filter(|call| call.messages.contains(UNQUOTED));
+        let counts = (judges.count(), corrected.count());
+        let is_sent_back = verdict != "wrong probe";
+        assert_eq!(
+            counts,
+            [(2, 0), (4, 2)][usize::from(is_sent_back)],
+            "{verdict}"
+        );
+        let bug = listed(&repo, Kind::Bug)?.pop().context("no bug")?;
+        assert_eq!(
+            three(&repo, bug.id)?,
+            [Some(Refuted), None, Some(Written)],
+            "{verdict}"
+        );
+        let read = ends(&repo, Kind::Project)?;
+        assert!(read.iter().all(Option::is_some), "{verdict}: read again");
+    }
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
+    let comment = "\\* What is shown stays\n\\* at or below the limit.\nNeverAbove ==";
+    commit(&repo, SPEC, Some(&MODULE.replace("NeverAbove ==", comment)))?;
+    for step in ["derive", "find"] {
+        assert_eq!(work(&repo, &[], "")?.1.steps(), [step]);
+    }
+    repo.write(
+        "UPDATE line SET words = ?1 WHERE words = ?2",
+        [REVERSED, FIRST],
+    )?;
+    let hunt = found("upper bound", sample(Runtime::Bun).probe);
+    let (outcome, _) = work(&repo, &[hunt], "wrong comment")?;
+    let bug = listed(&repo, Kind::Bug)?.pop().context("no bug")?;
+    let end = [Some(Refuted), Some(Declined), Some(Stale)];
+    assert_eq!((outcome, three(&repo, bug.id)?), (Refuted, end.to_vec()));
+    let why = format!("The rule says “{REVERSED}”, its source says “{COMMENT}”. {MISREAD}");
+    let map = repo.invariants(10)?;
+    let shown = map["invariants"].as_array().context("no list")?;
+    let rule = shown.iter().find(|one| one["words"] == REVERSED);
+    let wrong = rule.and_then(|rule| rule["wrong"].as_str());
+    let wrong = wrong.context("no reason")?;
+    assert!(wrong.starts_with(&why), "{wrong}");
+    let (_, crew) = work(&repo, &[], "")?;
+    assert_eq!(crew.steps(), ["derive"]);
+    assert!(crew.asked[0].messages.contains(&why), "not told why");
     Ok(())
 }
 

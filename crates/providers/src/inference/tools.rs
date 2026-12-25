@@ -14,7 +14,7 @@ const SEARCH_SKIP_MAX: usize = 1000;
 const SEARCH_HITS_MAX: usize = 24;
 const SEARCH_LINE_CHARS_MAX: usize = 160;
 const SEARCH_FILES_MAX: usize = 2048;
-fn read_source(snapshot: &Snapshot, path: &str) -> Result<String, &'static str> {
+pub(super) fn read_source(snapshot: &Snapshot, path: &str) -> Result<String, &'static str> {
     let file = std::fs::File::open(snapshot.path().join(path)).map_err(|_| "unreadable context")?;
     let mut data = String::new();
     file.take(FILE_BYTES_MAX + 1)

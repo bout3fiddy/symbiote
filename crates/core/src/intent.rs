@@ -111,7 +111,7 @@ pub fn plain(text: &str) -> String {
 }
 
 pub fn says(text: &str, quote: &str) -> bool {
-    let bare = |text: &str| plain(&text.replace(['*', '`'], ""));
+    let bare = |text: &str| plain(&text.replace("\\*", "").replace(['*', '`'], ""));
     let quote = bare(quote);
     !quote.is_empty() && bare(text).contains(&quote)
 }

@@ -22,5 +22,5 @@ EDIT FORMAT CONTEXT:
 
 OUTPUT:
 Approve ONLY if the claim holds and all 5 checks pass with zero blocking defects. Return raw double-quoted JSON only with no Markdown or free text:
-{"approve":true|false,"reason":"supported|ambiguous|wrong_behavior|overfit|regression|incomplete|duplicate|invalid_probe|wrong_invariant|sources_disagree","summary":"concise file:line evidence citing the decisive code or bypass scenario","rule_id":"optional_3_to_49_char_snake_case_on_approve"}
+{"approve":true|false,"reason":"supported|ambiguous|wrong_behavior|overfit|regression|incomplete|duplicate|invalid_probe|wrong_invariant|sources_disagree","summary":"concise file:line evidence citing the decisive code or bypass scenario","rule_id":"optional_3_to_49_char_snake_case_on_approve","quotes":{"rule":"only for wrong_invariant: words copied from the invariant","source":"words copied from its source that say something else"}}
 Reuse an applicable prior rule_id from guidance.prior_rules when appropriate; omit rule_id if unclear.

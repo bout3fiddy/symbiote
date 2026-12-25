@@ -12,7 +12,7 @@ METHOD:
 - If the definition compares numbers, such as lengths, sizes, sums, or how many of each there are, say only what the numbers show: "there are never more receipts than payments", not "each payment gets exactly one receipt". Equal totals do not say which ones: one lost and another doubled would pass.
 - A switch that the configuration sets to FALSE is a known mistake: what goes wrong with it on shows what the name protects. The program must never do that, so do not mention the switch, nor its case as an "even if".
 - A number that only ends the search, such as how many words, writes, or faults the model tries, is not in the program: leave it out. Only a limit that the comments describe, or that a switch can break, is "its limit".
-- Say who acts, loses, or gets something only if the comments say it. Otherwise write "whoever approves it" or "whoever asks again": a guessed person makes the rule wrong.
+- Say who acts, loses, or gets something only if the comments say it. Otherwise leave out who it is: a guessed person makes the rule wrong.
 - A spec shows one cause. Where the program may do the same for another reason, name the cause: "the clock never ends it early", not "it never ends early".
 - A definition about states says what is so at each moment, never that something will happen: no "in the end", "sooner or later", or "is tried again". Only <> and ~> promise that.
 - A definition that forbids passing somebody over while there is room does not say that somebody is always chosen: when nobody fits, nobody may be. If it rules out one bad end, say that this end never comes, not which good one does.

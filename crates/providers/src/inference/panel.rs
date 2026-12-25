@@ -1,3 +1,4 @@
+use super::tools::read_source;
 use super::{Exchange, ModelProvider, SUMMARY_CHARS_MAX, clean_summary};
 use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
@@ -5,15 +6,27 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
 use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
+use symbiote_core::intent::says;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Reply, Step, model_family};
 use symbiote_engine::{BudgetStop, Sheet};
+
+const UNQUOTED: &str = "reason \"wrong_invariant\" needs quotes: rule, words of the invariant, and \
+    source, words of its own source that say something else, both copied letter by letter from \
+    there. One is missing, is not there, or both say the same. Without such words the invariant \
+    is right: judge the finding by it.";
 
 struct Ballot {
     job: Action,
     votes: Vec<Vote>,
     summaries: Vec<Option<String>>,
     silent: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Quotes {
+    rule: String,
+    source: String,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +117,40 @@ fn rule_of(task: Exchange<'_>) -> Option<&str> {
     rule
 }
 
+fn sources(task: Exchange<'_>) -> Vec<String> {
+    let request = task.plan.basis.as_ref().map(|basis| &basis.request);
+    let request = request.expect("a rule has its request");
+    let spans = request["spans"].as_array().into_iter().flatten();
+    let paths = spans
+        .map(|said| &said["source"])
+        .chain([&request["source"]]);
+    let files = paths.filter_map(|path| read_source(task.snapshot, path.as_str()?).ok());
+    let fixed = request["fixed"].as_str().map(str::to_owned);
+    assert!(request["report"].is_null());
+    files.chain(fixed).collect()
+}
+
+fn quoted(task: Exchange<'_>, mut vote: Value) -> Result<Value, &'static str> {
+    let Some(rule) = rule_of(task).filter(|_| vote["reason"] == "wrong_invariant") else {
+        return Ok(vote);
+    };
+    let quotes = Quotes::deserialize(&vote["quotes"]).map_err(|_| UNQUOTED)?;
+    let Quotes {
+        rule: words,
+        source,
+    } = quotes;
+    let is_there = sources(task).iter().any(|text| says(text, &source));
+    if !is_there || !says(rule, &words) || says(&words, &source) {
+        return Err(UNQUOTED);
+    }
+    assert!(vote.is_object());
+    assert!(!words.is_empty() && !source.is_empty());
+    let why = vote["summary"].as_str().unwrap_or_default();
+    let why = format!("The rule says “{words}”, its source says “{source}”. {why}");
+    vote["summary"] = json!(why);
+    Ok(vote)
+}
+
 fn vote(
     model: &mut impl ModelProvider,
     task: Exchange<'_>,
@@ -118,7 +165,9 @@ fn vote(
         spares: &[],
         ..task
     };
-    let outcome = task.run(model, stage, local);
+    let outcome = task.checked(model, stage, local, None, |_, vote, _| {
+        Ok(quoted(task, vote))
+    });
     assert!(
         local
             .meter
@@ -128,7 +177,7 @@ fn vote(
     );
     match outcome {
         Err(err) if err.is::<BudgetStop>() => Err(err),
-        other => Ok(other),
+        other => Ok(other.and_then(|vote| vote.map_err(anyhow::Error::msg))),
     }
 }
 
