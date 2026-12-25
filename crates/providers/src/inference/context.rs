@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Lens, REPAIRS_MAX, Step, model_family};
+use symbiote_engine::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX};
 use symbiote_engine::{Meter, Plan, Sheet, Snapshot};
 
 const COMPANION_CHARS_MAX: usize = 64000;
@@ -57,7 +58,7 @@ pub(super) fn prepare<'a>(
     let best = *hunters.first().context("no hunter")?;
     assert!(MODELS.contains(&best));
     let hunter = plan.hunter_model.as_deref().unwrap_or(best);
-    let hunt = hunting(plan);
+    let (hunt, repair) = (hunting(plan), repairing());
     let (id, system, evidence) = match step {
         Step::Hunt => (
             hunter,
@@ -69,11 +70,7 @@ pub(super) fn prepare<'a>(
             Value::Null,
         ),
         Step::Judge(proof) => ("", include_str!("../../prompts/judge.txt"), json!(proof)),
-        Step::Repair(proof) => (
-            writer(plan, sheet),
-            include_str!("../../prompts/repair.txt"),
-            json!(proof),
-        ),
+        Step::Repair(proof) => (writer(plan, sheet), repair.as_str(), json!(proof)),
         Step::Review(candidate) => (
             "",
             include_str!("../../prompts/review.txt"),
@@ -100,6 +97,16 @@ fn hunting(plan: &Plan) -> String {
     let told = rules.replace("{objective}", objective.trim_end());
     assert!(told.len() > rules.len());
     assert!(!told.contains("{objective}"));
+    told
+}
+
+fn repairing() -> String {
+    let rules = include_str!("../../prompts/repair.txt");
+    let (lines, bytes) = (HARDENING_ADDED_LINES_MAX, HARDENING_ADDED_BYTES_MAX);
+    let told = rules.replace("{lines_max}", &lines.to_string());
+    let told = told.replace("{bytes_max}", &bytes.to_string());
+    assert!(told.contains(&format!("at most {lines} lines and {bytes} bytes")));
+    assert!(!told.contains("_max}"));
     told
 }
 

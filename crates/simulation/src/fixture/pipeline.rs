@@ -26,12 +26,10 @@ pub(super) fn pipelining_and_recovery_replay() -> Result<()> {
     );
     let snap = repo.snapshot(&plan)?;
     assert!(snap.neighbor_path.as_deref() == Some("view.test.ts"));
-    assert!(
-        snap.repo_docs.iter().any(|(p, _)| p == "AGENTS.md"),
-        "tsx->ts neighbor or repo_docs missing: {:?} / {:?}",
-        snap.neighbor_path,
-        snap.repo_docs
-    );
+    for (path, text) in rules() {
+        let is_whole = snap.repo_docs.contains(&(path.to_owned(), text));
+        assert!(is_whole, "the writer doesn't see all of {path}");
+    }
     let indented = "    return limit(n, max)";
     let fix = ["view.tsx", "return limit(n, max + 1)", indented];
     let weaker = ["view.test.ts", "toBe(2)", "toBeDefined()"];
@@ -51,12 +49,22 @@ pub(super) fn pipelining_and_recovery_replay() -> Result<()> {
     check_recovery(&plan, &snap)
 }
 
+fn rules() -> [(&'static str, String); 2] {
+    let house = "Keep functions short.\n".repeat(256);
+    let style = "Keep lines short.\n".repeat(224);
+    assert!(house.len() > 5 * 1024 && style.len() < 5 * 1024);
+    assert!(house.len() + style.len() > 9 * 1024);
+    [("AGENTS.md", house), ("TIGER_STYLE.md", style)]
+}
+
 fn install_project(repo: &Repo) -> Result<()> {
     fs::write(
         repo.root.join("package.json"),
         "{\"name\":\"pipe\",\"scripts\":{\"test\":\"bun test\"}}\n",
     )?;
-    fs::write(repo.root.join("AGENTS.md"), "Keep functions short.\n")?;
+    for (path, text) in rules() {
+        fs::write(repo.root.join(path), text)?;
+    }
     fs::write(
         repo.root.join("helper.ts"),
         "export const limit = (n: number, max: number) => (n > max ? max : n)\n",
