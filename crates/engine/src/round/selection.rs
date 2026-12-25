@@ -201,10 +201,12 @@ impl Selection {
         {
             return Ok(());
         }
-        let Some(seen) = seen else {
-            return self.search(repo, plan, (&row, &runs), busy, hunters);
-        };
-        self.prove(repo, plan, (&row, &runs), seen)?;
+        let is_other = bug.runtime.is_some_and(|own| own != plan.recipe.runtime);
+        match seen {
+            _ if is_other => {}
+            Some(seen) => self.prove(repo, plan, (&row, &runs), seen)?,
+            None => return self.search(repo, plan, (&row, &runs), busy, hunters),
+        }
         assert!(self.bug.is_none_or(|bug| bug == id));
         assert_eq!(self.bug.is_some(), self.start.is_some());
         if self.bug.is_none() {
@@ -285,9 +287,7 @@ impl Selection {
         let runtime = plan.recipe.runtime;
         let existing = claim.existing.as_deref();
         let key = journal::claim_fingerprint(&target, &claim.probe, existing, &claim.title);
-        let is_other = bug.runtime.is_some_and(|own| own != runtime);
-        let is_gone = is_other || !plan.editable.contains_key(&target);
-        if is_gone || plan.blocked.contains_key(&key) {
+        if plan.blocked.contains_key(&key) || !plan.editable.contains_key(&target) {
             return Ok(());
         }
         let lens = runs.last().and_then(|run| run.lens);
