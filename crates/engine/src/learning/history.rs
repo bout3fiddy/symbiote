@@ -3,6 +3,9 @@ use crate::{Base, Trace};
 use symbiote_core::standing::weight;
 use symbiote_core::{Action, Feedback, Outcome};
 
+const OPEN: &str = "SELECT json_array(body ->> '$.target', body ->> '$.claim.title') FROM line
+    WHERE kind = 'bug' AND state <> 'done' AND body ->> '$.claim' IS NOT NULL ORDER BY id DESC";
+
 impl Repo {
     pub(crate) fn history(&self, policy: &Guidance) -> Result<History> {
         let mut history = History::default();
@@ -21,6 +24,7 @@ impl Repo {
         let traces = self.traces(TRAINING_RUNS)?;
         let trace_count = traces.len();
         history.proven = self.proven(&traces)?;
+        history.open = self.read(OPEN, [])?;
         assert!(
             traces
                 .windows(2)
@@ -51,7 +55,7 @@ impl Repo {
         let weigh = |added_ms| weight(now_ms.saturating_sub(added_ms));
         history.proven.rate(&mut history.standings, weigh);
         assert!(trace_count as u64 <= TRAINING_RUNS);
-        assert!(history.landed.len() + history.open.len() + history.refuted.len() <= trace_count);
+        assert!(history.landed.len() + history.refuted.len() <= trace_count);
         assert!(history.covered.len() <= 2 * trace_count);
         assert!(history.refusals.len() <= trace_count);
         assert!(history.blocked.len() <= trace_count);
@@ -118,19 +122,6 @@ impl History {
         let target = &trace.run.target;
         self.covered
             .extend(notes.map(|(lens, note)| (target.clone(), lens, note.clone())));
-        if matches!(
-            outcome,
-            Outcome::Ready
-                | Outcome::NoRepair
-                | Outcome::Regression
-                | Outcome::Rejected
-                | Outcome::Stale
-                | Outcome::Disputed
-        ) && trace.feedback != Some(Feedback::FalsePositive)
-            && let Some(title) = &trace.title
-        {
-            self.open.push((trace.run.target.clone(), title.clone()));
-        }
         let is_false = trace.feedback == Some(Feedback::FalsePositive);
         let note = trace.delivery.as_ref().and_then(|d| d.note.clone());
         let note = note.or_else(|| trace.last_word().filter(|_| is_false).cloned());

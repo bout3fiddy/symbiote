@@ -226,6 +226,7 @@ impl Plan {
     pub(crate) fn keep_to(&mut self, claim: &symbiote_core::Claim) {
         self.spare_test(claim.existing.is_some(), SHOWN);
         self.advice.fixed_here.retain(|fixed| *fixed != claim.title);
+        self.advice.open_findings.clear();
         assert!(!self.advice.fixed_here.contains(&claim.title));
         assert!(!claim.title.is_empty());
     }

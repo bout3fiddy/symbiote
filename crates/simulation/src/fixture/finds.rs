@@ -40,9 +40,13 @@ fn team(hunts: &[Value], verdict: &'static str) -> Result<Hunters> {
     })
 }
 
-fn find(title: &str) -> Value {
+fn probe(title: &str) -> String {
     let probe = sample(Runtime::Bun).probe;
-    found(title, &format!("{probe}\nexport const way = '{title}'\n"))
+    format!("{probe}\nexport const way = '{title}'\n")
+}
+
+fn find(title: &str) -> Value {
+    found(title, &probe(title))
 }
 
 fn pick(repo: &Repo, held: &mut Held, team: &Hunters) -> Result<Task> {
@@ -178,12 +182,21 @@ fn told(crew: &Crew<'_>) -> Result<Vec<Value>> {
 fn known_elsewhere() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
-    let probe = format!("{}\n\n", sample(Runtime::Bun).probe);
-    report(&repo, "a known way", Some("range.ts"), Some(probe))?;
-    assert_eq!(work(&repo, &[], "incomplete")?.0, Outcome::Rejected);
     let later = now_ms()? + 3_600_000;
     let asleep = "UPDATE line SET after_ms = ?1 WHERE kind = 'bug'";
-    assert_eq!(repo.write(asleep, [later])?, 1);
+    let given_up = "UPDATE line SET state = 'done', outcome = 'rejected'
+        WHERE kind = 'bug' AND words = 'given up'";
+    for title in ["given up", "a known way"] {
+        let passes = probe(title).replace("(12, 9)).toBe(9)", "(12, 9)).toBe(12)");
+        let passes = passes.replace("(6, 9)).toBe(6)", "(6, 9)).toBe(9)");
+        report(&repo, title, Some("range.ts"), Some(passes))?;
+        let (end, crew) = work(&repo, &[find(title)], "incomplete")?;
+        assert_eq!(end, Outcome::Rejected);
+        let told = told(&crew)?;
+        assert!(told.iter().all(Value::is_null), "hears of itself: {told:?}");
+        assert!(repo.write(asleep, [later])? > 0);
+        assert_eq!(repo.write(given_up, [])?, 1);
+    }
     let mut hunters = team(&[find("first way"), nothing()], "")?;
     assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
     assert_eq!(told(&hunters.model)?[0], json!(["a known way"]));
