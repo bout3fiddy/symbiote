@@ -10,9 +10,9 @@ for speed or convenience.
 
 ## Who decides what
 
-- Keep the design simple and settle known failure modes before shipping.
+- Keep the design simple and resolve known failure modes before shipping.
 - Only `core` decides state transitions, including retries, verification and delivery. Represent
-  each phase as an enum variant carrying only the data valid in that phase. Given the same inputs,
+  each phase as an enum variant with only the data valid in that phase. Given the same inputs,
   the next action must be identical. Pass in time and observations as data. Keep I/O, clocks,
   randomness, language syntax and project-specific logic outside the core.
 - Let `engine` persist intent, dispatch work, recover after interruptions and store evidence.
@@ -44,7 +44,7 @@ for speed or convenience.
 ## Safety, bounds and assertions
 
 - Bound every input, queue, concurrency level, loop, retry count, allocation, and external
-  operation with named constants that carry explicit units. Check sizes before reading or
+  operation with named constants that include explicit units. Check sizes before reading or
   allocating. Give external calls a deadline and cap the total work across retries.
 - Use explicit iteration instead of recursion. Split compound branches into simple conditions.
   Handle both sides of each decision, including unexpected input.
@@ -61,7 +61,7 @@ for speed or convenience.
   handle expected runtime faults through typed return values.
 - Average at least two meaningful invariant assertions per function across each crate. Count
   release assertions that catch programmer errors. Exclude input validation and duplicate checks.
-- Assert what must hold and what must never happen. For example, a completed job must have an
+- Assert what must be true and what must never happen. For example, a completed job must have an
   outcome and must be absent from the active queue.
 - Split compound assertions into separate statements so a failure pinpoints the exact broken check.
 - Assert preconditions on function entry and postconditions before return.
@@ -76,9 +76,10 @@ for speed or convenience.
 - Treat a dropped reply or a crash after dispatch as an unknown outcome. Reconcile the saved
   intent against external state before a retry. If the outcome stays unknown, preserve the
   reservation and stop that operation. Never assume that a missing reply means no charge.
-- Retain each attempt and its cost, including failed attempts and rebase reviews. Keep the
-  latest verified evidence separate from the history used to calculate cost per durable fix.
-  Report findings, approvals and pending proposals separately from fixes that landed and held.
+- Retain each attempt and its cost, including failed attempts and rebase reviews. Keep the latest
+  verified evidence separate from the history used to calculate cost per durable fix. Report
+  findings, approvals and pending proposals separately from fixes that were merged and stayed
+  fixed.
 - Allowlist typed operations and targets. Never allow models to select arbitrary local commands or
   file paths. Resolve file slots against the verified snapshot. Keep private evidence, credentials
   and product-specific configuration out of the repository.

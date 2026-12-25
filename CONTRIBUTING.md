@@ -2,25 +2,25 @@
 
 Small, focused changes are welcome. For anything big, please open an issue first. Security problems go [another way](SECURITY.md).
 
-Read [TIGER_STYLE.md](TIGER_STYLE.md) before you write code. The rules that surprise people most:
+Read [TIGER_STYLE.md](TIGER_STYLE.md) before you write code. These rules apply across the codebase:
 
 - No comments and no unit tests. Names and assertions say what the code means.
 - Every new rule needs a scenario in `crates/simulation` that fails without it.
 - Everything has a limit: loops, queues, reads and waits.
 - Functions stay within 70 lines, and each crate averages two assertions per function.
-- Model names only stand in `crates/providers/src/catalog.rs`. Settings are in `crates/core/src/knobs.rs`.
+- Model names belong only in `crates/providers/src/catalog.rs`, and settings are in `crates/core/src/knobs.rs`.
 - Nothing that belongs to one project, and no key or transcript, goes into the repository.
 
 Where things go:
 
-| Crate | What it holds |
+| Crate | What it contains |
 | --- | --- |
 | `core` | Which step follows which. It never reads the clock or a file. |
 | `engine` | Git, projects, stored state and running programs |
 | `providers` | Models, sandboxes and GitHub |
 | `service` | The loop that starts rounds, waits, and delivers fixes |
 | `app` | The dashboard |
-| `simulation` | Made-up rounds with faults, and scripted whole rounds |
+| `simulation` | Made-up rounds with faults, and scripted full rounds |
 | `src` | The command line |
 
 Before you open a pull request, run every check on Linux. It needs Rust with rustfmt and Clippy, Python 3.11 or newer, Git and [Bun](https://bun.sh/). It uses no network and calls no model.

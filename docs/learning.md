@@ -9,7 +9,7 @@ symbiote policy . --file policy.json
 symbiote policy .
 ```
 
-The first command stores a policy in `.git/symbiote`, the second shows what applies. Storing one needs a moment when no round is running, so stop `attach` first. The same goes for `feedback` and `learn` below.
+The first command stores a policy in `.git/symbiote`, and the second shows what applies. Storing one needs a moment when no round is running, so stop `attach` first. The same goes for `feedback` and `learn` below.
 
 ```json
 {
@@ -32,19 +32,19 @@ The first command stores a policy in `.git/symbiote`, the second shows what appl
 | `include` | Folders and files to hunt in. A fix may change nothing else, so leave out only what must stay as it is. | Everything |
 | `exclude` | Never hunted, changed or shown to a model, unless `references` or `hardening_paths` also covers it. The sandbox still gets them. | None |
 | `references` | Files models may read but not change | None |
-| `rules` | What must hold in a file or folder, up to 64. The first 8 that match a file count. | None |
-| `areas` | `weight` from 1 to 5 puts a file or folder ahead of others that come up at the same time. `focus` tells every model what matters there, and the first matching area with a focus counts. `files` names files that belong to it. | None |
+| `rules` | What must stay true in a file or folder, up to 64. The first 8 that match a file count. | None |
+| `areas` | `weight` from 1 to 5 puts a file or folder ahead of others that come up at the same time. `focus` tells every model what to watch for there, and the first matching area with a focus counts. `files` lists files that belong to it. | None |
 | `groups` | Files that belong together and may be fixed together | None |
 | `max_files` | How many files one fix may change, up to 64. A test it brings along doesn't count. | 1 |
 | `proposals_only` | Blocks `land` and `--auto-land` | `false` |
-| `learning` | `false` turns off everything described under [Learning](#learning), but rounds are still recorded | `true` |
+| `learning` | `false` disables everything described under [Learning](#learning), though rounds are still recorded | `true` |
 | `retain_regression` | Asks the author of a fix for a test named after the rule the bug broke, in your own test files. That test has to fail without the fix and pass with it, or the fix goes back to its author. A fix goes without one if the runtime can't run a single test by name, if a test you already have shows the bug, if no test file may be changed, if it replaces a fix you took back, or if it was approved before you switched this on. The run then says so. Also lets models read your test files. | `false` |
-| `hardening_paths` | Test files and formal specs a fix may add to, but only after their last line of code. Naming one also lets models read every other test file. | None |
+| `hardening_paths` | Test files and formal specs a fix may add to, but only after their last line of code. Listing one also lets models read every other test file. | None |
 | `mutation_verify` | A command to run in the sandbox when a fix adds to those files | None |
 
-A rule or focus can be up to 320 bytes. Short and concrete works best, with what must hold and how someone could break it.
+A rule or focus can be up to 320 bytes. Keep it short and concrete: state what must stay true and how someone could break it.
 
-A rule can also name a test that starts your real server. Hunters then copy its setup and attack from outside, as a stranger or a guest would.
+A rule can also specify a test that starts your real server. Hunters then copy its setup and attack from outside, as a stranger or a guest would.
 
 To share a policy with everyone who works on the project, commit it as the `guidance` object in `.symbiote.json`. A stored policy then replaces it, except that `exclude` and `rules` add up and the stricter `learning` and `proposals_only` win.
 
@@ -54,15 +54,40 @@ On its own code Symbiote only proposes. No policy or option changes that.
 
 Symbiote looks back over up to 2,048 rounds.
 
-- **Where to look.** Every source file gets one look for broken behavior and one for security gaps. When it changes, both come up again, also after Symbiote's own fixes. Rules from the project itself go first, those nobody has checked yet together with those whose files changed: what hurts most, then what changed, then what has waited longest. Behind them come changed files for the two general looks, then files that have not had those yet, and the second look at a rule whose bug was just fixed. With nothing else left, other models look once more, first where files were left unread or a look was cut off. Once every model has looked, Symbiote rests and spends nothing.
-- **Where else.** Once a fix is merged, the rule that the bug broke joins your invariants, unless it was one already. Symbiote then looks for every other place that has to keep it and hunts there for the same mistake.
-- **Which model does what.** No model has a fixed job. Those that find more real bugs hunt more often. Judges and reviewers are ranked by how much of what they approved held and how much good work they let through, hunters and writers by how many of their finds and fixes held. However many drafts a model writes in one round, only its last one counts, and it counts as wrong if another model's draft was merged instead. Whoever reads a document, derives an invariant or picks its files is ranked by what comes of it: a bug below it that got fixed counts for each of them. If the bug broke another rule, it counts for the hunter alone. A look without a find says nothing about them. A rule that is refused counts only against the model that wrote it, even if a bug below it was fixed. Price only decides between models whose results are equally good, as far as the numbers can tell. What tests, a merged fix or you have shown counts in full, the word of a single model about an invariant a quarter, and votes on a find or a fix not at all. A result counts half as much after a week, and not at all once Symbiote itself works in a very different way. The first draft of a fix and the second vote go to a model that has had few tries so far, so new ones get their chance, and otherwise to the best. A refused draft goes back to its writer, up to three of them. Then the best of the others writes up to three more. When a model fails in the middle of its work, the next best one takes over.
-- **What is known.** Hunters are told what was fixed here, what was refused and why, and what is still open. The same claim is not brought twice.
-- **What must stay fixed.** The tests of earlier fixes, up to 24 for a file, run again before Symbiote looks at that file and with every new fix there. A test that gave no result twice in a row is left out.
+### Where to look
+
+Every source file gets one look for broken behavior and one for security gaps. When a file changes, both come up again, including after Symbiote's own fixes.
+
+Symbiote works through the queue in this order:
+
+1. Project rules that have not been checked yet or whose files changed, ordered by impact, then by recent changes, then by wait time.
+2. Changed files for the two general looks.
+3. Files that have not had the two general looks yet, along with the second look at a rule whose bug was just fixed.
+4. Another pass by other models when nothing else is left, starting where files were left unread or a look was cut off.
+
+Once every model has looked, Symbiote rests and spends nothing.
+
+Once a fix is merged, the rule that the bug broke joins your invariants, unless it was one already. Symbiote then looks for every other place that has to keep it and hunts there for the same mistake.
+
+### Which model does what
+
+No model has a fixed job. Models that find more real bugs hunt more often. Judges and reviewers are ranked by how much of what they approved stayed valid and how much good work they let through, and hunters and writers by how many of their finds and fixes stayed valid.
+
+However many drafts a model writes in one round, only its last one counts, and it counts as wrong if another model's draft was merged instead. Whoever reads a document, derives an invariant or picks its files is ranked by what comes of it: a bug below it that got fixed counts for each of them. If the bug broke another rule, it counts for the hunter alone. A look without a find says nothing about them. A rule that is refused counts only against the model that wrote it, even if a bug below it was fixed.
+
+Price only decides between models whose results are equally good, as far as the numbers can tell. What tests, a merged fix or you have shown counts in full, the word of a single model about an invariant counts a quarter, and votes on a find or a fix do not count at all. A result counts half as much after a week, and not at all once Symbiote itself works in a very different way.
+
+The first draft of a fix and the second vote go to a model that has had few tries so far, so new ones get their chance, and otherwise to the highest-ranked model. A refused draft goes back to its writer for up to three drafts, and then the highest-ranked other model writes up to three more. When a model fails in the middle of its work, the next-ranked model takes over.
+
+### Earlier findings and fixes
+
+Hunters are told what was fixed here, what was refused and why, and what is still open. The same claim is not brought twice.
+
+The tests of earlier fixes, up to 24 for a file, run again before Symbiote looks at that file and with every new fix there. A test that gave no result twice in a row is left out.
 
 ### Reporting back
 
-`symbiote done` is the most useful report. For anything else there is `feedback`:
+Use `symbiote done` as your main report. For anything else, use `feedback`:
 
 ```sh
 symbiote feedback 7 useful .
@@ -89,6 +114,12 @@ symbiote inspect 7 . --evidence
 symbiote report . --last 100 --json
 ```
 
-`inbox` lists what needs you, `inspect` shows one round step by step, and `report` adds up outcomes, times, tokens and cost. Unknown costs stay unknown. Under `standings` it lists for each job and model how many tries were right and what all of them cost, failed ones included. `open` counts the work that only votes have judged so far, and requests that failed. A hunt counts once for each find it handed in, and as one wrong try if it found nothing. A find is wrong when its test doesn't fail on the commit it was found on, or when the bug was known. What `read`, `derive` and `find` wrote down counts one by one, too: right when a fix came of it, and wrong when you refused it. While a rule waits for your word, because two sources of your project disagree or models refused it twice, nobody gains or loses by it. If you refuse it after two sources disagreed, its source is wrong and whoever wrote it was right. Everything else counts as a quarter of a try: right for a rule that a model of another family held against its source before it looked for the files, wrong for one that models refused, open for the rest. That covers only the rounds you ask for with `--last`. The choice of a model goes by the whole record, where recent rounds count most. `tools/quality.py` prints what became of each model's results, step by step, next to what they cost: led to a merged fix, kept, corrected, refused, or nothing. A vote is corrected when the panel gave the other answer. The last two columns count the votes with a no for which the panel gave one of these reasons.
+`inbox` lists what needs you, `inspect` shows one round step by step, and `report` adds up outcomes, times, tokens and cost. Unknown costs stay unknown.
+
+Under `standings`, `report` lists for each job and model how many tries were right and what all of them cost, failed ones included. `open` counts the work that only votes have judged so far, and requests that failed. A hunt counts once for each find it reported, and as one wrong try if it found nothing. A find is wrong when its test doesn't fail on the commit it was found on, or when the bug was known.
+
+What `read`, `derive` and `find` wrote down counts one by one, too: right when a fix came of it, and wrong when you refused it. While a rule waits for your word, because two sources of your project disagree or models refused it twice, no model gains or loses by it. If you refuse it after two sources disagreed, its source is wrong and whoever wrote it was right. Everything else counts as a quarter of a try: right for a rule that a model of another family verified against its source before it looked for the files, wrong for one that models refused, open for the rest. That covers only the rounds you ask for with `--last`, while model selection uses the full record, where recent rounds have more weight.
+
+`tools/quality.py` prints what became of each model's results, step by step, next to what they cost: led to a merged fix, kept, corrected, refused, or nothing. A vote is corrected when the panel gave the other answer. The last two columns count the votes with a no for which the panel gave the reason in the heading.
 
 Everything is in one SQLite database, `.git/symbiote/symbiote.db`: what is under way, every round with each of its steps, and the test, the failure and the fix. Any SQLite tool can read it. Conversations with models and keys are never written to disk.
