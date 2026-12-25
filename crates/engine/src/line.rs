@@ -9,7 +9,7 @@ use crate::acceptance::Approval;
 use crate::database::{self, Saving, rows};
 use crate::{Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
-pub(crate) use basis::{missed, standing, untried, write_down};
+pub(crate) use basis::{missed, put_off, standing, untried, write_down};
 use changes::look_again;
 pub(crate) use looks::{decline, look_at, looked, note_read, passed_by, settle};
 pub(crate) use rule::leave_behind;
@@ -37,7 +37,9 @@ const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, run, s
         words = iif(excluded.added_by = 'agent' AND state <> 'done', excluded.words, words),
         added_by = iif(excluded.added_by = 'agent' AND state <> 'done', 'agent', added_by)
     RETURNING id";
-const TAKE: &str = "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1, takes = takes + 1
+const TAKE: &str =
+    "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1, takes = takes + 1,
+        misses = 0
     WHERE id = ?1 AND state = 'waiting' AND after_ms <= ?3 RETURNING record";
 const DONE: &str = "UPDATE line SET state = 'done', outcome = ?3
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
@@ -61,16 +63,18 @@ const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done'";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE id = ?1 AND state = 'waiting'";
-const OFFERED: &str = "WITH RECURSIVE up (id, is_reported, is_wide, harm, parent) AS (
+const DUE: &str = "SELECT id FROM line WHERE state = 'waiting' AND after_ms <= ?1";
+const UP: &str = "up (id, is_reported, is_wide, harm, parent) AS (
         SELECT id, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent FROM line
-        WHERE state = 'waiting' AND after_ms <= ?1
+        WHERE id IN (SELECT id FROM due)
         UNION ALL
         SELECT up.id, is_reported OR added_by = 'agent' AND line.outcome IS NOT 'landed',
             is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
             line.parent
         FROM up JOIN line ON line.id = up.parent
-    )
-    SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
+    )";
+const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
+        'misses', misses,
         'is_reported', json(iif(is_reported, 'true', 'false')),
         'is_wide', json(iif(is_wide, 'true', 'false')),
         'is_again', json(iif(kind = 'files' AND added_by = 'symbiote', 'true', 'false')),
@@ -346,6 +350,12 @@ fn reopen(db: &Saving<'_>, rows: &[u64]) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn climbing(due: &str, told: &str) -> String {
+    assert!(due.starts_with("SELECT "));
+    assert!(told.starts_with("SELECT "));
+    format!("WITH RECURSIVE due (id) AS ({due}), {UP} {told}")
+}
+
 pub(crate) fn row(db: &Connection, id: u64) -> Result<Row> {
     let found = rows::<Row>(db, "SELECT record FROM line WHERE id = ?1", [id])?.pop();
     let row = found.with_context(|| format!("unknown row {id}"))?;
@@ -447,7 +457,7 @@ impl Repo {
     }
 
     fn waiting(&self, now_ms: u64) -> Result<(Vec<Waiting>, usize)> {
-        let waiting = self.read::<Waiting>(OFFERED, [now_ms])?;
+        let waiting = self.read::<Waiting>(&climbing(DUE, OFFERED), [now_ms])?;
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
         let state = self.state()?;

@@ -33,6 +33,7 @@ CREATE TABLE line (
   run INTEGER REFERENCES run (id),
   tries INTEGER NOT NULL DEFAULT 0 CHECK (tries >= 0),
   takes INTEGER NOT NULL DEFAULT 0 CHECK (takes >= tries),
+  misses INTEGER NOT NULL DEFAULT 0 CHECK (misses >= 0),
   after_ms INTEGER NOT NULL DEFAULT 0 CHECK (after_ms >= 0),
   harm TEXT AS (coalesce(body ->> '$.harm', body ->> '$.claim.severity')),
   record TEXT AS (

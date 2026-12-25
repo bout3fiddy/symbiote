@@ -64,6 +64,7 @@ pub struct Waiting {
     pub kind: Kind,
     pub run: Option<u64>,
     pub tries: u32,
+    pub misses: u32,
     pub step: Action,
     pub is_drafting: bool,
     pub is_behind: bool,

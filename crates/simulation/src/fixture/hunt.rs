@@ -6,7 +6,7 @@ use super::*;
 use resume::AnyStage;
 use symbiote_core::line::{Kind, LOOKS_MAX, due_again};
 use symbiote_engine::BudgetStop;
-use symbiote_engine::line::{Body, Draft, Progress, Row};
+use symbiote_engine::line::{AGENT, Body, Bug, Draft, Progress, Row};
 use symbiote_providers::boundless::{decode, encode};
 
 const FIRST: &str = "A shown number is never above its limit.";
@@ -45,6 +45,7 @@ pub(super) fn replay() -> Result<()> {
     unreadable()?;
     stuck()?;
     out_of_reach()?;
+    another_time()?;
     seated()
 }
 
@@ -853,17 +854,18 @@ fn unreadable() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     repo.report_bug("a limit is not kept", None, None)?;
-    let broken = "UPDATE line SET body = json_set(body, '$.other', 1) WHERE kind = 'bug'";
+    let broken = "UPDATE line SET body = json_set(body, '$.other', 1), tries = 2, takes = 2
+        WHERE kind = 'bug'";
     assert_eq!(repo.write(broken, [])?, 1);
-    let sql = "SELECT json_array(tries, outcome, after_ms) FROM line WHERE kind = 'bug'";
-    for tries in 1..=LOOKS_MAX {
+    let sql = "SELECT json_array(misses, outcome, after_ms) FROM line WHERE kind = 'bug'";
+    for misses in 1..=LOOKS_MAX {
         let now = symbiote_engine::now_ms()?;
         let (outcome, _) = work(&repo, &[nothing()], "")?;
         assert_eq!(outcome, Outcome::NoFinding, "one row stopped the others");
         let row = repo.read::<(u32, Option<Outcome>, u64)>(sql, [])?;
-        let end = (tries == LOOKS_MAX).then_some(Outcome::Interrupted);
-        assert_eq!((row[0].0, row[0].1), (tries, end));
-        assert!(due_again(tries, now) <= Some(row[0].2), "did not rest");
+        let end = (misses == LOOKS_MAX).then_some(Outcome::Interrupted);
+        assert_eq!((row[0].0, row[0].1), (misses % LOOKS_MAX, end));
+        assert!(due_again(misses, now) <= Some(row[0].2), "did not rest");
         at_once(&repo)?;
     }
     Ok(())
@@ -915,6 +917,38 @@ fn out_of_reach() -> Result<()> {
         Some(Outcome::NoFinding),
         "never looked again"
     );
+    Ok(())
+}
+
+fn another_time() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    for file in ["build.zig", "main.zig"] {
+        commit(&repo, file, Some("const limit = 1;\n"))?;
+    }
+    let known = resume::found(sample(Runtime::Bun), None)?;
+    for claim in [known.claim.clone(), None] {
+        let bug = Bug {
+            runtime: Some(Runtime::Zig),
+            claim,
+            ..known.clone()
+        };
+        repo.add_row(&Draft {
+            words: format!("Another language, {}", bug.claim.is_some()),
+            body: Body::Bug(bug),
+            added_by: AGENT.into(),
+            ..known.clone().draft()
+        })?;
+    }
+    let now = symbiote_engine::now_ms()?;
+    assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
+    let sql = "SELECT json_array(state, misses, after_ms) FROM line WHERE kind = 'bug'";
+    let rows = repo.read::<(Progress, u32, u64)>(sql, [])?;
+    assert_eq!(rows.len(), 2);
+    for (state, misses, after_ms) in rows {
+        assert_eq!((state, misses), (Progress::Waiting, 0), "given up");
+        assert!(after_ms > now, "stood in the way of the others");
+    }
     Ok(())
 }
 

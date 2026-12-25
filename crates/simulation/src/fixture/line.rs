@@ -48,6 +48,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         kind,
         run: None,
         tries: 0,
+        misses: 0,
         step: SEATS
             .iter()
             .find(|seat| seat.0 == kind)

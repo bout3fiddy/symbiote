@@ -36,7 +36,7 @@ const SIBLINGS: &str = "SELECT json_quote(near.body ->> '$.quote')
     WHERE line.id = ?1 AND near.id <> ?1 AND near.kind = 'behaviour'
         AND near.outcome IS NOT 'stale' AND near.body ->> '$.quote' <> ''
     ORDER BY near.id LIMIT ?2";
-const MISSED: &str = "UPDATE line SET tries = tries + 1, takes = takes + 1, after_ms = ?2
+const PUT_OFF: &str = "UPDATE line SET misses = ?2, after_ms = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const UNTRIED: &str = "UPDATE line SET tries = tries - 1
     WHERE id = ?1 AND state = 'taken' AND run = ?2";
@@ -408,12 +408,22 @@ pub(super) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
 
 pub(crate) fn missed(db: &Saving<'_>, row: &Waiting) -> Result<()> {
     assert!(row.id > 0);
-    let due = due_again(row.tries + 1, crate::now_ms()?);
-    let missed = db.execute(MISSED, (row.id, due.unwrap_or_default()))?;
+    let misses = row.misses + 1;
+    let due = due_again(misses, crate::now_ms()?);
+    let set = (row.id, due.map_or(0, |_| misses), due.unwrap_or_default());
+    let missed = db.execute(PUT_OFF, set)?;
     assert!(missed <= 1);
     if missed == 1 && due.is_none() {
         return bugs::withdraw(db, row.id, Outcome::Interrupted);
     }
+    Ok(())
+}
+
+pub(crate) fn put_off(db: &Saving<'_>, row: &Waiting) -> Result<()> {
+    assert!(row.kind <= Kind::Bug);
+    let due = due_again(1, crate::now_ms()?);
+    let waits = db.execute(PUT_OFF, (row.id, row.misses, due))?;
+    assert!(waits <= 1);
     Ok(())
 }
 

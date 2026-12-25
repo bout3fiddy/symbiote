@@ -178,7 +178,7 @@ fn out_of_reach(case: Sample) -> Result<()> {
             repo.git(&["add", TEST])?;
             repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "tests"])?;
         }
-        repo.plan(repo.discover(Some(case.runtime))?, case.runtime, "", 0)
+        repo.plan(repo.discover(Some(case.runtime))?, case.runtime)
     };
     assert_eq!(place(false)?.kept_test.as_deref(), Some(TEST));
     std::os::unix::fs::symlink("gone.ts", &file)?;

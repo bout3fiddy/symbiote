@@ -86,6 +86,16 @@ fn fresh<'a>(known: &BTreeSet<String>, hunters: &[&'a str]) -> Vec<&'a str> {
     fresh
 }
 
+fn leave_to(repo: &Repo, row: &Waiting, own: Runtime) -> Result<()> {
+    let choices = repo.discover(None)?.choices;
+    assert!(!choices.is_empty());
+    let is_known = choices.iter().any(|choice| choice.runtime == own);
+    repo.change(|db| match is_known {
+        true => line::put_off(db, row),
+        false => bugs::withdraw(db, row.id, Outcome::Stale),
+    })
+}
+
 impl Selection {
     pub(super) fn resolve(
         repo: &Repo,
@@ -111,7 +121,7 @@ impl Selection {
             }
             *tried = Some(Tried::Row(next));
             match next.step {
-                Action::Prove => selected.take_up(repo, plan, next.id, &busy)?,
+                Action::Prove => selected.take_up(repo, plan, &next, &busy)?,
                 _ => selected.follow(repo, plan, &next, &busy, hunters)?,
             }
         }
@@ -153,9 +163,9 @@ impl Selection {
         assert_eq!(rows[0].id, id);
         assert_eq!(step.action(), Some(next.step));
         let is_so = match &rows[0].body {
-            Body::Bug(bug) if bug.runtime.is_some_and(|own| own != plan.recipe.runtime) => {
-                return repo.change(|db| bugs::withdraw(db, id, Outcome::Stale));
-            }
+            Body::Bug(Bug {
+                runtime: Some(own), ..
+            }) if *own != plan.recipe.runtime => return leave_to(repo, next, *own),
             Body::Files(place) => {
                 let target = &*place.files.first().context("no files")?.path;
                 if busy.contains(target) {
@@ -196,24 +206,23 @@ impl Selection {
         &mut self,
         repo: &Repo,
         plan: &mut Plan,
-        id: u64,
+        next: &Waiting,
         busy: &BTreeSet<String>,
     ) -> Result<()> {
         assert!(self.start.is_none());
+        let id = next.id;
         let row = repo.row(id)?;
+        let own = row.bug()?.runtime;
+        if let Some(own) = own.filter(|own| *own != plan.recipe.runtime) {
+            return leave_to(repo, next, own);
+        }
         let runs = bugs::runs_on(&repo.store().open()?, id)?;
         let seen = self.seen(repo, row.bug()?, &runs)?;
         let seen = seen.context("no claim")?;
         if busy.contains(&seen.0) {
             return Ok(());
         }
-        if row
-            .bug()?
-            .runtime
-            .is_none_or(|own| own == plan.recipe.runtime)
-        {
-            self.prove(repo, plan, (&row, &runs), seen)?;
-        }
+        self.prove(repo, plan, (&row, &runs), seen)?;
         assert!(self.bug.is_none_or(|bug| bug == id));
         assert_eq!(self.bug.is_some(), self.start.is_some());
         if self.bug.is_none() {

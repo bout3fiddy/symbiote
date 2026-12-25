@@ -1,6 +1,6 @@
 use super::*;
 use database::rows;
-use line::{AGENT, Body, Row};
+use line::{Body, Row};
 use symbiote_core::line::Kind;
 use symbiote_core::schedule::CutOff;
 pub use symbiote_core::schedule::Unfinished;
@@ -124,17 +124,22 @@ impl Repo {
         let now_ms = now_ms()?;
         let begun = self.offered(now_ms)?.into_iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
-        let sql = "SELECT json_array(id, unfinished.record -> '$.step',
-                coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row'))
-            FROM unfinished JOIN run USING (id) WHERE after_ms <= ?1 ORDER BY id";
+        let sql = line::climbing(
+            "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run
+                WHERE id IN (SELECT id FROM unfinished WHERE after_ms <= ?1)",
+            "SELECT json_array(run.id, unfinished.record -> '$.step',
+                    json(iif(is_reported, 'true', 'false')))
+                FROM unfinished JOIN run USING (id) LEFT JOIN up ON up.parent IS NULL
+                    AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
+                WHERE after_ms <= ?1 ORDER BY run.id",
+        );
         let working = self.steps()?;
         let mut due = Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.is_reported))));
-        for (run, step, row) in self.read::<(u64, Value, Option<u64>)>(sql, [now_ms])? {
+        for (run, step, is_told) in self.read::<(u64, Value, bool)>(&sql, [now_ms])? {
             let step = serde_json::from_value::<Step>(step).ok();
             let step = step.and_then(|step| step.action());
             if step.is_none_or(|step| has_seat(step, &working)) {
-                let above = row.and_then(|row| self.above(row).ok()).unwrap_or_default();
-                due.push((run, above.iter().any(|row| row.added_by == AGENT)));
+                due.push((run, is_told));
             }
         }
         assert!(due.len() <= state::HISTORY_MAX);

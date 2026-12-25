@@ -36,6 +36,7 @@ fn in_turn() {
         kind: Kind::Files,
         run: None,
         tries: 0,
+        misses: 0,
         step: Action::Hunt,
         is_drafting: false,
         is_behind: false,

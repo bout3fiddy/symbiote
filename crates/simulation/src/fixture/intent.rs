@@ -804,7 +804,7 @@ fn unreadable() -> Result<()> {
         "hunt",
         "one row stopped the work"
     );
-    let sql = "SELECT json_quote(state) FROM line WHERE kind = 'behaviour' AND tries = 1";
+    let sql = "SELECT json_quote(state) FROM line WHERE kind = 'behaviour' AND misses = 1";
     assert_eq!(repo.read::<Progress>(sql, [])?, [Progress::Waiting]);
     Ok(())
 }
