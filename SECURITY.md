@@ -24,7 +24,7 @@ Your model key is read from the environment. It is never saved, printed or hande
 
 Decide for yourself whether you can live with these.
 
-- **Both services see your code.** The sandbox service gets the committed files, except those whose names are on a [fixed list](crates/engine/src/project/paths.rs) of typical secrets. The model service gets what the models read. A password in any other file goes with it.
+- **Both services see your code.** The sandbox service gets the committed files, except those whose names are on a [fixed list](crates/engine/src/project/paths.rs) of typical secrets. The model service gets your Markdown documents and TLA+ specs, and whatever else the models read. A password in any other file goes with it.
 - **Sandboxes can reach the internet.** Code in a project or its dependencies, or a test or fix that a model wrote, can send away what is in its sandbox. Your keys are not in there.
 - **Code in the sandbox can lie.** A hostile project or dependency can make a test look passed or failed. Someone should read a fix before it is merged. Use `--auto-land` or delivery to GitHub only where you trust the project's tests and dependencies.
 - **Your agent works on your computer.** `symbiote next` hands it a test that a model wrote. Read it before you run it.

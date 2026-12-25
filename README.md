@@ -8,7 +8,7 @@ It knows Bun, Node.js, Python, Rust, Go and Zig, and takes other stacks through 
 
 ## Know this first
 
-- **Your code leaves this computer.** The sandbox service gets the committed files. The model service gets the file being checked with its recent Git history, its imports and nearest test, the start of `AGENTS.md` and `CLAUDE.md`, your policy, notes from earlier rounds, test output, the names of all files models may read, and any of those files a model asks for.
+- **Your code leaves this computer.** The sandbox service gets the committed files. The model service gets your Markdown documents and TLA+ specs, which Symbiote reads for what the project promises. It also gets the file being checked with its recent Git history, its imports and nearest test, the start of `AGENTS.md` and `CLAUDE.md`, your policy, notes from earlier rounds, test output, the names of all files models may read, and any of those files a model asks for. The setting `exclude` in a [policy](docs/learning.md) keeps folders away from it.
 - **Secrets stay here only if their file name says so**, such as `.env`, `*.pem` or `secrets.yml`. The [whole list](crates/engine/src/project/paths.rs) is fixed, and the dry run below names what it finds. A secret in any other file is sent. Attach only code you may share with both services.
 - **It spends money.** Models may use up to $5 a day until you [change that](#spending). The sandbox service bills its machines separately.
 - **Your project runs in throwaway sandboxes**, not on this computer. They can reach the internet.
@@ -98,13 +98,13 @@ As a guide from our own use, a round that finds nothing costs about $0.12 and on
 | Prove | The test runs three times in a sandbox and has to fail the same way each time. |
 | Judge | A model from another family decides whether the bug is real and worth fixing. |
 | Repair | A model writes the smallest fix, at most 100 lines longer than before, and tries it in the sandbox. |
-| Verify | The test has to pass three times, and no check of your project may break. |
+| Verify | The test has to pass three times, and no check of your project may break. With [delivery to GitHub](docs/cli.md#delivery-to-github) only the first check and the nearest tests run here, and the checks GitHub requires decide before the merge. |
 | Review | Two models, neither from the finder's nor the author's family, have to approve. |
 | Hand over | The fix is committed to a `symbiote/…` branch and joins the queue. |
 
 Up to ten rounds run side by side. Symbiote picks files by what changed lately, by how often a file had bugs before, and by what you tell it in a [policy](docs/learning.md). A reported outcome teaches it, so please use `symbiote done`.
 
-Everything it learns stays in `.git/symbiote`, including code and failure details. Nothing there is pushed, but later rounds send parts of it to the model service.
+Everything it learns stays in `.git/symbiote`, including the promises it read in your documents, code and failure details. Nothing there is pushed, but later rounds send parts of it to the model service.
 
 ## More
 
