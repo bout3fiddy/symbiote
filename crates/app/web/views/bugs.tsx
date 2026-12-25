@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { ago, base, ending, many, money, span, spent, track } from '../facts'
+import { ago, base, cost, ending, many, money, span, spent, track } from '../facts'
 import { Head } from '../head'
 import { to_file, to_run, to_view } from '../links'
 import { Choice, Columns, Empty, Figure, Panel, Prose, Row, State, Steps, Words } from '../parts'
@@ -64,7 +64,7 @@ export function BugView({ facts, id, now }: { facts: Facts; id: number; now: num
         <div class="figures">
           <Figure value={bug.kind === 'fixed' ? span(bug.fixed_ms - bug.first_ms) : span(now - bug.first_ms)} label={bug.kind === 'fixed' ? 'from found to fixed' : 'since found'} />
           <Figure value={String(bug.runs.length)} label={bug.runs.length === 1 ? 'try' : 'tries'} />
-          <Figure value={money(bug.runs.reduce((sum, r) => sum + spent(r), 0))} label="spent" />
+          <Figure value={money(cost(bug))} label="spent" />
           {bug.severity && <Figure value={bug.severity} label="severity" />}
         </div>
       </div>

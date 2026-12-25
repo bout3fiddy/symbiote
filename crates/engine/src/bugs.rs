@@ -14,6 +14,10 @@ const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.
         AND (above.kind = 'bug' OR above.run = line.body ->> '$.hunt')";
 const KNOWN: &str = "SELECT count(*) > 0 FROM line WHERE kind = 'bug' AND same = ?1
     AND (state <> 'done' OR body ->> '$.hunt' = ?2)";
+const HUNT: &str = "SELECT json_array(json(trace.record), (
+        SELECT count(*) FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = trace.id))
+    FROM line JOIN trace ON trace.id = body ->> '$.hunt'
+    WHERE line.id = ?1 AND trace.record ->> '$.run.bug' IS NULL";
 const SEARCHERS: &str = "SELECT json_quote(added_by) FROM line WHERE id = ?1 AND kind = 'invariant'
     UNION SELECT json_quote(model) FROM (
         SELECT stage.record ->> '$.meter.model' AS model FROM run JOIN stage ON stage.run = run.id
@@ -57,14 +61,27 @@ pub(crate) fn related(
     Ok((runs, finders.into_iter().collect()))
 }
 
-pub(crate) fn tried(runs: &[Trace]) -> Vec<Tried> {
-    assert!(runs.iter().all(|run| run.run.bug.is_some()));
+fn hunt_share(db: &Connection, bug: u64) -> Result<u64> {
+    let Some((hunt, finds)) = rows::<(Trace, u64)>(db, HUNT, [bug])?.pop() else {
+        return Ok(0);
+    };
+    assert!(finds > 0);
+    assert!(hunt.run.bug.is_none());
+    Ok(hunt.nano_usd() / finds)
+}
+
+pub(crate) fn tried(db: &Connection, bug: u64, runs: &[Trace]) -> Result<Vec<Tried>> {
+    assert!(runs.iter().all(|run| run.run.bug == Some(bug)));
     assert!(runs.is_sorted_by_key(|run| run.run.id));
     let tried = runs.iter().map(|run| Tried {
         outcome: run.verdict(),
         nano_usd: run.nano_usd(),
     });
-    tried.collect()
+    let mut tried = Vec::from_iter(tried);
+    if let Some(first) = tried.first_mut() {
+        first.nano_usd = first.nano_usd.saturating_add(hunt_share(db, bug)?);
+    }
+    Ok(tried)
 }
 
 pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
@@ -76,7 +93,7 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
         return Ok(());
     }
     let mut runs = runs_on(db, bug)?;
-    let tried = tried(&runs);
+    let tried = tried(db, bug, &runs)?;
     let Some(end) = closes(row.report().is_some(), &tried) else {
         let is_missed = tried
             .last()
@@ -168,6 +185,11 @@ impl Repo {
         );
         assert!(finders.iter().all(|model| !model.is_empty()));
         Ok(finders)
+    }
+
+    pub fn hunt_share(&self, bug: u64) -> Result<u64> {
+        assert!(bug > 0);
+        hunt_share(&self.store().open()?, bug)
     }
 
     pub(crate) fn is_open(&self, bug: u64) -> Result<bool> {

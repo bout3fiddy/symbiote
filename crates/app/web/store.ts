@@ -7,7 +7,7 @@ export type End = {
 }
 export type Run = {
   id: number; file: string; home: string; lens: string; started_ms: number; finished_ms: number | null
-  end: End; title: string | null; severity: string | null; story: string | null; steps: Step[]; earlier: Step[]; noted: boolean
+  end: End; title: string | null; severity: string | null; story: string | null; steps: Step[]; earlier: Step[]; hunt_usd: number; noted: boolean
 }
 export type Fn = { name: string; line: number; lines: number; branches: number }
 export type File = {

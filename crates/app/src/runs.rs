@@ -41,6 +41,7 @@ pub struct Run {
     pub story: Option<String>,
     pub steps: Vec<Step>,
     pub earlier: Vec<Step>,
+    pub hunt_usd: f64,
     pub noted: bool,
     #[serde(skip)]
     pub note: Option<String>,
@@ -178,7 +179,7 @@ struct Head {
     target: String,
 }
 
-fn summary(trace: &Value, proof: &Value) -> Result<Run> {
+fn summary(trace: &Value, proof: &Value, hunt_nano_usd: u64) -> Result<Run> {
     let head = Head::deserialize(&trace["run"])?;
     ensure!(!head.target.is_empty(), "run without a file");
     let title = text(&trace["title"]);
@@ -214,6 +215,7 @@ fn summary(trace: &Value, proof: &Value) -> Result<Run> {
         story: text(&claim["claim"]),
         steps,
         earlier,
+        hunt_usd: hunt_nano_usd as f64 / 1e9,
         noted: note.is_some(),
         note,
         near: near(trace),
@@ -246,7 +248,9 @@ impl Runs {
             assert!(*last > self.written);
             self.written = *last;
             for (_, trace, proof) in &fresh {
-                match summary(trace, proof) {
+                let bug = trace["run"]["bug"].as_u64();
+                let share = bug.map_or(Ok(0), |bug| repo.hunt_share(bug));
+                match share.and_then(|share| summary(trace, proof, share)) {
                     Ok(run) => self.kept.insert(run.id, (version, run)),
                     Err(error) => {
                         eprintln!("a run can't be shown: {error:#}");

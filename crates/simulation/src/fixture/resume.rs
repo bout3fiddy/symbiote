@@ -403,7 +403,8 @@ fn costly_bug(case: Sample) -> Result<()> {
         after: "Math.max.bind(null, 50)",
         ..case
     };
-    let limit = symbiote_core::bug::NANO_USD_MAX;
+    let share = 300_000_000;
+    let limit = symbiote_core::bug::NANO_USD_MAX - share;
     let charge = |meter: &mut Value, nano_usd: u64| {
         (meter["input_tokens"], meter["output_tokens"]) = (json!(1), json!(1));
         meter["estimated_nano_usd"] = json!(nano_usd);
@@ -419,13 +420,27 @@ fn costly_bug(case: Sample) -> Result<()> {
         given_up(&repo, case, Action::Repair, None)?;
         let mut run = repo.inspect(1, false)?;
         let known = oldest(&repo)?.id;
-        for (id, bug, bill) in [(2, 99, limit), (1, known, spent)] {
+        let probe = "another test";
+        let other = repo.add_row(&found(Sample { probe, ..case }, None)?.draft())?;
+        let hunted = "UPDATE line SET body = json_set(body, '$.hunt', 3),
+            state = iif(id = ?1, 'done', state), outcome = iif(id = ?1, 'no_finding', outcome)
+            WHERE kind = 'bug'";
+        assert_eq!(repo.write(hunted, [other])?, 2);
+        for (id, bug, bill) in [
+            (2, Some(99), limit),
+            (3, None, 2 * share),
+            (1, Some(known), spent),
+        ] {
             (run["run"]["id"], run["run"]["bug"]) = (json!(id), json!(bug));
             run["prior_attempts"] = json!([run["stages"][0]]);
             charge(&mut run["stages"][1]["meter"]["calls"][0], bill / 2);
             charge(&mut run["prior_attempts"][0]["meter"], bill - bill / 2);
             keep(&repo, &run)?;
         }
+        assert_eq!(
+            [known, other].map(|bug| repo.hunt_share(bug).ok()),
+            [Some(share); 2]
+        );
         repo.feedback(1, Feedback::Useful)?;
         let (run, actions) = next_round(&repo, wrong, "supported")?;
         assert_eq!(run.outcome, end, "{spent} spent");

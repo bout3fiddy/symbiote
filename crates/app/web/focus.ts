@@ -1,5 +1,5 @@
 import type { Bug, Facts } from './facts'
-import { ago, base, many, money, spent, stage_of } from './facts'
+import { ago, base, cost, many, money, stage_of } from './facts'
 import { root_of } from './links'
 import type { Run } from './store'
 import { doing as step_doing } from './story'
@@ -12,7 +12,6 @@ export type Point = { kind: 'stopped' | 'stuck' | 'waiting' | 'recheck' | 'money
 export const fell = (run: Run) => run.end.kind === 'failed'
 export const paused = (run: Run) => run.end.kind === 'paused'
 const tries = (bug: Bug) => bug.runs.filter(fell).length
-const cost = (bug: Bug) => bug.runs.reduce((sum, r) => sum + spent(r), 0)
 const last_seen = (facts: Facts) => Math.max(0, ...facts.every.map((r) => r.finished_ms ?? r.started_ms))
 const stopped = (facts: Facts) => facts.every.length > 0 && !facts.yard.running && facts.going.length + facts.learning.length === 0
 
