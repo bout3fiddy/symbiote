@@ -34,7 +34,7 @@ const RENAMED: &str = "UPDATE OR IGNORE line
         END
     WHERE kind IN ('project', 'behaviour', 'invariant')
         AND ?1 IN (body ->> '$.path', body ->> '$.source', body ->> '$.formula.file')";
-const READ_AGAIN: &str = "UPDATE line
+pub(super) const READ_AGAIN: &str = "UPDATE line
     SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
     WHERE kind = 'project' AND body ->> '$.path' = ?1 AND state = 'done' AND outcome <> 'stale'";
 const _: () = assert!(PART_BYTES_MAX * 2 < crate::SOURCE_BYTES_MAX);
@@ -131,7 +131,6 @@ impl Repo {
         });
         let renamed: BTreeMap<_, _> = renamed.collect();
         assert!(renamed.len() <= known.len());
-        assert!(renamed.iter().all(|(to, from)| to != from));
         if renamed.is_empty() {
             return Ok(());
         }
@@ -147,6 +146,7 @@ impl Repo {
         documents: &BTreeMap<String, String>,
     ) -> Result<Vec<String>> {
         let mut lost = vec![];
+        assert!(!changed.is_empty());
         for (path, _, text) in changed {
             let is_lost = |row: &Row| {
                 let is_open = !matches!(row.outcome, Some(Outcome::Stale | Outcome::Declined));
@@ -165,8 +165,6 @@ impl Repo {
                 again.push(path.clone());
             }
         }
-        assert!(again.len() <= documents.len());
-        assert!(again.iter().all(|path| documents.contains_key(path)));
         Ok(again)
     }
 

@@ -1,5 +1,5 @@
 use super::intent::{
-    CHECKED_BY, GUIDE, MODULE, SPEC, answers, commit, cut_off, ends, listed, project, start,
+    CHECKED_BY, GUIDE, MODULE, SPEC, TEXT, answers, commit, cut_off, ends, listed, project, start,
 };
 use super::*;
 use resume::AnyStage;
@@ -10,6 +10,7 @@ use symbiote_providers::boundless::{decode, encode};
 
 const FIRST: &str = "A shown number is never above its limit.";
 const SECOND: &str = "Two limits at once keep the lower one.";
+const MISREAD: &str = "The definition speaks of the owner.";
 const DEFINITION: &str = "NeverAbove == shown <= limit";
 const PASSING: &str = "import { test, expect } from 'bun:test'\n\
     test('upper bound', () => { expect(1).toBe(1) })\n";
@@ -17,7 +18,9 @@ const PASSING: &str = "import { test, expect } from 'bun:test'\n\
 pub(super) fn replay() -> Result<()> {
     walked()?;
     turned_down()?;
-    wrong_itself()?;
+    wrong_sentence()?;
+    wrong_promise()?;
+    vetoed()?;
     never_judged()?;
     known_already()?;
     passed_by()?;
@@ -89,6 +92,10 @@ impl Model for Crew<'_> {
             messages: request["messages"].to_string(),
         });
         match step {
+            "judge" if self.verdict == "wrong_invariant" => decode(
+                input.profile,
+                response(json!({"approve":false,"reason":self.verdict,"summary":MISREAD})),
+            ),
             "judge" | "repair" | "review" => {
                 let is_late = step == "judge" && self.verdict == "incomplete";
                 let verdict = if is_late { "supported" } else { self.verdict };
@@ -287,12 +294,9 @@ fn turned_down() -> Result<()> {
     Ok(())
 }
 
-fn wrong_itself() -> Result<()> {
-    let dir = tempdir()?;
-    let repo = one(dir.path())?;
-    let row = files(&repo)?;
+fn wrong_itself(repo: &Repo) -> Result<[Option<Outcome>; 3]> {
     let hunt = found("upper bound", sample(Runtime::Bun).probe);
-    let (outcome, crew) = work(&repo, &[hunt], "wrong_invariant")?;
+    let (outcome, crew) = work(repo, &[hunt], "wrong_invariant")?;
     assert_eq!(outcome, Outcome::Refuted);
     let judges = crew.asked.iter().filter(|call| call.step == "judge");
     assert_eq!(judges.count(), 2, "one judge alone declined it");
@@ -306,22 +310,71 @@ fn wrong_itself() -> Result<()> {
             "not everybody knows: {told}"
         );
     }
-    let above = repo.above(listed(&repo, Kind::Bug)?[0].id)?;
-    let above: Vec<_> = above.iter().map(|row| (row.id, row.outcome)).collect();
-    use Outcome::{Declined, Refuted};
-    let invariant = row.parent.context("no invariant")?;
-    assert_eq!(
-        above[1..3],
-        [(row.id, Some(Declined)), (invariant, Some(Declined))]
-    );
-    assert_eq!(above[0].1, Some(Refuted));
-    let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
-    assert!(
-        crew.asked[0].request.is_empty(),
-        "paid for a wrong invariant again"
-    );
     let map = repo.invariants(10)?;
-    assert_eq!(map["invariants_total"], 0, "still promised on the map");
+    let shown = map["invariants"].as_array().context("no list")?;
+    let row = files(repo)?;
+    assert!(shown.iter().all(|one| json!(row.parent) != one["id"]));
+    let bug = listed(repo, Kind::Bug)?.pop().context("no bug")?;
+    let above = repo.above(bug.id)?;
+    Ok([0, 1, 2].map(|at| above[at].outcome))
+}
+
+fn wrong_sentence() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    use Outcome::{Declined, Refuted, Stale};
+    let ends = wrong_itself(&repo)?;
+    assert_eq!(ends, [Some(Refuted), Some(Declined), Some(Stale)]);
+    let (_, crew) = work(&repo, &[], "")?;
+    assert_eq!(crew.steps(), ["derive"], "the formula is lost");
+    let told = &crew.asked[0].messages;
+    for words in ["refused", FIRST, MISREAD] {
+        assert!(told.contains(words), "{words} not told");
+    }
+    assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
+    let ends = wrong_itself(&repo)?;
+    assert_eq!(ends, [Some(Refuted), Some(Declined), Some(Declined)]);
+    let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
+    let is_over = crew.asked[0].step == "hunt" && crew.asked[0].request.is_empty();
+    assert!(is_over, "a third sentence");
+    Ok(())
+}
+
+fn wrong_promise() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, GUIDE, Some(TEXT))?;
+    for step in ["read", "derive", "find"] {
+        assert_eq!(work(&repo, &[], "")?.1.steps(), [step]);
+    }
+    use Outcome::{Declined, Refuted};
+    let ends = wrong_itself(&repo)?;
+    assert_eq!(ends, [Some(Refuted), Some(Declined), Some(Declined)]);
+    let again = "UPDATE line SET state = 'waiting', outcome = NULL WHERE kind = 'behaviour'";
+    assert_eq!(repo.write(again, [])?, 1);
+    let (_, crew) = work(&repo, &[], "")?;
+    assert_eq!(crew.steps(), ["derive"]);
+    let told = &crew.asked[0].messages;
+    assert!(told.contains("(declined by two judges)") && !told.contains("by a person)"));
+    Ok(())
+}
+
+fn vetoed() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let drop = "UPDATE line SET state = 'done',
+        outcome = iif(kind = 'files', 'stale', 'declined') WHERE kind IN ('invariant', 'files')";
+    assert_eq!(repo.write(drop, [])?, 2);
+    commit(&repo, SPEC, Some(&format!("{MODULE}\\* More words.\n")))?;
+    let (outcome, crew) = work(&repo, &[], "")?;
+    assert_eq!(
+        (outcome, crew.steps()),
+        (Outcome::NoFinding, vec!["derive"])
+    );
+    let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
+    assert_eq!((crew.asked[0].step, &*crew.asked[0].request), ("hunt", ""));
+    let end = ends(&repo, Kind::Invariant)?;
+    assert_eq!(end, [Some(Outcome::Declined)], "went over a person's no");
     Ok(())
 }
 

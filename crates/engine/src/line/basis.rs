@@ -14,7 +14,9 @@ const NEIGHBOURS_MAX: u32 = 3;
 const KNOWN: &str = "SELECT json_quote(line.words
         || coalesce(' (' || (line.body ->> '$.formula.name') || ' in '
             || (line.body ->> '$.formula.file') || ')', '')
-        || iif(line.outcome = 'declined', ' (declined by a person)', ''))
+        || iif(line.outcome = 'declined', iif(EXISTS (
+            SELECT 1 FROM line AS files WHERE files.parent = line.id AND files.outcome = 'declined'
+        ), ' (declined by two judges)', ' (declined by a person)'), ''))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     WHERE line.kind = ?1 AND coalesce(line.outcome, '') <> 'stale'
     ORDER BY line.outcome IS NOT 'declined', ?2 IS NOT coalesce(line.body ->> '$.source',
@@ -191,6 +193,10 @@ impl Repo {
                     checks = checked_names(by);
                     checks.retain(|name| !written.contains(name));
                     request.insert("checks".into(), json!(checks));
+                    let refused = self.misread(source.unwrap_or_default(), text, &checks)?;
+                    if !refused.is_empty() {
+                        request.insert("refused".into(), json!(refused));
+                    }
                 }
             }
             Step::Derive => {

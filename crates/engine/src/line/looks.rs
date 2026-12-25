@@ -1,4 +1,5 @@
 use super::basis::{rest, taken};
+use super::documents::{READ_AGAIN, lose};
 use super::*;
 use crate::{Plan, Ticket, Trace, journal};
 use serde_json::Value;
@@ -15,11 +16,14 @@ const SEEN: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
 const FIND_AGAIN: &str =
     "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
     WHERE id = ?1 AND kind = 'invariant' AND state = 'done' AND outcome = 'written'";
-
-const DECLINE: &str = "UPDATE line SET state = 'done',
-        outcome = iif(kind = 'invariant', 'declined', 'stale')
-    WHERE id = ?1 AND state <> 'taken' AND outcome IS NOT 'stale'
-        OR parent = ?1 AND kind = 'files' AND state = 'waiting'";
+const MISREAD: &str =
+    "SELECT json_array(json(rule.record), max(stage.record ->> '$.meter.summary'))
+    FROM line AS rule JOIN line AS files ON files.parent = rule.id
+    JOIN line AS bug ON bug.parent = files.id AND bug.kind = 'bug'
+    JOIN run ON run.record ->> '$.run.bug' = bug.id
+    JOIN stage ON stage.run = run.id AND stage.record ->> '$.result' = 'wrong_invariant'
+    WHERE rule.kind = 'invariant' AND rule.body ->> '$.formula.file' = ?1 GROUP BY rule.id";
+const DECLINE: &str = "UPDATE line SET outcome = 'declined' WHERE id = ?1 AND outcome = 'stale'";
 
 pub(super) fn refusals(looks: &[Trace]) -> Vec<Value> {
     let is_over = |run: &&Trace| {
@@ -44,6 +48,7 @@ pub(crate) fn look_at(db: &Saving<'_>, row: Row, plan: &Plan) -> Result<()> {
         return Ok(());
     };
     assert_eq!(row.state, Progress::Taken);
+    assert!(row.tries > 0);
     for file in &mut place.files {
         let oid = plan.oid(&file.path).context("unknown file")?;
         oid.clone_into(&mut file.oid);
@@ -72,15 +77,37 @@ fn close(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
     let run = journal::trace(db, run)?.context("missing trace")?;
     let is_miss = run.run.bug.is_none() && run.outcome == Some(Outcome::NoFinding);
     assert!(end != Outcome::NoFinding || is_miss);
-    assert!(end != Outcome::Written || run.run.bug.is_some());
+    let is_answered = matches!(end, Outcome::Written | Outcome::Declined);
+    assert!(!is_answered || run.run.bug.is_some());
+    assert!(!is_refused(end, true) || is_miss || row.tries >= LOOKS_MAX);
     done(db, row, end)
 }
 
 pub(crate) fn decline(db: &Saving<'_>, row: &Row) -> Result<()> {
     assert!(matches!(row.body, Body::Files(_)));
-    assert!(row.parent.is_some());
+    assert!(row.tries > 0);
     close(db, row, Outcome::Declined)?;
-    db.execute(DECLINE, [row.parent])?;
+    let rule = super::row(db, row.parent.context("no invariant")?)?;
+    let Body::Invariant(Invariant { formula, .. }) = &rule.body else {
+        bail!("the files belong to no invariant");
+    };
+    if rule.outcome == Some(Outcome::Stale) {
+        return Ok(());
+    }
+    lose(db, &[rule.id])?;
+    let file = formula.as_ref().map(|formula| &formula.file);
+    let misread = rows::<(Row, Option<String>)>(db, MISREAD, [file])?;
+    let is_second = |(one, _): &(Row, _)| {
+        let is_same = matches!(&one.body, Body::Invariant(one) if one.formula == *formula);
+        is_same && one.id < rule.id
+    };
+    if file.is_none() || misread.iter().any(is_second) {
+        db.execute(DECLINE, [rule.id])?;
+    } else {
+        db.execute(READ_AGAIN, [file])?;
+    }
+    let end = super::row(db, rule.id)?.outcome;
+    assert_ne!(end, Some(Outcome::Written));
     Ok(())
 }
 
@@ -115,6 +142,25 @@ pub(crate) fn find_again(db: &Saving<'_>, row: &Row) -> Result<()> {
 }
 
 impl Repo {
+    pub(super) fn misread(&self, file: &str, text: &str, names: &[String]) -> Result<Vec<Value>> {
+        assert!(!file.is_empty());
+        assert!(names.iter().all(|name| !name.is_empty()));
+        let misread = self
+            .read::<(Row, Option<String>)>(MISREAD, [file])?
+            .into_iter();
+        let misread = misread.filter(|(row, _)| row.is_said(text));
+        let told = misread.filter_map(|(row, why)| match row.body {
+            Body::Invariant(Invariant {
+                formula: Some(formula),
+                ..
+            }) if names.contains(&formula.name) => {
+                Some(json!({"formula": formula.name, "words": row.words, "why": why}))
+            }
+            _ => None,
+        });
+        Ok(told.collect())
+    }
+
     pub(crate) fn looks(&self, row: u64) -> Result<Vec<Trace>> {
         assert!(row > 0);
         let looks = self.read::<Trace>(LOOKS, [row])?;

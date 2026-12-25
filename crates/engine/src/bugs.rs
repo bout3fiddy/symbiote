@@ -84,7 +84,6 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     }
     let above = row.parent.map(|above| line::row(db, above)).transpose()?;
     let runs = runs_on(db, bug)?;
-    assert!(runs.iter().all(|run| run.verdict() != Some(Outcome::Ready)));
     let is_finder = |row: &Row| runs.iter().any(|run| row.run == Some(run.run.id));
     let above = above.filter(|row| row.state == Progress::Taken && is_finder(row));
     let Some(above) = above else { return Ok(()) };

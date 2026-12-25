@@ -12,7 +12,8 @@ pub(super) const GUIDE: &str = "docs/upper-limit.md";
 pub(super) const SPEC: &str = "formal/UpperLimit.tla";
 const PROMISE: &str = "A number never gets past\nthe limit somebody has set";
 const LATER: &str = "Limits stay as they are after a restart";
-const TEXT: &str = "# Limits\n\nA number **never** gets past\nthe limit somebody has set.\n";
+pub(super) const TEXT: &str =
+    "# Limits\n\nA number **never** gets past\nthe limit somebody has set.\n";
 pub(super) const MODULE: &str = "---- MODULE UpperLimit ----\nTypes == shown \\in Nat\n\
     NeverAbove == shown <= limit\nSettles == <>[](shown = limit)\n====\n";
 pub(super) const CHECKED_BY: &str = "SPECIFICATION Spec \\* PROPERTY Old\nCONSTANTS\n\

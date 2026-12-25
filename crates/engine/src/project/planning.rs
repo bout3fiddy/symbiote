@@ -114,6 +114,8 @@ impl Repo {
         )?;
         assert_eq!(plan.target, target);
         assert_eq!(plan.hunter_model.is_some(), !pool.is_empty());
+        let hunter = plan.hunter_model.as_deref();
+        assert!(hunter.is_none_or(|hunter| pool.contains(&hunter)));
         Ok(plan)
     }
 

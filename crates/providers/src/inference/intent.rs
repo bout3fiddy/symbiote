@@ -124,8 +124,6 @@ fn reason(data: &Value, is_empty: bool) -> Option<String> {
     let why = data["why"].as_str().map(str::trim);
     let why = why.filter(|why| !why.is_empty());
     let why = is_empty.then(|| why.unwrap_or("Nothing written, no reason given."));
-    assert_eq!(why.is_some(), is_empty);
-    assert!(why.is_none_or(|why| !why.is_empty()));
     why.map(str::to_owned)
 }
 
