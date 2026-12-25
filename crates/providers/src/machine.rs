@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use symbiote_engine::process::{self, KILLED, Ran};
+use symbiote_engine::process::{self, KILLED, Ran, is_gone};
 use symbiote_engine::{Origin, Plan, RUNNER, Snapshot, open_copies};
 
 const TOOL: &str = "/usr/local/sbin/copy";
@@ -263,7 +263,7 @@ pub(crate) fn script(config: &Value) -> Result<String> {
     Ok(script)
 }
 
-pub(crate) fn tidy(machine: &dyn Machine, project: &str) -> Result<()> {
+pub fn tidy(machine: &dyn Machine, project: &str) -> Result<()> {
     assert!(!project.is_empty());
     let own = format!("talk-{}-", digest(&json!(project)));
     let names = names(machine)?;
@@ -275,10 +275,7 @@ pub(crate) fn tidy(machine: &dyn Machine, project: &str) -> Result<()> {
             .next()
             .filter(|kind| *kind == "temp")
             .and(parts.next());
-        let is_alone = |pid: &str| {
-            pid != std::process::id().to_string() && !Path::new("/proc").join(pid).exists()
-        };
-        name.starts_with(&own) && !open.contains(name) || maker.is_some_and(is_alone)
+        name.starts_with(&own) && !open.contains(name) || maker.is_some_and(is_gone)
     };
     for name in names.iter().filter(is_left) {
         Copy::known(machine, name.clone()).drop()?;

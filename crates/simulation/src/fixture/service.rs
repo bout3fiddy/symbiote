@@ -12,6 +12,7 @@ use symbiote_core::schedule::DELIVERY_WAIT_SECS;
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
 use symbiote_engine::{Origin, Sheet};
 use symbiote_providers::budget::{Pace, store};
+use symbiote_providers::machine;
 use symbiote_providers::sandbox::Unavailable;
 use symbiote_service::{DAY_SECS, Host, Settings, notify, notify_all};
 
@@ -98,6 +99,10 @@ impl Host for Stage {
             sandbox: Checks(self.case),
         };
         Ok(Shift(team, self.upstream.switches.clone(), pace))
+    }
+
+    fn tidy(&self, project: &str) -> Result<()> {
+        machine::tidy(&FOLDERS, project)
     }
 
     fn show(&self, event: Event) {
@@ -432,14 +437,18 @@ fn unattended(case: Sample) -> Result<()> {
         }
         assert_eq!(repo.last_run()?, 0);
         seen.switches.is_spent.store(true, Ordering::Relaxed);
+        let old = left(seen.home)?;
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
         assert_eq!(seen.until("provider_budget")?["wait_secs"], DAY_SECS);
+        assert!(!old.iter().any(|path| path.exists()), "kept {old:?}");
         assert_eq!(repo.last_run()?, 0, "worked without an allowance");
         seen.switches.is_spent.store(false, Ordering::Relaxed);
         assert!(repo.pause(true)?.is_empty());
+        let old = left(seen.home)?;
         seen.wake()?;
         assert_eq!(seen.until("paused")?["wait_secs"], DAY_SECS);
+        assert!(!old.iter().any(|path| path.exists()), "kept {old:?}");
         assert_eq!(repo.last_run()?, 0, "worked in a pause");
         repo.pause(false)?;
         seen.wake()?;
@@ -460,6 +469,17 @@ fn unattended(case: Sample) -> Result<()> {
         assert_eq!(repo.last_run()?, 3, "no round on a new day");
         Ok(())
     })
+}
+
+fn left(home: &Path) -> Result<[PathBuf; 3]> {
+    let copy = FOLDERS.project("temp-4294967295-0");
+    let folders = [std::env::temp_dir(), home.join("repos")];
+    let [scratch, clone] = folders.map(|folder| folder.join("symbiote-4294967295-x"));
+    let left = [copy, scratch, clone];
+    for folder in &left {
+        fs::create_dir_all(folder)?;
+    }
+    Ok(left)
 }
 
 fn add(repo: &Repo, name: &str, source: &str) -> Result<()> {

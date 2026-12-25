@@ -1,4 +1,4 @@
-use crate::process::run;
+use crate::process::{is_gone, run};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -8,6 +8,8 @@ use tempfile::TempDir;
 const BRANCH_PREFIX_LENGTH: usize = 12;
 const GIT_TIMEOUT_SECS: u64 = 90;
 const TEXT_BYTES_MAX: usize = 2 * 1024 * 1024;
+const SCRATCH: &str = "symbiote-";
+const ENTRIES_MAX: usize = 64 * 1024;
 
 pub fn command(dir: &Path) -> Command {
     let mut command = Command::new("git");
@@ -72,10 +74,30 @@ pub(crate) fn private_dir(root: &Path) -> Result<TempDir> {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let dir = builder.prefix("symbiote-").tempdir_in(root)?;
+    let prefix = format!("{SCRATCH}{}-", std::process::id());
+    let dir = builder.prefix(&prefix).tempdir_in(root)?;
     assert!(dir.path().is_dir());
     assert_eq!(dir.path().parent(), Some(root));
     Ok(dir)
+}
+
+pub fn sweep(home: &Path) -> Result<()> {
+    assert!(home.is_absolute());
+    assert!(SCRATCH.ends_with('-'));
+    let roots = [std::env::temp_dir(), home.join("repos")];
+    for root in roots.iter().filter(|root| root.is_dir()) {
+        for entry in std::fs::read_dir(root)?.take(ENTRIES_MAX) {
+            let path = entry?.path();
+            let name = path.file_name().and_then(|name| name.to_str());
+            let made = name.and_then(|name| name.strip_prefix(SCRATCH)?.split_once('-'));
+            if made.is_some_and(|(maker, _)| is_gone(maker))
+                && let Err(error) = std::fs::remove_dir_all(&path)
+            {
+                eprintln!("Left {}: {error}", path.display());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn text(cmd: &mut Command, input: Vec<u8>) -> Result<String> {

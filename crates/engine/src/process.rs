@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
@@ -27,6 +28,13 @@ pub fn absolute(path: &OsStr) -> OsString {
     assert!(kept.len() <= path.len());
     assert!(kept.is_empty() || std::env::split_paths(&kept).all(|dir| dir.is_absolute()));
     kept
+}
+
+pub fn is_gone(pid: &str) -> bool {
+    let processes = Path::new("/proc");
+    let is_known = processes.join("self").exists() && pid.parse::<u32>().is_ok();
+    assert!(!is_known || processes.join(std::process::id().to_string()).exists());
+    is_known && !processes.join(pid).exists()
 }
 
 pub struct Ran {

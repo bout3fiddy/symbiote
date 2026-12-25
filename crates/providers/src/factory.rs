@@ -2,7 +2,7 @@ use crate::Team;
 use crate::advisory::{self, osv::Osv};
 use crate::boundless::{Boundless, check_key};
 use crate::budget::{self, Pace};
-use crate::machine::Vm;
+use crate::machine::{self, Vm};
 use crate::sandbox::{Capacity, Local, Sandbox};
 use anyhow::Result;
 use serde_json::Value;
@@ -24,6 +24,10 @@ pub fn workers(pace: &Pace, stop: fn() -> bool) -> Result<impl Workers + '_> {
         model: Boundless::from_env(pace, stop)?,
         sandbox: LOCAL,
     })
+}
+
+pub fn tidy(project: &str) -> Result<()> {
+    machine::tidy(&Vm, project)
 }
 
 pub fn pace() -> Result<Pace> {

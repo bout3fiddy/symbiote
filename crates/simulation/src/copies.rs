@@ -31,7 +31,7 @@ pub(crate) fn hand_in(answer: &Value) {
 }
 
 fn root() -> PathBuf {
-    std::env::temp_dir().join(format!("symbiote-copies-{}", std::process::id()))
+    std::env::temp_dir().join(format!("symbiote-{}-copies", std::process::id()))
 }
 
 fn said(text: &str) -> Ran {

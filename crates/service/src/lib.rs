@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::schedule::Backoff;
 use symbiote_engine::acceptance::SignIn;
-use symbiote_engine::{Event, Held, Repo, Runtime, Workers};
+use symbiote_engine::{Event, Held, Repo, Runtime, Workers, sweep};
 use symbiote_providers::budget::Pace;
 use symbiote_providers::sandbox;
 
@@ -40,6 +40,7 @@ pub trait Host: Sync {
     fn access(&self) -> Self::Access;
     fn pace(&self) -> Result<Pace>;
     fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a>;
+    fn tidy(&self, project: &str) -> Result<()>;
     fn show(&self, event: Event);
     fn report(&self, value: Value);
 }
@@ -131,6 +132,10 @@ impl<H: Host> Service<'_, H> {
         if !closed.is_empty() {
             let event = json!({"event":"interrupted_workers_closed","ids":closed});
             self.host.report(event);
+        }
+        let swept = sweep(&self.settings.home);
+        if let Err(error) = swept.and(self.host.tidy(&self.repo.project())) {
+            eprintln!("Left copies behind: {error:#}");
         }
         Ok(())
     }

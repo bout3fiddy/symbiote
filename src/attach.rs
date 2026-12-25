@@ -25,6 +25,12 @@ impl Host for Live {
         factory::workers(pace, stopped)
     }
 
+    fn tidy(&self, project: &str) -> Result<()> {
+        assert!(!project.contains('\0'));
+        assert!(project.starts_with('/'));
+        factory::tidy(project)
+    }
+
     fn show(&self, event: Event) {
         describe(event, self.json);
     }
