@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicBool;
 use symbiote_engine::Origin;
 
 const CUT_OFF: &str = "Symbiote stopped while this command ran";
+const NOT_BEGUN: &str = "Symbiote stopped before this command began";
 const NOTE: &str = "notes.txt";
 const SPARE: &str = "SPARE = 1\n";
 const TIDY: &str = "# tidy";
@@ -189,12 +190,24 @@ impl Model for Worker<'_> {
             if self.end == End::BeforeReply(lives.asked.len()) {
                 resume_unwind(Box::new(Killed));
             }
-            let is_last = |text: &&&str| text.starts_with(CUT_OFF);
-            lives.cut_off += usize::from(told.last().as_ref().is_some_and(is_last));
+            let last = messages.iter().rev();
+            let last = last.take_while(|one| one["role"] == "tool");
+            let last: Vec<_> = last.filter_map(|one| one["content"].as_str()).collect();
+            let is_idle = |text: &&&str| text.starts_with(NOT_BEGUN);
+            let idle = last.iter().take_while(is_idle).count();
+            let is_cut_off = last.get(idle).is_some_and(|one| one.starts_with(CUT_OFF));
+            let lost = last.iter().filter(|one| one.starts_with(CUT_OFF)).count();
+            assert!(idle == 0 || is_cut_off, "{last:?}");
+            assert!(lost <= 1, "one of two never began: {last:?}");
+            lives.cut_off += usize::from(is_cut_off);
             let asked = messages[begin]["content"].as_str().unwrap_or_default();
             let answer = self.answer((stage, asked), &told)?;
             lives.votes += usize::from(answer["approve"].is_boolean());
-            Ok(response(answer))
+            let Value::Array(commands) = &answer else {
+                return Ok(response(answer));
+            };
+            let calls = commands.iter().map(|one| ("run", json!({"command":one})));
+            Ok(tool_calls(&calls.collect::<Vec<_>>()))
         })?;
         if self.end == End::AfterReply(self.lives.borrow().asked.len()) {
             resume_unwind(Box::new(Killed));
@@ -230,9 +243,9 @@ impl Worker<'_> {
             (true, false) => format!("grep -q SPARE {}", case.path),
         };
         let shown = ["cat notes.txt clamp.py", "cat clamp.py"][usize::from(is_fix)];
-        assert!(told.len() <= 3, "{told:?}");
+        assert!(told.len() <= 4, "{told:?}");
         let Some(last) = told.last() else {
-            return Ok(json!({"command":write}));
+            return Ok(json!([write, "true"]));
         };
         let is_changed = is_fix && last.contains(TIDY);
         assert!(!is_changed, "changed the copy of the writer");

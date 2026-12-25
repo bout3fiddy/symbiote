@@ -14,7 +14,8 @@ const WHY: &str = "The least may be raised while the number is on show.";
 pub(super) fn replay() -> Result<()> {
     each_on_its_own()?;
     broken_off()?;
-    resumed()
+    resumed()?;
+    half_accepted()
 }
 
 fn answers(step: &str, _: usize, told: &Value) -> Value {
@@ -171,5 +172,30 @@ fn resumed() -> Result<()> {
     assert_eq!(searched(&asked)?, rules[..4], "a restart lost some");
     assert_eq!(repo.last_run()?, 2, "searched twice");
     assert_eq!(states(&repo)?[0].2, Some(Outcome::Written));
+    Ok(())
+}
+
+fn half_accepted() -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, rules) = project(dir.path())?;
+    let half: intent::Answers = |step, tries, told| match tries {
+        0 => answers(step, 0, told),
+        _ => json!("paused"),
+    };
+    let rest: intent::Answers = |step, _, told| match told["formula"].as_str() {
+        Some("OneLimit" | "Settles") => intent::answers(step, 0, told),
+        _ => json!({"places":[]}),
+    };
+    let (outcome, asked) = round(&repo, half)?;
+    assert_eq!((outcome, asked.len()), (Outcome::Interrupted, 2));
+    wake(&repo)?;
+    let (outcome, asked) = round(&repo, rest)?;
+    assert_eq!(searched(&asked)?, rules[..4], "another search");
+    assert_eq!((outcome, asked.len()), (Outcome::Written, 1), "asked again");
+    let ends = states(&repo)?.into_iter().map(|end| end.2);
+    let written = Some(Outcome::Written);
+    let ends: Vec<_> = ends.collect();
+    let all = [written, Some(Outcome::Stale), written, written, None];
+    assert_eq!(ends, all, "lost what was accepted before the stop");
     Ok(())
 }

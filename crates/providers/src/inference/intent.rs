@@ -43,15 +43,9 @@ pub(super) fn write(
     let id = id.expect("a model for each job");
     let without = [&sheet.exclude_models[..], &[id.to_owned()]].concat();
     let spares = plan.standings.line(job, MODELS, &without);
-    let is_whole = !basis.sentences.is_empty();
-    let (told, prefix) = match step {
-        Step::Read => (include_str!("../../prompts/read.txt"), passage(basis)),
-        Step::Derive if is_whole => (WHOLE, passage(basis)),
-        Step::Derive => (include_str!("../../prompts/derive.txt"), passage(basis)),
-        _ => (
-            include_str!("../../prompts/find.txt"),
-            context::prefix(plan, snapshot, step, false)?,
-        ),
+    let prefix = match step {
+        Step::Find => context::prefix(plan, snapshot, step, false)?,
+        _ => passage(basis),
     };
     assert!(!spares.contains(&id));
     let origin = sheet.origin.clone();
@@ -69,12 +63,12 @@ pub(super) fn write(
         files: &BTreeMap::new(),
     };
     sheet.meter.model = Some(id.to_owned());
-    let stage = json!({"instructions": told, "request": basis.request});
+    let stage = json!({"instructions": told(step, basis), "request": basis.request});
     let mut kept = BTreeMap::new();
     let mut is_told = false;
-    let done = task.checked(model, &stage, sheet, |data, sheet, _| {
+    let mut check = |data: &Value, sheet: &mut Sheet| {
         let (mut wrong, mut notes) = (vec![], vec![]);
-        for (row, (good, bad, note)) in answers(&data, basis, (step, plan, snapshot)) {
+        for (row, (good, bad, note)) in answers(data, basis, (step, plan, snapshot)) {
             if bad.is_empty() || !good.is_empty() {
                 kept.insert(row, good);
             }
@@ -86,12 +80,29 @@ pub(super) fn write(
         sheet.covered = clean_summary(Some(notes.join(" ")));
         let is_done = wrong.is_empty() || is_told && !kept.is_empty();
         is_told = true;
-        Ok(is_done.then_some(()).ok_or_else(|| wrong.join("\n")))
+        is_done.then_some(()).ok_or_else(|| wrong.join("\n"))
+    };
+    for draft in task.refused()? {
+        let _ = check(&draft, sheet);
+    }
+    let done = task.checked(model, &stage, sheet, |data, sheet, _| {
+        Ok(check(&data, sheet))
     })?;
     let why = done.err().filter(|_| kept.is_empty());
     ensure!(why.is_none(), "invalid row: {}", why.unwrap_or_default());
     assert!(kept.len() <= basis.rows.len());
     Ok(Reply::Rows(kept.into_iter().collect()))
+}
+
+fn told(step: &Step, basis: &Basis) -> &'static str {
+    assert!(step.is_front());
+    assert!(!basis.rows.is_empty());
+    match step {
+        Step::Read => include_str!("../../prompts/read.txt"),
+        Step::Derive if !basis.sentences.is_empty() => WHOLE,
+        Step::Derive => include_str!("../../prompts/derive.txt"),
+        _ => include_str!("../../prompts/find.txt"),
+    }
 }
 
 fn answers(

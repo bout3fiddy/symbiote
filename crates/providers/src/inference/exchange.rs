@@ -57,6 +57,8 @@ const TOOL_FAILURE: &str = "Nothing ran. The only tool is run, with a JSON objec
 const CUT_OFF: &str = "Symbiote stopped while this command ran and has started again. The command \
     was ended and its output is lost, but it may have done part of its work: look before you \
     repeat it.";
+const NOT_BEGUN: &str = "Symbiote stopped before this command began, so nothing of it ran. Call it \
+    again if you still need it.";
 const CONTEXT_FULL: &str =
     "Context budget is nearly full. Reply with your final required JSON answer now.";
 const FINISH: &str = "You are out of turns or context. Reply now with ONLY the final required \
@@ -158,6 +160,24 @@ pub(super) fn is_spent(origin: &Origin, who: &str) -> Result<bool> {
 }
 
 impl<'a> Exchange<'a> {
+    pub(super) fn refused(&self) -> Result<Vec<Value>> {
+        let known = self.origin.map(|own| own.talk(self.who)).transpose()?;
+        let Some((true, talk)) = known.flatten() else {
+            return Ok(vec![]);
+        };
+        let messages = talk["messages"].as_array().context("no messages")?;
+        let drafts = messages.windows(2).filter_map(|two| {
+            let told = two[1]["User"].as_str()?;
+            let draft = two[0]["Assistant"].as_str()?;
+            told.starts_with(CORRECT)
+                .then(|| serde_json::from_str(draft).ok())?
+        });
+        let drafts: Vec<_> = drafts.collect();
+        assert!(!self.who.is_empty());
+        assert!(drafts.len() < messages.len());
+        Ok(drafts)
+    }
+
     pub(super) fn desk(&self) -> Desk<'a> {
         let own = self.origin;
         let name = own.map_or_else(passing, |own| kept(own, self.who, self.files));
@@ -392,11 +412,12 @@ impl Conversation {
         let lost = calls.into_iter().flatten().skip(done);
         let lost: Vec<_> = lost.map(|call| call.id.clone()).collect();
         assert!(lost.len() <= TOOL_CALLS_MAX);
-        self.messages
-            .extend(lost.into_iter().map(|id| Message::Tool {
-                id,
-                content: CUT_OFF.into(),
-            }));
+        let told = std::iter::once(CUT_OFF).chain(std::iter::repeat(NOT_BEGUN));
+        let told = lost.into_iter().zip(told).map(|(id, told)| Message::Tool {
+            id,
+            content: told.into(),
+        });
+        self.messages.extend(told);
         assert!(!self.messages.is_empty());
     }
 
