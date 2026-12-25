@@ -374,6 +374,7 @@ enum Twist {
     Late,
     Dirty,
     Reworded,
+    Past,
 }
 
 struct RebaseProbe {

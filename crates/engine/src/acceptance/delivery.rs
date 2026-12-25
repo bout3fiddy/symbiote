@@ -1,6 +1,6 @@
 use super::*;
-use symbiote_core::Step as Check;
 use symbiote_core::accept::{Next, is_refused};
+use symbiote_core::{Action, Step as Check};
 
 const SETTLED_MAX: usize = 8;
 
@@ -117,7 +117,10 @@ impl Repo {
         if observed.settling(&fix.job) && fix.job.proven_on.is_some() {
             assert_eq!(observed.current, fix.job.base);
             let trace = self.trace(fix.id)?.context("missing trace")?;
-            match self.recheck_step(&trace, &fix.job)? {
+            let last = trace.last_recheck(fix.job.rechecked_after);
+            let is_over = observed.gate == Gate::Passed && last == Some((Action::Prove, None));
+            let step = self.recheck_step(&trace, &fix.job)?;
+            match step.or(is_over.then_some(Check::Stop(Outcome::Stale))) {
                 Some(Check::Publish(proven)) => self.rechecked(fix, &trace, &proven)?,
                 Some(Check::Stop(outcome)) => {
                     let _ = remote.delete_branch(&fix.policy, &fix.job.branch);

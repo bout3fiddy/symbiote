@@ -23,6 +23,9 @@ pub(super) fn reply(twist: &mut Option<Twist>, reply: Reply, meter: &mut Meter) 
         (Some(Twist::Reworded), Reply::Prove(probes)) => {
             Reply::Prove(probes.map(|_| Observation::Assertion(OTHER_WORDS.into())))
         }
+        (Some(Twist::Past), Reply::Prove(probes)) => {
+            Reply::Prove(probes.map(|_| Observation::Other))
+        }
         (_, reply) => reply,
     }
 }
@@ -32,6 +35,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         (Twist::Late, "landed", 1, 2),
         (Twist::Dirty, "landed", 0, 2),
         (Twist::Reworded, "landed", 0, 1),
+        (Twist::Past, "stale", 0, 0),
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
@@ -53,10 +57,22 @@ pub(super) fn replay(case: Sample) -> Result<()> {
             advance(&repo, case, Change::Disjoint)?;
             host.main = repo.base()?.head;
         }
+        if twist == Twist::Past {
+            host.branch_running = true;
+            for _ in 0..SETTLE_STEPS_MAX {
+                let step = deliver(&repo, id, &mut host, &mut probe)?;
+                assert!(step["pending"].is_object(), "ended too early: {step}");
+            }
+            host.branch_running = false;
+        }
         let settled = follow(&repo, id, &mut host, &mut probe)?;
         assert_eq!(settled, (end.to_owned(), errors), "{twist:?}");
         assert_eq!(probe.verify_calls, verified, "{twist:?}");
         assert_eq!(host.merges, u32::from(end == "landed"), "{twist:?}");
+        if end == "stale" {
+            reopened::check_reopened(&repo, id)?;
+            assert!(host.branch.is_none(), "left a branch behind");
+        }
     }
     Ok(())
 }
