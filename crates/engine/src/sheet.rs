@@ -1,4 +1,4 @@
-use crate::{Also, Bug, Meter, Repo};
+use crate::{Bug, Meter, Repo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::{Arc, atomic::AtomicBool};
@@ -12,7 +12,7 @@ pub struct Origin {
 }
 
 #[derive(Default, Debug, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Sheet {
     pub meter: Meter,
     pub correction: Option<Value>,
@@ -27,7 +27,6 @@ pub struct Sheet {
     #[serde(skip)]
     pub read: Option<usize>,
     pub leads: Vec<Bug>,
-    pub also: Option<Also>,
     pub judge_summaries: Vec<String>,
     pub fast: bool,
     pub ahead: Option<Box<(Reply, Sheet)>>,

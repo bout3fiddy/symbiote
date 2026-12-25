@@ -43,7 +43,7 @@ pub(super) fn prepare<'a>(
     let best = *hunters.first().context("no hunter")?;
     assert!(MODELS.contains(&best));
     let hunter = plan.hunter_model.as_deref().unwrap_or(best);
-    let hunt = hunting(plan, plan.lens);
+    let hunt = hunting(plan);
     let (id, system, evidence) = match step {
         Step::Locate => (
             hunter,
@@ -81,9 +81,9 @@ pub(super) fn prepare<'a>(
     Ok((id, message(step, plan, system, evidence, sheet)))
 }
 
-fn hunting(plan: &Plan, lens: Lens) -> String {
+fn hunting(plan: &Plan) -> String {
     let rules = include_str!("../../prompts/hunt.txt");
-    let objective = match lens {
+    let objective = match plan.lens {
         _ if plan.basis.is_some() => include_str!("../../prompts/objective_invariant.txt"),
         Lens::Break => include_str!("../../prompts/objective_break.txt"),
         Lens::Guards => include_str!("../../prompts/objective_guards.txt"),
@@ -94,12 +94,9 @@ fn hunting(plan: &Plan, lens: Lens) -> String {
     told
 }
 
-pub(super) fn hunt(plan: &Plan, lens: Lens, sheet: &mut Sheet) -> Value {
+pub(super) fn hunt(plan: &Plan, sheet: &mut Sheet) -> Value {
     assert!(sheet.correction.is_none());
-    let mut stage = message(&Step::Hunt, plan, &hunting(plan, lens), Value::Null, sheet);
-    if lens != plan.lens {
-        stage["guidance"]["covered_notes"] = Value::Null;
-    }
+    let stage = message(&Step::Hunt, plan, &hunting(plan), Value::Null, sheet);
     assert!(stage["correction"].is_null());
     stage
 }

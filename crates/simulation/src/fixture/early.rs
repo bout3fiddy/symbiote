@@ -180,9 +180,9 @@ impl Workers for Pair<'_> {
         plan: &Plan,
         snapshot: &Snapshot,
         sheet: &mut symbiote_engine::Sheet,
-        asked: &mut symbiote_engine::Questions,
+        claim: &symbiote_core::Claim,
     ) -> Result<()> {
-        self.team.ask_on(plan, snapshot, sheet, asked)
+        self.team.ask_on(plan, snapshot, sheet, claim)
     }
 }
 

@@ -1,6 +1,6 @@
 use super::*;
 use std::time::Duration;
-use symbiote_engine::{Questions, Sheet};
+use symbiote_engine::Sheet;
 
 const HOLD: Duration = Duration::from_millis(300);
 const KEY: &str = "worker:Bun";
@@ -135,7 +135,7 @@ impl Workers for Late<'_> {
         plan: &Plan,
         snapshot: &Snapshot,
         sheet: &mut Sheet,
-        asked: &mut Questions,
+        claim: &symbiote_core::Claim,
     ) -> Result<()> {
         let moved = self.moved()?;
         assert_eq!(moved["pending"]["base"], self.host.main);
@@ -143,7 +143,7 @@ impl Workers for Late<'_> {
             let host = &mut self.host;
             self.repo.accept_with(1, || Ok(host), Some(&mut Killed))?;
         }
-        self.team.ask_on(plan, snapshot, sheet, asked)?;
+        self.team.ask_on(plan, snapshot, sheet, claim)?;
         assert!(!sheet.meter.calls.is_empty());
         Ok(())
     }

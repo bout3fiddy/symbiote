@@ -5,7 +5,7 @@ use resume::AnyStage;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_core::request::HOLD_NANO_USD;
-use symbiote_engine::{BudgetStop, Origin, Questions, Sheet, Work};
+use symbiote_engine::{BudgetStop, Origin, Sheet, Work};
 
 pub(in crate::fixture) const TABLES: [&str; 4] = ["state", "run", "line", "next"];
 const THREADS: usize = 8;
@@ -80,7 +80,6 @@ pub(super) fn replay() -> Result<()> {
             asked.contains("That finding is recorded."),
             "never asked on"
         );
-        assert_eq!(whole.tally.seconds.len(), usize::from(way == Way::Plain));
         assert!(whole.saves < SAVES_MAX && whole.charges < SAVES_MAX);
         assert!(whole.saves > 0 && whole.charges > 0);
         let next = AtomicU64::new(0);
@@ -110,7 +109,7 @@ pub(super) fn replay() -> Result<()> {
         });
         let seen: BTreeSet<_> = seen.into_iter().flatten().collect();
         assert!(seen.into_iter().eq(cuts), "a paid step was never cut");
-        let requests = all.questions().chain(&whole.tally.seconds).count();
+        let requests = all.questions().count();
         let stops: u64 = stops.iter().sum();
         assert_eq!(stops, requests as u64, "one stop each");
     }
@@ -123,9 +122,7 @@ fn check(whole: &Life, cut: &Life) -> Result<bool> {
     };
     ensure!(cut.end == whole.end, "another end: {}", cut.end);
     ensure!(cut.lost.len() <= 1, "one death cost {:?}", cut.lost);
-    let seconds = [&cut.tally.seconds, &whole.tally.seconds].map(Vec::len);
-    ensure!(seconds[0] == seconds[1], "second kinds: {seconds:?}");
-    let known: Vec<_> = all.questions().chain(&whole.tally.seconds).collect();
+    let known: Vec<_> = all.questions().collect();
     let (asked, unpriced): (Vec<_>, Vec<_>) =
         cut.tally.lost.iter().partition(|text| !text.is_null());
     ensure!(asked.iter().all(|text| known.contains(text)), "asked anew");
@@ -139,7 +136,7 @@ fn check(whole: &Life, cut: &Life) -> Result<bool> {
     ensure!(cut.tally.runs == runs, "{:?}, not {runs:?}", cut.tally.runs);
     ensure!(cut.bugs == json!([[tries, "landed"]]), "{}", cut.bugs);
     let asked = runs.iter().flat_map(Told::questions);
-    let asked = asked.filter(|text| !text.is_null()).count() + seconds[1];
+    let asked = asked.filter(|text| !text.is_null()).count();
     ensure!(!cut.stopped.is_empty() || asked == whole.requests);
     let paid = [cut.requests, asked + cut.unsaved];
     ensure!(
@@ -339,11 +336,7 @@ impl Scene {
     }
 
     fn is_over(&self) -> Result<bool> {
-        let sql = "SELECT json_quote(id) FROM run WHERE record ->> '$.also.lens' = 'break'
-            OR record ->> '$.lens' = 'break' AND record ->> '$.outcome' = 'no_finding'";
-        let is_looked = !self.team.is_plain || !self.repo.read::<u64>(sql, [])?.is_empty();
-        let is_settled = self.landed()?.is_some() && self.repo.state()?.asks.is_empty();
-        Ok(is_settled && is_looked)
+        Ok(self.landed()?.is_some() && self.repo.state()?.asks.is_empty())
     }
 
     fn end(&self) -> Result<Value> {
@@ -436,9 +429,9 @@ impl Workers for Mortal {
         plan: &Plan,
         snapshot: &Snapshot,
         sheet: &mut Sheet,
-        asked: &mut Questions,
+        claim: &symbiote_core::Claim,
     ) -> Result<()> {
         self.begin(sheet)?;
-        self.team.ask_on(plan, snapshot, sheet, asked)
+        self.team.ask_on(plan, snapshot, sheet, claim)
     }
 }

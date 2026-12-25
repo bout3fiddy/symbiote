@@ -15,7 +15,7 @@ mod round;
 mod sheet;
 pub mod simulator;
 pub use bill::Bill;
-pub use journal::{Also, Check, Meter, Trace};
+pub use journal::{Check, Meter, Trace};
 pub use learning::{Guidance, bounded};
 pub use line::Bug;
 pub use round::{Held, Round, Task, Unfinished, Working};
@@ -106,15 +106,9 @@ pub trait Workers {
     ) -> (Result<Reply>, Option<Result<Reply>>) {
         (self.execute(step, plan, snapshot, sheet), None)
     }
-    fn ask_on(&mut self, _: &Plan, _: &Snapshot, _: &mut Sheet, _: &mut Questions) -> Result<()> {
+    fn ask_on(&mut self, _: &Plan, _: &Snapshot, _: &mut Sheet, _: &Claim) -> Result<()> {
         Ok(())
     }
-}
-
-#[derive(Debug)]
-pub struct Questions {
-    pub more: Option<Claim>,
-    pub other: Option<symbiote_core::Lens>,
 }
 
 pub struct Options {

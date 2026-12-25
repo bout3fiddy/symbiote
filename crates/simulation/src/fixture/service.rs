@@ -10,7 +10,7 @@ use symbiote_core::accept::{Gate, Merge};
 use symbiote_core::request::Charge;
 use symbiote_core::schedule::{DELIVERY_WAIT_SECS, RESUME_SECS};
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
-use symbiote_engine::{Origin, Questions, Sheet, State, Work};
+use symbiote_engine::{Origin, Sheet, State, Work};
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::sandbox::Unavailable;
 use symbiote_service::{DAY_SECS, Host, Settings, notify, notify_all};
@@ -150,10 +150,10 @@ impl<W: Workers> Workers for Shift<'_, W> {
         plan: &Plan,
         snapshot: &Snapshot,
         sheet: &mut Sheet,
-        asked: &mut Questions,
+        claim: &symbiote_core::Claim,
     ) -> Result<()> {
         ensure!(!self.1.is_mute.swap(false, Ordering::Relaxed), "no answer");
-        self.0.ask_on(plan, snapshot, sheet, asked)
+        self.0.ask_on(plan, snapshot, sheet, claim)
     }
 }
 

@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 use symbiote_core::{Candidate, Claim, Edit, Reply, Step};
-use symbiote_engine::{BudgetStop, Plan, Questions, Sheet, Snapshot, Work, Workers};
+use symbiote_engine::{BudgetStop, Plan, Sheet, Snapshot, Work, Workers};
 
 type AtomicFlag = Arc<AtomicBool>;
 
@@ -210,7 +210,7 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         plan: &Plan,
         snapshot: &Snapshot,
         sheet: &mut Sheet,
-        asked: &mut Questions,
+        claim: &Claim,
     ) -> Result<()> {
         assert!(sheet.meter.model.is_some());
         assert!(sheet.meter.calls.is_empty());
@@ -221,7 +221,7 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
             (plan, snapshot),
             sheet,
             Some(&bench),
-            asked,
+            claim,
         )
     }
 }

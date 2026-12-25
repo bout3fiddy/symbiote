@@ -19,8 +19,8 @@ use std::time::Instant;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Action, Claim, Edit, Reply, Step, clipped};
 use symbiote_engine::{
-    Also, BudgetStop, Bug, Meter, PROBE_BYTES_MAX, Plan, Questions, Runtime, Sheet, Snapshot,
-    TITLE_BYTES_MAX, now_ms,
+    BudgetStop, Bug, Meter, PROBE_BYTES_MAX, Plan, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX,
+    now_ms,
 };
 
 const TURNS_MAX: usize = 60;
@@ -176,15 +176,14 @@ pub fn leads(
     (plan, snapshot): (&Plan, &Snapshot),
     sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
-    asked: &mut Questions,
+    claim: &Claim,
 ) -> Result<()> {
     assert!(sheet.leads.is_empty());
-    assert!(asked.more.is_some() || asked.other.is_some());
     let hunter = sheet.meter.model.as_deref().and_then(resolve);
     let hunter = hunter.context("unregistered model")?.id;
-    if let (None, Some(claim)) = (&sheet.thread, &asked.more) {
+    if sheet.thread.is_none() {
         let prefix = context::prefix(plan, snapshot, &Step::Hunt)?;
-        let stage = context::hunt(plan, plan.lens, sheet);
+        let stage = context::hunt(plan, sheet);
         let earlier = exchange::recalled(prefix, &stage, (hunter, claim));
         sheet.thread = Some((hunter.to_owned(), earlier));
     }
@@ -204,34 +203,12 @@ pub fn leads(
         origin: origin.as_ref(),
     };
     let check = |_: &mut _, data, _: &mut _| Ok(lead(plan, data));
-    while asked.more.is_some()
-        && sheet.leads.len() < LEADS_MAX
+    while sheet.leads.len() < LEADS_MAX
         && let Some(lead) = task.checked(model, &json!({"more":true}), sheet, bench, check)??
     {
         record(plan, sheet, lead);
     }
     assert!(sheet.leads.len() <= LEADS_MAX);
-    asked.more = None;
-    if let Some(lens) = asked.other {
-        assert_ne!(plan.lens, lens);
-        let stage = context::hunt(plan, lens, sheet);
-        let task = Exchange {
-            max_turns: TURNS_MAX,
-            ..task
-        };
-        let claim = hunt(model, task, &stage, sheet, bench)?;
-        sheet.also = Some(Also {
-            lens,
-            found: claim.is_some(),
-            covered: sheet.covered.take(),
-        });
-        if let Some(claim) = claim {
-            let target = sheet.target.take();
-            let target = target.unwrap_or_else(|| plan.target.clone());
-            record(plan, sheet, (target, claim));
-        }
-        asked.other = None;
-    }
     Ok(())
 }
 

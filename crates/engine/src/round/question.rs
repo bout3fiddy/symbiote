@@ -5,7 +5,7 @@ pub(super) struct Question {
     pub(super) plan: Plan,
     pub(super) snapshot: Snapshot,
     pub(super) sheet: Sheet,
-    pub(super) asked: Questions,
+    pub(super) claim: Claim,
 }
 
 impl Question {
@@ -17,9 +17,7 @@ impl Question {
     ) -> Result<()> {
         assert!(self.sheet.origin.is_some());
         assert!(self.sheet.meter.calls.is_empty());
-        assert!(self.asked.more.is_some() || self.asked.other.is_some());
-        let (sheet, asked) = (&mut self.sheet, &mut self.asked);
-        let done = workers.ask_on(&self.plan, &self.snapshot, sheet, asked);
+        let done = workers.ask_on(&self.plan, &self.snapshot, &mut self.sheet, &self.claim);
         repo.found_more(run, self, done.err())
     }
 }
@@ -30,20 +28,13 @@ impl Round {
         repo: &Repo,
         run: &Trace,
         outcome: Outcome,
-    ) -> Result<Option<(Sheet, Questions)>> {
+    ) -> Result<Option<(Sheet, Claim)>> {
         let thread = self.hunted.take();
         assert!(run.outcome.is_none());
         let finder = repo.finder(run)?;
-        let more = match &finder {
-            Some(_) if is_real(outcome) => repo.evidence(run.run.id)?.map(|seen| seen.claim),
-            _ => None,
-        };
-        let (lens, target) = (self.plan.lens.other(), &self.plan.target);
-        let is_alone = thread.is_some() && self.ticket.row.is_none();
-        let is_due = is_alone && self.state.is_due(lens, target);
-        let base = &self.plan.base.head;
-        let plain = ["diff", "--quiet", base, "HEAD", "--", target];
-        let other = (is_due && repo.git(&plain).is_ok()).then_some(lens);
+        if finder.is_none() || !is_real(outcome) || !run.has_room() {
+            return Ok(None);
+        }
         let hunter = thread.as_ref().map(|(hunter, _)| hunter.clone());
         let sheet = Sheet {
             meter: Meter {
@@ -53,10 +44,9 @@ impl Round {
             thread,
             ..Sheet::default()
         };
-        assert_ne!(other, Some(self.plan.lens));
-        let is_asked = run.has_room() && (more.is_some() || other.is_some());
-        assert!(!is_asked || sheet.meter.model.is_some());
-        Ok(is_asked.then_some((sheet, Questions { more, other })))
+        assert!(sheet.meter.model.is_some());
+        let seen = repo.evidence(run.run.id)?;
+        Ok(seen.map(|seen| (sheet, seen.claim)))
     }
 }
 
@@ -71,7 +61,7 @@ impl Controller<'_> {
         let record = Record { ticket, outcome };
         match self.recall(&run) {
             Ok(mut question) => {
-                let begun = repo.change(|db| state.ask(db, id, true))?;
+                let begun = repo.change(|db| state.ask(db, id))?;
                 question.sheet.origin = repo.origin(id, begun);
                 return Ok(Turn::Ask(Box::new((record, question))));
             }
@@ -102,10 +92,7 @@ impl Controller<'_> {
                 },
                 ..Sheet::default()
             },
-            asked: Questions {
-                more: Some(claim),
-                other: None,
-            },
+            claim,
         };
         assert!(question.sheet.thread.is_none());
         Ok(question)
@@ -139,10 +126,7 @@ impl Repo {
         failure: Option<anyhow::Error>,
     ) -> Result<()> {
         let Question {
-            plan,
-            mut sheet,
-            asked,
-            ..
+            plan, mut sheet, ..
         } = question;
         assert_eq!(run.target, plan.target);
         assert_eq!(run.base, plan.base);
@@ -163,11 +147,7 @@ impl Repo {
                 assert!(lead.finder.is_some());
                 line::add(db, &lead.clone().draft())?;
             }
-            if let Some(also) = &sheet.also {
-                assert_eq!(also.lens, plan.lens.other());
-                state.looked_at(also.lens, &plan.target);
-            }
-            match cut_off.filter(|_| is_lost && asked.more.is_some()) {
+            match cut_off.filter(|_| is_lost) {
                 Some(by) => state.ask_later(run.id, by),
                 None => state.answered(run.id),
             }
@@ -175,7 +155,6 @@ impl Repo {
             journal::update(db, run.id, |trace| {
                 assert_eq!(trace.run.bug, run.bug);
                 assert!(trace.finished_ms.is_some());
-                trace.also = sheet.also.take().or(trace.also.take());
                 trace.asked_on(label, sheet.meter)
             })
         })

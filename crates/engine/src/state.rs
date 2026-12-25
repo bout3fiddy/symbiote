@@ -417,15 +417,15 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn ask(&mut self, db: &Saving<'_>, id: u64, is_kept: bool) -> Result<u64> {
-        if is_kept && !self.asks.iter().any(|ask| ask.id == id) {
+    pub(crate) fn ask(&mut self, db: &Saving<'_>, id: u64) -> Result<u64> {
+        if !self.asks.iter().any(|ask| ask.id == id) {
             self.asks.push(Unfinished {
                 id,
                 ..Unfinished::default()
             });
         }
         assert!(self.asks.len() <= HISTORY_MAX);
-        assert!(!is_kept || self.asks.iter().any(|ask| ask.id == id));
+        assert!(self.asks.iter().any(|ask| ask.id == id));
         let mut begun = 0;
         journal::update(db, id, |trace| {
             begun = trace.begin_late(Action::Hunt)?;

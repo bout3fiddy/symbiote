@@ -5,11 +5,8 @@ use std::collections::BTreeMap;
 use symbiote_core::request::{CALL_MS_MAX, Charge, HOLD_NANO_USD, Listed};
 use symbiote_engine::database::Database;
 use symbiote_engine::{BudgetStop, now_ms};
-use symbiote_providers::boundless::decode;
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::model::{Message, Usage};
-
-const SECOND: &str = "amnesia or torn state";
 
 type Row = (u64, (String, u64), u64, Option<u64>, u8);
 
@@ -29,7 +26,6 @@ pub(in crate::fixture) struct Told {
 pub(in crate::fixture) struct Tally {
     pub runs: Vec<Told>,
     pub lost: Vec<Value>,
-    pub seconds: Vec<Value>,
 }
 
 impl Told {
@@ -229,9 +225,6 @@ impl<M> Paid<M> {
                 if stage["result"] == "error" {
                     assert_eq!(stage["meter"]["reason"], "no_known_price");
                 }
-                let is_second = |call: &mut Value| call[0].to_string().contains(SECOND);
-                let seconds = asked.extract_if(.., is_second);
-                tally.seconds.extend(seconds.map(|mut call| call[0].take()));
                 Ok(Some(json!([stage["action"], stage["result"], asked])))
             };
             let late = list("prior_attempts").map(|stage| told(&stage));
@@ -320,11 +313,7 @@ impl<M: Model> Model for Paid<M> {
         let sent = self.book(|pace| pace.send(model, Some(origin)))?;
         let sent = sent.ok().context("held back")?;
         let question = question(request.messages);
-        let mut response = if question.to_string().contains(SECOND) {
-            decode(request.profile, super::response(json!({"finding":null})))?
-        } else {
-            self.model.complete(request)?
-        };
+        let mut response = self.model.complete(request)?;
         self.asked.insert(sent.id, question);
         let nano_usd = 1_000 + sent.id;
         let row = Listed {

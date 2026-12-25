@@ -36,7 +36,6 @@ mod hostile;
 mod hunt;
 mod intent;
 mod invariants;
-mod kinds;
 mod leads;
 mod learning;
 mod line;
@@ -90,7 +89,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 37] = [
+const SCENES: [Scene; 36] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -118,7 +117,6 @@ const SCENES: [Scene; 37] = [
     ("leads", leads::replay),
     ("asked about other files", asked::replay),
     ("test bench", bench::replay),
-    ("both kinds of hunt", kinds::replay),
     ("line of rows", line::replay),
     ("map of invariants", invariants::replay),
     ("from document to files", intent::replay),

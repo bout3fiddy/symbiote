@@ -728,8 +728,8 @@ impl Round {
         assert!(outcome == Outcome::Ready || !is_offered && !is_enqueued);
         let run = repo.change(|db| {
             let run = self.state.finish(db, self.ticket.clone(), outcome)?;
-            if let Some((sheet, asked)) = &mut asked {
-                let begun = self.state.ask(db, id, asked.more.is_some())?;
+            if let Some((sheet, _)) = &mut asked {
+                let begun = self.state.ask(db, id)?;
                 sheet.origin = repo.origin(id, begun);
             }
             Ok(run)
@@ -737,14 +737,14 @@ impl Round {
         (controller.emit)(Event::Finished {
             run: Box::new(run.clone()),
         });
-        let Some((sheet, asked)) = asked else {
+        let Some((sheet, claim)) = asked else {
             return Ok(Turn::Ended(Box::new(run)));
         };
         let question = Question {
             plan: self.plan,
             snapshot: self.snapshot,
             sheet,
-            asked,
+            claim,
         };
         Ok(Turn::Ask(Box::new((run, question))))
     }

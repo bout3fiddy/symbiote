@@ -78,7 +78,6 @@ const MORE: &str = "That finding is recorded. Does another file make the same mi
     only if it is distinct, with its own cause and its own fix. Verify it as well as the first. \
     Answer in the same JSON format, or with {\"finding\":null} if nothing else holds up.";
 const PROVEN: &str = "That finding failed three times as claimed, so it is proven.";
-const HUNTED: &str = "That hunt is over. Now look at the same file for another kind of defect.";
 const NEXT: &str = "Here is your next task, with its own instructions. The earlier ones, and the \
     earlier limits on turns, reading and output, no longer apply. Use what you already know, and \
     read only what is missing.";
@@ -249,8 +248,8 @@ impl<'a> Conversation<'a> {
                     json!({"edit":edit,"dispute":stage["dispute"]})
                 )
             } else {
-                let done = [HUNTED, PROVEN][usize::from(stage["evidence"].is_object())];
-                earlier.push(Message::User(format!("{done} {NEXT}")));
+                assert!(stage["evidence"].is_object());
+                earlier.push(Message::User(format!("{PROVEN} {NEXT}")));
                 briefed(stage, task.id)
             };
             earlier.push(Message::User(next));

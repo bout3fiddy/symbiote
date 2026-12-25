@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 use symbiote_core::{Claim, Observation, REPLAYS};
-use symbiote_engine::{BudgetStop, Questions, Sheet};
+use symbiote_engine::{BudgetStop, Sheet};
 
 const FAILED: Option<BudgetStop> = Some(BudgetStop("spent"));
 const UNPRICED: Option<BudgetStop> = Some(BudgetStop::UNPRICED);
@@ -12,8 +12,10 @@ const OTHER: &str = "gone second shown real fix green good";
 type Turn = (&'static str, &'static str, Option<BudgetStop>, &'static str);
 
 pub(super) fn replay() -> Result<()> {
+    let earlier: Sheet = serde_json::from_value(json!({"also":null,"fast":true}))?;
+    assert!(earlier.fast, "a sheet from before the change is lost");
     let answered = || ("one", NO_FIX, None, "one: first");
-    let cases: [(&str, Vec<Turn>); 6] = [
+    let cases: [(&str, Vec<Turn>); 5] = [
         ("answered", vec![answered(), ("two", FIXED, None, "")]),
         (
             "another find",
@@ -40,13 +42,6 @@ pub(super) fn replay() -> Result<()> {
                 ("one", NO_FIX, FAILED, "one: first"),
                 ("two", FIXED, None, "one: first"),
                 ("two", "", None, ""),
-            ],
-        ),
-        (
-            "only the other kind",
-            vec![
-                ("one", "first shown wrong", None, "one: other kind"),
-                ("two", "first shown real fix green good", None, "two: first"),
             ],
         ),
     ];
@@ -141,18 +136,9 @@ impl Workers for Hand {
         self.reply(word.with_context(|| format!("nothing to say on {step:?}"))?)
     }
 
-    fn ask_on(
-        &mut self,
-        _: &Plan,
-        _: &Snapshot,
-        sheet: &mut Sheet,
-        asked: &mut Questions,
-    ) -> Result<()> {
+    fn ask_on(&mut self, _: &Plan, _: &Snapshot, sheet: &mut Sheet, claim: &Claim) -> Result<()> {
         let model = sheet.meter.model.as_ref().context("nobody to ask")?;
-        let more = asked.more.as_ref().map(|claim| claim.title.as_str());
-        assert!(more.is_some() || asked.other.is_some());
-        let about = more.unwrap_or("other kind");
-        self.asked.push(format!("{model}: {about}"));
+        self.asked.push(format!("{model}: {}", claim.title));
         self.stop.take().map_or(Ok(()), |stop| Err(stop.into()))
     }
 }
