@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeSet;
-use symbiote_core::intent::{PLACES_MAX, plain};
+use symbiote_core::intent::{PLACES_MAX, plain, squeezed};
 use symbiote_core::line::{Kind, OPEN_MAX, Waiting, line_up};
 use symbiote_core::{Claim, Outcome, Severity};
 
@@ -204,7 +204,7 @@ impl Draft {
                 let formula = invariant.formula.as_ref();
                 json!([
                     words,
-                    formula.map(|rule| (&rule.file, &rule.name, plain(&rule.definition)))
+                    formula.map(|rule| (&rule.file, &rule.name, squeezed(&rule.definition)))
                 ])
             }
             Body::Files(place) => {

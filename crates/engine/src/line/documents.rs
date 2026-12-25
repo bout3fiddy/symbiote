@@ -1,7 +1,8 @@
 use super::*;
 use crate::project::{CONFIGURATION, Inventory, SPEC};
-use symbiote_core::clipped;
-use symbiote_core::intent::{checked_names, definition, is_same, says};
+use crate::{Plan, Sheet};
+use symbiote_core::intent::{Entry, checked_names, definition, is_defined, says};
+use symbiote_core::{Reply, clipped};
 
 const PART_BYTES_MAX: usize = 8 * 1024;
 const REPLACED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
@@ -40,16 +41,21 @@ pub(crate) fn parts(text: &str) -> Vec<&str> {
     parts
 }
 
+fn is_checked(text: &str, name: &String, earlier: &str) -> bool {
+    let (module, by) = text.rsplit_once(CONFIGURATION).unwrap_or((text, ""));
+    assert!(!name.is_empty());
+    checked_names(by).contains(name) && is_defined(module, name, earlier)
+}
+
 impl Row {
     pub(super) fn is_said(&self, text: &str) -> bool {
         assert!(!self.words.is_empty());
         match &self.body {
             Body::Behaviour(told) => told.quote.is_empty() || says(text, &told.quote),
-            Body::Invariant(told) => told.formula.as_ref().is_none_or(|formula| {
-                let (module, by) = text.rsplit_once(CONFIGURATION).unwrap_or((text, ""));
-                let now = definition(module, &formula.name);
-                checked_names(by).contains(&formula.name) && is_same(&now, &formula.definition)
-            }),
+            Body::Invariant(told) => told
+                .formula
+                .as_ref()
+                .is_none_or(|formula| is_checked(text, &formula.name, &formula.definition)),
             Body::Project(_) | Body::Files(_) | Body::Bug(_) => true,
         }
     }
@@ -85,6 +91,45 @@ impl Repo {
             let mut changed = changed.iter();
             changed.try_for_each(|(path, version, text)| renew(db, path, version, text.as_deref()))
         })
+    }
+}
+
+impl Repo {
+    pub(crate) fn recheck(
+        &self,
+        (plan, row): (&Plan, u64),
+        reply: &mut Reply,
+        sheet: &mut Sheet,
+    ) -> Result<()> {
+        let (Reply::Rows(entries), Some(basis)) = (reply, &plan.basis) else {
+            return Ok(());
+        };
+        let Some(source) = &basis.source else {
+            return Ok(());
+        };
+        let now = self.discover(None)?.documents().remove(source);
+        if now.as_ref() == plan.documents.get(source) {
+            return Ok(());
+        }
+        let text = now.map(|now| self.document(&now)).transpose()?;
+        let text = text.unwrap_or_default();
+        let is_said = self.above(row)?.iter().all(|row| row.is_said(&text));
+        let is_checked = |name: &String| is_checked(&text, name, &definition(&basis.text, name));
+        let count = entries.len();
+        entries.retain(|entry| {
+            is_said
+                && match entry {
+                    Entry::Behaviour(told) => says(&text, &told.quote),
+                    Entry::Invariant(told) => told.formula.as_ref().is_none_or(is_checked),
+                    Entry::Files(_) => true,
+                }
+        });
+        let lost = count - entries.len();
+        let covered = sheet.covered.take().unwrap_or_default();
+        let note = format!("{covered} {source} changed meanwhile, {lost} of {count} left out.");
+        assert!(row > 0);
+        sheet.covered = Some(note.trim_start().to_owned());
+        Ok(())
     }
 }
 

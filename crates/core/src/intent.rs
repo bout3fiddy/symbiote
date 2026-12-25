@@ -1,5 +1,6 @@
 use crate::{Severity, clipped};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const BEHAVIOURS_MAX: usize = 12;
 pub const INVARIANTS_MAX: usize = 24;
@@ -7,6 +8,7 @@ pub const PLACES_MAX: usize = 12;
 pub const SENTENCE_CHARS_MAX: usize = 300;
 const QUOTE_CHARS_MIN: usize = 20;
 const DEFINITION_BYTES_MAX: usize = 4 * 1024;
+const GAP: &str = "\n\n";
 pub const HOW_CHARS_MAX: usize = 1500;
 const _: () = {
     assert!(BEHAVIOURS_MAX <= INVARIANTS_MAX);
@@ -75,12 +77,16 @@ pub struct Skipped {
     pub why: String,
 }
 
-pub fn plain(text: &str) -> String {
+pub fn squeezed(text: &str) -> String {
     let words: Vec<_> = text.split_whitespace().collect();
-    let plain = words.join(" ").to_lowercase();
-    assert!(!plain.contains(['\n', '\t']));
-    assert!(!plain.ends_with(' '));
-    plain
+    let squeezed = words.join(" ");
+    assert!(!squeezed.contains(['\n', '\t']));
+    assert!(!squeezed.ends_with(' '));
+    squeezed
+}
+
+pub fn plain(text: &str) -> String {
+    squeezed(text).to_lowercase()
 }
 
 pub fn says(text: &str, quote: &str) -> bool {
@@ -89,8 +95,11 @@ pub fn says(text: &str, quote: &str) -> bool {
     !quote.is_empty() && bare(text).contains(&quote)
 }
 
-pub fn is_same(one: &str, other: &str) -> bool {
-    plain(one) == plain(other)
+pub fn is_defined(module: &str, name: &str, earlier: &str) -> bool {
+    let now = definition(module, name);
+    let mut now = now.split(GAP).map(squeezed);
+    let mut earlier = earlier.split(GAP).map(squeezed);
+    earlier.all(|part| now.next() == Some(part))
 }
 
 pub fn checked_names(configuration: &str) -> Vec<String> {
@@ -116,23 +125,39 @@ pub fn checked_names(configuration: &str) -> Vec<String> {
 }
 
 pub fn definition(module: &str, name: &str) -> String {
+    let words = |text| str::split(text, |c: char| !c.is_alphanumeric() && c != '_');
+    let mut parts = BTreeMap::<&str, Vec<&str>>::new();
+    let mut open = "";
+    for line in module.lines().filter(|line| !line.trim().is_empty()) {
+        if !line.starts_with(char::is_whitespace) {
+            let first = words(line).next().unwrap_or_default();
+            let is_new = line.contains("==") && !parts.contains_key(first);
+            open = if is_new { first } else { "" };
+        }
+        if !open.is_empty() {
+            parts.entry(open).or_default().push(line);
+        }
+    }
+    let mut used = vec![name];
+    let mut at = 0;
+    while let Some(part) = used.get(at).and_then(|name| parts.get(name)) {
+        let named = part.iter().flat_map(|line| words(line));
+        for word in named.filter(|word| parts.contains_key(word)) {
+            if !used.contains(&word) {
+                used.push(word);
+            }
+        }
+        at += 1;
+    }
     assert!(!name.is_empty());
-    let is_first = |line: &&str| {
-        let rest = line.strip_prefix(name).map(str::trim_start);
-        rest.is_some_and(|rest| rest.starts_with("=="))
-    };
-    let mut lines = module.lines().skip_while(|line| !is_first(line));
-    let first = lines.next();
-    let more = lines.take_while(|line| line.is_empty() || line.starts_with(char::is_whitespace));
-    let text = first.into_iter().chain(more).collect::<Vec<_>>().join("\n");
-    let text = clipped(text.trim_end(), DEFINITION_BYTES_MAX);
-    assert!(text.is_empty() || text.starts_with(name));
-    text.to_owned()
+    assert!(at == used.len() || at == 0);
+    let parts = used[..at].iter().map(|name| parts[name].join("\n"));
+    clipped(&parts.collect::<Vec<_>>().join(GAP), DEFINITION_BYTES_MAX).to_owned()
 }
 
 pub fn brief(text: &str, chars_max: usize) -> Result<String, String> {
     assert!(chars_max > 0);
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = squeezed(text);
     let count = text.chars().count();
     if count == 0 || count > chars_max {
         return Err(format!(

@@ -29,6 +29,8 @@ pub(super) fn replay() -> Result<()> {
     renewed()?;
     late()?;
     unchecked()?;
+    helped()?;
+    meanwhile()?;
     declined()?;
     mended()?;
     counted()?;
@@ -39,12 +41,13 @@ pub(super) fn replay() -> Result<()> {
     rested()
 }
 
-struct Writer {
+struct Writer<'a> {
     asked: Asked,
     answers: Answers,
+    meanwhile: Option<(&'a Repo, &'a str, String)>,
 }
 
-impl Model for Writer {
+impl Model for Writer<'_> {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let request = encode(input)?;
         let stage: Value = serde_json::from_str(stage_text(&request))?;
@@ -58,6 +61,9 @@ impl Model for Writer {
         let step = step.map_or("hunt", |(_, step)| *step);
         let tries = self.asked.iter().filter(|(known, _)| *known == step);
         let answer = (self.answers)(step, tries.count(), &stage["request"]);
+        if let Some((repo, path, text)) = self.meanwhile.take() {
+            commit(repo, path, Some(&text))?;
+        }
         let is_talk = matches!(step, "read" | "derive");
         assert_eq!(
             request["tool_choice"] == "none",
@@ -126,11 +132,20 @@ fn round(repo: &Repo, answers: Answers) -> Result<(Outcome, Asked)> {
 }
 
 fn tried(repo: &Repo, answers: Answers) -> Result<(Result<Outcome>, Asked)> {
+    tried_while(repo, answers, None)
+}
+
+fn tried_while(
+    repo: &Repo,
+    answers: Answers,
+    changed: Option<(&str, String)>,
+) -> Result<(Result<Outcome>, Asked)> {
     let mut team = Team {
         sandbox: Disposable::new(sample(Runtime::Bun))?,
         model: Writer {
             asked: vec![],
             answers,
+            meanwhile: changed.map(|(path, text)| (repo, path, text)),
         },
     };
     let run = Controller {
@@ -509,6 +524,66 @@ fn unchecked() -> Result<()> {
     );
     let stale = Some(Stale);
     assert_eq!(ends(&repo, Kind::Invariant)?, [stale, stale, None]);
+    Ok(())
+}
+
+fn helped() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let next = || Ok::<_, anyhow::Error>(round(&repo, answers)?.1.remove(0));
+    let module = |most: &str, state: &str| {
+        let helped = MODULE.replace("shown <= limit", "shown <= Most \\/ state = \"Off\"");
+        let helped = helped.replace("Off", state);
+        helped.replace(
+            "Types ==",
+            &format!("Most == {most}\nUnused == 1\nTypes =="),
+        )
+    };
+    commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
+    commit(&repo, SPEC, Some(&module("limit", "Off")))?;
+    assert_eq!(next()?.0, "derive");
+    let told = request(&next()?)?;
+    let whole = "NeverAbove == shown <= Most \\/ state = \"Off\"\n\nMost == limit";
+    assert_eq!(told["definition"], whole);
+    let none = json!([]);
+    for (most, state) in [("limit + 1", "Off"), ("limit + 1", "off")] {
+        commit(&repo, SPEC, Some(&module(most, state)))?;
+        let asked = next()?;
+        assert_eq!((asked.0, &request(&asked)?["known"]), ("derive", &none));
+    }
+    let other = module("limit + 1", "off").replace("Unused == 1", "Unused == 2");
+    commit(&repo, SPEC, Some(&other))?;
+    assert_eq!(next()?.0, "find", "another rule changed");
+    let asked = next()?;
+    assert_eq!(asked.0, "derive");
+    assert_ne!(request(&asked)?["known"], none);
+    commit(&repo, SPEC, Some(&module("limit + 2", "off")))?;
+    assert_eq!(next()?.0, "derive");
+    let limit = Some((SPEC, module("limit + 3", "off")));
+    let (outcome, asked) = tried_while(&repo, answers, limit)?;
+    assert_eq!((asked[0].0, outcome?), ("find", Outcome::NoFinding));
+    assert_eq!(
+        listed(&repo, Kind::Files)?.len(),
+        2,
+        "files for an old rule"
+    );
+    Ok(())
+}
+
+fn meanwhile() -> Result<()> {
+    for (text, outcome, lost) in [
+        ("Rewritten while somebody read it.", Outcome::NoFinding, 1),
+        (&format!("{TEXT}\nMore.\n"), Outcome::Written, 0),
+    ] {
+        let dir = tempdir()?;
+        let repo = start(dir.path())?;
+        commit(&repo, GUIDE, Some(TEXT))?;
+        let (ended, asked) = tried_while(&repo, answers, Some((GUIDE, text.into())))?;
+        assert_eq!((asked[0].0, ended?), ("read", outcome));
+        assert_eq!(listed(&repo, Kind::Behaviour)?.len(), 1 - lost);
+        let note = format!("{GUIDE} changed meanwhile, {lost} of 1 left out.");
+        assert_eq!(repo.inspect(1, false)?["covered"], note);
+    }
     Ok(())
 }
 

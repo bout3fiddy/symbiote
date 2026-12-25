@@ -355,6 +355,9 @@ impl Round {
         assert!(self.lock.is_some());
         let step = self.next.step.clone();
         let is_moved = self.refocus(repo, &reply, &mut sheet)?;
+        if let Some(row) = self.ticket.row {
+            repo.recheck((&self.plan, row), &mut reply, &mut sheet)?;
+        }
         let changed = self.changed(&step, &mut reply, &mut sheet);
         let verified = sheet.verified.take();
         if matches!(step, Step::Repair(_)) {
