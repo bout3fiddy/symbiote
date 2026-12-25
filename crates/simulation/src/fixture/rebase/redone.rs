@@ -52,6 +52,7 @@ fn tested(case: Sample, is_known: bool) -> Result<()> {
         assert_eq!(gone, 1);
     }
     let hunt = &repo.inspect(id - 1, false)?["stages"][0]["meter"]["model"];
+    found_again(&repo, id - 1)?;
     let bug = json!(repo.redo(id)?);
     assert_eq!(bug["body"]["finder"], *hunt, "nobody found it");
     let main = repo.base()?.head;
@@ -105,6 +106,18 @@ fn only_its_test(repo: &Repo, main: &str) -> Result<()> {
     assert_eq!(changed.trim(), "range.test.ts", "more than the test");
     let rules = repo.rows(Some(symbiote_core::line::Kind::Behaviour), None)?;
     assert_eq!(rules.len(), 1, "not one rule for one bug");
+    Ok(())
+}
+
+fn found_again(repo: &Repo, hunt: u64) -> Result<()> {
+    for other in [
+        "UPDATE stage SET record = json_set(record, '$.result', 'found', '$.meter.model', 'zz')
+            WHERE run = ?1 AND nr = 0",
+        "UPDATE run SET record = json_set(record, '$.fingerprint', (SELECT record ->>
+            '$.fingerprint' FROM run WHERE id = ?1 + 1)) WHERE id = ?1",
+    ] {
+        assert_eq!(repo.write(other, [hunt])?, 1);
+    }
     Ok(())
 }
 

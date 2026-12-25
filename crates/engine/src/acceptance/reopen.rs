@@ -139,7 +139,10 @@ impl Repo {
         let trace = self.trace(id)?.context("unknown run")?;
         let is_merged = trace.outcome == Some(Outcome::Landed);
         ensure!(is_merged, "run {id} merged no fix");
-        let finder = self.finders(&trace)?.pop();
+        let own = trace.run.bug.map(|bug| self.row(bug)).transpose()?;
+        let own = own.map(|row| row.bug().cloned()).transpose()?;
+        let finder = own.and_then(|bug| bug.finder);
+        let finder = finder.or(trace.finders().next().cloned());
         let commit = trace.run.proposal.context("missing proposal")?.commit;
         let undo = Some(Undo { commit });
         let runtime = trace.runtime.context("missing runtime")?;
