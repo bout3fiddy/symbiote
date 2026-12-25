@@ -19,6 +19,7 @@ use crate::samples::{Sample, edits, sample};
 use symbiote_engine::{Access, Held, Runtime, connect};
 
 mod advisory;
+mod app;
 mod bench;
 mod changes;
 mod checks;

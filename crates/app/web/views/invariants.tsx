@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { ago, base, disagree, known_as, many } from '../facts'
+import { ago, base, disagree, is_lost, known_as, many } from '../facts'
 import { Head } from '../head'
 import type { Flaw, Kind, Rule } from '../invariants'
 import { blocks_of, bugs_at, held_by, is_undecided, kinds, line_of, looked, read_of, reason_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words } from '../invariants'
@@ -22,11 +22,11 @@ export function use_rules(facts: Facts): (Found & { more: number; more_behaviour
     want(project, at)
     void ask<Line>(`/api/invariants?project=${encodeURIComponent(project)}`).catch(() => null).then((line) => take(project, at, line) && turn((n) => n + 1))
   }, [project, boot, invariants])
-  const line = line_of(project)
+  const line = is_lost(facts.yard) ? null : line_of(project)
   return useMemo(() => line && { ...rules_of({ ...line, invariants: line.invariants.map((r) => (r.behaviour === 0 ? { ...r, words: short(r.words, 160) } : r)) }, facts), more: line.invariants_total - line.invariants.length, more_behaviours: line.behaviours_total - line.behaviours.length }, [line, facts])
 }
 
-export const Unread = () => <Empty title="The invariants cannot be read" body="Symbiote tries again when the next one changes." />
+export const Unread = () => <Empty title="The invariants cannot be read" body="Symbiote tries again by itself." />
 
 export const More = ({ count, one }: { count: number; one: string }) => (count > 0 ? <Words kind="small" tone="quiet">{`${many(count, `more ${one}`)} not shown. The open ones come first.`}</Words> : null)
 

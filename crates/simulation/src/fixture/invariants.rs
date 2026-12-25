@@ -1,3 +1,4 @@
+use super::app::App;
 use super::*;
 use std::collections::BTreeMap;
 use symbiote_core::Severity;
@@ -5,14 +6,14 @@ use symbiote_engine::line::{
     Body, Bug, Document, Draft, Files, Place, SYMBIOTE, done, put_back, take,
 };
 
-const WEB: [(&str, &str); 3] = [
-    ("facts.ts", include_str!("../../../app/web/facts.ts")),
-    (
-        "invariants.ts",
-        include_str!("../../../app/web/invariants.ts"),
-    ),
-    ("check.ts", include_str!("invariants.ts")),
-];
+macro_rules! web {
+    ($($name:literal)*) => {
+        [$(($name, include_str!(concat!("../../../app/web/", $name)))),*]
+    };
+}
+
+const WEB: [(&str, &str); 7] = web!("facts.ts" "focus.ts" "invariants.ts" "links.ts" "story.ts"
+    "colours.ts" "text.ts");
 const MISREAD: &str = "The text allows one more. | It says so twice.";
 const OTHERS: [u64; 2] = [5, 7];
 const REPORT: Case = (
@@ -22,6 +23,8 @@ const REPORT: Case = (
     &[("waiting", 1)],
 );
 const DISPUTE: u64 = 6;
+const FIXED: u64 = 8;
+const GAP: u64 = 9;
 const BOTH: &str = "a.md says “It adds.” b.md says “It shows.”";
 type Case = (
     &'static str,
@@ -30,7 +33,7 @@ type Case = (
     &'static [(&'static str, u64)],
 );
 
-const CASES: [Case; 32] = [
+const CASES: [Case; 33] = [
     (
         "two sources disagree and a second look waits",
         "Two sources disagree",
@@ -65,13 +68,13 @@ const CASES: [Case; 32] = [
         "a fix is merged and a second look waits",
         "Bug fixed, looking for more",
         &["written", "waiting"],
-        &[("landed", 1)],
+        &[("landed", FIXED)],
     ),
     (
         "a fix is merged and nothing more is found",
         "Bug fixed",
         &["written", "no_finding"],
-        &[("landed", 1)],
+        &[("landed", FIXED)],
     ),
     (
         "a suspicion was wrong and nothing more is found",
@@ -198,6 +201,12 @@ const CASES: [Case; 32] = [
         &[],
         &[],
     ),
+    (
+        "a merged fix was marked wrong later",
+        "Broken",
+        &["written"],
+        &[("landed", GAP)],
+    ),
 ];
 
 const DROPPED: [Case; 8] = [
@@ -217,7 +226,7 @@ const DROPPED: [Case; 8] = [
         "its text is gone and its bug is fixed",
         "Bug fixed, no longer promised",
         &["written"],
-        &[("landed", 1)],
+        &[("landed", FIXED)],
     ),
     (
         "its text is gone and its suspicion was wrong",
@@ -256,24 +265,119 @@ pub(super) fn replay() -> Result<()> {
     let repo = init(dir.path(), sample(Runtime::Bun))?;
     assert_eq!(repo.invariants(1)?["invariants"], json!([]));
     assert!(repo.line_mark()?.is_empty());
-    for run in 1..=3 {
-        keep(&repo, &json!({"run":{"id":run}}))?;
-    }
-    for (run, result, summary) in [
-        (4, "wrong_invariant", MISREAD),
-        (DISPUTE, "sources_disagree", BOTH),
-    ] {
-        let judge = json!({"action":"judge","result":result,"meter":{"summary":summary}});
-        keep(&repo, &json!({"run":{"id":run},"stages":[judge]}))?;
-    }
+    ran(&repo)?;
     grown(&repo)?;
     cut(&repo)?;
-    shown(&repo)?;
+    let app = App::open(&repo)?;
+    shown(&first(&repo, &app)?)?;
     bounded(&repo)?;
     marked(&repo)?;
+    decided(&repo, &app)?;
     repo.write("ALTER TABLE line RENAME TO lost", [])?;
     assert!(repo.invariants(1).is_err(), "an unread line looks empty");
     assert!(repo.line_mark().is_err());
+    unread(&app, "Decided")?;
+    unread(&App::open(&repo)?, "")
+}
+
+fn step(action: &str, result: &str, summary: &str) -> Value {
+    assert!(!action.is_empty());
+    assert!(!result.is_empty());
+    json!({"action":action,"result":result,"started_ms":1,"duration_ms":1,
+        "meter":{"summary":summary}})
+}
+
+fn ran(repo: &Repo) -> Result<()> {
+    let run = |id: u64| json!({"run":{"id":id,"target":"sum.ts"}});
+    for id in 1..=3 {
+        keep(repo, &run(id))?;
+    }
+    for (id, result, summary) in [
+        (4, "wrong_invariant", MISREAD),
+        (DISPUTE, "sources_disagree", BOTH),
+    ] {
+        let mut run = run(id);
+        run["stages"] = json!([step("judge", result, summary)]);
+        keep(repo, &run)?;
+    }
+    for (id, title, outcome, result, test) in [
+        (1, "it waits", None, "reproduced", "1"),
+        (FIXED, "its fix is in", Some("landed"), "reproduced", "8"),
+        (GAP, "its fix was wrong", Some("landed"), "reproduced", "9"),
+        (
+            10,
+            "nobody has its row",
+            Some("disputed"),
+            "reproduced",
+            "10",
+        ),
+        (11, "its test passes", Some("stale"), "reproduced", "11"),
+        (
+            12,
+            "its test passes",
+            Some("unproven"),
+            "did_not_fail",
+            "11",
+        ),
+        (13, "another test passes", Some("stale"), "reproduced", "13"),
+        (
+            14,
+            "another test passes",
+            Some("unproven"),
+            "did_not_fail",
+            "14",
+        ),
+    ] {
+        let mut run = run(id);
+        run["title"] = json!(title);
+        run["outcome"] = json!(outcome);
+        run["feedback"] = json!((id == GAP).then_some("regressed"));
+        run["stages"] = json!([step("prove", result, "")]);
+        run["evidence"] = json!({"claim":{"probe":test}});
+        keep(repo, &run)?;
+    }
+    Ok(())
+}
+
+fn page(line: &Value, sheet: &Value) -> Result<Value> {
+    let dir = tempdir()?;
+    for (name, text) in WEB {
+        fs::write(dir.path().join(name), text)?;
+    }
+    fs::write(dir.path().join("check.ts"), include_str!("invariants.ts"))?;
+    let mut bun = Command::new("bun");
+    bun.args(["--no-install", "check.ts"])
+        .current_dir(dir.path());
+    let given = serde_json::to_vec(&json!({"line":line,"sheet":sheet}))?;
+    let said = process::run(&mut bun, given, FIXTURE_BYTES_MAX, 20)?;
+    let said: Value = serde_json::from_slice(&said)?;
+    assert!(said["points"].is_array());
+    assert!(said["word"].is_string());
+    Ok(said)
+}
+
+fn decided(repo: &Repo, app: &App) -> Result<()> {
+    let settle = "UPDATE line SET outcome = iif(kind = 'bug', 'refuted', 'stale')
+        WHERE outcome = 'disputed'";
+    assert!(repo.write(settle, [])? > 2);
+    let sheet = app.sheet(|sheet| sheet["disputes"] == json!([]))?;
+    let said = page(&app.ask("invariants")?, &sheet)?;
+    assert_eq!(said["bugs"]["two sources"], "Decided");
+    let open = "Two sources disagree";
+    assert_eq!(said["bugs"]["nobody has its row"], open, "without a record");
+    assert_eq!(said["points"], json!(["stopped", "disputed"]));
+    Ok(())
+}
+
+fn unread(app: &App, before: &str) -> Result<()> {
+    let sheet = app.sheet(|sheet| sheet["unread"] != json!([]))?;
+    assert_eq!(sheet["unread"][0], "invariants");
+    assert!(app.ask("invariants").is_err(), "an unread map looks empty");
+    let none = json!({"behaviours":[],"invariants":[]});
+    let said = page(&none, &sheet)?;
+    assert_eq!(said["points"][0], "unread", "nothing seems to be wrong");
+    assert_eq!(said["word"], "Cannot be read");
+    assert_eq!(said["bugs"]["two sources"].as_str().unwrap_or(""), before);
     Ok(())
 }
 
@@ -375,7 +479,10 @@ fn below(repo: &Repo, rule: u64, (words, _, looks, bugs): &Case) -> Result<u64> 
         let above = first.filter(|_| !OTHERS.contains(run));
         let mut find = Bug::default();
         if above.is_none() {
-            keep(repo, &json!({"run":{"id":run,"row":first}}))?;
+            keep(
+                repo,
+                &json!({"run":{"id":run,"row":first,"target":"sum.ts"}}),
+            )?;
             find.hunt = Some(*run);
         }
         let bug = add(repo, above, &words, Body::Bug(find))?;
@@ -424,17 +531,37 @@ fn cut(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-fn shown(repo: &Repo) -> Result<()> {
-    let dir = tempdir()?;
-    for (name, text) in WEB {
-        fs::write(dir.path().join(name), text)?;
-    }
-    let mut bun = Command::new("bun");
-    bun.args(["--no-install", "check.ts"])
-        .current_dir(dir.path());
-    let line = serde_json::to_vec(&repo.invariants(100)?)?;
-    let said = process::run(&mut bun, line, FIXTURE_BYTES_MAX, 20)?;
-    let said: Value = serde_json::from_slice(&said)?;
+fn first(repo: &Repo, app: &App) -> Result<Value> {
+    let bug = "SELECT json_quote(id) FROM line WHERE kind = 'bug' AND run = ?1
+        AND outcome = 'disputed'";
+    let bug = repo.read::<u64>(bug, [DISPUTE])?.pop().context("no bug")?;
+    let steps = [
+        step("prove", "reproduced", ""),
+        step("judge", "sources_disagree", BOTH),
+    ];
+    let disputed = json!({"run":{"id":DISPUTE,"target":"sum.ts","bug":bug},
+        "title":"two sources","outcome":"disputed","stages":steps});
+    keep(repo, &disputed)?;
+    let is_there = |run: &Value| run["title"] == "two sources";
+    let is_read = |all: &Vec<Value>| all.iter().any(is_there);
+    let sheet = app.sheet(|sheet| sheet["runs"].as_array().is_some_and(is_read))?;
+    assert_eq!(sheet["disputes"].as_array().map(Vec::len), Some(2));
+    assert_eq!(sheet["unread"], json!([]));
+    let said = page(&repo.invariants(100)?, &sheet)?;
+    let words = json!({"it waits":"Open", "its fix is in":"Fixed",
+        "its fix was wrong":"Fix had a gap", "two sources":"Two sources disagree",
+        "nobody has its row":"Two sources disagree", "its test passes":"Fixed meanwhile",
+        "another test passes":"Fix outdated"});
+    assert_eq!(said["bugs"], words);
+    let points = json!(["stopped", "disputed", "disputed", "disputed"]);
+    assert_eq!(
+        (&said["points"], &said["word"]),
+        (&points, &json!("Stopped"))
+    );
+    Ok(said)
+}
+
+fn shown(said: &Value) -> Result<()> {
     for (words, state, looks, _) in CASES.iter().chain(&DROPPED).chain([&REPORT]) {
         assert_eq!(said["said"][words], *state, "{words}");
         let mut ended = looks

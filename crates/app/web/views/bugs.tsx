@@ -1,6 +1,6 @@
 import { useState } from 'preact/hooks'
 import type { Bug, Facts } from '../facts'
-import { ago, base, cost, disagree, ending, gap, many, money, span, spent, track, tries, useful, won } from '../facts'
+import { ago, base, cost, disagree, ending, gap, is_lost, many, money, span, spent, track, tries, useful, won } from '../facts'
 import { Head } from '../head'
 import { to_file, to_run, to_view } from '../links'
 import { Choice, Columns, Empty, Event, Figure, Panel, Prose, Row, State, Steps, Words } from '../parts'
@@ -24,12 +24,12 @@ export function Bugs({ facts, kind, now }: { facts: Facts; kind: string; now: nu
   const columns = days.map((day) => ({ name: day_name(day), parts: [{ value: real.filter((b) => key(b.first_ms) === day).length, tone: 'bug' }, { value: real.filter((b) => b.fixed_ms && key(b.fixed_ms) === day).length, tone: 'good' }] }))
   return (
     <>
-    <Head title="Bugs" note="A bug is listed once a failing test has shown it is real." bugs={many(facts.bugs.filter((b) => b.kind === 'open' || b.kind === 'ready').length, 'open bug')} />
+    <Head title="Bugs" note="A bug is listed once a failing test has shown it is real." bugs={is_lost(facts.yard) ? 'Not known right now' : many(facts.bugs.filter((b) => b.kind === 'open' || b.kind === 'ready').length, 'open bug')} />
     <div class="grid">
       <div class="wide">
         <Panel title="" note="">
           <Choice options={lists.map(([, name]) => name)} value={at[1]} hrefs={lists.map(([id]) => to_view(`bugs/${id}`))} counts={lists.map(([id]) => facts.bugs.filter((b) => b.kind === id).length)} />
-          {shown.length ? <BugRows bugs={shown.slice(0, more)} now={now} area_of={(path) => facts.by_path.get(path)?.area ?? ''} /> : <Empty title="None here" body="Bugs move between these lists as Symbiote works on them." />}
+          {shown.length ? <BugRows bugs={shown.slice(0, more)} now={now} area_of={(path) => facts.by_path.get(path)?.area ?? ''} /> : <Empty title={is_lost(facts.yard) ? 'Not known right now' : 'None here'} body="Bugs move between these lists as Symbiote works on them." />}
           {shown.length > more && <button class="more" onClick={() => grow(more + 20)}><Words kind="small" firm>{`Show more of ${shown.length}`}</Words></button>}
         </Panel>
       </div>
@@ -55,6 +55,7 @@ function Why({ facts, bug, now }: { facts: Facts; bug: Bug; now: number }) {
   const written = bug.runs.flatMap(tries).filter((s) => s.action === 'repair' && s.result === 'proposed').length
   const row = bug.runs.findLast((r) => r.row)?.row
   const next = bug.word === disagree ? ['A person has to decide', 'Home shows both sides and how to answer.']
+    : is_lost(facts.yard) ? ['Not known whether Symbiote goes on', 'It cannot read its records right now.']
     : facts.yard.rows.some((each) => each.id === row && !each.is_over) ? ['Symbiote goes on with it', 'It waits for its turn.']
     : ['Symbiote has stopped trying', 'It starts again once the bug is reported again with `symbiote bug`.']
   return (

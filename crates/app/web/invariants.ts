@@ -51,6 +51,7 @@ function state_of(rule: Invariant, flaws: Flaw[]): [Kind, string] {
   if (has('working')) return ['working', 'Being tested']
   if (rule.looks.some((look) => look.state === 'taken')) return ['working', rule.looks.some(looked) ? 'Being checked again' : 'Being checked']
   if (rule.outcome === 'disputed') return ['bare', has('bare') ? disagree : 'Called wrong, a person has to decide']
+  if (rule.is_dropped && has('fixed')) return ['quiet', 'Bug fixed, no longer promised']
   if (rule.is_dropped) return ['quiet', rule.wrong || rule.looks.some((look) => look.outcome === 'declined') ? 'The rule was wrong' : words.quiet]
   if (has('fixed')) return ['fixed', `Bug fixed${more}`]
   if (seen > 0 && seen < all) return ['bare', `No break in ${seen} of ${many(all, 'file')}`]

@@ -7,12 +7,12 @@ import { doing as step_doing } from './story'
 import { short } from './text'
 
 const day = 86_400_000
-const kinds = ['stopped', 'disputed', 'waiting', 'money'] as const
+const kinds = ['unread', 'stopped', 'disputed', 'waiting', 'money'] as const
 
 export type Point = { kind: (typeof kinds)[number]; tone: 'bug' | 'good' | 'plain'; title: string; quote: string; note: string; act: string; href: string; bugs: Bug[]; sides: [string, string][] }
 
 const last_seen = (facts: Facts) => Math.max(0, ...facts.every.map((r) => r.finished_ms ?? r.started_ms))
-const stopped = (facts: Facts) => facts.every.length > 0 && !facts.yard.running && facts.going.length + facts.learning.length === 0
+const stopped = (facts: Facts) => facts.every.length > 0 && facts.yard.unread.length === 0 && !facts.yard.running && facts.going.length + facts.learning.length === 0
 
 function sides_of({ bugs, wrong }: Invariant): [string, string][] {
   const why = reason_of({ flaws: bugs, wrong })
@@ -26,6 +26,7 @@ export function points_of(facts: Facts, now: number): Point[] {
   const root = root_of(yard.project)
   const none = { quote: '', bugs: [], sides: [] }
   const out: Point[] = []
+  if (yard.unread.length) out.push({ ...none, kind: 'unread', tone: 'bug', title: 'Something here cannot be read', note: `Symbiote cannot read its ${yard.unread.join(' and ')} right now, so a dispute or a fix that waits for you may be missing on this page. It tries again by itself.`, act: 'See the bugs it has read', href: `${root}/bugs` })
   if (stopped(facts)) out.push({ ...none, kind: 'stopped', tone: 'bug', title: 'Symbiote has stopped here', note: `It last did something ${ago(last_seen(facts), now)}. \`symbiote attach\` with the project’s path or URL starts it again.`, act: 'See the last run', href: `${root}/run/${facts.every.at(-1)!.id}` })
   for (const rule of yard.disputes) out.push({ ...none, kind: 'disputed', tone: 'bug', title: rule.bugs.some((bug) => bug.outcome === 'disputed') ? disagree : 'Is this rule right?', quote: rule.words, note: `Tell an agent “rule ${rule.id} is right” or “rule ${rule.id} is wrong”. Symbiote then fixes the bug, or drops the rule.`, act: 'How to answer', href: `${root}/invariant/${rule.id}`, sides: sides_of(rule) })
   for (const bug of bugs) if (bug.word === disagree && !yard.disputes.some((rule) => rule.bugs.some((each) => bug.runs.some((run) => run.id === each.run)))) out.push({ ...none, kind: 'disputed', tone: 'bug', title: disagree, quote: bug.title, note: 'Tell an agent whether this is a bug. Symbiote then fixes it, or leaves it alone.', act: 'Read the bug', href: `${root}/bug/${bug.id}` })
@@ -38,6 +39,7 @@ export function points_of(facts: Facts, now: number): Point[] {
 
 export function doing(facts: Facts, now: number): { kind: 'open' | 'working' | 'quiet'; word: string; note: string } {
   const { going, learning, every, files, areas, yard } = facts
+  if (yard.unread.length) return { kind: 'open', word: 'Cannot be read', note: `Its ${yard.unread.join(' and ')}, right now` }
   if (going.length === 1) return { kind: 'working', word: 'Working', note: `${base(going[0]!.file)}, ${stage_of(going[0]!).toLowerCase()} stage` }
   if (going.length) return { kind: 'working', word: 'Working', note: `${many(going.length, 'file')} being worked on` }
   if (learning.length) return { kind: 'working', word: 'Working', note: step_doing(learning[0]!) }

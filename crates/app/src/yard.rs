@@ -1,11 +1,13 @@
 use crate::Budget;
 use crate::code::{self, Code};
+use crate::ends::DISPUTED;
 use crate::http::INVARIANTS_MAX;
 use crate::map::{self, Map};
 use crate::runs::{Run, Runs};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -22,7 +24,7 @@ const ROWS: &str = "SELECT json_object('id', bug.id, 'after', fix.run, 'outcome'
         'is_over', json(iif(bug.state = 'done', 'true', 'false')))
     FROM line AS bug LEFT JOIN line AS fix ON fix.id = bug.parent AND fix.kind = 'fix'
     WHERE bug.kind = 'bug' AND (bug.state <> 'done' OR bug.outcome = 'disputed'
-        OR fix.id IS NOT NULL)";
+        OR fix.id IS NOT NULL OR bug.id IN (SELECT value FROM json_each(?1)))";
 const _: () = {
     assert!(BEAT.as_millis() < HEAD_BEAT.as_millis());
     assert!(HEAD_BEAT.as_secs() < BUDGET_BEAT.as_secs());
@@ -45,6 +47,8 @@ pub struct News {
     pub version: u64,
 }
 
+type Lists = (Vec<Value>, Vec<Value>);
+
 #[derive(Default, PartialEq, Serialize)]
 struct Service {
     running: bool,
@@ -61,6 +65,7 @@ struct Sheet<'a> {
     project: &'a str,
     branch: &'a str,
     reading: bool,
+    unread: &'a BTreeSet<&'static str>,
     #[serde(flatten)]
     service: &'a Service,
     active: &'a [u64],
@@ -94,6 +99,7 @@ pub struct Yard {
     budget: Value,
     followers: Vec<mpsc::SyncSender<News>>,
     reading: bool,
+    unread: BTreeSet<&'static str>,
     service: Service,
     asking: bool,
     head_at: Option<Instant>,
@@ -138,6 +144,7 @@ impl Yard {
             budget: Value::Null,
             followers: vec![],
             reading: false,
+            unread: BTreeSet::new(),
             service: Service::default(),
             asking: false,
             head_at: None,
@@ -177,6 +184,21 @@ impl Yard {
         assert!(self.followers.len() <= FOLLOWERS_MAX);
     }
 
+    fn heard<T>(&mut self, what: &'static str, found: Result<T>) -> Option<T> {
+        assert!(!what.is_empty());
+        let is_new = match &found {
+            Ok(_) => self.unread.remove(what),
+            Err(_) => self.unread.insert(what),
+        };
+        if is_new {
+            let error = found.as_ref().err();
+            error.inspect(|error| eprintln!("the {what} can't be read: {error:#}"));
+            self.step();
+        }
+        assert_eq!(found.is_err(), self.unread.contains(what));
+        found.ok()
+    }
+
     fn news(&self) -> News {
         assert!(self.version > 0);
         assert!(!self.project.is_empty());
@@ -202,7 +224,8 @@ impl Yard {
             }
             Ask::Code(found) => {
                 self.reading = false;
-                if let Some(code) = found {
+                let found = found.context("git gave no answer");
+                if let Some(code) = self.heard("code", found) {
                     self.code = *code;
                     self.code_version = self.version + 1;
                     self.redraw();
@@ -244,6 +267,7 @@ impl Yard {
             project: &self.project,
             branch: &self.branch,
             reading: self.reading,
+            unread: &self.unread,
             service: &self.service,
             active: &self.runs.active,
             budget: &self.budget,
@@ -263,31 +287,20 @@ impl Yard {
 
     fn poll(&mut self) {
         assert!(self.version > 0);
-        if self.runs.poll(&self.repo, self.version + 1) {
+        let found = self.runs.poll(&self.repo, self.version + 1);
+        self.heard("runs", found);
+        if std::mem::take(&mut self.runs.has_moved) {
             self.redraw();
             self.step();
         }
-        let line = self.repo.line_mark().ok();
-        if line != self.line {
-            self.line = line;
-            self.line_version = self.version + 1;
-            let found = self.repo.invariants(INVARIANTS_MAX).unwrap_or_default();
-            let rules = found["invariants"].as_array().into_iter().flatten();
-            let is_disputed = |rule: &&Value| rule["outcome"] == "disputed";
-            self.disputes = rules.filter(is_disputed).cloned().collect();
-            self.rows = self.repo.read(ROWS, []).unwrap_or_default();
-            self.step();
-        }
+        self.read_line();
         if !self.reading && due(self.head_at, HEAD_BEAT) {
             self.head_at = Some(Instant::now());
             self.read_code();
-            let service = Service {
-                running: self.repo.running().unwrap_or(false),
-                paused: self.repo.is_paused().unwrap_or(false),
-                hunts: self.hunts().unwrap_or(None),
-                automatic: self.repo.automatic().unwrap_or(self.service.automatic),
-            };
-            if service != self.service {
+            let service = self.service();
+            if let Some(service) = self.heard("settings", service)
+                && service != self.service
+            {
                 self.service = service;
                 self.step();
             }
@@ -303,6 +316,47 @@ impl Yard {
         assert!(self.code_version <= self.version);
     }
 
+    fn read_line(&mut self) {
+        let line = self.repo.line_mark();
+        if line.is_ok() && self.line == line.as_ref().ok().cloned() {
+            return;
+        }
+        let found = line.and_then(|line| Ok((line, self.lists()?)));
+        self.line = None;
+        if let Some((line, lists)) = self.heard("invariants", found) {
+            self.line = Some(line);
+            (self.disputes, self.rows) = lists;
+            self.line_version = self.version + 1;
+            self.step();
+        }
+        assert!(self.line_version <= self.version);
+    }
+
+    fn lists(&self) -> Result<Lists> {
+        let runs = self.runs.kept.values().map(|(_, run)| run);
+        let is_disputed = |run: &&Run| run.end.bug.is_some_and(|(_, word)| word == DISPUTED);
+        let disputed: Vec<_> = runs.filter(is_disputed).filter_map(|run| run.row).collect();
+        let rows = self.repo.read(ROWS, [json!(disputed).to_string()])?;
+        assert!(disputed.len() <= self.runs.kept.len());
+        let found = self.repo.invariants(INVARIANTS_MAX)?;
+        let rules = found["invariants"].as_array().context("no invariants")?;
+        let is_disputed = |rule: &&Value| rule["outcome"] == "disputed";
+        let disputes: Vec<_> = rules.iter().filter(is_disputed).cloned().collect();
+        assert!(disputes.len() <= rules.len());
+        Ok((disputes, rows))
+    }
+
+    fn service(&self) -> Result<Service> {
+        assert!(self.repo.state_dir.is_absolute());
+        assert!(self.version > 0);
+        Ok(Service {
+            running: self.repo.running()?,
+            paused: self.repo.is_paused()?,
+            hunts: self.hunts().unwrap_or(None),
+            automatic: self.repo.automatic()?,
+        })
+    }
+
     fn hunts(&self) -> Result<Option<u64>> {
         let status = bounded(&self.repo.state_dir.join("service.json"), STATUS_BYTES_MAX)?;
         let status: Value = serde_json::from_slice(&status)?;
@@ -314,12 +368,12 @@ impl Yard {
 
     fn read_code(&mut self) {
         assert!(!self.reading);
-        let head = self.repo.git(&["rev-parse", "HEAD"]).unwrap_or_default();
-        if head.is_empty() || head == self.code.head {
+        let head = self.repo.git(&["rev-parse", "HEAD"]);
+        if !head.as_ref().is_ok_and(|head| *head != self.code.head) {
+            self.heard("code", head);
             return;
         }
         self.reading = true;
-        assert!(self.code.head != head);
         let (asks, repo) = (self.asks.clone(), Arc::clone(&self.repo));
         thread::spawn(move || {
             let reader = thread::spawn(move || code::read(&repo, now_ms()?));

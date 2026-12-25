@@ -7,7 +7,7 @@ export type End = {
 }
 export type Run = {
   id: number; row: number | null; file: string; home: string; lens: string; started_ms: number; finished_ms: number | null
-  end: End; title: string | null; severity: string | null; story: string | null; steps: Step[]; earlier: Step[]; hunt_usd: number; noted: boolean
+  end: End; title: string | null; severity: string | null; story: string | null; test: string | null; steps: Step[]; earlier: Step[]; hunt_usd: number; noted: boolean
 }
 export type Fn = { name: string; line: number; lines: number; branches: number }
 export type File = {
@@ -27,7 +27,7 @@ export type Behaviour = { id: number; kind: 'project' | 'behaviour'; words: stri
 export type Line = { behaviours: Behaviour[]; behaviours_total: number; invariants: Invariant[]; invariants_total: number }
 export type Budget = Record<string, Record<string, unknown> | boolean | number>
 export type Yard = {
-  boot: number; version: number; now_ms: number; project: string; branch: string; reading: boolean; running: boolean; paused: boolean; hunts: number | null
+  boot: number; version: number; now_ms: number; project: string; branch: string; reading: boolean; unread: string[]; running: boolean; paused: boolean; hunts: number | null
   active: number[]; budget: Budget | null; runs: Map<number, Run>; code: Code | null; map: Atlas | null; invariants: number; ahead_ms: number
   disputes: Invariant[]; rows: { id: number; after: number | null; outcome: string | null; is_over: boolean }[]; automatic: boolean
 }

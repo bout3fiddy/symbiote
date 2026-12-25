@@ -1,6 +1,6 @@
 import { useMemo } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { base, facts_of, many, stage_of } from '../facts'
+import { base, facts_of, is_lost, many, stage_of } from '../facts'
 import type { Point } from '../focus'
 import { by_need, doing, points_of } from '../focus'
 import { Head } from '../head'
@@ -19,7 +19,7 @@ function One({ facts, points, first, now, narrow }: { facts: Facts; points: Poin
   const files = useMemo(() => every(facts), [facts])
   const open = facts.bugs.filter((b) => b.kind === 'open' || b.kind === 'ready').length
   const seen = facts.files.filter((f) => f.checks > 0).length
-  const figures = facts.every.length ? [
+  const figures = facts.every.length && !is_lost(facts.yard) ? [
     { value: String(open), label: open === 1 ? 'open bug' : 'open bugs', tone: open ? 'bug' as const : 'ink' as const },
     { value: String(facts.bugs.filter((b) => b.kind === 'fixed').length), label: 'fixed', tone: 'ink' as const },
     { value: facts.files.length ? `${Math.round((100 * seen) / facts.files.length)}%` : '0%', label: 'checked', tone: 'ink' as const },

@@ -31,6 +31,7 @@ pub struct End {
 }
 
 const GAP: &str = "Fix had a gap";
+pub const DISPUTED: &str = "Two sources disagree";
 
 fn cut(reason: &str) -> (Kind, &'static str) {
     match reason {
@@ -54,7 +55,7 @@ impl End {
             Some(_) if reason == "false-positive" => alarm(Quiet, "Not a bug"),
             Some(Outcome::Unproven) => alarm(Quiet, "Not proved"),
             Some(Outcome::Refuted) => alarm(Quiet, "Not a bug"),
-            Some(Outcome::Disputed) => alarm(Open, "Two sources disagree"),
+            Some(Outcome::Disputed) => alarm(Open, DISPUTED),
             Some(Outcome::Duplicate) => alarm(Quiet, "Known already"),
             Some(Outcome::NoRepair) => failed("No fix yet"),
             Some(Outcome::Regression) => failed("Fix broke a test"),

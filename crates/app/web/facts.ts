@@ -77,13 +77,16 @@ function bugs_of(runs: Run[], yard: Yard): Bug[] {
     groups.set(key, [...(groups.get(key) ?? []), run])
   }
   return [...groups.values()].map((group) => {
-    const judged = group.filter((r) => r.end.bug)
-    const last = judged.findLast((r) => r.end.bug![1] !== 'Known already') ?? judged.at(-1)
     const proved = group.some((r) => r.steps.some((s) => s.action === 'prove' && s.result === 'reproduced'))
-    const passes = proved && last?.steps.at(-1)?.result === 'did_not_fail'
-    const row = rows.get(last?.row ?? 0)
-    const settled = last?.end.bug?.[1] === disagree && row?.outcome !== 'disputed'
-    const heard: [BugKind, string] = passes ? ['fixed', 'Fixed meanwhile'] : settled && !row ? ['quiet', 'Decided'] : (!settled && last?.end.bug) || ['open', 'Open']
+    const tests = (run: Run | undefined) => group.filter((r) => r.test && r.test === run?.test).flatMap((r) => r.steps.findLast((s) => s.action === 'prove')?.result ?? []).filter((said) => ['reproduced', 'did_not_fail'].includes(said))
+    const passed = (run: Run | undefined) => run?.steps.at(-1)?.result === 'did_not_fail'
+    const judged = group.filter((r) => r.end.bug && !(proved && passed(r) && !tests(r).includes('reproduced')))
+    const last = judged.findLast((r) => r.end.bug![1] !== 'Known already') ?? judged.at(-1)
+    const [row, newest] = [last, group.at(-1)].map((r) => rows.get(r?.row ?? 0))
+    const answer = last?.end.bug?.[1] === disagree && row?.outcome !== 'disputed' ? row : undefined
+    const passes = passed(last) && proved
+    const again = newest && !newest.is_over && newest !== row && last?.end.bug?.[0] !== 'open'
+    const heard: [BugKind, string] = !again && passes && tests(last).at(-1) === 'did_not_fail' ? ['fixed', 'Fixed meanwhile'] : answer?.is_over ? ['quiet', 'Decided'] : (!again && !passes && !answer && last?.end.bug) || ['open', 'Open']
     const [kind, word] = heard[0] !== 'open' || proved ? heard : ['quiet', 'Not proved'] as const
     const said = group.findLast((r) => r.story) ?? group.at(-1)!
     return {
@@ -132,6 +135,7 @@ export function rate(code: Code, map: Atlas | null, runs: Run[], bugs: Bug[], ac
   })
 }
 
+export const is_lost = ({ unread }: Yard) => unread.includes('runs') || unread.includes('invariants')
 export const ending = (run: Run, going: boolean) => (going ? 'Running' : run.end.said)
 
 export type Facts = { yard: Yard; every: Run[]; runs: Run[]; bugs: Bug[]; files: Rated[]; areas: string[]; by_path: Map<string, Rated>; going: Run[]; learning: Run[]; near: Map<string, Near[]>; stations: Station[]; uses: Use[] }

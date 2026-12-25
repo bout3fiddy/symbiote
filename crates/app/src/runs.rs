@@ -1,8 +1,9 @@
 use crate::ends::End;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use symbiote_engine::Repo;
 
 const RUNS_MAX: usize = 16 * 1024;
@@ -40,6 +41,7 @@ pub struct Run {
     pub title: Option<String>,
     pub severity: Option<String>,
     pub story: Option<String>,
+    pub test: Option<String>,
     pub steps: Vec<Step>,
     pub earlier: Vec<Step>,
     pub hunt_usd: f64,
@@ -53,6 +55,8 @@ pub struct Run {
 #[derive(Default)]
 pub struct Runs {
     written: u64,
+    unreadable: BTreeSet<u64>,
+    pub has_moved: bool,
     pub kept: BTreeMap<u64, (u64, Run)>,
     pub active: Vec<u64>,
 }
@@ -174,6 +178,15 @@ fn last_reason(steps: &[Step]) -> &str {
         .unwrap_or_default()
 }
 
+fn name_of(test: &str) -> String {
+    assert!(!test.is_empty());
+    let mut name = DefaultHasher::new();
+    test.hash(&mut name);
+    let name = format!("{:x}", name.finish());
+    assert!(name.len() <= 16);
+    name
+}
+
 #[derive(Deserialize)]
 struct Head {
     id: u64,
@@ -187,6 +200,7 @@ fn summary(trace: &Value, proof: &Value, hunt_nano_usd: u64) -> Result<Run> {
     let claim = [
         &proof["candidate"]["proof"]["claim"],
         &proof["proof"]["claim"],
+        &proof["claim"],
     ]
     .into_iter()
     .find(|claim| claim.is_object())
@@ -217,6 +231,10 @@ fn summary(trace: &Value, proof: &Value, hunt_nano_usd: u64) -> Result<Run> {
         title,
         severity: text(&claim["severity"]),
         story: text(&claim["claim"]),
+        test: claim["probe"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(name_of),
         steps,
         earlier,
         hunt_usd: hunt_nano_usd as f64 / 1e9,
@@ -227,8 +245,8 @@ fn summary(trace: &Value, proof: &Value, hunt_nano_usd: u64) -> Result<Run> {
 }
 
 impl Runs {
-    fn working(&self, repo: &Repo) -> Option<Vec<u64>> {
-        let working = repo.working().ok()?;
+    fn working(&self, repo: &Repo) -> Result<Vec<u64>> {
+        let working = repo.working()?;
         let is_over = |id: &u64| {
             self.kept
                 .get(id)
@@ -239,42 +257,53 @@ impl Runs {
         ids.sort_unstable();
         assert!(ids.is_sorted());
         assert!(ids.len() <= STEPS_MAX);
-        Some(ids)
+        Ok(ids)
     }
 
-    pub fn poll(&mut self, repo: &Repo, version: u64) -> bool {
-        let mut moved = false;
+    fn keep(&mut self, repo: &Repo, version: u64, trace: &Value, proof: &Value) -> Result<()> {
+        assert!(version > 0);
+        let id = trace["run"]["id"]
+            .as_u64()
+            .context("a run without a number")?;
+        let bug = trace["run"]["bug"].as_u64();
+        let share = bug.map_or(Ok(0), |bug| repo.hunt_share(bug))?;
+        match summary(trace, proof, share) {
+            Ok(run) => {
+                assert_eq!(run.id, id);
+                self.unreadable.remove(&id);
+                self.kept.insert(id, (version, run));
+            }
+            Err(error) => {
+                eprintln!("run {id} can't be shown: {error:#}");
+                self.unreadable.insert(id);
+            }
+        }
+        self.has_moved = true;
+        Ok(())
+    }
+
+    pub fn poll(&mut self, repo: &Repo, version: u64) -> Result<()> {
         for _ in 0..RUNS_MAX {
-            let fresh = repo.written(self.written).unwrap_or_default();
+            let fresh = repo.written(self.written)?;
             let Some((last, ..)) = fresh.last() else {
                 break;
             };
             assert!(*last > self.written);
-            self.written = *last;
-            for (_, trace, proof) in &fresh {
-                let bug = trace["run"]["bug"].as_u64();
-                let share = bug.map_or(Ok(0), |bug| repo.hunt_share(bug));
-                match share.and_then(|share| summary(trace, proof, share)) {
-                    Ok(run) => self.kept.insert(run.id, (version, run)),
-                    Err(error) => {
-                        eprintln!("a run can't be shown: {error:#}");
-                        continue;
-                    }
-                };
-                moved = true;
+            for (at, trace, proof) in &fresh {
+                self.keep(repo, version, trace, proof)?;
+                self.written = *at;
             }
             while self.kept.len() > RUNS_MAX {
                 self.kept.pop_first();
             }
         }
-        if let Some(active) = self.working(repo)
-            && active != self.active
-        {
-            self.active = active;
-            moved = true;
-        }
+        let active = self.working(repo)?;
+        self.has_moved |= active != self.active;
+        self.active = active;
         assert!(self.active.len() <= STEPS_MAX);
         assert!(self.kept.len() <= RUNS_MAX);
-        moved
+        let lost = &self.unreadable;
+        ensure!(lost.is_empty(), "the runs {lost:?} can't be shown");
+        Ok(())
     }
 }
