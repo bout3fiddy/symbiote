@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 use symbiote_core::Severity;
 use symbiote_engine::line::{
     Behaviour, Body, Bug, Document, Draft, Files, Invariant, Place, SYMBIOTE, done, put_back, take,
@@ -13,7 +14,7 @@ const WEB: [(&str, &str); 3] = [
     ("check.ts", include_str!("invariants.ts")),
 ];
 const MISREAD: &str = "The text allows one more.";
-const OTHER: u64 = 5;
+const OTHERS: [u64; 2] = [5, 7];
 const REPORT: Case = (
     "The total is one too high",
     "Broken",
@@ -183,13 +184,13 @@ const CASES: [Case; 32] = [
         "its files showed a bug of another promise",
         "No break found",
         &["no_finding"],
-        &[("waiting", OTHER)],
+        &[("waiting", OTHERS[0])],
     ),
     (
         "its files showed only a bug that was known",
         "Partly checked",
         &["duplicate"],
-        &[],
+        &[("waiting", OTHERS[1])],
     ),
     (
         "a model refused it for the last time",
@@ -375,7 +376,7 @@ fn below(repo: &Repo, rule: u64, (words, _, looks, bugs): &Case) -> Result<u64> 
     }
     for (how, run) in *bugs {
         let words = format!("{words}, {how}");
-        let above = first.filter(|_| *run != OTHER);
+        let above = first.filter(|_| !OTHERS.contains(run));
         let mut find = Bug::default();
         if above.is_none() {
             keep(repo, &json!({"run":{"id":run,"row":first}}))?;
@@ -485,11 +486,9 @@ fn shown(repo: &Repo) -> Result<()> {
     ] {
         assert_eq!(said["twins"][rule], twins, "{rule}");
     }
-    let other = CASES[29].0;
-    assert_eq!(
-        said["others"],
-        json!({other: [format!("{other}, waiting")]})
-    );
+    let others = [CASES[29].0, CASES[30].0].map(|rule| (rule, [format!("{rule}, waiting")]));
+    let others: BTreeMap<_, _> = others.into_iter().collect();
+    assert_eq!(said["others"], json!(others));
     assert_eq!(said["reports"], json!([REPORT.0]));
     let headings = json!(["It is gone", "It adds up", "Touch wake", "It says so"]);
     assert_eq!(said["headings"], headings);
