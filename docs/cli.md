@@ -147,7 +147,7 @@ symbiote simulate --seed 42 --runs 1000
 symbiote simulate --fixture --runtime go
 ```
 
-`simulate` replays made-up rounds with faults and never calls a service. `--fixture` plays whole rounds in a throwaway repository with scripted models. To test a cut-off, it lets the database refuse everything from one save on, opens the records again in the same process and plays on, once for every save. No process is killed. `--fixture` needs Git, Python 3 and, with `--runtime`, that runtime's own tools.
+`simulate` replays made-up rounds with faults and never calls a service. `--fixture` plays whole rounds instead, in a throwaway repository with scripted models. To test a cut-off, it lets the database refuse everything from one save on, opens the records again in the same process and plays on, once for every save. No process is killed. `--fixture` needs Git, Python 3 and, with `--runtime`, that runtime's own tools.
 
 ## Delivery to GitHub
 

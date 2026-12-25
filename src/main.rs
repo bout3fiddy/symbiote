@@ -209,22 +209,23 @@ fn simulation(
     json: bool,
 ) -> Result<()> {
     assert!(runtime.is_none() || fixture);
-    let result = simulate(seed, runs)?;
-    assert_eq!(result.seed, seed);
-    assert_eq!(result.runs, runs);
-    assert_eq!(result.rejected.checked_add(result.verified), Some(runs));
-    assert!(result.budget_blocks <= runs);
-    assert!(result.mutations_caught > 0);
-    let mut value = json!(result);
-    if fixture {
+    let value = if fixture {
         let selected = runtime.unwrap_or(symbiote_simulation::DEFAULT_FIXTURE);
-        let fixture = json!(replay(selected)?);
-        assert_eq!(fixture["runtime"], json!(selected));
-        assert_eq!(fixture["interrupted"], true);
-        assert_eq!(fixture["stale_blocked"], true);
-        assert_eq!(fixture["landed"], true);
-        value["fixture"] = fixture;
-    }
+        let played = json!(replay(selected)?);
+        assert_eq!(played["runtime"], json!(selected));
+        assert_eq!(played["interrupted"], true);
+        assert_eq!(played["stale_blocked"], true);
+        assert_eq!(played["landed"], true);
+        played
+    } else {
+        let result = simulate(seed, runs)?;
+        assert_eq!(result.seed, seed);
+        assert_eq!(result.runs, runs);
+        assert_eq!(result.rejected.checked_add(result.verified), Some(runs));
+        assert!(result.budget_blocks <= runs);
+        assert!(result.mutations_caught > 0);
+        json!(result)
+    };
     report(value, json);
     Ok(())
 }
