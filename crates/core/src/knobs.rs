@@ -29,8 +29,8 @@ pub const KNOBS: Knobs = Knobs {
     repair: Effort::High,
     review: Effort::High,
     read_version: 2,
-    derive_version: 6,
-    find_version: 3,
+    derive_version: 7,
+    find_version: 4,
 };
 
 pub const SOURCES: [(&str, &str); 4] = [

@@ -71,7 +71,7 @@ pub(super) fn write(
             Step::Read => behaviours(&data, &basis.text),
             Step::Derive if is_whole => rules(&data, basis),
             Step::Derive => invariants(&data, &basis.checks),
-            _ => ways(&data, plan),
+            _ => differs(&data, basis).unwrap_or_else(|| ways(&data, plan)),
         };
         let refused = (!bad.is_empty()).then(|| format!("Refused: {}.", bad.join("; ")));
         let notes: Vec<_> = refused.into_iter().chain(note).collect();
@@ -216,6 +216,18 @@ fn rules(data: &Value, basis: &Basis) -> Checked {
     assert!(entries.len() <= 2 * INVARIANTS_MAX);
     assert!(!said.is_empty());
     (entries, bad, Some(note))
+}
+
+fn differs(data: &Value, basis: &Basis) -> Option<Checked> {
+    let has_files = ["files", "places"]
+        .iter()
+        .any(|key| data[key][0].is_object());
+    let is_told = basis.request["formula"].is_string() && !has_files;
+    let why = data["differs"].as_str().filter(|_| is_told)?;
+    let why = clean_summary(Some(why.to_owned()))?;
+    assert!(!why.is_empty());
+    assert!(!why.contains('\n'));
+    Some((vec![Entry::Wrong(why.clone())], vec![], Some(why)))
 }
 
 fn ways(data: &Value, plan: &Plan) -> Checked {

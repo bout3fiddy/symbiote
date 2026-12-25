@@ -123,6 +123,7 @@ impl Repo {
                                 formula,
                                 harm,
                                 spans: vec![],
+                                wrong: None,
                             }),
                             added_by: SYMBIOTE.into(),
                             run: None,

@@ -362,6 +362,7 @@ fn invariant() -> Body {
         formula: None,
         harm: Severity::High,
         spans: vec![],
+        wrong: None,
     })
 }
 

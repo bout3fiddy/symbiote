@@ -93,13 +93,10 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
         return Ok(());
     };
     assert_eq!(files.state, Progress::Taken);
-    if runs_on(db, bug)?
-        .last()
-        .is_some_and(Trace::is_invariant_wrong)
-    {
-        line::decline(db, &files)
-    } else {
-        line::looked(db, &files, end, true)
+    let last = runs_on(db, bug)?.pop();
+    match last.filter(Trace::is_invariant_wrong) {
+        Some(run) => line::decline(db, &files, run.last_word()),
+        None => line::looked(db, &files, end, true),
     }
 }
 

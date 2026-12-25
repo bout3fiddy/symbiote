@@ -1,5 +1,5 @@
-use super::documents::{lose, parts};
-use super::looks::{conclude, fixes, refusals};
+use super::documents::{READ_AGAIN, RESTING, lose, parts, unruled};
+use super::looks::{conclude, fixes, refusals, refuse};
 use super::rule::resting;
 use super::whole::WHOLE;
 use super::*;
@@ -7,7 +7,7 @@ use crate::project::{Basis, CONFIGURATION, SPEC, Source};
 use crate::{Plan, Ticket, bugs};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use symbiote_core::intent::{Entry, INVARIANTS_MAX, checked_names, definition, says};
+use symbiote_core::intent::{Entry, INVARIANTS_MAX, definition, says};
 use symbiote_core::line::{LOOKS_MAX, STANDING, due_again};
 use symbiote_core::{Lens, Step};
 
@@ -18,9 +18,8 @@ const SIBLINGS_MAX: u32 = 64;
 const KNOWN: &str = "SELECT json_quote(line.words
         || coalesce(' (' || (line.body ->> '$.formula.name') || ' in '
             || (line.body ->> '$.formula.file') || ')', '')
-        || iif(line.outcome = 'declined', iif(EXISTS (
-            SELECT 1 FROM line AS files WHERE files.parent = line.id AND files.outcome = 'declined'
-        ), ' (declined by two judges)', ' (declined by a person)'), ''))
+        || iif(line.outcome = 'declined', ' (declined'
+            || coalesce(': ' || (line.body ->> '$.wrong'), ' by a person') || ')', ''))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     WHERE line.kind = ?1 AND line.added_by <> 'symbiote'
         AND coalesce(line.outcome, '') <> 'stale' AND line.body ->> '$.spans' IS NULL
@@ -273,10 +272,8 @@ impl Repo {
                 request.insert("known".into(), json!(known));
             }
             Step::Derive if matches!(row.body, Body::Project(_)) => {
-                if let Some((_, by)) = text.rsplit_once(CONFIGURATION) {
-                    let written = self.ruled(source.unwrap_or_default(), text)?;
-                    checks = checked_names(by);
-                    checks.retain(|name| !written.contains(name));
+                if text.contains(CONFIGURATION) {
+                    checks = unruled(&self.read(RESTING, [source])?, text);
                     request.insert("checks".into(), json!(checks));
                     let refused = self.misread(source.unwrap_or_default(), text, &checks)?;
                     if !refused.is_empty() {
@@ -327,29 +324,35 @@ pub(crate) fn write_down(
     let row = taken(db, ticket)?.context("another run has the row")?;
     let basis = plan.basis.as_ref().context("no row to write below")?;
     let source = basis.source.as_deref().unwrap_or_default();
+    let outcome = [Outcome::Written, Outcome::NoFinding][usize::from(entries.is_empty())];
+    match row.body {
+        Body::Bug(_) if outcome == Outcome::Written => {}
+        Body::Bug(_) if row.tries < LOOKS_MAX => put_back(db, &row, 0)?,
+        _ => done(db, &row, outcome)?,
+    }
     let below = |entry: &Entry| {
         let (words, body) = match entry {
             Entry::Gone(rule) => return lose(db, &[*rule]),
+            Entry::Wrong(why) => return refuse(db, row.id, why).map(drop),
             Entry::Behaviour(told) => {
                 let (source, quote) = (source.to_owned(), told.quote.clone());
                 (&told.words, Body::Behaviour(Behaviour { source, quote }))
             }
             Entry::Invariant(told) => {
                 let name = told.formula.clone().filter(|_| source.ends_with(SPEC));
-                let file = source.to_owned();
                 let formula = name.map(|name| Formula {
-                    file,
+                    file: source.to_owned(),
                     definition: definition(&basis.text, &name),
                     name,
                 });
-                let harm = told.harm;
                 let said = |number| basis.sentences.get(number).cloned();
                 let spans: Vec<_> = told.spans.iter().filter_map(said).collect();
                 assert!(basis.sentences.is_empty() || spans.len() == told.spans.len());
                 let body = Invariant {
                     formula,
-                    harm,
+                    harm: told.harm,
                     spans,
+                    wrong: None,
                 };
                 (&told.words, Body::Invariant(body))
             }
@@ -360,12 +363,8 @@ pub(crate) fn write_down(
                     Ok(Place { path, oid, why })
                 };
                 let files = place.files.iter().map(file).collect::<Result<_>>()?;
-                let files = Files {
-                    how: place.how.clone(),
-                    files,
-                    read: None,
-                };
-                (&basis.words, Body::Files(files))
+                let (how, read) = (place.how.clone(), None);
+                (&basis.words, Body::Files(Files { how, files, read }))
             }
         };
         let draft = Draft {
@@ -378,12 +377,20 @@ pub(crate) fn write_down(
         add(db, &draft).map(drop)
     };
     entries.iter().try_for_each(below)?;
-    let outcome = [Outcome::Written, Outcome::NoFinding][usize::from(entries.is_empty())];
     match row.body {
-        Body::Bug(_) if outcome == Outcome::Written => Ok(()),
-        Body::Bug(_) if row.tries < LOOKS_MAX => put_back(db, &row, 0),
-        _ => done(db, &row, outcome),
+        Body::Project(_) => ask_on(db, source, basis),
+        _ => Ok(()),
     }
+}
+
+fn ask_on(db: &Saving<'_>, source: &str, basis: &Basis) -> Result<()> {
+    let mut names = unruled(&rows(db, RESTING, [source])?, &basis.text);
+    names.retain(|name| !basis.checks.contains(name));
+    assert!(names.len() <= basis.text.len());
+    if source.ends_with(SPEC) && !names.is_empty() {
+        assert!(db.execute(READ_AGAIN, [source])? > 0);
+    }
+    Ok(())
 }
 
 pub(super) fn taken(db: &Saving<'_>, ticket: &Ticket) -> Result<Option<Row>> {

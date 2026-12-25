@@ -38,6 +38,8 @@ pub(super) fn replay() -> Result<()> {
     helped()?;
     meanwhile()?;
     declined()?;
+    read_twice()?;
+    asked_on()?;
     moved()?;
     unreadable()?;
     mended()?;
@@ -57,7 +59,7 @@ type Changes<'a> = &'a [(&'a str, Option<&'a str>)];
 struct Writer<'a> {
     asked: Asked,
     answers: Answers,
-    meanwhile: Option<(&'a Repo, Changes<'a>)>,
+    meanwhile: Option<&'a dyn Fn() -> Result<()>>,
 }
 
 fn writer<'a>(answers: Answers) -> Writer<'a> {
@@ -97,10 +99,7 @@ impl Model for Writer<'_> {
             told.extend(passage.remove_entry("text"));
         }
         let answer = (self.answers)(step, tries.count(), &told);
-        if let Some((repo, changes)) = self.meanwhile.take() {
-            let mut changes = changes.iter();
-            changes.try_for_each(|(path, text)| commit(repo, path, *text))?;
-        }
+        self.meanwhile.take().map_or(Ok(()), |change| change())?;
         let is_talk = matches!(step, "read" | "derive");
         assert_eq!(
             request["tool_choice"] == "none",
@@ -182,7 +181,7 @@ pub(super) fn round(repo: &Repo, answers: Answers) -> Result<(Outcome, Asked)> {
 }
 
 pub(super) fn tried(repo: &Repo, answers: Answers) -> Result<(Result<Outcome>, Asked)> {
-    tried_while(repo, answers, &[])
+    tried_during(repo, answers, &|| Ok(()))
 }
 
 fn tried_while(
@@ -190,10 +189,19 @@ fn tried_while(
     answers: Answers,
     changes: Changes<'_>,
 ) -> Result<(Result<Outcome>, Asked)> {
+    let change = |(path, text): &(&str, Option<&str>)| commit(repo, path, *text);
+    tried_during(repo, answers, &|| changes.iter().try_for_each(change))
+}
+
+fn tried_during(
+    repo: &Repo,
+    answers: Answers,
+    meanwhile: &dyn Fn() -> Result<()>,
+) -> Result<(Result<Outcome>, Asked)> {
     let mut team = Team {
         sandbox: Disposable::new(sample(Runtime::Bun))?,
         model: Writer {
-            meanwhile: Some((repo, changes)),
+            meanwhile: Some(meanwhile),
             ..writer(answers)
         },
     };
@@ -553,6 +561,7 @@ fn late() -> Result<()> {
             formula: None,
             harm: Severity::High,
             spans: vec![],
+            wrong: None,
         }),
         added_by: DEEPSEEK.into(),
         run: None,
@@ -719,6 +728,124 @@ fn declined() -> Result<()> {
     round(&repo, again)?;
     assert_eq!(ends(&repo, Kind::Behaviour)?, [Some(Outcome::Declined)]);
     assert_eq!(waiting(&repo)?, 0);
+    Ok(())
+}
+
+fn read_twice() -> Result<()> {
+    const WHY: &str = "The limit may be lowered while the number is on show.";
+    let refuse: Answers = |step, tries, request| match step {
+        "find" if request["definition"].is_string() => json!({"differs":WHY,"files":[]}),
+        _ => answers(step, tries, request),
+    };
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    commit(&repo, GUIDE, None)?;
+    for end in [Outcome::Stale, Outcome::Declined] {
+        let (_, asked) = round(&repo, refuse)?;
+        let told = request(&asked[0])?;
+        assert_eq!(
+            (asked[0].0, &told["checks"][1]),
+            ("derive", &json!("NeverAbove"))
+        );
+        let is_second = end == Outcome::Declined;
+        let known = json!([{"formula":"NeverAbove","why":WHY,
+            "words":"A shown number is never above its limit."}]);
+        assert_eq!(
+            told["refused"],
+            [Value::Null, known][usize::from(is_second)]
+        );
+        let (outcome, asked) = round(&repo, refuse)?;
+        assert_eq!(
+            (asked.len(), asked[0].0, outcome),
+            (1, "find", Outcome::Written)
+        );
+        let rule = listed(&repo, Kind::Invariant)?.pop().context("no rule")?;
+        assert_eq!((rule.outcome, wrong(&rule)), (Some(end), Some(WHY)));
+        let run = repo.inspect(rule.run.context("no run")?, false)?;
+        assert_eq!(run["covered"], WHY);
+    }
+    assert_eq!(round(&repo, refuse)?.1[0].0, "hunt", "a third sentence");
+    let both: Answers = |step, tries, request| {
+        let mut answer = answers(step, tries, request);
+        answer["differs"] = json!("Nothing.");
+        answer
+    };
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    for _ in ["derive", "read", "derive", "derive", "find", "find"] {
+        round(&repo, both)?;
+    }
+    let rules = listed(&repo, Kind::Invariant)?;
+    assert!(rules.iter().all(|rule| wrong(rule).is_none()));
+    Ok(())
+}
+
+fn wrong(rule: &Row) -> Option<&str> {
+    match &rule.body {
+        Body::Invariant(rule) => rule.wrong.as_deref(),
+        _ => None,
+    }
+}
+
+fn asked_on() -> Result<()> {
+    let both: Answers = |step, tries, request| {
+        let checks = request["checks"].as_array().map_or(&[][..], Vec::as_slice);
+        let rules = checks.iter().filter(|name| **name != "Types").map(|name| {
+            let words = format!(
+                "Whoever looks sees what holds, {} letters.",
+                name.to_string().len()
+            );
+            json!({"words":words,"formula":name,"harm":"high"})
+        });
+        let rules: Vec<_> = rules.collect();
+        let left_out = [json!({"name":"Types","why":"types"})];
+        match step {
+            "derive" => json!({"invariants":rules,"left_out":left_out}),
+            _ => answers(step, tries, request),
+        }
+    };
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    commit(&repo, GUIDE, None)?;
+    let next = |step: &str| -> Result<Value> {
+        let (_, asked) = round(&repo, both)?;
+        assert_eq!(asked[0].0, step);
+        request(&asked[0])
+    };
+    next("derive")?;
+    let rules = listed(&repo, Kind::Invariant)?;
+    let [first, second] = &rules[..] else {
+        bail!("{} rules", rules.len())
+    };
+    let ended = repo.refuse(first.id, "  It may be lowered.\n")?;
+    assert_eq!(
+        (ended.outcome, wrong(&ended)),
+        (Some(Outcome::Stale), Some("It may be lowered."))
+    );
+    let during = || repo.refuse(second.id, "It may be raised.").map(drop);
+    let (outcome, asked) = tried_during(&repo, both, &during)?;
+    assert_eq!((asked[0].0, outcome?), ("derive", Outcome::Written));
+    let told = request(&asked[0])?;
+    assert_eq!(told["checks"], json!(["Types", "NeverAbove"]));
+    let told = next("derive")?;
+    assert_eq!(
+        told["checks"],
+        json!(["Types", "Settles"]),
+        "nobody asks on"
+    );
+    assert_eq!(told["refused"][0]["why"], "It may be raised.");
+    next("find")?;
+    let place = listed(&repo, Kind::Files)?.pop().context("no files")?;
+    for (row, why) in [(place.id, "No."), (first.id, " "), (999, "No.")] {
+        assert!(
+            repo.refuse(row, why).is_err(),
+            "row {row} refused with {why:?}"
+        );
+    }
+    let rule = place.parent.context("no rule")?;
+    let ended = repo.refuse(rule, "It was right before.")?;
+    assert_eq!(ended.outcome, Some(Outcome::Declined));
+    assert_eq!(ends(&repo, Kind::Files)?, [Some(Outcome::Stale)]);
     Ok(())
 }
 
@@ -1211,6 +1338,7 @@ fn told_first() -> Result<()> {
         formula: None,
         harm: Severity::Low,
         spans: vec![],
+        wrong: None,
     };
     repo.add_row(&Draft {
         parent: None,

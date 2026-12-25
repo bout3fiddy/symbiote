@@ -75,6 +75,7 @@ pub enum Entry {
     Invariant(Invariant),
     Files(Places),
     Gone(u64),
+    Wrong(String),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

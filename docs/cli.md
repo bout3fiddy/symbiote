@@ -8,6 +8,7 @@ Most commands take a `TARGET`, the path of a local checkout (default `.`) or a G
 | [`bug`, `bugs`](#bug-and-bugs) | Report a bug in your own words, and see what became of it |
 | [`next`, `done`](#next-and-done) | Hand out a checked fix, and take the report on it |
 | [`redo`](#redo) | Fixes a bug again without the fix that was merged for it, or gives that fix its test |
+| [`refuse`](#refuse) | Turns down an invariant whose sentence is wrong |
 | `status` | Running and cut-off rounds, waiting fixes and the 50 latest rounds |
 | `inbox`, `inspect`, `report` | What needs you, one round in detail, and the numbers |
 | `app` | The [dashboard](app.md) |
@@ -110,6 +111,14 @@ symbiote redo 7 . --because "It copies a parser we already have"
 Without `--because` the fix stays, and the next round only adds the test it lacks. That test has to fail without the fix and pass with it, and only the test is merged. This needs `retain_regression` in the [policy](learning.md).
 
 It refuses when later changes build on the old fix, because it could not be taken out alone.
+
+## refuse
+
+```sh
+symbiote refuse 468 . --because "The device loses its access, no approval is taken back"
+```
+
+`refuse` is for an invariant whose sentence is wrong. The number is the one in its address in the app. The files found for it are dropped and nobody hunts there any more. If the sentence came from a formal spec, the next model writes a new one for the same formula and is told your reason. When the second sentence for a formula is refused as well, there is no third. Models do the same to each other: whoever looks for the files reads the sentence against the spec first, and two judges can hold it against the project.
 
 ## land
 

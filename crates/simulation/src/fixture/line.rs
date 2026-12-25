@@ -362,6 +362,7 @@ fn grown(repo: &Repo) -> Result<u64> {
             formula,
             harm: High,
             spans: vec![],
+            wrong: None,
         };
         repo.add_row(&draft(Some(promise), PROMISE, Body::Invariant(invariant)))
     };

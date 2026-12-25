@@ -305,6 +305,7 @@ fn drafted(words: &str, harm: Severity, is_wide: bool) -> Draft {
             formula: None,
             harm,
             spans,
+            wrong: None,
         }),
         added_by: SYMBIOTE.into(),
         run: None,
@@ -342,10 +343,12 @@ fn crowded() -> Result<()> {
     let refused = repo.add_row(&drafted(RULE, Severity::High, true))?;
     let no = "UPDATE line SET state = 'done', outcome = 'declined' WHERE id = ?1";
     let judged = repo.add_row(&drafted(JUDGED, Severity::High, true))?;
-    assert_eq!(repo.write(no, [refused])? + repo.write(no, [judged])?, 2);
-    let files = "INSERT INTO line (kind, parent, words, body, same, added_by, state, outcome)
-        VALUES ('files', ?1, 'files', '{}', 'files', 'agent', 'done', 'declined')";
-    assert_eq!(repo.write(files, [judged])?, 1);
+    assert_eq!(repo.write(no, [refused])?, 1);
+    let against = "The guide says otherwise.";
+    assert_eq!(
+        repo.refuse(judged, against)?.outcome,
+        Some(Outcome::Declined)
+    );
     let nothing: Answers = |_, _, _| json!({"invariants":[],"finding":null,"why":"All is known."});
     let rests = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 1, takes = 1,
         after_ms = ?1 WHERE id = 1";
@@ -366,9 +369,12 @@ fn crowded() -> Result<()> {
     let passage: Value = serde_json::from_str(passage.context("no text")?)?;
     let text = passage["text"].as_str().context("no text")?;
     let known = request(&asked[0])?["known"].take();
-    let by = [(JUDGED, "two judges"), (RULE, "a person")];
-    for (at, (rule, who)) in by.into_iter().enumerate() {
-        assert_eq!(known[at]["words"], format!("{rule} (declined by {who})"));
+    let why = format!(": {against}");
+    for (at, (rule, why)) in [(JUDGED, &*why), (RULE, " by a person")]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(known[at]["words"], format!("{rule} (declined{why})"));
     }
     assert!((150_000..175_000).contains(&text.len()), "{}", text.len());
     let last = format!("docs/z.md\n{COUNT}. ");

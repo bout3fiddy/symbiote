@@ -81,6 +81,9 @@ fn main() -> Result<()> {
         }
         Cmd::Done(answer) => done(&answer, json)?,
         Cmd::Redo { run, because } => report(run.repo()?.redo(run.id, because.as_deref())?, json),
+        Cmd::Refuse { rule, at, because } => {
+            report(json!(at.repo()?.refuse(rule, &because)?), json);
+        }
         Cmd::Land(run) => report(json!(run.repo()?.land_run(run.id)?), json),
         Cmd::Simulate {
             seed,
@@ -383,6 +386,15 @@ enum Cmd {
         run: Run,
         #[arg(long,value_name="WHY",help=help::BECAUSE)]
         because: Option<String>,
+    },
+    #[command(about=help::REFUSE)]
+    Refuse {
+        #[arg(help=help::RULE,value_parser=clap::value_parser!(u64).range(1..))]
+        rule: u64,
+        #[command(flatten)]
+        at: Project,
+        #[arg(long,value_name="WHY",help=help::WRONG)]
+        because: String,
     },
     #[command(about=help::LAND)]
     Land(Run),

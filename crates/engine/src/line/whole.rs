@@ -39,9 +39,8 @@ const SENTENCES: &str = "WITH said AS (
     ORDER BY row_number() OVER (
         PARTITION BY source ORDER BY instr('critical high medium low', harm), id
     ), source LIMIT ?2";
-const WIDE: &str = "SELECT json_array(json(record), iif(outcome = 'declined', iif(EXISTS (
-            SELECT 1 FROM line AS files WHERE files.parent = line.id AND files.outcome = 'declined'
-        ), ' (declined by two judges)', ' (declined by a person)'), '')) FROM line
+const WIDE: &str = "SELECT json_array(json(record), iif(outcome = 'declined', ' (declined'
+        || coalesce(': ' || (body ->> '$.wrong'), ' by a person') || ')', '')) FROM line
     WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL AND outcome IS NOT 'stale'
     ORDER BY id DESC LIMIT ?1";
 const _: () = assert!(CODE_BYTES_MAX < TEXT_BYTES_MAX);

@@ -401,7 +401,7 @@ fn wrong_promise() -> Result<()> {
     let (_, crew) = work(&repo, &[], "")?;
     assert_eq!(crew.steps(), ["derive"]);
     let told = &crew.asked[0].messages;
-    assert!(told.contains("(declined by two judges)") && !told.contains("by a person)"));
+    assert!(told.contains(&format!("(declined: {MISREAD}")), "{told}");
     Ok(())
 }
 

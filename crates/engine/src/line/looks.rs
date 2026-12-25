@@ -1,8 +1,9 @@
 use super::basis::{rest, taken};
 use super::documents::{READ_AGAIN, lose};
 use super::*;
-use crate::{Plan, Ticket, Trace, journal};
+use crate::{Plan, Ticket, Trace, journal, state::REASON_BYTES_MAX};
 use serde_json::Value;
+use symbiote_core::clipped;
 use symbiote_core::line::{LOOKS_MAX, is_refused, looked as looked_enough};
 
 const LOOKS: &str = "WITH RECURSIVE below (id) AS (
@@ -24,14 +25,15 @@ const SEEN: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state = 'taken'";
 const READ: &str = "UPDATE line SET body = json_set(body, '$.read', ?3)
     WHERE id = ?1 AND state = 'taken' AND run = ?2 AND kind = 'files'";
-const MISREAD: &str =
-    "SELECT json_array(json(rule.record), max(stage.record ->> '$.meter.summary'))
-    FROM line AS rule JOIN line AS files ON files.parent = rule.id
-    JOIN line AS bug ON bug.parent = files.id AND bug.kind = 'bug'
-    JOIN run ON run.record ->> '$.run.bug' = bug.id
-    JOIN stage ON stage.run = run.id AND stage.record ->> '$.result' = 'wrong_invariant'
-    WHERE rule.kind = 'invariant' AND rule.body ->> '$.formula.file' = ?1 GROUP BY rule.id";
-const DECLINE: &str = "UPDATE line SET outcome = 'declined' WHERE id = ?1 AND outcome = 'stale'";
+const MISREAD: &str = "SELECT record FROM line WHERE kind = 'invariant'
+    AND body ->> '$.formula.file' = ?1 AND body ->> '$.wrong' IS NOT NULL ORDER BY id";
+const REFUSE: &str = "UPDATE line SET state = 'done', body = json_set(body, '$.wrong', ?2),
+        outcome = iif(outcome IS 'declined' OR body ->> '$.formula' IS NULL OR EXISTS (
+            SELECT 1 FROM line AS one WHERE one.kind = 'invariant' AND one.id < line.id
+                AND one.body ->> '$.formula' = line.body ->> '$.formula'
+                AND one.body ->> '$.wrong' IS NOT NULL
+        ), 'declined', 'stale')
+    WHERE id = ?1 AND kind = 'invariant' AND state <> 'taken'";
 
 pub(super) fn refusals(looks: &[Trace]) -> Vec<Value> {
     let is_over = |run: &&Trace| {
@@ -143,32 +145,41 @@ fn close(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
     conclude(db, row, end, run.run.bug)
 }
 
-pub(crate) fn decline(db: &Saving<'_>, row: &Row) -> Result<()> {
+pub(crate) fn decline(db: &Saving<'_>, row: &Row, why: Option<&String>) -> Result<()> {
     assert!(matches!(row.body, Body::Files(_)));
     assert!(row.tries > 0);
     let rule = super::row(db, row.parent.context("no invariant")?)?;
-    let Body::Invariant(Invariant { formula, .. }) = &rule.body else {
+    if !matches!(rule.body, Body::Invariant(_)) {
         return looked(db, row, Outcome::Refuted, true);
-    };
+    }
     if matches!(rule.outcome, Some(Outcome::Stale | Outcome::Declined)) {
         return close(db, row, Outcome::Stale);
     }
     close(db, row, Outcome::Declined)?;
-    lose(db, &[rule.id])?;
-    let file = formula.as_ref().map(|formula| &formula.file);
-    let misread = rows::<(Row, Option<String>)>(db, MISREAD, [file])?;
-    let is_second = |(one, _): &(Row, _)| {
-        let is_same = matches!(&one.body, Body::Invariant(one) if one.formula == *formula);
-        is_same && one.id < rule.id
-    };
-    if file.is_none() || misread.iter().any(is_second) {
-        db.execute(DECLINE, [rule.id])?;
-    } else {
+    if rule.state == Progress::Taken {
+        return Ok(());
+    }
+    let why = why.map_or("Two judges held it against the project.", String::as_str);
+    refuse(db, rule.id, why).map(drop)
+}
+
+pub(super) fn refuse(db: &Saving<'_>, rule: u64, why: &str) -> Result<Row> {
+    let why = clipped(why.trim(), REASON_BYTES_MAX);
+    ensure!(!why.is_empty(), "say what is wrong with it");
+    let ended = db.execute(REFUSE, (rule, why))?;
+    changed(ended, rule).context("only an invariant nobody works on can be refused")?;
+    let rule = super::row(db, rule)?;
+    if let (Some(Outcome::Stale), Body::Invariant(told)) = (rule.outcome, &rule.body) {
+        let file = told.formula.as_ref().map(|formula| &formula.file);
         db.execute(READ_AGAIN, [file])?;
     }
-    let end = super::row(db, rule.id)?.outcome;
-    assert_ne!(end, Some(Outcome::Written));
-    Ok(())
+    lose(db, &[rule.id])?;
+    assert_eq!(rule.state, Progress::Done);
+    assert!(matches!(
+        rule.outcome,
+        Some(Outcome::Stale | Outcome::Declined)
+    ));
+    Ok(rule)
 }
 
 pub(crate) fn passed_by(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
@@ -197,20 +208,25 @@ impl Repo {
     pub(super) fn misread(&self, file: &str, text: &str, names: &[String]) -> Result<Vec<Value>> {
         assert!(!file.is_empty());
         assert!(names.iter().all(|name| !name.is_empty()));
-        let misread = self
-            .read::<(Row, Option<String>)>(MISREAD, [file])?
-            .into_iter();
-        let misread = misread.filter(|(row, _)| row.is_said(text));
-        let told = misread.filter_map(|(row, why)| match row.body {
-            Body::Invariant(Invariant {
-                formula: Some(formula),
-                ..
-            }) if names.contains(&formula.name) => {
-                Some(json!({"formula": formula.name, "words": row.words, "why": why}))
-            }
-            _ => None,
-        });
+        let misread = self.read::<Row>(MISREAD, [file])?.into_iter();
+        let told = misread
+            .filter(|row| row.is_said(text))
+            .filter_map(|row| match row.body {
+                Body::Invariant(Invariant {
+                    formula: Some(formula),
+                    wrong,
+                    ..
+                }) if names.contains(&formula.name) => {
+                    Some(json!({"formula": formula.name, "words": row.words, "why": wrong}))
+                }
+                _ => None,
+            });
         Ok(told.collect())
+    }
+
+    pub fn refuse(&self, rule: u64, why: &str) -> Result<Row> {
+        assert!(rule > 0);
+        self.change(|db| refuse(db, rule, why))
     }
 
     pub(crate) fn looks(&self, row: u64) -> Result<Vec<Trace>> {

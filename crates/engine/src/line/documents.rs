@@ -12,7 +12,7 @@ const REPLACED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
         AND outcome IS NOT 'stale'
         AND (state = 'waiting' OR state = 'done' AND NOT EXISTS (
             SELECT 1 FROM line WHERE state = 'taken' AND kind IN ('behaviour', 'invariant')))";
-const RESTING: &str = "SELECT record FROM line
+pub(super) const RESTING: &str = "SELECT record FROM line
     WHERE kind IN ('behaviour', 'invariant')
         AND ?1 IN (body ->> '$.source', body ->> '$.formula.file')";
 const LOST: &str = "WITH RECURSIVE below (id) AS (
@@ -170,19 +170,25 @@ impl Repo {
         }
         Ok(again)
     }
+}
 
-    pub(super) fn ruled(&self, source: &str, text: &str) -> Result<BTreeSet<String>> {
-        let rows = self.read::<Row>(RESTING, [source])?.into_iter();
-        let rows = rows.filter(|row| row.outcome != Some(Outcome::Stale) && row.is_said(text));
-        let names = rows.filter_map(|row| match row.body {
-            Body::Invariant(rule) => rule.formula.map(|formula| formula.name),
-            _ => None,
-        });
-        let names: BTreeSet<_> = names.collect();
-        assert!(!source.is_empty());
-        assert!(names.iter().all(|name| !name.is_empty()));
-        Ok(names)
+pub(super) fn unruled(rows: &[Row], text: &str) -> Vec<String> {
+    let by = text.rsplit_once(CONFIGURATION).map_or("", |(_, by)| by);
+    let mut names = checked_names(by);
+    let count = names.len();
+    let is_open = |row: &&Row| row.outcome != Some(Outcome::Stale) && row.is_said(text);
+    for row in rows.iter().filter(is_open) {
+        if let Body::Invariant(Invariant {
+            formula: Some(rule),
+            ..
+        }) = &row.body
+        {
+            names.retain(|name| *name != rule.name);
+        }
     }
+    assert!(names.len() <= count);
+    assert!(names.iter().all(|name| !name.is_empty()));
+    names
 }
 
 impl Repo {
@@ -215,7 +221,7 @@ impl Repo {
                 && match entry {
                     Entry::Behaviour(told) => says(&text, &told.quote),
                     Entry::Invariant(told) => told.formula.as_ref().is_none_or(is_checked),
-                    Entry::Files(_) | Entry::Gone(_) => true,
+                    Entry::Files(_) | Entry::Gone(_) | Entry::Wrong(_) => true,
                 }
         });
         let lost = count - entries.len();

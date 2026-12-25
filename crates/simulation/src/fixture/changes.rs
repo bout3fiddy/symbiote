@@ -237,6 +237,7 @@ fn rule(repo: &Repo, words: &str, harm: Severity) -> Result<u64> {
             formula,
             harm,
             spans: vec![],
+            wrong: None,
         }),
         added_by: FINDER.into(),
         run: None,
