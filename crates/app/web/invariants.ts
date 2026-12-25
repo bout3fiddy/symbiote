@@ -10,11 +10,12 @@ export type Rule = Omit<Invariant, 'bugs' | 'behaviour'> & { behaviour: Behaviou
 export const words: Record<Kind, string> = { open: 'Broken', working: 'Being checked', bare: 'Not checked yet', fixed: 'Bug fixed', checked: 'No break found', quiet: 'No longer promised' }
 export const kinds = Object.keys(words) as Kind[]
 const harms = ['critical', 'high', 'medium', 'low']
+const reports: Behaviour = { id: 0, kind: 'behaviour', words: 'Without a rule', source: '', quote: null, invariants: 0 }
 
 export const looked = (look: Taken) => look.state === 'done' && !['stale', 'interrupted'].includes(look.outcome ?? '')
 
 export const sources_of = ({ spans, behaviour }: Pick<Rule, 'spans' | 'behaviour'>): [string, string][] =>
-  spans.length ? spans.map((said) => [said.source, `“${said.words}”`]) : behaviour ? [[behaviour.source, behaviour.quote ? `“${behaviour.quote}”` : behaviour.quote === '' ? 'Learnt from a bug fixed here' : 'Read from here']] : []
+  spans.length ? spans.map((said) => [said.source, `“${said.words}”`]) : behaviour?.id ? [[behaviour.source, behaviour.quote ? `“${behaviour.quote}”` : behaviour.quote === '' ? 'Learnt from a bug fixed here' : 'Read from here']] : []
 
 export const twins_of = ({ id, formula }: Rule, rules: Rule[]) =>
   rules.filter((r) => r.id !== id && formula && r.formula?.file === formula.file && r.formula.name === formula.name).sort((a, b) => a.id - b.id)
@@ -67,7 +68,7 @@ function area_of(rule: Invariant, facts: Facts): string {
 export function rules_of(line: Line, facts: Facts): { behaviours: Behaviour[]; rules: Rule[] } {
   const by_run = new Map(facts.bugs.flatMap((bug) => bug.runs.map((run) => [run.id, bug] as const)))
   const heads = new Map<string, Behaviour>()
-  const by_id = new Map<number | null, Behaviour>()
+  const by_id = new Map<number | null, Behaviour>([[0, reports]])
   for (const each of line.behaviours) {
     const said = each.kind === 'project' ? heading(each.words) : each.words
     const head = heads.get(`${each.source}\n${said}`) ?? { ...each, words: said, invariants: 0 }

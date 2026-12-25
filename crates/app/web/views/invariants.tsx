@@ -23,7 +23,7 @@ export function use_rules(facts: Facts): (Found & { more: number; more_behaviour
     void ask<Line>(`/api/invariants?project=${encodeURIComponent(project)}`).catch(() => null).then((line) => take(project, at, line) && turn((n) => n + 1))
   }, [project, boot, invariants])
   const line = line_of(project)
-  return useMemo(() => line && { ...rules_of(line, facts), more: line.invariants_total - line.invariants.length, more_behaviours: line.behaviours_total - line.behaviours.length }, [line, facts])
+  return useMemo(() => line && { ...rules_of({ ...line, invariants: line.invariants.map((r) => (r.behaviour === 0 ? { ...r, words: short(r.words, 160) } : r)) }, facts), more: line.invariants_total - line.invariants.length, more_behaviours: line.behaviours_total - line.behaviours.length }, [line, facts])
 }
 
 export const Unread = () => <Empty title="The invariants cannot be read" body="Symbiote tries again when the next one changes." />
@@ -84,7 +84,7 @@ function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boole
       <List key={`${kind} ${wanted}`} items={listed} first={8} row={([behaviour, own], last) => (
         <Row
           key={behaviour?.id ?? 0} href={own[0] ? to_invariant(own[0].id) : ''} title={behaviour?.words ?? 'Added on their own'} last={last}
-          note={own.length ? `${many(own.length, 'invariant')}, ${touched(own)}` : 'No invariant yet'}
+          note={own.length ? `${many(own.length, behaviour?.id === 0 ? 'report' : 'invariant')}, ${touched(own)}` : 'No invariant yet'}
           lead={<Area small named={false} name="" bugs={0} files={blocks_of(own)} wide={narrow ? 56 : 120} tall={44} />}
           end={own[0] && !narrow ? <State kind={own[0].kind} word={said_of(own)} /> : <span />}
         />
@@ -126,7 +126,7 @@ function Map_of({ facts, rules, area, narrow }: { facts: Facts; rules: Rule[]; a
 export function Invariants({ facts, area: asked, size }: { facts: Facts; area: string; size: number }) {
   const found = use_rules(facts)
   const { behaviours, rules: every, more, more_behaviours } = found ?? { behaviours: [], rules: [], more: 0, more_behaviours: 0 }
-  const rules = every.filter((r) => r.kind !== 'quiet')
+  const rules = every.filter((r) => r.kind !== 'quiet' && r.behaviour?.id !== 0)
   const area = facts.areas.includes(asked) ? asked : ''
   const inside = rules.filter((r) => !area || r.area === area)
   const broken = inside.filter((r) => r.kind === 'open')
@@ -235,8 +235,8 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
           </Panel>
         </div>
         <div class="half">
-          <Panel title={behaviour?.words ?? 'Added on its own'} note={behaviour ? 'What it belongs to, and what else must hold for that.' : 'No behaviour stands above it.'}>
-            {kin.length ? <RuleRows rules={kin} note={(r) => (r.files_total ? touched([r]) : 'No files yet')} /> : <Empty title="Nothing else" body="This is its only invariant so far." />}
+          <Panel title={behaviour?.words ?? 'Added on its own'} note={behaviour?.id === 0 ? 'Bugs somebody reported. Symbiote looks for each in the files it may be in.' : behaviour ? 'What it belongs to, and what else must hold for that.' : 'No behaviour stands above it.'}>
+            {kin.length ? <RuleRows rules={kin} note={(r) => (r.files_total ? touched([r]) : 'No files yet')} /> : <Empty title="Nothing else" body="It is the only one here so far." />}
           </Panel>
         </div>
       </div>

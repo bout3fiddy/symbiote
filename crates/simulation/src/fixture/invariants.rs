@@ -14,6 +14,12 @@ const WEB: [(&str, &str); 3] = [
 ];
 const MISREAD: &str = "The text allows one more.";
 const OTHER: u64 = 5;
+const REPORT: Case = (
+    "The total is one too high",
+    "Broken",
+    &["written"],
+    &[("waiting", 1)],
+);
 type Case = (
     &'static str,
     &'static str,
@@ -21,7 +27,7 @@ type Case = (
     &'static [(&'static str, u64)],
 );
 
-const CASES: [Case; 29] = [
+const CASES: [Case; 30] = [
     (
         "its bug was given up",
         "Not checked yet",
@@ -171,6 +177,12 @@ const CASES: [Case; 29] = [
         &["no_finding"],
         &[("waiting", OTHER)],
     ),
+    (
+        "its files showed only a bug that was known",
+        "Partly checked",
+        &["duplicate"],
+        &[],
+    ),
 ];
 
 const DROPPED: [Case; 5] = [
@@ -273,6 +285,8 @@ fn grown(repo: &Repo) -> Result<()> {
     promise("It says so")?;
     let [left, dropped @ ..] = &DROPPED;
     lay(repo, Some(gone), left)?;
+    let report = add(repo, None, REPORT.0, Body::Bug(Bug::default()))?;
+    below(repo, report, &REPORT)?;
     for case in dropped {
         let rule = lay(repo, None, case)?;
         end(repo, rule, "stale", 3)?;
@@ -293,9 +307,13 @@ fn grown(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-fn lay(repo: &Repo, parent: Option<u64>, (words, _, looks, bugs): &Case) -> Result<u64> {
-    assert_ne!(parent, Some(0));
-    let rule = add(repo, parent, words, invariant())?;
+fn lay(repo: &Repo, parent: Option<u64>, case: &Case) -> Result<u64> {
+    let rule = add(repo, parent, case.0, invariant())?;
+    below(repo, rule, case)
+}
+
+fn below(repo: &Repo, rule: u64, (words, _, looks, bugs): &Case) -> Result<u64> {
+    assert!(!words.is_empty());
     let mut first = None;
     for (nr, look) in looks.iter().enumerate() {
         let (path, look) = look.split_once(' ').unwrap_or(("sum.ts", look));
@@ -351,7 +369,7 @@ fn cut(repo: &Repo) -> Result<()> {
         list.filter_map(|each| Some(each["words"].as_str()?.to_owned()))
             .collect()
     };
-    assert_eq!(found["invariants_total"], CASES.len() + DROPPED.len());
+    assert_eq!(found["invariants_total"], CASES.len() + DROPPED.len() + 1);
     assert_eq!(words(&found["invariants"]), [CASES[3].0, CASES[2].0]);
     let broken = &found["invariants"][1];
     assert_eq!(broken["bugs_total"], 3);
@@ -380,7 +398,7 @@ fn shown(repo: &Repo) -> Result<()> {
     let line = serde_json::to_vec(&repo.invariants(100)?)?;
     let said = process::run(&mut bun, line, FIXTURE_BYTES_MAX, 20)?;
     let said: Value = serde_json::from_slice(&said)?;
-    for (words, state, looks, _) in CASES.iter().chain(&DROPPED) {
+    for (words, state, looks, _) in CASES.iter().chain(&DROPPED).chain([&REPORT]) {
         assert_eq!(said["said"][words], *state, "{words}");
         let mut ended = looks
             .iter()
@@ -397,7 +415,7 @@ fn shown(repo: &Repo) -> Result<()> {
         assert_eq!(said["files"][words], json!([read, bugs]), "{words}");
     }
     let known = said["said"].as_object().map(|all| all.len());
-    assert_eq!(known, Some(CASES.len() + DROPPED.len()));
+    assert_eq!(known, Some(CASES.len() + DROPPED.len() + 1));
     for (words, sources) in [
         (
             CASES[0].0,
@@ -405,6 +423,7 @@ fn shown(repo: &Repo) -> Result<()> {
         ),
         (CASES[1].0, json!([["README.md", "“It adds up”"]])),
         (CASES[2].0, json!([])),
+        (REPORT.0, json!([])),
         (
             "no file is known",
             json!([["a.md", "“It adds.”"], ["b.md", "“It shows.”"]]),
@@ -426,6 +445,7 @@ fn shown(repo: &Repo) -> Result<()> {
         said["others"],
         json!({other: [format!("{other}, waiting")]})
     );
+    assert_eq!(said["reports"], json!([REPORT.0]));
     let headings = json!(["It is gone", "It adds up", "Touch wake", "It says so"]);
     assert_eq!(said["headings"], headings);
     assert_eq!(said["is_newest"], true, "a late answer won");

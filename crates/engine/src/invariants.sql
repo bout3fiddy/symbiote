@@ -13,13 +13,17 @@ WITH found AS MATERIALIZED (
 bug AS (SELECT * FROM found WHERE NOT is_other),
 rule AS MATERIALIZED (
   SELECT
-    rule.id, rule.parent, rule.words, rule.body, rule.harm, rule.added_by, rule.added_ms,
-    rule.outcome,
-    coalesce(rule.outcome, '') IN ('stale', 'declined')
-      OR up.kind = 'behaviour' AND coalesce(up.outcome, '') IN ('stale', 'declined') AS is_dropped,
+    rule.id, iif(rule.kind = 'bug', 0, rule.parent) AS parent, rule.words, rule.body,
+    coalesce(rule.harm, 'critical') AS harm, rule.added_by, rule.added_ms, rule.outcome,
+    rule.kind = 'invariant' AND (
+      coalesce(rule.outcome, '') IN ('stale', 'declined')
+      OR up.kind = 'behaviour' AND coalesce(up.outcome, '') IN ('stale', 'declined')
+    ) AS is_dropped,
     rule.id IN (SELECT of FROM bug WHERE NOT is_settled) AS is_open
   FROM line AS rule LEFT JOIN line AS up ON up.id = rule.parent
   WHERE rule.kind = 'invariant' AND (NOT is_dropped OR rule.id IN (SELECT of FROM bug))
+    OR rule.kind = 'bug' AND rule.outcome IS NOT 'stale'
+      AND rule.id IN (SELECT parent FROM line WHERE kind = 'files')
 ),
 shown AS MATERIALIZED (
   SELECT * FROM rule ORDER BY is_open DESC, is_dropped, id DESC LIMIT ?1
@@ -28,7 +32,8 @@ look AS MATERIALIZED (
   SELECT
     place.id, place.parent AS of, place.body,
     place.same IN (SELECT same FROM miss WHERE is_full) AS is_seen,
-    place.outcome IS 'declined' OR place.same IN (SELECT same FROM miss) AS is_begun,
+    coalesce(place.outcome, '') IN ('declined', 'refuted', 'unproven', 'duplicate')
+      OR place.same IN (SELECT same FROM miss) AS is_begun,
     place.state <> 'done'
       AND place.id NOT IN (SELECT look FROM bug WHERE NOT is_settled) AS is_left,
     iif(place.state = 'done', 2, place.state = 'waiting') AS turn
