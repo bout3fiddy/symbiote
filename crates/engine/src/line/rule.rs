@@ -1,7 +1,8 @@
 use super::*;
 
 const LEARNT: &str = "SELECT json_array(record ->> '$.run.target',
-        proof ->> '$.candidate.edit.invariant', (
+        iif(EXISTS (SELECT 1 FROM line WHERE kind = 'behaviour' AND parent = ?2), NULL,
+            proof ->> '$.candidate.edit.invariant'), (
             SELECT stage.record ->> '$.meter.model' FROM stage
             WHERE run = run.id AND stage.record ->> '$.action' = 'repair' ORDER BY nr DESC LIMIT 1
         ))
@@ -21,10 +22,12 @@ pub(crate) fn leave_behind(db: &Saving<'_>, row: &Row, run: u64) -> Result<()> {
     assert_ne!(row.state, Progress::Done);
     let above = rows::<Row>(db, ABOVE, (row.id, ABOVE_MAX as u32))?;
     let is_rule = |row: &Row| matches!(row.body, Body::Invariant(_)) && row.added_by != SYMBIOTE;
-    if row.bug()?.undo.is_some() || above.iter().any(is_rule) {
+    let undo = row.bug()?.undo.as_ref();
+    if undo.is_some_and(|undo| !undo.why.is_empty()) || above.iter().any(is_rule) {
         return Ok(());
     }
-    let learnt = rows::<(String, Option<String>, Option<String>)>(db, LEARNT, [run])?.pop();
+    let learnt =
+        rows::<(String, Option<String>, Option<String>)>(db, LEARNT, (run, row.parent))?.pop();
     let (source, words, author) = learnt.context("missing run")?;
     let Some(words) = words else { return Ok(()) };
     let quote = String::new();

@@ -24,13 +24,14 @@ impl Repo {
         Ok(Some(id))
     }
 
-    pub fn redo(&self, id: u64, why: &str) -> Result<Value> {
+    pub fn redo(&self, id: u64, why: Option<&str>) -> Result<Value> {
         assert!(id > 0);
         let _lock = self.transaction(true)?;
         self.refresh()?;
         let trace = self.trace(id)?.context("unknown run")?;
-        let why = clipped(why.trim(), REASON_BYTES_MAX / 2).to_owned();
-        ensure!(!why.is_empty(), "say what the next fix should do better");
+        let is_said = why.is_none_or(|why| !why.trim().is_empty());
+        ensure!(is_said, "say what the next fix should do better");
+        let why = clipped(why.unwrap_or_default().trim(), REASON_BYTES_MAX / 2).to_owned();
         ensure!(
             trace.outcome == Some(Outcome::Landed) && trace.run.undo.is_none(),
             "run {id} merged no fix that can be taken back"
@@ -48,7 +49,15 @@ impl Repo {
         let mut plan = self.plan_for_target(found, runtime, &target, trace.lens, None)?;
         plan.take_back(undo.clone());
         assert_eq!(plan.undo, undo);
+        ensure!(
+            !why.is_empty() || plan.kept_test.is_some(),
+            "a fix gets its test only with retain_regression in the policy"
+        );
         self.snapshot(&plan)?;
+        let (parent, words) = match &*why {
+            "" => (trace.run.bug, claim.title.clone()),
+            _ => (None, why),
+        };
         let bug = Bug {
             target: Some(target),
             runtime: Some(runtime),
@@ -58,8 +67,8 @@ impl Repo {
         };
         assert!(bug.undo.is_some());
         let id = self.add_row(&Draft {
-            parent: None,
-            words: why,
+            parent,
+            words,
             body: Body::Bug(bug),
             added_by: AGENT.into(),
             run: None,

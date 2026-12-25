@@ -27,12 +27,6 @@ impl Snapshot {
                 .iter()
                 .all(|f| f.contents.len() <= SOURCE_BYTES_MAX)
         );
-        assert!(
-            edits
-                .files
-                .iter()
-                .any(|f| plan.editable.contains_key(&f.path))
-        );
         let mut files = edits.files;
         for undone in &self.undone {
             if files.iter().all(|file| file.path != undone.path) {
@@ -52,7 +46,7 @@ impl Snapshot {
         let Some(own) = &plan.kept_test else {
             return Ok(None);
         };
-        assert!(plan.undo.is_none());
+        assert!(plan.undo.is_none() || plan.keeps_fix());
         let title = edit.test.clone().unwrap_or_default();
         let is_kept = |file: &Patch| {
             plan.recipe.test_command(&file.path, Some(&title)).is_some()
@@ -124,7 +118,11 @@ impl Edits {
                 plan.files_max()
             ));
         }
-        if !files.iter().any(|f| plan.editable.contains_key(&f.path)) {
+        let is_fix = files.iter().any(|f| plan.editable.contains_key(&f.path));
+        if is_fix && plan.keeps_fix() {
+            return Err("the merged fix stays as it is: answer with its test alone".into());
+        }
+        if !is_fix && !plan.keeps_fix() {
             return Err("edit must modify at least one eligible production file".into());
         }
         if files.iter().any(|f| {

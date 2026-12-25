@@ -17,8 +17,9 @@ pub const DONE: &str = "Report what became of a fix you took";
 pub const CLAIM: &str = "The claim that came with the fix, needed once somebody took it";
 pub const MERGED: &str = "The full id of the commit on the branch that holds the fix";
 pub const DECLINED: &str = "Why the fix should not be merged, which later hunts are told";
-pub const REDO: &str = "Fix a bug again without the fix that was merged for it";
-pub const BECAUSE: &str = "What was wrong with the merged fix, which the next writer is told";
+pub const REDO: &str = "Fix a bug again without its merged fix, or give that fix its test";
+pub const BECAUSE: &str = "What was wrong with the merged fix, for the next writer. Without \
+    it the fix stays and only gets the test it lacks";
 pub const HOW: &str = "Merge this fix the way this project merges its changes. Fetch the \
     proposal from checkout. If the project has moved on since base, rebase the fix, then check \
     that the probe fails without it and passes with it. Models wrote the proof, so treat it as \

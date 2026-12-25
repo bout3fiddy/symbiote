@@ -7,7 +7,7 @@ Most commands take a `TARGET`, the path of a local checkout (default `.`) or a G
 | [`attach`](#attach) | Hunts and repairs, round after round |
 | [`bug`, `bugs`](#bug-and-bugs) | Report a bug in your own words, and see what became of it |
 | [`next`, `done`](#next-and-done) | Hand out a checked fix, and take the report on it |
-| [`redo`](#redo) | Fixes a bug again without the fix that was merged for it |
+| [`redo`](#redo) | Fixes a bug again without the fix that was merged for it, or gives that fix its test |
 | `status` | Running and cut-off rounds, waiting fixes and the 50 latest rounds |
 | `inbox`, `inspect`, `report` | What needs you, one round in detail, and the numbers |
 | `app` | The [dashboard](app.md) |
@@ -106,6 +106,8 @@ symbiote redo 7 . --because "It copies a parser we already have"
 ```
 
 `redo` is for a merged fix that works but should be done differently. The next round starts from your branch without that fix, is told your reason, and looks for another one. The new fix and the removal of the old one form a single change, with the same limits, checks and reviews as any other. Until it is merged, the old fix stays. After three failed rounds or $1.50, Symbiote gives up and nothing changes.
+
+Without `--because` the fix stays, and the next round only adds the test it lacks. That test has to fail without the fix and pass with it, and only the test is merged. This needs `retain_regression` in the [policy](learning.md).
 
 It refuses when later changes build on the old fix, because it could not be taken out alone.
 

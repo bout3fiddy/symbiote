@@ -38,6 +38,52 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     ] {
         redone(case, after).with_context(|| format!("redone {after:?}"))?;
     }
+    [false, true]
+        .iter()
+        .try_for_each(|is_known| tested(case, *is_known))
+}
+
+fn tested(case: Sample, is_known: bool) -> Result<()> {
+    let metadata = sample(Runtime::Bun).metadata;
+    let case = Sample { metadata, ..case };
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let mut fix = case.fix();
+    fix["invariant"] = json!("The limit is never passed.");
+    let first = round(&repo, case, fix, None)?;
+    land(&repo, Some(first))?;
+    commit(&repo, &[("range.ts", &(text(&repo)? + LATER))])?;
+    if !is_known {
+        assert_eq!(
+            repo.write("DELETE FROM line WHERE kind = 'behaviour'", [])?,
+            1
+        );
+    }
+    assert!(repo.redo(1, None).is_err(), "asked for a test nobody wants");
+    let policy = dir.path().join(".git/policy.json");
+    fs::write(&policy, r#"{"retain_regression":true}"#)?;
+    repo.policy(Some(&policy))?;
+    repo.redo(1, None)?;
+    let main = repo.base()?.head;
+    let test = ["range.test.ts", "", case.probe];
+    let change = [case.path, case.before, case.after];
+    for (edit, end) in [
+        (edits(&[change, test]), Outcome::NoRepair),
+        (edits(&[test]), Outcome::Ready),
+    ] {
+        let mut edit = edit;
+        edit["test"] = json!("limit");
+        edit["invariant"] = json!("The lower number wins.");
+        let run = round(&repo, case, edit, Some(""))?;
+        assert_eq!(run.outcome, end);
+        if end == Outcome::Ready {
+            land(&repo, Some(run))?;
+        }
+    }
+    let changed = repo.git(&["diff", "--name-only", &main, "HEAD"])?;
+    assert_eq!(changed.trim(), "range.test.ts", "more than the test");
+    let rules = repo.rows(Some(symbiote_core::line::Kind::Behaviour), None)?;
+    assert_eq!(rules.len(), 1, "not one rule for one bug");
     Ok(())
 }
 
@@ -61,7 +107,7 @@ fn redone(case: Sample, after: After) -> Result<()> {
     big["test"] = json!("limit");
     big["invariant"] = json!("The lower number wins.");
     let run = round(&repo, case, big, None)?;
-    assert!(repo.redo(1, WHY).is_err(), "took back what is not merged");
+    assert!(repo.redo(1, Some(WHY)).is_err(), "it is not merged");
     let fix = run.ticket.proposal.context("no proposal")?.commit;
     repo.git(&["merge", "-q", "--squash", &fix])?;
     commit(&repo, &[("helper.ts", MIXED)])?;
@@ -72,10 +118,10 @@ fn redone(case: Sample, after: After) -> Result<()> {
         commit(&repo, &[("other.test.ts", NEEDS)])?;
     }
     charge(&repo, 1)?;
-    assert!(repo.redo(1, " ").is_err(), "took back without a reason");
-    assert!(repo.redo(9, WHY).is_err(), "took back an unknown run");
+    assert!(repo.redo(1, Some(" ")).is_err(), "no reason given");
+    assert!(repo.redo(9, Some(WHY)).is_err(), "took back an unknown run");
     queue(&repo)?;
-    let taken = repo.redo(1, WHY)?;
+    let taken = repo.redo(1, Some(WHY))?;
     let hunt = &repo.inspect(1, false)?["stages"][0];
     assert_eq!(
         (&taken["body"]["undo"]["why"], &taken["body"]["finder"]),
@@ -124,7 +170,7 @@ fn settled(repo: &Repo, case: Sample) -> Result<()> {
     assert_eq!(repo.git(&["rev-parse", "HEAD^"])?, main, "not one commit");
     assert!(open_bugs(repo, true)?.is_empty());
     for done in [1, id] {
-        assert!(repo.redo(done, WHY).is_err(), "took run {done} back again");
+        assert!(repo.redo(done, Some(WHY)).is_err(), "took {done} back");
     }
     Ok(())
 }

@@ -80,7 +80,7 @@ fn main() -> Result<()> {
             report(json!({"fix":fix,"how":help::HOW}), json);
         }
         Cmd::Done(answer) => done(&answer, json)?,
-        Cmd::Redo { run, because } => report(run.repo()?.redo(run.id, &because)?, json),
+        Cmd::Redo { run, because } => report(run.repo()?.redo(run.id, because.as_deref())?, json),
         Cmd::Land(run) => report(json!(run.repo()?.land_run(run.id)?), json),
         Cmd::Simulate {
             seed,
@@ -382,7 +382,7 @@ enum Cmd {
         #[command(flatten)]
         run: Run,
         #[arg(long,value_name="WHY",help=help::BECAUSE)]
-        because: String,
+        because: Option<String>,
     },
     #[command(about=help::LAND)]
     Land(Run),

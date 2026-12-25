@@ -126,25 +126,29 @@ impl Repo {
         let Some(undo) = &plan.undo else {
             return Ok(vec![]);
         };
-        assert!(plan.kept_test.is_none());
         assert!(plan.change_diff.is_none());
         ensure!(sha(&undo.commit), "invalid commit to take back");
         let (from, to) = (format!("{}^", undo.commit), &undo.commit);
         let names = self.git(&["diff", "--name-only", "--no-renames", "-z", &from, to])?;
         let names = names.split_terminator('\0');
         let paths: Vec<&str> = names.filter(|p| plan.editable.contains_key(*p)).collect();
+        let read = || {
+            let files = paths.iter().map(|path| {
+                Ok(Patch {
+                    path: (*path).to_owned(),
+                    mode: plan.editable[*path].clone(),
+                    contents: snapshot_source(root, path)?,
+                })
+            });
+            files.collect::<Result<Vec<_>>>()
+        };
+        let fixed = read()?;
+        assert_eq!(fixed.len(), paths.len());
         ensure!(
             (1..=plan.files_max()).contains(&paths.len()) && revert(self, root, to, &paths),
             "later changes build on this fix, so it cannot be taken back"
         );
-        let undone = paths.into_iter().map(|path| {
-            Ok(Patch {
-                path: path.to_owned(),
-                mode: plan.editable[path].clone(),
-                contents: snapshot_source(root, path)?,
-            })
-        });
-        undone.collect()
+        if plan.keeps_fix() { Ok(fixed) } else { read() }
     }
 
     fn checkout(&self, plan: &Plan) -> Result<TempDir> {
