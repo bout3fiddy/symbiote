@@ -1,7 +1,7 @@
 import type { Atlas, Code, End, File, Run, Step, Yard } from './store'
 
 export type BugKind = NonNullable<End['bug']>[0]
-export type Bug = { id: number; title: string; file: string; kind: BugKind; word: string; story: string; severity: string; runs: Run[]; first_ms: number; last_ms: number; fixed_ms: number; gone: boolean }
+export type Bug = { id: number; title: string; file: string; kind: BugKind | 'bare'; word: string; story: string; severity: string; runs: Run[]; first_ms: number; last_ms: number; fixed_ms: number; gone: boolean }
 export type Rated = File & { area: string; open: number; fixed: number; checks: number; checked_ms: number; risk: number; why: string; state: string }
 
 export type Near = { path: string; uses: boolean; used: boolean; edits: number; traced: number; pull: number }

@@ -1,13 +1,15 @@
-WITH found AS MATERIALIZED (
+WITH origin AS MATERIALIZED (
+  SELECT record ->> '$.run.bug' AS bug, min(record ->> '$.run.row') AS look FROM run GROUP BY bug
+),
+found AS MATERIALIZED (
   SELECT
     bug.id, bug.run, bug.words, bug.state, bug.outcome, files.id AS look, files.parent AS of,
     bug.parent IS NULL AS is_other,
     coalesce(bug.outcome IN (
       'landed', 'refuted', 'unproven', 'duplicate', 'declined', 'no_finding'
     ), false) AS is_settled
-  FROM line AS bug JOIN line AS files ON files.kind = 'files' AND files.id = coalesce(
-    bug.parent, (SELECT min(record ->> '$.run.row') FROM run WHERE record ->> '$.run.bug' = bug.id)
-  )
+  FROM line AS bug LEFT JOIN origin ON origin.bug = bug.id
+  JOIN line AS files ON files.kind = 'files' AND files.id = coalesce(bug.parent, origin.look)
   WHERE bug.kind = 'bug'
 ),
 bug AS (SELECT * FROM found WHERE NOT is_other),
@@ -129,9 +131,8 @@ SELECT json_object(
           'is_settled', json(iif(is_settled, 'true', 'false')),
           'is_other', json(iif(is_other, 'true', 'false')), 'misread', (
             SELECT max(record ->> '$.meter.summary') FROM stage
-            WHERE stage.run = one.run
-              AND record ->> '$.result'
-                = iif(one.outcome = 'disputed', 'sources_disagree', 'wrong_invariant')
+            WHERE stage.run = one.run AND (record ->> '$.result' = 'wrong_invariant'
+              OR one.outcome = 'disputed' AND record ->> '$.result' = 'sources_disagree')
           )
         ))
         FROM (

@@ -34,7 +34,7 @@ const CASES: [Case; 32] = [
         "two sources disagree and a second look waits",
         "Two sources disagree",
         &["disputed", "waiting"],
-        &[("disputed", DISPUTE)],
+        &[("disputed", DISPUTE), ("disputed", 4)],
     ),
     (
         "its bug was given up",
@@ -341,8 +341,9 @@ fn grown(repo: &Repo) -> Result<()> {
     assert_eq!(repo.write(named, [DROPPED[4].0, DROPPED[6].0])?, 3);
     let wrong = "UPDATE line SET body = json_set(body, '$.wrong', 'no') WHERE words = ?1";
     assert_eq!(repo.write(wrong, [DROPPED[5].0])?, 1);
-    let open = "UPDATE line SET state = 'done', outcome = 'disputed' WHERE words = ?1";
-    assert_eq!(repo.write(open, [CASES[31].0])?, 1);
+    let open = "UPDATE line SET state = 'done', outcome = 'disputed'
+        WHERE kind = 'invariant' AND words IN (?1, ?2)";
+    assert_eq!(repo.write(open, [CASES[0].0, CASES[31].0])?, 2);
     add(repo, Some(gone), "it went with its promise", invariant())?;
     end(repo, gone, "stale", 3)?;
     Ok(())
@@ -474,7 +475,7 @@ fn shown(repo: &Repo) -> Result<()> {
         assert_eq!(said["sources"][words], sources, "{words}");
     }
     let [wrong, old, next] = [DROPPED[4].0, DROPPED[6].0, "nothing is found"];
-    assert_eq!(said["misread"], json!([BOTH, MISREAD, MISREAD]));
+    assert_eq!(said["misread"], json!([MISREAD, BOTH, MISREAD, MISREAD]));
     for (rule, twins) in [
         (wrong, json!([old, next])),
         (next, json!([wrong, old])),

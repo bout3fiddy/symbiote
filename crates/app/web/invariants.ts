@@ -4,11 +4,12 @@ import type { Behaviour, Invariant, Line, Look, Taken } from './store'
 import type { Held } from './whole'
 
 export type Kind = 'open' | 'working' | 'bare' | 'fixed' | 'checked' | 'quiet'
-export type Flaw = Invariant['bugs'][number] & { kind: 'open' | 'working' | 'fixed' | 'quiet'; known: Bug | undefined }
+export type Flaw = Invariant['bugs'][number] & { kind: Exclude<Kind, 'checked'>; known: Bug | undefined }
 export type Rule = Omit<Invariant, 'bugs' | 'behaviour'> & { behaviour: Behaviour | null; kind: Kind; said: string; area: string; flaws: Flaw[]; others: Flaw[] }
 
 export const words: Record<Kind, string> = { open: 'Broken', working: 'Being checked', bare: 'Not checked yet', fixed: 'Bug fixed', checked: 'No break found', quiet: 'No longer promised' }
 export const kinds = Object.keys(words) as Kind[]
+export const disagree = 'Two sources disagree'
 const harms = ['critical', 'high', 'medium', 'low']
 const reports: Behaviour = { id: 0, kind: 'behaviour', words: 'Without a rule', source: '', quote: null, invariants: 0 }
 
@@ -35,8 +36,9 @@ export const take = (project: string, at: string, line: Line | null) => wanted.g
 export const heading = (path: string) => base(path).replace(/\.\w+(?=$|, part )/, '').replace(/[-_]+/g, ' ').replace(/(?<=[a-z0-9])[A-Z]+/g, (cap) => ` ${cap.length > 1 ? cap : cap.toLowerCase()}`)
 
 function flaw_of(bug: Invariant['bugs'][number], known: Bug | undefined): Flaw {
-  const proved = bug.outcome === 'disputed' || (known !== undefined && known.kind !== 'quiet')
+  const proved = known !== undefined && known.kind !== 'quiet'
   const fixed = bug.outcome === 'landed' || known?.kind === 'fixed'
+  if (bug.outcome === 'disputed' && !fixed) return { ...bug, known: known && { ...known, kind: 'bare', word: disagree }, kind: 'bare' }
   return { ...bug, known, kind: fixed ? 'fixed' : bug.is_settled ? 'quiet' : proved ? 'open' : bug.state === 'done' ? 'quiet' : 'working' }
 }
 
@@ -44,12 +46,12 @@ function state_of(rule: Invariant, flaws: Flaw[]): [Kind, string] {
   const has = (kind: Flaw['kind']) => flaws.some((f) => f.kind === kind)
   const { files_total: all, files_seen: seen, files_begun: begun } = rule
   const more = rule.files_left ? ', looking for more' : ''
-  if (has('open')) return ['open', flaws.some((f) => f.outcome === 'disputed') ? 'Two sources disagree' : `Broken${more}`]
+  if (has('open')) return ['open', `Broken${more}`]
   if (has('working')) return ['working', 'Being tested']
   if (rule.looks.some((look) => look.state === 'taken')) return ['working', rule.looks.some(looked) ? 'Being checked again' : 'Being checked']
+  if (rule.outcome === 'disputed') return ['bare', has('bare') ? disagree : 'Called wrong, a person has to decide']
   if (has('fixed')) return ['fixed', `Bug fixed${more}`]
   if (rule.is_dropped) return ['quiet', rule.wrong || rule.looks.some((look) => look.outcome === 'declined') ? 'The rule was wrong' : words.quiet]
-  if (rule.outcome === 'disputed') return ['bare', 'Called wrong, a person has to decide']
   if (seen > 0 && seen < all) return ['bare', `No break in ${seen} of ${many(all, 'file')}`]
   if (begun > seen) return ['bare', 'Partly checked']
   const kind = seen > 0 ? 'checked' : 'bare'
