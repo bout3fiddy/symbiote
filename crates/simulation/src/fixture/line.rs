@@ -173,15 +173,16 @@ impl Queue {
     fn new(root: &Path) -> Result<Self> {
         let repo = init(root, sample(Runtime::Bun))?;
         drop(repo.lock()?);
-        Ok(Self(repo, 0))
+        keep(&repo, &json!({"run":{"id":1}}))?;
+        Ok(Self(repo, 1))
     }
 
     fn add(&self, count: usize, kind: Kind, body: &Value) -> Result<()> {
         let add = "WITH RECURSIVE place (nr) AS (
                 SELECT 1 UNION ALL SELECT nr + 1 FROM place WHERE nr < ?3
             )
-            INSERT INTO line (kind, words, body, same, added_by)
-            SELECT ?1 ->> '$', 'x', ?2, ?2 || nr, 'x' FROM place";
+            INSERT INTO line (kind, words, body, same, added_by, run)
+            SELECT ?1 ->> '$', 'x', ?2, ?2 || nr, 'x', iif(?1 = '\"fix\"', 1, NULL) FROM place";
         let row = (json!(kind).to_string(), body.to_string(), count as u32);
         assert_eq!(self.0.write(add, row)?, count);
         Ok(())

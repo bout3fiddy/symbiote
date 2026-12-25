@@ -72,7 +72,7 @@ const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE id = ?1 AND state = 'waiting'";
 const DUE: &str = "SELECT id FROM line WHERE state = 'waiting' AND after_ms <= ?1
-    AND (kind <> 'files' OR parent NOT IN (
+    AND (kind <> 'fix' OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed'))";
 const UP: &str = "up (id, is_reported, is_wide, harm, parent) AS (
         SELECT id, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent FROM line

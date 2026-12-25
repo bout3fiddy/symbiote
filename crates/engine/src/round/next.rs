@@ -62,7 +62,7 @@ const UNFINISHED: &str = "SELECT
     FROM (
         SELECT id, cut_offs, after_ms FROM unfinished
         UNION ALL SELECT run, tries, after_ms FROM line
-        WHERE state = 'waiting' AND kind IN ('proof', 'fix')
+        WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
     ) GROUP BY id ORDER BY id";
 
 pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
