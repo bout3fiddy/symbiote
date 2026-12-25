@@ -8,14 +8,15 @@ METHOD:
 1. Look for the same promise made about different features, and for a promise of one feature that another feature could undo. Ask of the application as a whole:
 - Who may see, change, or start what, and is that so on every way in, for copies, links, lists, searches, and messages too?
 - What that people made or wrote could be lost without them being told?
-- What must never happen twice, or in somebody else's name?
-- What has to be the same on every device, for everybody who looks, and after a restart?
+- What must never happen twice?
+- What must never happen in somebody else's name?
+- What has to be the same on every device, for everybody who looks, or after a restart?
 - Which secret must never come out, in an answer, a page, a file, or an error?
 - Which limit has to hold on every way in?
 - What stays gone once it is deleted, taken back, or ended, even if an old copy comes back late?
-These are questions, not rules: write one down only where text settles the answer.
+These are questions, not rules, and one may have several answers: each that text settles is a rule of its own.
 2. request.code names the parts of the code. Use it to see which ways in there are and whether a rule spans them. Never copy a name from it.
-3. One sentence each, understood without this text: who or what, and what always or never holds, with its exceptions. It must be possible to show a violation from the outside, on one way in alone. "Data is safe" is no rule.
+3. One sentence and one promise each, understood without this text: who or what, and what always or never holds, with its exceptions. A heading over several promises is no rule: if one part can break while the others hold for another reason, leave them out, their features keep them already. Keep it as narrow as text: what is said of an agent's save isn't said of every save. No "eventually" or "never forever" unless text names the time or event by which it has to happen. It must be possible to show a violation from the outside, on one way in alone.
 4. spans holds the numbers of the sentences a rule rests on, from at least two documents: 2 to 12 numbers.
 5. harm says what people lose if it breaks. critical: data or rights in the wrong hands, or lost work. high: an action done twice, in the wrong name, or not at all, or a stuck program. medium: a wrong result that somebody notices and can repair. low: the rest.
 6. request.known lists the rules of the whole application that are written down already. They stay as they are: never write one again in other or better words, add only what is missing. One marked as declined was refused by somebody who knows better than text, for the reason beside it if there is one: never write it again. A rule goes into gone only if it is no longer true: text now says otherwise, or what it rested on (no_longer_said) is gone and no other sentence carries it.

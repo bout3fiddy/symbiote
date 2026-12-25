@@ -3,7 +3,7 @@ use super::intent::{Answers, commit, ends, listed, request, round, start};
 use super::*;
 use symbiote_core::Severity;
 use symbiote_core::line::Kind;
-use symbiote_engine::line::{Body, Draft, Files, Invariant, Said};
+use symbiote_engine::line::{Body, Draft, Files, Formula, Invariant, Said};
 
 const TYPED: &str = "docs/typed.md";
 const FILED: &str = "docs/filed.md";
@@ -336,9 +336,20 @@ fn crowded() -> Result<()> {
     repo.save(&repo.state()?)?;
     assert_eq!(repo.write(many, [COUNT as u32])?, COUNT);
     let refused = repo.add_row(&drafted(RULE, Severity::High, true))?;
-    let no = "UPDATE line SET state = 'done', outcome = 'declined' WHERE id = ?1";
+    let formula = Formula {
+        file: "formal/a.tla".into(),
+        name: "Gone".into(),
+        definition: "TRUE".into(),
+    };
+    let argued = repo.add_row(&Draft {
+        body: Body::rule(Some(formula), Severity::High, vec![]),
+        ..drafted(SECOND, Severity::High, false)
+    })?;
+    let end = "UPDATE line SET state = 'done', outcome = ?2 WHERE id = ?1";
     let judged = repo.add_row(&drafted(JUDGED, Severity::High, true))?;
-    assert_eq!(repo.write(no, [refused])?, 1);
+    for (rule, outcome) in [(refused, "declined"), (argued, "disputed")] {
+        assert_eq!(repo.write(end, (rule, outcome))?, 1);
+    }
     let against = "The guide says otherwise.";
     assert_eq!(
         refuse(&repo, judged, against, false)?.outcome,
@@ -372,6 +383,7 @@ fn crowded() -> Result<()> {
         assert_eq!(known[at]["words"], format!("{rule} (declined{why})"));
     }
     assert!((150_000..175_000).contains(&text.len()), "{}", text.len());
+    assert!(!text.contains(SECOND), "told what two sources disagree on");
     let last = format!("docs/z.md\n{COUNT}. ");
     assert!(text.contains(&last), "one document is not heard");
     let shown = text.lines().filter(|line| line.ends_with('x')).count();

@@ -12,12 +12,14 @@ const TEXT_BYTES_MAX: usize = 160 * 1024;
 const CODE_BYTES_MAX: usize = 24 * 1024;
 const CODE_DEPTH_MAX: usize = 8;
 const SENTENCES_MAX: u32 = 4096;
-const KNOWN: &str = "WITH said AS (
-        SELECT id, coalesce(body ->> '$.source', body ->> '$.formula.file') AS source FROM line
+const SAID: &str = "WITH said AS (
+        SELECT id, words, harm,
+            coalesce(body ->> '$.source', body ->> '$.formula.file') AS source
+        FROM line
         WHERE kind IN ('behaviour', 'invariant') AND source IS NOT NULL
-            AND coalesce(outcome, '') NOT IN ('stale', 'declined')
-    ),
-    last (id) AS (
+            AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')
+    )";
+const KNOWN: &str = ", last (id) AS (
         SELECT coalesce(max(id), 0) FROM line WHERE kind = 'project' AND body ->> '$.path' = ?1
     )
     SELECT json_object(
@@ -29,15 +31,9 @@ const KNOWN: &str = "WITH said AS (
     ) FROM said, last";
 const REPLACED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
     WHERE kind = 'project' AND body ->> '$.path' = ?1 AND state <> 'taken'";
-const SENTENCES: &str = "WITH said AS (
-        SELECT id, words, harm,
-            coalesce(body ->> '$.source', body ->> '$.formula.file') AS source
-        FROM line
-        WHERE kind IN ('behaviour', 'invariant') AND source IS NOT NULL
-            AND coalesce(outcome, '') NOT IN ('stale', 'declined') AND id < ?1
-    )
+const SENTENCES: &str = "
     SELECT json_array(id, json_object('source', iif(source = '', 'Added by hand', source),
-        'words', words)) FROM said
+        'words', words)) FROM said WHERE id < ?1
     ORDER BY row_number() OVER (
         PARTITION BY source ORDER BY instr('critical high medium low', harm), id
     ), source LIMIT ?2";
@@ -50,7 +46,7 @@ const _: () = assert!(CODE_BYTES_MAX < TEXT_BYTES_MAX);
 impl Repo {
     pub(super) fn step_back(&self, head: &str) -> Result<()> {
         assert!(!head.is_empty());
-        let known = self.read::<Known>(KNOWN, [WHOLE])?;
+        let known = self.read::<Known>(&format!("{SAID}{KNOWN}"), [WHOLE])?;
         assert!(known.len() <= 1);
         if !known.first().is_some_and(is_due) {
             return Ok(());
@@ -62,7 +58,8 @@ impl Repo {
     }
 
     pub(super) fn whole(&self, plan: &Plan, row: &Row) -> Result<Option<Basis>> {
-        let all: Vec<(u64, Said)> = self.read(SENTENCES, (row.id, SENTENCES_MAX))?;
+        let all: Vec<(u64, Said)> =
+            self.read(&format!("{SAID}{SENTENCES}"), (row.id, SENTENCES_MAX))?;
         let count = all.len();
         let is_said = |span: &&Said| all.iter().any(|(_, said)| said.words == span.words);
         let known = self.read::<(Row, String)>(WIDE, [KNOWN_MAX])?;
