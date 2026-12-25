@@ -9,7 +9,7 @@ export function Head({ title, note = '', bugs = '', back = '', to = '', live = f
         <div class="named">
           <div class="name">
             {back && <Back to={back} href={to} light={live} />}
-            <Words kind={title.length > (innerWidth < 700 ? 12 : 30) ? 'figure' : 'hero'} tone={tone}>{title}</Words>
+            <Words kind={title.length > 120 ? 'title' : title.length > (innerWidth < 700 ? 12 : 30) ? 'figure' : 'hero'} tone={tone}>{title}</Words>
             {note && <Words firm tone={live ? 'light' : 'quiet'}>{note}</Words>}
             {bugs && <Words firm tone={live ? 'light' : 'bug'}>{bugs}</Words>}
           </div>

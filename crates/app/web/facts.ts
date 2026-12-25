@@ -11,6 +11,13 @@ export type Station = { name: string; words: string[]; lines: number; files: num
 const day = 86_400_000
 
 export const base = (file: string) => file.slice(file.lastIndexOf('/') + 1)
+export function known_as(path: string, among: string[]): string {
+  const parts = path.split('/')
+  let name = parts.pop()!
+  const is_vague = () => /^((mod|lib|index)\.|src\/)/.test(name) || among.some((other) => other !== path && other.endsWith(`/${name}`))
+  while (parts.length > 0 && is_vague()) name = `${parts.pop()}/${name}`
+  return name
+}
 export const many = (n: number, one: string, more = `${one}s`) => `${n.toLocaleString('en-GB')} ${n === 1 ? one : more}`
 export const money = (usd: number) => `$${usd < 10 ? usd.toFixed(2) : Math.round(usd).toLocaleString('en-GB')}`
 

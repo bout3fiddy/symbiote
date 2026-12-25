@@ -1,5 +1,5 @@
 import type { Bug, Facts } from './facts'
-import { base, many } from './facts'
+import { base, known_as, many } from './facts'
 import type { Behaviour, Invariant, Line, Taken } from './store'
 import type { Held } from './whole'
 
@@ -83,8 +83,9 @@ export function said_of(rules: Rule[]): string {
 }
 
 export function touched(rules: Rule[], most = 2): string {
-  const names = [...new Set(rules.flatMap((r) => r.files.map((f) => base(f.path))))]
-  if (names.length === 0) return 'no files yet'
-  const said = names.length > most ? [...names.slice(0, most), many(names.length - most, 'more file')] : names
+  const paths = [...new Set(rules.flatMap((r) => r.files.map((f) => f.path)))]
+  if (paths.length === 0) return 'no files yet'
+  const names = paths.slice(0, most).map((path) => known_as(path, paths))
+  const said = paths.length > most ? [...names, many(paths.length - most, 'more file')] : names
   return said.length > 1 ? `${said.slice(0, -1).join(', ')} and ${said.at(-1)}` : said[0]!
 }

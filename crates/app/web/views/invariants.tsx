@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { ago, base, many } from '../facts'
+import { ago, base, known_as, many } from '../facts'
 import { Head } from '../head'
 import type { Kind, Rule } from '../invariants'
 import { blocks_of, held_by, kinds, line_of, looked, rules_of, said_of, take, touched, want, words } from '../invariants'
@@ -9,7 +9,7 @@ import { Area, Choice, Empty, Field, Key, Panel, Row, State, Tally, Words } from
 import type { Behaviour, Line, Taken } from '../store'
 import { ask } from '../store'
 import { Whole, Wide } from '../whole'
-import { BugRows, FileState } from './shared'
+import { BugRows } from './shared'
 
 type Found = { behaviours: Behaviour[]; rules: Rule[] }
 
@@ -29,14 +29,23 @@ export const Unread = () => <Empty title="The invariants cannot be read" body="S
 
 export const More = ({ count, one }: { count: number; one: string }) => (count > 0 ? <Words kind="small" tone="quiet">{`${many(count, `more ${one}`)} not shown. The open ones come first.`}</Words> : null)
 
-export function RuleRows({ rules, note, plain = false, first = 8 }: { rules: Rule[]; note: (rule: Rule) => string; plain?: boolean; first?: number }) {
+function List<T>({ items, first, row }: { items: T[]; first: number; row: (item: T, last: boolean) => JSX.Element }) {
   const [more, grow] = useState(first)
   return (
     <>
-      <div class="list">{rules.slice(0, more).map((r, k) => <Row key={r.id} href={to_invariant(r.id)} title={r.words} note={note(r)} end={plain ? <span /> : <State kind={r.kind} word={r.said} />} last={k === Math.min(more, rules.length) - 1} />)}</div>
-      {rules.length > more && <button class="more" onClick={() => grow(more + 12)}><Words kind="small" firm>{`Show more of ${rules.length}`}</Words></button>}
+      <div class="list">{items.slice(0, more).map((item, k) => row(item, k === Math.min(more, items.length) - 1))}</div>
+      {items.length > more && <button class="more" onClick={() => grow(more + 12)}><Words kind="small" firm>{`Show more of ${items.length}`}</Words></button>}
     </>
   )
+}
+
+export const RuleRows = ({ rules, note, plain = false, first = 8 }: { rules: Rule[]; note: (rule: Rule) => string; plain?: boolean; first?: number }) =>
+  <List items={rules} first={first} row={(r, last) => <Row key={r.id} href={to_invariant(r.id)} title={r.words} note={note(r)} end={plain ? <span /> : <State kind={r.kind} word={r.said} />} last={last} />} />
+
+function FileRows({ files, facts }: { files: Rule['files']; facts: Facts }) {
+  const paths = files.map((f) => f.path)
+  const bugs = (path: string) => facts.by_path.get(path)?.open ?? 0
+  return <List items={files} first={6} row={(f, last) => <Row key={f.path} href={to_file(f.path)} title={known_as(f.path, paths)} note={f.why} end={bugs(f.path) ? <State kind="open" word={many(bugs(f.path), 'bug')} /> : <span />} last={last} />} />
 }
 
 export const Sides = ({ value }: { value: 'Files' | 'Invariants' }) => <Choice options={['Files', 'Invariants']} value={value} hrefs={[to_view('code'), to_view('invariants')]} />
@@ -57,7 +66,6 @@ function Counts({ rules }: { rules: Rule[] }) {
 function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boolean; narrow: boolean }) {
   const [kind, turn] = useState<Kind | ''>('')
   const [find, seek] = useState('')
-  const [more, grow] = useState(8)
   const wanted = find.trim().toLowerCase()
   const fits = (r: Rule) => (!kind || r.kind === kind) && [r.words, r.behaviour?.words ?? '', ...r.files.map((f) => f.path)].some((text) => text.toLowerCase().includes(wanted))
   const groups = new Map<Behaviour | null, Rule[]>()
@@ -67,23 +75,20 @@ function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boole
   const shown = present(rules)
   return (
     <Panel title="Behaviours" note="What the project promises. Each block is one invariant that keeps it.">
-      <div onInput={(e) => (seek((e.target as HTMLInputElement).value), grow(8))}><Field hint="Find a behaviour, an invariant or a file" /></div>
+      <div onInput={(e) => seek((e.target as HTMLInputElement).value)}><Field hint="Find a behaviour, an invariant or a file" /></div>
       <div onClick={(e) => {
         const name = (e.target as Element).closest('a')?.getAttribute('layer-name')
-        if (name) (turn(kinds.find((each) => words[each] === name) ?? ''), grow(8))
+        if (name) turn(kinds.find((each) => words[each] === name) ?? '')
       }}><Choice options={['All', ...shown.map((each) => words[each])]} value={kind ? words[kind] : 'All'} hrefs={[]} counts={[rules.length, ...shown.map((each) => rules.filter((r) => r.kind === each).length)]} /></div>
-      <div class="list">
-        {listed.slice(0, more).map(([behaviour, own], k) => (
-          <Row
-            key={behaviour?.id ?? 0} href={own[0] ? to_invariant(own[0].id) : ''} title={behaviour?.words ?? 'Added on their own'} last={k === Math.min(more, listed.length) - 1}
-            note={own.length ? `${many(own.length, 'invariant')}, ${touched(own)}` : 'No invariant yet'}
-            lead={<Area small named={false} name="" bugs={0} files={blocks_of(own)} wide={narrow ? 56 : 120} tall={44} />}
-            end={own[0] && !narrow ? <State kind={own[0].kind} word={said_of(own)} /> : <span />}
-          />
-        ))}
-      </div>
+      <List key={`${kind} ${wanted}`} items={listed} first={8} row={([behaviour, own], last) => (
+        <Row
+          key={behaviour?.id ?? 0} href={own[0] ? to_invariant(own[0].id) : ''} title={behaviour?.words ?? 'Added on their own'} last={last}
+          note={own.length ? `${many(own.length, 'invariant')}, ${touched(own)}` : 'No invariant yet'}
+          lead={<Area small named={false} name="" bugs={0} files={blocks_of(own)} wide={narrow ? 56 : 120} tall={44} />}
+          end={own[0] && !narrow ? <State kind={own[0].kind} word={said_of(own)} /> : <span />}
+        />
+      )} />
       {listed.length === 0 && <Empty title="None here" body="Try another word or another list." />}
-      {listed.length > more && <button class="more" onClick={() => grow(more + 12)}><Words kind="small" firm>{`Show more of ${listed.length}`}</Words></button>}
     </Panel>
   )
 }
@@ -187,7 +192,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
         <More count={rule.bugs_total - flaws.length} one="bug" />
       </Panel>}
       <Panel bare title="Files it touches" note={files.length > 1 ? 'The likeliest place for a bug is first.' : ''}>
-        {files.length ? <div class="list">{files.map((f, k) => <Row key={f.path} href={to_file(f.path)} title={base(f.path)} note={f.why} end={<FileState file={facts.by_path.get(f.path)} />} last={k === files.length - 1} />)}</div> : <Empty title="No files yet" body={rule.outcome === 'no_finding' ? 'Symbiote found no file that decides this.' : 'Symbiote still has to find where this is decided.'} />}
+        {files.length ? <FileRows key={id} files={files} facts={facts} /> : <Empty title="No files yet" body={rule.outcome === 'no_finding' ? 'Symbiote found no file that decides this.' : 'Symbiote still has to find where this is decided.'} />}
       </Panel>
     </div>
   )
@@ -198,11 +203,10 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
         {size < 1000 ? [beside, map] : [map, beside]}
         <div class="half">
           <Panel title="Checks" note={again ? 'The files as they are now still have to be checked.' : last ? 'Newest first. Finding no break does not prove that there is none.' : ''}>
-            {!last && <Empty title="No check yet" body="Nobody has tried to break it yet." />}
-            <div class="list">{rule.looks.slice(0, 12).map((look, k) => {
+            {!last ? <Empty title="No check yet" body="Nobody has tried to break it yet." /> : <div class="list">{rule.looks.slice(0, 12).map((look, k) => {
               const run = ran(look)
               return <Row key={k} href={run ? to_run(run.id) : ''} title={looks[look.outcome ?? look.state] ?? 'Ended early'} note="" end={<Words kind="small" tone="quiet">{run ? ago(run.finished_ms ?? run.started_ms, now) : ''}</Words>} last={k === Math.min(12, rule.looks.length) - 1} />
-            })}</div>
+            })}</div>}
             {rule.looks_total > 12 && <Words kind="small" tone="quiet">{`${many(rule.looks_total - 12, 'earlier check')} not shown.`}</Words>}
           </Panel>
           <Panel title="Where it comes from" note="">
