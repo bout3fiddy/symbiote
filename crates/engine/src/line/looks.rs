@@ -22,6 +22,10 @@ const SEARCHERS: &str = "SELECT DISTINCT json_quote(model) FROM looked
     WHERE same = (SELECT same FROM line WHERE id = ?1)";
 const PASSED_BY: &str = "SELECT count(*) FROM run JOIN line ON line.id = run.record ->> '$.run.bug'
     WHERE run.record ->> '$.run.row' = ?1 AND line.parent IS NOT ?1";
+const ANSWERS: &str = "SELECT count(*) FROM run
+    WHERE record ->> '$.run.row' = ?1 AND record ->> '$.run.bug' IS NOT ?1
+        AND (coalesce(record ->> '$.outcome', '') NOT IN ('interrupted', 'written')
+            OR record ->> '$.run.bug' IS NOT NULL)";
 const SEEN: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state = 'taken'";
 const READ: &str = "UPDATE line SET body = json_set(body, '$.read', ?3)
@@ -107,7 +111,8 @@ pub(crate) fn looked(db: &Saving<'_>, row: &Row, end: Outcome, is_claimed: bool)
     assert!(matches!(row.body, Body::Files(_)));
     assert_eq!(row.state, Progress::Taken);
     let is_told = report(db, row)?.is_some();
-    let Some(answer) = looked_enough(end, is_claimed, is_told, row.tries) else {
+    let [answers, _] = tries(db, row)?;
+    let Some(answer) = looked_enough(end, is_claimed, is_told, answers) else {
         return put_back(db, row, 0);
     };
     close(db, row, answer)?;
@@ -127,6 +132,16 @@ fn report(db: &Saving<'_>, row: &Row) -> Result<Option<Row>> {
     let report = above.filter(is_open);
     assert!(report.is_none() || matches!(row.body, Body::Files(_)));
     Ok(report)
+}
+
+pub(super) fn tries(db: &Saving<'_>, row: &Row) -> Result<[u32; 2]> {
+    if row.bug().is_err() && report(db, row)?.is_none() {
+        return Ok([row.tries; 2]);
+    }
+    let answers = db.query_row(ANSWERS, [row.id], |row| row.get(0))?;
+    assert_eq!(row.state, Progress::Taken);
+    assert!(row.tries <= row.takes);
+    Ok([answers, row.tries.saturating_sub(answers)])
 }
 
 pub(super) fn conclude(db: &Saving<'_>, row: &Row, end: Outcome, bug: Option<u64>) -> Result<()> {
@@ -196,7 +211,8 @@ pub(crate) fn passed_by(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
     let row = taken(db, ticket)?.context("another run has the row")?;
     assert!(matches!(row.body, Body::Files(_)));
     let before: u32 = db.query_row(PASSED_BY, [row.id], |row| row.get(0))?;
-    if before > 0 || row.tries >= LOOKS_MAX {
+    let is_told = report(db, &row)?.is_some();
+    if before > 0 && !is_told || tries(db, &row)?[0] >= LOOKS_MAX {
         close(db, &row, Outcome::Interrupted)
     } else {
         put_back(db, &row, 0)

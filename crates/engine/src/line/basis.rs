@@ -1,5 +1,5 @@
 use super::documents::{READ_AGAIN, RESTING, lose, parts, unruled};
-use super::looks::{conclude, fixes, refusals, refuse};
+use super::looks::{conclude, fixes, refusals, refuse, tries};
 use super::rule::resting;
 use super::whole::WHOLE;
 use super::*;
@@ -337,7 +337,7 @@ pub(crate) fn write_down(
     let outcome = [Outcome::Written, Outcome::NoFinding][usize::from(entries.is_empty())];
     match row.body {
         Body::Bug(_) if outcome == Outcome::Written => {}
-        Body::Bug(_) if row.tries < LOOKS_MAX => put_back(db, &row, 0)?,
+        Body::Bug(_) if tries(db, &row)?[0] < LOOKS_MAX => put_back(db, &row, 0)?,
         _ => done(db, &row, outcome)?,
     }
     let below = |entry: &Entry| {
@@ -416,7 +416,7 @@ pub(super) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
         return Ok(());
     };
     assert_eq!(Some(row.id), ticket.row);
-    let due = due_again(row.tries, crate::now_ms()?);
+    let due = due_again(tries(db, &row)?[1], crate::now_ms()?);
     due.map_or_else(
         || conclude(db, &row, Outcome::Interrupted, None),
         |due| put_back(db, &row, due),

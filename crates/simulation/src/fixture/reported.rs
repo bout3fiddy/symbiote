@@ -22,6 +22,7 @@ pub(super) fn replay() -> Result<()> {
         searched(is_moving).with_context(|| format!("main moves: {is_moving}"))?;
     }
     missed()?;
+    unplaced()?;
     answered()?;
     known()?;
     moved()?;
@@ -236,19 +237,7 @@ fn missed() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
     report(&repo, WORDS, None, None)?;
-    let mut cut = Controller {
-        repo: &repo,
-        options: options(),
-        emit: &mut |_| {},
-    };
-    let run = cut.round(&mut Cut)?.context("missing run")?;
-    assert_eq!(run.outcome, Outcome::Interrupted);
-    assert_eq!(
-        reports(&repo, None)?[0]["state"],
-        "waiting",
-        "lost a report"
-    );
-    wake(&repo)?;
+    broken_off(&repo)?;
     let blind = |place| {
         let mut model = Reporter::new(&repo, case);
         (model.place, model.finds) = (place, false);
@@ -265,6 +254,9 @@ fn missed() -> Result<()> {
     let (end, actions, _) = round(&repo, blind(Some(case.path)))?;
     assert_eq!((end, &actions[..]), (Outcome::Written, &[Action::Find][..]));
     for state in ["waiting", "waiting", "no_finding"] {
+        if state == "no_finding" {
+            broken_off(&repo)?;
+        }
         let (end, actions, hunters) = round(&repo, blind(None))?;
         assert_eq!(
             (end, &actions[..]),
@@ -280,6 +272,47 @@ fn missed() -> Result<()> {
     (free.words, free.finds) = (None, false);
     let (_, actions, _) = round(&repo, free)?;
     assert_eq!(actions, [Action::Hunt], "never let go of a report");
+    Ok(())
+}
+
+fn broken_off(repo: &Repo) -> Result<()> {
+    let mut cut = Controller {
+        repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let run = cut.round(&mut Cut)?.context("missing run")?;
+    assert_eq!(run.outcome, Outcome::Interrupted);
+    assert_eq!(reports(repo, None)?[0]["state"], "waiting", "lost a report");
+    wake(repo)
+}
+
+fn unplaced() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = start(dir.path(), case)?;
+    report(&repo, WORDS, None, None)?;
+    for place in ["other.ts", "third.ts"] {
+        fs::write(repo.root.join("third.ts"), "export const more = 1\n")?;
+        repo.git(&["add", "third.ts"])?;
+        let mut model = Reporter::new(&repo, case);
+        model.place = Some(place);
+        assert_eq!(round(&repo, model)?.1, [Action::Find]);
+        repo.git(&["rm", "-qf", place])?;
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "gone"])?;
+    }
+    broken_off(&repo)?;
+    broken_off(&repo)?;
+    let mut asked = BTreeSet::new();
+    for state in ["waiting", "waiting", "no_finding"] {
+        let mut model = Reporter::new(&repo, case);
+        model.place = None;
+        let (end, actions, searchers) = round(&repo, model)?;
+        assert_eq!((end, actions), (Outcome::NoFinding, vec![Action::Find]));
+        let family = symbiote_core::model_family(&searchers[0]).to_owned();
+        assert!(asked.insert(family), "asked {searchers:?} again");
+        assert_eq!(reports(&repo, None)?[0]["state"], state);
+    }
     Ok(())
 }
 
@@ -331,15 +364,6 @@ fn answered() -> Result<()> {
         assert_eq!(bug["state"], end, "{verdict}");
         assert_eq!(bug["runs"].as_array().map(Vec::len), Some(1 + hunts));
         assert!(repo.offered(now_ms()?)?.iter().all(|row| !row.is_reported));
-    }
-    let dir = tempdir()?;
-    let repo = start(dir.path(), case)?;
-    report(&repo, WORDS, None, None)?;
-    for state in ["waiting", "waiting", "no_finding"] {
-        let mut model = Reporter::new(&repo, case);
-        model.place = None;
-        assert_eq!(round(&repo, model)?.1, [Action::Find]);
-        assert_eq!(reports(&repo, None)?[0]["state"], state);
     }
     Ok(())
 }
@@ -695,7 +719,7 @@ impl Model for Reporter<'_> {
         let is_mend = told.contains("Your previous probe");
         let is_hunt = is_mend || told.contains("OBJECTIVE:");
         let model = request["model"].as_str().context("missing model")?;
-        if is_hunt {
+        if is_hunt || is_search {
             self.hunters.push(model.to_owned());
         }
         if is_search {

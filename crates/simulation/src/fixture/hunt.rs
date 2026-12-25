@@ -40,6 +40,7 @@ pub(super) fn replay() -> Result<()> {
     never_judged()?;
     known_already()?;
     passed_by()?;
+    three_others()?;
     asked_whose()?;
     fixed_later()?;
     withdrawn()?;
@@ -912,6 +913,36 @@ fn passed_by() -> Result<()> {
         let end = (tries == 2).then_some(Outcome::Interrupted);
         assert_eq!((row.tries as usize, row.outcome), (tries, end));
     }
+    Ok(())
+}
+
+fn three_others() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let told = report(&repo, "12 is shown and the limit is 9", None, None)?;
+    assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
+    let hunts = (12..).take(LOOKS_MAX as usize).map(|number| {
+        let probe = sample(Runtime::Bun).probe;
+        let probe = probe.replace("12", &number.to_string());
+        let mut hunt = found(&format!("another promise, {number}"), &probe);
+        hunt["finding"]["breaks_invariant"] = json!(false);
+        hunt["finding"]["target"] = json!("other.ts");
+        hunt
+    });
+    let hunts: Vec<_> = hunts.collect();
+    let (outcome, crew) = work(&repo, &hunts, "wrong_behavior")?;
+    assert_eq!(outcome, Outcome::Refuted);
+    let looks = &crew.asked[..hunts.len()];
+    assert!(looks.iter().all(|call| call.step == "hunt"));
+    let models: std::collections::BTreeSet<_> = looks.iter().map(|call| &call.model).collect();
+    assert_eq!(models.len(), hunts.len(), "asked somebody twice");
+    let row = files(&repo)?;
+    let end = Some(Outcome::Interrupted);
+    assert_eq!((row.tries, row.outcome), (LOOKS_MAX, end));
+    let bugs = listed(&repo, Kind::Bug)?;
+    assert_eq!(bugs.len(), 1 + hunts.len());
+    let report = bugs.iter().find(|row| told["id"] == row.id);
+    assert_eq!(report.context("no report")?.outcome, end);
     Ok(())
 }
 
