@@ -8,7 +8,7 @@ WORDS = ("landed", "kept", "corrected", "refused", "nothing")
 STEPS = ("read", "derive", "find", "hunt", "judge", "repair", "review")
 SIDE_WORK = {"judge": "repair", "repair": "review"}
 OVER = ("refuted", "unproven", "duplicate", "rejected", "declined", "no_repair", "landed")
-EMPTY = ("no_finding", "refuted", "unproven", "duplicate")
+NO = ("duplicate", "invalid_probe")
 WRONG = """kind <> 'files' AND outcome IS 'declined' AND (body ->> '$.formula' IS NOT NULL OR NOT
     EXISTS (SELECT 1 FROM line AS files WHERE files.parent = line.id
         AND files.outcome = 'declined'))"""
@@ -32,15 +32,26 @@ def drafted(later, end, is_fixed):
 
 
 def voted(vote, panel, step, end, is_fixed):
-    if vote != panel:
+    if vote != (panel == "approved"):
         return "corrected"
-    if vote == "rejected":
+    if not vote:
         return "kept"
     is_right = is_fixed if step == "judge" else end == "fixed"
     return "landed" if is_right else "refused" if end in OVER else "kept"
 
 
-def results(run, fixed, below):
+def written(run, model, rows, right):
+    begun, over = run["started_ms"] // 1000, (run["finished_ms"] or 0) // 1000
+    own = [
+        (row in right, is_wrong)
+        for row, parent, writer, added, is_wrong in rows
+        if (parent, writer) == (run["run"].get("row"), model) and begun <= added <= over
+    ]
+    is_right, is_wrong = max(own, default=(False, False))
+    return "landed" if is_right else "refused" if is_wrong else "kept"
+
+
+def results(run, fixed, rows, right):
     stages, bug = run["stages"], run["run"].get("bug")
     is_back = run.get("feedback") in ("regressed", "false-positive")
     end = "fixed" if run["outcome"] == "landed" and not is_back else run["outcome"]
@@ -52,30 +63,18 @@ def results(run, fixed, below):
         if step in ("judge", "review"):
             for call in meter.get("calls") or []:
                 if call.get("reason") in ("approved", "rejected") and call.get("input_tokens"):
-                    vote = call["reason"]
-                    yield step, call["model"], voted(vote, result, step, end, is_fixed)
+                    vote = call["reason"] == "approved"
+                    why = None if vote or result in ("approved", "rejected") else result
+                    yield step, call["model"], voted(vote, result, step, end, is_fixed), why
         elif step == "repair":
             is_empty = result == "no_valid_edit"
             word = drafted([] if is_empty else stages[at + 1 :], end, is_fixed)
-            yield step, meter["model"], "refused" if is_empty and word == "kept" else word
+            yield step, meter["model"], "refused" if is_empty and word == "kept" else word, None
         elif step in STEPS[:4] and at == 0:
             word = "landed" if end == "fixed" else ended(end, is_fixed)
             if step != "hunt":
-                word = below.get((run["run"].get("row"), meter["model"]), "kept")
-            yield step, meter["model"], "nothing" if result == "no_finding" else word
-
-
-def carried_up(db, fixed):
-    below, wrong, best = {}, [], lambda words: min(words, key=WORDS.index)
-    rows = f"SELECT id, parent, added_by, kind, outcome, {WRONG} FROM line ORDER BY id DESC"
-    for row, parent, writer, kind, outcome, is_wrong in db.execute(rows):
-        words = [word for (above, _), word in below.items() if above == row]
-        words += ["landed"] if row in fixed else []
-        words += ["refused"] if kind == "files" and outcome in EMPTY else []
-        wrong += [(parent, writer)] if is_wrong else []
-        if words:
-            below[parent, writer] = best(words + [below.get((parent, writer), "nothing")])
-    return dict.fromkeys(wrong, "refused") | below
+                word = written(run, meter["model"], rows, right)
+            yield step, meter["model"], "nothing" if result == "no_finding" else word, None
 
 
 def main(path, first=0, last=2**62):
@@ -84,13 +83,18 @@ def main(path, first=0, last=2**62):
     is_good = lambda run: run.get("feedback") not in ("regressed", "false-positive")
     fixed = {run["run"].get("bug") for run in runs if run["outcome"] == "landed" and is_good(run)}
     fixed.discard(None)
-    below, count, usd = carried_up(db, fixed), collections.Counter(), collections.Counter()
+    select = f"SELECT id, parent, added_by, added_ms / 1000, {WRONG} FROM line ORDER BY id DESC"
+    rows, right = db.execute(select).fetchall(), set(fixed)
+    for row, parent, *_ in rows:
+        right |= {parent} if row in right else set()
+    count, usd, whys = collections.Counter(), collections.Counter(), collections.Counter()
     for run in runs:
         if not int(first) <= run["run"]["id"] <= int(last):
             continue
-        for step, model, word in results(run, fixed, below):
-            model = model or "unknown"
-            count.update([(step, model, word), (step, "all", word)])
+        for step, model, word, why in results(run, fixed, rows, right):
+            for model in (model or "unknown", "all"):
+                count[step, model, word] += 1
+                whys.update([(step, model, why)])
         for stage in run["stages"] + run["prior_attempts"]:
             for call in stage["meter"].get("calls") or [stage["meter"]]:
                 step = stage["action"]
@@ -99,17 +103,19 @@ def main(path, first=0, last=2**62):
                 for model in (call.get("model"), "all"):
                     usd[step, model] += (call.get("estimated_nano_usd") or 0) / 1e9
     heads = "".join(f"{word:>12}" for word in WORDS)
-    print(f"{'step':7}{'model':28}{'results':>7}{heads}{'$ each':>9}{'$ per landed':>14}")
+    heads += f"{'$ each':>9}{'$ per landed':>14}"
+    print(f"{'step':7}{'model':28}{'results':>7}{heads}", *(f"{why:>15}" for why in NO))
     for step in STEPS:
         models = {model for (at, model, _) in count if at == step}
         total = lambda model: sum(count[step, model, word] for word in WORDS)
-        for model in sorted(models, key=total, reverse=True):
+        for model in sorted(sorted(models), key=total, reverse=True):
             all_of, landed = total(model), count[step, model, "landed"]
             counts = [count[step, model, word] for word in WORDS]
             shares = "".join(f"{one:7}{one / all_of:5.0%}" for one in counts)
             spent = usd[step, model]
             line = f"{step:7}{model.split('/')[-1]:28}{all_of:7}{shares}{spent / all_of:9.3f}"
-            print(line + (f"{spent / landed:14.3f}" if landed else f"{'-':>14}"))
+            line += f"{spent / landed:14.3f}" if landed else f"{'-':>14}"
+            print(line, *(f"{whys[step, model, why]:15}" for why in NO))
 
 
 if __name__ == "__main__":

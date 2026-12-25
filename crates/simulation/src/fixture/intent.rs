@@ -240,7 +240,7 @@ fn walked() -> Result<()> {
     let version = &repo.inspect(1, false)?["knobs"]["derive_version"];
     assert_eq!(version, &json!(KNOBS.derive_version), "which instructions?");
     let jobs = &repo.report(50)?["standings"];
-    for (job, ends) in [("read", [1, 0]), ("derive", [2, 1]), ("find", [2, 1])] {
+    for (job, ends) in [("read", [0, 1]), ("derive", [0, 3]), ("find", [0, 3])] {
         let models = jobs[job].as_object().context("nobody tried")?;
         let of = |path: &str| {
             let counts = models

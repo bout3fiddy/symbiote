@@ -249,8 +249,8 @@ fn landed(repo: &Repo) -> Result<()> {
     let jobs = &repo.report(50)?["standings"];
     for (job, ends) in [
         ("read", [0, 1, 0]),
-        ("derive", [1, 1, 1]),
-        ("find", [1, 1, 0]),
+        ("derive", [0, 1, 2]),
+        ("find", [0, 1, 1]),
     ] {
         let models = jobs[job].as_object().context("nobody tried")?;
         let of = |path: &str| {

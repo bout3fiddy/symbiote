@@ -3,8 +3,7 @@ use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::{Feedback, Outcome};
 
-const ROWS: &str = "SELECT json_array(id, parent, added_by,
-        json(iif(kind = 'files' AND outcome IS 'no_finding', 'true', 'false')),
+const ROWS: &str = "SELECT json_array(id, parent, added_by, added_ms / 1000,
         json(iif(kind <> 'files' AND outcome IS 'declined' AND (body ->> '$.formula' IS NOT NULL
             OR NOT EXISTS (SELECT 1 FROM line AS files
                 WHERE files.parent = line.id AND files.outcome = 'declined')), 'true', 'false')))
@@ -24,31 +23,25 @@ impl Repo {
         let bugs: BTreeSet<_> = real.filter_map(|trace| trace.run.bug).collect();
         let oldest = traces.iter().filter_map(|trace| trace.run.row).min();
         let rows = oldest.map(|row| self.read(ROWS, [row])).transpose()?;
-        let rows: Vec<(u64, u64, String, bool, bool)> = rows.unwrap_or_default();
-        let mut below = BTreeMap::<(u64, String), bool>::new();
-        let mut wrong = BTreeSet::new();
-        for (id, parent, writer, is_empty, is_wrong) in rows {
+        let rows: Vec<(u64, u64, String, u64, bool)> = rows.unwrap_or_default();
+        assert!(rows.is_sorted_by(|newer, older| newer.0 > older.0));
+        let mut right = bugs.clone();
+        for (id, parent, ..) in &rows {
             assert!(parent < id);
-            if is_wrong {
-                wrong.insert((parent, writer.clone()));
-            }
-            let under = below.range((id, String::new())..(id + 1, String::new()));
-            let own = [
-                bugs.contains(&id).then_some(true),
-                is_empty.then_some(false),
-            ];
-            let under = under.map(|(_, is_right)| *is_right);
-            if let Some(is_right) = under.chain(own.into_iter().flatten()).max() {
-                *below.entry((parent, writer)).or_default() |= is_right;
+            if right.contains(id) {
+                right.insert(*parent);
             }
         }
         let written = |trace: &&Trace| trace.outcome == Some(Outcome::Written);
         let steps = traces.iter().filter(written).filter_map(|trace| {
-            let model = trace.stages.first()?.meter.model.clone()?;
-            let step = (trace.run.row?, model);
-            let is_wrong = wrong.remove(&step);
-            let is_right = below.remove(&step).or(is_wrong.then_some(false))?;
-            Some((trace.run.id, is_right))
+            let (row, model) = (trace.run.row?, trace.stages.first()?.meter.model.as_ref()?);
+            let during = trace.started_ms / 1000..=trace.finished_ms? / 1000;
+            let own = rows.iter().filter(|(_, parent, writer, added, _)| {
+                (*parent, writer) == (row, model) && during.contains(added)
+            });
+            let ends = own.map(|(id, .., is_wrong)| (right.contains(id), *is_wrong));
+            let (is_right, is_wrong) = ends.max()?;
+            (is_right || is_wrong).then_some((trace.run.id, is_right))
         });
         let steps: BTreeMap<_, _> = steps.collect();
         let is_right = steps.values().any(|is_right| *is_right);
