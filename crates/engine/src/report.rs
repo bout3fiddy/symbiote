@@ -297,7 +297,7 @@ impl Repo {
     }
 }
 
-const REFUSED: &str = "SELECT json_object('rule', id, 'title', words, 'reason', 'disputed',
+const REFUSED: &str = "SELECT json_object('row', id, 'title', words, 'reason', 'disputed',
         'why', body ->> '$.wrong') FROM line
     WHERE kind = 'invariant' AND outcome = 'disputed' AND body ->> '$.wrong' IS NOT NULL
     ORDER BY id DESC LIMIT ?1";

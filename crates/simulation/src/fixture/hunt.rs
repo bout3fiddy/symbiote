@@ -519,7 +519,7 @@ fn wrong_itself(repo: &Repo) -> Result<[Option<Outcome>; 3]> {
     let items = inbox["items"].as_array().context("no items")?;
     let listed = items.iter().filter(|item| item["reason"] == "disputed");
     let listed: Vec<_> = listed
-        .map(|item| json!([item["rule"], item["title"]]))
+        .map(|item| json!([item["row"], item["title"]]))
         .collect();
     let waits = vec![json!([row.parent, REVERSED]); usize::from(is_open)];
     assert_eq!(listed, waits, "nobody is told of it");
@@ -815,6 +815,9 @@ fn disputed() -> Result<()> {
     let (repo, bug) = dispute(dir.path())?;
     let mut look = files(&repo)?;
     let rule = look.parent.context("no rule")?;
+    let which = refuse(&repo, bug, "It is none.", false).unwrap_err();
+    assert!(which.to_string().contains(&format!("row {rule} ")));
+    assert_eq!(three(&repo, bug)?, [Some(Outcome::Disputed); 3]);
     let Body::Files(place) = &mut look.body else {
         bail!("no files")
     };

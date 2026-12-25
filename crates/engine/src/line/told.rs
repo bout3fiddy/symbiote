@@ -2,7 +2,7 @@ use super::documents::renew;
 use super::whole::WHOLE;
 use super::*;
 use crate::project::Inventory;
-use crate::{PROBE_BYTES_MAX, Plan, Sheet, Snapshot, TITLE_BYTES_MAX, Trace};
+use crate::{PROBE_BYTES_MAX, Plan, Sheet, Snapshot, TITLE_BYTES_MAX, Trace, journal};
 use anyhow::anyhow;
 use symbiote_core::{Edit, Reply, clipped};
 
@@ -36,8 +36,8 @@ const TESTED: &str = "UPDATE line SET state = 'waiting', tries = 0, after_ms = 0
 const UNTESTED: &str = "SELECT record FROM line
     WHERE kind = 'bug' AND state <> 'done' AND body ->> '$.claim' IS NULL
         AND instr(char(10) || words || char(10), char(10) || ?1 || char(10))";
-const JOINED: &str = "UPDATE line SET state = 'done', outcome = 'duplicate',
-        body = json_set(body, '$.claim', json(?2))
+const DROPPED: &str = "UPDATE line SET state = 'done', outcome = ?3,
+        body = json_set(body, '$.claim', json(coalesce(?2, body -> '$.claim')))
     WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM line AS part JOIN run ON run.id = part.run
         WHERE (part.id = line.id OR part.parent = line.id)
             AND part.state = 'taken' AND run.record ->> '$.outcome' IS NULL)";
@@ -81,8 +81,9 @@ impl Told {
                 "files need --file, once for each, --parent names the invariant they belong to",
             ),
             Kind::Bug => (
-                matches!(more, (false, 0, false) | (false, 1, _)),
-                "a bug needs only words, and with --test also the --file it stands beside",
+                matches!(more, (_, 0, false) | (_, 1, _)),
+                "a bug needs only words, and with --test also the --file it stands beside, \
+                 --parent names the merged fix it came with or that left it",
             ),
             Kind::Proof => (
                 matches!(more, (true, 0 | 1, true)),
@@ -118,15 +119,16 @@ impl Told {
         let kind = match self.kind {
             Kind::Invariant => Kind::Behaviour,
             Kind::Files => Kind::Invariant,
-            Kind::Approval => Kind::Fix,
+            Kind::Approval | Kind::Bug => Kind::Fix,
             _ => Kind::Bug,
         };
         let is_over = |end| match kind {
+            Kind::Fix if self.kind == Kind::Bug => end != Outcome::Ready,
             Kind::Bug | Kind::Fix => true,
             _ => matches!(end, Outcome::Stale | Outcome::Declined | Outcome::Disputed),
         };
         assert!(above.id > 0);
-        assert!(kind < self.kind);
+        assert!(kind < self.kind || self.kind == Kind::Bug);
         ensure!(
             above.body.kind() == kind,
             "row {} is no {}",
@@ -172,9 +174,17 @@ impl Told {
             run: None,
         };
         match (&draft.body, above) {
-            (Body::Bug(given), Some(bug)) => return prove(db, &bug, given),
-            (Body::Bug(given), None) => {
+            (Body::Bug(given), Some(bug)) if self.kind == Kind::Proof => {
+                return prove(db, &bug, given);
+            }
+            (Body::Bug(given), above) => {
+                let fix = above.map(|fix| merged(db, &fix)).transpose()?;
                 if let Some(row) = known(db, Some(&self.words), given)? {
+                    ensure!(
+                        fix.is_none() || fix == row.parent,
+                        "row {} is this bug already, and not below that fix",
+                        row.id
+                    );
                     if let Some(claim) = &given.claim {
                         prove(db, &row, given)?;
                         join(db, row.id, claim, &self.words)?;
@@ -202,6 +212,15 @@ impl Told {
         assert!(draft.parent.is_some() || self.kind < Kind::Proof);
         add(db, &draft)
     }
+}
+
+fn merged(db: &Saving<'_>, fix: &Row) -> Result<u64> {
+    assert!(matches!(fix.body, Body::Fix(_)));
+    let run = fix.run.map(|run| journal::trace(db, run)).transpose()?;
+    let end = run.flatten().and_then(|run| run.outcome);
+    ensure!(end == Some(Outcome::Landed), "row {} is not merged", fix.id);
+    assert_eq!(fix.outcome, Some(Outcome::Ready));
+    Ok(fix.id)
 }
 
 fn rule_again(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
@@ -266,11 +285,24 @@ fn join(db: &Saving<'_>, bug: u64, claim: &Claim, words: &str) -> Result<()> {
         if !rows::<u64>(db, FOUND, [row.id])?.is_empty() {
             continue;
         }
-        let joined = db.execute(JOINED, (row.id, json!(claim).to_string()))?;
-        changed(joined, row.id).context("a model works on that report, try again soon")?;
-        db.execute(SEARCHED, [row.id])?;
+        drop_bug(db, row.id, Some(claim), Outcome::Duplicate)?;
         db.execute(AHEAD, (bug, row.words))?;
     }
+    Ok(())
+}
+
+pub(crate) fn drop_bug(
+    db: &Saving<'_>,
+    bug: u64,
+    claim: Option<&Claim>,
+    end: Outcome,
+) -> Result<()> {
+    assert!(matches!(end, Outcome::Duplicate | Outcome::Declined));
+    assert_eq!(claim.is_some(), end == Outcome::Duplicate);
+    let claim = claim.map(|claim| json!(claim).to_string());
+    let dropped = db.execute(DROPPED, (bug, claim, json!(end).as_str()))?;
+    changed(dropped, bug).context("a model works on it, try again soon")?;
+    db.execute(SEARCHED, [bug])?;
     Ok(())
 }
 

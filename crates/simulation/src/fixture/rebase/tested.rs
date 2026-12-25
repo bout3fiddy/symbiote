@@ -97,7 +97,7 @@ fn moved(case: Sample, change: Change, failures: u32, (end, paid): (&str, u32)) 
     let mut edit = edits(&[fix, ["range.test.ts", "", case.probe]]);
     edit["test"] = json!("limit");
     edit["invariant"] = json!("The lower number wins.");
-    let id = redone::round(&repo, case, edit, None)?.ticket.id;
+    let id = redone::round(&repo, case, edit, false)?.ticket.id;
     advance(&repo, case, change)?;
     let main = repo.base()?.head;
     let mut host = MemHost {

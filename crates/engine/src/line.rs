@@ -24,8 +24,8 @@ use symbiote_core::line::{Kind, OPEN_MAX, Waiting, is_quiet, line_up};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::{Action, Claim, Outcome, Severity};
 pub use told::Told;
-pub(crate) use told::hand_over;
 use told::unused;
+pub(crate) use told::{drop_bug, hand_over};
 
 pub const AGENT: &str = "agent";
 pub const SYMBIOTE: &str = "symbiote";
@@ -134,10 +134,11 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
         AND NOT EXISTS (SELECT 1 FROM line AS bug
             WHERE bug.parent = last AND bug.outcome = 'landed')
     WHERE up.parent IS NULL";
-const ABOVE: &str = "WITH RECURSIVE up (id, parent) AS (
-        SELECT id, parent FROM line WHERE id = ?1
+const ABOVE: &str = "WITH RECURSIVE up (id, kind, parent) AS (
+        SELECT id, kind, parent FROM line WHERE id = ?1
         UNION ALL
-        SELECT line.id, line.parent FROM up JOIN line ON line.id = up.parent
+        SELECT line.id, line.kind, line.parent FROM up JOIN line ON line.id = up.parent
+        WHERE NOT (up.kind = 'bug' AND line.kind = 'fix')
         LIMIT ?2
     )
     SELECT record FROM line WHERE id IN (SELECT id FROM up) ORDER BY id DESC";
@@ -323,9 +324,10 @@ impl Row {
     }
 
     pub(crate) fn report(&self) -> Option<&String> {
+        let is_own = |bug: &Bug| bug.claim.is_none() || self.parent.is_none() || bug.hunt.is_none();
         let is_new = self
             .bug()
-            .is_ok_and(|bug| bug.undo.is_none() && (bug.claim.is_none() || self.parent.is_none()));
+            .is_ok_and(|bug| bug.undo.is_none() && is_own(bug));
         assert!(!self.words.is_empty());
         (is_new && self.added_by == AGENT).then_some(&self.words)
     }

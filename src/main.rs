@@ -77,7 +77,7 @@ fn main() -> Result<()> {
             report(json!({"fix":fix,"how":help::HOW}), json);
         }
         Cmd::Done(answer) => done(&answer, json)?,
-        Cmd::Redo(run) => report(json!(run.repo()?.redo(run.id, None)?), json),
+        Cmd::Redo(run) => report(json!(run.repo()?.redo(run.id)?), json),
         Cmd::Refuse(refusal) => refuse(&refusal, json)?,
         Cmd::Land(run) => land(&run, json)?,
         Cmd::Simulate {
@@ -207,8 +207,7 @@ fn refuse(refusal: &Refusal, json: bool) -> Result<()> {
     assert!(refusal.row > 0);
     let repo = refusal.at.repo()?;
     let row = repo.refuse(refusal.row, why, Github::open)?;
-    assert!(row.id >= refusal.row);
-    assert!(!is_source_wrong || row.id == refusal.row);
+    assert_eq!(row.id, refusal.row);
     let next = is_source_wrong.then_some(help::CORRECT);
     let above = repo.above(row.id)?.into_iter().skip(1);
     let bug = above.into_iter().find(|row| row.body.kind() == Kind::Bug);

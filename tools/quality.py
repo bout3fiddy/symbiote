@@ -20,7 +20,7 @@ ROWS = """SELECT line.id, line.parent, CASE WHEN line.added_by IN ('agent', 'sym
             'rejected', 'declined', 'no_repair', 'landed'), 'refused', NULL)
         WHEN line.body ->> '$.is_source_wrong' THEN 'landed'
         WHEN line.body ->> '$.wrong' <> '' OR line.kind <> 'files' AND line.outcome = 'declined'
-            THEN 'refused' END
+            THEN 'refused' END, iif(up.kind = 'fix', up.run, NULL)
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     LEFT JOIN run AS hunt ON hunt.id = line.body ->> '$.hunt'
         AND hunt.record ->> '$.run.bug' IS NOT line.id
@@ -28,7 +28,7 @@ ROWS = """SELECT line.id, line.parent, CASE WHEN line.added_by IN ('agent', 'sym
 
 
 def ended(end, is_fixed):
-    if is_fixed:
+    if is_fixed and end != "landed":
         return "corrected"
     return "refused" if end in OVER else "kept"
 
@@ -53,9 +53,9 @@ def voted(vote, panel, step, end, is_fixed):
     return "landed" if is_right else "refused" if end in OVER else "kept"
 
 
-def results(run, fixed):
+def results(run, fixed, flawed):
     stages, bug = run["stages"], run["run"].get("bug")
-    is_back = run.get("feedback") in ("regressed", "false-positive")
+    is_back = run.get("feedback") in ("regressed", "false-positive") or run["run"]["id"] in flawed
     end = "fixed" if run["outcome"] == "landed" and not is_back else run["outcome"]
     is_fixed = end == "fixed" or bug in fixed
     is_listed = not bug and "found" in [s["result"] for s in stages if s["action"] == "hunt"]
@@ -77,7 +77,7 @@ def results(run, fixed):
             word = drafted([] if is_empty else stages[at + 1 :], end, is_fixed)
             yield step, meter["model"], "refused" if is_empty and word == "kept" else word, None
         elif step in STEPS[:4] and at == 0 and not is_listed:
-            word = "landed" if end == "fixed" else ended(end, is_fixed)
+            word = "landed" if is_fixed else ended(end, is_fixed)
             if step == "hunt" or result == "no_finding":
                 yield step, meter["model"], "nothing" if result == "no_finding" else word, None
 
@@ -85,21 +85,22 @@ def results(run, fixed):
 def main(path, first=0, last=2**62):
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     runs = [json.loads(run) for (run,) in db.execute("SELECT record FROM trace ORDER BY id")]
-    is_good = lambda run: run.get("feedback") not in ("regressed", "false-positive")
+    is_good = lambda run: run.get("feedback") != "false-positive"
     fixed = {run["run"].get("bug") for run in runs if run["outcome"] == "landed" and is_good(run)}
     fixed.discard(None)
     count, usd, whys = collections.Counter(), collections.Counter(), collections.Counter()
     runs = [run for run in runs if int(first) <= run["run"]["id"] <= int(last)]
     begun = min((run["started_ms"] for run in runs), default=0)
     over = max((run["finished_ms"] or 2**62 for run in runs), default=0)
-    right = set(fixed)
-    for row, parent, step, model, added_ms, end in db.execute(ROWS):
-        right |= {parent} if row in right else set()
+    right, flawed = set(fixed), set()
+    for row, parent, step, model, added_ms, end, fix in db.execute(ROWS):
+        if row in right:
+            flawed.add(fix) if fix else right.add(parent)
         word = "landed" if row in fixed else end or ("landed" if row in right else "kept")
         if step and begun // 1000 <= added_ms // 1000 <= over // 1000:
             count.update([(step, model, word), (step, "all", word)])
     for run in runs:
-        for step, model, word, why in results(run, fixed):
+        for step, model, word, why in results(run, fixed, flawed):
             for model in (model or "unknown", "all"):
                 count[step, model, word] += 1
                 whys.update([(step, model, why)])

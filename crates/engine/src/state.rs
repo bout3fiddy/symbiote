@@ -20,10 +20,8 @@ const PAUSED: &str = "paused";
 const AT_WORK: &str = "SELECT json_quote(id) FROM working
     UNION SELECT json_quote(run) FROM attempt WHERE record ->> '$.duration_ms' IS NULL";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
 pub struct Undo {
     pub commit: String,
-    pub why: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -33,7 +33,8 @@ pub(super) fn replay() -> Result<()> {
     all_stale()?;
     asked_by_a_person()?;
     asked_about_another()?;
-    side_by_side()
+    side_by_side()?;
+    refused_untried()
 }
 
 fn team(hunts: &[Value], verdict: &'static str) -> Result<Hunters> {
@@ -104,6 +105,24 @@ fn landed(repo: &Repo, at: usize) -> Result<()> {
         repo.land_run(bug.run.context("no fix")?)?.outcome,
         Outcome::Landed
     );
+    Ok(())
+}
+
+fn refused_untried() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let hunts = [find("first way"), find("second way"), nothing()];
+    hunted(&repo, &mut team(&hunts, "")?)?;
+    let finds = listed(&repo, Kind::Bug)?;
+    assert_eq!((finds.len(), finds[0].run, finds[1].run), (2, None, None));
+    for (find, is_last) in finds.iter().zip([false, true]) {
+        let is_taken = files(&repo)?.state == Progress::Taken;
+        assert!(is_taken, "looked on while a find is open");
+        let ended = refuse(&repo, find.id, "It is meant so.", false)?;
+        assert_eq!(ended.outcome, Some(Outcome::Declined));
+        let is_over = files(&repo)?.state != Progress::Taken;
+        assert_eq!(is_over, is_last, "its files wait for ever");
+    }
     Ok(())
 }
 

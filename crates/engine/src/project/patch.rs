@@ -71,7 +71,6 @@ impl Snapshot {
         let Ok(own) = &plan.kept_test else {
             return Ok(None);
         };
-        assert!(plan.undo.is_none() || plan.keeps_fix());
         let title = edit.test.clone().unwrap_or_default();
         let is_kept = |file: &Patch| {
             plan.recipe.test_command(&file.path, Some(&title)).is_some()
@@ -178,10 +177,10 @@ impl Edits {
             ));
         }
         let is_fix = files.iter().any(|f| plan.editable.contains_key(&f.path));
-        if is_fix && plan.keeps_fix() {
+        if is_fix && plan.undo.is_some() {
             return Err("the merged fix stays as it is: answer with its test alone".into());
         }
-        if !is_fix && !plan.keeps_fix() {
+        if !is_fix && plan.undo.is_none() {
             return Err("edit must modify at least one eligible production file".into());
         }
         if files.iter().any(|f| {

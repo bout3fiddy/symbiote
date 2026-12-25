@@ -85,7 +85,7 @@ Symbiote works in steps, and each step takes rows of one kind and adds rows of t
 | `behaviour` | Something the program promises | Nothing | Invariants are worked out from it |
 | `invariant` | What must always be true | Nothing. `--parent` specifies the behaviour it follows from. | The files behind it are looked for |
 | `files` | What must always be true there. With `--parent`, how the files work. | `--file` for each file, 1 to 12, the likeliest first. `--parent` specifies the invariant; without it, the words become one. | They are read together and tested for a way to break it |
-| `bug` | What someone did, what happened, and what should have happened | Nothing. `--file` specifies the file you suspect, `--test` a test of up to 32 KB that fails because of the bug and stands beside that file. | The files are looked for, then the bug. With a test, both are skipped. |
+| `bug` | What someone did, what happened, and what should have happened | Nothing. `--file` specifies the file you suspect, `--test` a test of up to 32 KB that fails because of the bug and stands beside that file. `--parent` specifies the merged fix it came with. | The files are looked for, then the bug. With a test, both are skipped. |
 | `proof` | What the test shows | `--parent`, a bug that has no test yet, and `--test`. Include `--file` if the bug specifies none. | The test is run, then a fix is written |
 | `fix` | What the patch does | `--parent`, a bug that has a test, and `--patch`, the output of `git diff` | It is tested and reviewed like any other fix |
 | `approval` | That you have read the fix, and what you make of it | `--parent`, a fix written by a model and not reviewed yet | Once the tests have passed, no model reviews it |
@@ -140,12 +140,13 @@ symbiote refuse 468 . --because "The device loses its access, no approval is tak
 `refuse` says that a row is wrong. The next model that works on the same step is told your reason, and in the [ranking](learning.md) your refusal counts in full against the models that wrote or approved the row. The ID is the number that `rows`, `next` and `inbox` show, and the one in its address in the app. What follows depends on the kind of row:
 
 - **A fix that waits to be merged.** It is not merged, its pull request is closed, and the next round looks for another fix. The next writer gets your reason, and the reviewers check every new patch against it. The same patch is never accepted again. The round does not use up one of the three a bug gets, but its cost counts: once $1.50 is spent, Symbiote gives the bug up. The answer includes the bug, so you see whether work on it continues. You can pass the number of the fix or of its approval.
-- **A merged fix.** The next round starts from your branch without it and looks for another one. The new fix and the removal of the old one form a single change, with the same limits, checks and reviews as any other. Until it is merged, the old fix stays. After three failed rounds or $1.50, Symbiote gives up and nothing changes. If later changes build on the old fix, it cannot be taken out alone, and the command says so.
-- **A bug or its proof.** The bug is closed, together with a fix that waits, and later hunts are told your reason. A merged fix stays.
+- **A merged fix.** It stays on your branch and counts as wrong. Report what is wrong with it as a bug of its own, with `--parent` and the number of the fix: `symbiote bug "It comes back when you reload" . --parent 1781`. That bug gets its own proof, fix and test. Once its fix is merged, the first one counts as wrong by itself, so you don't have to refuse it as well.
+- **A bug or its proof.** The bug is closed, together with a fix that waits, and later hunts are told your reason. A merged fix stays. If the bug ended as `disputed`, the command names its invariant, which is what you have to decide on.
 - **The files of an invariant.** Symbiote stops hunting there, and the next model looks for other files. It is not told your reason, and the model that chose the files is not blamed.
-- **A behaviour or an invariant.** Everything below it ends, and Symbiote stops hunting there.
+- **A behaviour or an invariant.** Symbiote stops hunting there. A bug that was already found there continues until you refuse it, too.
+- **A report or a fix of your own.** It ends, even if no model has started on it. If it was a fix, models write another one.
 
-While a model works on a row or its fix is being merged, the command asks you to try again soon.
+While a model works on a row or its fix is being merged, the command asks you to try again soon. The same goes for a fix whose pull request cannot be closed because GitHub does not answer: nothing has changed then.
 
 If the sentence of an invariant came from a formal spec, the next model writes a new one for the same formula and is told your reason. When the second sentence for a formula is also refused, there is no third.
 

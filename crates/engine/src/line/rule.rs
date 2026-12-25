@@ -22,8 +22,7 @@ pub(crate) fn leave_behind(db: &Saving<'_>, row: &Row, run: u64) -> Result<()> {
     assert_ne!(row.state, Progress::Done);
     let above = rows::<Row>(db, ABOVE, (row.id, ABOVE_MAX as u32))?;
     let is_rule = |row: &Row| matches!(row.body, Body::Invariant(_)) && row.added_by != SYMBIOTE;
-    let undo = row.bug()?.undo.as_ref();
-    if undo.is_some_and(|undo| !undo.why.is_empty()) || above.iter().any(is_rule) {
+    if above.iter().any(is_rule) {
         return Ok(());
     }
     let learnt =

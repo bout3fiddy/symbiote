@@ -9,7 +9,7 @@ symbiote policy . --file policy.json
 symbiote policy .
 ```
 
-The first command stores a policy in `.git/symbiote`, and the second shows what applies. Storing one needs a moment when no round is running, so stop `attach` first. The same goes for `feedback` and `learn` below.
+The first command stores a policy in `.git/symbiote`, and the second shows what applies. Storing one needs a moment when no round is running, so stop `attach` first. The same goes for `learn` below.
 
 ```json
 {
@@ -94,7 +94,7 @@ symbiote feedback 7 useful .
 symbiote feedback 7 regressed .
 ```
 
-`regressed` is for a merged fix that broke something.
+`regressed` is for a merged fix that broke something and has no row of its own, because an older version made it.
 
 ### Learning from your history
 

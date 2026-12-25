@@ -104,6 +104,7 @@ impl Trace {
             is_landed,
             is_false: self.feedback == Some(Feedback::FalsePositive),
             is_broken: self.feedback == Some(Feedback::Regressed)
+                || proven.flawed.contains(&self.run.id)
                 || self.delivery.as_ref().is_some_and(is_red),
         }
     }

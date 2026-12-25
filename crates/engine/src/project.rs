@@ -233,19 +233,9 @@ impl Plan {
 
     pub(crate) fn take_back(&mut self, undo: Option<crate::Undo>) {
         assert!(self.undo.is_none());
-        if let Some(undo) = &undo {
-            self.change_diff = None;
-            self.spare_test(!undo.why.is_empty(), "the fix before it was taken back");
-        }
+        self.change_diff.take_if(|_| undo.is_some());
         self.undo = undo;
         assert!(self.undo.is_none() || self.change_diff.is_none());
-    }
-
-    fn keeps_fix(&self) -> bool {
-        let is_kept = self.undo.as_ref().is_some_and(|undo| undo.why.is_empty());
-        assert!(!is_kept || self.change_diff.is_none());
-        assert!(is_kept || self.undo.is_none() || self.kept_test.is_err());
-        is_kept
     }
 }
 

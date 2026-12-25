@@ -132,23 +132,20 @@ impl Repo {
         let names = self.git(&["diff", "--name-only", "--no-renames", "-z", &from, to])?;
         let names = names.split_terminator('\0');
         let paths: Vec<&str> = names.filter(|p| plan.editable.contains_key(*p)).collect();
-        let read = || {
-            let files = paths.iter().map(|path| {
-                Ok(Patch {
-                    path: (*path).to_owned(),
-                    mode: plan.editable[*path].clone(),
-                    contents: snapshot_source(root, path)?,
-                })
-            });
-            files.collect::<Result<Vec<_>>>()
-        };
-        let fixed = read()?;
+        let fixed = paths.iter().map(|path| {
+            Ok(Patch {
+                path: (*path).to_owned(),
+                mode: plan.editable[*path].clone(),
+                contents: snapshot_source(root, path)?,
+            })
+        });
+        let fixed = fixed.collect::<Result<Vec<_>>>()?;
         assert_eq!(fixed.len(), paths.len());
         ensure!(
             (1..=plan.files_max()).contains(&paths.len()) && revert(self, root, to, &paths),
             "later changes build on this fix, so it cannot be taken back"
         );
-        if plan.keeps_fix() { Ok(fixed) } else { read() }
+        Ok(fixed)
     }
 
     fn checkout(&self, plan: &Plan) -> Result<TempDir> {

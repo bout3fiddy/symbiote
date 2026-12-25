@@ -150,6 +150,12 @@ fn turned_down(case: Sample) -> Result<()> {
     let fix = repo.approvals()?.remove(0);
     let why = "It is too wide.";
     assert!(refuse(&repo, fix.id, why, false).is_err(), "left it open");
+    repo.feedback(id, symbiote_core::Feedback::Useful)
+        .context("only while nothing goes on")?;
+    host.lost_writes = 4;
+    let is_down = repo.refuse(fix.id, (why, false), || Ok(&mut host));
+    assert!(is_down.is_err(), "left its pull request open");
+    host.lost_writes = 0;
     assert_eq!(repo.approvals()?, std::slice::from_ref(&fix));
     let ended = repo.refuse(fix.id, (why, false), || {
         let looked = "UPDATE line SET takes = takes + 1 WHERE kind = 'approval'";

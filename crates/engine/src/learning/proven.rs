@@ -21,7 +21,8 @@ const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
             WHEN line.body ->> '$.wrong' IS NOT NULL
                 THEN iif(line.outcome = 'declined', 'wrong', 'refused')
             WHEN line.kind <> 'files' AND line.outcome = 'declined' THEN 'refused' END,
-        iif(line.outcome IN ('written', 'stale'), line.run, NULL))
+        iif(line.outcome IN ('written', 'stale'), line.run, NULL),
+        iif(up.kind = 'fix', up.run, NULL))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     LEFT JOIN run AS hunt ON hunt.id = line.body ->> '$.hunt'
         AND hunt.record ->> '$.run.bug' IS NOT line.id
@@ -39,12 +40,14 @@ type Told = (
     u64,
     Option<String>,
     Option<u64>,
+    Option<u64>,
 );
 type Written = (Action, String, u64, Truth, f64);
 
 #[derive(Debug, Default)]
 pub(crate) struct Proven {
     pub(crate) bugs: BTreeSet<u64>,
+    pub(crate) flawed: BTreeSet<u64>,
     written: Vec<Written>,
 }
 
@@ -61,13 +64,16 @@ impl Repo {
         let rows = since.map(|since| self.read(ROWS, [since])).transpose()?;
         let rows: Vec<Told> = rows.unwrap_or_default();
         assert!(rows.is_sorted_by(|newer, older| newer.0 > older.0));
-        let mut right = bugs.clone();
-        for (id, parent, ..) in &rows {
+        let (mut right, mut flawed) = (bugs.clone(), BTreeSet::new());
+        for (id, parent, .., fix) in &rows {
             assert!(*parent < Some(*id));
-            if right.contains(id) {
-                right.extend(parent);
+            match fix {
+                _ if !right.contains(id) => {}
+                Some(run) => drop(flawed.insert(*run)),
+                None => right.extend(parent),
             }
         }
+        assert!(flawed.len() <= right.len());
         let is_false = |trace: &&Trace| !is_real(trace);
         let refuted = traces.iter().filter(is_false);
         let refuted: BTreeSet<_> = refuted.filter_map(|trace| trace.run.bug).collect();
@@ -78,7 +84,7 @@ impl Repo {
         };
         let readings: Vec<_> = traces.iter().filter(is_reading).collect();
         let written = rows.into_iter().filter_map(|row| {
-            let (id, _, step, writer, added_ms, verdict, run) = row;
+            let (id, _, step, writer, added_ms, verdict, run, _) = row;
             let is_other = |stage: &Stage| {
                 let reader = stage.meter.model.as_deref().map(model_family);
                 let is_known = reader.is_some_and(|reader| reader != model_family(&writer));
@@ -99,7 +105,11 @@ impl Repo {
             Some((step?, writer, added_ms, truth, share))
         });
         let written = written.collect();
-        Ok(Proven { bugs, written })
+        Ok(Proven {
+            bugs,
+            flawed,
+            written,
+        })
     }
 }
 

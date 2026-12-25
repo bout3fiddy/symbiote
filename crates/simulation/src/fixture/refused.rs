@@ -3,10 +3,18 @@ use super::intent::{GUIDE, TEXT, commit, listed, quarters, start};
 use super::told::symbiote;
 use super::*;
 use symbiote_core::bug::NANO_USD_MAX;
-use symbiote_engine::line::Progress;
+use symbiote_engine::line::{AGENT, Progress, Told};
 
 const WHY: &str = "The limit itself has to go.";
 const PATCH: &str = r#"\"approved_patch\":"#;
+const FLAW: &str = "A number below zero has to come back as zero";
+const FLAWED: &str = "import { test, expect } from 'bun:test'\n\
+    import { clampToMaximum } from './range'\n\
+    test('floor', () => expect(clampToMaximum(-5, 9)).toBe(0))\n";
+const FLAWLESS: &str = "--- a/range.ts\n+++ b/range.ts\n@@ -1 +1 @@\n\
+    -export const clampToMaximum = (n: number, limit: number) => Math.min(n, limit)\n\
+    +export const clampToMaximum = (n: number, limit: number) => \
+    Math.max(0, Math.min(n, limit))\n";
 
 pub(super) fn replay() -> Result<()> {
     for kind in [Kind::Approval, Kind::Fix] {
@@ -20,6 +28,7 @@ pub(super) fn replay() -> Result<()> {
         bug(kind, is_merged).with_context(|| format!("a refused {kind:?}, {is_merged}"))?;
     }
     merged()?;
+    untried()?;
     searched()?;
     promised()
 }
@@ -69,16 +78,16 @@ fn fix(kind: Kind) -> Result<()> {
     let (outcome, crew) = work(&repo, &[], "supported")?;
     assert_eq!(outcome, Outcome::Ready);
     assert_eq!(
-        told(&crew, "repair", WHY),
+        heard(&crew, "repair", WHY),
         [true; 2],
         "the same patch again"
     );
-    assert_eq!(told(&crew, "repair", PATCH), [false; 2]);
-    assert_eq!(told(&crew, "review", WHY), [true; 2], "no reviewer knows");
+    assert_eq!(heard(&crew, "repair", PATCH), [false; 2]);
+    assert_eq!(heard(&crew, "review", WHY), [true; 2], "no reviewer knows");
     Ok(())
 }
 
-fn told(crew: &Crew<'_>, step: &str, words: &str) -> Vec<bool> {
+fn heard(crew: &Crew<'_>, step: &str, words: &str) -> Vec<bool> {
     assert!(!words.is_empty());
     let calls = crew.asked.iter().filter(|call| call.step == step);
     calls.map(|call| call.messages.contains(words)).collect()
@@ -115,8 +124,8 @@ fn overtaken() -> Result<()> {
     at_once(&repo)?;
     let (outcome, crew) = work(&repo, &[], "supported")?;
     assert_eq!(outcome, Outcome::Ready);
-    assert_eq!(told(&crew, "repair", PATCH), [true], "the patch is gone");
-    assert_eq!(told(&crew, "review", WHY), [false; 2]);
+    assert_eq!(heard(&crew, "repair", PATCH), [true], "the patch is gone");
+    assert_eq!(heard(&crew, "review", WHY), [false; 2]);
     Ok(())
 }
 
@@ -138,7 +147,7 @@ fn nine_times() -> Result<()> {
     at_once(&repo)?;
     let (outcome, crew) = work(&repo, &[], "supported")?;
     assert_eq!(outcome, Outcome::Ready);
-    let drafts = told(&crew, "repair", &reason(9));
+    let drafts = heard(&crew, "repair", &reason(9));
     assert_eq!(drafts, [true; 2], "the very first patch again");
     Ok(())
 }
@@ -202,24 +211,104 @@ fn bug(kind: Kind, is_merged: bool) -> Result<()> {
     bail!("nobody hunts any more")
 }
 
+fn told(kind: Kind, parent: Option<u64>, words: &str) -> Told {
+    let case = sample(Runtime::Bun);
+    let is_tested = kind == Kind::Bug && words == FLAW;
+    let by_hand = kind == Kind::Fix;
+    Told {
+        kind,
+        words: words.into(),
+        parent,
+        files: Vec::from_iter(is_tested.then(|| case.path.into())),
+        test: is_tested.then(|| FLAWED.into()),
+        patch: by_hand.then(|| words.into()),
+    }
+}
+
+fn row_of(repo: &Repo, id: u64) -> Result<Row> {
+    Ok(repo.above(id)?.remove(0))
+}
+
+fn tell(repo: &Repo, told: &Told) -> Result<u64> {
+    repo.tell(told)?["id"].as_u64().context("no number")
+}
+
 fn merged() -> Result<()> {
     let dir = tempdir()?;
     let (repo, row) = ready(dir.path(), Kind::Fix)?;
     let bug = last(&repo, Kind::Bug)?;
+    let flaw = |parent| told(Kind::Bug, Some(parent), FLAW);
+    assert!(repo.tell(&flaw(row)).is_err(), "it is not merged yet");
     let run = bug.run.context("no run")?;
     assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
     assert_eq!(blamed(&repo)?, [0; 4]);
     let older = "UPDATE line SET outcome = ?2 WHERE id = ?1";
     assert_eq!(repo.write(older, (row, "regression"))?, 1);
     let other = refuse(&repo, row, WHY, false);
-    assert!(other.is_err(), "took back a fix for a draft before it");
+    assert!(other.is_err(), "blamed a draft before the merged one");
+    assert!(
+        repo.tell(&flaw(row)).is_err(),
+        "a draft before the merged one"
+    );
     assert_eq!(repo.write(older, (row, "ready"))?, 1);
-    let again = refuse(&repo, row, WHY, false)?;
-    assert_eq!((again.state, &*again.words), (Progress::Waiting, WHY));
-    assert_eq!(again.bug()?.undo.as_ref().map(|undo| &*undo.why), Some(WHY));
+    assert!(repo.tell(&flaw(bug.id)).is_err(), "it is no fix");
+    let id = tell(&repo, &flaw(row))?;
+    assert_eq!(tell(&repo, &flaw(row))?, id, "added twice");
+    assert_eq!(tell(&repo, &told(Kind::Bug, None, FLAW))?, id);
+    assert_eq!(row_of(&repo, id)?.parent, Some(row));
+    tell(&repo, &told(Kind::Fix, Some(id), FLAWLESS))?;
+    let (outcome, crew) = work(&repo, &[], "supported")?;
+    assert_eq!(outcome, Outcome::Ready);
+    assert_eq!(crew.steps(), ["judge", "review", "review"]);
+    for call in &crew.asked {
+        assert!(call.request.contains(FLAW), "{}", call.request);
+        assert!(!call.request.contains("invariant\":"), "{}", call.request);
+    }
+    assert_eq!(blamed(&repo)?, [0; 4], "blamed before it is settled");
+    let run = row_of(&repo, id)?.run.context("no run")?;
+    assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
     let [hunt, judge, repair, review] = blamed(&repo)?;
     assert_eq!([hunt, judge, repair], [0, 0, 4]);
     assert!(review >= 4, "whoever approved it was right");
+    refuse(&repo, id, WHY, false)?;
+    let [hunt, judge, repair, _] = blamed(&repo)?;
+    let own = &repo.report(50)?["standings"]["repair"][AGENT]["unsound"]["tries"];
+    assert_eq!(
+        (hunt, repair, own.as_f64()),
+        (0, 4, Some(1.0)),
+        "a false alarm"
+    );
+    assert!(judge >= 4, "whoever believed it was right");
+    let count = repo.rows(None, None)?.len();
+    assert_eq!(refuse(&repo, row, WHY, false)?.id, row);
+    assert_eq!(repo.rows(None, None)?.len(), count, "back in line");
+    let [hunt, _, repair, review] = blamed(&repo)?;
+    assert_eq!([hunt, repair], [0, 8]);
+    assert!(review >= 4, "whoever approved it was right");
+    Ok(())
+}
+
+fn untried() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let bug = tell(&repo, &told(Kind::Bug, None, FLAW))?;
+    let fix = tell(
+        &repo,
+        &told(Kind::Fix, Some(bug), &FLAWLESS.replace("min", "max")),
+    )?;
+    for row in [fix, bug] {
+        assert_eq!(
+            refuse(&repo, row, WHY, false)?.outcome,
+            Some(Outcome::Declined)
+        );
+        assert!(refuse(&repo, fix, WHY, false).is_err(), "it is gone");
+    }
+    let report = tell(&repo, &told(Kind::Bug, None, "It shows 12."))?;
+    assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
+    assert_eq!(row_of(&repo, report)?.state, Progress::Taken);
+    assert_eq!(files(&repo)?.parent, Some(report));
+    let ended = [refuse(&repo, report, WHY, false)?, files(&repo)?].map(|row| row.outcome);
+    assert_eq!(ended, [Outcome::Declined, Outcome::Stale].map(Some));
     Ok(())
 }
 

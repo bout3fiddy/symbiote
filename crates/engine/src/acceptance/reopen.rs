@@ -21,9 +21,11 @@ impl Repo {
         match row.body {
             Body::Project(_) => bail!("row {id} is a document, correct it instead"),
             Body::Files(_) => self.change(|db| line::refuse_files(db, &row))?,
-            Body::Bug(_) => self.refuse_bug(id, why, open)?,
-            Body::Proof(_) => self.refuse_bug(row.parent.context("no bug")?, why, open)?,
-            Body::Fix(_) | Body::Approval(_) => return self.refuse_fix(&row, why, open),
+            Body::Bug(_) => self.refuse_bug(&row, why, open)?,
+            Body::Proof(_) => {
+                self.refuse_bug(&self.row(row.parent.context("no bug")?)?, why, open)?;
+            }
+            Body::Fix(_) | Body::Approval(_) => self.refuse_fix(&row, why, open)?,
             _ => {
                 let end = (Outcome::Declined, why);
                 self.change(|db| line::refuse(db, id, end, is_source_wrong).map(drop))?;
@@ -34,27 +36,35 @@ impl Repo {
 
     fn refuse_bug<R: Remote>(
         &self,
-        bug: u64,
+        bug: &Row,
         why: &str,
         open: impl FnOnce() -> Result<R>,
     ) -> Result<()> {
         assert!(!why.is_empty());
+        let mut above = self.above(bug.id)?.into_iter();
+        if bug.outcome == Some(Outcome::Disputed)
+            && let Some(rule) = above.find(|row| matches!(row.body, Body::Invariant(_)))
+        {
+            bail!("its rule is in dispute, so refuse row {} instead", rule.id)
+        }
         let db = self.store().open()?;
-        let runs = bugs::runs_on(&db, bug)?;
+        let runs = bugs::runs_on(&db, bug.id)?;
         let last = runs.iter().rfind(|run| run.fingerprint.is_some());
-        let last = last.context("nobody has tried to prove it yet")?;
-        let run = last.run.id;
-        assert_eq!(last.run.bug, Some(bug));
-        if let Some(fix) = approval(&db, run)? {
+        let run = last.map(|last| last.run.id);
+        if let Some(run) = run
+            && let Some(fix) = approval(&db, run)?
+        {
             self.turn_down(fix, Outcome::Declined, why, open)?;
         }
         self.change(|db| {
-            journal::refuse(db, run, Feedback::FalsePositive, why)?;
-            bugs::settle(db, bug, run)?;
-            match line::row(db, bug)?.state {
+            if let Some(run) = run {
+                journal::refuse(db, run, Feedback::FalsePositive, why)?;
+                bugs::settle(db, bug.id, run)?;
+            }
+            match line::row(db, bug.id)?.state {
                 Progress::Done => Ok(()),
-                Progress::Waiting => line::withdraw(db, bug, Outcome::Declined),
-                Progress::Taken => bail!("a model works on it, try again soon"),
+                Progress::Waiting => bugs::withdraw(db, bug.id, Outcome::Declined),
+                Progress::Taken => line::drop_bug(db, bug.id, None, Outcome::Declined),
             }
         })
     }
@@ -64,27 +74,26 @@ impl Repo {
         row: &Row,
         why: &str,
         open: impl FnOnce() -> Result<R>,
-    ) -> Result<Row> {
+    ) -> Result<()> {
         assert!(!why.is_empty());
         assert!(matches!(row.body, Body::Fix(_) | Body::Approval(_)));
-        let run = row.run.context("no model has looked at it yet")?;
+        let Some(run) = row.run else {
+            let dropped = self.change(|db| line::withdraw(db, row.id, Outcome::Declined));
+            return dropped.context("it has ended already");
+        };
         let trace = self.trace(run)?.context("unknown run")?;
+        assert_eq!(trace.run.id, run);
         let fix = approval(&self.store().open()?, run)?;
         let is_open = |end: &Outcome| matches!(end, Outcome::Ready | Outcome::Landed);
         let end = row.outcome.filter(|end| !is_open(end));
         match (end.or(trace.outcome), fix) {
-            (Some(Outcome::Ready), Some(fix)) => {
-                self.turn_down(fix, Outcome::Rejected, why, open)?;
-            }
+            (Some(Outcome::Ready), Some(fix)) => self.turn_down(fix, Outcome::Rejected, why, open),
             (Some(Outcome::Landed), _) => {
-                let bug = self.redo(run, Some(why))?;
-                self.change(|db| journal::refuse(db, run, Feedback::Regressed, why))?;
-                return Ok(bug);
+                self.change(|db| journal::refuse(db, run, Feedback::Regressed, why))
             }
             (None, _) => bail!("it is still under review, refuse it once it waits to be merged"),
             (Some(end), _) => bail!("it has ended as {} already", json!(end)),
         }
-        self.row(row.id)
     }
 
     fn turn_down<R: Remote>(
@@ -105,6 +114,9 @@ impl Repo {
             "it is being merged, try again soon"
         );
         assert!(job.phase.sha().is_none() || job.policy.is_some());
+        if let (Some(mut remote), Some(policy)) = (remote, &job.policy) {
+            remote.delete_branch(policy, &job.branch)?;
+        }
         let repository = self.root.display().to_string();
         let receipt = Receipt {
             repository: job
@@ -118,31 +130,18 @@ impl Repo {
             outcome,
             note: Some(why.to_owned()),
         };
-        self.end(&[(fix, receipt)], Some(why), vec![])?;
-        if let (Some(mut remote), Some(policy)) = (remote, &job.policy) {
-            let closed = remote.delete_branch(policy, &job.branch);
-            closed.context("the fix is refused, but close its pull request by hand")?;
-        }
-        Ok(())
+        self.end(&[(fix, receipt)], Some(why), vec![]).map(drop)
     }
 
-    pub fn redo(&self, id: u64, why: Option<&str>) -> Result<Row> {
+    pub fn redo(&self, id: u64) -> Result<Row> {
         assert!(id > 0);
         self.refresh()?;
         let trace = self.trace(id)?.context("unknown run")?;
-        let is_said = why.is_none_or(|why| !why.trim().is_empty());
-        ensure!(is_said, "say what the next fix should do better");
-        let why = clipped(why.unwrap_or_default().trim(), REASON_BYTES_MAX / 2).to_owned();
-        ensure!(
-            trace.outcome == Some(Outcome::Landed) && trace.run.undo.is_none(),
-            "run {id} merged no fix that can be taken back"
-        );
+        let is_merged = trace.outcome == Some(Outcome::Landed);
+        ensure!(is_merged, "run {id} merged no fix");
         let finder = self.finders(&trace)?.pop();
         let commit = trace.run.proposal.context("missing proposal")?.commit;
-        let undo = Some(Undo {
-            commit,
-            why: why.clone(),
-        });
+        let undo = Some(Undo { commit });
         let runtime = trace.runtime.context("missing runtime")?;
         let claim = self.evidence(id)?.context("missing proof")?.claim;
         let target = trace.run.target;
@@ -153,16 +152,12 @@ impl Repo {
         let sql = "SELECT proof -> '$.candidate.edit.test' FROM run
             WHERE id = ?1 AND proof ->> '$.candidate.edit.test' IS NOT NULL";
         let has_test = !self.read::<String>(sql, [id])?.is_empty();
-        match (&*why, &plan.kept_test) {
-            ("", _) if has_test => bail!("run {id} brought its own test"),
-            ("", Err(why)) => bail!("no test can be added to run {id}: {why}"),
-            _ => {}
+        ensure!(!has_test, "run {id} brought its own test");
+        if let Err(why) = &plan.kept_test {
+            bail!("no test can be added to run {id}: {why}")
         }
         self.snapshot(&plan)?;
-        let (parent, words) = match &*why {
-            "" => (trace.run.bug, claim.title.clone()),
-            _ => (None, why),
-        };
+        let words = claim.title.clone();
         let bug = Bug {
             target: Some(target),
             runtime: Some(runtime),
@@ -173,7 +168,7 @@ impl Repo {
         };
         assert!(bug.undo.is_some());
         let id = self.add_row(&Draft {
-            parent,
+            parent: trace.run.bug,
             words,
             body: Body::Bug(bug),
             added_by: AGENT.into(),
