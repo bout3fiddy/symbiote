@@ -111,7 +111,7 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
 }
 
 pub(crate) fn withdraw(db: &Saving<'_>, bug: u64, end: Outcome) -> Result<()> {
-    assert!(matches!(end, Outcome::Stale | Outcome::Interrupted));
+    assert_ne!(end, Outcome::Written);
     line::withdraw(db, bug, end)?;
     let Some(above) = rows::<Row>(db, FINDER, [bug])?.pop() else {
         return Ok(());

@@ -153,12 +153,23 @@ pub(super) fn tries(db: &Saving<'_>, row: &Row) -> Result<[u32; 2]> {
     Ok([answers, row.tries.saturating_sub(answers)])
 }
 
-pub(super) fn conclude(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
+pub(super) fn ending(
+    db: &Saving<'_>,
+    (row, is_bug): (u64, bool),
+    end: Outcome,
+) -> Result<Option<Outcome>> {
+    assert!(row > 0);
     let mut ends = vec![Some(end)];
-    if row.bug().is_ok() {
-        ends.extend(rows::<Option<Outcome>>(db, ENDS, [row.id])?);
+    if is_bug {
+        ends.extend(rows::<Option<Outcome>>(db, ENDS, [row])?);
     }
-    let (Some(end), false) = best(row, ends) else {
+    let (end, is_open) = best(is_bug, ends);
+    assert!(end.is_some());
+    Ok(end.filter(|_| !is_open))
+}
+
+pub(super) fn conclude(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
+    let Some(end) = ending(db, (row.id, row.bug().is_ok()), end)? else {
         return Ok(());
     };
     done(db, row, end)?;
@@ -232,20 +243,19 @@ pub(crate) fn answer(db: &Saving<'_>, row: &Row) -> Result<Option<Outcome>> {
     assert_eq!(row.state, Progress::Taken);
     let run = row.run.context("nobody has the row")?;
     let run = journal::trace(db, run)?.context("missing trace")?;
-    let (end, is_open) = best(row, rows(db, ENDS, [row.id])?);
+    let (end, is_open) = best(row.bug().is_ok(), rows(db, ENDS, [row.id])?);
     let is_open = is_open || run.outcome.is_none();
     assert!(is_open || end.is_some());
     Ok(end.filter(|end| !is_open || *end == Outcome::Disputed))
 }
 
-fn best(row: &Row, ends: Vec<Option<Outcome>>) -> (Option<Outcome>, bool) {
-    assert_eq!(row.state, Progress::Taken);
+fn best(is_bug: bool, ends: Vec<Option<Outcome>>) -> (Option<Outcome>, bool) {
     let is_open = ends.contains(&None);
     let rank = |end: &Outcome| {
         use Outcome::{Disputed, Interrupted, Landed, Stale, Written};
         let is = |one| *end == one;
         let is_kept = (is(Written) || is_real(*end)) && !is(Stale);
-        let is_unread = is(Interrupted) && row.bug().is_ok();
+        let is_unread = is(Interrupted) && is_bug;
         (is(Disputed), is(Landed), is_kept, is_unread, !is(Stale))
     };
     let end = ends.into_iter().flatten().max_by_key(rank);

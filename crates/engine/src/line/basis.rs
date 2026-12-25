@@ -1,5 +1,5 @@
 use super::documents::{READ_AGAIN, RESTING, lose, parts, unruled};
-use super::looks::{conclude, fixes, refusals, refuse, tries};
+use super::looks::{conclude, ending, fixes, refusals, refuse, tries};
 use super::rule::resting;
 use super::whole::WHOLE;
 use super::*;
@@ -41,6 +41,7 @@ const SIBLINGS: &str = "SELECT json_quote(near.body ->> '$.quote')
     ORDER BY near.id LIMIT ?2";
 const PUT_OFF: &str = "UPDATE line SET misses = ?2, after_ms = ?3
     WHERE id = ?1 AND state = 'waiting'";
+const IS_BUG: &str = "SELECT kind = 'bug' FROM line WHERE id = ?1";
 const UNTRIED: &str = "UPDATE line SET tries = tries - 1
     WHERE id = ?1 AND state = 'taken' AND run = ?2
         AND NOT EXISTS (SELECT 1 FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = ?2)";
@@ -455,7 +456,9 @@ pub(crate) fn missed(db: &Saving<'_>, row: &Waiting) -> Result<()> {
     let missed = db.execute(PUT_OFF, set)?;
     assert!(missed <= 1);
     if missed == 1 && due.is_none() {
-        return bugs::withdraw(db, row.id, Outcome::Interrupted);
+        let is_bug = db.query_row(IS_BUG, [row.id], |row| row.get(0))?;
+        let end = ending(db, (row.id, is_bug), Outcome::Interrupted)?;
+        return bugs::withdraw(db, row.id, end.unwrap_or(Outcome::Interrupted));
     }
     Ok(())
 }

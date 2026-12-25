@@ -1054,7 +1054,7 @@ fn out_of_hand(repo: &Repo, path: &str) -> Result<()> {
     let stuck = format!(
         "CREATE TRIGGER stuck BEFORE UPDATE ON line
         WHEN new.state = 'taken' AND new.words LIKE '12 is shown%'
-            AND new.body ->> '$.files[0].path' = '{path}'
+            AND coalesce(new.body ->> '$.files[0].path', '') = '{path}'
         BEGIN SELECT raise(ABORT, 'stuck'); END"
     );
     repo.write(&stuck, []).map(drop)
@@ -1078,7 +1078,9 @@ fn unread_place() -> Result<()> {
 
 fn in_two_places() -> Result<()> {
     let hunt = found("upper bound", sample(Runtime::Bun).probe);
-    for (is_first, other) in [(false, ""), (true, ""), (false, "stuck"), (true, "gone")] {
+    let plain = [(false, ""), (true, ""), (false, "stuck")];
+    let gone = [(false, "gone"), (true, "gone"), (true, "lost")];
+    for (is_first, other) in plain.into_iter().chain(gone) {
         let dir = tempdir()?;
         let repo = start(dir.path())?;
         let told = report(&repo, "12 is shown and the limit is 9", None, None)?;
@@ -1110,27 +1112,33 @@ fn in_two_places() -> Result<()> {
         match other {
             "stuck" => out_of_hand(&repo, "other.ts")?,
             "gone" => commit(&repo, "other.ts", None)?,
+            "lost" => {
+                commit(&repo, "other.ts", None)?;
+                out_of_hand(&repo, "")?;
+            }
             _ => {}
         }
-        let hunts = vec![nothing(); usize::from(other != "gone")];
+        let is_sought = other == "gone";
+        let hunts = vec![nothing(); usize::from(!is_sought)];
         for _ in 0..LOOKS_MAX {
             is_open("with a place to go")?;
-            let (end, crew) = work(&repo, &hunts, other)?;
-            assert_eq!(end, Outcome::NoFinding);
-            assert_eq!(
-                crew.steps(),
-                [["hunt", "find"][usize::from(other == "gone")]]
-            );
+            let (end, crew) = work_as(&repo, Crew::new(&hunts, other))?;
+            if other != "lost" {
+                assert_eq!(end, Outcome::NoFinding);
+                assert_eq!(crew.steps(), [["hunt", "find"][usize::from(is_sought)]]);
+            }
             repo.write("UPDATE line SET after_ms = 0 WHERE after_ms < 1 << 52", [])?;
         }
-        if !is_first {
+        if !is_first && !is_sought {
             is_open("with its first place")?;
             at_once(&repo)?;
             land()?;
         }
         let bugs = listed(&repo, Kind::Bug)?;
         let report = bugs.iter().find(|row| told["id"] == row.id);
-        assert_eq!(report.context("no report")?.outcome, Some(Outcome::Landed));
+        let is_fixed = is_first || !is_sought;
+        let end = [Outcome::NoFinding, Outcome::Landed][usize::from(is_fixed)];
+        assert_eq!(report.context("no report")?.outcome, Some(end));
     }
     Ok(())
 }
