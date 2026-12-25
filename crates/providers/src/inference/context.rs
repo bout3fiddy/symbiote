@@ -150,9 +150,13 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
             plan.recipe.runtime.probe_format()
         }
     );
+    let mut guidance = plan.advice.clone();
+    if step.claim().is_some() {
+        guidance.open_findings.clear();
+    }
     let mut stage = json!({
         "instructions": stage_instructions,
-        "guidance": plan.advice,
+        "guidance": guidance,
         "evidence": evidence,
         "correction": sheet.correction.take(),
     });

@@ -34,22 +34,14 @@ pub(super) fn episodic_handoff_and_diff_replay() -> Result<()> {
 
     touch_range(&repo, case)?;
     let r1 = run_once(&repo, 1, &mut team)?;
-    assert!(
-        r1.outcome == Outcome::Duplicate,
-        "2x duplicate judge must produce Outcome::Duplicate, got {:?}",
-        r1.outcome
-    );
-
-    check_duplicate(&repo)?;
-    let r2 = run_once(&repo, 2, &mut team)?;
-    assert!(r2.outcome == Outcome::Ready);
+    assert!(r1.outcome == Outcome::Ready);
     assert!(team.model.saw_docs);
     assert!(team.model.saw_source_size);
     assert!(team.model.saw_covered_note);
     assert!(
         team.model.saw_change_diff,
         "run={:?} docs={} size={} covered={} diff={}",
-        r2.outcome,
+        r1.outcome,
         team.model.saw_docs,
         team.model.saw_source_size,
         team.model.saw_covered_note,
@@ -95,17 +87,6 @@ fn touch_range(repo: &Repo, case: Sample) -> Result<()> {
     set_aside(repo)
 }
 
-fn check_duplicate(repo: &Repo) -> Result<()> {
-    let plan_after_dup = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun)?;
-    assert!(
-        plan_after_dup.advice.refuted_claims.is_empty(),
-        "duplicate outcome polluted refuted_claims: {:?}",
-        plan_after_dup.advice.refuted_claims
-    );
-
-    Ok(())
-}
-
 struct HandoffModel {
     phase: usize,
     saw_docs: bool,
@@ -124,15 +105,6 @@ impl Model for HandoffModel {
             self.observe_context(&payload);
             if self.phase == 0 {
                 return Ok(response(json!({"finding":null,"covered":model::NOTE})));
-            }
-            if self.phase == 1 {
-                if inst.contains("SKEPTICAL REFUTATION") {
-                    return Ok(response(
-                        json!({"approve":false,"reason":"duplicate","summary":"already tracked"}),
-                    ));
-                }
-                let finding = json!({"title":"dup bug","probe":self.case.probe});
-                return Ok(response(json!({"finding":finding,"covered":model::NOTE})));
             }
             if payload["guidance"]["covered_notes"]
                 .as_array()

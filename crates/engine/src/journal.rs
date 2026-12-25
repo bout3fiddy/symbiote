@@ -787,7 +787,7 @@ impl Trace {
             Reply::Rows(_) | Reply::Hunt(None) => "no_finding",
             Reply::Recurrence(_) => "recurrence",
             Reply::Listed => "found",
-            Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",
+            Reply::KnownFinding => "duplicate",
             Reply::InvalidProbe => "invalid_probe",
             Reply::WrongInvariant => "wrong_invariant",
             Reply::SourcesDisagree => "sources_disagree",

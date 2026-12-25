@@ -352,11 +352,7 @@ fn mixed() -> Result<()> {
 
 fn answered() -> Result<()> {
     let case = sample(Runtime::Bun);
-    for (verdict, end, hunts) in [
-        ("wrong_behavior", "refuted", 3),
-        ("wrong_invariant", "refuted", 3),
-        ("duplicate", "duplicate", 1),
-    ] {
+    for verdict in ["wrong_behavior", "wrong_invariant"] {
         let dir = tempdir()?;
         let repo = start(dir.path(), case)?;
         report(&repo, WORDS, None, None)?;
@@ -365,7 +361,7 @@ fn answered() -> Result<()> {
             ..Reporter::new(&repo, case)
         };
         search(&repo, model)?;
-        for nr in 1..hunts {
+        for nr in 1..3 {
             assert_eq!(
                 reports(&repo, None)?[0]["state"],
                 "waiting",
@@ -374,8 +370,8 @@ fn answered() -> Result<()> {
             round(&repo, model())?;
         }
         let bug = &reports(&repo, None)?[0];
-        assert_eq!(bug["state"], end, "{verdict}");
-        assert_eq!(bug["runs"].as_array().map(Vec::len), Some(1 + 2 * hunts));
+        assert_eq!(bug["state"], "refuted", "{verdict}");
+        assert_eq!(bug["runs"].as_array().map(Vec::len), Some(7));
         assert!(repo.offered(now_ms()?)?.iter().all(|row| !row.is_reported));
     }
     Ok(())

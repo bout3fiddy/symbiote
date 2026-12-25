@@ -15,7 +15,6 @@ pub enum Reason {
     Overfit,
     Regression,
     Incomplete,
-    Duplicate,
     InvalidProbe,
 }
 
@@ -53,8 +52,6 @@ pub fn verdict(job: Action, votes: &[Vote]) -> Option<Reply> {
     let agreed = |reason| count(reason) >= MAJORITY;
     Some(if agreed(Reason::InvalidProbe) {
         Reply::InvalidProbe
-    } else if is_judge && agreed(Reason::Duplicate) {
-        Reply::JudgeDuplicate
     } else if agreed(Reason::WrongInvariant) {
         Reply::WrongInvariant
     } else if count(Reason::WrongInvariant) + count(Reason::SourcesDisagree) >= MAJORITY {

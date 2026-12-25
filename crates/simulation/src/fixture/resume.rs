@@ -43,11 +43,10 @@ pub(super) fn interrupted_replay() -> Result<()> {
         }
     }
     use Action::{Judge, Prove, Repair, Review};
-    use Outcome::{Duplicate, Refuted, Unproven};
+    use Outcome::{Refuted, Unproven};
     for (at, is_fixed, verdict, outcome, last) in [
         (Prove, false, "supported", Outcome::Ready, Action::Publish),
         (Judge, true, "", Unproven, Prove),
-        (Judge, false, "duplicate", Duplicate, Judge),
         (Judge, false, "invalid_probe", Unproven, Judge),
         (Repair, false, "invalid_probe", Unproven, Review),
         (Repair, false, "wrong_behavior", Refuted, Review),
@@ -755,13 +754,8 @@ impl Model for DynamicModel {
                 match turn {
                     2 | 3 => json!({"approve":true,"reason":"supported"}),
                     0 => {
-                        assert!(
-                            !payload["guidance"]["open_findings"]
-                                .to_string()
-                                .contains("helper uses max"),
-                            "resumed proven bug poisoned open_findings with itself: {}",
-                            payload["guidance"]["open_findings"]
-                        );
+                        let open = &payload["guidance"]["open_findings"];
+                        assert!(open.is_null(), "a writer hears of open bugs: {open}");
                         let earlier = &payload["correction"]["earlier_failures"];
                         assert_eq!(earlier.as_array().map(Vec::len), Some(2), "{earlier}");
                         let trial = earlier[1].to_string();

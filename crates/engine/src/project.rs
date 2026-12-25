@@ -226,11 +226,8 @@ impl Plan {
     pub(crate) fn keep_to(&mut self, claim: &symbiote_core::Claim) {
         self.spare_test(claim.existing.is_some(), SHOWN);
         self.advice.fixed_here.retain(|fixed| *fixed != claim.title);
-        let elsewhere = format!("{} (", claim.title);
-        let is_other = |known: &String| *known != claim.title && !known.starts_with(&elsewhere);
-        self.advice.open_findings.retain(is_other);
         assert!(!self.advice.fixed_here.contains(&claim.title));
-        assert!(!self.advice.open_findings.contains(&claim.title));
+        assert!(!claim.title.is_empty());
     }
 
     pub(crate) fn take_back(&mut self, undo: Option<crate::Undo>) {

@@ -3,8 +3,8 @@ use super::intent::{commit, cut_off, ends, listed, quarters, revive};
 use super::*;
 use symbiote_core::FINDS_MAX;
 use symbiote_core::line::Kind;
-use symbiote_engine::Task;
 use symbiote_engine::line::Progress;
+use symbiote_engine::{Task, now_ms};
 
 const ASKED: &str = "Is the same mistake anywhere else in this project";
 const PASSED: &str = "UPDATE line SET state = 'done', outcome = 'no_finding'
@@ -15,6 +15,7 @@ type Hunters = Team<Crew<'static>, Disposable>;
 pub(super) fn replay() -> Result<()> {
     three_finds(false)?;
     three_finds(true)?;
+    known_elsewhere()?;
     other_promises()?;
     cut_at_each_save()?;
     out_of_turns()?;
@@ -162,6 +163,35 @@ fn three_finds(is_landed_first: bool) -> Result<()> {
     assert_eq!(files(&repo)?.parent, place.parent, "no look after a fix");
     let ended = quarters(&repo, "hunt")?;
     assert_eq!(ended, [0, 4, 4], "not judged find by find");
+    Ok(())
+}
+
+fn told(crew: &Crew<'_>) -> Result<Vec<Value>> {
+    let open = crew.asked.iter().map(|call| {
+        let messages: Value = serde_json::from_str(&call.messages)?;
+        let payload = merge_payload(&json!({"messages":messages}))?;
+        Ok(payload["guidance"]["open_findings"].clone())
+    });
+    open.collect()
+}
+
+fn known_elsewhere() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let probe = format!("{}\n\n", sample(Runtime::Bun).probe);
+    report(&repo, "a known way", Some("range.ts"), Some(probe))?;
+    assert_eq!(work(&repo, &[], "incomplete")?.0, Outcome::Rejected);
+    let later = now_ms()? + 3_600_000;
+    let asleep = "UPDATE line SET after_ms = ?1 WHERE kind = 'bug'";
+    assert_eq!(repo.write(asleep, [later])?, 1);
+    let mut hunters = team(&[find("first way"), nothing()], "")?;
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
+    assert_eq!(told(&hunters.model)?[0], json!(["a known way"]));
+    let (end, crew) = work(&repo, &[], "supported")?;
+    assert_eq!(end, Outcome::Ready, "held back by a similar bug");
+    let told = told(&crew)?;
+    assert!(told.len() >= 4, "{told:?}");
+    assert!(told.iter().all(Value::is_null), "hears of others: {told:?}");
     Ok(())
 }
 

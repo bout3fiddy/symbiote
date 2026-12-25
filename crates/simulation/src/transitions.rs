@@ -173,10 +173,8 @@ fn disputes() {
 }
 
 fn votes() {
-    use Reason::{
-        Ambiguous, Duplicate, InvalidProbe, Overfit, Supported, WrongBehavior, WrongInvariant,
-    };
-    use Reply::{Judge, JudgeDuplicate, Review};
+    use Reason::{Ambiguous, InvalidProbe, Overfit, Supported, WrongBehavior, WrongInvariant};
+    use Reply::{Judge, Review};
     let cast = |&reason: &Reason| Vote {
         approve: reason == Supported,
         reason: Some(reason),
@@ -210,11 +208,6 @@ fn votes() {
         (
             vec![WrongInvariant, WrongBehavior],
             Some(Judge(false)),
-            Some(Review(false)),
-        ),
-        (
-            vec![Duplicate; 2],
-            Some(JudgeDuplicate),
             Some(Review(false)),
         ),
         (
