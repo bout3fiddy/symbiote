@@ -388,11 +388,8 @@ impl Repo {
 
     pub(crate) fn for_test(&self, plan: &Plan, path: &str) -> Result<Option<Plan>> {
         let runtime = plan.recipe.runtime;
-        let inventory = self.discover(Some(runtime))?;
-        ensure!(
-            inventory.base == plan.base && plan.context.iter().any(|p| p == path),
-            "changed test scope"
-        );
+        let inventory = self.discover_base(plan.base.clone(), Some(runtime))?;
+        ensure!(plan.context.iter().any(|p| p == path), "changed test scope");
         let stem = test_stem(runtime, path);
         let owners = inventory
             .path_scope(runtime)

@@ -134,7 +134,6 @@ fn app(path: Option<PathBuf>, port: u16, json: bool) -> Result<()> {
 fn prepare(project: &Project, runtime: Option<Runtime>, json: bool) -> Result<()> {
     let connection = connect(&project.path, Access::Attach)?;
     let repo = &connection.repo;
-    let _guard = repo.lock()?;
     repo.idle()?;
     repo.refresh()?;
     preview(repo, runtime, json)?;

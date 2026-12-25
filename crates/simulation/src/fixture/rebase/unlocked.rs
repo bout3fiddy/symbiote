@@ -1,13 +1,8 @@
 use super::*;
-use std::time::Duration;
 use symbiote_engine::{Sheet, line::Progress};
-
-const HOLD: Duration = Duration::from_millis(300);
-const KEY: &str = "worker:Bun";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Meanwhile {
-    Worker,
     Withdraw,
     Policy,
     Crash,
@@ -27,35 +22,25 @@ impl Workers for Open<'_> {
         snapshot: &Snapshot,
         sheet: &mut symbiote_engine::Sheet,
     ) -> Result<Reply> {
-        let guard = self.repo.lock().context("state stayed locked")?;
         if matches!(step, Step::Verify(_)) {
             match self.event {
-                Meanwhile::Worker => checks::observed(self.repo, KEY, json!([]))?,
                 Meanwhile::Policy => {
                     fs::remove_file(self.repo.state_dir.join("github.json"))?;
                 }
                 Meanwhile::Crash => panic!("killed during verification"),
                 Meanwhile::Withdraw => {
-                    drop(guard);
                     let fix = self.repo.approvals()?[0].id;
                     let (mut host, why) = (MemHost::default(), "It is too wide.");
                     self.repo.refuse(fix, (why, false), || Ok(&mut host))?;
-                    return self.inner.execute(step, plan, snapshot, sheet);
                 }
             }
         }
-        drop(guard);
         self.inner.execute(step, plan, snapshot, sheet)
     }
 }
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for event in [
-        Meanwhile::Worker,
-        Meanwhile::Withdraw,
-        Meanwhile::Policy,
-        Meanwhile::Crash,
-    ] {
+    for event in [Meanwhile::Withdraw, Meanwhile::Policy, Meanwhile::Crash] {
         check(case, event).with_context(|| format!("{event:?} during a re-check"))?;
     }
     overtaken(case).context("a re-check whose claim was lost")?;
@@ -293,25 +278,11 @@ fn check(case: Sample, event: Meanwhile) -> Result<()> {
         inner: RebaseProbe::new(case, Verdict::Approve)?,
         event,
     };
-    let held = repo.lock()?;
-    let result = std::thread::scope(|scope| {
-        scope.spawn(move || {
-            std::thread::sleep(HOLD);
-            drop(held);
-        });
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            deliver(&repo, id, &mut host, &mut team)
-        }))
-    });
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        deliver(&repo, id, &mut host, &mut team)
+    }));
     assert_eq!(result.is_err(), event == Meanwhile::Crash);
     assert_eq!(host.merges, 0);
-    if event == Meanwhile::Worker {
-        let reply = result.map_err(|_| anyhow::anyhow!("panic"))??;
-        assert_eq!(reply["pending"]["base"], host.main);
-        let known = repo.read::<Value>("SELECT failures FROM baseline", [])?;
-        assert_eq!(known, [json!([])], "what a worker saw is lost");
-        return Ok(());
-    }
     assert!(!matches!(result, Ok(Ok(_))), "stale re-check was kept");
     assert_eq!(repo.deliveries()?.is_empty(), event == Meanwhile::Withdraw);
     if event == Meanwhile::Withdraw {
@@ -326,20 +297,6 @@ fn check(case: Sample, event: Meanwhile) -> Result<()> {
         let repo = Repo::open(&repo.root)?;
         assert!(repo.recover_workers()?.is_empty());
         reopened::settle(&repo, id, case, &mut host)?;
-        return held_briefly(&repo);
     }
-    repo.lock().map(drop)
-}
-
-fn held_briefly(repo: &Repo) -> Result<()> {
-    let held = repo.lock()?;
-    assert!(repo.lock().is_err(), "took a lock that is in use");
-    let taken = std::thread::scope(|scope| {
-        scope.spawn(move || {
-            std::thread::sleep(HOLD);
-            drop(held);
-        });
-        repo.lock().map(drop)
-    });
-    taken.context("gave up on a lock held for a moment")
+    Ok(())
 }

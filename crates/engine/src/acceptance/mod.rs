@@ -419,7 +419,6 @@ impl Repo {
     }
 
     pub fn start_work(&self) -> Result<()> {
-        let _lock = self.transaction(true)?;
         ensure!(self.working()?.is_empty(), "outstanding work");
         let policy = self.delivery_policy()?;
         ensure!(policy.is_none() || self.clean()?, "clean checkout required");

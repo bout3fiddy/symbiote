@@ -1,5 +1,7 @@
 use super::*;
 
+const UPDATES: usize = 60;
+
 pub(super) fn remote_scenario() -> Result<bool> {
     let dir = tempdir()?;
     let case = sample(Runtime::Python);
@@ -36,10 +38,28 @@ pub(super) fn remote_scenario() -> Result<bool> {
     repo.refresh()?;
     assert!(repo.base()? == origin.base()?);
     assert!(repo.land_run(1).is_err(), "refresh or stale guard");
+    updated_at_once(&origin, repo)?;
     let checkout = repo.root.clone();
     drop(connected);
     assert!(!checkout.exists(), "temporary clone retained");
     Ok(true)
+}
+
+fn updated_at_once(origin: &Repo, repo: &Repo) -> Result<()> {
+    for round in 0..UPDATES {
+        for file in 0..UPDATES {
+            fs::write(origin.root.join(format!("{file}.md")), format!("{round}\n"))?;
+        }
+        origin.git(&["add", "."])?;
+        origin.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "more"])?;
+        std::thread::scope(|scope| {
+            let two = [(); 2].map(|()| scope.spawn(|| repo.refresh()));
+            let mut ends = two.into_iter().map(|one| one.join().expect("stopped"));
+            ends.try_for_each(|end| end.with_context(|| format!("update {round}")))
+        })?;
+        assert!(repo.clean()? && repo.base()? == origin.base()?);
+    }
+    Ok(())
 }
 
 fn select_runtime(repo: &Repo, case: Sample) -> Result<()> {

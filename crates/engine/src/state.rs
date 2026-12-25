@@ -5,13 +5,12 @@ use crate::journal;
 use crate::line::{self, Progress};
 use crate::round::next;
 use crate::{Plan, Trace};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs::{self, File, TryLockError};
 use std::io::Write;
 use std::path::Path;
-use std::time::Duration;
 use symbiote_core::{Outcome, schedule::CutOff};
 use tempfile::NamedTempFile;
 
@@ -20,8 +19,6 @@ pub(crate) const REASON_BYTES_MAX: usize = 2400;
 const PAUSED: &str = "paused";
 const AT_WORK: &str = "SELECT json_quote(id) FROM working
     UNION SELECT json_quote(run) FROM attempt WHERE record ->> '$.duration_ms' IS NULL";
-const LOCK_LOOKS_MAX: u32 = 50;
-const LOCK_LOOK: Duration = Duration::from_millis(20);
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Undo {
@@ -88,29 +85,6 @@ pub(crate) fn folder(dir: &Path) -> Result<()> {
 }
 
 impl Repo {
-    pub fn lock(&self) -> Result<File> {
-        self.transaction(false)
-    }
-    pub(crate) fn transaction(&self, wait: bool) -> Result<File> {
-        folder(&self.state_dir)?;
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(self.state_dir.join("lock"))?;
-        if wait {
-            file.lock()?;
-            return Ok(file);
-        }
-        for _ in 0..LOCK_LOOKS_MAX {
-            match file.try_lock() {
-                Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_LOOK),
-                tried => return tried.map(|()| file).context("no lock on the state"),
-            }
-        }
-        bail!("another controller owns this checkout")
-    }
-
     pub fn running(&self) -> Result<bool> {
         let path = self.state_dir.join("controller.lock");
         if !path.try_exists()? {

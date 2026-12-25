@@ -25,7 +25,6 @@ impl Repo {
     pub(super) fn follow_main(&self, head: &str) -> Result<()> {
         assert!(sha(head));
         if !self.has(head) && self.upstream.is_some() && self.clean()? {
-            let _lock = self.transaction(true)?;
             self.refresh()?;
         }
         Ok(())

@@ -149,7 +149,6 @@ impl Repo {
         self.change(|db| answers(db, id, claim))?;
         if let Some(commit) = merged {
             ensure!(sha(commit), "expected a full commit id");
-            let _lock = self.transaction(true)?;
             self.refresh()?;
             self.git(&["merge-base", "--is-ancestor", commit, "HEAD"])
                 .context("that commit is not on the branch yet")?;

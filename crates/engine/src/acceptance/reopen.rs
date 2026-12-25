@@ -128,7 +128,6 @@ impl Repo {
 
     pub fn redo(&self, id: u64, why: Option<&str>) -> Result<Row> {
         assert!(id > 0);
-        let _lock = self.transaction(true)?;
         self.refresh()?;
         let trace = self.trace(id)?.context("unknown run")?;
         let is_said = why.is_none_or(|why| !why.trim().is_empty());

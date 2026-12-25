@@ -260,7 +260,7 @@ impl Controller<'_> {
         let Some(step) = selection.start.take() else {
             return Ok(None);
         };
-        ensure!(base == plan.base, "base changed during selection");
+        assert_eq!(plan.base, base);
         assert_eq!(plan.recipe.runtime, runtime);
         self.open(plan, step, selection).map(Some)
     }

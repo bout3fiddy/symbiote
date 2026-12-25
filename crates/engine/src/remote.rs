@@ -4,11 +4,16 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
 const CLONE_SECS: u64 = 300;
 const OUTPUT_BYTES: usize = 8192;
 const ATTACHED_MAX: usize = 16;
+const UPDATES_MAX: usize = 5;
+const UPDATE_MAX: Duration = Duration::from_secs(30);
+const UPDATE_PAUSE: Duration = Duration::from_millis(100);
 const LOCAL_PREFIX: &str = "refs/heads/";
 const TRACKING_PREFIX: &str = "refs/remotes/origin/";
 
@@ -175,6 +180,19 @@ fn tracking_refs(branch: &str) -> (String, String) {
 
 impl Repo {
     pub fn refresh(&self) -> Result<()> {
+        let begun = Instant::now();
+        let mut done = self.update();
+        for _ in 1..UPDATES_MAX {
+            if done.is_ok() || begun.elapsed() > UPDATE_MAX {
+                break;
+            }
+            thread::sleep(UPDATE_PAUSE);
+            done = self.update();
+        }
+        done
+    }
+
+    fn update(&self) -> Result<()> {
         let Some(branch) = &self.upstream else {
             return Ok(());
         };

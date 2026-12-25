@@ -227,7 +227,7 @@ impl Selection {
                     return Ok(());
                 }
                 let runtime = plan.recipe.runtime;
-                let found = repo.discover(Some(runtime))?;
+                let found = repo.discover_base(plan.base.clone(), Some(runtime))?;
                 let pool = fresh(&repo.searchers(id)?, hunters);
                 let lens = line::standing(&rows);
                 let target = (target, lens.unwrap_or_default());
@@ -313,7 +313,7 @@ impl Selection {
             return Ok(());
         }
         let lens = runs.last().and_then(|run| run.lens);
-        let found = repo.discover(Some(runtime))?;
+        let found = repo.discover_base(plan.base.clone(), Some(runtime))?;
         let finder = bug.finder.as_deref();
         let finder = finder.filter(|model| hunters.contains(model));
         let mut focused = repo.plan_for_target(found, runtime, &target, lens, finder)?;
