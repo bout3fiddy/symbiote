@@ -1,6 +1,6 @@
 use super::*;
 use hardening::switch_on;
-use intent::{Answers, GUIDE, SPEC, answers, commit, ends, listed, project, request};
+use intent::{GUIDE, SPEC, answers, commit, ends, listed, project, request};
 use resume::{AnyStage, found};
 use symbiote_core::Edit;
 use symbiote_providers::boundless::encode;
@@ -33,6 +33,8 @@ pub(super) fn replay() -> Result<()> {
     }
     searched(false)?;
     searched(true).context("while a model hunts")?;
+    joined(false)?;
+    joined(true).context("while a model hunts")?;
     unused()?;
     kept_test()
 }
@@ -262,11 +264,47 @@ fn by_hand(after: &str, is_moving: bool, asked: &[&str], end: &str) -> Result<()
     Ok(())
 }
 
-fn searched(is_hunted: bool) -> Result<()> {
-    let elsewhere: Answers = |step, tries, request| match step {
+fn elsewhere(step: &str, tries: usize, request: &Value) -> Value {
+    assert!(!step.is_empty());
+    match step {
         "find" => json!({"how":HOW,"files":[{"path":"other.ts","why":"It shows it."}]}),
         _ => answers(step, tries, request),
+    }
+}
+
+fn joined(is_hunted: bool) -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = intent::start(dir.path())?;
+    let test = saved(&repo, "limit.test.ts", case.probe)?;
+    let tested = |words| symbiote(&repo, &["bug", words, "--file", case.path, "--test", &test]);
+    let first = symbiote(&repo, &["bug", REPORT])?;
+    if is_hunted {
+        assert_eq!(intent::tried(&repo, elsewhere)?.0?, Outcome::Written);
+    }
+    let busy = || {
+        tested(PROMISE)?;
+        assert!(tested(REPORT).is_err(), "ended a report in other hands");
+        Ok(())
     };
+    let (outcome, _) = intent::tried_during(&repo, elsewhere, &busy)?;
+    outcome?;
+    let kept = tested(REPORT)?;
+    assert_eq!(kept["words"], format!("{PROMISE}\n{REPORT}"));
+    let gone = now(&repo, &first["id"])?;
+    assert_eq!(
+        (&gone["state"], &gone["same_as"]),
+        (&json!("duplicate"), &kept["id"])
+    );
+    let below = gone["below"].as_array().context("nothing below")?;
+    assert_eq!(below.len(), 1 + usize::from(is_hunted));
+    assert!(below.iter().all(|row| row["state"] != "waiting"), "{gone}");
+    assert_eq!(worked(&repo)?.0, Outcome::Ready);
+    assert_eq!(now(&repo, &kept["id"])?["state"], "ready");
+    Ok(())
+}
+
+fn searched(is_hunted: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = intent::start(dir.path())?;
     let bug = symbiote(&repo, &["bug", REPORT])?["id"].to_string();

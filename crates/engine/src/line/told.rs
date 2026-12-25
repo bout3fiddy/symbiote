@@ -2,7 +2,7 @@ use super::documents::renew;
 use super::whole::WHOLE;
 use super::*;
 use crate::project::Inventory;
-use crate::{Plan, Sheet, Snapshot, TITLE_BYTES_MAX, Trace};
+use crate::{PROBE_BYTES_MAX, Plan, Sheet, Snapshot, TITLE_BYTES_MAX, Trace};
 use anyhow::anyhow;
 use symbiote_core::{Edit, Reply, clipped};
 
@@ -33,6 +33,17 @@ const TESTED: &str = "UPDATE line SET state = 'waiting', tries = 0, after_ms = 0
         body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state <> 'done' AND NOT EXISTS (SELECT 1 FROM run
         WHERE run.id = line.run AND line.state = 'taken' AND record ->> '$.outcome' IS NULL)";
+const UNTESTED: &str = "SELECT record FROM line
+    WHERE kind = 'bug' AND state <> 'done' AND body ->> '$.claim' IS NULL
+        AND instr(char(10) || words || char(10), char(10) || ?1 || char(10))";
+const JOINED: &str = "UPDATE line SET state = 'done', outcome = 'duplicate',
+        body = json_set(body, '$.claim', json(?2))
+    WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM line AS part JOIN run ON run.id = part.run
+        WHERE (part.id = line.id OR part.parent = line.id)
+            AND part.state = 'taken' AND run.record ->> '$.outcome' IS NULL)";
+const TWIN: &str = "SELECT json_quote(id) FROM line WHERE kind = 'bug'
+        AND body ->> '$.claim.probe' = ?1 AND outcome IS NOT 'duplicate'
+    ORDER BY id DESC LIMIT 1";
 const SEARCHED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
     WHERE kind = 'files' AND state = 'waiting' AND parent = ?1";
 const PAGE: &str = "SELECT record FROM line
@@ -93,6 +104,12 @@ impl Told {
             self.patch.is_none() || self.kind == Kind::Fix,
             "only a fix takes --patch"
         );
+        ensure!(
+            self.test
+                .iter()
+                .all(|test| (1..=PROBE_BYTES_MAX).contains(&test.len())),
+            "a test has 1 to {PROBE_BYTES_MAX} bytes"
+        );
         assert!(self.files.len() <= PLACES_MAX);
         assert!(self.kind != Kind::Approval);
         Ok(())
@@ -149,8 +166,9 @@ impl Told {
             (Body::Bug(given), Some(bug)) => return prove(db, &bug, given),
             (Body::Bug(given), None) => {
                 if let Some(row) = known(db, Some(&self.words), given)? {
-                    if given.claim.is_some() {
+                    if let Some(claim) = &given.claim {
                         prove(db, &row, given)?;
+                        join(db, row.id, claim, &self.words)?;
                     }
                     assert_eq!(db.execute(AHEAD, (row.id, &self.words))?, 1);
                     return Ok(row.id);
@@ -229,6 +247,22 @@ fn prove(db: &Saving<'_>, row: &Row, given: &Bug) -> Result<u64> {
     changed(tested, row.id).context("a model looks for its files right now, try again soon")?;
     db.execute(SEARCHED, [row.id])?;
     Ok(row.id)
+}
+
+fn join(db: &Saving<'_>, bug: u64, claim: &Claim, words: &str) -> Result<()> {
+    assert!(!claim.probe.is_empty());
+    let same = rows::<Row>(db, UNTESTED, [words])?;
+    assert!(same.iter().all(|row| row.id != bug));
+    for row in same {
+        if !rows::<u64>(db, FOUND, [row.id])?.is_empty() {
+            continue;
+        }
+        let joined = db.execute(JOINED, (row.id, json!(claim).to_string()))?;
+        changed(joined, row.id).context("a model works on that report, try again soon")?;
+        db.execute(SEARCHED, [row.id])?;
+        db.execute(AHEAD, (bug, row.words))?;
+    }
+    Ok(())
 }
 
 pub(super) fn unused(db: &Saving<'_>, bug: u64) -> Result<()> {
@@ -409,6 +443,11 @@ impl Repo {
             Body::Invariant(rule) => (vec![], rule.wrong.as_ref()),
             _ => (vec![], None),
         };
+        let claim = row.bug().ok().and_then(|bug| bug.claim.as_ref());
+        let same_as = match claim.filter(|_| row.outcome == Some(Outcome::Duplicate)) {
+            Some(claim) => self.read::<u64>(TWIN, [&claim.probe])?.pop(),
+            None => None,
+        };
         let below = self.read::<Value>(BELOW, (row.id, LISTED_MAX as u32))?;
         assert!(!row.words.is_empty());
         assert!(state.is_string());
@@ -419,7 +458,7 @@ impl Repo {
             "title": last.and_then(|run| run.title.as_ref()),
             "answer": last.and_then(Trace::last_word),
             "fix": last.and_then(|run| run.run.proposal.as_ref()),
-            "below": below,
+            "below": below, "same_as": same_as,
         }))
     }
 }

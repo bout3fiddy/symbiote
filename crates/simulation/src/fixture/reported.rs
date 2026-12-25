@@ -1,8 +1,9 @@
 use super::*;
 use resume::{AnyStage, found};
+use std::collections::BTreeSet;
 use symbiote_core::line::OPEN_MAX;
 use symbiote_engine::line::{put_back, take};
-use symbiote_engine::now_ms;
+use symbiote_engine::{PROBE_BYTES_MAX, now_ms};
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::DEEPSEEK;
 
@@ -110,6 +111,11 @@ fn named() -> Result<()> {
     }
     let long = "é".repeat(2001);
     assert!(report(&repo, &long, None, None).is_err());
+    for size in [0, PROBE_BYTES_MAX + 1] {
+        let test = Some("x".repeat(size));
+        let told = report(&repo, WORDS, Some(case.path), test);
+        assert!(told.is_err(), "took a test of {size} bytes");
+    }
     assert!(reports(&repo, None)?.is_empty(), "kept a refused report");
     let lead = Sample {
         path: "other.ts",
@@ -169,22 +175,24 @@ fn said_again() -> Result<()> {
     for told in [
         [words, both, other],
         [both, words, other],
+        [both, other, words],
         [other, both, words],
+        [words, other, both],
+        [other, words, both],
     ] {
         let dir = tempdir()?;
         let repo = start(dir.path(), case)?;
         let mut said = vec![];
         for (words, file, test) in told {
             report(&repo, words, file, test.map(str::to_owned))?;
-            let bugs = reports(&repo, None)?;
-            assert_eq!(bugs.len(), 1, "one bug, two jobs");
             if !said.contains(&words) {
                 said.push(words);
             }
-            assert_eq!(bugs[0]["words"], said.join("\n"), "forgot what was said");
         }
-        let row = open_bugs(&repo, false)?.swap_remove(0);
-        let bug = row.bug()?;
+        let open = open_bugs(&repo, false)?;
+        assert_eq!(open.len(), 1, "one bug, two jobs");
+        let (bug, kept) = (open[0].bug()?, open[0].words.lines());
+        assert_eq!(BTreeSet::from_iter(kept), BTreeSet::from_iter(said));
         let given = bug.claim.as_ref().map(|claim| &*claim.probe);
         assert_eq!((given, bug.target.as_deref()), (test, Some(case.path)));
         let wrong = report(&repo, WORDS, Some(case.path), Some("other".to_owned()));
@@ -253,7 +261,7 @@ fn missed() -> Result<()> {
     };
     let (end, ..) = round(&repo, blind(None))?;
     assert_eq!((end, told()?), (Outcome::NoFinding, json!("waiting")));
-    let mut asked = std::collections::BTreeSet::new();
+    let mut asked = BTreeSet::new();
     let (end, actions, _) = round(&repo, blind(Some(case.path)))?;
     assert_eq!((end, &actions[..]), (Outcome::Written, &[Action::Find][..]));
     for state in ["waiting", "waiting", "no_finding"] {

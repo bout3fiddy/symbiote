@@ -83,7 +83,7 @@ Symbiote works in steps, and each takes rows of one kind and adds rows of the ne
 | `behaviour` | Something the program promises | Nothing | Invariants are worked out from it |
 | `invariant` | What must always hold | Nothing. `--parent` names the behaviour it follows from. | The files behind it are looked for |
 | `files` | What must always hold there. With `--parent`, how the files work. | `--file` for each file, 1 to 12, the likeliest first. `--parent` names the invariant, without it the words become one. | They are read together and tested for a way to break it |
-| `bug` | What someone did, what happened, and what should have happened | Nothing. `--file` names the file you suspect, `--test` a test that fails because of the bug and stands beside that file. | The files are looked for, then the bug. With a test, both are skipped. |
+| `bug` | What someone did, what happened, and what should have happened | Nothing. `--file` names the file you suspect, `--test` a test of up to 32 KB that fails because of the bug and stands beside that file. | The files are looked for, then the bug. With a test, both are skipped. |
 | `proof` | What the test shows | `--parent`, a bug that has no test yet, and `--test`. `--file` too, if the bug names none. | The test is run, then a fix is written |
 | `fix` | What the patch does | `--parent`, a bug that has a test, and `--patch`, the output of `git diff` | It is tested and reviewed like any other fix |
 
@@ -93,7 +93,7 @@ A fix waits until the bug is proved. If another fix is being checked by then, yo
 
 Adding the same thing again gives the same row. What Symbiote found already moves ahead, what it had given up starts again, and what has ended stays as it is. Only files and bugs that have ended get a new row.
 
-An open bug is known by its words or by its test, and the file you name is only a hint. So you can report it in words first and hand in the test later: its row takes the test, and new words for the same test are added to it. While a model is looking for its files, it can't, and you are asked to try again soon.
+An open bug is known by its words or by its test, and the file you name is only a hint. So you can report it in words first and hand in the test later: its row takes the test, and new words for the same test are added to it. If you reported the bug twice, once in words and once with a test, hand in both together: the report in words ends as `duplicate`, and `same_as` gives the number of the row that goes on. While a model works on a report, neither is possible, and you are asked to try again soon.
 
 An invariant that models called wrong ends as `disputed`. Add it again in the same words, and it starts anew. One you closed with `refuse` stays closed.
 
