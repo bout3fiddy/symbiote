@@ -13,6 +13,7 @@ use symbiote_core::line::due_again;
 pub(super) const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
 pub(super) const KNOWN_MAX: u32 = 1024;
 const NEIGHBOURS_MAX: u32 = 3;
+const SIBLINGS_MAX: u32 = 64;
 const KNOWN: &str = "SELECT json_quote(line.words
         || coalesce(' (' || (line.body ->> '$.formula.name') || ' in '
             || (line.body ->> '$.formula.file') || ')', '')
@@ -29,6 +30,11 @@ const NEIGHBOURS: &str = "SELECT record FROM line WHERE kind = 'files' AND paren
         SELECT near.id FROM line JOIN line AS near ON near.parent = line.parent
         WHERE line.id = ?1 AND near.id <> ?1 AND near.kind = 'invariant'
     ) ORDER BY id DESC LIMIT ?2";
+const SIBLINGS: &str = "SELECT json_quote(near.body ->> '$.quote')
+    FROM line JOIN line AS near ON near.parent = line.parent
+    WHERE line.id = ?1 AND near.id <> ?1 AND near.kind = 'behaviour'
+        AND near.outcome IS NOT 'stale' AND near.body ->> '$.quote' <> ''
+    ORDER BY near.id LIMIT ?2";
 const UNTRIED: &str = "UPDATE line SET tries = tries - 1
     WHERE id = ?1 AND state = 'taken' AND run = ?2";
 const _: () = assert!(KNOWN_BYTES_MAX[0] < KNOWN_BYTES_MAX[1]);
@@ -240,6 +246,8 @@ impl Repo {
             Step::Derive => {
                 let known = known(Kind::Invariant, KNOWN_BYTES_MAX[1])?;
                 request.insert("known".into(), json!(known));
+                let others = self.read::<String>(SIBLINGS, (row.id, SIBLINGS_MAX))?;
+                request.insert("others".into(), json!(others));
             }
             _ => {
                 let near = self.read::<Row>(NEIGHBOURS, (row.id, NEIGHBOURS_MAX))?;

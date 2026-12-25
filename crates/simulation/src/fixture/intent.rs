@@ -31,6 +31,7 @@ pub(super) fn replay() -> Result<()> {
     in_reach()?;
     in_parts()?;
     renewed()?;
+    in_turn()?;
     late()?;
     unchecked()?;
     helped()?;
@@ -420,19 +421,53 @@ fn in_parts() -> Result<()> {
     Ok(())
 }
 
+fn two(step: &str, tries: usize, request: &Value) -> Value {
+    let quote = request["quote"].as_str().unwrap_or_default();
+    match step {
+        "read" => json!({"behaviours":[
+            {"words":"Nobody sees a number above the limit.","quote":PROMISE},
+            {"words":"A restart keeps the limits.","quote":LATER}]}),
+        "derive" => json!({"invariants":[
+            {"words":format!("It holds that {quote}"),"harm":"high"}]}),
+        _ => answers(step, tries, request),
+    }
+}
+
+fn in_turn() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, GUIDE, Some(&format!("{PROMISE}. {LATER}.\n")))?;
+    assert_eq!(round(&repo, two)?.1[0].0, "read");
+    let mut team = Team {
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+        model: writer(two),
+    };
+    let emit = &mut |_| {};
+    let (mut controller, mut held) = (controller(&repo, emit), Held::new());
+    let mut task = controller.pick(&mut held, team.models())?;
+    let other = controller.pick(&mut held, team.models())?;
+    assert!(other.is_none(), "did not wait for its turn");
+    for _ in 0..2 {
+        let done = controller.work(task.context("no work")?, &mut team)?;
+        assert!(done.is_break(), "one answer was not enough");
+        task = controller.pick(&mut held, team.models())?;
+    }
+    let quotes = [PROMISE.replace('\n', " "), LATER.to_owned()];
+    let known = [json!([]), json!([format!("It holds that {}", quotes[0])])];
+    assert_eq!(team.model.asked.len(), 2);
+    for (at, asked) in team.model.asked.iter().enumerate() {
+        let told = request(asked)?;
+        assert_eq!(told["quote"], quotes[at]);
+        assert_eq!(told["others"], json!([quotes[1 - at]]));
+        assert_eq!(told["known"], known[at], "not told the rules before it");
+    }
+    Ok(())
+}
+
 fn renewed() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
     let text = |last: &str| format!("# Limits\n\n{PROMISE}.\n\n{last}.\n");
-    let two: Answers = |step, tries, request| match step {
-        "read" => json!({"behaviours":[
-            {"words":"Nobody sees a number above the limit.","quote":PROMISE},
-            {"words":"A restart keeps the limits.","quote":LATER}]}),
-        "derive" => json!({"invariants":[{"words":
-            format!("It holds that {}", request["quote"].as_str().unwrap_or_default()),
-            "harm":"high"}]}),
-        _ => answers(step, tries, request),
-    };
     commit(&repo, GUIDE, Some(&text(LATER)))?;
     round(&repo, two)?;
     round(&repo, two)?;

@@ -70,6 +70,9 @@ const OFFERED: &str = "WITH RECURSIVE up (id, is_reported, is_wide, harm, parent
         'is_wide', json(iif(is_wide, 'true', 'false')),
         'is_drafting', json(iif(kind = 'proof' AND body ->> '$.step.repair' IS NULL
             AND body ->> '$.attempts.failures' = '[]', 'true', 'false')),
+        'is_behind', json(iif(kind = 'behaviour' AND EXISTS (SELECT 1 FROM line AS near
+            WHERE near.parent = line.parent AND near.kind = 'behaviour' AND near.state = 'taken'),
+            'true', 'false')),
         'step', CASE kind
             WHEN 'project' THEN iif(body ->> '$.path' = '.' OR body ->> '$.path' GLOB '*.tla',
                 'derive', 'read')

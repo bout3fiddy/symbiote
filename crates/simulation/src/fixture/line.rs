@@ -53,6 +53,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
             .find(|seat| seat.0 == kind)
             .map_or(Action::Plan, |seat| seat.1),
         is_drafting: false,
+        is_behind: false,
         is_reported: false,
         is_wide: false,
         harm: None,
