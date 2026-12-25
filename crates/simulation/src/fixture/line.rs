@@ -89,7 +89,7 @@ fn seated() {
     for (kind, next, count) in [
         (Kind::Project, Kind::Behaviour, 200),
         (Kind::Behaviour, Kind::Invariant, 1000),
-        (Kind::Invariant, Kind::Files, 40),
+        (Kind::Invariant, Kind::Files, 12),
     ] {
         for (count, is_resting) in [(count - 1, false), (count, true)] {
             let rows = (2..).take(count).map(|id| waiting(id, next));
@@ -106,7 +106,7 @@ fn seated() {
         ([5, 5, 5, 30, 0, 0, 0, 0], quiet),
         ([5, 5, 5, 30, 1, 1, 2, 3], busy),
         ([0, 0, 0, 0, 12, 0, 0, 0], vec![Bug; 10]),
-        ([1, 0, 5, 30, 0, 0, 0, 0], costly),
+        ([1, 0, 5, 15, 0, 0, 0, 0], costly),
         (
             [0, 0, 0, 30, 0, 0, 0, 3],
             [&[Approval][..], &[Files; 4]].concat(),

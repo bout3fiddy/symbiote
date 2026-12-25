@@ -14,7 +14,7 @@ const SEATS: [(Kind, usize, usize); 8] = [
     (Kind::Behaviour, 2, 1000),
     (Kind::Project, 4, 200),
     (Kind::Files, 4, usize::MAX),
-    (Kind::Invariant, 2, 40),
+    (Kind::Invariant, 2, 12),
 ];
 const _: () = {
     assert!(OPEN_MAX > 10_000);
