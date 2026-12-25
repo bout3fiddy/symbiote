@@ -192,7 +192,10 @@ impl Controller<'_> {
         let mut next: Next = serde_json::from_value(next).context("saved by another version")?;
         let is_lost = next.step == Step::Hunt && run.has_listed();
         ensure!(!is_lost, "the conversation of this hunt is gone");
-        let (plan, snapshot) = self.rebuild(run, next.step.claim(), next.hunter.as_deref())?;
+        let row = run.run.bug.map(|bug| self.repo.row(bug)).transpose()?;
+        let known = row.as_ref().and_then(|row| row.bug().ok()?.claim.as_ref());
+        let claim = next.step.claim().or(known);
+        let (plan, snapshot) = self.rebuild(run, claim, next.hunter.as_deref())?;
         if let Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix) = &next.step
             && let Err(why) = snapshot.kept_test(&plan, &fix.edit)
         {

@@ -182,33 +182,54 @@ fn told(crew: &Crew<'_>) -> Result<Vec<Value>> {
     open.collect()
 }
 
+fn hears_nothing(crew: &Crew<'_>) -> Result<()> {
+    let told = told(crew)?;
+    assert!(told.len() > 2, "{told:?}");
+    assert!(told.iter().all(Value::is_null), "hears of a bug: {told:?}");
+    Ok(())
+}
+
+fn started_anew(repo: &Repo, team: &mut Hunters) -> Result<Outcome> {
+    for _ in 0..STEPS_MAX {
+        let mut held = Held::new();
+        let task = pick(repo, &mut held, team)?;
+        if let Some(end) = act(repo, &mut held, task, team)? {
+            return Ok(end);
+        }
+    }
+    bail!("a run never ends")
+}
+
 fn known_elsewhere() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let later = now_ms()? + 3_600_000;
-    let asleep = "UPDATE line SET after_ms = ?1 WHERE kind = 'bug'";
+    let asleep = "UPDATE line SET after_ms = ?1 WHERE kind = 'bug'
+        OR parent IN (SELECT id FROM line WHERE kind = 'bug')";
     let given_up = "UPDATE line SET state = 'done', outcome = 'rejected'
         WHERE kind = 'bug' AND words = 'given up'";
     for title in ["given up", "a known way"] {
         let passes = probe(title).replace("(12, 9)).toBe(9)", "(12, 9)).toBe(12)");
         let passes = passes.replace("(6, 9)).toBe(6)", "(6, 9)).toBe(9)");
         report(&repo, title, Some("range.ts"), Some(passes))?;
-        let (end, crew) = work(&repo, &[find(title)], "incomplete")?;
-        assert_eq!(end, Outcome::Rejected);
-        let told = told(&crew)?;
-        assert!(told.iter().all(Value::is_null), "hears of itself: {told:?}");
+        let mut hunters = team(&[find(title)], "incomplete")?;
+        assert_eq!(started_anew(&repo, &mut hunters)?, Outcome::NoRepair);
+        hears_nothing(&hunters.model)?;
         assert!(repo.write(asleep, [later])? > 0);
         assert_eq!(repo.write(given_up, [])?, 1);
     }
+    report(&repo, "only words", Some("range.ts"), None)?;
+    assert_eq!(work(&repo, &[], "")?.0, Outcome::Written);
+    let (end, crew) = work(&repo, &[find("only words")], "wrong_behavior")?;
+    assert_eq!(end, Outcome::Refuted);
+    hears_nothing(&crew)?;
+    assert!(repo.write(asleep, [later])? > 0);
     let mut hunters = team(&[find("first way"), nothing()], "")?;
     assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
     assert_eq!(told(&hunters.model)?[0], json!(["a known way"]));
     let (end, crew) = work(&repo, &[], "supported")?;
     assert_eq!(end, Outcome::Ready, "held back by a similar bug");
-    let told = told(&crew)?;
-    assert!(told.len() >= 4, "{told:?}");
-    assert!(told.iter().all(Value::is_null), "hears of others: {told:?}");
-    Ok(())
+    hears_nothing(&crew)
 }
 
 fn other_promises() -> Result<()> {

@@ -244,6 +244,9 @@ impl Repo {
             request: Value::Object(request),
             ..Basis::default()
         };
+        if basis.request.get("report").is_some() {
+            plan.advice.open_findings.clear();
+        }
         if let Body::Files(place) = &row.body {
             let is_said = |row: &&Row| matches!(row.body, Body::Behaviour(_));
             let said = rows.iter().find(is_said);
@@ -255,11 +258,9 @@ impl Repo {
                 ("refused", json!(refusals(&looks))),
                 ("repaired", json!(fixes(&looks))),
             ];
-            for (key, told) in more {
-                if told != json!("") && told != json!([]) {
-                    basis.request[key] = told;
-                }
-            }
+            let is_told = |(_, told): &(&str, Value)| *told != json!("") && *told != json!([]);
+            let more = more.into_iter().filter(is_told);
+            more.for_each(|(key, told)| basis.request[key] = told);
             plan.companions = others(place, plan);
         } else {
             basis.text = passage(row, text);
