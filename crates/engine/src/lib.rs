@@ -18,7 +18,7 @@ pub use bill::Bill;
 pub use journal::{Also, Check, Meter, Trace};
 pub use learning::{Guidance, bounded};
 pub use line::Bug;
-pub use round::{Unfinished, Working};
+pub use round::{Held, Round, Task, Unfinished, Working};
 pub use sheet::{Origin, Sheet};
 mod remote;
 pub use remote::{Access, Connection, attached, connect, storage_home};

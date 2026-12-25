@@ -1,4 +1,5 @@
 use super::*;
+use std::ops::ControlFlow;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use symbiote_core::Outcome;
 use symbiote_core::pace::Account;
@@ -6,30 +7,21 @@ use symbiote_core::schedule::{
     Batch, Completion, DELIVERY_WAIT_SECS, READY_QUEUE_MAX, WORKERS_MAX, after_batch, hold,
     sync_due,
 };
-use symbiote_engine::{Controller, Options, now_ms};
+use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
 use symbiote_providers::seeds;
 
-const STAGGER_MS: u64 = 500;
-const STAGGER_MS_MAX: u64 = 3_000;
-const STOP_POLL_MS: u64 = 250;
 pub(super) const TICK_SECS: u64 = 1;
 const RAMP_SECS: u64 = 15;
 
 const _: () = {
-    assert!(STOP_POLL_MS > 0);
-    assert!(STOP_POLL_MS <= STAGGER_MS);
-    assert!(STAGGER_MS <= STAGGER_MS_MAX);
-    assert!(STAGGER_MS.checked_mul(WORKERS_MAX as u64).is_some());
-    assert!(STAGGER_MS_MAX < DELIVERY_WAIT_SECS * 1000);
     assert!(TICK_SECS > 0);
     assert!(TICK_SECS <= DELIVERY_WAIT_SECS);
     assert!(DELIVERY_WAIT_SECS <= RAMP_SECS);
-    assert!(STOP_POLL_MS <= TICK_SECS * 1000);
 };
 
 type Next = (&'static str, Option<u64>);
-type WorkerResult = Result<Option<Outcome>>;
-type Message = std::thread::Result<WorkerResult>;
+type Done = ControlFlow<Record, Box<Round>>;
+type Message = (u64, std::thread::Result<Result<Done>>);
 
 impl<H: Host> Service<'_, H> {
     pub(super) fn batch(&self, watch: &mut Watch<H::Access>) -> Result<Next> {
@@ -81,6 +73,7 @@ impl<H: Host> Service<'_, H> {
 
     fn simulated(&self, pace: &Pace) -> Result<bool> {
         assert!(!self.settings.once);
+        assert!(pace.wait_ms == 0 || pace.resting());
         let slice = seeds::slice(self.repo, pace, &mut self.host.sandbox());
         match &slice {
             Ok(true) => pace.finish()?,
@@ -97,6 +90,7 @@ impl<H: Host> Service<'_, H> {
             return Ok(());
         }
         assert!(paused || !active);
+        assert!(!paused || elapsed_secs.is_none_or(|secs| secs > 0));
         watch.last_sync = Some(Instant::now());
         if paused {
             return self.resume_delivery(&mut watch.access);
@@ -146,19 +140,28 @@ impl<S: SignIn> Watch<S> {
     ) -> Result<()> {
         let active = batch.active();
         assert!(active > 0);
-        let outcome = match message {
-            Ok(Ok(Ok(outcome))) => outcome,
-            Ok(Ok(Err(error))) => {
-                first_error.get_or_insert(error);
-                None
-            }
-            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        let (run, done) = match message {
+            Ok(message) => message,
             Err(RecvTimeoutError::Disconnected) => anyhow::bail!("worker disconnected"),
             Err(RecvTimeoutError::Timeout) => return Ok(()),
         };
+        let handed_out = self.held.remove(&run);
+        assert!(matches!(handed_out, Some(None)));
+        let outcome = match done {
+            Ok(Ok(ControlFlow::Break(run))) => Some(run.outcome),
+            Ok(Ok(ControlFlow::Continue(round))) => {
+                self.held.insert(run, Some(round));
+                None
+            }
+            Ok(Err(error)) => {
+                first_error.get_or_insert(error);
+                batch.drain();
+                None
+            }
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
         batch.finish(outcome);
         assert_eq!(batch.active() + 1, active);
-        assert!(outcome.is_some() || batch.draining());
         if outcome == Some(Outcome::Ready) {
             self.last_delivery_check
                 .take_if(|(check, _)| matches!(check, DeliveryCheck::Checked(_)));
@@ -186,16 +189,13 @@ impl Flight {
         batch: &Batch,
     ) -> Result<usize> {
         let service = pool.service;
+        assert!(!service.settings.once || batch.active() <= 1);
         watch.drain_signals()?;
         self.delivery = service.poll_delivery(watch, Some(pool.pace))?;
         service.sync(watch, self.delivery)?;
-        if batch.draining() {
-            return Ok(0);
-        }
-        assert!(!service.settings.once);
         let state = service.repo.state()?;
         let ready = state.queue.len() + state.waiting.len();
-        if batch.full(state.suspended.is_some(), ready, service.rounds_left()?) {
+        if batch.draining() || state.suspended.is_some() || ready >= READY_QUEUE_MAX {
             return Ok(0);
         }
         let ramp = self.last_ramp.elapsed() >= Duration::from_secs(RAMP_SECS);
@@ -246,56 +246,57 @@ impl<H: Host> Pool<'_, H> {
         watch: &mut Watch<H::Access>,
         flight: &mut Flight,
     ) -> Result<Option<Completion>> {
-        let is_single = self.service.settings.once || self.service.settings.auto_land;
-        let initial = if is_single { 1 } else { self.pace.width() };
-        ensure!((1..=WORKERS_MAX).contains(&initial), "invalid allowance");
+        let Service { settings, host, .. } = self.service;
         self.service.mark("working", 0)?;
-        let mut batch = Batch::default();
-        let mut first_error = None;
+        let hunters = host.workers(self.pace)?.models();
+        let mut batch = Batch::new(settings.once || settings.auto_land);
+        let (mut width, mut is_due, mut first_error) = (self.pace.width(), true, None);
+        ensure!((1..=WORKERS_MAX).contains(&width), "invalid allowance");
         std::thread::scope(|scope| -> Result<()> {
             let (sender, receiver) = mpsc::sync_channel::<Message>(WORKERS_MAX);
-            let spawn = |stagger_ms: u64| {
-                let sender = sender.clone();
+            let spawn = |task: Task| {
+                let (sender, run) = (sender.clone(), task.run);
                 scope.spawn(move || {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        self.worker(stagger_ms)
-                    }));
-                    if let Err(mpsc::SendError(Err(panic))) = sender.send(result) {
+                    let work = std::panic::AssertUnwindSafe(|| self.worker(task));
+                    let result = std::panic::catch_unwind(work);
+                    if let Err(mpsc::SendError((_, Err(panic)))) = sender.send((run, result)) {
                         std::panic::resume_unwind(panic);
                     }
                 });
             };
-            for index in 0..initial {
-                assert_eq!(batch.active(), index);
-                let admitted = batch.start(initial);
-                assert!(admitted);
-                let stagger_ms = (index as u64 * STAGGER_MS).min(STAGGER_MS_MAX);
-                spawn(stagger_ms);
-            }
-            assert_eq!(batch.active(), initial);
-            if is_single {
-                assert_eq!(initial, 1);
-                batch.drain();
-            }
-            while batch.active() > 0 {
-                let message = receiver.recv_timeout(Duration::from_secs(TICK_SECS));
+            loop {
+                if is_due && batch.has_room(width) {
+                    let task = self.control(|control| control.pick(&mut watch.held, hunters));
+                    let task = task.unwrap_or_else(|error| {
+                        first_error.get_or_insert(error);
+                        batch.drain();
+                        None
+                    });
+                    is_due = task.is_some();
+                    if let Some(task) = task {
+                        batch.start();
+                        spawn(task);
+                    }
+                }
+                if batch.active() == 0 {
+                    return Ok(());
+                }
+                let is_next = is_due && batch.has_room(width);
+                let wait_secs = if is_next { 0 } else { TICK_SECS };
+                let message = receiver.recv_timeout(Duration::from_secs(wait_secs));
+                is_due |= message.is_ok();
                 watch.receive_result(message, &mut batch, &mut first_error)?;
                 if self.service.stopped() {
                     batch.drain();
-                    continue;
                 }
-                let width = flight.tick(self, watch, &batch).unwrap_or_else(|error| {
+                width = flight.tick(self, watch, &batch).unwrap_or_else(|error| {
                     first_error.get_or_insert(error);
                     0
                 });
-                while !self.service.stopped() && batch.start(width) {
-                    assert!(!is_single);
-                    assert!(!batch.draining());
-                    spawn(0);
-                }
             }
-            Ok(())
         })?;
+        assert!(watch.held.values().all(Option::is_some));
+        assert_eq!(batch.active(), 0);
         match (batch.completion(), first_error) {
             (None, Some(error)) => Err(error),
             (outcome, None) => Ok(outcome),
@@ -306,36 +307,32 @@ impl<H: Host> Pool<'_, H> {
         }
     }
 
-    fn worker(&self, stagger_ms: u64) -> WorkerResult {
-        assert!(stagger_ms <= STAGGER_MS_MAX);
-        let mut left_ms = stagger_ms;
-        while left_ms > 0 && !self.service.stopped() {
-            let step_ms = left_ms.min(STOP_POLL_MS);
-            std::thread::sleep(Duration::from_millis(step_ms));
-            left_ms -= step_ms;
-        }
-        if self.service.stopped() {
-            return Ok(None);
-        }
-        assert_eq!(left_ms, 0);
+    fn control<T>(&self, act: impl FnOnce(&mut Controller<'_>) -> Result<T>) -> Result<T> {
         let Service {
             repo,
             settings,
             host,
         } = self.service;
-        let mut team = host.workers(self.pace)?;
-        let mut controller = Controller {
+        let day = now_ms()? / DAY_MS;
+        assert!(day > 0);
+        assert!(settings.rounds_per_day > 0);
+        act(&mut Controller {
             repo,
             options: Options {
-                day: now_ms()? / DAY_MS,
+                day,
                 rounds_per_day: settings.rounds_per_day,
                 runtime: settings.runtime,
                 stop: settings.stop,
             },
             emit: &mut |event| host.show(event),
-        };
-        let done = controller.round(&mut team)?;
-        self.pace.enter(repo)?;
-        Ok(done.map(|record| record.outcome))
+        })
+    }
+
+    fn worker(&self, task: Task) -> Result<Done> {
+        assert_eq!(self.pace.wait_ms, 0);
+        let mut team = self.service.host.workers(self.pace)?;
+        let done = self.control(|control| control.work(task, &mut team))?;
+        self.pace.enter(self.service.repo)?;
+        Ok(done)
     }
 }

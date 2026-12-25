@@ -35,6 +35,8 @@ const _: () = assert!(KNOWN_BYTES_MAX[0] < KNOWN_BYTES_MAX[1]);
 
 impl Row {
     pub(crate) fn step(&self) -> Option<Step> {
+        assert!(self.id > 0);
+        assert!(!self.words.is_empty());
         Some(match &self.body {
             Body::Project(document) if document.path.ends_with(SPEC) => Step::Derive,
             Body::Project(document) if document.path == WHOLE => Step::Derive,

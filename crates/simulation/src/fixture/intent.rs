@@ -6,8 +6,8 @@ use symbiote_core::Severity;
 use symbiote_core::intent;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::line::{Kind, due_again};
-use symbiote_engine::BudgetStop;
 use symbiote_engine::line::{AGENT, Body, Draft, Invariant, Progress, Row, SYMBIOTE};
+use symbiote_engine::{BudgetStop, Bug};
 use symbiote_providers::boundless::{decode, encode};
 
 pub(super) const GUIDE: &str = "docs/upper-limit.md";
@@ -46,6 +46,7 @@ pub(super) fn replay() -> Result<()> {
     strict();
     put_off()?;
     cut_at_each_save()?;
+    told_first()?;
     rested()
 }
 
@@ -1148,6 +1149,49 @@ fn cut_at_each_save() -> Result<()> {
     Ok(())
 }
 
+fn told_first() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, GUIDE, Some(TEXT))?;
+    assert_eq!(round(&repo, answers)?.1[0].0, "read");
+    killed(&repo)?;
+    let begun = repo.unfinished()?;
+    assert_eq!(begun.len(), 1);
+    let rule = Invariant {
+        formula: None,
+        harm: Severity::Low,
+        spans: vec![],
+    };
+    repo.add_row(&Draft {
+        parent: None,
+        words: "A total never shrinks".into(),
+        body: Body::Invariant(rule),
+        added_by: AGENT.into(),
+        run: None,
+    })?;
+    assert_eq!(round(&repo, answers)?.1[0].0, "find", "a rule waited");
+    assert_eq!(round(&repo, answers)?.1[0].0, "hunt", "its files waited");
+    assert_eq!(repo.unfinished()?, begun);
+    commit(&repo, "d.md", Some(TEXT))?;
+    repo.add_row(&Draft {
+        parent: None,
+        words: "The total is off by one".into(),
+        body: Body::Bug(Bug {
+            runtime: Some(Runtime::Zig),
+            ..Bug::default()
+        }),
+        added_by: AGENT.into(),
+        run: None,
+    })?;
+    let asked = round(&repo, answers)?.1;
+    assert_eq!(
+        asked[0].0, "derive",
+        "a bug nobody can take let others pass"
+    );
+    assert!(repo.unfinished()?.is_empty());
+    Ok(())
+}
+
 fn rested() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
@@ -1160,8 +1204,8 @@ fn rested() -> Result<()> {
         hold(&repo, row.id, Action::Read)?;
     }
     commit(&repo, "d.md", Some(TEXT))?;
-    let (_, asked) = round(&repo, nothing)?;
-    assert_eq!(asked[0].0, "hunt", "five readers at once");
+    let (outcome, asked) = tried(&repo, nothing)?;
+    assert!(outcome.is_err() && asked.is_empty(), "five readers at once");
     assert_eq!(waiting(&repo)?, 1);
     Ok(())
 }

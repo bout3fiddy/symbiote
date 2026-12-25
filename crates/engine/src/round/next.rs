@@ -1,6 +1,6 @@
 use super::*;
 use database::rows;
-use line::{Body, Row};
+use line::{AGENT, Body, Row};
 use symbiote_core::line::Kind;
 use symbiote_core::schedule::CutOff;
 pub use symbiote_core::schedule::Unfinished;
@@ -54,6 +54,13 @@ impl Working {
         assert!(self.id > 0);
         self.action != Action::Discover && !self.action.is_front()
     }
+}
+
+pub(super) struct Due {
+    pub(super) run: u64,
+    pub(super) next: Value,
+    pub(super) row: Option<Row>,
+    pub(super) is_told: bool,
 }
 
 const LEFT: &str = "json_object('id', run, 'cut_offs', cut_offs, 'after_ms', after_ms)";
@@ -113,23 +120,38 @@ impl Repo {
         Ok(saved.pop())
     }
 
-    pub(super) fn due(&self, own: Option<u64>) -> Result<Option<(u64, Value, Option<Row>)>> {
-        assert!(own.is_none_or(|run| run > 0));
+    pub(super) fn due(&self, is_out: &impl Fn(&u64) -> bool) -> Result<Option<Due>> {
         let now_ms = now_ms()?;
         let begun = self.offered(now_ms)?.into_iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
-        let sql = "SELECT json_quote(id) FROM unfinished WHERE after_ms <= ?1 ORDER BY id";
-        let mut due: Vec<u64> = begun.filter_map(|row| row.run).collect();
-        due.extend(self.read::<u64>(sql, [now_ms])?);
-        let own = due.iter().find(|run| Some(**run) == own);
-        let Some(run) = own.or(due.first()).copied() else {
+        let sql = "SELECT json_array(id, unfinished.record -> '$.step',
+                coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row'))
+            FROM unfinished JOIN run USING (id) WHERE after_ms <= ?1 ORDER BY id";
+        let working = self.steps()?;
+        let mut due = Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.is_reported))));
+        for (run, step, row) in self.read::<(u64, Value, Option<u64>)>(sql, [now_ms])? {
+            let step = serde_json::from_value::<Step>(step).ok();
+            let step = step.and_then(|step| step.action());
+            if step.is_none_or(|step| has_seat(step, &working)) {
+                let above = row.map_or(Ok(vec![]), |row| self.above(row))?;
+                due.push((run, above.iter().any(|row| row.added_by == AGENT)));
+            }
+        }
+        assert!(due.len() <= state::HISTORY_MAX);
+        due.retain(|(run, _)| !is_out(run));
+        let Some((run, is_told)) = due.into_iter().min_by_key(|(_, is_told)| !is_told) else {
             return Ok(None);
         };
         let db = self.store().open()?;
         let Some(row) = line::open(&db, run)? else {
             let sql = "SELECT record FROM next WHERE run = ?1";
             let next = rows::<Value>(&db, sql, [run])?.pop();
-            return Ok(Some((run, next.context("missing step")?, None)));
+            return Ok(Some(Due {
+                run,
+                next: next.context("missing step")?,
+                row: None,
+                is_told,
+            }));
         };
         let (Body::Proof(next) | Body::Fix(next)) = &row.body else {
             anyhow::bail!("row {} holds no step", row.id)
@@ -137,7 +159,14 @@ impl Repo {
         assert_eq!(row.state, line::Progress::Waiting);
         assert_eq!(row.run, Some(run));
         assert!(next.is_object());
-        Ok(Some((run, next.clone(), Some(row))))
+        let next = next.clone();
+        let row = Some(row);
+        Ok(Some(Due {
+            run,
+            next,
+            row,
+            is_told,
+        }))
     }
 
     pub fn unfinished(&self) -> Result<Vec<Unfinished>> {

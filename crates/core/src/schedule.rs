@@ -1,4 +1,5 @@
 use crate::Outcome;
+use crate::pace::DAY_MS;
 use serde::{Deserialize, Serialize};
 
 pub const WORKERS_MAX: usize = 10;
@@ -69,6 +70,7 @@ impl Unfinished {
 
 #[derive(Default)]
 pub struct Batch {
+    is_single: bool,
     active: usize,
     draining: bool,
     interrupts: usize,
@@ -83,6 +85,13 @@ pub enum Completion {
 }
 
 impl Batch {
+    pub fn new(is_single: bool) -> Self {
+        Self {
+            is_single,
+            ..Self::default()
+        }
+    }
+
     pub fn active(&self) -> usize {
         assert!(self.active <= WORKERS_MAX);
         self.active
@@ -97,21 +106,23 @@ impl Batch {
         self.draining = true;
     }
 
-    pub fn start(&mut self, width: usize) -> bool {
-        if self.draining || self.active >= width || width > WORKERS_MAX {
-            return false;
-        }
-        self.active += 1;
-        assert!(self.active <= width);
-        assert!(self.interrupts < INTERRUPTS_MAX);
-        true
+    pub fn has_room(&self, width: usize) -> bool {
+        assert!(width <= WORKERS_MAX);
+        let width = if self.is_single { width.min(1) } else { width };
+        !self.draining && self.active < width
     }
 
-    pub fn finish(&mut self, result: Option<Outcome>) {
+    pub fn start(&mut self) {
+        assert!(self.has_room(WORKERS_MAX));
+        assert!(self.interrupts < INTERRUPTS_MAX);
+        self.active += 1;
+    }
+
+    pub fn finish(&mut self, ended: Option<Outcome>) {
         assert!(self.active > 0);
         self.active -= 1;
-        let Some(outcome) = result else {
-            self.drain();
+        let Some(outcome) = ended else {
+            self.interrupts = 0;
             return;
         };
         let observed = match outcome {
@@ -125,7 +136,7 @@ impl Batch {
         } else {
             self.interrupts = 0;
         }
-        if self.interrupts >= INTERRUPTS_MAX {
+        if self.is_single || self.interrupts >= INTERRUPTS_MAX {
             self.drain();
         }
         assert!(self.completed >= Some(observed));
@@ -137,14 +148,10 @@ impl Batch {
         assert_eq!(self.active, 0);
         self.completed
     }
-
-    pub fn full(&self, suspended: bool, queued: usize, remaining: u32) -> bool {
-        let active = u32::try_from(self.active).expect("worker count fits u32");
-        suspended || active >= remaining || queued >= READY_QUEUE_MAX
-    }
 }
 
 pub fn after_batch(done: Option<Completion>, interval_secs: u64) -> (&'static str, Option<u64>) {
+    assert!(interval_secs <= DAY_MS / 1000);
     match done {
         Some(Completion::Ready) => ("ready", Some(0)),
         Some(Completion::Complete) => ("complete", Some(interval_secs)),
@@ -240,6 +247,7 @@ pub fn delay(seconds: u64, delivery: bool, immediate: bool) -> u64 {
         (true, true) => 0,
         (true, false) => seconds.min(DELIVERY_WAIT_SECS),
     };
+    assert!(!delivery || delay <= DELIVERY_WAIT_SECS);
     assert!(delay <= seconds);
     delay
 }

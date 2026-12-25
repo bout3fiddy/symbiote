@@ -3,6 +3,7 @@ use crate::bugs;
 use crate::line::{self, Body, Bug, Place, Row};
 use std::collections::BTreeSet;
 use symbiote_core::bug::is_miss;
+use symbiote_core::line::Waiting;
 
 const PATCH_BYTES_MAX: usize = 32 * 1024;
 const STALE: &str = "The earlier patch has not been confirmed on this revision.";
@@ -90,17 +91,28 @@ impl Selection {
         state: &State,
         plan: &mut Plan,
         hunters: &[&str],
+        is_told: bool,
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
         let busy = repo.held_files(state)?;
-        let waiting = repo.waiting_bugs(runtime, &busy, &plan.editable)?;
+        let fitting = repo.fitting_bugs(runtime, &busy, &plan.editable)?;
+        let mut offered = repo.offered(now_ms()?)?;
+        offered.retain(|row| row.kind <= Kind::Bug && (row.is_reported || !is_told));
         let mut selected = Self::default();
-        if waiting.first().is_none_or(|bug| !bug.is_reported) {
+        let is_first = offered.first().is_some_and(|row| row.is_reported);
+        if !is_first && has_seat(Action::Prove, &repo.steps()?) {
             selected.baseline(repo, (state, &busy), plan)?;
         }
-        for next in waiting {
+        for next in offered {
             if selected.start.is_some() {
                 break;
+            }
+            if next.kind != Kind::Bug {
+                selected.follow(repo, plan, &next, &busy, hunters)?;
+                continue;
+            }
+            if !fitting.contains(&next.id) {
+                continue;
             }
             let bug = repo.row(next.id)?;
             let runs = bugs::runs_on(&repo.store().open()?, bug.id)?;
@@ -111,9 +123,6 @@ impl Selection {
                 }
                 None => selected.search(repo, plan, (&bug, &runs), &busy, hunters)?,
             }
-        }
-        if selected.start.is_none() {
-            selected.follow(repo, plan, &busy, hunters)?;
         }
         assert_eq!(runtime, plan.recipe.runtime);
         let is_placed = selected.bug.is_some() || selected.row.is_some();
@@ -131,55 +140,55 @@ impl Selection {
         &mut self,
         repo: &Repo,
         plan: &mut Plan,
+        next: &Waiting,
         busy: &BTreeSet<String>,
         hunters: &[&str],
     ) -> Result<()> {
         assert!(self.bug.is_none());
         assert!(self.start.is_none());
-        for next in repo.offered(now_ms()?)? {
-            let rows = match repo.above(next.id) {
-                Err(error) if error.is::<serde_json::Error>() => {
-                    eprintln!("Row {} can't be read: {error:#}", next.id);
-                    repo.change(|db| line::withdraw(db, next.id, Outcome::Interrupted))?;
-                    continue;
-                }
-                rows => rows?,
-            };
-            let Some(step) = rows[0].step() else {
-                continue;
-            };
-            assert_eq!(rows[0].id, next.id);
-            let is_so = match &rows[0].body {
-                Body::Files(place) if busy.contains(&place.files[0].path) => continue,
-                Body::Files(place) => {
-                    let is_gone = |file: &Place| !plan.editable.contains_key(&file.path);
-                    if place.files.iter().any(is_gone) {
-                        repo.change(|db| line::find_again(db, &rows[0]))?;
-                        continue;
-                    }
-                    let runtime = plan.recipe.runtime;
-                    let found = repo.discover(Some(runtime))?;
-                    let looks = repo.looks(next.id)?;
-                    let is_seen = |run: &&Trace| {
-                        run.run.bug.is_some() || run.verdict() != Some(Outcome::Interrupted)
-                    };
-                    let pool = fresh(looks.iter().filter(is_seen), hunters);
-                    let target = &place.files[0].path;
-                    let mut focused = repo.plan_for_report(found, runtime, target, &pool)?;
-                    let is_so = repo.rest_on(&mut focused, &rows)?;
-                    if is_so {
-                        *plan = focused;
-                    }
-                    is_so
-                }
-                _ => repo.rest_on(plan, &rows)?,
-            };
-            if is_so {
-                self.start = Some(step);
-                self.row = Some(next.id);
-                break;
+        let id = next.id;
+        let rows = match repo.above(id) {
+            Err(error) if error.is::<serde_json::Error>() => {
+                eprintln!("Row {id} can't be read: {error:#}");
+                return repo.change(|db| line::withdraw(db, id, Outcome::Interrupted));
             }
-            repo.leave_out(next.id)?;
+            rows => rows?,
+        };
+        let Some(step) = rows[0].step() else {
+            return Ok(());
+        };
+        assert_eq!(rows[0].id, id);
+        assert_eq!(step.action(), Some(next.step));
+        let is_so = match &rows[0].body {
+            Body::Files(place) if busy.contains(&place.files[0].path) => return Ok(()),
+            Body::Files(place) => {
+                let is_gone = |file: &Place| !plan.editable.contains_key(&file.path);
+                if place.files.iter().any(is_gone) {
+                    repo.change(|db| line::find_again(db, &rows[0]))?;
+                    return Ok(());
+                }
+                let runtime = plan.recipe.runtime;
+                let found = repo.discover(Some(runtime))?;
+                let looks = repo.looks(id)?;
+                let is_seen = |run: &&Trace| {
+                    run.run.bug.is_some() || run.verdict() != Some(Outcome::Interrupted)
+                };
+                let pool = fresh(looks.iter().filter(is_seen), hunters);
+                let target = &place.files[0].path;
+                let mut focused = repo.plan_for_report(found, runtime, target, &pool)?;
+                let is_so = repo.rest_on(&mut focused, &rows)?;
+                if is_so {
+                    *plan = focused;
+                }
+                is_so
+            }
+            _ => repo.rest_on(plan, &rows)?,
+        };
+        if is_so {
+            self.start = Some(step);
+            self.row = Some(id);
+        } else {
+            repo.leave_out(id)?;
         }
         assert_eq!(self.row.is_some(), plan.basis.is_some());
         Ok(())

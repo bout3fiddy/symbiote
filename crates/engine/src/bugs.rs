@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::bug::{Tried, closes};
-use symbiote_core::line::Waiting;
+use symbiote_core::line::OPEN_MAX;
 use symbiote_core::{Claim, Outcome, clipped};
 
 const LISTED_MAX: u32 = 100;
@@ -143,21 +143,20 @@ fn told(db: &Connection, row: &Row) -> Result<Value> {
 }
 
 impl Repo {
-    pub(crate) fn waiting_bugs(
+    pub(crate) fn fitting_bugs(
         &self,
         runtime: Runtime,
         busy: &BTreeSet<String>,
         editable: &BTreeMap<String, String>,
-    ) -> Result<Vec<Waiting>> {
+    ) -> Result<BTreeSet<u64>> {
         assert!(busy.iter().all(|path| !path.is_empty()));
         let paths: Vec<_> = editable.keys().collect();
         let [runtime, busy, paths] = [json!(runtime), json!(busy), json!(paths)];
         let params = (runtime.as_str(), busy.to_string(), paths.to_string());
         let fitting = BTreeSet::from_iter(self.read::<u64>(FITTING, params)?);
-        let mut offered = self.offered(crate::now_ms()?)?;
-        offered.retain(|row| fitting.contains(&row.id));
-        assert!(offered.len() <= fitting.len());
-        Ok(offered)
+        assert!(fitting.iter().all(|id| *id > 0));
+        assert!(fitting.len() <= OPEN_MAX as usize);
+        Ok(fitting)
     }
 
     pub(crate) fn row(&self, id: u64) -> Result<Row> {
@@ -180,13 +179,16 @@ impl Repo {
             runs.iter().any(|saved| saved.run.id == run.run.id),
             "missing trace"
         );
+        assert!(finders.iter().all(|model| !model.is_empty()));
         Ok(finders)
     }
 
     pub(crate) fn is_open(&self, bug: u64) -> Result<bool> {
         assert!(bug > 0);
         let sql = "SELECT json_quote(id) FROM line WHERE id = ?1 AND state <> 'done'";
-        Ok(!self.read::<u64>(sql, [bug])?.is_empty())
+        let open = self.read::<u64>(sql, [bug])?;
+        assert!(open.is_empty() || open == [bug]);
+        Ok(!open.is_empty())
     }
 
     pub fn report_bug(

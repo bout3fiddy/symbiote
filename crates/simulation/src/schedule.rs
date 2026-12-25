@@ -9,16 +9,12 @@ pub(super) fn replay() {
     held();
     cut_offs();
     let mut batch = Batch::default();
-    assert!(!batch.start(0));
-    assert!(!batch.start(WORKERS_MAX + 1));
-    assert!(batch.full(true, 0, u32::MAX));
-    assert!(batch.full(false, READY_QUEUE_MAX, 1));
-    assert!(!batch.full(false, READY_QUEUE_MAX - 1, 1));
+    assert!(!batch.has_room(0));
     for pending in 1..=WORKERS_MAX {
-        assert!(batch.start(WORKERS_MAX));
+        assert!(batch.has_room(pending));
+        batch.start();
         assert_eq!(batch.active(), pending);
-        assert!(batch.full(false, 0, pending as u32));
-        assert!(!batch.start(pending));
+        assert!(!batch.has_room(pending));
     }
     batch.finish(Some(Outcome::Interrupted));
     batch.finish(Some(Outcome::Interrupted));
@@ -28,25 +24,29 @@ pub(super) fn replay() {
         batch.finish(Some(Outcome::Interrupted));
     }
     assert!(batch.draining());
-    assert!(!batch.start(WORKERS_MAX));
+    assert!(!batch.has_room(WORKERS_MAX));
     while batch.active() > 0 {
         batch.finish(Some(Outcome::NoFinding));
     }
     assert_eq!(batch.completion(), Some(Completion::Ready));
 
-    let mut interrupted = Batch::default();
-    assert!(interrupted.start(1));
-    interrupted.finish(None);
-    assert!(interrupted.draining());
-    assert_eq!(interrupted.completion(), None);
+    let mut steps = Batch::default();
+    for ended in [Some(Outcome::Interrupted), None].repeat(3) {
+        steps.start();
+        steps.finish(ended);
+    }
+    assert!(!steps.draining(), "a finished step counts for nothing");
+    assert_eq!(steps.completion(), Some(Completion::Interrupted));
 
-    let mut partial = Batch::default();
-    assert!(partial.start(2));
-    assert!(partial.start(2));
-    partial.finish(None);
-    assert!(!partial.start(2));
-    partial.finish(Some(Outcome::Ready));
-    assert_eq!(partial.completion(), Some(Completion::Ready));
+    let mut single = Batch::new(true);
+    for ended in [None, Some(Outcome::Ready)] {
+        single.start();
+        assert!(!single.has_room(WORKERS_MAX));
+        single.finish(ended);
+    }
+    assert!(!single.has_room(1), "began a second case");
+    assert_eq!(single.completion(), Some(Completion::Ready));
+    assert_eq!(Batch::new(true).completion(), None);
 
     let mut backoff = Backoff::default();
     for seconds in [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 600, 600] {

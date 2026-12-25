@@ -126,11 +126,11 @@ impl<W: Workers> Workers for Shift<'_, W> {
         let sent = pace.send("any", sheet.origin.as_ref())?;
         let sent = sent.ok().context("held back")?;
         pace.settle(&sent, &Charge::Answered(1))?;
-        if matches!(step, Step::Hunt) && switches.is_muddled.swap(false, Ordering::Relaxed) {
-            return Ok(Reply::Judge(true));
-        }
         if matches!(step, Step::Hunt) && switches.is_fruitless.swap(false, Ordering::Relaxed) {
             return Ok(Reply::Hunt(None));
+        }
+        if matches!(step, Step::Hunt) && switches.is_muddled.swap(false, Ordering::Relaxed) {
+            return Ok(Reply::Judge(true));
         }
         if matches!(step, Step::Baseline) {
             return Ok(Reply::Baseline);

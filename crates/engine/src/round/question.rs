@@ -61,22 +61,19 @@ impl Round {
 }
 
 impl Controller<'_> {
-    pub(super) fn ask_again(
-        &self,
-        (lock, mut state): (File, State),
-        id: u64,
-        workers: &mut impl Workers,
-    ) -> Result<Record> {
+    pub(super) fn ask_again(&self, mut state: State, id: u64) -> Result<Turn> {
         let repo = self.repo;
         let run = repo.trace(id)?.context("missing trace")?;
         let outcome = run.outcome.context("asked on too early")?;
+        assert!(id <= state.sequence);
         assert!(state.asks.iter().any(|ask| ask.id == id));
+        let ticket = run.run.clone();
+        let record = Record { ticket, outcome };
         match self.recall(&run) {
             Ok(mut question) => {
                 let begun = repo.change(|db| state.ask(db, id, true))?;
                 question.sheet.origin = repo.origin(id, begun);
-                drop(lock);
-                question.ask(repo, &run.run, workers)?;
+                return Ok(Turn::Ask(Box::new((record, question))));
             }
             Err(error) => {
                 eprintln!("Run {id} can't be asked on: {error:#}");
@@ -84,10 +81,7 @@ impl Controller<'_> {
                 repo.save(&state)?;
             }
         }
-        Ok(Record {
-            ticket: run.run,
-            outcome,
-        })
+        Ok(Turn::Ended(Box::new(record)))
     }
 
     fn recall(&self, run: &Trace) -> Result<Question> {

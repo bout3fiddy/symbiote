@@ -35,6 +35,8 @@ pub(super) fn replay() -> Result<()> {
     renewed()?;
     cut_at_each_save()?;
     not_to_be_resumed()?;
+    out_until_back()?;
+    unsaid()?;
     seated()
 }
 
@@ -610,11 +612,9 @@ fn gone() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     commit(&repo, "other.ts", None)?;
-    let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
-    assert!(
-        crew.asked[0].request.is_empty(),
-        "hunted in a file that is gone"
-    );
+    let refused = work_as(&repo, Crew::new(&[], "")).err();
+    let refused = refused.context("hunted in a file that is gone")?;
+    assert_eq!(refused.to_string(), "no work");
     assert_eq!(files(&repo)?.outcome, Some(Outcome::Stale));
     let steps = work(&repo, &[], "")?.1.steps();
     assert_eq!(steps, ["find", "find"], "the invariant is not found again");
@@ -694,6 +694,70 @@ fn not_to_be_resumed() -> Result<()> {
     assert_eq!((row.state, row.tries), (Progress::Waiting, 0));
     at_once(&repo)?;
     assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
+    Ok(())
+}
+
+fn out_until_back() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let probe = sample(Runtime::Bun).probe;
+    let mut team = Team {
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+        model: Crew::new(&[found("upper bound", probe)], "supported"),
+    };
+    let mut controller = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let mut held = Held::new();
+    let task = controller.pick(&mut held, team.models())?;
+    let task = task.context("no work")?;
+    let run = task.run;
+    let ControlFlow::Continue(round) = controller.work(task, &mut team)? else {
+        bail!("the find was lost")
+    };
+    let begun = repo.unfinished()?;
+    assert_eq!(begun.first().map(|begun| begun.id), Some(run));
+    let other = controller.pick(&mut held, team.models())?;
+    assert!(other.is_none_or(|task| task.run != run), "handed out twice");
+    held.insert(run, Some(round));
+    let next = controller.pick(&mut held, team.models())?;
+    assert_eq!(next.map(|task| task.run), Some(run), "forgot a begun case");
+    Ok(())
+}
+
+fn unsaid() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let probe = sample(Runtime::Bun).probe;
+    let mut team = Team {
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+        model: Crew::new(&[found("upper bound", probe)], "supported"),
+    };
+    let mut controller = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    while listed(&repo, Kind::Fix)?.is_empty() {
+        let task = controller.pick(&mut Held::new(), team.models())?;
+        let done = controller.work(task.context("no work")?, &mut team)?;
+        assert!(done.is_continue(), "ended without a fix");
+    }
+    let later = "UPDATE line SET after_ms = 1 << 52 WHERE kind = 'fix' AND state = 'waiting'";
+    assert_eq!(repo.write(later, [])?, 1);
+    commit(&repo, SPEC, Some(&MODULE.replace("<= limit", "< limit")))?;
+    assert_eq!(work(&repo, &[], "")?.1.steps(), ["derive"]);
+    let row = files(&repo)?;
+    let rule = repo.above(row.id)?.remove(1);
+    assert_eq!(rule.outcome, Some(Outcome::Stale));
+    at_once(&repo)?;
+    assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
+    repo.git(&["reset", "--hard", "-q", "HEAD~1"])?;
+    let run = row.run.context("nobody has the row")?;
+    assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
+    assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Landed)]);
     Ok(())
 }
 

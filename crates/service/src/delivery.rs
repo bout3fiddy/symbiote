@@ -54,6 +54,7 @@ impl<S: SignIn> Login<S> {
             }
             self.renew();
         }
+        assert!(!self.is_refused());
         let task = match std::mem::take(self) {
             Self::Waiting(task) => task,
             Self::New => sign_in(service.host.access(), service),
@@ -193,6 +194,7 @@ impl<H: Host> Service<'_, H> {
         access: &mut Login<H::Access>,
         pace: Option<&Pace>,
     ) -> Result<Value> {
+        assert!(id > 0);
         let result = access.open(self).and_then(|client| {
             if let Some(client) = client {
                 if pace.is_none() {
@@ -213,6 +215,7 @@ impl<H: Host> Service<'_, H> {
             Err(_) if access.is_refused() => "github_attention",
             Err(_) => "review_attention",
         };
+        assert!(!event.is_empty());
         notice::reviewed(self.repo, id, event)?;
         result
     }
@@ -221,6 +224,7 @@ impl<H: Host> Service<'_, H> {
         let Some(client) = access.open(self)? else {
             return Ok(());
         };
+        assert!(!access.is_refused());
         let answer = self.repo.resume(|| Ok(client));
         if answer.is_err() {
             access.renew();
@@ -238,6 +242,7 @@ impl<H: Host> Service<'_, H> {
             return self.repo.refresh();
         }
         let policy = self.repo.github_policy()?;
+        assert!(!policy.branch.is_empty());
         let Some(mut client) = access.open(self)? else {
             return Ok(());
         };
@@ -248,6 +253,7 @@ impl<H: Host> Service<'_, H> {
         if head? != self.repo.base()?.head {
             self.repo.refresh()?;
         }
+        assert!(!access.is_refused());
         Ok(())
     }
 }

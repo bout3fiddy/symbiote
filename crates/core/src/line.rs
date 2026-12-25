@@ -112,6 +112,7 @@ pub fn has_seat(step: Action, working: &[Action]) -> bool {
     };
     let seats = SEATS.iter().find(|seats| seats.0 == seat(step));
     let busy = working.iter().filter(|work| seat(**work) == seat(step));
+    assert!(SEATS.iter().all(|seats| seat(seats.0) == seats.0));
     assert!(seats.is_some(), "a step without a seat");
     seats.is_some_and(|seats| busy.count() < seats.1)
 }
@@ -124,6 +125,12 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action]) -> Vec<Waiting> {
         below.count() < *rest
     });
     let open: Vec<_> = open.collect();
+    assert!(waiting.iter().all(|row| place(row).is_some()));
+    assert!(
+        waiting
+            .iter()
+            .all(|row| !row.is_drafting || row.kind == Kind::Proof)
+    );
     waiting.retain(|row| {
         let is_open = place(row).is_some_and(|place| open[place]);
         let is_free = !row.is_drafting || has_seat(Action::Repair, working);

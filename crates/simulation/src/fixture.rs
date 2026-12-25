@@ -2,19 +2,20 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use symbiote_core::{Action, Outcome, Reply, Step};
 use symbiote_engine::line::{Body, Document, Draft, Row, SYMBIOTE};
 use symbiote_engine::{
-    Bug, Controller, Event, Options, Plan, RUNNER, Repo, Snapshot, Workers, process,
+    Bug, Controller, Event, Options, Plan, RUNNER, Record, Repo, Snapshot, Workers, process,
 };
 use symbiote_providers::{Model, Request, Response, Sandbox, Team};
 use tempfile::tempdir;
 
 use crate::samples::{Sample, edits, sample};
-use symbiote_engine::{Access, Runtime, connect};
+use symbiote_engine::{Access, Held, Runtime, connect};
 
 mod advisory;
 mod asked;
@@ -60,6 +61,29 @@ mod tools;
 mod whole;
 
 use script::{Disposable, script};
+
+const STEPS_MAX: usize = 256;
+
+trait Case {
+    fn round(&mut self, workers: &mut impl Workers) -> Result<Option<Record>>;
+}
+
+impl Case for Controller<'_> {
+    fn round(&mut self, workers: &mut impl Workers) -> Result<Option<Record>> {
+        let mut held = Held::new();
+        for _ in 0..STEPS_MAX {
+            let Some(task) = self.pick(&mut held, workers.models())? else {
+                return Ok(None);
+            };
+            let run = task.run;
+            match self.work(task, workers)? {
+                ControlFlow::Break(run) => return Ok(Some(run)),
+                ControlFlow::Continue(round) => held.insert(run, Some(round)),
+            };
+        }
+        bail!("no case ended in {STEPS_MAX} steps")
+    }
+}
 
 const FIXTURE_BYTES_MAX: usize = 4 * 1024 * 1024;
 const SCENE_THREADS: usize = 4;

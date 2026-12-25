@@ -435,10 +435,26 @@ impl Repo {
         let Some(db) = self.store().saved()? else {
             return Ok(vec![]);
         };
-        let working = rows::<Action>(&db, WORKING, [])?;
+        let working = self.steps()?;
         let waiting = rows::<Waiting>(&db, OFFERED, [now_ms])?;
         assert!(waiting.len() <= 2 * OPEN_MAX as usize);
-        assert!(working.len() <= crate::state::HISTORY_MAX);
+        assert!(waiting.iter().all(|row| row.id > 0));
         Ok(line_up(waiting, &working))
+    }
+
+    pub(crate) fn steps(&self) -> Result<Vec<Action>> {
+        let working = self.read::<Action>(WORKING, [])?;
+        assert!(working.len() <= crate::state::HISTORY_MAX);
+        assert!(!working.contains(&Action::Plan));
+        Ok(working)
+    }
+
+    pub(crate) fn has_early(&self, now_ms: u64) -> Result<bool> {
+        let sql = "SELECT json_quote(count(*)) FROM line WHERE state = 'waiting'
+            AND after_ms <= ?1 AND kind IN ('project', 'behaviour', 'invariant', 'files')";
+        let count = self.read::<u64>(sql, [now_ms])?;
+        assert!(count.len() <= 1);
+        assert!(count.iter().all(|count| *count <= 2 * u64::from(OPEN_MAX)));
+        Ok(count.iter().any(|count| *count > 0))
     }
 }

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::schedule::{Backoff, DeliveryCheck};
 use symbiote_engine::acceptance::SignIn;
-use symbiote_engine::{Event, Repo, Runtime, Workers};
+use symbiote_engine::{Event, Held, Repo, Runtime, Workers};
 use symbiote_providers::budget::Pace;
 use symbiote_providers::{Sandbox, sandbox};
 
@@ -56,6 +56,7 @@ struct Watch<S: SignIn> {
     access: Login<S>,
     last_delivery_check: Option<(DeliveryCheck, Instant)>,
     last_sync: Option<Instant>,
+    held: Held,
 }
 
 pub fn run(repo: &Repo, settings: &Settings, host: &impl Host) -> Result<()> {
@@ -81,6 +82,7 @@ impl<H: Host> Service<'_, H> {
             access: Login::default(),
             last_delivery_check: None,
             last_sync: None,
+            held: Held::new(),
         };
         let mut backoff = Backoff::default();
         while !self.stopped() {
@@ -114,6 +116,8 @@ impl<H: Host> Service<'_, H> {
     }
 
     fn mark(&self, event: &str, delay_secs: u64) -> Result<()> {
+        assert!(!event.is_empty());
+        assert!(delay_secs <= DAY_SECS);
         let value = notice::served(self.repo, event, delay_secs)?;
         self.host.report(value);
         Ok(())
@@ -124,6 +128,7 @@ impl<H: Host> Service<'_, H> {
         pace.cut_off(&self.repo.project())?;
         let closed = self.repo.recover_workers()?;
         pace.enter(self.repo)?;
+        assert!(closed.iter().all(|id| *id > 0));
         if !closed.is_empty() {
             let event = json!({"event":"interrupted_workers_closed","ids":closed});
             self.host.report(event);
