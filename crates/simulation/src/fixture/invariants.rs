@@ -13,7 +13,7 @@ const WEB: [(&str, &str); 3] = [
     ),
     ("check.ts", include_str!("invariants.ts")),
 ];
-const MISREAD: &str = "The text allows one more.";
+const MISREAD: &str = "The text allows one more. | It says so twice.";
 const OTHERS: [u64; 2] = [5, 7];
 const REPORT: Case = (
     "The total is one too high",
@@ -340,8 +340,9 @@ fn grown(repo: &Repo) -> Result<()> {
         {"file":"formal/Sum.tla","name":"AddsUp","definition":"AddsUp == TRUE"}'))
         WHERE kind = 'invariant' AND words IN (?1, ?2, 'nothing is found')"#;
     assert_eq!(repo.write(named, [DROPPED[4].0, DROPPED[6].0])?, 3);
-    let wrong = "UPDATE line SET body = json_set(body, '$.wrong', 'no') WHERE words = ?1";
-    assert_eq!(repo.write(wrong, [DROPPED[5].0])?, 1);
+    let wrong = "UPDATE line SET body = json_set(body, '$.wrong', 'no')
+        WHERE words IN (?1, ?2)";
+    assert_eq!(repo.write(wrong, [DROPPED[5].0, CASES[31].0])?, 2);
     let open = "UPDATE line SET state = 'done', outcome = 'disputed'
         WHERE kind = 'invariant' AND words IN (?1, ?2)";
     assert_eq!(repo.write(open, [CASES[0].0, CASES[31].0])?, 2);
@@ -490,6 +491,10 @@ fn shown(repo: &Repo) -> Result<()> {
     let others: BTreeMap<_, _> = others.into_iter().collect();
     assert_eq!(said["others"], json!(others));
     assert_eq!(said["reports"], json!([REPORT.0]));
+    assert_eq!(said["closed"], DROPPED.len() - 2, "closed rules that count");
+    let first = "The text allows one more.";
+    let reasons = BTreeMap::from([(CASES[0].0, first), (CASES[31].0, "no")]);
+    assert_eq!(said["undecided"], json!(reasons));
     let headings = json!(["It is gone", "It adds up", "Touch wake", "It says so"]);
     assert_eq!(said["headings"], headings);
     assert_eq!(said["is_newest"], true, "a late answer won");

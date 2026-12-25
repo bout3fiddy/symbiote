@@ -3,7 +3,7 @@ import type { Facts } from '../facts'
 import { ago, base, known_as, many } from '../facts'
 import { Head } from '../head'
 import type { Flaw, Kind, Rule } from '../invariants'
-import { blocks_of, bugs_at, disagree, held_by, kinds, line_of, looked, read_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words } from '../invariants'
+import { blocks_of, bugs_at, disagree, held_by, is_undecided, kinds, line_of, looked, read_of, reason_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words } from '../invariants'
 import { to_area, to_file, to_invariant, to_run, to_view } from '../links'
 import { Area, Choice, Empty, Field, Key, Panel, Row, State, Tally, Words } from '../parts'
 import type { Behaviour, Line, Taken } from '../store'
@@ -130,7 +130,7 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
   const area = facts.areas.includes(asked) ? asked : ''
   const inside = rules.filter((r) => !area || r.area === area)
   const broken = inside.filter((r) => r.kind === 'open')
-  const undecided = inside.filter((r) => r.kind === 'bare' && r.outcome === 'disputed')
+  const undecided = inside.filter(is_undecided)
   const seen = inside.filter((r) => !['bare', 'working'].includes(r.kind)).length
   const none = found && !behaviours.length && !every.length
   const counted = size >= 1100 && inside.length > 0
@@ -187,12 +187,13 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   const rest = files_total - files.length
   const ran = (look: Taken) => facts.yard.runs.get(look.run ?? 0)
   const last = rule.looks[0]
-  const wrong = flaws.some((f) => f.misread) ? null : rule.wrong
+  const undecided = is_undecided(rule)
+  const wrong = undecided || flaws.some((f) => f.misread) ? null : rule.wrong
   const kin = found.rules.filter((r) => r.behaviour === behaviour && r !== rule)
   const checked = last && looked(last) ? ran(last)?.finished_ms : null
   const partly = rule.kind === 'bare' && rule.files_begun > rule.files_seen
   const read = (rule.kind === 'checked' || partly) && last?.files === files_total ? read_of(last) : ''
-  const again = rule.kind === 'bare' && rule.outcome !== 'disputed' && rule.looks.some(looked)
+  const again = rule.kind === 'bare' && !undecided && rule.looks.some(looked)
   const map = (
     <div key="map" class="map">
       <div class="tiles" onClick={(e) => {
@@ -203,6 +204,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   )
   const beside = (
     <div key="beside" class="beside">
+      {undecided && <Panel bare title="A person has to decide" note={short(reason_of(rule), 600)}>{null}</Panel>}
       {flaws.length > 0 && <Panel bare title="Bugs found for it" note="">
         <Flaws flaws={flaws} now={now} />
         <More count={rule.bugs_total - flaws.length} one="bug" />
@@ -221,7 +223,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
         {size < 1000 ? [beside, map] : [map, beside]}
         <div class="half">
           <Panel title="Checks" note={partly ? 'No check is known to have read every file.' : again ? 'The files as they are now still have to be checked.' : last ? 'Newest first. Finding no break does not prove that there is none.' : ''}>
-            {!last && !wrong ? <Empty title="No check yet" body="Nobody has tried to break it yet." /> : <div class="list">{wrong && <Row title="The rule was called wrong" note={short(wrong, 420)} end={<span />} last={!last} />}{rule.looks.slice(0, 12).map((look, k) => {
+            {!last && !wrong ? <Empty title={rule.is_dropped ? 'Never checked' : 'No check yet'} body={rule.is_dropped ? 'It was closed before anybody tried to break it.' : 'Nobody has tried to break it yet.'} /> : <div class="list">{wrong && <Row title="The rule was called wrong" note={short(wrong, 420)} end={<span />} last={!last} />}{rule.looks.slice(0, 12).map((look, k) => {
               const run = ran(look)
               const why = flaws.find((f) => f.look === look.id)?.misread
               const is_open = look.outcome === 'disputed'

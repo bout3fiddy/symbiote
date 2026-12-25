@@ -25,6 +25,8 @@ export function read_of(look: Look | undefined): string {
   if (look?.read != null) return `${look.read} of ${many(look.files, 'file')} read`
   return look?.outcome === 'no_finding' ? `${many(look.files, 'file')}, not known if read to the end` : ''
 }
+export const is_undecided = ({ kind, outcome }: Pick<Rule, 'kind' | 'outcome'>) => kind === 'bare' && outcome === 'disputed'
+export const reason_of = ({ flaws, wrong }: Pick<Rule, 'flaws' | 'wrong'>) => (flaws.find((f) => f.outcome === 'disputed')?.misread ?? wrong ?? '').split(' | ')[0]!
 export const bugs_at = (path: string, { flaws }: Pick<Rule, 'flaws'>) => flaws.filter((f) => f.kind === 'open' && f.known?.file === path).length
 
 const wanted = new Map<string, string>()
@@ -83,7 +85,7 @@ export function rules_of(line: Line, facts: Facts): { behaviours: Behaviour[]; r
     const all = bugs.map((bug) => flaw_of(bug, by_run.get(bug.run ?? 0)))
     const [flaws, others] = [all.filter((f) => !f.is_other), all.filter((f) => f.is_other)]
     const [kind, said] = state_of({ bugs, ...rest }, flaws)
-    return { ...rest, behaviour: by_id.get(rest.behaviour) ?? null, flaws, others, kind, said: rest.is_dropped && kind !== 'quiet' ? `${said}, no longer promised` : said, area: area_of({ bugs, ...rest }, facts) }
+    return { ...rest, behaviour: by_id.get(rest.behaviour) ?? null, flaws, others, kind: rest.is_dropped && kind === 'fixed' ? 'quiet' : kind, said: rest.is_dropped && kind !== 'quiet' ? `${said}, no longer promised` : said, area: area_of({ bugs, ...rest }, facts) }
   })
   return { behaviours: [...heads.values()], rules: rules.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || harms.indexOf(a.harm) - harms.indexOf(b.harm)) }
 }
