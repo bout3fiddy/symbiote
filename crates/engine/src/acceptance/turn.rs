@@ -129,7 +129,7 @@ impl Main {
         let newest = self.merged.first().map(Row::approval).transpose()?;
         assert!(newest.is_none_or(Approval::is_merged));
         let is_ours = newest.and_then(|last| last.phase.sha()) == Some(base);
-        let gate = repo.main_gate(remote, policy, base)?;
+        let gate = repo.main_checks(remote, policy, base)?;
         if gate == Gate::Failed && newest.is_none() {
             remote.rerun(policy, &policy.branch, base)?;
         }

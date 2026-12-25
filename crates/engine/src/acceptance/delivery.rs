@@ -284,7 +284,7 @@ impl Repo {
             let own = remote.checks(policy, &policy.branch, head)?;
             let mut receipt = job.receipt(Outcome::Landed, gate, Some(own))?;
             if receipt.broke_main() {
-                let before = self.main_gate(remote, policy, &job.base)?;
+                let before = self.main_checks(remote, policy, &job.base)?;
                 if [own, before].contains(&Gate::Running) {
                     return Ok(Step::Rests(Next::Wait, gate));
                 }
@@ -303,7 +303,7 @@ impl Repo {
         Ok(Step::Ended(told))
     }
 
-    pub(super) fn main_gate(
+    pub(super) fn main_checks(
         &self,
         remote: &mut impl Remote,
         policy: &Policy,

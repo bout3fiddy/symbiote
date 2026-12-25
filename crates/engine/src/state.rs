@@ -99,18 +99,13 @@ impl Repo {
     }
 
     pub fn lease(&self) -> Result<File> {
-        self.hold("controller.lock", "a controller is running")
-    }
-
-    pub(crate) fn hold(&self, name: &str, refusal: &'static str) -> Result<File> {
-        assert!(!refusal.is_empty());
         folder(&self.state_dir)?;
         let file = File::options()
             .write(true)
             .truncate(false)
             .create(true)
-            .open(self.state_dir.join(name))?;
-        file.try_lock().context(refusal)?;
+            .open(self.state_dir.join("controller.lock"))?;
+        file.try_lock().context("a controller is running")?;
         Ok(file)
     }
 

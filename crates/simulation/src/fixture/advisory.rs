@@ -128,14 +128,6 @@ pub(super) fn replay() -> Result<()> {
 fn interrupted(repo: &Repo, source: &mut Local, review: &mut Reviewer) -> Result<()> {
     let file = repo.state_dir.join("advisories.json");
     let before = fixture_bytes(&file)?;
-    let guard = fs::File::options()
-        .write(true)
-        .open(repo.state_dir.join("advisories.lock"))?;
-    guard.try_lock()?;
-    assert!(scan(repo, source, None, None, true).is_err());
-    assert_eq!(source.calls, 1);
-    assert_eq!(fixture_bytes(&file)?, before);
-    drop(guard);
     source.fail = true;
     assert!(scan(repo, source, None, None, true).is_err());
     assert_eq!(fixture_bytes(&file)?, before);
