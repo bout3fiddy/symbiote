@@ -41,7 +41,7 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
   const tests = (stage?.meter?.checks ?? []).filter((c) => c.phase === 'probe')
   const failed = tests.filter((c) => c.code !== 0).length
   const extra = told ? proof_of(told) : null
-  const title = run.title ?? 'no name given'
+  const title = run.title ?? (said || 'no name given')
   const found: Record<string, [string, string, Tone]> = {
     'simulate passed': ['The project’s simulator ran without a failure', '', 'dim'],
     'simulate found': ['The project’s simulator noticed a failure', '', 'dim'],
