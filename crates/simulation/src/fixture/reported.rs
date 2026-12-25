@@ -271,8 +271,9 @@ fn missed() -> Result<()> {
     let changed = format!("{}\n", case.source);
     fs::write(repo.root.join(case.path), changed)?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "newer"])?;
-    let over = "UPDATE line SET state = 'done', outcome = 'no_finding',
-        run = (SELECT max(id) FROM run) WHERE kind = 'files' AND state = 'waiting'";
+    let over = "UPDATE line SET state = 'done', outcome = coalesce(outcome, 'no_finding'),
+        run = coalesce(run, (SELECT max(id) FROM run)), body = json_remove(body, '$.read')
+        WHERE kind = 'files'";
     for is_dry in [false, true] {
         if is_dry {
             assert!(repo.write(over, [])? > 1);
