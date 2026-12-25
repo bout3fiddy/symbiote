@@ -12,7 +12,7 @@ mod entered;
 mod freed;
 mod gates;
 mod independent;
-mod interrupted;
+pub(super) mod interrupted;
 mod once;
 mod patient;
 mod queued;

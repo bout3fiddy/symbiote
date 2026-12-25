@@ -22,6 +22,7 @@ test("preserves equal five", () => {
         fs::write(dir.path().join("other.test.ts"), test)?;
         repo.git(&["add", "other.test.ts"])?;
         repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "suite"])?;
+        crate::delivery::preflight(&repo)?;
         let mut team = Team {
             model: CheckRetry {
                 turn: 0,
@@ -65,8 +66,20 @@ test("preserves equal five", () => {
         let finder = "SELECT json_quote(body ->> '$.finder') FROM line WHERE kind = 'bug'";
         assert_eq!(repo.read::<String>(finder, [])?, [MIMO]);
         assert!(resume::apart(&repo, repo.last_run()?)? >= 3);
+        if is_forgotten {
+            three_wrote(&repo, case)?;
+        }
     }
     Ok(())
+}
+
+fn three_wrote(repo: &Repo, case: Sample) -> Result<()> {
+    let writers = "SELECT record -> '$.meter.model' FROM stage
+        WHERE record ->> '$.action' = 'repair' AND record ->> '$.result' = 'proposed'
+        ORDER BY run, nr";
+    let writers = repo.read::<String>(writers, [])?;
+    assert_eq!(writers, [ERGO, GLM, DEEPSEEK], "three writers in one run");
+    rebase::interrupted::read_by_others(repo, case, &[MIMO, ERGO, GLM, DEEPSEEK])
 }
 
 fn found_by(repo: &Repo, finder: &str) -> Result<()> {

@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 
 pub(super) const USD: f64 = 0.125;
 pub(super) const CUT_OFFS: u32 = 3;
@@ -32,23 +33,56 @@ pub(super) fn replay(case: Sample) -> Result<()> {
 fn cut_short(root: &Path, case: Sample) -> Result<(Repo, u64, MemHost, RebaseProbe)> {
     let repo = init(root, case)?;
     let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
-    advance(&repo, case, Change::Overlap)?;
+    let (host, probe) = cut_in_review(&repo, case, id)?;
+    Ok((repo, id, host, probe))
+}
+
+fn cut_in_review(repo: &Repo, case: Sample, id: u64) -> Result<(MemHost, RebaseProbe)> {
+    advance(repo, case, Change::Overlap)?;
     let mut host = MemHost {
         main: repo.base()?.head,
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Interrupted)?;
     for _ in 0..2 {
-        deliver(&repo, id, &mut host, &mut probe)?;
+        deliver(repo, id, &mut host, &mut probe)?;
     }
-    let cut = deliver(&repo, id, &mut host, &mut probe);
+    let cut = deliver(repo, id, &mut host, &mut probe);
     assert!(cut.is_err(), "an unknown review counted");
     assert_eq!((probe.dispatches, host.merges), (3, 0));
     let soon = symbiote_engine::now_ms()? + SOON_MS;
     assert_eq!(repo.due_delivery(soon)?, None, "looks before it may ask");
     probe.inner.model.verdict = Verdict::Approve;
-    assert_eq!(waited(&repo)?, 1);
-    Ok((repo, id, host, probe))
+    assert_eq!(waited(repo)?, 1);
+    Ok((host, probe))
+}
+
+pub(in crate::fixture) fn read_by_others(repo: &Repo, case: Sample, out: &[&str]) -> Result<()> {
+    let id = repo.last_run()?;
+    let (mut host, mut probe) = cut_in_review(repo, case, id)?;
+    assert!(Repo::open(&repo.root)?.recover_workers()?.is_empty());
+    let settled = follow(repo, id, &mut host, &mut probe)?;
+    assert_eq!(settled.0, "landed");
+    assert_eq!((probe.dispatches, host.merges), (4, 1), "not read again");
+    let readers = "SELECT json_group_array(DISTINCT call.value ->> '$.model')
+        FROM (SELECT * FROM stage UNION ALL SELECT * FROM attempt) AS step,
+            json_each(step.record, '$.meter.calls') AS call
+        WHERE step.run = ?1 AND step.record ->> '$.action' = 'review'
+            AND step.record ->> '$.started_ms' > (
+                SELECT max(record ->> '$.started_ms') FROM stage WHERE run = ?1
+                    AND record ->> '$.action' = 'repair' AND record ->> '$.result' = 'proposed')
+        GROUP BY step.record ->> '$.started_ms' ORDER BY step.record ->> '$.started_ms'";
+    let readers = repo.read::<Vec<String>>(readers, [id])?;
+    let families = |read: &[String]| -> BTreeSet<String> {
+        let read = read.iter().map(|model| symbiote_core::model_family(model));
+        read.map(str::to_owned).collect()
+    };
+    let last = readers.last().context("nobody read the fix")?;
+    assert!(families(last).len() >= 2, "one seat at the end: {last:?}");
+    let read = families(&readers.concat());
+    let own = |model: &&&str| read.contains(symbiote_core::model_family(model));
+    assert_eq!(out.iter().find(own), None, "read its own fix: {readers:?}");
+    Ok(())
 }
 
 fn restarted(case: Sample) -> Result<()> {
