@@ -21,6 +21,9 @@ const OLDEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.i
     ORDER BY place.outcome <> 'interrupted' AND place.id NOT IN (
         SELECT id FROM miss WHERE NOT is_full
     ), place.run, place.id LIMIT 1";
+const GIVEN_UP: &str =
+    "SELECT json_quote(id) FROM line WHERE outcome = 'interrupted' AND takes < ?1
+    AND kind IN ('project', 'behaviour', 'invariant') ORDER BY run, id LIMIT 1";
 const RENEWED: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const GONE: &str = "UPDATE line SET state = 'done', outcome = 'stale'
@@ -97,11 +100,13 @@ impl Repo {
             return Ok(None);
         }
         let asked = (json!(busy).to_string(), json!(hunters).to_string());
-        let Some(row) = self.read::<Row>(OLDEST, asked)?.pop() else {
-            return Ok(None);
-        };
-        assert_eq!(row.state, Progress::Done);
-        let again = self.change(|db| look_again(db, row))?;
+        let mut again = self.read::<u64>(GIVEN_UP, [hunters.len()])?.pop();
+        if let Some(row) = again {
+            self.change(|db| reopen(db, &[row]))?;
+        } else if let Some(row) = self.read::<Row>(OLDEST, asked)?.pop() {
+            assert_eq!(row.state, Progress::Done);
+            again = self.change(|db| look_again(db, row))?;
+        }
         assert!(again.is_none_or(|again| !tried.contains(&again)));
         let mut offered = self.offered(now)?.into_iter();
         Ok(offered.find(|row| Some(row.id) == again))

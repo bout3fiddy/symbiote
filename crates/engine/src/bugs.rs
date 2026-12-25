@@ -6,11 +6,19 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::bug::{Tried, closes, is_miss};
+use symbiote_core::line::LOOKS_MAX;
 use symbiote_core::{Claim, Outcome};
 
 const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.id = line.parent
     WHERE line.id = ?1 AND above.state = 'taken' AND (above.kind = 'bug'
         OR above.run IN (SELECT id FROM run WHERE record ->> '$.run.bug' = ?1))";
+const SEARCHERS: &str = "SELECT json_quote(added_by) FROM line WHERE id = ?1 AND kind = 'invariant'
+    UNION SELECT json_quote(model) FROM (
+        SELECT stage.record ->> '$.meter.model' AS model FROM run JOIN stage ON stage.run = run.id
+        WHERE run.record ->> '$.run.row' = ?1 AND stage.record ->> '$.action' = 'find'
+            AND stage.record ->> '$.result' <> 'written' AND model IS NOT NULL
+        ORDER BY run.id DESC LIMIT ?2
+    )";
 const RELATED: &str = "SELECT record FROM trace WHERE id IN (
     SELECT id FROM run WHERE id = ?1 OR record ->> '$.fingerprint' = ?2
     UNION SELECT id FROM run WHERE record ->> '$.run.bug' IN (
@@ -165,8 +173,7 @@ impl Repo {
         assert_ne!(run.run.bug, Some(0));
         let key = run.fingerprint.as_deref();
         let (runs, mut finders) = related(&self.store().open()?, Some(run.run.id), key)?;
-        let sql = "SELECT json_quote(added_by) FROM line WHERE id = ?1 AND kind = 'invariant'";
-        finders.extend(self.read::<String>(sql, [run.run.row])?);
+        finders.extend(self.read::<String>(SEARCHERS, (run.run.row, LOOKS_MAX - 1))?);
         ensure!(
             runs.iter().any(|saved| saved.run.id == run.run.id),
             "missing trace"

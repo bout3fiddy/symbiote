@@ -8,6 +8,7 @@ use symbiote_core::line::{Kind, LOOKS_MAX, due_again};
 use symbiote_engine::BudgetStop;
 use symbiote_engine::line::{AGENT, Body, Bug, Draft, Progress, Row};
 use symbiote_providers::boundless::{decode, encode};
+use symbiote_providers::catalog::MODELS;
 
 const FIRST: &str = "A shown number is never above its limit.";
 const SECOND: &str = "Two limits at once keep the lower one.";
@@ -129,6 +130,8 @@ impl Model for Crew<'_> {
             }
             "hunt" => {
                 (self.meanwhile)()?;
+                let last = request["messages"].as_array().and_then(|all| all.last());
+                assert!(!self.hunts.is_empty(), "one hunt too many: {last:?}");
                 let answer = self.hunts.remove(0);
                 ensure!(!answer.is_null(), BudgetStop("HTTP 429"));
                 decode(input.profile, response(answer))
@@ -137,6 +140,11 @@ impl Model for Crew<'_> {
                 let family = symbiote_core::model_family(input.profile.id);
                 let is_mute = self.verdict == "author alone" && self.hunts[0] != family;
                 ensure!(!is_mute, "no answer");
+                if (self.verdict, step) == ("stubborn", "find") {
+                    let quotes = json!({"rule":"nobody wrote this","source":"nor this"});
+                    let answer = json!({"differs":MISREAD,"quotes":quotes});
+                    return decode(input.profile, response(answer));
+                }
                 decode(input.profile, response(answers(step, 0, &stage["request"])))
             }
         }
@@ -569,6 +577,31 @@ fn own_words() -> Result<()> {
         listed(&repo, Kind::Files)?.is_empty(),
         "the author read it again"
     );
+    given_up(&repo, &author)
+}
+
+fn given_up(repo: &Repo, author: &str) -> Result<()> {
+    let again = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
+        WHERE kind = 'invariant' AND outcome = 'interrupted'";
+    assert_eq!(repo.write(again, [])?, 1);
+    let mut asked = std::collections::BTreeSet::from([author.to_owned()]);
+    for _ in 0..LOOKS_MAX {
+        let (outcome, crew) = work(repo, &[], "stubborn")?;
+        assert_eq!(outcome, Outcome::Interrupted);
+        let model = &crew.asked[0].model;
+        assert!(crew.asked.iter().all(|call| call.model == *model));
+        let family = symbiote_core::model_family(model).to_owned();
+        assert!(asked.insert(family), "{model} had its try");
+        at_once(repo)?;
+    }
+    let over = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'files'";
+    assert!(repo.write(over, [])? > 1);
+    let takes = "UPDATE line SET takes = ?1 WHERE outcome = 'interrupted'";
+    assert_eq!(repo.write(takes, [MODELS.len()])?, 1);
+    assert_eq!(work(repo, &[nothing()], "")?.1.steps(), ["hunt"]);
+    assert_eq!(repo.write(takes, [MODELS.len() - 1])?, 1);
+    let (outcome, crew) = work(repo, &[], "")?;
+    assert_eq!((outcome, crew.steps()), (Outcome::Written, vec!["find"]));
     Ok(())
 }
 
