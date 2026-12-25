@@ -8,12 +8,12 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use symbiote_core::pace::DAY_MS;
+use symbiote_core::{Action, pace::DAY_MS};
 use symbiote_engine::{
-    Access, Event, PROBE_BYTES_MAX, Plan, Repo, Runtime, attached, bounded, connect, now_ms,
-    storage_home,
+    Access, Event, PROBE_BYTES_MAX, Plan, Repo, Runtime, attached, bounded, connect, line::Row,
+    now_ms, storage_home,
 };
-use symbiote_providers::{factory, github::Github};
+use symbiote_providers::{catalog::MODELS, factory, github::Github};
 use symbiote_service::{DAY_SECS, notify};
 use symbiote_simulation::{replay, simulate};
 
@@ -534,8 +534,9 @@ fn describe(event: Event, json: bool) {
     }
 }
 
-fn outline(plan: &Plan, kept: &[String]) {
+fn outline(plan: &Plan, kept: &[String], first: Option<&(Action, Row)>) {
     assert!(plan.targets > 0);
+    assert!(!plan.target.is_empty());
     assert!(kept.iter().all(|path| !path.is_empty()));
     let steps = |commands: &[Vec<String>]| {
         let lines: Vec<_> = commands.iter().map(|words| words.join(" ")).collect();
@@ -544,7 +545,14 @@ fn outline(plan: &Plan, kept: &[String]) {
         }
         lines.join("\n            ")
     };
-    println!("Files       {}, among them {}", plan.targets, plan.target);
+    println!("Files       {}", plan.targets);
+    match first {
+        Some((step, row)) => println!("First       {step:?}: {}", row.words),
+        None => println!("First       nothing waits that could start now"),
+    }
+    if first.is_some_and(|(step, _)| !step.is_front()) {
+        println!("In          {}", plan.target);
+    }
     println!("Runtime     {}", plan.recipe.runtime.name());
     println!("Setup       {}", steps(&plan.recipe.setup));
     println!("Checks      {}", steps(&plan.recipe.checks));
@@ -567,7 +575,7 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
     let bytes = inventory.bytes;
     let kept = inventory.kept.clone();
     let base = inventory.base.clone();
-    let plan = repo.plan(inventory, runtime)?;
+    let (plan, first) = repo.first(inventory, MODELS)?;
     assert_eq!(plan.base, base);
     assert_eq!(plan.bytes, bytes);
     assert_eq!(plan.recipe.runtime, runtime);
@@ -579,12 +587,13 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
     );
     assert!(snapshot.source.len() <= plan.bytes);
     if !json {
-        outline(&plan, &kept);
+        outline(&plan, &kept, first.as_ref());
         return Ok(());
     }
     report(
         json!({
             "checkout":repo.root,"runtime":runtime,"base":plan.base,"target":plan.target,
+            "first":first.map(|(step, row)| json!({"step":step,"words":row.words})),
             "sources":plan.targets,
             "snapshot_bytes":plan.bytes,"kept_here":kept,"neighbor":snapshot.neighbor.is_some(),
             "proposals_only":plan.proposals_only,"advice":plan.advice,

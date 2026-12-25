@@ -2,6 +2,7 @@ use super::*;
 use crate::bugs;
 use crate::line::{self, Body, Bug, Place, Row};
 use std::collections::BTreeSet;
+use std::fs;
 use symbiote_core::bug::is_miss;
 use symbiote_core::line::Waiting;
 
@@ -341,5 +342,36 @@ impl Selection {
             None => Step::Locate,
         });
         Ok(())
+    }
+}
+
+impl Repo {
+    pub fn first(&self, now: Inventory, hunters: &[&str]) -> Result<(Plan, Option<(Action, Row)>)> {
+        assert!(!hunters.is_empty());
+        let dir = tempfile::tempdir()?;
+        let state_dir = dir.path().to_owned();
+        if let Some(db) = self.store().saved()? {
+            db.execute("VACUUM INTO ?1", [state_dir.join(database::FILE).to_str()])?;
+        }
+        for name in ["policy.json", "seed.json"] {
+            let file = self.state_dir.join(name);
+            if file.try_exists()? {
+                fs::copy(file, state_dir.join(name))?;
+            }
+        }
+        let repo = Self {
+            root: self.root.clone(),
+            state_dir,
+            upstream: self.upstream.clone(),
+        };
+        repo.study(&now)?;
+        let runtime = now.selection();
+        let mut plan = repo.plan(now, runtime)?;
+        let first =
+            Selection::resolve(&repo, &repo.state()?, &mut plan, hunters, false, &mut None)?;
+        let row = first.bug.or(first.row).map(|id| repo.row(id)).transpose()?;
+        assert_eq!(row.is_some(), first.start.is_some());
+        let step = |row: Row| Some((row.step().or(first.start)?.action()?, row));
+        Ok((plan, row.and_then(step)))
     }
 }

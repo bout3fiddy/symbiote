@@ -29,7 +29,7 @@ The program goes to `~/.cargo/bin`. Add that folder to your `PATH` if your shell
 
 ## First steps
 
-**1. Look, free of charge.** A dry run shows how many files Symbiote would hunt in and which checks would run. It calls no service and changes nothing.
+**1. Look, free of charge.** A dry run shows how many files Symbiote would hunt in, what it would do first, and which checks would run. It calls no service and changes nothing.
 
 ```sh
 symbiote attach https://github.com/owner/project.git --dry-run
@@ -37,7 +37,8 @@ symbiote attach . --dry-run
 ```
 
 ```
-Files       84, among them src/parser.rs
+Files       84
+First       Read: README.md
 Runtime     rust
 Setup       none
 Checks      cargo test --quiet --locked --workspace --no-fail-fast
@@ -95,7 +96,7 @@ As a guide from our own use, a round that finds nothing costs about $0.12 and on
 | Step | What happens |
 | --- | --- |
 | Read | A model writes down what a document promises to the people who use the project. |
-| Derive | A model turns each promise, and each property that a TLA+ spec checks, into rules. |
+| Derive | A model turns each promise, and each property that a TLA+ spec checks, into rules. Those of the whole application come from all documents together. |
 | Find | A model looks for the files that carry a rule. |
 | Hunt | A model reads those files together, or a single file. It follows them into others, tries things out in the sandbox, and claims a bug with a test that shows it. |
 | Prove | The test runs three times in a sandbox and has to fail the same way each time. |
@@ -105,7 +106,7 @@ As a guide from our own use, a round that finds nothing costs about $0.12 and on
 | Review | Two models, neither from the finder's nor the author's family, have to approve. |
 | Hand over | The fix is committed to a `symbiote/…` branch and joins the queue. |
 
-Up to ten rounds run side by side. Documents are read first, because one costs about a cent and a half. Then the rules come whose break would hurt people most. Single files are picked by what changed lately, by how often a file had bugs before, and by what you tell it in a [policy](docs/learning.md). A reported outcome teaches it, so please use `symbiote done`. The dashboard shows every rule with the files behind it and the bugs found there.
+Four documents are read and four hunts run at once. The other steps have two places each, counting Prove with Judge and Verify with Review. What is closest to a merged fix goes first, then what would hurt people most. A step rests while the next one has enough to do. Files are looked at again when one changes or a fix for their rule is merged, and by another model when nothing else waits. Outcomes teach it, so please use `symbiote done`. The dashboard shows every rule with its files and bugs.
 
 Everything it learns stays in `.git/symbiote`, including the promises it read in your documents, code and failure details. Nothing there is pushed, but later rounds send parts of it to the model service.
 

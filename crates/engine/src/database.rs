@@ -6,7 +6,7 @@ use std::io::ErrorKind::AlreadyExists;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const FILE: &str = "symbiote.db";
+pub(crate) const FILE: &str = "symbiote.db";
 const SCHEMA: &str = include_str!("database.sql");
 const SCHEMA_VERSION: u32 = 10;
 const WAIT: Duration = Duration::from_secs(10);

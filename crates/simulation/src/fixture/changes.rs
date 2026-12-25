@@ -71,7 +71,18 @@ fn next(repo: &Repo, answers: Answers) -> Result<(&'static str, Value)> {
     let mut state = repo.state()?;
     state.budget.rounds = 0;
     repo.save(&state)?;
-    Ok(round(repo, answers)?.1.remove(0))
+    let before = repo.rows(None, None)?;
+    let (plan, first) = repo.first(repo.discover(None)?, MODELS)?;
+    let (step, row) = first.context("nothing waits")?;
+    assert_eq!(repo.rows(None, None)?, before, "a dry run changed the line");
+    let done = round(repo, answers)?.1.remove(0);
+    let run = &repo.inspect(repo.state()?.sequence, false)?["run"];
+    assert_eq!(
+        (json!(step), json!([row.id, plan.target])),
+        (json!(done.0), json!([run["row"], run["target"]])),
+        "a dry run told of something else"
+    );
+    Ok(done)
 }
 
 fn listed(repo: &Repo, kind: Kind) -> Result<Vec<Row>> {
@@ -383,6 +394,7 @@ fn once_more() -> Result<()> {
         assert_eq!(hunt.0.0, rule, "look {look} is at the wrong place");
         assert!(seen.insert(hunt), "a model looked twice");
     }
+    assert!(repo.first(repo.discover(None)?, MODELS)?.1.is_none());
     let (end, asked) = tried(&repo, nothing)?;
     assert!(asked.is_empty(), "{asked:?}");
     assert_eq!(end.err().context("a hunt")?.to_string(), "no work");
