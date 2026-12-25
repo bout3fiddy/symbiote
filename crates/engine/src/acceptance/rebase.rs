@@ -91,6 +91,7 @@ impl Repo {
             return Ok(None);
         };
         let (id, job) = (row.run.context("missing run")?, row.approval()?);
+        assert!(!is_out(&id));
         assert!(!job.is_merged());
         let is_current = self.base()?.head == job.base && job.policy == Some(self.binding()?);
         if self.is_paused()? || !is_current {
