@@ -12,7 +12,6 @@ use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply, clippe
 pub(crate) const STAGES_MAX: usize = 24;
 pub(crate) const TRACE_BYTES_MAX: usize = 512 * 1024;
 pub(crate) const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
-const READ_CHARS_MAX: usize = 120;
 pub const WINDOW_MAX: u64 = 4096;
 const BATCH_MAX: u64 = 64;
 const _: () = {
@@ -294,8 +293,7 @@ impl Meter {
         };
         assert!(label.len() > 1);
         assert!(call.calls.is_empty());
-        call.reads
-            .push(label.chars().take(READ_CHARS_MAX).collect());
+        call.reads.push(label);
     }
 
     pub fn read_up_to(&self, path: &str, shown: usize) -> usize {
@@ -304,13 +302,15 @@ impl Meter {
         let pages = reads.filter_map(|read| {
             let (_, pages) = read.rsplit_once('@').filter(|(one, _)| *one == path)?;
             let (from, to) = pages.split_once('-')?;
-            Some((from.parse::<usize>().ok()?, to.parse::<usize>().ok()?))
+            let (from, to) = (from.parse::<usize>().ok()?, to.parse().ok()?);
+            (from <= to).then_some((from, to))
         });
         let mut pages: Vec<_> = pages.collect();
         pages.sort_unstable();
-        assert!(pages.iter().all(|(from, to)| from <= to));
         let read_on = |end: usize, (from, to)| if from <= end { end.max(to) } else { end };
-        pages.into_iter().fold(shown, read_on)
+        let end = pages.into_iter().fold(shown, read_on);
+        assert!(end >= shown);
+        end
     }
 
     pub(crate) fn is_idle(&self) -> bool {

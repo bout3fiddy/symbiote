@@ -10,6 +10,7 @@ const FILED: &str = "docs/filed.md";
 const LIST: &str = "docs/list.md";
 const RULE: &str = "No number above the limit is ever shown, whichever way it came in.";
 const SECOND: &str = "A number that was taken out never comes back.";
+const JUDGED: &str = "Every number is shown twice.";
 const LIMIT: &str = "export const limit = 9\n";
 const SHOWN: &str = "import { limit } from './helper'\n\
     export const shown = (n: number) => Math.min(n, limit)\n";
@@ -340,7 +341,11 @@ fn crowded() -> Result<()> {
     assert_eq!(repo.write(many, [COUNT as u32])?, COUNT);
     let refused = repo.add_row(&drafted(RULE, Severity::High, true))?;
     let no = "UPDATE line SET state = 'done', outcome = 'declined' WHERE id = ?1";
-    assert_eq!(repo.write(no, [refused])?, 1);
+    let judged = repo.add_row(&drafted(JUDGED, Severity::High, true))?;
+    assert_eq!(repo.write(no, [refused])? + repo.write(no, [judged])?, 2);
+    let files = "INSERT INTO line (kind, parent, words, body, same, added_by, state, outcome)
+        VALUES ('files', ?1, 'files', '{}', 'files', 'agent', 'done', 'declined')";
+    assert_eq!(repo.write(files, [judged])?, 1);
     let nothing: Answers = |_, _, _| json!({"invariants":[],"finding":null,"why":"All is known."});
     let rests = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 1, takes = 1,
         after_ms = ?1 WHERE id = 1";
@@ -360,8 +365,11 @@ fn crowded() -> Result<()> {
     let passage = asked[0].1["messages"][1]["content"].as_str();
     let passage: Value = serde_json::from_str(passage.context("no text")?)?;
     let text = passage["text"].as_str().context("no text")?;
-    let known = format!("{RULE} (declined by a person)");
-    assert_eq!(request(&asked[0])?["known"][0]["words"], known);
+    let known = request(&asked[0])?["known"].take();
+    let by = [(JUDGED, "two judges"), (RULE, "a person")];
+    for (at, (rule, who)) in by.into_iter().enumerate() {
+        assert_eq!(known[at]["words"], format!("{rule} (declined by {who})"));
+    }
     assert!((150_000..175_000).contains(&text.len()), "{}", text.len());
     let last = format!("docs/z.md\n{COUNT}. ");
     assert!(text.contains(&last), "one document is not heard");

@@ -97,14 +97,14 @@ fn close(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
 pub(crate) fn decline(db: &Saving<'_>, row: &Row) -> Result<()> {
     assert!(matches!(row.body, Body::Files(_)));
     assert!(row.tries > 0);
-    close(db, row, Outcome::Declined)?;
     let rule = super::row(db, row.parent.context("no invariant")?)?;
     let Body::Invariant(Invariant { formula, .. }) = &rule.body else {
         bail!("the files belong to no invariant");
     };
-    if rule.outcome == Some(Outcome::Stale) {
-        return Ok(());
+    if matches!(rule.outcome, Some(Outcome::Stale | Outcome::Declined)) {
+        return close(db, row, Outcome::Stale);
     }
+    close(db, row, Outcome::Declined)?;
     lose(db, &[rule.id])?;
     let file = formula.as_ref().map(|formula| &formula.file);
     let misread = rows::<(Row, Option<String>)>(db, MISREAD, [file])?;

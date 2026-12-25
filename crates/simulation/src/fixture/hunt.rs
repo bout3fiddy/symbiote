@@ -383,22 +383,44 @@ fn vetoed() -> Result<()> {
     assert_eq!((crew.asked[0].step, &*crew.asked[0].request), ("hunt", ""));
     let end = ends(&repo, Kind::Invariant)?;
     assert_eq!(end, [Some(Outcome::Declined)], "went over a person's no");
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let no = "UPDATE line SET outcome = 'declined' WHERE kind = 'invariant'";
+    let veto = || repo.write(no, []).map(|_| ());
+    let hunt = found("upper bound", sample(Runtime::Bun).probe);
+    let crew = Crew {
+        meanwhile: &veto,
+        ..Crew::new(&[hunt], "wrong_invariant")
+    };
+    assert_eq!(work_as(&repo, crew)?.0, Outcome::Refuted);
+    let ends = [files(&repo)?.outcome, ends(&repo, Kind::Invariant)?[0]];
+    let is_theirs = [Some(Outcome::Stale), Some(Outcome::Declined)];
+    assert_eq!(ends, is_theirs, "two judges took over a person's no");
     Ok(())
 }
 
 fn read_on() -> Result<()> {
+    let path = format!("{}.ts", "long".repeat(27));
+    let mut meter = symbiote_engine::Meter::default();
+    meter.calls.push(Default::default());
+    let page = "x".repeat(32_768);
+    meter.note_read(&json!({"path":path,"excerpt":page,"next_byte":90_000}));
+    assert_eq!(meter.read_up_to(&path, 60_000), 90_000, "cut a long path");
     let rest = json!({"read":"other.ts","offset":32_768});
-    for (hunts, whole) in [
-        (vec![rest.clone(), nothing()], 2),
-        (vec![nothing(), rest, nothing()], 2),
-        (vec![nothing(), nothing()], 1),
+    let why = json!({"finding":null,"covered":"Unread: only comments. Checked limits."});
+    for (hunts, whole, end) in [
+        (vec![rest.clone(), nothing()], 2, Outcome::NoFinding),
+        (vec![nothing(), rest, nothing()], 2, Outcome::NoFinding),
+        (vec![nothing(), why.clone()], 1, Outcome::NoFinding),
+        (vec![nothing(), nothing(), why], 1, Outcome::NoFinding),
+        (vec![nothing(); 7], 0, Outcome::Interrupted),
     ] {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         let long = format!("export const other = 1\n{}", "// more\n".repeat(4200));
         commit(&repo, "other.ts", Some(&long))?;
         let (outcome, crew) = work(&repo, &hunts, "")?;
-        assert_eq!(outcome, Outcome::NoFinding);
+        assert_eq!(outcome, end);
         let reminder = format!("other.ts from byte 32768 of {}", long.len());
         let is_told = |call: &&Call| call.messages.contains(&reminder);
         let told = crew.asked.iter().filter(is_told).count();
@@ -409,7 +431,8 @@ fn read_on() -> Result<()> {
         let Body::Files(place) = files(&repo)?.body else {
             bail!("no files")
         };
-        assert_eq!((place.files.len(), place.read), (2, Some(whole)));
+        let whole = (end == Outcome::NoFinding).then_some(whole);
+        assert_eq!((place.files.len(), place.read), (2, whole));
     }
     Ok(())
 }

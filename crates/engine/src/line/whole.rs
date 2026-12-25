@@ -39,7 +39,9 @@ const SENTENCES: &str = "WITH said AS (
     ORDER BY row_number() OVER (
         PARTITION BY source ORDER BY instr('critical high medium low', harm), id
     ), source LIMIT ?2";
-const WIDE: &str = "SELECT record FROM line
+const WIDE: &str = "SELECT json_array(json(record), iif(outcome = 'declined', iif(EXISTS (
+            SELECT 1 FROM line AS files WHERE files.parent = line.id AND files.outcome = 'declined'
+        ), ' (declined by two judges)', ' (declined by a person)'), '')) FROM line
     WHERE kind = 'invariant' AND body ->> '$.spans' IS NOT NULL AND outcome IS NOT 'stale'
     ORDER BY id DESC LIMIT ?1";
 const _: () = assert!(CODE_BYTES_MAX < TEXT_BYTES_MAX);
@@ -70,16 +72,14 @@ impl Repo {
         let all: Vec<(u64, Said)> = self.read(SENTENCES, (row.id, SENTENCES_MAX))?;
         let count = all.len();
         let is_said = |span: &&Said| all.iter().any(|(_, said)| said.words == span.words);
-        let known = self.read::<Row>(WIDE, [KNOWN_MAX])?;
-        let known = known.iter().map(|rule| {
+        let known = self.read::<(Row, String)>(WIDE, [KNOWN_MAX])?;
+        let known = known.iter().map(|(rule, mark)| {
             let Body::Invariant(Invariant { spans, harm, .. }) = &rule.body else {
                 bail!("row {} is no invariant", rule.id);
             };
             let (stands, gone): (Vec<_>, Vec<_>) = spans.iter().partition(is_said);
             let words =
                 |all: Vec<&Said>| all.iter().map(|one| json!(one.words)).collect::<Vec<_>>();
-            let is_declined = usize::from(rule.outcome == Some(Outcome::Declined));
-            let mark = ["", " (declined by a person)"][is_declined];
             Ok(json!({"name": rule.id.to_string(), "harm": harm,
                 "words": format!("{}{mark}", rule.words),
                 "rests_on": words(stands), "no_longer_said": words(gone)}))
