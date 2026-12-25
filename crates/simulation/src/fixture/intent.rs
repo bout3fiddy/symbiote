@@ -570,27 +570,31 @@ fn counted() -> Result<()> {
             assert_eq!(request["checks"], json!(["Types", "NeverAbove", "Settles"]));
             json!({"invariants":[],"left_out":[]})
         }
-        "derive" => json!({"invariants":[
-            {"words":"A shown number is never above its limit.","formula":"NeverAbove",
-                "harm":"high"},
-            {"words":"It is shown at last.","formula":"shown","harm":"low"}],
-            "left_out":[{"name":"Types","why":"It checks only types."}]}),
+        "derive" => {
+            let names = ["Types", "Settles"].into_iter().take(tries);
+            let left_out = names.map(|name| json!({"name":name,"why":"It checks only types."}));
+            json!({"invariants":[
+                {"words":"A shown number is never above its limit.","formula":"NeverAbove",
+                    "harm":"high"},
+                {"words":"It is shown at last.","formula":"shown","harm":"low"}],
+                "left_out":left_out.collect::<Vec<_>>()})
+        }
         _ => {
             let one = json!({"words":"It holds.","quote":"somebody has set"});
             json!({"behaviours":vec![one; 13]})
         }
     };
     let (outcome, asked) = round(&repo, some)?;
-    assert_eq!((outcome, asked.len()), (Outcome::Written, 2));
-    assert!(
-        asked[1]
-            .1
-            .to_string()
-            .contains("Settles is neither in invariants nor in left_out")
+    assert_eq!(
+        (outcome, asked.len()),
+        (Outcome::Written, 3),
+        "a name was lost"
     );
+    let told = asked[2].1.to_string();
+    assert!(told.contains("Settles is neither in invariants nor in left_out"));
     let told = "1 of 3 checked names written down. Left out Types: It checks only types. \
-        Refused: entry 2: formula shown is not in request.checks, copy one of them; \
-        Settles is neither in invariants nor in left_out.";
+        Left out Settles: It checks only types. \
+        Refused: entry 2: formula shown is not in request.checks, copy one of them.";
     assert_eq!(repo.inspect(1, false)?["covered"], told);
     assert_eq!(listed(&repo, Kind::Invariant)?.len(), 1);
     let (outcome, asked) = round(&repo, some)?;

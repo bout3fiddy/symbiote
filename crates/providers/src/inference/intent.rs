@@ -139,7 +139,9 @@ fn invariants(data: &Value, checks: &[String]) -> Checked {
     assert!(skipped.len() <= checks.len());
     let is_lost =
         |name: &&String| !is_written(name) && !skipped.iter().any(|skipped| skipped.name == **name);
-    let lost = checks.iter().filter(is_lost);
+    let lost: Vec<_> = checks.iter().filter(is_lost).collect();
+    let kept = if lost.is_empty() { good } else { vec![] };
+    let lost = lost.iter();
     bad.extend(lost.map(|name| format!("{name} is neither in invariants nor in left_out")));
     let why = skipped
         .iter()
@@ -150,7 +152,7 @@ fn invariants(data: &Value, checks: &[String]) -> Checked {
         checks.len()
     );
     (
-        good.into_iter().map(Entry::Invariant).collect(),
+        kept.into_iter().map(Entry::Invariant).collect(),
         bad,
         Some(note),
     )
