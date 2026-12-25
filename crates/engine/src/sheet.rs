@@ -38,6 +38,8 @@ pub struct Sheet {
 impl Repo {
     pub fn project(&self) -> String {
         assert!(self.state_dir.is_absolute());
-        self.state_dir.display().to_string()
+        let project = self.state_dir.display().to_string();
+        assert!(!project.contains('\0'));
+        project
     }
 }

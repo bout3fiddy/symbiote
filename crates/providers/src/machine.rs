@@ -42,6 +42,7 @@ const _: () = {
     assert!(WAIT_SECS < VERB_SECS);
     assert!(VERB_SECS < PREPARE_SECS);
     assert!(BASES_MAX > 1);
+    assert!(SPARE_BYTES > 0);
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -84,6 +85,7 @@ pub(crate) fn digest(value: &Value) -> String {
 
 pub(crate) fn passing() -> String {
     let nr = NEXT.fetch_add(1, Ordering::Relaxed);
+    assert!(std::process::id() > 0);
     assert!(nr < u64::MAX);
     format!("temp-{}-{nr}", std::process::id())
 }
@@ -100,6 +102,7 @@ pub(crate) fn kept(own: &Origin, who: &str, files: &BTreeMap<String, String>) ->
 }
 
 fn verb(machine: &dyn Machine, args: &[&str]) -> Result<String> {
+    assert!(args.iter().all(|arg| !arg.is_empty()));
     let ran = machine.call(args, vec![], [NOTE_BYTES_MAX * BASES_MAX, 0], VERB_SECS)?;
     ensure!(ran.code == 0, "copy {} exited with {}", args[0], ran.code);
     assert_eq!(ran.head.len(), ran.size);
@@ -110,6 +113,7 @@ pub(crate) fn names(machine: &dyn Machine) -> Result<Vec<String>> {
     let names = verb(machine, &["list"]).context(MACHINE)?;
     let names: Vec<_> = names.lines().map(str::to_owned).collect();
     assert!(names.iter().all(|name| !name.is_empty()));
+    assert!(names.iter().all(|name| !name.contains('/')));
     Ok(names)
 }
 
@@ -121,16 +125,22 @@ impl<'a> Copy<'a> {
     }
 
     pub(crate) fn of(machine: &'a dyn Machine, plan: &Plan, name: String) -> Result<Self> {
-        let copy = Self::known(machine, name);
-        verb(machine, &["from", &base(plan), &copy.name]).context(MACHINE)?;
+        let (copy, base) = (Self::known(machine, name), base(plan));
+        assert_ne!(copy.name, base);
+        assert!(!copy.name.starts_with("base-"));
+        verb(machine, &["from", &base, &copy.name]).context(MACHINE)?;
         Ok(copy)
     }
 
     pub(crate) fn end(&self) -> Result<()> {
+        assert!(!self.name.is_empty());
+        assert!(!self.name.starts_with("base-"));
         verb(self.machine, &["end", &self.name]).map(drop)
     }
 
     pub(crate) fn drop(self) -> Result<()> {
+        assert!(!self.name.is_empty());
+        assert!(!self.name.starts_with("base-"));
         verb(self.machine, &["drop", &self.name]).map(drop)
     }
 
@@ -164,12 +174,14 @@ impl<'a> Copy<'a> {
             return Ok(Some(CROWDED));
         }
         let free: u64 = verb(self.machine, &["free"])?.trim().parse()?;
-        assert!(SPARE_BYTES > 0);
+        assert!(ran.head.len() <= ran.size);
         Ok((free < SPARE_BYTES).then_some(FULL))
     }
 
     pub(crate) fn must(&self, command: &str, input: Vec<u8>, limits: Limits) -> Result<Vec<u8>> {
+        assert_eq!(limits.kept[1], 0);
         let ran = self.run(command, input, limits)?;
+        assert!(ran.tail.is_empty());
         if let Some(fault) = self.fault(&ran)? {
             return Err(fault.into());
         }
@@ -189,6 +201,7 @@ pub(crate) fn base(plan: &Plan) -> String {
     let (recipe, undo) = (&plan.recipe, plan.undo.as_ref());
     let undo = undo.map(|undo| &undo.commit);
     assert!(!plan.base.head.is_empty());
+    assert!(recipe.setup.iter().all(|command| !command.is_empty()));
     let same = json!([plan.base.head, recipe.runtime, recipe.setup, undo]);
     format!("base-{}", digest(&same))
 }

@@ -231,6 +231,7 @@ impl Scene {
             WHERE id = (SELECT max(id) FROM line WHERE kind = 'files')";
         assert_eq!(repo.write(one, [])?, 1);
         fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
+        fuse::guard(&repo.store(), "talk")?;
         let model = AnyStage(case, "supported");
         let model = Paid::new(model, &repo, death.is_frail)?;
         fuse::refuel(&repo.store(), death.saves)?;

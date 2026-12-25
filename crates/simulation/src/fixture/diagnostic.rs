@@ -55,13 +55,8 @@ test("preserves equal five", () => {
             };
         };
         let expected_turns = if reject_review { 13 } else { 7 };
-        assert!(r.outcome == Outcome::Ready);
-        assert!(
-            team.model.turn == expected_turns,
-            "diagnostic replay failed: {:?} turns={}",
-            r.outcome,
-            team.model.turn
-        );
+        assert_eq!(r.outcome, Outcome::Ready);
+        assert_eq!(team.model.turn, expected_turns, "diagnostic replay failed");
         let refused = "SELECT json_quote(count(*)) FROM line
             WHERE kind = 'fix' AND outcome = 'rejected'";
         let refused = repo.read::<u64>(refused, [])?;
@@ -106,8 +101,7 @@ struct CheckRetry {
 impl Model for CheckRetry {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         model::scripted(input, |q| {
-            let c = self.case;
-            let turn = self.turn;
+            let (c, turn) = (self.case, self.turn);
             self.turn += 1;
             let answer = if !self.reject_review {
                 match turn {

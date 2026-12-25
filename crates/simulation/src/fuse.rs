@@ -33,6 +33,22 @@ pub(crate) fn light(store: &Database, tables: &[&str], cut: Cut) -> Result<()> {
     })
 }
 
+pub(crate) fn guard(store: &Database, table: &str) -> Result<()> {
+    assert!(!table.is_empty());
+    store.change(|db| {
+        for write in ["INSERT", "UPDATE", "DELETE"] {
+            let sql = format!(
+                "CREATE TRIGGER {table}_{write}_guard BEFORE {write} ON {table}
+                  WHEN total_changes() = 0 BEGIN
+                  SELECT raise(ABORT, 'killed') FROM fuse WHERE saves = 0;
+                END"
+            );
+            db.execute(&sql, ())?;
+        }
+        Ok(())
+    })
+}
+
 pub(crate) fn refuel(store: &Database, saves: u64) -> Result<()> {
     assert!(saves <= SAVES_MAX);
     let set = store.change(|db| Ok(db.execute("UPDATE fuse SET saves = ?1", [saves])?))?;

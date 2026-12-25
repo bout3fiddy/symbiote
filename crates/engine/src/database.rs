@@ -127,6 +127,7 @@ impl Database {
 }
 
 pub(crate) fn store(state_dir: &Path) -> Database {
+    assert!(state_dir.is_absolute());
     Database::new(state_dir.join(FILE), SCHEMA, SCHEMA_VERSION)
 }
 

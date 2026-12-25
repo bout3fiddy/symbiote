@@ -188,6 +188,7 @@ impl Controller<'_> {
 
     fn again(&self, run: &Trace, next: Value) -> Result<(Plan, Snapshot, Next)> {
         assert!(run.outcome.is_none());
+        assert!(run.run.id > 0);
         let mut next: Next = serde_json::from_value(next).context("saved by another version")?;
         let is_heard = |db: &Saving<'_>| talk::has(db, run.run.id, "hunt");
         let is_lost = next.step == Step::Hunt && run.has_listed();
@@ -503,7 +504,6 @@ impl Round {
         mut sheet: Sheet,
     ) -> Result<Option<(Reply, Sheet)>> {
         self.claim(db)?;
-        talk::over(db, self.ticket.id, &mut sheet)?;
         let step = self.next.step.clone();
         let refused = match step {
             Step::Judge(_) => Outcome::Unproven,
@@ -519,7 +519,9 @@ impl Round {
         self.adopt(db, &mut reply, &mut sheet)?;
         let revise = self.next.attempts.retry(&step, &reply, &sheet);
         let is_partial = sheet.meter.differential_pass || sheet.fast;
+        let over = std::mem::take(&mut sheet.over);
         self.note(db, (&step, &reply), sheet, changed)?;
+        talk::over(db, self.ticket.id, &over)?;
         if revise.is_some() && self.next.attempts.is_for_another() {
             talk::forget(db, self.ticket.id, "repair")?;
         }
@@ -731,8 +733,9 @@ impl Round {
         let (id, ticket) = (self.ticket.id, self.ticket);
         let by = BudgetStop::cut_off(error)?;
         let run = controller.repo.change(|db| {
-            talk::over(db, id, &mut sheet)?;
+            let over = std::mem::take(&mut sheet.over);
             journal::update(db, id, |trace| trace.measured(sheet, Err(error)))?;
+            talk::over(db, id, &over)?;
             if ticket.bug.is_some() || matches!(by, CutOff::Paused(_)) {
                 return state::leave(db, id, by);
             }

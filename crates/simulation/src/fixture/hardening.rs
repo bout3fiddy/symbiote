@@ -3,6 +3,7 @@ use std::ops::ControlFlow;
 use symbiote_core::line::Kind;
 use symbiote_engine::{Held, SOURCE_BYTES_MAX};
 use symbiote_providers::catalog::ERGO;
+use symbiote_providers::sandbox::{Local, Unavailable};
 use told::approve;
 
 const FIX: [&str; 3] = ["range.ts", "Math.max", "Math.min"];
@@ -14,6 +15,24 @@ const OTHER: &str = "the limit holds for every larger number";
 const IMPORTS: &str = "import { test, expect } from 'bun:test'
 import { clampToMaximum } from './range'
 ";
+
+const FAULTS: [[&str; 3]; 3] = [
+    [
+        "CHECK_SECS = 720\nPROBE_SECS = 120",
+        "CHECK_SECS = 0.001\nPROBE_SECS = 0.001",
+        "check_timed_out",
+    ],
+    [
+        "KILLED = (-9, 137)",
+        "KILLED = (0, 1, -9, 137)",
+        "machine_out_of_memory",
+    ],
+    [
+        "SPARE_BYTES = 512",
+        "SPARE_BYTES = 512 * 1024 ** 3",
+        "machine_out_of_disk",
+    ],
+];
 
 struct Keeper {
     case: Sample,
@@ -150,6 +169,7 @@ fn kept_replay() -> Result<()> {
     let good = fix(&file(&test(NAME, &red)));
     asked_again(case, &file(&test(NAME, &red)))?;
     out_of_reach(case)?;
+    broken_machine(case, &good)?;
     let bare = case.fix();
     let unasked = "no fix without its test";
     assert!(
@@ -176,6 +196,95 @@ fn kept_replay() -> Result<()> {
         [TEST, case.path]
     );
     Ok(())
+}
+
+struct Broken {
+    own: Local,
+    trips: usize,
+    fault: Option<(usize, [&'static str; 3])>,
+    lost: Vec<&'static str>,
+}
+
+impl Sandbox for Broken {
+    fn machine(&self) -> &dyn Machine {
+        self.own.machine()
+    }
+
+    fn prepare(&mut self, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+        self.own.prepare(plan, snapshot)
+    }
+
+    fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
+        self.trips += 1;
+        if let Some((_, [before, after, _])) = self.fault.filter(|(at, _)| *at == self.trips) {
+            let runner = fixture_text(root.join(RUNNER))?;
+            assert_eq!(runner.matches(before).count(), 1, "{before}");
+            fs::write(root.join(RUNNER), runner.replace(before, after))?;
+        }
+        self.own.run(plan, root).inspect_err(|error| {
+            let why = error.downcast_ref::<Unavailable>();
+            self.lost.push(why.map_or("a verdict", Unavailable::event));
+        })
+    }
+}
+
+fn broken_machine(case: Sample, fix: &Value) -> Result<()> {
+    let (trips, whole, _) = checked_on(case, fix, None)?;
+    assert!(trips > 3, "no check in reverse: {trips}");
+    let mut seen = 0;
+    for (at, fault) in (1..=trips).flat_map(|at| FAULTS.map(|fault| (at, fault))) {
+        let (_, stages, lost) = checked_on(case, fix, Some((at, fault)))?;
+        assert_eq!(stages, whole, "a verdict of the machine: {at} {fault:?}");
+        let is_unseen = fault[2] == "machine_out_of_disk" && lost.is_empty();
+        seen += usize::from(!is_unseen);
+        assert!(is_unseen || lost == [fault[2]], "{at} {fault:?}: {lost:?}");
+    }
+    let others = trips * (FAULTS.len() - 1);
+    assert!(
+        (others + 1..others + trips).contains(&seen),
+        "{seen} faults"
+    );
+    Ok(())
+}
+
+type Checked = (usize, Vec<Value>, Vec<&'static str>);
+
+fn checked_on(
+    case: Sample,
+    fix: &Value,
+    fault: Option<(usize, [&'static str; 3])>,
+) -> Result<Checked> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    switch_on(&repo)?;
+    let model = Keeper {
+        case,
+        fixes: vec![fix.clone()],
+        told: String::new(),
+    };
+    let sandbox = Broken {
+        own: Local(&FOLDERS),
+        trips: 0,
+        fault,
+        lost: vec![],
+    };
+    let mut team = Team { model, sandbox };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let mut run = ctl.round(&mut team)?.context("missing run")?;
+    if run.outcome == Outcome::Interrupted {
+        assert!(fault.is_some());
+        wake(&repo)?;
+        run = ctl.round(&mut team)?.context("missing run")?;
+    }
+    assert_eq!(run.outcome, Outcome::Ready, "{fault:?}");
+    let ends = "SELECT json_array(record -> '$.action', record -> '$.result') FROM stage
+        ORDER BY run, nr";
+    let stages = repo.read(ends, [])?;
+    Ok((team.sandbox.trips, stages, team.sandbox.lost))
 }
 
 fn out_of_reach(case: Sample) -> Result<()> {

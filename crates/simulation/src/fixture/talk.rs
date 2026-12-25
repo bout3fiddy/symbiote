@@ -299,8 +299,7 @@ fn started(root: &Path, end: End) -> Result<Fragile> {
 }
 
 fn talks(own: &Fragile) -> usize {
-    let open = own.own.open.lock().expect("no panic with the names");
-    open.iter().filter(|name| name.starts_with("talk-")).count()
+    own.own.open[1].load(Ordering::Relaxed)
 }
 
 fn lives(end: End) -> Result<Lives> {
@@ -321,7 +320,6 @@ fn lives(end: End) -> Result<Lives> {
     let team = crew(&own, &lives, End::Never);
     own.over.store(true, Ordering::Relaxed);
     team.tidy(&repo.project())?;
-    drop(team);
     assert_eq!(repo.read::<String>(TALKS, [])?, Vec::<String>::new());
     assert_eq!(talks(&own), 0, "a copy that nothing can use");
     let is_in_command = own.is_in_command.into_inner();

@@ -106,6 +106,20 @@ impl Repo {
         let now_ms = now_ms()?;
         let begun = self.offered(now_ms)?.into_iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
+        let working = self.steps()?;
+        let mut due = Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.is_reported))));
+        for (run, step, is_told) in self.paused(now_ms)? {
+            if step.is_none_or(|step| has_seat(step, &working)) {
+                due.push((run, is_told));
+            }
+        }
+        assert!(due.len() <= state::HISTORY_MAX);
+        due.retain(|(run, _)| !is_out(run));
+        assert!(due.iter().all(|(run, _)| *run > 0));
+        Ok(due.into_iter().min_by_key(|(_, is_told)| !is_told))
+    }
+
+    pub(crate) fn paused(&self, now_ms: u64) -> Result<Vec<(u64, Option<Action>, bool)>> {
         let sql = line::climbing(
             "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run
                 WHERE id IN (SELECT id FROM unfinished WHERE after_ms <= ?1)",
@@ -115,19 +129,14 @@ impl Repo {
                     AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
                 WHERE after_ms <= ?1 ORDER BY run.id",
         );
-        let working = self.steps()?;
-        let mut due = Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.is_reported))));
-        for (run, step, is_told) in self.read::<(u64, Value, bool)>(&sql, [now_ms])? {
-            let step = serde_json::from_value::<Step>(step).ok();
-            let step = step.and_then(|step| step.action());
-            if step.is_none_or(|step| has_seat(step, &working)) {
-                due.push((run, is_told));
-            }
-        }
-        assert!(due.len() <= state::HISTORY_MAX);
-        due.retain(|(run, _)| !is_out(run));
-        assert!(due.iter().all(|(run, _)| *run > 0));
-        Ok(due.into_iter().min_by_key(|(_, is_told)| !is_told))
+        let paused = self.read::<(u64, Value, bool)>(&sql, [now_ms])?;
+        assert!(paused.len() <= state::HISTORY_MAX);
+        assert!(paused.iter().all(|(run, ..)| *run > 0));
+        let step = |step| serde_json::from_value::<Step>(step).ok()?.action();
+        let paused = paused.into_iter();
+        Ok(Vec::from_iter(
+            paused.map(|(run, next, is_told)| (run, step(next), is_told)),
+        ))
     }
 
     pub(super) fn begun(&self, run: u64) -> Result<(Value, Option<Row>)> {
@@ -153,6 +162,7 @@ impl Repo {
                 WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL";
         let runs = self.read::<u64>(&format!("SELECT json_quote(id) FROM ({sql})"), [])?;
         assert!(runs.iter().all(|run| *run > 0));
+        assert!(runs.len() <= state::HISTORY_MAX);
         Ok(runs.len())
     }
 

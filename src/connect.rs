@@ -61,7 +61,7 @@ pub fn run(provider: Provider, json: bool) -> Result<()> {
                 "/usr/bin/xdg-open"
             };
             let _ = symbiote_engine::process::run(
-                symbiote_engine::process::untrusted(Command::new(open).arg(url)),
+                symbiote_engine::process::guarded(Command::new(open).arg(url)),
                 vec![],
                 OUTPUT_BYTES,
                 OPEN_SECS,

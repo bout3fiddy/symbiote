@@ -1,4 +1,4 @@
-use crate::machine::{self, Machine, Vm};
+use crate::machine::{self, Machine};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::fmt;
@@ -34,22 +34,27 @@ pub trait Sandbox: Send {
     fn machine(&self) -> &dyn Machine;
     fn prepare(&mut self, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
         assert_eq!(plan.recipe.probe_path, snapshot.probe_path);
+        assert!(!plan.target.is_empty());
         Ok(())
     }
 }
 
-pub struct Local;
+pub struct Local(pub &'static dyn Machine);
 
 impl Sandbox for Local {
     fn run(&mut self, plan: &Plan, root: &Path) -> Result<Vec<u8>> {
+        assert!(root.is_absolute());
+        assert!(!plan.base.head.is_empty());
         machine::check(self.machine(), plan, root)
     }
 
     fn machine(&self) -> &dyn Machine {
-        &Vm
+        self.0
     }
 
     fn prepare(&mut self, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
+        assert!(snapshot.path().is_absolute());
+        assert_eq!(plan.recipe.probe_path, snapshot.probe_path);
         machine::prepare(self.machine(), plan, snapshot)
     }
 }

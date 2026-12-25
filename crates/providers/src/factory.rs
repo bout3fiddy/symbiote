@@ -2,12 +2,15 @@ use crate::Team;
 use crate::advisory::{self, osv::Osv};
 use crate::boundless::{Boundless, check_key};
 use crate::budget::{self, Pace};
+use crate::machine::Vm;
 use crate::sandbox::{Capacity, Local, Sandbox};
 use anyhow::Result;
 use serde_json::Value;
 use symbiote_core::advisory::AdvisoryRecord;
 use symbiote_engine::advisory::{AdvisoryLedger, Reachability, Verdict, scan};
 use symbiote_engine::{Plan, Repo, Runtime, Snapshot, Workers};
+
+const LOCAL: Local = Local(&Vm);
 
 pub const ADVISORIES_HELP: &str =
     "Scan locked dependencies against OSV advisories (cached by lockfile hash)";
@@ -19,21 +22,21 @@ pub const BUDGET_HELP: &str = "Show estimated model allowance and sandbox provid
 pub fn workers(pace: &Pace, stop: fn() -> bool) -> Result<impl Workers + '_> {
     Ok(Team {
         model: Boundless::from_env(pace, stop)?,
-        sandbox: Local,
+        sandbox: LOCAL,
     })
 }
 
 pub fn pace() -> Result<Pace> {
-    Pace::acquire(Local)
+    Pace::acquire(LOCAL)
 }
 
 pub fn login() -> Result<()> {
     check_key()?;
-    Local.available().map(drop)
+    LOCAL.available().map(drop)
 }
 
 pub fn budget() -> Result<Value> {
-    budget::status(&Local, "boundless")
+    budget::status(&LOCAL, "boundless")
 }
 
 pub fn advisories(
@@ -63,7 +66,7 @@ impl Reachability for Review {
     ) -> Result<Vec<Verdict>> {
         let pace = Pace::inference()?;
         let mut model = Boundless::from_env(&pace, self.0)?;
-        let result = advisory::assess(&mut model, items, (plan, snapshot, Local.machine()));
+        let result = advisory::assess(&mut model, items, (plan, snapshot, LOCAL.machine()));
         pace.finish()?;
         result
     }

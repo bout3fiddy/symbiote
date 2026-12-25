@@ -4,14 +4,15 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use symbiote_core::FileEdit;
 use symbiote_engine::process::{self, Ran};
+use symbiote_engine::{SOURCE_BYTES_MAX, bounded};
 use symbiote_providers::machine::Machine;
 
 const STARTED: &str = "symbiote:started\n";
 const FREE: &str = "99999999999\n";
 const OWN_SECS: u64 = 60;
+const COPIES_MAX: usize = 4096;
 const NOTE_BYTES_MAX: usize = 64 * 1024;
 const _: () = assert!(STARTED.len() < NOTE_BYTES_MAX);
 
@@ -19,9 +20,9 @@ thread_local! {
     static HANDED: RefCell<Option<Vec<FileEdit>>> = const { RefCell::new(None) };
 }
 
-pub(crate) static FOLDERS: Folders = Folders(Mutex::new(vec![]));
+pub(crate) static FOLDERS: Folders = Folders;
 
-pub(crate) struct Folders(Mutex<Vec<String>>);
+pub(crate) struct Folders;
 
 pub(crate) fn hand_in(answer: &Value) {
     let edits = serde_json::from_value::<Vec<FileEdit>>(answer["edits"].clone());
@@ -50,9 +51,12 @@ fn own(folder: &Path, args: &[&str]) -> Result<()> {
 }
 
 impl Folders {
-    pub(crate) fn names(&self) -> Vec<String> {
-        let names = self.0.lock().expect("no panic with the names");
-        names.iter().rev().cloned().collect()
+    pub(crate) fn names(&self) -> Result<Vec<String>> {
+        let entries = fs::read_dir(root())?.take(COPIES_MAX);
+        let names = entries.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()));
+        let names = names.collect::<Result<Vec<_>>>()?;
+        ensure!(names.len() < COPIES_MAX, "too many copies");
+        Ok(names)
     }
 
     pub(crate) fn project(&self, name: &str) -> PathBuf {
@@ -62,33 +66,22 @@ impl Folders {
     }
 
     pub(crate) fn clear(&self) -> Result<()> {
-        let names = std::mem::take(&mut *self.0.lock().expect("no panic with the names"));
-        assert!(names.iter().all(|name| root().join(name).exists()));
+        let names = self.names()?;
         assert!(names.iter().any(|name| name.starts_with("base-")));
         fs::remove_dir_all(root()).map_err(Into::into)
     }
 
     fn change(&self, args: &[&str]) -> Result<()> {
-        let mut names = self.0.lock().expect("no panic with the names");
-        let name = args[args.len() - 1].to_owned();
-        let is_known = names.contains(&name);
-        ensure!(is_known == (args[0] == "drop"), "{args:?}");
-        let folder = root().join(&name);
+        let name = args[args.len() - 1];
+        let folder = root().join(name);
+        ensure!(folder.exists() == (args[0] == "drop"), "{args:?}");
         match args {
-            ["new", _] => fs::create_dir_all(self.project(&name))?,
-            ["publish", old, _] => {
-                names.retain(|name| name != old);
-                fs::rename(root().join(old), folder)?;
-            }
-            ["from", base, _] => own(&root(), &["cp", "-R", base, &name])?,
-            ["drop", _] => fs::remove_dir_all(folder)?,
+            ["new", _] => fs::create_dir_all(self.project(name)).map_err(Into::into),
+            ["publish", old, _] => fs::rename(root().join(old), folder).map_err(Into::into),
+            ["from", base, _] => own(&root(), &["cp", "-R", base, name]),
+            ["drop", _] => fs::remove_dir_all(folder).map_err(Into::into),
             _ => bail!("unknown {args:?}"),
         }
-        names.retain(|known| *known != name);
-        if args[0] != "drop" {
-            names.push(name);
-        }
-        Ok(())
     }
 
     fn run(&self, name: &str, command: &[&str], given: (Vec<u8>, [usize; 2], u64)) -> Result<Ran> {
@@ -119,7 +112,8 @@ fn hand(folder: &Path, original: &str) -> Result<()> {
     own(folder, &["git", "clean", "-fdq"])?;
     for edit in &edits {
         let path = folder.join(&edit.path);
-        let before = fs::read_to_string(&path).unwrap_or_default();
+        let before = bounded(&path, SOURCE_BYTES_MAX).unwrap_or_default();
+        let before = String::from_utf8(before)?;
         let after = if edit.before.is_empty() {
             let parts = [before.trim_end(), edit.after.trim()];
             let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
@@ -149,7 +143,7 @@ impl Machine for Folders {
             ["free"] => Ok(said(FREE)),
             ["list"] => Ok(said(
                 &self
-                    .names()
+                    .names()?
                     .iter()
                     .map(|name| format!("{name}\n"))
                     .collect::<String>(),

@@ -56,16 +56,20 @@ fn own(kept: usize) -> Limits {
 impl<'a> Desk<'a> {
     fn copy(&self) -> Copy<'a> {
         assert!(!self.name.is_empty());
+        assert!(!self.name.starts_with("base-"));
         Copy::known(self.machine, self.name.clone())
     }
 
     pub(crate) fn base(&self) -> String {
         assert!(!self.name.is_empty());
-        machine::base(self.place.0)
+        let base = machine::base(self.place.0);
+        assert_ne!(base, self.name);
+        base
     }
 
     pub(crate) fn is_there(&self) -> Result<bool> {
         assert!(self.original.is_some());
+        assert!(!self.name.is_empty());
         let is_there = machine::names(self.machine)?.contains(&self.name);
         if is_there {
             self.copy().end()?;
@@ -91,6 +95,7 @@ impl<'a> Desk<'a> {
     }
 
     pub(crate) fn close(&self) -> Result<()> {
+        assert!(!self.name.is_empty());
         assert!(!self.name.starts_with("base-"));
         if machine::names(self.machine)?.contains(&self.name) {
             self.copy().drop()?;
@@ -142,6 +147,7 @@ impl<'a> Desk<'a> {
                 "the difference has {size} bytes: remove what is no fix"
             )));
         }
+        assert_eq!(ran.size, ran.head.len());
         if said.trim().is_empty() {
             return Ok(Err("your copy is unchanged: make the fix there".into()));
         }

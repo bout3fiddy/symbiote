@@ -356,6 +356,9 @@ fn out_of_money() -> Result<()> {
     assert_eq!((row.state, row.tries), (Progress::Taken, 1), "hunted again");
     assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
     landed(&repo, 0)?;
+    assert_eq!(repo.write("UPDATE next SET after_ms = 0", [])?, 1);
+    let mut hunters = team(&[nothing()], "")?;
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
     let ends = ends(&repo, Kind::Files)?;
     assert_eq!(ends, [Some(Outcome::Written), None]);
     Ok(())

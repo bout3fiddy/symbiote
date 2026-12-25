@@ -12,7 +12,6 @@ use paths::{
 pub use snapshot::Snapshot;
 use snapshot::snapshot_source;
 
-use crate::Working;
 use crate::git::{Base, Repo, command as git_command, text};
 use crate::learning::{Advice, Guidance};
 use crate::profile::{Choice, Config, Recipe, Runtime, choices, test_stem};
@@ -352,14 +351,18 @@ impl Repo {
     }
 
     pub(crate) fn held_files(&self, step: Action, head: &str) -> Result<BTreeSet<String>> {
-        let is_held = |run: &Working| match run.action {
+        let is_held = |action: Action| match action {
             Action::Hunt => step == Action::Hunt,
             action => !action.is_front(),
         };
         let mut out = BTreeSet::new();
-        let working = self.working()?.into_iter().filter(is_held);
-        let working = working.map(|run| run.id);
+        let working = self.working()?.into_iter();
+        let working = working.filter(|run| is_held(run.action)).map(|run| run.id);
+        let mut paused = self.paused(i64::MAX as u64)?;
+        paused.retain(|(_, step, _)| step.is_some_and(|step| !is_held(step)));
+        let is_free = |id: &u64| paused.iter().any(|(run, ..)| run == id);
         let cut_off = self.unfinished()?.into_iter().map(|run| run.id);
+        let cut_off = cut_off.filter(|id| !is_free(id));
         let approved = self.approvals()?.into_iter().filter_map(|row| row.run);
         let merged = self.merged_runs(head)?;
         let approved = approved.filter(|run| !merged.contains(run));

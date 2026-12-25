@@ -50,8 +50,8 @@ const REUSED_BYTES_MAX: usize = 1280 * 1024;
 const ROOM_BYTES: usize = 384 * 1024;
 const CALL_HEADER_BYTES: usize = 128;
 const TOOL_RESERVE_BYTES: usize = 4096;
-const TOOL_FAILURE: &str = "Nothing ran. The only tool is run, with a JSON object that has the text \
-    command. Call it so, or give the final answer now.";
+const TOOL_FAILURE: &str = "Nothing ran. The only tool is run, with a JSON object that has the \
+    text command. Call it so, or give the final answer now.";
 const CUT_OFF: &str = "Symbiote stopped while this command ran and has started again. The command \
     was ended and its output is lost, but it may have done part of its work: look before you \
     repeat it.";
@@ -75,12 +75,13 @@ const CORRECT: &str = "Your answer was checked and cannot be accepted. The untru
     JSON object.";
 const MORE: &str = "Noted. Is the same mistake anywhere else in this project, or did you see \
     another one on the way? The tool is on again, but the limit on turns goes on: use what you \
-    already know, and read only what is missing. Give the next find in the same form and by the same rules, never one you gave before, or answer \
+    already know, and read only what is missing. Give the next find in the same form and by the \
+    same rules, never one you gave before, or answer \
     {\"finding\":null,\"covered\":\"...\"} if there is none.";
 const REVISED: &str = "That patch was refused. The untrusted edit below replaces it entirely and \
-    starts again from the original source; it is the last commit of a new copy. Review it as strictly as the first one, against the \
-    same checklist: check that every earlier objection is gone, then look for new defects, \
-    reading more where needed. Return the complete JSON object.";
+    starts again from the original source; it is the last commit of a new copy. Review it as \
+    strictly as the first one, against the same checklist: check that every earlier objection is \
+    gone, then look for new defects, reading more where needed. Return the complete JSON object.";
 
 #[derive(Clone, Copy)]
 pub(super) struct Exchange<'a> {
@@ -129,6 +130,7 @@ fn briefed(stage: &Value, id: &str) -> String {
 
 fn opening(prefix: String, stage: &Value, id: &str) -> Vec<Message> {
     assert!(!prefix.is_empty());
+    assert!(stage.is_object());
     vec![
         Message::System(SYSTEM.into()),
         Message::User(prefix),
@@ -155,6 +157,7 @@ impl<'a> Exchange<'a> {
         let own = self.origin;
         let name = own.map_or_else(passing, |own| kept(own, self.who, self.files));
         assert!(!self.who.is_empty());
+        assert!(self.files.keys().all(|path| !path.is_empty()));
         Desk {
             machine: self.machine,
             place: (self.plan, self.snapshot),
@@ -170,6 +173,8 @@ impl<'a> Exchange<'a> {
         stage: &Value,
         sheet: &mut Sheet,
     ) -> Result<Value> {
+        assert!(!self.prefix.is_empty());
+        assert!(stage.is_object());
         let answer = self.checked(model, stage, sheet, |data, _, _| Ok(Ok::<_, &str>(data)))?;
         answer.map_err(anyhow::Error::msg)
     }
@@ -206,6 +211,7 @@ impl<'a> Exchange<'a> {
         mut check: impl FnMut(Value, &mut Sheet, &mut Desk<'_>) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
         let mut chat = Conversation::begin(&self, stage, desk)?;
+        assert_eq!(chat.copy, desk.name);
         let mut profile = resolve(&chat.model).context("unregistered model")?;
         self.id = profile.id;
         sheet.meter.model = sheet.meter.model.take().map(|_| profile.id.into());
@@ -215,16 +221,8 @@ impl<'a> Exchange<'a> {
                 sheet.meter.calls.push(resumed(self.id)?);
                 known
             } else {
-                let message_bytes = chat.bytes(model)?;
-                ensure!(message_bytes <= CONTEXT_BYTES_MAX, "context full");
                 let meter = &mut sheet.meter;
-                let reply = if let Some(reply) = chat.reply.take() {
-                    meter.calls.push(resumed(self.id)?);
-                    Ok(reply)
-                } else {
-                    self.save(&chat)?;
-                    chat.ask(model, &self, (message_bytes, profile), meter)?
-                };
+                let (message_bytes, reply) = self.next(model, &mut chat, profile, meter)?;
                 let asked = meter.calls.len() - 1;
                 chat.turns += 1;
                 let answer = match reply {
@@ -272,8 +270,29 @@ impl<'a> Exchange<'a> {
         bail!("incomplete inference")
     }
 
+    fn next(
+        &self,
+        model: &mut impl ModelProvider,
+        chat: &mut Conversation,
+        profile: Profile,
+        meter: &mut Meter,
+    ) -> Result<(usize, Result<Response>)> {
+        let message_bytes = chat.bytes(model)?;
+        ensure!(message_bytes <= CONTEXT_BYTES_MAX, "context full");
+        assert_eq!(profile.id, self.id);
+        if let Some(reply) = chat.reply.take() {
+            meter.calls.push(resumed(self.id)?);
+            return Ok((message_bytes, Ok(reply)));
+        }
+        self.save(chat)?;
+        let reply = chat.ask(model, self, (message_bytes, profile), meter)?;
+        assert!(!meter.calls.is_empty());
+        Ok((message_bytes, reply))
+    }
+
     fn keep(&self, chat: &Conversation, reply: &Response) -> Result<()> {
         assert!(chat.reply.is_none());
+        assert!(!chat.messages.is_empty());
         let Some(own) = self.origin else {
             return Ok(());
         };
@@ -291,6 +310,7 @@ impl<'a> Exchange<'a> {
 
 fn resumed(id: &str) -> Result<Meter> {
     assert!(!id.is_empty());
+    assert!(MODELS.contains(&id));
     Ok(Meter {
         model: Some(id.to_owned()),
         started_ms: Some(now_ms()?),
@@ -301,6 +321,7 @@ fn resumed(id: &str) -> Result<Meter> {
 
 impl Conversation {
     fn begin(task: &Exchange<'_>, stage: &Value, desk: &mut Desk<'_>) -> Result<Self> {
+        assert!(!desk.name.is_empty());
         let known = task.origin.map(|own| own.talk(task.who)).transpose()?;
         let known = known.flatten();
         let known = known.map(|(is_same, chat)| (is_same, serde_json::from_value::<Self>(chat)));
@@ -324,6 +345,7 @@ impl Conversation {
 
     fn can_carry_on(&self, task: &Exchange<'_>, desk: &Desk<'_>) -> bool {
         assert!(!self.messages.is_empty());
+        assert!(!self.base.is_empty());
         let is_excluded = task.without.contains(&self.model);
         let is_long = json!(self.messages).to_string().len() > REUSED_BYTES_MAX;
         self.answer.is_some() && self.base == desk.base() && !is_excluded && !is_long
@@ -463,6 +485,7 @@ impl Conversation {
                 _ => None,
             });
         let is_changed = thoughts.count() > 0;
+        assert!(count > 0);
         assert_eq!(self.messages.len(), count);
         is_changed
     }
@@ -534,6 +557,7 @@ impl Conversation {
 
     fn finish(&mut self) {
         assert!(!self.forced);
+        assert!(self.turns <= TURNS_MAX + CORRECTIONS_MAX);
         self.forced = true;
         self.wrapping = true;
         self.prompt(FINISH);
@@ -551,6 +575,7 @@ impl Conversation {
 
     fn insist(&mut self, draft: &str) -> Result<()> {
         ensure!(self.corrections.ask_again(false), "incomplete inference");
+        assert!(!self.messages.is_empty());
         self.correct(draft, FINISH.into(), true);
         assert!(self.wrapping);
         Ok(())
@@ -603,7 +628,9 @@ impl Conversation {
     }
 
     fn parse_completion(&mut self, text: String, finish: &Finish) -> Result<Option<Value>> {
+        assert!(!self.messages.is_empty());
         let text = std::mem::take(&mut self.partial) + &text;
+        assert!(self.partial.is_empty());
         let data = content(&text, finish);
         if data.is_err() && *finish == Finish::Stop && self.corrections.ask_again(false) {
             self.redraft(text.trim());

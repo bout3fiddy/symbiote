@@ -323,11 +323,12 @@ impl Rebase {
             job.failure = reproduced(probes).map(str::to_owned);
         }
         moved.save(repo, |db| {
-            talk::over(db, run.id, &mut sheet)?;
+            let over = std::mem::take(&mut sheet.over);
+            journal::update(db, run.id, |trace| trace.rechecked(sheet, reply.as_ref()))?;
             if reply.is_ok() {
                 talk::forget(db, run.id, "*")?;
             }
-            journal::update(db, run.id, |trace| trace.rechecked(sheet, reply.as_ref()))
+            talk::over(db, run.id, &over)
         })?;
         let is_own = step.advance(reply?).is_ok();
         ensure!(is_own, "reply belongs to another stage");

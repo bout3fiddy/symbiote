@@ -29,14 +29,6 @@ pub fn absolute(path: &OsStr) -> OsString {
     kept
 }
 
-pub fn untrusted(cmd: &mut Command) -> &mut Command {
-    guarded(cmd)
-        .env_remove("BOAT_API_KEY")
-        .env_remove("BOAT_PRIVATE_KEY")
-        .env_remove("E2B_API_KEY")
-        .env_remove("E2B_ACCESS_TOKEN")
-}
-
 pub struct Ran {
     pub code: i32,
     pub head: Vec<u8>,

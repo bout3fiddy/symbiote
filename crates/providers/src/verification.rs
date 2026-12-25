@@ -320,6 +320,13 @@ impl ResultSet {
     }
 
     fn baseline(&self) -> Option<Vec<[String; 2]>> {
+        assert!(self.failed_tests.len() <= FAILED_TESTS_MAX);
+        assert!(
+            self.failed_tests
+                .iter()
+                .flatten()
+                .all(|part| !part.is_empty())
+        );
         match (self.checks, self.suite_only_fail) {
             (true, _) => Some(vec![]),
             (_, true) => Some(self.failed_tests.clone()),

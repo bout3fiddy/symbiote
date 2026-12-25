@@ -221,6 +221,7 @@ pub(super) fn replay() -> Result<()> {
     ] {
         assert_eq!(observed(runtime, output, 1)?, names, "{output}");
     }
-    assert_eq!(observed(Runtime::Node, TAP, 137)?, "", "read a killed run");
+    let killed = observed(Runtime::Node, TAP, 137);
+    assert!(killed.is_err(), "read a killed run");
     Ok(())
 }

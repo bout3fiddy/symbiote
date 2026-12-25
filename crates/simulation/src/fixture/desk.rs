@@ -1,5 +1,4 @@
 use super::*;
-use std::sync::Mutex;
 use symbiote_core::{Claim, Proof};
 use symbiote_providers::sandbox::Unavailable;
 
@@ -23,7 +22,7 @@ pub(super) fn replay() -> Result<()> {
 }
 
 pub(super) struct Watched {
-    pub(super) open: Mutex<Vec<String>>,
+    pub(super) open: [AtomicUsize; 2],
     fails: Option<(&'static str, i32)>,
 }
 
@@ -31,19 +30,21 @@ impl Watched {
     pub(super) fn new(fails: Option<(&'static str, i32)>) -> Self {
         assert!(fails.is_none_or(|(_, code)| code > 0));
         Self {
-            open: Mutex::new(vec![]),
+            open: Default::default(),
             fails,
         }
     }
 
     pub(super) fn note(&self, args: &[&str]) {
-        let mut open = self.open.lock().expect("no panic with the names");
-        match args {
-            ["from", _, name] => open.push((*name).to_owned()),
-            ["drop", name] => open.retain(|known| known != name),
-            _ => {}
-        }
         assert!(!args.is_empty());
+        let name = args[args.len() - 1];
+        let open = &self.open[usize::from(name.starts_with("talk-"))];
+        if args[0] == "from" {
+            open.fetch_add(1, Ordering::Relaxed);
+        } else if args[0] == "drop" && !name.starts_with("base-") {
+            let before = open.fetch_sub(1, Ordering::Relaxed);
+            assert!(before > 0, "dropped a copy twice");
+        }
     }
 }
 
@@ -131,8 +132,8 @@ fn talk(step: &Step, (plan, snapshot): (&Plan, &Snapshot), says: &[Value], own: 
     };
     let mut sheet = Sheet::default();
     let reply = team.execute(step, plan, snapshot, &mut sheet);
-    let open = team.sandbox.0.open.lock().expect("no panic with the names");
-    assert_eq!(*open, Vec::<String>::new(), "left a copy behind");
+    let open = team.sandbox.0.open.map(AtomicUsize::into_inner);
+    assert_eq!(open, [0; 2], "left a copy behind");
     (reply, team.model.heard, sheet)
 }
 

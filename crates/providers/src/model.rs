@@ -50,6 +50,8 @@ pub trait ModelProvider {
     }
 }
 
+pub type Keep<'a> = dyn Fn(&Response) -> Result<()> + 'a;
+
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub profile: Profile,
@@ -58,12 +60,13 @@ pub struct Request<'a> {
     pub messages: &'a [Message],
     pub can_call: bool,
     pub origin: Option<&'a Origin>,
-    pub keep: Option<&'a dyn Fn(&Response) -> Result<()>>,
+    pub keep: Option<&'a Keep<'a>>,
 }
 
 impl Request<'_> {
     pub fn kept(&self, reply: &Response) -> Result<()> {
         assert!(!self.messages.is_empty());
+        assert!(self.max_tokens > 0);
         let keep = self.keep.filter(|_| reply.validate().is_ok());
         keep.map_or(Ok(()), |keep| keep(reply))
     }

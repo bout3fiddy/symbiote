@@ -1,5 +1,5 @@
 use crate::database::{self, Database, Saving, rows};
-use crate::{Origin, Plan, Repo, Sheet};
+use crate::{Origin, Plan, Repo};
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -50,6 +50,7 @@ impl Origin {
     }
 
     pub fn begun(&self) -> Result<Vec<String>> {
+        assert!(self.run > 0);
         let sql = "SELECT json_quote(who) FROM talk WHERE run = ?1 AND step = ?2 ORDER BY rowid";
         let begun = self.store().read::<String>(sql, (self.run, &self.step))?;
         assert!(begun.iter().all(|who| !who.is_empty()));
@@ -67,6 +68,7 @@ impl Origin {
 }
 
 pub fn open_copies(project: &str) -> Result<Vec<String>> {
+    assert!(!project.is_empty());
     let store = database::store(Path::new(project));
     let sql = "SELECT record -> '$.copy' FROM talk ORDER BY run";
     if store.read::<Value>(sql, [])?.is_empty() {
@@ -95,12 +97,10 @@ pub(crate) fn forget(db: &Saving<'_>, run: u64, who: &str) -> Result<()> {
     db.execute(sql, (run, who)).map(drop).map_err(Into::into)
 }
 
-pub(crate) fn over(db: &Saving<'_>, run: u64, sheet: &mut Sheet) -> Result<()> {
-    for who in sheet.over.drain(..) {
-        forget(db, run, &who)?;
-    }
-    assert!(sheet.over.is_empty());
-    Ok(())
+pub(crate) fn over(db: &Saving<'_>, run: u64, over: &[String]) -> Result<()> {
+    assert!(run > 0);
+    assert!(over.iter().all(|who| !who.is_empty()));
+    over.iter().try_for_each(|who| forget(db, run, who))
 }
 
 pub(crate) fn keep(db: &Saving<'_>, run: u64, next: &Step) -> Result<()> {

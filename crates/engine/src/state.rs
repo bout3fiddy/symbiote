@@ -84,6 +84,7 @@ pub(crate) fn folder(dir: &Path) -> Result<()> {
 
 impl Repo {
     pub fn running(&self) -> Result<bool> {
+        assert!(self.state_dir.is_absolute());
         let path = self.state_dir.join("controller.lock");
         if !path.try_exists()? {
             return Ok(false);
@@ -97,6 +98,7 @@ impl Repo {
     }
 
     pub fn lease(&self) -> Result<File> {
+        assert!(self.state_dir.is_absolute());
         folder(&self.state_dir)?;
         let file = File::options()
             .write(true)

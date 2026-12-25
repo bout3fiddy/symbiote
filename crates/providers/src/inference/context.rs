@@ -192,6 +192,7 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
 
 pub(super) fn read_source(snapshot: &Snapshot, path: &str) -> Result<String> {
     assert!(!path.is_empty());
+    assert!(!path.starts_with('/'));
     let source = bounded(&snapshot.path().join(path), SOURCE_BYTES_MAX)?;
     Ok(String::from_utf8(source)?)
 }
@@ -204,7 +205,8 @@ fn page(text: &str) -> &str {
 }
 
 fn excerpt(source: &str, count: usize) -> String {
-    let share = COMPANION_CHARS_MAX / count.max(1);
+    assert!(count > 0);
+    let share = COMPANION_CHARS_MAX / count;
     assert!(share <= COMPANION_CHARS_MAX);
     page(source).chars().take(share).collect()
 }
@@ -221,6 +223,7 @@ fn companions(snapshot: &Snapshot) -> Vec<Value> {
     });
     let companions: Vec<_> = companions.collect();
     assert_eq!(companions.len(), count);
+    assert!(companions.iter().all(|one| one["path"].is_string()));
     companions
 }
 
@@ -269,6 +272,7 @@ pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, step: &Step) -> Result<St
     }
     let prefix = prefix.to_string();
     assert!(prefix.starts_with('{'));
+    assert!(prefix.ends_with('}'));
     Ok(prefix)
 }
 
