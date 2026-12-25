@@ -181,6 +181,8 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
     Ok(())
 }
 
+const PASSED: &str = "This does not count as a proof: every test passes";
+
 struct MendTurnsModel {
     stage_calls: usize,
     saw_mend: bool,
@@ -196,12 +198,15 @@ impl Model for MendTurnsModel {
             let payload = merge_payload(&q)?;
             let msgs = q["messages"].as_array().context("missing messages")?;
             let inst = payload["instructions"].as_str().unwrap_or("");
-            if inst.contains("did not produce a deterministic assertion failure") {
+            if inst.contains("Your previous probe") {
                 self.saw_mend = true;
                 assert!(
                     payload["correction"]["prior"]["repair_probe"].is_object(),
                     "missing repair_probe in mend turn"
                 );
+                let why = payload["correction"]["probe_output"].as_str();
+                let why = why.context("missing reason")?;
+                assert!(why.starts_with(PASSED), "mends without the reason: {why}");
                 return Ok(response(
                     json!({"finding":{"title":"upper bound","probe":self.case.probe}}),
                 ));

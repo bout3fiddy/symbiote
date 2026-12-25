@@ -188,28 +188,46 @@ impl Probe {
             (kind == label).then(|| n.parse().ok()).flatten()
         });
         let count = counts.next()?;
-        counts.next().is_none().then_some(count)
+        let is_stray = ["Unhandled error", "Unhandled rejection"]
+            .iter()
+            .any(|words| self.output.contains(words));
+        (counts.next().is_none() && !is_stray).then_some(count)
     }
 
     fn bun_ran(&self) -> bool {
         self.bun_count("expect() calls")
             .or_else(|| self.bun_count("expect() call"))
             .is_some_and(|n| n > 0)
-            && !self.output.contains("Unhandled error")
-            && !self.output.contains("Unhandled rejection")
+    }
+
+    pub(super) fn bun_refusal(&self) -> &'static str {
+        match self.bun_count("fail") {
+            Some(0) => "no test fails",
+            Some(1) => {
+                "the test that fails threw an error of another kind. Catch it and compare it \
+                with expect(...), without a message of its own, or mend the setup"
+            }
+            Some(_) => "several tests fail. Keep the one that shows it, mend or drop the others",
+            None => {
+                "the file did not load, something threw outside a test, or what failed is no \
+                assertion"
+            }
+        }
     }
 
     fn bun_failure(&self) -> Option<String> {
-        if self.bun_count("fail") != Some(1) || !self.bun_ran() {
+        if self.bun_count("fail") != Some(1) {
             return None;
         }
         let mut assertion: Option<String> = None;
         let mut details = 0;
         for line in self.output.lines() {
             let detail = line.trim();
-            if let Some(reason) = line.strip_prefix("error: expect(") {
-                let reason: String = reason.chars().take(LINE_CHARS_MAX).collect();
-                assertion = Some(format!("expect({reason}"));
+            let (kind, _) = line.split_once(": ").unwrap_or_default();
+            if kind == "error" || kind.ends_with("Error") && !kind.contains(' ') {
+                let reason = line.strip_prefix("error: ").unwrap_or(line);
+                let is_assertion = kind == "AssertionError" || reason.starts_with("expect(");
+                assertion = is_assertion.then(|| reason.chars().take(LINE_CHARS_MAX).collect());
                 details = 0;
             } else if let Some(name) = line.strip_prefix("(fail) ") {
                 let name = name

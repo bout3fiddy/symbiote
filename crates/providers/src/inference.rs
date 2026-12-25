@@ -257,6 +257,7 @@ fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
     let mut claim: Claim =
         serde_json::from_value(raw).map_err(|why| anyhow::anyhow!("invalid claim: {why}"))?;
     claim.existing = None;
+    claim.probe = unrolled(&claim.probe);
     let title = clean_summary(Some(claim.title)).context("invalid title: expected one line")?;
     claim.title = clipped(&title, TITLE_BYTES_MAX).to_owned();
     assert!(claim.title.len() <= TITLE_BYTES_MAX);
@@ -283,6 +284,25 @@ fn is_unescaped_quote(bytes: &[u8], idx: usize) -> bool {
     }
     assert_eq!(slashes + cur, idx);
     slashes.is_multiple_of(2)
+}
+
+fn unrolled(source: &str) -> String {
+    let line = source.trim();
+    let first = line.split_once("\\n").map_or("", |(first, _)| first);
+    let is_closed = |quote: &char| first.matches(*quote).count().is_multiple_of(2);
+    if first.is_empty() || line.contains('\n') || !['\'', '"', '`'].iter().all(is_closed) {
+        return source.to_owned();
+    }
+    let mut text = String::from('"');
+    for (at, each) in line.char_indices() {
+        if each == '"' && is_unescaped_quote(line.as_bytes(), at) {
+            text.push('\\');
+        }
+        text.push(each);
+    }
+    text.push('"');
+    assert!(text.len() >= line.len() + 2);
+    serde_json::from_str(&text).unwrap_or_else(|_| source.to_owned())
 }
 
 fn scan_last_object(text: &str) -> Option<Value> {

@@ -2,6 +2,21 @@ use super::*;
 use symbiote_providers::catalog::ERGO;
 
 const RUNS_MAX: usize = 8;
+const TRIED: [(&str, &str); 4] = [
+    ("console.log('gives ' + clampToMaximum(12, 9))", "gives 12"),
+    (
+        "console.log('look')",
+        "not count as a proof: no test fails.",
+    ),
+    (
+        "throw Object.assign(Error('too many'), { name: 'AssertionError' })",
+        "This counts as a proof: look: AssertionError: too many",
+    ),
+    (
+        "console.error('AssertionError: caught'); throw TypeError('no page')",
+        "not count as a proof: the test that fails threw an error of another kind",
+    ),
+];
 
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
@@ -18,26 +33,22 @@ pub(super) fn replay() -> Result<()> {
         };
         let mut sheet = symbiote_engine::Sheet::default();
         let reply = team.execute(&Step::Hunt, &plan, &snapshot, &mut sheet)?;
-        assert!(matches!(reply, Reply::Hunt(Some(_))), "gave up: {reply:?}");
+        let Reply::Hunt(Some(found)) = reply else {
+            bail!("gave up: {reply:?}");
+        };
+        assert_eq!(found.probe, case.probe.trim(), "left on one line");
         let seen = team.model.seen;
         let runs = if is_down { 0 } else { RUNS_MAX };
         assert!(seen[0].contains("invalid test file"), "ran {}", seen[0]);
-        for (index, text) in seen[1..=runs].iter().enumerate() {
-            let printed = format!("look {} gives 12", index + 1);
-            assert!(
-                text.contains(&printed) && text.contains("\"code\":0"),
-                "{text}"
-            );
+        for (text, (_, told)) in seen[1..=runs].iter().zip(TRIED.iter().cycle()) {
+            assert!(text.contains(told), "{told}: {text}");
         }
         let refusal = ["no test runs left", "sandbox unavailable"][usize::from(is_down)];
         assert!(seen[runs + 1].contains(refusal), "{}", seen[runs + 1]);
         assert_eq!(team.sandbox.0.trips, runs, "ran more than allowed");
         let noted = sheet.meter.calls.iter().flat_map(|call| &call.reads);
-        assert_eq!(
-            noted.filter(|note| *note == "!0").count(),
-            runs,
-            "kept no note"
-        );
+        let is_noted = |note: &&String| ["!0", "!1"].contains(&note.as_str());
+        assert_eq!(noted.filter(is_noted).count(), runs, "kept no note");
     }
     Ok(())
 }
@@ -67,16 +78,28 @@ impl Model for Tinkerer {
             let turn = self.seen.len();
             let is_refused = |text: &String| text.contains("sandbox") || text.contains("runs left");
             if self.seen.last().is_some_and(is_refused) {
-                let found = json!({"title":"wrong bound","probe":self.case.probe});
+                let found = json!({"title":"wrong bound","probe":rolled(self.case.probe)});
                 return Ok(response(json!({"finding":found})));
             }
             let source = format!(
                 "import {{ test }} from 'bun:test'\n\
                 import {{ clampToMaximum }} from './range.ts'\n\
-                test('look', () => console.log('look {turn} gives ' + clampToMaximum(12, 9)))"
+                test('look', () => {{ {} }})",
+                TRIED[turn.saturating_sub(1) % TRIED.len()].0
             );
-            let source = json!({"source": if turn == 0 { "" } else { &source }});
+            let source = match turn {
+                0 => String::new(),
+                1..=4 => source,
+                _ => rolled(&source),
+            };
+            let source = json!({"source":source});
             Ok(tool_calls(&[("run_test", source)]))
         })
     }
+}
+
+fn rolled(source: &str) -> String {
+    let text = json!(source.trim()).to_string();
+    assert!(!text.contains('\n'));
+    text[1..text.len() - 1].to_owned()
 }

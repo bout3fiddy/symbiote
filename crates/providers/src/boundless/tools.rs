@@ -86,7 +86,8 @@ fn run_test() -> Value {
             "name": "run_test",
             "description": concat!(
                 "Run one complete test file at probe_path against the unchanged code, in the ",
-                "project's own sandbox. Returns its exit code and up to 12 KiB of output."
+                "project's own sandbox. Returns its exit code, up to 12 KiB of output, and a ",
+                "verdict: whether it would count as a proof, and if not, why."
             ),
             "parameters": {
                 "type": "object",

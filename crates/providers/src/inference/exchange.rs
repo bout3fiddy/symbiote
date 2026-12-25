@@ -1,7 +1,7 @@
 use super::tools::{SearchKey, run_tool_call};
 use super::{
     Bench, DRAFT_PROJECTION_CHARS_MAX, ModelProvider, TESTS_MAX, TURNS_MAX, clean_summary,
-    complete, content, extract_json,
+    complete, content, extract_json, unrolled,
 };
 use crate::catalog::{CONTEXT_BYTES_MAX, MODELS, PAYLOAD_BYTES_MAX, Profile, resolve};
 use crate::model::{Effort, Finish, Message, Request, Response, TOOL_CALLS_MAX, ToolCall};
@@ -598,8 +598,9 @@ impl<'a> Conversation<'a> {
         assert!(!self.wrapping);
         let bench = self.bench.ok_or("unknown tool")?;
         let args: Value = serde_json::from_str(args).unwrap_or_default();
+        let source = args["source"].as_str().map(unrolled);
         let claim: Option<Claim> =
-            serde_json::from_value(json!({"title":"experiment","probe":args["source"]})).ok();
+            serde_json::from_value(json!({"title":"experiment","probe":source})).ok();
         let claim = claim
             .filter(|claim| (1..=PROBE_BYTES_MAX).contains(&claim.probe.trim().len()))
             .filter(|claim| !claim.probe.contains('\0'))

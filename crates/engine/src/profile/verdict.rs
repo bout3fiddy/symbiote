@@ -68,6 +68,21 @@ impl Probe {
         trimmed[start..].to_owned()
     }
 
+    pub fn told(&self, rt: Runtime) -> String {
+        let seen = self.observe(rt);
+        assert!(self.code == 0 || seen != Observation::Pass);
+        assert!(self.code != 0 || !matches!(seen, Observation::Assertion(_)));
+        let why = match seen {
+            Observation::Assertion(why) => return format!("This counts as a proof: {why}"),
+            Observation::Pass => "every test passes on the unchanged code",
+            Observation::Other => self.bun_refusal(),
+        };
+        assert!(!why.ends_with('.'));
+        format!(
+            "This does not count as a proof: {why}. Exactly one test has to fail, on an assertion."
+        )
+    }
+
     pub(super) fn exact(&self, text: &str) -> bool {
         self.output.lines().filter(|s| s.trim() == text).count() == 1
     }

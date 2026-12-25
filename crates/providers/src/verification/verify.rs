@@ -225,7 +225,9 @@ pub fn experiment(
     let ran = verdict.probes.pop().context("missing test run")?;
     ensure!(verdict.probes.is_empty(), "wrong replay count");
     assert_eq!(config["suite"], false);
-    Ok(json!(ran))
+    let mut answer = json!(ran);
+    answer["verdict"] = json!(ran.told(plan.recipe.runtime));
+    Ok(answer)
 }
 
 fn kept_test_fault(
@@ -328,11 +330,12 @@ fn baseline(verdict: &ResultSet, guards: &Guards<'_>) -> Result<Reply> {
 }
 
 fn prove(plan: &Plan, claim: &Claim, mut verdict: ResultSet, sheet: &mut Sheet) -> Result<Reply> {
-    let probe_output = verdict
-        .probes
-        .first()
-        .map(Probe::diagnostic)
-        .filter(|s| !s.is_empty());
+    let is_new = claim.existing.is_none();
+    let told = |probe: &Probe| match probe.diagnostic() {
+        output if is_new => format!("{}\n{output}", probe.told(plan.recipe.runtime)),
+        output => output,
+    };
+    let probe_output = verdict.probes.first().map(told).filter(|s| !s.is_empty());
 
     assert!(verdict.guards.is_empty());
     assert!(verdict.timings.is_empty());
