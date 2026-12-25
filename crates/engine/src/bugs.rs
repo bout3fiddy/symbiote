@@ -82,6 +82,9 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     } else {
         line::withdraw(db, bug, end)?;
     }
+    if end == Outcome::Landed {
+        line::leave_behind(db, &row, run)?;
+    }
     let above = row.parent.map(|above| line::row(db, above)).transpose()?;
     let runs = runs_on(db, bug)?;
     let is_finder = |row: &Row| runs.iter().any(|run| row.run == Some(run.run.id));

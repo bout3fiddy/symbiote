@@ -53,10 +53,11 @@ fn redone(case: Sample, after: After) -> Result<()> {
     state.revision = format!("{}:Bun", repo.base()?.head);
     state.changes = vec![case.path.into()];
     repo.save(&state)?;
-    let big = edits(&[
+    let mut big = edits(&[
         [case.path, case.before, case.after],
         ["third.ts", "spare = 1", "spare = 2"],
     ]);
+    big["invariant"] = json!("The lower number wins.");
     let run = round(&repo, case, big, None)?;
     assert!(repo.redo(1, WHY).is_err(), "took back what is not merged");
     let fix = run.ticket.proposal.context("no proposal")?.commit;
@@ -168,13 +169,17 @@ fn check_main(repo: &Repo, case: Sample, end: &str) -> Result<()> {
     assert_eq!(other, "export const spare = 1\n", "half taken back");
     let mixed = fixture_text(repo.root.join("helper.ts"))?;
     assert_eq!(mixed, MIXED, "took somebody else's work back");
+    let rules = repo.rows(Some(symbiote_core::line::Kind::Behaviour), None)?;
+    assert_eq!(rules.len(), 1, "two rules for one bug");
     let kept = repo.git(&["ls-files", "*_regression_*"])?;
     assert_eq!(kept.lines().count(), 1, "the test of the bug: {kept}");
     Ok(())
 }
 
 fn small(case: Sample) -> Value {
-    edits(&[[case.path, case.before, SMALL]])
+    let mut fix = edits(&[[case.path, case.before, SMALL]]);
+    fix["invariant"] = json!("The limit is never passed.");
+    fix
 }
 
 fn text(repo: &Repo) -> Result<String> {

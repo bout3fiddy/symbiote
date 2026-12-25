@@ -1,6 +1,7 @@
 mod basis;
 mod documents;
 mod looks;
+mod rule;
 mod whole;
 
 use crate::acceptance::Approval;
@@ -9,6 +10,7 @@ use crate::{Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{untried, write_down};
 pub(crate) use looks::{decline, find_again, look_at, looked, note_read, passed_by, settle};
+pub(crate) use rule::leave_behind;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

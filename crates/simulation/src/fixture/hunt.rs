@@ -13,6 +13,7 @@ const FIRST: &str = "A shown number is never above its limit.";
 const SECOND: &str = "Two limits at once keep the lower one.";
 const MISREAD: &str = "The definition speaks of the owner.";
 const DEFINITION: &str = "NeverAbove == shown <= limit";
+const LEARNT: &str = "Whoever hands on a number hands on the limit as well.";
 const PASSING: &str = "import { test, expect } from 'bun:test'\n\
     test('upper bound', () => { expect(1).toBe(1) })\n";
 
@@ -36,6 +37,7 @@ pub(super) fn replay() -> Result<()> {
     renewed()?;
     cut_at_each_save()?;
     not_to_be_resumed()?;
+    learnt()?;
     out_until_back()?;
     unsaid()?;
     seated()
@@ -100,7 +102,15 @@ impl Model for Crew<'_> {
                 input.profile,
                 response(json!({"approve":false,"reason":self.verdict,"summary":MISREAD})),
             ),
-            "judge" | "repair" | "review" => {
+            "repair" => {
+                let mut fix = sample(Runtime::Bun).fix();
+                fix["invariant"] = json!(LEARNT);
+                decode(
+                    input.profile,
+                    metered_response(fix, json!({"input_tokens":10,"output_tokens":5})),
+                )
+            }
+            "judge" | "review" => {
                 let is_late = step == "judge" && self.verdict == "incomplete";
                 let verdict = if is_late { "supported" } else { self.verdict };
                 AnyStage(sample(Runtime::Bun), verdict).complete(input)
@@ -207,6 +217,7 @@ fn walked() -> Result<()> {
         assert!(steps.contains(&step), "no {step} in {steps:?}");
     }
     for call in &crew.asked {
+        assert!(!call.request.contains("\"fixed\":"), "not fixed yet");
         for words in [SECOND, GUIDE, "somebody has set.", "It clamps."] {
             assert!(
                 call.request.contains(words),
@@ -264,6 +275,8 @@ fn landed(repo: &Repo) -> Result<()> {
     }
     let first = Some(Outcome::NoFinding);
     assert_eq!(ends(repo, Kind::Files)?, [first, Some(Written)]);
+    let promises = ends(repo, Kind::Behaviour)?;
+    assert_eq!(promises, [Some(Written)], "a rule from the bug of a rule");
     Ok(())
 }
 
@@ -297,6 +310,10 @@ fn turned_down() -> Result<()> {
     let row = files(&repo)?;
     let end = (row.state, row.outcome, row.tries);
     assert_eq!(end, (Progress::Done, Some(Outcome::Refuted), LOOKS_MAX));
+    assert!(
+        ends(&repo, Kind::Behaviour)?.is_empty(),
+        "learnt from no bug"
+    );
     let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
     assert!(crew.asked[0].request.is_empty(), "a fourth look");
     Ok(())
@@ -853,5 +870,49 @@ fn seated() -> Result<()> {
     assert_eq!(repo.write(ended, [rows[0]])?, 1);
     let offered: Vec<_> = repo.offered(now)?.iter().map(|row| row.id).collect();
     assert_eq!(offered, [bug, row.id], "a find that waits holds a seat");
+    Ok(())
+}
+
+fn learnt() -> Result<()> {
+    for is_standing in [false, true] {
+        let dir = tempdir()?;
+        let repo = one(dir.path())?;
+        let mut hunt = found("another promise", sample(Runtime::Bun).probe);
+        hunt["finding"]["breaks_invariant"] = json!(is_standing);
+        if is_standing {
+            let sql = "UPDATE line SET added_by = 'symbiote' WHERE kind = 'invariant'";
+            assert_eq!(repo.write(sql, [])?, 1);
+        }
+        let (outcome, crew) = work(&repo, &[hunt], "supported")?;
+        assert_eq!(outcome, Outcome::Ready);
+        let writer = crew.asked.iter().rfind(|call| call.step == "repair");
+        assert!(ends(&repo, Kind::Behaviour)?.is_empty(), "learnt too early");
+        let run = listed(&repo, Kind::Bug)?[0].run.context("no run")?;
+        assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
+        let [rule] = &listed(&repo, Kind::Behaviour)?[..] else {
+            bail!("not one rule");
+        };
+        let bug = &listed(&repo, Kind::Bug)?[0];
+        let from = (rule.parent, rule.run, &*rule.words, Some(&rule.added_by));
+        let writer = writer.map(|call| &call.model);
+        assert_eq!(from, (Some(bug.id), Some(run), LEARNT, writer));
+        let over = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'files'";
+        assert_eq!(repo.write(over, [])?, 1);
+        for (step, from, hunts) in [
+            ("derive", "another promise", &[][..]),
+            ("derive", SPEC, &[]),
+            ("find", "another promise", &[]),
+            ("hunt", "another promise", &[nothing()]),
+        ] {
+            let (_, crew) = work(&repo, hunts, "")?;
+            assert_eq!(crew.steps(), [step]);
+            let told = &crew.asked[0].messages;
+            for words in [LEARNT, from, "range.ts"] {
+                assert!(told.contains(words), "{step} without {words}");
+            }
+            let is_old = told.contains("It clamps.") && step != "hunt";
+            assert!(!is_old, "{step} was told of the files where it was found");
+        }
+    }
     Ok(())
 }

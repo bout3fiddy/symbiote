@@ -1,5 +1,6 @@
 use super::documents::{lose, parts};
 use super::looks::refusals;
+use super::rule::resting;
 use super::whole::WHOLE;
 use super::*;
 use crate::project::{Basis, CONFIGURATION, SPEC, Source};
@@ -66,7 +67,8 @@ impl Row {
             Body::Project(document) => tell("source", json!(document.path)),
             Body::Behaviour(behaviour) => {
                 tell("behaviour", json!(self.words));
-                tell("quote", json!(behaviour.quote));
+                let quote = Some(&behaviour.quote).filter(|quote| !quote.is_empty());
+                tell("quote", json!(quote));
                 tell("source", json!(behaviour.source));
             }
             Body::Invariant(invariant) => {
@@ -87,6 +89,11 @@ impl Row {
                 tell("invariant", json!(self.words));
                 tell("how", json!(place.how));
                 tell("files", place.files.iter().map(file).collect());
+            }
+            Body::Bug(bug) => {
+                let claim = bug.claim.as_ref().and_then(|claim| claim.claim.as_ref());
+                let said = claim.map_or(String::new(), |claim| format!("\n{claim}"));
+                tell("fixed", json!(format!("{}{said}", self.words)));
             }
             _ => {}
         }
@@ -158,8 +165,8 @@ impl Plan {
 
 impl Repo {
     pub(crate) fn rest_on(&self, plan: &mut Plan, rows: &[Row]) -> Result<bool> {
-        let asks = rows.iter().find_map(|row| Some((row, row.step()?)));
-        let Some((row, step)) = asks else {
+        let rows = resting(rows);
+        let Some((row, step)) = rows.first().and_then(|row| Some((row, row.step()?))) else {
             return Ok(true);
         };
         assert!(plan.basis.is_none());
