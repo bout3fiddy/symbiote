@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use symbiote_core::{Action, line::Kind};
+use symbiote_core::{Action, Outcome, line::Kind};
 use symbiote_engine::{
     Access, Event, Plan, Repo, Runtime, SOURCE_BYTES_MAX, attached, bounded, connect,
     line::{Row, Told},
@@ -196,6 +196,7 @@ fn done(answer: &Answer, json: bool) -> Result<()> {
     let declined = answer.declined.as_deref();
     let record = repo.done(answer.run.id, answer.claim, merged, declined)?;
     assert_eq!(record.ticket.id, answer.run.id);
+    assert_eq!(record.outcome == Outcome::Landed, merged.is_some());
     let _ = notify(&storage_home()?, &repo);
     report(json!(record), json);
     Ok(())
