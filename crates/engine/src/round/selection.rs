@@ -168,6 +168,7 @@ impl Selection {
             Body::Bug(Bug {
                 runtime: Some(own), ..
             }) if *own != plan.recipe.runtime => return leave_to(repo, next, *own),
+            Body::Files(_) if repo.find_again(&rows[0])? => return Ok(()),
             Body::Files(place) => {
                 let target = &*place.files.first().context("no files")?.path;
                 if busy.contains(target) {

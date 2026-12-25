@@ -4,7 +4,7 @@ mod standing;
 
 use super::{Repo, state::atomic};
 use anyhow::{Context, Result, ensure};
-pub(crate) use proven::Proven;
+pub(crate) use proven::{Proven, SECOND_READER};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;

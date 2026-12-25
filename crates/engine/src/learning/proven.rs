@@ -29,7 +29,7 @@ const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
     WHERE line.added_ms / 1000 >= ?1 / 1000 ORDER BY line.id DESC";
 
 const UNTESTED: f64 = 0.25;
-const SECOND_READER: u64 = 4;
+pub(crate) const SECOND_READER: u64 = 4;
 
 type Told = (
     u64,

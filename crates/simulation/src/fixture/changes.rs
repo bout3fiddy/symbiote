@@ -29,7 +29,8 @@ pub(super) fn replay() -> Result<()> {
     weighed()?;
     changed_first()?;
     once_more()?;
-    unread_first()
+    unread_first()?;
+    older_search()
 }
 
 fn in_turn() {
@@ -514,6 +515,76 @@ fn unread_first() -> Result<()> {
     }
     let known = looks(&repo, false)?;
     assert!(known[4..].iter().all(|look| look.1.read == Some(1)));
+    Ok(())
+}
+
+fn older_search() -> Result<()> {
+    for (way, version) in [
+        ("waits", None),
+        ("is tried again", Some(3)),
+        ("is copied", Some(2)),
+    ] {
+        let dir = tempdir()?;
+        let repo = start(dir.path())?;
+        fs::create_dir_all(&repo.state_dir)?;
+        for _ in 0..2 {
+            assert_eq!(next(&repo, NOTHING)?.0, "hunt");
+        }
+        let older = "UPDATE run SET record = iif(?2 IS NULL,
+                json_remove(record, '$.knobs.find_version'),
+                json_set(record, '$.knobs.find_version', ?2)) WHERE id = ?1";
+        assert_eq!(repo.write(older, (1, version))?, 1);
+        let own = rule(&repo, "It holds.", Critical)?;
+        let over = rule(&repo, "It is over.", High)?;
+        let twin = rule(&repo, "It lasts.", Low)?;
+        let newer = "UPDATE line SET run = 2 WHERE id = ?1";
+        assert_eq!(repo.write(newer, [twin])?, 1);
+        found(&repo, twin, &[RANGE])?;
+        let place = found(&repo, own, &[RANGE])?;
+        end(&repo, found(&repo, over, &[OTHER])?, "no_finding", 2)?;
+        match way {
+            "is tried again" => {
+                found(&repo, own, &[OTHER])?;
+                end(&repo, place, "taken", 2)?;
+            }
+            "is copied" => {
+                end(&repo, place, "no_finding", 2)?;
+                let text = repo.git(&["show", &format!("HEAD:{RANGE}")])?;
+                commit(&repo, RANGE, Some(&format!("{text}\n// copied\n")))?;
+            }
+            _ => {}
+        }
+        assert_eq!(next(&repo, NOTHING)?.0, "hunt");
+        assert_eq!(hunted(&repo)?.0.0, twin, "{way}");
+        if way == "is tried again" {
+            assert_eq!(
+                repo.above(own)?[0].state,
+                Progress::Done,
+                "searched during a hunt"
+            );
+            let back = "UPDATE line SET state = 'waiting' WHERE id = ?1";
+            assert_eq!(repo.write(back, [place])?, 1);
+            assert_eq!(next(&repo, NOTHING)?.0, "hunt");
+            assert_ne!(hunted(&repo)?.0.0, own);
+        }
+        let mut old = looks(&repo, false)?;
+        old.retain(|(row, _)| row.parent == Some(own));
+        let ends: Vec<_> = old.iter().map(|(row, _)| row.outcome).collect();
+        let (stale, seen) = (Some(Outcome::Stale), Some(Outcome::NoFinding));
+        let expected = match way {
+            "waits" => vec![stale],
+            "is copied" => vec![seen, stale],
+            _ => vec![stale; 2],
+        };
+        assert_eq!(ends, expected, "a list that {way}");
+        assert_eq!(repo.above(own)?[0].state, Progress::Waiting);
+        let (step, asked) = next(&repo, answers)?;
+        assert!(step == "find" && asked.to_string().contains("It holds."));
+        assert_eq!(next(&repo, NOTHING)?.0, "hunt");
+        assert_eq!(hunted(&repo)?.0.0, own, "{way}");
+        let end = repo.above(over)?[0].outcome;
+        assert_eq!(end, Some(Outcome::Written), "paid again for what is over");
+    }
     Ok(())
 }
 

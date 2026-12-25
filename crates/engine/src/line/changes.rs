@@ -1,4 +1,6 @@
+use super::told::SEARCHED;
 use super::*;
+use crate::learning::SECOND_READER;
 use crate::project::{FILES_MAX, Inventory};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -32,6 +34,11 @@ const FIND_AGAIN: &str =
     "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
     WHERE id = ?1 AND (state = 'done' AND outcome = 'written' AND added_by <> 'symbiote'
         OR kind = 'bug' AND state = 'taken')";
+const UNREAD: &str = "SELECT json_quote((SELECT count(*) FROM line
+        WHERE parent = rule.id AND kind = 'files' AND state = 'taken'))
+    FROM line AS rule JOIN run ON run.id = rule.run
+    WHERE rule.id = ?1 AND rule.kind = 'invariant'
+        AND coalesce(run.record ->> '$.knobs.find_version', 0) < ?2";
 const _: () = assert!(FILES_MAX * STANDING.len() < OPEN_MAX as usize);
 
 #[derive(Default)]
@@ -87,6 +94,21 @@ impl Repo {
             }
         }
         self.catch_up(due, inventory)
+    }
+
+    pub(crate) fn find_again(&self, place: &Row) -> Result<bool> {
+        assert!(matches!(place.body, Body::Files(_)));
+        let rule = place.parent.context("files of no invariant")?;
+        let unread = self.read::<u32>(UNREAD, (rule, SECOND_READER))?;
+        assert!(unread.len() <= 1);
+        if unread.first() == Some(&0) {
+            self.change(|db| {
+                db.execute(SEARCHED, [rule])?;
+                assert!(db.execute(FIND_AGAIN, [rule])? <= 1);
+                Ok(())
+            })?;
+        }
+        Ok(!unread.is_empty())
     }
 
     pub(crate) fn look_once_more(

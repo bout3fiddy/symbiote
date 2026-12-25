@@ -44,7 +44,7 @@ const JOINED: &str = "UPDATE line SET state = 'done', outcome = 'duplicate',
 const TWIN: &str = "SELECT json_quote(id) FROM line WHERE kind = 'bug'
         AND body ->> '$.claim.probe' = ?1 AND outcome IS NOT 'duplicate'
     ORDER BY id DESC LIMIT 1";
-const SEARCHED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
+pub(super) const SEARCHED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
     WHERE kind = 'files' AND state = 'waiting' AND parent = ?1";
 const PAGE: &str = "SELECT record FROM line
     WHERE kind = coalesce(?1, kind) AND id < coalesce(?2, id + 1)
