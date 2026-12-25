@@ -14,6 +14,9 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     for is_known in [false, true] {
         tested(case, is_known)?;
     }
+    for line in [None, Some(case.after), Some("Math.min(limit, n, limit)")] {
+        delivered(case, line).with_context(|| format!("main has {line:?} by now"))?;
+    }
     Ok(())
 }
 
@@ -65,6 +68,35 @@ fn tested(case: Sample, is_known: bool) -> Result<()> {
     only_its_test(&repo, &main)?;
     let why = repo.redo(test).err().context("asked for a second test")?;
     assert_eq!(why.to_string(), format!("run {test} brought its own test"));
+    Ok(())
+}
+
+fn delivered(case: Sample, line: Option<&str>) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id) = merged(dir.path(), case)?;
+    crate::delivery::preflight(&repo)?;
+    repo.redo(id)?;
+    let id = round(&repo, case, test_only(case), true)?.ticket.id;
+    if let Some(line) = line {
+        let next = text(&repo)?.replace(case.after, line);
+        commit(&repo, &(next + "export const seven = 7\n"))?;
+    }
+    let main = repo.base()?.head;
+    let mut host = MemHost {
+        main: main.clone(),
+        ..Default::default()
+    };
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    let (end, _) = follow(&repo, id, &mut host, &mut probe)?;
+    if line.is_none_or(|line| line == case.after) {
+        assert_eq!((&*end, host.merges), ("landed", 1));
+        repo.git(&["reset", "-q", "--hard", &host.main])?;
+        return only_its_test(&repo, &main);
+    }
+    assert_eq!((&*end, host.merges), ("stale", 0));
+    let kept = open_bugs(&repo, true)?;
+    let undo = kept.first().and_then(|bug| bug.bug().ok()?.undo.as_ref());
+    assert!(undo.is_some(), "forgot the missing test");
     Ok(())
 }
 

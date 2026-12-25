@@ -239,12 +239,11 @@ impl Round {
         reply: &mut Reply,
         sheet: &mut Sheet,
     ) -> Option<Vec<String>> {
-        let paths = |patches: Vec<Patch>| patches.into_iter().map(|patch| patch.path).collect();
         if let Step::Publish(candidate) = step {
             return self
                 .snapshot
                 .patched(&self.plan, &candidate.edit)
-                .map(paths);
+                .map(|patches| self.snapshot.changed(&patches));
         }
         let (Step::Repair(_), Reply::Repair(Some(edit))) = (step, &*reply) else {
             return None;
@@ -263,7 +262,7 @@ impl Round {
         }
         self.next.attempts.author = sheet.meter.model.clone();
         self.next.attempts.last_edit_hash = Some(digest);
-        Some(paths(patches))
+        Some(self.snapshot.changed(&patches))
     }
 }
 

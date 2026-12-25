@@ -42,6 +42,15 @@ impl Snapshot {
         Ok(files)
     }
 
+    pub(crate) fn changed(&self, patches: &[Patch]) -> Vec<String> {
+        let is_own = |patch: &&Patch| self.undone.iter().all(|undone| undone.path != patch.path);
+        let own = patches.iter().filter(is_own);
+        let own: Vec<_> = own.map(|patch| patch.path.clone()).collect();
+        assert!(!own.is_empty());
+        assert!(self.undone.is_empty() || own.len() < patches.len());
+        own
+    }
+
     pub fn edits(&self, plan: &Plan, patch: &str) -> Result<Vec<FileEdit>> {
         let patched = self.twin(plan)?;
         let apply = |how: &[&str]| {

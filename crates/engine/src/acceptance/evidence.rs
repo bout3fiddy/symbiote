@@ -281,7 +281,7 @@ impl Repo {
         let is_allowed = |path: &String| is_eligible(path) || guidance.takes_checks(runtime, path);
         ensure!(
             (1..=guidance.fix_files_max()).contains(&paths.len())
-                && paths.iter().any(is_eligible)
+                && (ticket.undo.is_some() || paths.iter().any(is_eligible))
                 && paths.iter().all(is_allowed),
             "repair outside policy"
         );
