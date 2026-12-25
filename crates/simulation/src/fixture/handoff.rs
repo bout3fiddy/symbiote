@@ -103,8 +103,8 @@ fn touch_range(repo: &Repo, case: Sample) -> Result<()> {
 fn check_duplicate(repo: &Repo) -> Result<()> {
     let st1 = repo.state()?;
     assert!(
-        st1.changes.is_empty() && st1.changes_break.is_empty(),
-        "the second kind was not looked for in the same conversation: {:?} / {:?}",
+        st1.changes == ["range.ts"] && st1.changes_break.is_empty(),
+        "the other kind of hunt did not keep its own turn: {:?} / {:?}",
         st1.changes,
         st1.changes_break
     );
