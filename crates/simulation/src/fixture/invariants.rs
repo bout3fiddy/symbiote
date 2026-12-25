@@ -648,7 +648,8 @@ fn bounded(repo: &Repo) -> Result<()> {
 
 fn marked(repo: &Repo) -> Result<()> {
     let row = |state: &str| -> Result<Row> {
-        let sql = "SELECT record FROM line WHERE kind = 'files' AND state = ?1 LIMIT 1";
+        let sql = "SELECT record FROM line WHERE kind = 'files' AND state = ?1
+            AND parent NOT IN (SELECT id FROM line WHERE outcome = 'disputed') LIMIT 1";
         repo.read(sql, [state])?.pop().context("no such row")
     };
     let (taken, waiting) = (row("taken")?, row("waiting")?);
