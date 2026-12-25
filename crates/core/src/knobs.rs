@@ -29,7 +29,7 @@ pub const KNOBS: Knobs = Knobs {
     repair: Effort::High,
     review: Effort::High,
     read_version: 2,
-    derive_version: 3,
+    derive_version: 4,
     find_version: 3,
 };
 
