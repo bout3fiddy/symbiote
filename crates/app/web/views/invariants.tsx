@@ -173,7 +173,7 @@ function Flaws({ flaws, now }: { flaws: Flaw[]; now: number }) {
   )
 }
 
-const looks: Record<string, string> = { waiting: 'Waits for its turn', taken: 'Being checked', no_finding: 'No break found', written: 'Suspected a bug', refuted: 'Its suspicions were wrong', unproven: 'No test showed what it suspected', duplicate: 'Found what is known already', declined: 'A second model called the rule wrong', interrupted: 'Cut off', stale: 'Left out, the text or the files have changed' }
+const looks: Record<string, string> = { waiting: 'Waits for its turn', taken: 'Being checked', no_finding: 'No break found', written: 'Suspected a bug', refuted: 'Its suspicions were wrong', unproven: 'No test showed what it suspected', duplicate: 'Found what is known already', declined: 'A second model called the rule wrong', disputed: 'Two sources disagree', interrupted: 'Cut off', stale: 'Left out, the text or the files have changed' }
 
 export function InvariantView({ facts, id, now, size }: { facts: Facts; id: number; now: number; size: number }) {
   const found = use_rules(facts)
@@ -222,7 +222,8 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
             {!last && !wrong ? <Empty title="No check yet" body="Nobody has tried to break it yet." /> : <div class="list">{wrong && <Row title="The rule was called wrong" note={short(wrong, 420)} end={<span />} last={!last} />}{rule.looks.slice(0, 12).map((look, k) => {
               const run = ran(look)
               const why = flaws.find((f) => f.look === look.id)?.misread
-              return <Row key={k} href={run ? to_run(run.id) : ''} title={looks[why ? 'declined' : look.outcome ?? look.state] ?? 'Ended early'} note={why ? short(why, 420) : read_of(look)} end={<Words kind="small" tone="quiet">{run ? ago(run.finished_ms ?? run.started_ms, now) : ''}</Words>} last={k === Math.min(12, rule.looks.length) - 1} />
+              const is_open = look.outcome === 'disputed'
+              return <Row key={k} href={run ? to_run(run.id) : ''} title={looks[why && !is_open ? 'declined' : look.outcome ?? look.state] ?? 'Ended early'} note={why ? is_open ? why.replaceAll(' | ', ' ') : short(why, 420) : read_of(look)} end={<Words kind="small" tone="quiet">{run ? ago(run.finished_ms ?? run.started_ms, now) : ''}</Words>} last={k === Math.min(12, rule.looks.length) - 1} />
             })}</div>}
             {rule.looks_total > 12 && <Words kind="small" tone="quiet">{`${many(rule.looks_total - 12, 'earlier check')} not shown.`}</Words>}
           </Panel>

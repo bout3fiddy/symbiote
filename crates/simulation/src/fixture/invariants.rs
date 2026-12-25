@@ -20,6 +20,8 @@ const REPORT: Case = (
     &["written"],
     &[("waiting", 1)],
 );
+const DISPUTE: u64 = 6;
+const BOTH: &str = "a.md says “It adds.” b.md says “It shows.”";
 type Case = (
     &'static str,
     &'static str,
@@ -27,7 +29,13 @@ type Case = (
     &'static [(&'static str, u64)],
 );
 
-const CASES: [Case; 30] = [
+const CASES: [Case; 31] = [
+    (
+        "two sources disagree and a second look waits",
+        "Two sources disagree",
+        &["disputed", "waiting"],
+        &[("disputed", DISPUTE)],
+    ),
     (
         "its bug was given up",
         "Not checked yet",
@@ -185,7 +193,7 @@ const CASES: [Case; 30] = [
     ),
 ];
 
-const DROPPED: [Case; 7] = [
+const DROPPED: [Case; 8] = [
     (
         "its promise is gone and a bug is proved",
         "Broken, no longer promised",
@@ -228,6 +236,12 @@ const DROPPED: [Case; 7] = [
         &[],
         &[],
     ),
+    (
+        "its text is gone and a person has settled what two sources say",
+        "No longer promised",
+        &["written"],
+        &[("refuted", DISPUTE)],
+    ),
 ];
 
 pub(super) fn replay() -> Result<()> {
@@ -238,8 +252,13 @@ pub(super) fn replay() -> Result<()> {
     for run in 1..=3 {
         keep(&repo, &json!({"run":{"id":run}}))?;
     }
-    let judge = json!({"action":"judge","result":"wrong_invariant","meter":{"summary":MISREAD}});
-    keep(&repo, &json!({"run":{"id":4},"stages":[judge]}))?;
+    for (run, result, summary) in [
+        (4, "wrong_invariant", MISREAD),
+        (DISPUTE, "sources_disagree", BOTH),
+    ] {
+        let judge = json!({"action":"judge","result":result,"meter":{"summary":summary}});
+        keep(&repo, &json!({"run":{"id":run},"stages":[judge]}))?;
+    }
     grown(&repo)?;
     cut(&repo)?;
     shown(&repo)?;
@@ -385,10 +404,10 @@ fn cut(repo: &Repo) -> Result<()> {
             .collect()
     };
     assert_eq!(found["invariants_total"], CASES.len() + DROPPED.len() + 1);
-    assert_eq!(words(&found["invariants"]), [CASES[3].0, CASES[2].0]);
+    assert_eq!(words(&found["invariants"]), [CASES[4].0, CASES[3].0]);
     let broken = &found["invariants"][1];
     assert_eq!(broken["bugs_total"], 3);
-    let bugs = [", waiting", ", declined"].map(|end| format!("{}{end}", CASES[2].0));
+    let bugs = [", waiting", ", declined"].map(|end| format!("{}{end}", CASES[3].0));
     assert_eq!(words(&broken["bugs"]), bugs, "an open bug is not first");
     assert_eq!(
         (&found["behaviours_total"], &broken["looks_total"]),
@@ -447,7 +466,7 @@ fn shown(repo: &Repo) -> Result<()> {
         assert_eq!(said["sources"][words], sources, "{words}");
     }
     let [wrong, old, next] = [DROPPED[4].0, DROPPED[6].0, "nothing is found"];
-    assert_eq!(said["misread"], json!([MISREAD, MISREAD]));
+    assert_eq!(said["misread"], json!([BOTH, MISREAD, MISREAD]));
     for (rule, twins) in [
         (wrong, json!([old, next])),
         (next, json!([wrong, old])),
@@ -455,7 +474,7 @@ fn shown(repo: &Repo) -> Result<()> {
     ] {
         assert_eq!(said["twins"][rule], twins, "{rule}");
     }
-    let other = CASES[28].0;
+    let other = CASES[29].0;
     assert_eq!(
         said["others"],
         json!({other: [format!("{other}, waiting")]})

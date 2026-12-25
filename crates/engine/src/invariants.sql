@@ -129,7 +129,9 @@ SELECT json_object(
           'is_settled', json(iif(is_settled, 'true', 'false')),
           'is_other', json(iif(is_other, 'true', 'false')), 'misread', (
             SELECT max(record ->> '$.meter.summary') FROM stage
-            WHERE stage.run = one.run AND record ->> '$.result' = 'wrong_invariant'
+            WHERE stage.run = one.run
+              AND record ->> '$.result'
+                = iif(one.outcome = 'disputed', 'sources_disagree', 'wrong_invariant')
           )
         ))
         FROM (

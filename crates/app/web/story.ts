@@ -3,7 +3,7 @@ import type { Bit } from './colours'
 import { coloured, heated, later } from './colours'
 import type { Run, Step } from './store'
 import type { Block } from './text'
-import { told as prose } from './text'
+import { blocks_of, told as prose } from './text'
 
 export type Proof = { claim?: Claim; failure?: string; probe?: string }
 export type Claim = { title?: string; claim?: string; evidence?: string; probe?: string }
@@ -80,6 +80,7 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
   const known = found[`${step.action} ${step.result}`]
   if (step.action === 'publish' && step.result === 'completed' && said) return { title: 'The project’s own checks turned the fix down', body: prose(said), tone: 'bug' }
   if (known && step.action === 'review' && step.result === 'rejected') return { title: known[0], body: reasons(said), tone: known[2] }
+  if (step.result === 'sources_disagree') return { title: 'Two sources of the project disagree, so a person has to say which is right', body: said.split(' | ').flatMap(blocks_of), tone: 'bug' }
   if (known) return { title: known[0], body: prose(known[1]), tone: known[2] }
   if (step.ms === null) return { title: doing(run), body: [], tone: 'work' }
   const name = { read: 'Reading', derive: 'Working out invariants', find: 'Finding the files', baseline: 'Looking for old bugs', hunt: 'Reading the file', prove: 'Proving the bug', judge: 'Checking the bug', repair: 'Writing the fix', verify: 'Testing the fix', review: 'Reviewing the fix', publish: 'Merging the fix' }[step.action] ?? 'This step'
