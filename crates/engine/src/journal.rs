@@ -398,7 +398,7 @@ impl Trace {
         assert!(self.fingerprint.is_some());
         self.stages
             .iter()
-            .filter(|s| s.action != Action::Judge && s.result != "approved")
+            .filter(|s| s.action != Action::Judge && !matches!(&*s.result, "approved" | "passed"))
             .filter_map(|s| s.meter.summary.as_ref())
     }
 

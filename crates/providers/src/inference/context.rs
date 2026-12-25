@@ -168,7 +168,7 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     if let Step::Repair(proof) = step {
         stage["editable_slots"] = json!(slots(plan, &plan.editable));
         stage["hardening_slots"] = json!(slots(plan, &plan.hardening));
-        if let Some(path) = &plan.kept_test {
+        if let Ok(path) = &plan.kept_test {
             stage["test_file"] = json!(path);
         }
         if !proof.judge_reasons.is_empty() {

@@ -180,15 +180,22 @@ fn out_of_reach(case: Sample) -> Result<()> {
         }
         repo.plan(repo.discover(Some(case.runtime))?, case.runtime)
     };
-    assert_eq!(place(false)?.kept_test.as_deref(), Some(TEST));
+    assert_eq!(place(false)?.kept_test, Ok(TEST.into()));
     std::os::unix::fs::symlink("gone.ts", &file)?;
-    assert_eq!(place(true)?.kept_test, None, "a test instead of a link");
+    let none = Err("no test file here may be changed");
+    assert_eq!(place(true)?.kept_test, none, "a test instead of a link");
+    let near = format!("{TEST}x");
+    for path in ["a.test.ts", &near, "z.test.ts"] {
+        fs::write(dir.path().join(path), IMPORTS)?;
+        repo.git(&["add", path])?;
+    }
+    let elsewhere = Ok(near);
     fs::remove_file(&file)?;
     fs::write(&file, "\n".repeat(SOURCE_BYTES_MAX + 1))?;
-    assert_eq!(place(true)?.kept_test, None, "a test nobody can add");
+    assert_eq!(place(true)?.kept_test, elsewhere, "a test nobody can add");
     fs::write(&file, "\n".repeat(SOURCE_BYTES_MAX - 1) + "x")?;
     let plan = place(true)?;
-    assert_eq!(plan.kept_test.as_deref(), Some(TEST));
+    assert_eq!(plan.kept_test, Ok(TEST.into()));
     let snapshot = repo.snapshot(&plan)?;
     for (added, told) in [("let two = 2", "oversized"), ("\0", "NUL")] {
         let edit = serde_json::from_value(named(case, [TEST, NAME, added]))?;

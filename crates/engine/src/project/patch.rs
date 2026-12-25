@@ -43,7 +43,7 @@ impl Snapshot {
     }
 
     pub fn kept_test(&self, plan: &Plan, edit: &Edit) -> Result<Option<Claim>, String> {
-        let Some(own) = &plan.kept_test else {
+        let Ok(own) = &plan.kept_test else {
             return Ok(None);
         };
         assert!(plan.undo.is_none() || plan.keeps_fix());

@@ -71,6 +71,8 @@ pub struct Basis {
     pub request: serde_json::Value,
 }
 
+const SHOWN: &str = "a test the project already had shows the bug";
+
 pub struct Plan {
     pub(crate) blocked: std::collections::BTreeMap<String, u64>,
     pub advice: Advice,
@@ -83,7 +85,7 @@ pub struct Plan {
     pub hardening: std::collections::BTreeMap<String, String>,
     pub mutation_verify: Option<Vec<String>>,
     pub(crate) max_files: usize,
-    pub kept_test: Option<String>,
+    pub kept_test: Result<String, &'static str>,
     pub change_diff: Option<String>,
     pub area_focus: Option<String>,
     pub base: Base,
@@ -207,12 +209,20 @@ impl Plan {
 
     pub fn files_max(&self) -> usize {
         assert!(self.max_files > 0);
-        let files_max = self.max_files + usize::from(self.kept_test.is_some());
+        let files_max = self.max_files + usize::from(self.kept_test.is_ok());
         files_max.min(crate::learning::FILES_PER_REPAIR)
     }
 
+    pub fn spare_test(&mut self, is_so: bool, why: &'static str) {
+        assert!(!why.is_empty());
+        if is_so && self.kept_test.is_ok() {
+            self.kept_test = Err(why);
+        }
+        assert!(!is_so || self.kept_test.is_err());
+    }
+
     pub(crate) fn keep_to(&mut self, claim: &symbiote_core::Claim) {
-        self.kept_test.take_if(|_| claim.existing.is_some());
+        self.spare_test(claim.existing.is_some(), SHOWN);
         self.advice.fixed_here.retain(|fixed| *fixed != claim.title);
         let elsewhere = format!("{} (", claim.title);
         let is_other = |known: &String| *known != claim.title && !known.starts_with(&elsewhere);
@@ -225,7 +235,7 @@ impl Plan {
         assert!(self.undo.is_none());
         if let Some(undo) = &undo {
             self.change_diff = None;
-            self.kept_test.take_if(|_| !undo.why.is_empty());
+            self.spare_test(!undo.why.is_empty(), "the fix before it was taken back");
         }
         self.undo = undo;
         assert!(self.undo.is_none() || self.change_diff.is_none());
@@ -234,7 +244,7 @@ impl Plan {
     fn keeps_fix(&self) -> bool {
         let is_kept = self.undo.as_ref().is_some_and(|undo| undo.why.is_empty());
         assert!(!is_kept || self.change_diff.is_none());
-        assert!(is_kept || self.undo.is_none() || self.kept_test.is_none());
+        assert!(is_kept || self.undo.is_none() || self.kept_test.is_err());
         is_kept
     }
 }
@@ -398,7 +408,7 @@ impl Repo {
             return Ok(None);
         };
         let mut focused = self.plan_for_target(inventory, runtime, owner, None, None)?;
-        focused.kept_test = None;
+        focused.spare_test(true, SHOWN);
         assert_eq!(&focused.target, owner);
         assert_eq!(focused.base, plan.base);
         Ok(Some(focused))
@@ -424,8 +434,7 @@ impl Inventory {
         let runtime = recipe.runtime;
         let package = runtime.package_for(target, |name| self.files.iter().any(|f| f.path == name));
         let path = crate::profile::own_test(runtime, target, package.as_deref());
-        let is_run = |path: &String| recipe.test_command(path, Some("name")).is_some();
-        path.filter(|path| self.guidance.takes_checks(runtime, path) && is_run(path))
+        path.filter(|path| recipe.test_command(path, Some("name")).is_some())
     }
 
     pub fn path_scope(&self, runtime: Runtime) -> std::collections::BTreeMap<&str, &'static str> {

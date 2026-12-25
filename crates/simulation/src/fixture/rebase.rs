@@ -121,6 +121,9 @@ fn moved_base(case: Sample) -> Result<()> {
         assert_eq!(rebaser.verify_calls, 1);
         if mode == Change::Disjoint {
             assert_eq!(verifier_calls(&repo)?, 1);
+            let why = "No test of its own: it was approved before one was asked for.";
+            let said = repo.inspect(id, false)?["stages"].to_string();
+            assert!(said.contains(why), "landed without a word: {said}");
         }
         assert!(settled["outcome"] == "landed");
         assert!(host.merges == 1);

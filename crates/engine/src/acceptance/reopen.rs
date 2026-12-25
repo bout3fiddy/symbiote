@@ -49,10 +49,14 @@ impl Repo {
         let mut plan = self.plan_for_target(found, runtime, &target, trace.lens, None)?;
         plan.take_back(undo.clone());
         assert_eq!(plan.undo, undo);
-        ensure!(
-            !why.is_empty() || plan.kept_test.is_some(),
-            "a fix gets its test only with retain_regression in the policy"
-        );
+        let sql = "SELECT proof -> '$.candidate.edit.test' FROM run
+            WHERE id = ?1 AND proof ->> '$.candidate.edit.test' IS NOT NULL";
+        let has_test = !self.read::<String>(sql, [id])?.is_empty();
+        match (&*why, &plan.kept_test) {
+            ("", _) if has_test => bail!("run {id} brought its own test"),
+            ("", Err(why)) => bail!("no test can be added to run {id}: {why}"),
+            _ => {}
+        }
         self.snapshot(&plan)?;
         let (parent, words) = match &*why {
             "" => (trace.run.bug, claim.title.clone()),

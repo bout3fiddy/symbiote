@@ -215,7 +215,6 @@ test("other bound", () => assert.equal(otherClamp(12, 9), 9))
     fs::write(
         &policy,
         r#"{
-    "retain_regression": true,
     "include": [
         "third.ts",
         "range.ts",

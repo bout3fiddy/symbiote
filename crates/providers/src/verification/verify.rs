@@ -417,12 +417,14 @@ impl Verification<'_> {
         }
         if checks && passed {
             let fault = kept_test_fault(sandbox, (plan, snapshot), candidate)?;
-            let is_idle = plan.kept_test.is_none()
+            let is_idle = plan.kept_test.is_err()
                 && !hardening.is_empty()
                 && !check_hardening(sandbox, plan, snapshot, hardening)?;
             let fault = fault.or(is_idle.then(|| IDLE.into()));
             checks = fault.is_none();
             failures.diagnostic = fault.or(failures.diagnostic);
+            let why = plan.kept_test.as_ref().err().filter(|_| checks);
+            sheet.meter.summary = why.map(|why| format!("No test of its own: {why}."));
         }
         assert!(!checks || failed_guard.is_none());
         assert!(!sheet.meter.differential_pass || passed && failures.suite_only);

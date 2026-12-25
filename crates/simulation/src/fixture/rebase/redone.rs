@@ -59,7 +59,8 @@ fn tested(case: Sample, is_known: bool) -> Result<()> {
             1
         );
     }
-    assert!(repo.redo(1, None).is_err(), "asked for a test nobody wants");
+    let why = repo.redo(1, None).err().context("nobody wants a test")?;
+    assert!(why.to_string().ends_with("the policy asks for none"));
     let policy = dir.path().join(".git/policy.json");
     fs::write(&policy, r#"{"retain_regression":true}"#)?;
     repo.policy(Some(&policy))?;
@@ -117,6 +118,11 @@ fn redone(case: Sample, after: After) -> Result<()> {
     charge(&repo, 1)?;
     assert!(repo.redo(1, Some(" ")).is_err(), "no reason given");
     assert!(repo.redo(9, Some(WHY)).is_err(), "took back an unknown run");
+    let why = repo
+        .redo(1, None)
+        .err()
+        .context("asked for a second test")?;
+    assert_eq!(why.to_string(), "run 1 brought its own test");
     queue(&repo)?;
     let taken = repo.redo(1, Some(WHY))?;
     let hunt = &repo.inspect(1, false)?["stages"][0];

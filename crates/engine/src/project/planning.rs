@@ -196,7 +196,7 @@ impl Planning<'_> {
         Ok(Plan {
             change_diff,
             area_focus: guidance.area_focus(primary),
-            kept_test: own.filter(|path| hardening.contains_key(path)),
+            kept_test: self.kept_test(own, &hardening, &recipe),
             editable,
             hardening,
             mutation_verify: guidance.mutation_verify.clone(),
@@ -236,6 +236,31 @@ impl Planning<'_> {
         missed
     }
 
+    fn kept_test(
+        &self,
+        own: Option<String>,
+        hardening: &BTreeMap<String, String>,
+        recipe: &Recipe,
+    ) -> Result<String, &'static str> {
+        let is_run = |path: &String| recipe.test_command(path, Some("name")).is_some();
+        assert!(own.as_ref().is_none_or(is_run));
+        assert!(hardening.len() <= self.inventory.files.len() + 1);
+        match own {
+            _ if !self.inventory.guidance.retain_regression => Err("the policy asks for none"),
+            None => Err("this runtime can't run one test by its name"),
+            Some(path) if hardening.contains_key(&path) => Ok(path),
+            Some(path) => {
+                let near = |other: &&String| {
+                    let both = other.bytes().zip(path.bytes());
+                    both.take_while(|(one, two)| one == two).count()
+                };
+                let open = hardening.keys().filter(|other| is_run(other));
+                let nearest = open.max_by_key(near).cloned();
+                nearest.ok_or("no test file here may be changed")
+            }
+        }
+    }
+
     fn hardening(
         &self,
         editable: &BTreeMap<String, String>,
@@ -247,8 +272,10 @@ impl Planning<'_> {
         let head = &self.inventory.base.head;
         let there = |path: &String| self.repo.git(&["ls-tree", head, "--", path]);
         let there = own.map(there).transpose()?;
-        let new = own.filter(|_| there.as_deref() == Some(""));
         let runtime = self.runtime;
+        let is_free =
+            |path: &&String| there.as_deref() == Some("") && guidance.takes_checks(runtime, path);
+        let new = own.filter(is_free);
         let tests: BTreeMap<_, _> = files
             .iter()
             .filter(|f| {

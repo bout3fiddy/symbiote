@@ -38,7 +38,7 @@ The first command stores a policy in `.git/symbiote`, the second shows what appl
 | `max_files` | How many files one fix may change, up to 64. A test it brings along doesn't count. | 1 |
 | `proposals_only` | Blocks `land` and `--auto-land` | `false` |
 | `learning` | `false` turns off everything described under [Learning](#learning), but rounds are still recorded | `true` |
-| `retain_regression` | Asks the author of a fix for a test named after the rule the bug broke, in your own test files. That test has to fail without the fix and pass with it, or the fix goes back to its author. Also lets models read your test files. | `false` |
+| `retain_regression` | Asks the author of a fix for a test named after the rule the bug broke, in your own test files. That test has to fail without the fix and pass with it, or the fix goes back to its author. A fix goes without one if the runtime can't run a single test by name, if a test you already have shows the bug, if no test file may be changed, if it replaces a fix you took back, or if it was approved before you switched this on. The run then says so. Also lets models read your test files. | `false` |
 | `hardening_paths` | Test files and formal specs a fix may add to, but only after their last line of code. Naming one also lets models read every other test file. | None |
 | `mutation_verify` | A command to run in the sandbox when a fix adds to those files | None |
 

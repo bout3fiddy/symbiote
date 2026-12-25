@@ -68,7 +68,7 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
     'judge invalid_probe': ['A second model said the test proves nothing', said, 'dim'],
     'repair proposed': ['Wrote a fix', extra?.edit?.invariant ?? '', 'good'],
     'repair no_valid_edit': ['Could not write a fix that fits the code', said, 'bug'],
-    'verify passed': ['The fix works and every other test still passes', '', 'good'],
+    'verify passed': ['The fix works and every other test still passes', said, 'good'],
     'verify checks_failed': ['The fix broke another test', said, 'bug'],
     'verify probe_failed': ['The bug is still there with the fix', said, 'bug'],
     'review approved': ['A reviewer accepted the fix', said, 'good'],

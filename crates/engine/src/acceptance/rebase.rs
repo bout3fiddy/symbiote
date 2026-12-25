@@ -106,7 +106,8 @@ impl Repo {
         let Ok(mut plan) = self.plan_for_run(full_inv, trace, claim, None) else {
             return Ok(None);
         };
-        plan.kept_test.take_if(|_| candidate.edit.test.is_none());
+        let is_bare = candidate.edit.test.is_none();
+        plan.spare_test(is_bare, "it was approved before one was asked for");
         assert_eq!(plan.recipe.runtime, runtime);
         assert!(!plan.proposals_only);
         let snapshot = match self.snapshot(&plan) {
