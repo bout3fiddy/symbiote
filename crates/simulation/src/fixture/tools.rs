@@ -136,7 +136,7 @@ fn check_context(plan: &Plan, snapshot: &Snapshot) -> Result<()> {
         failure: "x".into(),
         judge_reasons: vec![],
     });
-    sheet.meter.calls.clear();
+    sheet.meter = Default::default();
     assert!(team.execute(&repair, plan, snapshot, &mut sheet).is_err());
     assert_eq!(
         team.model.calls,
