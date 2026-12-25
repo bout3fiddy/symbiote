@@ -54,7 +54,7 @@ fn in_order() {
         Kind::Approval,
     ];
     let rows = (1..).zip(steps).map(|(id, kind)| waiting(id, kind));
-    assert_eq!(ids(rows.collect(), &[]), [8, 7, 6, 5, 4, 3, 2, 1]);
+    assert_eq!(ids(rows.collect(), &[]), [8, 7, 6, 5, 3, 2, 1, 4]);
     let bug = |id, tries, is_reported, harm: Option<Severity>| Waiting {
         tries,
         is_reported,
@@ -76,8 +76,8 @@ fn in_order() {
 
 fn seated() {
     for (kind, seats) in [
-        (Kind::Project, 2),
-        (Kind::Behaviour, 2),
+        (Kind::Project, 4),
+        (Kind::Behaviour, 4),
         (Kind::Invariant, 2),
         (Kind::Files, 4),
         (Kind::Approval, 1),
@@ -98,13 +98,15 @@ fn seated() {
         }
     }
     use Kind::{Approval, Behaviour, Bug, Files, Fix, Invariant, Project, Proof};
-    let front = [Invariant, Invariant, Behaviour, Behaviour, Project, Project];
-    let quiet = [&front[..], &[Files; 4]].concat();
+    let front = [[Behaviour; 4], [Project; 4]].concat();
+    let quiet = [&front[..], &[Files; 2]].concat();
     let busy = [&[Approval, Fix, Fix, Proof, Bug], &front[..5]].concat();
+    let costly = [&[Project][..], &[Files; 4], &[Invariant; 2]].concat();
     for (counts, expected) in [
         ([5, 5, 5, 30, 0, 0, 0, 0], quiet),
         ([5, 5, 5, 30, 1, 1, 2, 3], busy),
         ([0, 0, 0, 0, 12, 0, 0, 0], vec![Bug; 10]),
+        ([1, 0, 5, 30, 0, 0, 0, 0], costly),
         (
             [0, 0, 0, 30, 0, 0, 0, 3],
             [&[Approval][..], &[Files; 4]].concat(),

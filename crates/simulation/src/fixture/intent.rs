@@ -165,7 +165,7 @@ fn walked() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path())?;
     let mut seen = vec![];
-    for step in ["derive", "find", "read", "derive", "find", "find"] {
+    for step in ["derive", "read", "derive", "find", "find", "find"] {
         let (outcome, asked) = round(&repo, answers)?;
         let [(name, _)] = &asked[..] else {
             bail!("{} calls for {step}", asked.len())
@@ -188,9 +188,9 @@ fn walked() -> Result<()> {
     let text = passage["text"].as_str().context("no text")?;
     assert_eq!(passage["document"], SPEC);
     assert!(text.starts_with(MODULE) && text.ends_with(CHECKED_BY));
-    assert_eq!(request(&seen[2])?["known"], json!([]));
+    assert_eq!(request(&seen[1])?["known"], json!([]));
     let known = json!(["A shown number is never above its limit. (NeverAbove)"]);
-    assert_eq!(request(&seen[3])?["known"], known);
+    assert_eq!(request(&seen[2])?["known"], known);
     let told = request(&seen[5])?;
     assert_eq!(told["neighbours"][0]["how"], HOW);
     assert_eq!(told["invariant"], "A new limit counts for the next number.");
@@ -244,8 +244,11 @@ fn in_reach() -> Result<()> {
             _ => answers(step, tries, request),
         }
     };
-    assert_eq!(round(&repo, named)?.1[0].0, "derive");
-    let (_, asked) = round(&repo, named)?;
+    let (_, mut asked) = round(&repo, named)?;
+    assert_eq!(asked[0].0, "derive");
+    while asked[0].0 != "find" {
+        asked = round(&repo, named)?.1;
+    }
     let told = asked[1].1.to_string();
     for path in [SPEC, "src/simulation/world.ts"] {
         assert!(
@@ -297,7 +300,7 @@ fn written(repo: &Repo) -> Result<()> {
     };
     let paths: Vec<_> = place.files.iter().map(|file| &*file.path).collect();
     assert_eq!(paths, ["range.ts", "other.ts"]);
-    for (id, row) in (1..).zip([spec.id, files[0].id - 1]) {
+    for (id, row) in [(1, spec.id), (4, files[0].parent.context("no rule")?)] {
         let run = repo.inspect(id, false)?;
         assert_eq!(
             (&run["run"]["row"], &run["run"]["target"]),
@@ -364,11 +367,7 @@ fn renewed() -> Result<()> {
     let ends = |kind| ends(&repo, kind);
     assert_eq!(waiting(&repo)?, 2, "one promise and one invariant");
     commit(&repo, GUIDE, Some(&text("Something else")))?;
-    let (_, asked) = round(&repo, answers)?;
-    assert_eq!(asked[0].0, "find", "the promise still stands");
     use Outcome::{NoFinding, Stale, Written};
-    assert_eq!(ends(Kind::Behaviour)?, [Some(Written), Some(Stale)]);
-    assert_eq!(ends(Kind::Project)?, [Some(Stale), None]);
     let nothing: Answers = |_, _, request| {
         assert_eq!(
             request["known"],
@@ -377,6 +376,10 @@ fn renewed() -> Result<()> {
         json!({"behaviours":[]})
     };
     assert_eq!(round(&repo, nothing)?.0, NoFinding);
+    assert_eq!(ends(Kind::Behaviour)?, [Some(Written), Some(Stale)]);
+    assert_eq!(ends(Kind::Project)?, [Some(Stale), Some(NoFinding)]);
+    let (_, asked) = round(&repo, answers)?;
+    assert_eq!(asked[0].0, "find", "the promise still stands");
     commit(&repo, GUIDE, Some(&text(LATER)))?;
     let (_, asked) = round(&repo, two)?;
     assert_eq!(asked[0].0, "read", "an old version came back unread");
@@ -585,9 +588,9 @@ fn counted() -> Result<()> {
         Settles is neither in invariants nor in left_out.";
     assert_eq!(repo.inspect(1, false)?["covered"], told);
     assert_eq!(listed(&repo, Kind::Invariant)?.len(), 1);
-    assert_eq!(round(&repo, answers)?.1[0].0, "find");
     let (outcome, asked) = round(&repo, some)?;
     assert_eq!((outcome, asked[0].0), (Outcome::Interrupted, "read"));
+    assert_eq!(round(&repo, answers)?.1[0].0, "find");
     let told = asked[1].1.to_string();
     for reason in [
         "quote has less than 20 characters",
@@ -749,19 +752,16 @@ fn cut_at_each_save() -> Result<()> {
 fn rested() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path())?;
-    for path in [GUIDE, "README.md", "first.md"] {
+    for path in [GUIDE, "README.md", "a.md", "b.md", "c.md"] {
         commit(&repo, path, Some(TEXT))?;
     }
     let nothing: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
     assert_eq!(round(&repo, nothing)?.1[0].0, "read");
     let busy = "UPDATE line SET state = 'taken', run = 1 WHERE state = 'waiting'";
-    assert_eq!(repo.write(busy, [])?, 2);
-    commit(&repo, "third.md", Some(TEXT))?;
-    assert_eq!(
-        round(&repo, nothing)?.1[0].0,
-        "hunt",
-        "three readers at once"
-    );
+    assert_eq!(repo.write(busy, [])?, 4);
+    commit(&repo, "d.md", Some(TEXT))?;
+    let (_, asked) = round(&repo, nothing)?;
+    assert_eq!(asked[0].0, "hunt", "five readers at once");
     assert_eq!(waiting(&repo)?, 1);
     Ok(())
 }
