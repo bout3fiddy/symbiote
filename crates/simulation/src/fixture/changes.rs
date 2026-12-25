@@ -76,9 +76,6 @@ fn in_turn() {
 }
 
 fn next(repo: &Repo, answers: Answers) -> Result<(&'static str, Value)> {
-    let mut state = repo.state()?;
-    state.budget.rounds = 0;
-    repo.save(&state)?;
     let before = repo.rows(None, None)?;
     let (plan, first) = repo.first(repo.discover(None)?, MODELS)?;
     let (step, row) = first.context("nothing waits")?;
@@ -460,7 +457,8 @@ fn once_more() -> Result<()> {
     let (end, asked) = tried(&repo, NOTHING)?;
     assert!(asked.is_empty(), "{asked:?}");
     assert_eq!(end.err().context("a hunt")?.to_string(), "no work");
-    assert_eq!(repo.state()?.budget.rounds, 1, "a round for nothing");
+    let hunts = repo.hunts_today()? as usize;
+    assert_eq!(hunts, 2 * MODELS.len(), "a round for nothing");
     let shown = repo.invariants(100)?;
     let shown = shown["invariants"].as_array().context("no list")?;
     for rule in shown {

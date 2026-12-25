@@ -8,11 +8,11 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use symbiote_core::{Action, line::Kind, pace::DAY_MS};
+use symbiote_core::{Action, line::Kind};
 use symbiote_engine::{
     Access, Event, Plan, Repo, Runtime, SOURCE_BYTES_MAX, attached, bounded, connect,
     line::{Row, Told},
-    now_ms, storage_home,
+    storage_home,
 };
 use symbiote_providers::{catalog::MODELS, factory, github::Github};
 use symbiote_service::{DAY_SECS, notify};
@@ -265,7 +265,6 @@ fn simulation(
         assert_eq!(result.seed, seed);
         assert_eq!(result.runs, runs);
         assert_eq!(result.rejected.checked_add(result.verified), Some(runs));
-        assert!(result.budget_blocks <= runs);
         assert!(result.mutations_caught > 0);
         json!(result)
     };
@@ -673,8 +672,7 @@ fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
 
 fn status(path: &Path, json: bool) -> Result<()> {
     let repo = connect(path, Access::Existing)?.repo;
-    let state = repo.state()?;
-    let today = state.budget.used(now_ms()? / DAY_MS);
+    let today = repo.hunts_today()?;
     report(
         json!({
             "checkout":repo.root,"state_dir":repo.state_dir,"hunts_today":today,

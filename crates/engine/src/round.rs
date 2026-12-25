@@ -241,7 +241,7 @@ impl Controller<'_> {
 
     fn start(
         &mut self,
-        mut state: State,
+        state: State,
         hunters: &[&str],
         is_told: bool,
         tried: &mut Option<Tried>,
@@ -249,8 +249,7 @@ impl Controller<'_> {
         if self.is_full()? {
             return Ok(None);
         }
-        let (day, limit) = (self.options.day, self.options.hunts_per_day);
-        let can_hunt = state.budget.used(day) < limit;
+        let can_hunt = self.repo.hunts_today()? < self.options.hunts_per_day;
         let is_open = !is_told && has_seat(Action::Hunt, &self.repo.steps()?);
         let mut offered = self.repo.offered(now_ms()?)?.into_iter();
         let is_new = offered.any(|row| row.starts(is_told, can_hunt));
@@ -269,11 +268,6 @@ impl Controller<'_> {
         };
         ensure!(base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
-        if !is_told && matches!(step, Step::Baseline | Step::Hunt) {
-            let reserved = state.budget.reserve(day, limit);
-            ensure!(reserved.is_ok(), "system day precedes the last hunt");
-            assert!((1..=limit).contains(&state.budget.rounds));
-        }
         self.open(state, plan, step, selection).map(Some)
     }
 

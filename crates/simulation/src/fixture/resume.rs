@@ -87,7 +87,6 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
         assert!(repo.recover_workers()?.is_empty(), "a pause is no try");
     }
     let run = repo.inspect(1, false)?;
-    let mut state = repo.state()?;
     assert!(repo.working()?.is_empty());
     assert!(run["outcome"].is_null());
     let lost = match end {
@@ -102,10 +101,8 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let cuts = u32::from(end != End::Stop);
     assert_eq!((left.id, left.cut_offs), (1, cuts));
     assert_eq!(left.after_ms > 0, end == End::Error);
-    state.budget.rounds = u32::MAX;
-    repo.save(&state)?;
     if end == End::Error {
-        assert!(next_round(&repo, case, "").is_err(), "did not wait");
+        assert!(round_of(&repo, case, "", 0).is_err(), "did not wait");
         wake(&repo)?;
     }
     let ahead = symbiote_engine::now_ms()? + DAY_MS;
@@ -117,7 +114,7 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     assert!(!is_talk, "kept a conversation: {at} {end:?}");
     let next = at + usize::from(end == End::Stop);
     let verdict = if next > 2 { "" } else { "supported" };
-    let (run, actions) = next_round(&repo, case, verdict)?;
+    let (run, actions) = round_of(&repo, case, verdict, 0)?;
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
     assert_eq!(actions, STEPS[next..], "{at} {end:?}");
     let run = repo.inspect(1, false)?;
@@ -563,6 +560,15 @@ fn next_round(
     case: Sample,
     verdict: &'static str,
 ) -> Result<(symbiote_engine::Record, Vec<Action>)> {
+    round_of(repo, case, verdict, 99)
+}
+
+fn round_of(
+    repo: &Repo,
+    case: Sample,
+    verdict: &'static str,
+    hunts_per_day: u32,
+) -> Result<(symbiote_engine::Record, Vec<Action>)> {
     let mut actions = Vec::new();
     let mut team = Team {
         model: AnyStage(case, verdict),
@@ -571,7 +577,7 @@ fn next_round(
     crate::delivery::preflight(repo)?;
     let run = Controller {
         repo,
-        options: options(),
+        options: hunting(hunts_per_day),
         emit: &mut |event| {
             if let Event::Dispatch { action, .. } = event {
                 actions.push(action)

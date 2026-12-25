@@ -100,7 +100,6 @@ pub trait Workers {
 }
 
 pub struct Options {
-    pub day: u64,
     pub hunts_per_day: u32,
     pub runtime: Option<Runtime>,
     pub stop: fn() -> bool,

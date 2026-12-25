@@ -10,7 +10,7 @@ use symbiote_core::accept::{Gate, Merge};
 use symbiote_core::request::Charge;
 use symbiote_core::schedule::DELIVERY_WAIT_SECS;
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
-use symbiote_engine::{Origin, Sheet, State};
+use symbiote_engine::{Origin, Sheet};
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::sandbox::Unavailable;
 use symbiote_service::{DAY_SECS, Host, Settings, notify, notify_all};
@@ -273,14 +273,6 @@ impl Loop<'_> {
     fn logins(&self) -> u64 {
         self.switches.logins.load(Ordering::Relaxed)
     }
-
-    fn change(&self, edit: impl FnOnce(&mut State)) -> Result<()> {
-        let _lock = self.repo.lock()?;
-        let mut state = self.repo.state()?;
-        edit(&mut state);
-        self.repo.save(&state)?;
-        self.wake()
-    }
 }
 
 impl Drop for Loop<'_> {
@@ -448,8 +440,7 @@ fn unattended(case: Sample) -> Result<()> {
         repo.pause(false)?;
         seen.wake()?;
         assert!(seen.rests()?);
-        let state = repo.state()?;
-        assert_eq!((repo.last_run()?, state.budget.rounds), (2, 1));
+        assert_eq!((repo.last_run()?, repo.hunts_today()?), (2, 1));
         assert_eq!(repo.approvals()?.len(), 1, "lost a finished fix");
         add(&repo, "other.py", case.source)?;
         seen.switches.is_fruitless.store(true, Ordering::Relaxed);
@@ -459,7 +450,8 @@ fn unattended(case: Sample) -> Result<()> {
         for count in [1, 2, 4, 4] {
             assert_eq!(repo.write(others, [count])?, count);
         }
-        seen.change(|state| state.budget.day -= 1)?;
+        a_day_later(&repo)?;
+        seen.wake()?;
         assert_eq!(seen.until("complete")?["wait_secs"], DAY_SECS);
         assert_eq!(repo.last_run()?, 3, "no round on a new day");
         Ok(())
@@ -517,7 +509,7 @@ fn handed_in(case: Sample) -> Result<()> {
         let path = [case.path, "other.py"][usize::from(is_first)];
         let told = report(&repo, "a limit is not kept", Some(path), None)?;
         assert_eq!(seen.until("reserved")?["path"], ".", "no search first");
-        assert_eq!(repo.state()?.budget.rounds, 1, "counted a search");
+        assert_eq!(repo.hunts_today()?, 1, "counted a search");
         let working: Vec<_> = repo.working()?.iter().map(|run| run.id).collect();
         assert_eq!(working.first(), Some(&1), "waited for the long hunt");
         seen.switches.is_held.store(false, Ordering::Relaxed);

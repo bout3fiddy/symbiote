@@ -12,7 +12,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
-use symbiote_core::{Budget, Outcome, schedule::CutOff};
+use symbiote_core::{Outcome, schedule::CutOff};
 use tempfile::NamedTempFile;
 
 pub(crate) const HISTORY_MAX: usize = 50;
@@ -79,7 +79,6 @@ pub struct Record {
 #[derive(Default, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
-    pub budget: Budget,
     pub baseline: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baseline_cache: Vec<BaselineCacheEntry>,

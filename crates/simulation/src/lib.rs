@@ -13,7 +13,7 @@ mod verification;
 use anyhow::{Result, bail};
 pub use fixture::replay;
 use serde::Serialize;
-use symbiote_core::{Budget, Claim, Edit, Limit, Observation, Outcome, REPLAYS, Reply, Step};
+use symbiote_core::{Claim, Edit, Observation, Outcome, REPLAYS, Reply, Step};
 
 pub const DEFAULT_FIXTURE: symbiote_engine::Runtime = symbiote_engine::Runtime::Python;
 
@@ -24,7 +24,6 @@ pub struct Report {
     pub verified: u32,
     pub rejected: u32,
     pub mutations_caught: usize,
-    pub budget_blocks: u32,
     pub provider_month: pace::MonthReport,
 }
 
@@ -38,10 +37,8 @@ pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
     device::replay()?;
     delivery::sweep()?;
     let mut stream = Stream(seed);
-    let mut budget = Budget::default();
     let mut verified = 0;
     let mut mutations_caught = 0;
-    let mut budget_blocks = 0;
     for &fault in &CASES {
         for i in 0..REPLAYS {
             let result = trace(fault, i)?;
@@ -54,29 +51,7 @@ pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
             }
         }
     }
-    let mut clock = 1;
-    let mut used = 0;
-    let limit = 6;
     for i in 0..runs {
-        if stream.next().is_multiple_of(12) {
-            clock += 1;
-            used = 0;
-        }
-        let result = budget.reserve(clock, limit);
-        if used == limit {
-            assert!(result == Err(Limit::DailyRounds), "over budget");
-            budget_blocks += 1;
-        } else {
-            assert!(result.is_ok(), "incorrectly blocked");
-            used += 1;
-        }
-        let saved = serde_json::to_vec(&budget)?;
-        budget = serde_json::from_slice(&saved)?;
-        assert!(
-            budget.reserve(clock - 1, limit) == Err(Limit::ClockMovedBack),
-            "clock rollback"
-        );
-        assert!(budget.rounds == used, "restart lost count");
         let fault = CASES[(stream.next() as usize) % CASES.len()];
         let result = trace(fault, (stream.next() as usize) % REPLAYS)?;
         assert!(
@@ -91,7 +66,6 @@ pub fn simulate(seed: u64, runs: u32) -> Result<Report> {
         verified,
         rejected: runs - verified,
         mutations_caught,
-        budget_blocks,
         provider_month: pace::simulate_month(seed)?,
     })
 }

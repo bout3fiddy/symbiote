@@ -73,13 +73,14 @@ impl<H: Host> Service<'_, H> {
         let unfinished = self.repo.unfinished()?;
         let first_ms = unfinished.iter().map(|run| run.after_ms).min();
         assert!(first_ms.is_some() || unfinished.is_empty());
+        assert!(unfinished.iter().all(|run| run.id > 0));
         let wait_ms = first_ms.map_or(DAY_MS, |at_ms| at_ms.saturating_sub(now_ms));
         Ok(wait_ms.div_ceil(1000).min(DAY_SECS))
     }
 
     fn hunts_left(&self) -> Result<u32> {
         let limit = self.settings.hunts_per_day;
-        let used = self.repo.state()?.budget.used(now_ms()? / DAY_MS);
+        let used = self.repo.hunts_today()?;
         let left = limit.saturating_sub(used);
         assert!(left <= limit);
         assert_eq!(left == 0, used >= limit);
@@ -273,13 +274,10 @@ impl<H: Host> Pool<'_, H> {
             settings,
             host,
         } = self.service;
-        let day = now_ms()? / DAY_MS;
-        assert!(day > 0);
         assert!(settings.hunts_per_day > 0);
         act(&mut Controller {
             repo,
             options: Options {
-                day,
                 hunts_per_day: settings.hunts_per_day,
                 runtime: settings.runtime,
                 stop: settings.stop,

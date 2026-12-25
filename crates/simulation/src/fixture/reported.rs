@@ -52,6 +52,14 @@ fn start(root: &Path, case: Sample) -> Result<Repo> {
 }
 
 fn round(repo: &Repo, model: Reporter<'_>) -> Result<(Outcome, Vec<Action>, Vec<String>)> {
+    round_of(repo, model, 99)
+}
+
+fn round_of(
+    repo: &Repo,
+    model: Reporter<'_>,
+    hunts_per_day: u32,
+) -> Result<(Outcome, Vec<Action>, Vec<String>)> {
     let mut actions = vec![];
     let mut team = Team {
         sandbox: Disposable::new(model.case)?,
@@ -59,7 +67,7 @@ fn round(repo: &Repo, model: Reporter<'_>) -> Result<(Outcome, Vec<Action>, Vec<
     };
     let run = Controller {
         repo,
-        options: options(),
+        options: hunting(hunts_per_day),
         emit: &mut |event| {
             if let Event::Dispatch { action, .. } = event {
                 actions.push(action);
@@ -80,16 +88,9 @@ fn search<'a>(
     let found = &reports(repo, None)?;
     let is_open = |bug: &Value| bug["state"] == "waiting";
     assert!(found.iter().any(is_open), "an answer before the hunt");
-    let (day, limit) = (options().day, options().hunts_per_day);
-    let spend = |rounds| {
-        let mut state = repo.state()?;
-        state.budget = symbiote_core::Budget { day, rounds };
-        repo.save(&state)
-    };
-    spend(limit)?;
-    let ended = round(repo, model())?;
-    assert_eq!(repo.state()?.budget.rounds, limit, "counted a report");
-    spend(0)?;
+    let before = repo.hunts_today()?;
+    let ended = round_of(repo, model(), 0)?;
+    assert_eq!(repo.hunts_today()?, before, "counted a report");
     Ok(ended)
 }
 

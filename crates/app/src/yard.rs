@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use symbiote_core::pace::DAY_MS;
 use symbiote_engine::{Repo, bounded, now_ms};
 
 const BEAT: Duration = Duration::from_millis(700);
@@ -362,7 +361,7 @@ impl Yard {
         let status: Value = serde_json::from_slice(&status)?;
         let limit = status["hunts_per_day"].as_u64();
         assert!(limit != Some(0));
-        let used = self.repo.state()?.budget.used(now_ms()? / DAY_MS);
+        let used = self.repo.hunts_today()?;
         Ok(limit.filter(|limit| u64::from(used) >= *limit))
     }
 

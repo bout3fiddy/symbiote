@@ -273,19 +273,21 @@ fn catalog_slot(payload: &Value, path: &str) -> Result<u64> {
 }
 
 fn learn(repo: &Repo) -> Result<()> {
-    fs::create_dir_all(&repo.state_dir)?;
-    let mut state = repo.state()?;
     let mut controller = Controller {
         repo,
-        options: options(),
+        options: hunting(0),
         emit: &mut |_| {},
     };
-    let (day, rounds) = (controller.options.day, controller.options.hunts_per_day);
-    state.budget = symbiote_core::Budget { day, rounds };
-    repo.save(&state)?;
     assert!(controller.round(&mut Cut)?.is_none(), "a round too many");
-    state.budget.rounds = 0;
-    repo.save(&state)
+    Ok(())
+}
+
+fn a_day_later(repo: &Repo) -> Result<()> {
+    let sql = "UPDATE run SET record =
+        json_set(record, '$.started_ms', record ->> '$.started_ms' - ?1)";
+    assert!(repo.write(sql, [symbiote_core::pace::DAY_MS])? > 0);
+    assert_eq!(repo.hunts_today()?, 0, "yesterday counts");
+    Ok(())
 }
 
 fn look_again(repo: &Repo) -> Result<()> {
@@ -422,9 +424,12 @@ fn check_runtime(runtime: Runtime) -> Result<()> {
 }
 
 fn options() -> Options {
+    hunting(99)
+}
+
+fn hunting(hunts_per_day: u32) -> Options {
     Options {
-        day: 1,
-        hunts_per_day: 10,
+        hunts_per_day,
         runtime: None,
         stop: || false,
     }

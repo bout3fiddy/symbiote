@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::intent::{PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, OPEN_MAX, Waiting, is_quiet, line_up};
+use symbiote_core::pace::DAY_MS;
 use symbiote_core::{Action, Claim, Outcome, Severity};
 pub use told::Told;
 pub(crate) use told::hand_over;
@@ -91,6 +92,9 @@ const UP: &str = "up (id, is_reported, is_wide, harm, parent) AS (
             line.parent
         FROM up JOIN line ON line.id = up.parent
     )";
+const TODAY: &str = "SELECT record ->> '$.run.row' FROM run WHERE record ->> '$.started_ms' >= ?1";
+const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
+    WHERE up.parent IS NULL AND kind = 'files' AND is_reported IS NOT TRUE";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
         'misses', misses,
         'is_reported', json(iif(is_reported, 'true', 'false')),
@@ -537,6 +541,14 @@ impl Repo {
         assert!(waiting.len() + tried.len() >= count);
         waiting.retain(|row| can_hunt || row.kind != Kind::Files);
         Ok(is_quiet(&waiting))
+    }
+
+    pub fn hunts_today(&self) -> Result<u32> {
+        let now = crate::now_ms()?;
+        let hunts = self.read::<u32>(&climbing(TODAY, HUNTS), [now - now % DAY_MS])?;
+        assert!(now >= DAY_MS);
+        assert!(hunts.len() <= 1);
+        Ok(hunts.into_iter().sum())
     }
 
     pub(crate) fn steps(&self) -> Result<Vec<Action>> {

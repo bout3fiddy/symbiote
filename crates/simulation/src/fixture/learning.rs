@@ -75,7 +75,6 @@ fn land_initial(repo: &Repo, case: Sample, policy: &Path) -> Result<String> {
     let mut ctl = Controller {
         repo,
         options: Options {
-            day: 7,
             hunts_per_day: 4,
             ..options()
         },
@@ -109,7 +108,6 @@ fn reintroduce(repo: &Repo, case: Sample, first: String) -> Result<()> {
     let mut ctl = Controller {
         repo,
         options: Options {
-            day: 7,
             hunts_per_day: 4,
             ..options()
         },

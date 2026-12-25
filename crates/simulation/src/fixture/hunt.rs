@@ -258,13 +258,21 @@ pub(super) fn work(
 }
 
 pub(super) fn work_as<'a>(repo: &Repo, model: Crew<'a>) -> Result<(Outcome, Crew<'a>)> {
+    work_within(repo, 99, model)
+}
+
+fn work_within<'a>(
+    repo: &Repo,
+    hunts_per_day: u32,
+    model: Crew<'a>,
+) -> Result<(Outcome, Crew<'a>)> {
     let mut team = Team {
         sandbox: Disposable::new(sample(Runtime::Bun))?,
         model,
     };
     let run = Controller {
         repo,
-        options: options(),
+        options: hunting(hunts_per_day),
         emit: &mut |_| {},
     }
     .round(&mut team)?
@@ -344,7 +352,7 @@ fn walked() -> Result<()> {
         }
     }
     landed(&repo)?;
-    let spent = repo.state()?.budget.rounds;
+    let spent = repo.hunts_today()?;
     let models = &repo.report(50)?["standings"]["hunt"];
     let models = models.as_object().context("nobody hunted")?.values();
     let kinds = models.flat_map(|model| [&model["sound"], &model["unsound"]]);
@@ -356,28 +364,27 @@ fn walked() -> Result<()> {
 fn hunted_out() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path())?;
-    let set = |day, rounds| -> Result<()> {
-        let mut state = repo.state()?;
-        state.budget = symbiote_core::Budget { day, rounds };
-        repo.save(&state)
-    };
-    let limit = options().hunts_per_day;
     let bug = resume::found(sample(Runtime::Bun), None)?;
     repo.add_row(&bug.draft())?;
-    set(options().day, limit)?;
-    let (outcome, crew) = work(&repo, &[], "supported")?;
-    assert_eq!((outcome, crew.steps()[0]), (Outcome::Ready, "judge"));
+    let work = |hunts_per_day, hunts: &[Value]| {
+        let (outcome, crew) = work_within(&repo, hunts_per_day, Crew::new(hunts, "supported"))?;
+        Ok::<_, anyhow::Error>((outcome, crew.steps()))
+    };
+    let (outcome, steps) = work(0, &[])?;
+    assert_eq!((outcome, steps[0]), (Outcome::Ready, "judge"));
     for step in ["derive", "read", "derive", "derive", "find", "find"] {
-        assert_eq!(work(&repo, &[], "")?.1.steps(), [step], "waited for a hunt");
+        assert_eq!(work(0, &[])?.1, [step], "waited for a hunt");
     }
-    let idle = || work(&repo, &[], "").err().map(|error| error.to_string());
-    assert_eq!(idle().as_deref(), Some("no work"), "hunted on");
+    let idle = |limit| work(limit, &[]).err().map(|error| error.to_string());
+    assert_eq!(idle(0).as_deref(), Some("no work"), "hunted on");
     commit(&repo, "more.md", Some(TEXT))?;
-    assert_eq!(work(&repo, &[], "")?.1.steps(), ["read"], "left unread");
-    assert_eq!(repo.state()?.budget.rounds, limit, "counted another step");
-    set(options().day - 1, limit)?;
-    assert_eq!(work(&repo, &[nothing()], "")?.1.steps(), ["hunt"]);
-    assert_eq!(repo.state()?.budget.rounds, 1);
+    assert_eq!(work(0, &[])?.1, ["read"], "left unread");
+    assert_eq!(repo.hunts_today()?, 0, "counted another step");
+    assert_eq!(work(1, &[nothing()])?.1, ["hunt"]);
+    assert_eq!(repo.hunts_today()?, 1);
+    assert_eq!(idle(1).as_deref(), Some("no work"), "hunted twice");
+    a_day_later(&repo)?;
+    assert_eq!(work(1, &[nothing()])?.1, ["hunt"], "no hunt on a new day");
     Ok(())
 }
 

@@ -14,6 +14,7 @@ CREATE TABLE run (
 ) STRICT;
 
 CREATE INDEX run_bug ON run (record ->> '$.run.bug');
+CREATE INDEX run_started ON run (record ->> '$.started_ms');
 
 CREATE TABLE line (
   id INTEGER PRIMARY KEY CHECK (id > 0),

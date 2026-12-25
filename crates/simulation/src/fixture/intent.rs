@@ -297,7 +297,7 @@ fn walked() -> Result<()> {
         assert_eq!((*name, outcome), (step, end));
         seen.extend(asked);
     }
-    assert_eq!(repo.state()?.budget.rounds, 2, "took a round of the day");
+    assert_eq!(repo.hunts_today()?, 2, "took a round of the day");
     let version = &repo.inspect(1, false)?["knobs"]["derive_version"];
     assert_eq!(version, &json!(KNOBS.derive_version), "which instructions?");
     for (job, ends) in [
@@ -333,7 +333,7 @@ fn walked() -> Result<()> {
     commit(&repo, "third.ts", Some("export const third = 3\n"))?;
     round(&repo, answers)?;
     assert_eq!(rows(&repo, None)?.len(), count, "one version, two rows");
-    assert_eq!(repo.state()?.budget.rounds, 4);
+    assert_eq!(repo.hunts_today()?, 4);
     Ok(())
 }
 
