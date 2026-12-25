@@ -85,8 +85,11 @@ fn start() {
     assert_eq!(known.claim(), Some(&sample_claim()));
     assert!(Step::Hunt.claim().is_none());
     assert!(known.clone().advance(Reply::Baseline).is_err());
-    let back = Step::Baseline.advance(Reply::Recurrence(sample_claim()));
-    assert_eq!(back, Ok(known), "a bug that came back was not proved");
+    let back = Reply::Recurrence(sample_claim());
+    for (step, reply) in [(Step::Baseline, back), (Step::Hunt, Reply::Listed)] {
+        let next = step.advance(reply);
+        assert_eq!(next, Ok(Step::Stop(Outcome::Written)), "it went on");
+    }
 }
 
 fn reproduction() {

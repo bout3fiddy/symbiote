@@ -51,6 +51,7 @@ fn tested(case: Sample, is_known: bool) -> Result<()> {
     let mut fix = case.fix();
     fix["invariant"] = json!("The limit is never passed.");
     let first = round(&repo, case, fix, None)?;
+    let id = first.ticket.id;
     land(&repo, Some(first))?;
     commit(&repo, &[("range.ts", &(text(&repo)? + LATER))])?;
     if !is_known {
@@ -59,12 +60,12 @@ fn tested(case: Sample, is_known: bool) -> Result<()> {
             1
         );
     }
-    let why = repo.redo(1, None).err().context("nobody wants a test")?;
+    let why = repo.redo(id, None).err().context("nobody wants a test")?;
     assert!(why.to_string().ends_with("the policy asks for none"));
     let policy = dir.path().join(".git/policy.json");
     fs::write(&policy, r#"{"retain_regression":true}"#)?;
     repo.policy(Some(&policy))?;
-    repo.redo(1, None)?;
+    repo.redo(id, None)?;
     let main = repo.base()?.head;
     let test = ["range.test.ts", "", case.probe];
     let change = [case.path, case.before, case.after];
@@ -105,27 +106,28 @@ fn redone(case: Sample, after: After) -> Result<()> {
     big["test"] = json!("limit");
     big["invariant"] = json!("The lower number wins.");
     let run = round(&repo, case, big, None)?;
-    assert!(repo.redo(1, Some(WHY)).is_err(), "it is not merged");
+    let id = run.ticket.id;
+    assert!(repo.redo(id, Some(WHY)).is_err(), "it is not merged");
     let fix = run.ticket.proposal.context("no proposal")?.commit;
     repo.git(&["merge", "-q", "--squash", &fix])?;
     commit(&repo, &[("helper.ts", MIXED)])?;
-    repo.done(1, None, Some(&repo.base()?.head), None)?;
+    repo.done(id, None, Some(&repo.base()?.head), None)?;
     let later = text(&repo)? + LATER;
     commit(&repo, &[(case.path, &later)])?;
     if after == After::NeededElsewhere {
         commit(&repo, &[("other.test.ts", NEEDS)])?;
     }
-    charge(&repo, 1)?;
+    charge(&repo, id)?;
     assert!(repo.redo(1, Some(" ")).is_err(), "no reason given");
     assert!(repo.redo(9, Some(WHY)).is_err(), "took back an unknown run");
     let why = repo
-        .redo(1, None)
+        .redo(id, None)
         .err()
         .context("asked for a second test")?;
-    assert_eq!(why.to_string(), "run 1 brought its own test");
+    assert_eq!(why.to_string(), format!("run {id} brought its own test"));
     queue(&repo)?;
-    let taken = json!(repo.redo(1, Some(WHY))?);
-    let hunt = &repo.inspect(1, false)?["stages"][0];
+    let taken = json!(repo.redo(id, Some(WHY))?);
+    let hunt = &repo.inspect(id - 1, false)?["stages"][0];
     assert_eq!(
         (&taken["body"]["undo"]["why"], &taken["body"]["finder"]),
         (&json!(WHY), &hunt["meter"]["model"])
@@ -144,7 +146,7 @@ fn redone(case: Sample, after: After) -> Result<()> {
                 assert_eq!(run.outcome, Outcome::NoRepair);
             }
             if after == After::TooCostly {
-                charge(&repo, 2)?;
+                charge(&repo, repo.last_run()?)?;
             }
             assert_eq!(repo.base()?.head, main, "lost the merged fix");
             passed_over(&repo, case, 0)
@@ -172,7 +174,7 @@ fn settled(repo: &Repo, case: Sample) -> Result<()> {
     check_main(repo, case, LATER)?;
     assert_eq!(repo.git(&["rev-parse", "HEAD^"])?, main, "not one commit");
     assert!(open_bugs(repo, true)?.is_empty());
-    for done in [1, id] {
+    for done in [id - 1, id] {
         assert!(repo.redo(done, Some(WHY)).is_err(), "took {done} back");
     }
     Ok(())

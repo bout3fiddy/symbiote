@@ -34,14 +34,16 @@ pub(super) fn replay() -> Result<()> {
             emit: &mut |_| {},
         };
         let run = controller.round(&mut script(case)?)?;
-        assert_eq!(run.context("missing run")?.outcome, Outcome::Ready);
+        let run = run.context("missing run")?;
+        assert_eq!(run.outcome, Outcome::Ready);
+        let id = run.ticket.id;
         let again = controller.round(&mut script(case)?)?;
         assert!(again.is_none(), "hunted in a file whose fix waits");
         assert_eq!(repo.approvals()?.len(), 1);
         let fix = repo.next(1)?;
         let fix = fix.context("a finished fix was not handed out")?;
-        assert_eq!(fix["id"], 1);
-        check_stages(&repo, checks)?;
+        assert_eq!(fix["id"], id);
+        check_stages(&repo, id, checks)?;
         assert_eq!(fix["proof"]["claim"]["probe"], case.probe);
         assert!(repo.next(LEASE_MS)?.is_none(), "handed out twice");
         let mut again = repo
@@ -55,16 +57,16 @@ pub(super) fn replay() -> Result<()> {
         moved_base(&repo, is_merged)?;
         let now = Some(2);
         assert!(
-            repo.done(1, now, commit, None).is_err(),
+            repo.done(id, now, commit, None).is_err(),
             "counted before it was merged"
         );
         assert!(
-            repo.done(1, now, None, Some(" ")).is_err(),
+            repo.done(id, now, None, Some(" ")).is_err(),
             "turned down without a reason"
         );
-        settle(&repo, now, commit.filter(|_| is_merged))?;
+        settle(&repo, id, now, commit.filter(|_| is_merged))?;
         assert!(repo.approvals()?.is_empty());
-        assert!(repo.done(1, now, commit, None).is_err(), "answered twice");
+        assert!(repo.done(id, now, commit, None).is_err(), "answered twice");
     }
     local()
 }
@@ -202,8 +204,8 @@ fn moved_base(repo: &Repo, is_landing: bool) -> Result<()> {
     Ok(())
 }
 
-fn check_stages(repo: &Repo, checks: usize) -> Result<()> {
-    let run = repo.inspect(1, false)?;
+fn check_stages(repo: &Repo, id: u64, checks: usize) -> Result<()> {
+    let run = repo.inspect(id, false)?;
     let stages = run["stages"].as_array().context("missing stages")?;
     let last = |action| stages.iter().rfind(|stage| stage["action"] == action);
     let verified = &last("verify").context("never verified")?["meter"]["checks"];
@@ -214,22 +216,25 @@ fn check_stages(repo: &Repo, checks: usize) -> Result<()> {
     Ok(())
 }
 
-fn settle(repo: &Repo, claim: Option<u32>, commit: Option<&str>) -> Result<()> {
+fn settle(repo: &Repo, id: u64, claim: Option<u32>, commit: Option<&str>) -> Result<()> {
     let why = commit.is_none().then_some("The limit is a floor by design");
     if let Some(commit) = commit {
         repo.git(&["merge", "-q", "--ff-only", commit])?;
     }
     let before = repo.approvals()?;
     for late in [Some(1), None] {
-        let answer = repo.done(1, late, commit, why);
+        let answer = repo.done(id, late, commit, why);
         assert!(answer.is_err(), "an old claim answered for a newer one");
         assert_eq!(repo.approvals()?, before);
-        assert!(repo.inspect(1, false)?["delivery"].is_null());
+        assert!(repo.inspect(id, false)?["delivery"].is_null());
     }
-    let record = repo.done(1, claim, commit, why)?;
+    let record = repo.done(id, claim, commit, why)?;
     let outcome = [Outcome::Declined, Outcome::Landed][usize::from(commit.is_some())];
     assert_eq!(record.outcome, outcome);
-    assert_eq!(repo.inspect(1, false)?["delivery"]["merged"], json!(commit));
+    assert_eq!(
+        repo.inspect(id, false)?["delivery"]["merged"],
+        json!(commit)
+    );
     let merged: Vec<_> = commit.map(str::to_owned).into_iter().collect();
     assert_eq!(
         repo.good_merges()?,

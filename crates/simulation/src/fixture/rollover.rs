@@ -37,9 +37,10 @@ pub(super) fn replay() -> Result<()> {
     assert!(r1.outcome == Outcome::Ready);
     assert_eq!(team.model.turn, ASKED.len());
     let credits = [("hunt", GLM), ("judge", KIMI), ("repair", GLM)];
-    credited(&repo, r1.ticket.id, &credits)?;
+    credited(&repo, 0, &credits)?;
     let handed = [(ERGO, GLM), (ERGO, KIMI), (ERGO, GLM)];
-    stood_in(&repo, r1.ticket.id, &handed)?;
+    stood_in(&repo, 0, &handed)?;
+    let last = r1.ticket.id;
     land(&repo, Some(r1))?;
     fs::write(&policy, r#"{"include":["other.ts"]}"#)?;
     repo.policy(Some(&policy))?;
@@ -48,14 +49,14 @@ pub(super) fn replay() -> Result<()> {
     let r2 = controller.round(&mut team)?;
     let r2 = r2.context("missing phase 1 round")?;
     assert!(r2.outcome == Outcome::NoFinding, "expected no finding");
-    credited(&repo, r2.ticket.id, &[("hunt", ERGO)])?;
-    stood_in(&repo, r2.ticket.id, &[])?;
+    credited(&repo, last, &[("hunt", ERGO)])?;
+    stood_in(&repo, last, &[])?;
     Ok(())
 }
 
-fn credited(repo: &Repo, run: u64, credits: &[(&str, &str)]) -> Result<()> {
-    let trace = repo.inspect(run, false)?;
-    let stages = trace["stages"].as_array().context("missing stages")?;
+fn credited(repo: &Repo, last: u64, credits: &[(&str, &str)]) -> Result<()> {
+    let sql = "SELECT record FROM stage WHERE run > ?1 ORDER BY run, nr";
+    let stages = repo.read::<Value>(sql, [last])?;
     for (action, model) in credits {
         let stage = stages.iter().find(|stage| stage["action"] == *action);
         let meter = &stage.context("missing stage")?["meter"];
@@ -64,11 +65,12 @@ fn credited(repo: &Repo, run: u64, credits: &[(&str, &str)]) -> Result<()> {
     Ok(())
 }
 
-fn stood_in(repo: &Repo, run: u64, expected: &[(&str, &str)]) -> Result<()> {
+fn stood_in(repo: &Repo, last: u64, expected: &[(&str, &str)]) -> Result<()> {
     let sql = "SELECT json_array(call.value ->> '$.instead_of', call.value ->> '$.model')
         FROM stage, json_each(record, '$.meter.calls') AS call
-        WHERE run = ?1 AND call.value ->> '$.instead_of' IS NOT NULL ORDER BY nr, call.key";
-    let handed = repo.read::<Value>(sql, [run])?;
+        WHERE run > ?1 AND call.value ->> '$.instead_of' IS NOT NULL
+        ORDER BY run, nr, call.key";
+    let handed = repo.read::<Value>(sql, [last])?;
     assert_eq!(json!(handed), json!(expected), "hid who took over");
     Ok(())
 }

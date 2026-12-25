@@ -341,7 +341,7 @@ impl Step {
                 Stop([NoFinding, Written][usize::from(has_rows)])
             }
             (Baseline, Reply::Baseline) => Hunt,
-            (Baseline, Reply::Recurrence(claim)) => Prove(claim),
+            (Baseline, Reply::Recurrence(_)) | (Hunt, Reply::Listed) => Stop(Written),
             (Hunt, Reply::Hunt(Some(claim))) => Prove(claim),
             (Hunt, Reply::Hunt(None)) => Stop(NoFinding),
             (Baseline | Hunt, Reply::KnownFinding) => Stop(Duplicate),
@@ -386,15 +386,13 @@ impl Step {
         Ok(next)
     }
 
-    pub fn hunt_on(reply: &Reply, hunts: Option<usize>, is_listed: bool) -> Self {
-        assert!(!matches!(reply, Reply::Hunt(Some(_))));
-        assert!(hunts.is_none_or(|hunts| (1..=FINDS_MAX).contains(&hunts)));
-        let is_more = hunts.is_some_and(|hunts| hunts < FINDS_MAX);
-        match reply {
-            Reply::Listed | Reply::KnownFinding if is_more => Self::Hunt,
-            _ if is_listed => Self::Stop(Outcome::Written),
-            Reply::KnownFinding => Self::Stop(Outcome::Duplicate),
-            _ => Self::Stop(Outcome::NoFinding),
+    pub fn hunt_on(self, is_open: bool, is_listed: bool) -> Self {
+        assert_ne!(self, Self::Baseline);
+        assert!(!is_listed || self.claim().is_none());
+        match self {
+            Self::Stop(Outcome::Written | Outcome::Duplicate) if is_open => Self::Hunt,
+            Self::Stop(_) if is_listed => Self::Stop(Outcome::Written),
+            next => next,
         }
     }
 

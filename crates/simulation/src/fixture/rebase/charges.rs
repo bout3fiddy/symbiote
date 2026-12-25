@@ -200,7 +200,7 @@ impl<M> Paid<M> {
 
     pub fn tally(&self, repo: &Repo) -> Result<Tally> {
         let rows = self.rows(&repo.project())?;
-        let (mut tally, mut paid) = (Tally::default(), vec![]);
+        let (mut tally, mut paid, mut hunt) = (Tally::default(), vec![], vec![]);
         for id in 1..=repo.last_run()? {
             let run = repo.inspect(id, false)?;
             let list = |name: &str| run[name].as_array().into_iter().flatten();
@@ -232,8 +232,13 @@ impl<M> Paid<M> {
             let stages = list("stages").map(|stage| told(&stage));
             let stages = stages.filter_map(Result::transpose);
             let stages = stages.collect::<Result<Vec<_>>>()?;
-            if stages != [json!(["hunt", "no_finding", []])] {
-                tally.runs.push(Told { stages, late });
+            match &stages[..] {
+                [one] if one[0] == "hunt" && one[1] == "found" => hunt = stages,
+                [one] if *one == json!(["hunt", "no_finding", []]) => {}
+                _ => {
+                    let stages = [std::mem::take(&mut hunt), stages].concat();
+                    tally.runs.push(Told { stages, late });
+                }
             }
         }
         paid.sort_unstable();
@@ -278,6 +283,7 @@ fn question(messages: &[Message]) -> Value {
         return json!(text);
     };
     stage["model_discipline"] = Value::Null;
+    stage["guidance"]["signal"] = Value::Null;
     stage
 }
 

@@ -374,7 +374,8 @@ fn landed(repo: &Repo) -> Result<()> {
     };
     let run = bug.run.context("no run")?;
     let above = repo.above(bug.id)?;
-    assert_eq!((above[1].state, above[1].run), (Progress::Taken, Some(run)));
+    let hunted = (Progress::Taken, above[0].bug()?.hunt);
+    assert_eq!((above[1].state, above[1].run), hunted);
     assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
     let above = repo.above(bug.id)?;
     let told = above.iter().map(|row| (&*row.words, row.outcome));
@@ -1256,8 +1257,9 @@ fn withdrawn_at_last() -> Result<()> {
         let row = files(&repo)?;
         let end = (row.outcome, row.tries);
         assert_eq!(end, (Some(Outcome::Unproven), LOOKS_MAX), "cut at {save}");
-        let run = repo.inspect(row.run.context("no run")?, false)?;
-        assert!(run["run"]["bug"].is_u64(), "no claim was taken back");
+        let claims = listed(&repo, Kind::Bug)?;
+        let end = claims.last().context("no claim")?.outcome;
+        assert_eq!(end, Some(Outcome::NoFinding), "no claim was taken back");
         assert!(repo.unfinished()?.is_empty());
     }
     assert!(cuts > 2, "only {cuts} cuts");
@@ -1369,7 +1371,7 @@ fn cut_at_each_save() -> Result<()> {
         let [bug] = &listed(&repo, Kind::Bug)?[..] else {
             bail!("not one bug after save {save}")
         };
-        assert_eq!((bug.parent, bug.run), (Some(row.id), row.run));
+        assert_eq!((bug.parent, bug.bug()?.hunt), (Some(row.id), row.run));
         assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
     }
     Ok(())
@@ -1438,8 +1440,9 @@ fn unsaid() -> Result<()> {
     while listed(&repo, Kind::Fix)?.is_empty() {
         let task = controller.pick(&mut Held::new(), team.models())?;
         let task = task.context("no work")?;
-        let done = controller.work(task, &mut OneFind(&mut team))?;
-        assert!(done.is_continue(), "ended without a fix");
+        if let ControlFlow::Break(run) = controller.work(task, &mut OneFind(&mut team))? {
+            assert_eq!(run.outcome, Outcome::Written, "ended without a fix");
+        }
     }
     let later = "UPDATE line SET after_ms = 1 << 52 WHERE kind = 'fix' AND state = 'waiting'";
     assert_eq!(repo.write(later, [])?, 1);
@@ -1451,7 +1454,7 @@ fn unsaid() -> Result<()> {
     at_once(&repo)?;
     assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
     repo.git(&["reset", "--hard", "-q", "HEAD~1"])?;
-    let run = row.run.context("nobody has the row")?;
+    let run = listed(&repo, Kind::Bug)?[0].run.context("no fix")?;
     assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
     assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Landed)]);
     Ok(())
@@ -1495,8 +1498,8 @@ fn stuck() -> Result<()> {
             assert!(left.after_ms > now, "did not rest");
             at_once(&repo)?;
         }
-        let run = files(&repo)?.run.context("nobody has the files")?;
-        let is_over = !repo.inspect(run, false)?["outcome"].is_null();
+        let hunt = files(&repo)?.run.context("nobody has the files")?;
+        let is_over = !repo.inspect(hunt + 1, false)?["outcome"].is_null();
         assert_eq!(is_over, cut_offs.len() == 3, "given up at the wrong time");
         repo.write("DROP TRIGGER stuck", [])?;
         assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);

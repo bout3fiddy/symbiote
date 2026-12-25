@@ -98,9 +98,16 @@ impl Case for Controller<'_> {
             };
             let run = task.run;
             match self.work(task, workers)? {
-                ControlFlow::Break(run) => return Ok(Some(run)),
-                ControlFlow::Continue(round) => held.insert(run, Some(round)),
-            };
+                ControlFlow::Continue(round) => drop(held.insert(run, Some(round))),
+                ControlFlow::Break(run) => {
+                    held.remove(&run.ticket.id);
+                    let row = run.ticket.row.filter(|_| run.outcome == Outcome::Written);
+                    let row = row.map(|row| self.repo.above(row)).transpose()?;
+                    if row.is_none_or(|rows| rows[0].body.kind() != Kind::Files) {
+                        return Ok(Some(run));
+                    }
+                }
+            }
         }
         bail!("no case ended in {STEPS_MAX} steps")
     }
@@ -374,7 +381,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     let repo = init(dir.path(), case)?;
     crate::pace::substitute_sandbox(&repo, case)?;
     let actions = first_run::propose_dirty(&repo, case)?;
-    let github = crate::delivery::replay(&repo, 2)?;
+    let github = crate::delivery::replay(&repo, repo.last_run()?)?;
     first_run::check_handoff(case)?;
     first_run::confirm_landing(&repo, case)?;
     Ok(Replay {

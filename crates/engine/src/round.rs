@@ -343,7 +343,10 @@ impl Round {
             for rule in rules.skip(1) {
                 line::take(db, rule.id, self.ticket.id, now_ms()?)?;
             }
-            self.take(db)?;
+            if let Some(bug) = self.ticket.bug {
+                let row = line::take(db, bug, run.run.id, now_ms()?)?;
+                assert_eq!(row.bug()?.undo, self.ticket.undo);
+            }
             self.next.save(db, self.ticket.id)?;
             self.evidence(db, &self.next.step)?;
             self.state.save(db)
@@ -352,15 +355,6 @@ impl Round {
             id: self.ticket.id,
             path: self.plan.target.clone(),
         });
-        Ok(())
-    }
-
-    fn take(&self, db: &Saving<'_>) -> Result<()> {
-        assert!(self.ticket.id > 0);
-        if let Some(bug) = self.ticket.bug {
-            let row = line::take(db, bug, self.ticket.id, now_ms()?)?;
-            assert_eq!(row.bug()?.undo, self.ticket.undo);
-        }
         Ok(())
     }
 
@@ -473,7 +467,6 @@ impl Round {
         if let (Step::Simulate(slice), Reply::Simulate(verdict)) = (&self.next.step, &reply) {
             repo.sliced(&self.plan, slice, verdict)?;
         }
-        let is_moved = self.refocus(repo, &reply, &mut sheet)?;
         repo.recheck(&self.plan, &mut reply, &mut sheet)?;
         repo.change(|db| {
             if let Some(row) = given {
@@ -483,7 +476,7 @@ impl Round {
             }
             let mut result = Some((reply, sheet));
             while let Some((reply, sheet)) = result {
-                result = self.result(db, reply, sheet, is_moved)?;
+                result = self.result(db, reply, sheet)?;
             }
             self.state.save(db)
         })
@@ -494,11 +487,9 @@ impl Round {
         db: &Saving<'_>,
         mut reply: Reply,
         mut sheet: Sheet,
-        is_moved: bool,
     ) -> Result<Option<(Reply, Sheet)>> {
         self.claim(db)?;
         let step = self.next.step.clone();
-        assert!(!is_moved || step == Step::Hunt);
         let refused = match step {
             Step::Review(_) => Outcome::Rejected,
             _ => Outcome::Regression,
@@ -513,12 +504,9 @@ impl Round {
         self.adopt(db, &mut reply, &mut sheet)?;
         let revise = self.next.attempts.retry(&step, &reply, &sheet);
         let is_partial = sheet.meter.differential_pass || sheet.fast;
-        self.note(db, (&step, &reply), sheet, changed, is_moved)?;
-        self.next.step = match (revise, &reply) {
-            (Some(next), _) if !self.is_overspent(db, &next)? => next,
-            (_, Reply::Hunt(None) | Reply::Listed | Reply::KnownFinding) if step == Step::Hunt => {
-                self.hunt_on(db, &reply)?
-            }
+        self.note(db, (&step, &reply), sheet, changed)?;
+        self.next.step = match revise {
+            Some(next) if !self.is_overspent(db, &next)? => next,
             _ => self.advance(db, step, reply, is_partial)?,
         };
         self.hand_on(db, refused)?;
@@ -585,7 +573,6 @@ impl Round {
         (step, reply): (&Step, &Reply),
         sheet: Sheet,
         changed: Option<Vec<String>>,
-        is_moved: bool,
     ) -> Result<()> {
         assert!(self.ticket.proposal.is_none());
         if let (Step::Publish(fix), Reply::Publish { branch, commit }) = (step, reply) {
@@ -604,9 +591,6 @@ impl Round {
                 trace.begin(action)?;
             }
             trace.measured(sheet, Ok(reply))?;
-            if is_moved {
-                trace.planned(&self.plan);
-            }
             if let Some(changed) = changed {
                 trace.changed = changed;
             }
@@ -631,8 +615,12 @@ impl Round {
             self.state.record_baseline(key, vec![], false);
         }
         assert!(!is_clean || self.state.baseline == self.plan.key());
+        let is_hunt = matches!(step, Step::Baseline | Step::Hunt);
         let next = step.advance(reply);
         let mut next = next.map_err(|_| anyhow::anyhow!("reply belongs to another stage"))?;
+        if is_hunt {
+            next = self.hunt_on(db, next)?;
+        }
         let is_ready = matches!(next, Step::Stop(Outcome::Ready));
         assert_eq!(is_ready, self.ticket.proposal.is_some());
         if let Step::Repair(proof) = &mut next {
@@ -642,14 +630,14 @@ impl Round {
         Ok(next)
     }
 
-    fn hunt_on(&self, db: &Saving<'_>, reply: &Reply) -> Result<Step> {
+    fn hunt_on(&self, db: &Saving<'_>, next: Step) -> Result<Step> {
         let run = journal::trace(db, self.ticket.id)?.context("missing trace")?;
         assert!(run.outcome.is_none());
         let hunts = run.stages.iter().filter(|s| s.action == Action::Hunt);
-        let is_open = self.next.attempts.thread.is_some();
+        let is_open =
+            self.next.attempts.thread.is_some() && hunts.count() < symbiote_core::FINDS_MAX;
         assert!(!is_open || self.ticket.row.is_some());
-        let hunts = is_open.then(|| hunts.count());
-        Ok(Step::hunt_on(reply, hunts, run.has_listed()))
+        Ok(next.hunt_on(is_open, run.has_listed()))
     }
 
     fn adopt(&mut self, db: &Saving<'_>, reply: &mut Reply, sheet: &mut Sheet) -> Result<()> {
@@ -666,6 +654,7 @@ impl Round {
         else {
             return Ok(());
         };
+        assert!(self.ticket.row.is_some());
         assert!(self.ticket.proposal.is_none());
         let target = sheet.target.take();
         let bug = Bug {
@@ -673,28 +662,18 @@ impl Round {
             runtime: Some(self.plan.recipe.runtime),
             claim: Some(claim.clone()),
             finder: sheet.meter.model.clone(),
-            hunt: self.ticket.row.map(|_| self.ticket.id),
+            hunt: Some(self.ticket.id),
             undo: None,
         };
         let parent = self.ticket.row.filter(|_| !sheet.is_other);
-        let is_listed = self.next.attempts.thread.is_some();
-        assert!(!is_listed || bug.hunt.is_some());
-        let found = match is_listed {
-            true => bugs::list(db, bug, parent)?,
-            false => bugs::adopt(db, &self.plan, bug, parent)?,
-        };
-        self.ticket.bug = found.filter(|_| !is_listed);
-        if self.ticket.bug.is_some() && parent != self.ticket.row {
-            line::passed_by(db, &self.ticket)?;
-        }
-        self.take(db)?;
-        if is_listed || found.is_none() {
-            sheet.meter.summary = Some(claim.title.clone());
-            *reply = Reply::Listed;
-        }
-        if found.is_none() {
-            sheet.meter.reason = Some("open_bug".into());
-            *reply = Reply::KnownFinding;
+        sheet.meter.summary = Some(claim.title.clone());
+        match bugs::list(db, &self.plan, bug, parent)? {
+            Reply::Listed if matches!(reply, Reply::Recurrence(_)) => {}
+            Reply::Listed => *reply = Reply::Listed,
+            known => {
+                sheet.meter.reason = Some("open_bug".into());
+                *reply = known;
+            }
         }
         Ok(())
     }
@@ -709,34 +688,6 @@ impl Round {
         assert!(runs.last().is_some_and(|run| run.outcome.is_none()));
         assert!(runs.iter().rev().skip(1).all(|run| run.outcome.is_some()));
         Ok(nano_usd(&runs) >= NANO_USD_MAX)
-    }
-
-    fn refocus(&mut self, repo: &Repo, reply: &Reply, sheet: &mut Sheet) -> Result<bool> {
-        if sheet.thread.is_some() {
-            return Ok(false);
-        }
-        let found = sheet.target.take().filter(|_| self.ticket.bug.is_none());
-        if sheet.is_other && self.ticket.bug.is_none() {
-            self.plan.basis = None;
-        }
-        let is_found = matches!(reply, Reply::Hunt(Some(_)));
-        let Some(path) = found.filter(|path| is_found && *path != self.plan.target) else {
-            return Ok(false);
-        };
-        let runtime = self.plan.recipe.runtime;
-        let found = repo.discover_base(self.plan.base.clone(), Some(runtime))?;
-        let (lens, hunter) = (Some(self.plan.lens), self.plan.hunter_model.as_deref());
-        let mut plan = repo.plan_for_target(found, runtime, &path, lens, hunter)?;
-        let row = self.ticket.row.filter(|_| self.plan.basis.is_some());
-        let rows = row.map(|row| repo.above(row)).transpose()?;
-        repo.rest_on(&mut plan, &rows.unwrap_or_default())?;
-        ensure!(plan.base == self.ticket.base, "base changed during refocus");
-        assert_eq!(plan.target, path);
-        assert_eq!(plan.recipe.runtime, self.plan.recipe.runtime);
-        self.plan = plan;
-        self.snapshot = repo.snapshot(&self.plan)?;
-        self.ticket.target.clone_from(&self.plan.target);
-        Ok(true)
     }
 
     fn evidence(&self, db: &Saving<'_>, step: &Step) -> Result<()> {

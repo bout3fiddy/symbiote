@@ -62,12 +62,13 @@ pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
     assert!(ctl.round(&mut workers)?.is_none(), "budget overflow");
     assert!(repo.base()? == base);
     assert!(workers.model.calls == 5, "dirty checkout modified");
-    assert!(repo.land_run(2).is_err(), "landed over unsaved work");
+    let id = record.ticket.id;
+    assert!(repo.land_run(id).is_err(), "landed over unsaved work");
     fs::remove_file(root.join(".env"))?;
     repo.git(&["switch", "-qc", "other"])?;
-    assert!(repo.land_run(2).is_err());
+    assert!(repo.land_run(id).is_err());
     assert!(repo.base()?.head == base.head, "stale landing");
-    assert_eq!(repo.approvals()?[0].run, Some(2), "lost a waiting fix");
+    assert_eq!(repo.approvals()?[0].run, Some(id), "lost a waiting fix");
     repo.git(&["switch", "-q", "main"])?;
 
     Ok(actions)
@@ -87,8 +88,10 @@ pub(super) fn check_handoff(case: Sample) -> Result<()> {
     };
     automatic.round(&mut script(case)?)?;
     let recovered = Repo::open(queued.path())?;
-    assert_eq!(fixes(&recovered, false)?, [1]);
-    assert!(recovered.land_run(1).is_err(), "lost automatic handoff");
+    let [id] = fixes(&recovered, false)?[..] else {
+        bail!("not one fix")
+    };
+    assert!(recovered.land_run(id).is_err(), "lost automatic handoff");
     let fix = recovered.approvals()?[0].id;
     assert_eq!(
         refuse(&recovered, fix, "It is too wide.", false)?.outcome,
@@ -100,17 +103,18 @@ pub(super) fn check_handoff(case: Sample) -> Result<()> {
 
 pub(super) fn confirm_landing(repo: &Repo, case: Sample) -> Result<()> {
     let root = &repo.root;
-    let landed = repo.land_run(2)?;
+    let id = repo.last_run()?;
+    let landed = repo.land_run(id)?;
     assert!(landed.outcome == Outcome::Landed);
     assert!(repo.clean()?, "landing failed");
     assert!(
         fixture_text(root.join(case.path))? == case.source.replace(case.before, case.after),
         "bad patch"
     );
-    assert!(repo.land_run(2).is_err(), "duplicate landing");
+    assert!(repo.land_run(id).is_err(), "duplicate landing");
     assert!(repo.inspect(1, false)?["stages"][0]["result"] == "error");
     assert!(
-        repo.report(2)?["worker_errors"] == 1,
+        repo.report(3)?["worker_errors"] == 1,
         "lost interruption detail"
     );
 

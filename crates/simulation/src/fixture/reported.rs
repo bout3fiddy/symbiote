@@ -131,7 +131,8 @@ fn named() -> Result<()> {
     let (end, actions, hunters) = search(&repo, || Reporter::new(&repo, case))?;
     assert_eq!((end, actions[0]), (Outcome::Ready, Action::Hunt));
     assert_eq!(hunters.len(), 1);
-    assert_eq!(repo.inspect(2, false)?["run"]["target"], case.path);
+    let fix = repo.last_run()?;
+    assert_eq!(repo.inspect(fix, false)?["run"]["target"], case.path);
     assert_eq!(open_bugs(&repo, false)?.len(), 1, "worked off a lead first");
     let bugs = reports(&repo, None)?;
     let [bug] = &bugs[..] else {
@@ -139,7 +140,7 @@ fn named() -> Result<()> {
     };
     assert_eq!(
         (&bug["state"], &bug["runs"]),
-        (&json!("ready"), &json!([1, 2]))
+        (&json!("ready"), &json!([1, 2, fix]))
     );
     assert_eq!(bug["title"], "upper bound");
     let same = report(&repo, WORDS, Some(case.path), None)?;
@@ -150,15 +151,15 @@ fn named() -> Result<()> {
     repo.git(&["merge", "-q", "--squash", &branch_of(bug)?])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "fix"])?;
     let fixed = "UPDATE run SET proof = json_set(proof, '$.candidate.edit.invariant', 'kept')
-        WHERE id = 2";
-    assert_eq!(repo.write(fixed, [])?, 1);
-    repo.done(2, None, Some(&repo.base()?.head), None)?;
+        WHERE id = ?1";
+    assert_eq!(repo.write(fixed, [fix])?, 1);
+    repo.done(fix, None, Some(&repo.base()?.head), None)?;
     let later = "UPDATE run SET record = json_set(record, '$.run.row',
         (SELECT id FROM line WHERE kind = 'behaviour')) WHERE id = 1";
     assert_eq!(repo.write(later, [])?, 1);
     let over = &reports(&repo, None)?[0];
     let own = (&over["state"], &over["runs"]);
-    assert_eq!(own, (&json!("landed"), &json!([2])), "a rule's looks");
+    assert_eq!(own, (&json!("landed"), &json!([2, fix])), "a rule's looks");
     assert!(repo.offered(now_ms()?)?.iter().all(|row| !row.is_reported));
     let again = report(&repo, WORDS, Some(case.path), None)?;
     assert_ne!(
@@ -223,7 +224,7 @@ fn searched(is_moving: bool) -> Result<()> {
     let (end, actions, _) = search(&repo, model)?;
     assert_eq!(actions[..2], [Action::Hunt, Action::Prove]);
     assert_eq!(end, Outcome::Ready);
-    let run = repo.inspect(2, false)?;
+    let run = repo.inspect(repo.last_run()?, false)?;
     assert_eq!(run["run"]["target"], case.path, "stayed in the wrong file");
     assert_eq!(reports(&repo, None)?[0]["state"], "ready");
     let mut free = Reporter::new(&repo, case);
@@ -374,7 +375,7 @@ fn answered() -> Result<()> {
         }
         let bug = &reports(&repo, None)?[0];
         assert_eq!(bug["state"], end, "{verdict}");
-        assert_eq!(bug["runs"].as_array().map(Vec::len), Some(1 + hunts));
+        assert_eq!(bug["runs"].as_array().map(Vec::len), Some(1 + 2 * hunts));
         assert!(repo.offered(now_ms()?)?.iter().all(|row| !row.is_reported));
     }
     Ok(())
@@ -517,7 +518,7 @@ fn outside_rows() -> Result<()> {
     add(&format!("'a', '{WORDS}', '{{\"target\":\"gone.ts\"}}'"))?;
     let (end, ..) = search(&repo, || Reporter::new(&repo, case))?;
     assert_eq!(end, Outcome::Ready);
-    assert_eq!(reports(&repo, None)?[0]["runs"], json!([1, 2]));
+    assert_eq!(reports(&repo, None)?[0]["runs"], json!([1, 2, 3]));
     Ok(())
 }
 

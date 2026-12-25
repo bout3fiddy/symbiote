@@ -97,6 +97,47 @@ fn leave_to(repo: &Repo, row: &Waiting, own: Runtime) -> Result<()> {
     })
 }
 
+fn list_failure(repo: &Repo, state: &State, plan: &Plan) -> Result<bool> {
+    let known = state.baseline_entry(&plan.key());
+    let failures = known.map(|entry| &entry.failures);
+    for [path, title] in failures.into_iter().flatten() {
+        if !plan.context.iter().any(|p| p == path) {
+            continue;
+        }
+        let Ok(Some(focused)) = repo.for_test(plan, path) else {
+            continue;
+        };
+        let blob = format!("{}:{path}", plan.base.head);
+        let probe = repo.bytes(&["cat-file", "blob", &blob], vec![], PROBE_BYTES_MAX);
+        let probe = probe.ok().and_then(|bytes| String::from_utf8(bytes).ok());
+        let Some(probe) = probe.filter(|probe| probe.contains(title.as_str())) else {
+            continue;
+        };
+        let key = journal::claim_fingerprint(&focused.target, &probe, Some(path), title);
+        if focused.blocked.contains_key(&key) {
+            continue;
+        }
+        assert_eq!(focused.base, plan.base);
+        assert!(focused.kept_test.is_err());
+        let bug = Bug {
+            target: Some(focused.target.clone()),
+            runtime: Some(focused.recipe.runtime),
+            claim: Some(Claim {
+                title: title.clone(),
+                probe,
+                existing: Some(path.clone()),
+                ..Claim::default()
+            }),
+            ..Bug::default()
+        };
+        let reply = repo.change(|db| bugs::list(db, &focused, bug, None))?;
+        if matches!(reply, Reply::Listed) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Selection {
     pub(super) fn resolve(
         repo: &Repo,
@@ -110,13 +151,14 @@ impl Selection {
         let busy = repo.held_files(Action::Hunt)?;
         let held = repo.held_files(Action::Prove)?;
         let mut offered = repo.offered(now_ms()?)?;
+        let is_idle = !is_told && offered.iter().all(|row| row.step != Action::Prove);
+        let is_idle = is_idle && has_seat(Action::Prove, &repo.steps()?);
+        if is_idle && list_failure(repo, state, plan)? {
+            offered = repo.offered(now_ms()?)?;
+        }
         offered.retain(|row| row.starts(is_told, can_hunt));
         let seen = offered.iter().map(|row| row.id).collect();
         let mut selected = Self::default();
-        let is_first = offered.first().is_some_and(|row| row.is_reported);
-        if !is_first && has_seat(Action::Prove, &repo.steps()?) {
-            selected.baseline(repo, (state, &held), plan)?;
-        }
         for next in offered {
             if selected.start.is_some() {
                 break;
@@ -231,57 +273,6 @@ impl Selection {
         assert_eq!(self.bug.is_some(), self.start.is_some());
         if self.bug.is_none() {
             repo.change(|db| bugs::withdraw(db, id, Outcome::Stale))?;
-        }
-        Ok(())
-    }
-
-    fn baseline(
-        &mut self,
-        repo: &Repo,
-        (state, held): (&State, &BTreeSet<String>),
-        plan: &mut Plan,
-    ) -> Result<()> {
-        assert!(self.start.is_none());
-        let failures = state
-            .baseline_entry(&plan.key())
-            .map(|entry| &entry.failures);
-        for [path, title] in failures.into_iter().flatten() {
-            if !plan.context.iter().any(|p| p == path) {
-                continue;
-            }
-            let Ok(Some(focused)) = repo.for_test(plan, path) else {
-                continue;
-            };
-            let blob = format!("{}:{path}", plan.base.head);
-            let probe = repo.bytes(&["cat-file", "blob", &blob], vec![], PROBE_BYTES_MAX);
-            let probe = probe.ok().and_then(|bytes| String::from_utf8(bytes).ok());
-            let Some(probe) = probe.filter(|probe| probe.contains(title.as_str())) else {
-                continue;
-            };
-            let key = journal::claim_fingerprint(&focused.target, &probe, Some(path), title);
-            if focused.blocked.contains_key(&key) || held.contains(&focused.target) {
-                continue;
-            }
-            let claim = Claim {
-                title: title.clone(),
-                probe,
-                existing: Some(path.clone()),
-                ..Claim::default()
-            };
-            assert_eq!(focused.base, plan.base);
-            assert!(focused.kept_test.is_err());
-            let bug = Bug {
-                target: Some(focused.target.clone()),
-                runtime: Some(focused.recipe.runtime),
-                claim: Some(claim.clone()),
-                ..Bug::default()
-            };
-            self.bug = repo.change(|db| bugs::adopt(db, &focused, bug, None))?;
-            if self.bug.is_some() {
-                *plan = focused;
-                self.start = Some(Step::Prove(claim));
-                break;
-            }
         }
         Ok(())
     }

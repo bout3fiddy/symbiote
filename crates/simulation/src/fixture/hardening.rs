@@ -97,6 +97,7 @@ pub(super) fn switch_on(repo: &Repo) -> Result<()> {
 fn asked_again(case: Sample, test: &str) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    repo.add_row(&resume::found(case, None)?.draft())?;
     let only = json!({"test":NAME,"edits":[{"path":TEST,"before":"","after":test}]});
     let model = Keeper {
         case,
@@ -114,7 +115,7 @@ fn asked_again(case: Sample, test: &str) -> Result<()> {
     let run = loop {
         let task = ctl.pick(&mut Held::new(), team.models())?;
         let task = task.context("no step")?;
-        if let ControlFlow::Break(run) = ctl.work(task, &mut OneFind(&mut team))? {
+        if let ControlFlow::Break(run) = ctl.work(task, &mut team)? {
             break run;
         }
         if team.model.fixes.len() == 1 && !std::mem::replace(&mut is_on, true) {

@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{missed, put_off, standing, untried, write_down};
 use changes::look_again;
 pub(crate) use changes::refuse_files;
-pub(crate) use looks::{answer, decline, look_at, looked, note_read, passed_by, refuse, settle};
+pub(crate) use looks::{answer, decline, look_at, looked, note_read, refuse, settle};
 pub(crate) use rule::leave_behind;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};

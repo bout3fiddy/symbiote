@@ -27,7 +27,9 @@ pub(super) fn replay() -> Result<()> {
     for (hunts, is_out) in [(1, false), (1, true), (2, false)] {
         gone_stale(hunts, is_out)?;
     }
-    asked_by_a_person()
+    all_stale()?;
+    asked_by_a_person()?;
+    asked_about_another()
 }
 
 fn team(hunts: &[Value], verdict: &'static str) -> Result<Hunters> {
@@ -322,6 +324,27 @@ fn gone_stale(hunts: usize, is_out: bool) -> Result<()> {
     Ok(())
 }
 
+fn all_stale() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    report(&repo, "The limit is not kept.", None, None)?;
+    assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
+    for title in ["first way", "second way"] {
+        assert_eq!(reports(&repo, None)?[0]["state"], "waiting");
+        commit(&repo, "third.ts", Some("export const third = 3\n"))?;
+        let mut stale = find(title);
+        stale["finding"]["target"] = json!("third.ts");
+        let mut hunters = team(&[stale, nothing()], "")?;
+        assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
+        assert_eq!(lose(&repo, &mut Held::new())?, Outcome::NoFinding);
+    }
+    assert_eq!(
+        reports(&repo, None)?.pop().context("no report")?["state"],
+        "stale"
+    );
+    Ok(())
+}
+
 fn lose(repo: &Repo, held: &mut Held) -> Result<Outcome> {
     commit(repo, "third.ts", None)?;
     let mut others = team(&[nothing()], "wrong_behavior")?;
@@ -365,13 +388,59 @@ fn wrong_rule(verdict: &'static str, end: Outcome, is_early: bool) -> Result<()>
 fn asked_by_a_person() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
+    let lead = Sample {
+        path: "other.ts",
+        ..sample(Runtime::Bun)
+    };
+    repo.add_row(&resume::found(lead, None)?.draft())?;
     let id = report(&repo, "The limit is not kept.", None, None)?["id"].clone();
-    assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
     let mut hunters = team(&[find("first way")], "supported")?;
-    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Ready);
+    for (step, state) in [
+        (Action::Find, "waiting"),
+        (Action::Hunt, "waiting"),
+        (Action::Prove, "ready"),
+        (Action::Land, "landed"),
+    ] {
+        let first = &repo.offered(symbiote_engine::now_ms()?)?[0];
+        assert_eq!(first.step, step);
+        assert!(first.is_reported, "{step:?} lost the place of the report");
+        if state == "landed" {
+            landed(&repo, 2)?;
+        } else {
+            hunted(&repo, &mut hunters)?;
+        }
+        let told = reports(&repo, None)?;
+        assert_eq!(told.len(), 1, "one bug, two jobs");
+        assert_eq!((&told[0]["id"], &told[0]["state"]), (&id, &json!(state)));
+    }
+    let left = repo.offered(symbiote_engine::now_ms()?)?;
+    assert!(
+        left.iter().all(|row| !row.is_reported),
+        "a second job for one report"
+    );
     let steps = hunters.model.steps();
     assert_eq!(steps.iter().filter(|step| **step == "hunt").count(), 1);
-    let told = reports(&repo, None)?;
-    assert_eq!((&told[0]["id"], &told[0]["state"]), (&id, &json!("ready")));
+    assert_eq!(ends(&repo, Kind::Bug)?[0], None, "the lead went first");
+    assert_eq!(repo.bug_counts()?["reported"], 1);
+    Ok(())
+}
+
+fn asked_about_another() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let mut other = find("first way");
+    let mut hunters = team(&[other.clone(), nothing()], "")?;
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
+    report(&repo, "The limit is not kept.", None, None)?;
+    other["finding"]["breaks_invariant"] = json!(false);
+    let mut hunters = team(&[other], "")?;
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::NoFinding);
+    assert_eq!(hunters.model.steps(), ["find", "hunt"]);
+    let bugs = listed(&repo, Kind::Bug)?;
+    assert_eq!(bugs[0].words, "first way", "took the words of another bug");
+    assert_eq!(bugs[1].outcome, None, "a known bug answered for another");
+    let place = files(&repo)?;
+    assert_eq!((place.state, place.tries), (Progress::Waiting, 1));
     Ok(())
 }

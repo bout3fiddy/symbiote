@@ -767,18 +767,17 @@ impl Trace {
             Reply::Simulate(Verdict::Failed { .. }) => "found",
             Reply::Simulate(Verdict::Skipped) => "skipped",
             Reply::Simulate(Verdict::Passed) | Reply::Baseline => "passed",
-            Reply::Hunt(Some(claim)) | Reply::Recurrence(claim) => {
+            Reply::Hunt(Some(claim)) => {
                 self.claimed(claim);
                 if claim.existing.is_some() {
                     "existing_test"
-                } else if matches!(reply, Reply::Recurrence(_)) {
-                    "recurrence"
                 } else {
                     "found"
                 }
             }
             Reply::Rows(_) if reply.has_rows() => "written",
             Reply::Rows(_) | Reply::Hunt(None) => "no_finding",
+            Reply::Recurrence(_) => "recurrence",
             Reply::Listed => "found",
             Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",
             Reply::InvalidProbe => "invalid_probe",

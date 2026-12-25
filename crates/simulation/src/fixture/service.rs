@@ -449,7 +449,7 @@ fn unattended(case: Sample) -> Result<()> {
         seen.wake()?;
         assert!(seen.rests()?);
         let state = repo.state()?;
-        assert_eq!((repo.last_run()?, state.budget.rounds), (1, 1));
+        assert_eq!((repo.last_run()?, state.budget.rounds), (2, 1));
         assert_eq!(repo.approvals()?.len(), 1, "lost a finished fix");
         add(&repo, "other.py", case.source)?;
         seen.switches.is_fruitless.store(true, Ordering::Relaxed);
@@ -461,7 +461,7 @@ fn unattended(case: Sample) -> Result<()> {
         }
         seen.change(|state| state.budget.day -= 1)?;
         assert_eq!(seen.until("complete")?["wait_secs"], DAY_SECS);
-        assert_eq!(repo.last_run()?, 2, "no round on a new day");
+        assert_eq!(repo.last_run()?, 3, "no round on a new day");
         Ok(())
     })
 }
@@ -494,7 +494,7 @@ fn muddled(case: Sample) -> Result<()> {
                 assert_eq!(told["wait_secs"], 0, "left a broken round for later");
             }
             assert!(seen.rests()?);
-            assert_eq!(repo.last_run()?, u64::from(rounds));
+            assert_eq!(repo.last_run()?, u64::from(rounds) + 1);
             assert_eq!(repo.approvals()?.len(), 1);
             assert!(repo.working()?.is_empty(), "a broken round keeps its file");
             assert!(repo.unfinished()?.is_empty(), "forgot a broken round");
@@ -572,7 +572,7 @@ fn delivered(case: Sample) -> Result<()> {
                 break;
             }
         }
-        let run = repo.inspect(1, false)?;
+        let run = repo.inspect(repo.last_run()?, false)?;
         assert_eq!(run["outcome"], "landed", "{}", run["prior_attempts"]);
         assert_ne!(run["prior_attempts"], Value::Null, "moved without a check");
         let approved = "SELECT json_array(state, outcome) FROM line WHERE kind = 'approval'";

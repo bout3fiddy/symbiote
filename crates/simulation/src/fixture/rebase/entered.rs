@@ -5,7 +5,7 @@ use symbiote_providers::budget::{Pace, store};
 
 const PRICE: u64 = 7;
 const PAID: &str = "SELECT json_quote(sum(value)) FROM trace, json_tree(trace.record)
-    WHERE trace.id = 1 AND key = 'estimated_nano_usd'";
+    WHERE key = 'estimated_nano_usd'";
 const CALLS: &str = "SELECT json_quote(trace.id) FROM trace, json_tree(trace.record)
     WHERE key = 'request' AND value = ?1";
 const LEFT: &str = "SELECT json_quote(id) FROM request
@@ -20,19 +20,25 @@ struct Till {
     repo: Repo,
     home: PathBuf,
     pace: Pace,
+    run: u64,
 }
 
 impl Till {
     fn open(root: &Path, case: Sample) -> Result<Self> {
         let repo = init(root, case)?;
-        assert_eq!(proposal(&repo, case, Change::Overlap)?.ticket.id, 1);
+        let run = proposal(&repo, case, Change::Overlap)?.ticket.id;
         let home = repo.root.join(".git/home");
         let pace = Pace::acquire_in(&home, None)?;
-        Ok(Self { repo, home, pace })
+        Ok(Self {
+            repo,
+            home,
+            pace,
+            run,
+        })
     }
 
     fn begun(&self, action: &str) -> Result<u64> {
-        let run = self.repo.inspect(1, false)?;
+        let run = self.repo.inspect(self.run, false)?;
         let stages = run["stages"].as_array().context("no stages")?;
         let stage = stages.iter().find(|stage| stage["action"] == action);
         stage.context("no stage")?["started_ms"]
@@ -43,7 +49,7 @@ impl Till {
     fn send(&self, attempt: u64) -> Result<Sent> {
         let origin = Origin {
             project: self.repo.project(),
-            run: 1,
+            run: self.run,
             attempt,
         };
         let sent = self.pace.send("any", Some(&origin))?;
@@ -71,7 +77,7 @@ impl Till {
             ..Default::default()
         };
         let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
-        Ok(follow(&self.repo, 1, &mut host, &mut probe)?.0)
+        Ok(follow(&self.repo, self.run, &mut host, &mut probe)?.0)
     }
 }
 
@@ -123,11 +129,12 @@ fn doubted(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let till = Till::open(dir.path(), case)?;
     let (paid, _) = till.told()?;
-    let sql = "UPDATE run SET record = json_set(record, '$.changed', json_array('other.ts'))";
-    assert_eq!(till.repo.write(sql, [])?, 1);
+    let sql = "UPDATE run SET record = json_set(record, '$.changed', json_array('other.ts'))
+        WHERE id = ?1";
+    assert_eq!(till.repo.write(sql, [till.run])?, 1);
     let seal = || {
-        till.repo
-            .read::<Value>("SELECT record -> '$.seal' FROM run", [])
+        let sql = "SELECT record -> '$.seal' FROM run WHERE id = ?1";
+        till.repo.read::<Value>(sql, [till.run])
     };
     let broken = seal()?;
     let review = till.begun("review")?;

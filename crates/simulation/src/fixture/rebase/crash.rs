@@ -136,8 +136,8 @@ fn check(whole: &Life, cut: &Life) -> Result<bool> {
     let mut end = whole.end.clone();
     let (runs, tries) = match (&cut.stopped[..], &cut.lost[..]) {
         ([], _) => (vec![all.clone()], 1),
-        ([1], [at]) if cut.tally.runs[0].stages.len() < all.stages.len() => all.stopped(*at)?,
-        ([1], [at]) => {
+        ([_], [at]) if cut.tally.runs[0].stages.len() < all.stages.len() => all.stopped(*at)?,
+        ([_], [at]) => {
             let (runs, tries) = all.stopped_late(*at, &whole.end["patch"])?;
             if tries == 2 {
                 let (tree, fix) = (&whole.end["published"][0][1], &whole.end["approved"][0]);

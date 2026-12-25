@@ -56,9 +56,9 @@ fn flaky(
         ..Default::default()
     };
     if known {
-        let known =
-            "UPDATE run SET record = json_set(record, '$.flaky', json_array('short lines'))";
-        assert_eq!(repo.write(known, [])?, 1);
+        let known = "UPDATE run
+            SET record = json_set(record, '$.flaky', json_array('short lines')) WHERE id = ?1";
+        assert_eq!(repo.write(known, [id])?, 1);
     }
     for _ in 0..if merged { 2 } else { 1 } {
         repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)))?;

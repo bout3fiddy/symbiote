@@ -263,7 +263,7 @@ fn best(is_bug: bool, ends: Vec<Option<Outcome>>) -> (Option<Outcome>, bool) {
     (end, is_open)
 }
 
-pub(crate) fn passed_by(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
+fn passed_by(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
     let row = taken(db, ticket)?.context("another run has the row")?;
     assert!(matches!(row.body, Body::Files(_)));
     assert_eq!(row.run, Some(ticket.id));

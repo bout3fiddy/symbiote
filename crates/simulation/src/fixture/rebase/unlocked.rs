@@ -280,7 +280,7 @@ fn new_policy(case: Sample) -> Result<()> {
         main: repo.base()?.head,
         ..Default::default()
     };
-    reopened::settle(&repo, 1, case, &mut host).map(drop)
+    reopened::settle(&repo, run.ticket.id, case, &mut host).map(drop)
 }
 
 fn check(case: Sample, event: Meanwhile) -> Result<()> {

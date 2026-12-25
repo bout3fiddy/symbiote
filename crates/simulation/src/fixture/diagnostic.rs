@@ -42,6 +42,7 @@ test("preserves equal five", () => {
             let task = ctl.pick(&mut held, team.models())?.context("no work")?;
             let run = task.run;
             match ctl.work(task, &mut OneFind(&mut team))? {
+                ControlFlow::Break(run) if run.outcome == Outcome::Written => continue,
                 ControlFlow::Break(run) => break run,
                 ControlFlow::Continue(round) => held.insert(run, Some(round)),
             };

@@ -76,10 +76,10 @@ fn revise() -> Result<()> {
     };
     let r = ctl.round(&mut team)?.context("no repair")?;
     assert!(r.outcome == Outcome::Ready);
-    let run = repo.inspect(1, false)?;
+    let run = repo.inspect(r.ticket.id, false)?;
     assert!(team.model.0 == 17, "revision failed {:?}", run["stages"]);
     assert_eq!(run["knobs"], json!(KNOBS), "the record hides its settings");
-    let review = repo.review(1)?;
+    let review = repo.review(r.ticket.id)?;
     assert!(
         review["files"].as_array().is_some_and(|a| a.len() == 1),
         "more than the fix"

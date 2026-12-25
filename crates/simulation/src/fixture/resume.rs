@@ -37,7 +37,7 @@ enum Past {
 
 pub(super) fn interrupted_replay() -> Result<()> {
     let case = sample(Runtime::Bun);
-    for at in 0..STEPS.len() - 1 {
+    for at in 1..STEPS.len() - 1 {
         for end in [End::Error, End::Restart, End::Stop] {
             carried_on(case, at, end)?;
         }
@@ -54,6 +54,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
+        repo.add_row(&found(case, None)?.draft())?;
         given_up(&repo, case, at, None)?;
         if is_fixed {
             let source = case.source.replace(case.before, case.after);
@@ -80,6 +81,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
 fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    repo.add_row(&found(case, Some(GLM))?.draft())?;
     let cut_off = stopped(&repo, case, STEPS[at], end, None);
     assert_eq!(cut_off.is_err(), end == End::Restart);
     if end == End::Stop {
@@ -88,14 +90,6 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let run = repo.inspect(1, false)?;
     let mut state = repo.state()?;
     assert!(repo.working()?.is_empty());
-    if (STEPS[at], end) == (Action::Hunt, End::Error) {
-        assert_eq!(
-            run["outcome"], "interrupted",
-            "searched on with a lost thread"
-        );
-        assert!(repo.unfinished()?.is_empty());
-        return Ok(());
-    }
     assert!(run["outcome"].is_null());
     let lost = match end {
         End::Error => json!([[STEPS[at], "error"]]),
@@ -119,7 +113,7 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let sql = "UPDATE attempt SET record = json_set(record, '$.started_ms', ?1)";
     assert_eq!(repo.write(sql, [ahead])?, usize::from(end != End::Stop));
     let saved = saved_step(&repo)?;
-    assert_ne!(saved["hunter"], DEEPSEEK, "same as without a choice");
+    assert_eq!(saved["hunter"], GLM, "forgot who found it");
     let is_talk = saved.to_string().contains("\"Assistant\":");
     assert!(!is_talk, "kept a conversation: {at} {end:?}");
     let next = at + usize::from(end == End::Stop);
@@ -128,14 +122,13 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
     assert_eq!(actions, STEPS[next..], "{at} {end:?}");
     let run = repo.inspect(1, false)?;
-    assert_eq!(run["stages"][0]["meter"]["model"], saved["hunter"]);
-    let later = run["stages"].as_array().context("no stages")?[next..].iter();
+    let later = run["stages"].as_array().context("no stages")?[next - 1..].iter();
     let mut begun = later.map(|stage| stage["started_ms"].as_u64());
     let is_ahead = begun.all(|begun| begun > Some(ahead));
     assert_eq!(is_ahead, end != End::Stop, "numbers fell behind the clock");
     let done = told(&run["stages"]);
     let steps = done.as_array().into_iter().flatten().map(|step| &step[0]);
-    assert_eq!(json!(steps.collect::<Vec<_>>()), json!(STEPS));
+    assert_eq!(json!(steps.collect::<Vec<_>>()), json!(STEPS[1..]));
     assert_eq!(told(&run["prior_attempts"]), lost);
     assert!(repo.unfinished()?.is_empty());
     Ok(())
@@ -152,6 +145,7 @@ fn saved_step(repo: &Repo) -> Result<Value> {
 fn cut_off_at_each_step(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    repo.add_row(&found(case, None)?.draft())?;
     for at in &STEPS[1..STEPS.len() - 1] {
         stopped(&repo, case, *at, End::Error, None)?.context("missing run")?;
         let [left] = &repo.unfinished()?[..] else {
@@ -169,6 +163,7 @@ fn cut_off_at_each_step(case: Sample) -> Result<()> {
 fn paused(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    repo.add_row(&found(case, None)?.draft())?;
     crate::delivery::preflight(&repo)?;
     let mut team = Team {
         model: AnyStage(case, "supported"),
@@ -186,7 +181,7 @@ fn paused(case: Sample) -> Result<()> {
         options: options(),
         emit: &mut emit,
     };
-    for step in &STEPS[..3] {
+    for step in &STEPS[1..3] {
         let task = controller.pick(&mut held, team.models())?;
         let task = task.context("no work")?;
         let run = task.run;
@@ -194,7 +189,7 @@ fn paused(case: Sample) -> Result<()> {
         if *step == Action::Judge {
             assert_eq!(repo.pause(true)?, [run], "hid a step at work");
         }
-        let ControlFlow::Continue(round) = controller.work(task, &mut OneFind(&mut team))? else {
+        let ControlFlow::Continue(round) = controller.work(task, &mut team)? else {
             bail!("lost what {step:?} found")
         };
         held.insert(run, Some(round));
@@ -204,7 +199,7 @@ fn paused(case: Sample) -> Result<()> {
         let next = controller.pick(&mut held, team.models())?;
         assert!(next.is_none(), "went on in a pause");
     }
-    assert_eq!(begun, STEPS[..3]);
+    assert_eq!(begun, STEPS[1..3]);
     assert!(repo.pause(false)?.is_empty());
     let (run, actions) = next_round(&repo, case, "")?;
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
@@ -253,6 +248,7 @@ fn missed(case: Sample) -> Result<()> {
 fn held_file(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    repo.add_row(&found(case, None)?.draft())?;
     stopped(&repo, case, Action::Judge, End::Error, None)?;
     fs::write(dir.path().join("second.ts"), case.source)?;
     repo.git(&["add", "second.ts"])?;
@@ -419,13 +415,14 @@ fn costly_bug(case: Sample) -> Result<()> {
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
+        repo.add_row(&found(case, None)?.draft())?;
         given_up(&repo, case, Action::Repair, None)?;
         let mut run = repo.inspect(1, false)?;
         let known = oldest(&repo)?.id;
         for (id, bug, bill) in [(2, 99, limit), (1, known, spent)] {
             (run["run"]["id"], run["run"]["bug"]) = (json!(id), json!(bug));
-            run["prior_attempts"] = json!([run["stages"][1]]);
-            charge(&mut run["stages"][0]["meter"]["calls"][0], bill / 2);
+            run["prior_attempts"] = json!([run["stages"][0]]);
+            charge(&mut run["stages"][1]["meter"]["calls"][0], bill / 2);
             charge(&mut run["prior_attempts"][0]["meter"], bill - bill / 2);
             keep(&repo, &run)?;
         }
@@ -458,6 +455,7 @@ test("control", () => expect(clampToMaximum(0, 0)).toBe(0))"#,
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), first)?;
+        repo.add_row(&found(first, None)?.draft())?;
         let run = stopped(&repo, first, Action::Land, End::Error, None)?;
         let run = run.context("missing run")?;
         assert_eq!(run.outcome, Outcome::NoRepair);

@@ -93,7 +93,7 @@ fn land_initial(repo: &Repo, case: Sample, policy: &Path) -> Result<String> {
             "incomplete landing"
         );
     }
-    let detail = repo.inspect(1, true)?;
+    let detail = repo.inspect(first.ticket.id, true)?;
     assert!(detail["changed"].as_array().is_some_and(|v| v.len() == 2));
     assert!(
         detail["evidence"]["candidate"]["proof"]["claim"]["probe"] == case.probe,
@@ -115,7 +115,7 @@ fn reintroduce(repo: &Repo, case: Sample, first: String) -> Result<()> {
         },
         emit: &mut |_| {},
     };
-    repo.feedback(1, Feedback::Regressed)?;
+    repo.feedback(repo.last_run()?, Feedback::Regressed)?;
     let sql = "UPDATE stage SET record = json_set(record, '$.result', 'existing_test')
         WHERE run = 1 AND record ->> '$.action' = 'hunt'";
     assert_eq!(repo.write(sql, [])?, 1, "only its row names the finder");
@@ -127,19 +127,20 @@ fn reintroduce(repo: &Repo, case: Sample, first: String) -> Result<()> {
     assert!(repeated.guards.len() == 1);
     assert!(repeated.advice.signal.regressions == 1, "lost feedback");
     let mut retry = script(case)?;
-    retry.model.calls = 1;
+    retry.model.calls = 2;
     retry.model.first = first;
     let second = land(repo, ctl.round(&mut retry)?)?;
     assert!(second.outcome == Outcome::Landed, "missed recurrence");
-    let trace = repo.inspect(2, false)?;
-    assert!(trace["stages"][0]["result"] == "recurrence");
+    let back = repo.inspect(second.ticket.id - 1, false)?;
+    assert!(back["stages"][0]["result"] == "recurrence");
+    let trace = repo.inspect(second.ticket.id, false)?;
     assert!(
         trace["run"]["bug"].is_u64(),
         "a bug that came back lost its row"
     );
-    assert!(trace["stages"][1]["action"] == "prove");
+    assert!(trace["stages"][0]["action"] == "prove");
     assert!(
-        trace["stages"][1]["meter"]["replays"]
+        trace["stages"][0]["meter"]["replays"]
             .as_array()
             .is_some_and(|v| v.len() == 3),
         "repeated fault not proved again"
@@ -186,7 +187,7 @@ fn check_report(repo: &Repo) -> Result<()> {
             .values()
             .map(|u| u["metered_calls"].as_u64().unwrap_or_default())
             .sum::<u64>()
-            == 9),
+            == 8),
         "wrong history totals"
     );
     check_standings(&report)
@@ -206,7 +207,7 @@ fn check_standings(report: &Value) -> Result<()> {
     let [broken, held] = [[[0.0, 1.0], [0.0; 2]], [[0.0; 2], [1.0; 2]]];
     assert_eq!(fixes, [broken, held], "a fix that came back held");
     let judged = row("judge", GLM);
-    assert_eq!(judged, [[0.0; 2], [2.0; 2]], "a real bug counted as false");
+    assert_eq!(judged, [[0.0; 2], [1.0; 2]], "a real bug counted as false");
     for (model, unsound, sound) in [
         (GLM, [0.0, 1.0], [0.0; 2]),
         (KIMI, [0.0, 1.0], [1.0; 2]),

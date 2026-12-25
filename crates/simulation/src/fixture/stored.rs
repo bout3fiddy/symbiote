@@ -75,7 +75,7 @@ fn came_back(repo: &Repo, case: Sample, finder: String) -> Result<()> {
     repo.git(&["add", case.path])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "back"])?;
     let mut team = script(case)?;
-    (team.model.calls, team.model.first) = (1, finder);
+    (team.model.calls, team.model.first) = (2, finder);
     let fixed = round(repo, &mut team)?;
     land(repo, fixed)?;
     Ok(())

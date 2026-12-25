@@ -5,9 +5,9 @@ use anyhow::{Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use symbiote_core::Outcome;
 use symbiote_core::bug::{Tried, closes, is_miss};
 use symbiote_core::line::LOOKS_MAX;
+use symbiote_core::{Outcome, Reply};
 
 const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.id = line.parent
     WHERE line.id = ?1 AND above.state = 'taken'
@@ -124,50 +124,30 @@ pub(crate) fn withdraw(db: &Saving<'_>, bug: u64, end: Outcome) -> Result<()> {
     })
 }
 
-pub(crate) fn list(db: &Saving<'_>, bug: Bug, parent: Option<u64>) -> Result<Option<u64>> {
+pub(crate) fn list(db: &Saving<'_>, plan: &Plan, bug: Bug, parent: Option<u64>) -> Result<Reply> {
     assert!(bug.claim.is_some());
-    assert!(bug.hunt.is_some());
+    assert!(bug.target.is_some());
+    assert!(bug.hunt.is_some() || parent.is_none());
     let hunt = bug.hunt;
-    let draft = Draft {
+    let mut draft = Draft {
         parent,
         ..bug.draft()
     };
     let is_known: bool = db.query_row(KNOWN, (draft.same(), hunt), |row| row.get(0))?;
-    (!is_known).then(|| line::add(db, &draft)).transpose()
-}
-
-pub(crate) fn adopt(
-    db: &Saving<'_>,
-    plan: &Plan,
-    bug: Bug,
-    parent: Option<u64>,
-) -> Result<Option<u64>> {
-    assert!(plan.editable.contains_key(&plan.target));
-    assert_eq!(bug.target.as_ref(), Some(&plan.target));
-    let draft = Draft {
-        parent,
-        ..bug.draft()
-    };
-    let id = line::add(db, &draft)?;
-    let row = line::row(db, id)?;
-    let is_own = parent.is_none() || row.parent == parent;
-    let report = plan
-        .basis
-        .as_ref()
-        .and_then(|basis| basis.request["report"].as_str());
-    if let Some(words) = report.filter(|_| !is_own) {
-        let (words, added_by) = (words.to_owned(), AGENT.to_owned());
-        line::add(
-            db,
-            &Draft {
-                words,
-                added_by,
-                ..draft
-            },
-        )?;
+    if !is_known {
+        line::add(db, &draft)?;
+        return Ok(Reply::Listed);
     }
-    let is_free = row.state == Progress::Waiting && row.after_ms <= crate::now_ms()?;
-    Ok((is_own && is_free).then_some(id))
+    let basis = plan.basis.as_ref();
+    let Some(words) = basis.and_then(|basis| basis.request["report"].as_str()) else {
+        return Ok(Reply::KnownFinding);
+    };
+    if parent.is_none() {
+        return Ok(Reply::Hunt(None));
+    }
+    (draft.words, draft.added_by) = (words.to_owned(), AGENT.to_owned());
+    line::add(db, &draft)?;
+    Ok(Reply::KnownFinding)
 }
 
 impl Repo {
