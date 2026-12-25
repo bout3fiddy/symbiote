@@ -95,7 +95,6 @@ pub struct Gone {
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     Types,
-    Helper,
 }
 
 pub fn squeezed(text: &str) -> String {

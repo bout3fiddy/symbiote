@@ -170,11 +170,8 @@ pub(super) fn project(root: &Path) -> Result<Repo> {
 }
 
 fn left_out(names: &[&Value]) -> Value {
-    let why = |name: &Value| ["helper", "types"][usize::from(*name == "Types")];
-    let names = names.iter();
-    names
-        .map(|name| json!({"name":name,"why":why(name)}))
-        .collect()
+    let why = |name| json!({"name":name,"why":"types"});
+    names.iter().map(why).collect()
 }
 
 pub(super) fn round(repo: &Repo, answers: Answers) -> Result<(Outcome, Asked)> {
@@ -557,7 +554,7 @@ fn unchecked() -> Result<()> {
             (step, &request["checks"]),
             ("derive", &json!(["Types", "Settles"]))
         );
-        let left_out = ["Types", "Settles"].map(|name| json!({"name":name,"why":"helper"}));
+        let left_out = ["Types", "Settles"].map(|name| json!({"name":name,"why":"types"}));
         json!({"invariants":[],"left_out":left_out})
     };
     commit(&repo, by, Some(&other))?;
@@ -828,7 +825,9 @@ fn counted() -> Result<()> {
     let some: Answers = |step, tries, request| match step {
         "derive" if tries == 0 => {
             assert_eq!(request["checks"], json!(["Types", "NeverAbove", "Settles"]));
-            json!({"invariants":[],"left_out":[]})
+            let rule = |name| json!({"words":"It holds.","formula":name,"harm":"low"});
+            let rules = ["NeverAbove", "NeverAbove", "Settles"].map(rule);
+            json!({"invariants":rules, "left_out":left_out(&[&json!("Types"), &json!("Settles")])})
         }
         "derive" => {
             let names = ["Types", "Settles"].into_iter().take(tries);
@@ -851,7 +850,13 @@ fn counted() -> Result<()> {
         "a name was lost"
     );
     let told = asked[2].1.to_string();
-    assert!(told.contains("Settles is neither in invariants nor in left_out"));
+    for reason in [
+        "NeverAbove has 2 entries, give it exactly one",
+        "Settles has 2 entries",
+        "Settles is neither in invariants nor in left_out",
+    ] {
+        assert!(told.contains(reason), "not told: {reason}");
+    }
     let told = "Refused: entry 2: formula shown is not in request.checks, copy one of them. \
         1 of 3 checked names written down. Left out Types: it only checks types. \
         Left out Settles: it only checks types.";
@@ -879,7 +884,7 @@ fn many() -> Result<()> {
     let all: Answers = |step, _, request| {
         assert_eq!(step, "derive");
         let names = request["checks"].as_array().expect("no names").iter();
-        let left_out = names.map(|name| json!({"name":name,"why":"helper"}));
+        let left_out = names.map(|name| json!({"name":name,"why":"types"}));
         json!({"invariants":[],"left_out":left_out.collect::<Vec<_>>()})
     };
     let (outcome, asked) = round(&repo, all)?;
@@ -918,7 +923,7 @@ fn namesakes() -> Result<()> {
         );
         let source = request["source"].as_str().unwrap_or_default();
         match tries {
-            0 => json!({"invariants":[],"left_out":[{"name":"Once","why":"known already"}]}),
+            0 => json!({"invariants":[],"left_out":[{"name":"Once","why":"helper"}]}),
             _ => json!({"invariants":[{"words":format!("{source} holds once."),
                 "formula":"Once","harm":"high"}]}),
         }
@@ -934,7 +939,7 @@ fn namesakes() -> Result<()> {
         let (outcome, asked) = round(&repo, both)?;
         assert_eq!((outcome, asked.len()), (Outcome::Written, 2));
         let told = asked[1].1.to_string();
-        assert!(told.contains("unknown variant `known already`"), "{told}");
+        assert!(told.contains("unknown variant `helper`"), "{told}");
         assert_eq!(listed(&repo, Kind::Invariant)?.len(), at);
         assert!(at < 2 || told.contains("Given.tla"));
     }

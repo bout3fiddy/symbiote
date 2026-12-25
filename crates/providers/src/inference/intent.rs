@@ -154,25 +154,28 @@ fn invariants(data: &Value, checks: &[String]) -> Checked {
     let all = all.unwrap_or_default().into_iter();
     let (skipped, wrong) = sorted(all.map(|entry| entry?.checked(checks)));
     bad.extend(wrong.iter().map(|why| format!("left_out, {why}")));
-    let is_written = |name: &&String| good.iter().any(|rule| rule.formula.as_ref() == Some(name));
-    let written = checks.iter().filter(is_written).count();
-    assert!(written <= good.len());
+    let count = |name: &String| {
+        let rules = good
+            .iter()
+            .filter(|rule| rule.formula.as_ref() == Some(name));
+        rules.count() + skipped.iter().filter(|one| one.name == *name).count()
+    };
+    let unclear = checks.iter().filter_map(|name| match count(name) {
+        0 => Some(format!("{name} is neither in invariants nor in left_out")),
+        1 => None,
+        count => Some(format!("{name} has {count} entries, give it exactly one")),
+    });
+    let unclear: Vec<_> = unclear.collect();
+    let kept = if unclear.is_empty() { good } else { vec![] };
+    bad.extend(unclear);
+    assert!(kept.len() <= checks.len());
     assert!(skipped.len() <= checks.len());
-    let is_lost =
-        |name: &&String| !is_written(name) && !skipped.iter().any(|skipped| skipped.name == **name);
-    let lost: Vec<_> = checks.iter().filter(is_lost).collect();
-    let kept = if lost.is_empty() { good } else { vec![] };
-    let lost = lost.iter();
-    bad.extend(lost.map(|name| format!("{name} is neither in invariants nor in left_out")));
     let why = skipped.iter().map(|one| match one.why {
         Reason::Types => format!(" Left out {}: it only checks types.", one.name),
-        Reason::Helper => format!(" Left out {}: it only helps the model.", one.name),
     });
     let why: String = why.collect();
-    let note = format!(
-        "{written} of {} checked names written down.{why}",
-        checks.len()
-    );
+    let (written, all) = (kept.len(), checks.len());
+    let note = format!("{written} of {all} checked names written down.{why}");
     (
         kept.into_iter().map(Entry::Invariant).collect(),
         bad,
