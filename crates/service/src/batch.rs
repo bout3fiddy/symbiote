@@ -27,9 +27,6 @@ impl<H: Host> Service<'_, H> {
         let is_once = self.settings.once;
         self.recover()?;
         assert!(self.repo.working()?.is_empty());
-        if self.repo.red_main()?.is_some() {
-            self.sync(watch, true)?;
-        }
         let is_open = !self.repo.deliveries()?.is_empty();
         let active = self.poll_delivery(watch, None)?;
         assert!(is_open || !active, "a delivery out of nothing");
@@ -57,17 +54,13 @@ impl<H: Host> Service<'_, H> {
     }
 
     fn sync(&self, watch: &mut Watch<H::Access>, active: bool) -> Result<()> {
-        let paused = self.repo.red_main()?.is_some();
         let elapsed_secs = watch.last_sync.map(|at| at.elapsed().as_secs());
-        if !sync_due(paused, active, elapsed_secs) {
+        if !sync_due(active, elapsed_secs) {
             return Ok(());
         }
-        assert!(paused || !active);
-        assert!(!paused || elapsed_secs.is_none_or(|secs| secs > 0));
+        assert!(!active);
+        assert!(elapsed_secs.is_none_or(|secs| secs > 0));
         watch.last_sync = Some(Instant::now());
-        if paused {
-            return self.resume_delivery(&mut watch.access);
-        }
         self.sync_remote_head(&mut watch.access)
     }
 

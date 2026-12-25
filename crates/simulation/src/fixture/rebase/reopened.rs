@@ -8,12 +8,15 @@ pub(super) fn red_main(repo: &Repo, id: u64, case: Sample) -> Result<()> {
     };
     let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
     host.denied = true;
-    let held = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut idle))?;
-    assert_eq!(held["gate"], "failed");
-    assert_ne!(held["pending"]["base"], host.main);
+    for _ in 0..SETTLE_STEPS_MAX {
+        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut idle))?;
+    }
+    let held = repo.deliveries()?.pop().context("lost a waiting fix")?;
+    let held = json!(held.approval()?);
+    assert_eq!(held["base"], host.main);
+    assert_eq!(held["tries"], 0, "blamed for a broken main");
     assert_eq!(host.rerun.as_ref(), Some(&host.main), "left main red");
-    assert_eq!(idle.dispatches, 0, "rebuilt on a broken main");
-    assert!(host.branch.is_none());
+    assert_eq!((idle.dispatches, host.published.len()), (0, 1));
     fs::write(
         repo.root.join("other.test.ts"),
         "import { test, expect } from 'bun:test'\n\

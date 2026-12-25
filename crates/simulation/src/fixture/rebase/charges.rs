@@ -220,7 +220,8 @@ impl<M> Paid<M> {
                     return Ok(None);
                 }
                 if stage["result"] == "error" {
-                    assert_eq!(stage["meter"]["reason"], "no_known_price");
+                    let why = &stage["meter"]["reason"];
+                    ensure!(why == "no_known_price", "stopped for {why}: {stage}");
                 }
                 Ok(Some(json!([stage["action"], stage["result"], asked])))
             };

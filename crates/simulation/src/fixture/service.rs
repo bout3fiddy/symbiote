@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 use symbiote_core::accept::{Gate, Merge};
 use symbiote_core::request::Charge;
-use symbiote_core::schedule::{DELIVERY_WAIT_SECS, RESUME_SECS};
+use symbiote_core::schedule::DELIVERY_WAIT_SECS;
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
 use symbiote_engine::{Origin, Sheet, State, Work};
 use symbiote_providers::budget::{Pace, store};
@@ -36,7 +36,6 @@ struct Switches {
     is_down: AtomicBool,
     is_lost: AtomicBool,
     is_spent: AtomicBool,
-    is_red: AtomicBool,
     is_reachable: AtomicBool,
     logins: AtomicU64,
     revision: AtomicU64,
@@ -220,8 +219,7 @@ impl Remote for Upstream {
         self.tip(branch)
     }
     fn checks(&mut self, _: &Policy, _: &str, _: &str) -> Result<Gate> {
-        let is_red = self.switches.is_red.load(Ordering::Relaxed);
-        Ok([Gate::Passed, Gate::Failed][usize::from(is_red)])
+        Ok(Gate::Passed)
     }
     fn verify(&mut self, _: &Policy, head: &str, tree: &str, base: &str) -> Result<()> {
         let made = [format!("{head}^{{tree}}"), format!("{head}^")];
@@ -591,19 +589,6 @@ fn delivered(case: Sample) -> Result<()> {
         assert_eq!(origin.git(&["rev-list", "--count", "main"])?, "3");
         let fixed = origin.git(&["show", &format!("main:{}", case.path)])?;
         assert!(fixed.contains(case.after));
-        let begun = repo.last_run()?;
-        seen.switches.is_red.store(true, Ordering::Relaxed);
-        seen.switches.is_fruitless.store(true, Ordering::Relaxed);
-        let red = "UPDATE run SET record = json_set(record, '$.delivery.is_red', json('true'))";
-        assert_eq!(repo.write(red, [])?, 1);
-        seen.change(|state| state.budget.day -= 1)?;
-        assert_eq!(seen.until("complete")?["wait_secs"], RESUME_SECS);
-        assert_eq!(repo.last_run()?, begun + 1, "a red main stopped the hunt");
-        assert_eq!(repo.red_main()?, Some(1));
-        seen.switches.is_red.store(false, Ordering::Relaxed);
-        seen.wake()?;
-        assert_eq!(seen.until("delivery_resumed")?["id"], 1);
-        assert!(seen.rests()?);
         seen.switches.is_lost.store(true, Ordering::Relaxed);
         add(&origin, "more.py", case.source)?;
         seen.nudge()?;

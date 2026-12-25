@@ -11,7 +11,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use symbiote_core::pace::DAY_MS;
-use symbiote_core::schedule::{Backoff, RESUME_SECS};
+use symbiote_core::schedule::Backoff;
 use symbiote_engine::acceptance::SignIn;
 use symbiote_engine::{Event, Held, Repo, Runtime, Workers};
 use symbiote_providers::budget::Pace;
@@ -95,9 +95,7 @@ impl<H: Host> Service<'_, H> {
                     (failure_reason(&error), None)
                 }
             };
-            let is_red = self.repo.red_main()?.is_some();
-            let longest_secs = [DAY_SECS, RESUME_SECS][usize::from(is_red)];
-            let delay_secs = backoff.delay(planned_secs).min(longest_secs);
+            let delay_secs = backoff.delay(planned_secs).min(DAY_SECS);
             assert!(delay_secs <= DAY_SECS);
             assert!(delay_secs > 0 || planned_secs.is_some());
             self.mark(reason, delay_secs)?;

@@ -69,14 +69,10 @@ pub(super) fn delivery() {
 }
 
 fn delivery_retry() {
-    use symbiote_core::schedule::{RESUME_SECS, sync_due};
-    assert!(
-        sync_due(true, true, Some(RESUME_SECS)),
-        "a paused main waits"
-    );
-    assert!(!sync_due(true, true, Some(RESUME_SECS - 1)));
-    assert!(sync_due(false, false, None) && !sync_due(false, false, Some(RESUME_SECS)));
-    assert!(!sync_due(false, true, None), "a delivery syncs by itself");
+    use symbiote_core::schedule::{REMOTE_WAKE_SECS, sync_due};
+    assert!(sync_due(false, None) && sync_due(false, Some(REMOTE_WAKE_SECS)));
+    assert!(!sync_due(false, Some(REMOTE_WAKE_SECS - 1)));
+    assert!(!sync_due(true, None), "a delivery syncs by itself");
 }
 
 fn cut_offs() {

@@ -4,30 +4,6 @@ use crate::state::{REASON_BYTES_MAX, Undo};
 use symbiote_core::clipped;
 
 impl Repo {
-    pub fn resume<R: Remote>(&self, open: impl FnOnce() -> Result<R>) -> Result<Option<u64>> {
-        let Some(id) = self.red_main()? else {
-            return Ok(None);
-        };
-        assert!(id > 0);
-        let main = Main::read(&self.store().open()?)?;
-        let policy = self.binding()?;
-        let mut remote = open()?;
-        let head = remote.current(&policy)?;
-        ensure!(sha(&head), "invalid default branch head");
-        if main.gate(&policy, &head, &mut remote)? != Gate::Passed {
-            return Ok(None);
-        }
-        self.change(|db| {
-            journal::update(db, id, |trace| {
-                let landed = trace.delivery.as_mut().context("missing delivery")?;
-                assert!(landed.merged.is_some());
-                landed.is_red = false;
-                Ok(())
-            })
-        })?;
-        Ok(Some(id))
-    }
-
     pub fn redo(&self, id: u64, why: Option<&str>) -> Result<Value> {
         assert!(id > 0);
         let _lock = self.transaction(true)?;

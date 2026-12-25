@@ -12,6 +12,7 @@ mod entered;
 mod gates;
 mod independent;
 mod interrupted;
+mod once;
 mod patient;
 mod queued;
 mod redone;
@@ -20,6 +21,7 @@ mod twisted;
 mod unlocked;
 
 pub(super) const SETTLE_STEPS_MAX: usize = 16;
+const MERGE_ANSWER: u32 = 5;
 const ANY_TIME: u64 = u64::MAX >> 1;
 const REFUSAL: &str = "unit:\n(fail) short lines\nat /ci/work/other.test.ts:4:1";
 
@@ -36,10 +38,11 @@ enum Change {
     Withheld,
 }
 
-pub(super) const SCENES: [Scene; 15] = [
+pub(super) const SCENES: [Scene; 16] = [
     ("cut off at every save", crash::replay),
     ("approved fixes", || approved::replay(bun())),
     ("fix alone", || alone::replay(bun())),
+    ("merged once", || once::replay(bun())),
     ("gates", || gates::replay(bun())),
     ("re-check cut off", || interrupted::replay(bun())),
     ("independent change", || independent::replay(bun())),
@@ -502,6 +505,7 @@ struct MemHost {
     branch: Option<(String, String)>,
     published: Vec<String>,
     candidate: String,
+    passed: Option<String>,
     parent: String,
     tree: String,
     red: bool,
@@ -593,7 +597,7 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         head: &str,
     ) -> Result<Gate> {
         let is_main = branch == policy.branch;
-        Ok(if let Some(gate) = self.told.get(head) {
+        let gate = if let Some(gate) = self.told.get(head) {
             *gate
         } else if is_main && self.main_running || !is_main && self.branch_running {
             Gate::Running
@@ -601,7 +605,11 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
             Gate::Failed
         } else {
             Gate::Passed
-        })
+        };
+        if !is_main {
+            self.passed = (gate == Gate::Passed).then(|| head.to_owned());
+        }
+        Ok(gate)
     }
     fn verify(
         &mut self,
@@ -616,10 +624,14 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
     fn contains(
         &mut self,
         _: &symbiote_engine::acceptance::Policy,
-        _: &str,
-        _: &str,
+        head: &str,
+        tip: &str,
     ) -> Result<bool> {
-        Ok(self.merges > 0)
+        let has = |repo: &Repo| {
+            repo.git(&["merge-base", "--is-ancestor", head, tip])
+                .is_ok()
+        };
+        Ok(self.real.as_ref().map_or(self.merges > 0, has))
     }
     fn merge(
         &mut self,
@@ -627,8 +639,12 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         head: &str,
     ) -> Result<symbiote_core::accept::Merge> {
         self.lose(1)?;
+        assert_eq!(self.passed.as_deref(), Some(head), "pushed unchecked");
+        let pushed = [&*self.candidate, &self.parent];
+        assert_eq!(pushed, [head, &self.main], "pushed another commit");
         self.merges += 1;
         self.main = head.to_owned();
+        self.lose(MERGE_ANSWER)?;
         Ok(symbiote_core::accept::Merge::Confirmed)
     }
     fn rerun(

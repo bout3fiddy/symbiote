@@ -684,7 +684,7 @@ fn status(path: &Path, json: bool) -> Result<()> {
             "running":repo.running()?,"paused":repo.is_paused()?,"jobs":repo.working()?,
             "unfinished":repo.unfinished()?,"bugs":repo.bug_counts()?,
             "approvals":repo.approvals()?,
-            "delivery_paused":repo.red_main()?,"controller":symbiote_service::status(&repo)?,
+            "controller":symbiote_service::status(&repo)?,
             "automatic":repo.automatic()?,"recent":repo.recent()?}),
         json,
     );

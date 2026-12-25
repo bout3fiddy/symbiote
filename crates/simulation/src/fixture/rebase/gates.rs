@@ -1,3 +1,4 @@
+use super::approved::two;
 use super::*;
 
 const LONG_FIX: &str = "Math                                                                  .min";
@@ -7,7 +8,9 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
     test('short lines', () => expect(lines.filter((l) => l.length > 100)).toEqual([]))\n";
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    beside_main(case)?;
+    for before in [Gate::Failed, Gate::Passed] {
+        beside_main(case, before).with_context(|| format!("main {before:?} before"))?;
+    }
     mended(case)?;
     for denied in [false, true] {
         for failures in [1, 2] {
@@ -85,9 +88,6 @@ fn flaky(
     assert!(host.branch.is_none(), "left a branch behind");
     let gate = if passes { "passed" } else { "failed" };
     assert_eq!(last["delivery"]["gate"], gate);
-    if merged && !passes {
-        resumes(&repo, id, &mut host)?;
-    }
     if !landed {
         let told = Some(REFUSAL);
         assert_eq!(open_bugs(&repo, true)?.len(), 1, "gave the bug up");
@@ -188,42 +188,42 @@ impl Model for Mender {
     }
 }
 
-fn resumes(repo: &Repo, id: u64, host: &mut MemHost) -> Result<()> {
-    assert_eq!(repo.red_main()?, Some(id));
-    let writes = (host.merges, host.deletes);
-    (host.denied, host.reruns, host.failures) = (false, 0, 1);
-    host.rerun = None;
-    assert_eq!(repo.resume(|| Ok(&mut *host))?, None);
-    assert_eq!((host.reruns, host.failures), (1, 0), "left main unchecked");
-    host.main_running = true;
-    assert_eq!(repo.resume(|| Ok(&mut *host))?, None);
-    assert_eq!(repo.red_main()?, Some(id), "resumed before main passed");
-    host.main_running = false;
-    assert_eq!(repo.resume(|| Ok(&mut *host))?, Some(id));
-    assert_eq!(repo.red_main()?, None);
-    let again = repo.resume(|| -> Result<&mut MemHost> { anyhow::bail!("asked GitHub again") })?;
-    assert_eq!(again, None);
-    assert_eq!((host.merges, host.deletes), writes);
-    Ok(())
-}
-
-fn beside_main(case: Sample) -> Result<()> {
+fn beside_main(case: Sample, before: Gate) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Overlap)?.ticket.id;
-    let mut host = MemHost {
-        main: repo.base()?.head,
-        main_running: true,
-        ..Default::default()
-    };
-    for _ in 0..2 {
-        let step = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), None)?;
-        assert!(step["pending"]["phase"]["checking"].is_string());
-        assert!(host.branch.is_some(), "waited for main before publishing");
-        assert_eq!(host.merges, 0, "merged before main passed");
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    let base = run.host.main.clone();
+    run.host.main_running = true;
+    for (id, merges) in [(first, 1), (second, 2)] {
+        for _ in 0..SETTLE_STEPS_MAX {
+            run.step(id)?;
+        }
+        assert_eq!(run.host.merges, merges, "waited for main to finish");
+        run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
     }
-    host.main_running = false;
-    repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), None)?;
-    assert_eq!(host.merges, 1);
+    (run.host.main_running, run.host.red, run.host.denied) = (false, true, true);
+    run.host.told.insert(base.clone(), Gate::Running);
+    let waiting = run.step(second)?;
+    assert!(
+        waiting["pending"].is_object(),
+        "blamed before main was known"
+    );
+    run.host.told.insert(base, before);
+    run.step(second)?;
+    let first_fits = before == Gate::Failed;
+    for (id, before, fits) in [(first, before, first_fits), (second, Gate::Failed, true)] {
+        let receipt = run.repo.inspect(id, false)?["delivery"].clone();
+        assert_eq!(
+            [&receipt["own"], &receipt["before"]],
+            [&json!(Gate::Failed), &json!(before)]
+        );
+        let merged = receipt["merged"].as_str().context("not merged")?.to_owned();
+        assert_eq!(
+            run.repo.good_merges()?.contains(&merged),
+            fits,
+            "blamed for a red main"
+        );
+    }
+    let came_back = &run.repo.report(200)?["north_star"]["came_back"];
+    assert_eq!(*came_back, u32::from(!first_fits));
     Ok(())
 }

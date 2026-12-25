@@ -168,10 +168,6 @@ impl Repo {
     }
 
     fn simulation_status(&self, attention: &mut BTreeSet<&'static str>) -> Result<Value> {
-        let is_red = self.red_main()?.is_some();
-        if is_red {
-            attention.insert("delivery_paused");
-        }
         if !self.running()? && (!self.working()?.is_empty() || self.automatic()?) {
             attention.insert("worker_stopped");
         }
@@ -184,7 +180,6 @@ impl Repo {
         {
             attention.insert("simulator_gap");
         }
-        assert_eq!(attention.contains("delivery_paused"), is_red);
         assert_eq!(
             attention.contains("simulator_failure"),
             seeds["failure"].is_object()
@@ -230,8 +225,6 @@ fn suggestions(attention: &BTreeSet<&'static str>) -> BTreeMap<&'static str, &'s
                 "Replay the first failed stage with its recorded input.",
             "cost_per_confirmation_doubled"=>
                 "Compare model and retry costs for the two reporting periods.",
-            "delivery_paused"=>
-                "Reconcile the merged revision and its failed checks before the next delivery.",
             "simulator_failure"=>
                 "Repeat the saved seed at its shortest failing step count.",
             "simulator_gap"=>

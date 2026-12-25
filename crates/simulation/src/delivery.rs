@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::fs;
 use symbiote_core::{
     Outcome,
-    accept::{Gate, Merge, Next, Open, Phase, Place, UNSETTLED_MAX, due, is_held, rest_ms, turns},
+    accept::{Gate, Merge, Next, Open, Phase, Place, due, rest_ms, turns},
 };
 use symbiote_engine::{
     Repo,
@@ -16,8 +16,7 @@ pub fn sweep() -> Result<()> {
         let phase = Phase::Checking("patch".into());
         for phase in [&phase, &Phase::Preparing] {
             let next = phase.decide("base", "later", phase.sha(), gate, false);
-            assert_eq!(next == Next::Rebase, gate != Gate::Failed);
-            assert_eq!(next == Next::Wait, gate == Gate::Failed);
+            assert_eq!(next, Next::Rebase, "held back while main is {gate:?}");
         }
         assert!(phase.decide("base", "base", Some("other"), gate, false) == Next::Stale);
         assert!(phase.decide("base", "base", None, gate, false) == Next::Stale);
@@ -25,10 +24,7 @@ pub fn sweep() -> Result<()> {
             (phase.decide("base", "base", Some("patch"), gate, false) == Next::Merge)
                 == (gate == Gate::Passed)
         );
-        assert!(
-            (Phase::Preparing.decide("base", "base", None, gate, false) == Next::Publish)
-                == (gate != Gate::Failed)
-        );
+        assert!(Phase::Preparing.decide("base", "base", None, gate, false) == Next::Publish);
         let merging = Phase::Merging("patch".into());
         let publishing = Phase::Publishing("patch".into());
         for current in ["base", "later"] {
@@ -92,15 +88,12 @@ fn in_turn() {
         let both = [resting[0], watched[1], watched[2], watched[3]];
         assert_eq!(due(&both, 8), Some(4), "a resting fix held up the line");
     }
-    let is_full = |merged| is_held(false, merged);
-    assert!(is_full(UNSETTLED_MAX) && !is_full(UNSETTLED_MAX - 1));
-    assert!(is_held(true, 0), "merged on a main that failed");
-    assert_eq!(rest_ms(Some(Next::Rebase), InLine), 0);
-    for next in [Some(Next::Wait), Some(Next::Retry), None] {
-        let rests = [InFlight, Merged(1), InLine].map(|place| rest_ms(next, place));
-        assert_eq!((1_000..10_000).contains(&rests[0]), next.is_some());
-        assert_eq!(rests[0], rests[1]);
-        assert_eq!(rests[2] > rests[0], next == Some(Next::Wait), "{next:?}");
+    for gate in [Gate::Running, Gate::Failed] {
+        let rests = [Next::Rebase, Next::Retry, Next::Wait].map(|next| rest_ms(Some((next, gate))));
+        assert_eq!(rests[0], 0);
+        assert!((1_000..10_000).contains(&rests[1]));
+        let is_long = rests[2] == rest_ms(None) && rests[2] > rests[1];
+        assert_eq!(is_long, gate == Gate::Failed, "held up the line");
     }
 }
 

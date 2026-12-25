@@ -170,7 +170,7 @@ impl Repo {
             merged: merged.map(str::to_owned),
             gate: Gate::Missing,
             own: None,
-            is_red: false,
+            before: None,
             outcome,
             note,
         };

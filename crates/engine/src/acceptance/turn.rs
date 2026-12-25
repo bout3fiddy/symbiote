@@ -1,11 +1,9 @@
 use super::*;
 use std::cmp::Reverse;
-use symbiote_core::accept::{Next, Open, due, is_held, may_rerun_main, rest_ms, turns};
+use symbiote_core::accept::{Next, Open, due, rest_ms, turns};
 
 const APPROVALS: &str = "SELECT record FROM line WHERE kind = 'approval' AND state <> 'done'
     AND run = coalesce(?1, run) ORDER BY id";
-const RED: &str = "SELECT json_quote(id) FROM run WHERE record ->> '$.delivery.is_red'
-    ORDER BY id DESC LIMIT 1";
 const WAKE: &str = "UPDATE line SET after_ms = 0
     WHERE kind = 'approval' AND state = 'waiting' AND body ->> '$.policy' IS NOT NULL";
 
@@ -23,7 +21,6 @@ pub(super) enum Step {
 }
 
 pub(super) struct Main {
-    is_red: bool,
     pub(super) merged: Vec<Row>,
 }
 
@@ -33,8 +30,6 @@ fn open_approvals(db: &Connection, run: Option<u64>) -> Result<Vec<Row>> {
     for row in &open {
         row.approval()?.validate(row.run.context("missing run")?)?;
     }
-    let merged = open.iter().filter(|row| row.merged_nr().is_some()).count();
-    ensure!(merged <= UNSETTLED_MAX, "too many fixes left unchecked");
     assert!(open.is_sorted_by_key(|row| row.id));
     assert!(open.iter().all(|row| row.state != Progress::Done));
     Ok(open)
@@ -92,14 +87,10 @@ impl Main {
         let mut merged = open_approvals(db, None)?;
         merged.retain(|row| row.merged_nr().is_some());
         merged.sort_by_key(|row| Reverse(row.merged_nr()));
-        assert!(merged.len() <= UNSETTLED_MAX);
         assert!(merged.iter().all(|row| row.outcome.is_none()));
         let newest_first = |one: &Row, next: &Row| one.merged_nr() > next.merged_nr();
         ensure!(merged.is_sorted_by(newest_first), "two merges at one place");
-        Ok(Self {
-            is_red: !rows::<u64>(db, RED, [])?.is_empty(),
-            merged,
-        })
+        Ok(Self { merged })
     }
 
     pub(super) fn next_nr(&self) -> u32 {
@@ -109,28 +100,18 @@ impl Main {
         nr
     }
 
-    pub(super) fn is_held(&self) -> bool {
-        assert!(self.merged.len() <= UNSETTLED_MAX);
-        is_held(self.is_red, self.merged.len())
-    }
-
-    pub(super) fn gate(&self, policy: &Policy, at: &str, remote: &mut impl Remote) -> Result<Gate> {
-        assert!(sha(at));
-        assert!(!policy.branch.starts_with("symbiote/"));
-        let gate = remote.checks(policy, &policy.branch, at)?;
-        let may_rerun = may_rerun_main(gate, self.merged.len(), false);
-        let is_again = may_rerun && remote.rerun(policy, &policy.branch, at)?;
-        assert!(!is_again || self.merged.is_empty());
-        Ok(if is_again { Gate::Running } else { gate })
-    }
-
-    pub(super) fn trusts(&self, fix: &Claimed, remote: &mut impl Remote) -> Result<bool> {
+    pub(super) fn excuses(&self, fix: &Claimed, remote: &mut impl Remote) -> Result<bool> {
         assert!(!fix.job.is_merged());
+        let (policy, base) = (&fix.policy, &fix.job.base);
+        assert_ne!(fix.job.phase.sha(), Some(&**base));
         let newest = self.merged.first().map(Row::approval).transpose()?;
         assert!(newest.is_none_or(Approval::is_merged));
-        let is_ours = newest.and_then(|last| last.phase.sha()) == Some(&fix.job.base);
-        let gate = self.gate(&fix.policy, &fix.job.base, remote)?;
-        Ok(gate == Gate::Passed || gate != Gate::Failed && is_ours)
+        let is_ours = newest.and_then(|last| last.phase.sha()) == Some(base);
+        let gate = remote.checks(policy, &policy.branch, base)?;
+        if gate == Gate::Failed && newest.is_none() {
+            remote.rerun(policy, &policy.branch, base)?;
+        }
+        Ok(gate == Gate::Failed || gate != Gate::Passed && !is_ours)
     }
 }
 
@@ -187,13 +168,6 @@ impl Repo {
         Ok(next.and_then(|row| row.run))
     }
 
-    pub fn red_main(&self) -> Result<Option<u64>> {
-        let red: Vec<u64> = self.read(RED, [])?;
-        assert!(red.len() <= 1);
-        assert_ne!(red.first(), Some(&0));
-        Ok(red.first().copied())
-    }
-
     pub(super) fn claim(&self, run: &Ticket, now_ms: u64) -> Result<Claimed> {
         let known = approval(&self.store().open()?, run.id)?;
         let mut fresh = None;
@@ -233,18 +207,18 @@ impl Repo {
     }
 
     pub(super) fn give_back(&self, mut fix: Claimed, step: &Result<Step>) -> Result<Value> {
-        let (next, gate) = match step {
-            Ok(Step::Rests(next, gate)) => (Some(*next), *gate),
-            Ok(_) => (Some(Next::Retry), Gate::Running),
-            Err(_) => (None, Gate::Running),
+        let done = match step {
+            Ok(Step::Rests(next, gate)) => Some((*next, *gate)),
+            Ok(_) => Some((Next::Retry, Gate::Running)),
+            Err(_) => None,
         };
+        let gate = done.map_or(Gate::Running, |(_, gate)| gate);
+        assert_eq!(done.is_none(), step.is_err());
         if step.is_ok() {
             fix.row = fix.changed();
         }
-        let saved = fix.row.approval()?;
-        let place = saved.phase.place(saved.merged_nr);
-        let after_ms = crate::now_ms()? + rest_ms(next, place);
-        let after_ms = after_ms.max(saved.left.after_ms);
+        let after_ms = crate::now_ms()? + rest_ms(done);
+        let after_ms = after_ms.max(fix.row.approval()?.left.after_ms);
         assert!(after_ms > 0);
         assert!(!matches!(step, Ok(Step::Ended(_))));
         assert_eq!(fix.row.state, Progress::Taken);
@@ -267,10 +241,8 @@ impl Repo {
     ) -> Result<Value> {
         let (row, receipt) = ended.first().context("nothing ended")?;
         let id = row.run.context("missing run")?;
-        assert!(ended.len() <= UNSETTLED_MAX);
         assert!(told.is_none() || ended.len() == 1);
         assert!(ended[1..].iter().all(|(_, old)| old.merged.is_some()));
-        assert!(ended[1..].iter().all(|(_, old)| !old.is_red));
         assert!(ended.iter().all(|(row, _)| row.outcome.is_none()));
         self.change(|db| {
             for (row, receipt) in ended.iter().rev() {

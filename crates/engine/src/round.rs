@@ -213,7 +213,7 @@ impl Controller<'_> {
 
     fn simulate(&mut self, state: State) -> Result<Option<Round>> {
         let is_open = has_seat(Action::Simulate, &self.repo.steps()?);
-        if !is_open || self.repo.red_main()?.is_some() || self.is_full()? {
+        if !is_open || self.is_full()? {
             return Ok(None);
         }
         let Some((runtime, slice)) = self.repo.slice()? else {

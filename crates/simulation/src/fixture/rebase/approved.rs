@@ -14,7 +14,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     red_main(case).context("fixes on a red main")
 }
 
-fn two(root: &Path, case: Sample) -> Result<(Burst, [u64; 2])> {
+pub(super) fn two(root: &Path, case: Sample) -> Result<(Burst, [u64; 2])> {
     let repo = init(root, case)?;
     fill(&repo, &[another(case, "other")])?;
     let first = propose(&repo, another(case, "other"))?;
@@ -162,28 +162,39 @@ fn away(case: Sample) -> Result<()> {
 fn red_main(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let (mut run, [first, second]) = two(dir.path(), case)?;
-    for _ in 0..2 {
-        run.step(first)?;
-    }
+    run.step(first)?;
     (run.host.red, run.host.denied) = (true, true);
-    assert_eq!(run.step(first)?["delivery"]["gate"], "failed");
-    assert_eq!(run.repo.red_main()?, Some(first));
-    assert_eq!(due(&run.repo, 0)?, Some(second));
+    let held = run.step(first)?;
+    assert_eq!(
+        (&held["gate"], &held["pending"]["tries"]),
+        (&json!("failed"), &json!(0))
+    );
+    assert_eq!(
+        due(&run.repo, SOON_MS)?,
+        Some(second),
+        "held up by a red main"
+    );
+    run.host.branch = None;
+    let (host, probe) = (&mut run.host, &mut run.probe);
+    let now_ms = now_ms()?;
+    run.repo
+        .accept_with(second, now_ms, || Ok(Some(host)), Some(probe))?;
+    let mends = run
+        .host
+        .branch
+        .clone()
+        .context("not pushed on a red main")?;
+    run.host.told.insert(mends.1, Gate::Passed);
     run.step(second)?;
-    assert!(run.host.branch.is_none(), "built on a red main");
-    assert_eq!(due(&run.repo, SOON_MS)?, None, "asks too often");
-    assert_eq!(due(&run.repo, LATER_MS)?, Some(second));
+    assert_eq!(run.host.merges, 1, "a red main held back what mends it");
     run.host.red = false;
     run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
-    for _ in 0..SETTLE_STEPS_MAX {
-        run.step(second)?;
+    for id in [second, first, first, first, first] {
+        run.step(id)?;
     }
-    assert_eq!(run.host.merges, 1, "merged while main was not cleared");
-    assert_eq!(run.repo.resume(|| Ok(&mut run.host))?, Some(first));
-    for _ in 0..2 {
-        run.step(second)?;
+    for id in [first, second] {
+        assert_eq!(run.repo.inspect(id, false)?["outcome"], "landed");
     }
-    assert_eq!(run.repo.inspect(second, false)?["outcome"], "landed");
     assert_eq!(run.host.merges, 2);
     Ok(())
 }

@@ -202,24 +202,16 @@ impl Backoff {
 pub const DELIVERY_WAIT_SECS: u64 = 5;
 pub const DELIVERY_STEPS_MAX: usize = 4;
 pub const REMOTE_WAKE_SECS: u64 = 300;
-pub const RESUME_SECS: u64 = 30;
 
 const _: () = {
     assert!(DELIVERY_STEPS_MAX > 0);
     assert!(DELIVERY_WAIT_SECS > 0);
-    assert!(DELIVERY_WAIT_SECS < RESUME_SECS);
-    assert!(RESUME_SECS < REMOTE_WAKE_SECS);
+    assert!(DELIVERY_WAIT_SECS < REMOTE_WAKE_SECS);
     assert!(REMOTE_WAKE_SECS <= RETRY_SECS_MAX);
 };
 
-pub fn sync_due(paused: bool, delivering: bool, elapsed_secs: Option<u64>) -> bool {
-    let wait = if paused {
-        RESUME_SECS
-    } else {
-        REMOTE_WAKE_SECS
-    };
-    assert!(wait <= REMOTE_WAKE_SECS);
-    (paused || !delivering) && elapsed_secs.is_none_or(|secs| secs >= wait)
+pub fn sync_due(delivering: bool, elapsed_secs: Option<u64>) -> bool {
+    !delivering && elapsed_secs.is_none_or(|secs| secs >= REMOTE_WAKE_SECS)
 }
 
 pub fn delay(seconds: u64, delivery: bool) -> u64 {

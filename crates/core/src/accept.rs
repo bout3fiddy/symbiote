@@ -45,7 +45,6 @@ const LOOK_MS: u64 = 5_000;
 const LINE_LOOK_MS: u64 = 30_000;
 pub const LEASE_MS: u64 = 2 * 3_600_000;
 pub const TRIES_MAX: u32 = 5;
-pub const UNSETTLED_MAX: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
@@ -68,7 +67,6 @@ pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
         _ => None,
     };
     let merged = open.iter().filter(move |fix| merged_nr(fix).is_some());
-    assert!(merged.clone().count() <= UNSETTLED_MAX);
     assert!(open.is_sorted_by(|one, next| one.id < next.id));
     let ahead = open.iter().filter(move |fix| merged_nr(fix).is_none());
     let is_near = move |fix: &Open| fix.after_ms <= now_ms.saturating_add(LOOK_MS);
@@ -87,16 +85,11 @@ pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
     Some(due.id)
 }
 
-pub fn is_held(is_red: bool, merged: usize) -> bool {
-    assert!(merged <= UNSETTLED_MAX);
-    is_red || merged == UNSETTLED_MAX
-}
-
-pub fn rest_ms(done: Option<Next>, place: Place) -> u64 {
+pub fn rest_ms(done: Option<(Next, Gate)>) -> u64 {
     const { assert!(0 < LOOK_MS && LOOK_MS < LINE_LOOK_MS) };
-    match (done, place) {
-        (Some(Next::Rebase), Place::InLine) => 0,
-        (None, _) | (Some(Next::Wait), Place::InLine) => LINE_LOOK_MS,
+    match done {
+        Some((Next::Rebase, _)) => 0,
+        None | Some((Next::Wait, Gate::Failed)) => LINE_LOOK_MS,
         _ => LOOK_MS,
     }
 }
@@ -112,29 +105,17 @@ pub fn may_rerun(attempts: u64, is_main: bool) -> bool {
     attempts < limit
 }
 
-pub fn may_rerun_main(gate: Gate, landing: usize, is_merged: bool) -> bool {
-    assert!(landing <= UNSETTLED_MAX);
-    assert!(!is_merged || landing > 0);
-    gate == Gate::Failed && (is_merged || landing == 0)
-}
-
-pub fn is_refused(
-    failed: &[String],
-    earlier: &[String],
-    flaky: &[String],
-    tries: u32,
-    held: bool,
-) -> bool {
+pub fn is_refused(failed: &[String], earlier: &[String], flaky: &[String], tries: u32) -> bool {
     assert!(tries < TRIES_MAX);
     assert!(tries > 0 || earlier.is_empty());
     if tries + 1 == TRIES_MAX {
         return true;
     }
     if failed.is_empty() {
-        return tries > 1 && !held;
+        return tries > 1;
     }
     let repeated = |test| earlier.contains(test) && !flaky.contains(test);
-    !held && failed.iter().any(repeated)
+    failed.iter().any(repeated)
 }
 
 impl Phase {
@@ -168,7 +149,6 @@ impl Phase {
         match next {
             Publish | Merge => {
                 assert_eq!(current, base);
-                assert_ne!(gate, Gate::Failed);
                 if next == Merge {
                     assert_eq!(gate, Gate::Passed);
                     assert!(matches!(self, Self::Checking(_)));
@@ -183,7 +163,6 @@ impl Phase {
             }
             Rebase => {
                 assert_ne!(base, current);
-                assert_ne!(gate, Gate::Failed);
                 assert!(matches!(self, Self::Preparing | Self::Checking(_)));
             }
             Monitor => {
@@ -229,7 +208,7 @@ impl Phase {
             return if arrived { Check } else { Retry };
         }
         if current != base {
-            return if gate == Gate::Failed { Wait } else { Rebase };
+            return Rebase;
         }
         if let Self::Checking(sha) = self
             && Some(sha.as_str()) != branch
@@ -237,9 +216,8 @@ impl Phase {
             return Stale;
         }
         match gate {
-            Gate::Failed if matches!(self, Self::Checking(_)) => Reject,
-            Gate::Failed => Wait,
             _ if matches!(self, Self::Preparing) => Publish,
+            Gate::Failed => Reject,
             Gate::Passed => Merge,
             _ => Wait,
         }

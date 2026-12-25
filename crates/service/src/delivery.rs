@@ -201,23 +201,6 @@ impl<H: Host> Service<'_, H> {
         result
     }
 
-    pub(super) fn resume_delivery(&self, access: &mut Login<H::Access>) -> Result<()> {
-        let Some(client) = access.open(self)? else {
-            return Ok(());
-        };
-        assert!(!access.is_refused());
-        let answer = self.repo.resume(|| Ok(client));
-        if answer.is_err() {
-            access.renew();
-        }
-        if let Some(id) = answer? {
-            assert!(id > 0);
-            self.host
-                .report(json!({"event":"delivery_resumed","id":id}));
-        }
-        Ok(())
-    }
-
     pub(super) fn sync_remote_head(&self, access: &mut Login<H::Access>) -> Result<()> {
         if !self.repo.automatic()? {
             return self.repo.refresh();

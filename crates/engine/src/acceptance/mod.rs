@@ -19,7 +19,7 @@ use sha2::{Digest, Sha256};
 use std::process::Command;
 use symbiote_core::{
     Outcome,
-    accept::{Gate, Merge, Phase, TRIES_MAX, UNSETTLED_MAX},
+    accept::{Gate, Merge, Phase, TRIES_MAX},
     line::OPEN_MAX,
     schedule::{CutOff, Unfinished},
 };
@@ -174,7 +174,7 @@ impl Approval {
             merged: merged.map(str::to_owned),
             gate,
             own,
-            is_red: false,
+            before: None,
             outcome,
             note: None,
         })
@@ -252,8 +252,8 @@ pub struct Receipt {
     pub gate: Gate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own: Option<Gate>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_red: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Gate>,
     pub outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -263,8 +263,9 @@ impl Receipt {
     pub(crate) fn broke_main(&self) -> bool {
         assert_eq!(self.merged.is_some(), self.outcome == Outcome::Landed);
         assert!(self.own.is_none() || self.merged.is_some());
+        assert!(self.before.is_none() || self.own.is_some());
         let is_red = self.gate == Gate::Failed && self.own != Some(Gate::Passed);
-        self.merged.is_some() && is_red
+        self.merged.is_some() && is_red && self.before != Some(Gate::Failed)
     }
 }
 
@@ -477,7 +478,6 @@ impl Repo {
 
 pub(crate) fn close(db: &Saving<'_>, id: u64, receipt: &Receipt) -> Result<Record> {
     assert_eq!(receipt.merged.is_some(), receipt.outcome == Outcome::Landed);
-    assert!(!receipt.is_red || receipt.gate == Gate::Failed);
     let run = journal::trace(db, id)?.context("missing trace")?.run;
     journal::update(db, id, |trace| {
         trace.delivery = Some(receipt.clone());
