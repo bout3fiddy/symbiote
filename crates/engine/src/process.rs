@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 const EXIT_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 pub fn guarded(cmd: &mut Command) -> &mut Command {
-    if let Some(path) = std::env::var_os("PATH")
-        && !cmd.get_envs().any(|(name, _)| name == "PATH")
-    {
-        cmd.env("PATH", absolute(&path));
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let kept = absolute(&path);
+    if kept != path && !cmd.get_envs().any(|(name, _)| name == "PATH") {
+        cmd.env("PATH", kept);
     }
     cmd.env_remove("BOUNDLESS_API_KEY")
 }
@@ -73,13 +73,15 @@ pub fn run(cmd: &mut Command, input: Vec<u8>, limit: usize, seconds: u64) -> Res
         written
             .recv_timeout(remaining())
             .context("stdin timed out")??;
+        let mut pause = Duration::from_micros(100);
         loop {
             if let Some(status) = child.try_wait()? {
                 ensure!(status.success(), "{program} exited with {status}");
                 return Ok(bytes);
             }
             ensure!(!remaining().is_zero(), "{program} timed out");
-            thread::sleep(EXIT_POLL_INTERVAL.min(remaining()));
+            thread::sleep(pause.min(remaining()));
+            pause = (pause * 2).min(EXIT_POLL_INTERVAL);
         }
     })();
     if result.is_err() {
