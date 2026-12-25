@@ -133,6 +133,8 @@ impl Controller<'_> {
         task: Task,
         workers: &mut impl Workers,
     ) -> Result<ControlFlow<Record, Box<Round>>> {
+        let id = task.run;
+        assert!(id > 0);
         let done = match task.turn {
             Turn::Step(round) => round.run(self, workers)?,
             done => done,
@@ -146,7 +148,7 @@ impl Controller<'_> {
                 run
             }
         };
-        assert!(run.ticket.id > 0);
+        assert_eq!(run.ticket.id, id);
         Ok(ControlFlow::Break(run))
     }
 
@@ -178,7 +180,8 @@ impl Controller<'_> {
         is_told: bool,
     ) -> Result<Option<Round>> {
         let begun = self.repo.unfinished()?.len() + self.repo.working()?.len();
-        if state.queue.len() + state.asks.len() + begun >= state::HISTORY_MAX {
+        let ready = state.queue.len() + state.waiting.len();
+        if ready + state.asks.len() + begun >= state::HISTORY_MAX {
             return Ok(None);
         }
         let inventory = self.inventory()?;
@@ -208,7 +211,7 @@ impl Controller<'_> {
         let mut working = self.repo.working()?.into_iter().filter(Working::is_placed);
         let is_busy = working.any(|run| run.target == plan.target);
         let is_front = selection.start.as_ref().is_some_and(Step::is_front);
-        let is_waiting = is_told || self.repo.has_early(now_ms()?)?;
+        let is_waiting = is_told || !self.repo.is_quiet(now_ms()?)?;
         let is_full = is_waiting || !has_seat(Action::Hunt, &self.repo.steps()?);
         if selection.start.is_none() && (is_busy || is_full) {
             return Ok(None);

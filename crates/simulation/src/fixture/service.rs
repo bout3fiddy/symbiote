@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::time::{Duration, Instant};
 use symbiote_core::accept::{Gate, Merge};
 use symbiote_core::request::Charge;
-use symbiote_core::schedule::{DELIVERY_WAIT_SECS, READY_QUEUE_MAX, REMOTE_WAKE_SECS, RESUME_SECS};
+use symbiote_core::schedule::{DELIVERY_WAIT_SECS, RESUME_SECS};
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
 use symbiote_engine::{Origin, Questions, Sheet, State, Work};
 use symbiote_providers::budget::{Pace, store};
@@ -464,19 +464,16 @@ fn unattended(case: Sample) -> Result<()> {
         let state = repo.state()?;
         assert!(state.asks.is_empty(), "never asked again");
         assert_eq!((state.sequence, state.budget.rounds), (1, 1));
-        let others = 2..=READY_QUEUE_MAX as u64;
+        let others = 2..=12;
         seen.change(|state| {
             state.sequence = *others.end();
             others.clone().for_each(|id| state.waiting.offer(id));
-        })?;
-        assert_eq!(seen.until("fixes_waiting")?["wait_secs"], REMOTE_WAKE_SECS);
-        seen.change(|state| {
-            others.clone().for_each(|id| state.waiting.settle(id));
             state.budget.day -= 1;
         })?;
         assert_eq!(seen.until("complete")?["wait_secs"], DAY_SECS);
         let last = repo.state()?.sequence;
         assert_eq!(last, *others.end() + 1, "no round on a new day");
+        seen.change(|state| others.clone().for_each(|id| state.waiting.settle(id)))?;
         Ok(())
     })
 }

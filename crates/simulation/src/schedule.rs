@@ -1,12 +1,11 @@
 use symbiote_core::Outcome;
 use symbiote_core::schedule::{
-    Backoff, Batch, Completion, CutOff, READY_QUEUE_MAX, Unfinished, WORKERS_MAX, after_batch,
+    Backoff, Batch, Completion, CutOff, Unfinished, WORKERS_MAX, after_batch,
 };
 
 pub(super) fn replay() {
     delivery();
     delivery_retry();
-    held();
     cut_offs();
     let mut batch = Batch::default();
     assert!(!batch.has_room(0));
@@ -79,17 +78,6 @@ pub(super) fn delivery() {
             );
         }
     }
-}
-
-fn held() {
-    use symbiote_core::schedule::hold;
-    let full = READY_QUEUE_MAX;
-    let reason =
-        |delivering, queued, waiting| hold(delivering, queued, waiting).map(|(reason, _)| reason);
-    assert_eq!(reason(true, full, 0), Some("delivery_waiting"));
-    assert_eq!(reason(false, full, 0), None);
-    assert_eq!(reason(false, 0, full), Some("fixes_waiting"));
-    assert_eq!(reason(true, full - 1, full - 1), None);
 }
 
 fn delivery_retry() {

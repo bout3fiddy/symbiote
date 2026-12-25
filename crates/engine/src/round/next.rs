@@ -75,12 +75,14 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
     assert!(run > 0);
     if let Some(mut row) = line::open(db, run)? {
         assert_eq!(row.state, line::Progress::Taken);
+        assert!(row.tries > 0);
         let left = Unfinished {
             id: run,
             cut_offs: row.tries - 1,
             after_ms: 0,
         };
         let left = left.cut_off(by);
+        assert!(left.is_given_up() || left.cut_offs <= row.tries);
         row.tries = row.tries.min(left.cut_offs);
         line::put_back(db, &row, left.after_ms)?;
         return Ok(!left.is_given_up());

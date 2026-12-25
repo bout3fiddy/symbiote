@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::intent::{PLACES_MAX, plain, settled};
-use symbiote_core::line::{Kind, OPEN_MAX, Waiting, line_up};
+use symbiote_core::line::{Kind, OPEN_MAX, Waiting, is_quiet, line_up};
 use symbiote_core::{Action, Claim, Outcome, Severity};
 
 pub const AGENT: &str = "agent";
@@ -431,15 +431,25 @@ impl Repo {
         Ok(found)
     }
 
-    pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
-        let Some(db) = self.store().saved()? else {
-            return Ok(vec![]);
-        };
-        let working = self.steps()?;
-        let waiting = rows::<Waiting>(&db, OFFERED, [now_ms])?;
+    fn waiting(&self, now_ms: u64) -> Result<(Vec<Waiting>, usize)> {
+        let waiting = self.read::<Waiting>(OFFERED, [now_ms])?;
         assert!(waiting.len() <= 2 * OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
-        Ok(line_up(waiting, &working))
+        let state = self.state()?;
+        Ok((waiting, state.queue.len() + state.waiting.len()))
+    }
+
+    pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
+        let (waiting, ready) = self.waiting(now_ms)?;
+        let count = waiting.len();
+        let offered = line_up(waiting, &self.steps()?, ready);
+        assert!(offered.len() <= count);
+        Ok(offered)
+    }
+
+    pub(crate) fn is_quiet(&self, now_ms: u64) -> Result<bool> {
+        let (waiting, ready) = self.waiting(now_ms)?;
+        Ok(is_quiet(&waiting, ready))
     }
 
     pub(crate) fn steps(&self) -> Result<Vec<Action>> {
@@ -447,14 +457,5 @@ impl Repo {
         assert!(working.len() <= crate::state::HISTORY_MAX);
         assert!(!working.contains(&Action::Plan));
         Ok(working)
-    }
-
-    pub(crate) fn has_early(&self, now_ms: u64) -> Result<bool> {
-        let sql = "SELECT json_quote(count(*)) FROM line WHERE state = 'waiting'
-            AND after_ms <= ?1 AND kind IN ('project', 'behaviour', 'invariant', 'files')";
-        let count = self.read::<u64>(sql, [now_ms])?;
-        assert!(count.len() <= 1);
-        assert!(count.iter().all(|count| *count <= 2 * u64::from(OPEN_MAX)));
-        Ok(count.iter().any(|count| *count > 0))
     }
 }

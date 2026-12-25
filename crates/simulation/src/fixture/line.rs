@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, Waiting, due_again, has_seat, line_up};
+use symbiote_core::line::{Kind, Waiting, due_again, has_seat, is_quiet, line_up};
 use symbiote_core::request::FLYING_MAX;
 use symbiote_engine::line::{
     AGENT, Behaviour, Body, Bug, Document, Draft, Files, Formula, Invariant, Place, Progress, Row,
@@ -26,6 +26,7 @@ pub(super) fn replay() -> Result<()> {
     seated();
     mixed()?;
     crowded()?;
+    rests();
     rested();
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
@@ -60,7 +61,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
 
 fn ids(rows: Vec<Waiting>, working: &[Action]) -> Vec<u64> {
     let count = rows.len();
-    let ids: Vec<_> = line_up(rows, working).iter().map(|row| row.id).collect();
+    let ids: Vec<_> = line_up(rows, working, 0).iter().map(|row| row.id).collect();
     assert!(ids.len() <= count);
     ids
 }
@@ -121,18 +122,47 @@ fn seated() {
     };
     assert_eq!(ids(vec![judged], &[Judge, Repair]), [1]);
     assert!(ids(vec![judged], &[Repair; 2]).is_empty(), "a third fix");
-    use Kind::{Behaviour, Files, Invariant, Project};
+}
+
+fn rests() {
+    use Kind::{Approval, Behaviour, Bug, Files, Fix, Invariant, Project, Proof};
     for (kind, next, count) in [
         (Project, Behaviour, 200),
         (Behaviour, Invariant, 1000),
         (Invariant, Files, 12),
+        (Files, Bug, 12),
+        (Bug, Proof, 12),
+        (Proof, Fix, 12),
+        (Fix, Approval, 12),
     ] {
         for (count, is_resting) in [(count - 1, false), (count, true)] {
-            let rows = (2..).take(count).map(|id| waiting(id, next));
-            let rows = ids(rows.chain([waiting(1, kind)]).collect(), &[]);
+            let told = Waiting {
+                is_reported: true,
+                ..waiting(2, kind)
+            };
+            let rows = (3..).take(count).map(|id| waiting(id, next));
+            let rows = ids(rows.chain([waiting(1, kind), told]).collect(), &[]);
             assert_eq!(!rows.contains(&1), is_resting, "{kind:?} at {count}");
+            assert_eq!(rows[0], 2, "a {kind:?} handed in waited");
         }
     }
+    for (ready, is_resting) in [(11, false), (12, true)] {
+        let rows = [Fix, Proof].map(|kind| waiting(kind as u64, kind));
+        let rows: Vec<_> = line_up(rows.into(), &[], ready)
+            .iter()
+            .map(|row| row.kind)
+            .collect();
+        assert_eq!(rows, [&[Fix, Proof][..], &[Proof]][usize::from(is_resting)]);
+    }
+    let quiet = |kind, count| {
+        let rows: Vec<_> = (1..).take(count).map(|id| waiting(id, kind)).collect();
+        is_quiet(&rows, 0)
+    };
+    assert!(
+        quiet(Bug, 11) && !quiet(Bug, 12),
+        "more bugs than anyone fixes"
+    );
+    assert!(quiet(Fix, 99) && !quiet(Files, 1) && !quiet(Project, 1));
 }
 
 struct Queue(Repo, u64);

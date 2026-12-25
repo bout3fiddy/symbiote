@@ -3,7 +3,6 @@ use crate::pace::DAY_MS;
 use serde::{Deserialize, Serialize};
 
 pub const WORKERS_MAX: usize = 10;
-pub const READY_QUEUE_MAX: usize = 12;
 const INTERRUPTS_MAX: usize = 3;
 const RETRY_SECS_MAX: u64 = 600;
 const RETRY_GROWTH: u64 = 2;
@@ -12,7 +11,6 @@ const CUT_OFFS_MAX: u32 = 1 + CUT_OFF_SECS.len() as u32;
 
 const _: () = {
     assert!(INTERRUPTS_MAX > 0);
-    assert!(WORKERS_MAX <= READY_QUEUE_MAX);
     assert!(WORKERS_MAX <= u32::MAX as usize);
     assert!(RETRY_GROWTH > 1);
     assert!(RETRY_SECS_MAX <= u64::MAX / RETRY_GROWTH);
@@ -188,7 +186,6 @@ pub const RESUME_SECS: u64 = 30;
 
 const _: () = {
     assert!(DELIVERY_STEPS_MAX > 0);
-    assert!(DELIVERY_STEPS_MAX <= READY_QUEUE_MAX);
     assert!(DELIVERY_WAIT_SECS > 0);
     assert!(DELIVERY_WAIT_SECS < RESUME_SECS);
     assert!(RESUME_SECS < REMOTE_WAKE_SECS);
@@ -215,16 +212,6 @@ impl DeliveryCheck {
         assert!(previous > 0);
         assert!(id > 0);
         previous == id && elapsed_secs < DELIVERY_WAIT_SECS
-    }
-}
-
-pub fn hold(delivering: bool, queued: usize, waiting: usize) -> Option<(&'static str, u64)> {
-    if delivering && queued >= READY_QUEUE_MAX {
-        Some(("delivery_waiting", DELIVERY_WAIT_SECS))
-    } else if waiting >= READY_QUEUE_MAX {
-        Some(("fixes_waiting", REMOTE_WAKE_SECS))
-    } else {
-        None
     }
 }
 

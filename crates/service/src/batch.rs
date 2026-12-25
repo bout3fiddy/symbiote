@@ -4,8 +4,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use symbiote_core::Outcome;
 use symbiote_core::pace::Account;
 use symbiote_core::schedule::{
-    Batch, Completion, DELIVERY_WAIT_SECS, READY_QUEUE_MAX, WORKERS_MAX, after_batch, hold,
-    sync_due,
+    Batch, Completion, DELIVERY_WAIT_SECS, WORKERS_MAX, after_batch, sync_due,
 };
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
 use symbiote_providers::seeds;
@@ -36,14 +35,6 @@ impl<H: Host> Service<'_, H> {
         if state.deliveries().next().is_some() && (is_once || self.stopped()) {
             return Ok(("delivery", Some(0)));
         }
-        let after = self.repo.state()?;
-        let (queued, waiting) = (after.queue.len(), after.waiting.len());
-        if let Some((reason, secs)) = hold(active, queued, waiting) {
-            assert!(secs > 0);
-            return Ok((reason, Some(watch.delay(secs, active))));
-        }
-        assert!(!active || queued < READY_QUEUE_MAX);
-        assert!(waiting < READY_QUEUE_MAX);
         if !active {
             self.sync_remote_head(&mut watch.access)?;
             watch.last_sync = Some(Instant::now());
@@ -193,9 +184,7 @@ impl Flight {
         watch.drain_signals()?;
         self.delivery = service.poll_delivery(watch, Some(pool.pace))?;
         service.sync(watch, self.delivery)?;
-        let state = service.repo.state()?;
-        let ready = state.queue.len() + state.waiting.len();
-        if batch.draining() || ready >= READY_QUEUE_MAX {
+        if batch.draining() {
             return Ok(0);
         }
         let ramp = self.last_ramp.elapsed() >= Duration::from_secs(RAMP_SECS);
