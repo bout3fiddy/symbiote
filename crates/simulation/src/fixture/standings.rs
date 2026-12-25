@@ -746,7 +746,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
         repo,
         &plan,
         (&repair, &[GLM_FLASH]),
-        &[ERGO, GLM, DEEPSEEK, QWEN],
+        &[ERGO, DEEPSEEK, QWEN, MIMO],
     )?;
     for _ in 0..9 {
         let standings = &mut plan.standings;
@@ -762,7 +762,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
         repo,
         &plan,
         (&repair, &[GLM_FLASH]),
-        &[KIMI, ERGO, INKLING, GLM_FLASH],
+        &[KIMI, ERGO, INKLING, DEEPSEEK],
     )?;
     for model in MODELS.repeat(5) {
         let standings = &mut plan.standings;
@@ -778,7 +778,7 @@ fn check_seats(repo: &Repo) -> Result<()> {
         repo,
         &plan,
         (&repair, &[KIMI]),
-        &[ERGO, KIMI, GLM_FLASH, INKLING],
+        &[ERGO, GLM_FLASH, INKLING, DEEPSEEK],
     )
 }
 

@@ -56,7 +56,8 @@ pub fn ask(
     let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
     let prefix = context::prefix(plan, snapshot, step)?;
     let job = [Action::Hunt, Action::Repair][usize::from(matches!(step, Step::Repair(_)))];
-    let spares = plan.standings.line(job, MODELS, &[id.to_owned()]);
+    let out = [&sheet.writers[..], &[id.to_owned()]].concat();
+    let spares = plan.standings.line(job, MODELS, &out);
     assert!(!spares.contains(&id));
     let origin = sheet.origin.clone();
     let task = Exchange {
