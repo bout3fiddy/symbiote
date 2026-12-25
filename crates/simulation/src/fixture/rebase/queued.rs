@@ -141,7 +141,7 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
 fn cancelled(mut run: Burst, first: u64) -> Result<()> {
     let ours = run.host.main.clone();
     let newer = "c".repeat(40);
-    run.host.told.insert(ours.clone(), Gate::Failed);
+    run.host.told.insert(ours.clone(), Gate::Missing);
     run.host.main.clone_from(&newer);
     let waiting = run.step(first)?;
     assert_eq!(waiting["pending"]["phase"]["monitoring"], ours);
@@ -154,7 +154,7 @@ fn cancelled(mut run: Burst, first: u64) -> Result<()> {
     assert_eq!(run.host.rerun, Some(newer));
     let landed = run.step(first)?;
     let both = [&landed["delivery"]["own"], &landed["delivery"]["gate"]];
-    assert_eq!(both, ["failed", "passed"], "hid a failed push");
+    assert_eq!(both, ["missing", "passed"], "blamed a push nobody checked");
     assert_eq!(landed["delivery"]["merged"], ours);
     Ok(())
 }

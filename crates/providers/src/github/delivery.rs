@@ -169,6 +169,19 @@ fn page<'a>(v: &'a Value, name: &str) -> Result<&'a [Value]> {
     Ok(list)
 }
 
+pub fn suite_gate(suite: &Value, is_main: bool) -> Gate {
+    let is_unused = suite["conclusion"] == "cancelled" && suite["latest_check_runs_count"] == 0;
+    assert!(suite.is_object());
+    let gate = match suite["conclusion"] == "success" {
+        _ if suite["status"] != "completed" => Gate::Running,
+        true => Gate::Passed,
+        false if is_main && is_unused => Gate::Missing,
+        false => Gate::Failed,
+    };
+    assert!(is_main || gate != Gate::Missing);
+    gate
+}
+
 impl Github {
     pub fn open() -> Result<Self> {
         Access::default().open()
@@ -357,11 +370,10 @@ impl Remote for Github {
                 suite["head_sha"] == head && suite["app"]["id"] == p.app_id,
                 "unexpected check suite"
             );
-            if suite["status"] != "completed" {
-                return Ok(Gate::Running);
-            }
-            if suite["conclusion"] != "success" {
-                return Ok(Gate::Failed);
+            match suite_gate(suite, branch == p.branch) {
+                Gate::Missing => continue,
+                Gate::Passed => {}
+                gate => return Ok(gate),
             }
             let id = suite["id"].as_u64().context("missing suite id")?;
             let data = self.get(

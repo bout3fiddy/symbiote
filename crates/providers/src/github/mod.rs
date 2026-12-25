@@ -1,6 +1,6 @@
 mod delivery;
 mod wire;
-pub use delivery::{Github, symptoms};
+pub use delivery::{Github, suite_gate, symptoms};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::fs::{self, File, OpenOptions};

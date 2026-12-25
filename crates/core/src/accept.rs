@@ -89,7 +89,7 @@ pub fn rest_ms(done: Option<(Next, Gate)>) -> u64 {
     const { assert!(0 < LOOK_MS && LOOK_MS < LINE_LOOK_MS) };
     match done {
         Some((Next::Rebase, _)) => 0,
-        None | Some((Next::Wait, Gate::Failed)) => LINE_LOOK_MS,
+        None | Some((Next::Wait, Gate::Failed | Gate::Passed)) => LINE_LOOK_MS,
         _ => LOOK_MS,
     }
 }

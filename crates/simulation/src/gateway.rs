@@ -11,6 +11,7 @@ pub(super) fn replay() -> Result<()> {
     request_policy();
     context_policy()?;
     dropped::replay()?;
+    suites();
     parser_sweep()
 }
 
@@ -202,6 +203,24 @@ fn parallel_tools() -> Result<()> {
 
     Ok(())
 }
+fn suites() {
+    use symbiote_core::accept::Gate::{Failed, Missing, Passed, Running};
+    use symbiote_providers::github::suite_gate;
+    for (status, conclusion, jobs, on_main, on_branch) in [
+        ("queued", None, 0, Running, Running),
+        ("completed", Some("success"), 2, Passed, Passed),
+        ("completed", Some("failure"), 2, Failed, Failed),
+        ("completed", Some("cancelled"), 2, Failed, Failed),
+        ("completed", Some("cancelled"), 0, Missing, Failed),
+    ] {
+        let suite = json!({
+            "status": status, "conclusion": conclusion, "latest_check_runs_count": jobs,
+        });
+        let told = [true, false].map(|is_main| suite_gate(&suite, is_main));
+        assert_eq!(told, [on_main, on_branch], "{suite}");
+    }
+}
+
 fn failed_job() {
     use symbiote_providers::github::symptoms;
     let told = |log: &str| symptoms(log)[0].join("|");

@@ -11,6 +11,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     at_once(case).context("two fixes at once")?;
     resting(case).context("a fix that rests")?;
     away(case).context("a fix that can't go on")?;
+    paused(case).context("a fix that waits for the end of a pause")?;
     red_main(case).context("fixes on a red main")
 }
 
@@ -156,6 +157,24 @@ fn away(case: Sample) -> Result<()> {
     assert_eq!(run.repo.write(rested, [first])?, 1);
     assert_eq!(due(&run.repo, 0)?, Some(first), "held up by an error");
     assert_eq!(due(&run.repo, LATER_MS)?, Some(second), "two at once");
+    Ok(())
+}
+
+fn paused(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    advance(&run.repo, case, Change::Disjoint)?;
+    run.host.main = run.repo.base()?.head;
+    run.step(first)?;
+    assert!(run.repo.pause(true)?.is_empty());
+    for next in [None, Some(second)] {
+        run.step(first)?;
+        assert_eq!(due(&run.repo, 0)?, next, "held up by a pause");
+    }
+    assert_eq!((run.probe.dispatches, run.host.merges), (0, 0));
+    assert!(run.repo.pause(false)?.is_empty());
+    run.step(first)?;
+    assert_eq!((run.probe.dispatches, run.host.merges), (2, 1));
     Ok(())
 }
 

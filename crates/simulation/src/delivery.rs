@@ -88,12 +88,12 @@ fn in_turn() {
         let both = [resting[0], watched[1], watched[2], watched[3]];
         assert_eq!(due(&both, 8), Some(4), "a resting fix held up the line");
     }
-    for gate in [Gate::Running, Gate::Failed] {
+    for gate in [Gate::Running, Gate::Failed, Gate::Passed] {
         let rests = [Next::Rebase, Next::Retry, Next::Wait].map(|next| rest_ms(Some((next, gate))));
         assert_eq!(rests[0], 0);
         assert!((1_000..10_000).contains(&rests[1]));
         let is_long = rests[2] == rest_ms(None) && rests[2] > rests[1];
-        assert_eq!(is_long, gate == Gate::Failed, "held up the line");
+        assert_eq!(is_long, gate != Gate::Running, "held up the line");
     }
 }
 
