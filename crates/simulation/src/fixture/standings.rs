@@ -32,6 +32,7 @@ pub(super) fn replay() -> Result<()> {
     unlanded(&repo)?;
     drafts()?;
     above()?;
+    declined()?;
     let report = repo.report(50)?;
     check_tallies(&report["standings"], &TALLIES)?;
     let stood_in = &report["stages"]["review"]["models"][ERGO];
@@ -271,7 +272,7 @@ fn drafts() -> Result<()> {
 fn above() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
-    for (id, step, model, row) in [
+    let steps = [
         (21, "read", GLM, 1),
         (22, "derive", KIMI, 2),
         (23, "find", QWEN, 3),
@@ -284,17 +285,13 @@ fn above() -> Result<()> {
         (30, "find", MIMO, 15),
         (33, "find", GLM, 13),
         (34, "find", GLM_FLASH, 13),
-    ] {
-        let stages = json!([stage(step, "written", &[(model, None, 1)])]);
-        record(&repo, id, 0, Outcome::Written, stages)?;
-        placed(&repo, id, "row", row)?;
-    }
+    ];
     for (id, bug) in [(31, 9), (32, 10), (FALSE_ALARM, 17)] {
         let stages = json!([stage("hunt", "found", &[(ERGO, None, 1)])]);
         record(&repo, id, 0, Outcome::Landed, stages)?;
         placed(&repo, id, "bug", bug)?;
     }
-    for (id, kind, parent, writer, outcome) in [
+    let rows = [
         (1, "project", None, "agent", "written"),
         (2, "behaviour", Some(1), GLM, "written"),
         (3, "invariant", Some(2), KIMI, "written"),
@@ -316,11 +313,8 @@ fn above() -> Result<()> {
         (19, "files", Some(13), GLM, "interrupted"),
         (20, "files", Some(13), GLM_FLASH, "interrupted"),
         (21, "bug", Some(20), ERGO, "interrupted"),
-    ] {
-        let sql = "INSERT INTO line (id, kind, parent, added_by, outcome, words, body, same, state)
-            VALUES (?1, ?2, ?3, ?4, ?5, 'x', '{}', ?1, 'done')";
-        repo.write(sql, (id, kind, parent, writer, outcome))?;
-    }
+    ];
+    laid_out(&repo, &steps, &rows)?;
     let each = [
         ("read", GLM, [0, 0], [1, 1], 0, 1),
         ("read", MIMO, [0, 0], [0, 0], 1, 1),
@@ -335,6 +329,68 @@ fn above() -> Result<()> {
         ("hunt", ERGO, [0, 1], [2, 2], 0, 3),
     ];
     check_tallies(&repo.report(50)?["standings"], &each)
+}
+
+fn declined() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let steps = [
+        (21, "read", INKLING, 1),
+        (22, "derive", MIMO, 2),
+        (23, "find", KIMI, 3),
+        (24, "read", QWEN, 1),
+        (25, "derive", QWEN, 5),
+        (26, "read", KIMI, 7),
+        (27, "derive", INKLING, 9),
+        (28, "derive", DEEPSEEK, 9),
+        (29, "find", ERGO, 12),
+    ];
+    let rows = [
+        (1, "project", None, "agent", "written"),
+        (2, "behaviour", Some(1), INKLING, "written"),
+        (3, "invariant", Some(2), MIMO, "declined"),
+        (4, "files", Some(3), KIMI, "declined"),
+        (5, "behaviour", Some(1), QWEN, "written"),
+        (6, "invariant", Some(5), QWEN, "declined"),
+        (7, "project", None, "agent", "written"),
+        (8, "behaviour", Some(7), KIMI, "declined"),
+        (9, "project", None, "agent", "written"),
+        (10, "invariant", Some(9), INKLING, "stale"),
+        (11, "files", Some(10), KIMI, "declined"),
+        (12, "invariant", Some(9), DEEPSEEK, "declined"),
+        (13, "files", Some(12), ERGO, "declined"),
+    ];
+    laid_out(&repo, &steps, &rows)?;
+    let formula = "UPDATE line SET body = json_set(body, '$.formula', 'Rule') WHERE parent = ?1";
+    assert_eq!(repo.write(formula, [9])?, 2);
+    let each = [
+        ("read", INKLING, [0, 0], [0, 0], 1, 1),
+        ("read", QWEN, [0, 0], [0, 0], 1, 1),
+        ("read", KIMI, [0, 1], [0, 0], 0, 1),
+        ("derive", MIMO, [0, 0], [0, 0], 1, 1),
+        ("derive", QWEN, [0, 1], [0, 0], 0, 1),
+        ("derive", INKLING, [0, 0], [0, 0], 1, 1),
+        ("derive", DEEPSEEK, [0, 1], [0, 0], 0, 1),
+        ("find", KIMI, [0, 0], [0, 0], 1, 1),
+        ("find", ERGO, [0, 0], [0, 0], 1, 1),
+    ];
+    check_tallies(&repo.report(50)?["standings"], &each)
+}
+
+type Placed<'a> = (u64, &'a str, Option<u64>, &'a str, &'a str);
+
+fn laid_out(repo: &Repo, steps: &[(u64, &str, &str, u64)], rows: &[Placed<'_>]) -> Result<()> {
+    for (id, step, model, row) in steps {
+        let stages = json!([stage(step, "written", &[(model, None, 1)])]);
+        record(repo, *id, 0, Outcome::Written, stages)?;
+        placed(repo, *id, "row", *row)?;
+    }
+    for (id, kind, parent, writer, outcome) in rows {
+        let sql = "INSERT INTO line (id, kind, parent, added_by, outcome, words, body, same, state)
+            VALUES (?1, ?2, ?3, ?4, ?5, 'x', '{}', ?1, 'done')";
+        repo.write(sql, (id, kind, parent, writer, outcome))?;
+    }
+    Ok(())
 }
 
 fn placed(repo: &Repo, run: u64, key: &str, id: u64) -> Result<()> {

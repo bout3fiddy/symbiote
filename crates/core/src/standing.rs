@@ -186,6 +186,8 @@ impl Standings {
         without: &[String],
     ) -> Option<&'a str> {
         assert!(!pool.is_empty());
+        let is_once = |model: &&str| pool.iter().filter(|other| *other == model).count() == 1;
+        assert!(pool.iter().all(is_once), "a model is twice in the pool");
         let score = |model: &str| {
             let (worth, doubt) = self.worth(job, model);
             assert!(worth.is_finite());
@@ -201,7 +203,6 @@ impl Standings {
             let tries = pool.iter().map(|model| tried(model)).sum::<f64>();
             let is_proven = pool.iter().any(|model| self.own(job, model).count() > 0.0);
             let few = [f64::INFINITY, (tries + 2.0).ln()][usize::from(is_proven)];
-            assert!(few > 0.0, "a model without tries has to get its turn");
             let new = left.clone().min_by(|a, b| tried(a).total_cmp(&tried(b)));
             if let Some(new) = new.filter(|model| tried(model) < few) {
                 return Some(new);

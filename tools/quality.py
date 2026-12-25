@@ -9,6 +9,9 @@ STEPS = ("read", "derive", "find", "hunt", "judge", "repair", "review")
 SIDE_WORK = {"judge": "repair", "repair": "review"}
 OVER = ("refuted", "unproven", "duplicate", "rejected", "declined", "no_repair", "landed")
 EMPTY = ("no_finding", "refuted", "unproven", "duplicate")
+WRONG = """kind <> 'files' AND outcome IS 'declined' AND (body ->> '$.formula' IS NOT NULL OR NOT
+    EXISTS (SELECT 1 FROM line AS files WHERE files.parent = line.id
+        AND files.outcome = 'declined'))"""
 
 
 def ended(end, is_fixed):
@@ -63,15 +66,16 @@ def results(run, fixed, below):
 
 
 def carried_up(db, fixed):
-    below, best = {}, lambda words: min(words, key=WORDS.index)
-    rows = "SELECT id, parent, added_by, kind, outcome FROM line ORDER BY id DESC"
-    for row, parent, writer, kind, outcome in db.execute(rows):
+    below, wrong, best = {}, [], lambda words: min(words, key=WORDS.index)
+    rows = f"SELECT id, parent, added_by, kind, outcome, {WRONG} FROM line ORDER BY id DESC"
+    for row, parent, writer, kind, outcome, is_wrong in db.execute(rows):
         words = [word for (above, _), word in below.items() if above == row]
         words += ["landed"] if row in fixed else []
         words += ["refused"] if kind == "files" and outcome in EMPTY else []
+        wrong += [(parent, writer)] if is_wrong else []
         if words:
             below[parent, writer] = best(words + [below.get((parent, writer), "nothing")])
-    return below
+    return dict.fromkeys(wrong, "refused") | below
 
 
 def main(path, first=0, last=2**62):
