@@ -1,7 +1,7 @@
 use super::*;
 use resume::{AnyStage, found};
 use std::collections::BTreeSet;
-use symbiote_core::line::OPEN_MAX;
+use symbiote_core::line::{LOOKS_MAX, OPEN_MAX};
 use symbiote_engine::line::{put_back, take};
 use symbiote_engine::{PROBE_BYTES_MAX, now_ms};
 use symbiote_providers::boundless::{decode, encode};
@@ -410,16 +410,26 @@ fn known() -> Result<()> {
 
 fn moved() -> Result<()> {
     let case = sample(Runtime::Bun);
-    let dir = tempdir()?;
-    let repo = start(dir.path(), case)?;
-    report(&repo, WORDS, None, None)?;
-    let mut model = Reporter::new(&repo, case);
-    model.place = Some("other.ts");
-    assert_eq!(round(&repo, model)?.0, Outcome::Written);
-    repo.git(&["rm", "-q", "other.ts"])?;
-    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "gone"])?;
-    let (end, ..) = search(&repo, || Reporter::new(&repo, case))?;
-    assert_eq!(end, Outcome::Ready, "looked for a file that is gone");
+    for finds in [true, false] {
+        let dir = tempdir()?;
+        let repo = start(dir.path(), case)?;
+        report(&repo, WORDS, None, None)?;
+        let mut model = Reporter::new(&repo, case);
+        model.place = Some("other.ts");
+        assert_eq!(round(&repo, model)?.0, Outcome::Written);
+        repo.git(&["rm", "-q", "other.ts"])?;
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "gone"])?;
+        let model = || Reporter {
+            finds,
+            ..Reporter::new(&repo, case)
+        };
+        search(&repo, model)?;
+        for _ in 1..[LOOKS_MAX, 1][usize::from(finds)] {
+            round(&repo, model())?;
+        }
+        let end = ["no_finding", "ready"][usize::from(finds)];
+        assert_eq!(reports(&repo, None)?[0]["state"], end, "the file is gone");
+    }
     Ok(())
 }
 

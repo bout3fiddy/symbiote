@@ -419,7 +419,7 @@ pub(super) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
     assert_eq!(Some(row.id), ticket.row);
     let due = due_again(tries(db, &row)?[1], crate::now_ms()?);
     due.map_or_else(
-        || conclude(db, &row, Outcome::Interrupted, None),
+        || conclude(db, &row, Outcome::Interrupted),
         |due| put_back(db, &row, due),
     )
 }

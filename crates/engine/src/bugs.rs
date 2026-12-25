@@ -117,11 +117,11 @@ pub(crate) fn withdraw(db: &Saving<'_>, bug: u64, end: Outcome) -> Result<()> {
         return Ok(());
     };
     assert_eq!(above.state, Progress::Taken);
-    if above.bug().is_ok() {
-        return line::done(db, &above, end);
-    }
     let end = line::answer(db, &above)?;
-    end.map_or(Ok(()), |end| line::looked(db, &above, end, true))
+    end.map_or(Ok(()), |end| match above.body {
+        Body::Bug(_) => line::done(db, &above, end),
+        _ => line::looked(db, &above, end, true),
+    })
 }
 
 pub(crate) fn list(db: &Saving<'_>, bug: Bug, parent: Option<u64>) -> Result<Option<u64>> {

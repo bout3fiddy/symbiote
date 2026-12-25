@@ -27,7 +27,9 @@ const PASSED_BY: &str = "SELECT count(*) FROM line JOIN run ON run.id = line.bod
 const HUNTED: &str = "SELECT json_quote(parent) FROM line
     WHERE kind = 'bug' AND body ->> '$.hunt' = ?1";
 const ENDS: &str = "SELECT json_quote(outcome) FROM line
-    WHERE kind IN ('files', 'bug') AND parent = ?1 ORDER BY id";
+    WHERE (kind = 'bug' OR kind = 'files' AND coalesce(outcome, '') NOT IN ('stale', 'written'))
+        AND (parent = ?1 OR parent IN (SELECT id FROM line
+            WHERE parent = ?1 AND kind = 'files' AND outcome = 'written')) ORDER BY id";
 const ANSWERS: &str = "SELECT count(*) FROM run
     WHERE record ->> '$.run.row' = ?1 AND record ->> '$.run.bug' IS NOT ?1
         AND (coalesce(record ->> '$.outcome', '') NOT IN ('interrupted', 'written')
@@ -150,16 +152,15 @@ pub(super) fn tries(db: &Saving<'_>, row: &Row) -> Result<[u32; 2]> {
     Ok([answers, row.tries.saturating_sub(answers)])
 }
 
-pub(super) fn conclude(db: &Saving<'_>, row: &Row, end: Outcome, bug: Option<u64>) -> Result<()> {
+pub(super) fn conclude(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
     done(db, row, end)?;
     let Some(report) = report(db, row)? else {
         return Ok(());
     };
-    let bug = bug.map(|bug| super::row(db, bug)).transpose()?;
-    let found = bug.filter(|_| end == Outcome::Written);
-    assert_eq!(found.is_some(), end == Outcome::Written);
-    let end = found.and_then(|bug| bug.outcome).unwrap_or(end);
-    done(db, &report, end)
+    assert_eq!(row.parent, Some(report.id));
+    let end = answer(db, &report)?;
+    assert_ne!(end, Some(Outcome::Written));
+    end.map_or(Ok(()), |end| done(db, &report, end))
 }
 
 fn close(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
@@ -169,7 +170,7 @@ fn close(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
     assert!(end != Outcome::NoFinding || is_miss);
     let is_known = end == Outcome::Duplicate && report(db, row)?.is_some();
     assert!(!is_refused(end, true) || is_miss || is_known || row.tries >= LOOKS_MAX);
-    conclude(db, row, end, run.run.bug)
+    conclude(db, row, end)
 }
 
 pub(crate) fn decline(db: &Saving<'_>, row: &Row, why: Option<&String>) -> Result<()> {
@@ -218,10 +219,11 @@ pub(crate) fn answer(db: &Saving<'_>, row: &Row) -> Result<Option<Outcome>> {
     let ends = rows::<Option<Outcome>>(db, ENDS, [row.id])?;
     let is_open = run.outcome.is_none() || ends.contains(&None);
     let rank = |end: &Outcome| {
-        use Outcome::{Disputed, Landed, Stale, Written};
+        use Outcome::{Disputed, Interrupted, Landed, Stale, Written};
         let is = |one| *end == one;
-        let is_kept = is(Written) || is_real(*end);
-        (is(Disputed), is(Landed), is_kept && !is(Stale), !is(Stale))
+        let is_kept = (is(Written) || is_real(*end)) && !is(Stale);
+        let is_unread = is(Interrupted) && row.bug().is_ok();
+        (is(Disputed), is(Landed), is_kept, is_unread, !is(Stale))
     };
     let end = ends.into_iter().flatten().max_by_key(rank);
     assert!(is_open || end.is_some());

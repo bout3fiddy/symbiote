@@ -84,7 +84,8 @@ const UP: &str = "up (id, is_reported, is_wide, harm, parent) AS (
         SELECT id, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent FROM line
         WHERE id IN (SELECT id FROM due)
         UNION ALL
-        SELECT up.id, is_reported OR added_by = 'agent' AND line.outcome IS NOT 'landed',
+        SELECT up.id, iif(line.outcome = 'landed', nullif(is_reported, 0),
+                max(is_reported, added_by = 'agent')),
             is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
             line.parent
         FROM up JOIN line ON line.id = up.parent

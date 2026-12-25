@@ -41,6 +41,8 @@ pub(super) fn replay() -> Result<()> {
     known_already()?;
     passed_by()?;
     three_others()?;
+    in_two_places()?;
+    unread_place()?;
     asked_whose()?;
     fixed_later()?;
     withdrawn()?;
@@ -141,12 +143,16 @@ impl Model for Crew<'_> {
                 let family = symbiote_core::model_family(input.profile.id);
                 let is_mute = self.verdict == "author alone" && self.hunts[0] != family;
                 ensure!(!is_mute, "no answer");
-                if (self.verdict, step) == ("stubborn", "find") {
-                    let quotes = json!({"rule":"nobody wrote this","source":"nor this"});
-                    let answer = json!({"differs":MISREAD,"quotes":quotes});
-                    return decode(input.profile, response(answer));
-                }
-                decode(input.profile, response(answers(step, 0, &stage["request"])))
+                let place = |path| json!({"how":path,"files":[{"path":path,"why":"It shows."}]});
+                let quotes = json!({"rule":"nobody wrote this","source":"nor this"});
+                let answer = match (self.verdict, step) {
+                    ("stubborn", "find") => json!({"differs":MISREAD,"quotes":quotes}),
+                    ("two places", "find") => {
+                        json!({"places":[place("range.ts"), place("other.ts")]})
+                    }
+                    _ => answers(step, 0, &stage["request"]),
+                };
+                decode(input.profile, response(answer))
             }
         }
     }
@@ -945,6 +951,83 @@ fn three_others() -> Result<()> {
     assert_eq!(bugs.len(), 1 + hunts.len());
     let report = bugs.iter().find(|row| told["id"] == row.id);
     assert_eq!(report.context("no report")?.outcome, end);
+    Ok(())
+}
+
+fn out_of_hand(repo: &Repo, path: &str) -> Result<()> {
+    let stuck = format!(
+        "CREATE TRIGGER stuck BEFORE UPDATE ON line
+        WHEN new.state = 'taken' AND new.words LIKE '12 is shown%'
+            AND new.body ->> '$.files[0].path' = '{path}'
+        BEGIN SELECT raise(ABORT, 'stuck'); END"
+    );
+    repo.write(&stuck, []).map(drop)
+}
+
+fn unread_place() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    report(&repo, "12 is shown and the limit is 9", None, None)?;
+    assert_eq!(work(&repo, &[], "two places")?.1.steps(), ["find"]);
+    out_of_hand(&repo, "range.ts")?;
+    for _ in 0..LOOKS_MAX {
+        assert_eq!(reports(&repo, None)?[0]["state"], "waiting");
+        assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
+        at_once(&repo)?;
+    }
+    let told = reports(&repo, None)?.remove(0);
+    assert_eq!(told["state"], "interrupted", "one place was never read");
+    Ok(())
+}
+
+fn in_two_places() -> Result<()> {
+    let hunt = found("upper bound", sample(Runtime::Bun).probe);
+    for (is_first, is_stuck) in [(false, false), (true, false), (false, true)] {
+        let dir = tempdir()?;
+        let repo = start(dir.path())?;
+        let told = report(&repo, "12 is shown and the limit is 9", None, None)?;
+        assert_eq!(work(&repo, &[], "two places")?.1.steps(), ["find"]);
+        let is_open = |state: &str| -> Result<()> {
+            let bugs = listed(&repo, Kind::Bug)?;
+            let report = bugs.iter().find(|row| told["id"] == row.id);
+            let end = report.context("no report")?.outcome;
+            assert_eq!(end, None, "over {state}, first: {is_first}");
+            Ok(())
+        };
+        let land = || -> Result<()> {
+            assert_eq!(
+                work(&repo, std::slice::from_ref(&hunt), "supported")?.0,
+                Outcome::Ready
+            );
+            let bug = listed(&repo, Kind::Bug)?.pop().context("no bug")?;
+            is_open("before the fix is in")?;
+            repo.land_run(bug.run.context("no run")?).map(drop)
+        };
+        let later = "UPDATE line SET after_ms = 1 << 52
+            WHERE state = 'waiting' AND body ->> '$.files[0].path' = ?1 AND added_by <> 'symbiote'";
+        let last = ["range.ts", "other.ts"][usize::from(is_first)];
+        assert_eq!(repo.write(later, [last])?, 1);
+        if is_first {
+            land()?;
+            at_once(&repo)?;
+        }
+        if is_stuck {
+            out_of_hand(&repo, "other.ts")?;
+        }
+        for _ in 0..LOOKS_MAX {
+            is_open("with a place to go")?;
+            assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
+            repo.write("UPDATE line SET after_ms = 0 WHERE after_ms < 1 << 52", [])?;
+        }
+        if !is_first {
+            is_open("with its first place")?;
+            at_once(&repo)?;
+            land()?;
+        }
+        let bugs = listed(&repo, Kind::Bug)?;
+        let report = bugs.iter().find(|row| told["id"] == row.id);
+        assert_eq!(report.context("no report")?.outcome, Some(Outcome::Landed));
+    }
     Ok(())
 }
 
