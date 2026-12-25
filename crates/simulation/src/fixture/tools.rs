@@ -164,7 +164,7 @@ impl Model for LongThoughtModel {
             });
             assert_eq!(is_warned, self.calls >= 7, "call {}", self.calls);
             let is_forced = request["tool_choice"] == "none";
-            let is_ending = matches!(self.calls, 9 | 10);
+            let is_ending = self.calls == 9;
             assert_eq!(is_forced, is_ending, "wrong limit at call {}", self.calls);
             match self.calls {
                 9 => return Ok(response(json!({"finding":{"title":"","probe":"x"}}))),

@@ -11,7 +11,7 @@ pub(super) struct Rules<'a> {
     path: &'a str,
     production: bool,
     model: bool,
-    sandbox: bool,
+    machine: bool,
     advisory: bool,
     profile: bool,
     github: bool,
@@ -29,12 +29,12 @@ impl<'a> Rules<'a> {
             path,
             production: !path.starts_with("tests/") && !path.starts_with("crates/simulation/"),
             model: inside("crates/providers/src/boundless"),
-            sandbox: inside("crates/providers/src/boat") || inside("crates/providers/src/e2b"),
+            machine: inside("crates/providers/src/machine"),
             advisory: inside("crates/providers/src/advisory/osv"),
             profile: inside("crates/engine/src/profile"),
             github: inside("crates/providers/src/github"),
         };
-        assert!(!(rules.model && rules.sandbox));
+        assert!(!(rules.model && rules.machine));
         assert!(!(rules.advisory && rules.model));
         assert!(!rules.profile || rules.production);
         rules
@@ -51,7 +51,7 @@ impl<'a> Rules<'a> {
                 if declaration
                     && matches!(
                         (self.path, word),
-                        (LIB, "boundless" | "boat" | "e2b" | "factory") | (ADVISORY, "osv")
+                        (LIB, "boundless" | "factory") | (ADVISORY, "osv")
                     )
                 {
                     return None;
@@ -66,17 +66,7 @@ impl<'a> Rules<'a> {
             return None;
         }
         let value = syn::parse_str::<syn::LitStr>(&raw).map_or(raw, |s| s.value());
-        if matches!(
-            (self.path, value.as_str()),
-            (
-                PROCESS,
-                "BOUNDLESS_API_KEY"
-                    | "BOAT_API_KEY"
-                    | "BOAT_PRIVATE_KEY"
-                    | "E2B_API_KEY"
-                    | "E2B_ACCESS_TOKEN"
-            )
-        ) {
+        if (self.path, value.as_str()) == (PROCESS, "BOUNDLESS_API_KEY") {
             return None;
         }
         let lower = value.to_ascii_lowercase();
@@ -107,8 +97,11 @@ impl<'a> Rules<'a> {
     }
 
     fn identifier(&self, word: &str) -> Option<&'static str> {
-        if word == "ureq" && !(self.model || self.sandbox || self.github || self.advisory) {
+        if word == "ureq" && !(self.model || self.github || self.advisory) {
             return Some("HTTP belongs in an adapter");
+        }
+        if word == "Vm" && !(self.machine || self.path == FACTORY) {
+            return Some("only the factory picks the machine");
         }
         if word == "Team" && self.path.starts_with("src/") {
             return Some("construct workers through the factory");
@@ -127,7 +120,7 @@ impl<'a> Rules<'a> {
             return Some("runtime dispatch belongs in an engine profile");
         }
         let lower = word.to_ascii_lowercase();
-        for name in ["Boat", "E2b", "Boundless", "Osv", "Laya"] {
+        for name in ["Boundless", "Osv", "Laya"] {
             if word.contains(name) {
                 return self.provider(&name.to_ascii_lowercase());
             }
@@ -142,7 +135,6 @@ impl<'a> Rules<'a> {
         for word in lower.split(|c: char| !c.is_ascii_alphanumeric()) {
             match word {
                 "boundless" | "laya" if !self.model => return Some("model adapter leaked"),
-                "boat" | "e2b" if !self.sandbox => return Some("sandbox adapter leaked"),
                 "osv" if !self.advisory => return Some("advisory adapter leaked"),
                 _ => {}
             }
@@ -166,26 +158,28 @@ pub(super) fn replay() -> Result<()> {
         (inference, "use ureq as http;"),
         (inference, "struct BoundlessTransport;"),
         (inference, r#"const FAMILY: &str = "ergo";"#),
-        (cli, "struct BoatClient;"),
-        (cli, "struct E2bClient;"),
-        (verify, "use crate::e2b::E2b;"),
+        (cli, "struct OsvClient;"),
+        (verify, "use crate::boundless::Boundless;"),
         (cli, "fn run(){let _ = Runtime::Rust;}"),
         (inference, "use crate::factory::workers;"),
         (inference, r#"const ID: &str = "amazon/ergo";"#),
         (engine, r#"const URL: &str = "https://api.osv.dev/v1";"#),
         (engine, r#"fn run(){let _ = env!("BOUNDLESS_API_KEY");}"#),
-        (engine, r#"fn run(){let _ = "b\x6fat";}"#),
-        (cli, "use symbiote_providers::{Boat as Local, Sandbox};"),
+        (engine, r#"fn run(){let _ = "b\x6fundless";}"#),
+        (cli, "use symbiote_providers::machine::{Vm as Local};"),
         (cli, "fn run(){let _ = Team {model, sandbox};}"),
-        (LIB, "pub use boat::Boat as DefaultSandbox;"),
+        (LIB, "pub use machine::Vm as DefaultMachine;"),
         (ADVISORY, "fn run(){let _ = osv::Osv;}"),
         (verify, "fn run(){ let _ = Runtime::Bun; }"),
-        (verify, "use crate::boat::Boat;"),
+        (verify, "use crate::machine::Vm;"),
         (
             "crates/providers/src/model.rs",
             "type Request = serde_json::Value;",
         ),
-        ("crates/providers/src/boat_new.rs", "use crate::boat;"),
+        (
+            "crates/providers/src/boundless_new.rs",
+            "use crate::boundless;",
+        ),
     ] {
         let audit = inspect_at(code, "engine", Path::new(path))?;
         assert!(!audit.issues.is_empty(), "missed {path} {code}");
@@ -196,19 +190,13 @@ pub(super) fn replay() -> Result<()> {
 
 fn valid_wiring(cli: &str, verify: &str) -> Result<()> {
     for (path, code) in [
-        (
-            LIB,
-            "mod boat; mod e2b; pub mod boundless; pub mod factory;",
-        ),
+        (LIB, "pub mod boundless; pub mod factory; pub mod machine;"),
         (ADVISORY, "mod osv;"),
-        (
-            FACTORY,
-            "use crate::{boat::Boat, boundless::Boundless, e2b::E2b};",
-        ),
+        (FACTORY, "use crate::{boundless::Boundless, machine::Vm};"),
         (CATALOG, r#"const ID: &str = "amazon/ergo";"#),
         (
             PROCESS,
-            r#"fn setup(){cmd.env_remove("BOAT_PRIVATE_KEY").env_remove("E2B_API_KEY");}"#,
+            r#"fn setup(){cmd.env_remove("BOUNDLESS_API_KEY");}"#,
         ),
         (cli, "use symbiote_providers::factory;"),
         (cli, "fn replayable(){}"),
@@ -217,8 +205,7 @@ fn valid_wiring(cli: &str, verify: &str) -> Result<()> {
             "crates/engine/src/profile/go.rs",
             "fn pick(){let _ = Runtime::Go;}",
         ),
-        ("crates/providers/src/boat.rs", "struct Boat;"),
-        ("crates/providers/src/e2b.rs", "use ureq; struct E2b;"),
+        ("crates/providers/src/machine.rs", "pub struct Vm;"),
         ("crates/providers/src/boundless/wire.rs", "use ureq;"),
         ("crates/providers/src/advisory/osv.rs", "struct Osv;"),
     ] {

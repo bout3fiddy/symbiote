@@ -11,6 +11,7 @@ use symbiote_engine::line::{AGENT, Body, Bug, Draft, Progress, Row, take};
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::{GLM, GLM_FLASH, MIMO, MODELS};
 
+const CUTS: u64 = 9;
 const FIRST: &str = "A shown number is never above its limit.";
 const SECOND: &str = "Two limits at once keep the lower one.";
 const MISREAD: &str = "The definition speaks of the owner.";
@@ -1264,6 +1265,14 @@ fn refused_test() -> Result<()> {
     Ok(())
 }
 
+fn is_answered(repo: &Repo, bugs: usize) -> Result<bool> {
+    let kept = "SELECT json_quote(who) FROM talk
+        WHERE coalesce(record ->> '$.reply', record ->> '$.answer') IS NOT NULL";
+    let kept = repo.read::<String>(kept, [])?;
+    assert!(kept.len() <= 1, "{kept:?}");
+    Ok(!kept.is_empty() || listed(repo, Kind::Bug)?.len() > bugs)
+}
+
 fn withdrawn_at_last() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
@@ -1280,14 +1289,8 @@ fn withdrawn_at_last() -> Result<()> {
         revive(&repo)?;
         if first.is_err() {
             cuts += 1;
-            let is_saved = listed(&repo, Kind::Bug)?.len() > bugs;
-            let left = &hunts[usize::from(is_saved)..];
-            let mut last = work_as(&repo, Crew::new(left, ""))?.0;
-            if !repo.unfinished()?.is_empty() {
-                assert!(is_saved && last == Outcome::Unproven, "a find waited");
-                last = work_as(&repo, Crew::new(&hunts[1..], ""))?.0;
-            }
-            assert_eq!(last, Outcome::NoFinding);
+            let left = &hunts[usize::from(is_answered(&repo, bugs)?)..];
+            assert_eq!(work_as(&repo, Crew::new(left, ""))?.0, Outcome::NoFinding);
         }
         let row = files(&repo)?;
         let end = (row.outcome, row.tries);
@@ -1394,17 +1397,16 @@ fn renewed() -> Result<()> {
 
 fn cut_at_each_save() -> Result<()> {
     let probe = sample(Runtime::Bun).probe;
-    for (saves, hunts) in (0..).zip([1, 1, 2, 1, 1, 1, 1, 1, 1]) {
+    let hunt = [found("upper bound", probe)];
+    for saves in 0..CUTS {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         cut_off(&repo, saves)?;
-        let hunt = found("upper bound", probe);
-        let calls = usize::from(saves > 1);
-        let first = work(&repo, &vec![hunt.clone(); calls], "supported");
+        let first = work_as(&repo, Crew::new(&hunt, "supported"));
         assert!(first.is_err(), "not cut off after {saves}");
         revive(&repo)?;
-        let hunt = vec![hunt; hunts - calls];
-        let (outcome, _) = work(&repo, &hunt, "supported")?;
+        let left = &hunt[usize::from(is_answered(&repo, 0)?)..];
+        let (outcome, _) = work(&repo, left, "supported")?;
         assert_eq!(outcome, Outcome::Ready, "lost after {saves}");
         let row = files(&repo)?;
         assert_eq!((row.state, row.tries), (Progress::Taken, 1));

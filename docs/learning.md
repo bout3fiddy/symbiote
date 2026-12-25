@@ -30,7 +30,7 @@ The first command stores a policy in `.git/symbiote`, and the second shows what 
 | Setting | Meaning | Default |
 | --- | --- | --- |
 | `include` | Folders and files to hunt in. A fix may change nothing else, so leave out only what must stay as it is. | Everything |
-| `exclude` | Never hunted, changed or shown to a model, unless `references` or `hardening_paths` also covers it. The sandbox still gets them. | None |
+| `exclude` | Never hunted, changed or shown to a model, unless `references` or `hardening_paths` also covers it. The project copies still hold them. | None |
 | `references` | Files models may read but not change | None |
 | `rules` | What must stay true in a file or folder, up to 64. The first 8 that match a file count. | None |
 | `areas` | `weight` from 1 to 5 puts a file or folder ahead of others that come up at the same time. `focus` tells every model what to watch for there, and the first matching area with a focus counts. `files` lists files that belong to it. | None |
@@ -40,7 +40,7 @@ The first command stores a policy in `.git/symbiote`, and the second shows what 
 | `learning` | `false` disables everything described under [Learning](#learning), though rounds are still recorded | `true` |
 | `retain_regression` | Asks the author of a fix for a test named after the rule the bug broke, in your own test files. That test has to fail without the fix and pass with it, or the fix goes back to its author. A fix goes without one if the runtime can't run a single test by name, if a test you already have shows the bug, or if no test file may be changed. The run then says so. A fix without a test from before you switched this on ends when your default branch moves, and its bug is open again. Also lets models read your test files. | `false` |
 | `hardening_paths` | Test files and formal specs a fix may add to, but only after their last line of code. Only a test you [overruled](cli.md#refuse) is rewritten in its place. Listing one also lets models read every other test file. | None |
-| `mutation_verify` | A command to run in the sandbox when a fix adds to those files | None |
+| `mutation_verify` | A command to run in the final check when a fix adds to those files | None |
 
 A rule or focus can be up to 320 bytes. Keep it short and concrete: state what must stay true and how someone could break it.
 

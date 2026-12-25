@@ -1,11 +1,13 @@
 use super::*;
 use symbiote_core::{Claim, Proof};
+use symbiote_engine::Origin;
 use symbiote_providers::sandbox::Unavailable;
 
 const NOTE: &str = "notes.txt";
 const LOST: &str = "no usable Git history";
 const FULL: &str = "disk is full, which is no fault of the code";
 const KILLED: &str = "needed too much memory";
+const NEARBY: &str = "range.test.ts";
 const ONCE: &str = "with at most 8 commands. Then answer.";
 const TURNS: usize = 60;
 const WIDE: usize = 3 * 1024 * 1024;
@@ -14,6 +16,9 @@ pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    fs::write(dir.path().join(NEARBY), "test('nothing', () => {})\n")?;
+    repo.git(&["add", NEARBY])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "test"])?;
     let choices = repo.discover(Some(Runtime::Bun))?;
     let lens = Some(symbiote_core::Lens::Break);
     let plan = repo.plan_for_target(choices, Runtime::Bun, case.path, lens, None)?;
@@ -21,6 +26,7 @@ pub(super) fn replay() -> Result<()> {
     look_around((&plan, &snapshot), case)?;
     fix_there((&plan, &snapshot), case)?;
     out_of_turns((&plan, &snapshot), case)?;
+    checks_shown((&plan, &snapshot))?;
     machine_fails((&plan, &snapshot), case)
 }
 
@@ -124,7 +130,17 @@ impl Model for Typist {
 
 type Told = (Result<Reply>, Vec<Vec<String>>, Sheet);
 
-fn talk(step: &Step, (plan, snapshot): (&Plan, &Snapshot), says: &[Value], own: Watched) -> Told {
+fn talk(step: &Step, place: (&Plan, &Snapshot), says: &[Value], own: Watched) -> Told {
+    talk_on(Sheet::default(), step, place, says, own)
+}
+
+fn talk_on(
+    mut sheet: Sheet,
+    step: &Step,
+    (plan, snapshot): (&Plan, &Snapshot),
+    says: &[Value],
+    own: Watched,
+) -> Told {
     assert!(!says.is_empty());
     let mut team = Team {
         model: Typist {
@@ -133,10 +149,10 @@ fn talk(step: &Step, (plan, snapshot): (&Plan, &Snapshot), says: &[Value], own: 
         },
         sandbox: Desk(own),
     };
-    let mut sheet = Sheet::default();
     let reply = team.execute(step, plan, snapshot, &mut sheet);
     let open = team.sandbox.0.open.map(AtomicUsize::into_inner);
-    assert_eq!(open, [0; 2], "left a copy behind");
+    let is_kept = sheet.origin.is_some();
+    assert_eq!(open, [0, usize::from(is_kept)], "left a copy behind");
     (reply, team.model.heard, sheet)
 }
 
@@ -270,6 +286,26 @@ fn fix_there(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     Ok(())
 }
 
+fn checks_shown((plan, snapshot): (&Plan, &Snapshot)) -> Result<()> {
+    let test = snapshot.neighbor_path.as_ref().context("no test nearby")?;
+    let whole: Vec<_> = plan.recipe.checks.iter().map(|one| one.join(" ")).collect();
+    for fast in [false, true] {
+        let sheet = Sheet {
+            fast,
+            ..Sheet::default()
+        };
+        let says = [json!({"finding":null,"covered":"ok"})];
+        let place = (plan, snapshot);
+        let (reply, heard, _) = talk_on(sheet, &Step::Hunt, place, &says, Watched::new(None));
+        assert_eq!(reply?, Reply::Hunt(None));
+        let told: Value = serde_json::from_str(&heard[0][1])?;
+        let told = serde_json::from_value::<Vec<String>>(told["checks"].clone())?;
+        assert_eq!(told == whole, !fast, "{told:?} of {whole:?}");
+        assert_eq!(told.iter().any(|one| one.contains(test)), fast, "{told:?}");
+    }
+    Ok(())
+}
+
 fn out_of_turns(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let fixed = case.source.replace(case.before, case.after);
     let write = format!("echo x >{NOTE}; cat >{} <<'END'\n{fixed}END\n", case.path);
@@ -290,6 +326,25 @@ fn out_of_turns(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
         assert_eq!(said(refused + 1), "exit 0\n");
     }
     assert!(said(3).starts_with("You are out of turns"), "{}", said(3));
+    Ok(())
+}
+
+pub(super) fn gives_up(repo: &Repo, origin: Origin, case: Sample) -> Result<()> {
+    assert_eq!(origin.project, repo.project());
+    let choices = repo.discover(Some(case.runtime))?;
+    let lens = Some(symbiote_core::Lens::Break);
+    let plan = repo.plan_for_target(choices, case.runtime, case.path, lens, None)?;
+    let place = (&plan, &repo.snapshot(&plan)?);
+    let sheet = Sheet {
+        origin: Some(origin),
+        ..Sheet::default()
+    };
+    let says = vec![json!({"invariant":"The limit holds."}); TURNS];
+    let own = Watched::new(None);
+    let (reply, heard, sheet) = talk_on(sheet, &proven(case), place, &says, own);
+    assert!(heard.len() > 1, "{:?}", reply.map(|_| "no reply"));
+    assert!(!matches!(reply, Ok(Reply::Repair(Some(_)))), "{heard:?}");
+    assert_eq!(sheet.over, ["repair"], "its conversation stays for good");
     Ok(())
 }
 

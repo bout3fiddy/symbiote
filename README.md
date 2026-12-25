@@ -19,7 +19,7 @@ It supports Bun, Node.js, Python, Rust, Go and Zig, and accepts other stacks thr
 
 ## Install
 
-You need macOS or Linux, Git 2.38 or newer, Rust 1.90 or newer, a C compiler, and npm for the sandbox service's sign-in. The build takes about a minute on a machine with 4 GB of memory. 512 MB is not enough.
+You need macOS or Linux, Git 2.38 or newer, Rust 1.90 or newer and a C compiler. The build takes about a minute on a machine with 4 GB of memory. 512 MB is not enough.
 
 ```sh
 git clone https://github.com/bout3fiddy/symbiote.git

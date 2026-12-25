@@ -14,6 +14,7 @@ const STARTS: [&str; 3] = [
     "Your answer was checked",
     "That patch was refused",
 ];
+const REVIEW: &str = "RAW PROPOSED";
 const REQUESTS_MIN: usize = 21;
 const THREADS: usize = 8;
 const MISSED_MAX: usize = 8;
@@ -57,7 +58,7 @@ pub(super) fn replay() -> Result<()> {
     })?;
     let missed = ends.len() - outages.into_inner();
     assert!(missed <= MISSED_MAX, "{missed} lives without an end");
-    another_base()?;
+    another_base(&whole.asked)?;
     no_bloat()
 }
 
@@ -202,7 +203,7 @@ impl Model for Worker<'_> {
 }
 
 fn is_vote(stage: &str) -> bool {
-    stage.contains("SKEPTICAL REFUTATION") || stage.contains("RAW PROPOSED")
+    stage.contains("SKEPTICAL REFUTATION") || stage.contains(REVIEW)
 }
 
 fn is_hunt(stage: &str) -> bool {
@@ -243,7 +244,7 @@ impl Worker<'_> {
         }
         let seen = seen.strip_prefix("noted\n").context("another's notes")?;
         assert!(!seen.contains("noted"), "a copy that was used before");
-        Ok(if stage.contains("RAW PROPOSED") {
+        Ok(if stage.contains(REVIEW) {
             assert!(seen.contains(case.after), "a copy without the patch");
             let is_left = seen.contains(SPARE);
             let why = ["supported", "incomplete"][usize::from(is_left)];
@@ -336,30 +337,26 @@ fn lives(end: End) -> Result<Lives> {
     })
 }
 
-fn another_base() -> Result<()> {
+fn another_base(whole: &[String]) -> Result<()> {
+    let is_old = |text: &String| text.contains(STARTS[1]);
+    let review = whole.iter().position(|text| text.contains(REVIEW));
+    let review = review.context("no review")?;
+    assert!(!whole[..review].iter().any(is_old));
+    assert!(whole[review..].iter().any(is_old), "nothing to carry on");
     let dir = tempdir()?;
     let own = started(dir.path(), End::Never)?;
     let lives = RefCell::new(Lives::default());
-    let is_over = live(
-        dir.path(),
-        &mut crew(&own, &lives, End::BeforeReply(REQUESTS_MIN)),
-    )?;
-    assert!(!is_over);
+    let end = End::BeforeReply(review + 1);
+    assert!(!live(dir.path(), &mut crew(&own, &lives, end))?);
     let repo = Repo::open(dir.path())?;
-    let moved = "UPDATE talk SET step = 'other', record = json_set(record, '$.base', 'other')";
-    assert!(repo.write(moved, [])? > 0);
-    let before = lives.borrow().asked.len();
+    let moved = "UPDATE talk SET step = 'other', record = json_set(record, '$.base', 'other')
+        WHERE who = 'repair' AND record -> '$.answer' <> 'null'";
+    assert_eq!(repo.write(moved, [])?, 1);
     assert!(live(dir.path(), &mut crew(&own, &lives, End::Never))?);
-    let lives = lives.into_inner();
-    let is_old = |text: &String| STARTS[1..].iter().any(|start| text.contains(start));
-    assert!(
-        is_old(&lives.asked[before - 1]),
-        "no conversation to carry on"
-    );
-    assert!(
-        !is_old(&lives.asked[before]),
-        "carried on from another base"
-    );
+    let asked = lives.into_inner().asked;
+    assert!(asked.len() > whole.len());
+    let is_carried = asked.iter().any(is_old);
+    assert!(!is_carried, "carried on from another base");
     Ok(())
 }
 
@@ -396,6 +393,10 @@ fn no_bloat() -> Result<()> {
         "grew by {}",
         after - before
     );
+    desk::gives_up(&repo, hunt, sample(Runtime::Python))?;
+    own.own.note(&["new", "talk-of-the-writer"]);
+    let over = "DELETE FROM talk WHERE who = 'repair'";
+    assert_eq!(repo.write(over, [])?, 1);
     let team = crew(&own, &lives, End::Never);
     team.tidy(&project)?;
     assert_eq!(talks(&own), 1, "took the copy of an open run");
