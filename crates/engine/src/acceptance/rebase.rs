@@ -171,18 +171,18 @@ impl Repo {
             return Ok(None);
         }
         let claim = Some(&candidate.proof.claim);
-        let Ok(mut plan) = self.plan_for_run(full_inv, trace, claim, None) else {
+        let Ok(plan) = self.plan_for_run(full_inv, trace, claim, None) else {
             return Ok(None);
         };
-        let is_bare = candidate.edit.test.is_none();
-        plan.spare_test(is_bare, "it was approved before one was asked for");
         assert_eq!(plan.recipe.runtime, runtime);
         assert!(!plan.proposals_only);
         let snapshot = match self.snapshot(&plan) {
             Err(_) if plan.undo.is_some() => return Ok(None),
             taken => taken?,
         };
-        let Some(changes) = snapshot.patched(&plan, &candidate.edit) else {
+        let is_tested = snapshot.kept_test(&plan, &candidate.edit).is_ok();
+        let changes = snapshot.patched(&plan, &candidate.edit);
+        let Some(changes) = changes.filter(|_| is_tested) else {
             return Ok(None);
         };
         assert!(!changes.is_empty());

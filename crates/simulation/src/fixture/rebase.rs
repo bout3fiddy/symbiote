@@ -38,6 +38,7 @@ enum Change {
     Conflict,
     Moot,
     Withheld,
+    Untested,
 }
 
 pub(super) const SCENES: [Scene; 17] = [
@@ -64,7 +65,7 @@ fn bun() -> Sample {
     sample(Runtime::Bun)
 }
 
-const MOVES: [Change; 9] = [
+const MOVES: [Change; 10] = [
     Change::Disjoint,
     Change::CatalogShift,
     Change::Overlap,
@@ -74,6 +75,7 @@ const MOVES: [Change; 9] = [
     Change::Conflict,
     Change::Moot,
     Change::Withheld,
+    Change::Untested,
 ];
 
 fn moved_base(case: Sample) -> Result<()> {
@@ -94,8 +96,8 @@ fn moved_base(case: Sample) -> Result<()> {
         };
         let mut rebaser = RebaseProbe::new(case, mode.verdict())?;
         let first = deliver(&repo, id, &mut host, &mut rebaser)?;
-        let dropped = [Change::AlreadyFixed, Change::Conflict, Change::Withheld];
-        if dropped.contains(&mode) {
+        let is_moot = matches!(mode, Change::AlreadyFixed | Change::Conflict);
+        if is_moot || mode.rule().is_some() {
             assert!(first["outcome"] == "stale");
             assert!(host.merges == 0, "{mode:?} should close stale: {first}");
             reopened::check_reopened(&repo, id)?;
@@ -133,7 +135,7 @@ fn moved_base(case: Sample) -> Result<()> {
         assert_eq!(rebaser.verify_calls, 1);
         if mode == Change::Disjoint {
             assert_eq!(verifier_calls(&repo)?, 1);
-            let why = "No test of its own: it was approved before one was asked for.";
+            let why = "No test of its own: the policy asks for none.";
             let said = repo.inspect(id, false)?["stages"].to_string();
             assert!(said.contains(why), "landed without a word: {said}");
         }
@@ -271,13 +273,13 @@ fn proposal(repo: &Repo, case: Sample, mode: Change) -> Result<symbiote_engine::
 
 fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
     match mode {
-        Change::Disjoint | Change::CatalogShift | Change::Withheld => {
+        Change::Disjoint | Change::CatalogShift | Change::Withheld | Change::Untested => {
             fs::write(repo.root.join("other.ts"), "export const extra = 1\n")?;
             repo.git(&["add", "other.ts"])?;
-            let key =
-                ["retain_regression", "proposals_only"][usize::from(mode == Change::Withheld)];
-            let policy = repo.state_dir.join("policy.json");
-            fs::write(policy, json!({ key: true }).to_string())?;
+            if let Some(rule) = mode.rule() {
+                let policy = json!({ rule: true }).to_string();
+                fs::write(repo.state_dir.join("policy.json"), policy)?;
+            }
         }
         Change::Overlap | Change::RejectedReview => {
             fs::write(
@@ -346,6 +348,14 @@ enum Verdict {
 }
 
 impl Change {
+    fn rule(self) -> Option<&'static str> {
+        match self {
+            Change::Withheld => Some("proposals_only"),
+            Change::Untested => Some("retain_regression"),
+            _ => None,
+        }
+    }
+
     fn verdict(self) -> Verdict {
         match self {
             Change::RejectedReview => Verdict::Reject,
