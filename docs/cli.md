@@ -40,7 +40,7 @@ symbiote attach https://github.com/owner/project.git --rounds-per-day 4
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | Prints the plan and stops. No service is called. A URL is cloned to a temporary folder that is deleted afterwards. |
-| `--once` | Runs at most one round. It ends without one when fixes, money or sandboxes say wait. |
+| `--once` | Runs at most one round. It ends without one when nothing is left to look at, or when fixes, money or sandboxes say wait. |
 | `--runtime NAME` | Settles which [runtime](profiles.md) to use when several fit. |
 | `--rounds-per-day N` | Starts at most this many rounds per UTC day. There is no limit by default. |
 | `--interval SECONDS` | Waits this long after a batch without a ready fix. |

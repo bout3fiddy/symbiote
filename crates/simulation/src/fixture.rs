@@ -19,10 +19,9 @@ use symbiote_engine::{Access, Held, Runtime, connect};
 
 mod advisory;
 mod asked;
-mod bandit;
 mod bench;
+mod changes;
 mod checks;
-mod coverage;
 mod database;
 mod diagnostic;
 mod durability;
@@ -51,6 +50,7 @@ mod repairs;
 mod reported;
 mod resume;
 mod retries;
+mod rollover;
 mod script;
 mod seeds;
 mod service;
@@ -106,8 +106,8 @@ const SCENES: [Scene; 36] = [
     ("memory guards", memory::ucb_memory_guards_replay),
     ("secret redaction", redaction::replay),
     ("hostile repository", hostile::replay),
-    ("bandit and rollover", bandit::bandit_and_rollover_replay),
-    ("mend turns", bandit::mend_turns_and_patch_error_replay),
+    ("rollover", rollover::replay),
+    ("mend turns", rollover::mend_turns_and_patch_error_replay),
     ("handoff", handoff::episodic_handoff_and_diff_replay),
     ("pipelining", pipeline::pipelining_and_recovery_replay),
     ("panel", panel::efficiency_pool_and_panel_replay),
@@ -122,8 +122,8 @@ const SCENES: [Scene; 36] = [
     ("from document to files", intent::replay),
     ("from files to a fix", hunt::replay),
     ("rules of the whole application", whole::replay),
+    ("changed files", changes::replay),
     ("reported bug", reported::replay),
-    ("neglected file", coverage::replay),
     ("own code", first_run::own_code),
     ("handed over", handover::replay),
 ];
@@ -212,6 +212,29 @@ fn catalog_slot(payload: &Value, path: &str) -> Result<u64> {
         }
     }
     bail!("missing {path} in catalog")
+}
+
+fn learn(repo: &Repo) -> Result<()> {
+    fs::create_dir_all(&repo.state_dir)?;
+    let mut state = repo.state()?;
+    let mut controller = Controller {
+        repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let (day, rounds) = (controller.options.day, controller.options.rounds_per_day);
+    state.budget = symbiote_core::Budget { day, rounds };
+    repo.save(&state)?;
+    assert!(controller.round(&mut Cut)?.is_none(), "a round too many");
+    state.budget.rounds = 0;
+    repo.save(&state)
+}
+
+fn look_again(repo: &Repo) -> Result<()> {
+    let sql = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0
+        WHERE id = (SELECT max(id) FROM line WHERE kind = 'files')";
+    assert_eq!(repo.write(sql, [])?, 1);
+    Ok(())
 }
 
 struct Cut;

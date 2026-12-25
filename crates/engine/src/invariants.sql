@@ -1,6 +1,6 @@
 WITH bug AS MATERIALIZED (
   SELECT
-    bug.id, bug.run, bug.words, bug.state, bug.outcome, files.parent AS of,
+    bug.id, bug.run, bug.words, bug.state, bug.outcome, files.id AS look, files.parent AS of,
     coalesce(bug.outcome IN (
       'landed', 'refuted', 'unproven', 'duplicate', 'declined', 'no_finding'
     ), false) AS is_settled
@@ -18,6 +18,33 @@ rule AS MATERIALIZED (
   WHERE rule.kind = 'invariant' AND (is_open OR NOT is_dropped)
 ),
 shown AS MATERIALIZED (SELECT * FROM rule ORDER BY is_open DESC, id DESC LIMIT ?1),
+look AS MATERIALIZED (
+  SELECT
+    place.id, place.parent AS of, place.body,
+    place.same IN (
+      SELECT same FROM line WHERE kind = 'files' AND outcome = 'no_finding'
+    ) AS is_seen,
+    place.state <> 'done'
+      AND place.id NOT IN (SELECT look FROM bug WHERE NOT is_settled) AS is_left,
+    iif(place.state = 'done', 2, place.state = 'waiting') AS turn
+  FROM shown JOIN place ON place.parent = shown.id
+  WHERE place.outcome IS NOT 'stale'
+),
+files AS MATERIALIZED (
+  SELECT
+    of, count(*) AS total, sum(is_seen) AS seen, sum(is_left) AS open,
+    json_group_array(json(file) ORDER BY nr) FILTER (WHERE nr <= ?2) AS listed
+  FROM (
+    SELECT
+      look.of, min(file.value) AS file, min(is_seen) AS is_seen, max(is_left) AS is_left,
+      row_number() OVER (
+        PARTITION BY look.of ORDER BY min(turn), min(look.id), min(file.key)
+      ) AS nr
+    FROM look, json_each(look.body, '$.files') AS file
+    GROUP BY look.of, file.value ->> '$.path'
+  )
+  GROUP BY of
+),
 behaviour AS MATERIALIZED (
   SELECT up.id, up.kind, up.words, up.body, coalesce(below.count, 0) AS invariants
   FROM line AS up
@@ -54,11 +81,14 @@ SELECT json_object(
       'added_ms', added_ms,
       'outcome', outcome,
       'is_dropped', json(iif(is_dropped, 'true', 'false')),
-      'files', json(coalesce((
-        SELECT body ->> '$.files' FROM line
-        WHERE parent = rule.id AND kind = 'files' ORDER BY id DESC LIMIT 1
-      ), '[]')),
-      'looks_total', (SELECT count(*) FROM line WHERE parent = rule.id AND kind = 'files'),
+      'files', json(coalesce(files.listed, '[]')),
+      'files_total', coalesce(files.total, 0),
+      'files_seen', coalesce(files.seen, 0),
+      'files_left', coalesce(files.open, 0),
+      'looks_total', (
+        SELECT count(*) FROM line
+        WHERE parent = rule.id AND kind = 'files' AND state <> 'waiting'
+      ),
       'looks', json((
         SELECT json_group_array(json_object(
           'run', run, 'state', state, 'outcome', outcome,
@@ -66,7 +96,8 @@ SELECT json_object(
         ))
         FROM (
           SELECT run, state, outcome, body FROM line
-          WHERE parent = rule.id AND kind = 'files' ORDER BY id DESC LIMIT ?1
+          WHERE parent = rule.id AND kind = 'files' AND state <> 'waiting'
+          ORDER BY run DESC, id DESC LIMIT ?2
         )
       )),
       'bugs_total', (SELECT count(*) FROM bug WHERE of = rule.id),
@@ -78,6 +109,6 @@ SELECT json_object(
         FROM (SELECT * FROM bug WHERE of = rule.id ORDER BY is_settled, id DESC LIMIT ?1)
       ))
     ))
-    FROM shown AS rule
+    FROM shown AS rule LEFT JOIN files ON files.of = rule.id
   ))
 )

@@ -13,7 +13,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         let finder = seat.map_or(Some(QWEN), |seat: usize| votes[seat]["model"].as_str());
         let finder = finder.context("missing voter")?;
         repo.write(
-            "UPDATE line SET body = json_set(body, '$.finder', ?1)",
+            "UPDATE line SET body = json_set(body, '$.finder', ?1) WHERE kind = 'bug'",
             [finder],
         )?;
         advance(&repo, case, Change::Overlap)?;

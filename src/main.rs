@@ -544,7 +544,7 @@ fn outline(plan: &Plan, kept: &[String]) {
         }
         lines.join("\n            ")
     };
-    println!("First file  {}, one of {}", plan.target, plan.targets);
+    println!("Files       {}, among them {}", plan.targets, plan.target);
     println!("Runtime     {}", plan.recipe.runtime.name());
     println!("Setup       {}", steps(&plan.recipe.setup));
     println!("Checks      {}", steps(&plan.recipe.checks));
@@ -562,17 +562,15 @@ fn outline(plan: &Plan, kept: &[String]) {
 }
 
 fn preview(repo: &Repo, runtime: Option<Runtime>, json: bool) -> Result<()> {
-    let state = repo.state()?;
     let inventory = repo.discover(runtime)?;
     let runtime = inventory.selection();
     let bytes = inventory.bytes;
     let kept = inventory.kept.clone();
     let base = inventory.base.clone();
-    let plan = repo.plan(inventory, runtime, &state.revision, state.cursor)?;
+    let plan = repo.plan(inventory, runtime)?;
     assert_eq!(plan.base, base);
     assert_eq!(plan.bytes, bytes);
     assert_eq!(plan.recipe.runtime, runtime);
-    assert!(plan.cursor < plan.targets);
     let snapshot = repo.snapshot(&plan)?;
     assert_eq!(snapshot.companions.len(), plan.companions.len());
     assert_eq!(
@@ -609,7 +607,7 @@ fn status(path: &Path, json: bool) -> Result<()> {
             "checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,
             "running":repo.running()?,"jobs":repo.working()?,
             "unfinished":repo.unfinished()?,"asks":state.asks,
-            "queue":state.queue,"changes":state.changes,"bugs":repo.bug_counts()?,
+            "queue":state.queue,"bugs":repo.bug_counts()?,
             "waiting":state.waiting,
             "delivery_paused":state.suspended,"controller":symbiote_service::status(&repo)?,
             "automatic":repo.automatic()?,"landing":state.landing,

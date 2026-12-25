@@ -56,6 +56,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         is_behind: false,
         is_reported: false,
         is_wide: false,
+        is_again: false,
         harm: None,
     }
 }

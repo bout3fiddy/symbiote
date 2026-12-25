@@ -31,7 +31,7 @@ pub(super) fn learning_scenario() -> Result<Value> {
         repo.coverage(None)?["summary"]["all_paths_fit"] == 1,
         "missing coverage"
     );
-    let choose = || repo.plan(repo.discover(None)?, Runtime::Python, "", 0);
+    let choose = || repo.plan(repo.discover(None)?, Runtime::Python);
 
     check_pair(&repo, choose()?)?;
     let first = land_initial(&repo, case, &policy)?;
@@ -123,7 +123,7 @@ fn reintroduce(repo: &Repo, case: Sample, first: String) -> Result<()> {
     fs::write(root.join("limit.py"), case.source)?;
     repo.git(&["add", case.path, "limit.py"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "reintroduce"])?;
-    let repeated = repo.plan(repo.discover(None)?, Runtime::Python, "", 0)?;
+    let repeated = repo.plan(repo.discover(None)?, Runtime::Python)?;
     assert!(repeated.guards.len() == 1);
     assert!(repeated.advice.signal.regressions == 1, "lost feedback");
     let mut retry = script(case)?;

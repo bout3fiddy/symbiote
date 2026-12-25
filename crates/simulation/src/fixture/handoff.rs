@@ -42,19 +42,14 @@ pub(super) fn episodic_handoff_and_diff_replay() -> Result<()> {
 
     check_duplicate(&repo)?;
     let r2 = run_once(&repo, 2, &mut team)?;
-    let st2 = repo.state()?;
     assert!(r2.outcome == Outcome::Ready);
-    assert!(st2.changes.is_empty());
-    assert!(st2.changes_break.is_empty());
     assert!(team.model.saw_docs);
     assert!(team.model.saw_source_size);
     assert!(team.model.saw_covered_note);
     assert!(
         team.model.saw_change_diff,
-        "run={:?} changes={:?}/{:?} docs={} size={} covered={} diff={}",
+        "run={:?} docs={} size={} covered={} diff={}",
         r2.outcome,
-        st2.changes,
-        st2.changes_break,
         team.model.saw_docs,
         team.model.saw_source_size,
         team.model.saw_covered_note,
@@ -101,26 +96,7 @@ fn touch_range(repo: &Repo, case: Sample) -> Result<()> {
 }
 
 fn check_duplicate(repo: &Repo) -> Result<()> {
-    let st1 = repo.state()?;
-    assert!(
-        st1.changes == ["range.ts"] && st1.changes_break.is_empty(),
-        "the other kind of hunt did not keep its own turn: {:?} / {:?}",
-        st1.changes,
-        st1.changes_break
-    );
-    let report = repo.report(16)?;
-    assert!(
-        report["attention"]
-            .as_array()
-            .is_some_and(|a| a.iter().any(|v| v == "spec_or_test_removed"))
-    );
-    assert!(
-        report["removed_checks"]
-            .as_array()
-            .is_some_and(|a| a.iter().any(|v| v == "range.test.ts")),
-        "spec_or_test_removed alert missed: {report}"
-    );
-    let plan_after_dup = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0)?;
+    let plan_after_dup = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun)?;
     assert!(
         plan_after_dup.advice.refuted_claims.is_empty(),
         "duplicate outcome polluted refuted_claims: {:?}",

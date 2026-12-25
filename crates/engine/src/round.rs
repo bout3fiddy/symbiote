@@ -13,7 +13,7 @@ pub use next::{Unfinished, Working};
 use question::Question;
 use selection::{Known, Selection};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use symbiote_core::line::{Kind, Waiting, has_seat};
 use symbiote_core::schedule::{CutOff, WORKERS_MAX};
@@ -234,7 +234,7 @@ impl Controller<'_> {
         let is_open = has_seat(Action::Hunt, &self.repo.steps()?);
         let mut offered = self.repo.offered(now_ms()?)?.into_iter();
         let is_new = offered.any(|row| row.kind <= Kind::Bug);
-        let is_idle = is_open && self.repo.is_quiet(now_ms()?)?;
+        let is_idle = is_open && self.repo.is_quiet(now_ms()?, &BTreeSet::new())?;
         if !is_new && !is_idle {
             return Ok(None);
         }
@@ -251,34 +251,25 @@ impl Controller<'_> {
         };
         assert_eq!(ticket.id, state.sequence);
         let runtime = inventory.selection();
-        let mut plan = self.repo.plan_with_hunters(
-            inventory,
-            runtime,
-            &state.revision,
-            state.cursor,
-            hunters,
-            now_ms()?,
-        )?;
-        let selection = Selection::resolve(self.repo, &state, &mut plan, hunters, is_told, tried)?;
+        let mut plan = self.repo.plan(inventory, runtime)?;
+        let mut selection =
+            Selection::resolve(self.repo, &state, &mut plan, hunters, is_told, tried)?;
+        let Some(step) = selection.start.take() else {
+            return Ok(None);
+        };
         ensure!(ticket.base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
+        if !step.is_front() && !self.reserve(&mut state)? {
+            return Ok(None);
+        }
         let mut working = self.repo.working()?.into_iter().filter(Working::is_placed);
         let is_busy = working.any(|run| run.target == plan.target);
-        let is_front = selection.start.as_ref().is_some_and(Step::is_front);
-        let is_full = is_told || !is_open || !self.repo.is_quiet(now_ms()?)?;
-        if selection.start.is_none() && (is_busy || is_full) {
-            return Ok(None);
-        }
-        if !is_front && !self.reserve(&mut state)? {
-            return Ok(None);
-        }
-        let is_placed = !is_front && !matches!(selection.start, Some(Step::Locate));
-        assert!(!is_busy || !is_placed);
+        assert!(!is_busy || step.is_front() || matches!(step, Step::Locate));
         let mut round = Round {
             state,
             ticket,
             snapshot: self.repo.snapshot(&plan)?,
-            next: Next::first(&plan),
+            next: Next::first(&plan, step),
             row: None,
             plan,
             hunted: None,
@@ -323,10 +314,8 @@ impl Controller<'_> {
 
 impl Round {
     fn reserve(&mut self, controller: &mut Controller<'_>, selection: Selection) -> Result<()> {
-        assert!(self.plan.cursor < self.plan.targets);
         let is_code = self.plan.editable.contains_key(&self.plan.target);
         assert!(is_code || selection.row.is_some());
-        let is_known = selection.start.is_some();
         self.ticket.target.clone_from(&self.plan.target);
         self.ticket.undo.clone_from(&self.plan.undo);
         self.ticket.bug = selection.bug;
@@ -334,10 +323,6 @@ impl Round {
         if let Some(known) = selection.known {
             self.next.attempts.resume(known);
         }
-        if let Some(step) = selection.start {
-            self.next.step = step;
-        }
-        self.state.reserve(&self.plan, &self.ticket, is_known);
         let mut run = Trace::new(&self.ticket)?;
         run.planned(&self.plan);
         let claim = self.next.step.claim();
@@ -662,7 +647,7 @@ impl Round {
         };
         assert!(self.ticket.proposal.is_none());
         let finder = sheet.meter.model.clone();
-        let parent = self.ticket.row.filter(|_| self.plan.basis.is_some());
+        let parent = self.ticket.row.filter(|_| !sheet.is_other);
         self.ticket.bug = bugs::adopt(db, &self.plan, claim, finder, parent)?;
         if self.ticket.bug.is_some() && parent != self.ticket.row {
             line::passed_by(db, &self.ticket)?;
@@ -704,7 +689,7 @@ impl Round {
         };
         let runtime = self.plan.recipe.runtime;
         let found = repo.discover_base(self.plan.base.clone(), Some(runtime))?;
-        let (lens, hunter) = (Some(Lens::Break), self.plan.hunter_model.as_deref());
+        let (lens, hunter) = (Some(self.plan.lens), self.plan.hunter_model.as_deref());
         let mut plan = repo.plan_for_target(found, runtime, &path, lens, hunter)?;
         plan.report = self.plan.report.take();
         let row = self.ticket.row.filter(|_| self.plan.basis.is_some());

@@ -1,4 +1,5 @@
 mod basis;
+mod changes;
 mod documents;
 mod looks;
 mod rule;
@@ -8,8 +9,8 @@ use crate::acceptance::Approval;
 use crate::database::{self, Saving, rows};
 use crate::{Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
-pub(crate) use basis::{missed, untried, write_down};
-pub(crate) use looks::{decline, find_again, look_at, looked, note_read, passed_by, settle};
+pub(crate) use basis::{missed, standing, untried, write_down};
+pub(crate) use looks::{decline, look_at, looked, note_read, passed_by, settle};
 pub(crate) use rule::leave_behind;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -28,7 +29,8 @@ const ABOVE_MAX: usize = 16;
 const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, run, same)
     VALUES (?1 ->> '$.kind', ?1 ->> '$.parent', ?1 ->> '$.words',
         ?1 ->> '$.body', ?1 ->> '$.added_by', ?1 ->> '$.run', ?2)
-    ON CONFLICT (kind, same) WHERE state <> 'done' OR kind <> 'bug' AND outcome <> 'stale'
+    ON CONFLICT (kind, same)
+        WHERE state <> 'done' OR kind NOT IN ('bug', 'files') AND outcome <> 'stale'
     DO UPDATE SET
         after_ms = iif(excluded.added_by = 'agent' AND state = 'waiting', 0, after_ms),
         words = iif(excluded.added_by = 'agent' AND state <> 'done', excluded.words, words),
@@ -49,7 +51,7 @@ const REOPEN: &str = "WITH RECURSIVE below (id) AS (
         UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
         WHERE outcome IS NOT 'stale'
     )
-    UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
+    UPDATE OR IGNORE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
     WHERE id IN (SELECT id FROM below) AND outcome = 'interrupted'
         AND kind IN ('project', 'behaviour', 'invariant', 'files')";
 const OPEN: &str = "SELECT record FROM line
@@ -70,6 +72,7 @@ const OFFERED: &str = "WITH RECURSIVE up (id, is_reported, is_wide, harm, parent
     SELECT json_object('id', id, 'kind', kind, 'run', run, 'tries', tries, 'harm', up.harm,
         'is_reported', json(iif(is_reported, 'true', 'false')),
         'is_wide', json(iif(is_wide, 'true', 'false')),
+        'is_again', json(iif(kind = 'files' AND added_by = 'symbiote', 'true', 'false')),
         'is_drafting', json(iif(kind = 'proof' AND body ->> '$.step.repair' IS NULL
             AND body ->> '$.attempts.failures' = '[]', 'true', 'false')),
         'is_behind', json(iif(kind = 'behaviour' AND EXISTS (SELECT 1 FROM line AS near
@@ -319,12 +322,13 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
     if draft.added_by == AGENT {
         reopen(db, &[id])?;
     }
-    let sql = "SELECT count(*) FROM line WHERE state <> 'done'";
-    let open: u32 = db.query_row(sql, [], |row| row.get(0))?;
+    let sql = "SELECT count(*) FROM line WHERE state <> 'done'
+        AND kind = (SELECT kind FROM line WHERE id = ?1)";
+    let open: u32 = db.query_row(sql, [id], |row| row.get(0))?;
     let is_begun = draft.run.is_some();
     ensure!(
         is_begun || open <= OPEN_MAX,
-        "{OPEN_MAX} rows are open already"
+        "{OPEN_MAX} rows of this kind are open already"
     );
     assert!(id > 0);
     assert!(is_begun || open <= OPEN_MAX);
@@ -440,7 +444,7 @@ impl Repo {
 
     fn waiting(&self, now_ms: u64) -> Result<(Vec<Waiting>, usize)> {
         let waiting = self.read::<Waiting>(OFFERED, [now_ms])?;
-        assert!(waiting.len() <= 2 * OPEN_MAX as usize);
+        assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
         let state = self.state()?;
         Ok((waiting, state.queue.len() + state.waiting.len()))
@@ -454,8 +458,11 @@ impl Repo {
         Ok(offered)
     }
 
-    pub(crate) fn is_quiet(&self, now_ms: u64) -> Result<bool> {
-        let (waiting, ready) = self.waiting(now_ms)?;
+    pub(crate) fn is_quiet(&self, now_ms: u64, tried: &BTreeSet<u64>) -> Result<bool> {
+        let (mut waiting, ready) = self.waiting(now_ms)?;
+        let count = waiting.len();
+        waiting.retain(|row| row.kind >= Kind::Bug || !tried.contains(&row.id));
+        assert!(waiting.len() + tried.len() >= count);
         Ok(is_quiet(&waiting, ready))
     }
 

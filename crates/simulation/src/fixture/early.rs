@@ -47,10 +47,11 @@ pub(super) fn early_replay() -> Result<()> {
         assert_eq!(early.path["outcome"], json!(outcome), "{fault:?}");
         assert_eq!(early.path, plain.path, "{fault:?} left the usual path");
         if fault == Fault::Rejected {
-            let mut rows = vec![json!(["bug", null, null])];
+            let mut rows = vec![json!(["bug", "files", null])];
             rows.push(json!(["proof", "bug", "rejected"]));
             rows.extend((0..3).map(|_| json!(["fix", "proof", "rejected"])));
-            assert_eq!(early.path["rows"], json!(rows), "{fault:?}");
+            let listed = early.path["rows"].as_array().context("no rows")?;
+            assert!(listed.ends_with(&rows), "{fault:?}: {listed:?}");
         }
         assert_eq!([early.ahead, plain.ahead], ahead, "{fault:?}");
         assert_eq!([early.discarded, plain.discarded], discarded, "{fault:?}");

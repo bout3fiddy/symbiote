@@ -104,11 +104,13 @@ impl Batch {
     }
 
     pub fn drain(&mut self) {
+        assert!(self.active <= WORKERS_MAX);
         self.draining = true;
     }
 
     pub fn has_room(&self, width: usize) -> bool {
         assert!(width <= WORKERS_MAX);
+        assert!(self.active <= WORKERS_MAX);
         let width = if self.is_single { width.min(1) } else { width };
         !self.draining && self.active < width
     }
@@ -147,17 +149,21 @@ impl Batch {
 
     pub fn completion(self) -> Option<Completion> {
         assert_eq!(self.active, 0);
+        assert!(self.interrupts == 0 || self.completed.is_some());
         self.completed
     }
 }
 
 pub fn after_batch(done: Option<Completion>, interval_secs: u64) -> (&'static str, Option<u64>) {
     assert!(interval_secs <= DAY_MS / 1000);
-    match done {
+    let (name, wait) = match done {
         Some(Completion::Ready) => ("ready", Some(0)),
         Some(Completion::Complete) => ("complete", Some(interval_secs)),
-        None | Some(Completion::Interrupted) => ("interrupted", None),
-    }
+        Some(Completion::Interrupted) => ("interrupted", None),
+        None => ("idle", None),
+    };
+    assert!(wait.is_none_or(|wait| wait <= interval_secs));
+    (name, wait)
 }
 
 #[derive(Default)]
@@ -221,6 +227,7 @@ pub fn sync_due(paused: bool, delivering: bool, elapsed_secs: Option<u64>) -> bo
     } else {
         REMOTE_WAKE_SECS
     };
+    assert!(wait <= REMOTE_WAKE_SECS);
     (paused || !delivering) && elapsed_secs.is_none_or(|secs| secs >= wait)
 }
 

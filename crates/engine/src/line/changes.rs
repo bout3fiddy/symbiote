@@ -1,0 +1,209 @@
+use super::*;
+use crate::project::{FILES_MAX, Inventory};
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+use symbiote_core::line::{STANDING, has_seat};
+
+const RULES: &str = "SELECT record FROM line WHERE kind = 'invariant' AND added_by = 'symbiote'";
+const NEWEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.id = place.parent
+    WHERE rule.outcome NOT IN ('stale', 'declined') AND place.outcome IS NOT 'stale'
+    ORDER BY place.id";
+const OLDEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.id = place.parent
+    WHERE rule.outcome NOT IN ('stale', 'declined') AND place.state = 'done'
+        AND place.outcome NOT IN ('stale', 'written')
+        AND place.body ->> '$.files[0].path' NOT IN (SELECT value FROM json_each(?1))
+        AND EXISTS (
+            SELECT 1 FROM json_each(?2)
+            WHERE (place.same, value) NOT IN (SELECT same, model FROM looked)
+        )
+    ORDER BY place.outcome = 'no_finding', place.run, place.id LIMIT 1";
+const RENEWED: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
+    WHERE id = ?1 AND state = 'waiting'";
+const GONE: &str = "UPDATE line SET state = 'done', outcome = 'stale'
+    WHERE id = ?1 AND state <> 'taken'";
+const FIND_AGAIN: &str =
+    "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
+    WHERE id = ?1 AND state = 'done' AND outcome = 'written' AND added_by <> 'symbiote'";
+const _: () = assert!(FILES_MAX * STANDING.len() < OPEN_MAX as usize);
+
+#[derive(Default)]
+struct Due {
+    lost: BTreeSet<u64>,
+    gone: Vec<u64>,
+    looks: Vec<(Option<u64>, Draft)>,
+}
+
+impl Repo {
+    pub(super) fn look_again(&self, inventory: &Inventory) -> Result<()> {
+        let rules = self.standing()?;
+        let files = inventory.versions();
+        let is_standing = |rule| rules.iter().any(|known| known.id == rule);
+        let mut due = Due::default();
+        let (mut places, mut seen) = (vec![], BTreeSet::new());
+        for row in self.read::<Row>(NEWEST, [])? {
+            let Body::Files(place) = &row.body else {
+                bail!("row {} has no files", row.id);
+            };
+            let rule = row.parent.context("files of no invariant")?;
+            seen.insert((rule, place.files[0].path.clone()));
+            if row.state == Progress::Taken {
+                continue;
+            }
+            let now = place.files.iter().map(|file| {
+                let oid = (*files.get(file.path.as_str())?).to_owned();
+                Some(Place {
+                    oid,
+                    ..file.clone()
+                })
+            });
+            let now: Option<Vec<_>> = now.collect();
+            if now.is_none() && !is_standing(rule) {
+                due.lost.insert(rule);
+            }
+            places.push((rule, place.clone(), now, row));
+        }
+        assert!(!due.lost.iter().any(|rule| is_standing(*rule)));
+        for (rule, place, now, row) in places {
+            due.renew(rule, place, now, &row);
+        }
+        for (path, oid) in files {
+            for rule in &rules {
+                if !seen.contains(&(rule.id, path.to_owned())) {
+                    let (path, oid) = (path.to_owned(), oid.to_owned());
+                    let (how, why) = (String::new(), String::new());
+                    let files = vec![Place { path, oid, why }];
+                    let read = None;
+                    let look = look(rule.id, &rule.words, Files { how, files, read });
+                    due.looks.push((None, look));
+                }
+            }
+        }
+        self.catch_up(due, inventory)
+    }
+
+    pub(crate) fn look_once_more(
+        &self,
+        tried: &BTreeSet<u64>,
+        busy: &BTreeSet<String>,
+        hunters: &[&str],
+    ) -> Result<Option<Waiting>> {
+        let now = crate::now_ms()?;
+        if !has_seat(Action::Hunt, &self.steps()?) || !self.is_quiet(now, tried)? {
+            return Ok(None);
+        }
+        let asked = (json!(busy).to_string(), json!(hunters).to_string());
+        let Some(row) = self.read::<Row>(OLDEST, asked)?.pop() else {
+            return Ok(None);
+        };
+        assert_eq!(row.state, Progress::Done);
+        let Body::Files(place) = row.body else {
+            bail!("row {} has no files", row.id);
+        };
+        let rule = row.parent.context("files of no invariant")?;
+        let again = self.change(|db| add(db, &look(rule, &row.words, place)))?;
+        assert!(again > row.id);
+        Ok(self.offered(now)?.into_iter().find(|row| row.id == again))
+    }
+
+    fn standing(&self) -> Result<Vec<Row>> {
+        let mut rules: Vec<Row> = self.read(RULES, [])?;
+        let is_new = |(_, words): &&(_, &str)| !rules.iter().any(|rule| rule.words == *words);
+        let fresh: Vec<_> = STANDING.iter().filter(is_new).collect();
+        if !fresh.is_empty() {
+            self.change(|db| {
+                fresh.iter().try_for_each(|(_, words)| {
+                    let (formula, harm) = (None, Severity::High);
+                    let rule = add(
+                        db,
+                        &Draft {
+                            parent: None,
+                            words: (*words).into(),
+                            body: Body::Invariant(Invariant {
+                                formula,
+                                harm,
+                                spans: vec![],
+                            }),
+                            added_by: SYMBIOTE.into(),
+                            run: None,
+                        },
+                    )?;
+                    withdraw(db, rule, Outcome::Written)
+                })
+            })?;
+            rules = self.read(RULES, [])?;
+        }
+        assert!(rules.len() >= STANDING.len());
+        rules.retain(|rule| rule.outcome != Some(Outcome::Stale));
+        assert!(rules.iter().all(|rule| rule.state == Progress::Done));
+        Ok(rules)
+    }
+
+    fn catch_up(&self, mut due: Due, inventory: &Inventory) -> Result<()> {
+        if due.looks.is_empty() && due.gone.is_empty() {
+            return Ok(());
+        }
+        let head = &*inventory.base.head;
+        let log = ["log", "-n256", "--format=", "--name-only", head];
+        let log = self.git(&log).unwrap_or_default();
+        let mut touched = BTreeMap::new();
+        for (age, path) in log.lines().enumerate() {
+            touched.entry(path).or_insert(age);
+        }
+        let rank = |look: &Draft| {
+            let Body::Files(place) = &look.body else {
+                return None;
+            };
+            let path = &*place.files[0].path;
+            let age = touched.get(path).copied().unwrap_or(usize::MAX);
+            Some((Reverse(inventory.guidance.area_weight(path)), age))
+        };
+        due.looks.sort_by_key(|(_, look)| rank(look));
+        self.change(|db| {
+            for row in &due.gone {
+                assert!(db.execute(GONE, [row])? <= 1);
+            }
+            for rule in &due.lost {
+                assert!(db.execute(FIND_AGAIN, [rule])? <= 1);
+            }
+            due.looks.iter().try_for_each(|(row, look)| {
+                let Some(row) = row else {
+                    return add(db, look).map(drop);
+                };
+                let record = database::record(look, ROW_BYTES_MAX)?;
+                assert!(db.execute(RENEWED, (row, record, look.same()))? <= 1);
+                Ok(())
+            })
+        })
+    }
+}
+
+impl Due {
+    fn renew(&mut self, rule: u64, place: Files, now: Option<Vec<Place>>, row: &Row) {
+        assert_eq!(row.parent, Some(rule));
+        assert_ne!(row.state, Progress::Taken);
+        let Some(files) = now.filter(|_| !self.lost.contains(&rule)) else {
+            self.gone.push(row.id);
+            return;
+        };
+        if files != place.files {
+            let waiting = (row.state == Progress::Waiting).then_some(row.id);
+            let look = look(rule, &row.words, Files { files, ..place });
+            self.looks.push((waiting, look));
+        }
+    }
+}
+
+fn look(rule: u64, words: &str, place: Files) -> Draft {
+    assert!(rule > 0);
+    assert!(!place.files.is_empty());
+    Draft {
+        parent: Some(rule),
+        words: words.to_owned(),
+        body: Body::Files(Files {
+            read: None,
+            ..place
+        }),
+        added_by: SYMBIOTE.into(),
+        run: None,
+    }
+}

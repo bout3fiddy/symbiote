@@ -1,0 +1,404 @@
+use super::*;
+use intent::{Answers, answers, commit, round, start, tried};
+use invariants::end;
+use std::collections::BTreeSet;
+use symbiote_core::Severity::{self, Critical, High, Low};
+use symbiote_core::line::{Kind, STANDING, Waiting, line_up};
+use symbiote_engine::line::{AGENT, Body, Draft, Files, Invariant, Place, Progress, Row, SYMBIOTE};
+use symbiote_providers::catalog::MODELS;
+
+const OTHER: &str = "other.ts";
+const RANGE: &str = "range.ts";
+const THIRD: &str = "third.ts";
+const HOW: &str = "The number is clamped, then shown.";
+const FINDER: &str = "finder";
+
+pub(super) fn replay() -> Result<()> {
+    in_turn();
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    filled(&repo)?;
+    cut_off(&repo)?;
+    busy(&repo)?;
+    back(&repo)?;
+    looked_at(&repo)?;
+    given_up(&repo)?;
+    gone(&repo)?;
+    weighed()?;
+    once_more()
+}
+
+fn in_turn() {
+    let row = |id, is_again, harm: Severity| Waiting {
+        id,
+        kind: Kind::Files,
+        run: None,
+        tries: 0,
+        step: Action::Hunt,
+        is_drafting: false,
+        is_behind: false,
+        is_reported: id == 9,
+        is_wide: false,
+        is_again,
+        harm: Some(harm),
+    };
+    let rows = [
+        row(1, false, Low),
+        row(2, false, High),
+        row(3, true, High),
+        row(4, true, Critical),
+        row(5, true, High),
+        row(9, true, Low),
+    ];
+    let ids = line_up(rows.to_vec(), &[], 0).into_iter().map(|row| row.id);
+    assert_eq!(ids.collect::<Vec<_>>(), [9, 2, 1, 4, 3, 5]);
+    for is_again in [false, true] {
+        let mut rows: Vec<_> = (10..60).map(|id| row(id, is_again, High)).collect();
+        let kind = Kind::Invariant;
+        rows.push(Waiting {
+            kind,
+            step: Action::Find,
+            ..row(1, false, High)
+        });
+        let is_open = line_up(rows, &[], 0)[0].kind == kind;
+        assert_eq!(is_open, is_again, "repeated looks held up find");
+    }
+}
+
+fn next(repo: &Repo, answers: Answers) -> Result<(&'static str, Value)> {
+    let mut state = repo.state()?;
+    state.budget.rounds = 0;
+    repo.save(&state)?;
+    Ok(round(repo, answers)?.1.remove(0))
+}
+
+fn listed(repo: &Repo, kind: Kind) -> Result<Vec<Row>> {
+    let mut rows = repo.rows(Some(kind), None)?;
+    rows.reverse();
+    Ok(rows)
+}
+
+fn looks(repo: &Repo, is_open: bool) -> Result<Vec<(Row, Files)>> {
+    let rows = listed(repo, Kind::Files)?.into_iter();
+    let rows = rows.filter(|row| !is_open || row.state == Progress::Waiting);
+    let looks = rows.map(|row| match &row.body {
+        Body::Files(place) => Ok((row.clone(), place.clone())),
+        _ => bail!("no files"),
+    });
+    looks.collect()
+}
+
+fn open(repo: &Repo) -> Result<Vec<(String, String)>> {
+    let mut open = vec![];
+    for (row, place) in looks(repo, true)? {
+        let is_now = |file: &&Place| {
+            let version = repo.git(&["rev-parse", &format!("HEAD:{}", file.path)]);
+            version.is_ok_and(|version| version == file.oid)
+        };
+        assert!(
+            place.files.iter().all(|file| is_now(&file)),
+            "an old version waits"
+        );
+        let paths: Vec<_> = place.files.iter().map(|file| &*file.path).collect();
+        open.push((paths.join(" "), row.words));
+    }
+    Ok(open)
+}
+
+fn both(paths: &[&str]) -> Vec<(String, String)> {
+    let rows = paths
+        .iter()
+        .flat_map(|path| STANDING.map(|(_, rule)| (*path, rule)));
+    rows.map(|(path, rule)| (path.into(), rule.into()))
+        .collect()
+}
+
+fn filled(repo: &Repo) -> Result<()> {
+    learn(repo)?;
+    let rules = listed(repo, Kind::Invariant)?;
+    let rules: Vec<_> = rules.iter().map(|row| (&*row.words, row.outcome)).collect();
+    assert_eq!(
+        rules,
+        STANDING.map(|(_, words)| (words, Some(Outcome::Written)))
+    );
+    assert_eq!(
+        open(repo)?,
+        both(&[OTHER, RANGE]),
+        "the newest change is not first"
+    );
+    for told in ["break core correctness", "trust-boundary and guard"] {
+        let (step, asked) = next(repo, answers)?;
+        let asked = asked.to_string();
+        assert_eq!(step, "hunt");
+        assert!(asked.contains(told), "not the look that was due");
+        assert!(!asked.contains("one invariant that must hold"));
+    }
+    assert_eq!(open(repo)?, both(&[RANGE]));
+    Ok(())
+}
+
+fn cut_off(repo: &Repo) -> Result<()> {
+    commit(repo, THIRD, Some("export const third = 3\n"))?;
+    touch(repo, RANGE)?;
+    let before = repo.rows(None, None)?;
+    let cut = "CREATE TRIGGER cut_off AFTER INSERT ON line WHEN NEW.words LIKE 'Nobody%'
+        BEGIN SELECT raise(ABORT, 'cut off'); END";
+    repo.write(cut, [])?;
+    assert!(tried(repo, answers)?.0.is_err());
+    repo.write("DROP TRIGGER cut_off", [])?;
+    assert_eq!(repo.rows(None, None)?, before, "half of a change was kept");
+    for _ in 0..2 {
+        learn(repo)?;
+        assert_eq!(open(repo)?, both(&[RANGE, THIRD]), "a look lost its place");
+        assert_eq!(looks(repo, false)?.len(), 6, "one version, two rows");
+    }
+    Ok(())
+}
+
+fn touch(repo: &Repo, path: &str) -> Result<()> {
+    let text = repo.git(&["show", &format!("HEAD:{path}")])?;
+    let nr = repo.git(&["rev-list", "--count", "HEAD"])?;
+    commit(repo, path, Some(&format!("{text}\n// {nr}\n")))
+}
+
+fn finish(repo: &Repo, row: u64) -> Result<()> {
+    let sql = "UPDATE line SET state = 'done', outcome = 'no_finding'
+        WHERE id = ?1 AND state = 'taken'";
+    assert_eq!(repo.write(sql, [row])?, 1);
+    learn(repo)
+}
+
+fn busy(repo: &Repo) -> Result<()> {
+    let waiting = looks(repo, true)?;
+    let (changed, lost) = (waiting[0].0.id, waiting[2].0.id);
+    end(repo, changed, "taken", 1)?;
+    end(repo, lost, "taken", 1)?;
+    let third = repo.git(&["show", &format!("HEAD:{THIRD}")])?;
+    touch(repo, RANGE)?;
+    commit(repo, THIRD, None)?;
+    learn(repo)?;
+    let mut rest = both(&[RANGE]);
+    let first = rest.remove(0);
+    assert_eq!(open(repo)?, rest, "looked at twice at once");
+    finish(repo, changed)?;
+    rest.push(first);
+    assert_eq!(open(repo)?, rest, "a change during a look was lost");
+    finish(repo, lost)?;
+    assert_eq!(open(repo)?, rest, "a lost file waits");
+    let ends = looks(repo, false)?.into_iter().map(|(row, _)| row);
+    let ends = ends.filter(|row| row.id == lost).map(|row| row.outcome);
+    assert_eq!(ends.collect::<Vec<_>>(), [Some(Outcome::Stale)]);
+    commit(repo, THIRD, Some(&third))?;
+    learn(repo)?;
+    rest.extend(both(&[THIRD]));
+    assert_eq!(open(repo)?, rest, "nobody looks at a file that came back");
+    Ok(())
+}
+
+fn back(repo: &Repo) -> Result<()> {
+    let first = "export const third = 3\n";
+    for text in [first, "export const third = 4\n", first] {
+        commit(repo, THIRD, Some(text))?;
+        learn(repo)?;
+        let of_third = looks(repo, true)?.into_iter();
+        let of_third: Vec<_> = of_third
+            .filter(|(_, place)| place.files[0].path == THIRD)
+            .collect();
+        assert_eq!(of_third.len(), 2, "nobody looks at the way back");
+        for (row, _) in of_third {
+            end(repo, row.id, "no_finding", 1)?;
+        }
+    }
+    learn(repo)?;
+    assert!(open(repo)?.iter().all(|(path, _)| path != THIRD));
+    Ok(())
+}
+
+fn rule(repo: &Repo, words: &str, harm: Severity) -> Result<u64> {
+    let formula = None;
+    let rule = repo.add_row(&Draft {
+        parent: None,
+        words: words.into(),
+        body: Body::Invariant(Invariant {
+            formula,
+            harm,
+            spans: vec![],
+        }),
+        added_by: FINDER.into(),
+        run: None,
+    })?;
+    end(repo, rule, "written", 1)?;
+    Ok(rule)
+}
+
+fn found(repo: &Repo, rule: u64, paths: &[&str]) -> Result<u64> {
+    let place = |path: &&str| -> Result<Place> {
+        let (path, why) = ((*path).to_owned(), format!("{path} decides"));
+        let oid = repo.git(&["rev-parse", &format!("HEAD:{path}")])?;
+        Ok(Place { path, oid, why })
+    };
+    let files = paths.iter().map(place).collect::<Result<_>>()?;
+    repo.add_row(&Draft {
+        parent: Some(rule),
+        words: repo.above(rule)?[0].words.clone(),
+        body: Body::Files(Files {
+            how: HOW.into(),
+            files,
+            read: None,
+        }),
+        added_by: FINDER.into(),
+        run: None,
+    })
+}
+
+fn looked_at(repo: &Repo) -> Result<()> {
+    let seen = rule(repo, "It adds up.", Critical)?;
+    for paths in [&[OTHER, RANGE][..], &[RANGE, OTHER], &[RANGE]] {
+        let place = found(repo, seen, paths)?;
+        end(repo, place, "no_finding", 1)?;
+    }
+    let fresh = rule(repo, "It is shown.", Low)?;
+    let fresh = found(repo, fresh, &[RANGE, OTHER])?;
+    for _ in 0..2 {
+        touch(repo, RANGE)?;
+        learn(repo)?;
+        open(repo)?;
+        let all = looks(repo, false)?.into_iter();
+        let all: Vec<_> = all.filter(|(row, _)| row.parent == Some(seen)).collect();
+        let (old, new) = all.split_at(3);
+        let is_kept = |row: &Row| row.outcome == Some(Outcome::NoFinding);
+        assert!(old.iter().all(|(row, _)| is_kept(row)), "forgot a look");
+        let [(first, both), (second, one)] = new else {
+            bail!("{} looks at two places", new.len())
+        };
+        assert_eq!((both.files.len(), one.files.len()), (2, 1));
+        assert_eq!((&*first.added_by, &*both.how), (SYMBIOTE, HOW));
+        assert_eq!(both.files[0].why, "range.ts decides");
+        let offered = repo.offered(u64::MAX >> 1)?;
+        let order: Vec<_> = offered.iter().map(|row| (row.id, row.is_again)).collect();
+        let next = [(fresh, false), (first.id, true), (second.id, true)];
+        assert_eq!(order[..3], next);
+        assert!(order[3..].iter().all(|(_, is_again)| *is_again));
+    }
+    Ok(())
+}
+
+fn given_up(repo: &Repo) -> Result<()> {
+    let asked = rule(repo, "It stays.", Low)?;
+    let place = found(repo, asked, &[THIRD])?;
+    end(repo, place, "interrupted", 1)?;
+    let third = repo.git(&["show", &format!("HEAD:{THIRD}")])?;
+    for text in ["export const third = 9\n", &format!("{third}\n")] {
+        commit(repo, THIRD, Some(text))?;
+        learn(repo)?;
+    }
+    let row = repo.above(asked)?.remove(0);
+    let again = Draft {
+        parent: row.parent,
+        words: row.words,
+        body: row.body,
+        added_by: AGENT.into(),
+        run: None,
+    };
+    assert_eq!(repo.add_row(&again)?, asked);
+    let mut waiting = looks(repo, true)?;
+    waiting.retain(|(row, _)| row.parent == Some(asked));
+    assert_eq!(waiting.len(), 1, "the same look twice");
+    end(repo, waiting[0].0.id, "no_finding", 1)
+}
+
+fn weighed() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let policy = repo.root.join(".git/policy.json");
+    let areas = json!({"areas":[{"path":RANGE,"weight":2}]});
+    fs::write(&policy, areas.to_string())?;
+    repo.policy(Some(&policy))?;
+    learn(&repo)?;
+    assert_eq!(open(&repo)?, both(&[RANGE, OTHER]), "forgot the weight");
+    Ok(())
+}
+
+fn hunted(repo: &Repo) -> Result<(u64, String)> {
+    let run = repo.inspect(repo.state()?.sequence, false)?;
+    let row = run["run"]["row"].as_u64().context("a hunt of no row")?;
+    let model = &run["stages"][0]["meter"]["model"];
+    let rule = repo.above(row)?.remove(0).parent;
+    let model = model.as_str().context("no model")?;
+    Ok((rule.context("no rule")?, model.into()))
+}
+
+fn once_more() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, OTHER, None)?;
+    learn(&repo)?;
+    let nothing: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
+    let newest = |sql: &str, rule: u64| {
+        let sql = format!(
+            "UPDATE line SET {sql} WHERE id = (SELECT max(id) FROM line WHERE parent = ?1)"
+        );
+        repo.write(&sql, [rule])
+    };
+    let rules: Vec<_> = listed(&repo, Kind::Invariant)?
+        .iter()
+        .map(|row| row.id)
+        .collect();
+    let mut seen = BTreeSet::new();
+    for look in 0..2 * MODELS.len() {
+        let rule = rules[*[0, 1, 1, 0, 0].get(look).unwrap_or(&(look % 2))];
+        match look {
+            2 => newest("state = 'taken', outcome = NULL", rules[0])?,
+            3 => newest("state = 'done', outcome = 'no_finding'", rules[0])?,
+            4 => newest("outcome = 'interrupted'", rules[0])?,
+            5 => {
+                commit(&repo, "more.md", Some("Nothing to promise.\n"))?;
+                assert_eq!(next(&repo, nothing)?.0, "read", "a second look went first");
+                0
+            }
+            _ => 0,
+        };
+        assert_eq!(next(&repo, nothing)?.0, "hunt");
+        let hunt = hunted(&repo)?;
+        assert_eq!(hunt.0, rule, "look {look} is not at the oldest");
+        assert!(seen.insert(hunt), "a model looked twice");
+    }
+    let (end, asked) = tried(&repo, nothing)?;
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(end.err().context("a hunt")?.to_string(), "no work");
+    assert_eq!(repo.state()?.budget.rounds, 1, "a round for nothing");
+    let shown = repo.invariants(100)?;
+    let shown = shown["invariants"].as_array().context("no list")?;
+    for rule in shown {
+        let counts = (&rule["looks_total"], &rule["files_seen"]);
+        assert_eq!(
+            counts,
+            (&json!(MODELS.len()), &json!(1)),
+            "an earlier look is lost"
+        );
+    }
+    touch(&repo, RANGE)?;
+    assert_eq!(
+        next(&repo, nothing)?.0,
+        "hunt",
+        "a change that nobody looks at"
+    );
+    Ok(())
+}
+
+fn gone(repo: &Repo) -> Result<()> {
+    commit(repo, OTHER, None)?;
+    let nowhere: Answers = |step, tries, request| match step {
+        "find" => json!({"how":"I read every file, and nothing fits.","files":[]}),
+        _ => answers(step, tries, request),
+    };
+    for _ in 0..2 {
+        assert_eq!(next(repo, nowhere)?.0, "find", "a lost file is forgotten");
+    }
+    learn(repo)?;
+    let mut rest = both(&[RANGE]);
+    rest.reverse();
+    rest.extend(both(&[THIRD]));
+    assert_eq!(open(repo)?, rest, "an old place stayed");
+    Ok(())
+}

@@ -80,6 +80,7 @@ impl Row {
 
 impl Repo {
     pub(crate) fn study(&self, inventory: &Inventory) -> Result<()> {
+        self.look_again(inventory)?;
         let documents = inventory.documents();
         self.rename(&documents)?;
         let known = self.versions()?;

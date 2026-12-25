@@ -51,7 +51,7 @@ pub(super) fn ucb_memory_guards_replay() -> Result<()> {
         );
     }
 
-    check_guards(&repo, &team)
+    check_guards(&repo)
 }
 
 fn run_phase(
@@ -86,32 +86,12 @@ fn check_first(repo: &Repo) -> Result<()> {
         (inkling_est * 1e9 - 1515.0).abs() < 1e-6,
         "inkling pricing mismatch: {inkling_est}"
     );
-    let st = repo.state()?;
-    let after_self_merge = repo.plan(
-        repo.discover(Some(Runtime::Bun))?,
-        Runtime::Bun,
-        &st.revision,
-        st.cursor,
-    )?;
-    assert!(
-        !after_self_merge.advice.changed,
-        "self-merge was treated as external change: {:?}",
-        after_self_merge.advice
-    );
-
     Ok(())
 }
 
-fn check_guards(repo: &Repo, team: &Team<EpisodicModel, Disposable>) -> Result<()> {
-    let st = repo.state()?;
-    let plan = repo.plan_with_hunters(
-        repo.discover(Some(Runtime::Bun))?,
-        Runtime::Bun,
-        &st.revision,
-        st.cursor,
-        team.models(),
-        symbiote_engine::now_ms()?,
-    )?;
+fn check_guards(repo: &Repo) -> Result<()> {
+    let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun)?;
+    assert_eq!(plan.target, "other.ts");
     assert!(plan.guards.len() == 4);
     assert!(plan.advice.fixed_here.len() == 4);
     assert!(plan.advice.covered_rules.len() == 4);

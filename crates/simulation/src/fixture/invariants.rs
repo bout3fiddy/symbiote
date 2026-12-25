@@ -1,7 +1,7 @@
 use super::*;
 use symbiote_core::Severity;
 use symbiote_engine::line::{
-    Behaviour, Body, Bug, Document, Draft, Files, Invariant, Place, SYMBIOTE, put_back, take,
+    Behaviour, Body, Bug, Document, Draft, Files, Invariant, Place, SYMBIOTE, done, put_back, take,
 };
 
 const WEB: [(&str, &str); 3] = [
@@ -12,10 +12,6 @@ const WEB: [(&str, &str); 3] = [
     ),
     ("check.ts", include_str!("invariants.ts")),
 ];
-const END: &str = "UPDATE line SET state = iif(?2 IN ('waiting', 'taken'), ?2, 'done'),
-        outcome = iif(?2 IN ('waiting', 'taken'), NULL, ?2), run = ?3, tries = 1, takes = 1
-    WHERE id = ?1";
-
 type Case = (
     &'static str,
     &'static str,
@@ -23,11 +19,23 @@ type Case = (
     &'static [(&'static str, u64)],
 );
 
-const CASES: [Case; 14] = [
+const CASES: [Case; 23] = [
+    (
+        "its bug was given up",
+        "Not checked yet",
+        &["interrupted"],
+        &[("interrupted", 2)],
+    ),
+    (
+        "a bug is proved and its place stays open",
+        "Broken",
+        &["taken"],
+        &[("waiting", 1)],
+    ),
     (
         "a bug is proved and a second look waits",
         "Broken, looking for more",
-        &["written", "waiting"],
+        &["no_finding", "written", "waiting"],
         &[("waiting", 1), ("refuted", 2), ("declined", 2)],
     ),
     (
@@ -79,9 +87,51 @@ const CASES: [Case; 14] = [
         &["no_finding", "stale"],
         &[],
     ),
+    (
+        "nothing was found and the same files wait once more",
+        "No break found",
+        &["old.ts no_finding", "old.ts waiting"],
+        &[],
+    ),
+    (
+        "nothing was found and one more look was cut off",
+        "No break found",
+        &["old.ts no_finding", "old.ts interrupted"],
+        &[],
+    ),
+    (
+        "its files were passed by",
+        "Not checked yet",
+        &["interrupted"],
+        &[],
+    ),
     ("the files are read", "Being checked", &["taken"], &[]),
     ("the files wait", "Not checked yet", &["waiting"], &[]),
     ("no file is known", "Not checked yet", &[], &[]),
+    (
+        "one of two places was looked at",
+        "No break in 1 of 2 files",
+        &["written", "min.ts no_finding", "waiting"],
+        &[],
+    ),
+    (
+        "one of two places was given up",
+        "No break in 1 of 2 files",
+        &["min.ts no_finding", "interrupted"],
+        &[],
+    ),
+    (
+        "both places were looked at",
+        "No break found",
+        &["waiting", "min.ts stale", "no_finding", "min.ts no_finding"],
+        &[],
+    ),
+    (
+        "one of two places was left out",
+        "No break found",
+        &["min.ts waiting", "no_finding", "min.ts stale"],
+        &[],
+    ),
     (
         "the list of files is empty",
         "Not checked yet",
@@ -116,6 +166,7 @@ pub(super) fn replay() -> Result<()> {
     grown(&repo)?;
     cut(&repo)?;
     shown(&repo)?;
+    bounded(&repo)?;
     marked(&repo)?;
     repo.write("ALTER TABLE line RENAME TO lost", [])?;
     assert!(repo.invariants(1).is_err(), "an unread line looks empty");
@@ -134,6 +185,18 @@ fn add(repo: &Repo, parent: Option<u64>, words: &str, body: Body) -> Result<u64>
     })?;
     assert!(Some(id) > parent);
     Ok(id)
+}
+
+pub(super) fn end(repo: &Repo, id: u64, how: &str, run: u64) -> Result<()> {
+    assert!(!how.is_empty());
+    repo.store().change(|db| {
+        let row = take(db, id, run, 0)?;
+        match how {
+            "taken" => Ok(()),
+            "waiting" => put_back(db, &row, 0),
+            _ => done(db, &row, serde_json::from_value(json!(how))?),
+        }
+    })
 }
 
 fn grown(repo: &Repo) -> Result<()> {
@@ -158,12 +221,12 @@ fn grown(repo: &Repo) -> Result<()> {
     let [left, dropped] = &DROPPED;
     lay(repo, Some(gone), left)?;
     let rule = lay(repo, None, dropped)?;
-    assert_eq!(repo.write(END, (rule, "stale", 3))?, 1);
+    end(repo, rule, "stale", 3)?;
     for (nr, case) in CASES.iter().enumerate() {
         lay(repo, [Some(spec), Some(held), None][nr % 3], case)?;
     }
     add(repo, Some(gone), "it went with its promise", invariant())?;
-    repo.write(END, (gone, "stale", 3))?;
+    end(repo, gone, "stale", 3)?;
     let empty = "UPDATE line SET body = json_set(body, '$.files', json('[]'))
         WHERE words = 'the list of files is empty' AND kind = 'files'";
     assert_eq!(repo.write(empty, [])?, 1);
@@ -177,16 +240,18 @@ fn lay(repo: &Repo, parent: Option<u64>, (words, _, looks, bugs): &Case) -> Resu
     assert_ne!(parent, Some(0));
     let rule = add(repo, parent, words, invariant())?;
     let mut first = None;
-    for look in *looks {
-        let files = add(repo, Some(rule), words, files(look))?;
+    for (nr, look) in looks.iter().enumerate() {
+        let (path, look) = look.split_once(' ').unwrap_or(("sum.ts", look));
+        let version = if path == "old.ts" { 0 } else { nr };
+        let files = add(repo, Some(rule), words, files(path, version))?;
         first.get_or_insert(files);
-        let end = if *look == "empty" { "no_finding" } else { look };
-        assert_eq!(repo.write(END, (files, end, 3))?, 1);
+        let how = if look == "empty" { "no_finding" } else { look };
+        end(repo, files, how, 3)?;
     }
-    for (end, run) in *bugs {
-        let words = format!("{words}, {end}");
+    for (how, run) in *bugs {
+        let words = format!("{words}, {how}");
         let bug = add(repo, first, &words, Body::Bug(Bug::default()))?;
-        assert_eq!(repo.write(END, (bug, end, run))?, 1);
+        end(repo, bug, how, *run)?;
     }
     Ok(rule)
 }
@@ -199,10 +264,10 @@ fn invariant() -> Body {
     })
 }
 
-fn files(oid: &str) -> Body {
-    assert!(!oid.is_empty());
-    let (path, why) = ("sum.ts".into(), "it adds them up".into());
-    let oid = oid.into();
+fn files(path: &str, version: usize) -> Body {
+    assert!(!path.is_empty());
+    let (path, why) = (path.into(), "it adds them up".into());
+    let oid = version.to_string();
     Body::Files(Files {
         how: "it adds the parts up".into(),
         files: vec![Place { path, oid, why }],
@@ -218,17 +283,20 @@ fn cut(repo: &Repo) -> Result<()> {
             .collect()
     };
     assert_eq!(found["invariants_total"], CASES.len() + DROPPED.len());
-    assert_eq!(words(&found["invariants"]), [CASES[1].0, CASES[0].0]);
+    assert_eq!(words(&found["invariants"]), [CASES[3].0, CASES[2].0]);
     let broken = &found["invariants"][1];
     assert_eq!(broken["bugs_total"], 3);
-    let bugs = [", waiting", ", declined"].map(|end| format!("{}{end}", CASES[0].0));
+    let bugs = [", waiting", ", declined"].map(|end| format!("{}{end}", CASES[2].0));
     assert_eq!(words(&broken["bugs"]), bugs, "an open bug is not first");
     assert_eq!(
         (&found["behaviours_total"], &broken["looks_total"]),
         (&json!(4), &json!(2))
     );
     let looks = broken["looks"].as_array().context("no looks")?;
-    assert_eq!(looks[0]["state"], "waiting", "the newest look is not first");
+    assert_eq!(
+        looks[0]["outcome"], "written",
+        "the newest look is not first"
+    );
     Ok(())
 }
 
@@ -254,6 +322,31 @@ fn shown(repo: &Repo) -> Result<()> {
     let headings = json!(["It is gone", "It adds up", "Touch wake", "It says so"]);
     assert_eq!(said["headings"], headings);
     assert_eq!(said["is_newest"], true, "a late answer won");
+    Ok(())
+}
+
+fn bounded(repo: &Repo) -> Result<()> {
+    let words = "there are many files";
+    let rule = add(repo, None, words, invariant())?;
+    for nr in 0..20 {
+        let row = add(repo, Some(rule), words, files(&format!("{nr}.ts"), nr))?;
+        match nr {
+            0..5 => end(repo, row, "no_finding", 3)?,
+            19 => end(repo, row, "taken", 3)?,
+            _ => {}
+        }
+    }
+    let found = repo.invariants(100)?;
+    let found = found["invariants"].as_array().context("no list")?;
+    let found = found.iter().find(|each| each["id"] == rule);
+    let found = found.context("not on the map")?;
+    let counts = ["files_total", "files_seen", "looks_total"].map(|name| &found[name]);
+    assert_eq!(counts, [20, 5, 6]);
+    let paths = found["files"].as_array().context("no files")?;
+    let paths: Vec<_> = paths.iter().map(|file| file["path"].clone()).collect();
+    let next = [19].into_iter().chain(5..16);
+    let next: Vec<_> = next.map(|nr| json!(format!("{nr}.ts"))).collect();
+    assert_eq!(paths, next, "not what is read now and next");
     Ok(())
 }
 

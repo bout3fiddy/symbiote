@@ -1,6 +1,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::Feedback;
+use symbiote_core::line::{Kind, STANDING};
 use symbiote_engine::line::Progress;
 use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
 
@@ -60,7 +61,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
             repo.git(&["-c", "commit.gpgSign=false", "commit", "-qam", "fixed"])?;
         }
         assert_eq!(finish(&repo, case, verdict)?, (outcome, last));
-        let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0)?;
+        let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun)?;
         let told = plan.advice.refuted_claims.first();
         let why = told.and_then(|claim| claim.reason.as_deref());
         assert_eq!(why, (outcome == Refuted).then_some(verdict));
@@ -193,16 +194,16 @@ fn let_go(case: Sample) -> Result<()> {
 fn missed(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    fs::create_dir_all(&repo.state_dir)?;
-    for is_free in [true, true, false] {
-        let mut state = repo.state()?;
-        (state.changes, state.changes_break) = (vec![case.path.into()], vec![]);
-        repo.save(&state)?;
+    for _ in 0..3 * STANDING.len() {
         let run = stopped(&repo, case, Action::Hunt, End::Error, None)?;
         assert!(run.is_some_and(|run| run.outcome == Outcome::Interrupted));
-        let is_due = repo.state()?.changes == [case.path];
-        assert_eq!(is_due, is_free, "miscounted its misses");
+        repo.write("UPDATE line SET after_ms = 0", [])?;
     }
+    let looks = repo.rows(Some(Kind::Files), None)?.into_iter();
+    let ends: Vec<_> = looks.map(|row| (row.tries, row.outcome)).collect();
+    assert_eq!(ends, [(3, Some(Outcome::Interrupted)); 2]);
+    let again = stopped(&repo, case, Action::Hunt, End::Error, None)?;
+    assert!(again.is_some(), "no other model looks where one gave up");
     Ok(())
 }
 
@@ -249,6 +250,11 @@ pub(super) fn told(stages: &Value) -> Value {
     told.collect()
 }
 
+fn oldest(repo: &Repo) -> Result<symbiote_engine::line::Row> {
+    let bug = repo.rows(Some(Kind::Bug), None)?.pop();
+    bug.context("no bug")
+}
+
 fn given_up(repo: &Repo, case: Sample, at: Action, spoiled: Option<Spoiled>) -> Result<()> {
     for cut_offs in 1..=3 {
         let run = stopped(repo, case, at, End::Error, spoiled)?.context("missing run")?;
@@ -256,7 +262,7 @@ fn given_up(repo: &Repo, case: Sample, at: Action, spoiled: Option<Spoiled>) -> 
         assert_eq!(repo.unfinished()?.len(), usize::from(cut_offs < 3));
         let is_over = !repo.inspect(1, false)?["outcome"].is_null();
         assert_eq!(is_over, cut_offs == 3);
-        let row = &repo.above(1)?[0];
+        let row = oldest(repo)?;
         assert_eq!((row.state == Progress::Taken, row.run), (!is_over, Some(1)));
         assert_eq!(
             tries_on(repo, case.path)?,
@@ -387,7 +393,8 @@ fn costly_bug(case: Sample) -> Result<()> {
         let repo = init(dir.path(), case)?;
         given_up(&repo, case, Action::Repair, None)?;
         let mut run = repo.inspect(1, false)?;
-        for (id, bug, bill) in [(2, 9, limit), (1, 1, spent)] {
+        let known = oldest(&repo)?.id;
+        for (id, bug, bill) in [(2, 99, limit), (1, known, spent)] {
             (run["run"]["id"], run["run"]["bug"]) = (json!(id), json!(bug));
             run["prior_attempts"] = json!([run["stages"][1]]);
             charge(&mut run["stages"][0]["meter"]["calls"][0], bill / 2);
@@ -504,17 +511,9 @@ fn stopped(
 }
 
 fn finish(repo: &Repo, case: Sample, verdict: &'static str) -> Result<(Outcome, Action)> {
-    let mut state = repo.state()?;
-    state.changes = vec![case.path.to_owned()];
-    state.changes_break.clone_from(&state.changes);
-    let due = (state.changes.clone(), state.changes_break.clone());
-    repo.save(&state)?;
     let (run, actions) = next_round(repo, case, verdict)?;
     assert_eq!(actions.first(), Some(&Action::Prove));
     assert!(!actions.contains(&Action::Hunt), "{actions:?}");
-    let state = repo.state()?;
-    let still = (state.changes, state.changes_break);
-    assert_eq!(still, due, "a run without a hunt crossed its file off");
     let is_open = tries_on(repo, case.path)?.is_some();
     let is_due = run.outcome == Outcome::NoRepair;
     assert_eq!(is_open, is_due, "known bug never settles");

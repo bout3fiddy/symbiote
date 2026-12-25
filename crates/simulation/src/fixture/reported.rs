@@ -23,6 +23,7 @@ pub(super) fn replay() -> Result<()> {
     found_before(true)?;
     red_main()?;
     crowded()?;
+    mixed()?;
     passed_over()?;
     outside_rows()
 }
@@ -35,11 +36,7 @@ fn start(root: &Path, case: Sample) -> Result<Repo> {
     )?;
     repo.git(&["add", "other.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
-    let mut state = repo.state()?;
-    state.revision = format!("{}:Bun", repo.base()?.head);
-    state.changes_break = vec!["other.ts".into()];
     fs::create_dir_all(&repo.state_dir)?;
-    repo.save(&state)?;
     Ok(repo)
 }
 
@@ -98,11 +95,6 @@ fn named() -> Result<()> {
         (&told["id"], &json!(case.path))
     );
     assert_eq!(open_bugs(&repo, false)?.len(), 2, "worked off a lead first");
-    assert_eq!(
-        repo.state()?.changes_break,
-        ["other.ts"],
-        "ticked off a file it never hunted"
-    );
     let bugs = repo.bugs(None)?;
     let [bug] = &bugs[..] else {
         bail!("{} rows", bugs.len());
@@ -151,7 +143,6 @@ fn searched(is_moving: bool) -> Result<()> {
     let run = repo.inspect(1, false)?;
     assert_eq!(run["run"]["target"], case.path, "stayed in the wrong file");
     assert_eq!(run["stages"][0]["result"], "located");
-    assert_eq!(repo.state()?.changes_break, ["other.ts"]);
     assert_eq!(repo.bugs(None)?[0]["state"], "ready");
     let mut free = Reporter::new(&repo, case);
     (free.words, free.finds) = (None, false);
@@ -202,10 +193,32 @@ fn missed() -> Result<()> {
     Ok(())
 }
 
+fn mixed() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = start(dir.path(), case)?;
+    let crowd = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < ?1)
+        INSERT INTO line (kind, same, words, added_by, body)
+        SELECT '[\"project\",\"behaviour\",\"invariant\",\"files\",\"bug\"]' ->> (n % 5),
+            n, 'row ' || n, 'symbiote', '{}' FROM nr";
+    assert_eq!(repo.write(crowd, [OPEN_MAX])?, OPEN_MAX as usize);
+    let told = repo.report_bug(WORDS, Some(case.path), None)?;
+    for _ in 0..2 {
+        let again = repo.report_bug(WORDS, Some(case.path), None)?;
+        assert_eq!(again["id"], told["id"], "one report, two rows");
+    }
+    let open = "SELECT json_quote(count(*)) FROM line WHERE state <> 'done'";
+    assert_eq!(repo.read::<u32>(open, [])?, [OPEN_MAX + 1]);
+    let next = repo.offered(symbiote_engine::now_ms()?)?;
+    assert_eq!(told["id"], next[0].id, "a report behind the crowd");
+    Ok(())
+}
+
 fn outside_rows() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
+    repo.save(&repo.state()?)?;
     assert!(repo.bugs(None)?.is_empty());
     let add = |values: &str| {
         let sql = format!(
@@ -291,9 +304,9 @@ fn found_before(is_taken: bool) -> Result<()> {
     }
     let later = symbiote_engine::now_ms()? + 60_000;
     repo.write("UPDATE line SET after_ms = ?1", [later])?;
-    let mut state = repo.state()?;
-    state.changes_break = vec![case.path.into()];
-    repo.save(&state)?;
+    let policy = repo.root.join(".git/policy.json");
+    fs::write(&policy, json!({"include":[case.path]}).to_string())?;
+    repo.policy(Some(&policy))?;
     let mut hunter = Reporter::new(&repo, case);
     hunter.words = None;
     let (end, actions, _) = round(&repo, hunter)?;
@@ -301,6 +314,8 @@ fn found_before(is_taken: bool) -> Result<()> {
         (end, &actions[..]),
         (Outcome::Duplicate, &[Action::Hunt][..])
     );
+    let last = repo.inspect(repo.state()?.sequence, false)?;
+    assert_eq!(last["stages"][0]["meter"]["reason"], "open_bug");
     Ok(())
 }
 

@@ -346,12 +346,17 @@ pub(super) fn interrupted(
 const HUNTERS: [&str; 2] = ["deepseek/deepseek-v4.1-flash-1214", "glm-5.3"];
 
 fn interrupted_history(repo: &Repo, base: &symbiote_engine::Base) -> Result<()> {
+    let interrupted = |base, id, model, reason| {
+        let mut run = interrupted(base, id, model, reason);
+        run["finished_ms"] = json!(symbiote_engine::now_ms()?);
+        Ok::<_, anyhow::Error>(run)
+    };
     for id in 4..=10u64 {
-        keep(repo, &interrupted(base, id, HUNTERS[0], "expected_json"))?;
+        keep(repo, &interrupted(base, id, HUNTERS[0], "expected_json")?)?;
     }
-    keep(repo, &interrupted(base, 11, "glm-5.3", "http_429"))?;
+    keep(repo, &interrupted(base, 11, "glm-5.3", "http_429")?)?;
     for id in 12..=20u64 {
-        let mut retest = interrupted(base, id, "glm-5.3", "expected_json");
+        let mut retest = interrupted(base, id, "glm-5.3", "expected_json")?;
         let mut prove = retest["stages"][0].clone();
         prove["action"] = "prove".into();
         retest["stages"] = json!([prove, retest["stages"][0]]);
@@ -360,17 +365,12 @@ fn interrupted_history(repo: &Repo, base: &symbiote_engine::Base) -> Result<()> 
     let mut st2 = repo.state()?;
     st2.sequence = 20;
     repo.save(&st2)?;
-    let picked = repo.plan_with_hunters(
-        repo.discover(Some(Runtime::Bun))?,
-        Runtime::Bun,
-        "",
-        0,
-        &HUNTERS,
-        1_700_000_020_000,
-    )?;
+    let hunts = &repo.report(50)?["standings"]["hunt"];
+    let tries = |model: &str, kind: &str| hunts[model][kind]["tries"].as_f64().unwrap_or(0.0);
+    let tried = |model| (tries(model, "sound") + tries(model, "unsound")).round();
     assert_eq!(
-        picked.hunter_model.as_deref(),
-        Some("glm-5.3"),
+        HUNTERS.map(tried),
+        [7.0, 0.0],
         "failed hunts must count and tests of a known bug must not"
     );
 

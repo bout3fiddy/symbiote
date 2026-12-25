@@ -83,6 +83,7 @@ impl Tally {
 
     fn add(self, other: &Self) -> Self {
         let sum = |a: [f64; 2], b: [f64; 2]| [a[0] + b[0], a[1] + b[1]];
+        assert!(self.usd >= 0.0 && other.usd >= 0.0);
         Self {
             tries: sum(self.tries, other.tries),
             right: sum(self.right, other.right),

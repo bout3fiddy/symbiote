@@ -9,6 +9,7 @@ impl Planning<'_> {
         targets: &[&File],
         advice: &mut Advice,
     ) -> Vec<Source> {
+        assert!(targets.iter().any(|file| file.path == *primary));
         let history = &self.history;
         let guidance = &self.inventory.guidance;
         let base = &self.inventory.base;
@@ -51,27 +52,20 @@ impl Planning<'_> {
         } else {
             BTreeSet::new()
         };
-        self.related(primary, targets, advice.changed, &related, &imported)
+        self.related(primary, targets, &related, &imported)
     }
 
     fn related(
         &self,
         primary: &str,
         targets: &[&File],
-        primary_changed: bool,
         related: &BTreeMap<&str, usize>,
         imported: &BTreeSet<String>,
     ) -> Vec<Source> {
         let guidance = &self.inventory.guidance;
-        let Changes {
-            changed,
-            changed_break,
-            ..
-        } = &self.changes;
         assert!(imported.len() <= IMPORTS_MAX);
         assert!(!imported.contains(primary));
         let mut peers = Vec::new();
-        let same_area = |file: &File| Path::new(&file.path).parent() == Path::new(primary).parent();
 
         let area_peers = guidance.area_peers(primary);
         if guidance.max_files > 1 {
@@ -89,12 +83,6 @@ impl Planning<'_> {
                     1u8
                 } else if is_imported {
                     2u8
-                } else if same_area(file)
-                    && primary_changed
-                    && (changed.contains(file.path.as_str())
-                        || changed_break.contains(file.path.as_str()))
-                {
-                    3u8
                 } else {
                     continue;
                 };

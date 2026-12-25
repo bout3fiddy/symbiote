@@ -117,7 +117,7 @@ fn assess(
     assert!(items.iter().all(|item| item.reachable.is_none()));
     let inventory = repo.discover_base(base.clone(), runtime)?;
     let selected = inventory.selection();
-    let plan = repo.plan(inventory, selected, "", 0)?;
+    let plan = repo.plan(inventory, selected)?;
     assert_eq!(&plan.base, base);
     assert_eq!(plan.recipe.runtime, selected);
     let snapshot = repo.snapshot(&plan)?;

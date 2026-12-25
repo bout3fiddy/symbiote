@@ -298,7 +298,7 @@ fn install_checks(repo: &Repo) -> Result<()> {
 }
 
 fn reject_weakened(repo: &Repo) -> Result<()> {
-    let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0)?;
+    let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun)?;
     let snapshot = repo.snapshot(&plan)?;
     let weaker = "expect(clampToMaximum(5, 5)).toBeDefined()";
     let skipped = format!("expect(clampToMaximum(20, 10)).toBe(10)\n  return\n  {EQUAL}");

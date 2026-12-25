@@ -6,7 +6,7 @@ use symbiote_core::{
     bug::is_real,
     clean_suite,
     dispatch::{Attempts, CORRECTIONS_MAX, Corrections, Decision, Fault, Flow, is_cut},
-    is_free_miss, reproduced,
+    reproduced,
 };
 
 pub(super) fn replay() {
@@ -34,7 +34,6 @@ fn reruns() {
             assert_eq!(is_again, is_free && gate == Failed, "{gate:?} {landing}");
         }
     }
-    assert_eq!([0, 1, 2].map(is_free_miss), [true, true, false]);
     use Outcome::{Declined, Duplicate, Interrupted, Landed, NoFinding, NoRepair};
     use Outcome::{Ready, Refuted, Regression, Rejected, Stale, Unproven};
     let unreal = [NoFinding, Duplicate, Unproven, Refuted, Interrupted];

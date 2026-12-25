@@ -5,10 +5,11 @@ use std::collections::BTreeSet;
 use symbiote_core::Severity;
 use symbiote_core::intent;
 use symbiote_core::knobs::KNOBS;
-use symbiote_core::line::{Kind, due_again};
+use symbiote_core::line::{Kind, STANDING, due_again};
 use symbiote_engine::line::{AGENT, Body, Draft, Invariant, Progress, Row, SYMBIOTE};
 use symbiote_engine::{BudgetStop, Bug};
 use symbiote_providers::boundless::{decode, encode};
+use symbiote_providers::catalog::DEEPSEEK;
 
 pub(super) const GUIDE: &str = "docs/upper-limit.md";
 pub(super) const SPEC: &str = "formal/UpperLimit.tla";
@@ -180,7 +181,7 @@ pub(super) fn round(repo: &Repo, answers: Answers) -> Result<(Outcome, Asked)> {
     Ok((outcome?, asked))
 }
 
-fn tried(repo: &Repo, answers: Answers) -> Result<(Result<Outcome>, Asked)> {
+pub(super) fn tried(repo: &Repo, answers: Answers) -> Result<(Result<Outcome>, Asked)> {
     tried_while(repo, answers, &[])
 }
 
@@ -201,14 +202,20 @@ fn tried_while(
     Ok((outcome, team.model.asked))
 }
 
+fn rows(repo: &Repo, kind: Option<Kind>) -> Result<Vec<Row>> {
+    let mut rows = repo.rows(kind, None)?;
+    rows.retain(|row| STANDING.iter().all(|(_, words)| row.words != *words));
+    Ok(rows)
+}
+
 pub(super) fn listed(repo: &Repo, kind: Kind) -> Result<Vec<Row>> {
-    let mut rows = repo.rows(Some(kind), None)?;
+    let mut rows = rows(repo, Some(kind))?;
     rows.reverse();
     Ok(rows)
 }
 
 fn waiting(repo: &Repo) -> Result<usize> {
-    let rows = repo.rows(None, None)?;
+    let rows = rows(repo, None)?;
     Ok(rows
         .iter()
         .filter(|row| row.state == Progress::Waiting)
@@ -270,14 +277,14 @@ fn walked() -> Result<()> {
         (&json!(GUIDE), &json!("low"))
     );
     written(&repo)?;
-    let count = repo.rows(None, None)?.len();
+    let count = rows(&repo, None)?.len();
     let (outcome, asked) = round(&repo, answers)?;
     assert_eq!((asked[0].0, outcome), ("hunt", Outcome::NoFinding));
     let files = merge_payload(&asked[0].1)?["catalog"].to_string();
     assert!(files.contains("UpperLimit.tla") && !files.contains("upper-limit.md"));
     commit(&repo, "third.ts", Some("export const third = 3\n"))?;
     round(&repo, answers)?;
-    assert_eq!(repo.rows(None, None)?.len(), count, "one version, two rows");
+    assert_eq!(rows(&repo, None)?.len(), count, "one version, two rows");
     assert_eq!(repo.state()?.budget.rounds, 4);
     Ok(())
 }
@@ -438,6 +445,8 @@ fn in_turn() -> Result<()> {
     let repo = start(dir.path())?;
     commit(&repo, GUIDE, Some(&format!("{PROMISE}. {LATER}.\n")))?;
     assert_eq!(round(&repo, two)?.1[0].0, "read");
+    let looks = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'files'";
+    assert!(repo.write(looks, [])? > 0);
     let mut team = Team {
         sandbox: Disposable::new(sample(Runtime::Bun))?,
         model: writer(two),
@@ -531,24 +540,25 @@ fn late() -> Result<()> {
     let next = |answers| Ok::<_, anyhow::Error>(round(&repo, answers)?.1[0].0);
     commit(&repo, GUIDE, Some(TEXT))?;
     assert_eq!(next(answers)?, "read");
-    let taken = "UPDATE line SET state = 'taken', run = 1 WHERE id = 2";
-    assert_eq!(repo.write(taken, [])?, 1);
+    let first = listed(&repo, Kind::Behaviour)?[0].id;
+    let taken = "UPDATE line SET state = 'taken', run = 1 WHERE id = ?1";
+    assert_eq!(repo.write(taken, [first])?, 1);
     commit(&repo, GUIDE, Some(SECOND))?;
     assert_eq!(next(second)?, "read");
     assert_eq!(ends(&repo, Kind::Behaviour)?, [None, None]);
     repo.add_row(&Draft {
-        parent: Some(2),
+        parent: Some(first),
         words: "It came late.".into(),
         body: Body::Invariant(Invariant {
             formula: None,
             harm: Severity::High,
             spans: vec![],
         }),
-        added_by: SYMBIOTE.into(),
+        added_by: DEEPSEEK.into(),
         run: None,
     })?;
-    let done = "UPDATE line SET state = 'done', outcome = 'written' WHERE id = 2";
-    assert_eq!(repo.write(done, [])?, 1);
+    let done = "UPDATE line SET state = 'done', outcome = 'written' WHERE id = ?1";
+    assert_eq!(repo.write(done, [first])?, 1);
     assert_eq!(next(second)?, "derive");
     assert_eq!(ends(&repo, Kind::Behaviour)?, [Some(Stale), Some(Written)]);
     assert_eq!(ends(&repo, Kind::Invariant)?, [Some(Stale), None]);
@@ -692,7 +702,7 @@ fn declined() -> Result<()> {
     let repo = start(dir.path())?;
     commit(&repo, GUIDE, Some(TEXT))?;
     assert_eq!(round(&repo, answers)?.1[0].0, "read");
-    let sql = "UPDATE line SET state = 'done', outcome = 'declined' WHERE id = 2";
+    let sql = "UPDATE line SET state = 'done', outcome = 'declined' WHERE kind = 'behaviour'";
     assert_eq!(repo.write(sql, [])?, 1);
     let again: Answers = |step, tries, request| {
         let known = json!(["Nobody sees a number above the limit. (declined by a person)"]);
@@ -787,14 +797,14 @@ fn unreadable() -> Result<()> {
     let repo = start(dir.path())?;
     commit(&repo, GUIDE, Some(TEXT))?;
     assert_eq!(round(&repo, answers)?.1[0].0, "read");
-    let sql = "UPDATE line SET body = json_set(body, '$.quote', 5) WHERE id = 2";
+    let sql = "UPDATE line SET body = json_set(body, '$.quote', 5) WHERE kind = 'behaviour'";
     assert_eq!(repo.write(sql, [])?, 1);
     assert_eq!(
         round(&repo, answers)?.1[0].0,
         "hunt",
         "one row stopped the work"
     );
-    let sql = "SELECT json_quote(state) FROM line WHERE id = 2 AND tries = 1";
+    let sql = "SELECT json_quote(state) FROM line WHERE kind = 'behaviour' AND tries = 1";
     assert_eq!(repo.read::<Progress>(sql, [])?, [Progress::Waiting]);
     Ok(())
 }
@@ -1139,9 +1149,11 @@ fn cut_at_each_save() -> Result<()> {
         (0, 0, 0, 1),
         (1, 0, 0, 1),
         (2, 0, 0, 1),
-        (3, 1, 0, 2),
-        (4, 1, 1, 1),
-        (5, 1, 1, 1),
+        (3, 0, 0, 1),
+        (4, 0, 0, 1),
+        (5, 1, 0, 2),
+        (6, 1, 1, 1),
+        (7, 1, 1, 1),
     ] {
         let dir = tempdir()?;
         let repo = project(dir.path())?;
@@ -1155,18 +1167,14 @@ fn cut_at_each_save() -> Result<()> {
         fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
         fuse::refuel(&repo.store(), saves)?;
         let work = |team: &mut Team<_, _>| controller(&repo, &mut |_| {}).round(team);
-        assert_eq!(work(&mut team).is_err(), saves < 5, "{saves}");
-        let below = repo
-            .rows(None, None)?
-            .iter()
-            .filter(|row| row.parent == Some(1))
-            .count();
+        assert_eq!(work(&mut team).is_err(), saves < 7, "{saves}");
+        let below = listed(&repo, Kind::Invariant)?.len();
         let before = (team.model.model.asked.len(), below);
         assert_eq!(before, (asked, written), "at save {saves}");
         fuse::refuel(&repo.store(), SAVES_MAX)?;
         team.model.recover(&repo)?;
         repo.recover_workers()?;
-        if saves < 5 {
+        if saves < 7 {
             let run = work(&mut team)?.context("no work")?;
             assert_eq!(run.outcome, Outcome::Written);
         }
@@ -1182,15 +1190,9 @@ fn cut_at_each_save() -> Result<()> {
             paid - 1,
             "an unsaved answer is told of once"
         );
-        let rows = repo.rows(None, None)?;
-        let ends: Vec<_> = rows
-            .iter()
-            .map(|row| (row.id, row.tries, row.outcome))
-            .collect();
-        assert_eq!(
-            ends,
-            [(3, 0, None), (2, 0, None), (1, 1, Some(Outcome::Written))]
-        );
+        let rows = rows(&repo, None)?;
+        let ends: Vec<_> = rows.iter().map(|row| (row.tries, row.outcome)).collect();
+        assert_eq!(ends, [(0, None), (0, None), (1, Some(Outcome::Written))]);
         assert_eq!(repo.inspect(1, false)?["outcome"], "written");
         assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
     }
@@ -1249,12 +1251,16 @@ fn rested() -> Result<()> {
     }
     let nothing: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
     assert_eq!(round(&repo, nothing)?.1[0].0, "read");
-    for row in repo.offered(0)? {
+    let readers = repo.offered(0)?.into_iter();
+    for row in readers.filter(|row| row.kind == Kind::Project) {
         hold(&repo, row.id, Action::Read)?;
     }
     commit(&repo, "d.md", Some(TEXT))?;
-    let (outcome, asked) = tried(&repo, nothing)?;
-    assert!(outcome.is_err() && asked.is_empty(), "five readers at once");
+    assert_eq!(
+        round(&repo, nothing)?.1[0].0,
+        "hunt",
+        "five readers at once"
+    );
     assert_eq!(waiting(&repo)?, 1);
     Ok(())
 }

@@ -43,7 +43,7 @@ fn linked_files(repo: &Repo, case: Sample) -> Result<()> {
     let inventory = repo
         .discover(Some(Runtime::Bun))
         .context("refused a link")?;
-    let plan = repo.plan(inventory, Runtime::Bun, "", 0)?;
+    let plan = repo.plan(inventory, Runtime::Bun)?;
     assert_eq!(plan.targets, 1, "hunts in a test, a link or a package");
     let snapshot = repo.snapshot(&plan)?;
     for path in ["leak.ts", "nested", "demo"] {
@@ -72,7 +72,7 @@ fn converted_history(repo: &Repo, case: Sample) -> Result<()> {
     repo.git(&["add", "--", case.path, ".gitattributes"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "change"])?;
     let inventory = repo.discover(Some(Runtime::Bun))?;
-    let plan = repo.plan(inventory, Runtime::Bun, "", 0)?;
+    let plan = repo.plan(inventory, Runtime::Bun)?;
     assert!(plan.change_diff.is_some(), "lost the history of a file");
     assert!(!ran.exists(), "a project chose a program to run");
     #[cfg(unix)]

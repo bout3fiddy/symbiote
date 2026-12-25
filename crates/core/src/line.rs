@@ -1,11 +1,23 @@
 use crate::bug::{is_miss, is_real};
-use crate::{Action, Outcome, Severity};
+use crate::{Action, Lens, Outcome, Severity};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
 pub const OPEN_MAX: u32 = 65_536;
 const FRESH_SHARE: u32 = 4;
 pub const LOOKS_MAX: u32 = 3;
+pub const STANDING: [(Lens, &str); 2] = [
+    (
+        Lens::Break,
+        "What this program does keeps working for the people and programs that rely on it, \
+            whatever the order of events.",
+    ),
+    (
+        Lens::Guards,
+        "Nobody gets at data or actions they have no right to, and nothing a stranger sends \
+            can harm the program.",
+    ),
+];
 const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
 const SEATS: [(Action, usize); 8] = [
     (Action::Land, 1),
@@ -57,6 +69,7 @@ pub struct Waiting {
     pub is_behind: bool,
     pub is_reported: bool,
     pub is_wide: bool,
+    pub is_again: bool,
     pub harm: Option<Severity>,
 }
 
@@ -120,7 +133,8 @@ pub fn has_seat(step: Action, working: &[Action]) -> bool {
 
 fn is_resting(kind: Kind, waiting: &[Waiting], ready: usize) -> bool {
     let next = kind as usize + 1;
-    let count = waiting.iter().filter(|row| row.kind as usize == next);
+    let is_next = |row: &&Waiting| row.kind as usize == next && !row.is_again;
+    let count = waiting.iter().filter(is_next);
     let count = count.count() + [0, ready][usize::from(kind == Kind::Fix)];
     assert!(PLACES.iter().any(|place| place.0 == kind));
     assert!(count <= waiting.len() + ready);
@@ -131,7 +145,9 @@ fn is_resting(kind: Kind, waiting: &[Waiting], ready: usize) -> bool {
 
 pub fn is_quiet(waiting: &[Waiting], ready: usize) -> bool {
     let is_early = waiting.iter().any(|row| row.kind < Kind::Bug);
-    !is_early && !is_resting(Kind::Files, waiting, ready)
+    let is_quiet = !is_early && !is_resting(Kind::Files, waiting, ready);
+    assert!(!is_quiet || waiting.iter().all(|row| !row.is_again));
+    is_quiet
 }
 
 pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], ready: usize) -> Vec<Waiting> {
@@ -141,10 +157,21 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], ready: usize) -> V
         .map(|place| !is_resting(place.0, &waiting, ready));
     let open: Vec<_> = open.collect();
     assert!(waiting.iter().all(|row| place(row).is_some()));
+    let is_kind = |is_so: bool, row: &Waiting, kind| !is_so || row.kind == kind;
     assert!(
         waiting
             .iter()
-            .all(|row| !row.is_drafting || row.kind == Kind::Proof)
+            .all(|row| is_kind(row.is_drafting, row, Kind::Proof))
+    );
+    assert!(
+        waiting
+            .iter()
+            .all(|row| is_kind(row.is_again, row, Kind::Files))
+    );
+    assert!(
+        waiting
+            .iter()
+            .all(|row| is_kind(row.is_behind, row, Kind::Behaviour))
     );
     waiting.retain(|row| {
         let is_open = place(row).is_some_and(|place| open[place]);
@@ -155,9 +182,10 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], ready: usize) -> V
         let is_tried = row.tries > 0;
         let harm = (row.harm.is_some(), Reverse(row.harm));
         let order = (harm, is_tried, !row.is_wide, row.id);
-        (!row.is_reported, place(row), order)
+        (!row.is_reported, row.is_again, place(row), order)
     });
     assert!(waiting.iter().all(|row| row.id > 0));
-    assert!(waiting.is_sorted_by_key(|row| (!row.is_reported, place(row))));
+    let order = |row: &Waiting| (!row.is_reported, row.is_again, place(row));
+    assert!(waiting.is_sorted_by_key(order));
     waiting
 }

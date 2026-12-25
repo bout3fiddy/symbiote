@@ -147,7 +147,7 @@ impl Repo {
         assert!(runs.len() as u64 <= last);
         let mut report = totals.summary();
         let status = json!({
-            "recurrence":recurrence,"suggestions":suggestions,"removed_checks":state.removed_checks,
+            "recurrence":recurrence,"suggestions":suggestions,
             "advisories":advisories,"partial_history":partial,
             "attention":attention,"simulation":seeds,"bugs":self.bug_counts()?,
             "jobs":self.working()?,"landing":state.landing,
@@ -187,16 +187,9 @@ impl Repo {
         {
             attention.insert("simulator_gap");
         }
-        if !state.removed_checks.is_empty() {
-            attention.insert("spec_or_test_removed");
-        }
         assert_eq!(
             attention.contains("delivery_paused"),
             state.suspended.is_some()
-        );
-        assert_eq!(
-            attention.contains("spec_or_test_removed"),
-            !state.removed_checks.is_empty()
         );
         assert_eq!(
             attention.contains("simulator_failure"),
@@ -251,8 +244,6 @@ fn suggestions(attention: &BTreeSet<&'static str>) -> BTreeMap<&'static str, &'s
                 "Add a check for the surviving mutation and rerun it.",
             "recurring_rule"=>
                 "Compare the repeated cases and propose one stronger regression check.",
-            "spec_or_test_removed"=>
-                "Inspect recently removed test or specification lines before accepting changes.",
             "reachable_advisory"=>
                 "Upgrade locked dependencies with reachable or unverified published advisories.",
             _=>"Check the last controller event and outstanding work before restart.",

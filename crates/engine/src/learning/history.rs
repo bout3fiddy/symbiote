@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Base, Trace};
-use symbiote_core::standing::{Truth, weight};
+use symbiote_core::standing::weight;
 use symbiote_core::{Action, Feedback, Outcome};
 
 impl Repo {
@@ -43,13 +43,11 @@ impl Repo {
         let weigh = |added_ms| weight(now_ms.saturating_sub(added_ms));
         history.proven.rate(&mut history.standings, weigh);
         assert!(trace_count as u64 <= TRAINING_RUNS);
-        assert!(history.runs.len() <= 2 * trace_count);
         assert!(history.landed.len() + history.open.len() + history.refuted.len() <= trace_count);
         assert!(history.covered.len() <= 2 * trace_count);
         assert!(history.refusals.len() <= trace_count);
         assert!(history.blocked.len() <= trace_count);
         assert_eq!(history.groups.len(), seed_count + history.landed.len());
-        assert!(history.our_commits.len() <= 2 * history.landed.len());
         Ok(history)
     }
 }
@@ -79,9 +77,6 @@ impl History {
             signal.record(trace.run.base == *base, outcome, trace.feedback);
         }
         self.listen(&trace);
-        if is_free {
-            self.hunt(&trace, outcome);
-        }
         if !post_merge_failed || trace.feedback.is_some() {
             self.notes(trace, outcome, is_free)
         }
@@ -95,6 +90,7 @@ impl History {
             heard.push(label != "invalid");
             heard.truncate(SILENCES_MAX);
             assert!(!heard.is_empty());
+            assert!(heard.len() <= SILENCES_MAX);
         }
     }
 
@@ -103,41 +99,6 @@ impl History {
         let heard = self.heard.get(&run);
         assert!(heard.is_none_or(|heard| heard.len() <= SILENCES_MAX));
         heard.is_some_and(|heard| *heard == [false; SILENCES_MAX])
-    }
-
-    fn hunt(&mut self, trace: &Trace, outcome: Outcome) {
-        assert!(trace.finished_ms.is_some());
-        let Some((model, truth)) = trace.hunted(&self.proven) else {
-            return;
-        };
-        let confirmed = truth == Truth::Shown(true);
-        let has_failed = outcome == Outcome::Interrupted && !confirmed;
-        assert!(!confirmed || !has_failed);
-        let lens = trace.lens.unwrap_or(symbiote_core::Lens::Break);
-        let cell = |r: &&symbiote_core::BanditRun| r.target == trace.run.target && r.lens == lens;
-        let misses = self.runs.iter().filter(cell).filter(|r| r.missed).count();
-        assert!(misses == 0 || symbiote_core::is_free_miss(misses - 1));
-        let run = symbiote_core::BanditRun {
-            target: trace.run.target.clone(),
-            lens,
-            model: model.clone(),
-            confirmed,
-            is_open: truth == Truth::Open,
-            ended_ms: trace.finished_ms,
-            in_flight: false,
-            epoch: trace.harness_epoch,
-            missed: has_failed && symbiote_core::is_free_miss(misses),
-        };
-        let also = trace.also.iter().map(|also| symbiote_core::BanditRun {
-            lens: also.lens,
-            confirmed: false,
-            is_open: also.found,
-            missed: false,
-            ..run.clone()
-        });
-        assert!(also.clone().all(|other| other.lens != lens));
-        self.runs.extend(also);
-        self.runs.push(run);
     }
 
     fn notes(&mut self, trace: Trace, outcome: Outcome, is_free: bool) {
@@ -181,12 +142,6 @@ impl History {
             ));
         }
         if outcome == Outcome::Landed && trace.feedback != Some(Feedback::FalsePositive) {
-            if let Some(sha) = trace.delivery.as_ref().and_then(|d| d.merged.as_ref()) {
-                self.our_commits.insert(sha.clone());
-            }
-            if let Some(p) = &trace.run.proposal {
-                self.our_commits.insert(p.commit.clone());
-            }
             self.groups.push(trace.changed.clone());
             self.landed.push(trace);
         }

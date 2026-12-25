@@ -3,7 +3,7 @@ use symbiote_providers::catalog::{ERGO, GLM, KIMI};
 
 const ASKED: [&str; 9] = [ERGO, ERGO, GLM, ERGO, KIMI, ERGO, GLM, ERGO, KIMI];
 
-pub(super) fn bandit_and_rollover_replay() -> Result<()> {
+pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
@@ -48,27 +48,9 @@ pub(super) fn bandit_and_rollover_replay() -> Result<()> {
     let r2 = controller.round(&mut team)?;
     let r2 = r2.context("missing phase 1 round")?;
     assert!(r2.outcome == Outcome::NoFinding, "expected no finding");
-    credited(&repo, r2.ticket.id, &[("hunt", GLM)])?;
+    credited(&repo, r2.ticket.id, &[("hunt", ERGO)])?;
     stood_in(&repo, r2.ticket.id, &[])?;
-    fs::write(&policy, r#"{"include":["range.ts","other.ts"]}"#)?;
-    repo.policy(Some(&policy))?;
-    let st = repo.state()?;
-    let plan = repo.plan_with_hunters(
-        repo.discover(Some(Runtime::Bun))?,
-        Runtime::Bun,
-        &st.revision,
-        st.cursor,
-        team.models(),
-        symbiote_engine::now_ms()?,
-    )?;
-    assert!(plan.target == "range.ts");
-    assert!(
-        plan.lens == symbiote_core::Lens::Guards,
-        "bandit cost inversion: winner range.ts lost to loser other.ts: target={} lens={:?}",
-        plan.target,
-        plan.lens
-    );
-    tiny_file_waits()
+    Ok(())
 }
 
 fn credited(repo: &Repo, run: u64, credits: &[(&str, &str)]) -> Result<()> {
@@ -88,59 +70,6 @@ fn stood_in(repo: &Repo, run: u64, expected: &[(&str, &str)]) -> Result<()> {
         WHERE run = ?1 AND call.value ->> '$.instead_of' IS NOT NULL ORDER BY nr, call.key";
     let handed = repo.read::<Value>(sql, [run])?;
     assert_eq!(json!(handed), json!(expected), "hid who took over");
-    Ok(())
-}
-
-fn tiny_file_waits() -> Result<()> {
-    let dir = tempdir()?;
-    let repo = init(dir.path(), sample(Runtime::Bun))?;
-    let choose = || repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0);
-    assert_eq!(choose()?.target, "range.ts");
-    let line = "export const pad = 'xxxxxxxxxxxx'\n";
-    let wide = format!("export const pad = '{}'\n", "x".repeat(12_000));
-    for (files, next, why) in [
-        (
-            [("tiny.ts", line.to_owned()), ("wide.ts", wide.clone())],
-            "wide.ts",
-            "a tiny file was hunted first",
-        ),
-        (
-            [("wide.ts", wide + line), ("worn.ts", line.repeat(300))],
-            "worn.ts",
-            "much fresh code waited behind little",
-        ),
-        (
-            [("vast.ts", line.repeat(900)), ("worn.ts", line.repeat(301))],
-            "worn.ts",
-            "a vast change hid a file that keeps changing",
-        ),
-    ] {
-        for (name, source) in files {
-            fs::write(dir.path().join(name), source)?;
-            repo.git(&["add", name])?;
-        }
-        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", next])?;
-        assert_eq!(choose()?.target, next, "{why}");
-    }
-    let mut state = repo.state()?;
-    for (id, commit) in [(1, "HEAD~1"), (2, "HEAD")] {
-        let fixed = durability::RecordedRun {
-            id,
-            target: "range.ts",
-            fp: commit,
-            outcome: Outcome::Landed,
-            model: ERGO,
-            nano_usd: 0,
-        };
-        let mut run = durability::trace(&repo.base()?, fixed);
-        let merged = repo.git(&["rev-parse", commit])?;
-        run["delivery"] = json!({"repository":"own/fix","merged":merged.trim(),
-            "gate":"passed","outcome":"landed"});
-        keep(&repo, &run)?;
-    }
-    state.sequence = 2;
-    repo.save(&state)?;
-    assert_eq!(choose()?.target, "wide.ts", "its own fixes drew it back");
     Ok(())
 }
 

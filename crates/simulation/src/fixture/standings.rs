@@ -470,13 +470,8 @@ impl Model for Refusing {
 }
 
 fn check_seats(repo: &Repo) -> Result<()> {
-    let mut plan = repo.plan(repo.discover(None)?, Runtime::Bun, "", 0)?;
+    let mut plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
     assert_ne!(plan.standings, Standings::default());
-    let (files, now_ms) = (repo.discover(None)?, symbiote_engine::now_ms()?);
-    let hunt = repo.plan_with_hunters(files, Runtime::Bun, "", 0, &[MIMO, QWEN], now_ms)?;
-    assert_eq!(hunt.lens, symbiote_core::Lens::Guards);
-    let hunter = hunt.hunter_model.as_deref();
-    assert_eq!(hunter, Some(MIMO), "votes alone cost a hunter its turn");
     let misses = |name: &str| {
         let mut rows = plan.standings.rows();
         let row = rows.find(|(job, model, ..)| (*job, *model) == (Action::Review, name));

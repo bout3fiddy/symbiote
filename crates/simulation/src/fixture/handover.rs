@@ -31,14 +31,11 @@ pub(super) fn replay() -> Result<()> {
             options: options(),
             emit: &mut |_| {},
         };
-        for outcome in [Outcome::Ready, Outcome::Duplicate] {
-            let run = controller.round(&mut script(case)?)?;
-            assert_eq!(run.context("missing run")?.outcome, outcome);
-            assert_eq!(repo.state()?.waiting.len(), 1);
-            allow(&repo, is_merged, &[case.path, "other.ts"])?;
-            assert_eq!(plan(&repo)?.target, "other.ts", "hunted a waiting fix");
-            allow(&repo, is_merged, &[case.path])?;
-        }
+        let run = controller.round(&mut script(case)?)?;
+        assert_eq!(run.context("missing run")?.outcome, Outcome::Ready);
+        let again = controller.round(&mut script(case)?)?;
+        assert!(again.is_none(), "hunted in a file whose fix waits");
+        assert_eq!(repo.state()?.waiting.len(), 1);
         let fix = repo.next(1)?;
         let fix = fix.context("a finished fix was not handed out")?;
         assert_eq!(fix["id"], 1);
@@ -80,10 +77,6 @@ fn allow(repo: &Repo, landing: bool, paths: &[&str]) -> Result<()> {
     fs::write(&rules, policy.to_string())?;
     repo.policy(Some(&rules))?;
     Ok(())
-}
-
-fn plan(repo: &Repo) -> Result<symbiote_engine::Plan> {
-    repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun, "", 0)
 }
 
 fn moved_base(repo: &Repo, is_landing: bool) -> Result<()> {
@@ -133,7 +126,7 @@ fn settle(repo: &Repo, claim: Option<u64>, commit: Option<&str>) -> Result<()> {
     let landed = commit.is_some_and(|commit| known.contains(commit));
     assert_eq!(landed, commit.is_some(), "the simulator never learns of it");
     allow(repo, commit.is_some(), &["range.ts"])?;
-    let plan = plan(repo)?;
+    let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun)?;
     let told = plan.advice.refuted_claims.first();
     assert_eq!(told.and_then(|claim| claim.reason.as_deref()), why);
     Ok(())

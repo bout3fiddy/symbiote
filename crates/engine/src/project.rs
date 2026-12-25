@@ -1,4 +1,3 @@
-mod changes;
 mod documents;
 mod patch;
 mod paths;
@@ -85,9 +84,6 @@ pub struct Plan {
     pub mutation_verify: Option<Vec<String>>,
     pub(crate) max_files: usize,
     pub kept_test: Option<String>,
-    pub(crate) changes: Vec<String>,
-    pub(crate) changes_break: Vec<String>,
-    pub(crate) removed_checks: Option<Vec<String>>,
     pub change_diff: Option<String>,
     pub area_focus: Option<String>,
     pub base: Base,
@@ -96,7 +92,6 @@ pub struct Plan {
     pub hunter_model: Option<String>,
     pub standings: symbiote_core::standing::Standings,
     pub targets: usize,
-    pub cursor: usize,
     pub recipe: Recipe,
     pub bytes: usize,
     pub mode: String,
@@ -321,17 +316,6 @@ impl Repo {
         })
     }
 
-    pub fn plan(
-        &self,
-        inventory: Inventory,
-        runtime: Runtime,
-        previous: &str,
-        position: usize,
-    ) -> Result<Plan> {
-        let now = crate::now_ms()?;
-        self.plan_with_hunters(inventory, runtime, previous, position, &[], now)
-    }
-
     pub fn plan_at(
         &self,
         commit: &str,
@@ -359,13 +343,11 @@ impl Repo {
         )?;
         let selected = inv.selection();
         inv.guidance.learning = false;
-        self.plan_for_target(
-            inv,
-            selected,
-            target,
-            Some(lens),
-            (!model.is_empty()).then_some(model),
-        )
+        let model = (!model.is_empty()).then_some(model);
+        let plan = self.plan_for_target(inv, selected, target, Some(lens), model)?;
+        assert_eq!(plan.target, target);
+        assert_eq!(plan.hunter_model.as_deref(), model);
+        Ok(plan)
     }
 
     pub(crate) fn held_files(&self, state: &crate::State) -> Result<BTreeSet<String>> {
@@ -461,6 +443,16 @@ impl Inventory {
         assert_eq!(scope.len(), self.files.len());
         scope
     }
+    pub(crate) fn versions(&self) -> std::collections::BTreeMap<&str, &str> {
+        let scope = self.path_scope(self.selection());
+        let sources = self.files.iter();
+        let sources = sources.filter(|file| scope[file.path.as_str()] == "eligible");
+        let sources = sources.map(|file| (file.path.as_str(), file.oid.as_str()));
+        let sources: std::collections::BTreeMap<_, _> = sources.collect();
+        assert!(sources.len() <= self.files.len());
+        assert!(sources.values().all(|oid| oid.len() >= 40));
+        sources
+    }
     pub fn imports(path: &str, text: &str, among: &BTreeSet<&str>) -> Vec<String> {
         assert!(!path.is_empty());
         assert!(text.len() <= SOURCE_BYTES_MAX);
@@ -471,6 +463,7 @@ impl Inventory {
         let most = by_size.max_by_key(|choice| choice.sources);
         let most = most.expect("a project without a runtime");
         assert!(most.sources > 0);
+        assert!(most.sources <= self.files.len());
         most.runtime
     }
 }

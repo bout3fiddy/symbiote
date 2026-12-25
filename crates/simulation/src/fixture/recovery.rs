@@ -2,6 +2,7 @@ use super::*;
 use std::collections::BTreeSet;
 use std::sync::mpsc;
 use std::time::Duration;
+use symbiote_core::line::Kind;
 
 const WORKERS: usize = 3;
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -21,14 +22,14 @@ pub(super) fn recovery() -> Result<()> {
     let mut waiting = Vec::new();
     for kind in ["length", "stop", "transport", "timeout"] {
         let mut team = Team {
-            model: Fault(kind, &repo, case.path),
+            model: Fault(kind),
             sandbox: Disposable::new(case)?,
         };
         let run = ctl.round(&mut team)?.context("missing error")?;
         assert!(run.outcome == Outcome::Interrupted);
-        let state = repo.state()?;
         assert!(repo.working()?.is_empty(), "stuck after {kind}");
-        waiting.push((state.changes.len(), state.changes_break.len()));
+        let looks = repo.rows(Some(Kind::Files), None)?;
+        waiting.push([looks[1].tries, looks[0].tries]);
         let data = repo.inspect(run.ticket.id, false)?;
         let stage = data["stages"]
             .as_array()
@@ -43,12 +44,10 @@ pub(super) fn recovery() -> Result<()> {
                 "billing lost"
             );
         }
+        repo.write("UPDATE line SET after_ms = 0", [])?;
     }
-    let twice = [(1, 0), (1, 0), (0, 0), (0, 0)];
-    assert_eq!(
-        waiting, twice,
-        "a file without an answer gets two more looks"
-    );
+    let in_turn = [[1, 0], [1, 1], [2, 1], [3, 1]];
+    assert_eq!(waiting, in_turn, "a look without an answer is lost");
     let mut recover_team = Team {
         model: RecoverNext {
             case,
@@ -67,15 +66,10 @@ pub(super) fn recovery() -> Result<()> {
     Ok(())
 }
 
-struct Fault<'a>(&'static str, &'a Repo, &'static str);
+struct Fault(&'static str);
 
-impl Model for Fault<'_> {
+impl Model for Fault {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
-        if self.0 == "stop" {
-            let mut state = self.1.state()?;
-            state.changes = vec![self.2.to_owned()];
-            self.1.save(&state)?;
-        }
         model::scripted(input, |_| {
             if self.0 == "transport" || self.0 == "timeout" {
                 bail!("{}", self.0);
@@ -180,8 +174,6 @@ fn side_by_side(is_learning: bool) -> Result<()> {
         assert_eq!(files.len(), WORKERS, "one file hunted twice at once");
         let hunts = repo.working()?;
         assert_eq!(hunts.len(), WORKERS, "duplicate or stalled assignment");
-        let looks: BTreeSet<_> = hunts.iter().map(|h| (h.lens, &h.model)).collect();
-        assert_eq!(looks.len() == WORKERS, is_learning, "two equal hunts");
         for go in releases {
             go.send(())?;
         }

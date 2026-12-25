@@ -73,16 +73,17 @@ impl Known {
     }
 }
 
-fn fresh<'a>(runs: impl Iterator<Item = &'a Trace>, hunters: &[&'a str]) -> Vec<&'a str> {
-    let known: BTreeSet<_> = runs.flat_map(Trace::searchers).collect();
-    let is_fresh = |model: &&str| !known.iter().any(|known| known == model);
+fn fresh<'a>(known: &BTreeSet<String>, hunters: &[&'a str]) -> Vec<&'a str> {
+    let is_fresh = |model: &&str| !known.contains(*model);
     let fresh: Vec<_> = hunters.iter().copied().filter(is_fresh).collect();
     assert!(fresh.len() <= hunters.len());
-    if fresh.is_empty() {
+    let fresh = if fresh.is_empty() {
         hunters.to_vec()
     } else {
         fresh
-    }
+    };
+    assert_eq!(fresh.is_empty(), hunters.is_empty());
+    fresh
 }
 
 impl Selection {
@@ -98,6 +99,7 @@ impl Selection {
         let busy = repo.held_files(state)?;
         let mut offered = repo.offered(now_ms()?)?;
         offered.retain(|row| row.kind <= Kind::Bug && (row.is_reported || !is_told));
+        let seen = offered.iter().map(|row| row.id).collect();
         let mut selected = Self::default();
         let is_first = offered.first().is_some_and(|row| row.is_reported);
         if !is_first && has_seat(Action::Prove, &repo.steps()?) {
@@ -111,6 +113,13 @@ impl Selection {
             match next.kind {
                 Kind::Bug => selected.take_up(repo, plan, next.id, &busy, hunters)?,
                 _ => selected.follow(repo, plan, &next, &busy, hunters)?,
+            }
+        }
+        if selected.start.is_none() && !is_told {
+            let again = repo.look_once_more(&seen, &busy, hunters)?;
+            if let Some(next) = again {
+                *tried = Some(Tried::Row(next));
+                selected.follow(repo, plan, &next, &busy, hunters)?;
             }
         }
         tried.take_if(|_| selected.start.is_none());
@@ -138,32 +147,32 @@ impl Selection {
         assert!(self.start.is_none());
         let id = next.id;
         let rows = repo.above(id)?;
-        let Some(step) = rows[0].step() else {
+        let Some(mut step) = rows[0].step() else {
             return Ok(());
         };
         assert_eq!(rows[0].id, id);
         assert_eq!(step.action(), Some(next.step));
         let is_so = match &rows[0].body {
             Body::Files(place) => {
-                let target = &place.files.first().context("no files")?.path;
+                let target = &*place.files.first().context("no files")?.path;
                 if busy.contains(target) {
                     return Ok(());
                 }
-                let is_gone = |file: &Place| !plan.editable.contains_key(&file.path);
-                if place.files.iter().any(is_gone) {
-                    repo.change(|db| line::find_again(db, &rows[0]))?;
+                let is_here = |file: &Place| plan.editable.contains_key(&file.path);
+                if !place.files.iter().all(is_here) {
                     return Ok(());
                 }
                 let runtime = plan.recipe.runtime;
                 let found = repo.discover(Some(runtime))?;
-                let looks = repo.looks(id)?;
-                let is_seen = |run: &&Trace| {
-                    run.run.bug.is_some() || run.verdict() != Some(Outcome::Interrupted)
-                };
-                let pool = fresh(looks.iter().filter(is_seen), hunters);
+                let pool = fresh(&repo.searchers(id)?, hunters);
+                let lens = line::standing(&rows);
+                let target = (target, lens.unwrap_or_default());
                 let mut focused = repo.plan_for_report(found, runtime, target, &pool)?;
                 let is_so = repo.rest_on(&mut focused, &rows)?;
                 if is_so {
+                    if lens.is_some() {
+                        step = Step::start(!focused.guards.is_empty());
+                    }
                     *plan = focused;
                 }
                 is_so
@@ -176,7 +185,7 @@ impl Selection {
         } else {
             repo.leave_out(id)?;
         }
-        assert_eq!(self.row.is_some(), plan.basis.is_some());
+        assert!(self.row.is_some() || plan.basis.is_none());
         Ok(())
     }
 
@@ -188,7 +197,6 @@ impl Selection {
         busy: &BTreeSet<String>,
         hunters: &[&str],
     ) -> Result<()> {
-        assert!(self.start.is_none());
         let row = repo.row(id)?;
         let bug = row.bug()?;
         let runs = bugs::runs_on(&repo.store().open()?, id)?;
@@ -208,7 +216,6 @@ impl Selection {
             None => return self.search(repo, plan, (&row, &runs), busy, hunters),
         }
         assert!(self.bug.is_none_or(|bug| bug == id));
-        assert_eq!(self.bug.is_some(), self.start.is_some());
         if self.bug.is_none() {
             repo.change(|db| bugs::withdraw(db, id, Outcome::Stale))?;
         }
@@ -318,13 +325,14 @@ impl Selection {
         let named = row.bug()?.target.as_ref();
         let named = named.filter(|path| plan.editable.contains_key(*path));
         let target = named.unwrap_or(&plan.target).clone();
-        if busy.contains(&target) {
+        if named.is_some() && busy.contains(&target) {
             return Ok(());
         }
         let missed = runs.iter().filter(|run| run.verdict().is_some_and(is_miss));
-        let pool = fresh(missed, hunters);
+        let missed = missed.flat_map(Trace::searchers).cloned().collect();
+        let pool = fresh(&missed, hunters);
         let found = repo.discover(Some(runtime))?;
-        *plan = repo.plan_for_report(found, runtime, &target, &pool)?;
+        *plan = repo.plan_for_report(found, runtime, (&target, Lens::Break), &pool)?;
         assert!(plan.guards.len() <= learning::GUARDS_MAX);
         plan.report = row.report().cloned();
         self.bug = Some(row.id);

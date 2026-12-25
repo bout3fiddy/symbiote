@@ -1,6 +1,7 @@
 use crate::Repo;
 use anyhow::Result;
 use serde_json::{Value, json};
+use symbiote_core::intent::PLACES_MAX;
 
 const INVARIANTS: &str = include_str!("invariants.sql");
 const MARK: &str =
@@ -11,7 +12,7 @@ const MARK_ROWS_MAX: usize = 128;
 impl Repo {
     pub fn invariants(&self, most: u32) -> Result<Value> {
         assert!(most > 0);
-        let found: Option<Value> = self.read(INVARIANTS, [most])?.pop();
+        let found: Option<Value> = self.read(INVARIANTS, (most, PLACES_MAX as u32))?.pop();
         let none = json!({"behaviours": [], "invariants": [],
             "behaviours_total": 0, "invariants_total": 0});
         let found = found.unwrap_or(none);

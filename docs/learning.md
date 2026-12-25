@@ -33,7 +33,7 @@ The first command stores a policy in `.git/symbiote`, the second shows what appl
 | `exclude` | Never hunted, changed or shown to a model, unless `references` or `hardening_paths` also covers it. The sandbox still gets them. | None |
 | `references` | Files models may read but not change | None |
 | `rules` | What must hold in a file or folder, up to 64. The first 8 that match a file count. | None |
-| `areas` | `weight` from 1 to 5 brings a file or folder up more often. `focus` tells every model what matters there, and the first matching area with a focus counts. `files` names files that belong to it. | None |
+| `areas` | `weight` from 1 to 5 puts a file or folder ahead of others that come up at the same time. `focus` tells every model what matters there, and the first matching area with a focus counts. `files` names files that belong to it. | None |
 | `groups` | Files that belong together and may be fixed together | None |
 | `max_files` | How many files one fix may change, up to 64. A test it brings along doesn't count. | 1 |
 | `proposals_only` | Blocks `land` and `--auto-land` | `false` |
@@ -54,8 +54,7 @@ On its own code Symbiote only proposes. No policy or option changes that.
 
 Symbiote looks back over up to 2,048 rounds.
 
-- **Where to look.** Changed files come first, except where Symbiote's own fixes changed them. After that, files with more bugs per hunt come up more often, and older results fade. Every fourth round ignores recent changes and visits a neglected file.
-- **What to look for.** Each hunt looks for broken behavior or for security gaps. If the file still waits for the other kind, that gets a hunt of its own.
+- **Where to look.** Every source file gets one look for broken behavior and one for security gaps. When it changes, both come up again, also after Symbiote's own fixes. What nobody has looked at yet goes first, then what hurts most, then what has waited longest. With nothing left to look at, Symbiote rests and spends nothing.
 - **Where else.** Once a bug is confirmed, its hunter searches your other files for the same mistake. What turns up there goes first, the most serious before the rest.
 - **Which model does what.** No model has a fixed job. Those that find more real bugs hunt more often. Judges and reviewers are ranked by how much of what they approved held and how much good work they let through, hunters and writers by how many of their finds and fixes held. Whoever reads a document, derives an invariant or picks its files is ranked by what comes of it: a bug below it that got fixed counts for each of them. If the bug broke another rule, it counts only for whoever picked the files. A look without a find says nothing about them. A rule that a person declines, or that judges refuse again after it was reworded, counts only against the model that wrote it. Price only decides between models whose results are equally good, as far as the numbers can tell. Only what tests or the merged fix showed counts. Where nothing but votes decided, nobody gains or loses. A result counts half as much after a week, and not at all once Symbiote itself works in a very different way. The first draft of a fix and the second vote go to a model that has had few tries so far, so new ones get their chance, and otherwise to the best. If a draft is refused, the best of the others writes the next. When a model fails in the middle of its work, the next best one takes over.
 - **What is known.** Hunters are told what was fixed here, what was refused and why, and what is still open. The same claim is not brought twice.
@@ -80,7 +79,7 @@ symbiote learn . --file fixes.txt
 symbiote coverage . --json
 ```
 
-`learn` takes up to 512 commit ids of earlier bug fixes, one on each line, and remembers which files they changed. Files that needed fixes before come up more often. `coverage` shows which of those files Symbiote could work on today and why it could not touch the others. Neither calls a service.
+`learn` takes up to 512 commit ids of earlier bug fixes, one on each line, and remembers which files they changed. Files that were fixed together are read together. `coverage` shows which of those files Symbiote could work on today and why it could not touch the others. Neither calls a service.
 
 ## Records
 

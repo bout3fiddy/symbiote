@@ -112,7 +112,7 @@ function Map_of({ facts, rules, area, narrow }: { facts: Facts; rules: Rule[]; a
       <div class="tiles" onClick={pick}><Wide>{(wide) => area ? <Area named={false} name={area} bugs={0} files={held.get(area)!.files} wide={wide} tall={narrow ? 380 : 560} chosen={chosen} /> : (
         <>
           {placed && <Whole facts={facts} held={held} wide={wide} chosen={chosen} />}
-          {loose.length > 0 && <Area name="No files yet" bugs={0} files={blocks_of(loose)} wide={wide} tall={placed ? 110 : 380} chosen={chosen} />}
+          {loose.length > 0 && <Area name={loose.some((r) => r.files_total) ? 'Not in one area' : 'No files yet'} bugs={0} files={blocks_of(loose)} wide={wide} tall={placed ? 110 : 380} chosen={chosen} />}
         </>
       )}</Wide></div>
       {picked && <div class="picked"><Panel title="" note=""><Row last href={to_invariant(picked.id)} title={picked.words} note={`${touched([picked], 3)}, ${picked.harm} if it breaks`} end={<State kind={picked.kind} word={picked.said} />} /></Panel></div>}
@@ -160,7 +160,7 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
   )
 }
 
-const looks: Record<string, string> = { waiting: 'Waits for its turn', taken: 'Being checked', no_finding: 'No break found', written: 'Suspected a bug', interrupted: 'Cut off', stale: 'Left out, the text or the files have changed' }
+const looks: Record<string, string> = { waiting: 'Waits for its turn', taken: 'Being checked', no_finding: 'No break found', written: 'Suspected a bug', refuted: 'Its suspicions were wrong', unproven: 'No test showed what it suspected', duplicate: 'Found what is known already', interrupted: 'Cut off', stale: 'Left out, the text or the files have changed' }
 
 export function InvariantView({ facts, id, now, size }: { facts: Facts; id: number; now: number; size: number }) {
   const found = use_rules(facts)
@@ -168,20 +168,21 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   if (found === undefined) return <div class="grid"><div class="full"><div class="wait" /></div></div>
   if (found === null) return <Unread />
   if (!rule) return <Empty title="That invariant is not here" body="It may have been taken out since." />
-  const { behaviour, flaws, files, formula } = rule
+  const { behaviour, flaws, files, files_total, formula } = rule
+  const rest = files_total - files.length
   const ran = (look: Taken) => facts.yard.runs.get(look.run ?? 0)
   const last = rule.looks[0]
   const kin = found.rules.filter((r) => r.behaviour === behaviour && r !== rule)
   const known = [...new Set(flaws.flatMap((f) => f.known ?? []))]
   const checked = last && looked(last) ? ran(last)?.finished_ms : null
-  const read = rule.kind === 'checked' && last?.files === files.length ? read_of(last) : ''
+  const read = rule.kind === 'checked' && last?.files === files_total ? read_of(last) : ''
   const again = rule.kind === 'bare' && rule.looks.some(looked)
   const map = (
     <div key="map" class="map">
       <div class="tiles" onClick={(e) => {
         const path = (e.target as Element).closest('[data-file]')?.getAttribute('data-file')
         if (path) location.hash = to_file(path)
-      }}><Wide>{(wide) => <Whole facts={facts} wide={wide} lit={files.length ? files.map((f) => f.path) : ['']} />}</Wide></div>
+      }}><Wide>{(wide) => <Whole facts={facts} wide={wide} lit={rest ? [] : files.length ? files.map((f) => f.path) : ['']} />}</Wide></div>
     </div>
   )
   const beside = (
@@ -191,14 +192,15 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
         {flaws.filter((f) => !f.known).map((f) => <Row key={f.id} last href={f.run ? to_run(f.run) : ''} title={f.words} note="" end={<State kind={f.kind} word={f.kind === 'working' ? 'Being tested' : ''} />} />)}
         <More count={rule.bugs_total - flaws.length} one="bug" />
       </Panel>}
-      <Panel bare title="Files it touches" note={files.length > 1 ? 'The likeliest place for a bug is first.' : ''}>
+      <Panel bare title="Files it touches" note={files.length > 1 && !rest ? 'The likeliest place for a bug is first.' : ''}>
         {files.length ? <FileRows key={id} rule={rule} /> : <Empty title="No files yet" body={rule.outcome === 'no_finding' ? 'Symbiote found no file that decides this.' : 'Symbiote still has to find where this is decided.'} />}
+        <More count={rest} one="file" />
       </Panel>
     </div>
   )
   return (
     <>
-      <Head title={rule.words} back={rule.area || 'Invariants'} to={to_area('invariants', rule.area)} live={rule.kind === 'working'} note={[...(rule.kind === 'open' ? [] : [rule.said]), read || many(files.length, 'file'), ...(checked ? [`looked at ${ago(checked, now)}`] : [])].join(', ')} bugs={rule.kind === 'open' ? rule.said : ''} />
+      <Head title={rule.words} back={rule.area || 'Invariants'} to={to_area('invariants', rule.area)} live={rule.kind === 'working'} note={[...(rule.kind === 'open' ? [] : [rule.said]), ...(again && rule.files_seen ? [] : [read || many(files_total, 'file')]), ...(checked ? [`looked at ${ago(checked, now)}`] : [])].join(', ')} bugs={rule.kind === 'open' ? rule.said : ''} />
       <div class="grid">
         {size < 1000 ? [beside, map] : [map, beside]}
         <div class="half">
@@ -219,7 +221,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
         </div>
         <div class="half">
           <Panel title={behaviour?.words ?? 'Added on its own'} note={behaviour ? 'What it belongs to, and what else must hold for that.' : 'No behaviour stands above it.'}>
-            {kin.length ? <RuleRows rules={kin} note={(r) => touched([r])} /> : <Empty title="Nothing else" body="This is its only invariant so far." />}
+            {kin.length ? <RuleRows rules={kin} note={(r) => (r.files_total ? touched([r]) : 'No files yet')} /> : <Empty title="Nothing else" body="This is its only invariant so far." />}
           </Panel>
         </div>
       </div>

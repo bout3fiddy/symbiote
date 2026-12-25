@@ -49,7 +49,15 @@ CREATE TABLE line (
 CREATE INDEX line_state ON line (kind, state);
 CREATE INDEX line_parent ON line (parent);
 CREATE UNIQUE INDEX line_same ON line (kind, same)
-WHERE state <> 'done' OR kind <> 'bug' AND outcome <> 'stale';
+WHERE state <> 'done' OR kind NOT IN ('bug', 'files') AND outcome <> 'stale';
+
+CREATE VIEW place AS
+SELECT max(id) AS id, parent, same, body, state, outcome, run, record FROM line
+WHERE kind = 'files'
+GROUP BY parent, (
+  SELECT group_concat(path)
+  FROM (SELECT value ->> '$.path' AS path FROM json_each(body, '$.files') ORDER BY path)
+);
 
 CREATE TABLE stage (
   run INTEGER NOT NULL REFERENCES run (id),
@@ -85,6 +93,18 @@ WHERE record ->> '$.duration_ms' IS NULL AND record ->> '$.action' = 'hunt';
 CREATE VIEW unfinished AS
 SELECT run.id, cut_offs, after_ms, next.record FROM next JOIN run ON run.id = next.run
 WHERE run.record ->> '$.outcome' IS NULL AND run.id NOT IN (SELECT id FROM working);
+
+CREATE VIEW looked AS
+SELECT look.same, stage.record ->> '$.meter.model' AS model
+FROM run
+LEFT JOIN line AS bug ON bug.id = run.record ->> '$.run.bug'
+JOIN line AS look ON look.id = coalesce(bug.parent, run.record ->> '$.run.row')
+JOIN stage ON stage.run = run.id
+WHERE look.kind = 'files' AND stage.record ->> '$.action' = 'hunt' AND model IS NOT NULL
+  AND (
+    run.record ->> '$.outcome' <> 'interrupted'
+    OR bug.id IS NOT NULL OR look.outcome = 'interrupted'
+  );
 
 CREATE VIEW trace AS
 SELECT
@@ -128,5 +148,5 @@ BEGIN
   FROM json_each(new.record, '$.prior_attempts');
 END;
 
-PRAGMA user_version = 9;
+PRAGMA user_version = 10;
 COMMIT;

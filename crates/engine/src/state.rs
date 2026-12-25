@@ -20,7 +20,6 @@ pub(crate) const HISTORY_MAX: usize = 50;
 pub const BASELINE_CACHE_MAX: usize = 20;
 pub const SUITE_FAILURES_MAX: usize = 32;
 pub const SUITE_FIELD_BYTES_MAX: usize = 256;
-pub const REMOVED_CHECKS_MAX: usize = 32;
 const BASELINE_KEY_BYTES_MAX: usize = 128;
 pub(crate) const REASON_BYTES_MAX: usize = 2400;
 const FLAKY_MAX: usize = 64;
@@ -84,20 +83,12 @@ pub struct State {
     pub baseline: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baseline_cache: Vec<BaselineCacheEntry>,
-    pub revision: String,
-    pub cursor: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queue: Vec<Delivery>,
     #[serde(default, skip_serializing_if = "Handover::is_empty")]
     pub waiting: Handover,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<Unfinished>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub changes: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub changes_break: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub removed_checks: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flaky: Vec<String>,
     #[serde(default)]
@@ -259,9 +250,6 @@ impl State {
                 && self.waiting.ids().all(|id| id <= self.sequence)
                 && self.asks.len() <= HISTORY_MAX
                 && self.asks.iter().all(|ask| ask.id <= self.sequence)
-                && self.changes.len() <= crate::project::FILES_MAX
-                && self.changes_break.len() <= crate::project::FILES_MAX
-                && self.removed_checks.len() <= REMOVED_CHECKS_MAX
                 && self.flaky.len() <= FLAKY_MAX,
             "invalid queue size"
         );
@@ -344,36 +332,6 @@ impl State {
         assert!(latest.key.is_empty() || (self.baseline == latest.key) == clean);
     }
 
-    fn due(&mut self, lens: symbiote_core::Lens) -> &mut Vec<String> {
-        let files = match lens {
-            symbiote_core::Lens::Guards => &mut self.changes,
-            symbiote_core::Lens::Break => &mut self.changes_break,
-        };
-        assert!(files.len() <= crate::project::FILES_MAX);
-        assert!(!files.iter().any(String::is_empty));
-        files
-    }
-
-    pub(crate) fn is_due(&mut self, lens: symbiote_core::Lens, target: &str) -> bool {
-        assert!(!target.is_empty());
-        self.due(lens).iter().any(|path| path == target)
-    }
-
-    pub(crate) fn put_back(&mut self, lens: symbiote_core::Lens, target: &str) {
-        if !self.is_due(lens, target) {
-            self.due(lens).push(target.to_owned());
-        }
-        assert!(self.is_due(lens, target));
-        assert!(self.due(lens).len() <= crate::project::FILES_MAX);
-    }
-
-    pub(crate) fn looked_at(&mut self, lens: symbiote_core::Lens, target: &str) {
-        let known = self.due(lens).len();
-        self.due(lens).retain(|path| path != target);
-        assert!(!self.is_due(lens, target));
-        assert!(self.due(lens).len() <= known);
-    }
-
     pub fn record_flaky(&mut self, tests: Vec<String>) {
         self.flaky.retain(|known| !tests.contains(known));
         self.flaky.extend(tests);
@@ -388,25 +346,6 @@ impl State {
         assert!(self.sequence > 0);
         assert!(self.recent.iter().all(|r| r.ticket.id < self.sequence));
         Ok(self.sequence)
-    }
-
-    pub(crate) fn reserve(&mut self, plan: &crate::Plan, ticket: &Ticket, is_known: bool) {
-        assert_eq!(ticket.id, self.sequence);
-        assert_eq!(ticket.target, plan.target);
-        assert!(!ticket.target.is_empty());
-        if is_known {
-            return;
-        }
-        assert!(plan.targets > 0);
-        self.changes.clone_from(&plan.changes);
-        self.changes_break.clone_from(&plan.changes_break);
-        if let Some(removed) = &plan.removed_checks {
-            self.removed_checks.clone_from(removed);
-        }
-        self.looked_at(plan.lens, &plan.target);
-        self.revision = plan.key();
-        self.cursor = (plan.cursor + 1) % plan.targets;
-        assert!(self.cursor < plan.targets);
     }
 
     pub(crate) fn save(&self, db: &Saving<'_>) -> Result<()> {
@@ -496,11 +435,8 @@ impl State {
         if outcome != Outcome::Ready {
             self.waiting.settle(ticket.id);
         }
-        match ticket.row {
-            _ if ticket.bug.is_some() => {}
-            Some(_) => line::settle(db, &ticket, outcome)?,
-            None if outcome == Outcome::Interrupted => self.look_again(db, ticket.id)?,
-            None => {}
+        if ticket.row.is_some() && ticket.bug.is_none() {
+            line::settle(db, &ticket, outcome)?;
         }
         let record = Record { ticket, outcome };
         let id = record.ticket.id;

@@ -12,8 +12,8 @@ const OTHER: &str = "gone second shown real fix green good";
 type Turn = (&'static str, &'static str, Option<BudgetStop>, &'static str);
 
 pub(super) fn replay() -> Result<()> {
-    let earlier: Sheet = serde_json::from_value(json!({"also":null,"fast":true}))?;
-    assert!(earlier.fast, "a sheet from before the change is lost");
+    let other = serde_json::from_value::<Sheet>(json!({"also":null}));
+    assert!(other.is_err(), "went on with a sheet of another version");
     let answered = || ("one", NO_FIX, None, "one: first");
     let cases: [(&str, Vec<Turn>); 5] = [
         ("answered", vec![answered(), ("two", FIXED, None, "")]),
@@ -58,8 +58,6 @@ fn asked(turns: Vec<Turn>) -> Result<()> {
     repo.report_bug("it should be 9", Some(case.path), None)?;
     for (nr, (hunter, words, stop, told)) in turns.into_iter().enumerate() {
         let mut state = repo.state()?;
-        state.changes = vec![case.path.to_owned()];
-        state.changes_break.clone_from(&state.changes);
         let is_over = words.is_empty();
         let asks = state.asks.iter_mut().filter(|_| is_over);
         asks.for_each(|ask| ask.after_ms = 0);

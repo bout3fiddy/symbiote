@@ -51,7 +51,7 @@ pub(super) fn replay() -> Result<()> {
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "secrets"])?;
     let inv = repo.discover(Some(Runtime::Bun))?;
     assert_eq!(inv.kept, KEPT, "the first look names the wrong files");
-    let plan = repo.plan(inv, Runtime::Bun, "", 0)?;
+    let plan = repo.plan(inv, Runtime::Bun)?;
     let snap = repo.snapshot(&plan)?;
     assert!(SENT.iter().all(|path| snap.path().join(path).is_file()));
     for secret in KEPT {

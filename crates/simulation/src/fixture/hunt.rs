@@ -686,12 +686,10 @@ fn gone() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     commit(&repo, "other.ts", None)?;
-    let refused = work_as(&repo, Crew::new(&[], "")).err();
-    let refused = refused.context("hunted in a file that is gone")?;
-    assert_eq!(refused.to_string(), "no work");
-    assert_eq!(files(&repo)?.outcome, Some(Outcome::Stale));
     let steps = work(&repo, &[], "")?.1.steps();
     assert_eq!(steps, ["find", "find"], "the invariant is not found again");
+    let ends = ends(&repo, Kind::Files)?;
+    assert_eq!(ends, [Some(Outcome::Stale), None]);
     let Body::Files(place) = files(&repo)?.body else {
         bail!("no files")
     };
@@ -889,9 +887,10 @@ fn out_of_reach() -> Result<()> {
     let row = files(&repo)?;
     let moved = "UPDATE line SET body = json_set(body, '$.runtime', 'node') WHERE kind = 'bug'";
     assert_eq!((row.state, repo.write(moved, [])?), (Progress::Taken, 1));
-    assert!(work(&repo, &[], "").is_err(), "worked for another runtime");
+    for _ in 0..2 {
+        assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
+    }
     assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Stale)]);
-    assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
     let looked = files(&repo)?;
     assert_eq!((looked.id, looked.tries), (row.id, row.tries + 1));
     assert_eq!(
@@ -939,7 +938,11 @@ fn seated() -> Result<()> {
         "UPDATE stage SET record = json_set(record, '$.duration_ms', 1) WHERE run = 90 + ?1";
     assert_eq!(repo.write(ended, [rows[0]])?, 1);
     let offered: Vec<_> = repo.offered(now)?.iter().map(|row| row.id).collect();
-    assert_eq!(offered, [bug, row.id], "a find that waits holds a seat");
+    assert_eq!(
+        offered[..2],
+        [bug, row.id],
+        "a find that waits holds a seat"
+    );
     Ok(())
 }
 

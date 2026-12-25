@@ -104,7 +104,7 @@ impl Repo {
         let scope = inventory.path_scope(runtime);
         let eligible = scope.into_iter().filter(|(_, scope)| *scope == "eligible");
         let eligible: BTreeSet<_> = eligible.map(|(path, _)| path.to_owned()).collect();
-        let plan = self.plan(inventory, runtime, &state.revision, state.cursor)?;
+        let plan = self.plan(inventory, runtime)?;
         assert_eq!(plan.recipe.runtime, runtime);
         let snapshot = self.snapshot(&plan)?;
         let root = snapshot.path();

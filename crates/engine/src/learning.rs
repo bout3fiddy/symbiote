@@ -198,24 +198,27 @@ impl Guidance {
         !self.exclude.iter().any(|e| matches(path, e))
     }
 
-    pub(crate) fn area_weight(&self, path: &str) -> f64 {
-        let weight = self
-            .areas
-            .iter()
-            .filter(|a| matches(path, &a.path))
-            .map(|a| f64::from(a.weight))
-            .fold(1.0_f64, f64::max);
-        assert!((1.0..=5.0).contains(&weight));
+    pub(crate) fn area_weight(&self, path: &str) -> u8 {
+        assert!(!path.is_empty());
+        let areas = self.areas.iter().filter(|area| matches(path, &area.path));
+        let weight = areas.map(|area| area.weight).max().unwrap_or(1);
+        assert!((1..=5).contains(&weight));
         weight
     }
 
     pub(crate) fn area_focus(&self, path: &str) -> Option<String> {
-        self.areas
-            .iter()
-            .find(|a| {
-                a.focus.is_some() && (matches(path, &a.path) || a.files.iter().any(|f| f == path))
-            })
-            .and_then(|a| a.focus.clone())
+        let is_near = |area: &&AreaWeight| {
+            matches(path, &area.path) || area.files.iter().any(|file| file == path)
+        };
+        let areas = self.areas.iter().filter(is_near);
+        let focus = areas.filter_map(|area| area.focus.clone()).next();
+        assert!(focus.as_ref().is_none_or(|focus| !focus.is_empty()));
+        assert!(
+            focus
+                .as_ref()
+                .is_none_or(|focus| focus.len() <= RULE_BYTES_MAX)
+        );
+        focus
     }
 
     pub(crate) fn area_peers(&self, path: &str) -> Vec<&str> {
@@ -231,11 +234,9 @@ impl Guidance {
         peers
     }
 
-    pub(crate) fn explain(&self, path: &str, signal: Signals, changed: bool) -> Advice {
+    pub(crate) fn explain(&self, path: &str, signal: Signals) -> Advice {
         let advice = Advice {
             learning: self.learning,
-            changed,
-            priority: signal.priority(changed),
             signal,
             prior_rules: vec![],
             fixed_here: vec![],
@@ -262,6 +263,7 @@ impl Guidance {
     }
 
     pub(crate) fn related(&self, first: &str, other: &str) -> bool {
+        assert_ne!(first, other);
         self.groups
             .iter()
             .any(|g| g.iter().any(|p| p == first) && g.iter().any(|p| p == other))
@@ -284,8 +286,6 @@ pub struct RefutedNote {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Advice {
     pub learning: bool,
-    pub changed: bool,
-    pub priority: i32,
     pub signal: Signals,
     pub expectations: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -312,11 +312,9 @@ struct Seed {
 pub(crate) struct History {
     pub blocked: BTreeMap<String, u64>,
     pub landed: Vec<crate::Trace>,
-    pub our_commits: BTreeSet<String>,
     pub refuted: Vec<(String, RefutedNote)>,
     pub covered: Vec<(String, symbiote_core::Lens, String)>,
     pub open: Vec<(String, String)>,
-    pub runs: Vec<symbiote_core::BanditRun>,
     pub standings: symbiote_core::standing::Standings,
     pub signals: BTreeMap<String, Signals>,
     pub groups: Vec<Vec<String>>,

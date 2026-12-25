@@ -7,9 +7,9 @@ use crate::project::{Basis, CONFIGURATION, SPEC, Source};
 use crate::{Plan, Ticket, bugs};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use symbiote_core::Step;
 use symbiote_core::intent::{Entry, INVARIANTS_MAX, checked_names, definition, says};
-use symbiote_core::line::due_again;
+use symbiote_core::line::{STANDING, due_again};
+use symbiote_core::{Lens, Step};
 
 pub(super) const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
 pub(super) const KNOWN_MAX: u32 = 1024;
@@ -22,8 +22,8 @@ const KNOWN: &str = "SELECT json_quote(line.words
             SELECT 1 FROM line AS files WHERE files.parent = line.id AND files.outcome = 'declined'
         ), ' (declined by two judges)', ' (declined by a person)'), ''))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
-    WHERE line.kind = ?1 AND coalesce(line.outcome, '') <> 'stale'
-        AND line.body ->> '$.spans' IS NULL
+    WHERE line.kind = ?1 AND line.added_by <> 'symbiote'
+        AND coalesce(line.outcome, '') <> 'stale' AND line.body ->> '$.spans' IS NULL
     ORDER BY line.outcome IS NOT 'declined', ?2 IS NOT coalesce(line.body ->> '$.source',
         line.body ->> '$.formula.file', up.body ->> '$.source'), line.id DESC
     LIMIT ?3";
@@ -141,6 +141,16 @@ fn passage(row: &Row, text: String) -> String {
     }
 }
 
+pub(crate) fn standing(rows: &[Row]) -> Option<Lens> {
+    let rows = resting(rows);
+    let is_said = |words: &str| rows.iter().any(|row| row.words == words);
+    let mut said = STANDING.iter().filter(|(_, words)| is_said(words));
+    let lens = said.next().map(|(lens, _)| *lens);
+    assert!(said.next().is_none());
+    assert!(rows.len() <= ABOVE_MAX);
+    lens
+}
+
 fn others(place: &Files, plan: &Plan) -> Vec<Source> {
     let paths = place.files.iter().map(|file| &file.path);
     let paths = paths.filter(|path| **path != plan.target);
@@ -168,7 +178,8 @@ impl Plan {
 impl Repo {
     pub(crate) fn rest_on(&self, plan: &mut Plan, rows: &[Row]) -> Result<bool> {
         let rows = resting(rows);
-        let Some((row, step)) = rows.first().and_then(|row| Some((row, row.step()?))) else {
+        let asks = rows.first().and_then(|row| Some((row, row.step()?)));
+        let Some((row, step)) = asks.filter(|_| standing(rows).is_none()) else {
             return Ok(true);
         };
         assert!(plan.basis.is_none());
@@ -273,6 +284,7 @@ impl Repo {
         assert!(bytes_max <= KNOWN_BYTES_MAX[1]);
         let kind = json!(kind);
         let known = self.read::<String>(KNOWN, (kind.as_str(), source, KNOWN_MAX))?;
+        assert!(known.len() <= KNOWN_MAX as usize);
         Ok(fitting(known, bytes_max, String::len))
     }
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::line::{AGENT, Body, Bug, Draft};
-use crate::state::{HISTORY_MAX, REASON_BYTES_MAX, Undo};
+use crate::state::{REASON_BYTES_MAX, Undo};
 use symbiote_core::clipped;
 
 impl Repo {
@@ -74,26 +74,5 @@ impl Repo {
             run: None,
         })?;
         Ok(json!(self.row(id)?))
-    }
-}
-
-impl State {
-    pub(crate) fn look_again(&mut self, db: &Saving<'_>, id: u64) -> Result<()> {
-        let missed = journal::trace(db, id)?.context("missing trace")?;
-        assert_eq!(missed.outcome, Some(Outcome::Interrupted));
-        assert!(missed.run.bug.is_none());
-        assert!(id <= self.sequence);
-        let place = (&missed.run.target, missed.lens);
-        let misses = journal::traces(db, HISTORY_MAX as u64)?;
-        let earlier = misses.iter().filter(|run| {
-            run.run.id != id
-                && run.outcome == Some(Outcome::Interrupted)
-                && run.fingerprint.is_none()
-                && (&run.run.target, run.lens) == place
-        });
-        if symbiote_core::is_free_miss(earlier.count()) {
-            self.put_back(missed.lens.unwrap_or_default(), &missed.run.target);
-        }
-        Ok(())
     }
 }

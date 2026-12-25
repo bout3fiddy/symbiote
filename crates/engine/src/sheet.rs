@@ -12,7 +12,7 @@ pub struct Origin {
 }
 
 #[derive(Default, Debug, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Sheet {
     pub meter: Meter,
     pub correction: Option<Value>,

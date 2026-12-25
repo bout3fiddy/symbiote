@@ -90,15 +90,12 @@ fn tested(case: Sample, is_known: bool) -> Result<()> {
 fn redone(case: Sample, after: After) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    learn(&repo)?;
     let rest = ["third.ts", "helper.ts"].map(|path| (path, "export const spare = 1\n"));
     commit(&repo, &rest)?;
     let policy = dir.path().join(".git/policy.json");
     fs::write(&policy, r#"{"retain_regression":true,"max_files":2}"#)?;
     repo.policy(Some(&policy))?;
-    let mut state = repo.state()?;
-    state.revision = format!("{}:Bun", repo.base()?.head);
-    state.changes = vec![case.path.into()];
-    repo.save(&state)?;
     let mut big = edits(&[
         [case.path, case.before, case.after],
         ["third.ts", "spare = 1", "spare = 2"],

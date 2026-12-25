@@ -20,11 +20,11 @@ pub(crate) struct Next {
 }
 
 impl Next {
-    pub(crate) fn first(plan: &Plan) -> Self {
+    pub(crate) fn first(plan: &Plan, step: Step) -> Self {
         assert!(!plan.target.is_empty());
         assert!(plan.basis.is_some() || plan.editable.contains_key(&plan.target));
         Self {
-            step: Step::start(!plan.guards.is_empty()),
+            step,
             hunter: plan.hunter_model.clone(),
             attempts: Attempts::default(),
         }

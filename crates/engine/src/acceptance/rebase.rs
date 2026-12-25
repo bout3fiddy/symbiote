@@ -135,9 +135,7 @@ impl Rebase {
     fn next(&self, step: Step) -> Next {
         assert!(!matches!(step, Step::Judge(_) | Step::Repair(_)));
         assert!(!self.plan.proposals_only);
-        let mut next = Next::first(&self.plan);
-        next.step = step;
-        next
+        Next::first(&self.plan, step)
     }
 
     fn resume(

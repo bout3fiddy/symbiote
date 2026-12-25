@@ -5,19 +5,24 @@ use crate::{Plan, Ticket, Trace, journal};
 use serde_json::Value;
 use symbiote_core::line::{LOOKS_MAX, is_refused, looked as looked_enough};
 
-const LOOKS: &str = "SELECT record FROM trace WHERE id IN (
-        SELECT id FROM run WHERE record ->> '$.run.row' = ?1
-            OR record ->> '$.run.bug' IN (SELECT id FROM line WHERE parent = ?1)
+const LOOKS: &str = "WITH look AS MATERIALIZED (
+        SELECT id FROM line WHERE kind = 'files'
+            AND same = (SELECT same FROM line WHERE id = ?1)
+    )
+    SELECT record FROM trace WHERE id IN (
+        SELECT id FROM run WHERE record ->> '$.run.row' IN (SELECT id FROM look)
+            OR record ->> '$.run.bug' IN (
+                SELECT id FROM line WHERE parent IN (SELECT id FROM look)
+            )
     ) ORDER BY id";
+const SEARCHERS: &str = "SELECT DISTINCT json_quote(model) FROM looked
+    WHERE same = (SELECT same FROM line WHERE id = ?1)";
 const PASSED_BY: &str = "SELECT count(*) FROM run JOIN line ON line.id = run.record ->> '$.run.bug'
     WHERE run.record ->> '$.run.row' = ?1 AND line.parent IS NOT ?1";
 const SEEN: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state = 'taken'";
 const READ: &str = "UPDATE line SET body = json_set(body, '$.read', ?3)
     WHERE id = ?1 AND state = 'taken' AND run = ?2 AND kind = 'files'";
-const FIND_AGAIN: &str =
-    "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
-    WHERE id = ?1 AND kind = 'invariant' AND state = 'done' AND outcome = 'written'";
 const MISREAD: &str =
     "SELECT json_array(json(rule.record), max(stage.record ->> '$.meter.summary'))
     FROM line AS rule JOIN line AS files ON files.parent = rule.id
@@ -144,14 +149,6 @@ pub(crate) fn settle(db: &Saving<'_>, ticket: &Ticket, end: Outcome) -> Result<(
     row.map_or(Ok(()), |row| looked(db, &row, end, false))
 }
 
-pub(crate) fn find_again(db: &Saving<'_>, row: &Row) -> Result<()> {
-    assert!(matches!(row.body, Body::Files(_)));
-    withdraw(db, row.id, Outcome::Stale)?;
-    let again = db.execute(FIND_AGAIN, [row.parent])?;
-    assert!(again <= 1);
-    Ok(())
-}
-
 impl Repo {
     pub(super) fn misread(&self, file: &str, text: &str, names: &[String]) -> Result<Vec<Value>> {
         assert!(!file.is_empty());
@@ -178,5 +175,12 @@ impl Repo {
         looks.iter().try_for_each(|run| run.validate(run.run.id))?;
         assert!(looks.is_sorted_by_key(|run| run.run.id));
         Ok(looks)
+    }
+
+    pub(crate) fn searchers(&self, row: u64) -> Result<BTreeSet<String>> {
+        assert!(row > 0);
+        let models = self.read::<String>(SEARCHERS, [row])?;
+        assert!(models.iter().all(|model| !model.is_empty()));
+        Ok(models.into_iter().collect())
     }
 }

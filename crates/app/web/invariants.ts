@@ -11,7 +11,7 @@ export const words: Record<Kind, string> = { open: 'Broken', working: 'Being che
 export const kinds = Object.keys(words) as Kind[]
 const harms = ['critical', 'high', 'medium', 'low']
 
-export const looked = (look: Taken) => ['no_finding', 'written'].includes(look.outcome ?? '')
+export const looked = (look: Taken) => look.state === 'done' && !['stale', 'interrupted'].includes(look.outcome ?? '')
 
 export const read_of = (look: Look | undefined) => (look?.read == null ? '' : `${look.read} of ${many(look.files, 'file')} read`)
 export const bugs_at = (path: string, { flaws }: Pick<Rule, 'flaws'>) => flaws.filter((f) => f.kind === 'open' && f.known?.file === path).length
@@ -32,17 +32,19 @@ function flaw_of(bug: Invariant['bugs'][number], known: Bug | undefined): Flaw {
 
 function state_of(rule: Invariant, flaws: Flaw[]): [Kind, string] {
   const has = (kind: Flaw['kind']) => flaws.some((f) => f.kind === kind)
-  const [last, ...older] = rule.looks
-  const more = last && last.state !== 'done' ? ', looking for more' : ''
+  const { files_total: all, files_seen: seen } = rule
+  const more = rule.files_left ? ', looking for more' : ''
   if (has('open')) return ['open', `Broken${more}`]
   if (has('working')) return ['working', 'Being tested']
-  if (last?.state === 'taken') return ['working', older.some(looked) ? 'Being checked again' : 'Being checked']
+  if (rule.looks.some((look) => look.state === 'taken')) return ['working', rule.looks.some(looked) ? 'Being checked again' : 'Being checked']
   if (has('fixed')) return ['fixed', `Bug fixed${more}`]
-  const kind = last?.outcome === 'no_finding' && rule.files.length > 0 ? 'checked' : 'bare'
+  if (seen > 0 && seen < all) return ['bare', `No break in ${seen} of ${many(all, 'file')}`]
+  const kind = seen > 0 ? 'checked' : 'bare'
   return [kind, words[kind]]
 }
 
 function area_of(rule: Invariant, facts: Facts): string {
+  if (rule.files_total > rule.files.length) return ''
   const count = new Map<string, number>()
   for (const { path } of rule.files) {
     const area = facts.by_path.get(path)?.area
@@ -89,6 +91,7 @@ export function touched(rules: Rule[], most = 2): string {
   const paths = [...new Set(rules.flatMap((r) => r.files.map((f) => f.path)))]
   if (paths.length === 0) return 'no files yet'
   const names = paths.slice(0, most).map((path) => known_as(path, paths))
-  const said = paths.length > most ? [...names, many(paths.length - most, 'more file')] : names
+  const count = Math.max(paths.length, ...rules.map((r) => r.files_total))
+  const said = count > most ? [...names, many(count - most, 'more file')] : names
   return said.length > 1 ? `${said.slice(0, -1).join(', ')} and ${said.at(-1)}` : said[0]!
 }

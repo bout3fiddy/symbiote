@@ -57,7 +57,7 @@ pub(super) fn replay() {
     assert_eq!(planned(Some(Completion::Ready)), Some(0));
     assert_eq!(planned(Some(Completion::Complete)), Some(60));
     assert_eq!(planned(Some(Completion::Interrupted)), None);
-    assert_eq!(planned(None), None);
+    assert_eq!(after_batch(None, 60), ("idle", None));
 }
 
 pub(super) fn delivery() {

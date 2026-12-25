@@ -29,7 +29,7 @@ The program goes to `~/.cargo/bin`. Add that folder to your `PATH` if your shell
 
 ## First steps
 
-**1. Look, free of charge.** A dry run shows which file would come first and which checks would run. It calls no service and changes nothing.
+**1. Look, free of charge.** A dry run shows how many files Symbiote would hunt in and which checks would run. It calls no service and changes nothing.
 
 ```sh
 symbiote attach https://github.com/owner/project.git --dry-run
@@ -37,7 +37,7 @@ symbiote attach . --dry-run
 ```
 
 ```
-First file  src/parser.rs, one of 84
+Files       84, among them src/parser.rs
 Runtime     rust
 Setup       none
 Checks      cargo test --quiet --locked --workspace --no-fail-fast

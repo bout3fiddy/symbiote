@@ -128,7 +128,7 @@ fn observed(runtime: Runtime, output: &str, code: u8) -> Result<String> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let inventory = repo.discover(Some(runtime))?;
-    let mut plan = repo.plan(inventory, runtime, "", 0)?;
+    let mut plan = repo.plan(inventory, runtime)?;
     let script = "import sys; print(sys.argv[1]); sys.exit(int(sys.argv[2]))";
     let show = ["python3", "-c", script, output, &code.to_string()].map(str::to_owned);
     let check = plan.recipe.checks.pop().context("missing check")?;

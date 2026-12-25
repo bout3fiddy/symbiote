@@ -144,7 +144,7 @@ fn spanned() -> Result<()> {
     let (outcome, asked) = until_whole(&repo, first_rule)?;
     assert_eq!((outcome, asked.len()), (Outcome::Written, 2));
     let open = "SELECT json_quote(count(*)) FROM line
-        WHERE state <> 'done' AND kind <> 'invariant'";
+        WHERE state <> 'done' AND kind IN ('project', 'behaviour')";
     assert_eq!(repo.read::<u32>(open, [])?, [0], "documents are still due");
     let told = request(&asked[0])?;
     assert_eq!(

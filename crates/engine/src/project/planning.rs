@@ -1,64 +1,50 @@
 mod companions;
-mod ranking;
-use super::changes::Changes;
 use super::*;
-use crate::{
-    State,
-    learning::{Focus, History},
-};
+use crate::learning::{Focus, History};
 use std::collections::BTreeMap;
-use symbiote_core::Lens;
+use symbiote_core::standing::Seat;
+use symbiote_core::{Action, Lens};
 
 const MISSED_TESTS_MAX: usize = 3;
 
-type Forced<'a> = (&'a str, Option<Lens>, Option<&'a str>);
-
+#[derive(Default)]
 struct Request<'a> {
-    runtime: Runtime,
-    previous: &'a str,
-    position: usize,
+    target: Option<&'a str>,
+    lens: Lens,
+    model: Option<&'a str>,
     pool: &'a [&'a str],
-    now_ms: u64,
-    forced: Option<Forced<'a>>,
 }
 
 struct Planning<'a> {
     repo: &'a Repo,
     inventory: &'a Inventory,
-    request: Request<'a>,
-    state: State,
-    working: Vec<crate::Working>,
+    runtime: Runtime,
     history: History,
-    changes: Changes,
 }
 
-struct Selection {
-    cursor: usize,
-    lens: Lens,
-    hunter_model: Option<String>,
-    changes: Vec<String>,
-    changes_break: Vec<String>,
-}
 impl Repo {
+    pub fn plan(&self, inventory: Inventory, runtime: Runtime) -> Result<Plan> {
+        let plan = self.plan_inner(inventory, runtime, Request::default())?;
+        assert!(plan.hunter_model.is_none());
+        assert_eq!(plan.recipe.runtime, runtime);
+        Ok(plan)
+    }
+
     pub fn plan_for_target(
         &self,
         inventory: Inventory,
         runtime: Runtime,
         target: &str,
-        lens: Option<symbiote_core::Lens>,
+        lens: Option<Lens>,
         model: Option<&str>,
     ) -> Result<Plan> {
-        let plan = self.plan_inner(
-            inventory,
-            Request {
-                runtime,
-                previous: "",
-                position: 0,
-                pool: &[],
-                now_ms: crate::now_ms()?,
-                forced: Some((target, lens, model)),
-            },
-        )?;
+        let request = Request {
+            target: Some(target),
+            lens: lens.unwrap_or_default(),
+            model,
+            pool: &[],
+        };
+        let plan = self.plan_inner(inventory, runtime, request)?;
         assert_eq!(plan.target, target);
         assert_eq!(plan.recipe.runtime, runtime);
         Ok(plan)
@@ -78,7 +64,7 @@ impl Repo {
         let rows = rows.unwrap_or_default();
         let step = rows.first().and_then(|row| row.step());
         let mut plan = if step.is_some_and(|step| step.is_front()) {
-            let mut plan = self.plan(inventory, runtime, "", 0)?;
+            let mut plan = self.plan(inventory, runtime)?;
             plan.target.clone_from(target);
             plan
         } else {
@@ -98,21 +84,17 @@ impl Repo {
         &self,
         inventory: Inventory,
         runtime: Runtime,
-        target: &str,
+        (target, lens): (&str, Lens),
         pool: &[&str],
     ) -> Result<Plan> {
         assert!(inventory.choices.iter().any(|c| c.runtime == runtime));
-        let plan = self.plan_inner(
-            inventory,
-            Request {
-                runtime,
-                previous: "",
-                position: 0,
-                pool,
-                now_ms: crate::now_ms()?,
-                forced: Some((target, Some(Lens::Break), None)),
-            },
-        )?;
+        let request = Request {
+            target: Some(target),
+            lens,
+            model: None,
+            pool,
+        };
+        let plan = self.plan_inner(inventory, runtime, request)?;
         assert_eq!(plan.target, target);
         assert_eq!(plan.hunter_model.is_some(), !pool.is_empty());
         let hunter = plan.hunter_model.as_deref();
@@ -120,58 +102,23 @@ impl Repo {
         Ok(plan)
     }
 
-    pub fn plan_with_hunters(
+    fn plan_inner(
         &self,
         inventory: Inventory,
         runtime: Runtime,
-        previous: &str,
-        position: usize,
-        pool: &[&str],
-        now_ms: u64,
+        request: Request<'_>,
     ) -> Result<Plan> {
-        let plan = self.plan_inner(
-            inventory,
-            Request {
-                runtime,
-                previous,
-                position,
-                pool,
-                now_ms,
-                forced: None,
-            },
-        )?;
-        assert_eq!(plan.recipe.runtime, runtime);
-        assert!(plan.cursor < plan.targets);
-        Ok(plan)
-    }
-
-    fn plan_inner(&self, inventory: Inventory, request: Request<'_>) -> Result<Plan> {
-        let runtime = request.runtime;
         ensure!(
             inventory.choices.iter().any(|c| c.runtime == runtime),
             "runtime outside discovered choices"
         );
-        let state = self.state()?;
-        let history = self.history(&inventory.guidance)?;
-        let changes = Changes::load(
-            self,
-            &state,
-            &history,
-            &inventory,
-            runtime,
-            request.previous,
-        )?;
-        let forced = request.forced;
         let planning = Planning {
             repo: self,
+            history: self.history(&inventory.guidance)?,
             inventory: &inventory,
-            request,
-            state,
-            working: self.working()?,
-            history,
-            changes,
+            runtime,
         };
-        let mut targets: Vec<_> = inventory
+        let targets: Vec<_> = inventory
             .files
             .iter()
             .filter(|file| {
@@ -182,8 +129,7 @@ impl Repo {
             .collect();
         ensure!(!targets.is_empty(), "no eligible sources at HEAD");
         assert!(targets.len() <= inventory.files.len());
-        let selection = planning.select(&mut targets)?;
-        let mut plan = planning.finish(&targets, selection)?;
+        let mut plan = planning.finish(&targets, request)?;
         plan.files = inventory.files;
         assert_eq!(plan.recipe.runtime, runtime);
         assert_eq!(plan.base, inventory.base);
@@ -200,43 +146,28 @@ impl Repo {
                 .iter()
                 .all(|c| plan.editable.get(&c.path) == Some(&c.mode))
         );
-        assert!(plan.changes.iter().all(|p| plan.editable.contains_key(p)));
-        assert!(
-            plan.changes_break
-                .iter()
-                .all(|p| plan.editable.contains_key(p))
-        );
-        if let Some((target, lens, model)) = forced {
-            assert_eq!(plan.target, target);
-            assert!(lens.is_none_or(|l| l == plan.lens));
-            assert!(model.is_none() || plan.hunter_model.as_deref() == model);
-        }
         Ok(plan)
     }
 }
 
 impl Planning<'_> {
-    fn advice(&self, path: &str) -> Advice {
-        assert!(!path.is_empty());
-        self.inventory.guidance.explain(
-            path,
-            self.history.signals.get(path).cloned().unwrap_or_default(),
-            self.changes.changed.contains(path) || self.changes.changed_break.contains(path),
-        )
-    }
-
-    fn finish(self, targets: &[&File], selection: Selection) -> Result<Plan> {
-        let cursor = selection.cursor;
-        let lens = selection.lens;
-        let runtime = self.request.runtime;
+    fn finish(self, targets: &[&File], request: Request<'_>) -> Result<Plan> {
+        let Request { lens, pool, .. } = request;
+        let runtime = self.runtime;
         let base = &self.inventory.base;
         let guidance = &self.inventory.guidance;
-        let files = &self.inventory.files;
-        let config = &self.inventory.config;
-        assert!(cursor < targets.len());
-        let target = targets[cursor];
+        let (files, config) = (&self.inventory.files, &self.inventory.config);
+        let is_asked = |file: &&&File| request.target.is_none_or(|path| file.path == path);
+        let target = targets.iter().find(is_asked);
+        let target = target.context("target not eligible at revision")?;
         let primary = &target.path;
-        let mut advice = self.advice(primary);
+        let standings = &self.history.standings;
+        let hunter = match request.model {
+            None if !pool.is_empty() => standings.pick(Action::Hunt, Seat::Trial, pool, &[]),
+            known => known,
+        };
+        let signal = self.history.signals.get(primary).cloned();
+        let mut advice = guidance.explain(primary, signal.unwrap_or_default());
         let companions = self.companions(primary, targets, &mut advice);
         let paths: Vec<_> = files.iter().map(|f| f.path.as_str()).collect();
         let recipe = config.recipe(runtime, primary, &self.inventory.package, &paths)?;
@@ -248,7 +179,7 @@ impl Planning<'_> {
         };
         self.repo
             .populate_episodic(&self.history, base, focus, &mut advice);
-        let change_diff = Changes::excerpt(self.repo, &base.head, primary);
+        let change_diff = excerpt(self.repo, &base.head, primary);
         let editable = targets
             .iter()
             .map(|f| (f.path.clone(), f.mode.clone()))
@@ -260,9 +191,6 @@ impl Planning<'_> {
         assert!(editable.contains_key(primary));
         assert!(companions.len() < guidance.max_files);
         Ok(Plan {
-            changes: selection.changes,
-            changes_break: selection.changes_break,
-            removed_checks: self.changes.removed_checks,
             change_diff,
             area_focus: guidance.area_focus(primary),
             kept_test: own.filter(|path| hardening.contains_key(path)),
@@ -278,13 +206,12 @@ impl Planning<'_> {
             advice,
             companions,
             base: base.clone(),
-            cursor,
             bytes: self.inventory.bytes,
             targets: targets.len(),
             recipe,
             target: primary.clone(),
             lens,
-            hunter_model: selection.hunter_model,
+            hunter_model: hunter.map(str::to_owned),
             standings: self.history.standings,
             mode: target.mode.clone(),
             undo: None,
@@ -298,7 +225,7 @@ impl Planning<'_> {
     fn missed_tests(&self, context: &[String]) -> Vec<String> {
         let named = |path: &&String| {
             let refusals = &self.history.refusals;
-            self.request.runtime.is_test(path) && refusals.iter().any(|r| r.contains(*path))
+            self.runtime.is_test(path) && refusals.iter().any(|r| r.contains(*path))
         };
         let missed = context.iter().filter(named).take(MISSED_TESTS_MAX);
         let missed: Vec<String> = missed.cloned().collect();
@@ -319,7 +246,7 @@ impl Planning<'_> {
         let there = |path: &String| self.repo.git(&["ls-tree", head, "--", path]);
         let there = own.map(there).transpose()?;
         let new = own.filter(|_| there.as_deref() == Some(""));
-        let runtime = self.request.runtime;
+        let runtime = self.runtime;
         let tests: BTreeMap<_, _> = files
             .iter()
             .filter(|f| {
@@ -335,4 +262,21 @@ impl Planning<'_> {
         assert!(tests.keys().all(|path| !editable.contains_key(path)));
         Ok(tests)
     }
+}
+
+fn excerpt(repo: &Repo, head: &str, path: &str) -> Option<String> {
+    assert!(matches!(head.len(), 40 | 64));
+    let log = [
+        "log",
+        "-n8",
+        "-p",
+        "--no-textconv",
+        "--no-ext-diff",
+        "--diff-filter=M",
+        "--format=%s",
+    ];
+    let diff = repo.git(&[&log[..], &[head, "--", path]].concat()).ok()?;
+    let diff = clipped(diff.trim(), CHANGE_DIFF_BYTES_MAX);
+    assert!(diff.len() <= CHANGE_DIFF_BYTES_MAX);
+    (!diff.is_empty()).then(|| diff.to_owned())
 }

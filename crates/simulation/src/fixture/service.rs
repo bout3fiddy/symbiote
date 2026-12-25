@@ -474,6 +474,8 @@ fn unattended(case: Sample) -> Result<()> {
         assert!(state.asks.is_empty(), "never asked again");
         assert_eq!((state.sequence, state.budget.rounds), (1, 1));
         let others = 2..=12;
+        add(&repo, "other.py", case.source)?;
+        seen.switches.is_fruitless.store(true, Ordering::Relaxed);
         seen.change(|state| {
             state.sequence = *others.end();
             others.clone().for_each(|id| state.waiting.offer(id));

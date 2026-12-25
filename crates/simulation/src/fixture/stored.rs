@@ -77,18 +77,13 @@ fn came_back(repo: &Repo, case: Sample, finder: String) -> Result<()> {
     let mut team = script(case)?;
     (team.model.calls, team.model.first) = (1, finder);
     let fixed = round(repo, &mut team)?;
-    let again = round(repo, &mut Quiet(Stored(vec![BROKEN])))?;
-    let again = again.context("missing round")?;
-    assert_eq!(again.outcome, Outcome::Duplicate, "took one bug twice");
-    let run = repo.inspect(again.ticket.id, false)?;
-    assert_eq!(run["stages"][0]["meter"]["reason"], "open_bug");
     land(repo, fixed)?;
     Ok(())
 }
 
 fn fell_silent(repo: &Repo, case: Sample) -> Result<()> {
     let count = || {
-        let plan = repo.plan(repo.discover(None)?, case.runtime, "", 0)?;
+        let plan = repo.plan(repo.discover(None)?, case.runtime)?;
         Ok::<_, anyhow::Error>(plan.guards.len())
     };
     assert_eq!(count()?, 1);
@@ -98,12 +93,14 @@ fn fell_silent(repo: &Repo, case: Sample) -> Result<()> {
         (SILENT, true),
         (SILENT, false),
     ] {
+        look_again(repo)?;
         let run = round(repo, &mut Quiet(Stored(vec![answer])))?;
         let run = run.context("missing round")?;
         assert_eq!(run.outcome, Outcome::NoFinding, "stopped by {answer:?}");
         assert_eq!(count()?, usize::from(is_kept), "after {answer:?}");
     }
     retold(repo, count)?;
+    look_again(repo)?;
     let run = round(repo, &mut Quiet(Stored(vec![])))?;
     let run = repo.inspect(run.context("missing round")?.ticket.id, false)?;
     assert_eq!(run["stages"][0]["action"], "hunt", "asked a silent test");

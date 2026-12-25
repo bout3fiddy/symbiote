@@ -209,13 +209,10 @@ impl Scene {
         if way != Way::Handed {
             crate::delivery::preflight(&repo)?;
         }
-        fs::create_dir_all(&repo.state_dir)?;
-        if way == Way::Plain {
-            let mut state = repo.state()?;
-            state.changes = vec![case.path.to_owned()];
-            state.changes_break.clone_from(&state.changes);
-            repo.save(&state)?;
-        }
+        learn(&repo)?;
+        let one = "UPDATE line SET state = 'done', outcome = 'no_finding'
+            WHERE id = (SELECT max(id) FROM line WHERE kind = 'files')";
+        assert_eq!(repo.write(one, [])?, 1);
         fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
         let model = AnyStage(case, "supported");
         let model = Paid::new(model, &repo, death.is_frail)?;
@@ -320,6 +317,8 @@ impl Scene {
         if !state.waiting.is_empty() {
             return self.repo.land_latest().map(|_| ());
         }
+        let rested = "UPDATE line SET after_ms = 0 WHERE kind = 'files' AND after_ms > 0";
+        self.repo.write(rested, [])?;
         let mut controller = Controller {
             repo: &self.repo,
             options: options(),
