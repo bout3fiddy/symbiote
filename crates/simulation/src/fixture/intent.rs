@@ -2,6 +2,7 @@ use super::*;
 use std::collections::BTreeSet;
 use symbiote_core::Severity;
 use symbiote_core::intent;
+use symbiote_core::knobs::KNOBS;
 use symbiote_core::line::{Kind, due_again};
 use symbiote_engine::BudgetStop;
 use symbiote_engine::line::{AGENT, Body, Draft, Invariant, Progress, Row, SYMBIOTE};
@@ -200,6 +201,8 @@ fn walked() -> Result<()> {
         seen.extend(asked);
     }
     assert_eq!(repo.state()?.budget.rounds, 2, "took a round of the day");
+    let version = &repo.inspect(1, false)?["knobs"]["derive_version"];
+    assert_eq!(version, &json!(KNOBS.derive_version), "which instructions?");
     let jobs = &repo.report(50)?["standings"];
     for (job, count) in [("read", 1.0), ("derive", 2.0), ("find", 3.0)] {
         let models = jobs[job].as_object().context("nobody tried")?.values();

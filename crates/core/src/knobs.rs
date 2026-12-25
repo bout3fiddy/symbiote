@@ -18,6 +18,9 @@ pub struct Knobs {
     pub judge: Effort,
     pub repair: Effort,
     pub review: Effort,
+    pub read_version: u32,
+    pub derive_version: u32,
+    pub find_version: u32,
 }
 
 pub const KNOBS: Knobs = Knobs {
@@ -25,6 +28,9 @@ pub const KNOBS: Knobs = Knobs {
     judge: Effort::High,
     repair: Effort::High,
     review: Effort::High,
+    read_version: 2,
+    derive_version: 2,
+    find_version: 2,
 };
 
 pub const SOURCES: [(&str, &str); 4] = [
