@@ -7,13 +7,14 @@ use symbiote_core::line::{LOOKS_MAX, is_refused, looked as looked_enough};
 
 const LOOKS: &str = "WITH look AS MATERIALIZED (
         SELECT id FROM line WHERE kind = 'files'
-            AND same = (SELECT same FROM line WHERE id = ?1)
+            AND parent = (SELECT parent FROM line WHERE id = ?1)
     )
     SELECT record FROM trace WHERE id IN (
         SELECT id FROM run WHERE record ->> '$.run.row' IN (SELECT id FROM look)
             OR record ->> '$.run.bug' IN (
                 SELECT id FROM line WHERE parent IN (SELECT id FROM look)
             )
+        ORDER BY id DESC LIMIT 32
     ) ORDER BY id";
 const SEARCHERS: &str = "SELECT DISTINCT json_quote(model) FROM looked
     WHERE same = (SELECT same FROM line WHERE id = ?1)";
@@ -47,6 +48,20 @@ pub(super) fn refusals(looks: &[Trace]) -> Vec<Value> {
     let told: Vec<_> = told.collect();
     assert!(told.len() <= looks.len());
     assert!(told.iter().all(|one| one["outcome"].is_string()));
+    told
+}
+
+pub(super) fn fixes(looks: &[Trace]) -> Vec<Value> {
+    let landed = looks
+        .iter()
+        .filter(|run| run.outcome == Some(Outcome::Landed));
+    let told = landed.filter_map(|run| {
+        let title = run.title.as_ref()?;
+        Some(json!({"claim": title, "files": run.changed}))
+    });
+    let told: Vec<_> = told.collect();
+    assert!(told.len() <= looks.len());
+    assert!(told.iter().all(|one| one["claim"].is_string()));
     told
 }
 
@@ -84,8 +99,14 @@ pub(crate) fn note_read(db: &Saving<'_>, ticket: &Ticket, files: usize) -> Resul
 pub(crate) fn looked(db: &Saving<'_>, row: &Row, end: Outcome, is_claimed: bool) -> Result<()> {
     assert!(matches!(row.body, Body::Files(_)));
     assert_eq!(row.state, Progress::Taken);
-    let end = looked_enough(end, is_claimed, row.tries);
-    end.map_or_else(|| put_back(db, row, 0), |end| close(db, row, end))
+    let Some(answer) = looked_enough(end, is_claimed, row.tries) else {
+        return put_back(db, row, 0);
+    };
+    close(db, row, answer)?;
+    if end == Outcome::Landed {
+        look_again(db, row.clone())?;
+    }
+    Ok(())
 }
 
 fn close(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {

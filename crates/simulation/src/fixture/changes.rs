@@ -23,6 +23,7 @@ pub(super) fn replay() -> Result<()> {
     back(&repo)?;
     looked_at(&repo)?;
     given_up(&repo)?;
+    declined(&repo)?;
     gone(&repo)?;
     weighed()?;
     once_more()
@@ -305,6 +306,22 @@ fn given_up(repo: &Repo) -> Result<()> {
     waiting.retain(|(row, _)| row.parent == Some(asked));
     assert_eq!(waiting.len(), 1, "the same look twice");
     end(repo, waiting[0].0.id, "no_finding", 1)
+}
+
+fn declined(repo: &Repo) -> Result<()> {
+    let wrong = rule(repo, "It never ends.", Low)?;
+    let place = found(repo, wrong, &[RANGE])?;
+    end(repo, place, "no_finding", 1)?;
+    let declined = "UPDATE line SET outcome = 'declined' WHERE id = ?1";
+    assert_eq!(repo.write(declined, [wrong])?, 1);
+    touch(repo, RANGE)?;
+    learn(repo)?;
+    let open = looks(repo, true)?.into_iter().map(|(row, _)| row.parent);
+    assert!(
+        open.into_iter().all(|rule| rule != Some(wrong)),
+        "a wrong rule is due"
+    );
+    Ok(())
 }
 
 fn weighed() -> Result<()> {

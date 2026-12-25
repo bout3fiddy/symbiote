@@ -238,7 +238,7 @@ fn walked() -> Result<()> {
     let kinds = models.flat_map(|model| [&model["sound"], &model["unsound"]]);
     let tried = kinds.filter_map(|kind| kind["tries"].as_f64());
     assert_eq!((spent, tried.sum::<f64>().round()), (2, 2.0));
-    Ok(())
+    told_of(&repo)
 }
 
 fn landed(repo: &Repo) -> Result<()> {
@@ -278,11 +278,29 @@ fn landed(repo: &Repo) -> Result<()> {
         let ended = ["/unsound/tries", "/sound/right", "/open"].map(of);
         assert_eq!(ended, ends, "{job} not judged by what came below");
     }
-    let first = Some(Outcome::NoFinding);
-    assert_eq!(ends(repo, Kind::Files)?, [first, Some(Written)]);
+    let last = Some(Outcome::NoFinding);
+    let looks = ends(repo, Kind::Files)?;
+    assert_eq!(looks, [last, Some(Written), None], "no look after a fix");
+    assert_eq!(files(repo)?.parent, above[1].parent);
     let promises = ends(repo, Kind::Behaviour)?;
     assert_eq!(promises, [Some(Written)], "a rule from the bug of a rule");
     Ok(())
+}
+
+fn told_of(repo: &Repo) -> Result<()> {
+    for _ in 0..8 {
+        let (_, crew) = work_as(repo, Crew::new(&[nothing()], ""))?;
+        let told = &crew.asked[0].request;
+        if told.contains("\"repaired\"") {
+            assert!(
+                told.contains(SECOND) && told.contains("upper bound"),
+                "{told}"
+            );
+            assert!(told.contains("\"files\":[\"range.ts\""), "{told}");
+            return Ok(());
+        }
+    }
+    bail!("nobody is told of the fix")
 }
 
 fn turned_down() -> Result<()> {
@@ -393,7 +411,8 @@ fn vetoed() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let drop = "UPDATE line SET state = 'done',
-        outcome = iif(kind = 'files', 'stale', 'declined') WHERE kind IN ('invariant', 'files')";
+        outcome = iif(kind = 'files', 'stale', 'declined')
+        WHERE kind IN ('invariant', 'files') AND added_by <> 'symbiote'";
     assert_eq!(repo.write(drop, [])?, 2);
     commit(&repo, SPEC, Some(&format!("{MODULE}\\* More words.\n")))?;
     let (outcome, crew) = work(&repo, &[], "")?;
@@ -953,8 +972,10 @@ fn learnt() -> Result<()> {
         let mut hunt = found("another promise", sample(Runtime::Bun).probe);
         hunt["finding"]["breaks_invariant"] = json!(is_standing);
         if is_standing {
-            let sql = "UPDATE line SET added_by = 'symbiote' WHERE kind = 'invariant'";
-            assert_eq!(repo.write(sql, [])?, 1);
+            let others =
+                "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'files'
+                AND (added_by <> 'symbiote' OR body ->> '$.files[0].path' <> 'range.ts')";
+            assert!(repo.write(others, [])? > 1);
         }
         let (outcome, crew) = work(&repo, &[hunt], "supported")?;
         assert_eq!(outcome, Outcome::Ready);
@@ -969,8 +990,9 @@ fn learnt() -> Result<()> {
         let from = (rule.parent, rule.run, &*rule.words, Some(&rule.added_by));
         let writer = writer.map(|call| &call.model);
         assert_eq!(from, (Some(bug.id), Some(run), LEARNT, writer));
+        assert_eq!(bug.parent.is_some(), is_standing);
         let over = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'files'";
-        assert_eq!(repo.write(over, [])?, 1);
+        assert!(repo.write(over, [])? > 1);
         for (step, from, hunts) in [
             ("derive", "another promise", &[][..]),
             ("derive", SPEC, &[]),

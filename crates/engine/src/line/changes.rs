@@ -96,13 +96,10 @@ impl Repo {
             return Ok(None);
         };
         assert_eq!(row.state, Progress::Done);
-        let Body::Files(place) = row.body else {
-            bail!("row {} has no files", row.id);
-        };
-        let rule = row.parent.context("files of no invariant")?;
-        let again = self.change(|db| add(db, &look(rule, &row.words, place)))?;
-        assert!(again > row.id);
-        Ok(self.offered(now)?.into_iter().find(|row| row.id == again))
+        let again = self.change(|db| look_again(db, row))?;
+        assert!(again.is_none_or(|again| !tried.contains(&again)));
+        let mut offered = self.offered(now)?.into_iter();
+        Ok(offered.find(|row| Some(row.id) == again))
     }
 
     fn standing(&self) -> Result<Vec<Row>> {
@@ -133,7 +130,7 @@ impl Repo {
             rules = self.read(RULES, [])?;
         }
         assert!(rules.len() >= STANDING.len());
-        rules.retain(|rule| rule.outcome != Some(Outcome::Stale));
+        rules.retain(|rule| rule.outcome == Some(Outcome::Written));
         assert!(rules.iter().all(|rule| rule.state == Progress::Done));
         Ok(rules)
     }
@@ -191,6 +188,20 @@ impl Due {
             self.looks.push((waiting, look));
         }
     }
+}
+
+pub(super) fn look_again(db: &Saving<'_>, row: Row) -> Result<Option<u64>> {
+    let Body::Files(place) = row.body else {
+        bail!("row {} has no files", row.id);
+    };
+    let rule = row.parent.context("files of no invariant")?;
+    assert!(rule < row.id);
+    if super::row(db, rule)?.outcome != Some(Outcome::Written) {
+        return Ok(None);
+    }
+    let again = add(db, &look(rule, &row.words, place))?;
+    assert!(again > row.id);
+    Ok(Some(again))
 }
 
 fn look(rule: u64, words: &str, place: Files) -> Draft {

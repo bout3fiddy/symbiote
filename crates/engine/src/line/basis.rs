@@ -1,5 +1,5 @@
 use super::documents::{lose, parts};
-use super::looks::refusals;
+use super::looks::{fixes, refusals};
 use super::rule::resting;
 use super::whole::WHOLE;
 use super::*;
@@ -212,8 +212,12 @@ impl Repo {
                 .iter()
                 .find(|row| matches!(row.body, Body::Behaviour(_)));
             text = said.map_or_else(String::new, |said| passage(said, text));
-            let refused = refusals(&self.looks(row.id)?);
-            let more = [("passage", json!(text)), ("refused", json!(refused))];
+            let looks = self.looks(row.id)?;
+            let more = [
+                ("passage", json!(text)),
+                ("refused", json!(refusals(&looks))),
+                ("repaired", json!(fixes(&looks))),
+            ];
             let more = more
                 .into_iter()
                 .filter(|(_, told)| *told != json!("") && *told != json!([]));
