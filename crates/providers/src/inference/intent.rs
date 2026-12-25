@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::intent::{
     BEHAVIOURS_MAX, Behaviour, Entry, HOW_CHARS_MAX, INVARIANTS_MAX, Invariant, PLACES_MAX, Place,
-    Places, Skipped, brief,
+    Places, Skipped, squeezed,
 };
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::standing::Seat;
@@ -177,11 +177,14 @@ fn places(data: &Value, plan: &Plan) -> Checked {
     files.retain(|file| seen.insert(file.path.clone()));
     assert_eq!(files.len(), seen.len());
     assert!(files.len() <= PLACES_MAX);
-    let how = brief(data["how"].as_str().unwrap_or_default(), HOW_CHARS_MAX);
-    let how = how.map_err(|why| bad.push(format!("how {why}"))).ok();
-    if files.is_empty() {
-        return (vec![], bad, how);
+    let how = squeezed(data["how"].as_str().unwrap_or_default());
+    let how: String = how.chars().take(HOW_CHARS_MAX).collect();
+    if how.is_empty() {
+        bad.push("the answer needs a text named how".into());
+        return (vec![], bad, None);
     }
-    let good = how.map(|how| Entry::Files(Places { how, files }));
-    (good.into_iter().collect(), bad, None)
+    if files.is_empty() {
+        return (vec![], bad, Some(how));
+    }
+    (vec![Entry::Files(Places { how, files })], bad, None)
 }

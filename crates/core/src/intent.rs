@@ -9,7 +9,7 @@ pub const SENTENCE_CHARS_MAX: usize = 300;
 const QUOTE_CHARS_MIN: usize = 20;
 const DEFINITION_BYTES_MAX: usize = 4 * 1024;
 const GAP: &str = "\n\n";
-pub const HOW_CHARS_MAX: usize = 1500;
+pub const HOW_CHARS_MAX: usize = 2000;
 const _: () = {
     assert!(BEHAVIOURS_MAX <= INVARIANTS_MAX);
     assert!(PLACES_MAX > 0);

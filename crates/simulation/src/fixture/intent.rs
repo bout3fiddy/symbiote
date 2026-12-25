@@ -733,7 +733,7 @@ fn mended() -> Result<()> {
         }
     }
     let half: Answers = |_, _, _| {
-        json!({"how":HOW,"files":[{"path":"range.ts","why":"It clamps."},
+        json!({"how":format!("{HOW} ").repeat(50),"files":[{"path":"range.ts","why":"It clamps."},
             {"path":"gone.ts","why":"It is gone."}]})
     };
     assert_eq!(round(&repo, answers)?.1[0].0, "hunt");
@@ -744,6 +744,12 @@ fn mended() -> Result<()> {
         bail!("no files")
     };
     assert_eq!(place.files.len(), 1, "threw away what was right");
+    assert_eq!(
+        place.how.len(),
+        intent::HOW_CHARS_MAX,
+        "asked again for less"
+    );
+    assert!(place.how.starts_with(HOW));
     let told =
         "Refused: entry 2: gone.ts is no production code in catalog that can be repaired here.";
     assert_eq!(repo.inspect(5, false)?["covered"], told);

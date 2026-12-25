@@ -11,4 +11,4 @@ METHOD:
 6. Put the file first in which a mistake is most likely.
 
 OUTPUT:
-Return raw double-quoted JSON only with no Markdown: {"how":"how this part works, step by step, and where the invariant is upheld, in at most 6 sentences that say only what the code does; what looks like a weak spot comes last, as a question, never as a finding","files":[{"path":"path of the file as in catalog","why":"what it does for this invariant, in one short sentence"}]}. 1 to 12 files. If no code here has to do with the invariant, return {"how":"what you searched for, and why nothing fits","files":[]}.
+Return raw double-quoted JSON only with no Markdown: {"how":"how this part works, step by step, and where the invariant is upheld, in at most 6 sentences and 1200 characters that say only what the code does; what looks like a weak spot comes last, as a question, never as a finding","files":[{"path":"path of the file as in catalog","why":"what it does for this invariant, in one short sentence"}]}. 1 to 12 files. If no code here has to do with the invariant, return {"how":"what you searched for, and why nothing fits","files":[]}.
