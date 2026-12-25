@@ -11,12 +11,8 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::io::BufReader;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
 use std::time::{Duration, Instant};
-use symbiote_core::dispatch::{Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX, is_cut};
+use symbiote_core::dispatch::{Fault, Flow, PATIENCE_MS, WAIT_SECS_MAX};
 use symbiote_core::request::{CALL_MS_MAX, Charge, GROUP_MS, LISTED_MS, Listed, SURE_MS, Sent};
 use symbiote_engine::{BudgetStop, Origin, StreamFailure};
 
@@ -51,14 +47,12 @@ pub struct Boundless<'a> {
     api: String,
     key: String,
     stop: fn() -> bool,
-    moot: Vec<Arc<AtomicBool>>,
     failure_usage: Option<Usage>,
 }
 
 struct Call {
     profile: Profile,
     request: u64,
-    is_followup: bool,
     sent_bytes: usize,
     received_bytes: usize,
     wait_ms: u64,
@@ -76,11 +70,9 @@ impl Call {
         let flow = Flow::new(sent_bytes);
         assert!(flow.first_ms.is_none());
         assert!(flow.until_ms < TIMEOUT_SECS * 1000);
-        let mut messages = payload["messages"].as_array().into_iter().flatten();
         Self {
             profile,
             request,
-            is_followup: messages.any(|message| message["role"] == "assistant"),
             sent_bytes,
             received_bytes: 0,
             wait_ms: started.duration_since(asked).as_millis() as u64,
@@ -144,13 +136,12 @@ impl<'a> Boundless<'a> {
             api: api.to_owned(),
             key,
             stop,
-            moot: Vec::new(),
             failure_usage: None,
         }
     }
 
     fn cancelled(&self) -> bool {
-        (self.stop)() || self.moot.iter().any(|flag| flag.load(Ordering::Relaxed))
+        (self.stop)()
     }
 
     fn sleep_secs(&self, secs: u64) -> Result<()> {
@@ -372,11 +363,10 @@ impl<'a> Boundless<'a> {
             .and_then(|v| v.to_str().ok())
             .is_some_and(|ct| ct.to_ascii_lowercase().contains("event-stream"));
         if is_sse {
-            let moot = || self.moot.iter().any(|flag| flag.load(Ordering::Relaxed));
             let reader = BufReader::new(response.into_body().into_reader());
             parse_sse(reader, |bytes| {
                 call.received_bytes = bytes;
-                call.stalled() || is_cut((self.stop)(), moot(), call.is_followup)
+                call.stalled() || (self.stop)()
             })
         } else {
             response
@@ -473,10 +463,6 @@ impl ModelProvider for Boundless<'_> {
 
     fn take_failure_usage(&mut self) -> Option<Usage> {
         self.failure_usage.take()
-    }
-
-    fn cancel_on(&mut self, moot: Arc<AtomicBool>) {
-        self.moot.push(moot);
     }
 
     fn pause(&mut self, secs: u64) -> Result<()> {

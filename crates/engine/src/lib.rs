@@ -85,8 +85,6 @@ impl std::fmt::Display for BudgetStop {
 
 impl std::error::Error for BudgetStop {}
 
-pub type Work<'a> = (&'a Step, &'a Snapshot, &'a mut Sheet);
-
 pub trait Workers {
     fn models(&self) -> &'static [&'static str] {
         &[]
@@ -98,14 +96,6 @@ pub trait Workers {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply>;
-    fn execute_both(
-        &mut self,
-        plan: &Plan,
-        (step, snapshot, sheet): Work<'_>,
-        _: Work<'_>,
-    ) -> (Result<Reply>, Option<Result<Reply>>) {
-        (self.execute(step, plan, snapshot, sheet), None)
-    }
 }
 
 pub struct Options {

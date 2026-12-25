@@ -145,9 +145,7 @@ impl Exchange<'_> {
         stage: &Value,
         sheet: &mut Sheet,
     ) -> Result<Value> {
-        let answer = self.checked(model, stage, sheet, None, |_, data, _| {
-            Ok(Ok::<_, &str>(data))
-        })?;
+        let answer = self.checked(model, stage, sheet, None, |data, _| Ok(Ok::<_, &str>(data)))?;
         answer.map_err(anyhow::Error::msg)
     }
 
@@ -157,7 +155,7 @@ impl Exchange<'_> {
         stage: &Value,
         sheet: &mut Sheet,
         bench: Option<&Bench<'_>>,
-        mut check: impl FnMut(&mut M, Value, &mut Sheet) -> Result<Result<T, E>>,
+        mut check: impl FnMut(Value, &mut Sheet) -> Result<Result<T, E>>,
     ) -> Result<Result<T, E>> {
         assert!(!self.id.is_empty());
         assert!(self.max_turns <= TURNS_MAX);
@@ -193,7 +191,7 @@ impl Exchange<'_> {
                 }
             };
             let draft = data.to_string();
-            match check(model, data, sheet)? {
+            match check(data, sheet)? {
                 Ok(done) => {
                     chat.messages.push(Message::Assistant(draft));
                     sheet.thread = Some((self.id.to_owned(), json!(chat.messages)));

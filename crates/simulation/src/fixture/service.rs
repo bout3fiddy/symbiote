@@ -10,7 +10,7 @@ use symbiote_core::accept::{Gate, Merge};
 use symbiote_core::request::Charge;
 use symbiote_core::schedule::DELIVERY_WAIT_SECS;
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
-use symbiote_engine::{Origin, Sheet, State, Work};
+use symbiote_engine::{Origin, Sheet, State};
 use symbiote_providers::budget::{Pace, store};
 use symbiote_providers::sandbox::Unavailable;
 use symbiote_service::{DAY_SECS, Host, Settings, notify, notify_all};
@@ -94,13 +94,13 @@ impl Host for Stage {
     fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a> {
         let team = Team {
             model: resume::AnyStage(self.case, "supported"),
-            sandbox: early::Checks::new(self.case, early::Fault::None),
+            sandbox: Checks(self.case),
         };
         Ok(Shift(team, self.upstream.switches.clone(), pace))
     }
 
     fn sandbox(&self) -> impl Sandbox {
-        early::Checks::new(self.case, early::Fault::None)
+        Checks(self.case)
     }
 
     fn show(&self, event: Event) {
@@ -148,14 +148,6 @@ impl<W: Workers> Workers for Shift<'_, W> {
         let reply = team.execute(step, plan, snapshot, sheet);
         sheet.thread.take_if(|_| is_over);
         reply
-    }
-    fn execute_both(
-        &mut self,
-        plan: &Plan,
-        now: Work<'_>,
-        next: Work<'_>,
-    ) -> (Result<Reply>, Option<Result<Reply>>) {
-        self.0.execute_both(plan, now, next)
     }
 }
 

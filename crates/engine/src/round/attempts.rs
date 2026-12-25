@@ -92,7 +92,7 @@ impl Attempts {
         assert!(thread.is_none() || is_repair == self.correction.is_some());
         self.continued |= is_repair && thread.is_some();
         let panel = match step {
-            Step::Repair(_) | Step::Review(_) => self.panel.clone(),
+            Step::Review(_) => self.panel.clone(),
             _ => vec![],
         };
         Sheet {
@@ -262,9 +262,7 @@ impl Round {
             let message = "proposed edit matches a prior failed attempt; try a different fix";
             sheet.correction = Some(json!({"patch_error":message}));
             *reply = Reply::Repair(None);
-            if let Some(done) = sheet.ahead.take() {
-                sheet.discard(done.1);
-            }
+            sheet.ahead = None;
             return None;
         }
         self.next.attempts.author = sheet.meter.model.clone();

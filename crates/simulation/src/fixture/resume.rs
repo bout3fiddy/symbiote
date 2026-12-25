@@ -126,9 +126,7 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let verdict = if next > 2 { "" } else { "supported" };
     let (run, actions) = next_round(&repo, case, verdict)?;
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
-    let is_own = |step: &&Action| next > 2 || **step != Action::Repair;
-    let own = STEPS[next..].iter().filter(is_own);
-    assert!(actions.iter().eq(own), "{at} {end:?}: {actions:?}");
+    assert_eq!(actions, STEPS[next..], "{at} {end:?}");
     let run = repo.inspect(1, false)?;
     assert_eq!(run["stages"][0]["meter"]["model"], saved["hunter"]);
     let later = run["stages"].as_array().context("no stages")?[next..].iter();
@@ -210,7 +208,7 @@ fn paused(case: Sample) -> Result<()> {
     assert!(repo.pause(false)?.is_empty());
     let (run, actions) = next_round(&repo, case, "")?;
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
-    assert_eq!(actions, STEPS[4..], "judged twice");
+    assert_eq!(actions, STEPS[3..], "judged twice");
     assert!(repo.inspect(1, false)?["prior_attempts"].is_null());
     Ok(())
 }
@@ -596,13 +594,8 @@ impl Workers for Interrupt<'_> {
         STOP.store(is_cut && self.end == End::Stop, Ordering::Relaxed);
         if !is_cut || self.end == End::Stop {
             let reply = self.inner.execute(step, plan, snapshot, sheet);
-            let verified = sheet.ahead.as_mut();
-            let (action, votes) = match verified.and_then(|done| done.1.ahead.as_mut()) {
-                Some(done) => (Some(Action::Review), &mut done.1.meter.calls),
-                None => (step.action(), &mut sheet.meter.calls),
-            };
-            let spoiled = self.spoiled.filter(|(of, _)| action == Some(*of));
-            if let Some(((_, voter), vote)) = spoiled.zip(votes.last_mut()) {
+            let spoiled = self.spoiled.filter(|(of, _)| step.action() == Some(*of));
+            if let Some(((_, voter), vote)) = spoiled.zip(sheet.meter.calls.last_mut()) {
                 match voter {
                     Some(model) => vote.model = Some(model.into()),
                     None => vote.reason = Some("rejected".into()),

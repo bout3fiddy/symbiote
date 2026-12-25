@@ -1,11 +1,10 @@
 use super::*;
 use charges::{Paid, Tally, Told};
-use early::{Checks, Fault};
 use resume::AnyStage;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_core::request::HOLD_NANO_USD;
-use symbiote_engine::{BudgetStop, Origin, Sheet, Work};
+use symbiote_engine::{BudgetStop, Origin, Sheet};
 
 pub(in crate::fixture) const TABLES: [&str; 4] = ["state", "run", "line", "next"];
 const THREADS: usize = 8;
@@ -30,10 +29,13 @@ enum Answer {
     Unsaved,
 }
 
+type Seen = (Option<(Action, Answer)>, Vec<Value>);
+
 struct Life {
     requests: usize,
     unsaved: usize,
     cut_at: Option<(Action, Answer)>,
+    done: Vec<Value>,
     end: Value,
     bugs: Value,
     saves: u64,
@@ -78,11 +80,11 @@ pub(super) fn replay() -> Result<()> {
         assert!(whole.saves < SAVES_MAX && whole.charges < SAVES_MAX);
         assert!(whole.saves > 0 && whole.charges > 0);
         let next = AtomicU64::new(0);
-        let cut = || -> Result<(u64, Vec<(Action, Answer)>)> {
+        let cut = || -> Result<(u64, Vec<Seen>)> {
             let (mut stops, mut seen) = (0, vec![]);
             while let Some(death) = Death::nth(next.fetch_add(1, Ordering::Relaxed), &whole) {
                 let is_stopped = live(way, death).and_then(|cut| {
-                    seen.extend(cut.cut_at);
+                    seen.push((cut.cut_at, cut.done.clone()));
                     check(&whole, &cut)
                 });
                 let is_stopped = is_stopped.with_context(|| format!("{way:?} {death:?}"))?;
@@ -96,8 +98,9 @@ pub(super) fn replay() -> Result<()> {
             let cuts = cuts.map(|cut| cut.expect("a cut ended the scenario"));
             cuts.collect::<Result<_>>()
         })?;
+        let (seen, done): (Vec<_>, Vec<_>) = seen.into_iter().flatten().unzip();
+        saved_alone(&all.stages, &done);
         let steps = [Action::Hunt, Action::Judge, Action::Repair, Action::Review];
-        let steps = &steps[..if way == Way::Plain { 4 } else { 2 }];
         let cuts = steps.iter().flat_map(|step| {
             let answers = [Answer::InTheAir, Answer::Unsaved];
             answers.map(|answer| (*step, answer))
@@ -109,6 +112,21 @@ pub(super) fn replay() -> Result<()> {
         assert_eq!(stops, requests as u64, "one stop each");
     }
     Ok(())
+}
+
+fn saved_alone(steps: &[Value], done: &[Vec<Value>]) {
+    let steps: Vec<_> = steps.iter().map(|step| step[0].clone()).collect();
+    assert!(steps.ends_with(&[json!(Action::Review), json!(Action::Publish)]));
+    for nr in 0..=steps.len() {
+        let is_cut = done.iter().any(|done| *done == steps[..nr]);
+        let is_trial = nr > 0 && steps[nr - 1] == json!(Action::Repair);
+        assert_ne!(
+            is_cut,
+            is_trial,
+            "{:?} saved with another step",
+            &steps[..nr]
+        );
+    }
 }
 
 fn check(whole: &Life, cut: &Life) -> Result<bool> {
@@ -154,7 +172,7 @@ fn check(whole: &Life, cut: &Life) -> Result<bool> {
 fn live(way: Way, death: Death) -> Result<Life> {
     let dir = tempdir()?;
     let mut scene = Scene::new(dir.path(), way, death)?;
-    let (mut cut_at, mut unsaved) = (None, 0);
+    let (mut cut_at, mut unsaved, mut done) = (None, 0, vec![]);
     for _ in 0..3 * SETTLE_STEPS_MAX {
         let step = scene.step();
         scene.saved_steps()?;
@@ -162,6 +180,7 @@ fn live(way: Way, death: Death) -> Result<Life> {
         let is_cut = step.is_err() && left == 0;
         if is_cut {
             (cut_at, unsaved) = scene.lost_answers()?;
+            done = scene.done()?;
             scene.restart()?;
         }
         let [bills, told] = scene.bills()?;
@@ -179,6 +198,7 @@ fn live(way: Way, death: Death) -> Result<Life> {
                 requests: bills.len(),
                 unsaved,
                 cut_at,
+                done,
                 saves: SAVES_MAX - left,
                 charges: SAVES_MAX - fuse::left(&paid.books())?,
                 tally: paid.tally(&scene.repo)?,
@@ -221,18 +241,17 @@ impl Scene {
         let model = Paid::new(model, &repo, death.is_frail)?;
         fuse::refuel(&repo.store(), death.saves)?;
         fuse::refuel(&model.books(), death.charges)?;
-        let frail = || death.is_frail.then(|| Repo::open(root)).transpose();
         Ok(Self {
             case,
             host: MemHost {
                 main: repo.base()?.head,
-                frail: frail()?,
+                frail: death.is_frail.then(|| Repo::open(root)).transpose()?,
                 ..Default::default()
             },
             team: Mortal {
                 team: team(case, model),
-                is_plain: way == Way::Plain,
-                frail: frail()?,
+                repo: Repo::open(root)?,
+                is_frail: death.is_frail,
                 work: vec![],
             },
             is_moved: way != Way::Moved,
@@ -273,13 +292,21 @@ impl Scene {
         Ok((cut_at.map(|run| (run.action, answer)), unsaved))
     }
 
+    fn done(&self) -> Result<Vec<Value>> {
+        let sql = "SELECT record -> '$.action' FROM stage
+            WHERE record ->> '$.duration_ms' IS NOT NULL
+                AND run NOT IN (SELECT run FROM attempt)
+            ORDER BY run, nr";
+        self.repo.read(sql, [])
+    }
+
     fn restart(&mut self) -> Result<()> {
         fuse::refuel(&self.repo.store(), SAVES_MAX)?;
         self.repo = Repo::open(&self.repo.root)?;
         let paid = &mut self.team.team.model;
         fuse::refuel(&paid.books(), SAVES_MAX)?;
         paid.recover(&self.repo)?;
-        self.team.team.sandbox = Checks::new(self.case, Fault::None);
+        self.team.team.sandbox = Checks(self.case);
         self.repo.recover_workers()?;
         self.team.team.model.enter(&self.repo)
     }
@@ -396,20 +423,32 @@ impl Scene {
 }
 
 fn team(case: Sample, model: Paid) -> Team<Paid, Checks> {
-    let sandbox = Checks::new(case, Fault::None);
+    let sandbox = Checks(case);
     Team { model, sandbox }
 }
 
 struct Mortal {
     team: Team<Paid, Checks>,
-    is_plain: bool,
-    frail: Option<Repo>,
+    repo: Repo,
+    is_frail: bool,
     work: Vec<(u64, u64)>,
 }
 
 impl Mortal {
-    fn begin(&mut self, sheet: &Sheet) -> Result<()> {
-        self.frail.as_ref().map_or(Ok(()), lives)?;
+    fn begin(&mut self, step: &Step, sheet: &Sheet) -> Result<()> {
+        if self.is_frail {
+            lives(&self.repo)?;
+        }
+        let open = "SELECT record -> '$.action'
+            FROM (SELECT record FROM stage UNION ALL SELECT record FROM attempt)
+            WHERE record ->> '$.duration_ms' IS NULL";
+        let open: Vec<Action> = self.repo.read(open, [])?;
+        assert_eq!(
+            open.first(),
+            step.action().as_ref(),
+            "worked in another step"
+        );
+        assert_eq!(open.len(), 1, "went on before a step was written: {open:?}");
         let origin: &Origin = sheet.origin.as_ref().context("work of no attempt")?;
         self.work.push((origin.run, origin.attempt));
         Ok(())
@@ -424,27 +463,7 @@ impl Workers for Mortal {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
-        self.begin(sheet)?;
-        let reply = self.team.execute(step, plan, snapshot, sheet);
-        if self.is_plain
-            && let Some(done) = sheet.ahead.take()
-        {
-            sheet.discard(done.1);
-        }
-        reply
-    }
-    fn execute_both(
-        &mut self,
-        plan: &Plan,
-        now: Work<'_>,
-        next: Work<'_>,
-    ) -> (Result<Reply>, Option<Result<Reply>>) {
-        if self.is_plain {
-            return (self.execute(now.0, plan, now.1, now.2), None);
-        }
-        match self.begin(now.2) {
-            Ok(()) => self.team.execute_both(plan, now, next),
-            Err(killed) => (Err(killed), None),
-        }
+        self.begin(step, sheet)?;
+        self.team.execute(step, plan, snapshot, sheet)
     }
 }

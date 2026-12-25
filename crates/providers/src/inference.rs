@@ -43,7 +43,7 @@ pub fn ask<M: ModelProvider>(
     (plan, snapshot): (&Plan, &Snapshot),
     sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
-    trial: impl FnMut(&mut M, (&Edit, bool), &mut Sheet) -> Result<Option<Value>>,
+    trial: impl FnMut(&Edit, &mut Sheet) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     if step.is_front() {
         return intent::write(model, step, (plan, snapshot), sheet);
@@ -112,7 +112,7 @@ fn hunt(
     }
     let is_search = !is_mend && !is_more && task.plan.undo.is_none();
     let (mut reminders, mut is_partial) = (0, false);
-    let done = task.checked(model, stage, sheet, bench, |_, data, sheet: &mut Sheet| {
+    let done = task.checked(model, stage, sheet, bench, |data, sheet: &mut Sheet| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
         sheet.covered = note.or(sheet.covered.take());
         let is_own = data["finding"]["breaks_invariant"].as_bool();
@@ -177,13 +177,13 @@ fn repair<M: ModelProvider>(
     stage: &Value,
     sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
-    mut trial: impl FnMut(&mut M, (&Edit, bool), &mut Sheet) -> Result<Option<Value>>,
+    mut trial: impl FnMut(&Edit, &mut Sheet) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     let refused = &stage["correction"]["prior"]["replace_patch"];
     let refused: Option<Edit> = serde_json::from_value(refused.clone()).ok();
     let mut tried: Option<(Edit, Value)> = None;
     let mut trials = 0;
-    let outcome = task.checked(model, stage, sheet, bench, |model, data, sheet| {
+    let outcome = task.checked(model, stage, sheet, bench, |data, sheet| {
         let last = tried.as_ref().map(|(edit, _)| edit).or(refused.as_ref());
         let edit = match proposal(data, task.plan, task.snapshot, last) {
             Ok(edit) => edit,
@@ -191,13 +191,10 @@ fn repair<M: ModelProvider>(
         };
         let evidence = match &tried {
             Some((last, evidence)) if *last == edit => evidence.clone(),
-            earlier => {
-                let is_first = earlier.is_none() && stage["correction"].is_null();
-                match trial(model, (&edit, is_first), sheet)? {
-                    Some(evidence) => evidence,
-                    None => return Ok(Ok(Some(edit))),
-                }
-            }
+            _ => match trial(&edit, sheet)? {
+                Some(evidence) => evidence,
+                None => return Ok(Ok(Some(edit))),
+            },
         };
         trials += 1;
         assert!(trials <= TRIALS_MAX);

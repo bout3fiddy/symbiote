@@ -41,6 +41,10 @@ test("preserves equal five", () => {
             r.outcome,
             team.model.turn
         );
+        let refused = "SELECT json_quote(count(*)) FROM line
+            WHERE kind = 'fix' AND outcome = 'rejected'";
+        let refused = repo.read::<u64>(refused, [])?;
+        assert_eq!(refused, [2 * u64::from(reject_review)], "refused fixes");
     }
     Ok(())
 }

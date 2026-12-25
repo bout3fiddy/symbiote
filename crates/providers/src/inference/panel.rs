@@ -4,7 +4,6 @@ use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::atomic::Ordering;
 use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::standing::Seat;
@@ -196,7 +195,7 @@ fn vote(
         spares: &[],
         ..task
     };
-    let outcome = task.checked(model, stage, local, None, |_, vote, _| {
+    let outcome = task.checked(model, stage, local, None, |vote, _| {
         Ok(with_quotes(task, vote))
     });
     assert!(
@@ -279,9 +278,6 @@ impl Ballot {
         }
         self.votes.push(vote);
         self.summaries.push(clean_summary(summary));
-        if let Some(moot) = &sheet.moot {
-            moot.fetch_or(!vote.approve, Ordering::Relaxed);
-        }
         assert_eq!(self.votes.len(), self.summaries.len());
         Ok(())
     }

@@ -393,19 +393,15 @@ impl Round {
         sheet.fast = controller.repo.automatic()?;
         let begun = run.latest();
         sheet.origin = repo.origin(run.run.id, begun);
-        let (kind, above) = match &step {
-            Step::Review(_) => (Kind::Approval, self.row.as_ref().map(|row| row.id)),
-            _ => (Kind::Fix, self.ticket.bug),
+        let given = match step {
+            Step::Repair(_) => repo.given(Kind::Fix, self.ticket.bug)?,
+            Step::Review(_) => repo.given(Kind::Approval, self.row.as_ref().map(|row| row.id))?,
+            _ => None,
         };
-        let given = repo.given(kind, above)?;
-        let takes = |step: &Step| matches!(step, Step::Repair(_) | Step::Review(_));
         let result = match (&step, &given) {
-            (step, Some(row)) if takes(step) => self.snapshot.hand_in(&self.plan, row, &mut sheet),
+            (_, Some(row)) => self.snapshot.hand_in(&self.plan, row, &mut sheet),
             (Step::Publish(candidate), _) => self.publish(repo, candidate),
             (Step::Simulate(slice), _) => self.simulate(repo, workers, (&step, slice), &mut sheet),
-            (Step::Judge(proof), None) if self.next.attempts.failures.is_empty() => {
-                self.judge(repo, workers, &step, proof, &mut sheet)
-            }
             _ => workers.execute(&step, &self.plan, &self.snapshot, &mut sheet),
         };
         let _lock = repo.transaction(true)?;
@@ -413,7 +409,6 @@ impl Round {
         let ours = repo.trace(self.ticket.id)?.context("missing trace")?;
         let is_ours = ours.is_pending() && ours.latest() == begun;
         ensure!(is_ours, "worker ticket changed");
-        let given = given.filter(|_| takes(&step));
         match result {
             Ok(reply) => self.record(repo, reply, sheet, given)?,
             Err(error) => {
@@ -442,38 +437,6 @@ impl Round {
             return Ok(Reply::Simulate(Verdict::Skipped));
         }
         workers.execute(step, &self.plan, &self.snapshot, sheet)
-    }
-
-    fn judge(
-        &mut self,
-        repo: &Repo,
-        workers: &mut impl Workers,
-        step: &Step,
-        proof: &Proof,
-        sheet: &mut Sheet,
-    ) -> Result<Reply> {
-        assert!(sheet.origin.is_some());
-        let spare = repo.snapshot(&self.plan)?;
-        let repair = Step::Repair(proof.clone());
-        let (attempts, finders) = (&mut self.next.attempts, sheet.exclude_models.clone());
-        let mut spent = attempts.sheet(&repair, &self.state, &self.plan, finders);
-        spent.fast = sheet.fast;
-        spent.origin.clone_from(&sheet.origin);
-        assert!(spent.correction.is_none());
-        let (result, ahead) = workers.execute_both(
-            &self.plan,
-            (step, &self.snapshot, sheet),
-            (&repair, &spare, &mut spent),
-        );
-        assert!(sheet.ahead.is_none());
-        match ahead {
-            Some(Ok(reply)) if matches!(result, Ok(Reply::Judge(true))) => {
-                sheet.ahead = Some(Box::new((reply, spent)));
-            }
-            _ => sheet.discard(spent),
-        }
-        assert!(sheet.ahead.is_none() || result.is_ok());
-        result
     }
 
     fn publish(&self, repo: &Repo, candidate: &Candidate) -> Result<Reply> {

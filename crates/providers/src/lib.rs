@@ -20,20 +20,11 @@ pub use sandbox::{Capacity, Sandbox};
 pub use symbiote_engine::Probe;
 pub use verification::{check as check_sandbox, known_failures};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, bail};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::convert::Infallible;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
 use symbiote_core::{Candidate, Claim, Edit, Reply, Step};
-use symbiote_engine::{BudgetStop, Plan, Sheet, Snapshot, Work, Workers, now_ms};
-
-type AtomicFlag = Arc<AtomicBool>;
-
-const PATIENCE_MAX: Duration = Duration::from_secs(60);
+use symbiote_engine::{Plan, Sheet, Snapshot, Workers, now_ms};
 
 pub struct Team<M, S> {
     pub model: M,
@@ -60,13 +51,12 @@ fn execute_with<M: ModelProvider, S: Sandbox>(
     let Step::Repair(proof) = step else {
         return inference::ask(model, step, place, sheet, Some(&bench), untried);
     };
-    let trial = |model: &mut M, (edit, is_first): (&Edit, bool), sheet: &mut Sheet| {
+    let trial = |edit: &Edit, sheet: &mut Sheet| {
         let candidate = Candidate {
             proof: proof.clone(),
             edit: edit.clone(),
         };
-        let draft = (candidate, is_first);
-        reviewed_trial(model, *sandbox.borrow_mut(), place, draft, sheet)
+        verification::trial(*sandbox.borrow_mut(), place, &candidate, sheet)
     };
     inference::ask(model, step, place, sheet, Some(&bench), trial)
 }
@@ -80,71 +70,8 @@ fn bench<'a, S: Sandbox>(
     move |claim| verification::experiment(*sandbox.borrow_mut(), place, claim)
 }
 
-fn untried<M>(_: &mut M, _: (&Edit, bool), _: &mut Sheet) -> Result<Option<Value>> {
+fn untried(_: &Edit, _: &mut Sheet) -> Result<Option<Value>> {
     bail!("only a repair is tried")
-}
-
-fn reviewed_trial<M: ModelProvider, S: Sandbox>(
-    model: &mut M,
-    sandbox: &mut S,
-    (plan, snapshot): (&Plan, &Snapshot),
-    (candidate, is_first): (Candidate, bool),
-    sheet: &mut Sheet,
-) -> Result<Option<Value>> {
-    let spare = snapshot.twin(plan)?;
-    assert_ne!(spare.path(), snapshot.path());
-    let author = sheet.meter.model.clone();
-    assert!(author.is_some());
-    let mut review = Sheet {
-        exclude_models: sheet.exclude_models.iter().cloned().chain(author).collect(),
-        panel: std::mem::take(&mut sheet.panel),
-        origin: sheet.origin.clone(),
-        ..Default::default()
-    };
-    let moot = AtomicFlag::default();
-    let step = Step::Review(candidate.clone());
-    let patience = if is_first {
-        sandbox.patience()
-    } else {
-        PATIENCE_MAX
-    };
-    let (running, trial) = mpsc::sync_channel(1);
-    let mut problem = None;
-    let (tried, reply) = model.run_parallel(
-        |_| {
-            let tried = verification::trial(sandbox, (plan, &spare), &candidate, sheet);
-            let settled = matches!(tried, Ok(None)) && sheet.ahead.is_some();
-            moot.store(!settled, Ordering::Relaxed);
-            drop(running);
-            problem = tried?;
-            Ok(None)
-        },
-        |model| {
-            model.cancel_on(moot.clone());
-            ensure!(outlived(trial, patience, &moot), BudgetStop("cancelled"));
-            let ask =
-                |m: &mut Sheet| inference::ask(model, &step, (plan, snapshot), m, None, untried);
-            timed(&mut review, ask).map(Some)
-        },
-    );
-    if let Some(Ok(Some(reply))) = reply
-        && !moot.load(Ordering::Relaxed)
-        && let Some(verified) = &mut sheet.ahead
-    {
-        verified.1.ahead = Some(Box::new((reply, review)));
-    } else {
-        sheet.discard(review);
-    }
-    tried?;
-    assert!(problem.is_none() || sheet.ahead.is_none());
-    Ok(problem)
-}
-
-fn outlived(trial: Receiver<Infallible>, patience: Duration, moot: &AtomicBool) -> bool {
-    assert!(patience <= PATIENCE_MAX);
-    let news = trial.recv_timeout(patience);
-    assert!(news.is_err());
-    !moot.load(Ordering::Relaxed)
 }
 
 fn timed(sheet: &mut Sheet, work: impl FnOnce(&mut Sheet) -> Result<Reply>) -> Result<Reply> {
@@ -174,35 +101,5 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         timed(sheet, |sheet| {
             execute_with(model, sandbox, step, plan, snapshot, sheet)
         })
-    }
-    fn execute_both(
-        &mut self,
-        plan: &Plan,
-        (judge, source, sheet): Work<'_>,
-        (repair, spare, spent): Work<'_>,
-    ) -> (Result<Reply>, Option<Result<Reply>>) {
-        assert!(matches!(judge, Step::Judge(_)));
-        assert!(matches!(repair, Step::Repair(_)));
-        assert_ne!(source.path(), spare.path());
-        let moot = AtomicFlag::default();
-        let sandbox = &mut self.sandbox;
-        sheet.moot = Some(moot.clone());
-        let verdict = |model: &mut M| {
-            let ask =
-                |m: &mut Sheet| inference::ask(model, judge, (plan, source), m, None, untried);
-            let reply = timed(sheet, ask);
-            let approved = matches!(reply, Ok(Reply::Judge(true)));
-            moot.fetch_or(!approved, Ordering::Relaxed);
-            reply
-        };
-        let (verdict, ahead) = self.model.run_parallel(verdict, |model| {
-            model.cancel_on(moot.clone());
-            timed(spent, |m| {
-                execute_with(model, sandbox, repair, plan, spare, m)
-            })
-        });
-        let stopped = moot.load(Ordering::Relaxed);
-        assert!(stopped || matches!(verdict, Ok(Reply::Judge(true))));
-        (verdict, ahead.filter(|reply| reply.is_ok() || !stopped))
     }
 }

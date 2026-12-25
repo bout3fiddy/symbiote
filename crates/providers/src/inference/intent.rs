@@ -68,7 +68,7 @@ pub(super) fn write(
     let stage = json!({"instructions": told, "request": basis.request});
     let mut kept = vec![];
     let mut is_told = false;
-    let done = task.checked(model, &stage, sheet, None, |_, data, sheet: &mut Sheet| {
+    let done = task.checked(model, &stage, sheet, None, |data, sheet: &mut Sheet| {
         let (good, bad, note) = match step {
             Step::Read => behaviours(&data, &basis.text),
             Step::Derive if is_whole => rules(&data, basis),

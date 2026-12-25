@@ -97,8 +97,6 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
         'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
             OR line.parent IN (SELECT id FROM line WHERE kind = 'invariant'
                 AND added_by = 'symbiote')), 'true', 'false')),
-        'is_drafting', json(iif(kind = 'proof' AND body ->> '$.step.repair' IS NULL
-            AND body ->> '$.attempts.failures' = '[]', 'true', 'false')),
         'is_behind', json(iif(kind = 'behaviour' AND EXISTS (SELECT 1 FROM line AS near
             WHERE near.parent = line.parent AND near.kind = 'behaviour' AND near.state = 'taken'),
             'true', 'false')),
@@ -129,10 +127,6 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
         AND NOT EXISTS (SELECT 1 FROM line AS bug
             WHERE bug.parent = last AND bug.outcome = 'landed')
     WHERE up.parent IS NULL";
-const WORKING: &str = "SELECT json_quote(action) FROM working
-    UNION ALL SELECT json_quote('repair') FROM working JOIN line ON run = working.id
-    WHERE action = 'judge' AND kind = 'proof' AND state = 'taken'
-        AND body ->> '$.attempts.failures' = '[]'";
 const ABOVE: &str = "WITH RECURSIVE up (id, parent) AS (
         SELECT id, parent FROM line WHERE id = ?1
         UNION ALL
@@ -521,7 +515,7 @@ impl Repo {
     }
 
     pub(crate) fn steps(&self) -> Result<Vec<Action>> {
-        let working = self.read::<Action>(WORKING, [])?;
+        let working = self.read::<Action>("SELECT json_quote(action) FROM working", [])?;
         assert!(working.len() <= crate::state::HISTORY_MAX);
         assert!(!working.contains(&Action::Plan));
         Ok(working)

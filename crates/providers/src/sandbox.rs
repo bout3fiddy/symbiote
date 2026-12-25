@@ -3,7 +3,6 @@ use serde_json::Value;
 use std::fmt;
 use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
 use symbiote_core::pace::{Account, DAY_MS, MAX_PERIOD_MS, Month};
 use symbiote_core::schedule::WORKERS_MAX;
 use symbiote_engine::process;
@@ -11,7 +10,6 @@ use symbiote_engine::process;
 pub(crate) const OUTPUT_BYTES_MAX: usize = 256 * 1024;
 pub const ARCHIVE_BYTES_MAX: usize = 128 * 1024 * 1024;
 const ARCHIVE_TIMEOUT_SECS: u64 = 120;
-const PROOF_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug)]
 pub struct Unavailable(pub &'static str);
@@ -32,9 +30,6 @@ impl std::error::Error for Unavailable {}
 
 pub trait Sandbox: Send {
     fn run(&mut self, root: &Path) -> Result<Vec<u8>>;
-    fn patience(&self) -> Duration {
-        PROOF_WAIT
-    }
 }
 
 pub trait Capacity: Send + Sync {

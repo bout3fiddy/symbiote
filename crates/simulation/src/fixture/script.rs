@@ -251,3 +251,25 @@ fn copy_tests(runtime: Runtime, root: &Path, destination: &Path) -> Result<()> {
 
     Ok(())
 }
+
+pub(super) struct Checks(pub(super) Sample);
+
+impl Sandbox for Checks {
+    fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+        let source = fixture_text(root.join(self.0.path))?;
+        let probe = if source.contains(self.0.before) {
+            json!({"code":1,"output":"AssertionError: 12 != 9"})
+        } else {
+            json!({"code":0,"output":"SYMBIOTE_PASS"})
+        };
+        let suite = fixture_text(root.join(RUNNER))?.contains(r#"\"suite\":true"#);
+        let check = json!({"phase":"check","index":0,"code":0,"duration_ms":1});
+        let result = json!({
+            "checks":true,
+            "probes":[probe, probe, probe],
+            "timings":if suite { vec![check] } else { vec![] },
+            "guards":[],
+        });
+        Ok(format!("SYMBIOTE_RESULT={result}\n").into_bytes())
+    }
+}

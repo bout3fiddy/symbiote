@@ -1,7 +1,6 @@
 use crate::catalog::{Profile, TOKENS_MAX};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, atomic::AtomicBool};
 pub use symbiote_core::knobs::Effort;
 use symbiote_engine::{BudgetStop, Meter, Origin};
 
@@ -27,8 +26,6 @@ pub trait ModelProvider {
     fn take_failure_usage(&mut self) -> Option<Usage> {
         None
     }
-
-    fn cancel_on(&mut self, _: Arc<AtomicBool>) {}
 
     fn pause(&mut self, _: u64) -> Result<()> {
         Ok(())

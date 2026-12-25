@@ -10,8 +10,7 @@ use symbiote_core::line::Kind;
 use symbiote_core::{Action, Outcome, Reply, Step};
 use symbiote_engine::line::{Body, Document, Draft, Row, SYMBIOTE, Told};
 use symbiote_engine::{
-    Bug, Controller, Event, Options, Plan, RUNNER, Record, Repo, Sheet, Snapshot, Work, Workers,
-    process,
+    Bug, Controller, Event, Options, Plan, RUNNER, Record, Repo, Sheet, Snapshot, Workers, process,
 };
 use symbiote_providers::{Model, Request, Response, Sandbox, Team};
 use tempfile::tempdir;
@@ -26,7 +25,6 @@ mod checks;
 mod database;
 mod diagnostic;
 mod durability;
-mod early;
 mod failures;
 mod finds;
 mod first_run;
@@ -61,7 +59,7 @@ mod told;
 mod tools;
 mod whole;
 
-use script::{Disposable, script};
+use script::{Checks, Disposable, script};
 
 const STEPS_MAX: usize = 256;
 
@@ -85,14 +83,6 @@ impl<W: Workers> Workers for OneFind<'_, W> {
         let reply = self.0.execute(step, plan, snapshot, sheet);
         sheet.thread.take_if(|_| *step == Step::Hunt);
         reply
-    }
-    fn execute_both(
-        &mut self,
-        plan: &Plan,
-        judge: Work<'_>,
-        repair: Work<'_>,
-    ) -> (Result<Reply>, Option<Result<Reply>>) {
-        self.0.execute_both(plan, judge, repair)
     }
 }
 
@@ -119,7 +109,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 36] = [
+const SCENES: [Scene; 35] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -143,7 +133,6 @@ const SCENES: [Scene; 36] = [
     ("panel", panel::efficiency_pool_and_panel_replay),
     ("durability", durability::north_star_durability_replay),
     ("standings", standings::replay),
-    ("early step", early::early_replay),
     ("test bench", bench::replay),
     ("line of rows", line::replay),
     ("map of invariants", invariants::replay),

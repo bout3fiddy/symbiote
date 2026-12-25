@@ -67,7 +67,6 @@ pub struct Waiting {
     pub tries: u32,
     pub misses: u32,
     pub step: Action,
-    pub is_drafting: bool,
     pub is_behind: bool,
     pub is_reported: bool,
     pub is_wide: bool,
@@ -173,11 +172,6 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action]) -> Vec<Waiting> {
     assert!(
         waiting
             .iter()
-            .all(|row| is_kind(row.is_drafting, row, Kind::Proof))
-    );
-    assert!(
-        waiting
-            .iter()
             .all(|row| is_kind(row.is_again || row.is_changed, row, Kind::Files))
     );
     assert!(
@@ -187,8 +181,7 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action]) -> Vec<Waiting> {
     );
     waiting.retain(|row| {
         let is_open = place(row).is_some_and(|place| open[place]);
-        let is_free = !row.is_drafting || has_seat(Action::Repair, working);
-        (is_open || row.is_reported) && is_free && !row.is_behind && has_seat(row.step, working)
+        (is_open || row.is_reported) && !row.is_behind && has_seat(row.step, working)
     });
     waiting.sort_unstable_by_key(|row| {
         let is_tried = row.tries > 0;

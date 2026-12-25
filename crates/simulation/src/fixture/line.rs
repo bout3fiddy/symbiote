@@ -54,7 +54,6 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
             .iter()
             .find(|seat| seat.0 == kind)
             .map_or(Action::Plan, |seat| seat.1),
-        is_drafting: false,
         is_behind: false,
         is_reported: false,
         is_wide: false,
@@ -113,19 +112,13 @@ fn seated() {
     for (step, other) in [
         (Hunt, Baseline),
         (Judge, Prove),
+        (Judge, Repair),
         (Review, Verify),
         (Review, Publish),
     ] {
         assert!(!has_seat(step, &[other; 4]), "{other:?} has its own seats");
         assert!(!has_seat(other, &[step; 4]), "{other:?} has its own seats");
     }
-    let judged = Waiting {
-        step: Judge,
-        is_drafting: true,
-        ..waiting(1, Kind::Proof)
-    };
-    assert_eq!(ids(vec![judged], &[Judge, Repair]), [1]);
-    assert!(ids(vec![judged], &[Repair; 2]).is_empty(), "a third fix");
 }
 
 fn rests() {

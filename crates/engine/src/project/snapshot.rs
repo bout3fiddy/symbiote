@@ -25,7 +25,7 @@ impl Snapshot {
         self.dir.path()
     }
 
-    pub fn twin(&self, plan: &Plan) -> Result<Self> {
+    pub(crate) fn twin(&self, plan: &Plan) -> Result<Self> {
         let dir = private_dir(&std::env::temp_dir())?;
         for file in &plan.files {
             let path = dir.path().join(&file.path);

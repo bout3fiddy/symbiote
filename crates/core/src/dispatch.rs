@@ -72,10 +72,6 @@ impl Flow {
     }
 }
 
-pub fn is_cut(stopped: bool, moot: bool, is_followup: bool) -> bool {
-    stopped || moot && !is_followup
-}
-
 #[derive(Default)]
 pub struct Attempts {
     refused: u64,

@@ -204,11 +204,10 @@ impl<M> Paid<M> {
         for id in 1..=repo.last_run()? {
             let run = repo.inspect(id, false)?;
             let list = |name: &str| run[name].as_array().into_iter().flatten();
-            let all: Vec<_> = list("prior_attempts").chain(list("stages")).collect();
             let mut told = |stage: &&Value| -> Result<Option<Value>> {
                 let mut asked = vec![];
                 for (_, call) in calls(stage) {
-                    let nr = self.paid(id, (stage, call), &all, &rows)?;
+                    let nr = self.paid(id, (stage, call), &rows)?;
                     paid.extend(nr);
                     let question = nr.and_then(|nr| self.asked.get(&nr));
                     asked.push(json!([question, call["reason"]]));
@@ -247,7 +246,6 @@ impl<M> Paid<M> {
         &self,
         run: u64,
         (stage, call): (&Value, &Value),
-        stages: &[&Value],
         rows: &BTreeMap<u64, Paying>,
     ) -> Result<Option<u64>> {
         let Some(nr) = call["request"].as_u64() else {
@@ -258,8 +256,8 @@ impl<M> Paid<M> {
         let row = rows.get(&nr).context("a call of another project")?;
         assert_eq!(row.run, run, "charged to another run");
         assert_eq!(call["estimated_nano_usd"], row.nano_usd);
-        let is_own = is_own(stages, stage, row.attempt, rows);
-        assert!(is_own, "charged to another attempt");
+        let begun = stage["started_ms"].as_u64();
+        assert_eq!(begun, Some(row.attempt), "charged to another attempt");
         Ok(Some(nr))
     }
 }
@@ -267,27 +265,6 @@ impl<M> Paid<M> {
 fn calls<'a>(stage: &'a &'a Value) -> impl Iterator<Item = (&'a Value, &'a Value)> {
     let calls = stage["meter"]["calls"].as_array().into_iter().flatten();
     calls.map(move |call| (*stage, call))
-}
-
-fn is_own(stages: &[&Value], stage: &Value, attempt: u64, rows: &BTreeMap<u64, Paying>) -> bool {
-    let begun = |stage: &Value| stage["started_ms"].as_u64();
-    if begun(stage) == Some(attempt) {
-        return true;
-    }
-    let beside = match stage["action"].as_str() {
-        Some("repair") => "judge",
-        Some("review") => "repair",
-        _ => return false,
-    };
-    let earlier = stages.iter().filter(|other| other["action"] == beside);
-    let earlier = earlier.filter(|other| begun(other) < begun(stage));
-    let Some(beside) = earlier.max_by_key(|other| begun(other)) else {
-        return false;
-    };
-    let paid = calls(beside).filter_map(|(_, call)| rows.get(&call["request"].as_u64()?));
-    let paid: Vec<_> = paid.map(|row| row.attempt).collect();
-    let is_ahead = !paid.is_empty() && paid.iter().all(|by| *by == attempt);
-    begun(beside) == Some(attempt) || stage["action"] == "review" && is_ahead
 }
 
 fn question(messages: &[Message]) -> Value {

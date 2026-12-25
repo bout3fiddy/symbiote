@@ -40,7 +40,6 @@ fn in_turn() {
         tries: 0,
         misses: 0,
         step: Action::Hunt,
-        is_drafting: false,
         is_behind: false,
         is_reported: id == 9,
         is_wide: false,

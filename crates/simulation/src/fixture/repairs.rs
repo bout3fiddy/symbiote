@@ -29,7 +29,7 @@ fn crowded() -> Result<()> {
     for (bytes, asked) in [(1, 2), (CROWD_BYTES, 1)] {
         let mut team = Team {
             model: Rambler(case, bytes, 0),
-            sandbox: early::Checks::new(case, early::Fault::None),
+            sandbox: Checks(case),
         };
         let mut sheet = symbiote_engine::Sheet::default();
         let reply = team.execute(&step, &plan, &snapshot, &mut sheet)?;

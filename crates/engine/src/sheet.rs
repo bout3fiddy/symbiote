@@ -1,7 +1,6 @@
 use crate::{Meter, Repo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::{Arc, atomic::AtomicBool};
 use symbiote_core::Reply;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,8 +33,6 @@ pub struct Sheet {
     #[serde(skip)]
     pub panel: Vec<(String, Value)>,
     #[serde(skip)]
-    pub moot: Option<Arc<AtomicBool>>,
-    #[serde(skip)]
     pub origin: Option<Origin>,
 }
 
@@ -54,20 +51,5 @@ impl Repo {
             run,
             attempt,
         })
-    }
-}
-
-impl Sheet {
-    pub fn discard(&mut self, spent: Sheet) {
-        let known = self.meter.calls.len();
-        let mut next = Some(spent);
-        while let Some(Sheet { meter, ahead, .. }) = next {
-            self.meter.calls.extend(meter.calls);
-            next = ahead.map(|done| done.1);
-        }
-        for call in &mut self.meter.calls[known..] {
-            call.reason = Some("discarded".into());
-        }
-        assert!(self.meter.calls.len() >= known);
     }
 }
