@@ -92,10 +92,10 @@ impl Selection {
         plan: &mut Plan,
         hunters: &[&str],
         is_told: bool,
+        tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
         let busy = repo.held_files(state)?;
-        let fitting = repo.fitting_bugs(runtime, &busy, &plan.editable)?;
         let mut offered = repo.offered(now_ms()?)?;
         offered.retain(|row| row.kind <= Kind::Bug && (row.is_reported || !is_told));
         let mut selected = Self::default();
@@ -107,23 +107,13 @@ impl Selection {
             if selected.start.is_some() {
                 break;
             }
-            if next.kind != Kind::Bug {
-                selected.follow(repo, plan, &next, &busy, hunters)?;
-                continue;
-            }
-            if !fitting.contains(&next.id) {
-                continue;
-            }
-            let bug = repo.row(next.id)?;
-            let runs = bugs::runs_on(&repo.store().open()?, bug.id)?;
-            match selected.seen(repo, bug.bug()?, &runs)? {
-                Some((target, _)) if busy.contains(&target) => {}
-                Some((target, claim)) => {
-                    selected.prove(repo, plan, (&bug, &runs), &target, claim)?;
-                }
-                None => selected.search(repo, plan, (&bug, &runs), &busy, hunters)?,
+            *tried = Some(Tried::Row(next));
+            match next.kind {
+                Kind::Bug => selected.take_up(repo, plan, next.id, &busy, hunters)?,
+                _ => selected.follow(repo, plan, &next, &busy, hunters)?,
             }
         }
+        tried.take_if(|_| selected.start.is_none());
         assert_eq!(runtime, plan.recipe.runtime);
         let is_placed = selected.bug.is_some() || selected.row.is_some();
         assert_eq!(selected.start.is_some(), is_placed);
@@ -147,21 +137,18 @@ impl Selection {
         assert!(self.bug.is_none());
         assert!(self.start.is_none());
         let id = next.id;
-        let rows = match repo.above(id) {
-            Err(error) if error.is::<serde_json::Error>() => {
-                eprintln!("Row {id} can't be read: {error:#}");
-                return repo.change(|db| line::withdraw(db, id, Outcome::Interrupted));
-            }
-            rows => rows?,
-        };
+        let rows = repo.above(id)?;
         let Some(step) = rows[0].step() else {
             return Ok(());
         };
         assert_eq!(rows[0].id, id);
         assert_eq!(step.action(), Some(next.step));
         let is_so = match &rows[0].body {
-            Body::Files(place) if busy.contains(&place.files[0].path) => return Ok(()),
             Body::Files(place) => {
+                let target = &place.files.first().context("no files")?.path;
+                if busy.contains(target) {
+                    return Ok(());
+                }
                 let is_gone = |file: &Place| !plan.editable.contains_key(&file.path);
                 if place.files.iter().any(is_gone) {
                     repo.change(|db| line::find_again(db, &rows[0]))?;
@@ -174,7 +161,6 @@ impl Selection {
                     run.run.bug.is_some() || run.verdict() != Some(Outcome::Interrupted)
                 };
                 let pool = fresh(looks.iter().filter(is_seen), hunters);
-                let target = &place.files[0].path;
                 let mut focused = repo.plan_for_report(found, runtime, target, &pool)?;
                 let is_so = repo.rest_on(&mut focused, &rows)?;
                 if is_so {
@@ -191,6 +177,39 @@ impl Selection {
             repo.leave_out(id)?;
         }
         assert_eq!(self.row.is_some(), plan.basis.is_some());
+        Ok(())
+    }
+
+    fn take_up(
+        &mut self,
+        repo: &Repo,
+        plan: &mut Plan,
+        id: u64,
+        busy: &BTreeSet<String>,
+        hunters: &[&str],
+    ) -> Result<()> {
+        assert!(self.start.is_none());
+        let row = repo.row(id)?;
+        let bug = row.bug()?;
+        let runs = bugs::runs_on(&repo.store().open()?, id)?;
+        let seen = self.seen(repo, bug, &runs)?;
+        let found = seen.as_ref().map(|(target, _)| target);
+        if [bug.target.as_ref(), found]
+            .into_iter()
+            .flatten()
+            .any(|path| busy.contains(path))
+        {
+            return Ok(());
+        }
+        let Some(seen) = seen else {
+            return self.search(repo, plan, (&row, &runs), busy, hunters);
+        };
+        self.prove(repo, plan, (&row, &runs), seen)?;
+        assert!(self.bug.is_none_or(|bug| bug == id));
+        assert_eq!(self.bug.is_some(), self.start.is_some());
+        if self.bug.is_none() {
+            repo.change(|db| bugs::withdraw(db, id, Outcome::Stale))?;
+        }
         Ok(())
     }
 
@@ -258,27 +277,23 @@ impl Selection {
         repo: &Repo,
         plan: &mut Plan,
         (row, runs): (&Row, &[Trace]),
-        target: &str,
-        claim: Claim,
+        (target, claim): (String, Claim),
     ) -> Result<()> {
         let bug = row.bug()?;
         assert!(self.start.is_none());
         assert!(row.outcome.is_none());
         let runtime = plan.recipe.runtime;
         let existing = claim.existing.as_deref();
-        let key = journal::claim_fingerprint(target, &claim.probe, existing, &claim.title);
-        if plan.blocked.contains_key(&key) || !plan.editable.contains_key(target) {
+        let key = journal::claim_fingerprint(&target, &claim.probe, existing, &claim.title);
+        let is_other = bug.runtime.is_some_and(|own| own != runtime);
+        let is_gone = is_other || !plan.editable.contains_key(&target);
+        if is_gone || plan.blocked.contains_key(&key) {
             return Ok(());
         }
         let lens = runs.last().and_then(|run| run.lens);
         let found = repo.discover(Some(runtime))?;
-        let Ok(mut focused) = repo.plan_for_target(found, runtime, target, lens, None) else {
-            return Ok(());
-        };
+        let mut focused = repo.plan_for_target(found, runtime, &target, lens, None)?;
         focused.take_back(bug.undo.clone());
-        if bug.undo.is_some() && repo.snapshot(&focused).is_err() {
-            return Ok(());
-        }
         focused.report = row.report().cloned();
         repo.rest_on(&mut focused, &repo.above(row.id)?)?;
         assert_eq!(focused.target, target);

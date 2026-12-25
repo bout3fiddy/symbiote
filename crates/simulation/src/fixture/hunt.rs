@@ -1,6 +1,6 @@
 use super::intent::{
     CHECKED_BY, GUIDE, MODULE, SPEC, TEXT, answers, commit, cut_off, ends, hold, listed, project,
-    start,
+    revive, start,
 };
 use super::*;
 use resume::AnyStage;
@@ -14,6 +14,8 @@ const SECOND: &str = "Two limits at once keep the lower one.";
 const MISREAD: &str = "The definition speaks of the owner.";
 const DEFINITION: &str = "NeverAbove == shown <= limit";
 const LEARNT: &str = "Whoever hands on a number hands on the limit as well.";
+const STUCK: &str = "CREATE TRIGGER stuck BEFORE INSERT ON stage
+    WHEN new.record ->> '$.action' = 'judge' BEGIN SELECT raise(ABORT, 'stuck'); END";
 const PASSING: &str = "import { test, expect } from 'bun:test'\n\
     test('upper bound', () => { expect(1).toBe(1) })\n";
 
@@ -40,6 +42,9 @@ pub(super) fn replay() -> Result<()> {
     learnt()?;
     out_until_back()?;
     unsaid()?;
+    unreadable()?;
+    stuck()?;
+    out_of_reach()?;
     seated()
 }
 
@@ -623,10 +628,9 @@ fn withdrawn_at_last() -> Result<()> {
         let bugs = listed(&repo, Kind::Bug)?.len();
         cut_off(&repo, save)?;
         let first = work_as(&repo, Crew::new(&hunts, ""));
-        repo.write("DROP TRIGGER cut_off", [])?;
+        revive(&repo)?;
         if first.is_err() {
             cuts += 1;
-            repo.recover_workers()?;
             let is_saved = listed(&repo, Kind::Bug)?.len() > bugs;
             let left = &hunts[usize::from(is_saved)..];
             assert_eq!(work_as(&repo, Crew::new(left, ""))?.0, Outcome::NoFinding);
@@ -734,8 +738,7 @@ fn cut_at_each_save() -> Result<()> {
         let calls = usize::from(save > 1);
         let first = work(&repo, &vec![hunt.clone(); calls], "supported");
         assert!(first.is_err(), "not cut off at save {save}");
-        repo.write("DROP TRIGGER cut_off", [])?;
-        repo.recover_workers()?;
+        revive(&repo)?;
         let hunt = vec![hunt; hunts - calls];
         let (outcome, _) = work(&repo, &hunt, "supported")?;
         assert_eq!(outcome, Outcome::Ready, "lost at save {save}");
@@ -755,8 +758,7 @@ fn not_to_be_resumed() -> Result<()> {
     let repo = one(dir.path())?;
     cut_off(&repo, 2)?;
     assert!(work(&repo, &[nothing()], "").is_err());
-    repo.write("DROP TRIGGER cut_off", [])?;
-    repo.recover_workers()?;
+    revive(&repo)?;
     assert_eq!(files(&repo)?.state, Progress::Taken);
     repo.write("UPDATE next SET record = '{}'", [])?;
     let (outcome, crew) = work(&repo, &[], "")?;
@@ -829,6 +831,74 @@ fn unsaid() -> Result<()> {
     let run = row.run.context("nobody has the row")?;
     assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
     assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Landed)]);
+    Ok(())
+}
+
+fn unreadable() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    repo.report_bug("a limit is not kept", None, None)?;
+    let broken = "UPDATE line SET body = json_set(body, '$.other', 1) WHERE kind = 'bug'";
+    assert_eq!(repo.write(broken, [])?, 1);
+    let sql = "SELECT json_array(tries, outcome, after_ms) FROM line WHERE kind = 'bug'";
+    for tries in 1..=LOOKS_MAX {
+        let now = symbiote_engine::now_ms()?;
+        let (outcome, _) = work(&repo, &[nothing()], "")?;
+        assert_eq!(outcome, Outcome::NoFinding, "one row stopped the others");
+        let row = repo.read::<(u32, Option<Outcome>, u64)>(sql, [])?;
+        let end = (tries == LOOKS_MAX).then_some(Outcome::Interrupted);
+        assert_eq!((row[0].0, row[0].1), (tries, end));
+        assert!(due_again(tries, now) <= Some(row[0].2), "did not rest");
+        at_once(&repo)?;
+    }
+    Ok(())
+}
+
+fn stuck() -> Result<()> {
+    for cut_offs in [&[1][..], &[1, 2, 1]] {
+        let dir = tempdir()?;
+        let repo = one(dir.path())?;
+        repo.write(STUCK, [])?;
+        let hunts = [found("upper bound", sample(Runtime::Bun).probe), nothing()];
+        for (nr, cut_offs) in cut_offs.iter().enumerate() {
+            let now = symbiote_engine::now_ms()?;
+            let (outcome, crew) = work(&repo, &hunts[nr.min(1)..], "supported")?;
+            assert_eq!(outcome, Outcome::NoFinding, "one case stopped the others");
+            assert!(!crew.steps().contains(&"judge"));
+            let left = repo.unfinished()?;
+            let left = left.first().context("lost a case")?;
+            assert_eq!(left.cut_offs, *cut_offs, "a failed pick is no try");
+            assert!(left.after_ms > now, "did not rest");
+            at_once(&repo)?;
+        }
+        let run = files(&repo)?.run.context("nobody has the files")?;
+        let is_over = !repo.inspect(run, false)?["outcome"].is_null();
+        assert_eq!(is_over, cut_offs.len() == 3, "given up at the wrong time");
+        repo.write("DROP TRIGGER stuck", [])?;
+        assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
+        assert_eq!(listed(&repo, Kind::Bug)?.len(), 1, "lost a bug");
+    }
+    Ok(())
+}
+
+fn out_of_reach() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let hunts = [found("upper bound", sample(Runtime::Bun).probe)];
+    work(&repo, &hunts, "incomplete")?;
+    let row = files(&repo)?;
+    let moved = "UPDATE line SET body = json_set(body, '$.runtime', 'node') WHERE kind = 'bug'";
+    assert_eq!((row.state, repo.write(moved, [])?), (Progress::Taken, 1));
+    assert!(work(&repo, &[], "").is_err(), "worked for another runtime");
+    assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Stale)]);
+    assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
+    let looked = files(&repo)?;
+    assert_eq!((looked.id, looked.tries), (row.id, row.tries + 1));
+    assert_eq!(
+        looked.outcome,
+        Some(Outcome::NoFinding),
+        "never looked again"
+    );
     Ok(())
 }
 

@@ -15,11 +15,12 @@ use selection::{Known, Selection};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
-use symbiote_core::line::{Kind, has_seat};
-use symbiote_core::schedule::WORKERS_MAX;
+use symbiote_core::line::{Kind, Waiting, has_seat};
+use symbiote_core::schedule::{CutOff, WORKERS_MAX};
 use symbiote_core::{Claim, Lens, Proof};
 
 const HELD_MAX: usize = 2 * WORKERS_MAX;
+const MISSES_MAX: usize = 3;
 
 pub type Held = BTreeMap<u64, Option<Box<Round>>>;
 
@@ -34,6 +35,11 @@ enum Turn {
     Ended(Box<Record>),
 }
 
+enum Tried {
+    Row(Waiting),
+    Run(u64),
+}
+
 pub struct Round {
     state: State,
     ticket: Ticket,
@@ -46,11 +52,13 @@ pub struct Round {
 
 impl Turn {
     fn run(&self) -> u64 {
-        match self {
+        let run = match self {
             Self::Step(round) => round.ticket.id,
             Self::Ask(asked) => asked.0.ticket.id,
             Self::Ended(run) => run.ticket.id,
-        }
+        };
+        assert!(run > 0);
+        run
     }
 }
 
@@ -61,7 +69,7 @@ impl Controller<'_> {
         for run in kept.iter().rev().skip(HELD_MAX) {
             held.remove(run);
         }
-        let Some(turn) = self.choose(held, hunters)? else {
+        let Some(turn) = self.turn(held, hunters)? else {
             return Ok(None);
         };
         let run = turn.run();
@@ -71,7 +79,38 @@ impl Controller<'_> {
         Ok(Some(Task { run, turn }))
     }
 
-    fn choose(&mut self, held: &mut Held, hunters: &[&str]) -> Result<Option<Turn>> {
+    fn turn(&mut self, held: &mut Held, hunters: &[&str]) -> Result<Option<Turn>> {
+        assert!(held.keys().all(|run| *run > 0));
+        for _ in 0..MISSES_MAX {
+            let mut tried = None;
+            let error = match self.choose(held, hunters, &mut tried) {
+                Err(error) => error,
+                chosen => return chosen,
+            };
+            let _lock = self.repo.transaction(true)?;
+            match tried {
+                None => return Err(error),
+                Some(Tried::Row(row)) => {
+                    eprintln!("Row {} can't be taken: {error:#}", row.id);
+                    self.repo.change(|db| line::missed(db, &row))?;
+                }
+                Some(Tried::Run(id)) => {
+                    eprintln!("Run {id} can't go on: {error:#}");
+                    let (mut state, by) = (self.repo.state()?, CutOff::Failed(now_ms()?));
+                    assert!(id <= state.sequence);
+                    self.repo.change(|db| state.leave(db, id, by))?;
+                }
+            }
+        }
+        anyhow::bail!("{MISSES_MAX} rows in a row can't be taken")
+    }
+
+    fn choose(
+        &mut self,
+        held: &mut Held,
+        hunters: &[&str],
+        tried: &mut Option<Tried>,
+    ) -> Result<Option<Turn>> {
         let _lock = self.repo.transaction(true)?;
         let mut state = self.repo.state()?;
         if (self.options.stop)() {
@@ -81,20 +120,21 @@ impl Controller<'_> {
         let (due, steps) = (self.repo.due(&is_out)?, self.repo.steps()?);
         let first = self.repo.offered(now_ms()?)?.into_iter().next();
         let first = first.filter(|row| row.is_reported && row.kind < Kind::Proof);
-        let is_told = first.is_some() && due.as_ref().is_some_and(|due| !due.is_told);
-        if is_told && let Some(round) = self.start(self.repo.state()?, hunters, true)? {
+        let is_told = first.is_some() && due.is_some_and(|(_, is_told)| !is_told);
+        if is_told && let Some(round) = self.start(self.repo.state()?, hunters, true, tried)? {
             return Box::new(round).begin(self).map(Some);
         }
-        let Some(due) = due else {
+        let Some((id, _)) = due else {
             let working = self.repo.working()?;
             let id = state.due_question(&working, now_ms()?);
             if let Some(id) = id.filter(|id| !is_out(id) && has_seat(Action::Hunt, &steps)) {
                 return self.ask_again(state, id).map(Some);
             }
-            let round = self.start(state, hunters, false)?.map(Box::new);
+            let round = self.start(state, hunters, false, tried)?.map(Box::new);
             return round.map(|round| round.begin(self)).transpose();
         };
-        let (id, next, row) = (due.run, due.next, due.row);
+        *tried = Some(Tried::Run(id));
+        let (next, row) = self.repo.begun(id)?;
         let known = held.remove(&id).flatten();
         assert!(known.iter().all(|round| round.ticket.id == id));
         if let Some(mut round) = known.filter(|round| json!(round.next) == next) {
@@ -184,10 +224,18 @@ impl Controller<'_> {
         mut state: State,
         hunters: &[&str],
         is_told: bool,
+        tried: &mut Option<Tried>,
     ) -> Result<Option<Round>> {
         let begun = self.repo.unfinished()?.len() + self.repo.working()?.len();
         let ready = state.queue.len() + state.waiting.len();
         if ready + state.asks.len() + begun >= state::HISTORY_MAX {
+            return Ok(None);
+        }
+        let is_open = has_seat(Action::Hunt, &self.repo.steps()?);
+        let mut offered = self.repo.offered(now_ms()?)?.into_iter();
+        let is_new = offered.any(|row| row.kind <= Kind::Bug);
+        let is_idle = is_open && self.repo.is_quiet(now_ms()?)?;
+        if !is_new && !is_idle {
             return Ok(None);
         }
         let inventory = self.inventory()?;
@@ -211,14 +259,13 @@ impl Controller<'_> {
             hunters,
             now_ms()?,
         )?;
-        let selection = Selection::resolve(self.repo, &state, &mut plan, hunters, is_told)?;
+        let selection = Selection::resolve(self.repo, &state, &mut plan, hunters, is_told, tried)?;
         ensure!(ticket.base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
         let mut working = self.repo.working()?.into_iter().filter(Working::is_placed);
         let is_busy = working.any(|run| run.target == plan.target);
         let is_front = selection.start.as_ref().is_some_and(Step::is_front);
-        let is_waiting = is_told || !self.repo.is_quiet(now_ms()?)?;
-        let is_full = is_waiting || !has_seat(Action::Hunt, &self.repo.steps()?);
+        let is_full = is_told || !is_open || !self.repo.is_quiet(now_ms()?)?;
         if selection.start.is_none() && (is_busy || is_full) {
             return Ok(None);
         }
@@ -699,7 +746,7 @@ impl Round {
             if ticket.bug.is_some() {
                 return self.state.leave(db, id, by);
             }
-            if BudgetStop::is_pause(error) {
+            if matches!(by, CutOff::Paused(_)) {
                 line::untried(db, &ticket)?;
             }
             self.state.finish(db, ticket, Outcome::Interrupted)

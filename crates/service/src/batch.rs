@@ -168,6 +168,7 @@ struct Pool<'a, H> {
 
 struct Flight {
     delivery: bool,
+    is_due: bool,
     ramp_baseline: Account,
     last_ramp: Instant,
 }
@@ -191,6 +192,7 @@ impl Flight {
         let width = pool.pace.live_width(&mut self.ramp_baseline, ramp)?;
         if ramp {
             self.last_ramp = Instant::now();
+            self.is_due = true;
         }
         assert!(width <= WORKERS_MAX);
         Ok(width)
@@ -208,6 +210,7 @@ impl<H: Host> Pool<'_, H> {
         repo.start_work()?;
         let mut flight = Flight {
             delivery: active,
+            is_due: true,
             ramp_baseline: self.pace.account_snapshot(),
             last_ramp: Instant::now(),
         };
@@ -239,7 +242,7 @@ impl<H: Host> Pool<'_, H> {
         self.service.mark("working", 0)?;
         let hunters = host.workers(self.pace)?.models();
         let mut batch = Batch::new(settings.once || settings.auto_land);
-        let (mut width, mut is_due, mut first_error) = (self.pace.width(), true, None);
+        let (mut width, mut first_error) = (self.pace.width(), None);
         ensure!((1..=WORKERS_MAX).contains(&width), "invalid allowance");
         std::thread::scope(|scope| -> Result<()> {
             let (sender, receiver) = mpsc::sync_channel::<Message>(WORKERS_MAX);
@@ -254,14 +257,14 @@ impl<H: Host> Pool<'_, H> {
                 });
             };
             loop {
-                if is_due && batch.has_room(width) {
+                if flight.is_due && batch.has_room(width) {
                     let task = self.control(|control| control.pick(&mut watch.held, hunters));
                     let task = task.unwrap_or_else(|error| {
                         first_error.get_or_insert(error);
                         batch.drain();
                         None
                     });
-                    is_due = task.is_some();
+                    flight.is_due = task.is_some();
                     if let Some(task) = task {
                         batch.start();
                         spawn(task);
@@ -270,10 +273,10 @@ impl<H: Host> Pool<'_, H> {
                 if batch.active() == 0 {
                     return Ok(());
                 }
-                let is_next = is_due && batch.has_room(width);
+                let is_next = flight.is_due && batch.has_room(width);
                 let wait_secs = if is_next { 0 } else { TICK_SECS };
                 let message = receiver.recv_timeout(Duration::from_secs(wait_secs));
-                is_due |= message.is_ok();
+                flight.is_due |= message.is_ok();
                 watch.receive_result(message, &mut batch, &mut first_error)?;
                 if self.service.stopped() {
                     batch.drain();

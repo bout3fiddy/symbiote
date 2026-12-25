@@ -4,7 +4,7 @@ use super::rule::resting;
 use super::whole::WHOLE;
 use super::*;
 use crate::project::{Basis, CONFIGURATION, SPEC, Source};
-use crate::{Plan, Ticket};
+use crate::{Plan, Ticket, bugs};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use symbiote_core::Step;
@@ -36,6 +36,8 @@ const SIBLINGS: &str = "SELECT json_quote(near.body ->> '$.quote')
     WHERE line.id = ?1 AND near.id <> ?1 AND near.kind = 'behaviour'
         AND near.outcome IS NOT 'stale' AND near.body ->> '$.quote' <> ''
     ORDER BY near.id LIMIT ?2";
+const MISSED: &str = "UPDATE line SET tries = tries + 1, takes = takes + 1, after_ms = ?2
+    WHERE id = ?1 AND state = 'waiting'";
 const UNTRIED: &str = "UPDATE line SET tries = tries - 1
     WHERE id = ?1 AND state = 'taken' AND run = ?2";
 const _: () = assert!(KNOWN_BYTES_MAX[0] < KNOWN_BYTES_MAX[1]);
@@ -369,6 +371,17 @@ pub(super) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
         || done(db, &row, Outcome::Interrupted),
         |due| put_back(db, &row, due),
     )
+}
+
+pub(crate) fn missed(db: &Saving<'_>, row: &Waiting) -> Result<()> {
+    assert!(row.id > 0);
+    let due = due_again(row.tries + 1, crate::now_ms()?);
+    let missed = db.execute(MISSED, (row.id, due.unwrap_or_default()))?;
+    assert!(missed <= 1);
+    if missed == 1 && due.is_none() {
+        return bugs::withdraw(db, row.id, Outcome::Interrupted);
+    }
+    Ok(())
 }
 
 pub(crate) fn untried(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {

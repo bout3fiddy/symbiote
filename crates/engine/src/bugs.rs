@@ -1,21 +1,17 @@
 use crate::database::{Saving, rows};
 use crate::line::{self, AGENT, Body, Bug, Draft, Progress, Row};
-use crate::{Plan, Repo, Runtime, TITLE_BYTES_MAX, Trace};
+use crate::{Plan, Repo, TITLE_BYTES_MAX, Trace};
 use anyhow::{Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use symbiote_core::bug::{Tried, closes};
-use symbiote_core::line::OPEN_MAX;
 use symbiote_core::{Claim, Outcome, clipped};
 
 const LISTED_MAX: u32 = 100;
-const FITTING: &str = "SELECT json_quote(id) FROM line WHERE kind = 'bug' AND state = 'waiting'
-    AND coalesce(body ->> '$.runtime', ?1) = ?1
-    AND (body ->> '$.target' IS NULL
-        OR body ->> '$.target' NOT IN (SELECT value FROM json_each(?2)))
-    AND (body ->> '$.claim' IS NULL
-        OR body ->> '$.target' IN (SELECT value FROM json_each(?3)))";
+const FINDER: &str = "SELECT files.record FROM line JOIN line AS files ON files.id = line.parent
+    WHERE line.id = ?1 AND files.state = 'taken'
+        AND files.run IN (SELECT id FROM run WHERE record ->> '$.run.bug' = ?1)";
 const RELATED: &str = "SELECT record FROM trace WHERE id IN (
     SELECT id FROM run WHERE id = ?1 OR record ->> '$.fingerprint' = ?2
     UNION SELECT id FROM run WHERE record ->> '$.run.bug' IN (
@@ -85,15 +81,29 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     if end == Outcome::Landed {
         line::leave_behind(db, &row, run)?;
     }
-    let above = row.parent.map(|above| line::row(db, above)).transpose()?;
-    let runs = runs_on(db, bug)?;
-    let is_finder = |row: &Row| runs.iter().any(|run| row.run == Some(run.run.id));
-    let above = above.filter(|row| row.state == Progress::Taken && is_finder(row));
-    let Some(above) = above else { return Ok(()) };
-    if runs.last().is_some_and(Trace::is_invariant_wrong) {
-        line::decline(db, &above)
+    let Some(files) = rows::<Row>(db, FINDER, [bug])?.pop() else {
+        return Ok(());
+    };
+    assert_eq!(files.state, Progress::Taken);
+    if runs_on(db, bug)?
+        .last()
+        .is_some_and(Trace::is_invariant_wrong)
+    {
+        line::decline(db, &files)
     } else {
-        line::looked(db, &above, end, true)
+        line::looked(db, &files, end, true)
+    }
+}
+
+pub(crate) fn withdraw(db: &Saving<'_>, bug: u64, end: Outcome) -> Result<()> {
+    assert!(matches!(end, Outcome::Stale | Outcome::Interrupted));
+    line::withdraw(db, bug, end)?;
+    let files = rows::<Row>(db, FINDER, [bug])?.pop();
+    assert!(files.iter().all(|row| row.state == Progress::Taken));
+    match files {
+        None => Ok(()),
+        Some(files) if end == Outcome::Stale => line::put_back(db, &files, 0),
+        Some(files) => line::looked(db, &files, end, true),
     }
 }
 
@@ -146,22 +156,6 @@ fn told(db: &Connection, row: &Row) -> Result<Value> {
 }
 
 impl Repo {
-    pub(crate) fn fitting_bugs(
-        &self,
-        runtime: Runtime,
-        busy: &BTreeSet<String>,
-        editable: &BTreeMap<String, String>,
-    ) -> Result<BTreeSet<u64>> {
-        assert!(busy.iter().all(|path| !path.is_empty()));
-        let paths: Vec<_> = editable.keys().collect();
-        let [runtime, busy, paths] = [json!(runtime), json!(busy), json!(paths)];
-        let params = (runtime.as_str(), busy.to_string(), paths.to_string());
-        let fitting = BTreeSet::from_iter(self.read::<u64>(FITTING, params)?);
-        assert!(fitting.iter().all(|id| *id > 0));
-        assert!(fitting.len() <= OPEN_MAX as usize);
-        Ok(fitting)
-    }
-
     pub(crate) fn row(&self, id: u64) -> Result<Row> {
         assert!(id > 0);
         assert!(self.state_dir.is_absolute());

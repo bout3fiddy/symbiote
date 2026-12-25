@@ -27,6 +27,7 @@ pub(super) fn replay() -> Result<()> {
     single(case).context("a single round")?;
     unattended(case).context("rounds without a code host")?;
     muddled(case).context("a round that breaks off")?;
+    handed_in(case).context("a bug handed in during a long hunt")?;
     delivered(case).context("rounds with a code host")
 }
 
@@ -41,6 +42,7 @@ struct Switches {
     is_muddled: AtomicBool,
     is_fruitless: AtomicBool,
     is_mute: AtomicBool,
+    is_held: AtomicBool,
 }
 
 struct Stage {
@@ -123,6 +125,13 @@ impl<W: Workers> Workers for Shift<'_, W> {
         sheet: &mut Sheet,
     ) -> Result<Reply> {
         let Self(team, switches, pace) = self;
+        if matches!(step, Step::Hunt) {
+            let is_free = |_| {
+                std::thread::sleep(POLL);
+                !switches.is_held.load(Ordering::Relaxed)
+            };
+            ensure!((0..POLLS_MAX).any(is_free), "held too long");
+        }
         let sent = pace.send("any", sheet.origin.as_ref())?;
         let sent = sent.ok().context("held back")?;
         pace.settle(&sent, &Charge::Answered(1))?;
@@ -515,6 +524,30 @@ fn muddled(case: Sample) -> Result<()> {
         })?;
     }
     Ok(())
+}
+
+fn handed_in(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    add(&repo, "other.py", case.source)?;
+    attached(&repo, true, 1, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_held.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        let is_first = seen.until("reserved")?["path"] == case.path;
+        assert_eq!(seen.until("budget")?["rounds"], 1);
+        let path = [case.path, "other.py"][usize::from(is_first)];
+        let told = repo.report_bug("a limit is not kept", Some(path), None)?;
+        seen.change(|state| state.budget.day -= 1)?;
+        assert_eq!(seen.until("reserved")?["path"], path);
+        let working: Vec<_> = repo.working()?.iter().map(|run| run.id).collect();
+        assert_eq!(working.first(), Some(&1), "waited for the long hunt");
+        seen.switches.is_held.store(false, Ordering::Relaxed);
+        seen.until("ready")?;
+        assert_eq!(repo.inspect(2, false)?["run"]["bug"], told["id"]);
+        Ok(())
+    })
 }
 
 fn signs_in(seen: &Loop<'_>) -> Result<()> {

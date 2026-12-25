@@ -8,7 +8,7 @@ use crate::acceptance::Approval;
 use crate::database::{self, Saving, rows};
 use crate::{Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
-pub(crate) use basis::{untried, write_down};
+pub(crate) use basis::{missed, untried, write_down};
 pub(crate) use looks::{decline, find_again, look_at, looked, note_read, passed_by, settle};
 pub(crate) use rule::leave_behind;
 use rusqlite::{Connection, OptionalExtension};

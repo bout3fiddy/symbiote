@@ -794,8 +794,8 @@ fn unreadable() -> Result<()> {
         "hunt",
         "one row stopped the work"
     );
-    let sql = "SELECT json_quote(outcome) FROM line WHERE id = 2";
-    assert_eq!(repo.read::<Outcome>(sql, [])?, [Outcome::Interrupted]);
+    let sql = "SELECT json_quote(state) FROM line WHERE id = 2 AND tries = 1";
+    assert_eq!(repo.read::<Progress>(sql, [])?, [Progress::Waiting]);
     Ok(())
 }
 
@@ -1115,14 +1115,22 @@ pub(super) fn cut_off(repo: &Repo, save: u32) -> Result<()> {
         SELECT raise(ABORT, 'cut off') WHERE (SELECT left FROM cut) = 0;
     END";
     repo.write(sql, [])?;
+    let sql = "CREATE TRIGGER cut_line BEFORE UPDATE ON line WHEN (SELECT left FROM cut) = 1
+        BEGIN SELECT raise(ABORT, 'cut off'); END";
+    repo.write(sql, [])?;
     Ok(())
+}
+
+pub(super) fn revive(repo: &Repo) -> Result<Vec<u64>> {
+    repo.write("DROP TRIGGER cut_off", [])?;
+    repo.write("DROP TRIGGER cut_line", [])?;
+    repo.recover_workers()
 }
 
 fn killed(repo: &Repo) -> Result<()> {
     cut_off(repo, 2)?;
     assert!(tried(repo, answers)?.0.is_err());
-    repo.write("DROP TRIGGER cut_off", [])?;
-    assert_eq!(repo.recover_workers()?.len(), 1);
+    assert_eq!(revive(repo)?.len(), 1);
     Ok(())
 }
 
@@ -1223,6 +1231,7 @@ fn told_first() -> Result<()> {
         added_by: AGENT.into(),
         run: None,
     })?;
+    wake(&repo)?;
     let asked = round(&repo, answers)?.1;
     assert_eq!(
         asked[0].0, "derive",

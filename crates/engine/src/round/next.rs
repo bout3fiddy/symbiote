@@ -56,26 +56,23 @@ impl Working {
     }
 }
 
-pub(super) struct Due {
-    pub(super) run: u64,
-    pub(super) next: Value,
-    pub(super) row: Option<Row>,
-    pub(super) is_told: bool,
-}
-
 const LEFT: &str = "json_object('id', run, 'cut_offs', cut_offs, 'after_ms', after_ms)";
-const UNFINISHED: &str = "SELECT json_object('id', id, 'cut_offs', cut_offs, 'after_ms', after_ms)
+const UNFINISHED: &str = "SELECT
+        json_object('id', id, 'cut_offs', max(cut_offs), 'after_ms', max(after_ms))
     FROM (
         SELECT id, cut_offs, after_ms FROM unfinished
         UNION ALL SELECT run, tries, after_ms FROM line
         WHERE state = 'waiting' AND kind IN ('proof', 'fix')
-    ) ORDER BY id";
+    ) GROUP BY id ORDER BY id";
 
 pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
     assert!(run > 0);
     if let Some(mut row) = line::open(db, run)? {
-        assert_eq!(row.state, line::Progress::Taken);
+        if row.state == line::Progress::Waiting {
+            row = line::take(db, row.id, run, now_ms()?)?;
+        }
         assert!(row.tries > 0);
+        assert_eq!(row.run, Some(run));
         let left = Unfinished {
             id: run,
             cut_offs: row.tries - 1,
@@ -123,7 +120,7 @@ impl Repo {
         Ok(saved.pop())
     }
 
-    pub(super) fn due(&self, is_out: &impl Fn(&u64) -> bool) -> Result<Option<Due>> {
+    pub(super) fn due(&self, is_out: &impl Fn(&u64) -> bool) -> Result<Option<(u64, bool)>> {
         let now_ms = now_ms()?;
         let begun = self.offered(now_ms)?.into_iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
@@ -136,40 +133,31 @@ impl Repo {
             let step = serde_json::from_value::<Step>(step).ok();
             let step = step.and_then(|step| step.action());
             if step.is_none_or(|step| has_seat(step, &working)) {
-                let above = row.map_or(Ok(vec![]), |row| self.above(row))?;
+                let above = row.and_then(|row| self.above(row).ok()).unwrap_or_default();
                 due.push((run, above.iter().any(|row| row.added_by == AGENT)));
             }
         }
         assert!(due.len() <= state::HISTORY_MAX);
         due.retain(|(run, _)| !is_out(run));
-        let Some((run, is_told)) = due.into_iter().min_by_key(|(_, is_told)| !is_told) else {
-            return Ok(None);
-        };
+        assert!(due.iter().all(|(run, _)| *run > 0));
+        Ok(due.into_iter().min_by_key(|(_, is_told)| !is_told))
+    }
+
+    pub(super) fn begun(&self, run: u64) -> Result<(Value, Option<Row>)> {
+        assert!(run > 0);
         let db = self.store().open()?;
         let Some(row) = line::open(&db, run)? else {
             let sql = "SELECT record FROM next WHERE run = ?1";
             let next = rows::<Value>(&db, sql, [run])?.pop();
-            return Ok(Some(Due {
-                run,
-                next: next.context("missing step")?,
-                row: None,
-                is_told,
-            }));
+            return Ok((next.context("missing step")?, None));
         };
         let (Body::Proof(next) | Body::Fix(next)) = &row.body else {
             anyhow::bail!("row {} holds no step", row.id)
         };
-        assert_eq!(row.state, line::Progress::Waiting);
-        assert_eq!(row.run, Some(run));
+        let is_waiting = row.state == line::Progress::Waiting;
+        ensure!(is_waiting, "row {} is in other hands", row.id);
         assert!(next.is_object());
-        let next = next.clone();
-        let row = Some(row);
-        Ok(Some(Due {
-            run,
-            next,
-            row,
-            is_told,
-        }))
+        Ok((next.clone(), Some(row)))
     }
 
     pub fn unfinished(&self) -> Result<Vec<Unfinished>> {
