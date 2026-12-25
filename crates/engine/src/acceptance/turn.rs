@@ -63,7 +63,7 @@ impl Row {
         assert!(self.id > 0);
         assert_eq!(self.state == Progress::Done, self.outcome.is_some());
         match &self.body {
-            Body::Approval(approval) => Ok(approval),
+            Body::Approval(Approved::Made(approval)) => Ok(approval),
             _ => bail!("row {} is no approval", self.id),
         }
     }
@@ -120,7 +120,7 @@ impl Claimed {
         assert_eq!(self.row.run, Some(self.id));
         assert_eq!(self.job.policy.as_ref(), Some(&self.policy));
         Row {
-            body: Body::Approval(Box::new(self.job.clone())),
+            body: Body::Approval(Approved::Made(Box::new(self.job.clone()))),
             ..self.row.clone()
         }
     }
@@ -174,7 +174,7 @@ impl Repo {
         if !known.is_some_and(|row| row.is_delivered()) {
             let job = Approval::prepare(self, run, Some(self.binding()?))?;
             self.write_allowed(run.id, &job)?;
-            fresh = Some(Body::Approval(Box::new(job)));
+            fresh = Some(Body::Approval(Approved::Made(Box::new(job))));
         }
         let row = self.change(|db| {
             let id = match (approval(db, run.id)?, &fresh) {
@@ -278,7 +278,7 @@ impl Repo {
         {
             return self.landed(db, &fix).map(drop);
         }
-        if let Body::Approval(job) = &mut fix.body
+        if let Body::Approval(Approved::Made(job)) = &mut fix.body
             && is_cut_off
         {
             job.left = job.left.cut_off(CutOff::Killed);

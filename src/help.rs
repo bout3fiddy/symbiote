@@ -10,10 +10,11 @@ pub const PAUSE: &str =
 pub const ADD: &str = "Add a row at any step, to be worked on before all that Symbiote found";
 pub const BUG: &str = "Report a bug in your own words, short for add bug";
 pub const KIND: &str =
-    "project, behaviour, invariant, files, bug, proof or fix, each is worked into the next one";
+    "project, behaviour, invariant, files, bug, proof, fix or approval, each leads to the next";
 pub const WORDS: &str = "What it says in one sentence. For a bug what someone did, what \
     happened, and what should have happened. For a project the path of a document";
-pub const PARENT: &str = "The row it belongs to, for a proof and a fix the bug";
+pub const PARENT: &str =
+    "The row it belongs to, for a proof and a fix the bug, for an approval the fix";
 pub const PLACE: &str = "A source file to look in, the likeliest first. Files take several";
 pub const TEST: &str = "A test that fails because of the bug, written to stand beside its file. \
     For a fix the name of the test that its patch adds";

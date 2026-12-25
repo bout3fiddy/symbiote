@@ -1,3 +1,4 @@
+use crate::line::AGENT;
 use crate::{Repo, Ticket, Trace, journal};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -113,14 +114,13 @@ fn validate_review(
 ) -> Result<()> {
     assert!(!author.is_empty());
     let related = [finders, &[author.to_owned()]].concat();
+    let is_by_hand = reviewer.model.as_deref() == Some(AGENT);
     ensure!(
         !judge.is_approved_by(finders) && !reviewer.is_approved_by(&related),
         "panel lacked family independence"
     );
-    ensure!(
-        !judge.approvers().is_empty() && reviewer.approvers().len() >= MAJORITY,
-        "panel incomplete"
-    );
+    let is_read = is_by_hand || reviewer.approvers().len() >= MAJORITY;
+    ensure!(!judge.approvers().is_empty() && is_read, "panel incomplete");
     Ok(())
 }
 

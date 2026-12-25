@@ -30,7 +30,7 @@ const NAME_BYTES_MAX: usize = 128;
 const ARCHIVE_BYTES_MAX: usize = 128 * 1024 * 1024;
 const VERIFY_SECS_MAX: u64 = 1800;
 const FIX: &str = "SELECT json_quote(id) FROM line WHERE kind = 'fix' AND run = ?1
-    ORDER BY id DESC LIMIT 1";
+    AND coalesce(outcome, 'ready') = 'ready'";
 const _: () = {
     assert!(POLICY_BYTES_MAX < ARCHIVE_BYTES_MAX);
     assert!(CHECKS_MAX * NAME_BYTES_MAX <= POLICY_BYTES_MAX);
@@ -120,6 +120,13 @@ pub struct Approval {
     failed: Vec<String>,
     merged_nr: Option<u32>,
     pub phase: Phase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Approved {
+    Given {},
+    Made(Box<Approval>),
 }
 
 #[derive(Default)]
@@ -321,7 +328,7 @@ impl Repo {
     ) -> Result<u64> {
         let approval = Approval::prepare(self, run, policy)?;
         assert!(!approval.is_merged());
-        let row = add(db, run, Body::Approval(Box::new(approval)))?;
+        let row = add(db, run, Body::Approval(Approved::Made(Box::new(approval))))?;
         assert!(row > 0);
         Ok(row)
     }

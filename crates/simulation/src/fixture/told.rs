@@ -3,6 +3,7 @@ use hardening::switch_on;
 use intent::{GUIDE, SPEC, answers, commit, ends, listed, project, request};
 use resume::{AnyStage, found};
 use symbiote_core::Edit;
+use symbiote_engine::{Held, now_ms};
 use symbiote_providers::boundless::encode;
 
 const PROMISE: &str = "A number never gets past the limit";
@@ -24,8 +25,8 @@ pub(super) fn replay() -> Result<()> {
     }
     let by_models = &["repair", "review"][..];
     for (after, is_moving, asked, end) in [
-        ("Math.min", false, &[][..], "written"),
-        ("Math.floor", false, by_models, "written"),
+        ("Math.min", false, &[][..], "ready"),
+        ("Math.floor", false, by_models, "regression"),
         ("Math.min", true, by_models, "stale"),
     ] {
         by_hand(after, is_moving, asked, end)
@@ -36,6 +37,7 @@ pub(super) fn replay() -> Result<()> {
     joined(false)?;
     joined(true).context("while a model hunts")?;
     unused()?;
+    read_by_hand()?;
     kept_test()
 }
 
@@ -145,7 +147,7 @@ fn walked(kind: &str, step: &str, end: &str) -> Result<()> {
     Ok(())
 }
 
-struct Asked(Sample, Vec<&'static str>, String);
+struct Asked(Sample, Vec<&'static str>, String, bool);
 
 impl Model for Asked {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
@@ -157,6 +159,7 @@ impl Model for Asked {
         ];
         let step = steps.iter().find(|(mark, _)| request.contains(mark));
         let step = step.map_or("hunt", |(_, step)| *step);
+        ensure!(step != "review" || self.3, "timed out");
         if !self.1.contains(&step) {
             self.1.push(step);
         }
@@ -171,7 +174,7 @@ fn worked(repo: &Repo) -> Result<(Outcome, Asked)> {
     let case = sample(Runtime::Bun);
     let mut team = Team {
         sandbox: Disposable::new(case)?,
-        model: Asked(case, vec![], String::new()),
+        model: Asked(case, vec![], String::new(), true),
     };
     let mut ctl = Controller {
         repo,
@@ -206,6 +209,15 @@ fn proven(repo: &Repo, bug: &str) -> Result<Value> {
     Ok(proof)
 }
 
+pub(super) fn approve(repo: &Repo, fix: &Value) -> Result<Value> {
+    let fix = number(fix)?.to_string();
+    let approval = ["add", "approval", "I have read it", "--parent", &fix];
+    let row = symbiote(repo, &approval)?;
+    assert_eq!(row["id"], symbiote(repo, &approval)?["id"], "added twice");
+    assert_eq!(row["parent"].to_string(), fix);
+    Ok(row)
+}
+
 fn by_hand(after: &str, is_moving: bool, asked: &[&str], end: &str) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
@@ -229,6 +241,7 @@ fn by_hand(after: &str, is_moving: bool, asked: &[&str], end: &str) -> Result<()
         (&row["state"], &row["runs"]),
         (&json!("waiting"), &json!([]))
     );
+    let approval = approve(&repo, &row)?;
     assert!(repo.unfinished()?.is_empty(), "a patch is no round");
     let source = sample(Runtime::Bun).source;
     if is_moving {
@@ -238,12 +251,10 @@ fn by_hand(after: &str, is_moving: bool, asked: &[&str], end: &str) -> Result<()
     assert_eq!(outcome, Outcome::Ready);
     let models: Vec<_> = model.1.iter().filter(|step| asked.contains(step)).collect();
     assert_eq!(models.len(), asked.len(), "{:?}", model.1);
-    assert_eq!(
-        model.1.contains(&"repair"),
-        !asked.is_empty(),
-        "{:?}",
-        model.1
-    );
+    for step in ["repair", "review"] {
+        let is_asked = model.1.contains(&step);
+        assert_eq!(is_asked, !asked.is_empty(), "{step}: {:?}", model.1);
+    }
     let why = if is_moving {
         "before substring"
     } else {
@@ -252,7 +263,13 @@ fn by_hand(after: &str, is_moving: bool, asked: &[&str], end: &str) -> Result<()
     assert!(asked.is_empty() || model.2.contains(why), "{}", model.2);
     let row = now(&repo, &row["id"])?;
     assert_eq!((&row["state"], &row["runs"]), (&json!(end), &json!([1])));
-    assert_eq!(now(&repo, &json!(number(&row)? - 1))?["state"], "ready");
+    assert_eq!(now(&repo, &row["parent"])?["state"], "ready");
+    let end = ["stale", "written"][usize::from(asked.is_empty())];
+    assert_eq!(now(&repo, &approval["id"])?["state"], end);
+    assert!(
+        repo.next(now_ms()?)?.is_some(),
+        "its evidence does not hold"
+    );
     let stages = repo.inspect(1, false)?["stages"].take();
     let stages = stages.as_array().context("no stages")?;
     let own = stages.iter().find(|stage| stage["action"] == "repair");
@@ -350,18 +367,55 @@ fn unused() -> Result<()> {
             &["add", "fix", HOW, "--parent", &bug, "--patch", &path],
         )
     };
+    let early = add("0 + Math.min")?;
+    let approval = approve(&repo, &early)?;
     add("Math.min")?;
-    let first = repo.offered(symbiote_engine::now_ms()?)?.swap_remove(0);
+    let first = repo.offered(now_ms()?)?.swap_remove(0);
     assert_eq!(
         (first.id.to_string(), first.is_reported),
         (bug.clone(), true)
     );
-    assert_eq!(worked(&repo)?.0, Outcome::Ready);
-    let late = add("0 + Math.min")?;
-    assert_eq!(late["state"], "waiting");
-    repo.done(1, None, None, Some("not wanted"))?;
-    assert_eq!(now(&repo, &late["id"])?["state"], "stale", "waits for ever");
+    let (outcome, model) = worked(&repo)?;
+    assert_eq!(outcome, Outcome::Ready);
+    assert!(model.1.contains(&"review"), "one approval for two fixes");
+    let next = repo.next(now_ms()?)?.context("nothing waits")?;
+    assert_eq!(next["id"], 1);
+    assert_eq!(now(&repo, &approval["id"])?["state"], "waiting");
+    repo.done(1, Some(1), None, Some("not wanted"))?;
+    for row in [early, approval] {
+        assert_eq!(now(&repo, &row["id"])?["state"], "stale", "waits for ever");
+    }
     assert!(add("Math.min").is_err(), "a fix for a bug that has ended");
+    Ok(())
+}
+
+fn read_by_hand() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let mut team = Team {
+        sandbox: Disposable::new(case)?,
+        model: Asked(case, vec![], String::new(), false),
+    };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let bug = symbiote(&repo, &["bug", REPORT])?["id"].to_string();
+    proven(&repo, &bug)?;
+    while listed(&repo, Kind::Fix)?.is_empty() {
+        let task = ctl.pick(&mut Held::new(), team.models())?;
+        let done = ctl.work(task.context("no work")?, &mut team)?;
+        assert!(done.is_continue(), "ended without a fix");
+    }
+    let fix = json!(listed(&repo, Kind::Fix)?[0]);
+    let approval = approve(&repo, &fix)?;
+    let (outcome, model) = worked(&repo)?;
+    assert_eq!(outcome, Outcome::Ready);
+    assert_eq!(model.1, Vec::<&str>::new(), "asked a model after all");
+    assert_eq!(now(&repo, &approval["id"])?["state"], "written");
+    assert_eq!(now(&repo, &fix["id"])?["state"], "ready");
     Ok(())
 }
 

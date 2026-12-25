@@ -12,7 +12,7 @@ use symbiote_core::{Outcome, clipped};
 const NOTE_BYTES_MAX: usize = 1200;
 const ATTACHED: &str = "pass the path or URL it is attached to, often the origin URL";
 const FREE: &str = "SELECT record FROM line WHERE kind = 'approval' AND state = 'waiting'
-    AND after_ms <= ?1 AND body ->> '$.policy' IS NULL ORDER BY id LIMIT 1";
+    AND run IS NOT NULL AND after_ms <= ?1 AND body ->> '$.policy' IS NULL ORDER BY id LIMIT 1";
 
 fn hand_out(db: &Saving<'_>, now_ms: u64) -> Result<Option<Row>> {
     let Some(free) = rows::<Row>(db, FREE, [now_ms])?.pop() else {

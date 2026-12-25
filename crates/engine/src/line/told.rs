@@ -6,10 +6,11 @@ use crate::{PROBE_BYTES_MAX, Plan, Sheet, Snapshot, TITLE_BYTES_MAX, Trace};
 use anyhow::anyhow;
 use symbiote_core::{Edit, Reply, clipped};
 
-const GIVEN: &str = "SELECT record FROM line WHERE kind = 'fix' AND run IS NULL
-    AND state = 'waiting' AND parent = ?1 ORDER BY id DESC LIMIT 1";
+const GIVEN: &str = "SELECT record FROM line WHERE kind = ?1 AND run IS NULL
+    AND state = 'waiting' AND parent = ?2 ORDER BY id DESC LIMIT 1";
 const UNUSED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
-    WHERE kind = 'fix' AND run IS NULL AND state = 'waiting' AND parent = ?1";
+    WHERE kind IN ('fix', 'approval') AND run IS NULL AND state = 'waiting' AND parent IN (
+        SELECT ?1 UNION SELECT id FROM line WHERE parent = ?1 AND kind = 'fix' AND run IS NULL)";
 const AHEAD: &str = "UPDATE line SET added_by = 'agent',
         words = CASE WHEN ?2 IS NULL THEN words WHEN added_by <> 'agent' THEN ?2
             WHEN instr(char(10) || words || char(10), char(10) || ?2 || char(10))
@@ -97,7 +98,10 @@ impl Told {
                 matches!(more, (true, 0, _)) && self.patch.is_some(),
                 "a fix needs the bug as --parent and a --patch",
             ),
-            Kind::Approval => (false, "nobody approves a fix by hand yet"),
+            Kind::Approval => (
+                matches!(more, (true, 0, false)),
+                "an approval needs the fix as --parent",
+            ),
         };
         ensure!(is_so, needs);
         ensure!(
@@ -110,8 +114,9 @@ impl Told {
                 .all(|test| (1..=PROBE_BYTES_MAX).contains(&test.len())),
             "a test has 1 to {PROBE_BYTES_MAX} bytes"
         );
+        let has_code = self.test.is_some() || self.patch.is_some();
         assert!(self.files.len() <= PLACES_MAX);
-        assert!(self.kind != Kind::Approval);
+        assert!(self.kind != Kind::Approval || !has_code);
         Ok(())
     }
 
@@ -119,10 +124,11 @@ impl Told {
         let kind = match self.kind {
             Kind::Invariant => Kind::Behaviour,
             Kind::Files => Kind::Invariant,
+            Kind::Approval => Kind::Fix,
             _ => Kind::Bug,
         };
         let is_over = |end| match kind {
-            Kind::Bug => true,
+            Kind::Bug | Kind::Fix => true,
             _ => matches!(end, Outcome::Stale | Outcome::Declined | Outcome::Disputed),
         };
         assert!(above.id > 0);
@@ -185,8 +191,8 @@ impl Told {
                 self.stands_on(&rule)?;
                 draft.parent = Some(rule.id);
             }
-            (Body::Fix(_), Some(bug)) => {
-                assert_eq!(db.execute(AHEAD, (bug.id, None::<&str>))?, 1);
+            (Body::Fix(_) | Body::Approval(_), Some(above)) => {
+                assert_eq!(db.execute(AHEAD, (above.id, None::<&str>))?, 1);
             }
             _ => {}
         }
@@ -265,22 +271,28 @@ fn join(db: &Saving<'_>, bug: u64, claim: &Claim, words: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn unused(db: &Saving<'_>, bug: u64) -> Result<()> {
-    assert!(bug > 0);
-    db.execute(UNUSED, [bug])?;
-    assert!(rows::<Row>(db, GIVEN, [bug])?.is_empty());
+pub(super) fn unused(db: &Saving<'_>, above: u64) -> Result<()> {
+    assert!(above > 0);
+    db.execute(UNUSED, [above])?;
+    assert!(rows::<Row>(db, GIVEN, ("fix", above))?.is_empty());
     Ok(())
 }
 
-pub(crate) fn hand_over(db: &Saving<'_>, fix: &Row, run: u64, is_fit: bool) -> Result<()> {
-    assert_eq!(fix.added_by, AGENT);
-    assert_eq!(fix.body.kind(), Kind::Fix);
-    let fix = take(db, fix.id, run, crate::now_ms()?)?;
-    done(
-        db,
-        &fix,
-        [Outcome::Stale, Outcome::Written][usize::from(is_fit)],
-    )
+pub(crate) fn hand_over(
+    db: &Saving<'_>,
+    given: &Row,
+    run: u64,
+    is_fit: bool,
+) -> Result<Option<Row>> {
+    assert_eq!(given.added_by, AGENT);
+    let row = take(db, given.id, run, crate::now_ms()?)?;
+    let is_fix = row.body.kind() == Kind::Fix;
+    assert!(is_fix || is_fit);
+    if is_fix && is_fit {
+        return Ok(Some(row));
+    }
+    let end = [Outcome::Written, Outcome::Stale][usize::from(is_fix)];
+    done(db, &row, end).map(|()| None)
 }
 
 impl Snapshot {
@@ -291,14 +303,14 @@ impl Snapshot {
         self.kept_test(plan, edit).map(drop)
     }
 
-    pub(crate) fn hand_in(&self, plan: &Plan, fix: &Row, sheet: &mut Sheet) -> Result<Reply> {
-        let Body::Fix(edit) = &fix.body else {
-            bail!("row {} is no fix", fix.id)
+    pub(crate) fn hand_in(&self, plan: &Plan, given: &Row, sheet: &mut Sheet) -> Result<Reply> {
+        assert!(sheet.meter.calls.is_empty());
+        assert_eq!(given.added_by, AGENT);
+        (sheet.meter.model, sheet.meter.summary) = (Some(AGENT.into()), Some(given.words.clone()));
+        let Body::Fix(edit) = &given.body else {
+            return Ok(Reply::Review(true));
         };
         let edit: Edit = serde_json::from_value(edit.clone())?;
-        assert!(sheet.meter.calls.is_empty());
-        assert_eq!(fix.added_by, AGENT);
-        (sheet.meter.model, sheet.meter.summary) = (Some(AGENT.into()), Some(fix.words.clone()));
         let fits = self.fits(plan, &edit);
         let is_fit = fits.is_ok();
         sheet.correction = fits.err().map(|why| json!({"patch_error": why}));
@@ -371,6 +383,7 @@ impl Repo {
                 ..Bug::default()
             }),
             Kind::Fix => Body::Fix(json!(self.fitting(found, told)?)),
+            Kind::Approval => Body::Approval(Approved::Given {}),
             _ => UNSTATED,
         })
     }
@@ -399,10 +412,12 @@ impl Repo {
         Ok(edit)
     }
 
-    pub(crate) fn given(&self, bug: Option<u64>) -> Result<Option<Row>> {
-        assert_ne!(bug, Some(0));
-        let given = self.read::<Row>(GIVEN, [bug])?.pop();
-        assert!(given.iter().all(|fix| fix.added_by == AGENT));
+    pub(crate) fn given(&self, kind: Kind, above: Option<u64>) -> Result<Option<Row>> {
+        assert_ne!(above, Some(0));
+        let given = self
+            .read::<Row>(GIVEN, (json!(kind).as_str(), above))?
+            .pop();
+        assert!(given.iter().all(|row| row.added_by == AGENT));
         Ok(given)
     }
 

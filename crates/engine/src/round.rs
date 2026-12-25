@@ -372,6 +372,7 @@ impl Round {
         assert!(id > 0);
         controller.repo.change(|db| {
             self.claim(db)?;
+            self.drop_fix(db, Outcome::Stale)?;
             journal::update(db, id, |trace| trace.begin(action, None))
         })?;
         (controller.emit)(Event::Dispatch { id, action });
@@ -393,9 +394,14 @@ impl Round {
         sheet.fast = controller.repo.automatic()?;
         let begun = run.latest();
         sheet.origin = repo.origin(run.run.id, begun);
-        let given = repo.given(self.ticket.bug)?;
+        let (kind, above) = match &step {
+            Step::Review(_) => (Kind::Approval, self.row.as_ref().map(|row| row.id)),
+            _ => (Kind::Fix, self.ticket.bug),
+        };
+        let given = repo.given(kind, above)?;
+        let takes = |step: &Step| matches!(step, Step::Repair(_) | Step::Review(_));
         let result = match (&step, &given) {
-            (Step::Repair(_), Some(fix)) => self.snapshot.hand_in(&self.plan, fix, &mut sheet),
+            (step, Some(row)) if takes(step) => self.snapshot.hand_in(&self.plan, row, &mut sheet),
             (Step::Publish(candidate), _) => self.publish(repo, candidate),
             (Step::Simulate(slice), _) => self.simulate(repo, workers, (&step, slice), &mut sheet),
             (Step::Judge(proof), None) if self.next.attempts.failures.is_empty() => {
@@ -408,7 +414,7 @@ impl Round {
         let ours = repo.trace(self.ticket.id)?.context("missing trace")?;
         let is_ours = ours.is_pending() && ours.latest() == begun;
         ensure!(is_ours, "worker ticket changed");
-        let given = given.filter(|_| matches!(step, Step::Repair(_)));
+        let given = given.filter(|_| takes(&step));
         match result {
             Ok(reply) => self.record(repo, reply, sheet, given)?,
             Err(error) => {
@@ -499,9 +505,10 @@ impl Round {
             repo.recheck((&self.plan, row), &mut reply, &mut sheet)?;
         }
         repo.change(|db| {
-            if let Some(fix) = given {
-                let is_fit = matches!(reply, Reply::Repair(Some(_)));
-                line::hand_over(db, &fix, self.ticket.id, is_fit)?;
+            if let Some(row) = given {
+                let is_fit = !matches!(reply, Reply::Repair(None));
+                let fix = line::hand_over(db, &row, self.ticket.id, is_fit)?;
+                self.row = fix.or(self.row.take());
             }
             let mut result = Some((reply, sheet));
             while let Some((reply, sheet)) = result {
@@ -552,9 +559,20 @@ impl Round {
         Ok(approval.map(|sheet| (Reply::Judge(true), sheet)))
     }
 
+    fn drop_fix(&mut self, db: &Saving<'_>, end: Outcome) -> Result<()> {
+        let kind = self.next.step.kind().unwrap_or(Kind::Fix);
+        assert!(self.row.iter().all(|row| row.run == Some(self.ticket.id)));
+        if let Some(fix) = self.row.take_if(|row| row.body.kind() > kind) {
+            line::done(db, &fix, end)?;
+            self.row = line::open(db, self.ticket.id)?;
+        }
+        assert!(self.row.iter().all(|row| row.body.kind() <= kind));
+        Ok(())
+    }
+
     fn hand_on(&mut self, db: &Saving<'_>, refused: Outcome) -> Result<()> {
-        let mut above = self.row.take();
-        assert!(above.iter().all(|row| row.run == Some(self.ticket.id)));
+        self.drop_fix(db, refused)?;
+        let above = self.row.take();
         let kind = above.as_ref().map(|row| row.body.kind());
         let Some(kind) = self.next.step.kind().or(kind) else {
             return self.next.save(db, self.ticket.id);
@@ -565,11 +583,7 @@ impl Round {
             _ => Body::Fix(next),
         };
         assert_eq!(body.kind(), kind);
-        if let Some(fix) = above.take_if(|row| row.body.kind() > kind) {
-            line::done(db, &fix, refused)?;
-            let proof = fix.parent.map(|id| line::row(db, id)).transpose()?;
-            above = proof.filter(|row| row.body.kind() == kind);
-        }
+        db.execute("DELETE FROM next WHERE run = ?1", [self.ticket.id])?;
         let id = match above {
             Some(mut row) if row.body.kind() == kind => {
                 row.body = body;
@@ -577,7 +591,6 @@ impl Round {
                 row.id
             }
             above => {
-                db.execute("DELETE FROM next WHERE run = ?1", [self.ticket.id])?;
                 let claim = self.next.step.claim().context("a step without a claim")?;
                 line::add(
                     db,

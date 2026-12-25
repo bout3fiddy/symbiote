@@ -6,7 +6,7 @@ mod rule;
 mod told;
 mod whole;
 
-use crate::acceptance::Approval;
+use crate::acceptance::Approved;
 use crate::database::{self, Saving, rows};
 use crate::{Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
@@ -70,7 +70,7 @@ const REOPEN: &str = "WITH RECURSIVE below (id) AS (
     WHERE id IN (SELECT id FROM below) AND outcome = 'interrupted'
         AND kind IN ('project', 'behaviour', 'invariant', 'files')";
 const OPEN: &str = "SELECT record FROM line
-    WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done' ORDER BY id DESC LIMIT 1";
+    WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done' ORDER BY kind LIMIT 1";
 const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done'";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
@@ -78,7 +78,7 @@ const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
 const DUE: &str = "SELECT id FROM line
     WHERE iif(kind = 'approval', state <> 'done' AND body ->> '$.merged_nr' IS NULL,
         state = 'waiting' AND after_ms <= ?1)
-    AND (kind <> 'fix' OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
+    AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed'))";
 const UP: &str = "up (id, is_reported, is_wide, harm, parent) AS (
         SELECT id, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent FROM line
@@ -220,7 +220,7 @@ pub enum Body {
     Bug(Bug),
     Proof(Value),
     Fix(Value),
-    Approval(Box<Approval>),
+    Approval(Approved),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -339,6 +339,7 @@ impl Draft {
             Body::Proof(next) | Body::Fix(next) => {
                 json!([self.run, next["attempts"]["retries"]["repairs"]])
             }
+            Body::Approval(Approved::Given {}) => json!([self.run, self.parent]),
             Body::Approval(_) => json!([self.run]),
         };
         assert!(same.is_array());
@@ -357,7 +358,7 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
         let is_few = (1..=PLACES_MAX).contains(&place.files.len());
         ensure!(is_few, "name 1 to {PLACES_MAX} files");
     }
-    let is_given = draft.added_by == AGENT && draft.body.kind() == Kind::Fix;
+    let is_given = draft.added_by == AGENT && draft.body.kind() >= Kind::Fix;
     ensure!(
         draft.run.is_some() || is_given || draft.body.kind() < Kind::Proof,
         "it needs the run that proved it"
@@ -413,9 +414,10 @@ pub(crate) fn open(db: &Connection, run: u64) -> Result<Option<Row>> {
 
 pub(crate) fn close(db: &Saving<'_>, run: u64, outcome: Outcome) -> Result<()> {
     assert!(run > 0);
+    let last = open(db, run)?;
     let closed = db.execute(CLOSE, (run, json!(outcome).as_str()))?;
     assert!(closed <= 2);
-    Ok(())
+    last.map_or(Ok(()), |row| unused(db, row.id))
 }
 
 pub fn take(db: &Saving<'_>, id: u64, run: u64, now_ms: u64) -> Result<Row> {

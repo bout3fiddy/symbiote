@@ -3,6 +3,7 @@ use std::ops::ControlFlow;
 use symbiote_core::line::Kind;
 use symbiote_engine::{Held, SOURCE_BYTES_MAX};
 use symbiote_providers::catalog::ERGO;
+use told::approve;
 
 const FIX: [&str; 3] = ["range.ts", "Math.max", "Math.min"];
 const TEST: &str = "range.test.ts";
@@ -116,6 +117,7 @@ fn asked_again(case: Sample, test: &str) -> Result<()> {
             break run;
         }
         if team.model.fixes.len() == 1 && !std::mem::replace(&mut is_on, true) {
+            approve(&repo, &json!(repo.rows(Some(Kind::Fix), None)?[0]))?;
             switch_on(&repo)?;
         }
     };
@@ -123,9 +125,15 @@ fn asked_again(case: Sample, test: &str) -> Result<()> {
     assert!(team.model.told.contains("no fix without its test"));
     let changed = &repo.inspect(run.ticket.id, false)?["changed"];
     assert_eq!(*changed, json!([case.path, TEST]), "the waiting fix");
-    let fix = repo.rows(Some(Kind::Fix), None)?.pop().context("no fix")?;
+    let fixes = repo.rows(Some(Kind::Fix), None)?;
+    let [fix, old] = &fixes[..] else {
+        bail!("the next fix took the place of the approved one")
+    };
     let tries = &json!(fix)["body"]["attempts"]["retries"]["repairs"];
     assert_eq!(*tries, 0, "the switch cost a try");
+    let approval = repo.rows(Some(Kind::Approval), None)?.pop();
+    let approval = approval.and_then(|row| row.outcome);
+    assert_eq!([approval, old.outcome], [Some(Outcome::Stale); 2]);
     Ok(())
 }
 
