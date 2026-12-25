@@ -29,6 +29,7 @@ pub(super) fn replay() -> Result<()> {
     renewed()?;
     late()?;
     unchecked()?;
+    declined()?;
     mended()?;
     counted()?;
     many()?;
@@ -508,6 +509,31 @@ fn unchecked() -> Result<()> {
     );
     let stale = Some(Stale);
     assert_eq!(ends(&repo, Kind::Invariant)?, [stale, stale, None]);
+    Ok(())
+}
+
+fn declined() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, GUIDE, Some(TEXT))?;
+    assert_eq!(round(&repo, answers)?.1[0].0, "read");
+    let sql = "UPDATE line SET state = 'done', outcome = 'declined' WHERE id = 2";
+    assert_eq!(repo.write(sql, [])?, 1);
+    let again: Answers = |step, tries, request| {
+        let known = json!(["Nobody sees a number above the limit. (declined by a person)"]);
+        assert_eq!((step, &request["known"]), ("read", &known));
+        let mut answer = answers(step, tries, request);
+        answer["behaviours"][0]["quote"] = json!("and nothing else is said about it");
+        answer
+    };
+    commit(
+        &repo,
+        GUIDE,
+        Some("Numbers have a limit, and nothing else is said about it."),
+    )?;
+    round(&repo, again)?;
+    assert_eq!(ends(&repo, Kind::Behaviour)?, [Some(Outcome::Declined)]);
+    assert_eq!(waiting(&repo)?, 0);
     Ok(())
 }
 

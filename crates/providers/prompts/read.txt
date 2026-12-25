@@ -9,7 +9,7 @@ METHOD:
 2. Ask of each: who loses what if this stops being true? Keep it only if the answer is somebody who uses the program, not somebody who builds it. What costs people most comes first: lost, mixed-up, or exposed data, an action done twice or in the wrong name, a stuck program. Three that matter beat twelve that fill the list.
 3. Say it so that a reader who has never seen the project understands it: who relies on what, what always or never happens, and every exception text names. No file names and no names from the code.
 4. quote is the passage it rests on. Copy at least 20 characters of it, word for word, signs included, and in one piece: a quote that is not in text is refused.
-5. request.known lists what is written down already, from this and other documents. Leave out what says the same in other words.
+5. request.known lists what is written down already, from this and other documents. Leave out what says the same in other words. One marked as declined was refused by a person who knows better than text: never write it again.
 
 OUTPUT:
 Return raw double-quoted JSON only with no Markdown: {"behaviours":[{"quote":"20 to 300 characters copied from text","words":"one sentence of at most 300 characters"}]}. At most 12. If the text promises nothing about the program, or everything is known already, return {"behaviours":[]}.

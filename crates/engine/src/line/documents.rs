@@ -19,7 +19,7 @@ const LOST: &str = "WITH RECURSIVE below (id) AS (
     UPDATE line SET state = 'done', outcome = 'stale'
     WHERE id IN (SELECT id FROM below) AND (
         state = 'waiting' AND kind <> 'bug'
-        OR state = 'done' AND kind IN ('behaviour', 'invariant')
+        OR state = 'done' AND kind IN ('behaviour', 'invariant') AND outcome <> 'declined'
     )";
 const _: () = assert!(PART_BYTES_MAX * 2 < crate::SOURCE_BYTES_MAX);
 

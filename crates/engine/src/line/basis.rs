@@ -12,10 +12,11 @@ const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
 const KNOWN_MAX: u32 = 1024;
 const NEIGHBOURS_MAX: u32 = 3;
 const KNOWN: &str = "SELECT json_quote(line.words
-        || coalesce(' (' || (line.body ->> '$.formula.name') || ')', ''))
+        || coalesce(' (' || (line.body ->> '$.formula.name') || ')', '')
+        || iif(line.outcome = 'declined', ' (declined by a person)', ''))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     WHERE line.kind = ?1 AND coalesce(line.outcome, '') <> 'stale'
-    ORDER BY ?2 IS NOT coalesce(line.body ->> '$.source', line.body ->> '$.formula.file',
+    ORDER BY line.outcome IS NOT 'declined', ?2 IS NOT coalesce(line.body ->> '$.source', line.body ->> '$.formula.file',
         up.body ->> '$.source'), line.id DESC
     LIMIT ?3";
 const NEIGHBOURS: &str = "SELECT record FROM line WHERE kind = 'files' AND parent IN (
