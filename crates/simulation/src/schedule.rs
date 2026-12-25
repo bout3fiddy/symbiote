@@ -84,14 +84,12 @@ pub(super) fn delivery() {
 fn held() {
     use symbiote_core::schedule::hold;
     let full = READY_QUEUE_MAX;
-    let reason = |suspended, delivering, queued, waiting| {
-        hold(suspended, delivering, queued, waiting).map(|(reason, _)| reason)
-    };
-    assert_eq!(reason(true, true, full, full), Some("delivery_suspended"));
-    assert_eq!(reason(false, true, full, 0), Some("delivery_waiting"));
-    assert_eq!(reason(false, false, full, 0), None);
-    assert_eq!(reason(false, false, 0, full), Some("fixes_waiting"));
-    assert_eq!(reason(false, true, full - 1, full - 1), None);
+    let reason =
+        |delivering, queued, waiting| hold(delivering, queued, waiting).map(|(reason, _)| reason);
+    assert_eq!(reason(true, full, 0), Some("delivery_waiting"));
+    assert_eq!(reason(false, full, 0), None);
+    assert_eq!(reason(false, 0, full), Some("fixes_waiting"));
+    assert_eq!(reason(true, full - 1, full - 1), None);
 }
 
 fn delivery_retry() {
@@ -118,7 +116,7 @@ fn delivery_retry() {
 }
 
 fn cut_offs() {
-    use CutOff::{Failed, Killed, Unpriced};
+    use CutOff::{Failed, Killed, Paused, Unpriced};
     let now = 5_000;
     let once = |left: Unfinished, by: &CutOff| left.cut_off(*by);
     for (cuts, cut_offs, after_ms) in [
@@ -128,6 +126,8 @@ fn cut_offs() {
         (&[Failed(now), Killed], 2, 0),
         (&[Killed; 2], 2, 0),
         (&[Killed; 4], 3, 0),
+        (&[Paused(now); 9], 0, now + 60_000),
+        (&[Failed(1), Failed(1), Paused(now)], 2, now + 600_000),
         (&[Unpriced], 3, 0),
         (&[Killed, Unpriced], 3, 0),
     ] {

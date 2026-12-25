@@ -73,7 +73,7 @@ const UNFINISHED: &str = "SELECT json_object('id', id, 'cut_offs', cut_offs, 'af
 
 pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
     assert!(run > 0);
-    if let Some(row) = line::open(db, run)? {
+    if let Some(mut row) = line::open(db, run)? {
         assert_eq!(row.state, line::Progress::Taken);
         let left = Unfinished {
             id: run,
@@ -81,6 +81,7 @@ pub(crate) fn cut_off(db: &Saving<'_>, run: u64, by: CutOff) -> Result<bool> {
             after_ms: 0,
         };
         let left = left.cut_off(by);
+        row.tries = row.tries.min(left.cut_offs);
         line::put_back(db, &row, left.after_ms)?;
         return Ok(!left.is_given_up());
     }

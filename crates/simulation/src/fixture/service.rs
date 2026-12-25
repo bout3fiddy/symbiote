@@ -571,9 +571,17 @@ fn delivered(case: Sample) -> Result<()> {
         assert_eq!(origin.git(&["rev-list", "--count", "main"])?, "3");
         let fixed = origin.git(&["show", &format!("main:{}", case.path)])?;
         assert!(fixed.contains(case.after));
+        let begun = repo.state()?.sequence;
         seen.switches.is_red.store(true, Ordering::Relaxed);
-        seen.change(|state| state.suspended = Some(1))?;
-        assert_eq!(seen.until("delivery_suspended")?["wait_secs"], RESUME_SECS);
+        seen.switches.is_fruitless.store(true, Ordering::Relaxed);
+        seen.change(|state| {
+            state.suspended = Some(1);
+            state.budget.day -= 1;
+        })?;
+        assert_eq!(seen.until("complete")?["wait_secs"], RESUME_SECS);
+        let state = repo.state()?;
+        assert_eq!(state.sequence, begun + 1, "a red main stopped the hunt");
+        assert_eq!(state.suspended, Some(1));
         seen.switches.is_red.store(false, Ordering::Relaxed);
         seen.wake()?;
         assert_eq!(seen.until("delivery_resumed")?["id"], 1);

@@ -239,15 +239,17 @@ impl Rebase {
         let reply = workers.execute(&step, &self.plan, &self.snapshot, &mut sheet);
         assert!(sheet.baseline_observed.is_none());
         let reply = reply.and_then(|reply| settled(reply, &sheet.meter));
-        let is_idle = sheet.meter.is_idle();
+        let failure = reply.as_ref().err().filter(|_| !sheet.meter.is_idle());
+        let by = failure.map(|error| BudgetStop::cut_off(error, &sheet.meter));
+        let by = by.transpose()?;
         let _lock = repo.transaction(true)?;
         repo.change(|db| {
             journal::update(db, run.id, |trace| trace.rechecked(sheet, reply.as_ref()))?;
             let reply = match reply {
                 Ok(reply) => reply,
                 Err(error) => {
-                    if !is_idle {
-                        next::cut_off(db, run.id, BudgetStop::cut_off(&error)?)?;
+                    if let Some(by) = by {
+                        next::cut_off(db, run.id, by)?;
                     }
                     return Ok(Err(error));
                 }

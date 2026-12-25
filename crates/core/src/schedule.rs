@@ -32,6 +32,7 @@ pub struct Unfinished {
 pub enum CutOff {
     Killed,
     Failed(u64),
+    Paused(u64),
     Unpriced,
 }
 
@@ -39,11 +40,13 @@ impl Unfinished {
     pub fn cut_off(self, by: CutOff) -> Self {
         let cut_offs = match by {
             CutOff::Unpriced => CUT_OFFS_MAX,
+            CutOff::Paused(_) => self.cut_offs,
             _ => self.cut_offs.saturating_add(1).min(CUT_OFFS_MAX),
         };
-        let wait_ms = 1000 * CUT_OFF_SECS.get(cut_offs as usize - 1).unwrap_or(&0);
+        let wait = cut_offs.max(1) as usize - 1;
+        let wait_ms = 1000 * CUT_OFF_SECS.get(wait).unwrap_or(&0);
         let after_ms = match by {
-            CutOff::Failed(now) => now.saturating_add(wait_ms),
+            CutOff::Failed(now) | CutOff::Paused(now) => now.saturating_add(wait_ms),
             CutOff::Killed | CutOff::Unpriced => 0,
         };
         let left = Self {
@@ -51,15 +54,15 @@ impl Unfinished {
             after_ms,
             ..self
         };
-        assert!(cut_offs > self.cut_offs || self.is_given_up());
+        let is_try = !matches!(by, CutOff::Paused(_)) && !self.is_given_up();
+        assert_eq!(cut_offs > self.cut_offs, is_try);
         assert!(by != CutOff::Killed || left.is_due(0));
-        assert!(cut_offs > 0);
         assert_eq!(left.is_given_up(), wait_ms == 0);
         left
     }
 
     pub fn is_due(self, now_ms: u64) -> bool {
-        assert!(self.after_ms == 0 || self.cut_offs > 0);
+        assert!(self.id > 0);
         self.after_ms <= now_ms
     }
 
@@ -215,15 +218,8 @@ impl DeliveryCheck {
     }
 }
 
-pub fn hold(
-    suspended: bool,
-    delivering: bool,
-    queued: usize,
-    waiting: usize,
-) -> Option<(&'static str, u64)> {
-    if suspended {
-        Some(("delivery_suspended", RESUME_SECS))
-    } else if delivering && queued >= READY_QUEUE_MAX {
+pub fn hold(delivering: bool, queued: usize, waiting: usize) -> Option<(&'static str, u64)> {
+    if delivering && queued >= READY_QUEUE_MAX {
         Some(("delivery_waiting", DELIVERY_WAIT_SECS))
     } else if waiting >= READY_QUEUE_MAX {
         Some(("fixes_waiting", REMOTE_WAKE_SECS))

@@ -64,11 +64,16 @@ impl BudgetStop {
         stop.is_some_and(|stop| ![Self::LOST, Self::UNPRICED].contains(stop))
     }
 
-    pub(crate) fn cut_off(error: &anyhow::Error) -> Result<CutOff> {
+    pub(crate) fn cut_off(error: &anyhow::Error, meter: &Meter) -> Result<CutOff> {
         if error.downcast_ref() == Some(&Self::UNPRICED) {
             return Ok(CutOff::Unpriced);
         }
-        now_ms().map(CutOff::Failed)
+        let is_paid = meter
+            .bills()
+            .iter()
+            .any(|bill| bill.output_tokens.is_some());
+        let is_pause = !is_paid && Self::is_pause(error);
+        now_ms().map([CutOff::Failed, CutOff::Paused][usize::from(is_pause)])
     }
 }
 

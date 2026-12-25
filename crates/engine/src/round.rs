@@ -681,10 +681,11 @@ impl Round {
     ) -> Result<Record> {
         assert!(self.ticket.proposal.is_none());
         let (id, ticket) = (self.ticket.id, self.ticket);
+        let by = BudgetStop::cut_off(error, &sheet.meter)?;
         let run = controller.repo.change(|db| {
             journal::update(db, id, |trace| trace.measured(sheet, Err(error)))?;
             if ticket.bug.is_some() {
-                return self.state.leave(db, id, BudgetStop::cut_off(error)?);
+                return self.state.leave(db, id, by);
             }
             if BudgetStop::is_pause(error) {
                 line::untried(db, &ticket)?;

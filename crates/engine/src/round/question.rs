@@ -153,7 +153,9 @@ impl Repo {
             _ => "found",
         };
         sheet.meter.reason = failure.as_ref().map(journal::category);
-        let cut_off = failure.as_ref().map(BudgetStop::cut_off).transpose()?;
+        let cut_off = failure.as_ref();
+        let cut_off = cut_off.map(|error| BudgetStop::cut_off(error, &sheet.meter));
+        let cut_off = cut_off.transpose()?;
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
         self.change(|db| {

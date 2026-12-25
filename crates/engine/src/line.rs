@@ -36,7 +36,7 @@ const TAKE: &str = "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1
     WHERE id = ?1 AND state = 'waiting' AND after_ms <= ?3 RETURNING record";
 const DONE: &str = "UPDATE line SET state = 'done', outcome = ?3
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
-const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?3
+const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?3, tries = ?4
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
 const WRITE: &str = "UPDATE line SET body = ?3 ->> '$.body', after_ms = coalesce(?4, after_ms),
         state = iif(?4 IS NULL, 'taken', 'waiting'), tries = iif(?4 IS NULL, tries, 0)
@@ -382,7 +382,7 @@ pub fn done(db: &Saving<'_>, row: &Row, outcome: Outcome) -> Result<()> {
 pub fn put_back(db: &Saving<'_>, row: &Row, after_ms: u64) -> Result<()> {
     assert_eq!(row.state, Progress::Taken);
     assert!(row.takes > 0);
-    let waiting = db.execute(PUT_BACK, (row.id, row.takes, after_ms))?;
+    let waiting = db.execute(PUT_BACK, (row.id, row.takes, after_ms, row.tries))?;
     changed(waiting, row.id)
 }
 

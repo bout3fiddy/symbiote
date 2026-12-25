@@ -38,11 +38,11 @@ impl<H: Host> Service<'_, H> {
         }
         let after = self.repo.state()?;
         let (queued, waiting) = (after.queue.len(), after.waiting.len());
-        if let Some((reason, secs)) = hold(after.suspended.is_some(), active, queued, waiting) {
+        if let Some((reason, secs)) = hold(active, queued, waiting) {
             assert!(secs > 0);
             return Ok((reason, Some(watch.delay(secs, active))));
         }
-        assert!(after.suspended.is_none());
+        assert!(!active || queued < READY_QUEUE_MAX);
         assert!(waiting < READY_QUEUE_MAX);
         if !active {
             self.sync_remote_head(&mut watch.access)?;
@@ -195,7 +195,7 @@ impl Flight {
         service.sync(watch, self.delivery)?;
         let state = service.repo.state()?;
         let ready = state.queue.len() + state.waiting.len();
-        if batch.draining() || state.suspended.is_some() || ready >= READY_QUEUE_MAX {
+        if batch.draining() || ready >= READY_QUEUE_MAX {
             return Ok(0);
         }
         let ramp = self.last_ramp.elapsed() >= Duration::from_secs(RAMP_SECS);

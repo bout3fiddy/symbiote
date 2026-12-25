@@ -16,13 +16,21 @@ enum End {
     Refused,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fall {
+    Killed,
+    Lost,
+    Paused,
+}
+
 pub(super) fn replay() -> Result<()> {
     for end in [End::Answered, End::Paused, End::Refused] {
         lead(end).with_context(|| format!("{end:?}"))?;
     }
-    for (falls, is_killed) in [(1, true), (1, false), (3, true), (3, false)] {
-        let told = format!("{falls} times, killed: {is_killed}");
-        asked_again(falls, is_killed).context(told)?;
+    for fall in [Fall::Killed, Fall::Lost, Fall::Paused] {
+        for falls in [1, 3] {
+            asked_again(falls, fall).with_context(|| format!("{fall:?} {falls} times"))?;
+        }
     }
     unasked()?;
     crowded()
@@ -41,7 +49,7 @@ fn two_files(dir: &Path) -> Result<Repo> {
 fn team(
     repo: &Repo,
     end: End,
-    is_killed: bool,
+    fall: Fall,
     falls: usize,
 ) -> Result<Team<LeadsModel<'_>, Disposable>> {
     assert!(falls <= 3);
@@ -50,7 +58,7 @@ fn team(
         model: LeadsModel {
             repo,
             end,
-            is_killed,
+            fall,
             falls,
             asked: 0,
             finder: Value::Null,
@@ -62,7 +70,7 @@ fn team(
 fn unasked() -> Result<()> {
     let dir = tempdir()?;
     let repo = two_files(dir.path())?;
-    let mut team = team(&repo, End::Answered, true, 1)?;
+    let mut team = team(&repo, End::Answered, Fall::Killed, 1)?;
     crate::delivery::preflight(&repo)?;
     let done = catch_unwind(AssertUnwindSafe(|| round(&repo, &mut team)));
     assert!(done.is_err());
@@ -79,7 +87,7 @@ fn unasked() -> Result<()> {
 fn crowded() -> Result<()> {
     let dir = tempdir()?;
     let repo = two_files(dir.path())?;
-    let mut team = team(&repo, End::Answered, true, 0)?;
+    let mut team = team(&repo, End::Answered, Fall::Killed, 0)?;
     crate::delivery::preflight(&repo)?;
     let mut state = repo.state()?;
     let after_ms = symbiote_engine::now_ms()? + 86_400_000;
@@ -100,26 +108,33 @@ fn crowded() -> Result<()> {
     Ok(())
 }
 
-fn asked_again(falls: usize, is_killed: bool) -> Result<()> {
+fn asked_again(falls: usize, fall: Fall) -> Result<()> {
+    let is_killed = fall == Fall::Killed;
+    let is_given_up = falls == 3 && fall != Fall::Paused;
     let dir = tempdir()?;
     let repo = two_files(dir.path())?;
-    let mut team = team(&repo, End::Answered, is_killed, falls)?;
+    let mut team = team(&repo, End::Answered, fall, falls)?;
     crate::delivery::preflight(&repo)?;
     let mut sealed = Value::Null;
-    for fall in 1..=falls {
+    for nr in 1..=falls {
         let done = catch_unwind(AssertUnwindSafe(|| round(&repo, &mut team)));
         assert_eq!(done.is_err(), is_killed);
         if let Ok(done) = done {
-            let first = (fall == 1).then_some(Action::Hunt);
+            let first = (nr == 1).then_some(Action::Hunt);
             assert_eq!(done?, (Outcome::Ready, first));
         }
         assert_eq!(repo.recover_workers()?.len(), usize::from(is_killed));
         let mut state = repo.state()?;
         assert!(state.delivery.is_some(), "held up a fix");
         assert!(open_bugs(&repo, false)?.is_empty());
-        assert_eq!(state.asks.len(), usize::from(fall < 3));
+        assert_eq!(state.asks.is_empty(), is_given_up && nr == falls);
         if let Some(ask) = state.asks.first_mut() {
-            assert_eq!((ask.id, ask.cut_offs as usize), (1, fall));
+            let tries = [nr, 0][usize::from(fall == Fall::Paused)];
+            assert_eq!(
+                (ask.id, ask.cut_offs as usize),
+                (1, tries),
+                "a pause was a try"
+            );
             let is_late = ask.after_ms > symbiote_engine::now_ms()?;
             assert_eq!(is_late, !is_killed, "asked again at once");
             ask.after_ms = 0;
@@ -127,10 +142,10 @@ fn asked_again(falls: usize, is_killed: bool) -> Result<()> {
         }
         let run = repo.inspect(1, false)?;
         let now = json!([run["stages"], run["seal"]]);
-        assert!(fall == 1 || now == sealed, "touched the evidence");
+        assert!(nr == 1 || now == sealed, "touched the evidence");
         sealed = now;
     }
-    if falls < 3 {
+    if !is_given_up {
         let done = round(&repo, &mut team)?;
         assert_eq!(done, (Outcome::Ready, None), "did other work first");
         assert_eq!(team.model.asked, 3, "stopped after a find");
@@ -140,7 +155,7 @@ fn asked_again(falls: usize, is_killed: bool) -> Result<()> {
     assert_eq!(json!([run["stages"], run["seal"]]), sealed);
     let lost = ["error", "interrupted"][usize::from(is_killed)];
     let mut late = vec![json!(["hunt", lost]); falls];
-    late.extend((falls < 3).then(|| json!(["hunt", "found"])));
+    late.extend((!is_given_up).then(|| json!(["hunt", "found"])));
     let is_idle = |stage: &&Value| stage["meter"]["calls"].is_null();
     let tries = run["prior_attempts"].as_array().context("no attempts")?;
     assert_eq!(
@@ -155,7 +170,7 @@ fn asked_again(falls: usize, is_killed: bool) -> Result<()> {
 fn lead(end: End) -> Result<()> {
     let dir = tempdir()?;
     let repo = two_files(dir.path())?;
-    let mut team = team(&repo, end, false, 0)?;
+    let mut team = team(&repo, end, Fall::Paused, 0)?;
     crate::delivery::preflight(&repo)?;
     let first = round(&repo, &mut team)?;
     assert_eq!(first, (Outcome::Ready, Some(Action::Hunt)));
@@ -239,7 +254,7 @@ fn round(
 struct LeadsModel<'a> {
     repo: &'a Repo,
     end: End,
-    is_killed: bool,
+    fall: Fall,
     falls: usize,
     asked: usize,
     finder: Value,
@@ -281,8 +296,11 @@ impl Model for LeadsModel<'_> {
             assert!(asked == 0 || is_same || is_refused, "asked another");
             if asked == 1 && self.falls > 0 {
                 self.falls -= 1;
-                assert!(!self.is_killed, "killed during a question");
-                return Err(BudgetStop("spent").into());
+                assert_ne!(self.fall, Fall::Killed, "killed during a question");
+                return Err(match self.fall {
+                    Fall::Lost => BudgetStop::LOST.into(),
+                    _ => BudgetStop("spent").into(),
+                });
             }
             self.asked = asked;
             self.finder = request["model"].clone();
