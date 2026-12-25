@@ -3,8 +3,9 @@ set -euf
 umask 022
 
 usage() {
-    echo "copy new NAME | copy from BASE NAME | copy drop NAME" >&2
-    echo "copy run NAME on|off SECONDS COMMAND..." >&2
+    echo "copy new NAME | copy publish NAME BASE | copy from BASE NAME" >&2
+    echo "copy run NAME on|off SECONDS COMMAND... | copy end NAME | copy drop NAME" >&2
+    echo "copy list | copy free" >&2
     exit 64
 }
 
@@ -16,9 +17,24 @@ at() {
     echo "/srv/copies/$1"
 }
 
+hold() {
+    [ -d "$1" ] || usage
+    exec 9<"$1"
+    flock --wait 30 --conflict-exit-code 75 "$2" 9
+    [ "$1" -ef /proc/self/fd/9 ] || exit 66
+}
+
+end() {
+    systemctl --quiet stop "copy-$1.scope" 2>/dev/null || :
+}
+
+is_base() {
+    [ "$(btrfs property get -ts "$1" ro)" = ro=true ]
+}
+
 run() {
-    copy=$1 net=$2 secs=$3
-    shift 3
+    name=$1 copy=$2 net=$3 secs=$4
+    shift 4
     case $secs in
         "" | 0* | *[!0-9]* | ??????*) usage ;;
     esac
@@ -41,8 +57,10 @@ run() {
     done
     drop="setpriv --reuid=agent --regid=agent --clear-groups --inh-caps=-all"
     drop="$drop --bounding-set=-all --no-new-privs --"
-    tools=/opt/tools/bin:/opt/tools/node/bin:/usr/local/cargo/bin:/usr/local/go/bin
-    exec systemd-run --quiet --scope --collect --slice=agents.slice -p TasksMax=2048 -- \
+    own=/home/agent/project/.venv/bin:/home/agent/venv/bin
+    tools=$own:/opt/tools/bin:/opt/tools/node/bin:/usr/local/cargo/bin:/usr/local/go/bin
+    exec systemd-run --quiet --scope --collect --slice=agents.slice \
+        --unit="copy-$name" -p TasksMax=2048 -p OOMPolicy=kill -- \
         timeout --kill-after=5 "$secs" \
         bwrap --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup \
         --die-with-parent --new-session --hostname project --clearenv \
@@ -54,7 +72,8 @@ run() {
         --chdir /home/agent/project --setenv PATH "$tools:/usr/bin:/bin" \
         --setenv HOME /home/agent --setenv USER agent --setenv LANG C.UTF-8 \
         --setenv CI 1 --setenv NO_COLOR 1 --setenv RUSTUP_HOME /usr/local/rustup \
-        -- /usr/bin/env PATH=/usr/sbin:/usr/bin /bin/sh -c "$lan && exec $drop "'"$@"' sh \
+        -- /usr/bin/env PATH=/usr/sbin:/usr/bin /bin/sh -c \
+        "$lan && exec $drop "'"$@"' sh \
         /usr/bin/env "PATH=$tools:/usr/bin:/bin" "$@"
 }
 
@@ -67,21 +86,42 @@ case "$verb $#" in
         install -d -m 1777 "$copy/tmp"
         install -d -o agent -g agent "$copy/home" "$copy/home/project"
         ;;
+    "publish 2")
+        copy=$(at "$1")
+        base=$(at "$2")
+        [ ! -e "$base" ] || usage
+        hold "$copy" --exclusive
+        btrfs -q subvolume snapshot -r "$copy" "$base"
+        btrfs -q subvolume delete "$copy"
+        ;;
     "from 2")
         base=$(at "$1")
         copy=$(at "$2")
         [ ! -e "$copy" ] || usage
+        hold "$base" --shared
+        is_base "$base" || usage
         btrfs -q subvolume snapshot "$base" "$copy"
         ;;
     "drop 1")
         copy=$(at "$1")
+        end "$1"
+        hold "$copy" --exclusive
         btrfs -q subvolume delete "$copy"
         ;;
     run\ *)
         [ $# -ge 4 ] || usage
-        copy=$(at "$1")
+        name=$1
+        copy=$(at "$name")
         shift
-        run "$copy" "$@"
+        hold "$copy" --exclusive
+        run "$name" "$copy" "$@"
         ;;
+    "end 1")
+        copy=$(at "$1")
+        end "$1"
+        hold "$copy" --exclusive
+        ;;
+    "list 0") ls -1t /srv/copies ;;
+    "free 0") df --output=avail -B1 /srv/copies | tail -n 1 ;;
     *) usage ;;
 esac

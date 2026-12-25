@@ -11,11 +11,11 @@ site=https://github.com
 own=http://127.0.0.1:18080
 
 copy() {
-    sudo -n /usr/local/sbin/copy "$@"
+    sudo -n /usr/local/sbin/copy "$@" </dev/null
 }
 
 drop() {
-    for name in check-a check-b; do
+    for name in check-made check-base check-a check-b check-c; do
         copy drop "$name" 2>/dev/null || true
     done
 }
@@ -26,52 +26,113 @@ end() {
     drop
 }
 
-expect() {
-    wanted=$1 what=$2
-    shift 2
-    code=0
-    copy run "$1" "$2" 20 bash -c "$3" </dev/null >"$said" 2>&1 || code=$?
-    [ "$code" -eq 0 ] && got=yes || got=no
-    if [ "$got" = "$wanted" ]; then
-        echo "ok: $what"
+result() {
+    if [ "$1" = "$2" ]; then
+        echo "ok: $3"
         return
     fi
     failed=1
-    echo "WRONG: $what"
-    tail -3 "$said"
+    echo "WRONG: $3: $1, not $2"
+}
+
+expect() {
+    wanted=$1 what=$2 name=$3 net=$4
+    try="if { $5; } >/dev/null 2>&1; then echo reached; else echo blocked; fi"
+    code=0
+    copy run "$name" "$net" 20 bash -c "$try" >"$said" 2>&1 || code=$?
+    result "$code $(cat "$said")" "0 $wanted" "$what"
+}
+
+refuse() {
+    code=0
+    what=$1
+    shift
+    copy "$@" >"$said" 2>&1 || code=$?
+    result "$code" 64 "$what"
+}
+
+files() {
+    expect reached "a copy can be written" check-made off "echo one >file && echo two >/tmp/file"
+    refuse "a copy is no base before it is published" from check-made check-a
+    copy publish check-made check-base
+    copy from check-base check-a
+    copy from check-base check-b
+    expect reached "a copy starts from its base" check-b off "grep one file && grep two /tmp/file"
+    expect reached "a copy can be changed" check-b off "echo changed >file && grep changed file"
+    expect reached "another copy stays as it was" check-a off "grep one file"
+    expect blocked "a base cannot be changed" check-base off "echo changed >file"
+    refuse "a name is taken once" from check-base check-a
+    expect blocked "no other copy" check-a off "ls /srv/copies"
+    expect blocked "no file of Symbiote" check-a off "cat $secret || ls $HOME || ls /home/user"
+    expect blocked "no such file by way of a process" check-a off "cat /proc/*/root$secret"
+    expect blocked "no file left open" check-a off "ls /proc/self/fd/9 /proc/1/fd/9"
+}
+
+rights() {
+    expect reached "the tools are there" check-a off \
+        "bun -v && node -v && cargo -V && go version && zig version && python3 -V"
+    expect blocked "no writing to the tools" check-a off "touch /usr/x || touch /opt/tools/x"
+    expect blocked "no process of Symbiote" check-a off \
+        "grep -l 'http[.]server' /proc/[0-9]*/cmdline"
+    expect blocked "no key in the environment" check-a off "env | grep -iE 'key|token|secret'"
+    expect blocked "no rights of an administrator" check-a off "sudo -n true"
+    expect blocked "no user namespace" check-a off "unshare --user true"
+}
+
+network() {
+    expect blocked "no network of its own making" check-a off "ip link set lan down"
+    expect blocked "no internet" check-a off "curl -sS -m 5 $site"
+    expect blocked "no internet by address" check-a off "curl -sS -m 5 http://1.1.1.1"
+    expect blocked "no server of the machine" check-a off "curl -sS -m 5 $own"
+    expect reached "a server of its own" check-a off \
+        "python3 -m http.server 18080 & sleep 1; curl -sS -m 5 $own"
+    expect reached "internet while preparing" check-a on "curl -sS -m 10 $site"
+    expect blocked "no server of the machine while preparing" check-a on "curl -sS -m 5 $own"
+    expect blocked "no inner network while preparing" check-a on \
+        "curl -sS -m 5 http://169.254.169.254"
+}
+
+ends() {
+    started=$(date +%s)
+    code=0
+    copy run check-a off 3 sleep 60 || code=$?
+    took=$(($(date +%s) - started))
+    [ "$took" -ge 3 ] && [ "$took" -le 8 ] && took=3
+    result "$code after $took" "124 after 3" "a command ends at its time"
+    expect reached "a detached process starts" check-a off \
+        "setsid sleep 7777 >/dev/null 2>&1 & sleep 1; pgrep -f 'sleep 7777'"
+    pgrep -f "sleep 7777" >/dev/null && left=1 || left=0
+    result "$left left" "0 left" "and does not outlive its command"
+    code=0
+    copy run check-a off 60 python3 -c "x = [bytearray(2**20) for _ in range(2**14)]" \
+        >"$said" 2>&1 || code=$?
+    result "$code" 137 "a command that takes all memory is ended"
+    copy run check-a off 60 sleep 50 &
+    ended=$!
+    copy run check-b off 60 sleep 4 &
+    other=$!
+    sleep 2
+    copy end check-a
+    code=0
+    wait "$ended" || code=$?
+    [ "$code" -ne 0 ] && code=ended
+    result "$code" ended "the command of one copy can be ended"
+    code=0
+    wait "$other" || code=$?
+    result "$code" 0 "and the others go on"
+    copy end check-a
+    result "$?" 0 "nothing to end is no fault"
+    copy drop check-c 2>/dev/null || true
+    copy from check-base check-c
+    copy drop check-c
+    refuse "a copy that is gone runs nothing" run check-c off 5 true
 }
 
 drop
 trap end EXIT
-copy new check-a
-expect yes "a copy can be written" check-a off "echo one >file && echo two >/tmp/file"
-copy from check-a check-b
-expect yes "a copy starts from its base" check-b off "grep one file && grep two /tmp/file"
-expect yes "a copy can be changed" check-b off "echo changed >file"
-expect yes "its base stays as it was" check-a off "grep one file"
-expect yes "the tools are there" check-a off "bun -v && node -v && cargo -V && go version"
-expect no "no writing to the tools" check-a off "touch /usr/x || touch /opt/tools/x"
-expect no "no other copy" check-a off "ls /srv/copies"
-expect no "no file of Symbiote" check-a off "cat $secret || ls $HOME || ls /home/user"
-expect no "no such file by way of a process" check-a off "cat /proc/*/root$secret"
-expect no "no process of Symbiote" check-a off "grep -l 'http[.]server' /proc/[0-9]*/cmdline"
-expect no "no key in the environment" check-a off "env | grep -iE 'key|token|secret'"
-expect no "no rights of an administrator" check-a off "sudo -n true"
-expect no "no network of its own making" check-a off "ip link set lan down"
-expect no "no internet" check-a off "curl -sS -m 5 $site"
-expect no "no internet by address" check-a off "curl -sS -m 5 http://1.1.1.1"
-expect no "no server of the machine" check-a off "curl -sS -m 5 $own"
-expect yes "a server of its own" check-a off \
-    "python3 -m http.server 18080 & sleep 1; curl -sS -m 5 $own"
-expect yes "internet while preparing" check-a on "curl -sS -m 10 -o /dev/null $site"
-expect no "no server of the machine while preparing" check-a on "curl -sS -m 5 $own"
-expect no "no inner network while preparing" check-a on "curl -sS -m 5 http://169.254.169.254"
-expect no "a command ends at its time" check-a off "sleep 60"
-copy run check-a off 20 bash -c "setsid sleep 7777 >/dev/null 2>&1 & true" </dev/null
-if pgrep -f "sleep 7777" >/dev/null; then
-    failed=1
-    echo "WRONG: nothing runs on after a command"
-else
-    echo "ok: nothing runs on after a command"
-fi
+copy new check-made
+files
+rights
+network
+ends
 exit "$failed"
