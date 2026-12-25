@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useState } from 'preact/hooks'
 
 export type Step = { action: string; started_ms: number; ms: number | null; result: string; reason: string | null; model: string | null; usd: number; tokens: number }
 export type End = {
-  kind: 'clean' | 'alarm' | 'failed' | 'ready' | 'fixed' | 'declined' | 'paused' | 'lost'; said: string
+  kind: 'clean' | 'alarm' | 'aside' | 'failed' | 'ready' | 'fixed' | 'declined' | 'paused' | 'lost'; said: string
   bug: ['open' | 'ready' | 'fixed' | 'quiet', string] | null
 }
 export type Run = {

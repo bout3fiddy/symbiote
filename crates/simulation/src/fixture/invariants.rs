@@ -547,6 +547,9 @@ fn first(repo: &Repo, app: &App) -> Result<Value> {
     let sheet = app.sheet(|sheet| sheet["runs"].as_array().is_some_and(is_read))?;
     assert_eq!(sheet["disputes"].as_array().map(Vec::len), Some(2));
     assert_eq!(sheet["unread"], json!([]));
+    let ends = sheet["runs"].as_array().context("no runs")?;
+    let ended = ends.iter().find(|run| is_there(run));
+    assert_eq!(ended.context("no run")?["end"]["said"], "Unclear rule");
     let said = page(&repo.invariants(100)?, &sheet)?;
     let words = json!({"it waits":"Open", "its fix is in":"Fixed",
         "its fix was wrong":"Fix had a gap", "two sources":"Two sources disagree",

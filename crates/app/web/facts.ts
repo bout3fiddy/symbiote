@@ -34,7 +34,7 @@ export const clock = (ms: number) => `${Math.floor(Math.max(0, ms) / 60_000)}:${
 export const time = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
 export const ago = (ms: number, now: number) => (ms ? `${span(Math.max(0, now - ms))} ago` : 'never')
 
-const wins = new Set(['found', 'existing_test', 'no_finding', 'reproduced', 'approved', 'proposed', 'passed', 'completed', 'reconciled'])
+const wins = new Set(['found', 'existing_test', 'no_finding', 'reproduced', 'approved', 'proposed', 'passed', 'completed', 'reconciled', 'duplicate', 'sources_disagree'])
 export const won = (step: Step) => wins.has(step.result)
 const useless = new Set(['error', 'interrupted', 'invalid_probe', 'no_valid_edit', 'failed', 'pending'])
 export const useful = (step: Step) => !useless.has(step.result)

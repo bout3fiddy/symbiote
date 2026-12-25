@@ -6,7 +6,7 @@ import { Probe } from '../probe'
 import type { Run } from '../store'
 import { day_name } from './shared'
 
-const tones: Partial<Record<Run['end']['kind'], string>> = { clean: 'plain', alarm: 'plain', fixed: 'good', failed: 'bug' }
+const tones: Partial<Record<Run['end']['kind'], string>> = { fixed: 'good', failed: 'bug', lost: 'dim', paused: 'dim' }
 const lost = (run: Run) => run.end.kind === 'lost' || run.end.kind === 'paused'
 
 export function Performance({ facts, now }: { facts: Facts; now: number }) {
@@ -60,7 +60,7 @@ export function Performance({ facts, now }: { facts: Facts; now: number }) {
       </div>
       <div class="half">
         <Panel title="How runs end" note="Pale ones gave no answer, so their cost was lost.">
-          <Bars rows={ends.map(([name, own]) => ({ name, said: `${own.length}, ${money(own.reduce((sum, r) => sum + spent(r), 0))}`, href: '', parts: [{ share: own.length / most, tone: tones[own[0]!.end.kind] ?? 'dim' }] }))} />
+          <Bars rows={ends.map(([name, own]) => ({ name, said: `${own.length}, ${money(own.reduce((sum, r) => sum + spent(r), 0))}`, href: '', parts: [{ share: own.length / most, tone: tones[own[0]!.end.kind] ?? 'plain' }] }))} />
         </Panel>
       </div>
       <div class="half">

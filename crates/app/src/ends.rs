@@ -6,6 +6,7 @@ use symbiote_core::Outcome;
 pub enum Kind {
     Clean,
     Alarm,
+    Aside,
     Failed,
     Ready,
     Fixed,
@@ -55,8 +56,10 @@ impl End {
             Some(_) if reason == "false-positive" => alarm(Quiet, "Not a bug"),
             Some(Outcome::Unproven) => alarm(Quiet, "Not proved"),
             Some(Outcome::Refuted) => alarm(Quiet, "Not a bug"),
-            Some(Outcome::Disputed) => alarm(Open, DISPUTED),
-            Some(Outcome::Duplicate) => alarm(Quiet, "Known already"),
+            Some(Outcome::Disputed) => (Kind::Aside, "Unclear rule", Some((Open, DISPUTED))),
+            Some(Outcome::Duplicate) => {
+                (Kind::Aside, "Known already", Some((Quiet, "Known already")))
+            }
             Some(Outcome::NoRepair) => failed("No fix yet"),
             Some(Outcome::Regression) => failed("Fix broke a test"),
             Some(Outcome::Rejected) => failed("Fix turned down"),
