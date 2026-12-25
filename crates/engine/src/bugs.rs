@@ -5,13 +5,13 @@ use anyhow::{Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use symbiote_core::bug::{Tried, closes};
+use symbiote_core::bug::{Tried, closes, is_miss};
 use symbiote_core::{Claim, Outcome, clipped};
 
 const LISTED_MAX: u32 = 100;
-const FINDER: &str = "SELECT files.record FROM line JOIN line AS files ON files.id = line.parent
-    WHERE line.id = ?1 AND files.state = 'taken'
-        AND files.run IN (SELECT id FROM run WHERE record ->> '$.run.bug' = ?1)";
+const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.id = line.parent
+    WHERE line.id = ?1 AND above.state = 'taken' AND (above.kind = 'bug'
+        OR above.run IN (SELECT id FROM run WHERE record ->> '$.run.bug' = ?1))";
 const RELATED: &str = "SELECT record FROM trace WHERE id IN (
     SELECT id FROM run WHERE id = ?1 OR record ->> '$.fingerprint' = ?2
     UNION SELECT id FROM run WHERE record ->> '$.run.bug' IN (
@@ -61,16 +61,24 @@ pub(crate) fn tried(db: &Connection, bug: u64) -> Result<Vec<Tried>> {
 pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     assert!(bug > 0);
     assert!(run > 0);
-    let row = line::row(db, bug)?;
+    let mut row = line::row(db, bug)?;
     let is_taken = row.state == Progress::Taken;
     if row.state == Progress::Done || is_taken && row.run != Some(run) {
         return Ok(());
     }
-    let Some(end) = closes(row.report().is_some(), &tried(db, bug)?) else {
-        return if is_taken {
-            line::put_back(db, &row, 0)
-        } else {
-            Ok(())
+    let tried = tried(db, bug)?;
+    let Some(end) = closes(row.report().is_some(), &tried) else {
+        let is_missed = tried
+            .last()
+            .and_then(|run| run.outcome)
+            .is_some_and(is_miss);
+        return match &mut row.body {
+            _ if !is_taken => Ok(()),
+            Body::Bug(bug) if is_missed => {
+                bug.claim = None;
+                line::write(db, &row, Some(0))
+            }
+            _ => line::put_back(db, &row, 0),
         };
     };
     if is_taken {
@@ -98,10 +106,11 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
 pub(crate) fn withdraw(db: &Saving<'_>, bug: u64, end: Outcome) -> Result<()> {
     assert!(matches!(end, Outcome::Stale | Outcome::Interrupted));
     line::withdraw(db, bug, end)?;
-    let files = rows::<Row>(db, FINDER, [bug])?.pop();
-    assert!(files.iter().all(|row| row.state == Progress::Taken));
-    match files {
+    let above = rows::<Row>(db, FINDER, [bug])?.pop();
+    assert!(above.iter().all(|row| row.state == Progress::Taken));
+    match above {
         None => Ok(()),
+        Some(report) if report.bug().is_ok() => line::done(db, &report, end),
         Some(files) if end == Outcome::Stale => line::put_back(db, &files, 0),
         Some(files) => line::looked(db, &files, end, true),
     }
@@ -123,36 +132,30 @@ pub(crate) fn adopt(
         finder,
         undo: None,
     };
-    let id = line::add(
-        db,
-        &Draft {
-            parent,
-            ..bug.draft()
-        },
-    )?;
+    let draft = Draft {
+        parent,
+        ..bug.draft()
+    };
+    let id = line::add(db, &draft)?;
     let row = line::row(db, id)?;
     let is_own = parent.is_none() || row.parent == parent;
+    let report = plan
+        .basis
+        .as_ref()
+        .and_then(|basis| basis.request["report"].as_str());
+    if let Some(words) = report.filter(|_| !is_own) {
+        let (words, added_by) = (words.to_owned(), AGENT.to_owned());
+        line::add(
+            db,
+            &Draft {
+                words,
+                added_by,
+                ..draft
+            },
+        )?;
+    }
     let is_free = row.state == Progress::Waiting && row.after_ms <= crate::now_ms()?;
     Ok((is_own && is_free).then_some(id))
-}
-
-fn told(db: &Connection, row: &Row) -> Result<Value> {
-    let runs = runs_on(db, row.id)?;
-    let last = runs.last();
-    let state = match (row.outcome, last.map(|run| run.outcome)) {
-        (Some(end), _) | (None, Some(Some(end @ Outcome::Ready))) => json!(end),
-        (None, Some(None)) => json!("working"),
-        _ => json!("waiting"),
-    };
-    assert!(!row.words.is_empty());
-    assert!(state.is_string());
-    Ok(json!({
-        "id": row.id, "words": row.words, "target": row.bug()?.target, "added_ms": row.added_ms,
-        "state": state, "runs": runs.iter().map(|run| run.run.id).collect::<Vec<_>>(),
-        "title": last.and_then(|run| run.title.as_ref()),
-        "answer": last.and_then(Trace::last_word),
-        "fix": last.and_then(|run| run.run.proposal.as_ref()),
-    }))
 }
 
 impl Repo {
@@ -160,12 +163,6 @@ impl Repo {
         assert!(id > 0);
         assert!(self.state_dir.is_absolute());
         line::row(&self.store().open()?, id)
-    }
-
-    pub(crate) fn report_on(&self, bug: Option<u64>) -> Result<Option<String>> {
-        assert_ne!(bug, Some(0));
-        let row = bug.map(|bug| self.row(bug)).transpose()?;
-        Ok(row.and_then(|row| row.report().cloned()))
     }
 
     pub(crate) fn finders(&self, run: &Trace) -> Result<Vec<String>> {
@@ -225,7 +222,27 @@ impl Repo {
         })?;
         let row = self.row(id)?;
         assert_eq!(row.added_by, AGENT);
-        told(&self.store().open()?, &row)
+        self.told(&row)
+    }
+
+    fn told(&self, row: &Row) -> Result<Value> {
+        let runs = self.looks(row.id)?;
+        let last = runs.last();
+        let state = match (row.outcome, last.map(|run| run.outcome)) {
+            (Some(end), _) | (None, Some(Some(end @ Outcome::Ready))) => json!(end),
+            (None, Some(None)) => json!("working"),
+            _ => json!("waiting"),
+        };
+        assert!(!row.words.is_empty());
+        assert!(state.is_string());
+        Ok(json!({
+            "id": row.id, "words": row.words, "target": row.bug()?.target,
+            "added_ms": row.added_ms, "state": state,
+            "runs": runs.iter().map(|run| run.run.id).collect::<Vec<_>>(),
+            "title": last.and_then(|run| run.title.as_ref()),
+            "answer": last.and_then(Trace::last_word),
+            "fix": last.and_then(|run| run.run.proposal.as_ref()),
+        }))
     }
 
     pub fn bugs(&self, before: Option<u64>) -> Result<Vec<Value>> {
@@ -238,7 +255,7 @@ impl Repo {
         };
         for bug in rows::<Row>(&db, sql, (before, LISTED_MAX))? {
             assert!(before.is_none_or(|before| bug.id < before));
-            listed.push(told(&db, &bug)?);
+            listed.push(self.told(&bug)?);
         }
         assert!(listed.len() <= LISTED_MAX as usize);
         Ok(listed)

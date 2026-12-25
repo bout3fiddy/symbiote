@@ -1,5 +1,5 @@
 use super::documents::{lose, parts};
-use super::looks::{fixes, refusals};
+use super::looks::{conclude, fixes, refusals};
 use super::rule::resting;
 use super::whole::WHOLE;
 use super::*;
@@ -8,7 +8,7 @@ use crate::{Plan, Ticket, bugs};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use symbiote_core::intent::{Entry, INVARIANTS_MAX, checked_names, definition, says};
-use symbiote_core::line::{STANDING, due_again};
+use symbiote_core::line::{LOOKS_MAX, STANDING, due_again};
 use symbiote_core::{Lens, Step};
 
 pub(super) const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
@@ -53,12 +53,14 @@ impl Row {
             Body::Behaviour(_) => Step::Derive,
             Body::Invariant(_) => Step::Find,
             Body::Files(_) => Step::Hunt,
+            Body::Bug(bug) if bug.claim.is_none() => Step::Find,
             _ => return None,
         })
     }
 
     fn tell(&self, told: &mut Map<String, Value>) {
         assert!(!self.words.is_empty());
+        let is_learnt = told.contains_key("behaviour");
         let mut tell = |key: &str, value: Value| {
             if !value.is_null() {
                 told.entry(key).or_insert(value);
@@ -92,10 +94,15 @@ impl Row {
                 tell("how", json!(place.how));
                 tell("files", place.files.iter().map(file).collect());
             }
-            Body::Bug(bug) => {
+            Body::Bug(bug) if is_learnt => {
                 let claim = bug.claim.as_ref().and_then(|claim| claim.claim.as_ref());
                 let said = claim.map_or(String::new(), |claim| format!("\n{claim}"));
                 tell("fixed", json!(format!("{}{said}", self.words)));
+            }
+            Body::Bug(bug) => {
+                let report = self.report();
+                tell("report", json!(report));
+                tell("named", json!(report.and(bug.target.as_ref())));
             }
             _ => {}
         }
@@ -106,6 +113,9 @@ fn told(rows: &[Row]) -> Map<String, Value> {
     let mut told = Map::new();
     assert!(rows.len() <= ABOVE_MAX);
     rows.iter().for_each(|row| row.tell(&mut told));
+    if told.contains_key("report") {
+        told.remove("invariant");
+    }
     assert!(told.values().all(|value| !value.is_null()));
     told
 }
@@ -177,12 +187,19 @@ impl Plan {
 
 impl Repo {
     pub(crate) fn rest_on(&self, plan: &mut Plan, rows: &[Row]) -> Result<bool> {
-        let rows = resting(rows);
-        let asks = rows.first().and_then(|row| Some((row, row.step()?)));
-        let Some((row, step)) = asks.filter(|_| standing(rows).is_none()) else {
+        assert!(plan.basis.is_none());
+        if standing(rows).is_some() {
+            return Ok(true);
+        }
+        let (all, rows) = (rows, resting(rows));
+        let Some((row, step)) = rows.first().and_then(|row| Some((row, row.step()?))) else {
+            let request = told(all);
+            plan.basis = (!request.is_empty()).then(|| Basis {
+                request: Value::Object(request),
+                ..Basis::default()
+            });
             return Ok(true);
         };
-        assert!(plan.basis.is_none());
         if matches!(&row.body, Body::Project(document) if document.path == WHOLE) {
             let Some(basis) = self.whole(plan, row)? else {
                 return Ok(false);
@@ -309,11 +326,7 @@ pub(crate) fn write_down(
     assert_eq!(plan.base, ticket.base);
     let row = taken(db, ticket)?.context("another run has the row")?;
     let basis = plan.basis.as_ref().context("no row to write below")?;
-    let source = match &row.body {
-        Body::Project(document) => &document.path,
-        Body::Behaviour(promise) => &promise.source,
-        _ => "",
-    };
+    let source = basis.source.as_deref().unwrap_or_default();
     let below = |entry: &Entry| {
         let (words, body) = match entry {
             Entry::Gone(rule) => return lose(db, &[*rule]),
@@ -366,7 +379,11 @@ pub(crate) fn write_down(
     };
     entries.iter().try_for_each(below)?;
     let outcome = [Outcome::Written, Outcome::NoFinding][usize::from(entries.is_empty())];
-    done(db, &row, outcome)
+    match row.body {
+        Body::Bug(_) if outcome == Outcome::Written => Ok(()),
+        Body::Bug(_) if row.tries < LOOKS_MAX => put_back(db, &row, 0),
+        _ => done(db, &row, outcome),
+    }
 }
 
 pub(super) fn taken(db: &Saving<'_>, ticket: &Ticket) -> Result<Option<Row>> {
@@ -384,7 +401,7 @@ pub(super) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
     assert_eq!(Some(row.id), ticket.row);
     let due = due_again(row.tries, crate::now_ms()?);
     due.map_or_else(
-        || done(db, &row, Outcome::Interrupted),
+        || conclude(db, &row, Outcome::Interrupted, None),
         |due| put_back(db, &row, due),
     )
 }

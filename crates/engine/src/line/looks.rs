@@ -5,15 +5,15 @@ use crate::{Plan, Ticket, Trace, journal};
 use serde_json::Value;
 use symbiote_core::line::{LOOKS_MAX, is_refused, looked as looked_enough};
 
-const LOOKS: &str = "WITH look AS MATERIALIZED (
-        SELECT id FROM line WHERE kind = 'files'
-            AND parent = (SELECT parent FROM line WHERE id = ?1)
+const LOOKS: &str = "WITH RECURSIVE below (id) AS (
+        SELECT id FROM line WHERE id = ?1 OR kind = 'files'
+            AND parent = (SELECT parent FROM line WHERE id = ?1 AND kind = 'files')
+        UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
+        WHERE line.kind IN ('files', 'bug')
     )
     SELECT record FROM trace WHERE id IN (
-        SELECT id FROM run WHERE record ->> '$.run.row' IN (SELECT id FROM look)
-            OR record ->> '$.run.bug' IN (
-                SELECT id FROM line WHERE parent IN (SELECT id FROM look)
-            )
+        SELECT id FROM run WHERE record ->> '$.run.row' IN (SELECT id FROM below)
+            OR record ->> '$.run.bug' IN (SELECT id FROM below)
         ORDER BY id DESC LIMIT 32
     ) ORDER BY id";
 const SEARCHERS: &str = "SELECT DISTINCT json_quote(model) FROM looked
@@ -99,7 +99,8 @@ pub(crate) fn note_read(db: &Saving<'_>, ticket: &Ticket, files: usize) -> Resul
 pub(crate) fn looked(db: &Saving<'_>, row: &Row, end: Outcome, is_claimed: bool) -> Result<()> {
     assert!(matches!(row.body, Body::Files(_)));
     assert_eq!(row.state, Progress::Taken);
-    let Some(answer) = looked_enough(end, is_claimed, row.tries) else {
+    let is_told = report(db, row)?.is_some();
+    let Some(answer) = looked_enough(end, is_claimed, is_told, row.tries) else {
         return put_back(db, row, 0);
     };
     close(db, row, answer)?;
@@ -109,6 +110,27 @@ pub(crate) fn looked(db: &Saving<'_>, row: &Row, end: Outcome, is_claimed: bool)
     Ok(())
 }
 
+fn report(db: &Saving<'_>, row: &Row) -> Result<Option<Row>> {
+    let above = row.parent.map(|above| super::row(db, above)).transpose()?;
+    assert!(above.iter().all(|above| above.id < row.id));
+    let is_open = |above: &Row| above.state == Progress::Taken && above.bug().is_ok();
+    let report = above.filter(is_open);
+    assert!(report.is_none() || matches!(row.body, Body::Files(_)));
+    Ok(report)
+}
+
+pub(super) fn conclude(db: &Saving<'_>, row: &Row, end: Outcome, bug: Option<u64>) -> Result<()> {
+    done(db, row, end)?;
+    let Some(report) = report(db, row)? else {
+        return Ok(());
+    };
+    let bug = bug.map(|bug| super::row(db, bug)).transpose()?;
+    let found = bug.filter(|_| end == Outcome::Written);
+    assert_eq!(found.is_some(), end == Outcome::Written);
+    let end = found.and_then(|bug| bug.outcome).unwrap_or(end);
+    done(db, &report, end)
+}
+
 fn close(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
     let run = row.run.context("nobody has the row")?;
     let run = journal::trace(db, run)?.context("missing trace")?;
@@ -116,8 +138,9 @@ fn close(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
     assert!(end != Outcome::NoFinding || is_miss);
     let is_answered = matches!(end, Outcome::Written | Outcome::Declined);
     assert!(!is_answered || run.run.bug.is_some());
-    assert!(!is_refused(end, true) || is_miss || row.tries >= LOOKS_MAX);
-    done(db, row, end)
+    let is_known = end == Outcome::Duplicate && report(db, row)?.is_some();
+    assert!(!is_refused(end, true) || is_miss || is_known || row.tries >= LOOKS_MAX);
+    conclude(db, row, end, run.run.bug)
 }
 
 pub(crate) fn decline(db: &Saving<'_>, row: &Row) -> Result<()> {
@@ -125,7 +148,7 @@ pub(crate) fn decline(db: &Saving<'_>, row: &Row) -> Result<()> {
     assert!(row.tries > 0);
     let rule = super::row(db, row.parent.context("no invariant")?)?;
     let Body::Invariant(Invariant { formula, .. }) = &rule.body else {
-        bail!("the files belong to no invariant");
+        return looked(db, row, Outcome::Refuted, true);
     };
     if matches!(rule.outcome, Some(Outcome::Stale | Outcome::Declined)) {
         return close(db, row, Outcome::Stale);
@@ -166,7 +189,7 @@ pub(crate) fn settle(db: &Saving<'_>, ticket: &Ticket, end: Outcome) -> Result<(
     if end == Outcome::Interrupted {
         return rest(db, ticket);
     }
-    let row = taken(db, ticket)?;
+    let row = taken(db, ticket)?.filter(|row| matches!(row.body, Body::Files(_)));
     row.map_or(Ok(()), |row| looked(db, &row, end, false))
 }
 

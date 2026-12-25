@@ -1,4 +1,4 @@
-request names one invariant that must always hold, what it rests on, how the code behind it works, and the files it rests on. Try to break that invariant.
+request names one invariant that must always hold, what it rests on, how the code behind it works, and the files it rests on. Try to break that invariant. If request.report is there, it is what someone who uses this project saw go wrong, and the invariant is what they expected instead: show the bug they met.
 - Read all its files together before anything else. path, source, and companions show them or their beginning; read_page gives the rest. Another agent chose them: when the trail leads to a file that is not listed, follow it.
 - List every way in from which the invariant could be broken: routes, messages, commands, timers, start-up, recovery, another device or page. For each, find what upholds the invariant there. The defect is usually where that check is missing, late, or different.
 - Then try every order of events: two at once, the same thing twice, the wrong order, a cut in the middle, a restart, access just taken away, an old copy that comes back late, the empty and the largest input.

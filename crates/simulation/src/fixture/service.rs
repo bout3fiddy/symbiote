@@ -542,12 +542,12 @@ fn handed_in(case: Sample) -> Result<()> {
         let path = [case.path, "other.py"][usize::from(is_first)];
         let told = repo.report_bug("a limit is not kept", Some(path), None)?;
         seen.change(|state| state.budget.day -= 1)?;
-        assert_eq!(seen.until("reserved")?["path"], path);
+        assert_eq!(seen.until("reserved")?["path"], ".", "no search first");
         let working: Vec<_> = repo.working()?.iter().map(|run| run.id).collect();
         assert_eq!(working.first(), Some(&1), "waited for the long hunt");
         seen.switches.is_held.store(false, Ordering::Relaxed);
         seen.until("ready")?;
-        assert_eq!(repo.inspect(2, false)?["run"]["bug"], told["id"]);
+        assert_eq!(repo.inspect(2, false)?["run"]["row"], told["id"]);
         Ok(())
     })
 }

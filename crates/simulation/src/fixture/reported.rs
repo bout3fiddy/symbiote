@@ -1,7 +1,8 @@
 use super::*;
-use resume::{AnyStage, found, queue};
+use resume::{AnyStage, found};
 use symbiote_core::line::OPEN_MAX;
 use symbiote_engine::line::{put_back, take};
+use symbiote_engine::now_ms;
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::DEEPSEEK;
 
@@ -10,6 +11,7 @@ const NOTE: &str = "clampToMaximum keeps the larger number";
 const CROWD: usize = 10_050;
 const REPORTERS: usize = 16;
 const DECLINED: usize = 100;
+const WRONG: &str = "gone.ts";
 
 pub(super) fn replay() -> Result<()> {
     unread()?;
@@ -18,6 +20,11 @@ pub(super) fn replay() -> Result<()> {
         searched(is_moving).with_context(|| format!("main moves: {is_moving}"))?;
     }
     missed()?;
+    answered()?;
+    known()?;
+    moved()?;
+    outlived()?;
+    given_up()?;
     tested()?;
     found_before(false)?;
     found_before(true)?;
@@ -60,6 +67,18 @@ fn round(repo: &Repo, model: Reporter<'_>) -> Result<(Outcome, Vec<Action>, Vec<
     Ok((run.outcome, actions, team.model.hunters))
 }
 
+fn search<'a>(
+    repo: &Repo,
+    model: impl Fn() -> Reporter<'a>,
+) -> Result<(Outcome, Vec<Action>, Vec<String>)> {
+    let (end, actions, _) = round(repo, model())?;
+    assert_eq!((end, &actions[..]), (Outcome::Written, &[Action::Find][..]));
+    let found = &repo.bugs(None)?;
+    let is_open = |bug: &Value| bug["state"] == "waiting";
+    assert!(found.iter().any(is_open), "an answer before the hunt");
+    round(repo, model())
+}
+
 fn unread() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
@@ -81,27 +100,27 @@ fn named() -> Result<()> {
     let long = "é".repeat(2001);
     assert!(repo.report_bug(&long, None, None).is_err());
     assert!(repo.bugs(None)?.is_empty(), "kept a refused report");
-    queue(&repo, case)?;
+    let lead = Sample {
+        path: "other.ts",
+        ..case
+    };
+    repo.add_row(&found(lead, None)?.draft())?;
     let told = repo.report_bug(WORDS, Some(case.path), None)?;
     let again = repo.report_bug(WORDS, Some(case.path), None)?;
     assert_eq!(told, again, "added twice");
     assert_eq!(told["state"], "waiting");
-    let (end, actions, hunters) = round(&repo, Reporter::new(&repo, case))?;
+    let (end, actions, hunters) = search(&repo, || Reporter::new(&repo, case))?;
     assert_eq!((end, actions[0]), (Outcome::Ready, Action::Hunt));
     assert_eq!(hunters.len(), 1);
-    let run = repo.inspect(1, false)?;
-    assert_eq!(
-        (&run["run"]["bug"], &run["run"]["target"]),
-        (&told["id"], &json!(case.path))
-    );
-    assert_eq!(open_bugs(&repo, false)?.len(), 2, "worked off a lead first");
+    assert_eq!(repo.inspect(2, false)?["run"]["target"], case.path);
+    assert_eq!(open_bugs(&repo, false)?.len(), 1, "worked off a lead first");
     let bugs = repo.bugs(None)?;
     let [bug] = &bugs[..] else {
         bail!("{} rows", bugs.len());
     };
     assert_eq!(
         (&bug["state"], &bug["runs"]),
-        (&json!("ready"), &json!([1]))
+        (&json!("ready"), &json!([1, 2]))
     );
     assert_eq!(bug["title"], "upper bound");
     let same = repo.report_bug(WORDS, Some(case.path), None)?;
@@ -111,8 +130,17 @@ fn named() -> Result<()> {
     );
     repo.git(&["merge", "-q", "--squash", &branch_of(bug)?])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "fix"])?;
-    repo.done(1, None, Some(&repo.base()?.head), None)?;
-    assert_eq!(repo.bugs(None)?[0]["state"], "landed");
+    let fixed = "UPDATE run SET proof = json_set(proof, '$.candidate.edit.invariant', 'kept')
+        WHERE id = 2";
+    assert_eq!(repo.write(fixed, [])?, 1);
+    repo.done(2, None, Some(&repo.base()?.head), None)?;
+    let later = "UPDATE run SET record = json_set(record, '$.run.row',
+        (SELECT id FROM line WHERE kind = 'behaviour')) WHERE id = 1";
+    assert_eq!(repo.write(later, [])?, 1);
+    let over = &repo.bugs(None)?[0];
+    let own = (&over["state"], &over["runs"]);
+    assert_eq!(own, (&json!("landed"), &json!([2])), "a rule's looks");
+    assert!(repo.offered(now_ms()?)?.iter().all(|row| !row.is_reported));
     let again = repo.report_bug(WORDS, Some(case.path), None)?;
     assert_ne!(
         again["id"], told["id"],
@@ -131,18 +159,16 @@ fn searched(is_moving: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
     repo.report_bug(WORDS, None, None)?;
-    let mut model = Reporter::new(&repo, case);
-    model.is_moving = is_moving;
-    let (end, actions, hunters) = round(&repo, model)?;
-    assert_eq!(
-        actions[..3],
-        [Action::Discover, Action::Hunt, Action::Prove]
-    );
+    let model = || {
+        let mut model = Reporter::new(&repo, case);
+        model.is_moving = is_moving;
+        model
+    };
+    let (end, actions, _) = search(&repo, model)?;
+    assert_eq!(actions[..2], [Action::Hunt, Action::Prove]);
     assert_eq!(end, Outcome::Ready);
-    assert_eq!(hunters[0], hunters[1], "changed the model on the way");
-    let run = repo.inspect(1, false)?;
+    let run = repo.inspect(2, false)?;
     assert_eq!(run["run"]["target"], case.path, "stayed in the wrong file");
-    assert_eq!(run["stages"][0]["result"], "located");
     assert_eq!(repo.bugs(None)?[0]["state"], "ready");
     let mut free = Reporter::new(&repo, case);
     (free.words, free.finds) = (None, false);
@@ -163,25 +189,31 @@ fn missed() -> Result<()> {
     };
     let run = cut.round(&mut Cut)?.context("missing run")?;
     assert_eq!(run.outcome, Outcome::Interrupted);
-    assert_eq!(repo.bugs(None)?[0]["state"], "working", "lost a report");
+    assert_eq!(repo.bugs(None)?[0]["state"], "waiting", "lost a report");
     wake(&repo)?;
-    let mut asked = std::collections::BTreeSet::new();
-    for (place, state) in [
-        (Some(case.path), "waiting"),
-        (None, "waiting"),
-        (Some(case.path), "no_finding"),
-    ] {
+    let blind = |place| {
         let mut model = Reporter::new(&repo, case);
         (model.place, model.finds) = (place, false);
-        let (end, _, hunters) = round(&repo, model)?;
-        assert_eq!(end, Outcome::NoFinding);
-        assert_eq!(hunters.len(), 1 + usize::from(place.is_some()));
-        assert!(asked.insert(hunters[0].clone()), "asked {hunters:?} again");
-        let bug = &repo.bugs(None)?[0];
+        model
+    };
+    let told = || -> Result<Value> {
+        let bug = repo.bugs(None)?.swap_remove(0);
+        assert_eq!(bug["answer"], NOTE);
+        Ok(bug["state"].clone())
+    };
+    let (end, ..) = round(&repo, blind(None))?;
+    assert_eq!((end, told()?), (Outcome::NoFinding, json!("waiting")));
+    let mut asked = std::collections::BTreeSet::new();
+    let (end, actions, _) = round(&repo, blind(Some(case.path)))?;
+    assert_eq!((end, &actions[..]), (Outcome::Written, &[Action::Find][..]));
+    for state in ["waiting", "waiting", "no_finding"] {
+        let (end, actions, hunters) = round(&repo, blind(None))?;
         assert_eq!(
-            (&bug["state"], &bug["answer"]),
-            (&json!(state), &json!(NOTE))
+            (end, &actions[..]),
+            (Outcome::NoFinding, &[Action::Hunt][..])
         );
+        assert!(asked.insert(hunters[0].clone()), "asked {hunters:?} again");
+        assert_eq!(told()?, state);
     }
     let base = repo.discover(Some(Runtime::Bun))?;
     let plan = repo.plan_for_target(base, Runtime::Bun, case.path, None, None)?;
@@ -211,6 +243,133 @@ fn mixed() -> Result<()> {
     assert_eq!(repo.read::<u32>(open, [])?, [OPEN_MAX + 1]);
     let next = repo.offered(symbiote_engine::now_ms()?)?;
     assert_eq!(told["id"], next[0].id, "a report behind the crowd");
+    Ok(())
+}
+
+fn answered() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    for (verdict, end, hunts) in [
+        ("wrong_behavior", "refuted", 3),
+        ("wrong_invariant", "refuted", 3),
+        ("duplicate", "duplicate", 1),
+    ] {
+        let dir = tempdir()?;
+        let repo = start(dir.path(), case)?;
+        repo.report_bug(WORDS, None, None)?;
+        let model = || Reporter {
+            verdict,
+            ..Reporter::new(&repo, case)
+        };
+        search(&repo, model)?;
+        for nr in 1..hunts {
+            assert_eq!(repo.bugs(None)?[0]["state"], "waiting", "{verdict}: {nr}");
+            round(&repo, model())?;
+        }
+        let bug = &repo.bugs(None)?[0];
+        assert_eq!(bug["state"], end, "{verdict}");
+        assert_eq!(bug["runs"].as_array().map(Vec::len), Some(1 + hunts));
+        assert!(repo.offered(now_ms()?)?.iter().all(|row| !row.is_reported));
+    }
+    let dir = tempdir()?;
+    let repo = start(dir.path(), case)?;
+    repo.report_bug(WORDS, None, None)?;
+    for state in ["waiting", "waiting", "no_finding"] {
+        let mut model = Reporter::new(&repo, case);
+        model.place = None;
+        assert_eq!(round(&repo, model)?.1, [Action::Find]);
+        assert_eq!(repo.bugs(None)?[0]["state"], state);
+    }
+    Ok(())
+}
+
+fn known() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = start(dir.path(), case)?;
+    let lead = repo.add_row(&found(case, Some(DEEPSEEK))?.draft())?;
+    let later = now_ms()? + 3_600_000;
+    repo.write("UPDATE line SET after_ms = ?1", [later])?;
+    repo.report_bug(WORDS, None, None)?;
+    let (end, actions, _) = search(&repo, || Reporter::new(&repo, case))?;
+    assert_eq!(
+        (end, &actions[..]),
+        (Outcome::Duplicate, &[Action::Hunt][..])
+    );
+    let [older, newer] = &repo.bugs(None)?[..] else {
+        bail!("the find in line did not hear of the report");
+    };
+    assert_eq!(
+        (&older["state"], &newer["id"]),
+        (&json!("duplicate"), &json!(lead))
+    );
+    assert_eq!(
+        (&newer["state"], &newer["words"]),
+        (&json!("waiting"), &json!(WORDS))
+    );
+    assert!(repo.offered(0)?[0].is_reported);
+    let (end, actions, _) = round(&repo, Reporter::new(&repo, case))?;
+    assert_eq!((end, actions[0]), (Outcome::Ready, Action::Prove));
+    Ok(())
+}
+
+fn moved() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = start(dir.path(), case)?;
+    repo.report_bug(WORDS, None, None)?;
+    let mut model = Reporter::new(&repo, case);
+    model.place = Some("other.ts");
+    assert_eq!(round(&repo, model)?.0, Outcome::Written);
+    repo.git(&["rm", "-q", "other.ts"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "gone"])?;
+    let (end, ..) = search(&repo, || Reporter::new(&repo, case))?;
+    assert_eq!(end, Outcome::Ready, "looked for a file that is gone");
+    Ok(())
+}
+
+fn outlived() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    for step in ["locate", "hunt"] {
+        let dir = tempdir()?;
+        let repo = start(dir.path(), case)?;
+        let told = repo.report_bug(WORDS, None, None)?;
+        intent::cut_off(&repo, 2)?;
+        assert!(round(&repo, Reporter::new(&repo, case)).is_err());
+        assert_eq!(intent::revive(&repo)?.len(), 1);
+        let older = "UPDATE run SET record = json_set(record, '$.run.row', NULL,
+            '$.run.bug', ?1, '$.run.target', ?2)";
+        assert_eq!(repo.write(older, (told["id"].as_u64(), case.path))?, 1);
+        let saved = "UPDATE next SET record = json_set(record, '$.step', ?1)";
+        assert_eq!(repo.write(saved, [step])?, 1);
+        let (end, actions, _) = round(&repo, Reporter::new(&repo, case))?;
+        assert_eq!((end, actions), (Outcome::Interrupted, vec![]), "{step}");
+        assert_eq!(repo.bugs(None)?[0]["state"], "waiting", "{step}: lost");
+        let (end, ..) = search(&repo, || Reporter::new(&repo, case))?;
+        assert_eq!(end, Outcome::Ready, "{step}");
+    }
+    Ok(())
+}
+
+fn given_up() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = start(dir.path(), case)?;
+    let told = repo.report_bug(WORDS, None, None)?;
+    assert_eq!(round(&repo, Reporter::new(&repo, case))?.1, [Action::Find]);
+    let stuck = format!(
+        "CREATE TRIGGER stuck BEFORE UPDATE ON line
+        WHEN new.state = 'taken' AND new.parent = {}
+        BEGIN SELECT raise(ABORT, 'stuck'); END",
+        told["id"]
+    );
+    repo.write(&stuck, [])?;
+    for state in ["waiting", "waiting", "interrupted"] {
+        let mut free = Reporter::new(&repo, case);
+        (free.words, free.finds) = (None, false);
+        assert_eq!(round(&repo, free)?.1, [Action::Hunt], "stopped the others");
+        assert_eq!(repo.bugs(None)?[0]["state"], state, "a report without end");
+        hunt::at_once(&repo)?;
+    }
     Ok(())
 }
 
@@ -244,9 +403,9 @@ fn outside_rows() -> Result<()> {
         assert!(add(wrong).is_err(), "took a row with {wrong}");
     }
     add(&format!("'a', '{WORDS}', '{{\"target\":\"gone.ts\"}}'"))?;
-    let (end, actions, _) = round(&repo, Reporter::new(&repo, case))?;
-    assert_eq!((end, actions[0]), (Outcome::Ready, Action::Discover));
-    assert_eq!(repo.bugs(None)?[0]["runs"], json!([1]));
+    let (end, ..) = search(&repo, || Reporter::new(&repo, case))?;
+    assert_eq!(end, Outcome::Ready);
+    assert_eq!(repo.bugs(None)?[0]["runs"], json!([1, 2]));
     Ok(())
 }
 
@@ -264,7 +423,7 @@ fn tested() -> Result<()> {
     let (end, actions, _) = round(&repo, blind)?;
     assert_eq!(end, Outcome::NoFinding);
     assert_eq!(actions, [Action::Prove, Action::Hunt]);
-    let (end, actions, _) = round(&repo, Reporter::new(&repo, case))?;
+    let (end, actions, _) = search(&repo, || Reporter::new(&repo, case))?;
     assert_eq!((end, actions[0]), (Outcome::Ready, Action::Hunt));
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
@@ -302,7 +461,7 @@ fn found_before(is_taken: bool) -> Result<()> {
     if is_taken {
         return Ok(());
     }
-    let later = symbiote_engine::now_ms()? + 60_000;
+    let later = now_ms()? + 60_000;
     repo.write("UPDATE line SET after_ms = ?1", [later])?;
     let policy = repo.root.join(".git/policy.json");
     fs::write(&policy, json!({"include":[case.path]}).to_string())?;
@@ -337,8 +496,8 @@ fn red_main() -> Result<()> {
     let mut blind = Reporter::new(&repo, case);
     blind.finds = false;
     let (_, actions, _) = round(&repo, blind)?;
-    assert_eq!(actions, [Action::Hunt], "a red test went first");
-    assert_eq!(repo.inspect(1, false)?["run"]["bug"], told["id"]);
+    assert_eq!(actions, [Action::Find], "a red test went first");
+    assert_eq!(repo.inspect(1, false)?["run"]["row"], told["id"]);
     Ok(())
 }
 
@@ -369,10 +528,10 @@ fn crowded() -> Result<()> {
         assert!(seen <= CROWD, "a page came twice");
     }
     assert_eq!(seen, 1 + CROWD / 2 + REPORTERS / 4, "a report vanished");
-    let (end, _, _) = round(&repo, Reporter::new(&repo, case))?;
+    let (end, _, _) = search(&repo, || Reporter::new(&repo, case))?;
     assert_eq!(end, Outcome::Ready);
-    assert_eq!(repo.inspect(1, false)?["run"]["bug"], oldest["id"]);
-    repo.write(crowd, [OPEN_MAX as usize - 1 - REPORTERS / 4])?;
+    assert_eq!(repo.inspect(1, false)?["run"]["row"], oldest["id"]);
+    repo.write(crowd, [OPEN_MAX as usize - 2 - REPORTERS / 4])?;
     for _ in 0..2 {
         assert_eq!(repo.bug_counts()?["open"], OPEN_MAX);
         let refused = repo.report_bug("one too many", None, None);
@@ -400,8 +559,8 @@ fn passed_over() -> Result<()> {
     let mut blind = Reporter::new(&repo, case);
     blind.finds = false;
     let (end, actions, _) = round(&repo, blind)?;
-    assert_eq!((end, actions), (Outcome::NoFinding, vec![Action::Hunt]));
-    let taken = &repo.inspect(2, false)?["run"]["bug"];
+    assert_eq!((end, actions), (Outcome::Written, vec![Action::Find]));
+    let taken = &repo.inspect(2, false)?["run"]["row"];
     assert_eq!(*taken, last["id"], "hidden behind bugs that must wait");
     Ok(())
 }
@@ -419,6 +578,7 @@ struct Reporter<'a> {
     place: Option<&'static str>,
     finds: bool,
     is_moving: bool,
+    verdict: &'static str,
     hunters: Vec<String>,
 }
 
@@ -431,6 +591,7 @@ impl<'a> Reporter<'a> {
             place: Some(case.path),
             finds: true,
             is_moving: false,
+            verdict: "supported",
             hunters: vec![],
         }
     }
@@ -447,10 +608,10 @@ impl<'a> Reporter<'a> {
             self.repo
                 .git(&["-c", "commit.gpgSign=false", "commit", "-qm", "newer"])?;
         }
-        let is_told = request["messages"].to_string().contains("invalid target");
-        let place = self.place.filter(|_| is_told || self.place.is_none());
-        let wrong = (!is_told && self.place.is_some()).then_some("package.json");
-        Ok(json!({"target":place.or(wrong),"covered":NOTE}))
+        let is_told = request["messages"].to_string().contains(WRONG);
+        let path = self.place.map(|place| [WRONG, place][usize::from(is_told)]);
+        let files = path.map(|path| json!({"path":path,"why":"it holds the limit"}));
+        Ok(json!({"how":NOTE,"files":files.as_slice()}))
     }
 }
 
@@ -458,19 +619,19 @@ impl Model for Reporter<'_> {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let request = encode(input)?;
         let stage: Value = serde_json::from_str(stage_text(&request))?;
-        let is_told = |words: &str| stage["request"].as_str().is_some_and(|t| t.contains(words));
+        let is_told = |words: &str| stage["request"].to_string().contains(words);
         match self.words {
             Some(words) => assert!(is_told(words), "worked without the report"),
             None => assert!(stage["request"].is_null(), "told of a closed report"),
         }
         let told = stage["instructions"].as_str().context("missing words")?;
         let messages = request["messages"].to_string();
-        let is_search = told.contains("Name the one source file");
+        let is_search = told.contains("Find the code it rests on");
         let is_mend = told.contains("Your previous probe");
         let is_first = !messages.contains("finding is recorded.");
         let is_hunt = is_first && (is_mend || told.contains("OBJECTIVE:"));
         let model = request["model"].as_str().context("missing model")?;
-        if (is_search && !messages.contains("invalid target")) || is_hunt {
+        if is_hunt {
             self.hunters.push(model.to_owned());
         }
         if is_search {
@@ -481,6 +642,6 @@ impl Model for Reporter<'_> {
             let answer = json!({"finding":null,"covered":NOTE});
             return decode(input.profile, response(answer));
         }
-        AnyStage(self.case, "supported").complete(input)
+        AnyStage(self.case, self.verdict).complete(input)
     }
 }

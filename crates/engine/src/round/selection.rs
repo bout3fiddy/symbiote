@@ -3,7 +3,6 @@ use crate::bugs;
 use crate::line::{self, Body, Bug, Place, Row};
 use std::collections::BTreeSet;
 use std::fs;
-use symbiote_core::bug::is_miss;
 use symbiote_core::line::Waiting;
 
 const PATCH_BYTES_MAX: usize = 32 * 1024;
@@ -111,8 +110,8 @@ impl Selection {
                 break;
             }
             *tried = Some(Tried::Row(next));
-            match next.kind {
-                Kind::Bug => selected.take_up(repo, plan, next.id, &busy, hunters)?,
+            match next.step {
+                Action::Prove => selected.take_up(repo, plan, next.id, &busy)?,
                 _ => selected.follow(repo, plan, &next, &busy, hunters)?,
             }
         }
@@ -154,6 +153,9 @@ impl Selection {
         assert_eq!(rows[0].id, id);
         assert_eq!(step.action(), Some(next.step));
         let is_so = match &rows[0].body {
+            Body::Bug(bug) if bug.runtime.is_some_and(|own| own != plan.recipe.runtime) => {
+                return repo.change(|db| bugs::withdraw(db, id, Outcome::Stale));
+            }
             Body::Files(place) => {
                 let target = &*place.files.first().context("no files")?.path;
                 if busy.contains(target) {
@@ -196,27 +198,24 @@ impl Selection {
         plan: &mut Plan,
         id: u64,
         busy: &BTreeSet<String>,
-        hunters: &[&str],
     ) -> Result<()> {
+        assert!(self.start.is_none());
         let row = repo.row(id)?;
-        let bug = row.bug()?;
         let runs = bugs::runs_on(&repo.store().open()?, id)?;
-        let seen = self.seen(repo, bug, &runs)?;
-        let found = seen.as_ref().map(|(target, _)| target);
-        if [bug.target.as_ref(), found]
-            .into_iter()
-            .flatten()
-            .any(|path| busy.contains(path))
-        {
+        let seen = self.seen(repo, row.bug()?, &runs)?;
+        let seen = seen.context("no claim")?;
+        if busy.contains(&seen.0) {
             return Ok(());
         }
-        let is_other = bug.runtime.is_some_and(|own| own != plan.recipe.runtime);
-        match seen {
-            _ if is_other => {}
-            Some(seen) => self.prove(repo, plan, (&row, &runs), seen)?,
-            None => return self.search(repo, plan, (&row, &runs), busy, hunters),
+        if row
+            .bug()?
+            .runtime
+            .is_none_or(|own| own == plan.recipe.runtime)
+        {
+            self.prove(repo, plan, (&row, &runs), seen)?;
         }
         assert!(self.bug.is_none_or(|bug| bug == id));
+        assert_eq!(self.bug.is_some(), self.start.is_some());
         if self.bug.is_none() {
             repo.change(|db| bugs::withdraw(db, id, Outcome::Stale))?;
         }
@@ -272,9 +271,6 @@ impl Selection {
         assert!(self.start.is_none());
         assert!(self.bug.is_none());
         for run in runs.iter().rev() {
-            if run.verdict().is_some_and(is_miss) {
-                return Ok(None);
-            }
             if let Some(seen) = repo.evidence(run.run.id)? {
                 return Ok(Some((run.run.target.clone(), seen.claim)));
             }
@@ -302,45 +298,12 @@ impl Selection {
         let found = repo.discover(Some(runtime))?;
         let mut focused = repo.plan_for_target(found, runtime, &target, lens, None)?;
         focused.take_back(bug.undo.clone());
-        focused.report = row.report().cloned();
         repo.rest_on(&mut focused, &repo.above(row.id)?)?;
         assert_eq!(focused.target, target);
         self.known = Known::new(repo, bug, &key)?;
         self.bug = Some(row.id);
         self.start = Some(Step::Prove(claim));
         *plan = focused;
-        Ok(())
-    }
-
-    fn search(
-        &mut self,
-        repo: &Repo,
-        plan: &mut Plan,
-        (row, runs): (&Row, &[Trace]),
-        busy: &BTreeSet<String>,
-        hunters: &[&str],
-    ) -> Result<()> {
-        assert!(row.report().is_some());
-        assert!(self.start.is_none());
-        let runtime = plan.recipe.runtime;
-        let named = row.bug()?.target.as_ref();
-        let named = named.filter(|path| plan.editable.contains_key(*path));
-        let target = named.unwrap_or(&plan.target).clone();
-        if named.is_some() && busy.contains(&target) {
-            return Ok(());
-        }
-        let missed = runs.iter().filter(|run| run.verdict().is_some_and(is_miss));
-        let missed = missed.flat_map(Trace::searchers).cloned().collect();
-        let pool = fresh(&missed, hunters);
-        let found = repo.discover(Some(runtime))?;
-        *plan = repo.plan_for_report(found, runtime, (&target, Lens::Break), &pool)?;
-        assert!(plan.guards.len() <= learning::GUARDS_MAX);
-        plan.report = row.report().cloned();
-        self.bug = Some(row.id);
-        self.start = Some(match named {
-            Some(_) => Step::Hunt,
-            None => Step::Locate,
-        });
         Ok(())
     }
 }

@@ -55,7 +55,7 @@ fn asked(turns: Vec<Turn>) -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    repo.report_bug("it should be 9", Some(case.path), None)?;
+    fs::create_dir_all(&repo.state_dir)?;
     for (nr, (hunter, words, stop, told)) in turns.into_iter().enumerate() {
         let mut state = repo.state()?;
         let is_over = words.is_empty();

@@ -61,7 +61,7 @@ pub struct Source {
     pub mode: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Basis {
     pub words: String,
     pub source: Option<String>,
@@ -96,7 +96,6 @@ pub struct Plan {
     pub bytes: usize,
     pub mode: String,
     pub undo: Option<crate::Undo>,
-    pub report: Option<String>,
     pub basis: Option<Basis>,
     pub(crate) documents: std::collections::BTreeMap<String, String>,
     files: Vec<File>,

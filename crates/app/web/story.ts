@@ -22,8 +22,8 @@ export function doing(run: Run): string {
   const last = run.steps.at(-1)
   if (last?.ms !== null && last?.ms !== undefined) return 'Getting the next step ready'
   return {
-    read: `Reading ${base(run.file)}`, derive: 'Working out invariants', find: 'Finding the files behind an invariant',
-    baseline: 'Checking that no fixed bug is back', discover: 'Looking for the file this is about', hunt: 'Reading the file for a bug', prove: 'Writing a test that shows the bug', judge: 'Asking a second model if the bug is real',
+    read: `Reading ${base(run.file)}`, derive: 'Working out invariants', find: 'Finding the files this is about',
+    baseline: 'Checking that no fixed bug is back', hunt: 'Reading the file for a bug', prove: 'Writing a test that shows the bug', judge: 'Asking a second model if the bug is real',
     repair: 'Writing a fix', verify: 'Testing the fix', review: 'Having the fix reviewed', publish: 'Merging the fix',
   }[last?.action ?? 'hunt'] ?? 'Working'
 }
@@ -47,13 +47,12 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
     'read no_finding': [`Read ${base(run.file)} and found no promise in it`, said, 'dim'],
     'derive written': ['Worked out what must always hold', said, 'dim'],
     'derive no_finding': ['Found nothing here that must always hold', said, 'dim'],
-    'find written': ['Found the files behind an invariant', said, 'dim'],
-    'find no_finding': ['Found no file behind an invariant', said, 'dim'],
+    'find written': ['Found the files this is about', said, 'dim'],
+    'find no_finding': ['Found no file this could be about', said, 'dim'],
     'baseline passed': ['No bug that was fixed before is back', '', 'dim'],
     'baseline duplicate': ['A bug that was fixed before is back, and its new fix is on the way', '', 'dim'],
     'baseline recurrence': [`A bug that was fixed before is back: ${title}`, run.story ?? '', 'bug'],
-    'discover located': ['Found the file this is about', '', 'dim'],
-    'discover no_finding': ['Found no file this could be about', said, 'dim'],
+    'find located': ['Found the file this is about', '', 'dim'],
     'hunt found': [`Suspected a bug: ${title}`, run.story ?? '', 'bug'],
     'hunt existing_test': [`One of the project’s own tests shows a bug: ${title}`, run.story ?? '', 'bug'],
     'hunt duplicate': ['Found only a bug that was known already', '', 'dim'],
@@ -83,7 +82,7 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
   if (known && step.action === 'review' && step.result === 'rejected') return { title: known[0], body: reasons(said), tone: known[2] }
   if (known) return { title: known[0], body: prose(known[1]), tone: known[2] }
   if (step.ms === null) return { title: doing(run), body: [], tone: 'work' }
-  const name = { read: 'Reading', derive: 'Working out invariants', find: 'Finding the files', baseline: 'Looking for old bugs', discover: 'Finding the file', hunt: 'Reading the file', prove: 'Proving the bug', judge: 'Checking the bug', repair: 'Writing the fix', verify: 'Testing the fix', review: 'Reviewing the fix', publish: 'Merging the fix' }[step.action] ?? 'This step'
+  const name = { read: 'Reading', derive: 'Working out invariants', find: 'Finding the files', baseline: 'Looking for old bugs', hunt: 'Reading the file', prove: 'Proving the bug', judge: 'Checking the bug', repair: 'Writing the fix', verify: 'Testing the fix', review: 'Reviewing the fix', publish: 'Merging the fix' }[step.action] ?? 'This step'
   const why = { expected_json: 'The model’s reply could not be read.', incomplete_inference: 'The model’s reply was cut off.', provider_budget_paused: 'The budget for models had run out.', http_429: 'The model service asked for a pause.', no_known_price: 'The price of an earlier request never became known, so this run may not ask any more.' }[step.reason ?? '']
   return { title: `${name} did not finish`, body: prose(why ?? said), tone: 'dim' }
 }

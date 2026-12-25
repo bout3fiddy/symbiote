@@ -26,13 +26,21 @@ impl Repo {
                 .windows(2)
                 .all(|pair| pair[0].run.id > pair[1].run.id)
         );
-        let sql = "SELECT json_quote(id) FROM line WHERE kind = 'bug' AND added_by = 'agent'";
+        let sql = "WITH RECURSIVE below (id) AS (
+                SELECT id FROM line WHERE kind = 'bug' AND added_by = 'agent'
+                UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
+                WHERE line.kind IN ('files', 'bug')
+            ) SELECT json_quote(id) FROM below";
         let reported: BTreeSet<_> = self.read::<u64>(sql, [])?.into_iter().collect();
         for trace in traces {
             if trace.run.base.branch == base.branch
                 && let Some(outcome) = trace.outcome
             {
-                let is_open = trace.run.bug.is_none_or(|bug| !reported.contains(&bug));
+                let is_open = trace
+                    .run
+                    .bug
+                    .or(trace.run.row)
+                    .is_none_or(|row| !reported.contains(&row));
                 let first = trace.stages.first();
                 let is_free = is_open && first.is_none_or(|stage| !stage.action.is_front());
                 let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));

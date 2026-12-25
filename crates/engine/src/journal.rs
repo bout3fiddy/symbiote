@@ -583,13 +583,6 @@ impl Trace {
         hunts.filter_map(|s| s.meter.model.as_ref())
     }
 
-    pub(crate) fn searchers(&self) -> impl Iterator<Item = &String> {
-        assert!(self.stages.len() <= STAGES_MAX);
-        let stages = self.stages.iter();
-        let searches = stages.filter(|s| matches!(s.action, Action::Discover | Action::Hunt));
-        searches.filter_map(|s| s.meter.model.as_ref())
-    }
-
     pub(crate) fn validate(&self, id: u64) -> Result<()> {
         ensure!(
             id != 0 && self.run.id == id && self.version == 1,
@@ -792,8 +785,7 @@ impl Trace {
                 }
             }
             Reply::Rows(rows) if !rows.is_empty() => "written",
-            Reply::Locate(Some(_)) => "located",
-            Reply::Rows(_) | Reply::Hunt(None) | Reply::Locate(None) => "no_finding",
+            Reply::Rows(_) | Reply::Hunt(None) => "no_finding",
             Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",
             Reply::InvalidProbe => "invalid_probe",
             Reply::WrongInvariant => "wrong_invariant",

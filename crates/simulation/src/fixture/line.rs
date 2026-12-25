@@ -106,9 +106,8 @@ fn seated() {
         assert_eq!(offered(seats - 1), 1, "{kind:?} rests too early");
         assert_eq!(offered(seats), 0, "{kind:?} at {seats}");
     }
-    use Action::{Baseline, Discover, Hunt, Judge, Prove, Publish, Repair, Review, Verify};
+    use Action::{Baseline, Hunt, Judge, Prove, Publish, Repair, Review, Verify};
     for (step, other) in [
-        (Hunt, Discover),
         (Hunt, Baseline),
         (Judge, Prove),
         (Review, Verify),

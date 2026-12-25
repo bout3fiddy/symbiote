@@ -264,7 +264,7 @@ impl Controller<'_> {
         }
         let mut working = self.repo.working()?.into_iter().filter(Working::is_placed);
         let is_busy = working.any(|run| run.target == plan.target);
-        assert!(!is_busy || step.is_front() || matches!(step, Step::Locate));
+        assert!(!is_busy || step.is_front());
         let mut round = Round {
             state,
             ticket,
@@ -488,7 +488,7 @@ impl Round {
     ) -> Result<Option<(Reply, Sheet)>> {
         self.claim(db)?;
         let step = self.next.step.clone();
-        assert!(!is_moved || matches!(step, Step::Locate | Step::Hunt));
+        assert!(!is_moved || step == Step::Hunt);
         let refused = match step {
             Step::Review(_) => Outcome::Rejected,
             _ => Outcome::Regression,
@@ -679,19 +679,14 @@ impl Round {
         if sheet.is_other && self.ticket.bug.is_none() {
             self.plan.basis = None;
         }
-        let path = match reply {
-            Reply::Locate(path) => path.clone(),
-            Reply::Hunt(Some(_)) => found,
-            _ => None,
-        };
-        let Some(path) = path.filter(|path| *path != self.plan.target) else {
+        let is_found = matches!(reply, Reply::Hunt(Some(_)));
+        let Some(path) = found.filter(|path| is_found && *path != self.plan.target) else {
             return Ok(false);
         };
         let runtime = self.plan.recipe.runtime;
         let found = repo.discover_base(self.plan.base.clone(), Some(runtime))?;
         let (lens, hunter) = (Some(self.plan.lens), self.plan.hunter_model.as_deref());
         let mut plan = repo.plan_for_target(found, runtime, &path, lens, hunter)?;
-        plan.report = self.plan.report.take();
         let row = self.ticket.row.filter(|_| self.plan.basis.is_some());
         let rows = row.map(|row| repo.above(row)).transpose()?;
         repo.rest_on(&mut plan, &rows.unwrap_or_default())?;

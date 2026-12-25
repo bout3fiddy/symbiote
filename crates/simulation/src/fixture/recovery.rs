@@ -212,7 +212,7 @@ impl Workers for Wait {
     ) -> Result<Reply> {
         match step {
             Step::Baseline => Ok(Reply::Baseline),
-            Step::Locate | Step::Hunt => {
+            Step::Find | Step::Hunt => {
                 let is_placed = matches!(step, Step::Hunt);
                 let place = if is_placed { &plan.target } else { "nowhere" };
                 self.0.send(place.to_owned())?;
@@ -220,7 +220,7 @@ impl Workers for Wait {
                 Ok(if is_placed {
                     Reply::Hunt(None)
                 } else {
-                    Reply::Locate(None)
+                    Reply::Rows(vec![])
                 })
             }
             _ => bail!("unexpected step"),

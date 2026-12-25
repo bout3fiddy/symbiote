@@ -52,7 +52,7 @@ pub struct Working {
 impl Working {
     pub(crate) fn is_placed(&self) -> bool {
         assert!(self.id > 0);
-        self.action != Action::Discover && !self.action.is_front()
+        !self.action.is_front()
     }
 }
 

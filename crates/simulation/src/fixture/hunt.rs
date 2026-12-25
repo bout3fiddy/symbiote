@@ -181,7 +181,7 @@ fn files(repo: &Repo) -> Result<Row> {
     rows.into_iter().next_back().context("no files row")
 }
 
-fn at_once(repo: &Repo) -> Result<()> {
+pub(super) fn at_once(repo: &Repo) -> Result<()> {
     repo.write("UPDATE line SET after_ms = 0", [])?;
     Ok(())
 }
@@ -926,10 +926,11 @@ fn seated() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let row = files(&repo)?;
+    let find = resume::found(sample(Runtime::Bun), None)?;
     let bug = |parent: u64| Draft {
         parent: Some(parent),
         words: format!("break {parent}"),
-        body: Body::Bug(symbiote_engine::Bug::default()),
+        body: Body::Bug(find.clone()),
         added_by: row.added_by.clone(),
         run: None,
     };

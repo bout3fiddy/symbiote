@@ -132,7 +132,6 @@ pub enum Step {
     Derive,
     Find,
     Baseline,
-    Locate,
     Hunt,
     Prove(Claim),
     Judge(Proof),
@@ -175,7 +174,6 @@ pub enum Reply {
     Rows(Vec<intent::Entry>),
     Baseline,
     Recurrence(Claim),
-    Locate(Option<String>),
     Hunt(Option<Claim>),
     KnownFinding,
     Prove([Observation; REPLAYS]),
@@ -201,8 +199,8 @@ pub enum Action {
     Plan,
     Read,
     Derive,
+    #[serde(alias = "discover")]
     Find,
-    Discover,
     Baseline,
     Hunt,
     Prove,
@@ -261,7 +259,7 @@ impl Step {
             Self::Judge(proof) | Self::Repair(proof) => Some(&proof.claim),
             Self::Verify(fix) | Self::Review(fix) | Self::Publish(fix) => Some(&fix.proof.claim),
             Self::Read | Self::Derive | Self::Find => None,
-            Self::Baseline | Self::Locate | Self::Hunt | Self::Stop(_) => None,
+            Self::Baseline | Self::Hunt | Self::Stop(_) => None,
         }
     }
 
@@ -279,7 +277,6 @@ impl Step {
             Self::Derive => Action::Derive,
             Self::Find => Action::Find,
             Self::Baseline => Action::Baseline,
-            Self::Locate => Action::Discover,
             Self::Hunt => Action::Hunt,
             Self::Prove(_) => Action::Prove,
             Self::Judge(_) => Action::Judge,
@@ -305,8 +302,6 @@ impl Step {
             }
             (Baseline, Reply::Baseline) => Hunt,
             (Baseline, Reply::Recurrence(claim)) => Prove(claim),
-            (Locate, Reply::Locate(Some(_))) => Hunt,
-            (Locate, Reply::Locate(None)) => Stop(NoFinding),
             (Hunt, Reply::Hunt(Some(claim))) => Prove(claim),
             (Hunt, Reply::Hunt(None)) => Stop(NoFinding),
             (Baseline | Hunt, Reply::KnownFinding) => Stop(Duplicate),
@@ -339,7 +334,7 @@ impl Step {
         assert_ne!(previous, next.action());
         assert!(matches!(next, Stop(_)) || next.kind() >= kind);
         assert!(!next.is_front());
-        assert!(!matches!(next, Baseline | Locate));
+        assert!(!matches!(next, Baseline));
         assert!(previous.is_some());
         if matches!(next, Publish(_)) {
             assert_eq!(previous, Some(Action::Review));

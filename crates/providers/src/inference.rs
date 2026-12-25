@@ -88,41 +88,10 @@ pub fn ask<M: ModelProvider>(
     }
     sheet.meter.model = Some(id.to_owned());
     match step {
-        Step::Locate => locate(model, task, &message, sheet).map(Reply::Locate),
         Step::Hunt => hunt(model, task, &message, sheet, bench).map(Reply::Hunt),
         Step::Repair(_) => repair(model, task, &message, sheet, bench, trial),
         _ => bail!("invalid response stage"),
     }
-}
-
-fn locate(
-    model: &mut impl ModelProvider,
-    task: Exchange<'_>,
-    stage: &Value,
-    sheet: &mut Sheet,
-) -> Result<Option<String>> {
-    assert!(stage["request"].is_string());
-    let found = task.checked(model, stage, sheet, None, |_, data, sheet: &mut Sheet| {
-        sheet.covered = clean_summary(data["covered"].as_str().map(str::to_owned));
-        Ok(match data.get("target") {
-            Some(Value::Null) => Ok(None),
-            Some(Value::String(path)) => repairable(task.plan, path.clone()).map(Some),
-            _ => Err(anyhow::anyhow!("invalid target: expected a path or null")),
-        })
-    })??;
-    sheet.thread = None;
-    let is_ours = |path: &String| task.plan.editable.contains_key(path);
-    assert!(found.as_ref().is_none_or(is_ours));
-    Ok(found)
-}
-
-fn repairable(plan: &Plan, target: String) -> Result<String> {
-    assert!(plan.editable.contains_key(&plan.target));
-    ensure!(
-        plan.editable.contains_key(&target),
-        "invalid target: {target:.200} cannot be repaired here, take another file"
-    );
-    Ok(target)
 }
 
 const READ_ON: &str = "Before you end without a finding: only the beginning of some files was \
@@ -137,7 +106,7 @@ fn hunt(
     bench: Option<&Bench<'_>>,
 ) -> Result<Option<Claim>> {
     let is_mend = !stage["correction"].is_null();
-    let is_search = !is_mend && task.plan.report.is_none() && task.plan.undo.is_none();
+    let is_search = !is_mend && task.plan.undo.is_none();
     let (mut reminders, mut is_partial) = (0, false);
     let done = task.checked(model, stage, sheet, bench, |_, data, sheet: &mut Sheet| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
@@ -231,6 +200,7 @@ fn record(plan: &Plan, sheet: &mut Sheet, (target, claim): (String, Claim)) {
 }
 
 fn lead(plan: &Plan, mut data: Value) -> Result<Option<(String, Claim)>> {
+    assert!(plan.editable.contains_key(&plan.target));
     let found = data.get_mut("finding").and_then(Value::as_object_mut);
     let target = found.and_then(|found| {
         found.remove("breaks_invariant");
@@ -240,9 +210,11 @@ fn lead(plan: &Plan, mut data: Value) -> Result<Option<(String, Claim)>> {
         Some(Value::String(path)) => path,
         _ => plan.target.clone(),
     };
-    let target = repairable(plan, target)?;
+    ensure!(
+        plan.editable.contains_key(&target),
+        "invalid target: {target:.200} cannot be repaired here, take another file"
+    );
     let claim = finding(plan.recipe.runtime, data)?;
-    assert!(plan.editable.contains_key(&target));
     Ok(claim.map(|claim| (target, claim)))
 }
 

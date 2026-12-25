@@ -70,7 +70,7 @@ const OFFERED: &str = "WITH RECURSIVE up (id, is_reported, is_wide, harm, parent
             line.parent
         FROM up JOIN line ON line.id = up.parent
     )
-    SELECT json_object('id', id, 'kind', kind, 'run', run, 'tries', tries, 'harm', up.harm,
+    SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
         'is_reported', json(iif(is_reported, 'true', 'false')),
         'is_wide', json(iif(is_wide, 'true', 'false')),
         'is_again', json(iif(kind = 'files' AND added_by = 'symbiote', 'true', 'false')),
@@ -79,13 +79,14 @@ const OFFERED: &str = "WITH RECURSIVE up (id, is_reported, is_wide, harm, parent
         'is_behind', json(iif(kind = 'behaviour' AND EXISTS (SELECT 1 FROM line AS near
             WHERE near.parent = line.parent AND near.kind = 'behaviour' AND near.state = 'taken'),
             'true', 'false')),
+        'kind', iif(kind = 'bug' AND body ->> '$.claim' IS NULL, 'invariant', kind),
         'step', CASE kind
             WHEN 'project' THEN iif(body ->> '$.path' = '.' OR body ->> '$.path' GLOB '*.tla',
                 'derive', 'read')
             WHEN 'behaviour' THEN 'derive'
             WHEN 'invariant' THEN 'find'
             WHEN 'files' THEN 'hunt'
-            WHEN 'bug' THEN iif(body ->> '$.claim' IS NULL, 'hunt', 'prove')
+            WHEN 'bug' THEN iif(body ->> '$.claim' IS NULL, 'find', 'prove')
             WHEN 'proof' THEN iif(body ->> '$.step.repair' IS NULL, 'judge', 'repair')
             WHEN 'fix' THEN 'review'
             ELSE 'land' END)
@@ -257,7 +258,9 @@ impl Row {
     }
 
     pub(crate) fn report(&self) -> Option<&String> {
-        let is_new = self.bug().is_ok_and(|bug| bug.undo.is_none());
+        let is_new = self
+            .bug()
+            .is_ok_and(|bug| bug.undo.is_none() && (bug.claim.is_none() || self.parent.is_none()));
         assert!(!self.words.is_empty());
         (is_new && self.added_by == AGENT).then_some(&self.words)
     }

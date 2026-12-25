@@ -63,6 +63,10 @@ impl Repo {
         let rows = row.map(|row| self.above(row)).transpose()?;
         let rows = rows.unwrap_or_default();
         let step = rows.first().and_then(|row| row.step());
+        ensure!(
+            step.is_none() || run.run.bug.is_none(),
+            "saved by another version"
+        );
         let mut plan = if step.is_some_and(|step| step.is_front()) {
             let mut plan = self.plan(inventory, runtime)?;
             plan.target.clone_from(target);
@@ -73,7 +77,6 @@ impl Repo {
         let is_so = self.rest_on(&mut plan, &rows)?;
         ensure!(is_so || run.run.bug.is_some(), "the document has changed");
         plan.take_back(run.run.undo.clone());
-        plan.report = self.report_on(run.run.bug)?;
         claim.into_iter().for_each(|claim| plan.keep_to(claim));
         assert_eq!(plan.target, run.run.target);
         assert_eq!(plan.undo, run.run.undo);
@@ -215,7 +218,6 @@ impl Planning<'_> {
             standings: self.history.standings,
             mode: target.mode.clone(),
             undo: None,
-            report: None,
             basis: None,
             documents: self.inventory.documents(),
             files: Vec::new(),

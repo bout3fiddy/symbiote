@@ -6,7 +6,8 @@ use symbiote_core::line::{STANDING, has_seat};
 
 const RULES: &str = "SELECT record FROM line WHERE kind = 'invariant' AND added_by = 'symbiote'";
 const NEWEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.id = place.parent
-    WHERE rule.outcome NOT IN ('stale', 'declined') AND place.outcome IS NOT 'stale'
+    WHERE (rule.outcome NOT IN ('stale', 'declined') OR rule.kind = 'bug' AND rule.state = 'taken')
+        AND place.outcome IS NOT 'stale'
     ORDER BY place.id";
 const OLDEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.id = place.parent
     WHERE rule.outcome NOT IN ('stale', 'declined') AND place.state = 'done'
@@ -25,7 +26,8 @@ const GONE: &str = "UPDATE line SET state = 'done', outcome = 'stale'
     WHERE id = ?1 AND state <> 'taken'";
 const FIND_AGAIN: &str =
     "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
-    WHERE id = ?1 AND state = 'done' AND outcome = 'written' AND added_by <> 'symbiote'";
+    WHERE id = ?1 AND (state = 'done' AND outcome = 'written' AND added_by <> 'symbiote'
+        OR kind = 'bug' AND state = 'taken')";
 const _: () = assert!(FILES_MAX * STANDING.len() < OPEN_MAX as usize);
 
 #[derive(Default)]

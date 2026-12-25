@@ -102,24 +102,26 @@ pub fn is_refused(end: Outcome, is_claimed: bool) -> bool {
     is_refused
 }
 
-pub fn looked(end: Outcome, is_claimed: bool, tries: u32) -> Option<Outcome> {
+pub fn looked(end: Outcome, is_claimed: bool, is_told: bool, tries: u32) -> Option<Outcome> {
     assert!(tries > 0);
     assert_ne!(end, Outcome::Ready);
     assert!(is_claimed || !is_real(end) && end != Outcome::Interrupted);
-    if is_refused(end, is_claimed) {
-        let is_withdrawn = end == Outcome::NoFinding;
-        let end = if is_withdrawn { Outcome::Unproven } else { end };
-        return (tries >= LOOKS_MAX).then_some(end);
+    let is_missed = [is_refused(end, is_claimed), is_miss(end)][usize::from(is_told)];
+    if is_missed && tries < LOOKS_MAX {
+        return None;
     }
-    let answer = if is_real(end) { Outcome::Written } else { end };
-    assert!(answer != Outcome::NoFinding || !is_claimed);
+    let answer = match end {
+        Outcome::NoFinding if is_claimed => Outcome::Unproven,
+        end if is_real(end) => Outcome::Written,
+        end => end,
+    };
     assert!(answer != Outcome::Written || end != Outcome::Interrupted);
     Some(answer)
 }
 
 pub fn has_seat(step: Action, working: &[Action]) -> bool {
     let seat = |step| match step {
-        Action::Plan | Action::Discover | Action::Baseline => Action::Hunt,
+        Action::Plan | Action::Baseline => Action::Hunt,
         Action::Prove => Action::Judge,
         Action::Verify | Action::Publish => Action::Review,
         _ => step,

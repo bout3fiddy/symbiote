@@ -215,7 +215,8 @@ fn held_file(case: Sample) -> Result<()> {
     repo.git(&["add", "second.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "second"])?;
     let words = "the upper limit is not kept";
-    repo.report_bug(words, Some(case.path), None)?;
+    let test = format!("{}\n// reported", case.probe);
+    repo.report_bug(words, Some(case.path), Some(test))?;
     let run = stopped(&repo, case, Action::Hunt, End::Error, None)?;
     let run = run.context("missing run")?;
     assert_eq!((run.ticket.id, run.ticket.bug), (2, None));
@@ -270,13 +271,6 @@ fn given_up(repo: &Repo, case: Sample, at: Action, spoiled: Option<Spoiled>) -> 
             "lost a bug"
         );
         wake(repo)?;
-    }
-    Ok(())
-}
-
-pub(super) fn queue(repo: &Repo, case: Sample) -> Result<()> {
-    for path in [case.path, "other"] {
-        repo.add_row(&found(Sample { path, ..case }, None)?.draft())?;
     }
     Ok(())
 }
@@ -608,7 +602,8 @@ impl Model for AnyStage {
             } else {
                 let is_mend = stage.contains("did not produce a deterministic assertion");
                 assert!(!is_mend || q["model"] == "amazon/ergo", "{}", q["model"]);
-                json!({"finding":{"title":"upper bound","probe":self.0.probe}})
+                let probe = self.0.probe;
+                json!({"finding":{"title":"upper bound","probe":probe,"breaks_invariant":true}})
             }))
         })
     }
