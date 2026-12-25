@@ -153,6 +153,13 @@ pub(super) fn tries(db: &Saving<'_>, row: &Row) -> Result<[u32; 2]> {
 }
 
 pub(super) fn conclude(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
+    let mut ends = vec![Some(end)];
+    if row.bug().is_ok() {
+        ends.extend(rows::<Option<Outcome>>(db, ENDS, [row.id])?);
+    }
+    let (Some(end), false) = best(row, ends) else {
+        return Ok(());
+    };
     done(db, row, end)?;
     let Some(report) = report(db, row)? else {
         return Ok(());
@@ -216,8 +223,15 @@ pub(crate) fn answer(db: &Saving<'_>, row: &Row) -> Result<Option<Outcome>> {
     assert_eq!(row.state, Progress::Taken);
     let run = row.run.context("nobody has the row")?;
     let run = journal::trace(db, run)?.context("missing trace")?;
-    let ends = rows::<Option<Outcome>>(db, ENDS, [row.id])?;
-    let is_open = run.outcome.is_none() || ends.contains(&None);
+    let (end, is_open) = best(row, rows(db, ENDS, [row.id])?);
+    let is_open = is_open || run.outcome.is_none();
+    assert!(is_open || end.is_some());
+    Ok(end.filter(|end| !is_open || *end == Outcome::Disputed))
+}
+
+fn best(row: &Row, ends: Vec<Option<Outcome>>) -> (Option<Outcome>, bool) {
+    assert_eq!(row.state, Progress::Taken);
+    let is_open = ends.contains(&None);
     let rank = |end: &Outcome| {
         use Outcome::{Disputed, Interrupted, Landed, Stale, Written};
         let is = |one| *end == one;
@@ -227,7 +241,7 @@ pub(crate) fn answer(db: &Saving<'_>, row: &Row) -> Result<Option<Outcome>> {
     };
     let end = ends.into_iter().flatten().max_by_key(rank);
     assert!(is_open || end.is_some());
-    Ok(end.filter(|end| !is_open || *end == Outcome::Disputed))
+    (end, is_open)
 }
 
 pub(crate) fn passed_by(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {

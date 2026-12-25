@@ -339,7 +339,7 @@ pub(crate) fn write_down(
     match row.body {
         Body::Bug(_) if outcome == Outcome::Written => {}
         Body::Bug(_) if tries(db, &row)?[0] < LOOKS_MAX => put_back(db, &row, 0)?,
-        _ => done(db, &row, outcome)?,
+        _ => conclude(db, &row, outcome)?,
     }
     let below = |entry: &Entry| {
         let (words, body) = match entry {

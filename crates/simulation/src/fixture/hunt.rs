@@ -148,6 +148,7 @@ impl Model for Crew<'_> {
                 let quotes = json!({"rule":"nobody wrote this","source":"nor this"});
                 let answer = match (self.verdict, step) {
                     ("stubborn", "find") => json!({"differs":MISREAD,"quotes":quotes}),
+                    ("gone", "find") => json!({"how":"It is gone.","files":[]}),
                     ("two places", "find") => {
                         json!({"places":[place("range.ts"), place("other.ts")]})
                     }
@@ -1016,7 +1017,7 @@ fn unread_place() -> Result<()> {
 
 fn in_two_places() -> Result<()> {
     let hunt = found("upper bound", sample(Runtime::Bun).probe);
-    for (is_first, is_stuck) in [(false, false), (true, false), (false, true)] {
+    for (is_first, other) in [(false, ""), (true, ""), (false, "stuck"), (true, "gone")] {
         let dir = tempdir()?;
         let repo = start(dir.path())?;
         let told = report(&repo, "12 is shown and the limit is 9", None, None)?;
@@ -1045,12 +1046,20 @@ fn in_two_places() -> Result<()> {
             land()?;
             at_once(&repo)?;
         }
-        if is_stuck {
-            out_of_hand(&repo, "other.ts")?;
+        match other {
+            "stuck" => out_of_hand(&repo, "other.ts")?,
+            "gone" => commit(&repo, "other.ts", None)?,
+            _ => {}
         }
+        let hunts = vec![nothing(); usize::from(other != "gone")];
         for _ in 0..LOOKS_MAX {
             is_open("with a place to go")?;
-            assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
+            let (end, crew) = work(&repo, &hunts, other)?;
+            assert_eq!(end, Outcome::NoFinding);
+            assert_eq!(
+                crew.steps(),
+                [["hunt", "find"][usize::from(other == "gone")]]
+            );
             repo.write("UPDATE line SET after_ms = 0 WHERE after_ms < 1 << 52", [])?;
         }
         if !is_first {
