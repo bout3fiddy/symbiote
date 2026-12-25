@@ -62,7 +62,7 @@ const OFFERED: &str = "WITH RECURSIVE up (id, is_reported, is_wide, harm, parent
         SELECT id, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent FROM line
         WHERE state = 'waiting' AND after_ms <= ?1
         UNION ALL
-        SELECT up.id, is_reported OR added_by = 'agent',
+        SELECT up.id, is_reported OR added_by = 'agent' AND line.outcome IS NOT 'landed',
             is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
             line.parent
         FROM up JOIN line ON line.id = up.parent
