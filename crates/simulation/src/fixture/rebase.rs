@@ -242,6 +242,9 @@ fn check_history(
         report["stages"]["review"]["attempts"],
         if repeated_review { 2 } else { 1 }
     );
+    if mode == Change::RejectedReview {
+        reopened::told_why(repo, bun())?;
+    }
     Ok(())
 }
 

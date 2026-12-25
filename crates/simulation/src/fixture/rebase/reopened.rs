@@ -75,3 +75,41 @@ pub(super) fn check_reopened(repo: &Repo, id: u64) -> Result<()> {
     );
     Ok(())
 }
+
+pub(super) fn told_why(repo: &Repo, case: Sample) -> Result<()> {
+    let mut team = Team {
+        model: Heeder {
+            case,
+            is_told: false,
+        },
+        sandbox: Disposable::new(case)?,
+    };
+    let mut controller = Controller {
+        repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let run = controller.round(&mut team)?.context("missing round")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    assert!(team.model.is_told, "nobody mended the refused fix");
+    Ok(())
+}
+
+struct Heeder {
+    case: Sample,
+    is_told: bool,
+}
+
+impl Model for Heeder {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            if self.is_told {
+                return Ok(response(json!({"approve":true,"reason":"supported"})));
+            }
+            let told = merge_payload(&q)?["correction"]["earlier_failures"].to_string();
+            self.is_told = told.contains("too narrow");
+            assert!(self.is_told, "the reviewer's words got lost: {told}");
+            Ok(response(self.case.fix()))
+        })
+    }
+}

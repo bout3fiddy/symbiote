@@ -396,9 +396,11 @@ impl Trace {
     pub(crate) fn objections(&self) -> impl Iterator<Item = &String> {
         assert!(self.stages.len() <= STAGES_MAX);
         assert!(self.fingerprint.is_some());
+        let is_refusal = |s: &&Stage| s.action == Action::Review && s.result == "rejected";
         self.stages
             .iter()
             .filter(|s| s.action != Action::Judge && !matches!(&*s.result, "approved" | "passed"))
+            .chain(self.prior_attempts.iter().filter(is_refusal))
             .filter_map(|s| s.meter.summary.as_ref())
     }
 
