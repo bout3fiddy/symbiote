@@ -9,7 +9,6 @@ pub(super) fn efficiency_pool_and_panel_replay() -> Result<()> {
 
     install_panel_project(dir.path())?;
     let repo = fixture_repo(dir.path())?;
-    fs::create_dir_all(&repo.state_dir)?;
     symbiote_engine::atomic(&repo.state_dir, "policy.json", br#"{"max_files":6}"#)?;
     let mut plan = repo.plan_for_target(
         repo.discover(Some(Runtime::Bun))?,

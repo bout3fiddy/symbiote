@@ -859,7 +859,7 @@ pub(crate) fn update(
     id: u64,
     f: impl FnOnce(&mut Trace) -> Result<()>,
 ) -> Result<()> {
-    let mut run = trace(db, id)?.context("missing trace")?;
+    let mut run = trace(db, id)?.context("unknown run")?;
     let known = run.stages.len() + run.prior_attempts.len();
     f(&mut run)?;
     assert_eq!(id, run.run.id);
@@ -986,22 +986,15 @@ impl Repo {
     }
 
     pub fn feedback(&self, id: u64, feedback: Feedback) -> Result<Trace> {
-        let _guard = self.lock()?;
-        self.idle()?;
-        let t = self.trace(id)?.context("unknown run")?;
-        ensure!(
-            t.outcome.is_some() && t.fingerprint.is_some(),
-            "no finding for feedback"
-        );
-        ensure!(
-            feedback != Feedback::Regressed || t.outcome == Some(Outcome::Landed),
-            "regressed requires landed repair"
-        );
+        assert!(id > 0);
         self.change(|db| {
-            update(db, id, |t| {
-                t.feedback = Some(feedback);
-                assert!(t.outcome.is_some());
-                assert!(t.fingerprint.is_some());
+            update(db, id, |run| {
+                let is_found = run.outcome.is_some() && run.fingerprint.is_some();
+                ensure!(is_found, "no finding for feedback");
+                let is_landed = run.outcome == Some(Outcome::Landed);
+                let is_fit = feedback != Feedback::Regressed || is_landed;
+                ensure!(is_fit, "regressed requires landed repair");
+                run.feedback = Some(feedback);
                 Ok(())
             })
         })?;

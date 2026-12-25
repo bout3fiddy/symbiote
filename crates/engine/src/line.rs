@@ -498,9 +498,6 @@ pub fn withdraw(db: &Saving<'_>, id: u64, outcome: Outcome) -> Result<()> {
 
 impl Repo {
     pub fn add_row(&self, draft: &Draft) -> Result<u64> {
-        if !self.state_dir.try_exists()? {
-            drop(self.transaction(true)?);
-        }
         assert!(self.state_dir.is_absolute());
         assert!(!draft.added_by.is_empty());
         self.change(|db| add(db, draft))

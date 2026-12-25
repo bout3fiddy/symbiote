@@ -45,7 +45,7 @@ pub fn scan(
     runtime: Option<Runtime>,
     force: bool,
 ) -> Result<AdvisoryLedger> {
-    let _guard = cache::lock(repo)?;
+    let _guard = repo.hold("advisories.lock", "another advisory scan is running")?;
     let base = repo.base()?;
     let (lock_hash, packages) = inventory::collect_locked(repo, &base.head)?;
     assert!(packages.len() <= LOCKED_PACKAGES_MAX);

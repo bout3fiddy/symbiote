@@ -1,5 +1,6 @@
 use super::*;
 use durability::{RecordedRun, trace};
+use std::os::unix::fs::PermissionsExt;
 use symbiote_providers::catalog::ERGO;
 
 const WRITERS: u64 = 8;
@@ -35,7 +36,6 @@ pub(super) fn replay() -> Result<()> {
     assert!(format!("{refused:#}").contains("exceeds its bytes"));
     for (dir, other) in [(tempdir()?, 1), (tempdir()?, 99)] {
         let repo = empty_repo(dir.path())?;
-        fs::create_dir_all(&repo.state_dir)?;
         repo.write(&format!("PRAGMA user_version = {other}"), [])?;
         let refused = repo.working().err().context("read another database")?;
         assert!(format!("{refused:#}").contains("another version"));
@@ -44,7 +44,6 @@ pub(super) fn replay() -> Result<()> {
 }
 
 fn created_at_once(repo: &Repo) -> Result<()> {
-    fs::create_dir_all(&repo.state_dir)?;
     let add = |id| {
         repo.write(
             "INSERT INTO line (id, kind, words, body, same, added_by)
@@ -64,6 +63,8 @@ fn created_at_once(repo: &Repo) -> Result<()> {
         "a lost database"
     );
     assert_eq!(added as u64, WRITERS);
+    let mode = fs::metadata(&repo.state_dir)?.permissions().mode();
+    assert_eq!(mode & 0o777, 0o700, "others can read it");
     Ok(())
 }
 

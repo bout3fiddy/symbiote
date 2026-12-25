@@ -64,6 +64,7 @@ pub fn atomic(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
     );
     let destination = dir.join(name);
     assert_eq!(destination.parent(), Some(dir));
+    folder(dir)?;
     let mut temp = NamedTempFile::new_in(dir)?;
     temp.write_all(data)?;
     temp.as_file().sync_all()?;
@@ -73,22 +74,25 @@ pub fn atomic(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn folder(dir: &Path) -> Result<()> {
+    assert!(dir.is_absolute());
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let is_link = dir.symlink_metadata()?.is_symlink();
+        ensure!(!is_link, "invalid state directory");
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 impl Repo {
     pub fn lock(&self) -> Result<File> {
         self.transaction(false)
     }
     pub(crate) fn transaction(&self, wait: bool) -> Result<File> {
-        assert!(self.state_dir.is_absolute());
-        fs::create_dir_all(&self.state_dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            ensure!(
-                !self.state_dir.symlink_metadata()?.is_symlink(),
-                "invalid state directory"
-            );
-            fs::set_permissions(&self.state_dir, fs::Permissions::from_mode(0o700))?;
-        }
+        folder(&self.state_dir)?;
         let file = File::options()
             .create(true)
             .truncate(false)
@@ -119,15 +123,20 @@ impl Repo {
             Err(err) => Err(err.into()),
         }
     }
+
     pub fn lease(&self) -> Result<File> {
-        assert!(self.state_dir.is_absolute());
-        fs::create_dir_all(&self.state_dir)?;
+        self.hold("controller.lock", "a controller is running")
+    }
+
+    pub(crate) fn hold(&self, name: &str, refusal: &'static str) -> Result<File> {
+        assert!(!refusal.is_empty());
+        folder(&self.state_dir)?;
         let file = File::options()
             .write(true)
             .truncate(false)
             .create(true)
-            .open(self.state_dir.join("controller.lock"))?;
-        file.try_lock().context("a controller is running")?;
+            .open(self.state_dir.join(name))?;
+        file.try_lock().context(refusal)?;
         Ok(file)
     }
 

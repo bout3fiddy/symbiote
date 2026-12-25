@@ -325,9 +325,6 @@ impl Snapshot {
 impl Repo {
     pub fn tell(&self, told: &Told) -> Result<Value> {
         told.check()?;
-        if !self.state_dir.try_exists()? {
-            drop(self.transaction(true)?);
-        }
         assert!(self.state_dir.is_absolute());
         let found = self.discover(None)?;
         let id = match told.kind {

@@ -169,7 +169,6 @@ fn fixture_text(path: impl AsRef<Path>) -> Result<String> {
 
 pub(super) fn keep(repo: &Repo, run: &Value) -> Result<()> {
     assert!(run["run"]["id"].is_u64());
-    fs::create_dir_all(&repo.state_dir)?;
     let sql = "INSERT INTO trace (record, proof)
         VALUES (json_remove(?1, '$.evidence'), ?1 -> '$.evidence')";
     let saved = repo.write(sql, [run.to_string()])?;

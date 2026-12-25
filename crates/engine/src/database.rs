@@ -1,4 +1,4 @@
-use crate::Repo;
+use crate::{Repo, state};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, Params, Transaction, TransactionBehavior};
 use serde::{Serialize, de::DeserializeOwned};
@@ -71,6 +71,7 @@ impl Database {
 
     fn create(&self) -> Result<()> {
         let dir = self.path.parent().context("missing folder")?;
+        state::folder(dir)?;
         let draft = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
         let db = Connection::open(&draft)?;
         db.execute_batch(self.schema)?;

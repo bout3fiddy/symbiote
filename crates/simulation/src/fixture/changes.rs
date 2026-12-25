@@ -524,7 +524,6 @@ fn older_search() -> Result<()> {
     ] {
         let dir = tempdir()?;
         let repo = start(dir.path())?;
-        fs::create_dir_all(&repo.state_dir)?;
         for _ in 0..2 {
             assert_eq!(next(&repo, NOTHING)?.0, "hunt");
         }

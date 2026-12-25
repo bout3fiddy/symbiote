@@ -1333,7 +1333,6 @@ fn cut_at_each_save() -> Result<()> {
         let dir = tempdir()?;
         let repo = project(dir.path())?;
         assert!(repo.rows(None, None)?.is_empty());
-        drop(repo.lock()?);
         repo.write("DELETE FROM next", [])?;
         let mut team = Team {
             sandbox: Disposable::new(sample(Runtime::Bun))?,

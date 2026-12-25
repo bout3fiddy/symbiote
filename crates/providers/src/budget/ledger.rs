@@ -1,7 +1,7 @@
 use crate::settings;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use std::{fs, path::Path};
+use std::path::Path;
 use symbiote_core::pace::{Account, RUN_USD, USD_DAY};
 use symbiote_core::request::{Charge, FLYING_MAX, GROUP_MS, LISTED_MS, OPEN_MAX, Sent};
 use symbiote_engine::database::{Database, Saving, record, rows};
@@ -53,7 +53,6 @@ pub fn store(home: &Path) -> Database {
 }
 
 pub(super) fn change<T>(home: &Path, work: impl FnOnce(&mut Books<'_>) -> Result<T>) -> Result<T> {
-    fs::create_dir_all(home)?;
     store(home).change(|db| {
         let mut books = Books::open(db, home)?;
         let known = books.account;

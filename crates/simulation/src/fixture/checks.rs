@@ -351,7 +351,6 @@ pub(super) fn observed(repo: &Repo, key: &str, failures: Value) -> Result<()> {
 fn baselines() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
-    fs::create_dir_all(&repo.state_dir)?;
     let key = |nr: u32| format!("{nr:040x}:Bun");
     let red = json!([["range.test.ts", "upper bound"]]);
     for (nr, failures) in (0..25).map(|nr| (nr, json!([]))).chain([(5, red.clone())]) {

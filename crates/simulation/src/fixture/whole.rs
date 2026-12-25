@@ -332,7 +332,6 @@ fn crowded() -> Result<()> {
         SELECT 'behaviour', nr || ' ' || printf('%.*c', 200, 'x'), json_object(
             'source', iif(nr < ?1, 'docs/a.md', 'docs/z.md'), 'quote', ''), nr, 'agent',
             'done', 'written' FROM at";
-    drop(repo.lock()?);
     assert_eq!(repo.write(many, [COUNT as u32])?, COUNT);
     let refused = repo.add_row(&drafted(RULE, Severity::High, true))?;
     let formula = Formula {

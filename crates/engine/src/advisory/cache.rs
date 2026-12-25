@@ -1,6 +1,6 @@
 use super::{ADVISORIES_MAX, AdvisoryLedger, LOCKED_PACKAGES_MAX, Review};
 use crate::{Repo, atomic, bounded};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "advisories.json";
@@ -81,20 +81,6 @@ impl Cached {
         }
         Ok(())
     }
-}
-
-pub(super) fn lock(repo: &Repo) -> Result<std::fs::File> {
-    let _state = repo.lock()?;
-    let path = repo.state_dir.join("advisories.lock");
-    assert_eq!(path.parent(), Some(repo.state_dir.as_path()));
-    let file = std::fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(path)?;
-    file.try_lock()
-        .context("another advisory scan is running")?;
-    Ok(file)
 }
 
 pub(super) fn load(repo: &Repo) -> Result<Option<Cached>> {

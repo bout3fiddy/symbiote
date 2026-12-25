@@ -165,7 +165,6 @@ struct Queue(Repo, u64);
 impl Queue {
     fn new(root: &Path) -> Result<Self> {
         let repo = init(root, sample(Runtime::Bun))?;
-        drop(repo.lock()?);
         keep(&repo, &json!({"run":{"id":1}}))?;
         Ok(Self(repo, 1))
     }

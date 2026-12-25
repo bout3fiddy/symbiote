@@ -47,7 +47,6 @@ fn start(root: &Path, case: Sample) -> Result<Repo> {
     )?;
     repo.git(&["add", "other.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "other"])?;
-    fs::create_dir_all(&repo.state_dir)?;
     Ok(repo)
 }
 
