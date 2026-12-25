@@ -112,13 +112,19 @@ fn seated() {
     for (step, other) in [
         (Hunt, Baseline),
         (Judge, Prove),
-        (Judge, Repair),
         (Review, Verify),
         (Review, Publish),
     ] {
         assert!(!has_seat(step, &[other; 4]), "{other:?} has its own seats");
         assert!(!has_seat(other, &[step; 4]), "{other:?} has its own seats");
     }
+    let judged = Waiting {
+        step: Judge,
+        ..waiting(1, Kind::Proof)
+    };
+    let taken = "a judge takes a writer's seat";
+    assert_eq!(ids(vec![judged], &[Repair; 2]), [1], "{taken}");
+    assert!(has_seat(Repair, &[Judge; 2]), "{taken}");
 }
 
 fn rests() {
