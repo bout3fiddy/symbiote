@@ -3,8 +3,8 @@ use crate::fuse::{self, Cut, SAVES_MAX};
 use std::path::PathBuf;
 
 mod alone;
-mod charges;
-mod crash;
+pub(super) mod charges;
+pub(super) mod crash;
 mod entered;
 mod gates;
 mod independent;

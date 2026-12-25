@@ -1,4 +1,6 @@
 use super::*;
+use crate::fuse::{self, Cut, SAVES_MAX};
+use rebase::{charges::Paid, crash::TABLES};
 use std::collections::BTreeSet;
 use symbiote_core::Severity;
 use symbiote_core::intent;
@@ -53,6 +55,22 @@ struct Writer<'a> {
     asked: Asked,
     answers: Answers,
     meanwhile: Option<(&'a Repo, Changes<'a>)>,
+}
+
+fn writer<'a>(answers: Answers) -> Writer<'a> {
+    Writer {
+        asked: vec![],
+        answers,
+        meanwhile: None,
+    }
+}
+
+fn controller<'a>(repo: &'a Repo, emit: &'a mut dyn FnMut(Event)) -> Controller<'a> {
+    Controller {
+        repo,
+        options: options(),
+        emit,
+    }
 }
 
 impl Model for Writer<'_> {
@@ -175,17 +193,11 @@ fn tried_while(
     let mut team = Team {
         sandbox: Disposable::new(sample(Runtime::Bun))?,
         model: Writer {
-            asked: vec![],
-            answers,
             meanwhile: Some((repo, changes)),
+            ..writer(answers)
         },
     };
-    let run = Controller {
-        repo,
-        options: options(),
-        emit: &mut |_| {},
-    }
-    .round(&mut team);
+    let run = controller(repo, &mut |_| {}).round(&mut team);
     let outcome = run.and_then(|run| Ok(run.context("no work")?.outcome));
     Ok((outcome, team.model.asked))
 }
@@ -1007,12 +1019,12 @@ fn put_off() -> Result<()> {
     };
     fails(wrong, 1)?;
     fails(paused, 1)?;
-    killed(&repo, 2)?;
+    killed(&repo)?;
     repo.write("UPDATE next SET record = '{}'", [])?;
     assert_eq!(round(&repo, wrong)?.0, Outcome::Interrupted);
     assert_eq!(promise()?.tries, 1, "a restart was a try");
     repo.write("UPDATE line SET after_ms = 0", [])?;
-    killed(&repo, 2)?;
+    killed(&repo)?;
     fails(lost, 2)?;
     assert_eq!(round(&repo, wrong)?.0, Outcome::Interrupted);
     let row = promise()?;
@@ -1051,29 +1063,62 @@ pub(super) fn cut_off(repo: &Repo, save: u32) -> Result<()> {
     Ok(())
 }
 
-fn killed(repo: &Repo, save: u32) -> Result<Asked> {
-    cut_off(repo, save)?;
-    let (first, asked) = tried(repo, answers)?;
-    assert_eq!(first.is_err(), save < 4, "{save}");
+fn killed(repo: &Repo) -> Result<()> {
+    cut_off(repo, 2)?;
+    assert!(tried(repo, answers)?.0.is_err());
     repo.write("DROP TRIGGER cut_off", [])?;
-    repo.recover_workers()?;
-    Ok(asked)
+    assert_eq!(repo.recover_workers()?.len(), 1);
+    Ok(())
 }
 
 fn cut_at_each_save() -> Result<()> {
-    for (save, calls) in (1..=4).zip([1, 2, 1, 1]) {
+    for (saves, asked, written, paid) in [
+        (0, 0, 0, 1),
+        (1, 0, 0, 1),
+        (2, 0, 0, 1),
+        (3, 1, 0, 2),
+        (4, 1, 1, 1),
+        (5, 1, 1, 1),
+    ] {
         let dir = tempdir()?;
         let repo = project(dir.path())?;
         assert!(repo.rows(None, None)?.is_empty());
         drop(repo.lock()?);
         repo.save(&repo.state()?)?;
-        let mut asked = killed(&repo, save)?;
-        if save < 4 {
-            let (outcome, more) = round(&repo, answers)?;
-            assert_eq!(outcome, Outcome::Written);
-            asked.extend(more);
+        let mut team = Team {
+            sandbox: Disposable::new(sample(Runtime::Bun))?,
+            model: Paid::new(writer(answers), &repo, false)?,
+        };
+        fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
+        fuse::refuel(&repo.store(), saves)?;
+        let work = |team: &mut Team<_, _>| controller(&repo, &mut |_| {}).round(team);
+        assert_eq!(work(&mut team).is_err(), saves < 5, "{saves}");
+        let below = repo
+            .rows(None, None)?
+            .iter()
+            .filter(|row| row.parent == Some(1))
+            .count();
+        let before = (team.model.model.asked.len(), below);
+        assert_eq!(before, (asked, written), "at save {saves}");
+        fuse::refuel(&repo.store(), SAVES_MAX)?;
+        team.model.recover(&repo)?;
+        repo.recover_workers()?;
+        if saves < 5 {
+            let run = work(&mut team)?.context("no work")?;
+            assert_eq!(run.outcome, Outcome::Written);
         }
-        assert_eq!(asked.len(), calls, "paid twice after save {save}");
+        team.model.enter(&repo)?;
+        let tally = team.model.tally(&repo)?;
+        assert_eq!(
+            team.model.model.asked.len(),
+            paid,
+            "paid twice after save {saves}"
+        );
+        assert_eq!(
+            tally.lost.len(),
+            paid - 1,
+            "an unsaved answer is told of once"
+        );
         let rows = repo.rows(None, None)?;
         let ends: Vec<_> = rows
             .iter()

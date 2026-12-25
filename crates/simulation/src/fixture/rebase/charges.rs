@@ -20,13 +20,13 @@ struct Paying {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Told {
+pub(in crate::fixture) struct Told {
     pub stages: Vec<Value>,
     pub late: Vec<Value>,
 }
 
 #[derive(Default)]
-pub(super) struct Tally {
+pub(in crate::fixture) struct Tally {
     pub runs: Vec<Told>,
     pub lost: Vec<Value>,
     pub seconds: Vec<Value>,
@@ -90,8 +90,8 @@ fn refuse(steps: &mut [Value]) {
     }
 }
 
-pub(super) struct Paid {
-    model: AnyStage,
+pub(in crate::fixture) struct Paid<M = AnyStage> {
+    pub model: M,
     home: PathBuf,
     pace: Pace,
     project: Database,
@@ -100,13 +100,13 @@ pub(super) struct Paid {
     listed: Vec<(String, Listed)>,
 }
 
-impl Paid {
-    pub fn new(case: Sample, repo: &Repo, is_frail: bool) -> Result<Self> {
+impl<M> Paid<M> {
+    pub fn new(model: M, repo: &Repo, is_frail: bool) -> Result<Self> {
         let home = repo.root.join(".git/home");
         let pace = Pace::acquire_in(&home, None)?;
         fuse::light(&store(&home), &["account", "request"], Cut::AtSave)?;
         Ok(Self {
-            model: AnyStage(case, "supported"),
+            model,
             home,
             pace,
             project: repo.store(),
@@ -313,7 +313,7 @@ fn question(messages: &[Message]) -> Value {
     stage
 }
 
-impl Model for Paid {
+impl<M: Model> Model for Paid<M> {
     fn complete(&mut self, request: Request<'_>) -> Result<Response> {
         let origin = request.origin.context("a request without an origin")?;
         let model = request.profile.id;

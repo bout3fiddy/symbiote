@@ -402,7 +402,7 @@ impl Round {
     ) -> Result<Option<(Reply, Sheet)>> {
         self.claim(db)?;
         let step = self.next.step.clone();
-        assert!(!is_moved || matches!(step, Step::Locate));
+        assert!(!is_moved || matches!(step, Step::Locate | Step::Hunt));
         let refused = match step {
             Step::Review(_) => Outcome::Rejected,
             _ => Outcome::Regression,

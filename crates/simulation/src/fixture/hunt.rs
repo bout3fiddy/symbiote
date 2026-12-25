@@ -654,12 +654,12 @@ fn renewed() -> Result<()> {
 
 fn cut_at_each_save() -> Result<()> {
     let probe = sample(Runtime::Bun).probe;
-    for (save, hunts) in (1..=5).zip([1, 1, 2, 1, 1]) {
+    for (save, hunts) in (1..=5).zip([1, 2, 1, 1, 1]) {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
         cut_off(&repo, save)?;
         let hunt = found("upper bound", probe);
-        let calls = usize::from(save > 2);
+        let calls = usize::from(save > 1);
         let first = work(&repo, &vec![hunt.clone(); calls], "supported");
         assert!(first.is_err(), "not cut off at save {save}");
         repo.write("DROP TRIGGER cut_off", [])?;
@@ -681,7 +681,7 @@ fn cut_at_each_save() -> Result<()> {
 fn not_to_be_resumed() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
-    cut_off(&repo, 3)?;
+    cut_off(&repo, 2)?;
     assert!(work(&repo, &[nothing()], "").is_err());
     repo.write("DROP TRIGGER cut_off", [])?;
     repo.recover_workers()?;

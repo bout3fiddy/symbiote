@@ -1,10 +1,13 @@
 use super::*;
-use charges::{Paid, Tally};
+use charges::{Paid, Tally, Told};
 use early::{Checks, Fault};
+use resume::AnyStage;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
+use symbiote_core::request::HOLD_NANO_USD;
 use symbiote_engine::{BudgetStop, Origin, Questions, Sheet, Work};
 
-pub(super) const TABLES: [&str; 4] = ["state", "run", "line", "next"];
+pub(in crate::fixture) const TABLES: [&str; 4] = ["state", "run", "line", "next"];
 const THREADS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,7 +24,16 @@ struct Death {
     is_frail: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Answer {
+    InTheAir,
+    Unsaved,
+}
+
 struct Life {
+    requests: usize,
+    unsaved: usize,
+    cut_at: Option<(Action, Answer)>,
     end: Value,
     bugs: Value,
     saves: u64,
@@ -71,22 +83,36 @@ pub(super) fn replay() -> Result<()> {
         assert_eq!(whole.tally.seconds.len(), usize::from(way == Way::Plain));
         assert!(whole.saves < SAVES_MAX && whole.charges < SAVES_MAX);
         assert!(whole.saves > 0 && whole.charges > 0);
-        let (next, stops) = (AtomicU64::new(0), AtomicU64::new(0));
-        let cut = || -> Result<()> {
+        let next = AtomicU64::new(0);
+        let cut = || -> Result<(u64, Vec<(Action, Answer)>)> {
+            let (mut stops, mut seen) = (0, vec![]);
             while let Some(death) = Death::nth(next.fetch_add(1, Ordering::Relaxed), &whole) {
-                let is_stopped = live(way, death).and_then(|cut| check(&whole, &cut));
+                let is_stopped = live(way, death).and_then(|cut| {
+                    seen.extend(cut.cut_at);
+                    check(&whole, &cut)
+                });
                 let is_stopped = is_stopped.with_context(|| format!("{way:?} {death:?}"))?;
-                stops.fetch_add(u64::from(is_stopped), Ordering::Relaxed);
+                stops += u64::from(is_stopped);
             }
-            Ok(())
+            Ok((stops, seen))
         };
-        std::thread::scope(|scope| {
+        let (stops, seen): (Vec<_>, Vec<_>) = std::thread::scope(|scope| {
             let cuts: Vec<_> = (0..THREADS).map(|_| scope.spawn(cut)).collect();
-            let mut cuts = cuts.into_iter().map(|cut| cut.join());
-            cuts.try_for_each(|cut| cut.expect("a cut ended the scenario"))
+            let cuts = cuts.into_iter().map(|cut| cut.join());
+            let cuts = cuts.map(|cut| cut.expect("a cut ended the scenario"));
+            cuts.collect::<Result<_>>()
         })?;
+        let steps = [Action::Hunt, Action::Judge, Action::Repair, Action::Review];
+        let steps = &steps[..if way == Way::Plain { 4 } else { 2 }];
+        let cuts = steps.iter().flat_map(|step| {
+            let answers = [Answer::InTheAir, Answer::Unsaved];
+            answers.map(|answer| (*step, answer))
+        });
+        let seen: BTreeSet<_> = seen.into_iter().flatten().collect();
+        assert!(seen.into_iter().eq(cuts), "a paid step was never cut");
         let requests = all.questions().chain(&whole.tally.seconds).count();
-        assert_eq!(stops.into_inner(), requests as u64, "one stop each");
+        let stops: u64 = stops.iter().sum();
+        assert_eq!(stops, requests as u64, "one stop each");
     }
     Ok(())
 }
@@ -112,17 +138,33 @@ fn check(whole: &Life, cut: &Life) -> Result<bool> {
     };
     ensure!(cut.tally.runs == runs, "{:?}, not {runs:?}", cut.tally.runs);
     ensure!(cut.bugs == json!([[tries, "landed"]]), "{}", cut.bugs);
+    let asked = runs.iter().flat_map(Told::questions);
+    let asked = asked.filter(|text| !text.is_null()).count() + seconds[1];
+    ensure!(!cut.stopped.is_empty() || asked == whole.requests);
+    let paid = [cut.requests, asked + cut.unsaved];
+    ensure!(
+        paid[0] == paid[1],
+        "a saved answer was asked for again: {paid:?}"
+    );
     Ok(!cut.stopped.is_empty())
 }
 
 fn live(way: Way, death: Death) -> Result<Life> {
     let dir = tempdir()?;
     let mut scene = Scene::new(dir.path(), way, death)?;
+    let (mut cut_at, mut unsaved) = (None, 0);
     for _ in 0..3 * SETTLE_STEPS_MAX {
         let step = scene.step();
+        scene.saved_steps()?;
         let left = fuse::left(&scene.repo.store())?;
-        if step.is_err() && left == 0 {
+        let is_cut = step.is_err() && left == 0;
+        if is_cut {
+            (cut_at, unsaved) = scene.lost_answers()?;
             scene.restart()?;
+        }
+        let [bills, told] = scene.bills()?;
+        ensure!(bills == told, "paid {bills:?}, told of {told:?}");
+        if is_cut {
             continue;
         }
         let paid = &scene.team.team.model;
@@ -134,6 +176,9 @@ fn live(way: Way, death: Death) -> Result<Life> {
         }
         if scene.is_over()? {
             return Ok(Life {
+                requests: bills.len(),
+                unsaved,
+                cut_at,
                 saves: SAVES_MAX - left,
                 charges: SAVES_MAX - fuse::left(&paid.books())?,
                 tally: paid.tally(&scene.repo)?,
@@ -175,7 +220,8 @@ impl Scene {
             repo.save(&state)?;
         }
         fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
-        let model = Paid::new(case, &repo, death.is_frail)?;
+        let model = AnyStage(case, "supported");
+        let model = Paid::new(model, &repo, death.is_frail)?;
         fuse::refuel(&repo.store(), death.saves)?;
         fuse::refuel(&model.books(), death.charges)?;
         let frail = || death.is_frail.then(|| Repo::open(root)).transpose();
@@ -195,6 +241,39 @@ impl Scene {
             is_moved: way != Way::Moved,
             repo,
         })
+    }
+
+    fn bills(&self) -> Result<[Vec<(u64, u64)>; 2]> {
+        let paid = "SELECT json_array(id, coalesce(nano_usd, ?1)) FROM request ORDER BY id";
+        let told = "SELECT json_array(value -> '$.request', value -> '$.estimated_nano_usd')
+            FROM (SELECT record FROM stage UNION ALL SELECT record FROM attempt) AS step,
+                json_each(step.record, '$.meter.calls')
+            WHERE value ->> '$.request' IS NOT NULL ORDER BY value ->> '$.request'";
+        let paid = self.team.team.model.books().read(paid, [HOLD_NANO_USD])?;
+        Ok([paid, self.repo.read(told, [])?])
+    }
+
+    fn saved_steps(&self) -> Result<()> {
+        let steps = "SELECT record FROM next UNION ALL
+            SELECT body FROM line WHERE kind IN ('proof', 'fix') AND state <> 'done'";
+        for step in self.repo.read::<Value>(steps, [])? {
+            let parts = step.as_object().context("no step")?.keys();
+            ensure!(parts.eq(["attempts", "hunter", "step"]), "{step}");
+            let is_holding = step.to_string().contains(r#""request":"#);
+            ensure!(!is_holding, "an answer waits in a saved step: {step}");
+        }
+        Ok(())
+    }
+
+    fn lost_answers(&self) -> Result<(Option<(Action, Answer)>, usize)> {
+        let [paid, told] = self.bills()?;
+        let unsaved = paid.len() - told.len();
+        let open = "SELECT json_quote(count(*)) FROM request WHERE charge IS NULL";
+        let open = self.team.team.model.books().read::<u64>(open, ())?;
+        let answer = [Answer::Unsaved, Answer::InTheAir][usize::from(open != [0])];
+        let working = self.repo.working()?;
+        let cut_at = working.first().filter(|_| unsaved > 0);
+        Ok((cut_at.map(|run| (run.action, answer)), unsaved))
     }
 
     fn restart(&mut self) -> Result<()> {
