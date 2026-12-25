@@ -144,6 +144,13 @@ impl Repo {
         Ok(Base { branch, head })
     }
 
+    pub(crate) fn has(&self, commit: &str) -> bool {
+        assert!(crate::acceptance::sha(commit));
+        assert!(self.root.is_absolute());
+        self.git(&["merge-base", "--is-ancestor", commit, "HEAD"])
+            .is_ok()
+    }
+
     pub fn clean(&self) -> Result<bool> {
         Ok(self
             .git(&["status", "--porcelain=v1", "--untracked-files=normal"])?

@@ -9,6 +9,7 @@ mod approved;
 pub(super) mod charges;
 pub(super) mod crash;
 mod entered;
+mod freed;
 mod gates;
 mod independent;
 mod interrupted;
@@ -41,9 +42,10 @@ enum Change {
     Untested,
 }
 
-pub(super) const SCENES: [Scene; 17] = [
+pub(super) const SCENES: [Scene; 18] = [
     ("cut off at every save", crash::replay),
     ("approved fixes", || approved::replay(bun())),
+    ("file freed by a merge", || freed::replay(bun())),
     ("fix alone", || alone::replay(bun())),
     ("merged once", || once::replay(bun())),
     ("gates", || gates::replay(bun())),

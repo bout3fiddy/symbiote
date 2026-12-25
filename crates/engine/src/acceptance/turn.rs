@@ -84,6 +84,13 @@ impl Row {
         is_delivered
     }
 
+    pub(crate) fn merged(&self) -> Option<&str> {
+        let job = self.approval().ok().filter(|job| job.is_merged())?;
+        assert!(self.is_delivered());
+        assert!(job.phase.sha().is_some());
+        job.phase.sha()
+    }
+
     pub fn merged_nr(&self) -> Option<u32> {
         let nr = self.approval().ok().and_then(|job| job.merged_nr);
         assert_ne!(nr, Some(0));
@@ -291,12 +298,7 @@ impl Repo {
         let is_local = !fix.is_delivered();
         assert!(fix.takes > 0);
         assert!(!is_local || !is_cut_off, "checked what an agent has");
-        let commit = &fix.approval()?.commit;
-        if is_local
-            && self
-                .git(&["merge-base", "--is-ancestor", commit, "HEAD"])
-                .is_ok()
-        {
+        if is_local && self.has(&fix.approval()?.commit) {
             return self.landed(db, &fix).map(drop);
         }
         if let Body::Approval(Approved::Made(job)) = &mut fix.body

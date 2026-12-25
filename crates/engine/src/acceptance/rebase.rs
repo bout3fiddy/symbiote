@@ -22,14 +22,20 @@ struct Rebase {
 }
 
 impl Repo {
+    pub(super) fn follow_main(&self, head: &str) -> Result<()> {
+        assert!(sha(head));
+        if !self.has(head) && self.upstream.is_some() && self.clean()? {
+            let _lock = self.transaction(true)?;
+            self.refresh()?;
+        }
+        Ok(())
+    }
+
     pub(super) fn rebase_delivery(&self, fix: &mut Claimed, current: &str) -> Result<bool> {
         assert_eq!(fix.job.phase, Phase::Preparing);
         assert_ne!(fix.job.base, current);
         assert!(!fix.job.is_merged());
-        if self.base()?.head != current && self.upstream.is_some() && self.clean()? {
-            let _lock = self.transaction(true)?;
-            self.refresh()?;
-        }
+        self.follow_main(current)?;
         ensure!(
             self.base()?.head == current,
             "the default branch moved again"

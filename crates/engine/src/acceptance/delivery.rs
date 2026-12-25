@@ -104,6 +104,10 @@ impl Repo {
 
     fn drive(&self, fix: &mut Claimed, remote: &mut impl Remote) -> Result<Step> {
         let main = Main::read(&self.store().open()?)?;
+        assert_eq!(fix.row.merged().is_some(), fix.job.is_merged());
+        if let Some(Err(error)) = fix.row.merged().map(|head| self.follow_main(head)) {
+            eprintln!("Main stays as it was: {error:#}");
+        }
         let observed = self.observe(fix, remote)?;
         assert!(observed.next != Next::Rebase || !fix.job.is_merged());
         if observed.next == Next::Rebase {
