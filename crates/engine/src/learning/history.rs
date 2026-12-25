@@ -31,6 +31,7 @@ impl Repo {
         let seed_count = history.groups.len();
         assert!(seed_count <= FIXES_MAX);
         let (base, now_ms) = (self.base()?, crate::now_ms()?);
+        let merged = self.merged_runs(&base.head)?;
         let traces = self.traces(TRAINING_RUNS)?;
         let trace_count = traces.len();
         history.proven = self.proven(&traces)?;
@@ -61,7 +62,9 @@ impl Repo {
                     .is_none_or(|row| !reported.contains(&row));
                 let first = trace.stages.first();
                 let is_free = is_open && first.is_none_or(|stage| !stage.action.is_front());
-                history.record(trace, outcome, &base, is_free);
+                if !merged.contains(&trace.run.id) {
+                    history.record(trace, outcome, &base, is_free);
+                }
             }
         }
         let weigh = |added_ms| weight(now_ms.saturating_sub(added_ms));

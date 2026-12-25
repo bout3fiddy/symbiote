@@ -18,24 +18,29 @@ pub(super) fn replay() {
         assert_eq!(batch.active(), pending);
         assert!(!batch.has_room(pending));
     }
-    batch.finish(Some(Outcome::Interrupted));
-    batch.finish(Some(Outcome::Interrupted));
-    batch.finish(Some(Outcome::Ready));
+    for run in [1, 2] {
+        batch.finish(run, Some(Outcome::Interrupted));
+    }
+    batch.finish(3, Some(Outcome::Ready));
     assert!(!batch.draining());
     for _ in 0..3 {
-        batch.finish(Some(Outcome::Interrupted));
+        batch.finish(4, Some(Outcome::Interrupted));
+    }
+    assert!(!batch.draining(), "one run stopped the others");
+    for run in [5, 6] {
+        batch.finish(run, Some(Outcome::Interrupted));
     }
     assert!(batch.draining());
     assert!(!batch.has_room(WORKERS_MAX));
     while batch.active() > 0 {
-        batch.finish(Some(Outcome::NoFinding));
+        batch.finish(7, Some(Outcome::NoFinding));
     }
     assert_eq!(batch.completion(), Some(Completion::Ready));
 
     let mut steps = Batch::default();
     for ended in [Some(Outcome::Interrupted), None].repeat(3) {
         steps.start();
-        steps.finish(ended);
+        steps.finish(1, ended);
     }
     assert!(!steps.draining(), "a finished step counts for nothing");
     assert_eq!(steps.completion(), Some(Completion::Interrupted));
@@ -45,7 +50,7 @@ pub(super) fn replay() {
         single.start();
         assert!(!single.has_room(WORKERS_MAX));
         assert!(single.leaves_room(1, 1), "a single round waits for others");
-        single.finish(ended);
+        single.finish(1, ended);
     }
     assert!(!single.has_room(1), "began a second case");
     assert_eq!(single.completion(), Some(Completion::Ready));

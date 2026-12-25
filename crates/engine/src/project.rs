@@ -15,7 +15,6 @@ use snapshot::snapshot_source;
 use crate::Working;
 use crate::git::{Base, Repo, command as git_command, text};
 use crate::learning::{Advice, Guidance};
-use crate::line::Row;
 use crate::profile::{Choice, Config, Recipe, Runtime, choices, test_stem};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -358,9 +357,9 @@ impl Repo {
         let working = self.working()?.into_iter().filter(is_held);
         let working = working.map(|run| run.id);
         let cut_off = self.unfinished()?.into_iter().map(|run| run.id);
-        let approved = self.approvals()?;
-        let is_open = |row: &&Row| !row.merged().is_some_and(|commit| self.has(commit, head));
-        let approved = approved.iter().filter(is_open).filter_map(|row| row.run);
+        let approved = self.approvals()?.into_iter().filter_map(|row| row.run);
+        let merged = self.merged_runs(head)?;
+        let approved = approved.filter(|run| !merged.contains(run));
         let open: Vec<u64> = approved.chain(cut_off).chain(working).collect();
         assert!(open.iter().all(|id| *id > 0));
         for id in &open {

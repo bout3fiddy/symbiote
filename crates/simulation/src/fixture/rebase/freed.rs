@@ -58,6 +58,13 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         chosen.is_none(),
         "chose a freed file on the main before the fix"
     );
+    let plan = repo.discover(Some(Runtime::Bun))?;
+    let plan = repo.plan(plan, Runtime::Bun)?;
+    let known = &plan.advice.open_findings;
+    assert!(
+        known.is_empty(),
+        "a merged fix still counts as open: {known:?}"
+    );
     let next = again(repo, second)?.context("waited for main's checks")?;
     assert_eq!(next.outcome, Outcome::Ready);
     assert_eq!(

@@ -117,7 +117,7 @@ impl<S: SignIn> Watch<S> {
             }
             Err(panic) => std::panic::resume_unwind(panic),
         };
-        batch.finish(outcome);
+        batch.finish(run, outcome);
         assert_eq!(batch.active() + 1, active);
         Ok(())
     }

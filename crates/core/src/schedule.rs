@@ -2,6 +2,7 @@ use crate::Outcome;
 use crate::pace::DAY_MS;
 use crate::request::OPEN_MAX;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub const WORKERS_MAX: usize = 10;
 const INTERRUPTS_MAX: usize = 3;
@@ -89,7 +90,7 @@ pub struct Batch {
     is_single: bool,
     active: usize,
     draining: bool,
-    interrupts: usize,
+    interrupts: BTreeSet<u64>,
     completed: Option<Completion>,
 }
 
@@ -114,7 +115,7 @@ impl Batch {
     }
 
     pub fn draining(&self) -> bool {
-        assert!(self.interrupts < INTERRUPTS_MAX || self.draining);
+        assert!(self.interrupts.len() < INTERRUPTS_MAX || self.draining);
         self.draining
     }
 
@@ -139,15 +140,16 @@ impl Batch {
 
     pub fn start(&mut self) {
         assert!(self.has_room(WORKERS_MAX));
-        assert!(self.interrupts < INTERRUPTS_MAX);
+        assert!(self.interrupts.len() < INTERRUPTS_MAX);
         self.active += 1;
     }
 
-    pub fn finish(&mut self, ended: Option<Outcome>) {
+    pub fn finish(&mut self, run: u64, ended: Option<Outcome>) {
+        assert!(run > 0);
         assert!(self.active > 0);
         self.active -= 1;
         let Some(outcome) = ended else {
-            self.interrupts = 0;
+            self.interrupts.clear();
             return;
         };
         let observed = match outcome {
@@ -157,21 +159,21 @@ impl Batch {
         };
         self.completed = self.completed.max(Some(observed));
         if observed == Completion::Interrupted {
-            self.interrupts += 1;
+            self.interrupts.insert(run);
         } else {
-            self.interrupts = 0;
+            self.interrupts.clear();
         }
-        if self.is_single || self.interrupts >= INTERRUPTS_MAX {
+        if self.is_single || self.interrupts.len() >= INTERRUPTS_MAX {
             self.drain();
         }
         assert!(self.completed >= Some(observed));
-        assert!(self.interrupts < INTERRUPTS_MAX + WORKERS_MAX);
+        assert!(self.interrupts.len() < INTERRUPTS_MAX + WORKERS_MAX);
         assert!(self.active < WORKERS_MAX);
     }
 
     pub fn completion(self) -> Option<Completion> {
         assert_eq!(self.active, 0);
-        assert!(self.interrupts == 0 || self.completed.is_some());
+        assert!(self.interrupts.is_empty() || self.completed.is_some());
         self.completed
     }
 }

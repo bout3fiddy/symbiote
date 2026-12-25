@@ -1,5 +1,6 @@
 use super::*;
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use symbiote_core::accept::{Next, Open, due, rest_ms, turns};
 
 const APPROVALS: &str = "SELECT record FROM line WHERE kind = 'approval' AND state <> 'done'
@@ -171,6 +172,15 @@ impl Repo {
         assert!(open.len() <= OPEN_MAX as usize);
         assert!(open.iter().all(|row| row.outcome.is_none()));
         Ok(open)
+    }
+
+    pub(crate) fn merged_runs(&self, head: &str) -> Result<BTreeSet<u64>> {
+        let mut rows = self.approvals()?;
+        let count = rows.len();
+        rows.retain(|row| row.merged().is_some_and(|commit| self.has(commit, head)));
+        assert!(rows.iter().all(Row::is_delivered));
+        assert!(rows.len() <= count);
+        Ok(rows.into_iter().filter_map(|row| row.run).collect())
     }
 
     pub fn deliveries(&self) -> Result<Vec<Row>> {
