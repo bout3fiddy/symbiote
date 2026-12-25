@@ -435,7 +435,7 @@ impl Step {
 }
 
 pub const FINDS_MAX: usize = 5;
-pub const REPAIRS_MAX: u8 = 3;
+pub const REPAIRS_MAX: u8 = 6;
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

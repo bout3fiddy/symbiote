@@ -332,9 +332,12 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
         assert_eq!(calls, 3, "flake recheck did not rescue transient failure");
         return differential_proposal(&repo, run.ticket.id);
     }
-    assert_eq!(calls, 1, "a passed trial was verified again");
+    assert_eq!(calls, 1, "a passed fix was tested again");
     let state = repo.state()?;
-    assert!(state.baseline_cache.is_empty(), "a trial is no baseline");
+    assert!(
+        state.baseline_cache.is_empty(),
+        "a quick check is no baseline"
+    );
     assert_eq!(fixes(&repo, false)?, [run.ticket.id]);
     let trace = repo.inspect(run.ticket.id, false)?;
     let stages = trace["stages"].as_array().context("missing stages")?;
@@ -342,6 +345,9 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
     let verify = verify.context("missing verification")?;
     assert_eq!(verify["result"], "passed");
     assert_eq!(verify["meter"]["replays"], json!(["pass", "pass", "pass"]));
+    let ran = verify["meter"]["checks"].as_array().into_iter().flatten();
+    let ran = ran.filter(|check| check["phase"] == "check").count();
+    assert_eq!(ran, 1, "ran more than the nearest tests");
     Ok(())
 }
 

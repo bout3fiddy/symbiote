@@ -12,7 +12,6 @@ use symbiote_core::REPLAYS;
 use symbiote_engine::{Plan, RUNNER, SOURCE_BYTES_MAX, Snapshot, bounded};
 
 pub use differential::known_failures;
-pub use quick::trial;
 pub use verify::{check, experiment};
 
 const RESULT: &str = "SYMBIOTE_RESULT=";

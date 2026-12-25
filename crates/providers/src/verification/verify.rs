@@ -35,21 +35,7 @@ pub fn check(
     snapshot: &Snapshot,
     sheet: &mut Sheet,
 ) -> Result<Reply> {
-    let scope = if matches!(step, Step::Verify(_)) && sheet.fast {
-        Scope::Fast
-    } else {
-        Scope::Full
-    };
-    examine(sandbox, step, (plan, snapshot), scope, sheet)
-}
-
-pub(super) fn examine(
-    sandbox: &mut impl Sandbox,
-    step: &Step,
-    (plan, snapshot): (&Plan, &Snapshot),
-    scope: Scope,
-    sheet: &mut Sheet,
-) -> Result<Reply> {
+    let is_fast = matches!(step, Step::Verify(_)) && sheet.fast;
     let mut hardening = match step {
         Step::Verify(candidate) => snapshot
             .patched(plan, &candidate.edit)
@@ -61,7 +47,7 @@ pub(super) fn examine(
     assert!(hardening.len() <= plan.hardening.len());
     let options = Checks {
         hardening: !hardening.is_empty(),
-        scope,
+        is_fast,
     };
     let mut verdict = run(sandbox, step, plan, snapshot, options)?;
     sheet.meter.checks = std::mem::take(&mut verdict.timings);
@@ -77,7 +63,7 @@ pub(super) fn examine(
                 candidate,
                 hardening,
             };
-            context.finish(sandbox, verdict, guards, scope, sheet)
+            context.finish(sandbox, verdict, guards, is_fast, sheet)
         }
         _ => bail!("unsupported sandbox action"),
     }
@@ -117,16 +103,9 @@ fn run(
     outcome
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Scope {
-    Full,
-    Fast,
-    Trial,
-}
-
 struct Checks {
     hardening: bool,
-    scope: Scope,
+    is_fast: bool,
 }
 
 impl Checks {
@@ -138,11 +117,7 @@ impl Checks {
         existing: bool,
     ) -> symbiote_engine::Recipe {
         let mut recipe = plan.recipe.clone();
-        let trial = self.scope == Scope::Trial;
-        if self.scope != Scope::Full {
-            recipe
-                .checks
-                .truncate(usize::from(!trial || recipe.checks.len() > 1));
+        if self.is_fast {
             let neighbors = if existing {
                 Vec::new()
             } else {
@@ -150,6 +125,9 @@ impl Checks {
             };
             assert!(neighbors.len() <= NEIGHBORS_MAX);
             assert!(!existing || neighbors.is_empty());
+            let is_only = recipe.checks.len() == 1;
+            let count = usize::from(!is_only || neighbors.is_empty());
+            recipe.checks.truncate(count);
             if !neighbors.is_empty() {
                 let refs: Vec<_> = neighbors.iter().map(String::as_str).collect();
                 for command in hardening_commands(plan, &refs) {
@@ -165,15 +143,11 @@ impl Checks {
         {
             recipe.checks.push(command.clone());
         }
-        if self.scope == Scope::Full {
+        if !self.is_fast {
             assert!(recipe.checks.starts_with(&plan.recipe.checks));
             assert!(recipe.checks.len() <= plan.recipe.checks.len() + 1);
         }
-        if let Some(first) = plan.recipe.checks.first()
-            && !trial
-        {
-            assert_eq!(recipe.checks.first(), Some(first));
-        }
+        assert!(plan.recipe.checks.is_empty() || !recipe.checks.is_empty());
         if self.hardening
             && let Some(command) = &plan.mutation_verify
         {
@@ -194,7 +168,7 @@ fn configuration(
 ) -> Result<serde_json::Value> {
     assert_eq!(probe.is_none(), matches!(step, Step::Baseline));
     assert!(!options.hardening || matches!(step, Step::Verify(_)));
-    assert!(options.scope == Scope::Full || matches!(step, Step::Verify(_)));
+    assert!(!options.is_fast || matches!(step, Step::Verify(_)));
     let claim = match step {
         Step::Prove(claim) => Some(claim),
         Step::Verify(c) => Some(&c.proof.claim),
@@ -240,7 +214,7 @@ pub fn experiment(
     assert!(!claim.probe.is_empty());
     let options = Checks {
         hardening: false,
-        scope: Scope::Full,
+        is_fast: false,
     };
     let (paths, probe) = ([plan.target.clone()], claim.probe.clone());
     let step = Step::Prove(claim);
@@ -276,7 +250,7 @@ fn kept_test_fault(
     for (patches, is_fixed) in [(broken, false), (fixed, true)] {
         let options = Checks {
             hardening: false,
-            scope: Scope::Full,
+            is_fast: false,
         };
         let (_, originals) = apply_patches(snapshot, patches)?;
         let config = configuration(plan, snapshot, &step, target, Some(&test.probe), options);
@@ -388,7 +362,7 @@ impl Verification<'_> {
         sandbox: &mut impl Sandbox,
         mut verdict: ResultSet,
         guards: Guards<'_>,
-        scope: Scope,
+        is_fast: bool,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
         let Self {
@@ -409,7 +383,7 @@ impl Verification<'_> {
         let mut checks = verdict.checks && failed_guard.is_none();
         let mut failures = Differential::from_verdict(verdict, checks);
         let is_open = !checks && failed_guard.is_none() && passed;
-        if is_open && failures.suite_only && scope == Scope::Full {
+        if is_open && failures.suite_only && !is_fast {
             checks = failures.confirm(sandbox, plan, snapshot, candidate, sheet)?;
             if checks {
                 sheet.meter.differential_pass = true;

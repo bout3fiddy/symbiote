@@ -9,13 +9,13 @@ use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply, Verdict, clipped};
 
-pub(crate) const STAGES_MAX: usize = 24;
+pub(crate) const STAGES_MAX: usize = 32;
 pub(crate) const TRACE_BYTES_MAX: usize = 512 * 1024;
 pub(crate) const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
 pub const WINDOW_MAX: u64 = 4096;
 const BATCH_MAX: u64 = 64;
 const _: () = {
-    assert!(STAGES_MAX >= 2 * symbiote_core::REPLAYS);
+    assert!(STAGES_MAX > 7 + 3 * symbiote_core::REPAIRS_MAX as usize);
     assert!(PROOF_BYTES_MAX > crate::PROBE_BYTES_MAX);
     assert!(TRACE_BYTES_MAX < PROOF_BYTES_MAX);
     assert!(WINDOW_MAX <= usize::MAX as u64);
@@ -112,13 +112,11 @@ impl Stage {
         !matches!(&*self.result, "error" | "interrupted" | "pending")
     }
 
-    fn measure(&mut self, label: &str, mut meter: Meter) -> Result<()> {
+    fn measure(&mut self, label: &str, meter: Meter) -> Result<()> {
         assert!(self.meter.is_idle());
         assert!(meter.calls.iter().all(|call| call.calls.is_empty()));
         ensure!(self.duration_ms.is_none(), "this stage has ended");
-        let own = meter.started_ms.take().zip(meter.duration_ms.take());
-        let ended = own.map_or_else(now, |(at, ms)| Ok(at.saturating_add(ms)))?;
-        self.finish(label, ended.saturating_sub(self.started_ms));
+        self.finish(label, now()?.saturating_sub(self.started_ms));
         self.meter = meter;
         assert!(self.duration_ms.is_some());
         Ok(())
@@ -419,7 +417,7 @@ impl Trace {
         let is_idle = |stage: &mut Stage| stage.result == "error" && stage.meter.is_idle();
         self.prior_attempts.pop_if(is_idle);
         ensure!(self.prior_attempts.len() < STAGES_MAX, "history full");
-        let begun = self.begun_ms(None)?;
+        let begun = self.begun_ms()?;
         self.prior_attempts.push(Stage::pending(action, begun));
         assert!(self.open_late().is_some());
         Ok(begun)
@@ -431,9 +429,9 @@ impl Trace {
         known.map(|stage| stage.started_ms).max().unwrap_or(0)
     }
 
-    fn begun_ms(&self, known: Option<u64>) -> Result<u64> {
+    fn begun_ms(&self) -> Result<u64> {
         let latest = self.latest();
-        let begun = known.map_or_else(now, Ok)?.max(latest.saturating_add(1));
+        let begun = now()?.max(latest.saturating_add(1));
         assert!(begun > latest);
         assert!(begun > 0);
         Ok(begun)
@@ -635,11 +633,10 @@ impl Trace {
         self.stages.last().is_some_and(|last| !is_done(last))
     }
 
-    pub(crate) fn begin(&mut self, action: Action, known: Option<u64>) -> Result<()> {
+    pub(crate) fn begin(&mut self, action: Action) -> Result<()> {
         ensure!(!self.is_pending(), "a stage is running");
         assert!(self.outcome.is_none());
-        self.stages
-            .push(Stage::pending(action, self.begun_ms(known)?));
+        self.stages.push(Stage::pending(action, self.begun_ms()?));
         assert!(self.is_pending());
         Ok(())
     }

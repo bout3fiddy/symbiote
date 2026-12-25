@@ -33,7 +33,7 @@ test("preserves equal five", () => {
             emit: &mut |_| {},
         };
         let r = ctl.round(&mut team)?.context("missing diagnostic run")?;
-        let expected_turns = if reject_review { 12 } else { 7 };
+        let expected_turns = if reject_review { 15 } else { 7 };
         assert!(r.outcome == Outcome::Ready);
         assert!(
             team.model.turn == expected_turns,
@@ -44,7 +44,7 @@ test("preserves equal five", () => {
         let refused = "SELECT json_quote(count(*)) FROM line
             WHERE kind = 'fix' AND outcome = 'rejected'";
         let refused = repo.read::<u64>(refused, [])?;
-        assert_eq!(refused, [2 * u64::from(reject_review)], "refused fixes");
+        assert_eq!(refused, [3 * u64::from(reject_review)], "refused fixes");
     }
     Ok(())
 }
@@ -78,27 +78,27 @@ impl Model for CheckRetry {
                 let earlier = ["special-cased inputs", "missing general fix"]
                     .map(|verdict| q["messages"].to_string().contains(verdict));
                 let expected = match turn {
-                    7 => [true, false],
-                    8 | 10 => [false, true],
-                    6 | 9 => [true; 2],
+                    7 | 10 => [true, false],
+                    8 | 11 | 13 => [false, true],
+                    6 | 9 | 12 => [true; 2],
                     _ => [false; 2],
                 };
                 assert_eq!(earlier, expected, "turn {turn} has the wrong conversation");
                 match turn {
                     0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                    1 | 2 | 10 | 11 => json!({"approve":true,"reason":"supported"}),
+                    1 | 2 | 13 | 14 => json!({"approve":true,"reason":"supported"}),
                     3 => c.fix(),
-                    4 | 7 => {
+                    4 | 7 | 10 => {
                         json!({"approve":false,"reason":"overfit","summary":"special-cased inputs"})
                     }
-                    5 | 8 => {
+                    5 | 8 | 11 => {
                         json!({"approve":false,"reason":"overfit","summary":"missing general fix"})
                     }
-                    6 | 9 => {
-                        let corr = if turn == 6 {
-                            continued(&q, c.after, "\"retry\":1")?
+                    6 | 9 | 12 => {
+                        let corr = if turn < 12 {
+                            continued(&q, c.after, &format!("\"retry\":{}", turn / 3 - 1))?
                         } else {
-                            assert_eq!(q["model"], GLM, "second rejection kept its writer");
+                            assert_eq!(q["model"], GLM, "third rejection kept its writer");
                             assert_eq!(q["messages"].as_array().map(Vec::len), Some(3));
                             payload["correction"].clone()
                         };

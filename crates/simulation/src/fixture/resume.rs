@@ -412,10 +412,10 @@ fn costly_bug(case: Sample) -> Result<()> {
         (meter["input_tokens"], meter["output_tokens"]) = (json!(1), json!(1));
         meter["estimated_nano_usd"] = json!(nano_usd);
     };
-    for (spent, first, repairs) in [
-        (0, Action::Prove, 3),
-        (limit - 1, Action::Prove, 1),
-        (limit, Action::Hunt, 3),
+    for (spent, first, repairs, end) in [
+        (0, Action::Prove, 6, Outcome::NoRepair),
+        (limit - 1, Action::Prove, 1, Outcome::Regression),
+        (limit, Action::Hunt, 6, Outcome::NoRepair),
     ] {
         let dir = tempdir()?;
         let repo = init(dir.path(), case)?;
@@ -431,7 +431,7 @@ fn costly_bug(case: Sample) -> Result<()> {
         }
         repo.feedback(1, Feedback::Useful)?;
         let (run, actions) = next_round(&repo, wrong, "supported")?;
-        assert_eq!(run.outcome, Outcome::NoRepair);
+        assert_eq!(run.outcome, end, "{spent} spent");
         assert_eq!(actions.first(), Some(&first), "{spent} spent");
         let steps = told(&repo.inspect(run.ticket.id, false)?["stages"]).to_string();
         let tries = steps.matches(r#"["repair","#).count();
@@ -673,7 +673,7 @@ pub(super) fn search_dynamic_proven_replay() -> Result<()> {
         emit: &mut |_| {},
     };
     let failed = ctl.round(&mut team1)?.context("missing proven-fail run")?;
-    assert!(failed.outcome == Outcome::NoRepair);
+    assert!(failed.outcome == Outcome::Regression);
     let known = open_bugs(&repo, true)?;
     assert_eq!(known.len(), 1, "proven bug not retained");
 
@@ -756,7 +756,12 @@ impl Model for DynamicModel {
                         edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]])
                     }
                     1 => {
-                        repairs::corrected(&q, KIMI, "Math.max.bind(null, 50)", "\"probe\":")?;
+                        repairs::corrected(
+                            &q,
+                            KIMI,
+                            "Math.max.bind(null, 50)",
+                            "\"probe_output\":",
+                        )?;
                         edits(&[["helper.ts", "Math.max", "Math.min"]])
                     }
                     _ => bail!("unexpected resume-round turn {turn}"),
@@ -790,8 +795,8 @@ impl DynamicModel {
                 json!({"finding":{"title":"helper uses max","probe":self.probe}})
             }
             3 => json!({"approve":true,"reason":"supported","summary":"mechanism holds"}),
-            4..=23 => edits(&[["missing.ts", "x", "y"]]),
-            24 => edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]]),
+            4..=38 => edits(&[["missing.ts", "x", "y"]]),
+            39 => edits(&[["helper.ts", "Math.max", "Math.max.bind(null, 50)"]]),
             _ => bail!("unexpected fail-round turn {turn}"),
         })
     }

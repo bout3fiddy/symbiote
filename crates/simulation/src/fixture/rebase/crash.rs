@@ -119,13 +119,7 @@ fn saved_alone(steps: &[Value], done: &[Vec<Value>]) {
     assert!(steps.ends_with(&[json!(Action::Review), json!(Action::Publish)]));
     for nr in 0..=steps.len() {
         let is_cut = done.iter().any(|done| *done == steps[..nr]);
-        let is_trial = nr > 0 && steps[nr - 1] == json!(Action::Repair);
-        assert_ne!(
-            is_cut,
-            is_trial,
-            "{:?} saved with another step",
-            &steps[..nr]
-        );
+        assert!(is_cut, "{:?} saved with another step", &steps[..nr]);
     }
 }
 

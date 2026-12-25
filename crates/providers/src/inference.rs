@@ -22,7 +22,6 @@ use symbiote_engine::{
 };
 
 const TURNS_MAX: usize = 60;
-const TRIALS_MAX: usize = 4;
 const TESTS_MAX: usize = 8;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
@@ -37,13 +36,12 @@ const _: () = {
 
 pub type Bench<'a> = dyn Fn(Claim) -> Result<Value> + 'a;
 
-pub fn ask<M: ModelProvider>(
-    model: &mut M,
+pub fn ask(
+    model: &mut impl ModelProvider,
     step: &Step,
     (plan, snapshot): (&Plan, &Snapshot),
     sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
-    trial: impl FnMut(&Edit, &mut Sheet) -> Result<Option<Value>>,
 ) -> Result<Reply> {
     if step.is_front() {
         return intent::write(model, step, (plan, snapshot), sheet);
@@ -84,7 +82,7 @@ pub fn ask<M: ModelProvider>(
     sheet.meter.model = Some(id.to_owned());
     match step {
         Step::Hunt => hunt(model, task, &message, sheet, bench).map(Reply::Hunt),
-        Step::Repair(_) => repair(model, task, &message, sheet, bench, trial),
+        Step::Repair(_) => repair(model, task, &message, sheet, bench),
         _ => bail!("invalid response stage"),
     }
 }
@@ -171,63 +169,26 @@ fn lead(plan: &Plan, mut data: Value) -> Result<Option<(String, Claim)>> {
     Ok(claim.map(|claim| (target, claim)))
 }
 
-fn repair<M: ModelProvider>(
-    model: &mut M,
+fn repair(
+    model: &mut impl ModelProvider,
     task: Exchange<'_>,
     stage: &Value,
     sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
-    mut trial: impl FnMut(&Edit, &mut Sheet) -> Result<Option<Value>>,
 ) -> Result<Reply> {
+    assert!(stage["evidence"].is_object());
     let refused = &stage["correction"]["prior"]["replace_patch"];
     let refused: Option<Edit> = serde_json::from_value(refused.clone()).ok();
-    let mut tried: Option<(Edit, Value)> = None;
-    let mut trials = 0;
-    let outcome = task.checked(model, stage, sheet, bench, |data, sheet| {
-        let last = tried.as_ref().map(|(edit, _)| edit).or(refused.as_ref());
-        let edit = match proposal(data, task.plan, task.snapshot, last) {
-            Ok(edit) => edit,
-            Err(why) => return Ok(Err(json!({"patch_error": why}))),
-        };
-        let evidence = match &tried {
-            Some((last, evidence)) if *last == edit => evidence.clone(),
-            _ => match trial(&edit, sheet)? {
-                Some(evidence) => evidence,
-                None => return Ok(Ok(Some(edit))),
-            },
-        };
-        trials += 1;
-        assert!(trials <= TRIALS_MAX);
-        tried = Some((edit, evidence.clone()));
-        Ok(if trials < TRIALS_MAX {
-            Err(evidence)
-        } else {
-            Ok(None)
-        })
+    let draft = task.checked(model, stage, sheet, bench, |data, _| {
+        let edit = proposal(data, task.plan, task.snapshot, refused.as_ref());
+        Ok(edit.map_err(|why| json!({"patch_error": why})))
     })?;
-    let mut problem = match (outcome, &tried) {
-        (Ok(Some(edit)), _) => return Ok(Reply::Repair(Some(edit))),
-        (Err(problem), _) => problem,
-        (Ok(None), last) => {
-            sheet.thread = None;
-            last.as_ref().expect("a refused trial").1.clone()
-        }
-    };
-    assert!(problem.is_object());
-    let unusable = problem.get("patch_error").is_some();
-    sheet.meter.reason = Some(
-        if unusable {
-            "invalid_edit"
-        } else {
-            "failed_trial"
-        }
-        .into(),
-    );
-    if let Some((edit, _)) = tried {
-        problem["prior"] = json!({"replace_patch": edit});
+    assert_eq!(draft.is_ok(), sheet.thread.is_some());
+    if let Err(problem) = &draft {
+        sheet.meter.reason = Some("invalid_edit".into());
+        sheet.correction = Some(problem.clone());
     }
-    sheet.correction = Some(problem);
-    Ok(Reply::Repair(None))
+    Ok(Reply::Repair(draft.ok()))
 }
 
 fn proposal(

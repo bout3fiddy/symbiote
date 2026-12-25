@@ -1,7 +1,6 @@
 use crate::{Meter, Repo};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use symbiote_core::Reply;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Origin {
@@ -27,7 +26,6 @@ pub struct Sheet {
     pub read: Option<usize>,
     pub judge_summaries: Vec<String>,
     pub fast: bool,
-    pub ahead: Option<Box<(Reply, Sheet)>>,
     #[serde(skip)]
     pub thread: Option<(String, Value)>,
     #[serde(skip)]

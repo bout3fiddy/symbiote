@@ -1,7 +1,7 @@
 use super::*;
 use crate::normalized_text;
 use std::collections::BTreeSet;
-use symbiote_core::{Retries, clipped};
+use symbiote_core::{REPAIRS_MAX, Retries, clipped};
 
 const FAILURES_MAX: usize = 8;
 
@@ -21,7 +21,6 @@ pub(super) struct Attempts {
     pub(super) thread: Option<(String, Value)>,
     #[serde(skip)]
     panel: Vec<(String, Value)>,
-    continued: bool,
 }
 
 impl Attempts {
@@ -70,7 +69,7 @@ impl Attempts {
             _ => vec![],
         };
         let baseline_before = match &step {
-            Step::Verify(_) | Step::Repair(_) => state
+            Step::Verify(_) => state
                 .baseline_entry(&plan.key())
                 .filter(|entry| !entry.unparsed)
                 .map(|entry| entry.failures.clone()),
@@ -84,13 +83,11 @@ impl Attempts {
                     .is_none_or(|m| exclude_models.contains(m))
             );
         }
-        let is_checked = matches!(step, Step::Verify(_) | Step::Repair(_));
-        assert!(baseline_before.is_none() || is_checked);
+        assert!(baseline_before.is_none() || matches!(step, Step::Verify(_)));
         let is_repair = matches!(step, Step::Repair(_));
         let is_hunt = matches!(step, Step::Hunt);
         let thread = self.thread.take_if(|_| is_repair || is_hunt);
         assert!(thread.is_none() || is_repair == self.correction.is_some());
-        self.continued |= is_repair && thread.is_some();
         let panel = match step {
             Step::Review(_) => self.panel.clone(),
             _ => vec![],
@@ -118,7 +115,7 @@ impl Attempts {
             self.failures.clear();
         }
         if matches!(step, Step::Hunt | Step::Repair(_)) {
-            self.thread = sheet.thread.take().filter(|_| !self.continued);
+            self.thread = sheet.thread.take();
         }
         if matches!(step, Step::Review(_)) {
             self.panel = std::mem::take(&mut sheet.panel);
@@ -174,6 +171,9 @@ impl Attempts {
         let revise = self.retries.correction(step, reply)?;
         assert!(self.correction.is_none());
         assert_eq!(matches!(revise, Step::Hunt), matches!(step, Step::Prove(_)));
+        assert!(self.retries.repairs < REPAIRS_MAX);
+        self.thread
+            .take_if(|_| self.retries.repairs == REPAIRS_MAX / 2);
         if matches!(revise, Step::Repair(_)) {
             assert!(self.approved_proof.is_some());
         }
@@ -183,7 +183,6 @@ impl Attempts {
             Step::Review(candidate) | Step::Verify(candidate) => {
                 json!({"replace_patch":candidate.edit})
             }
-            _ if details["prior"].is_object() => details["prior"].clone(),
             _ => json!({"invalid_edit":true}),
         };
         let probe_output = if details.is_object() {
@@ -196,7 +195,7 @@ impl Attempts {
             .cloned()
             .unwrap_or_else(|| json!([]));
         self.correction = Some(json!({
-            "retry": self.retries.repairs - u8::from(self.continued),
+            "retry": self.retries.repairs,
             "earlier_failures": self.failures,
             "prior": prior,
             "reason": sheet.meter.reason,
@@ -262,7 +261,6 @@ impl Round {
             let message = "proposed edit matches a prior failed attempt; try a different fix";
             sheet.correction = Some(json!({"patch_error":message}));
             *reply = Reply::Repair(None);
-            sheet.ahead = None;
             return None;
         }
         self.next.attempts.author = sheet.meter.model.clone();

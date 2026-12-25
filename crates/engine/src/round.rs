@@ -372,7 +372,7 @@ impl Round {
         controller.repo.change(|db| {
             self.claim(db)?;
             self.drop_fix(db, Outcome::Stale)?;
-            journal::update(db, id, |trace| trace.begin(action, None))
+            journal::update(db, id, |trace| trace.begin(action))
         })?;
         (controller.emit)(Event::Dispatch { id, action });
         Ok(Turn::Step(self))
@@ -495,8 +495,6 @@ impl Round {
             _ => Outcome::Regression,
         };
         let changed = self.changed(&step, &mut reply, &mut sheet);
-        let ahead = sheet.ahead.take().map(|done| *done);
-        assert!(ahead.is_none() || step.claim().is_some());
         if let Some((failures, unparsed)) = sheet.baseline_observed.take() {
             let key = self.plan.key();
             self.state.record_baseline(key, failures, unparsed);
@@ -505,7 +503,6 @@ impl Round {
         attempts.observe(&step, &mut reply, &mut sheet, &self.plan);
         self.adopt(db, &mut reply, &mut sheet)?;
         let revise = self.next.attempts.retry(&step, &reply, &sheet);
-        assert!(revise.is_none() || ahead.is_none());
         let is_partial = sheet.meter.differential_pass || sheet.fast;
         self.note(db, (&step, &reply), sheet, changed, is_moved)?;
         self.next.step = match (revise, &reply) {
@@ -516,11 +513,9 @@ impl Round {
             _ => self.advance(db, step, reply, is_partial)?,
         };
         self.hand_on(db, refused)?;
-        if !matches!(self.next.step, Step::Judge(_)) {
-            return Ok(ahead);
-        }
-        assert!(ahead.is_none());
-        let approval = self.next.attempts.approval.take();
+        let is_judged = matches!(self.next.step, Step::Judge(_));
+        assert!(!is_judged || self.row.is_some());
+        let approval = self.next.attempts.approval.take_if(|_| is_judged);
         Ok(approval.map(|sheet| (Reply::Judge(true), sheet)))
     }
 
@@ -597,7 +592,7 @@ impl Round {
             trace.run.clone_from(&self.ticket);
             if !trace.is_pending() {
                 let action = step.action().context("terminal step")?;
-                trace.begin(action, sheet.meter.started_ms)?;
+                trace.begin(action)?;
             }
             trace.measured(sheet, Ok(reply))?;
             if is_moved {

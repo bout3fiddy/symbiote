@@ -77,7 +77,7 @@ fn revise() -> Result<()> {
     let r = ctl.round(&mut team)?.context("no repair")?;
     assert!(r.outcome == Outcome::Ready);
     let run = repo.inspect(1, false)?;
-    assert!(team.model.0 == 18, "revision failed {:?}", run["stages"]);
+    assert!(team.model.0 == 17, "revision failed {:?}", run["stages"]);
     assert_eq!(run["knobs"], json!(KNOBS), "the record hides its settings");
     let review = repo.review(1)?;
     assert!(
@@ -127,7 +127,7 @@ impl Model for Repair {
                 4 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
 
                 5..=7 => dispute(turn, &q)?,
-                8..=17 => rewrite(turn, &q, c)?,
+                8..=16 => rewrite(turn, &q, c)?,
                 _ => bail!("unexpected extra turn"),
             };
             Ok(response(answer))
@@ -188,7 +188,12 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
             edits(&[[c.path, c.before, "Math.max.bind(null, 30)"]])
         }
         9 => {
-            corrected(q, ERGO, "Math.max.bind(null, 30)", "\"probe\":")?;
+            corrected(
+                q,
+                ERGO,
+                "Math.max.bind(null, 30)",
+                "\"probe_output\":\"error",
+            )?;
             edits(&[[c.path, "NONEXISTENT", c.after]])
         }
         10 => {
@@ -204,23 +209,19 @@ fn rewrite(turn: usize, q: &Value, c: Sample) -> Result<Value> {
             edits(&[[c.path, "null, 30", "null, 40"]])
         }
         13 => {
-            corrected(q, ERGO, "null, 40", "\"probe\":")?;
+            corrected(q, ERGO, "null, 40", "\"probe_output\":\"error")?;
             edits(&[[c.path, "null, 40", "null, 50"]])
         }
         14 => {
-            corrected(q, ERGO, "null, 50", "\"probe\":")?;
-            edits(&[[c.path, "null, 50", "null, 60"]])
-        }
-        15 => {
             let payload = merge_payload(q)?;
             let refused = &payload["correction"]["prior"]["replace_patch"];
             assert_eq!(q["model"], GLM, "a refused writer went on");
             assert_eq!(q["reasoning_effort"], json!(KNOBS.repair));
-            assert_eq!(refused["edits"].as_array().map(Vec::len), Some(4));
-            edits(&[[c.path, "Math.max.bind(null, 60)", c.after]])
+            assert_eq!(refused["edits"].as_array().map(Vec::len), Some(3));
+            edits(&[[c.path, "Math.max.bind(null, 50)", c.after]])
         }
-        16 | 17 => {
-            assert_eq!(q["model"], [KIMI, DEEPSEEK][turn - 16], "wrong reviewer");
+        15 | 16 => {
+            assert_eq!(q["model"], [KIMI, DEEPSEEK][turn - 15], "wrong reviewer");
             json!({"approve":true,"reason":"supported"})
         }
 
