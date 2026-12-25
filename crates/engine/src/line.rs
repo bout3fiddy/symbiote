@@ -8,7 +8,7 @@ mod whole;
 
 use crate::acceptance::Approved;
 use crate::database::{self, Saving, rows};
-use crate::{Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
+use crate::{Overruled, Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{missed, put_off, standing, untried, write_down};
 use changes::look_again;
@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use symbiote_core::intent::{PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, OPEN_MAX, Waiting, is_quiet, line_up};
 use symbiote_core::pace::DAY_MS;
-use symbiote_core::{Action, Claim, Outcome, Overruled, Severity};
+use symbiote_core::{Action, Claim, Outcome, Severity};
 pub use told::Told;
 use told::unused;
 pub(crate) use told::{drop_bug, hand_over};

@@ -25,7 +25,7 @@ pub use remote::{Access, Connection, attached, connect, storage_home};
 pub mod process;
 mod profile;
 mod project;
-pub use profile::{Choice, Probe, Recipe, Runtime};
+pub use profile::{Choice, Overruled, Probe, Recipe, Runtime, keeps_tests, test_text};
 pub use project::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX, HARDENING_FILES_MAX};
 pub use project::{Inventory, SOURCE_BYTES_MAX};
 pub const PROBE_BYTES_MAX: usize = 32 * 1024;

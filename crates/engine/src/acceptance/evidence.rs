@@ -1,11 +1,10 @@
 use crate::line::AGENT;
-use crate::{Repo, Ticket, Trace, journal};
+use crate::{Overruled, Repo, Ticket, Trace, journal, keeps_tests};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use symbiote_core::{Action, Feedback, Outcome, REPLAYS, ballot::MAJORITY};
-use symbiote_core::{Overruled, keeps_tests};
 
 const FILE_BYTES_MAX: usize = crate::project::SOURCE_BYTES_MAX;
 

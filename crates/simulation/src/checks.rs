@@ -47,7 +47,7 @@ fn additions() {
     assert!(!is_additive("a\nb", "a\nbc\nd"));
 }
 fn borders() {
-    use symbiote_core::test_text;
+    use symbiote_engine::test_text;
     for (source, name, text) in [
         (
             "def test_a():\n    a()\n\ndef b():\n    b()\n",
@@ -104,7 +104,7 @@ fn borders() {
 }
 
 fn no_tests() {
-    use symbiote_core::test_text;
+    use symbiote_engine::test_text;
     let test = "test('a', () => {\n  b()\n})\n";
     assert!(test_text(test, "a").is_some());
     for (above, below) in [("b('a')\n", ""), ("", "// 'a'\n"), ("", test)] {
@@ -152,7 +152,7 @@ fn no_tests() {
 }
 
 fn rewritten() {
-    use symbiote_core::{Overruled, keeps_tests, test_text};
+    use symbiote_engine::{Overruled, keeps_tests, test_text};
     const OLD: &str = "test('old', () => {\n  a()\n\n  b()\n})";
     let [one, two] = ["one", "two"].map(|name| format!("test('{name}', () => {{\n  {name}()\n}})"));
     let source = format!("import {{ a }} from 'b' // c\n\n{one}\n\n{OLD}\n\n{two}\n");

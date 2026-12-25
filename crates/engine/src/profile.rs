@@ -7,6 +7,7 @@ mod custom;
 mod factory;
 mod go;
 mod javascript;
+mod overruled;
 mod paths;
 mod python;
 mod rust;
@@ -14,6 +15,7 @@ mod seeds;
 mod verdict;
 mod zig;
 
+pub use overruled::{Overruled, keeps_tests, test_text};
 pub use verdict::Probe;
 
 pub(crate) use factory::choices;

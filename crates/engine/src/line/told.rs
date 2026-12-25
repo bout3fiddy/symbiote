@@ -1,10 +1,10 @@
 use super::documents::renew;
 use super::whole::WHOLE;
 use super::*;
-use crate::project::Inventory;
 use crate::{PROBE_BYTES_MAX, Plan, Sheet, Snapshot, TITLE_BYTES_MAX, Ticket, Trace, journal};
+use crate::{project::Inventory, test_text};
 use anyhow::anyhow;
-use symbiote_core::{Edit, Reply, clipped, test_text};
+use symbiote_core::{Edit, Reply, clipped};
 
 const GIVEN: &str = "SELECT record FROM line WHERE kind = ?1 AND run IS NULL
     AND state = 'waiting' AND parent = ?2 ORDER BY id DESC LIMIT 1";

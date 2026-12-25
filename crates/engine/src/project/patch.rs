@@ -1,6 +1,7 @@
 use super::*;
+use crate::keeps_tests;
 use std::collections::BTreeMap;
-use symbiote_core::{Claim, keeps_tests};
+use symbiote_core::Claim;
 
 const TEST_NAME_CHARS_MAX: usize = 80;
 

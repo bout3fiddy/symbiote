@@ -8,14 +8,12 @@ pub mod intent;
 pub mod knobs;
 mod learning;
 pub mod line;
-mod overruled;
 pub mod pace;
 mod policy;
 pub mod request;
 pub mod schedule;
 pub mod standing;
 pub use learning::*;
-pub use overruled::*;
 pub use policy::*;
 
 use serde::{Deserialize, Serialize};

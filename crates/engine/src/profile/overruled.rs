@@ -1,5 +1,5 @@
-use crate::is_strictly_additive;
 use serde::{Deserialize, Serialize};
+use symbiote_core::is_strictly_additive;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -10,6 +10,7 @@ pub struct Overruled {
 }
 
 fn is_whole(text: &str) -> bool {
+    assert!(!text.is_empty());
     let count = |marks: &[char]| text.matches(marks).count();
     let is_even = |mark: &&str| text.matches(*mark).count().is_multiple_of(2);
     let is_quoted = ["`", "\"", "'''"].iter().all(is_even);
@@ -67,6 +68,7 @@ pub fn test_text<'a>(source: &'a str, name: &str) -> Option<&'a str> {
     let is_alone = own.all(|line| !line.trim_end_matches(';').contains(';'));
     let next = lines.find(|line| !line.trim().is_empty());
     assert!(text.contains(name));
+    assert!(text.len() <= end && source.starts_with(text));
     let is_whole = is_ended && is_alone && is_whole(text) && !next.is_some_and(is_inside);
     (is_test && is_code && is_whole).then_some(text)
 }
@@ -78,6 +80,7 @@ pub fn keeps_tests(
     is_open: bool,
 ) -> bool {
     assert_ne!(before, after);
+    assert!(!path.is_empty());
     let mut due = before.to_owned();
     for test in tests.iter().filter(|test| test.path == path) {
         assert!(test.text.contains(&test.name));
