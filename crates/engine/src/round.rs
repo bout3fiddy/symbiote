@@ -108,7 +108,7 @@ impl Controller<'_> {
     ) -> Result<Option<Turn>> {
         let _lock = self.repo.transaction(true)?;
         let mut state = self.repo.state()?;
-        if (self.options.stop)() {
+        if (self.options.stop)() || self.repo.is_paused()? {
             return Ok(None);
         }
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);

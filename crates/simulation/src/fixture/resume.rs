@@ -67,6 +67,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
         assert_eq!(why, (outcome == Refuted).then_some(verdict));
     }
     cut_off_at_each_step(case)?;
+    paused(case)?;
     let_go(case)?;
     missed(case)?;
     held_file(case)?;
@@ -164,6 +165,53 @@ fn cut_off_at_each_step(case: Sample) -> Result<()> {
     let (run, actions) = next_round(&repo, case, "")?;
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
     assert_eq!(actions, STEPS[STEPS.len() - 2..]);
+    Ok(())
+}
+
+fn paused(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    crate::delivery::preflight(&repo)?;
+    let mut team = Team {
+        model: AnyStage(case, "supported"),
+        sandbox: Disposable::new(case)?,
+    };
+    let mut held = Held::new();
+    let mut begun = vec![];
+    let mut emit = |event| {
+        if let Event::Dispatch { action, .. } = event {
+            begun.push(action);
+        }
+    };
+    let mut controller = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut emit,
+    };
+    for step in &STEPS[..3] {
+        let task = controller.pick(&mut held, team.models())?;
+        let task = task.context("no work")?;
+        let run = task.run;
+        assert_eq!(repo.working()?[0].action, *step);
+        if *step == Action::Judge {
+            assert_eq!(repo.pause(true)?, [run], "hid a step at work");
+        }
+        let ControlFlow::Continue(round) = controller.work(task, &mut team)? else {
+            bail!("lost what {step:?} found")
+        };
+        held.insert(run, Some(round));
+    }
+    for mut held in [held, Held::new()] {
+        assert!(repo.pause(true)?.is_empty() && repo.recover_workers()?.is_empty());
+        let next = controller.pick(&mut held, team.models())?;
+        assert!(next.is_none(), "went on in a pause");
+    }
+    assert_eq!(begun, STEPS[..3]);
+    assert!(repo.pause(false)?.is_empty());
+    let (run, actions) = next_round(&repo, case, "")?;
+    assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
+    assert_eq!(actions, STEPS[4..], "judged twice");
+    assert!(repo.inspect(1, false)?["prior_attempts"].is_null());
     Ok(())
 }
 

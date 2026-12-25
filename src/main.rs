@@ -42,6 +42,8 @@ fn main() -> Result<()> {
         Cmd::Login => factory::login()?,
         Cmd::Attach(args) => attach::run(args, json)?,
         Cmd::Notify(p) => notify(&storage_home()?, &p.repo()?)?,
+        Cmd::Pause(p) => pause(&p.repo()?, true, json)?,
+        Cmd::Resume(p) => pause(&p.repo()?, false, json)?,
         Cmd::Budget => report(factory::budget()?, json),
         Cmd::App { path, port } => app(path, port, json)?,
         Cmd::Status(p) => status(&p.path, json)?,
@@ -51,13 +53,9 @@ fn main() -> Result<()> {
         Cmd::Inbox { project, last } => report(project.repo()?.inbox(last)?, json),
         Cmd::Report { project, last } => report(project.repo()?.report(last)?, json),
         Cmd::Inspect { run, evidence } => report(run.repo()?.inspect(run.id, evidence)?, json),
-        Cmd::Feedback {
-            project,
-            id,
-            decision,
-        } => {
+        Cmd::Feedback { at, id, decision } => {
             let value = serde_json::from_value(json!(decision))?;
-            let trace = project.repo()?.feedback(id, value)?;
+            let trace = at.repo()?.feedback(id, value)?;
             report(json!({"id":id,"feedback":trace.feedback}), json)
         }
         Cmd::Policy { project, file } => {
@@ -161,6 +159,15 @@ impl Run {
         assert!(self.id > 0);
         self.project.repo()
     }
+}
+
+fn pause(repo: &Repo, is_paused: bool, json: bool) -> Result<()> {
+    let at_work = repo.pause(is_paused)?;
+    assert!(at_work.iter().all(|run| *run > 0));
+    assert_eq!(repo.is_paused()?, is_paused);
+    let _ = notify(&storage_home()?, repo);
+    report(json!({"paused":is_paused,"at_work":at_work}), json);
+    Ok(())
 }
 
 fn bug(told: &Words, json: bool) -> Result<()> {
@@ -270,6 +277,10 @@ enum Cmd {
     Attach(Attach),
     #[command(about = "Notify the running controller after a push or check event")]
     Notify(Project),
+    #[command(about=help::PAUSE)]
+    Pause(Project),
+    #[command(about = "Go on after a pause")]
+    Resume(Project),
     #[command(about = factory::BUDGET_HELP)]
     Budget,
     #[command(about=help::APP)]
@@ -335,7 +346,7 @@ enum Cmd {
         #[arg(value_parser=["useful","false-positive","regressed"])]
         decision: String,
         #[command(flatten)]
-        project: Project,
+        at: Project,
     },
     #[command(about=help::POLICY)]
     Policy {
@@ -626,7 +637,7 @@ fn status(path: &Path, json: bool) -> Result<()> {
     report(
         json!({
             "checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,
-            "running":repo.running()?,"jobs":repo.working()?,
+            "running":repo.running()?,"paused":repo.is_paused()?,"jobs":repo.working()?,
             "unfinished":repo.unfinished()?,"queue":state.queue,"bugs":repo.bug_counts()?,
             "waiting":state.waiting,
             "delivery_paused":state.suspended,"controller":symbiote_service::status(&repo)?,

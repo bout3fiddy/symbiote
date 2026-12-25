@@ -63,6 +63,12 @@ fn restarted(case: Sample) -> Result<()> {
     for _ in 0..CUT_OFFS {
         assert!(Repo::open(&repo.root)?.recover_workers()?.is_empty());
     }
+    for is_paused in [true, false] {
+        assert!(repo.pause(is_paused)?.is_empty());
+        repo.accept_with(id, || Ok(&mut host), Some(&mut probe))?;
+        let done = u32::from(!is_paused);
+        assert_eq!((probe.dispatches, host.merges), (3 + done, done));
+    }
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, ("landed".to_owned(), 0), "a restart cost a fix");
     assert_eq!((probe.dispatches, host.merges), (4, 1));

@@ -10,6 +10,7 @@ Most commands take a `TARGET`, the path of a local checkout (default `.`) or a G
 | [`redo`](#redo) | Fixes a bug again without the fix that was merged for it, or gives that fix its test |
 | [`refuse`](#refuse) | Turns down an invariant whose sentence is wrong |
 | `status` | Running and cut-off rounds, waiting fixes and the 50 latest rounds |
+| `pause`, `resume` | Lets the steps at work end and starts nothing after them, also after a restart, until `resume`. `pause` answers at once with the runs still `at_work`, ask again until there are none. Only merges go on. |
 | `inbox`, `inspect`, `report` | What needs you, one round in detail, and the numbers |
 | `app` | The [dashboard](app.md) |
 | `budget` | Model money left now and today, and free sandboxes |

@@ -60,7 +60,7 @@ impl Repo {
         let saved = self.saved_step(job.id)?;
         let now = crate::now_ms()?;
         let is_due = saved.as_ref().is_none_or(|(left, _)| left.is_due(now));
-        if !is_due || self.base()?.head != job.base {
+        if !is_due || self.is_paused()? || self.base()?.head != job.base {
             return Ok(None);
         }
         let trace = self.trace(job.id)?.context("missing trace")?;

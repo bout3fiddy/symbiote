@@ -449,6 +449,11 @@ fn unattended(case: Sample) -> Result<()> {
         assert_eq!(seen.until("provider_budget")?["wait_secs"], DAY_SECS);
         assert_eq!(repo.state()?.sequence, 0, "worked without an allowance");
         seen.switches.is_spent.store(false, Ordering::Relaxed);
+        assert!(repo.pause(true)?.is_empty());
+        seen.wake()?;
+        assert_eq!(seen.until("paused")?["wait_secs"], DAY_SECS);
+        assert_eq!(repo.state()?.sequence, 0, "worked in a pause");
+        repo.pause(false)?;
         seen.wake()?;
         assert!(seen.rests()?);
         let state = repo.state()?;

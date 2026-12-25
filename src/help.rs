@@ -5,6 +5,8 @@ pub const APP: &str = "Open the live dashboard for every project attached by URL
 pub const APP_PATH: &str = "A checkout to show as well as the attached projects";
 pub const PORT: &str = "Local port to serve the app on, or 0 for any free port";
 pub const STATUS: &str = "Show recent runs, interrupted work, and reserved rounds for today";
+pub const PAUSE: &str =
+    "Start nothing new until resume, not even the next step, and show which runs are still at work";
 pub const BUG: &str = "Report a bug in your own words, to be looked into next";
 pub const WORDS: &str = "What someone did, what happened, and what should have happened";
 pub const BUG_FILE: &str = "The source file to look in, if you know it";

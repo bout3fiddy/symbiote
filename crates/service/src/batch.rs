@@ -39,6 +39,9 @@ impl<H: Host> Service<'_, H> {
             self.sync_remote_head(&mut watch.access)?;
             watch.last_sync = Some(Instant::now());
         }
+        if self.repo.is_paused()? {
+            return Ok(("paused", Some(watch.delay(DAY_SECS, active))));
+        }
         let due_secs = self.due_secs()?;
         if self.rounds_left()? == 0 && due_secs > 0 {
             let secs = due_secs.min(DAY_SECS - now_ms()? / 1000 % DAY_SECS);

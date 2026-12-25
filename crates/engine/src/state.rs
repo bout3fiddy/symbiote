@@ -24,6 +24,9 @@ const BASELINE_KEY_BYTES_MAX: usize = 128;
 pub(crate) const REASON_BYTES_MAX: usize = 2400;
 const FLAKY_MAX: usize = 64;
 pub(crate) const STATE_BYTES_MAX: usize = 2 * 1024 * 1024;
+const PAUSED: &str = "paused";
+const AT_WORK: &str = "SELECT json_quote(id) FROM working
+    UNION SELECT json_quote(run) FROM attempt WHERE record ->> '$.duration_ms' IS NULL";
 const LOCK_LOOKS_MAX: u32 = 50;
 const LOCK_LOOK: Duration = Duration::from_millis(20);
 const _: () = {
@@ -194,6 +197,26 @@ impl Repo {
         assert!(jobs.iter().all(|id| *id <= state.sequence));
         assert!(jobs.is_sorted_by(|one, next| one < next));
         Ok(jobs)
+    }
+
+    pub fn pause(&self, is_paused: bool) -> Result<Vec<u64>> {
+        let _lock = self.transaction(true)?;
+        let mark = self.state_dir.join(PAUSED);
+        if is_paused {
+            atomic(&self.state_dir, PAUSED, b"")?;
+        } else if mark.try_exists()? {
+            fs::remove_file(mark)?;
+        }
+        assert_eq!(self.is_paused()?, is_paused);
+        let at_work = self.read::<u64>(AT_WORK, [])?;
+        assert!(at_work.len() <= HISTORY_MAX);
+        assert!(at_work.iter().all(|run| *run > 0));
+        Ok(at_work)
+    }
+
+    pub fn is_paused(&self) -> Result<bool> {
+        assert!(self.state_dir.is_absolute());
+        Ok(self.state_dir.join(PAUSED).try_exists()?)
     }
 
     pub fn state(&self) -> Result<State> {
