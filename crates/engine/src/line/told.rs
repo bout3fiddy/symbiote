@@ -310,6 +310,7 @@ impl Snapshot {
         let Body::Fix(edit) = &given.body else {
             return Ok(Reply::Review(true));
         };
+        sheet.thread = None;
         let edit: Edit = serde_json::from_value(edit.clone())?;
         let fits = self.fits(plan, &edit);
         let is_fit = fits.is_ok();

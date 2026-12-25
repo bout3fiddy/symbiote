@@ -644,25 +644,23 @@ fn check_seats(repo: &Repo) -> Result<()> {
     let everyone = [INKLING, GLM, KIMI, QWEN, ERGO, DEEPSEEK, MIMO];
     check_line(repo, &plan, (&judge, 0), &everyone)?;
     check_line(repo, &plan, (&Step::Hunt, 0), &[KIMI, DEEPSEEK, MIMO, GLM])?;
-    check_line(
-        repo,
-        &plan,
-        (&repair, 0),
-        &[GLM_FLASH, ERGO, DEEPSEEK, QWEN],
-    )?;
-    check_line(repo, &plan, (&repair, 1), &[ERGO, GLM, DEEPSEEK, QWEN])?;
+    for retry in [0, 2] {
+        let line = [GLM_FLASH, ERGO, DEEPSEEK, QWEN];
+        check_line(repo, &plan, (&repair, retry), &line)?;
+    }
+    check_line(repo, &plan, (&repair, 3), &[ERGO, GLM, DEEPSEEK, QWEN])?;
     for _ in 0..9 {
         let standings = &mut plan.standings;
         standings.tried(Action::Repair, KIMI, Truth::Shown(true), true, 1.0);
     }
     check_line(repo, &plan, (&repair, 0), &[GLM_FLASH, KIMI, ERGO, INKLING])?;
-    check_line(repo, &plan, (&repair, 1), &[KIMI, ERGO, INKLING, GLM_FLASH])?;
+    check_line(repo, &plan, (&repair, 3), &[KIMI, ERGO, INKLING, GLM_FLASH])?;
     for model in MODELS.repeat(5) {
         let standings = &mut plan.standings;
         standings.tried(Action::Repair, model, Truth::Open, false, 1.0);
     }
     check_line(repo, &plan, (&repair, 0), &[KIMI, ERGO, GLM_FLASH, INKLING])?;
-    check_line(repo, &plan, (&repair, 1), &[ERGO, KIMI, GLM_FLASH, INKLING])
+    check_line(repo, &plan, (&repair, 3), &[ERGO, KIMI, GLM_FLASH, INKLING])
 }
 
 fn check_line(repo: &Repo, plan: &Plan, (step, retry): (&Step, u8), line: &[&str]) -> Result<()> {

@@ -143,7 +143,7 @@ impl Attempts {
     }
 
     fn failure(&mut self, step: &Step, sheet: &mut Sheet) {
-        if matches!(step, Step::Verify(_))
+        if matches!(step, Step::Verify(_) | Step::Review(_))
             && let Some(h) = self.last_edit_hash.take()
         {
             let inserted = self.failed_edit_hashes.insert(h);
@@ -215,7 +215,8 @@ impl Attempts {
         assert!(!why.is_empty());
         assert!(self.correction.is_none());
         let prior = json!({"replace_patch":fix.edit});
-        self.correction = Some(json!({"patch_error":why,"prior":prior}));
+        let retry = self.retries.repairs;
+        self.correction = Some(json!({"retry":retry,"patch_error":why,"prior":prior}));
     }
 
     pub(super) fn prepare_repair(&mut self, proof: &mut Proof) {

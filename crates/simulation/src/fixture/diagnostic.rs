@@ -1,8 +1,11 @@
 use super::*;
 use symbiote_providers::catalog::{ERGO, GLM};
 
+const LIMITED: &str = "Math.min.bind(null, 99)";
+const VERDICTS: [&str; 2] = ["special-cased inputs", "missing general fix"];
+
 pub(super) fn diagnostic_replay() -> Result<()> {
-    for reject_review in [false, true] {
+    for (reject_review, is_forgotten) in [(false, false), (true, false), (true, true)] {
         let case = Sample {
             metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
             ..sample(Runtime::Bun)
@@ -24,6 +27,7 @@ test("preserves equal five", () => {
                 turn: 0,
                 case,
                 reject_review,
+                is_forgotten,
             },
             sandbox: Disposable::new(case)?,
         };
@@ -32,8 +36,17 @@ test("preserves equal five", () => {
             options: options(),
             emit: &mut |_| {},
         };
-        let r = ctl.round(&mut team)?.context("missing diagnostic run")?;
-        let expected_turns = if reject_review { 15 } else { 7 };
+        let mut held = Held::new();
+        let r = loop {
+            held.retain(|_, _| !is_forgotten);
+            let task = ctl.pick(&mut held, team.models())?.context("no work")?;
+            let run = task.run;
+            match ctl.work(task, &mut OneFind(&mut team))? {
+                ControlFlow::Break(run) => break run,
+                ControlFlow::Continue(round) => held.insert(run, Some(round)),
+            };
+        };
+        let expected_turns = if reject_review { 13 } else { 7 };
         assert!(r.outcome == Outcome::Ready);
         assert!(
             team.model.turn == expected_turns,
@@ -44,7 +57,7 @@ test("preserves equal five", () => {
         let refused = "SELECT json_quote(count(*)) FROM line
             WHERE kind = 'fix' AND outcome = 'rejected'";
         let refused = repo.read::<u64>(refused, [])?;
-        assert_eq!(refused, [3 * u64::from(reject_review)], "refused fixes");
+        assert_eq!(refused, [2 * u64::from(reject_review)], "refused fixes");
     }
     Ok(())
 }
@@ -52,6 +65,7 @@ struct CheckRetry {
     turn: usize,
     case: Sample,
     reject_review: bool,
+    is_forgotten: bool,
 }
 impl Model for CheckRetry {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
@@ -59,7 +73,6 @@ impl Model for CheckRetry {
             let c = self.case;
             let turn = self.turn;
             self.turn += 1;
-            let payload = merge_payload(&q)?;
             let answer = if !self.reject_review {
                 match turn {
                     0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
@@ -75,43 +88,47 @@ impl Model for CheckRetry {
                     _ => bail!("unexpected check diagnostic turn {turn}"),
                 }
             } else {
-                let earlier = ["special-cased inputs", "missing general fix"]
-                    .map(|verdict| q["messages"].to_string().contains(verdict));
+                let earlier = VERDICTS.map(|verdict| q["messages"].to_string().contains(verdict));
+                let is_known = !self.is_forgotten;
                 let expected = match turn {
-                    7 | 10 => [true, false],
-                    8 | 11 | 13 => [false, true],
-                    6 | 9 | 12 => [true; 2],
+                    7 => [is_known, false],
+                    8 | 11 => [false, is_known],
+                    6 | 9 | 10 => [true; 2],
                     _ => [false; 2],
                 };
                 assert_eq!(earlier, expected, "turn {turn} has the wrong conversation");
+                let draft = |turn| edits(&[[c.path, c.before, ["Math.min", LIMITED][turn % 2]]]);
                 match turn {
                     0 => json!({"finding":{"title":"upper bound","probe":c.probe}}),
-                    1 | 2 | 13 | 14 => json!({"approve":true,"reason":"supported"}),
-                    3 => c.fix(),
-                    4 | 7 | 10 => {
-                        json!({"approve":false,"reason":"overfit","summary":"special-cased inputs"})
+                    1 | 2 | 11 | 12 => json!({"approve":true,"reason":"supported"}),
+                    4 | 5 | 7 | 8 => {
+                        let summary = VERDICTS[(turn - 1) % 3];
+                        json!({"approve":false,"reason":"overfit","summary":summary})
                     }
-                    5 | 8 | 11 => {
-                        json!({"approve":false,"reason":"overfit","summary":"missing general fix"})
-                    }
-                    6 | 9 | 12 => {
-                        let corr = if turn < 12 {
-                            continued(&q, c.after, &format!("\"retry\":{}", turn / 3 - 1))?
+                    3 => draft(0),
+                    6 | 9 => {
+                        let retry = turn / 3 - 1;
+                        let corr = if self.is_forgotten {
+                            afresh(&q, ERGO)?
                         } else {
-                            assert_eq!(q["model"], GLM, "third rejection kept its writer");
-                            assert_eq!(q["messages"].as_array().map(Vec::len), Some(3));
-                            payload["correction"].clone()
+                            continued(&q, "Math.min", "review_rejection")?
                         };
-                        assert!(corr["prior"]["replace_patch"] == c.fix());
-                        assert!(corr["review_rejection"] == "overfit");
-                        assert!(corr["reason"] == "overfit");
-                        assert!(
-                            corr["review_summary"]
-                                .to_string()
-                                .contains("special-cased inputs"),
-                            "missing review rejection correction: {corr}"
+                        assert_eq!(corr["retry"], retry);
+                        assert_eq!(corr["prior"]["replace_patch"], draft(retry - 1));
+                        assert_eq!(
+                            (&corr["review_rejection"], &corr["reason"]),
+                            (&json!("overfit"), &json!("overfit"))
                         );
-                        c.fix()
+                        let summary = corr["review_summary"].to_string();
+                        assert!(summary.contains(VERDICTS[0]), "{corr}");
+                        draft(retry)
+                    }
+                    10 => {
+                        let corr = afresh(&q, GLM)?;
+                        let why = corr["patch_error"].as_str().context("tested again")?;
+                        assert!(why.contains("matches a prior failed attempt"), "{corr}");
+                        assert_eq!(corr["retry"], 3);
+                        edits(&[[c.path, "Math.max(n, limit)", "Math.min(limit, n)"]])
                     }
                     _ => bail!("unexpected review rejection turn {turn}"),
                 }
@@ -119,6 +136,12 @@ impl Model for CheckRetry {
             Ok(response(answer))
         })
     }
+}
+
+fn afresh(q: &Value, writer: &str) -> Result<Value> {
+    assert_eq!(q["model"], writer, "the wrong writer");
+    assert_eq!(q["messages"].as_array().map(Vec::len), Some(3));
+    Ok(merge_payload(q)?["correction"].take())
 }
 
 fn continued(q: &Value, draft: &str, problem: &str) -> Result<Value> {

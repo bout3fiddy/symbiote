@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) const USD: f64 = 0.125;
 pub(super) const CUT_OFFS: u32 = 3;
-const ATTEMPTS: u32 = 22;
+const ATTEMPTS: u32 = 30;
 const SOON_MS: u64 = 45_000;
 
 const DAMAGES: [&str; 4] = [

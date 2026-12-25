@@ -37,6 +37,7 @@ pub(super) fn replay() -> Result<()> {
     joined(false)?;
     joined(true).context("while a model hunts")?;
     unused()?;
+    not_its_own()?;
     read_by_hand()?;
     kept_test()
 }
@@ -386,6 +387,48 @@ fn unused() -> Result<()> {
         assert_eq!(now(&repo, &row["id"])?["state"], "stale", "waits for ever");
     }
     assert!(add("Math.min").is_err(), "a fix for a bug that has ended");
+    Ok(())
+}
+
+fn not_its_own() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let after = "Math.max.bind(null, 50)";
+    let mut team = Team {
+        sandbox: Disposable::new(case)?,
+        model: Asked(Sample { after, ..case }, vec![], String::new(), true),
+    };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let bug = symbiote(&repo, &["bug", REPORT])?["id"].to_string();
+    proven(&repo, &bug)?;
+    let mut held = Held::new();
+    for nr in 1..=7 {
+        let task = ctl.pick(&mut held, team.models())?.context("no work")?;
+        let run = task.run;
+        let ControlFlow::Continue(round) = ctl.work(task, &mut team)? else {
+            bail!("ended at step {nr}")
+        };
+        held.insert(run, Some(round));
+        if nr == 4 {
+            let path = saved(&repo, "fix.patch", &patch("Math.floor"))?;
+            symbiote(
+                &repo,
+                &["add", "fix", HOW, "--parent", &bug, "--patch", &path],
+            )?;
+        }
+        if nr == 6 {
+            team.model = Asked(case, vec![], String::new(), true);
+        }
+    }
+    assert_eq!(team.model.1, ["repair"]);
+    let told = team.model.2;
+    assert!(told.contains("Math.floor"), "lost the refused fix: {told}");
+    assert!(!told.contains("\"assistant\""), "told as its own: {told}");
     Ok(())
 }
 

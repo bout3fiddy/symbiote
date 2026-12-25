@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use symbiote_core::standing::Seat;
-use symbiote_core::{Action, Lens, Step, model_family};
+use symbiote_core::{Action, Lens, REPAIRS_MAX, Step, model_family};
 use symbiote_engine::{Meter, Plan, Sheet, Snapshot};
 
 const COMPANION_CHARS_MAX: usize = 64000;
@@ -120,7 +120,8 @@ fn writer(plan: &Plan, sheet: &Sheet) -> &'static str {
         return resolve(writer).expect("registered writer").id;
     }
     let retries = sheet.correction.as_ref().and_then(|c| c["retry"].as_u64());
-    let writer = writers(plan)[usize::from(retries.unwrap_or(0) > 0)];
+    let is_other = retries.unwrap_or(0) >= u64::from(REPAIRS_MAX / 2);
+    let writer = writers(plan)[usize::from(is_other)];
     assert!(resolve(writer).is_some());
     writer
 }

@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply, Verdict, clipped};
 
 pub(crate) const STAGES_MAX: usize = 32;
-pub(crate) const TRACE_BYTES_MAX: usize = 512 * 1024;
+pub(crate) const TRACE_BYTES_MAX: usize = 1024 * 1024;
 pub(crate) const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
 pub const WINDOW_MAX: u64 = 4096;
 const BATCH_MAX: u64 = 64;
