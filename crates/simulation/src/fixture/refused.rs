@@ -1,4 +1,4 @@
-use super::hunt::{Crew, at_once, files, found, nothing, one, work};
+use super::hunt::{Crew, at_once, drafted, files, found, nothing, one, work};
 use super::intent::{GUIDE, TEXT, commit, listed, quarters, start};
 use super::told::symbiote;
 use super::*;
@@ -12,6 +12,7 @@ pub(super) fn replay() -> Result<()> {
     for kind in [Kind::Approval, Kind::Fix] {
         fix(kind).with_context(|| format!("a refused {kind:?}"))?;
     }
+    read_again()?;
     overtaken()?;
     nine_times()?;
     last_round()?;
@@ -83,6 +84,27 @@ fn told(crew: &Crew<'_>, step: &str, words: &str) -> Vec<bool> {
     calls.map(|call| call.messages.contains(words)).collect()
 }
 
+fn read_again() -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, row) = ready(dir.path(), Kind::Fix)?;
+    refuse(&repo, row, WHY, false)?;
+    at_once(&repo)?;
+    let (_, crew) = work(&repo, &[], "incomplete")?;
+    let (mut newest, mut drafts) = (String::new(), vec![]);
+    for call in &crew.asked {
+        if call.step == "repair" {
+            newest = format!(r#"\"{}\""#, drafted(&call.messages));
+            continue;
+        }
+        assert_eq!(call.step, "review");
+        assert!(call.messages.contains(&newest), "a vote on a patch unseen");
+        drafts.push(newest.clone());
+    }
+    drafts.dedup();
+    assert!(drafts.len() > 1, "nobody read a second draft");
+    Ok(())
+}
+
 fn overtaken() -> Result<()> {
     let dir = tempdir()?;
     let (repo, row) = ready(dir.path(), Kind::Fix)?;
@@ -126,7 +148,7 @@ fn last_round() -> Result<()> {
     let repo = one(dir.path())?;
     let mut hunts = vec![found("upper bound", sample(Runtime::Bun).probe)];
     for _ in 0..2 {
-        assert_eq!(work(&repo, &hunts, "incomplete")?.0, Outcome::NoRepair);
+        assert_eq!(work(&repo, &hunts, "incomplete")?.0, Outcome::Rejected);
         hunts.clear();
         at_once(&repo)?;
     }

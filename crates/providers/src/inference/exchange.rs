@@ -228,13 +228,13 @@ impl<'a> Conversation<'a> {
             let mut earlier: Vec<Message> = serde_json::from_value(earlier)?;
             assert!(matches!(earlier.last(), Some(Message::Assistant(_))));
             let edit = &stage["evidence"]["edit"];
-            let next = if stage["correction"].is_object() {
-                format!("{CORRECT}\n{}", stage["correction"])
-            } else if edit.is_object() {
+            let next = if edit.is_object() {
                 format!(
                     "{REVISED}\n{}",
                     json!({"edit":edit,"dispute":stage["dispute"]})
                 )
+            } else if stage["correction"].is_object() {
+                format!("{CORRECT}\n{}", stage["correction"])
             } else {
                 assert!(stage["evidence"].is_null());
                 MORE.into()

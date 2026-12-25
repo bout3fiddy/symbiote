@@ -127,9 +127,7 @@ impl Model for Crew<'_> {
             "repair" => {
                 let mut fix = sample(Runtime::Bun).fix();
                 fix["invariant"] = json!(LEARNT);
-                if request["messages"].to_string().contains(TWICE) {
-                    fix["edits"][0]["after"] = json!("Math.min.bind(null)");
-                }
+                fix["edits"][0]["after"] = json!(drafted(&request["messages"].to_string()));
                 decode(input.profile, metered_response(fix, paid))
             }
             "judge" | "review" => {
@@ -165,6 +163,14 @@ impl Model for Crew<'_> {
             }
         }
     }
+}
+
+pub(super) fn drafted(told: &str) -> String {
+    assert!(!told.is_empty());
+    format!(
+        "Math.min{}",
+        ".bind(null)".repeat(told.matches(TWICE).count())
+    )
 }
 
 fn judged(verdict: &str, request: &str, is_corrected: bool) -> Value {
