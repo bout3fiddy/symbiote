@@ -128,5 +128,5 @@ BEGIN
   FROM json_each(new.record, '$.prior_attempts');
 END;
 
-PRAGMA user_version = 8;
+PRAGMA user_version = 9;
 COMMIT;
