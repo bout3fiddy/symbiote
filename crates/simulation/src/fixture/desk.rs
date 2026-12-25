@@ -8,6 +8,7 @@ const LOST: &str = "no usable Git history";
 const FULL: &str = "disk is full, which is no fault of the code";
 const KILLED: &str = "needed too much memory";
 const NEARBY: &str = "range.test.ts";
+const OTHERS: &str = "the tests next to every other file the fix changes";
 const LATE: &str = "with at most 8 commands each. Then answer.";
 const TURNS: usize = 120;
 const WIDE: usize = 3 * 1024 * 1024;
@@ -26,7 +27,7 @@ pub(super) fn replay() -> Result<()> {
     look_around((&plan, &snapshot), case)?;
     fix_there((&plan, &snapshot), case)?;
     out_of_turns((&plan, &snapshot), case)?;
-    checks_shown((&plan, &snapshot))?;
+    checks_shown((&plan, &snapshot), case)?;
     machine_fails((&plan, &snapshot), case)
 }
 
@@ -286,22 +287,34 @@ fn fix_there(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn checks_shown((plan, snapshot): (&Plan, &Snapshot)) -> Result<()> {
+fn checks_shown((plan, snapshot): (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let test = snapshot.neighbor_path.as_ref().context("no test nearby")?;
     let whole: Vec<_> = plan.recipe.checks.iter().map(|one| one.join(" ")).collect();
-    for fast in [false, true] {
+    let Step::Repair(mut proof) = proven(case) else {
+        bail!("no proof")
+    };
+    proof.claim.existing = Some(NEARBY.into());
+    let nothing = json!({"finding":null,"covered":"ok"});
+    let yes = json!({"approve":true,"reason":"supported"});
+    for (fast, step, answer, is_apart) in [
+        (false, Step::Hunt, &nothing, false),
+        (true, Step::Hunt, &nothing, true),
+        (true, Step::Judge(proof), &yes, false),
+    ] {
         let sheet = Sheet {
             fast,
             ..Sheet::default()
         };
-        let says = [json!({"finding":null,"covered":"ok"})];
+        let says = [answer.clone()];
         let place = (plan, snapshot);
-        let (reply, heard, _) = talk_on(sheet, &Step::Hunt, place, &says, Watched::new(None));
-        assert_eq!(reply?, Reply::Hunt(None));
+        let (reply, heard, _) = talk_on(sheet, &step, place, &says, Watched::new(None));
+        assert!(matches!(reply?, Reply::Hunt(None) | Reply::Judge(_)));
         let told: Value = serde_json::from_str(&heard[0][1])?;
         let told = serde_json::from_value::<Vec<String>>(told["checks"].clone())?;
-        assert_eq!(told == whole, !fast, "{told:?} of {whole:?}");
-        assert_eq!(told.iter().any(|one| one.contains(test)), fast, "{told:?}");
+        assert_eq!(told == whole, !is_apart, "{told:?} of {whole:?}");
+        let is_shown = told.iter().any(|one| one.contains(test));
+        assert_eq!(is_shown, is_apart, "{told:?}");
+        assert_eq!(told.last().is_some_and(|one| one == OTHERS), is_apart);
     }
     Ok(())
 }

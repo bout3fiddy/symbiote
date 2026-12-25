@@ -10,6 +10,7 @@ use symbiote_engine::{Plan, SOURCE_BYTES_MAX, Sheet, Snapshot, bounded};
 
 const COMPANION_CHARS_MAX: usize = 64000;
 const PAGE_BYTES: usize = 32 * 1024;
+const NEARBY: &str = "the tests next to every other file the fix changes";
 const REPORTED: &str = "This work is about one bug that someone who uses this project reported. \
     Find, judge, fix, or review that bug and no other, whatever its kind. report has their words. \
     They may be wrong about the cause and the place. how and files, when present, come from an \
@@ -284,7 +285,10 @@ pub(super) fn prefix(
 fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step, is_fast: bool) -> Result<Value> {
     let (probe_path, probe_command) = probe_of(plan, step.claim())?;
     let checks = commands(plan, snapshot, step.claim(), is_fast);
-    let checks: Vec<_> = checks.iter().map(|command| shown(command)).collect();
+    let has_test = step.claim().is_some_and(|claim| claim.existing.is_some());
+    let nearby = (is_fast && !has_test).then(|| NEARBY.to_owned());
+    let checks = checks.iter().map(|command| shown(command)).chain(nearby);
+    let checks: Vec<_> = checks.collect();
     let source = page(&snapshot.source);
     assert!(source.len() <= snapshot.source.len());
     let mut focused = json!({
