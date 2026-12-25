@@ -97,12 +97,10 @@ fn independent_capacity() -> Result<()> {
     let waiting = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Delayed)))?;
     assert!(waiting.wait_ms > 0);
     assert_eq!(waiting.width(), 0);
-    assert!(!waiting.spare(now_ms()?));
     drop(waiting);
     let pace = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
     assert_eq!(pace.wait_ms, 0);
     assert_eq!(pace.width(), 2);
-    assert!(pace.spare(now_ms()?));
     let other = Pace::acquire_in(dir.path(), Some(Box::new(Offer::Free)))?;
     assert_eq!(other.width(), 2, "one project blocks another");
     let mut baseline = pace.account_snapshot();
@@ -117,7 +115,6 @@ fn independent_capacity() -> Result<()> {
     let inference = Pace::acquire_in(dir.path(), None)?;
     assert_eq!(inference.wait_ms, 0);
     assert_eq!(inference.width(), 0);
-    assert!(!inference.spare(now_ms()?));
     inference.finish()?;
     Ok(())
 }
@@ -198,7 +195,6 @@ fn failed_refresh() -> Result<()> {
     let capacity = LostRefresh(calls.clone());
     let pace = Pace::acquire_in(dir.path(), Some(Box::new(capacity)))?;
     assert_eq!(pace.width(), 2);
-    assert!(!pace.spare(now_ms()?));
     let at = now_ms()?;
     let sent = pace.send("any", None)?.ok().context("held back")?;
     pace.settle(&sent, &Charge::Answered(3_000_000_000))?;

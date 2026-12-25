@@ -7,7 +7,6 @@ use symbiote_core::schedule::{
     Batch, Completion, DELIVERY_WAIT_SECS, REMOTE_WAKE_SECS, WORKERS_MAX, after_batch, sync_due,
 };
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
-use symbiote_providers::seeds;
 
 pub(super) const TICK_SECS: u64 = 1;
 const RAMP_SECS: u64 = 15;
@@ -43,9 +42,6 @@ impl<H: Host> Service<'_, H> {
             return Ok(("paused", Some(watch.delay(DAY_SECS, active))));
         }
         let pace = self.host.pace()?;
-        if !is_once && (pace.wait_ms == 0 || pace.resting()) && self.simulated(&pace)? {
-            return Ok(("simulation", Some(0)));
-        }
         if pace.wait_ms > 0 {
             let secs = pace.wait_ms.div_ceil(1000).min(DAY_SECS);
             assert!(secs > 0);
@@ -56,18 +52,6 @@ impl<H: Host> Service<'_, H> {
             pace: &pace,
         };
         pool.run(watch, active)
-    }
-
-    fn simulated(&self, pace: &Pace) -> Result<bool> {
-        assert!(!self.settings.once);
-        assert!(pace.wait_ms == 0 || pace.resting());
-        let slice = seeds::slice(self.repo, pace, &mut self.host.sandbox());
-        match &slice {
-            Ok(true) => pace.finish()?,
-            Ok(false) => {}
-            Err(_) => self.mark("simulation_error", 0)?,
-        }
-        Ok(matches!(slice, Ok(true)))
     }
 
     fn sync(&self, watch: &mut Watch<H::Access>, active: bool) -> Result<()> {

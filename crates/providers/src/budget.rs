@@ -6,16 +6,13 @@ pub(crate) use ledger::Books;
 pub use ledger::store;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use symbiote_core::pace::{Account, HUNT_USD, RUN_USD, USD_DAY, USD_HOUR};
+use symbiote_core::pace::{Account, RUN_USD, USD_DAY, USD_HOUR};
 use symbiote_core::request::{Charge, Listed, Sent};
 use symbiote_core::schedule::WORKERS_MAX;
 use symbiote_engine::{Origin, Repo, storage_home};
 
-const SIMULATION_BUFFER_USD: f64 = 0.40;
 const _: () = {
     assert!(RUN_USD * WORKERS_MAX as f64 <= USD_DAY);
-    assert!(SIMULATION_BUFFER_USD >= HUNT_USD);
-    assert!(SIMULATION_BUFFER_USD < RUN_USD);
 };
 
 struct SandboxBudget {
@@ -78,37 +75,6 @@ impl Pace {
             account,
             sandbox,
             wait_ms,
-        })
-    }
-
-    pub fn resting(&self) -> bool {
-        if self.account.resting {
-            assert_eq!(self.account.width(), 0);
-        }
-        self.account.resting
-    }
-
-    pub fn sim_buffer_ready(&self) -> bool {
-        !self.account.resting || self.account.jar.left_usd + SIMULATION_BUFFER_USD < RUN_USD
-    }
-
-    pub fn spare(&self, now: u64) -> bool {
-        let Some(budget) = &self.sandbox else {
-            return false;
-        };
-        let report = &budget.report;
-        if self.account.sandbox_resume_ms > now
-            || report.retry_at_ms > now
-            || report.blocked.is_some()
-            || report.parallel_starts == 0
-        {
-            return false;
-        }
-        assert!(report.parallel_starts <= WORKERS_MAX);
-        assert!(self.account.sandbox_resume_ms <= now);
-        report.monthly.is_none_or(|month| {
-            (month.period.start_ms..month.period.end_ms).contains(&now)
-                && month.period.spare(now) > month.run_secs as f64 / 3600.0
         })
     }
 

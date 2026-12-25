@@ -22,7 +22,7 @@ export function doing(run: Run): string {
   const last = run.steps.at(-1)
   if (last?.ms !== null && last?.ms !== undefined) return 'Getting the next step ready'
   return {
-    read: `Reading ${base(run.file)}`, derive: 'Working out invariants', find: 'Finding the files this is about',
+    simulate: 'Running the project’s simulator', read: `Reading ${base(run.file)}`, derive: 'Working out invariants', find: 'Finding the files this is about',
     baseline: 'Checking that no fixed bug is back', hunt: 'Reading the file for a bug', prove: 'Writing a test that shows the bug', judge: 'Asking a second model if the bug is real',
     repair: 'Writing a fix', verify: 'Testing the fix', review: 'Having the fix reviewed', publish: 'Merging the fix',
   }[last?.action ?? 'hunt'] ?? 'Working'
@@ -43,6 +43,9 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
   const extra = told ? proof_of(told) : null
   const title = run.title ?? 'no name given'
   const found: Record<string, [string, string, Tone]> = {
+    'simulate passed': ['The project’s simulator ran without a failure', '', 'dim'],
+    'simulate found': ['The project’s simulator noticed a failure', '', 'dim'],
+    'simulate skipped': ['The project’s simulator could not run', '', 'dim'],
     'read written': [`Read ${base(run.file)} and wrote down what it promises`, said, 'dim'],
     'read no_finding': [`Read ${base(run.file)} and found no promise in it`, said, 'dim'],
     'derive written': ['Worked out what must always hold', said, 'dim'],
@@ -83,7 +86,7 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
   if (step.result === 'sources_disagree') return { title: 'Two sources of the project disagree, so a person has to say which is right', body: said.split(' | ').flatMap(blocks_of), tone: 'bug' }
   if (known) return { title: known[0], body: prose(known[1]), tone: known[2] }
   if (step.ms === null) return { title: doing(run), body: [], tone: 'work' }
-  const name = { read: 'Reading', derive: 'Working out invariants', find: 'Finding the files', baseline: 'Looking for old bugs', hunt: 'Reading the file', prove: 'Proving the bug', judge: 'Checking the bug', repair: 'Writing the fix', verify: 'Testing the fix', review: 'Reviewing the fix', publish: 'Merging the fix' }[step.action] ?? 'This step'
+  const name = { simulate: 'The simulator', read: 'Reading', derive: 'Working out invariants', find: 'Finding the files', baseline: 'Looking for old bugs', hunt: 'Reading the file', prove: 'Proving the bug', judge: 'Checking the bug', repair: 'Writing the fix', verify: 'Testing the fix', review: 'Reviewing the fix', publish: 'Merging the fix' }[step.action] ?? 'This step'
   const why = { expected_json: 'The model’s reply could not be read.', incomplete_inference: 'The model’s reply was cut off.', provider_budget_paused: 'The budget for models had run out.', http_429: 'The model service asked for a pause.', no_known_price: 'The price of an earlier request never became known, so this run may not ask any more.' }[step.reason ?? '']
   return { title: `${name} did not finish`, body: prose(why ?? said), tone: 'dim' }
 }

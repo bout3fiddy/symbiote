@@ -417,7 +417,7 @@ impl UsageTotals {
         }
         if matches!(
             step.action,
-            Action::Baseline | Action::Prove | Action::Verify
+            Action::Simulate | Action::Baseline | Action::Prove | Action::Verify
         ) {
             self.sandbox_calls += 1;
             self.sandbox_ms = self

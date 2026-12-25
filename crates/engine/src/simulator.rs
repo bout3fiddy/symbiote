@@ -4,9 +4,8 @@ use crate::{Bug, PROBE_BYTES_MAX, Plan, Repo, Runtime, atomic, bounded, git_comm
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::path::Path;
-use symbiote_core::{Claim, FindingKind, Severity};
+use symbiote_core::{Claim, FindingKind, Severity, Slice, Verdict};
 
 const FILE: &str = "simulation.json";
 const LEDGER_BYTES_MAX: usize = 64 * 1024;
@@ -58,86 +57,84 @@ struct Ledger {
     escape_shas: Vec<String>,
 }
 
-pub struct Slice<'a> {
-    pub root: &'a Path,
-    pub plan: &'a Plan,
-    pub command: Vec<String>,
-    pub first: u64,
-    pub count: u64,
-    pub is_mutant: bool,
-}
-
-pub enum Verdict {
-    Passed,
-    Failed { seed: u64, steps: u64 },
-    Skipped,
-}
-
 impl Repo {
-    pub fn simulates(&self) -> Result<bool> {
+    fn simulates(&self) -> Result<bool> {
         Ok(self.state_dir.join(FILE).try_exists()?)
     }
 
-    pub fn simulate(
-        &self,
-        is_resting: bool,
-        run: impl FnOnce(&Slice<'_>) -> Result<Verdict>,
-    ) -> Result<bool> {
+    pub(crate) fn slice(&self) -> Result<Option<(Runtime, Slice)>> {
         if !self.simulates()? {
-            return Ok(false);
+            return Ok(None);
         }
-        let _guard = self.lock()?;
         let mut ledger = Ledger::load(self)?;
-        let state = self.state()?;
-        let is_busy = state.suspended.is_some()
-            || state.deliveries().next().is_some()
-            || !self.working()?.is_empty();
-        if !ledger.enabled || is_busy {
-            return Ok(false);
+        let head = self.base()?.head;
+        assert!(is_commit(&head));
+        if !ledger.enabled || ledger.head == head {
+            return Ok(None);
         }
-        let runtime = ledger.runtime.unwrap_or(Runtime::DEFAULT_SIMULATOR);
-        let inventory = self.discover(Some(runtime))?;
         ledger.clear_resolved(self)?;
-        if ledger.head == inventory.base.head && (ledger.failure.is_some() || !is_resting) {
-            return Ok(false);
-        }
-        let scope = inventory.path_scope(runtime);
-        let eligible = scope.into_iter().filter(|(_, scope)| *scope == "eligible");
-        let eligible: BTreeSet<_> = eligible.map(|(path, _)| path.to_owned()).collect();
-        let plan = self.plan(inventory, runtime)?;
-        assert_eq!(plan.recipe.runtime, runtime);
-        let snapshot = self.snapshot(&plan)?;
-        let root = snapshot.path();
-        let command = runtime.seed_command(root, ledger.command.as_deref())?;
-        let mutant = ledger.mutant(self, root, &eligible)?;
-        let (first, count) = if mutant.is_some() {
+        ledger.head = head;
+        ledger.slices += 1;
+        let is_mutated = ledger.slices.is_multiple_of(MUTATION_PERIOD);
+        let mutant = ledger.cursor.checked_rem(ledger.mutants.len());
+        let undone = mutant
+            .filter(|_| is_mutated)
+            .map(|at| ledger.mutants[at].clone());
+        ledger.cursor = ledger.cursor.wrapping_add(usize::from(undone.is_some()));
+        let (first, count) = if undone.is_some() {
             (MUTANT_FIRST, MUTANT_COUNT)
         } else {
-            (FIRST.max(ledger.next), COUNT)
+            let first = FIRST.max(ledger.next);
+            ledger.next = first + COUNT;
+            (first, COUNT)
         };
         ensure!(first <= u32::MAX as u64 - count, "seed space exhausted");
+        assert_eq!(undone.is_some(), first == MUTANT_FIRST);
+        assert!((1..=COUNT).contains(&count));
+        ledger.save(self)?;
         let slice = Slice {
-            root,
-            plan: &plan,
-            command,
             first,
             count,
-            is_mutant: mutant.is_some(),
+            command: ledger.command,
+            undone,
         };
-        assert_eq!(slice.is_mutant, first == MUTANT_FIRST);
-        assert!(valid_arglist(&slice.command));
-        let verdict = run(&slice);
-        ledger.head.clone_from(&plan.base.head);
-        let recorded = match mutant {
-            Some(sha) => {
-                ledger.record_mutant(&sha, verdict);
-                Ok(())
-            }
-            None => ledger.record(self, &slice, verdict),
+        let runtime = ledger.runtime.unwrap_or(Runtime::DEFAULT_SIMULATOR);
+        Ok(Some((runtime, slice)))
+    }
+
+    pub(crate) fn can_undo(&self, plan: &Plan, root: &Path, sha: &str) -> Result<bool> {
+        ensure!(is_commit(sha), "invalid mutation");
+        let (ledger, runtime) = (Ledger::load(self)?, plan.recipe.runtime);
+        let inventory = self.discover_base(plan.base.clone(), Some(runtime))?;
+        let scope = inventory.path_scope(runtime);
+        let parent = format!("{sha}^");
+        let files = self.git(&["diff", "--name-only", "--no-renames", "-z", &parent, sha])?;
+        let is_test = |file: &str| {
+            let name = file.rsplit('/').next();
+            file.contains(".test.")
+                || file.contains("_test.")
+                || name.is_some_and(|name| name.starts_with("test_"))
         };
-        ledger.slices += u64::from(recorded.is_ok());
-        ledger.save(self)?;
-        recorded.map(|()| true)
+        let sources: Vec<&str> = files
+            .split_terminator('\0')
+            .filter(|file| !is_test(file) && !ledger.supports(file))
+            .collect();
+        let is_eligible = |file: &&str| scope.get(file) == Some(&"eligible");
+        let is_known = !sources.is_empty() && sources.iter().all(is_eligible);
+        assert_eq!(inventory.base, plan.base);
+        assert!(sources.iter().all(|file| !ledger.supports(file)));
+        Ok(is_known && revert(self, root, sha, &sources))
+    }
+
+    pub(crate) fn sliced(&self, plan: &Plan, slice: &Slice, verdict: &Verdict) -> Result<()> {
+        assert!(slice.count > 0);
+        assert_eq!(slice.undone.is_some(), slice.first < FIRST);
+        let mut ledger = Ledger::load(self)?;
+        match &slice.undone {
+            Some(sha) => ledger.record_mutant(sha, verdict),
+            None => ledger.record(self, plan, slice, verdict)?,
+        }
+        ledger.save(self)
     }
 
     pub fn record_simulation_mutant(&self, sha: &str) -> Result<()> {
@@ -224,47 +221,12 @@ impl Ledger {
         Ok(())
     }
 
-    fn mutant(
-        &mut self,
-        repo: &Repo,
-        root: &Path,
-        eligible: &BTreeSet<String>,
-    ) -> Result<Option<String>> {
-        if self.mutants.is_empty() || !(self.slices + 1).is_multiple_of(MUTATION_PERIOD) {
-            return Ok(None);
-        }
-        let sha = self.mutants[self.cursor % self.mutants.len()].clone();
-        ensure!(is_commit(&sha), "invalid mutation");
-        self.cursor = self.cursor.wrapping_add(1);
-        let parent = format!("{sha}^");
-        let files = repo.git(&["diff", "--name-only", "--no-renames", "-z", &parent, &sha])?;
-        let is_test = |file: &str| {
-            let name = file.rsplit('/').next();
-            file.contains(".test.")
-                || file.contains("_test.")
-                || name.is_some_and(|name| name.starts_with("test_"))
-        };
-        let sources: Vec<&str> = files
-            .split_terminator('\0')
-            .filter(|file| !is_test(file) && !self.supports(file))
-            .collect();
-        let is_known = !sources.is_empty() && sources.iter().all(|file| eligible.contains(*file));
-        if !is_known || !revert(repo, root, &sha, &sources) {
-            self.skipped += 1;
-            return Ok(None);
-        }
-        assert!(self.mutants.contains(&sha));
-        assert!(sources.iter().all(|file| !self.supports(file)));
-        Ok(Some(sha))
-    }
-
-    fn record_mutant(&mut self, sha: &str, verdict: Result<Verdict>) {
+    fn record_mutant(&mut self, sha: &str, verdict: &Verdict) {
         assert!(is_commit(sha));
-        assert!(self.mutants.iter().any(|known| known == sha));
         match verdict {
-            Err(_) | Ok(Verdict::Skipped) => self.skipped += 1,
-            Ok(Verdict::Failed { .. }) => self.kills += 1,
-            Ok(Verdict::Passed) => {
+            Verdict::Skipped => self.skipped += 1,
+            Verdict::Failed { .. } => self.kills += 1,
+            Verdict::Passed => {
                 self.escapes += 1;
                 if !self.escape_shas.iter().any(|known| known == sha) {
                     self.escape_shas.push(sha.to_owned());
@@ -274,32 +236,24 @@ impl Ledger {
             }
         }
         assert!(self.escape_shas.len() <= ESCAPE_SHAS_MAX);
+        assert!(self.escape_shas.len() as u64 <= self.escapes);
     }
 
-    fn record(&mut self, repo: &Repo, slice: &Slice<'_>, verdict: Result<Verdict>) -> Result<()> {
-        assert!(!slice.is_mutant);
+    fn record(&mut self, repo: &Repo, plan: &Plan, slice: &Slice, verdict: &Verdict) -> Result<()> {
+        assert!(slice.undone.is_none());
         assert!(slice.first >= FIRST);
-        let first = slice.first;
-        let failed = match verdict {
-            Err(error) => {
-                self.failure = Some(json!({"error":"unconfirmed_simulation","first":first}));
-                return Err(error);
-            }
-            Ok(Verdict::Skipped) => {
+        self.seeds += match verdict {
+            Verdict::Skipped => {
                 self.skipped += 1;
                 return Ok(());
             }
-            Ok(Verdict::Passed) => None,
-            Ok(Verdict::Failed { seed, steps }) => Some((seed, steps)),
+            Verdict::Passed => slice.count,
+            Verdict::Failed { seed, .. } => seed + 1 - slice.first,
         };
-        let next = failed.map_or(first + slice.count, |(seed, _)| seed + 1);
-        assert!(next > first && next <= first + slice.count);
-        assert!(next > self.next);
-        self.seeds += next - first;
-        self.next = next;
         self.failure = None;
-        if let Some((seed, steps)) = failed {
-            let bug = self.bug(slice.plan, seed, steps);
+        if let Verdict::Failed { seed, steps } = *verdict {
+            assert!((slice.first..slice.first + slice.count).contains(&seed));
+            let bug = self.bug(plan, seed, steps);
             let bug = bug.map(|bug| repo.add_row(&bug.draft())).transpose()?;
             self.failure = Some(json!({"failed":seed,"steps":steps,"bug":bug}));
         }

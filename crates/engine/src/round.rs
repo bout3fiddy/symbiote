@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
 use symbiote_core::line::{Kind, Waiting, has_seat};
 use symbiote_core::schedule::{CutOff, WORKERS_MAX};
-use symbiote_core::{Claim, Lens, Proof};
+use symbiote_core::{Claim, Lens, Proof, Slice, Verdict};
 
 const HELD_MAX: usize = 2 * WORKERS_MAX;
 const MISSES_MAX: usize = 3;
@@ -113,14 +113,21 @@ impl Controller<'_> {
         }
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
         let due = self.repo.due(&is_out)?;
-        if due.is_some_and(|(_, is_told)| !is_told)
+        if due.is_none_or(|(_, is_told)| !is_told)
             && let Some(round) = self.start(self.repo.state()?, hunters, true, tried)?
         {
             return Box::new(round).begin(self).map(Some);
         }
         let Some((id, _)) = due else {
-            let round = self.start(state, hunters, false, tried)?.map(Box::new);
-            return round.map(|round| round.begin(self)).transpose();
+            let round = self.simulate(self.repo.state()?).unwrap_or_else(|error| {
+                eprintln!("Left the simulator out: {error:#}");
+                None
+            });
+            let round = match round {
+                None => self.start(state, hunters, false, tried)?,
+                round => round,
+            };
+            return round.map(|round| Box::new(round).begin(self)).transpose();
         };
         *tried = Some(Tried::Run(id));
         let (next, row) = self.repo.begun(id)?;
@@ -201,6 +208,30 @@ impl Controller<'_> {
         Ok((plan, snapshot))
     }
 
+    fn is_full(&self, state: &State) -> Result<bool> {
+        let begun = self.repo.unfinished()?.len() + self.repo.working()?.len();
+        let ready = state.queue.len() + state.waiting.len();
+        assert!(begun as u64 <= state.sequence);
+        assert!(ready as u64 <= state.sequence);
+        Ok(ready + begun >= state::HISTORY_MAX)
+    }
+
+    fn simulate(&mut self, state: State) -> Result<Option<Round>> {
+        let is_open = has_seat(Action::Simulate, &self.repo.steps()?);
+        if !is_open || state.suspended.is_some() || self.is_full(&state)? {
+            return Ok(None);
+        }
+        let Some((runtime, slice)) = self.repo.slice()? else {
+            return Ok(None);
+        };
+        let plan = self.repo.discover(Some(runtime))?;
+        let plan = self.repo.plan(plan, runtime)?;
+        assert_eq!(plan.recipe.runtime, runtime);
+        assert!(plan.undo.is_none());
+        let step = Step::Simulate(slice);
+        self.open(state, plan, step, Selection::default()).map(Some)
+    }
+
     fn start(
         &mut self,
         mut state: State,
@@ -208,9 +239,7 @@ impl Controller<'_> {
         is_told: bool,
         tried: &mut Option<Tried>,
     ) -> Result<Option<Round>> {
-        let begun = self.repo.unfinished()?.len() + self.repo.working()?.len();
-        let ready = state.queue.len() + state.waiting.len();
-        if ready + begun >= state::HISTORY_MAX {
+        if self.is_full(&state)? {
             return Ok(None);
         }
         let (day, limit) = (self.options.day, self.options.hunts_per_day);
@@ -224,24 +253,14 @@ impl Controller<'_> {
         }
         let inventory = self.inventory()?;
         self.repo.study(&inventory)?;
-        let ticket = Ticket {
-            id: state.next_id()?,
-            base: inventory.base.clone(),
-            target: String::new(),
-            proposal: None,
-            undo: None,
-            bug: None,
-            row: None,
-        };
-        assert_eq!(ticket.id, state.sequence);
-        let runtime = inventory.selection();
+        let (base, runtime) = (inventory.base.clone(), inventory.selection());
         let mut plan = self.repo.plan(inventory, runtime)?;
         let may = (is_told, can_hunt);
         let mut selection = Selection::resolve(self.repo, &state, &mut plan, hunters, may, tried)?;
         let Some(step) = selection.start.take() else {
             return Ok(None);
         };
-        ensure!(ticket.base == plan.base, "base changed during selection");
+        ensure!(base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
         if matches!(step, Step::Baseline | Step::Hunt) {
             let reserved = state.budget.reserve(day, limit);
@@ -251,6 +270,28 @@ impl Controller<'_> {
         let mut working = self.repo.working()?.into_iter().filter(Working::is_placed);
         let is_busy = working.any(|run| run.target == plan.target);
         assert!(!is_busy || step.is_front());
+        self.open(state, plan, step, selection).map(Some)
+    }
+
+    fn open(
+        &mut self,
+        mut state: State,
+        plan: Plan,
+        step: Step,
+        selection: Selection,
+    ) -> Result<Round> {
+        assert!(step.action().is_some());
+        assert!(selection.start.is_none());
+        let ticket = Ticket {
+            id: state.next_id()?,
+            base: plan.base.clone(),
+            target: plan.target.clone(),
+            proposal: None,
+            undo: plan.undo.clone(),
+            bug: selection.bug,
+            row: selection.row,
+        };
+        assert_eq!(ticket.id, state.sequence);
         let mut round = Round {
             state,
             ticket,
@@ -260,7 +301,8 @@ impl Controller<'_> {
             plan,
         };
         round.reserve(self, selection)?;
-        Ok(Some(round))
+        assert_eq!(round.ticket.base, round.plan.base);
+        Ok(round)
     }
 
     fn inventory(&self) -> Result<Inventory> {
@@ -282,10 +324,6 @@ impl Round {
     fn reserve(&mut self, controller: &mut Controller<'_>, selection: Selection) -> Result<()> {
         let is_code = self.plan.editable.contains_key(&self.plan.target);
         assert!(is_code || selection.row.is_some());
-        self.ticket.target.clone_from(&self.plan.target);
-        self.ticket.undo.clone_from(&self.plan.undo);
-        self.ticket.bug = selection.bug;
-        self.ticket.row = selection.row;
         if let Some(known) = selection.known {
             self.next.attempts.resume(known);
         }
@@ -365,6 +403,7 @@ impl Round {
         let result = match (&step, &given) {
             (Step::Repair(_), Some(fix)) => self.snapshot.hand_in(&self.plan, fix, &mut sheet),
             (Step::Publish(candidate), _) => self.publish(repo, candidate),
+            (Step::Simulate(slice), _) => self.simulate(repo, workers, (&step, slice), &mut sheet),
             (Step::Judge(proof), None) if self.next.attempts.failures.is_empty() => {
                 self.judge(repo, workers, &step, proof, &mut sheet)
             }
@@ -387,6 +426,23 @@ impl Round {
             Step::Stop(_) => self.finish(controller),
             _ => Ok(Turn::Step(self)),
         }
+    }
+
+    fn simulate(
+        &self,
+        repo: &Repo,
+        workers: &mut impl Workers,
+        (step, slice): (&Step, &Slice),
+        sheet: &mut Sheet,
+    ) -> Result<Reply> {
+        assert!(slice.count > 0);
+        assert!(self.ticket.row.is_none() && self.ticket.bug.is_none());
+        if let Some(sha) = &slice.undone
+            && !repo.can_undo(&self.plan, self.snapshot.path(), sha)?
+        {
+            return Ok(Reply::Simulate(Verdict::Skipped));
+        }
+        workers.execute(step, &self.plan, &self.snapshot, sheet)
     }
 
     fn judge(
@@ -441,6 +497,9 @@ impl Round {
         given: Option<Row>,
     ) -> Result<()> {
         assert!(self.ticket.proposal.is_none());
+        if let (Step::Simulate(slice), Reply::Simulate(verdict)) = (&self.next.step, &reply) {
+            repo.sliced(&self.plan, slice, verdict)?;
+        }
         let is_moved = self.refocus(repo, &reply, &mut sheet)?;
         if let Some(row) = self.ticket.row {
             repo.recheck((&self.plan, row), &mut reply, &mut sheet)?;

@@ -16,21 +16,81 @@ impl Sandbox for Says {
     }
 }
 
+struct Undone(Disposable, Sample);
+
+impl Sandbox for Undone {
+    fn run(&mut self, root: &Path) -> Result<Vec<u8>> {
+        let source = fixture_text(root.join(self.1.path))?;
+        assert!(source.contains(self.1.before), "the known fix stayed in");
+        assert!(source.contains("def unrelated_helper"), "an older commit");
+        self.0.run(root)
+    }
+}
+
+fn team<S>(sandbox: S) -> Team<resume::AnyStage, S> {
+    let model = resume::AnyStage(sample(Runtime::Python), "supported");
+    Team { model, sandbox }
+}
+
+fn slice(repo: &Repo, sandbox: impl Sandbox) -> Result<Outcome> {
+    let mut actions = vec![];
+    let ended = Controller {
+        repo,
+        options: options(),
+        emit: &mut |event| {
+            if let Event::Dispatch { action, .. } = event {
+                actions.push(action)
+            }
+        },
+    }
+    .round(&mut team(sandbox))?;
+    assert_eq!(actions, [Action::Simulate]);
+    Ok(ended.context("no slice")?.outcome)
+}
+
 fn odd_answers(repo: &Repo) -> Result<()> {
     let path = repo.state_dir.join("simulation.json");
     let kept = fixture_bytes(&path)?;
     let ledger = || Ok::<Value, anyhow::Error>(serde_json::from_slice(&fixture_bytes(&path)?)?);
-    let first = &ledger()?["next"];
-    let mut skips = Says("SEEDS={\"skipped\":true}");
-    assert!(symbiote_providers::seeds::slice_on(repo, &mut skips, true)?);
+    let ended = slice(repo, Says("SEEDS={\"skipped\":true}"))?;
     let skipped = ledger()?;
-    let counts = json!([skipped["next"], skipped["skipped"], skipped["slices"]]);
-    assert_eq!(counts, json!([first, 1, 1]), "moved past skipped seeds");
-    assert!(symbiote_providers::seeds::slice_on(repo, &mut Says("SEEDS={}"), true).is_err());
+    let counts = json!([skipped["seeds"], skipped["skipped"], skipped["slices"]]);
+    assert_eq!((ended, counts), (Outcome::NoFinding, json!([0, 1, 1])));
+    fs::write(&path, &kept)?;
+    assert_eq!(slice(repo, Says("SEEDS={}"))?, Outcome::Interrupted);
     let broken = ledger()?;
-    assert_eq!(broken["failure"]["error"], "unconfirmed_simulation");
-    assert_eq!(broken["slices"], 1, "counted a broken slice");
+    assert_eq!(
+        broken["head"],
+        repo.base()?.head,
+        "tries it again and again"
+    );
+    assert_eq!(
+        broken["failure"],
+        Value::Null,
+        "blames a seed that never ran"
+    );
     fs::write(path, kept)?;
+    Ok(())
+}
+
+fn beside_other_work(repo: &Repo) -> Result<()> {
+    let other = Some("def other():\n    return 1\n");
+    intent::commit(repo, "other.py", other)?;
+    let mut held = Held::new();
+    let mut controller = Controller {
+        repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let models = team(Cut).models();
+    let slice = controller.pick(&mut held, models)?.context("no slice")?;
+    controller.pick(&mut held, models)?.context("stood still")?;
+    let working = repo.working()?;
+    assert_eq!(
+        (working[0].id, working[0].action),
+        (slice.run, Action::Simulate)
+    );
+    assert_ne!(working[1].action, Action::Simulate, "two at once");
     Ok(())
 }
 
@@ -70,16 +130,13 @@ pub(super) fn simulator_seeds_replay() -> Result<()> {
         repo.state_dir.join("simulation.json"),
         serde_json::to_vec(&sim_cfg)?,
     )?;
-    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        symbiote_providers::seeds::slice_on(&repo, &mut Cut, true)
-    }));
-    assert!(cut.is_err(), "the cut slice finished");
     odd_answers(&repo)?;
-    let mut vm = Disposable::new(case)?;
-    let ran = symbiote_providers::seeds::slice_on(&repo, &mut vm, true)?;
-    assert!(ran, "a slice cut short was never run again");
-    let again = symbiote_providers::seeds::slice_on(&repo, &mut vm, true)?;
-    assert!(!again, "looked for more while a failure is open");
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| slice(&repo, Cut)));
+    assert!(cut.is_err(), "the cut slice finished");
+    let cut = repo.recover_workers()?;
+    assert_eq!(slice(&repo, Disposable::new(case)?)?, Outcome::Written);
+    let last = repo.state()?.sequence;
+    assert_eq!(cut, [last], "a slice cut short was never run again");
     let [bug] = &open_bugs(&repo, false)?[..] else {
         bail!("shrunk seed claim not queued once");
     };
@@ -87,9 +144,10 @@ pub(super) fn simulator_seeds_replay() -> Result<()> {
 
     land_repair(&repo, case)?;
     let head = repo.base()?.head;
-    record_escape(&repo, &mut vm, &head)?;
-    skip_broken(&repo, &mut vm, &head)?;
-    check_advisories(&repo)
+    record_escape(&repo, &head)?;
+    skip_broken(&repo, &head)?;
+    check_advisories(&repo)?;
+    beside_other_work(&repo)
 }
 
 fn land_repair(repo: &Repo, case: Sample) -> Result<()> {
@@ -111,7 +169,7 @@ fn land_repair(repo: &Repo, case: Sample) -> Result<()> {
     .round(&mut team)?;
     let landed = land(repo, run)?;
     assert!(landed.outcome == Outcome::Landed);
-    assert!(!actions.contains(&Action::Hunt));
+    assert_eq!(actions[0], Action::Prove);
     assert!(
         open_bugs(repo, false)?.is_empty(),
         "simulator claim did not land cleanly: {:?} {:?}",
@@ -122,7 +180,7 @@ fn land_repair(repo: &Repo, case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn record_escape(repo: &Repo, vm: &mut Disposable, head: &str) -> Result<()> {
+fn record_escape(repo: &Repo, head: &str) -> Result<()> {
     let mut ledger: Value =
         serde_json::from_slice(&fixture_bytes(repo.state_dir.join("simulation.json"))?)?;
     assert!(
@@ -146,8 +204,9 @@ fn record_escape(repo: &Repo, vm: &mut Disposable, head: &str) -> Result<()> {
         serde_json::to_vec(&ledger)?,
     )?;
     record_covered(repo, &mut ledger)?;
-    let mut_ran = symbiote_providers::seeds::slice_on(repo, vm, true)?;
-    assert!(mut_ran, "contextual mutation slice did not run");
+    let case = sample(Runtime::Python);
+    let sandbox = Undone(Disposable::new(case)?, case);
+    assert_eq!(slice(repo, sandbox)?, Outcome::NoFinding);
     let inbox = repo.inbox(16)?;
     let report = repo.report(16)?;
     assert!(inbox["simulator"]["escapes"] == 1);
@@ -189,7 +248,7 @@ fn record_covered(repo: &Repo, ledger: &mut Value) -> Result<()> {
     Ok(())
 }
 
-fn skip_broken(repo: &Repo, vm: &mut Disposable, head: &str) -> Result<()> {
+fn skip_broken(repo: &Repo, head: &str) -> Result<()> {
     fs::write(
         repo.root.join("clamp.py"),
         format!(
@@ -217,8 +276,7 @@ fn skip_broken(repo: &Repo, vm: &mut Disposable, head: &str) -> Result<()> {
         repo.state_dir.join("simulation.json"),
         serde_json::to_vec(&ledger2)?,
     )?;
-    let skip_ran = symbiote_providers::seeds::slice_on(repo, vm, true)?;
-    assert!(skip_ran, "broken-load mutant slice failed to run cleanly");
+    assert_eq!(slice(repo, Says(""))?, Outcome::NoFinding);
     let after_skip: Value =
         serde_json::from_slice(&fixture_bytes(repo.state_dir.join("simulation.json"))?)?;
     assert!(after_skip["skipped"].as_u64().unwrap_or_default() >= 1);

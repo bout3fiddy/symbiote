@@ -19,7 +19,8 @@ pub const STANDING: [(Lens, &str); 2] = [
     ),
 ];
 const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
-const SEATS: [(Action, usize); 8] = [
+const SEATS: [(Action, usize); 9] = [
+    (Action::Simulate, 1),
     (Action::Land, 1),
     (Action::Review, 2),
     (Action::Repair, 2),

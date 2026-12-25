@@ -9,7 +9,7 @@ pub mod github;
 mod inference;
 pub mod model;
 pub mod sandbox;
-pub mod seeds;
+mod seeds;
 mod settings;
 mod verification;
 
@@ -52,6 +52,9 @@ fn execute_with<M: ModelProvider, S: Sandbox>(
         return verification::check(sandbox, step, plan, snapshot, sheet);
     }
     let place = (plan, snapshot);
+    if let Step::Simulate(slice) = step {
+        return seeds::simulate(sandbox, slice, place);
+    }
     let sandbox = RefCell::new(sandbox);
     let bench = bench(&sandbox, place);
     let Step::Repair(proof) = step else {

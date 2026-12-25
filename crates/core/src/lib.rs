@@ -126,8 +126,26 @@ pub struct Candidate {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Slice {
+    pub first: u64,
+    pub count: u64,
+    pub command: Option<Vec<String>>,
+    pub undone: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Passed,
+    Failed { seed: u64, steps: u64 },
+    Skipped,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Step {
+    Simulate(Slice),
     Read,
     Derive,
     Find,
@@ -172,6 +190,7 @@ pub enum Observation {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
+    Simulate(Verdict),
     Rows(Vec<intent::Entry>),
     Baseline,
     Recurrence(Claim),
@@ -199,6 +218,7 @@ pub enum Reply {
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Plan,
+    Simulate,
     Read,
     Derive,
     #[serde(alias = "discover")]
@@ -219,7 +239,10 @@ pub struct WrongPhase;
 
 impl Action {
     pub fn is_front(self) -> bool {
-        matches!(self, Self::Read | Self::Derive | Self::Find)
+        matches!(
+            self,
+            Self::Simulate | Self::Read | Self::Derive | Self::Find
+        )
     }
 }
 
@@ -260,7 +283,7 @@ impl Step {
             Self::Prove(claim) => Some(claim),
             Self::Judge(proof) | Self::Repair(proof) => Some(&proof.claim),
             Self::Verify(fix) | Self::Review(fix) | Self::Publish(fix) => Some(&fix.proof.claim),
-            Self::Read | Self::Derive | Self::Find => None,
+            Self::Simulate(_) | Self::Read | Self::Derive | Self::Find => None,
             Self::Baseline | Self::Hunt | Self::Stop(_) => None,
         }
     }
@@ -275,6 +298,7 @@ impl Step {
 
     pub fn action(&self) -> Option<Action> {
         Some(match self {
+            Self::Simulate(_) => Action::Simulate,
             Self::Read => Action::Read,
             Self::Derive => Action::Derive,
             Self::Find => Action::Find,
@@ -299,6 +323,10 @@ impl Step {
         use Step::*;
         let (previous, kind) = (self.action(), self.kind());
         let next = match (self, reply) {
+            (Simulate(slice), Reply::Simulate(verdict)) => {
+                let is_found = matches!(verdict, Verdict::Failed { .. }) && slice.undone.is_none();
+                Stop([NoFinding, Written][usize::from(is_found)])
+            }
             (Read | Derive | Find, Reply::Rows(rows)) => {
                 Stop([Written, NoFinding][usize::from(rows.is_empty())])
             }

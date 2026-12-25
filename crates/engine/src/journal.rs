@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
-use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply, clipped};
+use symbiote_core::{Action, Claim, Feedback, Observation, Outcome, Reply, Verdict, clipped};
 
 pub(crate) const STAGES_MAX: usize = 24;
 pub(crate) const TRACE_BYTES_MAX: usize = 512 * 1024;
@@ -728,6 +728,9 @@ impl Trace {
             self.covered = Some(note);
         }
         match reply {
+            Reply::Simulate(Verdict::Failed { .. }) => "found",
+            Reply::Simulate(Verdict::Skipped) => "skipped",
+            Reply::Simulate(Verdict::Passed) | Reply::Baseline => "passed",
             Reply::Hunt(Some(claim)) | Reply::Recurrence(claim) => {
                 self.claimed(claim);
                 if claim.existing.is_some() {
@@ -744,7 +747,6 @@ impl Trace {
             Reply::InvalidProbe => "invalid_probe",
             Reply::WrongInvariant => "wrong_invariant",
             Reply::SourcesDisagree => "sources_disagree",
-            Reply::Baseline => "passed",
             Reply::Judge(true) | Reply::Review(true) => "approved",
             Reply::Judge(false) | Reply::Review(false) => "rejected",
             Reply::Repair(None) => "no_valid_edit",
