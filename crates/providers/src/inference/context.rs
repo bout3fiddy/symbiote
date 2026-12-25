@@ -1,4 +1,5 @@
 use crate::catalog::MODELS;
+use crate::verification::probe_of;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -215,7 +216,6 @@ fn companions(snapshot: &Snapshot) -> Vec<Value> {
         json!({
             "path": file.path,
             "size": file.source.len(),
-            "next_byte": source.len(),
             "source": source,
         })
     });
@@ -237,13 +237,27 @@ fn folders<'a>(paths: impl Iterator<Item = &'a String>) -> BTreeMap<&'a str, Str
     folders
 }
 
-pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, step: &Step) -> String {
+fn shown(command: &[String]) -> String {
+    assert!(!command.is_empty());
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    let words = command.iter().map(|word| {
+        if !word.is_empty() && word.chars().all(is_plain) {
+            return word.clone();
+        }
+        format!("'{}'", word.replace('\'', "'\\''"))
+    });
+    let shown = words.collect::<Vec<_>>().join(" ");
+    assert!(shown.len() >= command.len());
+    shown
+}
+
+pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, step: &Step) -> Result<String> {
     let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
     let mut prefix = match step {
         Step::Find => {
             json!({"runtime": plan.recipe.runtime, "package": snapshot.package})
         }
-        _ => focused(plan, snapshot),
+        _ => focused(plan, snapshot, step)?,
     };
     if !is_vote && !matches!(step, Step::Find) {
         prefix["companions"] = json!(companions(snapshot));
@@ -255,22 +269,25 @@ pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, step: &Step) -> String {
     }
     let prefix = prefix.to_string();
     assert!(prefix.starts_with('{'));
-    prefix
+    Ok(prefix)
 }
 
-fn focused(plan: &Plan, snapshot: &Snapshot) -> Value {
+fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step) -> Result<Value> {
+    let (probe_path, probe_command) = probe_of(plan, step.claim())?;
+    let checks = plan.recipe.checks.iter();
+    let checks: Vec<_> = checks.map(|command| shown(command)).collect();
     let source = page(&snapshot.source);
     assert!(source.len() <= snapshot.source.len());
     let mut focused = json!({
         "path": plan.target,
-        "probe_path": snapshot.probe_path,
-        "probe_command": plan.recipe.probe_command.join(" "),
+        "probe_path": probe_path,
+        "probe_command": shown(&probe_command),
+        "checks": checks,
         "runtime": plan.recipe.runtime,
         "project_probe_format": plan.recipe.probe_format,
         "package": snapshot.package,
         "source": source,
         "source_size": snapshot.source.len(),
-        "source_next_byte": source.len(),
         "neighbor": snapshot.neighbor.as_deref().map(page),
         "max_files": plan.files_max(),
     });
@@ -282,5 +299,5 @@ fn focused(plan: &Plan, snapshot: &Snapshot) -> Value {
     }
     assert!(focused["path"].is_string());
     assert!(focused["companions"].is_null());
-    focused
+    Ok(focused)
 }

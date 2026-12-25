@@ -59,6 +59,11 @@ impl<'a> Desk<'a> {
         Copy::known(self.machine, self.name.clone())
     }
 
+    pub(crate) fn base(&self) -> String {
+        assert!(!self.name.is_empty());
+        machine::base(self.place.0)
+    }
+
     pub(crate) fn is_there(&self) -> Result<bool> {
         assert!(self.original.is_some());
         let is_there = machine::names(self.machine)?.contains(&self.name);

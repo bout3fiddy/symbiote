@@ -135,9 +135,7 @@ impl HandoffModel {
         if payload["repo_docs"].to_string().contains("AGENTS.md") {
             self.saw_docs = true;
         }
-        if payload["source_size"].as_u64().is_some_and(|n| n > 0)
-            && payload["source_next_byte"].as_u64().is_some_and(|n| n > 0)
-        {
+        if payload["source_size"].as_u64().is_some_and(|n| n > 0) {
             self.saw_source_size = true;
         }
         self.saw_change_diff = payload["change_diff"]

@@ -223,29 +223,37 @@ struct Existing<'a> {
     command: Vec<String>,
 }
 
+pub(crate) fn probe_of<'a>(
+    plan: &'a Plan,
+    claim: Option<&'a symbiote_core::Claim>,
+) -> Result<(&'a String, Vec<String>)> {
+    let recipe = &plan.recipe;
+    let own = claim.and_then(|claim| Some((claim.existing.as_ref()?, &claim.title)));
+    let Some((path, title)) = own else {
+        return Ok((&recipe.probe_path, recipe.probe_command.clone()));
+    };
+    let command = recipe.test_command(path, Some(title));
+    let command = command.context("invalid test selection")?;
+    assert!(recipe.runtime.is_test(path));
+    assert!(!command.is_empty());
+    Ok((path, command))
+}
+
 fn existing_test<'a>(
-    plan: &Plan,
+    plan: &'a Plan,
     snapshot: &Snapshot,
     claim: Option<&'a symbiote_core::Claim>,
 ) -> Result<Option<Existing<'a>>> {
-    let Some(claim) = claim else {
+    let Some(claim) = claim.filter(|claim| claim.existing.is_some()) else {
         return Ok(None);
     };
-    let Some(path) = claim.existing.as_ref() else {
-        return Ok(None);
-    };
+    let (path, command) = probe_of(plan, Some(claim))?;
     let title = &claim.title;
-    let command = plan
-        .recipe
-        .test_command(path, Some(title))
-        .context("invalid test selection")?;
     ensure!(
         (plan.context.contains(path) || plan.hardening.contains_key(path))
             && bounded(&snapshot.path().join(path), SOURCE_BYTES_MAX)? == claim.probe.as_bytes(),
         "changed original test"
     );
-    assert!(plan.recipe.runtime.is_test(path));
-    assert!(!command.is_empty());
     assert!(!title.is_empty());
     Ok(Some(Existing {
         path,

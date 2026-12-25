@@ -31,6 +31,8 @@ pub struct Sheet {
     pub fast: bool,
     #[serde(skip)]
     pub origin: Option<Origin>,
+    #[serde(skip)]
+    pub over: Vec<String>,
 }
 
 impl Repo {

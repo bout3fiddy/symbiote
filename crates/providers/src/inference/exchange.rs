@@ -89,6 +89,7 @@ pub(super) struct Exchange<'a> {
     pub prefix: &'a str,
     pub effort: Effort,
     pub spares: &'a [&'static str],
+    pub without: &'a [String],
     pub plan: &'a Plan,
     pub snapshot: &'a Snapshot,
     pub origin: Option<&'a Origin>,
@@ -110,7 +111,10 @@ struct Conversation {
     wrapping: bool,
     warned: bool,
     forced: bool,
+    base: String,
+    copy: String,
     original: Option<String>,
+    reply: Option<Response>,
     answer: Option<Value>,
 }
 
@@ -132,7 +136,7 @@ fn opening(prefix: String, stage: &Value, id: &str) -> Vec<Message> {
     ]
 }
 
-fn can_resume(error: &anyhow::Error) -> bool {
+pub(super) fn can_resume(error: &anyhow::Error) -> bool {
     error.is::<BudgetStop>() || error.is::<Unavailable>()
 }
 
@@ -149,7 +153,7 @@ pub(super) fn is_spent(origin: &Origin, who: &str) -> Result<bool> {
 impl<'a> Exchange<'a> {
     fn desk(&self) -> Desk<'a> {
         let own = self.origin;
-        let name = own.map_or_else(passing, |own| kept(&own.project, own.run, self.who));
+        let name = own.map_or_else(passing, |own| kept(own, self.who, self.files));
         assert!(!self.who.is_empty());
         Desk {
             machine: self.machine,
@@ -185,7 +189,7 @@ impl<'a> Exchange<'a> {
             Err(error) => can_resume(error),
         };
         match self.origin {
-            Some(own) if !is_kept => own.forget(self.who)?,
+            Some(_) if !is_kept => sheet.over.push(self.who.to_owned()),
             Some(_) => {}
             None => desk.close()?,
         }
@@ -213,15 +217,20 @@ impl<'a> Exchange<'a> {
             } else {
                 let message_bytes = chat.bytes(model)?;
                 ensure!(message_bytes <= CONTEXT_BYTES_MAX, "context full");
-                self.save(&chat)?;
-                let reply = chat.ask(model, &self, (message_bytes, profile), &mut sheet.meter)?;
-                let asked = sheet.meter.calls.len() - 1;
                 let meter = &mut sheet.meter;
+                let reply = if let Some(reply) = chat.reply.take() {
+                    meter.calls.push(resumed(self.id)?);
+                    Ok(reply)
+                } else {
+                    self.save(&chat)?;
+                    chat.ask(model, &self, (message_bytes, profile), meter)?
+                };
+                let asked = meter.calls.len() - 1;
+                chat.turns += 1;
                 let answer = match reply {
                     Ok(reply) => chat.accept(model, reply, message_bytes, (&self, desk), meter),
                     Err(error) => Err(error),
                 };
-                chat.turns += 1;
                 match answer {
                     Ok(Some(data)) => data,
                     Ok(None) => continue,
@@ -263,6 +272,16 @@ impl<'a> Exchange<'a> {
         bail!("incomplete inference")
     }
 
+    fn keep(&self, chat: &Conversation, reply: &Response) -> Result<()> {
+        assert!(chat.reply.is_none());
+        let Some(own) = self.origin else {
+            return Ok(());
+        };
+        let mut chat = json!(chat);
+        chat["reply"] = json!(reply);
+        own.save(self.who, &chat)
+    }
+
     fn save(&self, chat: &Conversation) -> Result<()> {
         assert!(!chat.messages.is_empty());
         assert_eq!(chat.model, self.id);
@@ -282,37 +301,35 @@ fn resumed(id: &str) -> Result<Meter> {
 
 impl Conversation {
     fn begin(task: &Exchange<'_>, stage: &Value, desk: &mut Desk<'_>) -> Result<Self> {
-        let known = task
-            .origin
-            .map(|own| own.talk(task.who))
-            .transpose()?
-            .flatten();
-        let Some((is_same, known)) = known else {
-            return Ok(Self::open(task, stage));
+        let known = task.origin.map(|own| own.talk(task.who)).transpose()?;
+        let known = known.flatten();
+        let known = known.map(|(is_same, chat)| (is_same, serde_json::from_value::<Self>(chat)));
+        let Some((is_same, Ok(mut chat))) = known else {
+            return Ok(Self::open(task, stage, desk));
         };
-        let Ok(mut chat) = serde_json::from_value::<Self>(known) else {
-            return Ok(Self::open(task, stage));
-        };
-        desk.original.clone_from(&chat.original);
-        let is_vote = matches!(chat.answer, Some(_)) && stage["evidence"]["edit"].is_object();
-        let has_copy = desk.original.is_none() || desk.is_there()?;
-        let is_long = json!(chat.messages).to_string().len() > REUSED_BYTES_MAX;
-        assert!(!chat.messages.is_empty());
-        if !has_copy || !is_same && (chat.answer.is_none() || is_long) {
+        let own = Some(&chat).filter(|chat| chat.copy == desk.name);
+        desk.original = own.and_then(|chat| chat.original.clone());
+        let is_open = is_same || chat.can_carry_on(task, desk);
+        if !is_open || desk.original.is_some() && !desk.is_there()? {
             desk.original = None;
-            return Ok(Self::open(task, stage));
+            return Ok(Self::open(task, stage, desk));
         }
-        if is_same {
-            chat.go_on();
-            return Ok(chat);
+        if !is_same {
+            return Ok(chat.renewed(stage, desk));
         }
-        if is_vote {
-            desk.original = None;
-        }
-        Ok(chat.renewed(stage))
+        assert_eq!(chat.copy, desk.name);
+        chat.go_on();
+        Ok(chat)
     }
 
-    fn open(task: &Exchange<'_>, stage: &Value) -> Self {
+    fn can_carry_on(&self, task: &Exchange<'_>, desk: &Desk<'_>) -> bool {
+        assert!(!self.messages.is_empty());
+        let is_excluded = task.without.contains(&self.model);
+        let is_long = json!(self.messages).to_string().len() > REUSED_BYTES_MAX;
+        self.answer.is_some() && self.base == desk.base() && !is_excluded && !is_long
+    }
+
+    fn open(task: &Exchange<'_>, stage: &Value, desk: &Desk<'_>) -> Self {
         assert!(!task.prefix.is_empty());
         assert!(!task.spares.contains(&task.id));
         let line = task.spares.iter().take(SPARES_MAX);
@@ -320,6 +337,8 @@ impl Conversation {
             model: task.id.to_owned(),
             line: line.map(|spare| (*spare).to_owned()).collect(),
             messages: opening(task.prefix.into(), stage, task.id),
+            base: desk.base(),
+            copy: desk.name.clone(),
             ..Default::default()
         }
     }
@@ -351,7 +370,7 @@ impl Conversation {
         assert!(!self.messages.is_empty());
     }
 
-    fn renewed(mut self, stage: &Value) -> Self {
+    fn renewed(mut self, stage: &Value, desk: &Desk<'_>) -> Self {
         assert!(matches!(self.messages.last(), Some(Message::Assistant(_))));
         let size = json!(self.messages).to_string().len();
         let edit = &stage["evidence"]["edit"];
@@ -370,7 +389,9 @@ impl Conversation {
             model: self.model,
             line: self.line,
             messages: self.messages,
-            original: self.original,
+            base: self.base,
+            copy: desk.name.clone(),
+            original: desk.original.clone(),
             slack: size.saturating_sub(CONTEXT_WRAP_BYTES - ROOM_BYTES),
             turns: if is_more { self.turns } else { 0 },
             ..Default::default()
@@ -396,7 +417,9 @@ impl Conversation {
         let mut attempts = Attempts::default();
         let (mut call, mut asked) = (self.call(task.id), Instant::now());
         for _ in 0..ATTEMPTS_MAX {
-            let request = self.request(task, message_bytes, profile);
+            self.wrap_up(message_bytes);
+            let keep = |reply: &Response| task.keep(self, reply);
+            let request = self.request(task, profile, &keep);
             let error = match complete(model, request, &mut call, asked) {
                 Err(error) => error,
                 answer => {
@@ -444,14 +467,8 @@ impl Conversation {
         is_changed
     }
 
-    fn request<'b>(
-        &'b mut self,
-        task: &Exchange<'b>,
-        bytes: usize,
-        profile: Profile,
-    ) -> Request<'b> {
+    fn wrap_up(&mut self, bytes: usize) {
         let turn = self.turns;
-        assert_eq!(profile.id, task.id);
         assert!(turn <= TURNS_MAX + CORRECTIONS_MAX);
         if !self.forced && (turn >= TURNS_MAX || bytes >= CONTEXT_WRAP_BYTES) {
             self.finish();
@@ -459,17 +476,25 @@ impl Conversation {
             self.warned = true;
             self.prompt(WARN);
         }
-        let wrapping = self.wrapping;
-        let effort = profile.effort(task.effort, wrapping);
-        assert!(!self.forced || wrapping);
         assert!(turn < TURNS_MAX || self.forced);
+    }
+
+    fn request<'b>(
+        &'b self,
+        task: &Exchange<'b>,
+        profile: Profile,
+        keep: &'b dyn Fn(&Response) -> Result<()>,
+    ) -> Request<'b> {
+        assert_eq!(profile.id, task.id);
+        assert!(!self.forced || self.wrapping);
         Request {
             profile,
-            effort,
+            effort: profile.effort(task.effort, self.wrapping),
             max_tokens: profile.tokens_max,
-            can_call: !wrapping,
+            can_call: !self.wrapping,
             messages: &self.messages,
             origin: task.origin,
+            keep: Some(keep),
         }
     }
 

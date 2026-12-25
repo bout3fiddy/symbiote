@@ -50,7 +50,7 @@ pub(super) fn write(
         Step::Derive => (include_str!("../../prompts/derive.txt"), passage(basis)),
         _ => (
             include_str!("../../prompts/find.txt"),
-            context::prefix(plan, snapshot, step),
+            context::prefix(plan, snapshot, step)?,
         ),
     };
     assert!(!spares.contains(&id));
@@ -61,6 +61,7 @@ pub(super) fn write(
         prefix: &prefix,
         effort: KNOBS.hunt,
         spares: &spares,
+        without: &[],
         plan,
         snapshot,
         origin: origin.as_ref(),

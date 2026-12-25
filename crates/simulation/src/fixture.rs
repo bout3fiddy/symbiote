@@ -90,8 +90,8 @@ impl<W: Workers> Workers for OneFind<'_, W> {
         sheet: &mut Sheet,
     ) -> Result<Reply> {
         let reply = self.0.execute(step, plan, snapshot, sheet)?;
-        if let (Step::Hunt, Some(own)) = (step, &sheet.origin) {
-            own.forget("hunt")?;
+        if *step == Step::Hunt {
+            sheet.over.push("hunt".into());
         }
         Ok(reply)
     }

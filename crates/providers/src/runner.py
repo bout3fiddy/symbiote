@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -19,6 +20,9 @@ FAILED_FIELD_BYTES_MAX = 256
 SETUP_SECS = 240
 CHECK_SECS = 720
 PROBE_SECS = 120
+SPARE_BYTES = 512 * 1024 * 1024
+KILLED = (-9, 137)
+FAULT = 75
 RECIPE = config["recipe"]
 TEST_FAILED = {
     "go": r"\s*--- FAIL: (\S+) .*",
@@ -49,11 +53,30 @@ SUITE_ENDED = {
 }
 
 
+def fault(name):
+    print("SYMBIOTE_FAULT=" + name)
+    raise SystemExit(FAULT)
+
+
+def ended(args, seconds, log=subprocess.DEVNULL, env=None):
+    try:
+        code = subprocess.run(
+            args, stdin=subprocess.DEVNULL, stdout=log,
+            stderr=subprocess.STDOUT, timeout=seconds, env=env
+        ).returncode
+    except subprocess.TimeoutExpired:
+        fault("timed_out")
+    except OSError:
+        fault("not_started")
+    if code in KILLED:
+        fault("killed")
+    if code != 0 and shutil.disk_usage(Path.cwd()).free < SPARE_BYTES:
+        fault("disk_full")
+    return code
+
+
 def command(args, seconds):
-    return subprocess.run(
-        args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, timeout=seconds
-    ).returncode == 0
+    return ended(args, seconds) == 0
 
 
 TIMINGS = []
@@ -205,15 +228,8 @@ def extract_failures(log, runtime):
 
 def measured(phase, index, function):
     start = time.monotonic_ns()
-    try:
-        result = function()
-        code = result["code"] if isinstance(result, dict) else result
-    except subprocess.TimeoutExpired:
-        code = 124
-        result = {"code": code, "output": ""} if phase == "probe" else code
-    except OSError:
-        code = 127
-        result = {"code": code, "output": ""} if phase == "probe" else code
+    result = function()
+    code = result["code"] if isinstance(result, dict) else result
     TIMINGS.append({"phase": phase, "index": index, "code": code,
                     "duration_ms": (time.monotonic_ns() - start) // 1_000_000})
     return result
@@ -262,23 +278,11 @@ def group(phase, commands, timeout):
     for index, args in enumerate(commands):
         def run():
             with tempfile.TemporaryFile() as log:
-                try:
-                    code = subprocess.run(
-                        args,
-                        stdin=subprocess.DEVNULL,
-                        stdout=log,
-                        stderr=subprocess.STDOUT,
-                        timeout=timeout,
-                    ).returncode
-                except subprocess.TimeoutExpired:
-                    code = 124
+                code = ended(args, timeout, log)
                 if code != 0:
-                    if not CHECK_DIAGNOSTIC:
-                        note = diagnostic_excerpt(log)
-                        if not note and code == 124:
-                            note = f"{phase}[{index}] timed out after {timeout}s"
-                        if note:
-                            CHECK_DIAGNOSTIC.append(note)
+                    note = None if CHECK_DIAGNOSTIC else diagnostic_excerpt(log)
+                    if note:
+                        CHECK_DIAGNOSTIC.append(note)
                     extracted, is_clear = extract_failures(log, RECIPE["runtime"])
                     if not extracted and RECIPE["runtime"] == "bun":
                         extracted, is_clear = extract_failures(log, "node")
@@ -288,7 +292,7 @@ def group(phase, commands, timeout):
                     if (
                         phase == "check"
                         and index + 1 == len(commands)
-                        and 0 < code < 124
+                        and code > 0
                         and is_clear
                     ):
                         SUITE_ONLY_FAIL[0] = True
@@ -359,13 +363,7 @@ def replay_existing(case):
     runtime = RECIPE["runtime"]
     title = case["title"]
     with tempfile.TemporaryFile() as log:
-        code = subprocess.run(
-            case["command"],
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            timeout=PROBE_SECS,
-        ).returncode
+        code = ended(case["command"], PROBE_SECS, log)
         if runtime == "bun":
             result = bun_case(log, [case["path"], title])
             code = 2 if result is None else int(result != "passed")
@@ -418,15 +416,12 @@ def replay(existing=False):
     if existing:
         return replay_existing(config["existing"])
     with tempfile.TemporaryFile() as output:
-        run = subprocess.run(
-            RECIPE["probe_command"], stdin=subprocess.DEVNULL,
-            stdout=output, stderr=subprocess.STDOUT, timeout=PROBE_SECS
-        )
+        code = ended(RECIPE["probe_command"], PROBE_SECS, output)
         output.seek(0)
         data = output.read(OUTPUT_BYTES_MAX + 1)
         if len(data) > OUTPUT_BYTES_MAX:
             data = bun_summary(output) if RECIPE["runtime"] == "bun" else b""
-        return {"code": run.returncode, "output": data.decode("utf-8", "replace")}
+        return {"code": code, "output": data.decode("utf-8", "replace")}
 
 
 def probe_source(text):
@@ -477,14 +472,8 @@ def seeds(first, count, template, mutant=False):
             for part in template
         ]
         with tempfile.TemporaryFile() as output:
-            result = subprocess.run(
-                args,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                env={**os.environ, "SIM_JOBS": str(min(size, 3)), "STEPS": str(steps)},
-                timeout=CHECK_SECS,
-            )
+            env = {**os.environ, "SIM_JOBS": str(min(size, 3)), "STEPS": str(steps)}
+            code = ended(args, CHECK_SECS, output, env)
             output.seek(0)
             failed = None
             passed = False
@@ -496,11 +485,11 @@ def seeds(first, count, template, mutant=False):
                     passed = True
                 while line and not line.endswith(b"\n"):
                     line = output.readline(OUTPUT_BYTES_MAX)
-            if result.returncode == 0 and failed is None and passed:
+            if code == 0 and failed is None and passed:
                 return None
-            if result.returncode and failed is not None and start <= failed < start + size:
+            if code and failed is not None and start <= failed < start + size:
                 return failed
-            if mutant and result.returncode != 0 and failed is None:
+            if mutant and code != 0 and failed is None:
                 return "skipped"
             raise ValueError("unconfirmed simulator result")
     failed = trial(first, count, 500)

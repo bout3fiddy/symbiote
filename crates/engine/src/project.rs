@@ -207,19 +207,6 @@ pub struct Inventory {
 }
 
 impl Plan {
-    pub fn recipe_beside(&self, target: &str) -> Result<Recipe> {
-        ensure!(
-            self.editable.contains_key(target),
-            "no source to stand beside"
-        );
-        let paths: Vec<_> = self.files.iter().map(|file| file.path.as_str()).collect();
-        let (runtime, (config, package)) = (self.recipe.runtime, &self.config);
-        let recipe = config.recipe(runtime, target, package, &paths)?;
-        assert_eq!(recipe.setup, self.recipe.setup);
-        assert!(target != self.target || recipe.probe_path == self.recipe.probe_path);
-        Ok(recipe)
-    }
-
     pub fn key(&self) -> String {
         format!("{}:{:?}", self.base.head, self.recipe.runtime)
     }

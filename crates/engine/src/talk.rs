@@ -1,5 +1,5 @@
 use crate::database::{self, Database, Saving, rows};
-use crate::{Origin, Plan, Repo};
+use crate::{Origin, Plan, Repo, Sheet};
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -64,24 +64,19 @@ impl Origin {
         assert_eq!(saved, 1);
         Ok(())
     }
-
-    pub fn forget(&self, who: &str) -> Result<()> {
-        self.store().change(|db| forget(db, self.run, who))
-    }
 }
 
-pub fn open_talks(project: &str) -> Result<Vec<(u64, String)>> {
+pub fn open_copies(project: &str) -> Result<Vec<String>> {
     let store = database::store(Path::new(project));
-    let sql = "SELECT json_array(run, who) FROM talk ORDER BY run";
+    let sql = "SELECT record -> '$.copy' FROM talk ORDER BY run";
     if store.read::<Value>(sql, [])?.is_empty() {
         return Ok(vec![]);
     }
-    let open: Vec<(u64, String)> = store.change(|db| {
+    let open: Vec<String> = store.change(|db| {
         db.execute(ENDED, [])?;
         rows(db, sql, [])
     })?;
-    assert!(open.iter().all(|(run, _)| *run > 0));
-    assert!(open.is_sorted_by(|one, next| one.0 <= next.0));
+    assert!(open.iter().all(|copy| !copy.is_empty()));
     Ok(open)
 }
 
@@ -98,6 +93,14 @@ pub(crate) fn forget(db: &Saving<'_>, run: u64, who: &str) -> Result<()> {
     assert!(!who.is_empty());
     let sql = "DELETE FROM talk WHERE run = ?1 AND who GLOB ?2";
     db.execute(sql, (run, who)).map(drop).map_err(Into::into)
+}
+
+pub(crate) fn over(db: &Saving<'_>, run: u64, sheet: &mut Sheet) -> Result<()> {
+    for who in sheet.over.drain(..) {
+        forget(db, run, &who)?;
+    }
+    assert!(sheet.over.is_empty());
+    Ok(())
 }
 
 pub(crate) fn keep(db: &Saving<'_>, run: u64, next: &Step) -> Result<()> {

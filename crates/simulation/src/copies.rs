@@ -145,6 +145,7 @@ impl Machine for Folders {
             ["run", _, "on", ..] => Ok(said(STARTED)),
             ["run", name, "off", _, command @ ..] => self.run(name, command, (input, kept, secs)),
             ["end", _] => Ok(said("")),
+            ["drop", base] if base.starts_with("base-") => Ok(said("")),
             ["free"] => Ok(said(FREE)),
             ["list"] => Ok(said(
                 &self

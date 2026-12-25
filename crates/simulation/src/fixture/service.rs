@@ -143,8 +143,8 @@ impl<W: Workers> Workers for Shift<'_, W> {
         }
         let is_over = *step == Step::Hunt && !switches.is_asked_on.load(Ordering::Relaxed);
         let reply = team.execute(step, plan, snapshot, sheet)?;
-        if let Some(own) = sheet.origin.as_ref().filter(|_| is_over) {
-            own.forget("hunt")?;
+        if is_over {
+            sheet.over.push("hunt".into());
         }
         Ok(reply)
     }

@@ -1335,15 +1335,15 @@ pub(super) fn killed(repo: &Repo) -> Result<()> {
 }
 
 fn cut_at_each_save() -> Result<()> {
-    for (saves, asked, written, paid) in [
-        (0, 0, 0, 1),
-        (1, 0, 0, 1),
-        (2, 0, 0, 1),
-        (3, 0, 0, 1),
-        (4, 0, 0, 1),
-        (5, 1, 0, 2),
-        (6, 1, 1, 1),
-        (7, 1, 1, 1),
+    for (saves, asked, written) in [
+        (0, 0, 0),
+        (1, 0, 0),
+        (2, 0, 0),
+        (3, 0, 0),
+        (4, 0, 0),
+        (5, 1, 0),
+        (6, 1, 1),
+        (7, 1, 1),
     ] {
         let dir = tempdir()?;
         let repo = project(dir.path())?;
@@ -1368,16 +1368,9 @@ fn cut_at_each_save() -> Result<()> {
         }
         team.model.enter(&repo)?;
         let tally = team.model.tally(&repo)?;
-        assert_eq!(
-            team.model.model.asked.len(),
-            paid,
-            "paid twice after save {saves}"
-        );
-        assert_eq!(
-            tally.lost.len(),
-            paid - 1,
-            "an unsaved answer is told of once"
-        );
+        let paid = team.model.model.asked.len();
+        assert_eq!(paid, 1, "paid twice after save {saves}");
+        assert_eq!(tally.lost.len(), asked - written, "told at save {saves}");
         let rows = rows(&repo, None)?;
         let ends: Vec<_> = rows.iter().map(|row| (row.tries, row.outcome)).collect();
         assert_eq!(ends, [(0, None), (0, None), (1, Some(Outcome::Written))]);

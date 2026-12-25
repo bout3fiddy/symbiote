@@ -443,9 +443,7 @@ impl Snapshot {
         let Body::Fix(edit) = &given.body else {
             return Ok(Reply::Review(true));
         };
-        let own = sheet.origin.iter();
-        own.map(|own| own.forget("repair"))
-            .collect::<Result<()>>()?;
+        sheet.over.push("repair".into());
         let edit: Edit = serde_json::from_value(edit.clone())?;
         let fits = self.fits(plan, &edit);
         let is_fit = fits.is_ok();

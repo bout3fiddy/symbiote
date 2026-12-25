@@ -2,11 +2,12 @@ use crate::sandbox::{OUTPUT_BYTES_MAX, Unavailable, archive};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_engine::process::{self, KILLED, Ran};
-use symbiote_engine::{Plan, RUNNER, Snapshot, open_talks};
+use symbiote_engine::{Origin, Plan, RUNNER, Snapshot, open_copies};
 
 const TOOL: &str = "/usr/local/sbin/copy";
 const STARTED: &[u8] = b"symbiote:started\n";
@@ -21,6 +22,13 @@ const NOTE_BYTES_MAX: usize = 4 * 1024;
 const MACHINE: Unavailable = Unavailable("machine_unavailable");
 const FULL: Unavailable = Unavailable("machine_out_of_disk");
 const CROWDED: Unavailable = Unavailable("machine_out_of_memory");
+const FAULTS: [(&str, Unavailable); 4] = [
+    ("timed_out", Unavailable("check_timed_out")),
+    ("killed", CROWDED),
+    ("not_started", Unavailable("check_not_started")),
+    ("disk_full", FULL),
+];
+const FAULT: &str = "SYMBIOTE_FAULT=";
 const START: &str = "exec 2>&1; printf 'symbiote:started\\n'; eval \"$1\"";
 const UNPACK: &str = "set -e; tar -xzmf -; git init -q -b main; git add -Af .
     git -c user.name=symbiote -c user.email=symbiote@localhost commit -qm project";
@@ -80,13 +88,14 @@ pub(crate) fn passing() -> String {
     format!("temp-{}-{nr}", std::process::id())
 }
 
-pub(crate) fn kept(project: &str, run: u64, who: &str) -> String {
-    assert!(run > 0);
+pub(crate) fn kept(own: &Origin, who: &str, files: &BTreeMap<String, String>) -> String {
+    assert!(own.run > 0);
     assert!(!who.is_empty());
+    let project = digest(&json!(own.project));
     format!(
-        "talk-{}-{run}-{}",
-        digest(&json!(project)),
-        digest(&json!(who))
+        "talk-{project}-{}-{}",
+        own.run,
+        digest(&json!([who, files]))
     )
 }
 
@@ -165,13 +174,18 @@ impl<'a> Copy<'a> {
             return Err(fault.into());
         }
         let said = String::from_utf8_lossy(&ran.head);
+        let told = said.lines().find_map(|line| line.strip_prefix(FAULT));
+        let known = FAULTS.iter().find(|(name, _)| told == Some(name));
+        if let Some((_, fault)) = known.filter(|_| ran.code != 0) {
+            return Err((*fault).into());
+        }
         ensure!(ran.code == 0, "exited with {}: {said:.2000}", ran.code);
         ensure!(ran.size == ran.head.len(), "oversized output");
         Ok(ran.head)
     }
 }
 
-fn base(plan: &Plan) -> String {
+pub(crate) fn base(plan: &Plan) -> String {
     let (recipe, undo) = (&plan.recipe, plan.undo.as_ref());
     let undo = undo.map(|undo| &undo.commit);
     assert!(!plan.base.head.is_empty());
@@ -235,11 +249,7 @@ pub(crate) fn tidy(machine: &dyn Machine, project: &str) -> Result<()> {
     assert!(!project.is_empty());
     let own = format!("talk-{}-", digest(&json!(project)));
     let names = names(machine)?;
-    let open = open_talks(project)?;
-    let open: Vec<_> = open
-        .iter()
-        .map(|(run, who)| kept(project, *run, who))
-        .collect();
+    let open = open_copies(project)?;
     assert!(open.iter().all(|name| name.starts_with(&own)));
     let is_left = |name: &&String| {
         let mut parts = name.split('-');

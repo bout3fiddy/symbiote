@@ -14,5 +14,6 @@ pub(super) fn scripted(
     let said = reply["choices"][0]["message"]["content"].as_str();
     let said = said.map(serde_json::from_str::<Value>);
     copies::hand_in(&said.and_then(Result::ok).unwrap_or_default());
-    decode(request.profile, reply)
+    let reply = decode(request.profile, reply)?;
+    request.kept(&reply).map(|()| reply)
 }

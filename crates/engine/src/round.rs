@@ -503,6 +503,7 @@ impl Round {
         mut sheet: Sheet,
     ) -> Result<Option<(Reply, Sheet)>> {
         self.claim(db)?;
+        talk::over(db, self.ticket.id, &mut sheet)?;
         let step = self.next.step.clone();
         let refused = match step {
             Step::Judge(_) => Outcome::Unproven,
@@ -724,12 +725,13 @@ impl Round {
         self: Box<Self>,
         controller: &mut Controller<'_>,
         error: &anyhow::Error,
-        sheet: Sheet,
+        mut sheet: Sheet,
     ) -> Result<Record> {
         assert!(self.ticket.proposal.is_none());
         let (id, ticket) = (self.ticket.id, self.ticket);
         let by = BudgetStop::cut_off(error)?;
         let run = controller.repo.change(|db| {
+            talk::over(db, id, &mut sheet)?;
             journal::update(db, id, |trace| trace.measured(sheet, Err(error)))?;
             if ticket.bug.is_some() || matches!(by, CutOff::Paused(_)) {
                 return state::leave(db, id, by);

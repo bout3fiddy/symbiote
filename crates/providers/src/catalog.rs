@@ -106,29 +106,19 @@ impl Profile {
     pub fn discipline(self) -> &'static str {
         let prompt = match model_family(self.id) {
             "deepseek" => {
-                "Work zero-shot without scripted chain-of-thought prose. Put \
-                independent reads and searches into one command; do not re-read unchanged spans \
-                and drop a lead after 2 checks without narrowing evidence."
+                "Work zero-shot without scripted chain-of-thought prose. Do not re-read \
+                unchanged spans and drop a lead after 2 checks without narrowing evidence."
             }
             "ergo" => {
-                "Put several reads and searches into one command to verify callers and guards \
-                directly. Keep rationale terse and citation-dense; when finished, emit one raw \
-                JSON object with zero prose or Markdown."
+                "Keep rationale terse and citation-dense; when finished, emit one raw JSON \
+                object with zero prose or Markdown."
             }
             "glm" => {
-                "Follow leading constraints strictly. Put several reads and searches into one \
-                command to verify every symbol and caller directly before answering, and strip unrelated \
-                changes or debug residue from any patch."
+                "Follow leading constraints strictly. Strip unrelated changes or debug residue \
+                from any patch."
             }
-            "kimi" => {
-                "Verify interprocedural callers, invariants, and sibling call sites directly, \
-                several in one command, before deciding. Keep verdicts and \
-                diffs minimal, citation-backed, and free of residue."
-            }
-            _ => {
-                "Verify every cited file and symbol directly. Do not repeat identical reads or \
-                searches; return raw double-quoted JSON only."
-            }
+            "kimi" => "Keep verdicts and diffs minimal, citation-backed, and free of residue.",
+            _ => "Do not repeat identical reads or searches; return raw double-quoted JSON only.",
         };
         assert!(prompt.is_ascii());
         assert!(prompt.len() <= 256);

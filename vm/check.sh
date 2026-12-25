@@ -92,6 +92,24 @@ network() {
         "curl -sS -m 5 http://169.254.169.254"
 }
 
+alive() {
+    if pgrep -xf "sleep $1" >/dev/null; then echo alive; else echo gone; fi
+}
+
+side_by_side() {
+    copy run check-a off 60 sleep 5551 &
+    one=$!
+    copy run check-b off 60 sleep 5552 &
+    two=$!
+    sleep 3
+    result "$(alive 5551) $(alive 5552)" "alive alive" "two copies run a command at once"
+    copy end check-a
+    result "$(alive 5551) $(alive 5552)" "gone alive" "one is ended and the other goes on"
+    copy end check-b
+    result "$(alive 5551) $(alive 5552)" "gone gone" "until it is ended too"
+    wait "$one" "$two" || :
+}
+
 ends() {
     started=$(date +%s)
     code=0
@@ -107,19 +125,7 @@ ends() {
     copy run check-a off 60 python3 -c "x = [bytearray(2**20) for _ in range(2**14)]" \
         >"$said" 2>&1 || code=$?
     result "$code" 137 "a command that takes all memory is ended"
-    copy run check-a off 60 sleep 50 &
-    ended=$!
-    copy run check-b off 60 sleep 4 &
-    other=$!
-    sleep 2
-    copy end check-a
-    code=0
-    wait "$ended" || code=$?
-    [ "$code" -ne 0 ] && code=ended
-    result "$code" ended "the command of one copy can be ended"
-    code=0
-    wait "$other" || code=$?
-    result "$code" 0 "and the others go on"
+    side_by_side
     copy end check-a
     result "$?" 0 "nothing to end is no fault"
     copy drop check-c 2>/dev/null || true

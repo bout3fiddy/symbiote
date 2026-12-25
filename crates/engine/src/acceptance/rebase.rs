@@ -323,6 +323,7 @@ impl Rebase {
             job.failure = reproduced(probes).map(str::to_owned);
         }
         moved.save(repo, |db| {
+            talk::over(db, run.id, &mut sheet)?;
             if reply.is_ok() {
                 talk::forget(db, run.id, "*")?;
             }

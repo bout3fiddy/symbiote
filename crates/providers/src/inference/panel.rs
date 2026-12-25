@@ -1,4 +1,5 @@
 use super::context::read_source;
+use super::exchange::can_resume;
 use super::{Exchange, ModelProvider, SUMMARY_CHARS_MAX, clean_summary};
 use crate::catalog::MODELS;
 use anyhow::{Context, Result, ensure};
@@ -9,7 +10,7 @@ use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Reply, Step, model_family};
-use symbiote_engine::{Basis, BudgetStop, Origin, Plan, Sheet, Snapshot};
+use symbiote_engine::{Basis, Origin, Plan, Sheet, Snapshot};
 
 const QUOTE_CHARS_MIN: usize = 12;
 const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of the invariant, and \
@@ -222,7 +223,7 @@ fn vote(
             .all(|call| call.model.as_deref() == Some(voter))
     );
     match outcome {
-        Err(err) if err.is::<BudgetStop>() => Err(err),
+        Err(err) if can_resume(&err) => Err(err),
         other => Ok(other.and_then(|vote| vote.map_err(anyhow::Error::msg))),
     }
 }
@@ -251,10 +252,11 @@ impl Ballot {
         assert!(!self.silent.iter().any(|known| known == voter));
         let start = sheet.meter.calls.len();
         sheet.meter.calls.extend(local.meter.calls);
+        sheet.over.extend(local.over);
         let last = sheet.meter.calls[start..].last_mut();
         let vote = match outcome {
             Ok(v) => v,
-            Err(err) if err.downcast_ref::<BudgetStop>().is_none() => {
+            Err(err) if !can_resume(&err) => {
                 self.silent.push(voter.to_owned());
                 return Ok(());
             }

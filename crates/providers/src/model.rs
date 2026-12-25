@@ -58,6 +58,15 @@ pub struct Request<'a> {
     pub messages: &'a [Message],
     pub can_call: bool,
     pub origin: Option<&'a Origin>,
+    pub keep: Option<&'a dyn Fn(&Response) -> Result<()>>,
+}
+
+impl Request<'_> {
+    pub fn kept(&self, reply: &Response) -> Result<()> {
+        assert!(!self.messages.is_empty());
+        let keep = self.keep.filter(|_| reply.validate().is_ok());
+        keep.map_or(Ok(()), |keep| keep(reply))
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,7 +92,7 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
-#[derive(Default, Debug, Eq, PartialEq)]
+#[derive(Default, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum Finish {
     Stop,
     Length,
@@ -93,7 +102,7 @@ pub enum Finish {
     Missing,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct Response {
     pub text: String,
     pub reasoning: Option<String>,
@@ -102,7 +111,7 @@ pub struct Response {
     pub usage: Usage,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Usage {
     pub input_tokens: Option<u32>,
     pub output_tokens: Option<u32>,

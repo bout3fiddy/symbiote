@@ -288,29 +288,22 @@ fn other_promises() -> Result<()> {
 }
 
 fn cut_at_each_save() -> Result<()> {
-    use Outcome::{Interrupted, Written};
     let hunts = [find("first way"), find("second way"), nothing()];
-    for (saves, saved, end) in [
-        (0, 0, Written),
-        (1, 0, Written),
-        (2, 0, Written),
-        (3, 1, Interrupted),
-        (4, 1, Interrupted),
-        (5, 2, Interrupted),
-        (6, 2, Interrupted),
-        (7, 2, Written),
-    ] {
+    for (saves, saved) in [0, 0, 0, 1, 1, 2, 2, 2].into_iter().enumerate() {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
-        cut_off(&repo, saves)?;
-        let first = hunted(&repo, &mut team(&hunts, "")?);
+        cut_off(&repo, saves as u64)?;
+        let mut hunters = team(&hunts, "")?;
+        let first = hunted(&repo, &mut hunters);
         assert!(first.is_err(), "not cut off after {saves}");
+        let asked = hunters.model.asked.len();
         revive(&repo)?;
         let bugs = listed(&repo, Kind::Bug)?.len();
         assert_eq!(bugs, saved, "lost a find after {saves}");
-        let left = if saved == 0 { &hunts[..] } else { &[] };
+        let left = &hunts[asked..];
         let mut hunters = team(left, "")?;
-        assert_eq!(hunted(&repo, &mut hunters)?, end, "cut after {saves}");
+        let end = hunted(&repo, &mut hunters)?;
+        assert_eq!(end, Outcome::Written, "cut after {saves}");
         assert_eq!(hunters.model.asked.len(), left.len(), "paid again");
         for bug in listed(&repo, Kind::Bug)? {
             let row = files(&repo)?;

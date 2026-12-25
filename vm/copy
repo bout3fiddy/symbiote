@@ -52,8 +52,8 @@ run() {
         *) usage ;;
     esac
     etc=
-    for name in ssl alternatives ld.so.cache passwd group hosts nsswitch.conf; do
-        etc="$etc --ro-bind /etc/$name /etc/$name"
+    for part in ssl alternatives ld.so.cache passwd group hosts nsswitch.conf; do
+        etc="$etc --ro-bind /etc/$part /etc/$part"
     done
     drop="setpriv --reuid=agent --regid=agent --clear-groups --inh-caps=-all"
     drop="$drop --bounding-set=-all --no-new-privs --"

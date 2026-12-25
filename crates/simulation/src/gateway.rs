@@ -27,6 +27,7 @@ fn context_policy() -> Result<()> {
         max_tokens: profile.tokens_max,
         can_call: false,
         origin: None,
+        keep: None,
     };
     let encoded = encode(request)?;
     assert_eq!(encoded["messages"][0]["content"], "small");

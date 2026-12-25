@@ -205,24 +205,22 @@ impl<M> Paid<M> {
         for id in 1..=repo.last_run()? {
             let run = repo.inspect(id, false)?;
             let list = |name: &str| run[name].as_array().into_iter().flatten();
-            let mut heard = BTreeMap::new();
             let mut told = |stage: &&Value| -> Result<Option<Value>> {
                 let mut asked = vec![];
                 for (_, call) in calls(stage) {
                     let nr = self.paid(id, (stage, call), &rows)?;
                     paid.extend(nr);
                     let is_heard = nr.is_none() && call["reason"] != "no_known_price";
-                    let model = call["model"].to_string();
                     let question = match nr {
-                        Some(nr) => self.asked.get(&nr).cloned(),
-                        None => heard.get(&model).filter(|_| is_heard).cloned(),
+                        Some(nr) => self.asked.get(&nr),
+                        None if is_heard => self.heard(id, (stage, call), &rows),
+                        None => None,
                     };
                     let is_last = stage["result"] != "error";
                     if is_heard && !is_last {
                         continue;
                     }
                     tally.reused += usize::from(is_heard && question.is_some());
-                    heard.extend(question.clone().map(|question| (model, question)));
                     asked.push(json!([question, call["reason"]]));
                 }
                 if stage["result"] == "interrupted" {
@@ -258,6 +256,21 @@ impl<M> Paid<M> {
         let all: Vec<u64> = rows.into_keys().collect();
         assert_eq!(paid, all, "a charge told of twice or never");
         Ok(tally)
+    }
+
+    fn heard(
+        &self,
+        run: u64,
+        (stage, call): (&Value, &Value),
+        rows: &BTreeMap<u64, Paying>,
+    ) -> Option<&Value> {
+        let begun = stage["started_ms"].as_u64()?;
+        let own = self.listed.iter().rev();
+        let own = own.filter(|(model, _)| call["model"] == **model);
+        let mut own = own.filter_map(|(_, row)| row.id.parse::<u64>().ok());
+        assert!(call["request"].is_null());
+        own.find(|id| rows[id].run == run && rows[id].attempt < begun)
+            .and_then(|id| self.asked.get(&id))
     }
 
     fn paid(

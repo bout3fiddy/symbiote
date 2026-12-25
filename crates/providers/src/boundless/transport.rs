@@ -245,7 +245,7 @@ impl<'a> Boundless<'a> {
             Ok(response) => {
                 self.observe_limits(&response)?;
                 match self.read_reply(response, &mut call) {
-                    Ok(reply) => return self.finished(sent, call, reply),
+                    Ok(reply) => return self.finished(request, sent, call, reply),
                     Err(error) => error,
                 }
             }
@@ -253,15 +253,24 @@ impl<'a> Boundless<'a> {
         Err(self.unfinished(&sent, call, error)?)
     }
 
-    fn finished(&mut self, sent: Sent, call: Call, reply: Value) -> Result<Response> {
+    fn finished(
+        &mut self,
+        request: Request<'_>,
+        sent: Sent,
+        call: Call,
+        reply: Value,
+    ) -> Result<Response> {
         assert!(call.received_bytes > 0 || call.flow.first_ms.is_none());
         let usage = call.timed(usage(call.profile, &reply));
+        let reply = decode_measured(reply, usage);
+        let kept = reply.iter().try_for_each(|reply| request.kept(reply));
         match usage.nano_usd() {
             Some(nano_usd) => self.pace.settle(&sent, &Charge::Answered(nano_usd))?,
             None => self.pace.ended(&sent)?,
         }
         assert!(self.failure_usage.is_none());
-        decode_measured(reply, usage).inspect_err(|_| self.failure_usage = Some(usage))
+        let reply = kept.and(reply);
+        reply.inspect_err(|_| self.failure_usage = Some(usage))
     }
 
     fn reject(&mut self, sent: Sent, mut response: HttpReply, call: Call) -> Result<anyhow::Error> {

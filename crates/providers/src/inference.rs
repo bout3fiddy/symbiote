@@ -50,13 +50,14 @@ pub fn ask(
             .is_some_and(|c| c.get("prior").and_then(|p| p.get("repair_probe")).is_some());
 
     let (id, message) = context::prepare(step, plan, sheet, is_mend)?;
-    let prefix = context::prefix(plan, snapshot, step);
+    let prefix = context::prefix(plan, snapshot, step)?;
     let job = [Action::Hunt, Action::Repair][usize::from(matches!(step, Step::Repair(_)))];
     let without = [&sheet.exclude_models[..], &sheet.writers, &[id.to_owned()]].concat();
     let spares = plan.standings.line(job, MODELS, &without);
     assert!(!spares.contains(&id));
     let origin = sheet.origin.clone();
     let files = standing(step, plan, snapshot)?;
+    let without = sheet.exclude_models.clone();
     let task = Exchange {
         id,
         who: &speaker(step)?,
@@ -68,6 +69,7 @@ pub fn ask(
             _ => KNOBS.hunt,
         },
         spares: &spares,
+        without: &without,
         plan,
         snapshot,
         origin: origin.as_ref(),
@@ -120,7 +122,7 @@ fn hunt(
     if let Some(own) = task.origin
         && is_spent(own, task.who)?
     {
-        own.forget(task.who)?;
+        sheet.over.push(task.who.to_owned());
         return Ok(None);
     }
     let done = task.checked(model, stage, sheet, |data, sheet, _| {
@@ -140,10 +142,8 @@ fn hunt(
     let found = done?;
     let mut basis = task.plan.basis.iter();
     let is_told = basis.any(|basis| basis.request["report"].is_string());
-    if let Some(own) = task.origin
-        && (is_mend || is_told)
-    {
-        own.forget(task.who)?;
+    if is_mend || is_told {
+        sheet.over.push(task.who.to_owned());
     }
     if found.is_none() && !is_mend && task.plan.undo.is_none() {
         let count = task.snapshot.companions.len();
@@ -493,6 +493,7 @@ pub fn check_reachability(
         prefix: &prefix,
         effort: Effort::High,
         spares,
+        without: &[],
         plan,
         snapshot,
         origin: None,
