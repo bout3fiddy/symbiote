@@ -433,7 +433,7 @@ impl Repo {
         if remote.merge(&fix.policy, &head)? == Merge::Refused {
             fix.job.phase = Phase::Checking(head);
             fix.save(self, |_| Ok(()))?;
-            bail!("GitHub refused the merge, review permissions and required checks or withdraw");
+            bail!("GitHub refused the merge, review permissions and required checks or refuse it");
         }
         let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
         fix.job.landed(main)
