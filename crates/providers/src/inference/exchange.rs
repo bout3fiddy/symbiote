@@ -733,7 +733,7 @@ impl Conversation {
                     has_run = true;
                     let told = desk.run(&command, secs)?;
                     self.original.clone_from(&desk.original);
-                    meter.note_command(&command, &task.plan.context);
+                    meter.note_paths(&command, &task.plan.context);
                     told
                 }
             };

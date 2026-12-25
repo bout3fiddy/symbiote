@@ -163,7 +163,7 @@ fn look_around(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let nothing = json!({"finding":null,"covered":"ok"});
     let says = [
         json!([
-            format!("cat {}", case.path),
+            format!("cat {0}; : ./{0}", case.path),
             format!("echo one >{NOTE}; cd /; exit 3")
         ]),
         json!([format!("cat {NOTE}; pwd; wc -c; exit 124"), "seq 1 20000"]),
@@ -202,10 +202,7 @@ fn look_around(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     assert_eq!(heard[5], ["exit 0\nlate\n"]);
     let reads = sheet.meter.calls.iter().flat_map(|call| &call.reads);
     let reads: Vec<_> = reads.collect();
-    assert!(
-        reads.contains(&&case.path.to_owned()),
-        "no trace: {reads:?}"
-    );
+    assert_eq!(reads, [case.path], "more or less than the path it read");
     assert!(
         !place.1.path().join(NOTE).exists(),
         "wrote outside its copy"

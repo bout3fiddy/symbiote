@@ -14,7 +14,6 @@ pub(crate) const TRACE_BYTES_MAX: usize = 1024 * 1024;
 pub(crate) const PROOF_BYTES_MAX: usize = 4 * 1024 * 1024;
 pub const WINDOW_MAX: u64 = 4096;
 const BATCH_MAX: u64 = 64;
-const COMMAND_BYTES_MAX: usize = 200;
 const _: () = {
     assert!(STAGES_MAX > 7 + 3 * symbiote_core::REPAIRS_MAX as usize);
     assert!(PROOF_BYTES_MAX > crate::PROBE_BYTES_MAX);
@@ -265,20 +264,20 @@ pub(crate) fn category(error: &anyhow::Error) -> String {
 }
 
 impl Meter {
-    pub fn note_command(&mut self, command: &str, known: &[String]) {
+    pub fn note_paths(&mut self, command: &str, known: &[String]) {
         let Some(call) = self.calls.last_mut() else {
             return;
         };
         assert!(call.calls.is_empty());
+        assert!(!command.is_empty());
         let is_part = |c: char| c.is_alphanumeric() || "/._-@+".contains(c);
         let words = command.split(|c| !is_part(c));
-        let paths = words.map(|word| word.trim_start_matches("./"));
-        let paths = paths.filter(|path| known.iter().any(|one| one == path));
-        let paths = paths.map(str::to_owned);
-        let ran = format!("?{}", clipped(command, COMMAND_BYTES_MAX));
-        assert!(!command.is_empty());
-        call.reads.extend(std::iter::once(ran).chain(paths));
-        call.reads.dedup();
+        for path in words.map(|word| word.trim_start_matches("./")) {
+            let is_new = !call.reads.iter().any(|read| read == path);
+            if is_new && known.iter().any(|one| one == path) {
+                call.reads.push(path.to_owned());
+            }
+        }
     }
 
     pub(crate) fn is_idle(&self) -> bool {
