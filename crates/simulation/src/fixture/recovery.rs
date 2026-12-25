@@ -220,7 +220,8 @@ impl Workers for Wait {
                 Ok(if is_placed {
                     Reply::Hunt(None)
                 } else {
-                    Reply::Rows(vec![])
+                    let basis = plan.basis.as_ref().context("no rule")?;
+                    Reply::Rows(vec![(basis.rows[0].id, vec![])])
                 })
             }
             _ => bail!("unexpected step"),

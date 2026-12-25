@@ -1,12 +1,12 @@
 use super::exchange::Exchange;
 use super::panel::quoted;
-use super::{TURNS_MAX, clean_summary, context};
+use super::{SUMMARY_CHARS_MAX, TURNS_MAX, clean_summary, context};
 use crate::catalog::MODELS;
 use crate::model::ModelProvider;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, ensure};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::intent::{
     BEHAVIOURS_MAX, Behaviour, Entry, Gone, HOW_CHARS_MAX, INVARIANTS_MAX, Invariant, PLACES_MAX,
     Place, Places, Reason, Skipped, WAYS_MAX, squeezed,
@@ -14,8 +14,11 @@ use symbiote_core::intent::{
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Reply, Step};
+use symbiote_engine::line::{Body, Row};
 use symbiote_engine::{Basis, Plan, Sheet, Snapshot};
 
+const UNREAD: &str = "no entry in rules has this row as a number. Read what it needs and \
+    give it one, or leave it out again: a guess does harm";
 const WHOLE: &str = include_str!("../../prompts/derive_whole.txt");
 
 type Checked = (Vec<Entry>, Vec<String>, Option<String>);
@@ -31,7 +34,7 @@ pub(super) fn write(
     let checks = basis.request["checks"].as_array();
     if checks.is_some_and(Vec::is_empty) {
         sheet.covered = Some("Every checked name has its rule already.".into());
-        return Ok(Reply::Rows(vec![]));
+        return Ok(Reply::Rows(vec![(basis.rows[0].id, vec![])]));
     }
     let id = plan
         .standings
@@ -51,7 +54,6 @@ pub(super) fn write(
         ),
     };
     assert!(!spares.contains(&id));
-    assert!(!basis.words.is_empty());
     let origin = sheet.origin.clone();
     let task = Exchange {
         id,
@@ -66,29 +68,45 @@ pub(super) fn write(
     };
     sheet.meter.model = Some(id.to_owned());
     let stage = json!({"instructions": told, "request": basis.request});
-    let mut kept = vec![];
+    let mut kept = BTreeMap::new();
     let mut is_told = false;
     let done = task.checked(model, &stage, sheet, None, |data, sheet: &mut Sheet| {
-        let (good, bad, note) = match step {
-            Step::Read => behaviours(&data, &basis.text),
-            Step::Derive if is_whole => rules(&data, basis),
-            Step::Derive => invariants(&data, &basis.checks),
-            _ => differs(&data, (plan, snapshot)).unwrap_or_else(|| ways(&data, plan)),
-        };
-        let refused = (!bad.is_empty()).then(|| format!("Refused: {}.", bad.join("; ")));
-        let notes: Vec<_> = refused.into_iter().chain(note).collect();
+        let (mut wrong, mut notes) = (vec![], vec![]);
+        for (row, (good, bad, note)) in answers(&data, basis, (step, plan, snapshot)) {
+            if bad.is_empty() || !good.is_empty() {
+                kept.insert(row, good);
+            }
+            wrong.extend(bad);
+            notes.extend(note);
+        }
+        let refused = (!wrong.is_empty()).then(|| format!("Refused: {}.", wrong.join("; ")));
+        let notes: Vec<_> = refused.into_iter().chain(notes).collect();
         sheet.covered = clean_summary(Some(notes.join(" ")));
-        kept = good;
-        let is_done = bad.is_empty() || is_told && !kept.is_empty();
+        let is_done = wrong.is_empty() || is_told && !kept.is_empty();
         is_told = true;
-        Ok(is_done.then_some(()).ok_or_else(|| bad.join("\n")))
+        Ok(is_done.then_some(()).ok_or_else(|| wrong.join("\n")))
     })?;
-    if let Err(why) = done {
-        bail!("invalid row: {why}");
-    }
+    let why = done.err().filter(|_| kept.is_empty());
+    ensure!(why.is_none(), "invalid row: {}", why.unwrap_or_default());
     sheet.thread = None;
-    assert!(kept.len() <= 2 * INVARIANTS_MAX);
-    Ok(Reply::Rows(kept))
+    assert!(kept.len() <= basis.rows.len());
+    Ok(Reply::Rows(kept.into_iter().collect()))
+}
+
+fn answers(
+    data: &Value,
+    basis: &Basis,
+    (step, plan, snapshot): (&Step, &Plan, &Snapshot),
+) -> Vec<(u64, Checked)> {
+    assert!(step.is_front());
+    assert!(!basis.rows.is_empty());
+    let own = match step {
+        Step::Read => behaviours(data, &basis.text),
+        Step::Derive if !basis.sentences.is_empty() => rules(data, basis),
+        Step::Derive => invariants(data, &basis.checks),
+        _ => return found(data, &basis.rows, (plan, snapshot)),
+    };
+    vec![(basis.rows[0].id, own)]
 }
 
 fn passage(basis: &Basis) -> String {
@@ -220,14 +238,31 @@ fn rules(data: &Value, basis: &Basis) -> Checked {
     (entries, bad, Some(note))
 }
 
-fn differs(data: &Value, from: (&Plan, &Snapshot)) -> Option<Checked> {
-    let has_files = ["files", "places"]
-        .iter()
-        .any(|key| data[key][0].is_object());
-    let request = &from.0.basis.as_ref()?.request;
-    let is_told = request["formula"].is_string() && !has_files;
-    let why = data["differs"].as_str().filter(|_| is_told)?;
-    let why = match quoted(from, &data["quotes"], (false, why)) {
+fn found(data: &Value, rules: &[Row], from: (&Plan, &Snapshot)) -> Vec<(u64, Checked)> {
+    let all = data["rules"].as_array().map_or(&[][..], Vec::as_slice);
+    let share = SUMMARY_CHARS_MAX / rules.len();
+    let answers = rules.iter().map(|rule| {
+        let own: Vec<_> = all.iter().filter(|one| one["row"] == rule.id).collect();
+        let (good, bad, note) = differs(&own, rule, from).unwrap_or_else(|| ways(&own, from.0));
+        let row = [String::new(), format!("row {}: ", rule.id)];
+        let named = |why: String| format!("{}{why}", row[usize::from(rules.len() > 1)]);
+        let bad = bad.into_iter().map(named).collect();
+        let note = note.map(|why| named(why).chars().take(share).collect());
+        (rule.id, (good, bad, note))
+    });
+    let answers: Vec<_> = answers.collect();
+    assert_eq!(answers.len(), rules.len());
+    assert!(!answers.is_empty());
+    answers
+}
+
+fn differs(own: &[&Value], rule: &Row, from: (&Plan, &Snapshot)) -> Option<Checked> {
+    let has_formula = matches!(&rule.body, Body::Invariant(rule) if rule.formula.is_some());
+    let has_files = own.iter().any(|one| one["files"][0].is_object());
+    let said = own.iter().find(|one| one["differs"].is_string());
+    let said = said.filter(|_| has_formula && !has_files)?;
+    let quotes = (&*rule.words, &said["quotes"]);
+    let why = match quoted(from, quotes, (false, said["differs"].as_str()?)) {
         Ok(why) => clean_summary(Some(why))?,
         Err(why) => return Some((vec![], vec![why.into()], None)),
     };
@@ -236,15 +271,17 @@ fn differs(data: &Value, from: (&Plan, &Snapshot)) -> Option<Checked> {
     Some((vec![Entry::Wrong(why.clone())], vec![], Some(why)))
 }
 
-fn ways(data: &Value, plan: &Plan) -> Checked {
-    let Some(all) = data["places"].as_array().filter(|all| !all.is_empty()) else {
-        return places(data, plan);
-    };
+fn ways(own: &[&Value], plan: &Plan) -> Checked {
+    match own {
+        [] => return (vec![], vec![UNREAD.into()], None),
+        [one] => return places(one, plan),
+        _ => {}
+    }
     let (mut good, mut bad, mut notes) = (vec![], vec![], vec![]);
     let mut seen = BTreeSet::new();
-    for (at, place) in (1..).zip(all.iter().take(WAYS_MAX)) {
+    for (at, place) in (1..).zip(own.iter().take(WAYS_MAX)) {
         let (found, wrong, how) = places(place, plan);
-        bad.extend(wrong.iter().map(|why| format!("place {at}, {why}")));
+        bad.extend(wrong.iter().map(|why| format!("way {at}, {why}")));
         notes.extend(how);
         for entry in found {
             let Entry::Files(place) = &entry else {
@@ -255,20 +292,19 @@ fn ways(data: &Value, plan: &Plan) -> Checked {
                 good.push(entry);
             } else {
                 bad.push(format!(
-                    "place {at} has the files of an earlier one, join them"
+                    "way {at} has the files of an earlier one, join them"
                 ));
             }
         }
     }
-    if all.len() > WAYS_MAX {
-        bad.push(format!(
-            "{} places, at most {WAYS_MAX} are allowed",
-            all.len()
-        ));
+    if own.len() > WAYS_MAX {
+        let count = own.len();
+        bad.push(format!("{count} entries, at most {WAYS_MAX} are allowed"));
     }
     assert_eq!(good.len(), seen.len());
     assert!(good.len() <= WAYS_MAX);
-    (good, bad, Some(notes.join(" ")))
+    let note = (!notes.is_empty()).then(|| notes.join(" "));
+    (good, bad, note)
 }
 
 fn places(data: &Value, plan: &Plan) -> Checked {

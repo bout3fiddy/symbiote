@@ -6,14 +6,13 @@ use super::*;
 use crate::project::{Basis, CONFIGURATION, SPEC, Source};
 use crate::{Plan, Ticket, bugs};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
 use symbiote_core::intent::{Entry, INVARIANTS_MAX, definition, says};
 use symbiote_core::line::{LOOKS_MAX, STANDING, due_again};
 use symbiote_core::{Lens, Step};
 
 pub(super) const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
 pub(super) const KNOWN_MAX: u32 = 1024;
-const NEIGHBOURS_MAX: u32 = 3;
+const RULES_MAX: u32 = 4;
 const SIBLINGS_MAX: u32 = 64;
 const KNOWN: &str = "SELECT json_quote(line.words
         || coalesce(' (' || (line.body ->> '$.formula.name') || ' in '
@@ -26,10 +25,15 @@ const KNOWN: &str = "SELECT json_quote(line.words
     ORDER BY line.outcome IS NOT 'declined', ?2 IS NOT coalesce(line.body ->> '$.source',
         line.body ->> '$.formula.file', up.body ->> '$.source'), line.id DESC
     LIMIT ?3";
-const NEIGHBOURS: &str = "SELECT record FROM line WHERE kind = 'files' AND parent IN (
-        SELECT near.id FROM line JOIN line AS near ON near.parent = line.parent
-        WHERE line.id = ?1 AND near.id <> ?1 AND near.kind = 'invariant'
-    ) ORDER BY id DESC LIMIT ?2";
+const ALONG: &str = "SELECT near.record FROM line JOIN line AS near ON near.parent = line.parent
+        AND near.kind = line.kind AND near.state = line.state AND near.added_by = line.added_by
+    WHERE line.id = ?1 AND near.id <> ?1 AND line.kind = 'invariant'
+        AND near.body ->> '$.spans' IS NULL AND iif(line.state = 'taken', near.run = line.run,
+            line.tries + near.tries = 0 AND near.after_ms <= ?2)
+    ORDER BY near.id LIMIT ?3";
+const HELD: &str = "SELECT record FROM line WHERE run = ?1 AND state = 'taken' ORDER BY id";
+const LET_GO: &str = "UPDATE line SET state = 'waiting', tries = 0, after_ms = ?3
+    WHERE run = ?1 AND id <> ?2 AND state = 'taken' AND kind = 'invariant'";
 const SIBLINGS: &str = "SELECT json_quote(near.body ->> '$.quote')
     FROM line JOIN line AS near ON near.parent = line.parent
     WHERE line.id = ?1 AND near.id <> ?1 AND near.kind = 'behaviour'
@@ -218,7 +222,7 @@ impl Repo {
             plan.basis = Some(basis);
             return Ok(true);
         }
-        let mut request = told(rows);
+        let request = told(&rows[usize::from(step == Step::Find)..]);
         let source = request.get("source").and_then(Value::as_str);
         let source = source.filter(|path| plan.documents.contains_key(*path));
         let source = source.map(str::to_owned);
@@ -232,81 +236,86 @@ impl Repo {
         if !rows.iter().all(is_now) {
             return Ok(false);
         }
-        let mut text = text.unwrap_or_default();
-        let mut checks = vec![];
+        let text = text.unwrap_or_default();
+        let mut basis = Basis {
+            rows: vec![row.clone()],
+            source,
+            request: Value::Object(request),
+            ..Basis::default()
+        };
         if let Body::Files(place) = &row.body {
             let is_said = |row: &&Row| matches!(row.body, Body::Behaviour(_));
             let said = rows.iter().find(is_said);
-            text = said.map_or_else(String::new, |said| passage(said, text));
+            basis.text = said.map_or_else(String::new, |said| passage(said, text));
             let looks = self.looks(row.id)?;
             let more = [
-                ("passage", json!(text)),
+                ("passage", json!(basis.text)),
                 ("person", json!(person(all))),
                 ("refused", json!(refusals(&looks))),
                 ("repaired", json!(fixes(&looks))),
             ];
-            let more = more
-                .into_iter()
-                .filter(|(_, told)| *told != json!("") && *told != json!([]));
-            request.extend(more.map(|(key, told)| (key.to_owned(), told)));
+            for (key, told) in more {
+                if told != json!("") && told != json!([]) {
+                    basis.request[key] = told;
+                }
+            }
             plan.companions = others(place, plan);
         } else {
-            text = passage(row, text);
-            checks = self.asks((row, step), source.as_deref(), &text, &mut request)?;
-            plan.turn_to(source.clone());
+            basis.text = passage(row, text);
+            self.asks(step, &mut basis)?;
+            plan.turn_to(basis.source.clone());
         }
-        plan.basis = Some(Basis {
-            words: row.words.clone(),
-            source,
-            text,
-            checks,
-            sentences: BTreeMap::new(),
-            request: Value::Object(request),
-        });
+        plan.basis = Some(basis);
         assert!(!plan.target.is_empty());
         Ok(true)
     }
 
-    fn asks(
-        &self,
-        (row, step): (&Row, Step),
-        source: Option<&str>,
-        text: &str,
-        request: &mut Map<String, Value>,
-    ) -> Result<Vec<String>> {
+    fn asks(&self, step: Step, basis: &mut Basis) -> Result<()> {
         assert!(step.is_front());
-        let mut checks = vec![];
-        let known = |kind, bytes_max| self.known(kind, source, bytes_max);
+        assert_eq!(basis.rows.len(), 1);
+        let (row, source) = (&basis.rows[0], basis.source.as_deref());
+        let (text, request) = (&basis.text, &mut basis.request);
         match step {
             Step::Read => {
-                let known = known(Kind::Behaviour, KNOWN_BYTES_MAX[0])?;
-                request.insert("known".into(), json!(known));
+                let known = self.known(Kind::Behaviour, source, KNOWN_BYTES_MAX[0])?;
+                request["known"] = json!(known);
             }
             Step::Derive if matches!(row.body, Body::Project(_)) => {
                 if text.contains(CONFIGURATION) {
-                    checks = unruled(&self.read(RESTING, [source])?, text);
-                    request.insert("checks".into(), json!(checks));
-                    let refused = self.misread(source.unwrap_or_default(), text, &checks)?;
+                    basis.checks = unruled(&self.read(RESTING, [source])?, text);
+                    request["checks"] = json!(basis.checks);
+                    let source = source.unwrap_or_default();
+                    let refused = self.misread(source, text, &basis.checks)?;
                     if !refused.is_empty() {
-                        request.insert("refused".into(), json!(refused));
+                        request["refused"] = json!(refused);
                     }
                 }
             }
             Step::Derive => {
-                let known = known(Kind::Invariant, KNOWN_BYTES_MAX[1])?;
-                request.insert("known".into(), json!(known));
+                let known = self.known(Kind::Invariant, source, KNOWN_BYTES_MAX[1])?;
+                request["known"] = json!(known);
                 let others = self.read::<String>(SIBLINGS, (row.id, SIBLINGS_MAX))?;
-                request.insert("others".into(), json!(others));
+                request["others"] = json!(others);
             }
             _ => {
-                let near = self.read::<Row>(NEIGHBOURS, (row.id, NEIGHBOURS_MAX))?;
-                let near = near.iter().map(|row| told(std::slice::from_ref(row)));
-                let near = near.map(Value::Object).collect();
-                request.insert("neighbours".into(), near);
+                let along = (row.id, crate::now_ms()?, RULES_MAX - 1);
+                let along = self.read::<Row>(ALONG, along)?.into_iter();
+                basis.rows.extend(along.filter(|near| near.is_said(text)));
+                let rules = basis.rows.iter().map(|rule| {
+                    let mut told = told(std::slice::from_ref(rule));
+                    let refused = refusals(&self.looks(rule.id)?);
+                    told.extend([
+                        ("row".into(), json!(rule.id)),
+                        ("refused".into(), json!(refused)),
+                    ]);
+                    Ok(Value::Object(told))
+                });
+                request["rules"] = rules.collect::<Result<_>>()?;
             }
         }
-        assert!(checks.is_empty() || step == Step::Derive);
-        Ok(checks)
+        assert!(basis.checks.is_empty() || step == Step::Derive);
+        assert!(basis.rows.len() <= RULES_MAX as usize);
+        Ok(())
     }
 
     fn known(&self, kind: Kind, source: Option<&str>, bytes_max: usize) -> Result<Vec<String>> {
@@ -326,20 +335,40 @@ impl Repo {
 pub(crate) fn write_down(
     db: &Saving<'_>,
     (ticket, plan): (&Ticket, &Plan),
+    answers: &[(u64, Vec<Entry>)],
+    model: &str,
+) -> Result<()> {
+    assert!(answers.len() <= RULES_MAX as usize);
+    assert_eq!(plan.base, ticket.base);
+    let basis = plan.basis.as_ref().context("no row to write below")?;
+    let held = rows::<Row>(db, HELD, [ticket.id])?;
+    ensure!(!held.is_empty(), "another run has the row");
+    for row in &held {
+        match answers.iter().find(|(id, _)| *id == row.id) {
+            Some((_, entries)) => write_below(db, (row, basis, plan), entries, model)?,
+            None => put_back(db, row, 0)?,
+        }
+    }
+    match held[0].body {
+        Body::Project(_) => ask_on(db, basis),
+        _ => Ok(()),
+    }
+}
+
+fn write_below(
+    db: &Saving<'_>,
+    (row, basis, plan): (&Row, &Basis, &Plan),
     entries: &[Entry],
     model: &str,
 ) -> Result<()> {
     assert!(!model.is_empty());
     assert!(entries.len() <= 2 * INVARIANTS_MAX);
-    assert_eq!(plan.base, ticket.base);
-    let row = taken(db, ticket)?.context("another run has the row")?;
-    let basis = plan.basis.as_ref().context("no row to write below")?;
     let source = basis.source.as_deref().unwrap_or_default();
     let outcome = [Outcome::Written, Outcome::NoFinding][usize::from(entries.is_empty())];
     match row.body {
         Body::Bug(_) if outcome == Outcome::Written => {}
-        Body::Bug(_) if tries(db, &row)?[0] < LOOKS_MAX => put_back(db, &row, 0)?,
-        _ => conclude(db, &row, outcome)?,
+        Body::Bug(_) if tries(db, row)?[0] < LOOKS_MAX => put_back(db, row, 0)?,
+        _ => conclude(db, row, outcome)?,
     }
     let below = |entry: &Entry| {
         let (words, body) = match entry {
@@ -375,7 +404,7 @@ pub(crate) fn write_down(
                 };
                 let files = place.files.iter().map(file).collect::<Result<_>>()?;
                 let (how, read) = (place.how.clone(), None);
-                (&basis.words, Body::Files(Files { how, files, read }))
+                (&row.words, Body::Files(Files { how, files, read }))
             }
         };
         let draft = Draft {
@@ -387,14 +416,11 @@ pub(crate) fn write_down(
         };
         add(db, &draft).map(drop)
     };
-    entries.iter().try_for_each(below)?;
-    match row.body {
-        Body::Project(_) => ask_on(db, source, basis),
-        _ => Ok(()),
-    }
+    entries.iter().try_for_each(below)
 }
 
-fn ask_on(db: &Saving<'_>, source: &str, basis: &Basis) -> Result<()> {
+fn ask_on(db: &Saving<'_>, basis: &Basis) -> Result<()> {
+    let source = basis.source.as_deref().unwrap_or_default();
     let mut names = unruled(&rows(db, RESTING, [source])?, &basis.text);
     names.retain(|name| !basis.checks.contains(name));
     assert!(names.len() <= basis.text.len());
@@ -413,6 +439,9 @@ pub(super) fn taken(db: &Saving<'_>, ticket: &Ticket) -> Result<Option<Row>> {
 
 pub(super) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
     assert!(ticket.row.is_some());
+    let again = due_again(1, crate::now_ms()?);
+    let along = db.execute(LET_GO, (ticket.id, ticket.row, again))?;
+    assert!(along < RULES_MAX as usize);
     let Some(row) = taken(db, ticket)? else {
         return Ok(());
     };

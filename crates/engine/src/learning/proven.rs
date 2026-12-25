@@ -1,4 +1,4 @@
-use crate::{Repo, Trace, journal::Stage};
+use crate::{Repo, Ticket, Trace, journal::Stage};
 use anyhow::Result;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +18,8 @@ const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
                 OR line.outcome IN ('unproven', 'no_finding')
                 AND proof.record -> '$.run.base' = hunt.record -> '$.run.base', 'wrong', 'open')
             WHEN line.kind <> 'files' AND line.outcome = 'declined' THEN 'wrong'
-            WHEN line.body ->> '$.wrong' IS NOT NULL THEN 'refused' END)
+            WHEN line.body ->> '$.wrong' IS NOT NULL THEN 'refused' END,
+        iif(line.outcome IS 'no_finding', NULL, line.run))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     LEFT JOIN run AS hunt ON hunt.id = line.body ->> '$.hunt'
         AND hunt.record ->> '$.run.bug' IS NOT line.id
@@ -35,6 +36,7 @@ type Told = (
     String,
     u64,
     Option<String>,
+    Option<u64>,
 );
 type Written = (Action, String, u64, Truth, f64);
 
@@ -82,14 +84,16 @@ impl Repo {
         };
         let readings: Vec<_> = traces.iter().filter(is_reading).collect();
         let written = rows.into_iter().filter_map(|row| {
-            let (id, _, step, writer, added_ms, verdict) = row;
+            let (id, _, step, writer, added_ms, verdict, run) = row;
             let is_other = |stage: &Stage| {
                 let reader = stage.meter.model.as_deref().map(model_family);
                 let is_known = reader.is_some_and(|reader| reader != model_family(&writer));
                 is_known && stage.action == Action::Find
             };
-            let mut readings = readings.iter().filter(|trace| trace.run.row == Some(id));
-            let has_held = readings.any(|trace| trace.stages.first().is_some_and(is_other));
+            let is_read = |own: &Ticket| own.row == Some(id) || run == Some(own.id);
+            let mut readings = readings.iter().filter(|trace| is_read(&trace.run));
+            let has_held =
+                run.is_some() && readings.any(|trace| trace.stages.first().is_some_and(is_other));
             let (truth, share) = match verdict.as_deref() {
                 Some("disputed") => (Truth::Open, UNTESTED),
                 None | Some("open") if right.contains(&id) => (Truth::Shown(true), 1.0),

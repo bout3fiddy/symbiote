@@ -55,6 +55,7 @@ mod seeds;
 mod service;
 mod standings;
 mod stored;
+mod together;
 mod told;
 mod tools;
 mod whole;
@@ -109,7 +110,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 35] = [
+const SCENES: [Scene; 36] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -137,6 +138,7 @@ const SCENES: [Scene; 35] = [
     ("line of rows", line::replay),
     ("map of invariants", invariants::replay),
     ("from document to files", intent::replay),
+    ("rules searched together", together::replay),
     ("from files to a fix", hunt::replay),
     ("several finds", finds::replay),
     ("rules of the whole application", whole::replay),

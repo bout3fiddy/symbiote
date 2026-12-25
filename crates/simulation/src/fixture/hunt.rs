@@ -1,6 +1,6 @@
 use super::intent::{
-    CHECKED_BY, GUIDE, MODULE, SPEC, TEXT, answers, commit, cut_off, ends, hold, listed, project,
-    quarters, revive, start,
+    CHECKED_BY, GUIDE, MODULE, SPEC, TEXT, answers, by_rule, commit, cut_off, ends, hold, listed,
+    project, quarters, revive, start,
 };
 use super::*;
 use resume::AnyStage;
@@ -146,14 +146,14 @@ impl Model for Crew<'_> {
                 ensure!(!is_mute, "no answer");
                 let place = |path| json!({"how":path,"files":[{"path":path,"why":"It shows."}]});
                 let quotes = json!({"rule":"nobody wrote this","source":"nor this"});
-                let answer = match (self.verdict, step) {
+                let answer = by_rule(&stage["request"], |told| match (self.verdict, step) {
                     ("stubborn", "find") => json!({"differs":MISREAD,"quotes":quotes}),
                     ("gone", "find") => json!({"how":"It is gone.","files":[]}),
                     ("two places", "find") => {
                         json!({"places":[place("range.ts"), place("other.ts")]})
                     }
-                    _ => answers(step, 0, &stage["request"]),
-                };
+                    _ => answers(step, 0, told),
+                });
                 decode(input.profile, response(answer))
             }
         }
@@ -351,7 +351,7 @@ fn hunted_out() -> Result<()> {
     set(options().day, limit)?;
     let (outcome, crew) = work(&repo, &[], "supported")?;
     assert_eq!((outcome, crew.steps()[0]), (Outcome::Ready, "judge"));
-    for step in ["derive", "read", "derive", "derive", "find", "find", "find"] {
+    for step in ["derive", "read", "derive", "derive", "find", "find"] {
         assert_eq!(work(&repo, &[], "")?.1.steps(), [step], "waited for a hunt");
     }
     let idle = || work(&repo, &[], "").err().map(|error| error.to_string());
@@ -388,15 +388,16 @@ fn landed(repo: &Repo) -> Result<()> {
     );
     for (job, ends) in [
         ("read", [0, 4, 0]),
-        ("derive", [0, 5, 5]),
-        ("find", [0, 4, 1]),
+        ("derive", [0, 6, 4]),
+        ("find", [0, 4, 2]),
     ] {
         let ended = quarters(repo, job)?;
         assert_eq!(ended, ends, "{job} not judged by what came below");
     }
     let last = Some(Outcome::NoFinding);
     let looks = ends(repo, Kind::Files)?;
-    assert_eq!(looks, [last, Some(Written), None], "no look after a fix");
+    let after = [last, Some(Written), None, None];
+    assert_eq!(looks, after, "no look after a fix");
     assert_eq!(files(repo)?.parent, above[1].parent);
     let promises = ends(repo, Kind::Behaviour)?;
     assert_eq!(promises, [Some(Written)], "a rule from the bug of a rule");
@@ -461,7 +462,9 @@ fn turned_down() -> Result<()> {
 
 fn wrong_itself(repo: &Repo) -> Result<[Option<Outcome>; 3]> {
     let hunt = found("upper bound", sample(Runtime::Bun).probe);
-    let row = files(repo)?;
+    let mut waiting = listed(repo, Kind::Files)?.into_iter();
+    let row = waiting.find(|row| row.state == Progress::Waiting);
+    let row = row.context("no files")?;
     let sql = "UPDATE line SET words = ?1 WHERE id IN (?2, ?3)";
     assert_eq!(repo.write(sql, (REVERSED, row.id, row.parent))?, 2);
     let (outcome, crew) = work(repo, &[hunt], "wrong_invariant")?;
@@ -554,7 +557,7 @@ fn wrong_promise() -> Result<()> {
     let told = &crew.asked[0].messages;
     assert!(told.contains(REVERSED), "{told}");
     assert!(!told.contains("(declined"), "no person said no");
-    let rule = listed(&repo, Kind::Files)?.pop().and_then(|row| row.parent);
+    let rule = listed(&repo, Kind::Files)?.remove(0).parent;
     let why = "The guide says never above.";
     let ended = repo.refuse(rule.context("no rule")?, why)?;
     assert_eq!(ended.outcome, Some(Declined), "a person has the last word");
@@ -1234,9 +1237,15 @@ fn broken_off() -> Result<()> {
 fn gone() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
+    let hunt = found("first way", sample(Runtime::Bun).probe);
+    let (outcome, _) = work(&repo, &[hunt], "wrong_behavior")?;
+    assert_eq!(outcome, Outcome::Refuted);
     commit(&repo, "other.ts", None)?;
-    let steps = work(&repo, &[], "")?.1.steps();
+    let (_, crew) = work(&repo, &[], "")?;
+    let steps = crew.steps();
     assert_eq!(steps, ["find", "find"], "the invariant is not found again");
+    let told = &crew.asked[0].messages;
+    assert!(told.contains("first way"), "not told what was turned down");
     let ends = ends(&repo, Kind::Files)?;
     assert_eq!(ends, [Some(Outcome::Stale), None]);
     let Body::Files(place) = files(&repo)?.body else {

@@ -750,7 +750,7 @@ impl Trace {
                     "found"
                 }
             }
-            Reply::Rows(rows) if !rows.is_empty() => "written",
+            Reply::Rows(_) if reply.has_rows() => "written",
             Reply::Rows(_) | Reply::Hunt(None) => "no_finding",
             Reply::Listed => "found",
             Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",

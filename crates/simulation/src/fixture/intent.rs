@@ -98,7 +98,8 @@ impl Model for Writer<'_> {
         {
             told.extend(passage.remove_entry("text"));
         }
-        let answer = (self.answers)(step, tries.count(), &told);
+        let tries = tries.count();
+        let answer = by_rule(&told, |told| (self.answers)(step, tries, told));
         self.meanwhile.take().map_or(Ok(()), |change| change())?;
         let is_talk = matches!(step, "read" | "derive");
         assert_eq!(
@@ -138,6 +139,36 @@ pub(super) fn answers(step: &str, _: usize, request: &Value) -> Value {
             {"path":"./other.ts","why":"It hands the number on."}]}),
         _ => json!({"finding":null,"covered":"nothing"}),
     }
+}
+
+pub(super) fn by_rule(request: &Value, answer: impl Fn(&Value) -> Value) -> Value {
+    let Some(rules) = request["rules"].as_array() else {
+        return answer(request);
+    };
+    let mut all = vec![];
+    for (at, rule) in rules.iter().enumerate() {
+        let mut said = answer(&told_of(request, at));
+        if !said.is_object() {
+            return said;
+        }
+        let ways = match said["places"].take() {
+            Value::Array(ways) => ways,
+            _ => vec![said],
+        };
+        for mut way in ways {
+            way["row"] = rule["row"].clone();
+            all.push(way);
+        }
+    }
+    json!({"rules":all})
+}
+
+fn told_of(request: &Value, at: usize) -> Value {
+    let mut told = request.clone();
+    if let (Some(told), Value::Object(rule)) = (told.as_object_mut(), &request["rules"][at]) {
+        told.extend(rule.clone());
+    }
+    told
 }
 
 pub(super) fn commit(repo: &Repo, path: &str, text: Option<&str>) -> Result<()> {
@@ -232,7 +263,7 @@ fn waiting(repo: &Repo) -> Result<usize> {
 
 pub(super) fn request(asked: &(&str, Value)) -> Result<Value> {
     let stage: Value = serde_json::from_str(stage_text(&asked.1))?;
-    Ok(stage["request"].clone())
+    Ok(told_of(&stage["request"], 0))
 }
 
 pub(super) fn quarters(repo: &Repo, job: &str) -> Result<[u64; 3]> {
@@ -254,7 +285,7 @@ fn walked() -> Result<()> {
     let repo = project(dir.path())?;
     let mut seen = vec![];
     let steps = [
-        "derive", "read", "derive", "derive", "find", "hunt", "find", "hunt", "find",
+        "derive", "read", "derive", "derive", "find", "hunt", "find", "hunt",
     ];
     for (at, step) in steps.into_iter().enumerate() {
         let (outcome, asked) = round(&repo, answers)?;
@@ -287,12 +318,11 @@ fn walked() -> Result<()> {
     assert_eq!(request(&seen[1])?["known"], json!([]));
     let known = "A shown number is never above its limit. (NeverAbove in formal/UpperLimit.tla)";
     assert_eq!(request(&seen[2])?["known"], json!([known]));
-    let told = request(&seen[8])?;
-    assert_eq!(told["neighbours"][0]["how"], HOW);
-    assert_eq!(told["invariant"], "A new limit counts for the next number.");
+    let told = request(&seen[6])?;
+    assert_eq!(told["invariant"], "Two limits at once keep the lower one.");
     assert_eq!(
         (&told["source"], &told["harm"]),
-        (&json!(GUIDE), &json!("low"))
+        (&json!(GUIDE), &json!("medium"))
     );
     written(&repo)?;
     let count = rows(&repo, None)?.len();
@@ -375,8 +405,8 @@ fn written(repo: &Repo) -> Result<()> {
     let finders: BTreeSet<_> = files.iter().map(|row| &row.added_by).collect();
     assert_eq!(
         (files.len(), finders.len()),
-        (3, 3),
-        "one model finds it all"
+        (3, 2),
+        "one search for each rule"
     );
     let above = repo.above(files[1].id)?;
     let above: Vec<_> = above.iter().map(|row| (&*row.words, row.outcome)).collect();
@@ -890,7 +920,7 @@ fn moved() -> Result<()> {
     let (_, asked) = round(&repo, answers)?;
     let source = &request(&asked[0])?["source"];
     assert_eq!((asked[0].0, source), ("find", &json!(OTHER[0])));
-    steps(&["hunt", "find", "hunt"])?;
+    steps(&["hunt", "hunt"])?;
     for row in listed(&repo, Kind::Invariant)? {
         let above = repo.above(row.id)?;
         let Body::Project(document) = &above[above.len() - 1].body else {
@@ -990,10 +1020,16 @@ fn mended() -> Result<()> {
             {"path":"gone.ts","why":"It is gone."}]})
     };
     assert_eq!(round(&repo, answers)?.1[0].0, "hunt");
+    let over = "UPDATE line SET state = 'done', outcome = 'no_finding'
+        WHERE kind = 'files' AND state = 'waiting' AND added_by <> 'symbiote'";
+    assert_eq!(repo.write(over, [])?, 1);
+    let again = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0
+        WHERE kind = 'invariant' AND harm = 'low' AND added_by <> 'symbiote'";
+    assert_eq!(repo.write(again, [])?, 1);
     let (outcome, asked) = round(&repo, half)?;
     assert_eq!((outcome, asked.len()), (Outcome::Written, 2));
     let files = listed(&repo, Kind::Files)?;
-    let Body::Files(place) = &files[1].body else {
+    let Body::Files(place) = &files[2].body else {
         bail!("no files")
     };
     assert_eq!(place.files.len(), 1, "threw away what was right");
@@ -1150,6 +1186,10 @@ fn empty() -> Result<()> {
         }
         assert_eq!(round(&repo, end)?.0, Outcome::NoFinding);
         let run = repo.inspect(before.len() as u64 + 1, false)?;
+        let rules = listed(&repo, Kind::Invariant)?;
+        let rules = rules.iter().map(|rule| format!("row {}: {told}", rule.id));
+        let of_each = rules.collect::<Vec<_>>().join(" ");
+        let told = [told, &of_each][usize::from(!of_each.is_empty())];
         assert_eq!(run["covered"], told, "after {before:?}");
         Ok(())
     };

@@ -1,4 +1,5 @@
 use super::*;
+use intent::by_rule;
 use resume::{AnyStage, found};
 use std::collections::BTreeSet;
 use symbiote_core::line::{LOOKS_MAX, OPEN_MAX};
@@ -736,7 +737,7 @@ impl Model for Reporter<'_> {
             None => assert!(stage["request"].is_null(), "told of a closed report"),
         }
         let told = stage["instructions"].as_str().context("missing words")?;
-        let is_search = told.contains("Find the code it rests on");
+        let is_search = told.contains("Find the code each of them rests on");
         let is_mend = told.contains("Your previous probe");
         let is_hunt = is_mend || told.contains("OBJECTIVE:");
         let model = request["model"].as_str().context("missing model")?;
@@ -745,7 +746,8 @@ impl Model for Reporter<'_> {
         }
         if is_search {
             let place = self.locate(&request)?;
-            return decode(input.profile, response(place));
+            let answer = by_rule(&stage["request"], |_| place.clone());
+            return decode(input.profile, response(answer));
         }
         if is_hunt && !self.finds {
             let answer = json!({"finding":null,"covered":NOTE});

@@ -175,7 +175,7 @@ fn spanned() -> Result<()> {
     assert_eq!(request(&asked[0])?["spans"], json!(said));
     let told = asked[1].1.to_string();
     assert!(
-        told.contains("place 2 has the files of an earlier one"),
+        told.contains("way 2 has the files of an earlier one"),
         "{told}"
     );
     hunted(&repo, rule.id)?;

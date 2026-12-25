@@ -94,7 +94,7 @@ impl Repo {
         let names = known.iter().filter_map(|rule| rule["name"].as_str());
         assert!(count >= sentences.len());
         Ok(Some(Basis {
-            words: row.words.clone(),
+            rows: vec![row.clone()],
             source: None,
             text: text.collect(),
             checks: names.map(str::to_owned).collect(),

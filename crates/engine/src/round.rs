@@ -332,6 +332,10 @@ impl Round {
                 let row = line::take(db, row, run.run.id, now_ms()?)?;
                 line::look_at(db, row, &self.plan)?;
             }
+            let rules = self.plan.basis.iter().flat_map(|basis| &basis.rows);
+            for rule in rules.skip(1) {
+                line::take(db, rule.id, self.ticket.id, now_ms()?)?;
+            }
             self.take(db)?;
             self.next.save(db, self.ticket.id)?;
             self.evidence(db, &self.next.step)?;
@@ -463,9 +467,7 @@ impl Round {
             repo.sliced(&self.plan, slice, verdict)?;
         }
         let is_moved = self.refocus(repo, &reply, &mut sheet)?;
-        if let Some(row) = self.ticket.row {
-            repo.recheck((&self.plan, row), &mut reply, &mut sheet)?;
-        }
+        repo.recheck(&self.plan, &mut reply, &mut sheet)?;
         repo.change(|db| {
             if let Some(row) = given {
                 let is_fit = !matches!(reply, Reply::Repair(None));
@@ -644,10 +646,10 @@ impl Round {
     }
 
     fn adopt(&mut self, db: &Saving<'_>, reply: &mut Reply, sheet: &mut Sheet) -> Result<()> {
-        if let Reply::Rows(entries) = &*reply {
-            assert!(entries.is_empty() || sheet.meter.model.is_some());
+        if let Reply::Rows(answers) = &*reply {
+            assert!(!reply.has_rows() || sheet.meter.model.is_some());
             let model = sheet.meter.model.as_deref().unwrap_or(line::SYMBIOTE);
-            return line::write_down(db, (&self.ticket, &self.plan), entries, model);
+            return line::write_down(db, (&self.ticket, &self.plan), answers, model);
         }
         if let Some(files) = sheet.read.take() {
             line::note_read(db, &self.ticket, files)?;

@@ -190,7 +190,7 @@ pub enum Observation {
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
     Simulate(Verdict),
-    Rows(Vec<intent::Entry>),
+    Rows(Vec<(u64, Vec<intent::Entry>)>),
     Baseline,
     Recurrence(Claim),
     Hunt(Option<Claim>),
@@ -268,6 +268,14 @@ impl Reply {
             _ => false,
         }
     }
+
+    pub fn has_rows(&self) -> bool {
+        let Self::Rows(rows) = self else {
+            return false;
+        };
+        assert!(rows.iter().all(|(row, _)| *row > 0));
+        rows.iter().any(|(_, entries)| !entries.is_empty())
+    }
 }
 
 impl Step {
@@ -322,13 +330,15 @@ impl Step {
         use Outcome::*;
         use Step::*;
         let (previous, kind) = (self.action(), self.kind());
+        let has_rows = reply.has_rows();
+        assert!(!has_rows || self.is_front());
         let next = match (self, reply) {
             (Simulate(slice), Reply::Simulate(verdict)) => {
                 let is_found = matches!(verdict, Verdict::Failed { .. }) && slice.undone.is_none();
                 Stop([NoFinding, Written][usize::from(is_found)])
             }
-            (Read | Derive | Find, Reply::Rows(rows)) => {
-                Stop([Written, NoFinding][usize::from(rows.is_empty())])
+            (Read | Derive | Find, Reply::Rows(_)) => {
+                Stop([NoFinding, Written][usize::from(has_rows)])
             }
             (Baseline, Reply::Baseline) => Hunt,
             (Baseline, Reply::Recurrence(claim)) => Prove(claim),

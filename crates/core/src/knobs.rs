@@ -30,7 +30,7 @@ pub const KNOBS: Knobs = Knobs {
     review: Effort::High,
     read_version: 2,
     derive_version: 7,
-    find_version: 4,
+    find_version: 5,
 };
 
 pub const SOURCES: [(&str, &str); 4] = [

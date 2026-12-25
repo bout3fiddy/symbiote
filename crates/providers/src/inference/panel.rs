@@ -136,11 +136,10 @@ fn sources(basis: &Basis, snapshot: &Snapshot) -> Vec<String> {
 
 pub(super) fn quoted(
     (plan, snapshot): (&Plan, &Snapshot),
-    quotes: &Value,
+    (rule, quotes): (&str, &Value),
     (is_other, why): (bool, &str),
 ) -> Result<String, &'static str> {
     let basis = plan.basis.as_ref().ok_or(UNQUOTED)?;
-    let rule = basis.request["invariant"].as_str().unwrap_or_default();
     let Quotes {
         rule: words,
         source,
@@ -170,10 +169,10 @@ pub(super) fn quoted(
 
 fn with_quotes(task: Exchange<'_>, mut vote: Value) -> Result<Value, &'static str> {
     let is_other = vote["reason"] == "sources_disagree";
-    if rule_of(task).is_some() && (is_other || vote["reason"] == "wrong_invariant") {
+    if let Some(rule) = rule_of(task).filter(|_| is_other || vote["reason"] == "wrong_invariant") {
         let why = vote["summary"].as_str().unwrap_or_default();
         let from = (task.plan, task.snapshot);
-        let why = quoted(from, &vote["quotes"], (is_other, why))?;
+        let why = quoted(from, (rule, &vote["quotes"]), (is_other, why))?;
         assert!(!why.is_empty());
         vote["summary"] = json!(why);
         assert!(vote.is_object());

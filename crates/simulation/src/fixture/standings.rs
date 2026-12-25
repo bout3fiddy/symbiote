@@ -416,7 +416,7 @@ fn declined() -> Result<()> {
         ("derive", QWEN, [0, 4], [0, 0], 0, 1),
         ("derive", INKLING, [0, 1], [0, 0], 1, 1),
         ("derive", DEEPSEEK, [0, 4], [0, 0], 0, 1),
-        ("derive", GLM, [0, 1], [1, 1], 4, 1),
+        ("derive", GLM, [0, 1], [2, 2], 3, 1),
         ("find", KIMI, [0, 0], [0, 0], 1, 4),
         ("find", ERGO, [0, 0], [0, 0], 5, 2),
         ("find", GLM, [0, 0], [0, 0], 0, 1),
@@ -431,6 +431,8 @@ fn read_against(repo: &Repo) -> Result<()> {
             '$.knobs', json_object('find_version', ?2)) WHERE id = ?1";
         assert_eq!(repo.write(sql, (id, version))?, 1);
     }
+    let along = "UPDATE line SET run = 31 WHERE id = 18";
+    assert_eq!(repo.write(along, [])?, 1);
     let unknown = "UPDATE stage SET record = json_set(record, '$.meter.model', NULL,
         '$.meter.calls[0].model', NULL) WHERE run = 35";
     assert_eq!(repo.write(unknown, [])?, 1);
@@ -537,12 +539,13 @@ fn laid_out(repo: &Repo, steps: &[(u64, &str, &str, u64)], rows: &[Placed<'_>]) 
     for (id, kind, parent, run, outcome) in rows {
         let writer = steps.iter().find(|step| step.0 == *run);
         let writer = writer.map_or("agent", |step| step.2);
+        let taker = steps.iter().rfind(|step| step.3 == *id).map(|step| step.0);
         let sql = "INSERT INTO line
-            (id, kind, parent, added_by, outcome, words, body, same, state)
-            VALUES (?1, ?2, ?3, ?4, ?5, 'x', ?6, ?1, 'done')";
+            (id, kind, parent, added_by, outcome, run, words, body, same, state)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'x', ?7, ?1, 'done')";
         let hunt = (*kind == "bug" && *run > 0).then_some(run);
         let body = json!({ "hunt": hunt }).to_string();
-        let row = (id, kind, parent, writer, outcome, body);
+        let row = (id, kind, parent, writer, outcome, taker, body);
         assert_eq!(repo.write(sql, row)?, 1);
     }
     Ok(())

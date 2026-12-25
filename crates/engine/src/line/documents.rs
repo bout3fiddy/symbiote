@@ -192,13 +192,8 @@ pub(super) fn unruled(rows: &[Row], text: &str) -> Vec<String> {
 }
 
 impl Repo {
-    pub(crate) fn recheck(
-        &self,
-        (plan, row): (&Plan, u64),
-        reply: &mut Reply,
-        sheet: &mut Sheet,
-    ) -> Result<()> {
-        let (Reply::Rows(entries), Some(basis)) = (reply, &plan.basis) else {
+    pub(crate) fn recheck(&self, plan: &Plan, reply: &mut Reply, sheet: &mut Sheet) -> Result<()> {
+        let (Reply::Rows(answers), Some(basis)) = (reply, &plan.basis) else {
             return Ok(());
         };
         let Some(source) = &basis.source else {
@@ -213,21 +208,25 @@ impl Repo {
         let text = now.remove(source).map(|now| self.document(&now));
         let text = text.transpose()?;
         let text = text.unwrap_or_default();
-        let is_said = self.above(row)?.iter().all(|row| row.is_said(&text));
         let is_checked = |name: &String| is_checked(&text, name, &definition(&basis.text, name));
-        let count = entries.len();
-        entries.retain(|entry| {
-            is_said
-                && match entry {
-                    Entry::Behaviour(told) => says(&text, &told.quote),
-                    Entry::Invariant(told) => told.formula.as_ref().is_none_or(is_checked),
-                    Entry::Files(_) | Entry::Gone(_) | Entry::Wrong(_) => true,
-                }
-        });
-        let lost = count - entries.len();
+        let (mut count, mut lost) = (0, 0);
+        for (row, entries) in answers {
+            let is_said = self.above(*row)?.iter().all(|row| row.is_said(&text));
+            count += entries.len();
+            lost += entries.len();
+            entries.retain(|entry| {
+                is_said
+                    && match entry {
+                        Entry::Behaviour(told) => says(&text, &told.quote),
+                        Entry::Invariant(told) => told.formula.as_ref().is_none_or(is_checked),
+                        Entry::Files(_) | Entry::Gone(_) | Entry::Wrong(_) => true,
+                    }
+            });
+            lost -= entries.len();
+        }
         let covered = sheet.covered.take().unwrap_or_default();
         let note = format!("{covered} {source} changed meanwhile, {lost} of {count} left out.");
-        assert!(row > 0);
+        assert!(lost <= count);
         sheet.covered = Some(note.trim_start().to_owned());
         Ok(())
     }
