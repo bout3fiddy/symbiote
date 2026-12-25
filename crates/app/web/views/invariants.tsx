@@ -53,10 +53,11 @@ const present = (rules: Rule[]) => kinds.filter((kind) => kind !== 'working' || 
 
 function Counts({ rules }: { rules: Rule[] }) {
   const count = (kind: Kind) => rules.filter((r) => r.kind === kind).length
+  const partly = rules.filter((r) => r.kind === 'bare' && r.files_begun).length
   const notes: [Kind, string][] = [
     ['open', count('open') ? 'a test shows each one' : 'no test shows one'],
     ['working', 'right now'],
-    ['bare', `${Math.round((100 * count('bare')) / rules.length)}% of them all`],
+    ['bare', partly ? `${partly} of them partly` : `${Math.round((100 * count('bare')) / rules.length)}% of them all`],
     ['checked', `and ${count('fixed')} with a bug fixed`],
   ]
   return <div class="days">{notes.map(([kind, note]) => <Tally key={kind} value={count(kind).toLocaleString('en-GB')} name={words[kind]} note={note} />)}</div>
@@ -175,7 +176,8 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   const kin = found.rules.filter((r) => r.behaviour === behaviour && r !== rule)
   const known = [...new Set(flaws.flatMap((f) => f.known ?? []))]
   const checked = last && looked(last) ? ran(last)?.finished_ms : null
-  const read = rule.kind === 'checked' && last?.files === files_total ? read_of(last) : ''
+  const partly = rule.kind === 'bare' && rule.files_begun > rule.files_seen
+  const read = (rule.kind === 'checked' || partly) && last?.files === files_total ? read_of(last) : ''
   const again = rule.kind === 'bare' && rule.looks.some(looked)
   const map = (
     <div key="map" class="map">
@@ -204,7 +206,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
       <div class="grid">
         {size < 1000 ? [beside, map] : [map, beside]}
         <div class="half">
-          <Panel title="Checks" note={again ? 'The files as they are now still have to be checked.' : last ? 'Newest first. Finding no break does not prove that there is none.' : ''}>
+          <Panel title="Checks" note={partly ? 'No check is known to have read every file.' : again ? 'The files as they are now still have to be checked.' : last ? 'Newest first. Finding no break does not prove that there is none.' : ''}>
             {!last ? <Empty title="No check yet" body="Nobody has tried to break it yet." /> : <div class="list">{rule.looks.slice(0, 12).map((look, k) => {
               const run = ran(look)
               return <Row key={k} href={run ? to_run(run.id) : ''} title={looks[look.outcome ?? look.state] ?? 'Ended early'} note={read_of(look)} end={<Words kind="small" tone="quiet">{run ? ago(run.finished_ms ?? run.started_ms, now) : ''}</Words>} last={k === Math.min(12, rule.looks.length) - 1} />

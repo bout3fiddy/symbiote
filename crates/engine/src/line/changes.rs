@@ -16,7 +16,9 @@ const OLDEST: &str = "SELECT place.record FROM place JOIN line AS rule ON rule.i
             SELECT 1 FROM json_each(?2)
             WHERE (place.same, value) NOT IN (SELECT same, model FROM looked)
         )
-    ORDER BY place.outcome = 'no_finding', place.run, place.id LIMIT 1";
+    ORDER BY place.outcome <> 'interrupted' AND place.id NOT IN (
+        SELECT id FROM miss WHERE NOT is_full
+    ), place.run, place.id LIMIT 1";
 const RENEWED: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state = 'waiting'";
 const GONE: &str = "UPDATE line SET state = 'done', outcome = 'stale'

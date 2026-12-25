@@ -21,9 +21,8 @@ shown AS MATERIALIZED (SELECT * FROM rule ORDER BY is_open DESC, id DESC LIMIT ?
 look AS MATERIALIZED (
   SELECT
     place.id, place.parent AS of, place.body,
-    place.same IN (
-      SELECT same FROM line WHERE kind = 'files' AND outcome = 'no_finding'
-    ) AS is_seen,
+    place.same IN (SELECT same FROM miss WHERE is_full) AS is_seen,
+    place.same IN (SELECT same FROM miss) AS is_begun,
     place.state <> 'done'
       AND place.id NOT IN (SELECT look FROM bug WHERE NOT is_settled) AS is_left,
     iif(place.state = 'done', 2, place.state = 'waiting') AS turn
@@ -32,11 +31,12 @@ look AS MATERIALIZED (
 ),
 files AS MATERIALIZED (
   SELECT
-    of, count(*) AS total, sum(is_seen) AS seen, sum(is_left) AS open,
+    of, count(*) AS total, sum(is_seen) AS seen, sum(is_begun) AS begun, sum(is_left) AS open,
     json_group_array(json(file) ORDER BY nr) FILTER (WHERE nr <= ?2) AS listed
   FROM (
     SELECT
-      look.of, min(file.value) AS file, min(is_seen) AS is_seen, max(is_left) AS is_left,
+      look.of, min(file.value) AS file, min(is_seen) AS is_seen, min(is_begun) AS is_begun,
+      max(is_left) AS is_left,
       row_number() OVER (
         PARTITION BY look.of ORDER BY min(turn), min(look.id), min(file.key)
       ) AS nr
@@ -84,6 +84,7 @@ SELECT json_object(
       'files', json(coalesce(files.listed, '[]')),
       'files_total', coalesce(files.total, 0),
       'files_seen', coalesce(files.seen, 0),
+      'files_begun', coalesce(files.begun, 0),
       'files_left', coalesce(files.open, 0),
       'looks_total', (
         SELECT count(*) FROM line

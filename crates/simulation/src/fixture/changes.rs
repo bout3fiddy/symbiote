@@ -26,7 +26,8 @@ pub(super) fn replay() -> Result<()> {
     declined(&repo)?;
     gone(&repo)?;
     weighed()?;
-    once_more()
+    once_more()?;
+    unread_first()
 }
 
 fn in_turn() {
@@ -336,13 +337,14 @@ fn weighed() -> Result<()> {
     Ok(())
 }
 
-fn hunted(repo: &Repo) -> Result<(u64, String)> {
+fn hunted(repo: &Repo) -> Result<((u64, String), String)> {
     let run = repo.inspect(repo.state()?.sequence, false)?;
     let row = run["run"]["row"].as_u64().context("a hunt of no row")?;
     let model = &run["stages"][0]["meter"]["model"];
     let rule = repo.above(row)?.remove(0).parent;
     let model = model.as_str().context("no model")?;
-    Ok((rule.context("no rule")?, model.into()))
+    let file = run["run"]["target"].as_str().context("no file")?;
+    Ok(((rule.context("no rule")?, file.into()), model.into()))
 }
 
 fn once_more() -> Result<()> {
@@ -363,7 +365,7 @@ fn once_more() -> Result<()> {
         .collect();
     let mut seen = BTreeSet::new();
     for look in 0..2 * MODELS.len() {
-        let rule = rules[*[0, 1, 1, 0, 0].get(look).unwrap_or(&(look % 2))];
+        let rule = rules[*[0, 1, 1, 0, 0, 1, 1].get(look).unwrap_or(&((look + 1) % 2))];
         match look {
             2 => newest("state = 'taken', outcome = NULL", rules[0])?,
             3 => newest("state = 'done', outcome = 'no_finding'", rules[0])?,
@@ -373,11 +375,12 @@ fn once_more() -> Result<()> {
                 assert_eq!(next(&repo, nothing)?.0, "read", "a second look went first");
                 0
             }
+            6 => newest("body = json_set(body, '$.read', 0)", rules[1])?,
             _ => 0,
         };
         assert_eq!(next(&repo, nothing)?.0, "hunt");
         let hunt = hunted(&repo)?;
-        assert_eq!(hunt.0, rule, "look {look} is not at the oldest");
+        assert_eq!(hunt.0.0, rule, "look {look} is at the wrong place");
         assert!(seen.insert(hunt), "a model looked twice");
     }
     let (end, asked) = tried(&repo, nothing)?;
@@ -400,6 +403,44 @@ fn once_more() -> Result<()> {
         "hunt",
         "a change that nobody looks at"
     );
+    Ok(())
+}
+
+fn unread_first() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    let text = repo.git(&["show", &format!("HEAD:{RANGE}")])?;
+    let long = format!("{text}\n{}", "// more\n".repeat(4200));
+    commit(&repo, RANGE, Some(&long))?;
+    touch(&repo, OTHER)?;
+    learn(&repo)?;
+    let short: Answers = |_, tries, _| {
+        let why = ["Checked limits.", "Unread: only comments."][tries.min(1)];
+        json!({"finding":null,"covered":why})
+    };
+    let whole: Answers = |_, tries, _| match tries {
+        0 => json!({"read":RANGE,"offset":32_768}),
+        _ => json!({"finding":null}),
+    };
+    let look = |answers| next(&repo, answers).and_then(|_| hunted(&repo));
+    let first = [short; 4]
+        .map(look)
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+    let forget = "UPDATE line SET body = json_remove(body, '$.read') WHERE run = 2";
+    assert_eq!(repo.write(forget, [])?, 1);
+    let read: Vec<_> = looks(&repo, false)?
+        .iter()
+        .map(|look| look.1.read)
+        .collect();
+    assert_eq!(read, [Some(1), None, Some(0), Some(0)]);
+    for at in [1, 2, 3, 0] {
+        let (place, model) = look(whole)?;
+        assert_eq!(place, first[at].0, "a full look went before a part");
+        assert_ne!(model, first[at].1, "the same model again");
+    }
+    let known = looks(&repo, false)?;
+    assert!(known[4..].iter().all(|look| look.1.read == Some(1)));
     Ok(())
 }
 

@@ -13,7 +13,10 @@ const harms = ['critical', 'high', 'medium', 'low']
 
 export const looked = (look: Taken) => look.state === 'done' && !['stale', 'interrupted'].includes(look.outcome ?? '')
 
-export const read_of = (look: Look | undefined) => (look?.read == null ? '' : `${look.read} of ${many(look.files, 'file')} read`)
+export function read_of(look: Look | undefined): string {
+  if (look?.read != null) return `${look.read} of ${many(look.files, 'file')} read`
+  return look?.outcome === 'no_finding' ? `${many(look.files, 'file')}, not known if read to the end` : ''
+}
 export const bugs_at = (path: string, { flaws }: Pick<Rule, 'flaws'>) => flaws.filter((f) => f.kind === 'open' && f.known?.file === path).length
 
 const wanted = new Map<string, string>()
@@ -32,13 +35,14 @@ function flaw_of(bug: Invariant['bugs'][number], known: Bug | undefined): Flaw {
 
 function state_of(rule: Invariant, flaws: Flaw[]): [Kind, string] {
   const has = (kind: Flaw['kind']) => flaws.some((f) => f.kind === kind)
-  const { files_total: all, files_seen: seen } = rule
+  const { files_total: all, files_seen: seen, files_begun: begun } = rule
   const more = rule.files_left ? ', looking for more' : ''
   if (has('open')) return ['open', `Broken${more}`]
   if (has('working')) return ['working', 'Being tested']
   if (rule.looks.some((look) => look.state === 'taken')) return ['working', rule.looks.some(looked) ? 'Being checked again' : 'Being checked']
   if (has('fixed')) return ['fixed', `Bug fixed${more}`]
   if (seen > 0 && seen < all) return ['bare', `No break in ${seen} of ${many(all, 'file')}`]
+  if (begun > seen) return ['bare', 'Partly checked']
   const kind = seen > 0 ? 'checked' : 'bare'
   return [kind, words[kind]]
 }

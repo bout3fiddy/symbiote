@@ -125,9 +125,9 @@ fn repairable(plan: &Plan, target: String) -> Result<String> {
     Ok(target)
 }
 
-const READ_ON: &str = "Before you end without a finding: only the beginning of some files of this \
-    invariant was read. Read on where it says, or begin covered with \"Unread:\" and one sentence \
-    on why the rest cannot matter for this invariant:";
+const READ_ON: &str = "Before you end without a finding: only the beginning of some files was \
+    read. Read on where it says, or begin covered with \"Unread:\" and one sentence on why the \
+    rest cannot matter here:";
 
 fn hunt(
     model: &mut impl ModelProvider,
@@ -137,7 +137,7 @@ fn hunt(
     bench: Option<&Bench<'_>>,
 ) -> Result<Option<Claim>> {
     let is_mend = !stage["correction"].is_null();
-    let is_search = task.plan.basis.is_some() && !is_mend;
+    let is_search = !is_mend && task.plan.report.is_none() && task.plan.undo.is_none();
     let (mut reminders, mut is_partial) = (0, false);
     let done = task.checked(model, stage, sheet, bench, |_, data, sheet: &mut Sheet| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
@@ -147,10 +147,8 @@ fn hunt(
         let found = lead(task.plan, data);
         is_partial = false;
         if is_search && matches!(found, Ok(None)) {
-            let left = context::unread(task.plan, task.snapshot, &sheet.meter)?;
-            let count = task.snapshot.companions.len() + 1;
-            assert!(left.len() <= count);
-            sheet.read = Some(count - left.len());
+            let (read, left) = context::unread(task.plan, task.snapshot, &sheet.meter)?;
+            sheet.read = Some(read);
             let why = sheet.covered.as_deref().unwrap_or_default();
             let why = why.split_once("Unread:").unwrap_or_default().1;
             is_partial = !left.is_empty() && why.trim().is_empty();
@@ -161,7 +159,7 @@ fn hunt(
         }
         Ok(found.and_then(|found| {
             ensure!(
-                is_own.is_some() || !is_search || found.is_none(),
+                is_own.is_some() || is_mend || task.plan.basis.is_none() || found.is_none(),
                 "invalid finding: breaks_invariant has to be true or false"
             );
             Ok(found)

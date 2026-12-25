@@ -59,6 +59,10 @@ GROUP BY parent, (
   FROM (SELECT value ->> '$.path' AS path FROM json_each(body, '$.files') ORDER BY path)
 );
 
+CREATE VIEW miss AS
+SELECT id, same, coalesce(body ->> '$.read' >= json_array_length(body, '$.files'), false) AS is_full
+FROM line WHERE kind = 'files' AND outcome = 'no_finding';
+
 CREATE TABLE stage (
   run INTEGER NOT NULL REFERENCES run (id),
   nr INTEGER NOT NULL CHECK (nr >= 0),

@@ -188,27 +188,33 @@ fn excerpt(source: &str, count: usize) -> Result<String> {
     Ok(page(source, 0)?.chars().take(share).collect())
 }
 
-pub(super) fn unread(plan: &Plan, snapshot: &Snapshot, meter: &Meter) -> Result<Vec<String>> {
+pub(super) fn unread(
+    plan: &Plan,
+    snapshot: &Snapshot,
+    meter: &Meter,
+) -> Result<(usize, Vec<String>)> {
     let count = snapshot.companions.len();
     let mut shown = vec![(
         &plan.target,
         &snapshot.source,
         page(&snapshot.source, 0)?.len(),
     )];
-    for file in &snapshot.companions {
+    for file in snapshot.companions.iter().filter(|_| plan.basis.is_some()) {
         shown.push((
             &file.path,
             &file.source,
             excerpt(&file.source, count)?.len(),
         ));
     }
-    assert_eq!(shown.len(), count + 1);
+    assert!(shown.len() <= count + 1);
+    assert!(plan.basis.is_some() || shown.len() == 1);
     let left = shown.iter().filter_map(|(path, source, shown)| {
         let (end, size) = (meter.read_up_to(path, *shown), source.len());
-        assert!(end <= size);
         (end < size).then(|| format!("{path} from byte {end} of {size}"))
     });
-    Ok(left.collect())
+    let left: Vec<_> = left.collect();
+    assert!(left.len() <= shown.len());
+    Ok((shown.len() - left.len(), left))
 }
 
 fn companions(snapshot: &Snapshot) -> Result<Vec<Value>> {

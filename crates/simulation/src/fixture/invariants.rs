@@ -19,7 +19,7 @@ type Case = (
     &'static [(&'static str, u64)],
 );
 
-const CASES: [Case; 23] = [
+const CASES: [Case; 27] = [
     (
         "its bug was given up",
         "Not checked yet",
@@ -63,6 +63,25 @@ const CASES: [Case; 23] = [
         &[("refuted", 2)],
     ),
     ("nothing is found", "No break found", &["no_finding"], &[]),
+    (
+        "nothing is found and nobody noted what was read",
+        "Partly checked",
+        &["old"],
+        &[],
+    ),
+    ("a file was left unread", "Partly checked", &["part"], &[]),
+    (
+        "a file was left unread and the next check read it",
+        "No break found",
+        &["old.ts part", "old.ts no_finding"],
+        &[],
+    ),
+    (
+        "every file was read and the next check left one out",
+        "No break found",
+        &["old.ts no_finding", "old.ts part"],
+        &[],
+    ),
     (
         "nothing was found and new files wait",
         "Not checked yet",
@@ -227,12 +246,6 @@ fn grown(repo: &Repo) -> Result<()> {
     }
     add(repo, Some(gone), "it went with its promise", invariant())?;
     end(repo, gone, "stale", 3)?;
-    let empty = "UPDATE line SET body = json_set(body, '$.files', json('[]'))
-        WHERE words = 'the list of files is empty' AND kind = 'files'";
-    assert_eq!(repo.write(empty, [])?, 1);
-    let read = "UPDATE line SET body = json_set(body, '$.read', 1)
-        WHERE words = 'nothing is found' AND kind = 'files'";
-    assert_eq!(repo.write(read, [])?, 1);
     Ok(())
 }
 
@@ -245,8 +258,16 @@ fn lay(repo: &Repo, parent: Option<u64>, (words, _, looks, bugs): &Case) -> Resu
         let version = if path == "old.ts" { 0 } else { nr };
         let files = add(repo, Some(rule), words, files(path, version))?;
         first.get_or_insert(files);
-        let how = if look == "empty" { "no_finding" } else { look };
+        let (how, read) = match look {
+            "empty" => ("no_finding", r#"{"files":[]}"#),
+            "old" => ("no_finding", "{}"),
+            "part" => ("no_finding", r#"{"read":0}"#),
+            "no_finding" => (look, r#"{"read":1}"#),
+            _ => (look, "{}"),
+        };
         end(repo, files, how, 3)?;
+        let body = "UPDATE line SET body = json_patch(body, ?2) WHERE id = ?1";
+        assert_eq!(repo.write(body, (files, read))?, 1);
     }
     for (how, run) in *bugs {
         let words = format!("{words}, {how}");
@@ -311,9 +332,19 @@ fn shown(repo: &Repo) -> Result<()> {
     let line = serde_json::to_vec(&repo.invariants(100)?)?;
     let said = process::run(&mut bun, line, FIXTURE_BYTES_MAX, 20)?;
     let said: Value = serde_json::from_slice(&said)?;
-    for (words, state, ..) in CASES.iter().chain(&DROPPED) {
+    for (words, state, looks, _) in CASES.iter().chain(&DROPPED) {
         assert_eq!(said["said"][words], *state, "{words}");
-        let read = ["", "1 of 1 file read"][usize::from(*words == "nothing is found")];
+        let mut ended = looks
+            .iter()
+            .rev()
+            .filter_map(|look| look.split(' ').next_back());
+        let read = match ended.find(|look| *look != "waiting") {
+            Some("part") => "0 of 1 file read",
+            Some("no_finding") => "1 of 1 file read",
+            Some("old") => "1 file, not known if read to the end",
+            Some("empty") => "0 files, not known if read to the end",
+            _ => "",
+        };
         let bugs = i32::from(state.starts_with("Broken"));
         assert_eq!(said["files"][words], json!([read, bugs]), "{words}");
     }
@@ -340,7 +371,7 @@ fn bounded(repo: &Repo) -> Result<()> {
     let found = found["invariants"].as_array().context("no list")?;
     let found = found.iter().find(|each| each["id"] == rule);
     let found = found.context("not on the map")?;
-    let counts = ["files_total", "files_seen", "looks_total"].map(|name| &found[name]);
+    let counts = ["files_total", "files_begun", "looks_total"].map(|name| &found[name]);
     assert_eq!(counts, [20, 5, 6]);
     let paths = found["files"].as_array().context("no files")?;
     let paths: Vec<_> = paths.iter().map(|file| file["path"].clone()).collect();
