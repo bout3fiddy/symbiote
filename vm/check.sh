@@ -111,7 +111,7 @@ side_by_side() {
 }
 
 used() {
-    systemctl show --value --property CPUUsageNSec "copy-$1.scope"
+    systemctl show --value --property CPUUsageNSec "copy-$1.*.scope"
 }
 
 shares() {
@@ -123,7 +123,7 @@ shares() {
     sleep 5
     times=$(($(used check-b) / $(used check-a)))
     [ "$times" -ge 3 ] && times="3 or more"
-    result "$times" "3 or more" "times the processor for the final check beside a busy agent"
+    result "$times times" "3 or more times" "a check goes before a busy agent at the processor"
     copy end check-a
     copy end check-b
     wait "$one" "$two" || :

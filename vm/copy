@@ -25,7 +25,7 @@ hold() {
 }
 
 end() {
-    systemctl --quiet stop "copy-$1.scope" 2>/dev/null || :
+    systemctl --quiet stop "copy-$1.*.scope" 2>/dev/null || :
 }
 
 is_base() {
@@ -60,7 +60,7 @@ run() {
     own=/home/agent/project/.venv/bin:/home/agent/venv/bin
     tools=$own:/opt/tools/bin:/opt/tools/node/bin:/usr/local/cargo/bin:/usr/local/go/bin
     exec systemd-run --quiet --scope --collect --slice="$slice" \
-        --unit="copy-$name" -p TasksMax=2048 -p OOMPolicy=kill -- \
+        --unit="copy-$name.$$" -p TasksMax=2048 -p OOMPolicy=kill -- \
         timeout --kill-after=5 "$secs" \
         bwrap --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup \
         --die-with-parent --new-session --hostname project --clearenv \
