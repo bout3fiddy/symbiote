@@ -40,6 +40,28 @@ pub(super) fn replay() -> Result<()> {
         let refused = repo.working().err().context("read another database")?;
         assert!(format!("{refused:#}").contains("another version"));
     }
+    renewed_meanwhile()
+}
+
+fn renewed_meanwhile() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = empty_repo(dir.path())?;
+    let last = "DELETE FROM line";
+    assert_eq!(repo.write(last, [])?, 0);
+    let refused = std::thread::scope(|scope| {
+        let waits = repo.store().change(|db| {
+            let waits = scope.spawn(|| repo.write(last, []));
+            std::thread::sleep(MOMENT);
+            db.execute_batch("PRAGMA user_version = 99")?;
+            Ok(waits)
+        })?;
+        waits
+            .join()
+            .expect("no answer")
+            .err()
+            .context("wrote on new tables")
+    })?;
+    assert!(format!("{refused:#}").contains("another version"));
     Ok(())
 }
 

@@ -90,12 +90,18 @@ impl Database {
         let db = Connection::open(&self.path)?;
         db.busy_timeout(WAIT)?;
         db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA fullfsync = ON;")?;
+        self.known(&db)?;
+        assert!(db.is_autocommit());
+        Ok(db)
+    }
+
+    fn known(&self, db: &Connection) -> Result<()> {
+        assert!(self.version > 0);
         let version: u32 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let file = self.path.display();
         let is_known = version == self.version;
         ensure!(is_known, "another version of Symbiote wrote {file}");
-        assert!(db.is_autocommit());
-        Ok(db)
+        Ok(())
     }
 
     pub(crate) fn saved(&self) -> Result<Option<Connection>> {
@@ -112,6 +118,7 @@ impl Database {
         let mut db = self.open()?;
         assert!(db.is_autocommit());
         let saving = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.known(&saving)?;
         let done = work(&saving)?;
         assert!(!saving.is_autocommit());
         saving.commit()?;
