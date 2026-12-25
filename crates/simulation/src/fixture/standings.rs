@@ -373,10 +373,10 @@ fn declined() -> Result<()> {
         (29, "find", ERGO, 12),
         (30, "derive", GLM, 9),
         (31, "find", KIMI, 16),
-        (32, "find", GLM, 17),
-        (33, "find", KIMI, 18),
+        (32, "find", GLM, 21),
+        (33, "find", KIMI, 23),
         (34, "find", KIMI, 15),
-        (35, "find", MIMO, 17),
+        (35, "find", MIMO, 22),
         (36, "find", GLM_FLASH, 17),
     ];
     let rows = [
@@ -400,13 +400,17 @@ fn declined() -> Result<()> {
         (18, "invariant", Some(9), 30, "written"),
         (19, "invariant", Some(9), 30, "stale"),
         (20, "invariant", Some(9), 30, "disputed"),
+        (21, "invariant", Some(9), 30, "written"),
+        (22, "invariant", Some(9), 30, "written"),
+        (23, "invariant", Some(9), 30, "written"),
+        (24, "invariant", Some(9), 30, "waiting"),
     ];
     laid_out(&repo, &steps, &rows)?;
     refused(&repo, 14)?;
     refused(&repo, 19)?;
     refused(&repo, 20)?;
     let formula = "UPDATE line SET body = json_set(body, '$.formula', 'Rule') WHERE parent = ?1";
-    assert_eq!(repo.write(formula, [9])?, 9);
+    assert_eq!(repo.write(formula, [9])?, 13);
     read_against(&repo)?;
     let each = [
         ("read", INKLING, [0, 0], [0, 0], 1, 1),
@@ -416,7 +420,7 @@ fn declined() -> Result<()> {
         ("derive", QWEN, [0, 4], [0, 0], 0, 1),
         ("derive", INKLING, [0, 1], [0, 0], 1, 1),
         ("derive", DEEPSEEK, [0, 4], [0, 0], 0, 1),
-        ("derive", GLM, [0, 1], [2, 2], 3, 1),
+        ("derive", GLM, [0, 1], [2, 2], 7, 1),
         ("find", KIMI, [0, 0], [0, 0], 1, 4),
         ("find", ERGO, [0, 0], [0, 0], 5, 2),
         ("find", GLM, [0, 0], [0, 0], 0, 1),
@@ -431,8 +435,10 @@ fn read_against(repo: &Repo) -> Result<()> {
             '$.knobs', json_object('find_version', ?2)) WHERE id = ?1";
         assert_eq!(repo.write(sql, (id, version))?, 1);
     }
-    let along = "UPDATE line SET run = 31 WHERE id = 18";
-    assert_eq!(repo.write(along, [])?, 1);
+    let along = "UPDATE line SET run = 31 WHERE id IN (18, 24)";
+    assert_eq!(repo.write(along, [])?, 2);
+    let left_out = "UPDATE line SET state = 'waiting', outcome = NULL WHERE id = 24";
+    assert_eq!(repo.write(left_out, [])?, 1);
     let unknown = "UPDATE stage SET record = json_set(record, '$.meter.model', NULL,
         '$.meter.calls[0].model', NULL) WHERE run = 35";
     assert_eq!(repo.write(unknown, [])?, 1);
