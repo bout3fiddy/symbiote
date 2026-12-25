@@ -100,18 +100,23 @@ impl Main {
         nr
     }
 
-    pub(super) fn excuses(&self, fix: &Claimed, remote: &mut impl Remote) -> Result<bool> {
+    pub(super) fn excuses(
+        &self,
+        repo: &Repo,
+        fix: &Claimed,
+        remote: &mut impl Remote,
+    ) -> Result<bool> {
         assert!(!fix.job.is_merged());
         let (policy, base) = (&fix.policy, &fix.job.base);
         assert_ne!(fix.job.phase.sha(), Some(&**base));
         let newest = self.merged.first().map(Row::approval).transpose()?;
         assert!(newest.is_none_or(Approval::is_merged));
         let is_ours = newest.and_then(|last| last.phase.sha()) == Some(base);
-        let gate = remote.checks(policy, &policy.branch, base)?;
+        let gate = repo.main_gate(remote, policy, base)?;
         if gate == Gate::Failed && newest.is_none() {
             remote.rerun(policy, &policy.branch, base)?;
         }
-        Ok(gate == Gate::Failed || gate != Gate::Passed && !is_ours)
+        Ok(gate == Gate::Failed || gate == Gate::Running && !is_ours)
     }
 }
 
@@ -176,7 +181,7 @@ impl Repo {
             self.write_allowed(run.id, &job)?;
             fresh = Some(Body::Approval(Approved::Made(Box::new(job))));
         }
-        let row = self.change(|db| {
+        let (row, policy) = self.change(|db| {
             let id = match (approval(db, run.id)?, &fresh) {
                 (Some(row), _) => row.id,
                 (None, Some(body)) => add(db, run, body.clone())?,
@@ -193,9 +198,18 @@ impl Repo {
             }
             let is_next = turns(&open, now_ms).any(|fix| fix.id == row.id);
             ensure!(is_next, "another proposal is pending");
-            Ok(row)
+            let job = row.approval()?;
+            let is_sent = matches!(job.phase, Phase::Merging(_) | Phase::Monitoring(_));
+            let policy = match is_sent {
+                true => job.policy.clone(),
+                false => Some(self.binding()?),
+            };
+            Ok((row, policy))
         })?;
-        let job = row.approval()?.clone();
+        let mut job = row.approval()?.clone();
+        if job.policy != policy {
+            (job.policy, job.verified_tree) = (policy, None);
+        }
         assert_eq!(row.run, Some(run.id));
         assert!(row.state == Progress::Taken && row.takes > 0);
         Ok(Claimed {

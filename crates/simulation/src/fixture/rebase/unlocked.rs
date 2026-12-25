@@ -63,7 +63,30 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     for is_merged in [false, true] {
         late_step(case, is_merged).context("a delivery step whose claim was lost")?;
     }
+    for is_merged in [false, true] {
+        renewed(case, is_merged).context("a policy that changes under a fix")?;
+    }
     new_policy(case)
+}
+
+fn renewed(case: Sample, is_merged: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, mut host) = pushed(dir.path(), case, None)?;
+    (host.branch_running, host.main_running) = (!is_merged, true);
+    repo.accept(id, || Ok(&mut host))?;
+    assert_eq!((host.merges, verifier_calls(&repo)?), (is_merged.into(), 1));
+    let file = repo.state_dir.join("github.json");
+    let text = fixture_text(&file)?;
+    fs::write(&file, text.replace("tests", "all tests"))?;
+    let known = repo.accept(id, || Ok(&mut host))?["pending"]["policy"].clone();
+    let is_new = known["checks"] == json!(["all tests"]);
+    assert_eq!(is_new, !is_merged, "judged by another policy");
+    assert_eq!(verifier_calls(&repo)?, 1 + usize::from(is_new));
+    (host.branch_running, host.main_running) = (false, false);
+    let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
+    let settled = follow(&repo, id, &mut host, &mut idle)?;
+    assert_eq!(settled, ("landed".to_owned(), 0), "held by its old policy");
+    Ok(())
 }
 
 fn overtake(

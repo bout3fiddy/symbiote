@@ -8,8 +8,14 @@ const WIDE_RULE: &str = "import { test, expect } from 'bun:test'\n\
     test('short lines', () => expect(lines.filter((l) => l.length > 100)).toEqual([]))\n";
 
 pub(super) fn replay(case: Sample) -> Result<()> {
-    for before in [Gate::Failed, Gate::Passed] {
-        beside_main(case, before).with_context(|| format!("main {before:?} before"))?;
+    for (before, own) in [
+        (Gate::Failed, Gate::Failed),
+        (Gate::Passed, Gate::Failed),
+        (Gate::Passed, Gate::Missing),
+        (Gate::Missing, Gate::Failed),
+    ] {
+        beside_main(case, before, own)
+            .with_context(|| format!("main {before:?}, then {own:?}, then red"))?;
     }
     mended(case)?;
     for denied in [false, true] {
@@ -188,7 +194,7 @@ impl Model for Mender {
     }
 }
 
-fn beside_main(case: Sample, before: Gate) -> Result<()> {
+fn beside_main(case: Sample, before: Gate, own: Gate) -> Result<()> {
     let dir = tempdir()?;
     let (mut run, [first, second]) = two(dir.path(), case)?;
     let base = run.host.main.clone();
@@ -208,13 +214,27 @@ fn beside_main(case: Sample, before: Gate) -> Result<()> {
         "blamed before main was known"
     );
     run.host.told.insert(base, before);
+    let merged = "SELECT body -> '$.phase.monitoring' FROM line
+        WHERE kind = 'approval' AND run = ?1";
+    run.host.told.extend(
+        run.repo
+            .read::<String>(merged, [first])?
+            .pop()
+            .map(|head| (head, own)),
+    );
     run.step(second)?;
-    let first_fits = before == Gate::Failed;
-    for (id, before, fits) in [(first, before, first_fits), (second, Gate::Failed, true)] {
+    let first_fits = before != Gate::Passed;
+    let earlier = [before, Gate::Failed][usize::from(before == Gate::Missing)];
+    let second_fits = own == Gate::Failed;
+    let between = [before, own][usize::from(second_fits)];
+    for (id, own, before, fits) in [
+        (first, own, earlier, first_fits),
+        (second, Gate::Failed, between, second_fits),
+    ] {
         let receipt = run.repo.inspect(id, false)?["delivery"].clone();
         assert_eq!(
             [&receipt["own"], &receipt["before"]],
-            [&json!(Gate::Failed), &json!(before)]
+            [&json!(own), &json!(before)]
         );
         let merged = receipt["merged"].as_str().context("not merged")?.to_owned();
         assert_eq!(
@@ -224,6 +244,6 @@ fn beside_main(case: Sample, before: Gate) -> Result<()> {
         );
     }
     let came_back = &run.repo.report(200)?["north_star"]["came_back"];
-    assert_eq!(*came_back, u32::from(!first_fits));
+    assert_eq!(*came_back, u32::from(!first_fits) + u32::from(!second_fits));
     Ok(())
 }

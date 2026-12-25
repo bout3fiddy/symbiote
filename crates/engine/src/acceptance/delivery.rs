@@ -137,7 +137,6 @@ impl Repo {
         let Observation { current, gate, .. } = observed;
         assert_ne!(fix.job.base, current);
         assert!(!fix.job.is_merged());
-        ensure!(self.binding()? == fix.policy, "policy changed");
         if !self.rebase_delivery(fix, &current)? {
             return self.close(fix, Outcome::Stale, gate, None);
         }
@@ -171,9 +170,10 @@ impl Repo {
         if !matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_)) && current == job.base {
             self.write_allowed(fix.id, job)?;
         }
+        let is_unsure = own != Gate::Passed || !job.is_merged();
         let ancestor = match &job.phase {
-            Phase::Merging(head) | Phase::Monitoring(head)
-                if own != Gate::Passed && current != job.base && current != *head =>
+            Phase::Checking(head) | Phase::Merging(head) | Phase::Monitoring(head)
+                if is_unsure && current != job.base && current != *head =>
             {
                 remote.contains(policy, head, &current)?
             }
@@ -246,6 +246,9 @@ impl Repo {
                 Phase::Merging(head) => fix.job.phase = Phase::Checking(head.clone()),
                 _ => fix.job.unpublish(),
             },
+            Next::Wait if fix.job.is_merged() && gate == Gate::Missing => {
+                remote.rerun(&fix.policy, &fix.policy.branch, &observed.current)?;
+            }
             Next::Wait => {}
         }
         assert_eq!(fix.row.run, Some(fix.id));
@@ -274,11 +277,11 @@ impl Repo {
         let mut ended = vec![];
         for row in oldest.context("nothing merged")? {
             let job = row.approval()?;
-            let mut look = |at: &str| remote.checks(policy, &policy.branch, at);
-            let own = look(job.phase.sha().context("missing merged revision")?)?;
+            let head = job.phase.sha().context("missing merged revision")?;
+            let own = remote.checks(policy, &policy.branch, head)?;
             let mut receipt = job.receipt(Outcome::Landed, gate, Some(own))?;
             if receipt.broke_main() {
-                let before = look(&job.base)?;
+                let before = self.main_gate(remote, policy, &job.base)?;
                 if [own, before].contains(&Gate::Running) {
                     return Ok(Step::Rests(Next::Wait, gate));
                 }
@@ -297,6 +300,28 @@ impl Repo {
         Ok(Step::Ended(told))
     }
 
+    pub(super) fn main_gate(
+        &self,
+        remote: &mut impl Remote,
+        policy: &Policy,
+        base: &str,
+    ) -> Result<Gate> {
+        let mut at = base.to_owned();
+        assert!(!policy.branch.is_empty());
+        for _ in 0..SETTLED_MAX {
+            assert!(sha(&at));
+            let gate = remote.checks(policy, &policy.branch, &at)?;
+            if gate != Gate::Missing {
+                return Ok(gate);
+            }
+            match self.git(&["rev-parse", "--verify", &format!("{at}^")]) {
+                Ok(before) => at = before,
+                Err(_) => break,
+            }
+        }
+        Ok(Gate::Missing)
+    }
+
     fn settle_failure(
         &self,
         fix: &mut Claimed,
@@ -307,7 +332,7 @@ impl Repo {
         let head = fix.job.phase.sha().context("missing checked revision")?;
         let head = head.to_owned();
         assert_ne!(head, fix.job.base);
-        if main.excuses(fix, remote)? {
+        if main.excuses(self, fix, remote)? {
             return Ok(Step::Rests(Next::Wait, Gate::Failed));
         }
         let told = remote.failure(&fix.policy, &fix.job.branch, &head);

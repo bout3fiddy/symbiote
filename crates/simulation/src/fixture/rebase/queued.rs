@@ -142,11 +142,17 @@ fn cancelled(mut run: Burst, first: u64) -> Result<()> {
     let ours = run.host.main.clone();
     let newer = "c".repeat(40);
     run.host.told.insert(ours.clone(), Gate::Missing);
+    run.step(first)?;
+    assert_eq!(
+        run.host.rerun,
+        Some(ours.clone()),
+        "waits for the next push"
+    );
     run.host.main.clone_from(&newer);
     let waiting = run.step(first)?;
     assert_eq!(waiting["pending"]["phase"]["monitoring"], ours);
     assert_eq!(
-        run.host.reruns, 0,
+        run.host.reruns, 1,
         "pushed the newer commit out of the queue"
     );
     (run.host.main_running, run.host.failures) = (false, 1);

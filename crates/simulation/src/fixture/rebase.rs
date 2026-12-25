@@ -504,6 +504,7 @@ struct MemHost {
     real: Option<Repo>,
     branch: Option<(String, String)>,
     published: Vec<String>,
+    merged: Vec<String>,
     candidate: String,
     passed: Option<String>,
     parent: String,
@@ -631,7 +632,8 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
             repo.git(&["merge-base", "--is-ancestor", head, tip])
                 .is_ok()
         };
-        Ok(self.real.as_ref().map_or(self.merges > 0, has))
+        let is_merged = self.merged.iter().any(|merged| merged == head);
+        Ok(self.real.as_ref().map_or(is_merged, has))
     }
     fn merge(
         &mut self,
@@ -644,6 +646,7 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         assert_eq!(pushed, [head, &self.main], "pushed another commit");
         self.merges += 1;
         self.main = head.to_owned();
+        self.merged.push(head.to_owned());
         self.lose(MERGE_ANSWER)?;
         Ok(symbiote_core::accept::Merge::Confirmed)
     }

@@ -462,7 +462,9 @@ impl Remote for Github {
                 return Ok(false);
             }
             let id = run["id"].as_u64().context("missing run id")?;
-            let url = endpoint(p, &format!("actions/runs/{id}/rerun-failed-jobs"))?;
+            let is_cancelled = run["conclusion"] == "cancelled";
+            let what = ["rerun-failed-jobs", "rerun"][usize::from(is_cancelled)];
+            let url = endpoint(p, &format!("actions/runs/{id}/{what}"))?;
             let sent = self
                 .api
                 .0
