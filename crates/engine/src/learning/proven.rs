@@ -1,7 +1,7 @@
 use crate::{Repo, Trace, journal::Stage};
 use anyhow::Result;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use symbiote_core::standing::{Standings, Truth};
 use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Outcome, model_family};
 
@@ -14,11 +14,13 @@ const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
                 AND hunt.id IS NOT NULL THEN 'hunt' END,
         line.added_by, line.added_ms, CASE
             WHEN line.kind = 'invariant' AND line.outcome = 'disputed' THEN 'disputed'
+            WHEN line.body ->> '$.is_source_wrong' THEN 'right'
             WHEN line.kind = 'bug' AND line.state = 'done' THEN iif(line.outcome = 'duplicate'
                 OR line.outcome IN ('unproven', 'no_finding')
                 AND proof.record -> '$.run.base' = hunt.record -> '$.run.base', 'wrong', 'open')
-            WHEN line.kind <> 'files' AND line.outcome = 'declined' THEN 'wrong'
-            WHEN line.body ->> '$.wrong' IS NOT NULL THEN 'refused' END,
+            WHEN line.body ->> '$.wrong' IS NOT NULL
+                THEN iif(line.outcome = 'declined', 'wrong', 'refused')
+            WHEN line.kind <> 'files' AND line.outcome = 'declined' THEN 'refused' END,
         iif(line.outcome IN ('written', 'stale'), line.run, NULL))
     FROM line LEFT JOIN line AS up ON up.id = line.parent
     LEFT JOIN run AS hunt ON hunt.id = line.body ->> '$.hunt'
@@ -66,14 +68,6 @@ impl Repo {
                 right.extend(parent);
             }
         }
-        let above: BTreeMap<_, _> = rows
-            .iter()
-            .filter_map(|row| Some((row.0, row.1?)))
-            .collect();
-        let is_disputed = |trace: &&Trace| trace.outcome == Some(Outcome::Disputed);
-        let disputes = traces.iter().filter(is_disputed);
-        let rules = disputes.filter_map(|trace| above.get(above.get(&trace.run.bug?)?));
-        let disputed: BTreeSet<_> = rules.copied().collect();
         let is_false = |trace: &&Trace| !is_real(trace);
         let refuted = traces.iter().filter(is_false);
         let refuted: BTreeSet<_> = refuted.filter_map(|trace| trace.run.bug).collect();
@@ -96,7 +90,7 @@ impl Repo {
                 Some("disputed") => (Truth::Open, UNTESTED),
                 None | Some("open") if right.contains(&id) => (Truth::Shown(true), 1.0),
                 Some("open") if !refuted.contains(&id) => (Truth::Open, 1.0),
-                Some(_) if disputed.contains(&id) => (Truth::Shown(true), 1.0),
+                Some("right") => (Truth::Shown(true), 1.0),
                 Some("refused") => (Truth::Shown(false), UNTESTED),
                 Some(_) => (Truth::Shown(false), 1.0),
                 None if has_held => (Truth::Shown(true), UNTESTED),

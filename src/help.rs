@@ -30,9 +30,11 @@ pub const DECLINED: &str = "Why the fix should not be merged, which later hunts 
 pub const REDO: &str = "Fix a bug again without its merged fix, or give that fix its test";
 pub const BECAUSE: &str = "What was wrong with the merged fix, for the next writer. Without \
     it the fix stays and only gets the test it lacks";
-pub const REFUSE: &str = "Turn down an invariant whose sentence is wrong";
+pub const REFUSE: &str = "Turn down an invariant whose sentence or source is wrong";
 pub const RULE: &str = "The number of the invariant, as in its address in the app";
-pub const WRONG: &str = "What is wrong with the sentence, which the next writer is told";
+pub const WRONG: &str = "What is wrong, which the next writer is told";
+pub const SOURCE: &str = "The sentence says what its source says, and the source is wrong";
+pub const CORRECT: &str = "Now correct the source, or report it with symbiote bug";
 pub const HOW: &str = "Merge this fix the way this project merges its changes. Fetch the \
     proposal from checkout. If the project has moved on since base, rebase the fix, then check \
     that the probe fails without it and passes with it. Models wrote the proof, so treat it as \

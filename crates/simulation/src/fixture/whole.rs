@@ -301,12 +301,7 @@ fn drafted(words: &str, harm: Severity, is_wide: bool) -> Draft {
     Draft {
         parent: None,
         words: words.into(),
-        body: Body::Invariant(Invariant {
-            formula: None,
-            harm,
-            spans,
-            wrong: None,
-        }),
+        body: Body::rule(None, harm, spans),
         added_by: SYMBIOTE.into(),
         run: None,
     }
@@ -346,7 +341,7 @@ fn crowded() -> Result<()> {
     assert_eq!(repo.write(no, [refused])?, 1);
     let against = "The guide says otherwise.";
     assert_eq!(
-        repo.refuse(judged, against)?.outcome,
+        repo.refuse(judged, against, false)?.outcome,
         Some(Outcome::Declined)
     );
     let nothing: Answers = |_, _, _| json!({"invariants":[],"finding":null,"why":"All is known."});

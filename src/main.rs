@@ -82,9 +82,7 @@ fn main() -> Result<()> {
         }
         Cmd::Done(answer) => done(&answer, json)?,
         Cmd::Redo { run, because } => report(run.repo()?.redo(run.id, because.as_deref())?, json),
-        Cmd::Refuse { rule, at, because } => {
-            report(json!(at.repo()?.refuse(rule, &because)?), json);
-        }
+        Cmd::Refuse(refusal) => refuse(&refusal, json)?,
         Cmd::Land(run) => land(&run, json)?,
         Cmd::Simulate {
             seed,
@@ -206,6 +204,19 @@ fn done(answer: &Answer, json: bool) -> Result<()> {
     assert_eq!(record.ticket.id, answer.run.id);
     let _ = notify(&storage_home()?, &repo);
     report(json!(record), json);
+    Ok(())
+}
+
+fn refuse(refusal: &Refusal, json: bool) -> Result<()> {
+    let Refusal { rule, at, .. } = refusal;
+    let is_source_wrong = refusal.source_is_wrong;
+    assert!(*rule > 0);
+    let row = at
+        .repo()?
+        .refuse(*rule, &refusal.because, is_source_wrong)?;
+    assert_eq!(row.id, *rule);
+    let next = is_source_wrong.then_some(help::CORRECT);
+    report(json!({"row":row,"next":next}), json);
     Ok(())
 }
 
@@ -428,14 +439,7 @@ enum Cmd {
         because: Option<String>,
     },
     #[command(about=help::REFUSE)]
-    Refuse {
-        #[arg(help=help::RULE,value_parser=clap::value_parser!(u64).range(1..))]
-        rule: u64,
-        #[command(flatten)]
-        at: Project,
-        #[arg(long,value_name="WHY",help=help::WRONG)]
-        because: String,
-    },
+    Refuse(Refusal),
     #[command(about=help::LAND)]
     Land(Run),
     #[command(about=help::SIMULATE)]
@@ -522,6 +526,18 @@ struct Answer {
     merged: Option<String>,
     #[arg(long,value_name="WHY",help=help::DECLINED)]
     declined: Option<String>,
+}
+
+#[derive(Args)]
+struct Refusal {
+    #[arg(help=help::RULE,value_parser=clap::value_parser!(u64).range(1..))]
+    rule: u64,
+    #[command(flatten)]
+    at: Project,
+    #[arg(long,value_name="WHY",help=help::WRONG)]
+    because: String,
+    #[arg(long,help=help::SOURCE)]
+    source_is_wrong: bool,
 }
 
 #[derive(Args)]

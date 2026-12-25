@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 use symbiote_core::Severity;
 use symbiote_engine::line::{
-    Behaviour, Body, Bug, Document, Draft, Files, Invariant, Place, SYMBIOTE, done, put_back, take,
+    Behaviour, Body, Bug, Document, Draft, Files, Place, SYMBIOTE, done, put_back, take,
 };
 
 const WEB: [(&str, &str); 3] = [
@@ -390,12 +390,7 @@ fn below(repo: &Repo, rule: u64, (words, _, looks, bugs): &Case) -> Result<u64> 
 }
 
 fn invariant() -> Body {
-    Body::Invariant(Invariant {
-        formula: None,
-        harm: Severity::High,
-        spans: vec![],
-        wrong: None,
-    })
+    Body::rule(None, Severity::High, vec![])
 }
 
 fn files(path: &str, version: usize) -> Body {

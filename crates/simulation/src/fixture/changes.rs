@@ -4,7 +4,7 @@ use invariants::end;
 use std::collections::BTreeSet;
 use symbiote_core::Severity::{self, Critical, High, Low};
 use symbiote_core::line::{Kind, STANDING, Waiting, line_up};
-use symbiote_engine::line::{AGENT, Body, Draft, Files, Invariant, Place, Progress, Row, SYMBIOTE};
+use symbiote_engine::line::{AGENT, Body, Draft, Files, Place, Progress, Row, SYMBIOTE};
 use symbiote_providers::catalog::MODELS;
 
 const OTHER: &str = "other.ts";
@@ -235,16 +235,10 @@ fn back(repo: &Repo) -> Result<()> {
 }
 
 fn rule(repo: &Repo, words: &str, harm: Severity) -> Result<u64> {
-    let formula = None;
     let rule = repo.add_row(&Draft {
         parent: None,
         words: words.into(),
-        body: Body::Invariant(Invariant {
-            formula,
-            harm,
-            spans: vec![],
-            wrong: None,
-        }),
+        body: Body::rule(None, harm, vec![]),
         added_by: FINDER.into(),
         run: None,
     })?;

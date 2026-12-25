@@ -8,7 +8,7 @@ use std::time::Duration;
 
 pub(crate) const FILE: &str = "symbiote.db";
 const SCHEMA: &str = include_str!("database.sql");
-const SCHEMA_VERSION: u32 = 13;
+const SCHEMA_VERSION: u32 = 14;
 const WAIT: Duration = Duration::from_secs(10);
 const ROW_BYTES_MAX: usize = 8 * 1024 * 1024;
 const READ_BYTES_MAX: usize = crate::journal::WINDOW_MAX as usize * 64 * 1024;

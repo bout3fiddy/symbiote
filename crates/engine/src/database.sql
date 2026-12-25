@@ -151,5 +151,5 @@ BEGIN
   FROM json_each(new.record, '$.prior_attempts');
 END;
 
-PRAGMA user_version = 13;
+PRAGMA user_version = 14;
 COMMIT;

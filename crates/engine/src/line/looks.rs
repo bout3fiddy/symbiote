@@ -40,12 +40,12 @@ const READ: &str = "UPDATE line SET body = json_set(body, '$.read', ?3)
     WHERE id = ?1 AND state = 'taken' AND run = ?2 AND kind = 'files'";
 const MISREAD: &str = "SELECT record FROM line WHERE kind = 'invariant'
     AND body ->> '$.formula.file' = ?1 AND body ->> '$.wrong' IS NOT NULL ORDER BY id";
-const REFUSE: &str = "UPDATE line SET state = 'done', body = json_set(body, '$.wrong', ?2),
-        outcome = iif(outcome IS 'declined' OR body ->> '$.formula' IS NULL OR EXISTS (
-            SELECT 1 FROM line AS one WHERE one.kind = 'invariant' AND one.id < line.id
-                AND one.body ->> '$.formula' = line.body ->> '$.formula'
-                AND one.body ->> '$.wrong' IS NOT NULL
-        ), ?3, 'stale')
+const ASKED_ONCE: &str = "SELECT json_quote(body ->> '$.formula.file') FROM line
+    WHERE id = ?1 AND body ->> '$.formula' IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM line AS one WHERE one.id <= line.id AND one.body ->> '$.wrong' IS NOT NULL
+            AND one.body ->> '$.formula' = line.body ->> '$.formula')";
+const REFUSE: &str = "UPDATE line SET state = 'done', outcome = ?3,
+        body = json_set(body, '$.wrong', ?2, '$.is_source_wrong', json(iif(?4, 'true', 'false')))
     WHERE id = ?1 AND kind = 'invariant' AND state <> 'taken'";
 const DISPUTE: &str = "UPDATE line SET state = 'done', outcome = 'disputed'
     WHERE id = ?1 AND (outcome = 'written' OR state = 'waiting')";
@@ -196,26 +196,34 @@ pub(crate) fn decline(db: &Saving<'_>, row: &Row, why: Option<&String>) -> Resul
         return Ok(());
     }
     let why = why.map_or("Two judges held it against the project.", String::as_str);
-    refuse(db, rule.id, (Outcome::Disputed, why)).map(drop)
+    refuse(db, rule.id, (Outcome::Disputed, why), false).map(drop)
 }
 
-pub(super) fn refuse(db: &Saving<'_>, rule: u64, (last, why): (Outcome, &str)) -> Result<Row> {
+pub(super) fn refuse(
+    db: &Saving<'_>,
+    rule: u64,
+    (last, why): (Outcome, &str),
+    is_source_wrong: bool,
+) -> Result<Row> {
     assert!(matches!(last, Outcome::Declined | Outcome::Disputed));
+    assert!(!is_source_wrong || last == Outcome::Declined);
     let why = clipped(why.trim(), REASON_BYTES_MAX);
     ensure!(!why.is_empty(), "say what is wrong with it");
-    let ended = db.execute(REFUSE, (rule, why, json!(last).as_str()))?;
+    let again = rows::<String>(db, ASKED_ONCE, [rule])?;
+    let again = again.first().filter(|_| !is_source_wrong);
+    let is_final = again.is_none() || last == Outcome::Declined;
+    let end = [Outcome::Stale, last][usize::from(is_final)];
+    let ended = db.execute(REFUSE, (rule, why, json!(end).as_str(), is_source_wrong))?;
     changed(ended, rule).context("only an invariant nobody works on can be refused")?;
     db.execute(REFUTE, [rule])?;
-    let rule = super::row(db, rule)?;
-    if let (Some(Outcome::Stale), Body::Invariant(told)) = (rule.outcome, &rule.body) {
-        let file = told.formula.as_ref().map(|formula| &formula.file);
+    if let Some(file) = again {
         db.execute(READ_AGAIN, [file])?;
     }
-    assert_eq!(rule.state, Progress::Done);
-    if rule.outcome != Some(Outcome::Disputed) {
-        lose(db, &[rule.id])?;
+    if end != Outcome::Disputed {
+        lose(db, &[rule])?;
     }
-    assert!(rule.outcome == Some(last) || rule.outcome == Some(Outcome::Stale));
+    let rule = super::row(db, rule)?;
+    assert_eq!(rule.outcome, Some(end));
     Ok(rule)
 }
 
@@ -296,9 +304,9 @@ impl Repo {
         Ok(told.collect())
     }
 
-    pub fn refuse(&self, rule: u64, why: &str) -> Result<Row> {
+    pub fn refuse(&self, rule: u64, why: &str, is_source_wrong: bool) -> Result<Row> {
         assert!(rule > 0);
-        self.change(|db| refuse(db, rule, (Outcome::Declined, why)))
+        self.change(|db| refuse(db, rule, (Outcome::Declined, why), is_source_wrong))
     }
 
     pub(crate) fn looks(&self, row: u64) -> Result<Vec<Trace>> {

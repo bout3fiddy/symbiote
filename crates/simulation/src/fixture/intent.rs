@@ -6,7 +6,7 @@ use symbiote_core::Severity;
 use symbiote_core::intent;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::line::{Kind, STANDING, due_again};
-use symbiote_engine::line::{AGENT, Body, Draft, Invariant, Progress, Row, SYMBIOTE};
+use symbiote_engine::line::{AGENT, Body, Draft, Progress, Row, SYMBIOTE};
 use symbiote_engine::{BudgetStop, Bug};
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::DEEPSEEK;
@@ -597,12 +597,7 @@ fn late() -> Result<()> {
     repo.add_row(&Draft {
         parent: Some(first),
         words: "It came late.".into(),
-        body: Body::Invariant(Invariant {
-            formula: None,
-            harm: Severity::High,
-            spans: vec![],
-            wrong: None,
-        }),
+        body: Body::rule(None, Severity::High, vec![]),
         added_by: DEEPSEEK.into(),
         run: None,
     })?;
@@ -838,11 +833,10 @@ fn wrong(rule: &Row) -> Option<&str> {
 fn asked_on() -> Result<()> {
     let both: Answers = |step, tries, request| {
         let checks = request["checks"].as_array().map_or(&[][..], Vec::as_slice);
+        let looks = ["looks", "looks again"][usize::from(request["refused"].is_array())];
         let rules = checks.iter().filter(|name| **name != "Types").map(|name| {
-            let words = format!(
-                "Whoever looks sees what holds, {} letters.",
-                name.to_string().len()
-            );
+            let count = name.to_string().len();
+            let words = format!("Whoever {looks} sees what holds, {count} letters.");
             json!({"words":words,"formula":name,"harm":"high"})
         });
         let rules: Vec<_> = rules.collect();
@@ -865,12 +859,12 @@ fn asked_on() -> Result<()> {
     let [first, second] = &rules[..] else {
         bail!("{} rules", rules.len())
     };
-    let ended = repo.refuse(first.id, "  It may be lowered.\n")?;
+    let ended = repo.refuse(first.id, "  It may be lowered.\n", false)?;
     assert_eq!(
         (ended.outcome, wrong(&ended)),
-        (Some(Outcome::Stale), Some("It may be lowered."))
+        (Some(Outcome::Declined), Some("It may be lowered."))
     );
-    let during = || repo.refuse(second.id, "It may be raised.").map(drop);
+    let during = || repo.refuse(second.id, "It may be raised.", false).map(drop);
     let (outcome, asked) = tried_during(&repo, both, &during)?;
     assert_eq!((asked[0].0, outcome?), ("derive", Outcome::Written));
     let told = request(&asked[0])?;
@@ -886,14 +880,21 @@ fn asked_on() -> Result<()> {
     let place = listed(&repo, Kind::Files)?.pop().context("no files")?;
     for (row, why) in [(place.id, "No."), (first.id, " "), (999, "No.")] {
         assert!(
-            repo.refuse(row, why).is_err(),
+            repo.refuse(row, why, false).is_err(),
             "row {row} refused with {why:?}"
         );
     }
     let rule = place.parent.context("no rule")?;
-    let ended = repo.refuse(rule, "It was right before.")?;
+    let ended = repo.refuse(rule, "It was right before.", false)?;
     assert_eq!(ended.outcome, Some(Outcome::Declined));
     assert_eq!(ends(&repo, Kind::Files)?, [Some(Outcome::Stale)]);
+    let older = "UPDATE line SET outcome = 'stale' WHERE id = ?1";
+    assert_eq!(repo.write(older, [first.id])?, 1);
+    let documents = repo.rows(Some(Kind::Project), None)?;
+    let ended = repo.refuse(first.id, "It may be lowered.", false)?;
+    assert_eq!(ended.outcome, Some(Outcome::Declined));
+    let still = repo.rows(Some(Kind::Project), None)?;
+    assert_eq!(still, documents, "asked again for what was asked");
     Ok(())
 }
 
@@ -1410,16 +1411,10 @@ fn told_first() -> Result<()> {
     let approved = "INSERT INTO line (kind, words, body, same, added_by)
         VALUES ('approval', 'as read', '{}', 'a', 'agent')";
     assert_eq!(repo.write(approved, [])?, 1);
-    let rule = Invariant {
-        formula: None,
-        harm: Severity::Low,
-        spans: vec![],
-        wrong: None,
-    };
     repo.add_row(&Draft {
         parent: None,
         words: "A total never shrinks".into(),
-        body: Body::Invariant(rule),
+        body: Body::rule(None, Severity::Low, vec![]),
         added_by: AGENT.into(),
         run: None,
     })?;

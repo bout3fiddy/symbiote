@@ -4,8 +4,8 @@ use symbiote_core::Severity::{self, Critical, High, Low};
 use symbiote_core::line::{Kind, Waiting, due_again, has_seat, is_quiet, line_up};
 use symbiote_core::request::FLYING_MAX;
 use symbiote_engine::line::{
-    AGENT, Behaviour, Body, Bug, Document, Draft, Files, Formula, Invariant, Place, Progress, Row,
-    SYMBIOTE, done, put_back, take, withdraw, write,
+    AGENT, Behaviour, Body, Bug, Document, Draft, Files, Formula, Place, Progress, Row, SYMBIOTE,
+    done, put_back, take, withdraw, write,
 };
 use symbiote_providers::budget::Pace;
 
@@ -373,13 +373,8 @@ fn grown(repo: &Repo) -> Result<u64> {
             name: name.into(),
             definition: String::new(),
         });
-        let invariant = Invariant {
-            formula,
-            harm: High,
-            spans: vec![],
-            wrong: None,
-        };
-        repo.add_row(&draft(Some(promise), PROMISE, Body::Invariant(invariant)))
+        let invariant = Body::rule(formula, High, vec![]);
+        repo.add_row(&draft(Some(promise), PROMISE, invariant))
     };
     let (named, invariant) = (invariant(Some("Total"))?, invariant(None)?);
     assert_ne!(named, invariant, "a formula was lost");

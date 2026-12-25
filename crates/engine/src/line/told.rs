@@ -54,12 +54,7 @@ const BELOW: &str = "SELECT json_object('id', id, 'kind', kind, 'words', words,
         'state', coalesce(outcome, state))
     FROM line WHERE parent = ?1 ORDER BY id DESC LIMIT ?2";
 
-pub(super) const UNSTATED: Body = Body::Invariant(Invariant {
-    formula: None,
-    harm: Severity::High,
-    spans: Vec::new(),
-    wrong: None,
-});
+pub(super) const UNSTATED: Body = Body::rule(None, Severity::High, Vec::new());
 
 #[derive(Clone, Debug)]
 pub struct Told {

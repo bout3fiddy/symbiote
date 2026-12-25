@@ -18,10 +18,7 @@ ROWS = """SELECT line.id, line.parent, CASE WHEN line.added_by IN ('agent', 'sym
         WHEN line.kind = 'invariant' AND line.outcome = 'disputed' THEN 'kept'
         WHEN line.kind = 'bug' THEN iif(line.outcome IN ('refuted', 'unproven', 'duplicate',
             'rejected', 'declined', 'no_repair', 'landed'), 'refused', NULL)
-        WHEN line.body ->> '$.wrong' <> '' AND line.id IN (SELECT files.parent FROM trace
-            JOIN line AS bug ON bug.id = trace.record ->> '$.run.bug'
-            JOIN line AS files ON files.id = bug.parent
-            WHERE trace.record ->> '$.outcome' = 'disputed') THEN 'landed'
+        WHEN line.body ->> '$.is_source_wrong' THEN 'landed'
         WHEN line.body ->> '$.wrong' <> '' OR line.kind <> 'files' AND line.outcome = 'declined'
             THEN 'refused' END
     FROM line LEFT JOIN line AS up ON up.id = line.parent

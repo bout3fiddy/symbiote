@@ -176,14 +176,20 @@ pub(super) fn unruled(rows: &[Row], text: &str) -> Vec<String> {
     let by = text.rsplit_once(CONFIGURATION).map_or("", |(_, by)| by);
     let mut names = checked_names(by);
     let count = names.len();
-    let is_open = |row: &&Row| row.outcome != Some(Outcome::Stale) && row.is_said(text);
-    for row in rows.iter().filter(is_open) {
+    let mut refused = BTreeSet::new();
+    for row in rows.iter().filter(|row| row.is_said(text)) {
         if let Body::Invariant(Invariant {
             formula: Some(rule),
+            wrong,
+            is_source_wrong,
             ..
         }) = &row.body
         {
-            names.retain(|name| *name != rule.name);
+            let is_over = match wrong {
+                Some(_) => *is_source_wrong || !refused.insert(&rule.name),
+                None => row.outcome != Some(Outcome::Stale),
+            };
+            names.retain(|name| !is_over || *name != rule.name);
         }
     }
     assert!(names.len() <= count);

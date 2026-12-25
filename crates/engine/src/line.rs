@@ -176,6 +176,8 @@ pub struct Invariant {
     pub spans: Vec<Said>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrong: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_source_wrong: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -270,6 +272,17 @@ impl Bug {
 }
 
 impl Body {
+    pub const fn rule(formula: Option<Formula>, harm: Severity, spans: Vec<Said>) -> Self {
+        assert!(formula.is_none() || spans.is_empty());
+        Self::Invariant(Invariant {
+            formula,
+            harm,
+            spans,
+            wrong: None,
+            is_source_wrong: false,
+        })
+    }
+
     pub fn kind(&self) -> Kind {
         match self {
             Self::Project(_) => Kind::Project,

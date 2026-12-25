@@ -8,7 +8,7 @@ use crate::{Plan, Ticket, bugs};
 use serde_json::{Map, Value};
 use symbiote_core::intent::{Entry, INVARIANTS_MAX, definition, says};
 use symbiote_core::line::{LOOKS_MAX, STANDING, due_again};
-use symbiote_core::{Lens, Step};
+use symbiote_core::{Lens, Outcome::Disputed, Step};
 
 pub(super) const KNOWN_BYTES_MAX: [usize; 2] = [24 * 1024, 48 * 1024];
 pub(super) const KNOWN_MAX: u32 = 1024;
@@ -373,7 +373,7 @@ fn write_below(
     let below = |entry: &Entry| {
         let (words, body) = match entry {
             Entry::Gone(rule) => return lose(db, &[*rule]),
-            Entry::Wrong(why) => return refuse(db, row.id, (Outcome::Disputed, why)).map(drop),
+            Entry::Wrong(why) => return refuse(db, row.id, (Disputed, why), false).map(drop),
             Entry::Behaviour(told) => {
                 let (source, quote) = (source.to_owned(), told.quote.clone());
                 (&told.words, Body::Behaviour(Behaviour { source, quote }))
@@ -388,13 +388,7 @@ fn write_below(
                 let said = |number| basis.sentences.get(number).cloned();
                 let spans: Vec<_> = told.spans.iter().filter_map(said).collect();
                 assert!(basis.sentences.is_empty() || spans.len() == told.spans.len());
-                let body = Invariant {
-                    formula,
-                    harm: told.harm,
-                    spans,
-                    wrong: None,
-                };
-                (&told.words, Body::Invariant(body))
+                (&told.words, Body::rule(formula, told.harm, spans))
             }
             Entry::Files(place) => {
                 let file = |file: &symbiote_core::intent::Place| {

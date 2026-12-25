@@ -33,6 +33,7 @@ pub(super) fn replay() -> Result<()> {
     drafts()?;
     above()?;
     declined()?;
+    last_word()?;
     handed_in()?;
     let report = repo.report(50)?;
     check_tallies(&report["standings"], &TALLIES)?;
@@ -345,6 +346,7 @@ fn above() -> Result<()> {
     ];
     laid_out(&repo, &steps, &rows)?;
     refused(&repo, 4)?;
+    refused(&repo, 22)?;
     let each = [
         ("read", GLM, [0, 0], [4, 4], 0, 1),
         ("read", MIMO, [0, 0], [0, 0], 1, 1),
@@ -406,18 +408,18 @@ fn declined() -> Result<()> {
         (24, "invariant", Some(9), 30, "waiting"),
     ];
     laid_out(&repo, &steps, &rows)?;
-    refused(&repo, 14)?;
-    refused(&repo, 19)?;
-    refused(&repo, 20)?;
+    for row in [3, 12, 14, 19, 20] {
+        refused(&repo, row)?;
+    }
     let formula = "UPDATE line SET body = json_set(body, '$.formula', 'Rule') WHERE parent = ?1";
     assert_eq!(repo.write(formula, [9])?, 13);
     read_against(&repo)?;
     let each = [
         ("read", INKLING, [0, 0], [0, 0], 1, 1),
         ("read", QWEN, [0, 0], [0, 0], 1, 1),
-        ("read", KIMI, [0, 4], [0, 0], 0, 1),
+        ("read", KIMI, [0, 1], [0, 0], 0, 1),
         ("derive", MIMO, [0, 4], [0, 0], 0, 1),
-        ("derive", QWEN, [0, 4], [0, 0], 0, 1),
+        ("derive", QWEN, [0, 1], [0, 0], 0, 1),
         ("derive", INKLING, [0, 1], [0, 0], 1, 1),
         ("derive", DEEPSEEK, [0, 4], [0, 0], 0, 1),
         ("derive", GLM, [0, 1], [2, 2], 7, 1),
@@ -425,6 +427,55 @@ fn declined() -> Result<()> {
         ("find", ERGO, [0, 0], [0, 0], 5, 2),
         ("find", GLM, [0, 0], [0, 0], 0, 1),
         ("find", GLM_FLASH, [0, 0], [0, 0], 0, 1),
+    ];
+    check_quarters(&repo.report(50)?["standings"], &each)
+}
+
+fn last_word() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let steps = [
+        (21, "read", GLM, 1),
+        (22, "derive", KIMI, 2),
+        (23, "find", QWEN, 3),
+        (24, "derive", ERGO, 2),
+        (25, "find", INKLING, 6),
+        (26, "derive", DEEPSEEK, 2),
+        (27, "find", MIMO, 9),
+    ];
+    let rows = [
+        (1, "project", None, 0, "written"),
+        (2, "behaviour", Some(1), 21, "written"),
+        (3, "invariant", Some(2), 22, "declined"),
+        (4, "files", Some(3), 23, "refuted"),
+        (5, "bug", Some(4), 0, "refuted"),
+        (6, "invariant", Some(2), 24, "declined"),
+        (7, "files", Some(6), 25, "refuted"),
+        (8, "bug", Some(7), 0, "refuted"),
+        (9, "invariant", Some(2), 26, "stale"),
+        (10, "files", Some(9), 27, "disputed"),
+        (11, "bug", Some(10), 0, "disputed"),
+    ];
+    laid_out(&repo, &steps, &rows)?;
+    for (id, bug) in [(30, 5), (31, 8), (32, 11)] {
+        let stages = json!([stage("verify", "passed", &[])]);
+        record(&repo, id, 0, Outcome::Disputed, stages)?;
+        placed(&repo, id, "bug", bug)?;
+    }
+    for row in [3, 6, 9] {
+        refused(&repo, row)?;
+    }
+    let source = "UPDATE line SET body = json_set(body, '$.is_source_wrong', json('true'))
+        WHERE id = 6";
+    assert_eq!(repo.write(source, [])?, 1);
+    let each = [
+        ("read", GLM, [0, 0], [0, 0], 1, 1),
+        ("derive", KIMI, [0, 4], [0, 0], 0, 1),
+        ("derive", ERGO, [0, 0], [4, 4], 0, 1),
+        ("derive", DEEPSEEK, [0, 1], [0, 0], 0, 1),
+        ("find", QWEN, [0, 0], [0, 0], 1, 1),
+        ("find", INKLING, [0, 0], [0, 0], 1, 1),
+        ("find", MIMO, [0, 0], [0, 0], 1, 1),
     ];
     check_quarters(&repo.report(50)?["standings"], &each)
 }

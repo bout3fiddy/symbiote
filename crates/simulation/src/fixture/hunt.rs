@@ -36,6 +36,7 @@ pub(super) fn replay() -> Result<()> {
     well_known()?;
     vetoed()?;
     disputed()?;
+    last_word()?;
     handed_in()?;
     read_on()?;
     never_judged()?;
@@ -534,7 +535,7 @@ fn wrong_sentence() -> Result<()> {
         assert_ne!(again["runs"], json!([]), "forgot what was said");
         if state == "waiting" {
             assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
-            repo.refuse(rule, "It says the opposite.")?;
+            repo.refuse(rule, "It says the opposite.", false)?;
         }
     }
     Ok(())
@@ -559,7 +560,7 @@ fn wrong_promise() -> Result<()> {
     assert!(!told.contains("(declined"), "no person said no");
     let rule = listed(&repo, Kind::Files)?.remove(0).parent;
     let why = "The guide says never above.";
-    let ended = repo.refuse(rule.context("no rule")?, why)?;
+    let ended = repo.refuse(rule.context("no rule")?, why, false)?;
     assert_eq!(ended.outcome, Some(Declined), "a person has the last word");
     Ok(())
 }
@@ -811,15 +812,70 @@ fn disputed() -> Result<()> {
     }
     let end = ends(&repo, Kind::Invariant)?;
     assert_eq!(end, [Some(Outcome::Disputed)]);
-    let ended = repo.refuse(rule, "The guide is right.")?;
-    assert_eq!(ended.outcome, Some(Outcome::Stale));
-    let settled = [Outcome::Refuted, Outcome::Refuted, Outcome::Stale].map(Some);
+    repo.refuse(rule, "The guide is right.", true)?;
+    let settled = [Outcome::Refuted, Outcome::Refuted, Outcome::Declined].map(Some);
     assert_eq!(three(&repo, bug)?, settled);
-    let ended = quarters(&repo, "derive")?;
-    assert_eq!(ended, [0, 4, 4], "blamed for what the source says");
+    let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
+    let asked = &crew.asked[0];
+    assert_eq!((asked.step, &*asked.request), ("hunt", ""), "asked again");
+    commit(&repo, SPEC, Some(&format!("{MODULE}\\* Other words.\n")))?;
     let (_, crew) = work(&repo, &[], "")?;
-    let told = &crew.asked[0].messages;
-    assert!(told.contains("The guide is right."), "{told}");
+    let asked = &crew.asked[0];
+    assert_eq!(asked.step, "derive");
+    let is_free = asked
+        .messages
+        .contains(r#"\"checks\":[\"Types\",\"Settles\"]"#);
+    assert!(is_free, "asked for a wrong source");
+    let corrected = MODULE.replace("shown <= limit", "shown < limit");
+    commit(&repo, SPEC, Some(&corrected))?;
+    let (_, crew) = work(&repo, &[], "")?;
+    assert_eq!(crew.steps(), ["derive"]);
+    assert!(crew.asked[0].messages.contains("shown < limit"));
+    Ok(())
+}
+
+fn last_word() -> Result<()> {
+    let why = "The guide is right.";
+    for (is_first, is_source_wrong, derived) in [
+        (true, false, [4, 0, 0]),
+        (false, false, [4, 0, 0]),
+        (true, true, [0, 4, 0]),
+        (false, true, [0, 4, 0]),
+    ] {
+        let dir = tempdir()?;
+        let repo = one(dir.path())?;
+        told_otherwise(&repo)?;
+        let rule = files(&repo)?.parent.context("no rule")?;
+        let refuse = || repo.refuse(rule, why, is_source_wrong).map(drop);
+        let mut crew = Crew::new(
+            &[found("upper bound", sample(Runtime::Bun).probe)],
+            "sources_disagree",
+        );
+        if is_first {
+            crew.meanwhile = &refuse;
+        }
+        assert_eq!(work_as(&repo, crew)?.0, Outcome::Disputed);
+        if !is_first {
+            refuse()?;
+        }
+        let end = ends(&repo, Kind::Invariant)?;
+        assert_eq!(
+            end,
+            [Some(Outcome::Declined)],
+            "two judges had the last word"
+        );
+        assert_eq!(
+            quarters(&repo, "derive")?,
+            derived,
+            "{is_first} {is_source_wrong}"
+        );
+        assert_eq!(quarters(&repo, "find")?, [0, 0, 1], "blamed its reader");
+        let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
+        let asked = &crew.asked[0];
+        let step = ["derive", "hunt"][usize::from(is_source_wrong)];
+        assert_eq!(asked.step, step, "{is_first} {is_source_wrong}");
+        assert_eq!(asked.messages.contains(why), !is_source_wrong);
+    }
     Ok(())
 }
 
