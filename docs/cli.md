@@ -86,13 +86,13 @@ Symbiote works in steps, and each takes rows of one kind and adds rows of the ne
 | `bug` | What someone did, what happened, and what should have happened | Nothing. `--file` names the file you suspect, `--test` a test of up to 32 KB that fails because of the bug and stands beside that file. | The files are looked for, then the bug. With a test, both are skipped. |
 | `proof` | What the test shows | `--parent`, a bug that has no test yet, and `--test`. `--file` too, if the bug names none. | The test is run, then a fix is written |
 | `fix` | What the patch does | `--parent`, a bug that has a test, and `--patch`, the output of `git diff` | It is tested and reviewed like any other fix |
-| `approval` | That you have read the fix, and what you make of it | `--parent`, a fix that is not reviewed yet | Once the tests have passed, no model reviews it |
+| `approval` | That you have read the fix, and what you make of it | `--parent`, a fix written by a model and not reviewed yet | Once the tests have passed, no model reviews it |
 
 Words alone can't stand for files, a test or a patch: those three have to be given. An approval has to name its fix, and `rows --kind fix --all` shows them all. A proof only counts once the test was seen to fail, so `add proof` gives the test to the bug and shows the bug's row. If the [policy](learning.md) has `retain_regression`, the patch has to add a test of its own, and `--test` gives its name.
 
 A fix waits until the bug is proved. If another fix is being checked by then, yours is next in case that one fails. If your patch fails, the next writer is told why.
 
-An approval counts for one fix as it is now, yours or a model's. If that fix fails, is written anew or was reviewed before, the approval ends as `stale`, and models review the next one unless you approve that too. If the default branch changes the same files before the fix is merged, models review the two together. The project's tests run either way.
+Nobody approves their own fix: one that was added by hand is always reviewed by models, and an approval of it is refused. An approval counts for one fix of a model as it is now. If that fix fails, is written anew or was reviewed before, the approval ends as `stale`, and models review the next one unless you approve that too. If the default branch changes the same files before the fix is merged, models review the two together. The project's tests run either way.
 
 Adding the same thing again gives the same row. What Symbiote found already moves ahead, what it had given up starts again, and what has ended stays as it is. Only files and bugs that have ended get a new row.
 

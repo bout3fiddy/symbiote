@@ -25,7 +25,7 @@ pub(super) fn replay() -> Result<()> {
     }
     let by_models = &["repair", "review"][..];
     for (after, is_moving, asked, end) in [
-        ("Math.min", false, &[][..], "ready"),
+        ("Math.min", false, &["review"][..], "ready"),
         ("Math.floor", false, by_models, "regression"),
         ("Math.min", true, by_models, "stale"),
     ] {
@@ -38,7 +38,8 @@ pub(super) fn replay() -> Result<()> {
     joined(true).context("while a model hunts")?;
     unused()?;
     not_its_own()?;
-    read_by_hand()?;
+    read_by_hand(false)?;
+    read_by_hand(true).context("a fix by hand after an approved one")?;
     kept_test()
 }
 
@@ -242,7 +243,17 @@ fn by_hand(after: &str, is_moving: bool, asked: &[&str], end: &str) -> Result<()
         (&row["state"], &row["runs"]),
         (&json!("waiting"), &json!([]))
     );
-    let approval = approve(&repo, &row)?;
+    assert!(approve(&repo, &row).is_err(), "approved a fix of its own");
+    let told = Told {
+        kind: Kind::Approval,
+        words: HOW.into(),
+        parent: Some(number(&row)?),
+        files: vec![],
+        test: None,
+        patch: None,
+    };
+    let refusal = repo.tell(&told).unwrap_err().to_string();
+    assert!(refusal.contains("models review it"), "{refusal}");
     assert!(repo.unfinished()?.is_empty(), "a patch is no round");
     let source = sample(Runtime::Bun).source;
     if is_moving {
@@ -254,19 +265,17 @@ fn by_hand(after: &str, is_moving: bool, asked: &[&str], end: &str) -> Result<()
     assert_eq!(models.len(), asked.len(), "{:?}", model.1);
     for step in ["repair", "review"] {
         let is_asked = model.1.contains(&step);
-        assert_eq!(is_asked, !asked.is_empty(), "{step}: {:?}", model.1);
+        assert_eq!(is_asked, asked.contains(&step), "{step}: {:?}", model.1);
     }
     let why = if is_moving {
         "before substring"
     } else {
         "Math.floor"
     };
-    assert!(asked.is_empty() || model.2.contains(why), "{}", model.2);
+    assert!(model.2.is_empty() || model.2.contains(why), "{}", model.2);
     let row = now(&repo, &row["id"])?;
     assert_eq!((&row["state"], &row["runs"]), (&json!(end), &json!([1])));
     assert_eq!(now(&repo, &row["parent"])?["state"], "ready");
-    let end = ["stale", "written"][usize::from(asked.is_empty())];
-    assert_eq!(now(&repo, &approval["id"])?["state"], end);
     assert!(
         repo.next(now_ms()?)?.is_some(),
         "its evidence does not hold"
@@ -369,23 +378,22 @@ fn unused() -> Result<()> {
         )
     };
     let early = add("0 + Math.min")?;
-    let approval = approve(&repo, &early)?;
     add("Math.min")?;
     let first = repo.offered(now_ms()?)?.swap_remove(0);
     assert_eq!(
         (first.id.to_string(), first.is_reported),
         (bug.clone(), true)
     );
-    let (outcome, model) = worked(&repo)?;
-    assert_eq!(outcome, Outcome::Ready);
-    assert!(model.1.contains(&"review"), "one approval for two fixes");
+    assert_eq!(worked(&repo)?.0, Outcome::Ready);
     let next = repo.next(now_ms()?)?.context("nothing waits")?;
     assert_eq!(next["id"], 1);
-    assert_eq!(now(&repo, &approval["id"])?["state"], "waiting");
+    assert_eq!(now(&repo, &early["id"])?["state"], "waiting");
     repo.done(1, Some(1), None, Some("not wanted"))?;
-    for row in [early, approval] {
-        assert_eq!(now(&repo, &row["id"])?["state"], "stale", "waits for ever");
-    }
+    assert_eq!(
+        now(&repo, &early["id"])?["state"],
+        "stale",
+        "waits for ever"
+    );
     assert!(add("Math.min").is_err(), "a fix for a bug that has ended");
     Ok(())
 }
@@ -432,8 +440,11 @@ fn not_its_own() -> Result<()> {
     Ok(())
 }
 
-fn read_by_hand() -> Result<()> {
-    let case = sample(Runtime::Bun);
+fn read_by_hand(is_wrong: bool) -> Result<()> {
+    let mut case = sample(Runtime::Bun);
+    if is_wrong {
+        case.after = "Math.floor";
+    }
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let mut team = Team {
@@ -454,11 +465,22 @@ fn read_by_hand() -> Result<()> {
     }
     let fix = json!(listed(&repo, Kind::Fix)?[0]);
     let approval = approve(&repo, &fix)?;
+    if is_wrong {
+        let path = saved(&repo, "fix.patch", &patch("Math.min"))?;
+        let own = ["add", "fix", HOW, "--parent", &bug, "--patch", &path];
+        symbiote(&repo, &own)?;
+    }
     let (outcome, model) = worked(&repo)?;
     assert_eq!(outcome, Outcome::Ready);
-    assert_eq!(model.1, Vec::<&str>::new(), "asked a model after all");
-    assert_eq!(now(&repo, &approval["id"])?["state"], "written");
-    assert_eq!(now(&repo, &fix["id"])?["state"], "ready");
+    let (asked, ends) = match is_wrong {
+        true => (&["review"][..], ["stale", "regression"]),
+        false => (&[][..], ["written", "ready"]),
+    };
+    assert_eq!(model.1, asked, "the wrong fix was approved");
+    let states = [&approval, &fix].map(|row| now(&repo, &row["id"]));
+    for (row, end) in states.into_iter().zip(ends) {
+        assert_eq!(row?["state"], end);
+    }
     Ok(())
 }
 

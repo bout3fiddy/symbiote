@@ -9,8 +9,7 @@ use symbiote_core::{Edit, Reply, clipped};
 const GIVEN: &str = "SELECT record FROM line WHERE kind = ?1 AND run IS NULL
     AND state = 'waiting' AND parent = ?2 ORDER BY id DESC LIMIT 1";
 const UNUSED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
-    WHERE kind IN ('fix', 'approval') AND run IS NULL AND state = 'waiting' AND parent IN (
-        SELECT ?1 UNION SELECT id FROM line WHERE parent = ?1 AND kind = 'fix' AND run IS NULL)";
+    WHERE kind IN ('fix', 'approval') AND run IS NULL AND state = 'waiting' AND parent = ?1";
 const AHEAD: &str = "UPDATE line SET added_by = 'agent',
         words = CASE WHEN ?2 IS NULL THEN words WHEN added_by <> 'agent' THEN ?2
             WHEN instr(char(10) || words || char(10), char(10) || ?2 || char(10))
@@ -142,6 +141,15 @@ impl Told {
         ensure!(
             !above.outcome.is_some_and(is_over),
             "row {} has ended",
+            above.id
+        );
+        let author = match &above.body {
+            Body::Fix(fix) => fix["attempts"]["author"].as_str(),
+            _ => None,
+        };
+        ensure!(
+            self.kind != Kind::Approval || author.is_some_and(|author| author != AGENT),
+            "row {} was written by hand, so models review it once its tests have passed",
             above.id
         );
         Ok(())

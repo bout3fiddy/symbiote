@@ -14,7 +14,7 @@ pub const KIND: &str =
 pub const WORDS: &str = "What it says in one sentence. For a bug what someone did, what \
     happened, and what should have happened. For a project the path of a document";
 pub const PARENT: &str =
-    "The row it belongs to, for a proof and a fix the bug, for an approval the fix";
+    "The row it belongs to, for a proof and a fix the bug, for an approval the fix of a model";
 pub const PLACE: &str = "A source file to look in, the likeliest first. Files take several";
 pub const TEST: &str = "A test that fails because of the bug, written to stand beside its file. \
     For a fix the name of the test that its patch adds";
