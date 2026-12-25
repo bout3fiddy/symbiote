@@ -68,24 +68,29 @@ function bugs_of(runs: Run[], yard: Yard): Bug[] {
   const rows = new Map(yard.rows.map((row) => [row.id, row]))
   const groups = new Map<string, Run[]>()
   const keys = new Map<string, string>()
+  const known = (id: number | null): string | undefined => {
+    const row = rows.get(id ?? 0)
+    const fix = yard.runs.get(row?.after ?? 0)
+    return keys.get(`row ${id}`) ?? (fix?.end.said === gap ? keys.get(`run ${fix.id}`) : undefined) ?? (row?.of ? known(row.of) : undefined)
+  }
   for (const run of runs) {
     if (!run.title || run.end.kind === 'clean') continue
-    const fix = yard.runs.get(rows.get(run.row ?? 0)?.after ?? 0)
     const said = `${run.file}\n${run.title}`
-    const key = keys.get(`row ${run.row}`) ?? (fix?.end.said === gap ? keys.get(`run ${fix.id}`) : undefined) ?? keys.get(said) ?? said
+    const key = known(run.row) ?? keys.get(said) ?? said
     for (const name of [`run ${run.id}`, said, ...(run.row ? [`row ${run.row}`] : [])]) keys.set(name, key)
     groups.set(key, [...(groups.get(key) ?? []), run])
   }
-  return [...groups.values()].map((group) => {
+  const waiting = yard.rows.filter((row) => !row.is_over).map((row) => [known(row.id), row] as const)
+  return [...groups].map(([key, group]) => {
     const proved = group.some((r) => r.steps.some((s) => s.action === 'prove' && s.result === 'reproduced'))
     const tests = (run: Run | undefined) => group.filter((r) => r.test && r.test === run?.test).flatMap((r) => r.steps.findLast((s) => s.action === 'prove')?.result ?? []).filter((said) => ['reproduced', 'did_not_fail'].includes(said))
     const passed = (run: Run | undefined) => run?.steps.at(-1)?.result === 'did_not_fail'
     const judged = group.filter((r) => r.end.bug && !(proved && passed(r) && !tests(r).includes('reproduced')))
     const last = judged.findLast((r) => r.end.bug![1] !== 'Known already') ?? judged.at(-1)
-    const [row, newest] = [last, group.at(-1)].map((r) => rows.get(r?.row ?? 0))
+    const row = rows.get(last?.row ?? 0)
     const answer = last?.end.bug?.[1] === disagree && row?.outcome !== 'disputed' ? row : undefined
     const passes = passed(last) && proved
-    const again = newest && !newest.is_over && newest !== row && last?.end.bug?.[0] !== 'open'
+    const again = waiting.some(([of, each]) => of === key && each !== row)
     const heard: [BugKind, string] = !again && passes && tests(last).at(-1) === 'did_not_fail' ? ['fixed', 'Fixed meanwhile'] : answer?.is_over ? ['quiet', 'Decided'] : (!again && !passes && !answer && last?.end.bug) || ['open', 'Open']
     const [kind, word] = heard[0] !== 'open' || proved ? heard : ['quiet', 'Not proved'] as const
     const said = group.findLast((r) => r.story) ?? group.at(-1)!

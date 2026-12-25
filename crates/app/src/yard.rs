@@ -19,11 +19,15 @@ const HEAD_BEAT: Duration = Duration::from_secs(20);
 const BUDGET_BEAT: Duration = Duration::from_secs(45);
 const FOLLOWERS_MAX: usize = 48;
 const STATUS_BYTES_MAX: usize = 128 * 1024;
-const ROWS: &str = "SELECT json_object('id', bug.id, 'after', fix.run, 'outcome', bug.outcome,
+const ROWS: &str = "SELECT json_object('id', bug.id, 'after', iif(up.kind = 'fix', up.run, NULL),
+        'of', above.id, 'outcome', bug.outcome,
         'is_over', json(iif(bug.state = 'done', 'true', 'false')))
-    FROM line AS bug LEFT JOIN line AS fix ON fix.id = bug.parent AND fix.kind = 'fix'
+    FROM line AS bug LEFT JOIN line AS up ON up.id = bug.parent
+    LEFT JOIN line AS above
+        ON above.id = iif(up.kind = 'files', up.parent, up.id) AND above.kind = 'bug'
     WHERE bug.kind = 'bug' AND (bug.state <> 'done' OR bug.outcome = 'disputed'
-        OR fix.id IS NOT NULL OR bug.id IN (SELECT value FROM json_each(?1)))";
+        OR up.kind = 'fix' OR above.id IS NOT NULL
+        OR bug.id IN (SELECT value FROM json_each(?1)))";
 const _: () = {
     assert!(BEAT.as_millis() < HEAD_BEAT.as_millis());
     assert!(HEAD_BEAT.as_secs() < BUDGET_BEAT.as_secs());

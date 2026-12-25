@@ -273,6 +273,7 @@ pub(super) fn replay() -> Result<()> {
     bounded(&repo)?;
     marked(&repo)?;
     decided(&repo, &app)?;
+    again(&repo, &app)?;
     repo.write("ALTER TABLE line RENAME TO lost", [])?;
     assert!(repo.invariants(1).is_err(), "an unread line looks empty");
     assert!(repo.line_mark().is_err());
@@ -366,6 +367,52 @@ fn decided(repo: &Repo, app: &App) -> Result<()> {
     let open = "Two sources disagree";
     assert_eq!(said["bugs"]["nobody has its row"], open, "without a record");
     assert_eq!(said["points"], json!(["stopped", "disputed"]));
+    Ok(())
+}
+
+fn again(repo: &Repo, app: &App) -> Result<()> {
+    let bug = |above, words: &str| add(repo, above, words, Body::Bug(Bug::default()));
+    let tried = |id: u64, bug: u64, title: &str, how: Option<&str>, marked: Option<&str>| {
+        assert!(!title.is_empty());
+        let stages = [step("prove", "reproduced", "")];
+        let run = json!({"run":{"id":id,"target":"sum.ts","bug":bug},"title":title,
+            "outcome":how,"feedback":marked,"stages":stages});
+        keep(repo, &run)?;
+        how.map_or(Ok(()), |how| end(repo, bug, how, id))
+    };
+    let left = bug(None, "it was given up")?;
+    tried(15, left, "it was given up", Some("unproven"), None)?;
+    bug(Some(left), "somebody reported it again")?;
+    let fixed = bug(None, "it came back")?;
+    let is_wrong = Some("regressed");
+    tried(16, fixed, "it came back", Some("landed"), is_wrong)?;
+    let fix = repo.add_row(&Draft {
+        parent: Some(fixed),
+        words: "its fix".into(),
+        body: Body::Fix(json!({})),
+        added_by: SYMBIOTE.into(),
+        run: Some(16),
+    })?;
+    let rest = bug(Some(fix), "what its fix left")?;
+    let place = add(repo, Some(rest), "what its fix left", files("sum.ts", 1))?;
+    tried(
+        17,
+        bug(Some(place), "it is found")?,
+        "it is found",
+        None,
+        None,
+    )?;
+    let is_there = |run: &Value| run["title"] == "it is found";
+    let is_read = |all: &Vec<Value>| all.iter().any(is_there);
+    let sheet = app.sheet(|sheet| sheet["runs"].as_array().is_some_and(is_read))?;
+    let said = page(&app.ask("invariants")?, &sheet)?;
+    for (title, word) in [
+        ("it was given up", json!("Open")),
+        ("it is found", json!("Open")),
+        ("it came back", Value::Null),
+    ] {
+        assert_eq!(said["bugs"][title], word, "{title}");
+    }
     Ok(())
 }
 

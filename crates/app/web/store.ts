@@ -29,7 +29,7 @@ export type Budget = Record<string, Record<string, unknown> | boolean | number>
 export type Yard = {
   boot: number; version: number; now_ms: number; project: string; branch: string; reading: boolean; unread: string[]; running: boolean; paused: boolean; hunts: number | null
   active: number[]; budget: Budget | null; runs: Map<number, Run>; code: Code | null; map: Atlas | null; invariants: number; ahead_ms: number
-  disputes: Invariant[]; rows: { id: number; after: number | null; outcome: string | null; is_over: boolean }[]; automatic: boolean
+  disputes: Invariant[]; rows: { id: number; after: number | null; of: number | null; outcome: string | null; is_over: boolean }[]; automatic: boolean
 }
 type Sheet = Omit<Yard, 'runs' | 'ahead_ms'> & { runs: Run[] }
 
