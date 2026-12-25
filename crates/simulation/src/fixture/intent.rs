@@ -9,7 +9,7 @@ use symbiote_core::line::{Kind, STANDING, due_again};
 use symbiote_engine::line::{AGENT, Body, Draft, Progress, Row, SYMBIOTE};
 use symbiote_engine::{BudgetStop, Bug};
 use symbiote_providers::boundless::{decode, encode};
-use symbiote_providers::catalog::DEEPSEEK;
+use symbiote_providers::catalog::{DEEPSEEK, MODELS};
 
 pub(super) const GUIDE: &str = "docs/upper-limit.md";
 pub(super) const SPEC: &str = "formal/UpperLimit.tla";
@@ -1302,32 +1302,20 @@ pub(super) fn hold(repo: &Repo, row: u64, step: Action) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn cut_off(repo: &Repo, save: u32) -> Result<()> {
-    assert!(save > 0);
-    repo.write("CREATE TABLE IF NOT EXISTS cut (left INTEGER)", [])?;
-    repo.write("DELETE FROM cut", [])?;
-    repo.write("INSERT INTO cut VALUES (?1)", [save])?;
-    let sql = "CREATE TRIGGER cut_off BEFORE INSERT ON state BEGIN
-        UPDATE cut SET left = left - 1;
-        SELECT raise(ABORT, 'cut off') WHERE (SELECT left FROM cut) = 0;
-    END";
-    repo.write(sql, [])?;
-    let sql = "CREATE TRIGGER cut_line BEFORE UPDATE ON line WHEN (SELECT left FROM cut) = 1
-        BEGIN SELECT raise(ABORT, 'cut off'); END";
-    repo.write(sql, [])?;
-    Ok(())
+pub(super) fn cut_off(repo: &Repo, saves: u64) -> Result<()> {
+    fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
+    fuse::refuel(&repo.store(), saves)
 }
 
 pub(super) fn revive(repo: &Repo) -> Result<Vec<u64>> {
-    repo.write("DROP TRIGGER cut_off", [])?;
-    repo.write("DROP TRIGGER cut_line", [])?;
+    fuse::refuel(&repo.store(), SAVES_MAX)?;
     repo.recover_workers()
 }
 
-fn killed(repo: &Repo) -> Result<()> {
-    cut_off(repo, 2)?;
-    assert!(tried(repo, answers)?.0.is_err());
-    assert_eq!(revive(repo)?.len(), 1);
+pub(super) fn killed(repo: &Repo) -> Result<()> {
+    let task = controller(repo, &mut |_| {}).pick(&mut Held::new(), MODELS)?;
+    let run = task.context("no work")?.run;
+    assert_eq!(repo.recover_workers()?, [run]);
     Ok(())
 }
 
@@ -1346,13 +1334,12 @@ fn cut_at_each_save() -> Result<()> {
         let repo = project(dir.path())?;
         assert!(repo.rows(None, None)?.is_empty());
         drop(repo.lock()?);
-        repo.save(&repo.state()?)?;
+        repo.write("DELETE FROM next", [])?;
         let mut team = Team {
             sandbox: Disposable::new(sample(Runtime::Bun))?,
             model: Paid::new(writer(answers), &repo, false)?,
         };
-        fuse::light(&repo.store(), &TABLES, Cut::AtSave)?;
-        fuse::refuel(&repo.store(), saves)?;
+        cut_off(&repo, saves)?;
         let work = |team: &mut Team<_, _>| controller(&repo, &mut |_| {}).round(team);
         assert_eq!(work(&mut team).is_err(), saves < 7, "{saves}");
         let below = listed(&repo, Kind::Invariant)?.len();

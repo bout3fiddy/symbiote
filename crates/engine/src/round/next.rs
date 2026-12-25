@@ -7,7 +7,6 @@ pub use symbiote_core::schedule::Unfinished;
 
 const NEXT_BYTES_MAX: usize = journal::PROOF_BYTES_MAX;
 const _: () = {
-    assert!(NEXT_BYTES_MAX > state::STATE_BYTES_MAX);
     assert!(NEXT_BYTES_MAX > journal::STAGES_MAX * PROBE_BYTES_MAX);
 };
 

@@ -270,24 +270,27 @@ fn other_promises() -> Result<()> {
 fn cut_at_each_save() -> Result<()> {
     use Outcome::{Interrupted, Written};
     let hunts = [find("first way"), find("second way"), nothing()];
-    for (save, saved, end) in [
+    for (saves, saved, end) in [
+        (0, 0, Written),
         (1, 0, Written),
         (2, 0, Written),
         (3, 1, Interrupted),
-        (4, 2, Interrupted),
-        (5, 2, Written),
+        (4, 1, Interrupted),
+        (5, 2, Interrupted),
+        (6, 2, Interrupted),
+        (7, 2, Written),
     ] {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
-        cut_off(&repo, save)?;
+        cut_off(&repo, saves)?;
         let first = hunted(&repo, &mut team(&hunts, "")?);
-        assert!(first.is_err(), "not cut off at save {save}");
+        assert!(first.is_err(), "not cut off after {saves}");
         revive(&repo)?;
         let bugs = listed(&repo, Kind::Bug)?.len();
-        assert_eq!(bugs, saved, "lost a find at save {save}");
+        assert_eq!(bugs, saved, "lost a find after {saves}");
         let left = if saved == 0 { &hunts[..] } else { &[] };
         let mut hunters = team(left, "")?;
-        assert_eq!(hunted(&repo, &mut hunters)?, end, "cut at save {save}");
+        assert_eq!(hunted(&repo, &mut hunters)?, end, "cut after {saves}");
         assert_eq!(hunters.model.asked.len(), left.len(), "paid again");
         for bug in listed(&repo, Kind::Bug)? {
             let row = files(&repo)?;
@@ -295,11 +298,15 @@ fn cut_at_each_save() -> Result<()> {
             assert_eq!(work(&repo, &[], "wrong_behavior")?.0, Outcome::Refuted);
         }
         let row = files(&repo)?;
-        assert_eq!((row.state, row.tries), (Progress::Waiting, 1), "at {save}");
+        assert_eq!(
+            (row.state, row.tries),
+            (Progress::Waiting, 1),
+            "after {saves}"
+        );
         if let Some(bug) = listed(&repo, Kind::Bug)?.first() {
             let mut next = team(&[nothing()], "")?;
             assert_eq!(hunted(&repo, &mut next)?, Outcome::NoFinding);
-            assert_ne!(next.model.asked[0].model, bug.added_by, "at {save}");
+            assert_ne!(next.model.asked[0].model, bug.added_by, "after {saves}");
         }
         assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
     }

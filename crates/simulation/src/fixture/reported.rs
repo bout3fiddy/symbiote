@@ -439,9 +439,7 @@ fn outlived() -> Result<()> {
         let dir = tempdir()?;
         let repo = start(dir.path(), case)?;
         let told = report(&repo, WORDS, None, None)?;
-        intent::cut_off(&repo, 2)?;
-        assert!(round(&repo, Reporter::new(&repo, case)).is_err());
-        assert_eq!(intent::revive(&repo)?.len(), 1);
+        intent::killed(&repo)?;
         let older = "UPDATE run SET record = json_set(record, '$.run.row', NULL,
             '$.run.bug', ?1, '$.run.target', ?2)";
         assert_eq!(repo.write(older, (told["id"].as_u64(), case.path))?, 1);
@@ -487,7 +485,7 @@ fn outside_rows() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
-    repo.save(&repo.state()?)?;
+    repo.write("DELETE FROM next", [])?;
     assert!(reports(&repo, None)?.is_empty());
     let add = |values: &str| {
         let sql = format!(
@@ -598,10 +596,7 @@ fn red_main() -> Result<()> {
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "red"])?;
     let found = repo.discover(Some(Runtime::Bun))?;
     let plan = repo.plan_for_target(found, Runtime::Bun, case.path, None, None)?;
-    let mut state = repo.state()?;
-    let red = [test, "upper bound"].map(str::to_owned);
-    state.record_baseline(plan.key(), vec![red], false);
-    repo.save(&state)?;
+    checks::observed(&repo, &plan.key(), json!([[test, "upper bound"]]))?;
     let told = report(&repo, WORDS, Some("other.ts"), None)?;
     let mut blind = Reporter::new(&repo, case);
     blind.finds = false;

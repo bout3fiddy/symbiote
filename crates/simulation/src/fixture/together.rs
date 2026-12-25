@@ -1,5 +1,5 @@
 use super::*;
-use intent::{Asked, commit, cut_off, listed, request, revive, round, start};
+use intent::{Asked, commit, killed, listed, request, round, start};
 use symbiote_core::line::Kind;
 use symbiote_engine::line::{Body, Progress, Row};
 
@@ -164,9 +164,7 @@ fn broken_off() -> Result<()> {
 fn resumed() -> Result<()> {
     let dir = tempdir()?;
     let (repo, rules) = project(dir.path())?;
-    cut_off(&repo, 2)?;
-    assert!(intent::tried(&repo, answers)?.0.is_err());
-    assert_eq!(revive(&repo)?.len(), 1);
+    killed(&repo)?;
     let taken = states(&repo)?.iter().map(|rule| rule.1).collect::<Vec<_>>();
     assert_eq!(taken[3..], [Progress::Taken, Progress::Waiting]);
     let (_, asked) = round(&repo, answers)?;

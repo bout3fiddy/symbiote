@@ -29,9 +29,8 @@ impl Workers for Open<'_> {
     ) -> Result<Reply> {
         let guard = self.repo.lock().context("state stayed locked")?;
         if matches!(step, Step::Verify(_)) {
-            let mut state = self.repo.state()?;
             match self.event {
-                Meanwhile::Worker => state.record_baseline(KEY.into(), vec![], false),
+                Meanwhile::Worker => checks::observed(self.repo, KEY, json!([]))?,
                 Meanwhile::Policy => {
                     fs::remove_file(self.repo.state_dir.join("github.json"))?;
                 }
@@ -44,7 +43,6 @@ impl Workers for Open<'_> {
                     return self.inner.execute(step, plan, snapshot, sheet);
                 }
             }
-            self.repo.save(&state)?;
         }
         drop(guard);
         self.inner.execute(step, plan, snapshot, sheet)
@@ -112,7 +110,7 @@ fn overtake(
 fn known(repo: &Repo, id: u64) -> Result<Value> {
     let fixes = repo.approvals()?;
     assert_eq!(fixes.len(), 1);
-    Ok(json!([fixes, repo.inspect(id, true)?, repo.state()?]))
+    Ok(json!([fixes, repo.inspect(id, true)?]))
 }
 
 struct Overtaken<'a> {
@@ -307,11 +305,11 @@ fn check(case: Sample, event: Meanwhile) -> Result<()> {
     });
     assert_eq!(result.is_err(), event == Meanwhile::Crash);
     assert_eq!(host.merges, 0);
-    let state = repo.state()?;
     if event == Meanwhile::Worker {
         let reply = result.map_err(|_| anyhow::anyhow!("panic"))??;
         assert_eq!(reply["pending"]["base"], host.main);
-        assert!(state.baseline_entry(KEY).is_some(), "worker state lost");
+        let known = repo.read::<Value>("SELECT failures FROM baseline", [])?;
+        assert_eq!(known, [json!([])], "what a worker saw is lost");
         return Ok(());
     }
     assert!(!matches!(result, Ok(Ok(_))), "stale re-check was kept");

@@ -16,7 +16,7 @@ pub struct Sheet {
     pub correction: Option<Value>,
     pub exclude_models: Vec<String>,
     pub baseline_before: Option<Vec<[String; 2]>>,
-    pub baseline_observed: Option<(Vec<[String; 2]>, bool)>,
+    pub baseline_observed: Option<Vec<[String; 2]>>,
     pub covered: Option<String>,
     #[serde(skip)]
     pub writers: Vec<String>,

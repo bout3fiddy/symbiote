@@ -148,10 +148,12 @@ fn observed(runtime: Runtime, output: &str, code: u8) -> Result<String> {
         symlink("/usr/bin/true", bin.join(program))?;
     }
     let failures = known_failures(&mut sandbox, &plan, &snapshot, &mut sheet)?;
-    let (names, is_unclear) = sheet.baseline_observed.context("missing baseline")?;
-    assert_eq!(names.is_empty(), is_unclear);
-    assert_eq!(failures.is_none(), is_unclear);
-    let names: Vec<_> = names.iter().map(|pair| pair.join(" ")).collect();
+    assert_eq!(sheet.baseline_observed, failures);
+    let names: Vec<_> = failures
+        .iter()
+        .flatten()
+        .map(|pair| pair.join(" "))
+        .collect();
     Ok(names.join("|"))
 }
 

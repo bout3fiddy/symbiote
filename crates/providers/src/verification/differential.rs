@@ -88,12 +88,10 @@ pub fn known_failures(
     }
     assert!(sheet.baseline_observed.is_none());
     let paths = std::slice::from_ref(&plan.target);
-    let (failures, unknown) =
-        run_suite(sandbox, plan, snapshot, paths, plan.recipe.clone())?.baseline();
-    sheet.baseline_observed = Some((failures.clone(), unknown));
-    assert!(!unknown || failures.is_empty());
-    assert!(failures.len() <= FAILED_TESTS_MAX);
-    Ok((!unknown).then_some(failures))
+    let before = run_suite(sandbox, plan, snapshot, paths, plan.recipe.clone())?.baseline();
+    assert!(before.iter().flatten().count() <= FAILED_TESTS_MAX);
+    sheet.baseline_observed.clone_from(&before);
+    Ok(before)
 }
 
 fn run_suite(

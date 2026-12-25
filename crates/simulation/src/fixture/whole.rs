@@ -333,7 +333,6 @@ fn crowded() -> Result<()> {
             'source', iif(nr < ?1, 'docs/a.md', 'docs/z.md'), 'quote', ''), nr, 'agent',
             'done', 'written' FROM at";
     drop(repo.lock()?);
-    repo.save(&repo.state()?)?;
     assert_eq!(repo.write(many, [COUNT as u32])?, COUNT);
     let refused = repo.add_row(&drafted(RULE, Severity::High, true))?;
     let formula = Formula {

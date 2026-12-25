@@ -20,14 +20,13 @@ pub(super) fn replay() -> Result<()> {
         "UPDATE run SET record = '{'",
         "UPDATE run SET id = 0 WHERE id = 1",
         "INSERT INTO stage VALUES (100, 0, '{}')",
-        "INSERT INTO state VALUES (2, '{}')",
+        "INSERT INTO baseline VALUES ('x', '{}')",
     ] {
         assert!(repo.write(sql, []).is_err(), "accepted {sql}");
     }
-    repo.save(&repo.state()?)?;
-    let swollen = "UPDATE state SET record = json_object('x', hex(zeroblob(5000000)))";
-    assert_eq!(repo.write(swollen, [])?, 1);
-    let refused = repo.state().err().context("decoded an oversized row")?;
+    let swollen = "SELECT json_object('x', hex(zeroblob(5000000)))";
+    let refused = repo.read::<Value>(swollen, []);
+    let refused = refused.err().context("decoded an oversized row")?;
     assert!(format!("{refused:#}").contains("row exceeds"));
     let endless = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < 40)
         SELECT json_quote(hex(zeroblob(4000000))) FROM nr";
@@ -38,7 +37,7 @@ pub(super) fn replay() -> Result<()> {
         let repo = empty_repo(dir.path())?;
         fs::create_dir_all(&repo.state_dir)?;
         repo.write(&format!("PRAGMA user_version = {other}"), [])?;
-        let refused = repo.state().err().context("read another database")?;
+        let refused = repo.working().err().context("read another database")?;
         assert!(format!("{refused:#}").contains("another version"));
     }
     Ok(())

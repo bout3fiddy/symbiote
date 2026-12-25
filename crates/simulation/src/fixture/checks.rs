@@ -41,13 +41,11 @@ pub(super) fn existing_test_history() -> Result<()> {
             None,
         )
     };
-    let mut state = repo.state()?;
-    state.record_baseline(
-        plan()?.key(),
-        vec![["range.test.ts".into(), "upper bound".into()]],
-        false,
-    );
-    repo.save(&state)?;
+    observed(
+        &repo,
+        &plan()?.key(),
+        json!([["range.test.ts", "upper bound"]]),
+    )?;
     let mut team = Team {
         model: MultiRed {
             step: 6,
@@ -155,12 +153,8 @@ test("third", () => expect(thirdClamp(12, 9)).toBe(9))"#;
         first.outcome,
         actions
     );
-    let cached = repo.state()?.baseline_cache;
-    assert!(cached.len() == 1);
-    assert!(
-        cached[0].failures.len() == 2,
-        "missing 2 cached baseline failures: {cached:?}"
-    );
+    let known = repo.read::<Vec<Value>>("SELECT failures FROM baseline", [])?;
+    assert_eq!(known.iter().map(Vec::len).collect::<Vec<_>>(), [2]);
     let second = repair_existing(&repo, &mut team)?;
     let third = repair_existing(&repo, &mut team)?;
     assert_ne!(second, third);
@@ -290,7 +284,7 @@ impl Model for MultiRed {
 }
 
 pub(super) fn flake_and_lru_replay() -> Result<()> {
-    baseline_cache();
+    baselines()?;
     let case = Sample {
         metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
         ..sample(Runtime::Bun)
@@ -333,11 +327,8 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
         return differential_proposal(&repo, run.ticket.id);
     }
     assert_eq!(calls, 1, "a passed fix was tested again");
-    let state = repo.state()?;
-    assert!(
-        state.baseline_cache.is_empty(),
-        "a quick check is no baseline"
-    );
+    let known = repo.read::<Value>("SELECT failures FROM baseline", [])?;
+    assert!(known.is_empty(), "a quick check is no baseline");
     assert_eq!(fixes(&repo, false)?, [run.ticket.id]);
     let trace = repo.inspect(run.ticket.id, false)?;
     let stages = trace["stages"].as_array().context("missing stages")?;
@@ -351,34 +342,27 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
     Ok(())
 }
 
-fn baseline_cache() {
-    let mut state = symbiote_engine::State::default();
-    for i in 0..25 {
-        state.record_baseline(format!("{i:040x}:Bun"), vec![], false);
+pub(super) fn observed(repo: &Repo, key: &str, failures: Value) -> Result<()> {
+    let sql = "INSERT OR REPLACE INTO baseline VALUES (?1, ?2)";
+    assert_eq!(repo.write(sql, [key, &failures.to_string()])?, 1);
+    Ok(())
+}
+
+fn baselines() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    fs::create_dir_all(&repo.state_dir)?;
+    let key = |nr: u32| format!("{nr:040x}:Bun");
+    let red = json!([["range.test.ts", "upper bound"]]);
+    for (nr, failures) in (0..25).map(|nr| (nr, json!([]))).chain([(5, red.clone())]) {
+        observed(&repo, &key(nr), failures)?;
     }
-    assert!(state.baseline_cache.len() == 20);
-    assert!(state.baseline_entry(&format!("{:040x}:Bun", 0)).is_none());
-    assert!(state.baseline_entry(&format!("{:040x}:Bun", 5)).is_some());
-    assert!(
-        state.baseline_entry(&format!("{:040x}:Bun", 24)).is_some(),
-        "baseline LRU eviction broken"
-    );
-    let key = format!("{:040x}:Bun", 24);
-    for unparsed in [false, true] {
-        state.record_baseline(key.clone(), Vec::new(), false);
-        assert_eq!(state.baseline, key);
-        let failures = if unparsed {
-            Vec::new()
-        } else {
-            vec![["range.test.ts".into(), "upper bound".into()]]
-        };
-        state.record_baseline(key.clone(), failures, unparsed);
-        assert!(state.baseline.is_empty());
-        assert_eq!(state.baseline_cache.len(), 20);
-        let entry = state.baseline_entry(&key).expect("replacement baseline");
-        assert_eq!(entry.unparsed, unparsed);
-        assert_eq!(entry.failures.is_empty(), unparsed);
-    }
+    let sql = "SELECT json_array(key, json(failures)) FROM baseline ORDER BY rowid";
+    let known = repo.read::<(String, Value)>(sql, [])?;
+    assert_eq!(known.len(), 20);
+    assert_eq!(known[0].0, key(6), "forgot one that is newer");
+    assert_eq!(known[19], (key(5), red));
+    Ok(())
 }
 
 fn differential_proposal(repo: &Repo, id: u64) -> Result<()> {

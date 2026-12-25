@@ -149,7 +149,7 @@ fn cut_short(is_moved: bool) -> Result<()> {
         assert!(repo.land_run(id).is_err());
         assert_eq!(repo.approvals()?[0].state, Progress::Waiting);
     }
-    fuse::light(&store, &["state", "run", "line"], Cut::AtSave)?;
+    fuse::light(&store, &["run", "line"], Cut::AtSave)?;
     fuse::refuel(&store, 1)?;
     assert!(repo.land_run(id).is_err(), "outlived its last save");
     fuse::refuel(&store, SAVES_MAX)?;

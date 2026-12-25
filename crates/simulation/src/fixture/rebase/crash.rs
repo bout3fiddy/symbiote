@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_core::request::HOLD_NANO_USD;
 use symbiote_engine::{BudgetStop, Origin, Sheet};
 
-pub(in crate::fixture) const TABLES: [&str; 4] = ["state", "run", "line", "next"];
+pub(in crate::fixture) const TABLES: [&str; 3] = ["run", "line", "next"];
 const THREADS: usize = 8;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -362,9 +362,8 @@ impl Scene {
     }
 
     fn end(&self) -> Result<Value> {
-        let state = self.repo.state()?;
         let open = self.repo.working()?.len() + self.repo.approvals()?.len();
-        ensure!(open == 0, "left work behind: {}", json!(state));
+        ensure!(open == 0, "left work behind");
         ensure!(self.host.branch.is_none(), "left a branch behind");
         let id = self.landed()?.context("nothing landed")?;
         let run = self.repo.inspect(id, false)?;

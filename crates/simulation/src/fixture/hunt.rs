@@ -1,8 +1,9 @@
 use super::intent::{
-    CHECKED_BY, GUIDE, MODULE, SPEC, TEXT, answers, by_rule, commit, cut_off, ends, hold, listed,
-    project, quarters, revive, start,
+    CHECKED_BY, GUIDE, MODULE, SPEC, TEXT, answers, by_rule, commit, cut_off, ends, hold, killed,
+    listed, project, quarters, revive, start,
 };
 use super::*;
+use crate::fuse::{self, SAVES_MAX};
 use resume::AnyStage;
 use symbiote_core::line::{Kind, LOOKS_MAX, due_again};
 use symbiote_engine::BudgetStop;
@@ -1261,11 +1262,12 @@ fn withdrawn_at_last() -> Result<()> {
     let hunts = [found("no break", PASSING), json!({"finding":null})];
     let last = "UPDATE line SET state = 'waiting', outcome = NULL, tries = ?1, takes = ?1
         WHERE kind = 'files'";
+    cut_off(&repo, SAVES_MAX)?;
     let mut cuts = 0;
-    for save in 1..=6 {
+    for saves in 0..=10 {
         repo.write(last, [LOOKS_MAX - 1])?;
         let bugs = listed(&repo, Kind::Bug)?.len();
-        cut_off(&repo, save)?;
+        fuse::refuel(&repo.store(), saves)?;
         let first = work_as(&repo, Crew::new(&hunts, ""));
         revive(&repo)?;
         if first.is_err() {
@@ -1276,13 +1278,17 @@ fn withdrawn_at_last() -> Result<()> {
         }
         let row = files(&repo)?;
         let end = (row.outcome, row.tries);
-        assert_eq!(end, (Some(Outcome::Unproven), LOOKS_MAX), "cut at {save}");
+        assert_eq!(
+            end,
+            (Some(Outcome::Unproven), LOOKS_MAX),
+            "cut after {saves}"
+        );
         let claims = listed(&repo, Kind::Bug)?;
         let end = claims.last().context("no claim")?.outcome;
         assert_eq!(end, Some(Outcome::NoFinding), "no claim was taken back");
         assert!(repo.unfinished()?.is_empty());
     }
-    assert!(cuts > 2, "only {cuts} cuts");
+    assert_eq!(cuts, 10);
     Ok(())
 }
 
@@ -1374,22 +1380,22 @@ fn renewed() -> Result<()> {
 
 fn cut_at_each_save() -> Result<()> {
     let probe = sample(Runtime::Bun).probe;
-    for (save, hunts) in (1..=5).zip([1, 2, 1, 1, 1]) {
+    for (saves, hunts) in (0..).zip([1, 1, 2, 1, 1, 1, 1, 1, 1]) {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
-        cut_off(&repo, save)?;
+        cut_off(&repo, saves)?;
         let hunt = found("upper bound", probe);
-        let calls = usize::from(save > 1);
+        let calls = usize::from(saves > 1);
         let first = work(&repo, &vec![hunt.clone(); calls], "supported");
-        assert!(first.is_err(), "not cut off at save {save}");
+        assert!(first.is_err(), "not cut off after {saves}");
         revive(&repo)?;
         let hunt = vec![hunt; hunts - calls];
         let (outcome, _) = work(&repo, &hunt, "supported")?;
-        assert_eq!(outcome, Outcome::Ready, "lost at save {save}");
+        assert_eq!(outcome, Outcome::Ready, "lost after {saves}");
         let row = files(&repo)?;
         assert_eq!((row.state, row.tries), (Progress::Taken, 1));
         let [bug] = &listed(&repo, Kind::Bug)?[..] else {
-            bail!("not one bug after save {save}")
+            bail!("not one bug after {saves}")
         };
         assert_eq!((bug.parent, bug.bug()?.hunt), (Some(row.id), row.run));
         assert!(repo.unfinished()?.is_empty() && repo.working()?.is_empty());
@@ -1400,9 +1406,7 @@ fn cut_at_each_save() -> Result<()> {
 fn not_to_be_resumed() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
-    cut_off(&repo, 2)?;
-    assert!(work(&repo, &[nothing()], "").is_err());
-    revive(&repo)?;
+    killed(&repo)?;
     assert_eq!(files(&repo)?.state, Progress::Taken);
     repo.write("UPDATE next SET record = '{}'", [])?;
     let (outcome, crew) = work(&repo, &[], "")?;

@@ -316,18 +316,11 @@ impl ResultSet {
         Ok(values)
     }
 
-    fn baseline(&self) -> (Vec<[String; 2]>, bool) {
-        let result = if self.checks {
-            (vec![], false)
-        } else if self.suite_only_fail {
-            (self.failed_tests.clone(), false)
-        } else {
-            (vec![], true)
-        };
-        let (failed, unknown) = &result;
-        assert!(!*unknown || failed.is_empty());
-        assert!(!self.checks || failed.is_empty());
-        assert!(failed.is_empty() || self.suite_only_fail);
-        result
+    fn baseline(&self) -> Option<Vec<[String; 2]>> {
+        match (self.checks, self.suite_only_fail) {
+            (true, _) => Some(vec![]),
+            (_, true) => Some(self.failed_tests.clone()),
+            _ => None,
+        }
     }
 }

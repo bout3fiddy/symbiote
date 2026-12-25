@@ -54,26 +54,13 @@ impl Attempts {
         assert!(self.failures.len() <= FAILURES_MAX);
     }
 
-    pub(super) fn sheet(
-        &mut self,
-        step: &Step,
-        state: &State,
-        plan: &Plan,
-        finders: Vec<String>,
-    ) -> Sheet {
+    pub(super) fn sheet(&mut self, step: &Step, finders: Vec<String>) -> Sheet {
         assert!(!matches!(step, Step::Stop(_)));
         assert!(self.correction.is_none() || matches!(step, Step::Hunt | Step::Repair(_)));
         let exclude_models = match step {
             Step::Find | Step::Judge(_) | Step::Repair(_) => finders,
             Step::Review(_) => finders.into_iter().chain(self.author.clone()).collect(),
             _ => vec![],
-        };
-        let baseline_before = match &step {
-            Step::Verify(_) => state
-                .baseline_entry(&plan.key())
-                .filter(|entry| !entry.unparsed)
-                .map(|entry| entry.failures.clone()),
-            _ => None,
         };
         assert!(exclude_models.iter().all(|model| !model.is_empty()));
         if matches!(step, Step::Review(_)) {
@@ -83,7 +70,6 @@ impl Attempts {
                     .is_none_or(|m| exclude_models.contains(m))
             );
         }
-        assert!(baseline_before.is_none() || matches!(step, Step::Verify(_)));
         let is_repair = matches!(step, Step::Repair(_));
         let is_hunt = matches!(step, Step::Hunt);
         let thread = self.thread.take_if(|_| is_repair || is_hunt);
@@ -97,7 +83,6 @@ impl Attempts {
             panel,
             correction: self.correction.take(),
             exclude_models,
-            baseline_before,
             ..Default::default()
         }
     }

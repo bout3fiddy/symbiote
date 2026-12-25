@@ -250,7 +250,6 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
     let mut host = host(base.head.clone(), head.clone());
     let dir = &repo.state_dir;
     let raw = repo.inspect(id, true)?;
-    let state = repo.state()?;
     let handed_over = json!(repo.approvals()?.first()).to_string();
 
     check_evidence(repo, id)?;
@@ -266,7 +265,6 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
     assert!(host.publishes == 0, "proposal-only write");
     fs::remove_file(policy)?;
     let reset = || -> Result<()> {
-        repo.save(&state)?;
         let sql = "UPDATE line SET state = 'waiting', outcome = NULL, after_ms = 0,
             body = ?1 ->> '$.body' WHERE kind = 'approval'";
         assert_eq!(repo.write(sql, [&handed_over])?, 1);

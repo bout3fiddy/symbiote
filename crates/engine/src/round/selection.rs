@@ -106,14 +106,12 @@ fn leave_to(repo: &Repo, row: &Waiting, own: Runtime) -> Result<()> {
     })
 }
 
-fn list_failure(repo: &Repo, state: &State, plan: &Plan) -> Result<bool> {
-    let known = state.baseline_entry(&plan.key());
-    let failures = known.map(|entry| &entry.failures);
-    for [path, title] in failures.into_iter().flatten() {
-        if !plan.context.iter().any(|p| p == path) {
+fn list_failure(repo: &Repo, plan: &Plan) -> Result<bool> {
+    for [path, title] in repo.baseline(plan)?.into_iter().flatten() {
+        if !plan.context.contains(&path) {
             continue;
         }
-        let Ok(Some(focused)) = repo.for_test(plan, path) else {
+        let Ok(Some(focused)) = repo.for_test(plan, &path) else {
             continue;
         };
         let blob = format!("{}:{path}", plan.base.head);
@@ -122,7 +120,7 @@ fn list_failure(repo: &Repo, state: &State, plan: &Plan) -> Result<bool> {
         let Some(probe) = probe.filter(|probe| probe.contains(title.as_str())) else {
             continue;
         };
-        let key = journal::claim_fingerprint(&focused.target, &probe, Some(path), title);
+        let key = journal::claim_fingerprint(&focused.target, &probe, Some(&path), &title);
         if focused.blocked.contains_key(&key) {
             continue;
         }
@@ -150,7 +148,6 @@ fn list_failure(repo: &Repo, state: &State, plan: &Plan) -> Result<bool> {
 impl Selection {
     pub(super) fn resolve(
         repo: &Repo,
-        state: &State,
         plan: &mut Plan,
         hunters: &[&str],
         (is_told, can_hunt): (bool, bool),
@@ -162,7 +159,7 @@ impl Selection {
         let mut offered = repo.offered(now_ms()?)?;
         let is_idle = !is_told && offered.iter().all(|row| row.step != Action::Prove);
         let is_idle = is_idle && has_seat(Action::Prove, &repo.steps()?);
-        if is_idle && list_failure(repo, state, plan)? {
+        if is_idle && list_failure(repo, plan)? {
             offered = repo.offered(now_ms()?)?;
         }
         offered.retain(|row| row.starts(is_told, can_hunt));
@@ -353,8 +350,7 @@ impl Repo {
         repo.study(&now)?;
         let runtime = now.selection();
         let mut plan = repo.plan(now, runtime)?;
-        let (state, may) = (repo.state()?, (false, true));
-        let first = Selection::resolve(&repo, &state, &mut plan, hunters, may, &mut None)?;
+        let first = Selection::resolve(&repo, &mut plan, hunters, (false, true), &mut None)?;
         let row = first.bug.or(first.row).map(|id| repo.row(id)).transpose()?;
         assert_eq!(row.is_some(), first.start.is_some());
         let step = |row: Row| Some((row.step().or(first.start)?.action()?, row));

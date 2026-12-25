@@ -1,10 +1,15 @@
 PRAGMA journal_mode = WAL;
 BEGIN;
 
-CREATE TABLE state (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  record TEXT NOT NULL CHECK (json_valid(record))
+CREATE TABLE baseline (
+  key TEXT PRIMARY KEY CHECK (key <> ''),
+  failures TEXT NOT NULL CHECK (json_type(failures) = 'array')
 ) STRICT;
+
+CREATE TRIGGER baseline_kept AFTER INSERT ON baseline
+BEGIN
+  DELETE FROM baseline WHERE rowid NOT IN (SELECT rowid FROM baseline ORDER BY rowid DESC LIMIT 20);
+END;
 
 CREATE TABLE run (
   id INTEGER PRIMARY KEY CHECK (id > 0),
@@ -152,5 +157,5 @@ BEGIN
   FROM json_each(new.record, '$.prior_attempts');
 END;
 
-PRAGMA user_version = 14;
+PRAGMA user_version = 15;
 COMMIT;
