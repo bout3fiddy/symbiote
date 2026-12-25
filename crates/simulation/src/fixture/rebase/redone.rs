@@ -56,7 +56,9 @@ fn redone(case: Sample, after: After) -> Result<()> {
     let mut big = edits(&[
         [case.path, case.before, case.after],
         ["third.ts", "spare = 1", "spare = 2"],
+        ["range.test.ts", "", case.probe],
     ]);
+    big["test"] = json!("limit");
     big["invariant"] = json!("The lower number wins.");
     let run = round(&repo, case, big, None)?;
     assert!(repo.redo(1, WHY).is_err(), "took back what is not merged");
@@ -171,7 +173,7 @@ fn check_main(repo: &Repo, case: Sample, end: &str) -> Result<()> {
     assert_eq!(mixed, MIXED, "took somebody else's work back");
     let rules = repo.rows(Some(symbiote_core::line::Kind::Behaviour), None)?;
     assert_eq!(rules.len(), 1, "two rules for one bug");
-    let kept = repo.git(&["ls-files", "*_regression_*"])?;
+    let kept = repo.git(&["ls-files", "*.test.ts"])?;
     assert_eq!(kept.lines().count(), 1, "the test of the bug: {kept}");
     Ok(())
 }

@@ -56,7 +56,8 @@ pub fn is_strictly_additive(before: &str, after: &str) -> bool {
     let added = rest.lines().filter(is_line);
     let added = added.filter(|line| closing.next_if_eq(line).is_none());
     let is_added = added.count() > 0;
-    is_added && rest.starts_with(['\n', '\r']) && closing.next().is_none()
+    let is_apart = code.is_empty() || rest.starts_with(['\n', '\r']);
+    is_added && is_apart && closing.next().is_none()
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -97,6 +98,8 @@ pub struct Claim {
 pub struct Edit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invariant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
     pub edits: Vec<FileEdit>,
 }
 

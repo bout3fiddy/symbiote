@@ -156,6 +156,7 @@ fn trace(fault: Fault, index: usize) -> Result<Outcome> {
     let claim = sample_claim();
     let edit = Edit {
         invariant: None,
+        test: None,
         edits: vec![],
     };
     let assertion = || Observation::Assertion("limit".into());

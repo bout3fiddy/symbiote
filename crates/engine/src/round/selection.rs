@@ -228,7 +228,7 @@ impl Selection {
                 ..Claim::default()
             };
             assert_eq!(focused.base, plan.base);
-            assert!(!focused.retain_regression);
+            assert!(focused.kept_test.is_none());
             self.bug = repo.change(|db| bugs::adopt(db, &focused, &claim, None, None))?;
             if self.bug.is_some() {
                 *plan = focused;

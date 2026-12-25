@@ -62,30 +62,13 @@ impl Repo {
         validate(&run, &info["evidence"]["candidate"], &self.finders(&run)?)?;
         assert!(run.run.proposal.is_some());
         ensure!(run.clean_suite(), "clean project checks required to land");
-        let regression = inventory.guidance.retain_regression
-            && run
-                .runtime
-                .zip(run.fingerprint.as_deref())
-                .is_some_and(|(rt, hash)| {
-                    inventory
-                        .regression_path(rt, &run.run.target, hash)
-                        .is_some_and(|expected| run.changed.last() == Some(&expected))
-                });
+        let guidance = &inventory.guidance;
+        let runtime = run.runtime.context("missing runtime")?;
+        let is_allowed =
+            |path: &String| guidance.selected(path) || guidance.takes_checks(runtime, path);
         ensure!(
-            !run.changed.is_empty()
-                && run.changed.len() <= inventory.guidance.max_files + usize::from(regression)
-                && run
-                    .changed
-                    .iter()
-                    .enumerate()
-                    .all(|(index, p)| inventory.guidance.selected(p)
-                        || inventory.guidance.is_hardening(p)
-                        || (!inventory.guidance.hardening_paths.is_empty()
-                            && run.runtime.is_some_and(|rt| inventory.is_test_path(rt, p))
-                            && inventory.guidance.readable(p))
-                        || (regression
-                            && index + 1 == run.changed.len()
-                            && inventory.guidance.permits(p))),
+            (1..=guidance.fix_files_max()).contains(&run.changed.len())
+                && run.changed.iter().all(is_allowed),
             "repair outside current policy"
         );
         Ok(run.run)

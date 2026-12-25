@@ -33,7 +33,7 @@ mod state;
 
 pub use git::{Base, Repo, command as git_command};
 pub use journal::now as now_ms;
-pub use project::{Basis, Patch, Plan, RUNNER, Snapshot, normalized_text, probe_isolates_suite};
+pub use project::{Basis, Patch, Plan, RUNNER, Snapshot, normalized_text};
 pub use state::{Proposal, Record, State, Ticket, Undo, atomic};
 
 use anyhow::{Context, Result, ensure};

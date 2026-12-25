@@ -318,7 +318,7 @@ fn proposal(
 ) -> Result<Edit, String> {
     let mut edit: Edit =
         serde_json::from_value(data).map_err(|why| format!("invalid edit JSON: {why}"))?;
-    edit.invariant = clean_summary(edit.invariant.take()).map(|s| s.chars().take(400).collect());
+    edit.invariant = clean_summary(edit.invariant.take());
     let mut fits = snapshot.try_patched(plan, &edit);
     if fits.is_err()
         && let Some(last) = last
@@ -326,7 +326,8 @@ fn proposal(
         let edits = [last.edits.as_slice(), &edit.edits].concat();
         let whole = Edit {
             edits,
-            ..edit.clone()
+            test: edit.test.clone().or(last.test.clone()),
+            invariant: edit.invariant.clone(),
         };
         if let Ok(patches) = snapshot.try_patched(plan, &whole) {
             (edit, fits) = (whole, Ok(patches));
@@ -334,7 +335,8 @@ fn proposal(
     }
     let patches = fits?;
     assert!(!patches.is_empty());
-    assert!(patches.len() <= plan.max_files);
+    assert!(patches.len() <= plan.files_max());
+    snapshot.kept_test(plan, &edit)?;
     Ok(edit)
 }
 

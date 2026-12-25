@@ -18,8 +18,7 @@ pub use verdict::Probe;
 
 pub(crate) use factory::choices;
 use factory::{Profile, Project};
-pub use paths::probe_isolates_suite;
-pub(crate) use paths::{regression_contents, regression_path, test_stem};
+pub(crate) use paths::{own_test, test_stem};
 use std::str::FromStr;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -270,6 +269,13 @@ impl Recipe {
                     || s.starts_with('-')
                     || s.chars().any(char::is_control)
             })
+        {
+            return None;
+        }
+        let is_pytest = |arg: &String| arg == "pytest";
+        if title.is_some()
+            && self.runtime == Runtime::Python
+            && !self.checks.iter().flatten().any(is_pytest)
         {
             return None;
         }

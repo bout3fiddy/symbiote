@@ -1,5 +1,8 @@
 use super::*;
 use std::collections::BTreeMap;
+use symbiote_core::Claim;
+
+const TEST_NAME_CHARS_MAX: usize = 80;
 
 #[derive(Default)]
 struct Edits {
@@ -9,14 +12,14 @@ struct Edits {
 
 impl Snapshot {
     pub fn try_patched(&self, plan: &Plan, edit: &Edit) -> Result<Vec<Patch>, String> {
-        assert!(plan.max_files <= crate::learning::FILES_PER_REPAIR);
+        assert!(plan.files_max() <= crate::learning::FILES_PER_REPAIR);
         let mut edits = Edits::default();
         for change in &edit.edits {
             edits.apply(self, plan, change)?;
         }
         edits.validate(plan)?;
         assert!(!edits.files.is_empty());
-        assert!(edits.files.len() <= plan.max_files);
+        assert!(edits.files.len() <= plan.files_max());
         assert_eq!(edits.files.len(), edits.originals.len());
         assert!(
             edits
@@ -36,13 +39,41 @@ impl Snapshot {
                 files.push(undone.clone());
             }
         }
-        if files.len() > plan.max_files {
-            let max = plan.max_files;
+        if files.len() > plan.files_max() {
+            let max = plan.files_max();
             return Err(format!(
                 "edit and the files taken back exceed max_files {max}"
             ));
         }
         Ok(files)
+    }
+
+    pub fn kept_test(&self, plan: &Plan, edit: &Edit) -> Result<Option<Claim>, String> {
+        let Some(own) = &plan.kept_test else {
+            return Ok(None);
+        };
+        assert!(plan.undo.is_none());
+        let title = edit.test.clone().unwrap_or_default();
+        let is_kept = |file: &Patch| {
+            plan.recipe.test_command(&file.path, Some(&title)).is_some()
+                && file.contents.matches(&title).count() == 1
+        };
+        let is_short = title.chars().count() <= TEST_NAME_CHARS_MAX;
+        let test = self.try_patched(plan, edit)?.into_iter().find(is_kept);
+        let Some(test) = test.filter(|_| is_short) else {
+            return Err(format!(
+                "no fix without its test: add one and name it in \"test\", exactly as in the \
+                 code, with at most {TEST_NAME_CHARS_MAX} characters and once in its file. It \
+                 belongs in the test file that covers this code, or in {own} if none does"
+            ));
+        };
+        assert!(plan.hardening.contains_key(&test.path));
+        Ok(Some(Claim {
+            title,
+            probe: test.contents,
+            existing: Some(test.path),
+            ..Claim::default()
+        }))
     }
 }
 
@@ -53,8 +84,10 @@ impl Edits {
         let mode =
             mode.ok_or_else(|| format!("{path:.200} is not an editable or hardening path"))?;
         if !self.originals.contains_key(path) {
+            let is_new = plan.hardening.contains_key(path) && !snapshot.path().join(path).exists();
             let contents = snapshot_source(snapshot.path(), path)
                 .ok()
+                .or(is_new.then(String::new))
                 .filter(|source| !source.contains('\0') && source.len() <= SOURCE_BYTES_MAX)
                 .ok_or_else(|| format!("unreadable, binary or oversized file {path}"))?;
             self.originals.insert(path.clone(), contents.clone());
@@ -67,7 +100,13 @@ impl Edits {
         assert_eq!(self.files.len(), self.originals.len());
         let file = self.files.iter_mut().find(|file| file.path == *path);
         let file = file.expect("an opened file");
-        file.contents = replace(path, &file.contents, &change.before, &change.after)?;
+        file.contents = if change.before.is_empty() && plan.hardening.contains_key(path) {
+            let parts = [file.contents.trim_end(), change.after.trim()];
+            let parts: Vec<_> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+            parts.join("\n\n") + "\n"
+        } else {
+            replace(path, &file.contents, &change.before, &change.after)?
+        };
         assert!(!file.contents.is_empty());
         Ok(())
     }
@@ -78,11 +117,11 @@ impl Edits {
         if files.is_empty() {
             return Err("edit changed no files".into());
         }
-        if files.len() > plan.max_files {
+        if files.len() > plan.files_max() {
             return Err(format!(
                 "edit touches {} files, exceeding max_files {}",
                 files.len(),
-                plan.max_files
+                plan.files_max()
             ));
         }
         if !files.iter().any(|f| plan.editable.contains_key(&f.path)) {

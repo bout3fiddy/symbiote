@@ -2,10 +2,6 @@ use super::*;
 
 const NEIGHBOR_CANDIDATES_MAX: usize = 8;
 impl Runtime {
-    pub fn supports_regression(self) -> bool {
-        self != Self::Custom
-    }
-
     pub(crate) fn package_for(self, target: &str, has: impl Fn(&str) -> bool) -> Option<String> {
         if self != Self::Rust {
             return None;
@@ -68,56 +64,26 @@ impl Runtime {
         out
     }
 }
-pub fn probe_isolates_suite(runtime: Runtime, probe: &str) -> bool {
-    !(runtime == Runtime::Bun && probe.contains("mock.module("))
-}
-
-pub(crate) fn regression_path(
-    runtime: Runtime,
-    target: &str,
-    hash: &str,
-    package: Option<&str>,
-) -> Option<String> {
-    if hash.len() < 12 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let short = &hash[..12];
+pub(crate) fn own_test(runtime: Runtime, target: &str, package: Option<&str>) -> Option<String> {
     let (stem, ext) = target.rsplit_once('.').unwrap_or((target, ""));
     let (parent, name) = stem
         .rsplit_once('/')
         .map_or((String::new(), stem), |(p, n)| (format!("{p}/"), n));
     let path = match runtime {
-        Runtime::Bun => format!("{stem}_regression_{short}.test.ts"),
-        Runtime::Node => {
-            let suffix = javascript::node_suffix(ext);
-            format!("{stem}_regression_{short}.test.{suffix}")
-        }
-        Runtime::Python => format!("{parent}test_{name}_regression_{short}.py"),
-        Runtime::Go => format!("{stem}_regression_{short}_test.go"),
+        Runtime::Bun => format!("{stem}.test.ts"),
+        Runtime::Node => format!("{stem}.test.{}", javascript::node_suffix(ext)),
+        Runtime::Python => format!("{parent}test_{name}.py"),
+        Runtime::Go => format!("{stem}_test.go"),
         Runtime::Rust => {
-            let crate_dir = package
-                .and_then(|p| Path::new(p).parent())
-                .and_then(|p| p.to_str())
-                .unwrap_or("");
-            if crate_dir.is_empty() {
-                format!("tests/symbiote_regression_{short}.rs")
-            } else {
-                format!("{crate_dir}/tests/symbiote_regression_{short}.rs")
-            }
+            let home = package.and_then(|manifest| manifest.strip_suffix("Cargo.toml"));
+            format!("{}tests/{name}.rs", home.unwrap_or_default())
         }
-        Runtime::Zig => format!("{stem}_regression_{short}_test.zig"),
+        Runtime::Zig => format!("{stem}_test.zig"),
         Runtime::Custom => return None,
     };
-    assert!(path.contains(short));
-    assert!(path.contains("_regression_"));
+    assert_ne!(path, target);
+    assert!(runtime.is_test(&path));
     Some(path)
-}
-
-pub(crate) fn regression_contents(runtime: Runtime, hash: &str, probe: &str) -> String {
-    if runtime == Runtime::Go && hash.len() >= 12 && hash.is_ascii() {
-        return probe.replace("TestSymbiote", &format!("TestSymbiote_{}", &hash[..12]));
-    }
-    probe.to_owned()
 }
 
 pub(crate) fn test_stem(runtime: Runtime, path: &str) -> Option<String> {

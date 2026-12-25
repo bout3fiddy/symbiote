@@ -5,8 +5,6 @@ mod paths;
 mod planning;
 mod snapshot;
 
-pub use crate::profile::probe_isolates_suite;
-pub(crate) use crate::profile::{regression_contents, regression_path};
 pub(crate) use documents::{CONFIGURATION, SPEC};
 pub use patch::normalized_text;
 use paths::{
@@ -85,8 +83,8 @@ pub struct Plan {
     pub editable: std::collections::BTreeMap<String, String>,
     pub hardening: std::collections::BTreeMap<String, String>,
     pub mutation_verify: Option<Vec<String>>,
-    pub max_files: usize,
-    pub retain_regression: bool,
+    pub(crate) max_files: usize,
+    pub kept_test: Option<String>,
     pub(crate) changes: Vec<String>,
     pub(crate) changes_break: Vec<String>,
     pub(crate) removed_checks: Option<Vec<String>>,
@@ -213,8 +211,14 @@ impl Plan {
         format!("{}:{:?}", self.base.head, self.recipe.runtime)
     }
 
+    pub fn files_max(&self) -> usize {
+        assert!(self.max_files > 0);
+        let files_max = self.max_files + usize::from(self.kept_test.is_some());
+        files_max.min(crate::learning::FILES_PER_REPAIR)
+    }
+
     pub(crate) fn keep_to(&mut self, claim: &symbiote_core::Claim) {
-        self.retain_regression &= claim.existing.is_none();
+        self.kept_test.take_if(|_| claim.existing.is_some());
         self.advice.fixed_here.retain(|fixed| *fixed != claim.title);
         let elsewhere = format!("{} (", claim.title);
         let is_other = |known: &String| *known != claim.title && !known.starts_with(&elsewhere);
@@ -227,10 +231,10 @@ impl Plan {
         assert!(self.undo.is_none());
         if undo.is_some() {
             self.change_diff = None;
-            self.retain_regression = false;
+            self.kept_test = None;
         }
         self.undo = undo;
-        assert!(self.undo.is_none() || !self.retain_regression);
+        assert!(self.undo.is_none() || self.kept_test.is_none());
     }
 }
 
@@ -406,7 +410,7 @@ impl Repo {
             return Ok(None);
         };
         let mut focused = self.plan_for_target(inventory, runtime, owner, None, None)?;
-        focused.retain_regression = false;
+        focused.kept_test = None;
         assert_eq!(&focused.target, owner);
         assert_eq!(focused.base, plan.base);
         Ok(Some(focused))
@@ -418,17 +422,15 @@ impl Inventory {
         runtime.is_test(path)
     }
 
-    pub(crate) fn regression_path(
-        &self,
-        runtime: Runtime,
-        target: &str,
-        hash: &str,
-    ) -> Option<String> {
+    pub(crate) fn own_test(&self, recipe: &Recipe, target: &str) -> Option<String> {
+        if !self.guidance.retain_regression {
+            return None;
+        }
+        let runtime = recipe.runtime;
         let package = runtime.package_for(target, |name| self.files.iter().any(|f| f.path == name));
-        let path = regression_path(runtime, target, hash, package.as_deref());
-        assert!(path.is_none() || runtime.supports_regression());
-        assert!(path.as_deref().is_none_or(|file| file != target));
-        path
+        let path = crate::profile::own_test(runtime, target, package.as_deref());
+        let is_run = |path: &String| recipe.test_command(path, Some("name")).is_some();
+        path.filter(|path| self.guidance.takes_checks(runtime, path) && is_run(path))
     }
 
     pub fn path_scope(&self, runtime: Runtime) -> std::collections::BTreeMap<&str, &'static str> {

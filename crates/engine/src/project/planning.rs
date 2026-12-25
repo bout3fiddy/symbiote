@@ -255,7 +255,8 @@ impl Planning<'_> {
             .collect();
         let context = context_paths(files, guidance, config, runtime);
         let missed_tests = self.missed_tests(&context);
-        let hardening = self.hardening(&editable);
+        let kept_test = self.inventory.own_test(&recipe, primary);
+        let hardening = self.hardening(&editable, kept_test.as_ref());
         assert!(editable.contains_key(primary));
         assert!(companions.len() < guidance.max_files);
         Ok(Plan {
@@ -264,7 +265,7 @@ impl Planning<'_> {
             removed_checks: self.changes.removed_checks,
             change_diff,
             area_focus: guidance.area_focus(primary),
-            retain_regression: guidance.retain_regression && runtime.supports_regression(),
+            kept_test,
             editable,
             hardening,
             mutation_verify: guidance.mutation_verify.clone(),
@@ -306,25 +307,28 @@ impl Planning<'_> {
         missed
     }
 
-    fn hardening(&self, editable: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    fn hardening(
+        &self,
+        editable: &BTreeMap<String, String>,
+        kept_test: Option<&String>,
+    ) -> BTreeMap<String, String> {
         let Inventory {
             files, guidance, ..
         } = self.inventory;
         let runtime = self.request.runtime;
+        let new = kept_test.filter(|path| files.iter().all(|file| file.path != **path));
         let tests: BTreeMap<_, _> = files
             .iter()
             .filter(|f| {
                 f.bytes <= SOURCE_BYTES_MAX
                     && !f.path.split('/').any(|p| p.starts_with('.'))
                     && !editable.contains_key(&f.path)
-                    && (guidance.is_hardening(&f.path)
-                        || (!guidance.hardening_paths.is_empty()
-                            && runtime.is_test(&f.path)
-                            && guidance.readable(&f.path)))
+                    && guidance.takes_checks(runtime, &f.path)
             })
             .map(|f| (f.path.clone(), f.mode.clone()))
+            .chain(new.map(|path| (path.clone(), "100644".into())))
             .collect();
-        assert!(tests.len() + editable.len() <= files.len());
+        assert!(tests.len() + editable.len() <= files.len() + usize::from(new.is_some()));
         assert!(tests.keys().all(|path| !editable.contains_key(path)));
         tests
     }

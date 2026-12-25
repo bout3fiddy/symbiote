@@ -105,7 +105,7 @@ fn check_runtime(case: Sample, path: &str, command: &str) -> Result<()> {
         calls: 0,
         request: Value::Null,
     };
-    plan.retain_regression = false;
+    plan.kept_test = None;
     existing_probe(&mut sandbox, &plan, &snapshot, path)?;
     assert_eq!(sandbox.calls, 1);
     plan.recipe.checks.insert(0, vec!["typecheck".into()]);

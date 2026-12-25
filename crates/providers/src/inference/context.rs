@@ -162,6 +162,9 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     if let Step::Repair(proof) = step {
         stage["editable_slots"] = json!(slots(plan, &plan.editable));
         stage["hardening_slots"] = json!(slots(plan, &plan.hardening));
+        if let Some(path) = &plan.kept_test {
+            stage["test_file"] = json!(path);
+        }
         if !proof.judge_reasons.is_empty() {
             stage["judge_reasons"] = json!(proof.judge_reasons);
         }
@@ -282,7 +285,7 @@ fn focused(plan: &Plan, snapshot: &Snapshot) -> Result<Value> {
         "source_size": snapshot.source.len(),
         "source_next_byte": source.len(),
         "neighbor": snapshot.neighbor.as_deref().map(|s| page(s, 0)).transpose()?,
-        "max_files": plan.max_files,
+        "max_files": plan.files_max(),
     });
     if let Some(diff) = &plan.change_diff {
         focused["change_diff"] = json!(diff);

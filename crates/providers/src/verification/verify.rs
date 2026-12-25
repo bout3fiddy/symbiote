@@ -1,6 +1,6 @@
 use super::{
-    NEIGHBORS_MAX, ResultSet, Sandbox, TIMINGS_MAX, apply_candidate, hardening_commands, hashes,
-    quick, restore_snapshot, run_once,
+    NEIGHBORS_MAX, ResultSet, Sandbox, TIMINGS_MAX, apply_candidate, apply_patches,
+    hardening_commands, hashes, quick, restore_files, restore_snapshot, run_once,
 };
 use crate::Probe;
 use anyhow::{Context, Result, bail, ensure};
@@ -12,6 +12,8 @@ use symbiote_engine::{Patch, Sheet};
 use symbiote_engine::{Plan, Snapshot};
 
 use super::differential::{Differential, check_hardening};
+
+const IDLE: &str = "hardening edit did not fail when production edit was reverted";
 
 #[derive(Default)]
 struct Guards<'a> {
@@ -252,6 +254,58 @@ pub fn experiment(
     Ok(json!(ran))
 }
 
+fn kept_test_fault(
+    sandbox: &mut impl Sandbox,
+    (plan, snapshot): (&Plan, &Snapshot),
+    candidate: &Candidate,
+) -> Result<Option<String>> {
+    let test = match snapshot.kept_test(plan, &candidate.edit) {
+        Ok(Some(test)) => test,
+        Ok(None) => return Ok(None),
+        Err(why) => return Ok(Some(why)),
+    };
+    let fixed = snapshot
+        .patched(plan, &candidate.edit)
+        .context("invalid edit")?;
+    let is_test = |patch: &&Patch| plan.hardening.contains_key(&patch.path);
+    let broken: Vec<_> = fixed.iter().filter(is_test).cloned().collect();
+    assert!(!broken.is_empty());
+    assert!(broken.len() < fixed.len());
+    let step = Step::Prove(test.clone());
+    let target = std::slice::from_ref(&plan.target);
+    for (patches, is_fixed) in [(broken, false), (fixed, true)] {
+        let options = Checks {
+            hardening: false,
+            scope: Scope::Full,
+        };
+        let (_, originals) = apply_patches(snapshot, patches)?;
+        let config = configuration(plan, snapshot, &step, target, Some(&test.probe), options);
+        let ran = config.and_then(|config| run_once(sandbox, snapshot, &config));
+        restore_files(snapshot, originals)?;
+        let mut ran = ran?;
+        ensure!(ran.checks, "sandbox preparation failed");
+        let seen = ran.observations(&test, plan)?;
+        let is_due = |seen: &Observation| match seen {
+            Observation::Pass => is_fixed,
+            Observation::Assertion(_) => !is_fixed,
+            Observation::Other => false,
+        };
+        if let Some(seen) = seen.iter().find(|seen| !is_due(seen)) {
+            let due = ["fail on an assertion without", "pass with"][usize::from(is_fixed)];
+            let seen = match seen {
+                Observation::Pass => "it passed",
+                Observation::Assertion(why) => why,
+                Observation::Other => "it gave neither a pass nor a failed assertion",
+            };
+            let title = test.title;
+            return Ok(Some(format!(
+                "the test {title:?} has to {due} the fix, but {seen}"
+            )));
+        }
+    }
+    Ok(None)
+}
+
 fn guard_results<'a>(
     plan: &'a Plan,
     step: &Step,
@@ -361,14 +415,14 @@ impl Verification<'_> {
                 sheet.meter.differential_pass = true;
             }
         }
-        if checks
-            && passed
-            && !hardening.is_empty()
-            && !check_hardening(sandbox, plan, snapshot, hardening)?
-        {
-            checks = false;
-            failures.diagnostic =
-                Some("hardening edit did not fail when production edit was reverted".into());
+        if checks && passed {
+            let fault = kept_test_fault(sandbox, (plan, snapshot), candidate)?;
+            let is_idle = plan.kept_test.is_none()
+                && !hardening.is_empty()
+                && !check_hardening(sandbox, plan, snapshot, hardening)?;
+            let fault = fault.or(is_idle.then(|| IDLE.into()));
+            checks = fault.is_none();
+            failures.diagnostic = fault.or(failures.diagnostic);
         }
         assert!(!checks || failed_guard.is_none());
         assert!(!sheet.meter.differential_pass || passed && failures.suite_only);

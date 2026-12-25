@@ -210,20 +210,6 @@ fn python_import(line: &str) -> Option<String> {
     Some(relative)
 }
 
-pub(super) fn regression_name(
-    runtime: Runtime,
-    target: &str,
-    probe: &str,
-    package: Option<&str>,
-) -> Option<String> {
-    super::regression_path(
-        runtime,
-        target,
-        &crate::journal::fingerprint(target, probe),
-        package,
-    )
-}
-
 pub(super) fn matches_source_stem(source_path: &str, stem: &str) -> bool {
     let Some((src_stem, _)) = source_path.rsplit_once('.') else {
         return false;

@@ -112,11 +112,11 @@ impl Repo {
             Err(_) if plan.undo.is_some() => return Ok(None),
             taken => taken?,
         };
-        let Some(changes) = snapshot.changes(&plan, &candidate) else {
+        let Some(changes) = snapshot.patched(&plan, &candidate.edit) else {
             return Ok(None);
         };
         assert!(!changes.is_empty());
-        assert!(changes.len() <= plan.max_files + usize::from(plan.retain_regression));
+        assert!(changes.len() <= plan.files_max());
         let paths = changes.iter().map(|patch| patch.path.clone()).collect();
         let tree = self.stage_tree(&plan.base.head, &changes)?;
         Ok(Some(Rebase {

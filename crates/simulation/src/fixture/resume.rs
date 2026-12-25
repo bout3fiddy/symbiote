@@ -616,16 +616,7 @@ impl Model for AnyStage {
 }
 
 pub(super) fn search_dynamic_proven_replay() -> Result<()> {
-    assert!(!symbiote_engine::probe_isolates_suite(
-        Runtime::Bun,
-        "mock.module('react', () => ({}))"
-    ));
-    assert!(
-        symbiote_engine::probe_isolates_suite(Runtime::Bun, "expect(1).toBe(1)"),
-        "probe isolation check broken"
-    );
     let case = Sample {
-        metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
         source: "import { helperClamp } from './helper'\n\
             export const clampToMaximum = (n: number, limit: number) => \
             helperClamp(n, limit)\n",
@@ -648,7 +639,7 @@ pub(super) fn search_dynamic_proven_replay() -> Result<()> {
     repo.git(&["add", "range.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "target"])?;
     let policy = dir.path().join(".git/policy.json");
-    fs::write(&policy, r#"{"max_files":6,"retain_regression":true}"#)?;
+    fs::write(&policy, r#"{"max_files":6}"#)?;
     repo.policy(Some(&policy))?;
     let mut team1 = Team {
         model: DynamicModel {

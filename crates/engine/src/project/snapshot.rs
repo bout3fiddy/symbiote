@@ -1,4 +1,3 @@
-use super::paths::regression_name;
 use super::*;
 use crate::acceptance::sha;
 use crate::git::private_dir;
@@ -22,37 +21,6 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub fn changes(&self, plan: &Plan, candidate: &symbiote_core::Candidate) -> Option<Vec<Patch>> {
-        let mut files = self.patched(plan, &candidate.edit)?;
-        let production_files = files.len();
-        if plan.retain_regression
-            && probe_isolates_suite(plan.recipe.runtime, &candidate.proof.claim.probe)
-            && let Some(path) = regression_name(
-                plan.recipe.runtime,
-                &plan.target,
-                &candidate.proof.claim.probe,
-                plan.recipe.package.as_deref(),
-            )
-        {
-            let probe = &candidate.proof.claim.probe;
-            if !safe_path(&path)
-                || files.iter().any(|p| p.path == path)
-                || self.dir.path().join(&path).try_exists().ok()?
-            {
-                return None;
-            }
-            let hash = crate::journal::fingerprint(&plan.target, probe);
-            files.push(Patch {
-                path,
-                mode: "100644".into(),
-                contents: regression_contents(plan.recipe.runtime, &hash, probe),
-            });
-        }
-        assert!(files.len() >= production_files);
-        assert!(files.len() <= production_files + usize::from(plan.retain_regression));
-        Some(files)
-    }
-
     pub fn path(&self) -> &Path {
         self.dir.path()
     }
@@ -158,7 +126,7 @@ impl Repo {
         let Some(undo) = &plan.undo else {
             return Ok(vec![]);
         };
-        assert!(!plan.retain_regression);
+        assert!(plan.kept_test.is_none());
         assert!(plan.change_diff.is_none());
         ensure!(sha(&undo.commit), "invalid commit to take back");
         let (from, to) = (format!("{}^", undo.commit), &undo.commit);
@@ -166,7 +134,7 @@ impl Repo {
         let names = names.split_terminator('\0');
         let paths: Vec<&str> = names.filter(|p| plan.editable.contains_key(*p)).collect();
         ensure!(
-            (1..=plan.max_files).contains(&paths.len()) && revert(self, root, to, &paths),
+            (1..=plan.files_max()).contains(&paths.len()) && revert(self, root, to, &paths),
             "later changes build on this fix, so it cannot be taken back"
         );
         let undone = paths.into_iter().map(|path| {

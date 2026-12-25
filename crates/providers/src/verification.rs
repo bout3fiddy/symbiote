@@ -172,8 +172,10 @@ fn apply_candidate(
     plan: &Plan,
     candidate: &symbiote_core::Candidate,
 ) -> Result<(Vec<String>, Backup)> {
-    let changes = snapshot.changes(plan, candidate).context("invalid edit")?;
-    assert!(changes.len() <= plan.max_files + usize::from(plan.retain_regression));
+    let changes = snapshot
+        .patched(plan, &candidate.edit)
+        .context("invalid edit")?;
+    assert!(changes.len() <= plan.files_max());
     apply_patches(snapshot, changes)
 }
 
@@ -244,12 +246,8 @@ fn existing_test<'a>(
         .test_command(path, Some(title))
         .context("invalid test selection")?;
     ensure!(
-        !plan.retain_regression
-            && plan.context.contains(path)
-            && bounded(
-                &snapshot.path().join(path),
-                symbiote_engine::PROBE_BYTES_MAX
-            )? == claim.probe.as_bytes(),
+        (plan.context.contains(path) || plan.hardening.contains_key(path))
+            && bounded(&snapshot.path().join(path), SOURCE_BYTES_MAX)? == claim.probe.as_bytes(),
         "changed original test"
     );
     assert!(plan.recipe.runtime.is_test(path));

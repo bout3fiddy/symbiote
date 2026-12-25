@@ -168,9 +168,7 @@ impl Sandbox for Disposable {
         }
         for name in [
             "range.ts",
-            "range.test.ts",
             "other.ts",
-            "other.test.ts",
             "third.ts",
             "helper.ts",
             "spec/invariant.txt",
@@ -183,7 +181,7 @@ impl Sandbox for Disposable {
             }
         }
 
-        copy_regressions(root, fresh.path())?;
+        copy_tests(self.case.runtime, root, fresh.path())?;
         if root.join("limit.py").is_file() {
             fs::copy(root.join("limit.py"), fresh.path().join("limit.py"))?;
         }
@@ -218,7 +216,7 @@ impl Sandbox for Disposable {
     }
 }
 
-fn copy_regressions(root: &Path, destination: &Path) -> Result<()> {
+fn copy_tests(runtime: Runtime, root: &Path, destination: &Path) -> Result<()> {
     const ENTRY_COUNT_MAX: usize = 25_000;
     let mut remaining = ENTRY_COUNT_MAX;
     let mut stack = vec![root.to_path_buf()];
@@ -240,8 +238,9 @@ fn copy_regressions(root: &Path, destination: &Path) -> Result<()> {
             }
             if path.is_dir() {
                 stack.push(path);
-            } else if name.contains("_regression_") {
-                let rel = path.strip_prefix(root)?;
+            } else if let rel = path.strip_prefix(root)?
+                && rel.to_str().is_some_and(|rel| runtime.is_test(rel))
+            {
                 if let Some(parent) = destination.join(rel).parent() {
                     fs::create_dir_all(parent)?;
                 }

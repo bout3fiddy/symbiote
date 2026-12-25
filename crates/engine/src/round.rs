@@ -154,8 +154,14 @@ impl Controller<'_> {
 
     fn again(&self, run: &Trace, next: Value) -> Result<(Plan, Snapshot, Next)> {
         assert!(run.outcome.is_none());
-        let next: Next = serde_json::from_value(next).context("saved by another version")?;
+        let mut next: Next = serde_json::from_value(next).context("saved by another version")?;
         let (plan, snapshot) = self.rebuild(run, next.step.claim(), next.hunter.as_deref())?;
+        if let Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix) = &next.step
+            && let Err(why) = snapshot.kept_test(&plan, &fix.edit)
+        {
+            next.attempts.untested(fix, &why);
+            next.step = Step::Repair(fix.proof.clone());
+        }
         Ok((plan, snapshot, next))
     }
 
@@ -416,10 +422,10 @@ impl Round {
 
     fn publish(&self, repo: &Repo, candidate: &Candidate) -> Result<Reply> {
         assert!(self.ticket.proposal.is_none());
-        let changes = self.snapshot.changes(&self.plan, candidate);
+        let changes = self.snapshot.patched(&self.plan, &candidate.edit);
         let changes = changes.context("edit no longer matches")?;
         assert!(!changes.is_empty());
-        assert!(changes.len() <= self.plan.max_files + usize::from(self.plan.retain_regression));
+        assert!(changes.len() <= self.plan.files_max());
         let (id, run) = (self.ticket.id, repo.trace(self.ticket.id)?);
         let made_ms = run.context("missing trace")?.started_ms;
         let (branch, commit) = repo.publish(&self.plan.base, changes, id, made_ms)?;

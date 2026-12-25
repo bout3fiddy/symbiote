@@ -299,9 +299,7 @@ pub fn replay(runtime: Runtime) -> Result<Replay> {
     if runtime == Runtime::Bun {
         side_by_side(&[&rebase::SCENES[..], &SCENES].concat())?;
     }
-    if runtime != Runtime::Custom {
-        hardening::retain_regression_replay(runtime).context("retain regression fixture")?;
-    }
+    hardening::kept_elsewhere(runtime).context("kept test fixture")?;
     let case = sample(runtime);
 
     check_runtime(runtime)?;

@@ -166,11 +166,6 @@ pub struct Bundle {
     pub allowed: bool,
 }
 
-struct Regression {
-    path: Option<String>,
-    contents: String,
-}
-
 impl Repo {
     pub(super) fn bundle(&self, id: u64) -> Result<Bundle> {
         let trace = self.trace(id)?.context("unknown run")?;
@@ -189,7 +184,7 @@ impl Repo {
         )?;
         let runtime = trace.runtime.context("missing runtime")?;
         self.validate_proposal(&trace.run)?;
-        let regression = self.regression(&trace, inventory, runtime, &info)?;
+        self.validate_scope(&trace, inventory, runtime, &info)?;
         let clean_suite = trace.clean_suite();
         let ticket = trace.run;
         let base = &ticket.base.head;
@@ -205,7 +200,8 @@ impl Repo {
         let mut files = Vec::with_capacity(paths.len());
         for path in paths {
             let eligible = scope.get(path.as_str()) == Some(&"eligible");
-            files.push(self.bundle_file(path, base, commit, &regression, eligible)?);
+            let is_test = !eligible && runtime.is_test(&path);
+            files.push(self.bundle_file(path, base, commit, (eligible, is_test))?);
         }
         assert_eq!(files.len(), actual.split_terminator('\0').count());
         assert!(!files.is_empty());
@@ -246,13 +242,13 @@ impl Repo {
         Ok(())
     }
 
-    fn regression(
+    fn validate_scope(
         &self,
         trace: &Trace,
         inventory: &crate::Inventory,
         runtime: crate::Runtime,
         info: &Value,
-    ) -> Result<Regression> {
+    ) -> Result<()> {
         let ticket = &trace.run;
         let base = &ticket.base.head;
         let scope = inventory.path_scope(runtime);
@@ -260,8 +256,6 @@ impl Repo {
         let probe = info["evidence"]["candidate"]["proof"]["claim"]["probe"]
             .as_str()
             .context("missing proof")?;
-        let hash = crate::journal::fingerprint(&ticket.target, probe);
-        let test = inventory.regression_path(runtime, &ticket.target, &hash);
         let existing = info["evidence"]["candidate"]["proof"]["claim"]["existing"].as_str();
         if let Some(file) = existing {
             let valid_test = inventory.is_test_path(runtime, file);
@@ -282,34 +276,16 @@ impl Repo {
                 "existing test evidence mismatch"
             );
         }
-        let retain = existing.is_none()
-            && ticket.undo.is_none()
-            && inventory.guidance.retain_regression
-            && test.is_some()
-            && crate::project::probe_isolates_suite(runtime, probe);
-        let is_hardening = |p: &str| {
-            inventory.guidance.is_hardening(p)
-                || (!inventory.guidance.hardening_paths.is_empty()
-                    && inventory.is_test_path(runtime, p)
-                    && inventory.guidance.readable(p))
-        };
+        let guidance = &inventory.guidance;
+        let is_eligible = |path: &String| scope.get(path.as_str()) == Some(&"eligible");
+        let is_allowed = |path: &String| is_eligible(path) || guidance.takes_checks(runtime, path);
         ensure!(
-            (1..=inventory.guidance.max_files + usize::from(retain)).contains(&paths.len())
-                && (!retain || paths.last() == test.as_ref())
-                && paths
-                    .iter()
-                    .any(|p| scope.get(p.as_str()) == Some(&"eligible"))
-                && paths
-                    .iter()
-                    .all(|p| scope.get(p.as_str()) == Some(&"eligible")
-                        || is_hardening(p)
-                        || (retain && Some(p) == test.as_ref() && inventory.guidance.permits(p))),
+            (1..=guidance.fix_files_max()).contains(&paths.len())
+                && paths.iter().any(is_eligible)
+                && paths.iter().all(is_allowed),
             "repair outside policy"
         );
-        Ok(Regression {
-            path: test.filter(|_| retain),
-            contents: crate::project::regression_contents(runtime, &hash, probe),
-        })
+        Ok(())
     }
 
     fn bundle_file(
@@ -317,8 +293,7 @@ impl Repo {
         path: String,
         base: &str,
         commit: &str,
-        regression: &Regression,
-        eligible: bool,
+        (eligible, is_test): (bool, bool),
     ) -> Result<crate::Patch> {
         let entry = self.git(&["--literal-pathspecs", "ls-tree", "-z", commit, "--", &path])?;
         let mode = entry
@@ -327,11 +302,11 @@ impl Repo {
             .context("missing mode")?
             .to_owned();
         let original = self.git(&["--literal-pathspecs", "ls-tree", "-z", base, "--", &path])?;
-        let is_reg = regression.path.as_deref() == Some(path.as_str());
+        let is_new = original.is_empty();
         ensure!(
             matches!(mode.as_str(), "100644" | "100755")
-                && if is_reg {
-                    original.is_empty() && mode == "100644"
+                && if is_new {
+                    is_test && mode == "100644"
                 } else {
                     original.starts_with(&format!("{mode} "))
                 },
@@ -342,9 +317,7 @@ impl Repo {
             vec![],
             FILE_BYTES_MAX,
         )?)?;
-        if is_reg {
-            ensure!(contents == regression.contents, "changed regression");
-        } else if !eligible {
+        if !eligible && !is_new {
             let before = String::from_utf8(self.bytes(
                 &["cat-file", "blob", &format!("{base}:{path}")],
                 vec![],

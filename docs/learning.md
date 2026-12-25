@@ -35,10 +35,10 @@ The first command stores a policy in `.git/symbiote`, the second shows what appl
 | `rules` | What must hold in a file or folder, up to 64. The first 8 that match a file count. | None |
 | `areas` | `weight` from 1 to 5 brings a file or folder up more often. `focus` tells every model what matters there, and the first matching area with a focus counts. `files` names files that belong to it. | None |
 | `groups` | Files that belong together and may be fixed together | None |
-| `max_files` | How many files one fix may change, up to 64 | 1 |
+| `max_files` | How many files one fix may change, up to 64. A test it brings along doesn't count. | 1 |
 | `proposals_only` | Blocks `land` and `--auto-land` | `false` |
 | `learning` | `false` turns off everything described under [Learning](#learning), but rounds are still recorded | `true` |
-| `retain_regression` | Commits the test for the bug along with the fix | `false` |
+| `retain_regression` | Asks the author of a fix for a test named after the rule the bug broke, in your own test files. That test has to fail without the fix and pass with it, or the fix goes back to its author. Also lets models read your test files. | `false` |
 | `hardening_paths` | Test files and formal specs a fix may add to, but only after their last line of code. Naming one also lets models read every other test file. | None |
 | `mutation_verify` | A command to run in the sandbox when a fix adds to those files | None |
 

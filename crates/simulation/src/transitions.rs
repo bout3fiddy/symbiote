@@ -50,6 +50,7 @@ fn rechecks() {
         sample_claim(),
         Edit {
             invariant: None,
+            test: None,
             edits: vec![],
         },
     );

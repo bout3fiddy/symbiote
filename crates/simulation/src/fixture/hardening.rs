@@ -1,42 +1,188 @@
 use super::*;
+use std::ops::ControlFlow;
+use symbiote_core::line::Kind;
+use symbiote_engine::Held;
 use symbiote_providers::catalog::ERGO;
 
 const FIX: [&str; 3] = ["range.ts", "Math.max", "Math.min"];
 const TEST: &str = "range.test.ts";
 const EQUAL: &str = "expect(clampToMaximum(5, 5)).toBe(5)";
 
-pub(super) fn retain_regression_replay(runtime: Runtime) -> Result<()> {
-    let case = sample(runtime);
+const NAME: &str = "a number never passes its limit";
+const OTHER: &str = "the limit holds for every larger number";
+const IMPORTS: &str = "import { test, expect } from 'bun:test'
+import { clampToMaximum } from './range'
+";
+
+struct Keeper {
+    case: Sample,
+    fixes: Vec<Value>,
+    told: String,
+}
+
+impl Model for Keeper {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        model::scripted(input, |q| {
+            let stage = q["messages"].to_string();
+            Ok(response(if stage.contains("Fix ONLY the single proven") {
+                let last = q["messages"].as_array().and_then(|all| all.last());
+                self.told += &last.context("no question")?["content"].to_string();
+                let is_last = self.fixes.len() == 1;
+                let fix = self.fixes[0].clone();
+                self.fixes.drain(..usize::from(!is_last));
+                fix
+            } else if stage.contains("SKEPTICAL REFUTATION") || stage.contains("RAW PROPOSED") {
+                json!({"approve":true,"reason":"supported"})
+            } else {
+                json!({"finding":{"title":"upper bound","probe":self.case.probe}})
+            }))
+        })
+    }
+}
+
+fn named(case: Sample, [path, name, text]: [&str; 3]) -> Value {
+    let mut fix = edits(&[[case.path, case.before, case.after], [path, "", text]]);
+    fix["test"] = json!(name);
+    fix
+}
+
+fn keep(case: Sample, tests: &str, fixes: &[Value], told: &str) -> Result<Vec<String>> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    let policy = dir.path().join(".git/policy.json");
-    fs::write(&policy, r#"{"retain_regression":true}"#)?;
-    repo.policy(Some(&policy))?;
+    if !tests.is_empty() {
+        fs::write(dir.path().join(TEST), tests)?;
+        repo.git(&["add", TEST])?;
+        repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "tests"])?;
+    }
+    switch_on(&repo)?;
+    let model = Keeper {
+        case,
+        fixes: fixes.to_vec(),
+        told: String::new(),
+    };
+    let sandbox = Disposable::new(case)?;
+    let mut team = Team { model, sandbox };
     let mut ctl = Controller {
         repo: &repo,
         options: Options {
-            runtime: Some(runtime),
+            runtime: Some(case.runtime),
             ..options()
         },
         emit: &mut |_| {},
     };
-    let run = ctl
-        .round(&mut script(case)?)?
-        .context("missing retained run")?;
+    let run = ctl.round(&mut team)?.context("missing run")?;
+    assert_eq!(team.model.fixes.len(), 1, "asked too seldom");
+    let last = &team.model.told;
+    assert!(last.contains(told), "told {last:.2000}, not {told}");
+    let record = repo.inspect(run.ticket.id, false)?;
+    let Some(proposal) = run.ticket.proposal else {
+        assert_eq!(run.outcome, Outcome::NoRepair);
+        return Ok(vec![]);
+    };
+    assert_eq!(run.outcome, Outcome::Ready);
+    if !tests.is_empty() {
+        let kept = repo.git(&["show", &format!("{}:{TEST}", proposal.commit)])?;
+        assert!(kept.starts_with(tests.trim_end()), "changed what was there");
+    }
+    Ok(serde_json::from_value(record["changed"].clone())?)
+}
+
+fn switch_on(repo: &Repo) -> Result<()> {
+    let policy = repo.root.join(".git/policy.json");
+    fs::write(&policy, r#"{"retain_regression":true}"#)?;
+    repo.policy(Some(&policy)).map(drop)
+}
+
+fn asked_again(case: Sample, test: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let only = json!({"test":NAME,"edits":[{"path":TEST,"before":"","after":test}]});
+    let model = Keeper {
+        case,
+        fixes: vec![case.fix(), only],
+        told: String::new(),
+    };
+    let sandbox = Disposable::new(case)?;
+    let mut team = Team { model, sandbox };
+    let mut ctl = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let mut is_on = false;
+    let run = loop {
+        let task = ctl.pick(&mut Held::new(), team.models())?;
+        if let ControlFlow::Break(run) = ctl.work(task.context("no step")?, &mut team)? {
+            break run;
+        }
+        if team.model.fixes.len() == 1 && !std::mem::replace(&mut is_on, true) {
+            switch_on(&repo)?;
+        }
+    };
+    assert_eq!(run.outcome, Outcome::Ready);
+    assert!(team.model.told.contains("no fix without its test"));
+    let changed = &repo.inspect(run.ticket.id, false)?["changed"];
+    assert_eq!(*changed, json!([case.path, TEST]), "the waiting fix");
+    let fix = repo.rows(Some(Kind::Fix), None)?.pop().context("no fix")?;
+    let tries = &json!(fix)["body"]["attempts"]["retries"]["repairs"];
+    assert_eq!(*tries, 0, "the switch cost a try");
+    Ok(())
+}
+
+fn kept_replay() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let test = |name: &str, body: &str| format!("test('{name}', () => {{\n  {body}\n}})\n");
+    let [red, idle] = [20, 10].map(|n| format!("expect(clampToMaximum({n}, 10)).toBe(10)"));
+    let other = test(OTHER, &red);
+    let thrown = "if (clampToMaximum(20, 10) > 10) throw new Error('too large')";
+    let file = |tests: &str| format!("{IMPORTS}\n{tests}");
+    let fix = |text: &str| named(case, [TEST, NAME, text]);
+    let good = fix(&file(&test(NAME, &red)));
+    asked_again(case, &file(&test(NAME, &red)))?;
+    let bare = case.fix();
+    let unasked = "no fix without its test";
     assert!(
-        run.outcome == Outcome::Ready,
-        "retain_regression failed on {runtime:?}: {:?}",
-        run.outcome
+        keep(case, "", std::slice::from_ref(&bare), unasked)?.is_empty(),
+        "kept a fix without a test"
     );
-    let review = repo.review(run.ticket.id)?;
-    let files = review["files"].as_array().context("missing files")?;
-    assert!(files.len() == 2);
-    assert!(
-        files
-            .iter()
-            .any(|f| f.as_str().is_some_and(|s| s.contains("_regression_"))),
-        "missing retained regression test on {runtime:?}: {files:?}"
+    let green = "has to fail on an assertion without the fix";
+    for (first, told) in [
+        (bare, unasked),
+        (fix(&file(&test(NAME, &idle))), green),
+        (fix(&file(&(test(NAME, &idle) + &other))), green),
+        (fix(&file(&test(NAME, thrown))), green),
+        (fix(&file(&test(&format!("{NAME} at all"), &red))), green),
+    ] {
+        assert_eq!(
+            keep(case, "", &[first, good.clone()], told)?,
+            [case.path, TEST]
+        );
+    }
+    let same = [fix(&test(NAME, &red)), named(case, [TEST, OTHER, &other])];
+    let there = file(&test(NAME, &idle));
+    assert_eq!(
+        keep(case, &there, &same, "once in its file")?,
+        [case.path, TEST]
     );
+    Ok(())
+}
+
+pub(super) fn kept_elsewhere(runtime: Runtime) -> Result<()> {
+    let case = sample(runtime);
+    let [path, name] = match runtime {
+        Runtime::Node => ["range.test.mts", "symbiote_probe"],
+        Runtime::Rust => ["tests/lib.rs", "symbiote_probe"],
+        Runtime::Go => ["clamp_test.go", "TestNeverAboveLimit"],
+        Runtime::Zig => ["src/root_test.zig", "symbiote_probe"],
+        Runtime::Python => {
+            assert_eq!(keep(case, "", &[case.fix()], "")?.len(), 1);
+            return Ok(());
+        }
+        Runtime::Bun | Runtime::Custom => return Ok(()),
+    };
+    let test = case.probe.replace("TestSymbiote", name);
+    let files = keep(case, "", &[named(case, [path, name, &test])], "")?;
+    assert_eq!(files.len(), 2, "{files:?}");
     Ok(())
 }
 
@@ -78,7 +224,7 @@ pub(super) fn hardening_replay() -> Result<()> {
         files.iter().any(|f| f == "spec/invariant.txt"),
         "hardening files missing from review bundle: {files:?}"
     );
-    Ok(())
+    kept_replay()
 }
 
 fn install_checks(repo: &Repo) -> Result<()> {

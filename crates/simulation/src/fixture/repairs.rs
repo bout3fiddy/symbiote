@@ -63,7 +63,7 @@ fn revise() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let policy = dir.path().join(".git/policy.json");
-    fs::write(&policy, r#"{"retain_regression":true,"max_files":8}"#)?;
+    fs::write(&policy, r#"{"max_files":8}"#)?;
     repo.policy(Some(&policy))?;
     let mut team = Team {
         model: Repair(0, case),
@@ -81,8 +81,8 @@ fn revise() -> Result<()> {
     assert_eq!(run["knobs"], json!(KNOBS), "the record hides its settings");
     let review = repo.review(1)?;
     assert!(
-        review["files"].as_array().is_some_and(|a| a.len() == 2),
-        "missing durable test"
+        review["files"].as_array().is_some_and(|a| a.len() == 1),
+        "more than the fix"
     );
     Ok(())
 }

@@ -211,6 +211,13 @@ impl Attempts {
         Some(revise)
     }
 
+    pub(super) fn untested(&mut self, fix: &Candidate, why: &str) {
+        assert!(!why.is_empty());
+        assert!(self.correction.is_none());
+        let prior = json!({"replace_patch":fix.edit});
+        self.correction = Some(json!({"patch_error":why,"prior":prior}));
+    }
+
     pub(super) fn prepare_repair(&mut self, proof: &mut Proof) {
         if let Some(approved) = &self.approved_proof {
             assert_eq!(proof.claim, approved.claim);
@@ -236,14 +243,17 @@ impl Round {
     ) -> Option<Vec<String>> {
         let paths = |patches: Vec<Patch>| patches.into_iter().map(|patch| patch.path).collect();
         if let Step::Publish(candidate) = step {
-            return self.snapshot.changes(&self.plan, candidate).map(paths);
+            return self
+                .snapshot
+                .patched(&self.plan, &candidate.edit)
+                .map(paths);
         }
         let (Step::Repair(_), Reply::Repair(Some(edit))) = (step, &*reply) else {
             return None;
         };
         let patches = self.snapshot.patched(&self.plan, edit)?;
         assert!(!patches.is_empty());
-        assert!(patches.len() <= self.plan.max_files);
+        assert!(patches.len() <= self.plan.files_max());
         assert!(self.next.attempts.approved_proof.is_some());
         let digest = patch_digest(&patches);
         if self.next.attempts.failed_edit_hashes.contains(&digest) {
