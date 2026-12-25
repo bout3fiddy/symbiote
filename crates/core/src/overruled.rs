@@ -9,27 +9,41 @@ pub struct Overruled {
     pub text: String,
 }
 
+fn is_whole(text: &str) -> bool {
+    let count = |marks: &[char]| text.matches(marks).count();
+    let is_even = |mark: &&str| text.matches(*mark).count().is_multiple_of(2);
+    let is_quoted = ["`", "\"", "'''"].iter().all(is_even);
+    let is_noted = text.matches("/*").count() == text.matches("*/").count();
+    is_quoted && is_noted && count(&['(', '[', '{']) == count(&[')', ']', '}'])
+}
+
 pub fn test_text<'a>(source: &'a str, name: &str) -> Option<&'a str> {
     let ways = ["'N'", "\"N\"", "`N`", " N("].map(|way| way.replace('N', name));
     let found = ways.iter().flat_map(|way| source.match_indices(&**way));
-    let [(at, _)] = found.collect::<Vec<_>>()[..] else {
+    let [(at, way)] = found.collect::<Vec<_>>()[..] else {
         return None;
     };
-    let start = source[..at].rfind('\n').map_or(0, |end| end + 1);
+    let source = &source[source[..at].rfind('\n').map_or(0, |end| end + 1)..];
     let deep = |line: &str| line.len() - line.trim_start().len();
-    let mut lines = source[start..].split_inclusive('\n').peekable();
-    let first = lines.next()?;
-    let is_inside = |line: &&str| line.trim().is_empty() || deep(line) > deep(first);
-    let mut end = start + first.len();
-    while let Some(line) = lines.next_if(is_inside) {
+    let first = source.lines().next()?;
+    let is_inside = |line: &str| line.trim().is_empty() || deep(line) > deep(first);
+    let by_depth = first.trim_end().ends_with(':');
+    let mut lines = source.split_inclusive('\n').peekable();
+    let mut end = lines.next()?.len();
+    let is_open = |end: usize| by_depth || !is_whole(&source[..end]);
+    while let Some(line) = lines.next_if(|line| is_open(end) && is_inside(line)) {
         end += line.len();
     }
-    let closes = |line: &&str| line.trim_start().starts_with(['}', ')', ']']);
-    let last = lines.next_if(|line| deep(line) == deep(first) && closes(line));
-    let text = source[start..end + last.map_or(0, str::len)].trim_end();
+    let last = lines.next_if(|line| !by_depth && is_open(end) && deep(line) == deep(first));
+    let text = source[..end + last.map_or(0, str::len)].trim_end();
+    let is_ended = match way.strip_prefix(' ') {
+        Some(_) if by_depth => text.contains('\n'),
+        Some(_) => text.ends_with('}'),
+        None => text.ends_with(['}', ')', ';']),
+    };
+    let next = lines.find(|line| !line.trim().is_empty());
     assert!(text.contains(name));
-    let is_whole = text.contains('\n') || text.ends_with(['}', ')', ';']);
-    is_whole.then_some(text)
+    (is_ended && is_whole(text) && !next.is_some_and(is_inside)).then_some(text)
 }
 
 pub fn keeps_tests(path: &str, (before, after): (&str, &str), tests: &[Overruled]) -> bool {

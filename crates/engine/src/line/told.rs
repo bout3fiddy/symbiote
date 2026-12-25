@@ -20,7 +20,7 @@ const AHEAD: &str = "UPDATE line SET added_by = 'agent',
                 OR length(words || ?2) >= 2000 THEN words
             ELSE words || char(10) || ?2 END,
         after_ms = iif(state = 'waiting', 0, after_ms)
-    WHERE id = ?1 AND state <> 'done'";
+    WHERE id = ?1 AND (state <> 'done' OR outcome = 'landed')";
 const SAID: &str = "SELECT json_quote(id) FROM line WHERE kind = 'invariant' AND words = ?1
         AND (outcome IS NOT 'stale' OR body ->> '$.wrong' IS NOT NULL)
     ORDER BY coalesce(outcome, '') IN ('stale', 'declined'), id DESC LIMIT 1";
@@ -28,9 +28,10 @@ const RETRIED: &str = "UPDATE line SET state = 'waiting', outcome = NULL, tries 
         body = json_set(body, '$.wrong', NULL)
     WHERE id = ?1 AND kind = 'invariant' AND outcome = 'disputed'";
 const KNOWN: &str = "SELECT record FROM line
-    WHERE kind = 'bug' AND state <> 'done' AND (body ->> '$.claim.probe' = ?2
-        OR instr(char(10) || words || char(10), char(10) || ?1 || char(10)))
-    ORDER BY coalesce(body ->> '$.claim.probe' = ?2, 0) DESC, id LIMIT 1";
+    WHERE kind = 'bug' AND (state <> 'done' OR ?3 AND outcome = 'landed' AND parent IS NULL)
+        AND (body ->> '$.claim.probe' = ?2
+            OR instr(char(10) || words || char(10), char(10) || ?1 || char(10)))
+    ORDER BY state = 'done', coalesce(body ->> '$.claim.probe' = ?2, 0) DESC, id LIMIT 1";
 const FOUND: &str = "SELECT json_quote(bug.id) FROM line JOIN line AS bug ON bug.parent = line.id
     WHERE line.parent = ?1 AND line.kind = 'files' AND bug.kind = 'bug' AND bug.state <> 'done'";
 const DISPUTED: &str = "SELECT bug.record FROM line JOIN line AS bug ON bug.parent = line.id
@@ -44,8 +45,9 @@ const UPHOLD: &str = "UPDATE line SET outcome = iif(kind = 'invariant', 'written
 const REPLACED: &str = "UPDATE line SET outcome = 'duplicate', added_by = 'agent',
         body = json_set(body, '$.claim', json((SELECT body -> '$.claim' FROM line WHERE id = ?2)))
     WHERE id = ?1 AND state = 'done'";
-const OVERRULE: &str = "UPDATE line SET body = json_set(body, '$.overruled', json(?2))
-    WHERE id = ?1 AND kind = 'invariant'";
+const OVERRULE: &str = "UPDATE line SET body = iif(?2 = '[]', json_remove(body, '$.overruled'),
+        json_set(body, '$.overruled', json(?2)))
+    WHERE id = ?1";
 const ADOPT: &str = "UPDATE line SET (parent, body) = (SELECT find.parent,
             json_set(line.body, '$.hunt', find.body ->> '$.hunt')
         FROM line AS find WHERE find.id = ?2)
@@ -133,8 +135,8 @@ impl Told {
             "a test has 1 to {PROBE_BYTES_MAX} bytes"
         );
         ensure!(
-            self.overrules.is_empty() || self.kind == Kind::Bug && self.parent.is_some(),
-            "only a bug with an invariant as --parent takes --overrules"
+            self.overrules.is_empty() || self.kind == Kind::Bug,
+            "only a bug takes --overrules"
         );
         let has_code = self.test.is_some() || self.patch.is_some();
         assert!(self.files.len() <= PLACES_MAX);
@@ -192,7 +194,7 @@ impl Told {
         })
     }
 
-    fn put(&self, db: &Saving<'_>, body: Body, tests: &[Overruled]) -> Result<u64> {
+    fn put(&self, db: &Saving<'_>, body: Body) -> Result<u64> {
         let above = self.parent.map(|id| row(db, id)).transpose()?;
         above.iter().try_for_each(|above| self.stands_on(above))?;
         let mut draft = Draft {
@@ -207,15 +209,11 @@ impl Told {
                 return prove(db, &bug, given);
             }
             (Body::Bug(given), Some(rule)) if matches!(rule.body, Body::Invariant(_)) => {
-                return self.uphold(db, rule.id, given, tests);
+                return self.uphold(db, rule.id, given);
             }
             (Body::Bug(given), above) => {
-                ensure!(
-                    tests.is_empty(),
-                    "only an invariant that counts overrules a test"
-                );
                 let fix = above.map(|fix| merged(db, &fix)).transpose()?;
-                if let Some(row) = known(db, Some(&self.words), given)? {
+                if let Some(row) = known(db, Some(&self.words), given, false)? {
                     ensure!(
                         fix.is_none() || fix == row.parent,
                         "row {} is this bug already, and not below that fix",
@@ -226,7 +224,7 @@ impl Told {
                         join(db, row.id, claim, &self.words)?;
                     }
                     assert_eq!(db.execute(AHEAD, (row.id, &self.words))?, 1);
-                    return Ok(row.id);
+                    return overrule(db, row.id, given);
                 }
             }
             (Body::Invariant(_), _) => return rule_again(db, &draft),
@@ -249,13 +247,14 @@ impl Told {
         add(db, &draft)
     }
 
-    fn uphold(&self, db: &Saving<'_>, rule: u64, given: &Bug, tests: &[Overruled]) -> Result<u64> {
+    fn uphold(&self, db: &Saving<'_>, rule: u64, given: &Bug) -> Result<u64> {
         let find = rows::<Row>(db, DISPUTED, [rule])?.pop();
         let find = find.with_context(|| format!("row {rule} has no find to go on with"))?;
         assert!(db.execute(UPHOLD, (find.parent, rule))? <= 2);
-        assert_eq!(db.execute(OVERRULE, (rule, json!(tests).to_string()))?, 1);
+        overrule(db, rule, given)?;
+        assert_ne!(find.outcome, Some(Outcome::Landed));
         let sought = given.claim.as_ref().map_or(find.bug(), |_| Ok(given))?;
-        let twin = known(db, Some(&self.words), sought)?;
+        let twin = known(db, Some(&self.words), sought, true)?;
         let twin = twin.filter(|twin| twin.id != find.id && twin.step().is_none());
         let bug = match twin {
             Some(twin) => {
@@ -269,7 +268,8 @@ impl Told {
                 find
             }
         };
-        if given.claim.is_some() {
+        let is_fixed = bug.outcome == Some(Outcome::Landed);
+        if given.claim.is_some() && !is_fixed {
             prove(db, &bug, given)?;
         }
         let claim = given.claim.as_ref().or(bug.bug()?.claim.as_ref());
@@ -279,17 +279,30 @@ impl Told {
         let said = db.execute(AHEAD, (bug.id, &self.words));
         assert_eq!(said.with_context(why)?, 1);
         ensure!(row(db, bug.id)?.words.contains(&self.words), why());
+        if is_fixed {
+            crate::bugs::answer(db, bug.id)?;
+        }
         Ok(bug.id)
     }
 }
 
+fn overrule(db: &Saving<'_>, row: u64, given: &Bug) -> Result<u64> {
+    let tests = json!(given.overruled).to_string();
+    assert_eq!(given.overruled.is_empty(), tests == "[]");
+    assert_eq!(db.execute(OVERRULE, (row, tests))?, 1);
+    Ok(row)
+}
+
 fn told_tests(rows: &[Row]) -> Vec<Overruled> {
     assert!(rows.len() <= ABOVE_MAX);
-    let rule = rows.iter().find_map(|row| match &row.body {
-        Body::Invariant(rule) => Some(rule.overruled.clone()),
+    let own = rows.iter().take_while(|row| row.body.kind() != Kind::Fix);
+    let mut told = own.filter_map(|row| match &row.body {
+        Body::Bug(bug) => Some(&bug.overruled),
+        Body::Invariant(rule) => Some(&rule.overruled),
         _ => None,
     });
-    rule.unwrap_or_default()
+    let told = told.find(|tests| !tests.is_empty());
+    told.cloned().unwrap_or_default()
 }
 
 fn merged(db: &Saving<'_>, fix: &Row) -> Result<u64> {
@@ -312,11 +325,16 @@ fn rule_again(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
     Ok(rule)
 }
 
-fn known(db: &Saving<'_>, words: Option<&str>, given: &Bug) -> Result<Option<Row>> {
+fn known(
+    db: &Saving<'_>,
+    words: Option<&str>,
+    given: &Bug,
+    is_fixed_too: bool,
+) -> Result<Option<Row>> {
     let test = given.claim.as_ref().map(|claim| &claim.probe);
-    let known = rows::<Row>(db, KNOWN, (words, test))?.pop();
+    let known = rows::<Row>(db, KNOWN, (words, test, is_fixed_too))?.pop();
     assert!(words.is_some() || test.is_some());
-    assert!(known.iter().all(|row| row.outcome.is_none()));
+    assert!(is_fixed_too || known.iter().all(|row| row.outcome.is_none()));
     Ok(known)
 }
 
@@ -341,7 +359,7 @@ fn prove(db: &Saving<'_>, row: &Row, given: &Bug) -> Result<u64> {
         claim: given.claim,
         ..bug
     };
-    if let Some(other) = known(db, None, &bug)? {
+    if let Some(other) = known(db, None, &bug, false)? {
         bail!("row {} has this test already", other.id);
     }
     let draft = Draft {
@@ -444,9 +462,8 @@ impl Repo {
         let id = match told.kind {
             Kind::Project => self.read_first(&found, &told.words)?,
             _ => {
-                let tests = self.named(&found, &told.overrules)?;
                 let body = self.body(found, told)?;
-                self.change(|db| told.put(db, body, &tests))?
+                self.change(|db| told.put(db, body))?
             }
         };
         assert!(id > 0);
@@ -476,7 +493,11 @@ impl Repo {
             let is_open = |choice: &Choice| found.guidance.takes_checks(choice.runtime, path);
             let text = self.test_at(&found.base.head, path, name);
             let text = text.filter(|_| found.choices.iter().any(is_open));
-            let why = || format!("{path} has no single test {name:?} that a fix may change");
+            let why = || {
+                format!(
+                    "{path} has no test {name:?} that a fix may change, once and with clear borders"
+                )
+            };
             let (path, name, text) = (path.into(), name.into(), text.with_context(why)?);
             tests.push(Overruled { path, name, text });
         }
@@ -485,8 +506,9 @@ impl Repo {
         assert_eq!(tests.len(), told.len());
         assert!(files.len() <= tests.len());
         ensure!(
-            files.len() <= HARDENING_FILES_MAX && bytes <= HARDENING_ADDED_BYTES_MAX,
-            "name tests of {HARDENING_ADDED_BYTES_MAX} bytes in {HARDENING_FILES_MAX} files at most"
+            files.len() <= HARDENING_FILES_MAX && bytes <= files.len() * HARDENING_ADDED_BYTES_MAX,
+            "name tests in {HARDENING_FILES_MAX} files at most, \
+                {HARDENING_ADDED_BYTES_MAX} bytes for each"
         );
         Ok(tests)
     }
@@ -515,6 +537,7 @@ impl Repo {
         let rows = self.above(bug.id)?;
         let mut tests = told_tests(&rows);
         let is_over = matches!(bug.outcome, Some(Outcome::Landed | Outcome::Duplicate));
+        let is_over = is_over || bug.bug()?.undo.is_some();
         if tests.is_empty() || is_over || bug.added_by != AGENT {
             return Ok(None);
         }
@@ -554,6 +577,7 @@ impl Repo {
                 runtime: files.first().map(|_| found.selection()),
                 target: files.into_iter().next().map(|file| file.path),
                 claim: told.claim(),
+                overruled: self.named(&found, &told.overrules)?,
                 ..Bug::default()
             }),
             Kind::Fix => Body::Fix(json!(self.fitting(found, told)?)),

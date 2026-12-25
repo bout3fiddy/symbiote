@@ -1,7 +1,7 @@
 use super::*;
 use hardening::switch_on;
 use hunt::{Crew, at_once, dispute, files, nothing, three, work, work_as};
-use intent::{MODULE, SPEC, commit, listed};
+use intent::{MODULE, SPEC, commit, listed, project};
 
 const TEST: &str = "range.test.ts";
 const NAMED: &str = "range.test.ts:a number above its limit stays";
@@ -35,6 +35,8 @@ pub(super) fn replay() -> Result<()> {
     said_again()?;
     outlived()?;
     another_rule()?;
+    own_report()?;
+    fixed_already()?;
     let steps = one_bug("")?;
     for reached in ["judge", "ready"] {
         assert_eq!(one_bug(reached)?, steps, "paid twice: {reached}");
@@ -156,7 +158,6 @@ fn refused() -> Result<()> {
         })
     };
     assert!(told(Kind::Invariant, None).is_err());
-    assert!(told(Kind::Bug, None).is_err());
     assert!(told(Kind::Bug, Some(bug)).is_err());
     assert_eq!(three(&repo, bug)?, [Some(Outcome::Disputed); 3]);
     refuse(&repo, rule.context("no rule")?, "The test is right.", true)?;
@@ -362,6 +363,66 @@ fn another_rule() -> Result<()> {
     crew.fixes = vec![rewrite("expect(clampToMaximum(20, 10)).toBe(10)", &[])];
     let (outcome, _) = work_as(&repo, crew)?;
     assert_ne!(outcome, Outcome::Ready, "rewrote it for another rule");
+    Ok(())
+}
+
+fn own_report() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    commit(&repo, "package.json", Some(PACKAGE))?;
+    commit(&repo, TEST, Some(TESTS))?;
+    switch_on(&repo)?;
+    let told = |names: &[&str]| {
+        repo.tell(&Told {
+            kind: Kind::Bug,
+            words: WORDS.into(),
+            parent: None,
+            files: vec!["range.ts".into()],
+            test: Some(sample(Runtime::Bun).probe.into()),
+            patch: None,
+            overrules: names.iter().map(|name| (*name).to_owned()).collect(),
+        })
+    };
+    let bug = told(&[NAMED])?["id"].as_u64().context("no number")?;
+    commit(&repo, TEST, Some(&TESTS.replace('7', "8")))?;
+    assert!(lapsed(&repo)?, "nobody hears that the test has changed");
+    assert_eq!(told(&[NAMED])?["id"], json!(bug));
+    assert!(!lapsed(&repo)?);
+    let mut crew = Crew::new(&[], "supported");
+    crew.fixes = vec![rewrite("expect(clampToMaximum(20, 10)).toBe(10)", &[])];
+    let (outcome, crew) = work_as(&repo, crew)?;
+    assert_eq!(outcome, Outcome::Ready);
+    for call in &crew.asked {
+        for told in [WORDS, OLD, "decided against them"] {
+            assert!(call.request.contains(told), "{} without {told}", call.step);
+        }
+    }
+    let run = repo.above(bug)?[0].run.context("no run")?;
+    repo.review(run)?;
+    assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
+    Ok(())
+}
+
+fn fixed_already() -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, find) = dispute(dir.path())?;
+    let test = sample(Runtime::Bun).probe.replace("12, 9", "15, 9");
+    let own = report(&repo, WORDS, Some("range.ts"), Some(test.clone()))?["id"].take();
+    let own = own.as_u64().context("no number")?;
+    assert_eq!(
+        work_as(&repo, Crew::new(&[], "supported"))?.0,
+        Outcome::Ready
+    );
+    let run = repo.above(own)?[0].run.context("no run")?;
+    assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
+    assert_eq!(say(&repo, WORDS, Some(&test), &[])?["id"], json!(own));
+    let ends = three(&repo, own)?;
+    assert_eq!(ends[0], Some(Outcome::Landed), "fixes it twice");
+    assert_eq!(ends[2], Some(Outcome::Written));
+    assert!(ends[1].is_some(), "the files never end");
+    let bugs = repo.listed(Some(Kind::Bug), None, true)?;
+    assert_eq!((bugs.len(), &bugs[1]["same_as"]), (2, &json!(own)));
+    assert_eq!(three(&repo, find)?[0], Some(Outcome::Duplicate));
     Ok(())
 }
 

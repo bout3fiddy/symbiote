@@ -16,6 +16,7 @@ pub(super) fn replay() -> Result<()> {
         "model family mismatch"
     );
     additions();
+    borders();
     rewritten();
 
     Ok(())
@@ -44,12 +45,8 @@ fn additions() {
     }
     assert!(!is_additive("a\nb", "a\nbc\nd"));
 }
-fn rewritten() {
-    use symbiote_core::{Overruled, keeps_tests, test_text};
-    const OLD: &str = "test('old', () => {\n  a()\n\n  b()\n})";
-    let [one, two] = ["one", "two"].map(|name| format!("test('{name}', () => {{\n  {name}()\n}})"));
-    let source = format!("{one}\n\n{OLD}\n\n{two}\n");
-    assert_eq!(test_text(&source, "old"), Some(OLD));
+fn borders() {
+    use symbiote_core::test_text;
     for (source, name, text) in [
         (
             "def test_a():\n    a()\n\ndef b():\n    b()\n",
@@ -66,18 +63,48 @@ fn rewritten() {
             "a",
             "  it(\"a\", () => b())",
         ),
+        (
+            "g(() => {\nit('a', () => b())\n})\n",
+            "a",
+            "it('a', () => b())",
+        ),
+        (
+            "g(() => {\n  it('a', () => {\n    is('b')\n  })\n\n  it('c', () => c())\n})\n",
+            "a",
+            "  it('a', () => {\n    is('b')\n  })",
+        ),
+        (
+            "test('a', () => c());\ntest('b', () => c());\n",
+            "a",
+            "test('a', () => c());",
+        ),
     ] {
         assert_eq!(test_text(source, name), Some(text));
     }
-    let twice = format!("{source}{OLD}\n");
-    let header = "test(\n  'old',\n  () => {\n    a()\n  },\n)\n";
     for (source, name) in [
-        (&*twice, "old"),
-        (header, "old"),
-        (&source, "ol"),
-        (&source, ""),
+        ("test('a', () => c())\ntest('a', () => c())\n", "a"),
+        ("test(\n  'old',\n  () => {\n    a()\n  },\n)\n", "old"),
+        ("test('a', () => is('b'))\ntest('b', () => c())\n", "b"),
+        ("test('a', () => {\n  is(`\n})\n`)\n})\n", "a"),
+        ("test('a', () => {\n  /*\n})\n*/\n  c()\n})\n", "a"),
+        ("test('a', () => {\n  is(`\nb\n`)\n})\n", "a"),
+        ("test('a', () => c())\n  test('b', () => c())\n", "a"),
+        ("test('a', () => {\n  is(')')\n})\n", "a"),
+        ("fn a()\nwhere\n    T: B,\n{\n}\n", "a"),
+        ("def a():\n    is(\"\"\"\nb\n\"\"\")\n", "a"),
     ] {
         assert_eq!(test_text(source, name), None, "{name:?} in {source}");
+    }
+}
+
+fn rewritten() {
+    use symbiote_core::{Overruled, keeps_tests, test_text};
+    const OLD: &str = "test('old', () => {\n  a()\n\n  b()\n})";
+    let [one, two] = ["one", "two"].map(|name| format!("test('{name}', () => {{\n  {name}()\n}})"));
+    let source = format!("{one}\n\n{OLD}\n\n{two}\n");
+    assert_eq!(test_text(&source, "old"), Some(OLD));
+    for name in ["ol", ""] {
+        assert_eq!(test_text(&source, name), None, "took {name:?}");
     }
     let test = |path: &str| Overruled {
         path: path.into(),

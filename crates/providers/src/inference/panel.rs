@@ -113,9 +113,8 @@ pub(super) fn evaluate(
 
 fn rule_of(task: Exchange<'_>) -> Option<&str> {
     let request = &task.plan.basis.as_ref()?.request;
-    let is_told = ["report", "person", "overruled"]
-        .iter()
-        .any(|key| !request[key].is_null());
+    let is_told = !request["report"].is_null() || !request["person"].is_null();
+    let is_told = is_told || !task.plan.overruled.is_empty();
     let rule = request["invariant"].as_str().filter(|_| !is_told);
     assert!(request.is_object());
     assert!(rule.is_none_or(|rule| !rule.is_empty()));

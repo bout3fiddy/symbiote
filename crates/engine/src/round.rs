@@ -666,7 +666,7 @@ impl Round {
             claim: Some(claim.clone()),
             finder: sheet.meter.model.clone(),
             hunt: Some(self.ticket.id),
-            undo: None,
+            ..Bug::default()
         };
         let parent = self.ticket.row.filter(|_| !sheet.is_other);
         sheet.meter.summary = Some(claim.title.clone());

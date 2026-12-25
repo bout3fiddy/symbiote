@@ -132,10 +132,16 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
 pub(crate) fn withdraw(db: &Saving<'_>, bug: u64, end: Outcome) -> Result<()> {
     assert_ne!(end, Outcome::Written);
     line::withdraw(db, bug, end)?;
+    answer(db, bug)
+}
+
+pub(crate) fn answer(db: &Saving<'_>, bug: u64) -> Result<()> {
+    assert!(bug > 0);
     let Some(above) = rows::<Row>(db, FINDER, [bug])?.pop() else {
         return Ok(());
     };
     assert_eq!(above.state, Progress::Taken);
+    assert!(above.id != bug);
     let end = line::answer(db, &above)?;
     end.map_or(Ok(()), |end| match above.body {
         Body::Bug(_) => line::done(db, &above, end),

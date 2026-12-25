@@ -209,6 +209,8 @@ pub struct Bug {
     pub finder: Option<String>,
     pub hunt: Option<u64>,
     pub undo: Option<Undo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub overruled: Vec<Overruled>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

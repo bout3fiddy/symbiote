@@ -166,8 +166,8 @@ impl Repo {
             runtime: Some(runtime),
             claim: Some(claim),
             finder,
-            hunt: None,
             undo,
+            ..Bug::default()
         };
         assert!(bug.undo.is_some());
         let id = self.add_row(&Draft {

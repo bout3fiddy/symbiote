@@ -229,9 +229,10 @@ impl Repo {
         let source = source.filter(|path| plan.documents.contains_key(path));
         let version = source.as_ref().map(|path| plan.documents[path].as_str());
         let text = version.map(|version| self.document(version)).transpose()?;
-        let is_now = |one: &Row| match &one.body {
-            Body::Project(document) => one.id != row.id || version == Some(&document.oid),
-            _ => text.as_ref().is_none_or(|text| one.is_said(text)),
+        let is_now = |one: &Row| match (&one.body, &text) {
+            (Body::Project(document), _) => one.id != row.id || version == Some(&document.oid),
+            (_, Some(text)) => one.is_said(text),
+            (_, None) => true,
         };
         if !rows.iter().all(is_now) {
             return Ok(false);
@@ -256,7 +257,6 @@ impl Repo {
                 ("person", json!(person(all))),
                 ("refused", json!(refusals(&looks))),
                 ("repaired", json!(fixes(&looks))),
-                ("overruled", json!(plan.overruled)),
             ];
             let is_told = |(_, told): &(&str, Value)| *told != json!("") && *told != json!([]);
             let more = more.into_iter().filter(is_told);
