@@ -178,6 +178,7 @@ pub enum Reply {
     Prove([Observation; REPLAYS]),
     Judge(bool),
     JudgeDuplicate,
+    WrongInvariant,
     InvalidProbe,
     Repair(Option<Edit>),
     Verify {
@@ -307,7 +308,7 @@ impl Step {
                 None => Stop(Unproven),
             },
             (Judge(proof), Reply::Judge(true)) => Repair(proof),
-            (Judge(_) | Review(_), Reply::Judge(false)) => Stop(Refuted),
+            (Judge(_) | Review(_), Reply::Judge(false) | Reply::WrongInvariant) => Stop(Refuted),
             (Judge(_), Reply::JudgeDuplicate) => Stop(Duplicate),
             (Judge(_) | Review(_), Reply::InvalidProbe) => Stop(Unproven),
             (Repair(proof), Reply::Repair(Some(edit))) => Verify(Candidate { proof, edit }),

@@ -17,6 +17,8 @@ const PASSING: &str = "import { test, expect } from 'bun:test'\n\
 pub(super) fn replay() -> Result<()> {
     walked()?;
     turned_down()?;
+    wrong_itself()?;
+    never_judged()?;
     known_already()?;
     passed_by()?;
     asked_whose()?;
@@ -268,6 +270,61 @@ fn turned_down() -> Result<()> {
     Ok(())
 }
 
+fn wrong_itself() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let row = files(&repo)?;
+    let hunt = found("upper bound", sample(Runtime::Bun).probe);
+    let (outcome, crew) = work(&repo, &[hunt], "wrong_invariant")?;
+    assert_eq!(outcome, Outcome::Refuted);
+    let judges = crew.asked.iter().filter(|call| call.step == "judge");
+    assert_eq!(judges.count(), 2, "one judge alone declined it");
+    for told in [
+        "first hold the sentence against source",
+        "its existing tests say",
+    ] {
+        let is_told = |call: &Call| call.request.contains(told);
+        assert!(
+            crew.asked.iter().all(is_told),
+            "not everybody knows: {told}"
+        );
+    }
+    let above = repo.above(listed(&repo, Kind::Bug)?[0].id)?;
+    let above: Vec<_> = above.iter().map(|row| (row.id, row.outcome)).collect();
+    use Outcome::{Declined, Refuted};
+    let invariant = row.parent.context("no invariant")?;
+    assert_eq!(
+        above[1..3],
+        [(row.id, Some(Declined)), (invariant, Some(Declined))]
+    );
+    assert_eq!(above[0].1, Some(Refuted));
+    let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
+    assert!(
+        crew.asked[0].request.is_empty(),
+        "paid for a wrong invariant again"
+    );
+    let map = repo.invariants(10)?;
+    assert_eq!(map["invariants_total"], 0, "still promised on the map");
+    Ok(())
+}
+
+fn never_judged() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let mut hunts = vec![found("upper bound", sample(Runtime::Bun).probe)];
+    for _ in 0..9 {
+        let (outcome, _) = work(&repo, &hunts, "nonsense")?;
+        assert_eq!(outcome, Outcome::Interrupted);
+        hunts.clear();
+        repo.write("UPDATE next SET after_ms = 0", [])?;
+        at_once(&repo)?;
+    }
+    assert_eq!(ends(&repo, Kind::Bug)?, [Some(Outcome::Interrupted)]);
+    assert!(repo.unfinished()?.is_empty());
+    assert_eq!(files(&repo)?.outcome, Some(Outcome::Interrupted));
+    Ok(())
+}
+
 fn known_already() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
@@ -312,7 +369,7 @@ fn passed_by() -> Result<()> {
         let bug = bugs.last().context("no bug")?;
         assert_eq!((bugs.len(), bug.parent), (tries, None));
         let row = files(&repo)?;
-        let end = (tries == 2).then_some(Outcome::NoFinding);
+        let end = (tries == 2).then_some(Outcome::Interrupted);
         assert_eq!((row.tries as usize, row.outcome), (tries, end));
     }
     Ok(())
@@ -373,7 +430,21 @@ fn fixed_later() -> Result<()> {
         assert!(call.request.contains(FIRST), "{} without a word", call.step);
         assert!(call.request.contains(DEFINITION));
     }
-    assert_eq!(files(&repo)?.outcome, None);
+    let row = files(&repo)?;
+    assert_ne!(row.run, Some(1));
+    let other = "UPDATE line SET run = 1, tries = 2 WHERE id = ?1";
+    assert_eq!(repo.write(other, [row.id])?, 1);
+    let bug = listed(&repo, Kind::Bug)?.remove(0);
+    assert_eq!(
+        repo.land_run(bug.run.context("no fix")?)?.outcome,
+        Outcome::Landed
+    );
+    let row = files(&repo)?;
+    assert_eq!(
+        (row.state, row.run),
+        (Progress::Taken, Some(1)),
+        "ended for another hunt"
+    );
     Ok(())
 }
 

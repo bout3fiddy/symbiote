@@ -1,6 +1,6 @@
 use super::basis::{rest, taken};
 use super::*;
-use crate::{Plan, Ticket, Trace};
+use crate::{Plan, Ticket, Trace, journal};
 use serde_json::Value;
 use symbiote_core::line::{LOOKS_MAX, is_refused, looked as looked_enough};
 
@@ -15,6 +15,11 @@ const SEEN: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
 const FIND_AGAIN: &str =
     "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
     WHERE id = ?1 AND kind = 'invariant' AND state = 'done' AND outcome = 'written'";
+
+const DECLINE: &str = "UPDATE line SET state = 'done',
+        outcome = iif(kind = 'invariant', 'declined', 'stale')
+    WHERE id = ?1 AND state <> 'taken' AND outcome IS NOT 'stale'
+        OR parent = ?1 AND kind = 'files' AND state = 'waiting'";
 
 pub(super) fn refusals(looks: &[Trace]) -> Vec<Value> {
     let is_over = |run: &&Trace| {
@@ -59,7 +64,24 @@ pub(crate) fn looked(db: &Saving<'_>, row: &Row, end: Outcome, is_claimed: bool)
     assert!(matches!(row.body, Body::Files(_)));
     assert_eq!(row.state, Progress::Taken);
     let end = looked_enough(end, is_claimed, row.tries);
-    end.map_or_else(|| put_back(db, row, 0), |end| done(db, row, end))
+    end.map_or_else(|| put_back(db, row, 0), |end| close(db, row, end))
+}
+
+fn close(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
+    let run = row.run.context("nobody has the row")?;
+    let run = journal::trace(db, run)?.context("missing trace")?;
+    let is_miss = run.run.bug.is_none() && run.outcome == Some(Outcome::NoFinding);
+    assert!(end != Outcome::NoFinding || is_miss);
+    assert!(end != Outcome::Written || run.run.bug.is_some());
+    done(db, row, end)
+}
+
+pub(crate) fn decline(db: &Saving<'_>, row: &Row) -> Result<()> {
+    assert!(matches!(row.body, Body::Files(_)));
+    assert!(row.parent.is_some());
+    close(db, row, Outcome::Declined)?;
+    db.execute(DECLINE, [row.parent])?;
+    Ok(())
 }
 
 pub(crate) fn passed_by(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
@@ -68,7 +90,7 @@ pub(crate) fn passed_by(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
     assert!(matches!(row.body, Body::Files(_)));
     let before: u32 = db.query_row(PASSED_BY, [row.id], |row| row.get(0))?;
     if before > 0 || row.tries >= LOOKS_MAX {
-        done(db, &row, Outcome::NoFinding)
+        close(db, &row, Outcome::Interrupted)
     } else {
         put_back(db, &row, 0)
     }

@@ -184,7 +184,9 @@ fn suites() {
 }
 
 fn votes() {
-    use Reason::{Ambiguous, Duplicate, InvalidProbe, Overfit, Supported, WrongBehavior};
+    use Reason::{
+        Ambiguous, Duplicate, InvalidProbe, Overfit, Supported, WrongBehavior, WrongInvariant,
+    };
     use Reply::{Judge, JudgeDuplicate, Review};
     let cast = |&reason: &Reason| Vote {
         approve: reason == Supported,
@@ -210,6 +212,16 @@ fn votes() {
             vec![WrongBehavior; 2],
             Some(Judge(false)),
             Some(Judge(false)),
+        ),
+        (
+            vec![WrongInvariant; 2],
+            Some(Reply::WrongInvariant),
+            Some(Reply::WrongInvariant),
+        ),
+        (
+            vec![WrongInvariant, WrongBehavior],
+            Some(Judge(false)),
+            Some(Review(false)),
         ),
         (
             vec![Duplicate; 2],

@@ -502,6 +502,17 @@ impl Trace {
             && stage.meter.clean_suite()
     }
 
+    pub(crate) fn is_invariant_wrong(&self) -> bool {
+        let is_so = self.stages.iter().any(|s| s.result == "wrong_invariant");
+        assert!(
+            !is_so
+                || self
+                    .outcome
+                    .is_none_or(|end| !symbiote_core::bug::is_real(end))
+        );
+        is_so
+    }
+
     pub(crate) fn last_word(&self) -> Option<&String> {
         let mut said = self.stages.iter().map(|stage| stage.meter.summary.as_ref());
         said.rfind(Option::is_some)
@@ -764,6 +775,7 @@ impl Trace {
             Reply::Rows(_) | Reply::Hunt(None) | Reply::Locate(None) => "no_finding",
             Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",
             Reply::InvalidProbe => "invalid_probe",
+            Reply::WrongInvariant => "wrong_invariant",
             Reply::Baseline => "passed",
             Reply::Judge(true) | Reply::Review(true) => "approved",
             Reply::Judge(false) | Reply::Review(false) => "rejected",

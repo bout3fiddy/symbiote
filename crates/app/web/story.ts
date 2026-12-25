@@ -65,6 +65,7 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
     'judge approved': ['A second model agreed that the bug is real', said, 'bug'],
     'judge rejected': ['A second model said this is not a bug', said, 'dim'],
     'judge duplicate': ['The same bug was already known', said, 'dim'],
+    'judge wrong_invariant': ['The invariant itself is wrong, so this is not a bug', said, 'dim'],
     'judge invalid_probe': ['A second model said the test proves nothing', said, 'dim'],
     'repair proposed': ['Wrote a fix', extra?.edit?.invariant ?? '', 'good'],
     'repair no_valid_edit': ['Could not write a fix that fits the code', said, 'bug'],
@@ -73,6 +74,7 @@ export function event(run: Run, step: Step, k: number, told: Told | null): { tit
     'verify probe_failed': ['The bug is still there with the fix', said, 'bug'],
     'review approved': ['A reviewer accepted the fix', said, 'good'],
     'review rejected': ['A reviewer turned the fix down', said, 'bug'],
+    'review wrong_invariant': ['The invariant itself is wrong, so this is not a bug', said, 'dim'],
     'review invalid_probe': ['A reviewer said the test proves nothing', said, 'dim'],
     'publish completed': ['Sent the fix to be merged', '', 'good'],
   }

@@ -77,12 +77,13 @@ fn fresh<'a>(runs: impl Iterator<Item = &'a Trace>, hunters: &[&'a str]) -> Vec<
     let is_fresh = |model: &&str| !known.iter().any(|known| known == model);
     let fresh: Vec<_> = hunters.iter().copied().filter(is_fresh).collect();
     assert!(fresh.len() <= hunters.len());
-    assert!(fresh.iter().all(|model| hunters.contains(model)));
-    if fresh.is_empty() {
+    let pool = if fresh.is_empty() {
         hunters.to_vec()
     } else {
         fresh
-    }
+    };
+    assert_eq!(pool.is_empty(), hunters.is_empty());
+    pool
 }
 
 impl Selection {

@@ -83,8 +83,16 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
         line::withdraw(db, bug, end)?;
     }
     let above = row.parent.map(|above| line::row(db, above)).transpose()?;
-    let above = above.filter(|row| row.state == Progress::Taken);
-    above.map_or(Ok(()), |above| line::looked(db, &above, end, true))
+    let runs = runs_on(db, bug)?;
+    assert!(runs.iter().all(|run| run.verdict() != Some(Outcome::Ready)));
+    let is_finder = |row: &Row| runs.iter().any(|run| row.run == Some(run.run.id));
+    let above = above.filter(|row| row.state == Progress::Taken && is_finder(row));
+    let Some(above) = above else { return Ok(()) };
+    if runs.last().is_some_and(Trace::is_invariant_wrong) {
+        line::decline(db, &above)
+    } else {
+        line::looked(db, &above, end, true)
+    }
 }
 
 pub(crate) fn adopt(

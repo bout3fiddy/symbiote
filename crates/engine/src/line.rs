@@ -6,7 +6,7 @@ use crate::database::{self, Saving, rows};
 use crate::{PROBE_BYTES_MAX, Repo, Runtime, Undo};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{untried, write_down};
-pub(crate) use looks::{find_again, look_at, looked, passed_by, settle};
+pub(crate) use looks::{decline, find_again, look_at, looked, passed_by, settle};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;

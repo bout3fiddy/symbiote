@@ -10,6 +10,7 @@ pub enum Reason {
     Supported,
     Ambiguous,
     WrongBehavior,
+    WrongInvariant,
     Overfit,
     Regression,
     Incomplete,
@@ -52,6 +53,8 @@ pub fn verdict(job: Action, votes: &[Vote]) -> Option<Reply> {
         Reply::InvalidProbe
     } else if is_judge && agreed(Reason::Duplicate) {
         Reply::JudgeDuplicate
+    } else if agreed(Reason::WrongInvariant) {
+        Reply::WrongInvariant
     } else if is_judge || agreed(Reason::WrongBehavior) {
         Reply::Judge(is_approved)
     } else {

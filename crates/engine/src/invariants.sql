@@ -11,7 +11,8 @@ rule AS MATERIALIZED (
   SELECT
     rule.id, rule.parent, rule.words, rule.body, rule.harm, rule.added_by, rule.added_ms,
     rule.outcome,
-    rule.outcome IS 'stale' OR (up.kind, up.outcome) IS ('behaviour', 'stale') AS is_dropped,
+    coalesce(rule.outcome, '') IN ('stale', 'declined')
+      OR up.kind = 'behaviour' AND coalesce(up.outcome, '') IN ('stale', 'declined') AS is_dropped,
     rule.id IN (SELECT of FROM bug WHERE NOT is_settled) AS is_open
   FROM line AS rule LEFT JOIN line AS up ON up.id = rule.parent
   WHERE rule.kind = 'invariant' AND (is_open OR NOT is_dropped)
@@ -22,7 +23,8 @@ behaviour AS MATERIALIZED (
   FROM line AS up
   LEFT JOIN (SELECT parent, count(*) AS count FROM rule GROUP BY parent) AS below
     ON below.parent = up.id
-  WHERE below.count > 0 OR up.kind = 'behaviour' AND up.outcome IS NOT 'stale'
+  WHERE below.count > 0 OR up.kind = 'behaviour'
+    AND coalesce(up.outcome, '') NOT IN ('stale', 'declined')
 )
 SELECT json_object(
   'behaviours_total', (SELECT count(*) FROM behaviour),

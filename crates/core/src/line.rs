@@ -65,9 +65,10 @@ pub fn looked(end: Outcome, is_claimed: bool, tries: u32) -> Option<Outcome> {
     if is_refused(end, is_claimed) {
         return (tries >= LOOKS_MAX).then_some(end);
     }
-    let end = [Outcome::Written, end][usize::from(end == Outcome::NoFinding)];
-    assert!(matches!(end, Outcome::Written | Outcome::NoFinding));
-    Some(end)
+    let answer = if is_real(end) { Outcome::Written } else { end };
+    assert!(answer != Outcome::NoFinding || !is_claimed);
+    assert!(answer != Outcome::Written || end != Outcome::Interrupted);
+    Some(answer)
 }
 
 pub fn line_up(mut waiting: Vec<Waiting>, taken: &[Kind]) -> Vec<Waiting> {
