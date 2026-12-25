@@ -32,7 +32,7 @@ const REFUSE: &str = "UPDATE line SET state = 'done', body = json_set(body, '$.w
             SELECT 1 FROM line AS one WHERE one.kind = 'invariant' AND one.id < line.id
                 AND one.body ->> '$.formula' = line.body ->> '$.formula'
                 AND one.body ->> '$.wrong' IS NOT NULL
-        ), 'declined', 'stale')
+        ), ?3, 'stale')
     WHERE id = ?1 AND kind = 'invariant' AND state <> 'taken'";
 const DISPUTE: &str = "UPDATE line SET state = 'done', outcome = 'disputed'
     WHERE id = ?1 AND (outcome = 'written' OR state = 'waiting')";
@@ -162,17 +162,18 @@ pub(crate) fn decline(db: &Saving<'_>, row: &Row, why: Option<&String>) -> Resul
         return close(db, row, Outcome::Stale);
     }
     close(db, row, Outcome::Declined)?;
-    if rule.state == Progress::Taken {
+    if rule.state == Progress::Taken || rule.outcome == Some(Outcome::Disputed) {
         return Ok(());
     }
     let why = why.map_or("Two judges held it against the project.", String::as_str);
-    refuse(db, rule.id, why).map(drop)
+    refuse(db, rule.id, (Outcome::Disputed, why)).map(drop)
 }
 
-pub(super) fn refuse(db: &Saving<'_>, rule: u64, why: &str) -> Result<Row> {
+pub(super) fn refuse(db: &Saving<'_>, rule: u64, (last, why): (Outcome, &str)) -> Result<Row> {
+    assert!(matches!(last, Outcome::Declined | Outcome::Disputed));
     let why = clipped(why.trim(), REASON_BYTES_MAX);
     ensure!(!why.is_empty(), "say what is wrong with it");
-    let ended = db.execute(REFUSE, (rule, why))?;
+    let ended = db.execute(REFUSE, (rule, why, json!(last).as_str()))?;
     changed(ended, rule).context("only an invariant nobody works on can be refused")?;
     db.execute(REFUTE, [rule])?;
     let rule = super::row(db, rule)?;
@@ -180,12 +181,11 @@ pub(super) fn refuse(db: &Saving<'_>, rule: u64, why: &str) -> Result<Row> {
         let file = told.formula.as_ref().map(|formula| &formula.file);
         db.execute(READ_AGAIN, [file])?;
     }
-    lose(db, &[rule.id])?;
     assert_eq!(rule.state, Progress::Done);
-    assert!(matches!(
-        rule.outcome,
-        Some(Outcome::Stale | Outcome::Declined)
-    ));
+    if rule.outcome != Some(Outcome::Disputed) {
+        lose(db, &[rule.id])?;
+    }
+    assert!(rule.outcome == Some(last) || rule.outcome == Some(Outcome::Stale));
     Ok(rule)
 }
 
@@ -233,7 +233,7 @@ impl Repo {
 
     pub fn refuse(&self, rule: u64, why: &str) -> Result<Row> {
         assert!(rule > 0);
-        self.change(|db| refuse(db, rule, why))
+        self.change(|db| refuse(db, rule, (Outcome::Declined, why)))
     }
 
     pub(crate) fn looks(&self, row: u64) -> Result<Vec<Trace>> {

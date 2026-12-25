@@ -289,6 +289,8 @@ impl Repo {
         }
         let seeds = self.read_status("simulation.json")?;
         assert!(items.len() as u64 <= last);
+        items.extend(self.read::<Value>(REFUSED, [last])?);
+        assert!(items.len() as u64 <= 2 * last);
         let simulator = json!({
             "escapes": seeds["escapes"].as_u64().unwrap_or_default(),
             "escape_shas": seeds.get("escape_shas").cloned().unwrap_or_else(|| json!([])),
@@ -306,6 +308,10 @@ impl Repo {
     }
 }
 
+const REFUSED: &str = "SELECT json_object('rule', id, 'title', words, 'reason', 'disputed',
+        'why', body ->> '$.wrong') FROM line
+    WHERE kind = 'invariant' AND outcome = 'disputed' AND body ->> '$.wrong' IS NOT NULL
+    ORDER BY id DESC LIMIT ?1";
 const DAY: u64 = 86_400_000;
 #[derive(Default, Serialize)]
 struct Period {

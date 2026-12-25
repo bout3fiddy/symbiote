@@ -9,12 +9,15 @@ use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Reply, Step, model_family};
-use symbiote_engine::{BudgetStop, Sheet};
+use symbiote_engine::{BudgetStop, Plan, Sheet, Snapshot};
 
-const UNQUOTED: &str = "reason \"wrong_invariant\" needs quotes: rule, words of the invariant, and \
-    source, words of its own source that say something else, both copied letter by letter from \
-    there. One is missing, is not there, or both say the same. Without such words the invariant \
-    is right: judge the finding by it.";
+const QUOTE_CHARS_MIN: usize = 12;
+const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of the invariant, and \
+    source, at least 12 characters of its own source (of passage or fixed, if the request has \
+    them) that say something else, both copied letter by letter from there. For \
+    \"sources_disagree\" source comes from the other document or test, never from program code, \
+    and path names it. Something is missing, is not there, or both say the same. Without such \
+    words the invariant is right: go on with it as it is.";
 
 struct Ballot {
     job: Action,
@@ -27,6 +30,7 @@ struct Ballot {
 struct Quotes {
     rule: String,
     source: String,
+    path: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -117,37 +121,65 @@ fn rule_of(task: Exchange<'_>) -> Option<&str> {
     rule
 }
 
-fn sources(task: Exchange<'_>) -> Vec<String> {
-    let request = task.plan.basis.as_ref().map(|basis| &basis.request);
-    let request = request.expect("a rule has its request");
+fn sources(request: &Value, snapshot: &Snapshot) -> Vec<String> {
+    let told = ["passage", "fixed"].map(|key| request[key].as_str());
+    let told: Vec<_> = told.into_iter().flatten().map(str::to_owned).collect();
+    if !told.is_empty() {
+        return told;
+    }
     let spans = request["spans"].as_array().into_iter().flatten();
     let paths = spans
         .map(|said| &said["source"])
         .chain([&request["source"]]);
-    let files = paths.filter_map(|path| read_source(task.snapshot, path.as_str()?).ok());
-    let fixed = request["fixed"].as_str().map(str::to_owned);
+    let files = paths.filter_map(|path| read_source(snapshot, path.as_str()?).ok());
     assert!(request["report"].is_null());
-    files.chain(fixed).collect()
+    files.collect()
 }
 
-fn quoted(task: Exchange<'_>, mut vote: Value) -> Result<Value, &'static str> {
-    let Some(rule) = rule_of(task).filter(|_| vote["reason"] == "wrong_invariant") else {
-        return Ok(vote);
-    };
-    let quotes = Quotes::deserialize(&vote["quotes"]).map_err(|_| UNQUOTED)?;
+pub(super) fn quoted(
+    (plan, snapshot): (&Plan, &Snapshot),
+    quotes: &Value,
+    (is_other, why): (bool, &str),
+) -> Result<String, &'static str> {
+    let request = &plan.basis.as_ref().ok_or(UNQUOTED)?.request;
+    let rule = request["invariant"].as_str().unwrap_or_default();
     let Quotes {
         rule: words,
         source,
-    } = quotes;
-    let is_there = sources(task).iter().any(|text| says(text, &source));
-    if !is_there || !says(rule, &words) || says(&words, &source) {
+        path,
+    } = Quotes::deserialize(quotes).map_err(|_| UNQUOTED)?;
+    let path = path.filter(|path| is_other && plan.can_disagree(path));
+    let other = path
+        .iter()
+        .filter_map(|path| read_source(snapshot, path).ok());
+    let texts = if is_other {
+        other.collect()
+    } else {
+        sources(request, snapshot)
+    };
+    let is_there = texts.iter().any(|text| says(text, &source));
+    let is_short = source.trim().chars().count() < QUOTE_CHARS_MIN;
+    if !is_there || is_short || !says(rule, &words) || says(&words, &source) {
         return Err(UNQUOTED);
     }
-    assert!(vote.is_object());
-    assert!(!words.is_empty() && !source.is_empty());
-    let why = vote["summary"].as_str().unwrap_or_default();
-    let why = format!("The rule says “{words}”, its source says “{source}”. {why}");
-    vote["summary"] = json!(why);
+    assert!(!words.is_empty());
+    assert_eq!(path.is_some(), is_other);
+    let from = path.as_deref().unwrap_or("its source");
+    Ok(format!(
+        "The rule says “{words}”, {from} says “{source}”. {why}"
+    ))
+}
+
+fn with_quotes(task: Exchange<'_>, mut vote: Value) -> Result<Value, &'static str> {
+    let is_other = vote["reason"] == "sources_disagree";
+    if rule_of(task).is_some() && (is_other || vote["reason"] == "wrong_invariant") {
+        let why = vote["summary"].as_str().unwrap_or_default();
+        let from = (task.plan, task.snapshot);
+        let why = quoted(from, &vote["quotes"], (is_other, why))?;
+        assert!(!why.is_empty());
+        vote["summary"] = json!(why);
+        assert!(vote.is_object());
+    }
     Ok(vote)
 }
 
@@ -166,7 +198,7 @@ fn vote(
         ..task
     };
     let outcome = task.checked(model, stage, local, None, |_, vote, _| {
-        Ok(quoted(task, vote))
+        Ok(with_quotes(task, vote))
     });
     assert!(
         local

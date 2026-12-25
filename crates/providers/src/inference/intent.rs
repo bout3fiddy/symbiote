@@ -1,4 +1,5 @@
 use super::exchange::Exchange;
+use super::panel::quoted;
 use super::{TURNS_MAX, clean_summary, context};
 use crate::catalog::MODELS;
 use crate::model::ModelProvider;
@@ -27,16 +28,17 @@ pub(super) fn write(
 ) -> Result<Reply> {
     let job = step.action().context("nothing to write")?;
     let basis = plan.basis.as_ref().context("no row to work from")?;
-    if basis.request["checks"]
-        .as_array()
-        .is_some_and(Vec::is_empty)
-    {
+    let checks = basis.request["checks"].as_array();
+    if checks.is_some_and(Vec::is_empty) {
         sheet.covered = Some("Every checked name has its rule already.".into());
         return Ok(Reply::Rows(vec![]));
     }
-    let id = plan.standings.pick(job, Seat::Trial, MODELS, &[]);
+    let id = plan
+        .standings
+        .pick(job, Seat::Trial, MODELS, &sheet.exclude_models);
     let id = id.expect("a model for each job");
-    let spares = plan.standings.line(job, MODELS, &[id.to_owned()]);
+    let without = [&sheet.exclude_models[..], &[id.to_owned()]].concat();
+    let spares = plan.standings.line(job, MODELS, &without);
     let can_read = matches!(step, Step::Find);
     let is_whole = !basis.sentences.is_empty();
     let (told, prefix) = match step {
@@ -71,7 +73,7 @@ pub(super) fn write(
             Step::Read => behaviours(&data, &basis.text),
             Step::Derive if is_whole => rules(&data, basis),
             Step::Derive => invariants(&data, &basis.checks),
-            _ => differs(&data, basis).unwrap_or_else(|| ways(&data, plan)),
+            _ => differs(&data, (plan, snapshot)).unwrap_or_else(|| ways(&data, plan)),
         };
         let refused = (!bad.is_empty()).then(|| format!("Refused: {}.", bad.join("; ")));
         let notes: Vec<_> = refused.into_iter().chain(note).collect();
@@ -218,13 +220,17 @@ fn rules(data: &Value, basis: &Basis) -> Checked {
     (entries, bad, Some(note))
 }
 
-fn differs(data: &Value, basis: &Basis) -> Option<Checked> {
+fn differs(data: &Value, from: (&Plan, &Snapshot)) -> Option<Checked> {
     let has_files = ["files", "places"]
         .iter()
         .any(|key| data[key][0].is_object());
-    let is_told = basis.request["formula"].is_string() && !has_files;
+    let request = &from.0.basis.as_ref()?.request;
+    let is_told = request["formula"].is_string() && !has_files;
     let why = data["differs"].as_str().filter(|_| is_told)?;
-    let why = clean_summary(Some(why.to_owned()))?;
+    let why = match quoted(from, &data["quotes"], (false, why)) {
+        Ok(why) => clean_summary(Some(why))?,
+        Err(why) => return Some((vec![], vec![why.into()], None)),
+    };
     assert!(!why.is_empty());
     assert!(!why.contains('\n'));
     Some((vec![Entry::Wrong(why.clone())], vec![], Some(why)))

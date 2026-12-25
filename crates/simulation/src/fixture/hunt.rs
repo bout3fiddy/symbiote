@@ -15,6 +15,9 @@ const MISREAD: &str = "The definition speaks of the owner.";
 const DEFINITION: &str = "NeverAbove == shown <= limit";
 const COMMENT: &str = "What is shown stays at or below the limit";
 const UNQUOTED: &str = "both copied letter by letter from there";
+const REVERSED: &str = "A shown number is never below its limit.";
+const OTHER: &str = "docs/other.md";
+const OTHERWISE: &str = "a number above the limit may be shown for a moment";
 const LEARNT: &str = "Whoever hands on a number hands on the limit as well.";
 const STUCK: &str = "CREATE TRIGGER stuck BEFORE INSERT ON stage
     WHEN new.record ->> '$.action' = 'judge' BEGIN SELECT raise(ABORT, 'stuck'); END";
@@ -27,6 +30,7 @@ pub(super) fn replay() -> Result<()> {
     wrong_sentence()?;
     wrong_promise()?;
     wrong_words()?;
+    own_words()?;
     vetoed()?;
     disputed()?;
     handed_in()?;
@@ -130,7 +134,12 @@ impl Model for Crew<'_> {
                 ensure!(!answer.is_null(), BudgetStop("HTTP 429"));
                 decode(input.profile, response(answer))
             }
-            _ => decode(input.profile, response(answers(step, 0, &stage["request"]))),
+            _ => {
+                let family = symbiote_core::model_family(input.profile.id);
+                let is_mute = self.verdict == "author alone" && self.hunts[0] != family;
+                ensure!(!is_mute, "no answer");
+                decode(input.profile, response(answers(step, 0, &stage["request"])))
+            }
         }
     }
 }
@@ -139,21 +148,51 @@ fn judged(verdict: &str, request: &str, is_corrected: bool) -> Value {
     let (asked, told) = request.split_once('\n').unwrap_or_default();
     let told: Value = serde_json::from_str(told).unwrap_or_default();
     let is_told = asked.contains("a probe in which nobody did that");
-    let rule = told["invariant"].as_str().unwrap_or_default();
-    let quote = [&told["definition"], &told["quote"]].map(Value::as_str);
-    let source = quote[0].or(quote[1]).unwrap_or_default();
-    let (reason, rule, source) = match verdict {
-        "wrong probe" if is_told => ("wrong_behavior", "", ""),
-        "wrong rule" | "wrong source" | "wrong twice" if is_corrected => ("wrong_behavior", "", ""),
-        "wrong rule" => ("wrong_invariant", "nobody wrote this", source),
-        "wrong source" => ("wrong_invariant", rule, "nobody wrote this"),
-        "wrong twice" => ("wrong_invariant", "above its limit", "limit"),
-        "wrong comment" => ("wrong_invariant", rule, COMMENT),
-        "wrong probe" => ("wrong_invariant", rule, source),
-        _ => (verdict, rule, source),
+    let rule = &told["invariant"];
+    let own = [&told["definition"], &told["quote"]].into_iter();
+    let own = own.filter_map(Value::as_str).next().unwrap_or_default();
+    let (reason, quotes) = match verdict {
+        "wrong probe" if is_told => ("wrong_behavior", Value::Null),
+        "wrong_behavior" => (verdict, Value::Null),
+        _ if is_corrected => ("wrong_behavior", Value::Null),
+        "sources_disagree" => (
+            verdict,
+            json!({"rule":rule,"path":OTHER,"source":OTHERWISE}),
+        ),
+        "wrong path" => (
+            "sources_disagree",
+            json!({"rule":rule,"path":"range.ts",
+            "source":sample(Runtime::Bun).before}),
+        ),
+        "wrong other" => (
+            "sources_disagree",
+            json!({"rule":rule,"path":OTHER,"source":own}),
+        ),
+        "wrong rule" => (
+            "wrong_invariant",
+            json!({"rule":"nobody wrote this","source":own}),
+        ),
+        "wrong source" => (
+            "wrong_invariant",
+            json!({"rule":rule,"source":"nobody wrote this"}),
+        ),
+        "wrong length" => (
+            "wrong_invariant",
+            json!({"rule":rule,"source":" NeverAbove "}),
+        ),
+        "wrong twice" => (
+            "wrong_invariant",
+            json!({"rule":rule,"source":"above its limit"}),
+        ),
+        "wrong code" => (
+            "wrong_invariant",
+            json!({"rule":rule,
+            "source":sample(Runtime::Bun).after}),
+        ),
+        "wrong comment" => ("wrong_invariant", json!({"rule":rule,"source":COMMENT})),
+        _ => ("wrong_invariant", json!({"rule":rule,"source":own})),
     };
-    json!({"approve":false,"reason":reason,"summary":MISREAD,
-        "quotes":{"rule":rule,"source":source}})
+    json!({"approve":false,"reason":reason,"summary":MISREAD,"quotes":quotes})
 }
 
 pub(super) fn nothing() -> Value {
@@ -194,8 +233,13 @@ fn one(root: &Path) -> Result<Repo> {
     let repo = start(root)?;
     commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
     commit(&repo, SPEC, Some(MODULE))?;
+    let mut families = std::collections::BTreeSet::new();
     for step in ["derive", "find"] {
-        assert_eq!(work(&repo, &[], "")?.1.steps(), [step]);
+        let (_, crew) = work(&repo, &[], "")?;
+        assert_eq!(crew.steps(), [step]);
+        let model = &crew.asked[0].model;
+        let family = symbiote_core::model_family(model).to_owned();
+        assert!(families.insert(family), "{model} checks its own sentence");
     }
     assert_eq!(files(&repo)?.tries, 0);
     Ok(repo)
@@ -370,6 +414,9 @@ fn turned_down() -> Result<()> {
 
 fn wrong_itself(repo: &Repo) -> Result<[Option<Outcome>; 3]> {
     let hunt = found("upper bound", sample(Runtime::Bun).probe);
+    let row = files(repo)?;
+    let sql = "UPDATE line SET words = ?1 WHERE id IN (?2, ?3)";
+    assert_eq!(repo.write(sql, (REVERSED, row.id, row.parent))?, 2);
     let (outcome, crew) = work(repo, &[hunt], "wrong_invariant")?;
     assert_eq!(outcome, Outcome::Refuted);
     let judges = crew.asked.iter().filter(|call| call.step == "judge");
@@ -386,29 +433,39 @@ fn wrong_itself(repo: &Repo) -> Result<[Option<Outcome>; 3]> {
     }
     let map = repo.invariants(10)?;
     let shown = map["invariants"].as_array().context("no list")?;
-    let row = files(repo)?;
     let rule = shown.iter().find(|one| json!(row.parent) == one["id"]);
-    assert_eq!(rule.context("gone from the map")?["is_dropped"], true);
+    let is_dropped = &rule.context("gone from the map")?["is_dropped"];
     let bug = listed(repo, Kind::Bug)?.pop().context("no bug")?;
     let above = repo.above(bug.id)?;
-    Ok([0, 1, 2].map(|at| above[at].outcome))
+    let ends = [0, 1, 2].map(|at| above[at].outcome);
+    let is_open = ends[2] == Some(Outcome::Disputed);
+    assert_eq!(*is_dropped, !is_open);
+    let inbox = repo.inbox(9)?;
+    let items = inbox["items"].as_array().context("no items")?;
+    let listed = items.iter().filter(|item| item["reason"] == "disputed");
+    let listed: Vec<_> = listed
+        .map(|item| json!([item["rule"], item["title"]]))
+        .collect();
+    let waits = vec![json!([row.parent, REVERSED]); usize::from(is_open)];
+    assert_eq!(listed, waits, "nobody is told of it");
+    Ok(ends)
 }
 
 fn wrong_sentence() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
-    use Outcome::{Declined, Refuted, Stale};
+    use Outcome::{Declined, Disputed, Refuted, Stale};
     let ends = wrong_itself(&repo)?;
     assert_eq!(ends, [Some(Refuted), Some(Declined), Some(Stale)]);
     let (_, crew) = work(&repo, &[], "")?;
     assert_eq!(crew.steps(), ["derive"], "the formula is lost");
     let told = &crew.asked[0].messages;
-    for words in ["refused", FIRST, MISREAD] {
+    for words in ["refused", REVERSED, MISREAD] {
         assert!(told.contains(words), "{words} not told");
     }
     assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
     let ends = wrong_itself(&repo)?;
-    assert_eq!(ends, [Some(Refuted), Some(Declined), Some(Declined)]);
+    assert_eq!(ends, [Some(Refuted), Some(Declined), Some(Disputed)]);
     let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
     let is_over = crew.asked[0].step == "hunt" && crew.asked[0].request.is_empty();
     assert!(is_over, "a third sentence");
@@ -422,26 +479,65 @@ fn wrong_promise() -> Result<()> {
     for step in ["read", "derive", "find"] {
         assert_eq!(work(&repo, &[], "")?.1.steps(), [step]);
     }
-    use Outcome::{Declined, Refuted};
+    use Outcome::{Declined, Disputed, Refuted};
     let ends = wrong_itself(&repo)?;
-    assert_eq!(ends, [Some(Refuted), Some(Declined), Some(Declined)]);
+    assert_eq!(ends, [Some(Refuted), Some(Declined), Some(Disputed)]);
     let again = "UPDATE line SET state = 'waiting', outcome = NULL WHERE kind = 'behaviour'";
     assert_eq!(repo.write(again, [])?, 1);
     let (_, crew) = work(&repo, &[], "")?;
     assert_eq!(crew.steps(), ["derive"]);
     let told = &crew.asked[0].messages;
-    let quote = "a number **NEVER** gets past the limit";
-    let why = format!("(declined: The rule says “{SECOND}”, its source says “{quote}”. {MISREAD}");
-    assert!(told.contains(&why), "{told}");
+    assert!(told.contains(REVERSED), "{told}");
+    assert!(!told.contains("(declined"), "no person said no");
+    let rule = listed(&repo, Kind::Files)?.pop().and_then(|row| row.parent);
+    let why = "The guide says never above.";
+    let ended = repo.refuse(rule.context("no rule")?, why)?;
+    assert_eq!(ended.outcome, Some(Declined), "a person has the last word");
+    Ok(())
+}
+
+fn own_words() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
+    commit(&repo, SPEC, Some(MODULE))?;
+    let (_, crew) = work(&repo, &[], "")?;
+    let author = symbiote_core::model_family(&crew.asked[0].model).to_owned();
+    let mut crew = Crew::new(&[json!(author)], "author alone");
+    for _ in 0..LOOKS_MAX {
+        let (outcome, next) = work_as(&repo, crew)?;
+        assert_eq!(outcome, Outcome::Interrupted);
+        crew = next;
+        at_once(&repo)?;
+    }
+    let family = |call: &Call| symbiote_core::model_family(&call.model) == author;
+    assert!(crew.asked.len() > LOOKS_MAX as usize, "nobody took over");
+    assert!(
+        crew.asked
+            .iter()
+            .all(|call| call.step == "find" && !family(call))
+    );
+    assert!(
+        listed(&repo, Kind::Files)?.is_empty(),
+        "the author read it again"
+    );
     Ok(())
 }
 
 fn wrong_words() -> Result<()> {
-    const REVERSED: &str = "A shown number is never below its limit.";
     use Outcome::{Declined, Refuted, Stale, Written};
-    for verdict in ["wrong probe", "wrong rule", "wrong source", "wrong twice"] {
+    for verdict in [
+        "wrong probe",
+        "wrong rule",
+        "wrong source",
+        "wrong twice",
+        "wrong length",
+        "wrong path",
+        "wrong other",
+    ] {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
+        told_otherwise(&repo)?;
         let hunt = found("upper bound", sample(Runtime::Bun).probe);
         let (outcome, crew) = work(&repo, &[hunt], verdict)?;
         assert_eq!(outcome, Refuted, "{verdict}");
@@ -528,8 +624,14 @@ fn vetoed() -> Result<()> {
     Ok(())
 }
 
+fn told_otherwise(repo: &Repo) -> Result<()> {
+    commit(repo, OTHER, Some(&format!("For now {OTHERWISE}.\n")))?;
+    set_aside(repo)
+}
+
 fn dispute(root: &Path) -> Result<(Repo, u64)> {
     let repo = one(root)?;
+    told_otherwise(&repo)?;
     let hunt = found("upper bound", sample(Runtime::Bun).probe);
     let (outcome, crew) = work(&repo, &[hunt], "sources_disagree")?;
     assert_eq!(outcome, Outcome::Disputed);
@@ -1201,14 +1303,18 @@ fn learnt() -> Result<()> {
         assert_eq!(bug.parent.is_some(), is_standing);
         let over = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'files'";
         assert!(repo.write(over, [])? > 1);
-        for (step, from, hunts) in [
-            ("derive", "another promise", &[][..]),
-            ("derive", SPEC, &[]),
-            ("find", "another promise", &[]),
-            ("hunt", "another promise", &[nothing()]),
+        let probe = PASSING.replace("toBe(1)", "toBe(2)");
+        let hunt = [found("lower bound", &probe)];
+        for (step, from, hunts, judges) in [
+            ("derive", "another promise", &[][..], 0),
+            ("derive", SPEC, &[], 0),
+            ("find", "another promise", &[], 0),
+            ("hunt", "another promise", &hunt, 4),
         ] {
-            let (_, crew) = work(&repo, hunts, "")?;
-            assert_eq!(crew.steps(), [step]);
+            let (_, crew) = work(&repo, hunts, "wrong code")?;
+            assert_eq!(crew.steps()[0], step);
+            let judged = crew.asked.iter().filter(|call| call.step == "judge");
+            assert_eq!(judged.count(), judges, "the code spoke against its rule");
             let told = &crew.asked[0].messages;
             for words in [LEARNT, from, "range.ts"] {
                 assert!(told.contains(words), "{step} without {words}");

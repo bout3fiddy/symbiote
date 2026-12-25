@@ -29,7 +29,7 @@ type Case = (
     &'static [(&'static str, u64)],
 );
 
-const CASES: [Case; 31] = [
+const CASES: [Case; 32] = [
     (
         "two sources disagree and a second look waits",
         "Two sources disagree",
@@ -191,6 +191,12 @@ const CASES: [Case; 31] = [
         &["duplicate"],
         &[],
     ),
+    (
+        "a model refused it for the last time",
+        "Called wrong, a person has to decide",
+        &[],
+        &[],
+    ),
 ];
 
 const DROPPED: [Case; 8] = [
@@ -335,6 +341,8 @@ fn grown(repo: &Repo) -> Result<()> {
     assert_eq!(repo.write(named, [DROPPED[4].0, DROPPED[6].0])?, 3);
     let wrong = "UPDATE line SET body = json_set(body, '$.wrong', 'no') WHERE words = ?1";
     assert_eq!(repo.write(wrong, [DROPPED[5].0])?, 1);
+    let open = "UPDATE line SET state = 'done', outcome = 'disputed' WHERE words = ?1";
+    assert_eq!(repo.write(open, [CASES[31].0])?, 1);
     add(repo, Some(gone), "it went with its promise", invariant())?;
     end(repo, gone, "stale", 3)?;
     Ok(())

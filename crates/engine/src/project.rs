@@ -405,6 +405,13 @@ impl Repo {
     }
 }
 
+impl Plan {
+    pub fn can_disagree(&self, path: &str) -> bool {
+        let is_known = self.context.iter().any(|known| known == path);
+        self.documents.contains_key(path) || is_known && self.recipe.runtime.is_test(path)
+    }
+}
+
 impl Inventory {
     pub fn is_test_path(&self, runtime: Runtime, path: &str) -> bool {
         runtime.is_test(path)

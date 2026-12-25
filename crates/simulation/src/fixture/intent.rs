@@ -734,21 +734,29 @@ fn declined() -> Result<()> {
 fn read_twice() -> Result<()> {
     const WHY: &str = "The limit may be lowered while the number is on show.";
     let refuse: Answers = |step, tries, request| match step {
-        "find" if request["definition"].is_string() => json!({"differs":WHY,"files":[]}),
+        "find" if request["definition"].is_string() => {
+            let source = request["definition"].as_str().filter(|_| tries > 0);
+            let source = source.unwrap_or("nobody wrote this");
+            json!({"differs":WHY,"quotes":{"rule":request["invariant"],"source":source}})
+        }
         _ => answers(step, tries, request),
     };
+    let why = "The rule says “A shown number is never above its limit.”, \
+        its source says “NeverAbove == shown <= limit”. "
+        .to_owned()
+        + WHY;
     let dir = tempdir()?;
     let repo = project(dir.path())?;
     commit(&repo, GUIDE, None)?;
-    for end in [Outcome::Stale, Outcome::Declined] {
+    for end in [Outcome::Stale, Outcome::Disputed] {
         let (_, asked) = round(&repo, refuse)?;
         let told = request(&asked[0])?;
         assert_eq!(
             (asked[0].0, &told["checks"][1]),
             ("derive", &json!("NeverAbove"))
         );
-        let is_second = end == Outcome::Declined;
-        let known = json!([{"formula":"NeverAbove","why":WHY,
+        let is_second = end == Outcome::Disputed;
+        let known = json!([{"formula":"NeverAbove","why":why,
             "words":"A shown number is never above its limit."}]);
         assert_eq!(
             told["refused"],
@@ -757,12 +765,12 @@ fn read_twice() -> Result<()> {
         let (outcome, asked) = round(&repo, refuse)?;
         assert_eq!(
             (asked.len(), asked[0].0, outcome),
-            (1, "find", Outcome::Written)
+            (2, "find", Outcome::Written)
         );
         let rule = listed(&repo, Kind::Invariant)?.pop().context("no rule")?;
-        assert_eq!((rule.outcome, wrong(&rule)), (Some(end), Some(WHY)));
+        assert_eq!((rule.outcome, wrong(&rule)), (Some(end), Some(&*why)));
         let run = repo.inspect(rule.run.context("no run")?, false)?;
-        assert_eq!(run["covered"], WHY);
+        assert_eq!(run["covered"], why);
     }
     assert_eq!(round(&repo, refuse)?.1[0].0, "hunt", "a third sentence");
     let both: Answers = |step, tries, request| {

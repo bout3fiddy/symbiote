@@ -342,7 +342,7 @@ pub(crate) fn write_down(
     let below = |entry: &Entry| {
         let (words, body) = match entry {
             Entry::Gone(rule) => return lose(db, &[*rule]),
-            Entry::Wrong(why) => return refuse(db, row.id, why).map(drop),
+            Entry::Wrong(why) => return refuse(db, row.id, (Outcome::Disputed, why)).map(drop),
             Entry::Behaviour(told) => {
                 let (source, quote) = (source.to_owned(), told.quote.clone());
                 (&told.words, Body::Behaviour(Behaviour { source, quote }))

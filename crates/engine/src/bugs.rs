@@ -165,7 +165,9 @@ impl Repo {
     pub(crate) fn finders(&self, run: &Trace) -> Result<Vec<String>> {
         assert_ne!(run.run.bug, Some(0));
         let key = run.fingerprint.as_deref();
-        let (runs, finders) = related(&self.store().open()?, Some(run.run.id), key)?;
+        let (runs, mut finders) = related(&self.store().open()?, Some(run.run.id), key)?;
+        let sql = "SELECT json_quote(added_by) FROM line WHERE id = ?1 AND kind = 'invariant'";
+        finders.extend(self.read::<String>(sql, [run.run.row])?);
         ensure!(
             runs.iter().any(|saved| saved.run.id == run.run.id),
             "missing trace"
