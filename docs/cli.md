@@ -105,8 +105,8 @@ What you add is sent to the model service, like the code it is about.
 
 ```sh
 symbiote next .
-symbiote done 7 . --claim 1766548800000 --merged a1b2c3d4e5f60718293a4b5c6d7e8f9012345678
-symbiote done 7 . --claim 1766548800000 --declined "The limit is a floor by design"
+symbiote done 7 . --claim 1 --merged a1b2c3d4e5f60718293a4b5c6d7e8f9012345678
+symbiote done 7 . --claim 1 --declined "The limit is a floor by design"
 ```
 
 `next` hands out the oldest waiting fix with its branch, commit and proof, and tells your agent what to do with it. `fix` is null when nothing waits. A fix nobody reports back on within two hours is handed out again under a new claim.

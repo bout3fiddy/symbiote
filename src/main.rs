@@ -3,7 +3,7 @@ mod connect;
 mod help;
 mod replay;
 
-use anyhow::{Result, ensure};
+use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ fn main() -> Result<()> {
         Cmd::Refuse { rule, at, because } => {
             report(json!(at.repo()?.refuse(rule, &because)?), json);
         }
-        Cmd::Land(run) => report(json!(run.repo()?.land_run(run.id)?), json),
+        Cmd::Land(run) => land(&run, json)?,
         Cmd::Simulate {
             seed,
             runs,
@@ -209,6 +209,17 @@ fn done(answer: &Answer, json: bool) -> Result<()> {
     Ok(())
 }
 
+fn land(run: &Run, json: bool) -> Result<()> {
+    assert!(run.id > 0);
+    let repo = run.repo()?;
+    let _lease = repo.lease()?;
+    repo.recover_workers()?;
+    let record = repo.land_run(run.id)?;
+    assert_eq!(record.ticket.id, run.id);
+    report(json!(record), json);
+    Ok(())
+}
+
 fn review(run: &Run, withdraw: bool, apply: bool, json: bool) -> Result<()> {
     assert!(run.id > 0);
     assert!(!(withdraw && apply));
@@ -217,7 +228,8 @@ fn review(run: &Run, withdraw: bool, apply: bool, json: bool) -> Result<()> {
     let response = if withdraw {
         repo.withdraw(run.id)?
     } else if apply {
-        ensure!(!repo.running()?, "the controller is already delivering");
+        let _lease = repo.lease()?;
+        repo.recover_workers()?;
         repo.accept(run.id, Github::open)?
     } else {
         repo.review(run.id)?
@@ -505,7 +517,7 @@ struct Answer {
     #[command(flatten)]
     run: Run,
     #[arg(long,value_name="NUMBER",help=help::CLAIM)]
-    claim: Option<u64>,
+    claim: Option<u32>,
     #[arg(long,value_name="COMMIT",help=help::MERGED)]
     merged: Option<String>,
     #[arg(long,value_name="WHY",help=help::DECLINED)]
@@ -670,11 +682,10 @@ fn status(path: &Path, json: bool) -> Result<()> {
         json!({
             "checkout":repo.root,"state_dir":repo.state_dir,"hunts_today":today,
             "running":repo.running()?,"paused":repo.is_paused()?,"jobs":repo.working()?,
-            "unfinished":repo.unfinished()?,"queue":state.queue,"bugs":repo.bug_counts()?,
-            "waiting":state.waiting,
-            "delivery_paused":state.suspended,"controller":symbiote_service::status(&repo)?,
-            "automatic":repo.automatic()?,"landing":state.landing,
-            "delivery":state.delivery,"recent":state.recent}),
+            "unfinished":repo.unfinished()?,"bugs":repo.bug_counts()?,
+            "approvals":repo.approvals()?,
+            "delivery_paused":repo.red_main()?,"controller":symbiote_service::status(&repo)?,
+            "automatic":repo.automatic()?,"recent":repo.recent()?}),
         json,
     );
     Ok(())

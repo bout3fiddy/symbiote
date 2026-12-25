@@ -1,11 +1,10 @@
 use super::batch::TICK_SECS;
 use super::*;
 use std::thread::JoinHandle;
-use symbiote_core::accept::Phase;
-use symbiote_core::schedule::{DELIVERY_STEPS_MAX, advance_delivery};
+use symbiote_core::schedule::DELIVERY_STEPS_MAX;
 use symbiote_core::{Reply, Step};
 use symbiote_engine::acceptance::Remote;
-use symbiote_engine::{Plan, Sheet, Snapshot};
+use symbiote_engine::{Plan, Sheet, Snapshot, now_ms};
 use symbiote_providers::check_sandbox;
 
 const LOGIN_POLLS_MAX: usize = 5;
@@ -110,6 +109,7 @@ impl<H: Host> Workers for Rebaser<'_, H> {
         sheet: &mut Sheet,
     ) -> Result<Reply> {
         let Self(service, shared) = self;
+        assert!(sheet.origin.is_some(), "nobody to bill");
         if matches!(step, Step::Prove(_) | Step::Verify(_)) {
             return check_sandbox(&mut service.host.sandbox(), step, plan, snapshot, sheet);
         }
@@ -132,89 +132,70 @@ impl<H: Host> Service<'_, H> {
         watch: &mut Watch<H::Access>,
         pace: Option<&Pace>,
     ) -> Result<bool> {
-        let once = self.settings.once;
-        for index in 0..DELIVERY_STEPS_MAX {
-            let state = self.repo.state()?;
-            let landing = state.landing.first().filter(|_| index == 0);
-            let Some(job) = landing.or(state.delivery.as_ref()) else {
+        if std::mem::take(&mut watch.is_woken) {
+            self.repo.wake_deliveries()?;
+        }
+        for nr in 0..DELIVERY_STEPS_MAX {
+            let now_ms = now_ms()?;
+            let Some(id) = self.repo.due_delivery(now_ms)? else {
                 break;
             };
-            if index == 0
-                && !once
-                && let Some((check, at)) = watch.last_delivery_check
-                && check.defer(job.id, at.elapsed().as_secs())
-            {
-                return Ok(true);
-            }
-            assert!(job.id > 0);
-            assert!(job.id <= state.sequence);
-            assert!(!once || index == 0);
-            let result = self.attempt(job.id, &mut watch.access, pace);
-            let updated = self.repo.state()?;
-            let next = updated.deliveries().next();
-            watch.last_delivery_check =
-                next.map(|next| (DeliveryCheck::record(next.id, &result), Instant::now()));
-            match result {
+            assert!(now_ms > 0);
+            assert!(nr == 0 || !self.settings.once);
+            match self.attempt((id, now_ms), &mut watch.access, pace) {
                 Ok(answer) => self.host.report(answer),
                 Err(error) => {
                     if !watch.access.is_refused() {
                         watch.access.renew();
                     }
-                    eprintln!("Could not deliver run {}: {error:#}", job.id);
+                    assert!(!matches!(watch.access, Login::In(..)));
+                    eprintln!("Could not deliver run {id}: {error:#}");
                     let is_github = format!("{error:#}").contains("GitHub");
                     self.mark(
                         ["review_attention", "github_attention"][usize::from(is_github)],
                         0,
                     )?;
-                    if once {
+                    if self.settings.once {
                         return Err(error);
                     }
                     break;
                 }
             }
-            let Some(next) = &updated.delivery else {
-                break;
-            };
-            if once || self.stopped() {
+            let is_in = matches!(watch.access, Login::In(..));
+            if self.settings.once || self.stopped() || !is_in {
                 break;
             }
-            let preparing = next.phase == Phase::Preparing;
-            if !advance_delivery(job.id, next.id, preparing, next.base() != job.base()) {
-                break;
-            }
-            assert!(next.id != job.id || preparing);
-            assert!(next.id != job.id || next.base() != job.base());
         }
-        Ok(self.repo.state()?.deliveries().next().is_some())
+        Ok(!self.repo.deliveries()?.is_empty())
     }
 
     fn attempt(
         &self,
-        id: u64,
+        (id, now_ms): (u64, u64),
         access: &mut Login<H::Access>,
         pace: Option<&Pace>,
     ) -> Result<Value> {
         assert!(id > 0);
-        let result = access.open(self).and_then(|client| {
-            if let Some(client) = client {
-                if pace.is_none() {
-                    self.mark("delivery", 0)?;
-                }
-                let mut rebaser = Rebaser(self, pace);
-                return self.repo.accept_with(id, || Ok(client), Some(&mut rebaser));
+        let mut is_out = false;
+        let open = || {
+            let client = access.open(self)?;
+            is_out = client.is_none();
+            if !is_out && pace.is_none() {
+                self.mark("delivery", 0)?;
             }
-            let event = if access.is_refused() {
-                "github_attention"
-            } else {
-                "github_login_pending"
-            };
-            Ok(json!({"event":event,"id":id}))
-        });
+            Ok(client)
+        };
+        let mut rebaser = Rebaser(self, pace);
+        let mut result = self.repo.accept_with(id, now_ms, open, Some(&mut rebaser));
         let event = match &result {
-            Ok(answer) => answer["event"].as_str().unwrap_or("delivery"),
-            Err(_) if access.is_refused() => "github_attention",
+            _ if access.is_refused() => "github_attention",
+            Ok(_) if is_out => "github_login_pending",
+            Ok(_) => "delivery",
             Err(_) => "review_attention",
         };
+        if is_out && result.is_ok() {
+            result = Ok(json!({"event":event,"id":id}));
+        }
         assert!(!event.is_empty());
         notice::reviewed(self.repo, id, event)?;
         result

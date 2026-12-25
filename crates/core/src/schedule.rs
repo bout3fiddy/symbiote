@@ -18,7 +18,7 @@ const _: () = {
     assert!(CUT_OFF_SECS[0] < CUT_OFF_SECS[1]);
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unfinished {
     pub id: u64,
@@ -56,6 +56,20 @@ impl Unfinished {
         assert_eq!(cut_offs > self.cut_offs, is_try);
         assert!(by != CutOff::Killed || left.is_due(0));
         assert_eq!(left.is_given_up(), wait_ms == 0);
+        left
+    }
+
+    pub fn tried(self, lost: Option<CutOff>, is_idle: bool) -> Self {
+        let left = match lost {
+            None => Self {
+                id: self.id,
+                ..Self::default()
+            },
+            Some(_) if is_idle => self,
+            Some(by) => self.cut_off(by),
+        };
+        assert_eq!(left.id, self.id);
+        assert!(lost.is_none() || left.cut_offs >= self.cut_offs);
         left
     }
 
@@ -198,29 +212,6 @@ const _: () = {
     assert!(REMOTE_WAKE_SECS <= RETRY_SECS_MAX);
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DeliveryCheck {
-    Checked(u64),
-    Failed(u64),
-}
-
-impl DeliveryCheck {
-    pub fn record<T, E>(id: u64, result: &Result<T, E>) -> Self {
-        assert!(id > 0);
-        match result {
-            Ok(_) => Self::Checked(id),
-            Err(_) => Self::Failed(id),
-        }
-    }
-
-    pub fn defer(self, id: u64, elapsed_secs: u64) -> bool {
-        let (Self::Checked(previous) | Self::Failed(previous)) = self;
-        assert!(previous > 0);
-        assert!(id > 0);
-        previous == id && elapsed_secs < DELIVERY_WAIT_SECS
-    }
-}
-
 pub fn sync_due(paused: bool, delivering: bool, elapsed_secs: Option<u64>) -> bool {
     let wait = if paused {
         RESUME_SECS
@@ -231,22 +222,13 @@ pub fn sync_due(paused: bool, delivering: bool, elapsed_secs: Option<u64>) -> bo
     (paused || !delivering) && elapsed_secs.is_none_or(|secs| secs >= wait)
 }
 
-pub fn delay(seconds: u64, delivery: bool, immediate: bool) -> u64 {
-    let delay = match (delivery, immediate) {
-        (false, _) => seconds,
-        (true, true) => 0,
-        (true, false) => seconds.min(DELIVERY_WAIT_SECS),
+pub fn delay(seconds: u64, delivery: bool) -> u64 {
+    let most = if delivery {
+        DELIVERY_WAIT_SECS
+    } else {
+        seconds
     };
-    assert!(!delivery || delay <= DELIVERY_WAIT_SECS);
+    let delay = seconds.min(most);
     assert!(delay <= seconds);
     delay
-}
-
-pub fn advance_delivery(
-    previous_id: u64,
-    next_id: u64,
-    preparing: bool,
-    base_changed: bool,
-) -> bool {
-    previous_id != next_id || (preparing && base_changed)
 }

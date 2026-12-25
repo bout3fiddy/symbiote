@@ -128,10 +128,7 @@ fn record(
         }
         _ => json!([]),
     };
-    keep(repo, &run)?;
-    let mut state = repo.state()?;
-    state.sequence = id;
-    repo.save(&state)
+    keep(repo, &run)
 }
 
 fn finished(repo: &Repo) -> Result<()> {

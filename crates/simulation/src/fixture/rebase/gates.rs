@@ -47,18 +47,18 @@ fn flaky(
         ..Default::default()
     };
     if known {
-        let mut state = repo.state()?;
-        state.record_flaky(vec!["short lines".into()]);
-        repo.save(&state)?;
+        let known =
+            "UPDATE run SET record = json_set(record, '$.flaky', json_array('short lines'))";
+        assert_eq!(repo.write(known, [])?, 1);
     }
     for _ in 0..if merged { 2 } else { 1 } {
-        repo.accept_with(id, || Ok(&mut host), None)?;
+        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), None)?;
     }
     assert_eq!(host.merges, u32::from(merged));
     host.failures = failures;
     let (mut last, mut retries) = (Value::Null, 0);
     for _ in 0..SETTLE_STEPS_MAX {
-        last = repo.accept_with(id, || Ok(&mut host), None)?;
+        last = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), None)?;
         if last.get("outcome").is_some() {
             break;
         }
@@ -81,7 +81,7 @@ fn flaky(
         Naming::Each => 4,
         Naming::Nothing => 0,
     };
-    assert_eq!(repo.state()?.flaky.len(), flaky);
+    assert_eq!(repo.flaky()?.len(), flaky);
     assert!(host.branch.is_none(), "left a branch behind");
     let gate = if passes { "passed" } else { "failed" };
     assert_eq!(last["delivery"]["gate"], gate);
@@ -131,7 +131,7 @@ fn mended(case: Sample) -> Result<()> {
     };
     let mut last = Value::Null;
     for _ in 0..SETTLE_STEPS_MAX {
-        last = repo.accept_with(id, || Ok(&mut host), None)?;
+        last = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), None)?;
         if last.get("outcome").is_some() {
             break;
         }
@@ -189,7 +189,7 @@ impl Model for Mender {
 }
 
 fn resumes(repo: &Repo, id: u64, host: &mut MemHost) -> Result<()> {
-    assert_eq!(repo.state()?.suspended, Some(id));
+    assert_eq!(repo.red_main()?, Some(id));
     let writes = (host.merges, host.deletes);
     (host.denied, host.reruns, host.failures) = (false, 0, 1);
     host.rerun = None;
@@ -197,14 +197,10 @@ fn resumes(repo: &Repo, id: u64, host: &mut MemHost) -> Result<()> {
     assert_eq!((host.reruns, host.failures), (1, 0), "left main unchecked");
     host.main_running = true;
     assert_eq!(repo.resume(|| Ok(&mut *host))?, None);
-    assert_eq!(
-        repo.state()?.suspended,
-        Some(id),
-        "resumed before main passed"
-    );
+    assert_eq!(repo.red_main()?, Some(id), "resumed before main passed");
     host.main_running = false;
     assert_eq!(repo.resume(|| Ok(&mut *host))?, Some(id));
-    assert_eq!(repo.state()?.suspended, None);
+    assert_eq!(repo.red_main()?, None);
     let again = repo.resume(|| -> Result<&mut MemHost> { anyhow::bail!("asked GitHub again") })?;
     assert_eq!(again, None);
     assert_eq!((host.merges, host.deletes), writes);
@@ -221,13 +217,13 @@ fn beside_main(case: Sample) -> Result<()> {
         ..Default::default()
     };
     for _ in 0..2 {
-        let step = repo.accept_with(id, || Ok(&mut host), None)?;
+        let step = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), None)?;
         assert!(step["pending"]["phase"]["checking"].is_string());
         assert!(host.branch.is_some(), "waited for main before publishing");
         assert_eq!(host.merges, 0, "merged before main passed");
     }
     host.main_running = false;
-    repo.accept_with(id, || Ok(&mut host), None)?;
+    repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), None)?;
     assert_eq!(host.merges, 1);
     Ok(())
 }

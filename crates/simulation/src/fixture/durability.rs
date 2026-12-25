@@ -128,9 +128,7 @@ fn history(repo: &Repo, base: &symbiote_engine::Base) -> Result<()> {
     ] {
         keep(repo, &trace(base, run))?;
     }
-    let mut st = repo.state()?;
-    st.sequence = 3;
-    repo.save(&st)
+    Ok(())
 }
 
 fn verify_report(repo: &Repo) -> Result<()> {
@@ -362,9 +360,6 @@ fn interrupted_history(repo: &Repo, base: &symbiote_engine::Base) -> Result<()> 
         retest["stages"] = json!([prove, retest["stages"][0]]);
         keep(repo, &retest)?;
     }
-    let mut st2 = repo.state()?;
-    st2.sequence = 20;
-    repo.save(&st2)?;
     let hunts = &repo.report(50)?["standings"]["hunt"];
     let tries = |model: &str, kind: &str| hunts[model][kind]["tries"].as_f64().unwrap_or(0.0);
     let tried = |model| (tries(model, "sound") + tries(model, "unsound")).round();

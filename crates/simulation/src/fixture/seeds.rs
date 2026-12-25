@@ -139,7 +139,7 @@ pub(super) fn simulator_seeds_replay() -> Result<()> {
     assert!(cut.is_err(), "the cut slice finished");
     let cut = repo.recover_workers()?;
     assert_eq!(slice(&repo, Disposable::new(case)?)?, Outcome::Written);
-    let last = repo.state()?.sequence;
+    let last = repo.last_run()?;
     assert_eq!(cut, [last], "a slice cut short was never run again");
     let [bug] = &open_bugs(&repo, false)?[..] else {
         bail!("shrunk seed claim not queued once");
@@ -187,12 +187,7 @@ fn land_repair(repo: &Repo, case: Sample) -> Result<()> {
 fn record_escape(repo: &Repo, head: &str) -> Result<()> {
     let mut ledger: Value =
         serde_json::from_slice(&fixture_bytes(repo.state_dir.join("simulation.json"))?)?;
-    assert!(
-        ledger["mutants"]
-            .as_array()
-            .is_some_and(|m| m.iter().any(|v| v == head)),
-        "landed commit not appended to simulation.json#mutants: {ledger}"
-    );
+    assert_eq!(repo.good_merges()?, [head], "a landed fix is not tried");
     let clamp_after = fixture_text(repo.root.join("clamp.py"))?;
     fs::write(
         repo.root.join("clamp.py"),
@@ -237,17 +232,26 @@ fn record_covered(repo: &Repo, ledger: &mut Value) -> Result<()> {
     let kept = fixture_bytes(&path)?;
     ledger["support_roots"] = json!(["sim/"]);
     fs::write(&path, serde_json::to_vec(ledger)?)?;
-    let plain = repo.base()?.head;
-    repo.record_simulation_mutant(&plain)?;
+    let skipped = || -> Result<Value> {
+        slice(repo, Says("SEEDS={\"passed\":500}"))?;
+        let told: Value = serde_json::from_slice(&fixture_bytes(&path)?)?;
+        assert_eq!(told["escapes"], 0);
+        fs::write(&path, serde_json::to_vec(ledger)?)?;
+        Ok(told["skipped"].clone())
+    };
+    assert_eq!(skipped()?, 0, "blamed for a file it never runs");
     fs::create_dir(repo.root.join("sim"))?;
     fs::write(repo.root.join("sim/check.py"), "LIMIT = 9\n")?;
     repo.git(&["add", "sim/check.py"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "sim check"])?;
-    let covered = repo.base()?.head;
-    repo.record_simulation_mutant(&covered)?;
-    let known = fixture_text(&path)?;
-    assert!(!known.contains(&plain), "blamed for a file it never runs");
-    assert!(known.contains(&covered), "forgot a fix it covers");
+    let landed = "UPDATE run SET record = json_set(record, '$.run.proposal.commit', ?1)
+        WHERE record ->> '$.outcome' = 'landed'";
+    let [plain] = &repo.good_merges()?[..] else {
+        bail!("not one fix landed");
+    };
+    assert_eq!(repo.write(landed, [&repo.base()?.head])?, 1);
+    assert_eq!(skipped()?, 1, "forgot a fix it covers");
+    assert_eq!(repo.write(landed, [plain])?, 1);
     fs::write(path, kept)?;
     Ok(())
 }

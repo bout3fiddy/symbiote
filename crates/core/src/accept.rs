@@ -41,8 +41,65 @@ pub enum Merge {
 
 const BRANCH_ATTEMPTS_MAX: u64 = 2;
 const MAIN_ATTEMPTS_MAX: u64 = 4;
+const LOOK_MS: u64 = 5_000;
+const LINE_LOOK_MS: u64 = 30_000;
+pub const LEASE_MS: u64 = 2 * 3_600_000;
 pub const TRIES_MAX: u32 = 5;
 pub const UNSETTLED_MAX: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    InLine,
+    InFlight,
+    Merged(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Open {
+    pub id: u64,
+    pub place: Place,
+    pub is_taken: bool,
+    pub after_ms: u64,
+}
+
+pub fn turns(open: &[Open], now_ms: u64) -> impl Iterator<Item = &Open> {
+    let merged_nr = |fix: &&Open| match fix.place {
+        Place::Merged(nr) => Some(nr),
+        _ => None,
+    };
+    let merged = open.iter().filter(move |fix| merged_nr(fix).is_some());
+    assert!(merged.clone().count() <= UNSETTLED_MAX);
+    assert!(open.is_sorted_by(|one, next| one.id < next.id));
+    let ahead = open.iter().filter(move |fix| merged_nr(fix).is_none());
+    let is_near = move |fix: &Open| fix.after_ms <= now_ms.saturating_add(LOOK_MS);
+    let is_flying = move |fix: &Open| fix.place == Place::InFlight && is_near(fix);
+    let flights = ahead.clone().filter(|fix| fix.is_taken || is_flying(fix));
+    let flight = flights.max_by_key(|fix| fix.is_taken);
+    let ahead = ahead.filter(move |fix| flight.is_none_or(|flight| flight.id == fix.id));
+    merged.max_by_key(merged_nr).into_iter().chain(ahead)
+}
+
+pub fn due(open: &[Open], now_ms: u64) -> Option<u64> {
+    let is_due = |fix: &&Open| !fix.is_taken && fix.after_ms <= now_ms;
+    let due = turns(open, now_ms).find(is_due)?;
+    assert!(due.id > 0);
+    assert!(due.after_ms <= now_ms);
+    Some(due.id)
+}
+
+pub fn is_held(is_red: bool, merged: usize) -> bool {
+    assert!(merged <= UNSETTLED_MAX);
+    is_red || merged == UNSETTLED_MAX
+}
+
+pub fn rest_ms(done: Option<Next>, place: Place) -> u64 {
+    const { assert!(0 < LOOK_MS && LOOK_MS < LINE_LOOK_MS) };
+    match (done, place) {
+        (Some(Next::Rebase), Place::InLine) => 0,
+        (None, _) | (Some(Next::Wait), Place::InLine) => LINE_LOOK_MS,
+        _ => LOOK_MS,
+    }
+}
 
 pub fn may_rerun(attempts: u64, is_main: bool) -> bool {
     const { assert!(BRANCH_ATTEMPTS_MAX < MAIN_ATTEMPTS_MAX) };
@@ -81,6 +138,14 @@ pub fn is_refused(
 }
 
 impl Phase {
+    pub fn place(&self, merged_nr: Option<u32>) -> Place {
+        assert_eq!(matches!(self, Self::Monitoring(_)), merged_nr.is_some());
+        match self {
+            Self::Preparing => Place::InLine,
+            _ => merged_nr.map_or(Place::InFlight, Place::Merged),
+        }
+    }
+
     pub fn sha(&self) -> Option<&str> {
         match self {
             Self::Preparing => None,

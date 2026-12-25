@@ -11,7 +11,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use symbiote_core::pace::DAY_MS;
-use symbiote_core::schedule::{Backoff, DeliveryCheck, RESUME_SECS};
+use symbiote_core::schedule::{Backoff, RESUME_SECS};
 use symbiote_engine::acceptance::SignIn;
 use symbiote_engine::{Event, Held, Repo, Runtime, Workers};
 use symbiote_providers::budget::Pace;
@@ -54,7 +54,7 @@ struct Service<'a, H> {
 struct Watch<S: SignIn> {
     signal: UnixDatagram,
     access: Login<S>,
-    last_delivery_check: Option<(DeliveryCheck, Instant)>,
+    is_woken: bool,
     last_sync: Option<Instant>,
     held: Held,
 }
@@ -80,7 +80,7 @@ impl<H: Host> Service<'_, H> {
         let mut watch = Watch {
             signal,
             access: Login::default(),
-            last_delivery_check: None,
+            is_woken: true,
             last_sync: None,
             held: Held::new(),
         };
@@ -95,7 +95,7 @@ impl<H: Host> Service<'_, H> {
                     (failure_reason(&error), None)
                 }
             };
-            let is_red = self.repo.state()?.suspended.is_some();
+            let is_red = self.repo.red_main()?.is_some();
             let longest_secs = [DAY_SECS, RESUME_SECS][usize::from(is_red)];
             let delay_secs = backoff.delay(planned_secs).min(longest_secs);
             assert!(delay_secs <= DAY_SECS);
@@ -168,9 +168,9 @@ impl<S: SignIn> Watch<S> {
             Ok(size) => {
                 if &bytes[..size] == WORK {
                     self.access.renew();
-                    self.last_delivery_check = None;
                     self.last_sync = None;
                 }
+                self.is_woken = true;
                 Ok(true)
             }
             Err(error) if matches!(error.kind(), WouldBlock | TimedOut | Interrupted) => Ok(false),

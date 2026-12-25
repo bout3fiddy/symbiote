@@ -367,9 +367,6 @@ fn found_twice(case: Sample) -> Result<()> {
                 other["stages"][1]["meter"]["model"] = json!(DEEPSEEK);
                 finders.push(json!(DEEPSEEK));
                 keep(&repo, &other)?;
-                let mut state = repo.state()?;
-                state.sequence = 2;
-                repo.save(&state)?;
                 repo.add_row(&found(case, voter.as_str())?.draft())?;
             }
             Past::OtherTest => {
@@ -380,7 +377,7 @@ fn found_twice(case: Sample) -> Result<()> {
         }
         keep(&repo, &run)?;
         assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
-        let run = repo.inspect(repo.state()?.sequence, false)?;
+        let run = repo.inspect(repo.last_run()?, false)?;
         let stages = run["stages"].as_array().context("missing stages")?;
         let calls = stages
             .iter()
@@ -398,10 +395,11 @@ fn found_twice(case: Sample) -> Result<()> {
 }
 
 fn refusal(repo: &Repo) -> Result<Option<String>> {
-    let mut state = repo.state()?;
-    assert!(state.delivery.take().is_some());
-    repo.save(&state)?;
-    let refusal = repo.review(state.sequence).err();
+    assert_eq!(
+        repo.write("DELETE FROM line WHERE kind = 'approval'", [])?,
+        1
+    );
+    let refusal = repo.review(repo.last_run()?).err();
     Ok(refusal.map(|error| error.root_cause().to_string()))
 }
 
@@ -432,9 +430,6 @@ fn costly_bug(case: Sample) -> Result<()> {
             charge(&mut run["prior_attempts"][0]["meter"], bill - bill / 2);
             keep(&repo, &run)?;
         }
-        let mut state = repo.state()?;
-        state.sequence = 2;
-        repo.save(&state)?;
         repo.feedback(1, Feedback::Useful)?;
         let (run, actions) = next_round(&repo, wrong, "supported")?;
         assert_eq!(run.outcome, Outcome::NoRepair);

@@ -68,15 +68,14 @@ fn settle(run: &mut Burst, until: Option<u64>) -> Result<()> {
     for _ in 0..4 * SETTLE_STEPS_MAX {
         run.repo = Repo::open(&run.repo.root)?;
         assert!(run.repo.recover_workers()?.is_empty());
-        let state = run.repo.state()?;
-        let Some(next) = state.deliveries().next() else {
+        let Some(next) = run.repo.due_delivery(u64::MAX)? else {
             assert_eq!(until, None);
             return Ok(());
         };
-        if until.is_some() && state.delivery.as_ref().map(|job| job.id) == until {
+        if until.is_some() && fixes(&run.repo, false)?.first().copied() == until {
             return Ok(());
         }
-        run.step(next.id)?;
+        run.step(next)?;
         if run.repo.base()?.head != run.host.main {
             run.repo.git(&["reset", "--hard", &run.host.main])?;
         }
@@ -93,7 +92,7 @@ fn strike(run: &mut Burst, event: Event, id: u64, sample: Sample) -> Result<()> 
         Event::Refused => {
             let refuse = run.repo.state_dir.join("reject-verify");
             fs::write(&refuse, "1")?;
-            while run.repo.state()?.delivery.is_some_and(|job| job.id == id) {
+            while fixes(&run.repo, false)?.first() == Some(&id) {
                 run.step(id)?;
             }
             fs::remove_file(refuse)?;
@@ -103,8 +102,12 @@ fn strike(run: &mut Burst, event: Event, id: u64, sample: Sample) -> Result<()> 
             fs::write(&policy, "{")?;
             assert!(run.step(id).is_err());
             fs::remove_file(policy)?;
-            let front = run.repo.state()?.delivery.map(|job| job.id);
-            assert_eq!(front, Some(id), "blamed the fix for a broken policy");
+            let front = fixes(&run.repo, false)?;
+            assert_eq!(
+                front.first(),
+                Some(&id),
+                "blamed the fix for a broken policy"
+            );
             let mut found = run.repo.inspect(id, true)?;
             found["evidence"]["candidate"]["proof"]["failure"] = json!("another failure");
             keep(&run.repo, &found)?;

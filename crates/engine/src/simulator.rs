@@ -20,11 +20,19 @@ const TEMPLATE_BYTES_MAX: usize = 16 * 1024;
 const MUTANT_DIFF_BYTES_MAX: usize = 1024 * 1024;
 const APPLY_OUTPUT_BYTES_MAX: usize = 64 * 1024;
 const APPLY_TIMEOUT_SECS: u64 = 30;
+const GOOD_MERGES: &str = "SELECT json_quote(merged) FROM (
+        SELECT id, coalesce(
+            record ->> '$.delivery.merged', record ->> '$.run.proposal.commit'
+        ) AS merged FROM run
+        WHERE record ->> '$.outcome' = 'landed' AND (
+            coalesce(record ->> '$.delivery.gate', '') <> 'failed'
+            OR record ->> '$.delivery.own' = 'passed'
+        ) ORDER BY id DESC LIMIT ?1
+    ) ORDER BY id";
 const _: () = {
     assert!(FIRST > MUTANT_FIRST);
     assert!(MUTANT_COUNT <= COUNT);
     assert!(MUTANT_FIRST + MUTANT_COUNT <= FIRST);
-    assert!(MUTANTS_MAX * 43 < LEDGER_BYTES_MAX);
     assert!(TEMPLATE_BYTES_MAX < LEDGER_BYTES_MAX);
     assert!(TEMPLATE_BYTES_MAX <= PROBE_BYTES_MAX);
 };
@@ -75,12 +83,7 @@ impl Repo {
         ledger.clear_resolved(self)?;
         ledger.head = head;
         (ledger.slices, ledger.skipped) = (ledger.slices + 1, ledger.skipped + 1);
-        let is_mutated = ledger.slices.is_multiple_of(MUTATION_PERIOD);
-        let mutant = ledger.cursor.checked_rem(ledger.mutants.len());
-        let undone = mutant
-            .filter(|_| is_mutated)
-            .map(|at| ledger.mutants[at].clone());
-        ledger.cursor = ledger.cursor.wrapping_add(usize::from(undone.is_some()));
+        let undone = ledger.mutant(self)?;
         let (first, count) = if undone.is_some() {
             (MUTANT_FIRST, MUTANT_COUNT)
         } else {
@@ -102,13 +105,19 @@ impl Repo {
         Ok(Some((runtime, slice)))
     }
 
+    fn touched(&self, sha: &str) -> String {
+        assert!(is_commit(sha));
+        let parent = format!("{sha}^");
+        let files = self.git(&["diff", "--name-only", "--no-renames", "-z", &parent, sha]);
+        files.unwrap_or_default()
+    }
+
     pub(crate) fn can_undo(&self, plan: &Plan, root: &Path, sha: &str) -> Result<bool> {
         ensure!(is_commit(sha), "invalid mutation");
         let (ledger, runtime) = (Ledger::load(self)?, plan.recipe.runtime);
         let inventory = self.discover_base(plan.base.clone(), Some(runtime))?;
         let scope = inventory.path_scope(runtime);
-        let parent = format!("{sha}^");
-        let files = self.git(&["diff", "--name-only", "--no-renames", "-z", &parent, sha])?;
+        let files = self.touched(sha);
         let is_test = |file: &str| {
             let name = file.rsplit('/').next();
             file.contains(".test.")
@@ -141,24 +150,11 @@ impl Repo {
         ledger.save(self)
     }
 
-    pub fn record_simulation_mutant(&self, sha: &str) -> Result<()> {
-        if !is_commit(sha) || !self.simulates()? {
-            return Ok(());
-        }
-        let mut ledger = Ledger::load(self)?;
-        let parent = format!("{sha}^");
-        let files = self.git(&["diff", "--no-renames", "--name-only", "-z", &parent, sha])?;
-        let mut files = files.split_terminator('\0');
-        let is_covered = ledger.support_roots.is_empty() || files.any(|file| ledger.supports(file));
-        if !is_covered || ledger.mutants.iter().any(|known| known == sha) {
-            return Ok(());
-        }
-        ledger.mutants.push(sha.to_owned());
-        let excess = ledger.mutants.len().saturating_sub(MUTANTS_MAX);
-        ledger.mutants.drain(..excess);
-        assert!(ledger.mutants.len() <= MUTANTS_MAX);
-        assert_eq!(ledger.mutants.last().map(String::as_str), Some(sha));
-        ledger.save(self)
+    pub fn good_merges(&self) -> Result<Vec<String>> {
+        let merged: Vec<String> = self.read(GOOD_MERGES, [MUTANTS_MAX as u32])?;
+        assert!(merged.len() <= MUTANTS_MAX);
+        assert!(merged.iter().all(|sha| !sha.is_empty()));
+        Ok(merged)
     }
 }
 
@@ -191,6 +187,7 @@ impl Ledger {
                 "invalid simulator probe template"
             );
         }
+        ensure!(self.mutants.len() <= MUTANTS_MAX, "too many mutations");
         ensure!(
             self.escape_shas.len() <= ESCAPE_SHAS_MAX,
             "invalid escape history"
@@ -223,6 +220,25 @@ impl Ledger {
         }
         assert!(self.failure.is_none() || bug.is_some());
         Ok(())
+    }
+
+    fn mutant(&mut self, repo: &Repo) -> Result<Option<String>> {
+        if !self.slices.is_multiple_of(MUTATION_PERIOD) {
+            return Ok(None);
+        }
+        let merged = [self.mutants.clone(), repo.good_merges()?].concat();
+        ensure!(merged.iter().all(|sha| is_commit(sha)), "invalid mutation");
+        assert!(merged.len() <= 2 * MUTANTS_MAX);
+        for _ in 0..merged.len() {
+            let sha = &merged[self.cursor % merged.len()];
+            self.cursor = self.cursor.wrapping_add(1);
+            let files = repo.touched(sha);
+            let mut files = files.split_terminator('\0');
+            if self.support_roots.is_empty() || files.any(|file| self.supports(file)) {
+                return Ok(Some(sha.clone()));
+            }
+        }
+        Ok(None)
     }
 
     fn record_mutant(&mut self, sha: &str, verdict: &Verdict) {

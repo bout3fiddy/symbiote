@@ -1,5 +1,6 @@
 use super::*;
 use std::time::Duration;
+use symbiote_engine::{Sheet, line::Progress};
 
 const HOLD: Duration = Duration::from_millis(300);
 const KEY: &str = "worker:Bun";
@@ -58,7 +59,171 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     ] {
         check(case, event).with_context(|| format!("{event:?} during a re-check"))?;
     }
+    overtaken(case).context("a re-check whose claim was lost")?;
+    for is_merged in [false, true] {
+        late_step(case, is_merged).context("a delivery step whose claim was lost")?;
+    }
     new_policy(case)
+}
+
+fn overtake(
+    repo: &Repo,
+    saves: u64,
+    id: u64,
+    host: &mut MemHost,
+    probe: &mut RebaseProbe,
+) -> Result<Value> {
+    let store = repo.store();
+    assert!(repo.recover_workers()?.is_empty());
+    fuse::light(&store, &crash::TABLES, Cut::AtSave)?;
+    fuse::refuel(&store, saves)?;
+    let next = repo.accept_with(id, ANY_TIME, || Ok(Some(host)), Some(probe));
+    assert!(next.is_err(), "outlived its last save");
+    fuse::refuel(&store, SAVES_MAX)?;
+    assert_eq!(repo.approvals()?[0].state, Progress::Taken);
+    known(repo, id)
+}
+
+fn known(repo: &Repo, id: u64) -> Result<Value> {
+    let fixes = repo.approvals()?;
+    assert_eq!(fixes.len(), 1);
+    Ok(json!([fixes, repo.inspect(id, true)?, repo.state()?]))
+}
+
+struct Overtaken<'a> {
+    repo: &'a Repo,
+    id: u64,
+    host: MemHost,
+    probes: [RebaseProbe; 2],
+    seen: Option<Value>,
+}
+
+impl Workers for Overtaken<'_> {
+    fn execute(
+        &mut self,
+        step: &Step,
+        plan: &Plan,
+        snapshot: &Snapshot,
+        sheet: &mut Sheet,
+    ) -> Result<Reply> {
+        let [own, next] = &mut self.probes;
+        let reply = own.execute(step, plan, snapshot, sheet)?;
+        assert!(self.seen.is_none(), "went on without its claim");
+        self.seen = Some(overtake(self.repo, 2, self.id, &mut self.host, next)?);
+        assert_eq!(next.dispatches, 1);
+        Ok(reply)
+    }
+}
+
+fn pushed(root: &Path, case: Sample, mode: Option<Change>) -> Result<(Repo, u64, MemHost)> {
+    let repo = init(root, case)?;
+    let id = proposal(&repo, case, mode.unwrap_or(Change::Disjoint))?
+        .ticket
+        .id;
+    if let Some(mode) = mode {
+        advance(&repo, case, mode)?;
+    }
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        branch_running: true,
+        ..Default::default()
+    };
+    let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
+    for _ in 0..2 {
+        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut idle))?;
+    }
+    assert_eq!((idle.dispatches, host.published.len()), (0, 1));
+    Ok((repo, id, host))
+}
+
+fn overtaken(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, mut host) = pushed(dir.path(), case, Some(Change::Disjoint))?;
+    let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
+    let mut seen = Value::Null;
+    let begun = repo.accept_with(
+        id,
+        ANY_TIME,
+        || {
+            assert!(repo.recover_workers()?.is_empty());
+            seen = known(&repo, id)?;
+            Ok(Some(&mut host))
+        },
+        Some(&mut idle),
+    );
+    assert!(
+        begun.is_err() && idle.dispatches == 0,
+        "began without a claim"
+    );
+    assert_eq!(known(&repo, id)?, seen, "began without a claim");
+    let mut late = Overtaken {
+        repo: &repo,
+        id,
+        host: MemHost {
+            main: host.main.clone(),
+            branch: host.branch.clone(),
+            branch_running: true,
+            ..Default::default()
+        },
+        probes: [
+            RebaseProbe::new(case, Verdict::Approve)?,
+            RebaseProbe::new(case, Verdict::Approve)?,
+        ],
+        seen: None,
+    };
+    let answer = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut late));
+    assert!(answer.is_err(), "a late answer counted");
+    let seen = late.seen.context("never overtaken")?;
+    assert_eq!(
+        known(&repo, id)?,
+        seen,
+        "a late answer left something behind"
+    );
+    host.branch_running = false;
+    assert!(repo.recover_workers()?.is_empty());
+    let settled = follow(&repo, id, &mut host, &mut late.probes[0])?;
+    assert_eq!((settled.0.as_str(), host.merges), ("landed", 1));
+    Ok(())
+}
+
+fn late_step(case: Sample, is_merged: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, mut host) = pushed(dir.path(), case, None)?;
+    host.branch_running = false;
+    let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
+    let failed = "UPDATE line SET body = json_set(body, '$.tries', 1,
+        '$.failed', json_array('slow')) WHERE kind = 'approval'";
+    assert_eq!(repo.write(failed, [])?, 1);
+    if is_merged {
+        repo.accept(id, || Ok(&mut host))?;
+        assert_eq!(repo.flaky()?, ["slow"]);
+    }
+    let merges = u32::from(is_merged);
+    let mut seen = Value::Null;
+    let answer = repo.accept_with(
+        id,
+        ANY_TIME,
+        || {
+            seen = overtake(&repo, 1, id, &mut host, &mut idle)?;
+            Ok(Some(&mut host))
+        },
+        None,
+    );
+    assert!(answer.is_err(), "a late step counted");
+    assert_eq!(known(&repo, id)?, seen, "a late step left something behind");
+    assert_eq!(
+        (host.merges, host.published.len()),
+        (merges, 1),
+        "a late write"
+    );
+    assert_eq!(repo.flaky()?.len(), usize::from(is_merged));
+    assert!(repo.good_merges()?.is_empty(), "learnt from a lost claim");
+    assert!(repo.recover_workers()?.is_empty());
+    let settled = follow(&repo, id, &mut host, &mut idle)?;
+    assert_eq!((settled.0.as_str(), host.merges), ("landed", 1));
+    assert_eq!(repo.flaky()?, ["slow"]);
+    assert_eq!(repo.good_merges()?, [host.main]);
+    Ok(())
 }
 
 fn new_policy(case: Sample) -> Result<()> {
@@ -81,8 +246,11 @@ fn new_policy(case: Sample) -> Result<()> {
     assert_eq!(run.outcome, Outcome::Ready);
     let policy = json!(repo.github_policy()?);
     assert_eq!(policy["checks"], json!(["all tests"]));
-    let fix = json!(repo.state()?.delivery);
-    assert_eq!(fix["policy"], policy, "opened a fix under an old policy");
+    let fix = json!(repo.deliveries()?);
+    assert_eq!(
+        fix[0]["body"]["policy"], policy,
+        "opened a fix under an old policy"
+    );
     advance(&repo, case, Change::Disjoint)?;
     let mut host = MemHost {
         main: repo.base()?.head,
@@ -93,19 +261,7 @@ fn new_policy(case: Sample) -> Result<()> {
 
 fn check(case: Sample, event: Meanwhile) -> Result<()> {
     let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
-    advance(&repo, case, Change::Disjoint)?;
-    let mut host = MemHost {
-        main: repo.base()?.head,
-        main_running: true,
-        ..Default::default()
-    };
-    for _ in 0..2 {
-        let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
-        repo.accept_with(id, || Ok(&mut host), Some(&mut idle))?;
-        assert_eq!(idle.dispatches, 0);
-    }
+    let (repo, id, mut host) = pushed(dir.path(), case, Some(Change::Disjoint))?;
     let mut team = Open {
         repo: &repo,
         inner: RebaseProbe::new(case, Verdict::Approve)?,
@@ -119,7 +275,7 @@ fn check(case: Sample, event: Meanwhile) -> Result<()> {
             drop(held);
         });
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            repo.accept_with(id, || Ok(&mut host), Some(&mut team))
+            repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut team))
         }))
     });
     assert_eq!(result.is_err(), event == Meanwhile::Crash);
@@ -132,9 +288,16 @@ fn check(case: Sample, event: Meanwhile) -> Result<()> {
         return Ok(());
     }
     assert!(!matches!(result, Ok(Ok(_))), "stale re-check was kept");
-    assert_eq!(state.delivery.is_none(), event == Meanwhile::Withdraw);
+    assert_eq!(repo.deliveries()?.is_empty(), event == Meanwhile::Withdraw);
+    if event == Meanwhile::Withdraw {
+        let told = resume::told(&repo.inspect(id, false)?["prior_attempts"]);
+        assert!(
+            !told.to_string().contains("pending"),
+            "forgot what it paid for"
+        );
+    }
     if event == Meanwhile::Crash {
-        host.main_running = false;
+        host.branch_running = false;
         let repo = Repo::open(&repo.root)?;
         assert!(repo.recover_workers()?.is_empty());
         reopened::settle(&repo, id, case, &mut host)?;

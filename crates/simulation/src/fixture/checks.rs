@@ -335,7 +335,7 @@ test("transient flake", () => expect(clampToMaximum(5, 5)).toBe(5))
     assert_eq!(calls, 1, "a passed trial was verified again");
     let state = repo.state()?;
     assert!(state.baseline_cache.is_empty(), "a trial is no baseline");
-    assert_eq!(state.delivery.map(|job| job.id), Some(run.ticket.id));
+    assert_eq!(fixes(&repo, false)?, [run.ticket.id]);
     let trace = repo.inspect(run.ticket.id, false)?;
     let stages = trace["stages"].as_array().context("missing stages")?;
     let verify = stages.iter().find(|stage| stage["action"] == "verify");
@@ -392,8 +392,7 @@ fn differential_proposal(repo: &Repo, id: u64) -> Result<()> {
     );
     assert_eq!(review["proposals_only"], true);
     assert_eq!(review["published"], false);
-    assert!(repo.state()?.delivery.is_none());
-    assert!(repo.state()?.queue.is_empty());
+    assert!(repo.deliveries()?.is_empty());
     let report = repo.report(1)?;
     let fixes = &report["north_star"];
     assert_eq!(fixes["ready"], 1);

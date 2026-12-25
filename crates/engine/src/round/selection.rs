@@ -107,7 +107,7 @@ impl Selection {
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
-        let busy = repo.held_files(state)?;
+        let busy = repo.held_files()?;
         let mut offered = repo.offered(now_ms()?)?;
         offered.retain(|row| row.starts(is_told, can_hunt));
         let seen = offered.iter().map(|row| row.id).collect();

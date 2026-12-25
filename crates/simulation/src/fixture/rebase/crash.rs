@@ -115,20 +115,30 @@ fn check(whole: &Life, cut: &Life) -> Result<bool> {
     let [all] = &whole.tally.runs[..] else {
         bail!("not one run");
     };
-    ensure!(cut.end == whole.end, "another end: {}", cut.end);
     ensure!(cut.lost.len() <= 1, "one death cost {:?}", cut.lost);
     let known: Vec<_> = all.questions().collect();
     let (asked, unpriced): (Vec<_>, Vec<_>) =
         cut.tally.lost.iter().partition(|text| !text.is_null());
     ensure!(asked.iter().all(|text| known.contains(text)), "asked anew");
     ensure!(unpriced.len() == cut.stopped.len(), "lost {unpriced:?}");
+    let mut end = whole.end.clone();
     let (runs, tries) = match (&cut.stopped[..], &cut.lost[..]) {
         ([], _) => (vec![all.clone()], 1),
         ([1], [at]) if cut.tally.runs[0].stages.len() < all.stages.len() => all.stopped(*at)?,
-        ([1], [at]) => all.stopped_late(*at, &whole.end["patch"])?,
+        ([1], [at]) => {
+            let (runs, tries) = all.stopped_late(*at, &whole.end["patch"])?;
+            if tries == 2 {
+                let (tree, fix) = (&whole.end["published"][0][1], &whole.end["approved"][0]);
+                let above = &fix[3];
+                end["published"] = json!([[false, tree], [true, tree]]);
+                end["approved"] = json!([[false, "done", "stale", above], fix]);
+            }
+            (runs, tries)
+        }
         other => bail!("stopped at {other:?}"),
     };
     ensure!(cut.tally.runs == runs, "{:?}, not {runs:?}", cut.tally.runs);
+    ensure!(cut.end == end, "ended as {}, not {end}", cut.end);
     ensure!(cut.bugs == json!([[tries, "landed"]]), "{}", cut.bugs);
     let asked = runs.iter().flat_map(Told::questions);
     let asked = asked.filter(|text| !text.is_null()).count();
@@ -156,11 +166,9 @@ fn live(way: Way, death: Death) -> Result<Life> {
         }
         let [bills, told] = scene.bills()?;
         ensure!(bills == told, "paid {bills:?}, told of {told:?}");
-        if is_cut {
-            continue;
-        }
         let paid = &scene.team.team.model;
         match step {
+            Err(_) if is_cut => {}
             Err(error) if error.downcast_ref() == Some(&BudgetStop::UNPRICED) => {
                 assert_eq!(paid.stopped()?.len(), 1, "stopped for no reason");
             }
@@ -295,8 +303,7 @@ impl Scene {
     }
 
     fn work(&mut self) -> Result<()> {
-        let state = self.repo.state()?;
-        if state.delivery.is_some() && !self.is_moved {
+        if !self.is_moved && !fixes(&self.repo, false)?.is_empty() {
             let source = format!("unrelated = 1\n{}", self.case.source);
             fs::write(self.repo.root.join(self.case.path), source)?;
             let commit = ["-c", "commit.gpgSign=false", "commit", "-qam", "moved"];
@@ -304,12 +311,14 @@ impl Scene {
             self.host.main = self.repo.base()?.head;
             self.is_moved = true;
         }
-        if let Some(fix) = state.landing.first().or(state.delivery.as_ref()) {
+        if let Some(fix) = self.repo.due_delivery(u64::MAX)? {
             let (host, team) = (&mut self.host, &mut self.team);
-            let step = self.repo.accept_with(fix.id, || Ok(host), Some(team));
+            let step = self
+                .repo
+                .accept_with(fix, ANY_TIME, || Ok(Some(host)), Some(team));
             return step.map(|_| ());
         }
-        if !state.waiting.is_empty() {
+        if !self.repo.approvals()?.is_empty() {
             return self.repo.land_latest().map(|_| ());
         }
         let rested = "UPDATE line SET after_ms = 0 WHERE kind = 'files' AND after_ms > 0";
@@ -331,7 +340,7 @@ impl Scene {
 
     fn end(&self) -> Result<Value> {
         let state = self.repo.state()?;
-        let open = self.repo.working()?.len() + state.waiting.len() + state.open_fixes().count();
+        let open = self.repo.working()?.len() + self.repo.approvals()?.len();
         ensure!(open == 0, "left work behind: {}", json!(state));
         ensure!(self.host.branch.is_none(), "left a branch behind");
         let id = self.landed()?.context("nothing landed")?;
@@ -343,6 +352,17 @@ impl Scene {
         );
         let ends = [base, fix].map(|commit| commit.as_str().unwrap_or_default());
         let patch = self.repo.git(&["diff", ends[0], ends[1]])?;
+        let trees = |commit: &str| {
+            let [new, old] = ["", "^"].map(|up| format!("{commit}{up}^{{tree}}"));
+            self.repo.git(&["rev-parse", &new, &old])
+        };
+        let published = self.host.published.iter().map(|name| {
+            let name = name.strip_prefix("symbiote/").context("another branch")?;
+            let (run, commit) = name.split_once('-').context("another branch")?;
+            Ok(json!([run.parse::<u64>()? == id, trees(commit)?]))
+        });
+        let merged = receipt["merged"].as_str();
+        assert_eq!(merged, merged.map(|_| &*self.host.main), "merged another");
         let next = "SELECT json_quote(run) FROM next WHERE run = ?1";
         assert!(self.repo.read::<u64>(next, [id])?.is_empty());
         let left = "SELECT json_array(kind, run, tries) FROM line WHERE state <> 'done'";
@@ -350,7 +370,18 @@ impl Scene {
         let is_later = |row: &Value| *row == json!(["files", null, 0]);
         ensure!(!left.is_empty(), "no look after the fix");
         ensure!(left.iter().all(is_later), "left behind: {left:?}");
+        let approved = "SELECT json_array(json(iif(run = ?1, 'true', 'false')), state, outcome,
+            (SELECT kind FROM line AS above WHERE above.id = line.parent))
+            FROM line WHERE kind = 'approval' ORDER BY id";
+        let approved = self.repo.read::<Value>(approved, [id])?;
+        assert_eq!(
+            approved.last(),
+            Some(&json!([true, "done", "landed", "fix"]))
+        );
         Ok(json!({
+            "published":published.collect::<Result<Vec<_>>>()?,
+            "approved":approved,
+            "fix":trees(ends[1])?,
             "receipt":[receipt["outcome"], receipt["gate"], receipt["own"]],
             "merges":self.host.merges,
             "patch":format!("{patch}\n"),

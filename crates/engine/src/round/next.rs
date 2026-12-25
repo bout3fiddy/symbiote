@@ -110,16 +110,6 @@ impl Repo {
         Ok(runs)
     }
 
-    pub(crate) fn saved_step(&self, run: u64) -> Result<Option<(Unfinished, Value)>> {
-        assert!(run > 0);
-        let sql = format!("SELECT json_array({LEFT}, json(record)) FROM next WHERE run = ?1");
-        let mut saved = self.read::<(Unfinished, Value)>(&sql, [run])?;
-        assert!(saved.len() <= 1);
-        assert!(saved.iter().all(|(_, next)| next.is_object()));
-        assert!(saved.iter().all(|(left, _)| left.id == run));
-        Ok(saved.pop())
-    }
-
     pub(super) fn due(&self, is_out: &impl Fn(&u64) -> bool) -> Result<Option<(u64, bool)>> {
         let now_ms = now_ms()?;
         let begun = self.offered(now_ms)?.into_iter();

@@ -3,23 +3,14 @@ use super::*;
 pub(super) const USD: f64 = 0.125;
 pub(super) const CUT_OFFS: u32 = 3;
 const ATTEMPTS: u32 = 22;
+const SOON_MS: u64 = 45_000;
 
-const DAMAGES: [&str; 12] = [
-    "UPDATE next SET record = json_set(record, '$.more', 1)",
-    "UPDATE next SET record = json_set(record, '$.step', 'hunt')",
-    "UPDATE next SET record = json_set(record, '$.step',
-        json_object('repair', record -> '$.step.review.proof'))",
-    "UPDATE next SET record = json_set(record, '$.step',
-        json_object('prove', record -> '$.step.review.proof.claim'))",
-    "UPDATE next SET record = json_set(record, '$.step',
-        json_object('publish', record -> '$.step.review'))",
-    "UPDATE next SET record = json_set(record, '$.step', json_object('stop', 'ready'))",
-    "UPDATE next SET record = json_set(record, '$.hunter', 'other')",
-    "UPDATE next SET record = json_set(record, '$.step.review.edit.invariant', 'other')",
-    "UPDATE next SET record = json_set(record, '$.step.review.proof.failure', 'other')",
-    "UPDATE next SET record = json_set(record, '$.step.review.proof.claim.title', 'other')",
-    "DELETE FROM next",
+const DAMAGES: [&str; 4] = [
+    "UPDATE line SET body = json_set(body, '$.failure', 'other') WHERE kind = 'approval'",
+    "UPDATE line SET body = json_set(body, '$.failure', NULL) WHERE kind = 'approval'",
     "UPDATE attempt SET record = json_set(record, '$.meter.replays[0]', 'other')
+        WHERE record ->> '$.action' = 'prove'",
+    "UPDATE attempt SET record = json_set(record, '$.result', 'unproven')
         WHERE record ->> '$.action' = 'prove'",
 ];
 
@@ -47,11 +38,13 @@ fn cut_short(root: &Path, case: Sample) -> Result<(Repo, u64, MemHost, RebasePro
     };
     let mut probe = RebaseProbe::new(case, Verdict::Interrupted)?;
     for _ in 0..2 {
-        repo.accept_with(id, || Ok(&mut host), Some(&mut probe))?;
+        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe))?;
     }
-    let cut = repo.accept_with(id, || Ok(&mut host), Some(&mut probe));
+    let cut = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe));
     assert!(cut.is_err(), "an unknown review counted");
     assert_eq!((probe.dispatches, host.merges), (3, 0));
+    let soon = symbiote_engine::now_ms()? + SOON_MS;
+    assert_eq!(repo.due_delivery(soon)?, None, "looks before it may ask");
     probe.inner.model.verdict = Verdict::Approve;
     assert_eq!(waited(&repo)?, 1);
     Ok((repo, id, host, probe))
@@ -65,7 +58,7 @@ fn restarted(case: Sample) -> Result<()> {
     }
     for is_paused in [true, false] {
         assert!(repo.pause(is_paused)?.is_empty());
-        repo.accept_with(id, || Ok(&mut host), Some(&mut probe))?;
+        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe))?;
         let done = u32::from(!is_paused);
         assert_eq!((probe.dispatches, host.merges), (3 + done, done));
     }
@@ -98,36 +91,31 @@ fn skipped(case: Sample) -> Result<()> {
     };
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
     for _ in 0..3 {
-        repo.accept_with(id, || Ok(&mut host), Some(&mut probe))?;
+        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe))?;
     }
     assert_eq!(probe.dispatches, 2, "never checked on the newer main");
     fs::write(repo.root.join("more.ts"), "export const more = 1\n")?;
     repo.git(&["add", "more.ts"])?;
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "more"])?;
     (host.main, host.branch_running) = (repo.base()?.head, false);
-    repo.accept_with(id, || Ok(&mut host), Some(&mut probe))?;
-    let ahead = "UPDATE next SET record = json_set(record, '$.step', json_object('publish',
-        (SELECT proof -> '$.candidate' FROM run))) WHERE record -> '$.step.prove' IS NOT NULL";
-    assert_eq!(repo.write(ahead, [])?, 1);
     let settled = follow(&repo, id, &mut host, &mut probe)?;
-    assert_eq!(settled, ("stale".to_owned(), 0), "took an older check");
-    assert_eq!((probe.dispatches, host.merges), (2, 0));
-    reopened::check_reopened(&repo, id)
+    assert_eq!(settled, ("landed".to_owned(), 0));
+    let went_on = (probe.dispatches, host.merges);
+    assert_eq!(went_on, (4, 1), "took a check of an older main");
+    Ok(())
 }
 
 fn unread(case: Sample, damage: &str) -> Result<()> {
     let dir = tempdir()?;
     let (repo, id, mut host, mut probe) = cut_short(dir.path(), case)?;
     assert_eq!(repo.write(damage, [])?, 1);
-    let kept = || repo.read::<Value>("SELECT record FROM next", []);
-    let (saved, paid) = (kept()?, cost(&repo)?);
+    let paid = cost(&repo)?;
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, ("stale".to_owned(), 0), "{damage}");
     assert_eq!(follow(&repo, id, &mut host, &mut probe)?, settled);
     let went_on = (probe.dispatches, host.merges);
     assert_eq!(went_on, (3, 0), "trusted a step it can't read: {damage}");
     assert_eq!(cost(&repo)?.to_bits(), paid.to_bits());
-    assert_eq!(kept()?, saved, "lost what it can't read");
     assert!(host.branch.is_none());
     reopened::check_reopened(&repo, id)
 }
@@ -163,7 +151,7 @@ fn killed(case: Sample) -> Result<()> {
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
-    let mut step = || repo.accept_with(id, || Ok(&mut host), Some(&mut probe));
+    let mut step = || repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe));
     for _ in 0..2 {
         step()?;
     }
@@ -174,7 +162,7 @@ fn killed(case: Sample) -> Result<()> {
     let store = repo.store();
     fuse::light(&store, &crash::TABLES, Cut::AtSave)?;
     for _ in 0..CUT_OFFS {
-        fuse::refuel(&store, 1)?;
+        fuse::refuel(&store, 2)?;
         assert!(step().is_err(), "outlived its last save");
         fuse::refuel(&store, SAVES_MAX)?;
         Repo::open(&repo.root)?.recover_workers()?;
@@ -196,7 +184,7 @@ fn lost(case: Sample) -> Result<()> {
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Interrupted)?;
-    let mut step = || repo.accept_with(id, || Ok(&mut host), Some(&mut probe));
+    let mut step = || repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe));
     for _ in 0..2 {
         step()?;
     }

@@ -67,7 +67,7 @@ pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
     repo.git(&["switch", "-qc", "other"])?;
     assert!(repo.land_run(2).is_err());
     assert!(repo.base()?.head == base.head, "stale landing");
-    assert!(repo.state()?.waiting.contains(2), "lost a waiting fix");
+    assert_eq!(repo.approvals()?[0].run, Some(2), "lost a waiting fix");
     repo.git(&["switch", "-q", "main"])?;
 
     Ok(actions)
@@ -87,7 +87,7 @@ pub(super) fn check_handoff(case: Sample) -> Result<()> {
     };
     automatic.round(&mut script(case)?)?;
     let recovered = Repo::open(queued.path())?;
-    assert!(recovered.state()?.delivery.is_some_and(|d| d.id == 1));
+    assert_eq!(fixes(&recovered, false)?, [1]);
     assert!(recovered.land_run(1).is_err(), "lost automatic handoff");
     recovered.withdraw(1)?;
 

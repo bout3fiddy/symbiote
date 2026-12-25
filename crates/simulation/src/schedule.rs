@@ -61,27 +61,15 @@ pub(super) fn replay() {
 }
 
 pub(super) fn delivery() {
-    use symbiote_core::schedule::{DELIVERY_WAIT_SECS, advance_delivery, delay};
-    for immediate in [false, true] {
-        assert_eq!(delay(90, false, immediate), 90);
-        assert_eq!(delay(0, true, immediate), 0);
-    }
-    assert_eq!(delay(90, true, true), 0);
-    assert_eq!(delay(90, true, false), DELIVERY_WAIT_SECS);
-    assert_eq!(delay(3, true, false), 3);
-    for changed in [false, true] {
-        for preparing in [false, true] {
-            assert!(advance_delivery(1, 2, preparing, changed));
-            assert_eq!(
-                advance_delivery(1, 1, preparing, changed),
-                preparing && changed
-            );
-        }
-    }
+    use symbiote_core::schedule::{DELIVERY_WAIT_SECS, delay};
+    assert_eq!(delay(90, false), 90);
+    assert_eq!(delay(90, true), DELIVERY_WAIT_SECS);
+    assert_eq!(delay(3, true), 3);
+    assert_eq!(delay(0, true), 0);
 }
 
 fn delivery_retry() {
-    use symbiote_core::schedule::{DELIVERY_WAIT_SECS, DeliveryCheck, RESUME_SECS, sync_due};
+    use symbiote_core::schedule::{RESUME_SECS, sync_due};
     assert!(
         sync_due(true, true, Some(RESUME_SECS)),
         "a paused main waits"
@@ -89,18 +77,6 @@ fn delivery_retry() {
     assert!(!sync_due(true, true, Some(RESUME_SECS - 1)));
     assert!(sync_due(false, false, None) && !sync_due(false, false, Some(RESUME_SECS)));
     assert!(!sync_due(false, true, None), "a delivery syncs by itself");
-    let failed = DeliveryCheck::record(1, &Err::<(), _>("unavailable"));
-    assert_eq!(failed, DeliveryCheck::Failed(1));
-    for elapsed in 0..DELIVERY_WAIT_SECS {
-        assert!(failed.defer(1, elapsed));
-        assert!(!failed.defer(2, elapsed));
-    }
-    assert!(!failed.defer(1, DELIVERY_WAIT_SECS));
-    let recovered = DeliveryCheck::record(1, &Ok::<_, ()>(()));
-    assert_eq!(recovered, DeliveryCheck::Checked(1));
-    assert!(recovered.defer(1, 0));
-    assert!(!recovered.defer(2, 0));
-    assert!(!recovered.defer(1, DELIVERY_WAIT_SECS));
 }
 
 fn cut_offs() {
@@ -128,5 +104,8 @@ fn cut_offs() {
         let told = (left.id, left.cut_offs, left.after_ms);
         assert_eq!(told, (7, cut_offs, after_ms), "{cuts:?}");
         assert_eq!(left.is_given_up(), cut_offs == 3, "{cuts:?}");
+        assert_eq!(left.tried(Some(Killed), true), left, "an idle try counts");
+        assert_eq!(left.tried(None, false), first);
+        assert_eq!(first.tried(Some(cuts[0]), false), once(first, &cuts[0]));
     }
 }

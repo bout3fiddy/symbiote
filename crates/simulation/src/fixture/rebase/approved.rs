@@ -1,0 +1,189 @@
+use super::queued::{Burst, another, fill, propose};
+use super::*;
+use symbiote_core::accept::Phase;
+use symbiote_engine::now_ms;
+
+const SOON_MS: u64 = 6_000;
+const LATER_MS: u64 = 60_000;
+
+pub(super) fn replay(case: Sample) -> Result<()> {
+    by_hand(case).context("a fix approved by hand")?;
+    at_once(case).context("two fixes at once")?;
+    resting(case).context("a fix that rests")?;
+    away(case).context("a fix that can't go on")?;
+    red_main(case).context("fixes on a red main")
+}
+
+fn two(root: &Path, case: Sample) -> Result<(Burst, [u64; 2])> {
+    let repo = init(root, case)?;
+    fill(&repo, &[another(case, "other")])?;
+    let first = propose(&repo, another(case, "other"))?;
+    let second = propose(&repo, case)?;
+    let run = Burst {
+        host: MemHost {
+            main: repo.base()?.head,
+            ..Default::default()
+        },
+        probe: RebaseProbe::new(case, Verdict::Approve)?,
+        repo,
+    };
+    assert_eq!(fixes(&run.repo, false)?, [first, second]);
+    Ok((run, [first, second]))
+}
+
+fn due(repo: &Repo, wait_ms: u64) -> Result<Option<u64>> {
+    repo.due_delivery(now_ms()? + wait_ms)
+}
+
+fn by_hand(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    counted_preflight(&repo)?;
+    let policy = repo.state_dir.join("github.json");
+    let kept = fixture_text(&policy)?;
+    fs::remove_file(&policy)?;
+    let run = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    }
+    .round(&mut script(case)?)?
+    .context("missing candidate")?;
+    let id = run.ticket.id;
+    let given = repo.next(now_ms()?)?.context("nothing to hand out")?;
+    fs::write(&policy, kept)?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    let early = repo.accept(id, || Ok(&mut host));
+    assert!(
+        early.is_err() && repo.deliveries()?.is_empty(),
+        "taken from an agent"
+    );
+    let expired = "UPDATE line SET after_ms = 1 WHERE kind = 'approval'";
+    assert_eq!(repo.write(expired, [])?, 1);
+    let mut told = repo.accept(id, || Ok(&mut host))?;
+    let claim = given["claim"].as_u64().context("missing claim")?;
+    let late = repo.done(id, Some(claim.try_into()?), None, Some("no"));
+    assert!(late.is_err(), "an agent ended a fix on its way to GitHub");
+    assert_eq!(fixes(&repo, false)?, [id]);
+    for _ in 0..2 {
+        assert!(told["pending"].is_object());
+        told = repo.accept(id, || Ok(&mut host))?;
+    }
+    assert_eq!(told["outcome"], "landed");
+    assert_eq!((host.merges, host.published.len()), (1, 1));
+    let ended = "SELECT json_array(state, outcome) FROM line WHERE kind = 'approval'";
+    let ended = repo.read::<Value>(ended, [])?;
+    assert_eq!(ended, [json!(["done", "landed"])]);
+    Ok(())
+}
+
+fn at_once(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    let (repo, host) = (&run.repo, &mut run.host);
+    repo.accept(first, || {
+        for id in [first, second] {
+            let other = repo.accept(id, || -> Result<&mut MemHost> {
+                bail!("asked GitHub about two fixes at once")
+            });
+            let refused = other.err().context("two fixes at once")?;
+            assert!(!format!("{refused:#}").contains("asked"), "{refused:#}");
+        }
+        Ok(host)
+    })?;
+    assert_eq!(due(&run.repo, 0)?, None, "a second fix on its way");
+    assert_eq!(due(&run.repo, SOON_MS)?, Some(first));
+    for _ in 0..4 * SETTLE_STEPS_MAX {
+        let Some(id) = run.repo.due_delivery(u64::MAX)? else {
+            break;
+        };
+        run.step(id)?;
+        run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
+    }
+    assert!(run.repo.approvals()?.is_empty(), "left a fix behind");
+    assert_eq!(run.host.merges, 2);
+    for id in [first, second] {
+        assert_eq!(run.repo.inspect(id, false)?["outcome"], "landed");
+    }
+    Ok(())
+}
+
+fn resting(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    assert_eq!(due(&run.repo, 0)?, Some(first));
+    let policy = run.repo.state_dir.join("policy.json");
+    fs::write(&policy, "{")?;
+    assert!(run.step(first).is_err());
+    fs::remove_file(policy)?;
+    assert_eq!(due(&run.repo, 0)?, Some(second), "held up by a fix at rest");
+    run.step(second)?;
+    assert_eq!(due(&run.repo, SOON_MS)?, Some(second));
+    assert_eq!(due(&run.repo, LATER_MS)?, Some(second), "two at once");
+    assert!(run.step(first).is_err(), "two at once by hand");
+    run.step(second)?;
+    assert_eq!(
+        (run.host.merges, fixes(&run.repo, true)?),
+        (1, vec![second])
+    );
+    assert_eq!(due(&run.repo, 0)?, None);
+    run.repo.wake_deliveries()?;
+    assert_eq!(due(&run.repo, 0)?, Some(second));
+    Ok(())
+}
+
+fn away(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    run.step(first)?;
+    assert_eq!(due(&run.repo, 0)?, None);
+    let seen = std::mem::replace(&mut run.host.main, "d".repeat(40));
+    assert!(run.step(first).is_err(), "built on a main it can't see");
+    let phase = &run.repo.deliveries()?[0].approval()?.phase.clone();
+    assert_eq!(*phase, Phase::Preparing, "in flight without its branch");
+    assert_eq!(due(&run.repo, 0)?, Some(second), "held up by a rebase");
+    run.host.main = seen;
+    run.step(second)?;
+    let policy = run.repo.state_dir.join("policy.json");
+    fs::write(&policy, "{")?;
+    assert!(run.step(second).is_err());
+    fs::remove_file(policy)?;
+    assert_eq!(due(&run.repo, SOON_MS)?, None);
+    let rested = "UPDATE line SET after_ms = 0 WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(run.repo.write(rested, [first])?, 1);
+    assert_eq!(due(&run.repo, 0)?, Some(first), "held up by an error");
+    assert_eq!(due(&run.repo, LATER_MS)?, Some(second), "two at once");
+    Ok(())
+}
+
+fn red_main(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (mut run, [first, second]) = two(dir.path(), case)?;
+    for _ in 0..2 {
+        run.step(first)?;
+    }
+    (run.host.red, run.host.denied) = (true, true);
+    assert_eq!(run.step(first)?["delivery"]["gate"], "failed");
+    assert_eq!(run.repo.red_main()?, Some(first));
+    assert_eq!(due(&run.repo, 0)?, Some(second));
+    run.step(second)?;
+    assert!(run.host.branch.is_none(), "built on a red main");
+    assert_eq!(due(&run.repo, SOON_MS)?, None, "asks too often");
+    assert_eq!(due(&run.repo, LATER_MS)?, Some(second));
+    run.host.red = false;
+    run.repo.git(&["reset", "-q", "--hard", &run.host.main])?;
+    for _ in 0..SETTLE_STEPS_MAX {
+        run.step(second)?;
+    }
+    assert_eq!(run.host.merges, 1, "merged while main was not cleared");
+    assert_eq!(run.repo.resume(|| Ok(&mut run.host))?, Some(first));
+    for _ in 0..2 {
+        run.step(second)?;
+    }
+    assert_eq!(run.repo.inspect(second, false)?["outcome"], "landed");
+    assert_eq!(run.host.merges, 2);
+    Ok(())
+}

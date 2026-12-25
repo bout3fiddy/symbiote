@@ -190,7 +190,7 @@ fn side_by_side(is_learning: bool) -> Result<()> {
     drop(lease);
     assert!(!repo.running()?);
     assert!(repo.working()?.is_empty());
-    assert!(repo.state()?.recent.len() == WORKERS, "leaked jobs");
+    assert!(repo.recent()?.len() == WORKERS, "leaked jobs");
     let told = reports(&repo, None)?;
     let runs = told[0]["runs"].as_array().context("missing runs")?;
     assert_eq!(runs.len(), 1, "several took the same report at once");

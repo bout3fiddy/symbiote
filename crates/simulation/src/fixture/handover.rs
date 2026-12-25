@@ -1,5 +1,7 @@
 use super::*;
-use symbiote_core::handover::LEASE_MS;
+use crate::fuse::{self, Cut, SAVES_MAX};
+use symbiote_core::accept::LEASE_MS;
+use symbiote_engine::{line::Progress, now_ms};
 
 const TYPED: &str =
     r#"{"packageManager":"bun@1.3.5","scripts":{"typecheck":"true","test":"bun test"}}"#;
@@ -20,7 +22,6 @@ pub(super) fn replay() -> Result<()> {
             repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", name])?;
         }
         allow(&repo, is_merged, &[case.path])?;
-        fs::write(repo.state_dir.join("simulation.json"), "{}")?;
         fs::write(dir.path().join("draft.md"), "unsaved")?;
         assert!(!repo.clean()?, "expected unsaved work in the checkout");
         assert!(repo.next(1).is_err(), "an unknown project looks empty");
@@ -35,7 +36,7 @@ pub(super) fn replay() -> Result<()> {
         assert_eq!(run.context("missing run")?.outcome, Outcome::Ready);
         let again = controller.round(&mut script(case)?)?;
         assert!(again.is_none(), "hunted in a file whose fix waits");
-        assert_eq!(repo.state()?.waiting.len(), 1);
+        assert_eq!(repo.approvals()?.len(), 1);
         let fix = repo.next(1)?;
         let fix = fix.context("a finished fix was not handed out")?;
         assert_eq!(fix["id"], 1);
@@ -45,16 +46,13 @@ pub(super) fn replay() -> Result<()> {
         let mut again = repo
             .next(1 + LEASE_MS)?
             .context("an abandoned fix is stuck")?;
-        assert_eq!(
-            (&fix["claim"], &again["claim"]),
-            (&json!(1), &json!(1 + LEASE_MS))
-        );
+        assert_eq!((&fix["claim"], &again["claim"]), (&json!(1), &json!(2)));
         again["claim"] = json!(1);
         assert_eq!(again, fix, "handed out another fix");
         let commit = fix["proposal"]["commit"].as_str();
         assert!(commit.is_some());
         moved_base(&repo, is_merged)?;
-        let now = Some(1 + LEASE_MS);
+        let now = Some(2);
         assert!(
             repo.done(1, now, commit, None).is_err(),
             "counted before it was merged"
@@ -64,9 +62,116 @@ pub(super) fn replay() -> Result<()> {
             "turned down without a reason"
         );
         settle(&repo, now, commit.filter(|_| is_merged))?;
-        assert!(repo.state()?.waiting.is_empty());
+        assert!(repo.approvals()?.is_empty());
         assert!(repo.done(1, now, commit, None).is_err(), "answered twice");
     }
+    local()
+}
+
+fn local() -> Result<()> {
+    landed_once()?;
+    for during in ["clean", "smudge"] {
+        raced(during).with_context(|| format!("a decline during {during}"))?;
+    }
+    for is_moved in [false, true] {
+        cut_short(is_moved).with_context(|| format!("cut short, moved: {is_moved}"))?;
+    }
+    Ok(())
+}
+
+fn proposed(root: &Path) -> Result<(Repo, u64, String)> {
+    let case = sample(Runtime::Python);
+    let repo = init(root, case)?;
+    let run = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |_| {},
+    }
+    .round(&mut script(case)?)?
+    .context("missing candidate")?;
+    assert_eq!(run.outcome, Outcome::Ready);
+    let fix = run.ticket.proposal.context("missing proposal")?;
+    Ok((repo, run.ticket.id, fix.commit))
+}
+
+fn raced(during: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, commit) = proposed(dir.path())?;
+    let (root, base) = (repo.root.display(), repo.base()?.head);
+    let answer = repo.state_dir.join("answer");
+    let symbiote = std::env::current_exe()?;
+    let decline = format!(
+        "'{}' done {id} '{root}' --declined no >/dev/null 2>&1 </dev/null; echo $? >>'{}'; cat",
+        symbiote.display(),
+        answer.display()
+    );
+    repo.git(&["config", &format!("filter.meanwhile.{during}"), &decline])?;
+    let source = repo.root.join(sample(Runtime::Python).path);
+    fs::create_dir(repo.root.join(".git/info"))?;
+    fs::write(
+        repo.root.join(".git/info/attributes"),
+        "* filter=meanwhile\n",
+    )?;
+    fs::write(&source, fixture_text(&source)?)?;
+    let landed = repo.land_run(id);
+    let first = fixture_text(&answer)?;
+    let is_declined = first.starts_with('0');
+    assert!(is_declined || first.starts_with('1'), "{first}");
+    assert_eq!(landed.is_err(), is_declined, "both won");
+    assert_eq!(is_declined, during == "clean");
+    let (head, outcome) = if is_declined {
+        (base, "declined")
+    } else {
+        (commit, "landed")
+    };
+    assert_eq!(repo.base()?.head, head, "a lost handover moved the branch");
+    assert_eq!(repo.inspect(id, false)?["outcome"], outcome);
+    assert!(repo.clean()? && repo.approvals()?.is_empty());
+    Ok(())
+}
+
+fn cut_short(is_moved: bool) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, commit) = proposed(dir.path())?;
+    let (store, base) = (repo.store(), repo.base()?.head);
+    let taken = repo.root.join(".git/index.lock");
+    if !is_moved {
+        fs::write(&taken, "")?;
+        assert!(repo.land_run(id).is_err());
+        assert_eq!(repo.approvals()?[0].state, Progress::Waiting);
+    }
+    fuse::light(&store, &["state", "run", "line"], Cut::AtSave)?;
+    fuse::refuel(&store, 1)?;
+    assert!(repo.land_run(id).is_err(), "outlived its last save");
+    fuse::refuel(&store, SAVES_MAX)?;
+    let head = [&base, &commit][usize::from(is_moved)];
+    assert_eq!(repo.base()?.head, *head);
+    assert_eq!(repo.approvals()?[0].state, Progress::Taken);
+    assert!(repo.next(now_ms()?)?.is_none(), "handed out a taken fix");
+    assert!(repo.done(id, None, None, Some("no")).is_err());
+    assert!(repo.recover_workers()?.is_empty());
+    if !is_moved {
+        assert_eq!(repo.inspect(id, false)?["outcome"], "ready");
+        fs::remove_file(&taken)?;
+        repo.land_run(id)?;
+    }
+    assert_eq!(repo.base()?.head, commit);
+    assert_eq!(repo.inspect(id, false)?["outcome"], "landed");
+    assert!(repo.clean()? && repo.approvals()?.is_empty());
+    Ok(())
+}
+
+fn landed_once() -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, commit) = proposed(dir.path())?;
+    repo.git(&["merge", "-q", "--ff-only", &commit])?;
+    let landed = std::thread::scope(|scope| {
+        let both = [0, 1].map(|_| scope.spawn(|| repo.land_run(id).is_ok()));
+        both.map(|one| one.join().expect("landed twice"))
+    });
+    assert_ne!(landed[0], landed[1], "one fix lands once");
+    assert!(repo.approvals()?.is_empty());
+    assert_eq!(repo.inspect(id, false)?["outcome"], "landed");
     Ok(())
 }
 
@@ -85,11 +190,7 @@ fn moved_base(repo: &Repo, is_landing: bool) -> Result<()> {
     let refusal = repo.land_latest().expect_err("landed on a moved base");
     let why = ["proposals only", "base changed"][usize::from(is_landing)];
     assert!(refusal.to_string().contains(why), "{refusal}");
-    assert_eq!(
-        repo.state()?.waiting.len(),
-        1,
-        "lost a fix it could not land"
-    );
+    assert_eq!(repo.approvals()?.len(), 1, "lost a fix it could not land");
     repo.git(&["reset", "-q", "--soft", "HEAD^"])?;
     Ok(())
 }
@@ -106,25 +207,28 @@ fn check_stages(repo: &Repo, checks: usize) -> Result<()> {
     Ok(())
 }
 
-fn settle(repo: &Repo, claim: Option<u64>, commit: Option<&str>) -> Result<()> {
+fn settle(repo: &Repo, claim: Option<u32>, commit: Option<&str>) -> Result<()> {
     let why = commit.is_none().then_some("The limit is a floor by design");
     if let Some(commit) = commit {
         repo.git(&["merge", "-q", "--ff-only", commit])?;
     }
-    let before = repo.state()?.waiting;
+    let before = repo.approvals()?;
     for late in [Some(1), None] {
         let answer = repo.done(1, late, commit, why);
         assert!(answer.is_err(), "an old claim answered for a newer one");
-        assert_eq!(repo.state()?.waiting, before);
+        assert_eq!(repo.approvals()?, before);
         assert!(repo.inspect(1, false)?["delivery"].is_null());
     }
     let record = repo.done(1, claim, commit, why)?;
     let outcome = [Outcome::Declined, Outcome::Landed][usize::from(commit.is_some())];
     assert_eq!(record.outcome, outcome);
     assert_eq!(repo.inspect(1, false)?["delivery"]["merged"], json!(commit));
-    let known = fixture_text(repo.state_dir.join("simulation.json"))?;
-    let landed = commit.is_some_and(|commit| known.contains(commit));
-    assert_eq!(landed, commit.is_some(), "the simulator never learns of it");
+    let merged: Vec<_> = commit.map(str::to_owned).into_iter().collect();
+    assert_eq!(
+        repo.good_merges()?,
+        merged,
+        "the simulator never learns of it"
+    );
     allow(repo, commit.is_some(), &["range.ts"])?;
     let plan = repo.plan(repo.discover(Some(Runtime::Bun))?, Runtime::Bun)?;
     let told = plan.advice.refuted_claims.first();

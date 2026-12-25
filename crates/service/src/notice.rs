@@ -74,7 +74,7 @@ pub fn status(repo: &Repo) -> Result<Value> {
     let mut value = read(repo, SERVICE)?.unwrap_or_default();
     if let Some(review) = read(repo, REVIEW)? {
         let id = review["id"].as_u64();
-        if repo.state()?.deliveries().any(|job| Some(job.id) == id) {
+        if repo.deliveries()?.iter().any(|fix| fix.run == id) {
             value["review"] = review;
         }
     }

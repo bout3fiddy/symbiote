@@ -75,7 +75,9 @@ const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done'";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE id = ?1 AND state = 'waiting'";
-const DUE: &str = "SELECT id FROM line WHERE state = 'waiting' AND after_ms <= ?1
+const DUE: &str = "SELECT id FROM line
+    WHERE iif(kind = 'approval', state <> 'done' AND body ->> '$.merged_nr' IS NULL,
+        state = 'waiting' AND after_ms <= ?1)
     AND (kind <> 'fix' OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed'))";
 const UP: &str = "up (id, is_reported, is_wide, harm, parent) AS (
@@ -459,6 +461,7 @@ pub fn write(db: &Saving<'_>, row: &Row, after_ms: Option<u64>) -> Result<()> {
 }
 
 pub fn withdraw(db: &Saving<'_>, id: u64, outcome: Outcome) -> Result<()> {
+    assert!(id > 0);
     assert_ne!(outcome, Outcome::Ready);
     let outcome = json!(outcome);
     assert!(outcome.is_string());
@@ -485,18 +488,17 @@ impl Repo {
         Ok(found)
     }
 
-    fn waiting(&self, now_ms: u64) -> Result<(Vec<Waiting>, usize)> {
+    fn waiting(&self, now_ms: u64) -> Result<Vec<Waiting>> {
         let waiting = self.read::<Waiting>(&climbing(DUE, OFFERED), [now_ms])?;
         assert!(waiting.len() / (Kind::Approval as usize + 1) <= OPEN_MAX as usize);
         assert!(waiting.iter().all(|row| row.id > 0));
-        let state = self.state()?;
-        Ok((waiting, state.queue.len() + state.waiting.len()))
+        Ok(waiting)
     }
 
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
-        let (waiting, ready) = self.waiting(now_ms)?;
+        let waiting = self.waiting(now_ms)?;
         let count = waiting.len();
-        let offered = line_up(waiting, &self.steps()?, ready);
+        let offered = line_up(waiting, &self.steps()?);
         assert!(offered.len() <= count);
         Ok(offered)
     }
@@ -507,12 +509,12 @@ impl Repo {
         tried: &BTreeSet<u64>,
         can_hunt: bool,
     ) -> Result<bool> {
-        let (mut waiting, ready) = self.waiting(now_ms)?;
+        let mut waiting = self.waiting(now_ms)?;
         let count = waiting.len();
         waiting.retain(|row| row.kind >= Kind::Bug || !tried.contains(&row.id));
         assert!(waiting.len() + tried.len() >= count);
         waiting.retain(|row| can_hunt || row.kind != Kind::Files);
-        Ok(is_quiet(&waiting, ready))
+        Ok(is_quiet(&waiting))
     }
 
     pub(crate) fn steps(&self) -> Result<Vec<Action>> {

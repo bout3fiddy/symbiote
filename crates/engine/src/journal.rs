@@ -169,6 +169,8 @@ pub struct Trace {
     pub seal: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery: Option<crate::acceptance::Receipt>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flaky: Vec<String>,
 }
 
 pub fn now() -> Result<u64> {
@@ -552,6 +554,7 @@ impl Trace {
                 && self.prior_attempts.len() <= STAGES_MAX
                 && self.changed.len() <= crate::learning::FILES_PER_REPAIR + 1
                 && self.companions.len() < crate::learning::FILES_PER_REPAIR
+                && self.flaky.len() <= FLAKY_MAX
                 && self.notes().all(|(_, note)| note.len() <= 2400),
             "bad run limits"
         );
@@ -614,6 +617,7 @@ impl Trace {
             feedback: None,
             seal: None,
             delivery: None,
+            flaky: vec![],
         })
     }
 
@@ -789,7 +793,12 @@ pub(crate) struct Evidence {
 
 const TRACE: &str = "SELECT record FROM trace WHERE id = ?1";
 const TRACES: &str = "SELECT record FROM trace
-    WHERE id > (SELECT record ->> '$.sequence' FROM state) - ?1 ORDER BY id DESC";
+    WHERE id > (SELECT max(id) FROM run) - ?1 ORDER BY id DESC";
+const FLAKY_MAX: usize = 64;
+const FLAKY: &str = "SELECT json_quote(value) FROM run, json_each(record, '$.flaky')
+    GROUP BY value ORDER BY max(run.id) DESC LIMIT ?1";
+const RECENT: &str = "SELECT json_set(record -> '$.run', '$.outcome', record ->> '$.outcome')
+    FROM run WHERE record ->> '$.outcome' IS NOT NULL ORDER BY written DESC LIMIT ?1";
 
 pub(crate) fn trace(db: &Connection, id: u64) -> Result<Option<Trace>> {
     let trace = rows::<Trace>(db, TRACE, [id])?.pop();
@@ -853,6 +862,19 @@ pub(crate) fn close_late(db: &Saving<'_>, id: u64) -> Result<bool> {
     Ok(true)
 }
 
+pub(crate) fn flaked(db: &Saving<'_>, id: u64, tests: Vec<String>) -> Result<()> {
+    assert!(id > 0);
+    assert!(tests.iter().all(|test| !test.is_empty()));
+    if tests.is_empty() {
+        return Ok(());
+    }
+    update(db, id, |trace| {
+        trace.flaky.extend(tests);
+        trace.flaky.truncate(FLAKY_MAX);
+        Ok(())
+    })
+}
+
 pub(crate) fn explain(db: &Saving<'_>, id: u64, reason: &str) -> Result<()> {
     assert!(!reason.is_empty());
     update(db, id, |trace| {
@@ -864,6 +886,27 @@ pub(crate) fn explain(db: &Saving<'_>, id: u64, reason: &str) -> Result<()> {
 }
 
 impl Repo {
+    pub fn last_run(&self) -> Result<u64> {
+        let last = self.read::<Option<u64>>("SELECT json_quote(max(id)) FROM run", [])?;
+        assert!(last.len() <= 1);
+        assert_ne!(last.first(), Some(&Some(0)));
+        Ok(last.into_iter().flatten().next().unwrap_or(0))
+    }
+
+    pub fn recent(&self) -> Result<Vec<crate::Record>> {
+        let ended: Vec<crate::Record> = self.read(RECENT, [crate::state::HISTORY_MAX as u32])?;
+        assert!(ended.len() <= crate::state::HISTORY_MAX);
+        assert!(ended.iter().all(|run| run.ticket.id > 0));
+        Ok(ended)
+    }
+
+    pub fn flaky(&self) -> Result<Vec<String>> {
+        let tests: Vec<String> = self.read(FLAKY, [FLAKY_MAX as u32])?;
+        assert!(tests.len() <= FLAKY_MAX);
+        assert!(tests.iter().all(|test| !test.is_empty()));
+        Ok(tests)
+    }
+
     pub(crate) fn evidence(&self, id: u64) -> Result<Option<Evidence>> {
         assert!(id > 0);
         let sql = "SELECT coalesce(proof -> '$.candidate.proof', proof -> '$.proof', proof)

@@ -421,7 +421,7 @@ fn single(case: Sample) -> Result<()> {
     let landed: Vec<_> = landed.map(|told| told["run"]["outcome"].clone()).collect();
     assert_eq!(landed, ["landed"], "{told:?}");
     assert_ne!(repo.base()?.head, base);
-    assert_eq!(repo.state()?.sequence, 1);
+    assert_eq!(repo.last_run()?, 1);
     attached(&repo, true, 2, |seen| {
         seen.until("sandbox_unavailable")?;
         let left = untold(seen.home)?;
@@ -430,7 +430,7 @@ fn single(case: Sample) -> Result<()> {
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
         assert_eq!(seen.until("complete")?["wait_secs"], DAY_SECS);
-        assert_eq!(repo.state()?.sequence, 2);
+        assert_eq!(repo.last_run()?, 2);
         Ok(())
     })
 }
@@ -443,35 +443,34 @@ fn unattended(case: Sample) -> Result<()> {
             let told = seen.until("sandbox_unavailable")?;
             assert_eq!(told["wait_secs"], secs, "asked again without a pause");
         }
-        assert_eq!(repo.state()?.sequence, 0);
+        assert_eq!(repo.last_run()?, 0);
         seen.switches.is_spent.store(true, Ordering::Relaxed);
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
         assert_eq!(seen.until("provider_budget")?["wait_secs"], DAY_SECS);
-        assert_eq!(repo.state()?.sequence, 0, "worked without an allowance");
+        assert_eq!(repo.last_run()?, 0, "worked without an allowance");
         seen.switches.is_spent.store(false, Ordering::Relaxed);
         assert!(repo.pause(true)?.is_empty());
         seen.wake()?;
         assert_eq!(seen.until("paused")?["wait_secs"], DAY_SECS);
-        assert_eq!(repo.state()?.sequence, 0, "worked in a pause");
+        assert_eq!(repo.last_run()?, 0, "worked in a pause");
         repo.pause(false)?;
         seen.wake()?;
         assert!(seen.rests()?);
         let state = repo.state()?;
-        assert_eq!((state.sequence, state.budget.rounds), (1, 1));
-        assert!(state.waiting.contains(1), "lost a finished fix");
-        let others = 2..=12;
+        assert_eq!((repo.last_run()?, state.budget.rounds), (1, 1));
+        assert_eq!(repo.approvals()?.len(), 1, "lost a finished fix");
         add(&repo, "other.py", case.source)?;
         seen.switches.is_fruitless.store(true, Ordering::Relaxed);
-        seen.change(|state| {
-            state.sequence = *others.end();
-            others.clone().for_each(|id| state.waiting.offer(id));
-            state.budget.day -= 1;
-        })?;
+        let others = "INSERT INTO line (kind, words, body, same, added_by, run)
+            SELECT kind, words, body, json_array((SELECT count(*) FROM line), id), added_by, run
+            FROM line WHERE kind = 'approval' LIMIT ?1";
+        for count in [1, 2, 4, 4] {
+            assert_eq!(repo.write(others, [count])?, count);
+        }
+        seen.change(|state| state.budget.day -= 1)?;
         assert_eq!(seen.until("complete")?["wait_secs"], DAY_SECS);
-        let last = repo.state()?.sequence;
-        assert_eq!(last, *others.end() + 1, "no round on a new day");
-        seen.change(|state| others.clone().for_each(|id| state.waiting.settle(id)))?;
+        assert_eq!(repo.last_run()?, 2, "no round on a new day");
         Ok(())
     })
 }
@@ -504,9 +503,8 @@ fn muddled(case: Sample) -> Result<()> {
                 assert_eq!(told["wait_secs"], 0, "left a broken round for later");
             }
             assert!(seen.rests()?);
-            let state = repo.state()?;
-            assert_eq!(state.sequence, u64::from(rounds));
-            assert_eq!(state.waiting.len(), 1);
+            assert_eq!(repo.last_run()?, u64::from(rounds));
+            assert_eq!(repo.approvals()?.len(), 1);
             assert!(repo.working()?.is_empty(), "a broken round keeps its file");
             assert!(repo.unfinished()?.is_empty(), "forgot a broken round");
             Ok(())
@@ -545,17 +543,18 @@ fn signs_in(seen: &Loop<'_>) -> Result<()> {
     seen.until("ready")?;
     seen.wake()?;
     seen.until("github_attention")?;
-    let asked = Instant::now();
+    let soon_ms = symbiote_engine::now_ms()? + 1000 * DELIVERY_WAIT_SECS;
+    let fix = seen.repo.deliveries()?;
+    assert!(fix[0].after_ms > soon_ms, "asks without a pause");
+    seen.nudge()?;
     seen.until("github_attention")?;
-    let waited_secs = asked.elapsed().as_secs();
-    assert!(
-        waited_secs >= DELIVERY_WAIT_SECS / 2,
-        "asked without a pause"
-    );
     assert_eq!(seen.logins(), 2, "asked again with a refused sign-in");
     seen.switches.is_lost.store(true, Ordering::Relaxed);
     seen.switches.is_reachable.store(true, Ordering::Relaxed);
     seen.switches.revision.store(1, Ordering::Relaxed);
+    seen.nudge()?;
+    seen.until("github_attention")?;
+    seen.nudge()?;
     seen.until("github_login_pending")?;
     assert_eq!(seen.logins(), 4, "went on with a lost connection");
     Ok(())
@@ -585,21 +584,22 @@ fn delivered(case: Sample) -> Result<()> {
         let run = repo.inspect(1, false)?;
         assert_eq!(run["outcome"], "landed", "{}", run["prior_attempts"]);
         assert_ne!(run["prior_attempts"], Value::Null, "moved without a check");
+        let approved = "SELECT json_array(state, outcome) FROM line WHERE kind = 'approval'";
+        let approved = repo.read::<Value>(approved, [])?;
+        assert_eq!(approved, [json!(["done", "landed"])]);
         assert_eq!(repo.base()?.head, origin.base()?.head);
         assert_eq!(origin.git(&["rev-list", "--count", "main"])?, "3");
         let fixed = origin.git(&["show", &format!("main:{}", case.path)])?;
         assert!(fixed.contains(case.after));
-        let begun = repo.state()?.sequence;
+        let begun = repo.last_run()?;
         seen.switches.is_red.store(true, Ordering::Relaxed);
         seen.switches.is_fruitless.store(true, Ordering::Relaxed);
-        seen.change(|state| {
-            state.suspended = Some(1);
-            state.budget.day -= 1;
-        })?;
+        let red = "UPDATE run SET record = json_set(record, '$.delivery.is_red', json('true'))";
+        assert_eq!(repo.write(red, [])?, 1);
+        seen.change(|state| state.budget.day -= 1)?;
         assert_eq!(seen.until("complete")?["wait_secs"], RESUME_SECS);
-        let state = repo.state()?;
-        assert_eq!(state.sequence, begun + 1, "a red main stopped the hunt");
-        assert_eq!(state.suspended, Some(1));
+        assert_eq!(repo.last_run()?, begun + 1, "a red main stopped the hunt");
+        assert_eq!(repo.red_main()?, Some(1));
         seen.switches.is_red.store(false, Ordering::Relaxed);
         seen.wake()?;
         assert_eq!(seen.until("delivery_resumed")?["id"], 1);

@@ -359,20 +359,15 @@ impl Repo {
         Ok(plan)
     }
 
-    pub(crate) fn held_files(&self, state: &crate::State) -> Result<BTreeSet<String>> {
+    pub(crate) fn held_files(&self) -> Result<BTreeSet<String>> {
         let mut out = BTreeSet::new();
-        let delivered = state.open_fixes().map(|job| job.id);
         let cut_off = self.unfinished()?.into_iter().map(|run| run.id);
-        let working = self
-            .working()?
-            .into_iter()
-            .filter(crate::Working::is_placed);
-        let open: Vec<u64> = delivered
-            .chain(state.waiting.ids())
-            .chain(cut_off)
-            .chain(working.map(|run| run.id))
-            .collect();
-        assert!(open.iter().all(|id| *id <= state.sequence));
+        let working = self.working()?.into_iter();
+        let working = working.filter(crate::Working::is_placed).map(|run| run.id);
+        let approved = self.approvals()?;
+        let approved = approved.iter().filter_map(|row| row.run);
+        let open: Vec<u64> = approved.chain(cut_off).chain(working).collect();
+        assert!(open.iter().all(|id| *id > 0));
         for id in &open {
             if let Ok(Some(trace)) = self.trace(*id) {
                 out.insert(trace.run.target);

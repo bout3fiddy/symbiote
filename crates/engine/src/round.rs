@@ -3,7 +3,6 @@ pub(crate) mod next;
 mod selection;
 
 use super::*;
-use acceptance::Delivery;
 use attempts::Attempts;
 use database::Saving;
 use line::{Body, Draft, Progress, Row, SYMBIOTE};
@@ -92,7 +91,7 @@ impl Controller<'_> {
                 Some(Tried::Run(id)) => {
                     eprintln!("Run {id} can't go on: {error:#}");
                     let (mut state, by) = (self.repo.state()?, CutOff::Failed(now_ms()?));
-                    assert!(id <= state.sequence);
+                    assert!(id > 0);
                     self.repo.change(|db| state.leave(db, id, by))?;
                 }
             }
@@ -139,7 +138,7 @@ impl Controller<'_> {
         }
         let run = self.repo.trace(id)?.context("missing trace")?;
         assert!(!run.is_pending());
-        assert!(run.run.id == id && id <= state.sequence);
+        assert_eq!(run.run.id, id);
         let (plan, snapshot, next) = match self.again(&run, next) {
             Ok(rebuilt) => rebuilt,
             Err(error) => {
@@ -208,17 +207,13 @@ impl Controller<'_> {
         Ok((plan, snapshot))
     }
 
-    fn is_full(&self, state: &State) -> Result<bool> {
-        let begun = self.repo.open_runs()?;
-        let ready = state.queue.len() + state.waiting.len();
-        assert!(begun as u64 <= state.sequence);
-        assert!(ready as u64 <= state.sequence);
-        Ok(ready + begun >= state::HISTORY_MAX)
+    fn is_full(&self) -> Result<bool> {
+        Ok(self.repo.open_runs()? >= state::HISTORY_MAX)
     }
 
     fn simulate(&mut self, state: State) -> Result<Option<Round>> {
         let is_open = has_seat(Action::Simulate, &self.repo.steps()?);
-        if !is_open || state.suspended.is_some() || self.is_full(&state)? {
+        if !is_open || self.repo.red_main()?.is_some() || self.is_full()? {
             return Ok(None);
         }
         let Some((runtime, slice)) = self.repo.slice()? else {
@@ -239,7 +234,7 @@ impl Controller<'_> {
         is_told: bool,
         tried: &mut Option<Tried>,
     ) -> Result<Option<Round>> {
-        if self.is_full(&state)? {
+        if self.is_full()? {
             return Ok(None);
         }
         let (day, limit) = (self.options.day, self.options.hunts_per_day);
@@ -275,7 +270,7 @@ impl Controller<'_> {
 
     fn open(
         &mut self,
-        mut state: State,
+        state: State,
         plan: Plan,
         step: Step,
         selection: Selection,
@@ -283,7 +278,7 @@ impl Controller<'_> {
         assert!(step.action().is_some());
         assert!(selection.start.is_none());
         let ticket = Ticket {
-            id: state.next_id()?,
+            id: self.repo.last_run()? + 1,
             base: plan.base.clone(),
             target: plan.target.clone(),
             proposal: None,
@@ -291,7 +286,7 @@ impl Controller<'_> {
             bug: selection.bug,
             row: selection.row,
         };
-        assert_eq!(ticket.id, state.sequence);
+        assert!(ticket.id > 0);
         let mut round = Round {
             state,
             ticket,
@@ -375,7 +370,6 @@ impl Round {
             return self.finish(controller);
         };
         assert!(id > 0);
-        assert!(id <= self.state.sequence);
         controller.repo.change(|db| {
             self.claim(db)?;
             journal::update(db, id, |trace| trace.begin(action, None))
@@ -780,20 +774,14 @@ impl Round {
         };
         assert_eq!(outcome == Outcome::Ready, self.ticket.proposal.is_some());
         let run = repo.trace(id)?.context("missing trace")?;
-        match repo.delivery_policy()? {
-            _ if outcome != Outcome::Ready => {}
-            None => self.state.waiting.offer(id),
-            Some(policy) if run.clean_suite() => {
-                let fix = Delivery::prepare(repo, &self.ticket, policy)?;
-                self.state.enqueue(fix);
+        let (is_ready, policy) = (outcome == Outcome::Ready, repo.delivery_policy()?);
+        let is_approved = is_ready && (policy.is_none() || run.clean_suite());
+        let run = repo.change(|db| {
+            if is_approved {
+                repo.approve(db, &self.ticket, policy)?;
             }
-            Some(_) => {}
-        }
-        let is_offered = self.state.waiting.contains(id);
-        let is_enqueued = self.state.open_fixes().any(|fix| fix.id == id);
-        assert!(!is_offered || !is_enqueued, "handed on twice");
-        assert!(outcome == Outcome::Ready || !is_offered && !is_enqueued);
-        let run = repo.change(|db| self.state.finish(db, self.ticket, outcome))?;
+            self.state.finish(db, self.ticket, outcome)
+        })?;
         (controller.emit)(Event::Finished {
             run: Box::new(run.clone()),
         });

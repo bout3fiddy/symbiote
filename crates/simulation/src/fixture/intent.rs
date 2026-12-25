@@ -1254,11 +1254,9 @@ pub(super) fn hold(repo: &Repo, row: u64, step: Action) -> Result<()> {
         SELECT 90 + ?1, 0, json_set(json_remove(record, '$.duration_ms'), '$.action', ?2 ->> '$')
         FROM stage WHERE run = 1 AND nr = 0";
     let taken = "UPDATE line SET state = 'taken', run = 90 + ?1, takes = takes + 1 WHERE id = ?1";
-    let counted = "UPDATE state SET record = json_set(record, '$.sequence', 90 + ?1)";
     assert_eq!(repo.write(run, [row])?, 1);
     assert_eq!(repo.write(stage, (row, json!(step).to_string()))?, 1);
     assert_eq!(repo.write(taken, [row])?, 1);
-    assert_eq!(repo.write(counted, [row])?, 1);
     Ok(())
 }
 
@@ -1369,6 +1367,9 @@ fn told_first() -> Result<()> {
     killed(&repo)?;
     let begun = repo.unfinished()?;
     assert_eq!(begun.len(), 1);
+    let approved = "INSERT INTO line (kind, words, body, same, added_by)
+        VALUES ('approval', 'as read', '{}', 'a', 'agent')";
+    assert_eq!(repo.write(approved, [])?, 1);
     let rule = Invariant {
         formula: None,
         harm: Severity::Low,

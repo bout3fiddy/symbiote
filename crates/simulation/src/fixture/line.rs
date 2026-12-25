@@ -25,6 +25,7 @@ pub(super) fn replay() -> Result<()> {
     in_order();
     seated();
     mixed()?;
+    piled_up()?;
     crowded()?;
     rests();
     rested();
@@ -65,7 +66,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
 
 fn ids(rows: Vec<Waiting>, working: &[Action]) -> Vec<u64> {
     let count = rows.len();
-    let ids: Vec<_> = line_up(rows, working, 0).iter().map(|row| row.id).collect();
+    let ids: Vec<_> = line_up(rows, working).iter().map(|row| row.id).collect();
     assert!(ids.len() <= count);
     ids
 }
@@ -149,17 +150,9 @@ fn rests() {
             assert_eq!(rows[0], 2, "a {kind:?} handed in waited");
         }
     }
-    for (ready, is_resting) in [(11, false), (12, true)] {
-        let rows = [Fix, Proof].map(|kind| waiting(kind as u64, kind));
-        let rows: Vec<_> = line_up(rows.into(), &[], ready)
-            .iter()
-            .map(|row| row.kind)
-            .collect();
-        assert_eq!(rows, [&[Fix, Proof][..], &[Proof]][usize::from(is_resting)]);
-    }
     let quiet = |kind, count| {
         let rows: Vec<_> = (1..).take(count).map(|id| waiting(id, kind)).collect();
-        is_quiet(&rows, 0)
+        is_quiet(&rows)
     };
     assert!(
         quiet(Bug, 11) && !quiet(Bug, 12),
@@ -245,6 +238,26 @@ fn mixed() -> Result<()> {
     let seats = SEATS.map(|(kind, step, seats)| vec![(kind, step); seats]);
     assert_eq!(taken, seats.concat(), "another number of seats");
     assert_eq!((taken.len(), sent), (19, FLYING_MAX), "requests at once");
+    Ok(())
+}
+
+fn piled_up() -> Result<()> {
+    let dir = tempdir()?;
+    let queue = Queue::new(dir.path())?;
+    queue.add(1, Kind::Fix, &json!({}))?;
+    queue.add(12, Kind::Approval, &json!({}))?;
+    let is_offered = |kind| -> Result<bool> {
+        let rows = queue.0.offered(0)?;
+        Ok(rows.iter().any(|row| row.kind == kind))
+    };
+    assert!(is_offered(Kind::Approval)? && !is_offered(Kind::Fix)?);
+    let resting = "UPDATE line SET after_ms = 9 WHERE kind = 'approval'";
+    assert_eq!(queue.0.write(resting, [])?, 12);
+    assert!(!is_offered(Kind::Fix)?, "a resting approval makes room");
+    let merged = "UPDATE line SET body = json_set(body, '$.merged_nr', 1)
+        WHERE id = (SELECT max(id) FROM line)";
+    assert_eq!(queue.0.write(merged, [])?, 1);
+    assert!(is_offered(Kind::Fix)?, "a merged fix holds up the others");
     Ok(())
 }
 
@@ -489,7 +502,7 @@ fn approval(phase: &Value) -> Result<Body> {
     let body = json!({
         "policy": null, "base": oid, "branch": "symbiote/3-a", "commit": oid, "tree": oid,
         "proven_on": null, "rechecked_after": 0, "verified_tree": null, "refused": null,
-        "tries": 0, "failed": [], "own": null, "phase": phase,
+        "tries": 0, "failed": [], "phase": phase,
     });
     let body = json!({"kind": "approval", "body": body});
     Ok(serde_json::from_value(body)?)

@@ -201,7 +201,7 @@ impl<M> Paid<M> {
     pub fn tally(&self, repo: &Repo) -> Result<Tally> {
         let rows = self.rows(&repo.project())?;
         let (mut tally, mut paid) = (Tally::default(), vec![]);
-        for id in 1..=repo.state()?.sequence {
+        for id in 1..=repo.last_run()? {
             let run = repo.inspect(id, false)?;
             let list = |name: &str| run[name].as_array().into_iter().flatten();
             let all: Vec<_> = list("prior_attempts").chain(list("stages")).collect();

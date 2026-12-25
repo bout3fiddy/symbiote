@@ -14,6 +14,7 @@ CREATE TABLE run (
 ) STRICT;
 
 CREATE INDEX run_bug ON run (record ->> '$.run.bug');
+CREATE INDEX run_red ON run (id) WHERE record ->> '$.delivery.is_red';
 
 CREATE TABLE line (
   id INTEGER PRIMARY KEY CHECK (id > 0),
@@ -150,5 +151,5 @@ BEGIN
   FROM json_each(new.record, '$.prior_attempts');
 END;
 
-PRAGMA user_version = 11;
+PRAGMA user_version = 12;
 COMMIT;

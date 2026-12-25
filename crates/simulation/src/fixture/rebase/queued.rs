@@ -1,5 +1,4 @@
 use super::*;
-use symbiote_core::accept::Phase;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Main {
@@ -19,8 +18,12 @@ pub(super) struct Burst {
 
 impl Burst {
     pub(super) fn step(&mut self, id: u64) -> Result<Value> {
-        self.repo
-            .accept_with(id, || Ok(&mut self.host), Some(&mut self.probe))
+        self.repo.accept_with(
+            id,
+            ANY_TIME,
+            || Ok(Some(&mut self.host)),
+            Some(&mut self.probe),
+        )
     }
 }
 
@@ -59,11 +62,8 @@ fn burst(case: Sample, main: Main) -> Result<()> {
     run.repo.git(&["reset", "--hard", &run.host.main])?;
     run.repo = Repo::open(&run.repo.root)?;
     assert!(run.repo.recover_workers()?.is_empty());
-    let state = run.repo.state()?;
-    let landing: Vec<u64> = state.landing.iter().map(|job| job.id).collect();
-    assert_eq!(landing, [first]);
-    assert_eq!(state.delivery.map(|job| job.id), Some(second));
-    assert!(state.queue.is_empty());
+    assert_eq!(fixes(&run.repo, true)?, [first]);
+    assert_eq!(fixes(&run.repo, false)?, [second]);
 
     let rebuilt = run.step(second)?;
     assert_eq!(rebuilt["pending"]["base"], run.host.main);
@@ -75,11 +75,6 @@ fn burst(case: Sample, main: Main) -> Result<()> {
         assert_eq!(held["pending"]["phase"]["monitoring"], run.host.main);
     }
     assert_eq!(run.probe.verify_calls, 1, "left the re-check for later");
-    let mut state = run.repo.state()?;
-    if let Some(job) = &mut state.delivery {
-        job.phase = Phase::Monitoring(run.host.candidate.clone());
-    }
-    assert!(run.repo.save(&state).is_err(), "saved two landings");
     match main {
         Main::Passes => passes(run, first, second),
         Main::Fails => fails(run, first, second),
@@ -89,29 +84,41 @@ fn burst(case: Sample, main: Main) -> Result<()> {
     }
 }
 
-fn twin(job: &Value, id: u64) -> Value {
-    let mut other = job.clone();
-    let commit = job["commit"].as_str().unwrap_or_default();
-    other["branch"] = json!(format!("symbiote/{id}-{}", &commit[..12]));
-    other["id"] = json!(id);
-    other["phase"] = json!({"monitoring": format!("{id:040x}")});
-    other
+fn crowd(repo: &Repo, first: u64) -> Result<()> {
+    let newest = "UPDATE line SET body = json_set(body, '$.merged_nr', 8)
+        WHERE kind = 'approval' AND run = ?1";
+    assert_eq!(repo.write(newest, [first])?, 1);
+    let runs = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < 7)
+        INSERT INTO run (id, record, proof, written)
+        SELECT 100 + n, json_set(record, '$.run.id', 100 + n), proof, 100 + n
+        FROM nr, run WHERE id = ?1";
+    assert_eq!(repo.write(runs, [first])?, 7);
+    let earlier = "INSERT INTO line (kind, same, words, added_by, run, body)
+        SELECT kind, run.id, words, added_by, run.id, json_set(body, '$.merged_nr', run.id - 100,
+            '$.phase.monitoring', format('%040x', run.id), '$.left.id', run.id,
+            '$.branch', format('symbiote/%d-%.12s', run.id, body ->> '$.commit'))
+        FROM line, run WHERE kind = 'approval' AND line.run = ?1 AND run.id > 100";
+    assert_eq!(repo.write(earlier, [first])?, 7);
+    Ok(())
+}
+
+fn thin(repo: &Repo, left: u64) -> Result<()> {
+    assert!(left < 7);
+    for sql in [
+        "DELETE FROM line WHERE kind = 'approval' AND run > ?1",
+        "DELETE FROM run WHERE id > ?1",
+    ] {
+        repo.write(sql, [100 + left])?;
+    }
+    Ok(())
 }
 
 fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result<()> {
     run.host.branch_running = false;
-    let state = run.repo.state()?;
-    let mut full: Value = serde_json::to_value(&state)?;
-    let merged = full["landing"][0].clone();
-    let landing = full["landing"].as_array_mut().context("nothing landing")?;
-    landing.extend((100..107).map(|id| twin(&merged, id)));
-    full["sequence"] = json!(200);
-    run.repo.save(&serde_json::from_value(full.clone())?)?;
+    crowd(&run.repo, first)?;
     run.step(second)?;
     assert_eq!(run.host.merges, 1, "too many fixes left unchecked");
-    let landing = full["landing"].as_array_mut();
-    landing.context("nothing landing")?.truncate(2);
-    run.repo.save(&serde_json::from_value(full)?)?;
+    thin(&run.repo, 1)?;
     (run.host.main_running, run.host.failures) = (false, 1);
     run.step(second)?;
     assert_eq!(run.host.merges, 1, "merged on a main that failed");
@@ -119,32 +126,26 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
     let earlier = run.host.main.clone();
     run.step(second)?;
     assert_eq!(run.host.merges, 2, "waited for main to finish");
-    let mut state = run.repo.state()?;
-    let landing: Vec<u64> = state.landing.iter().map(|job| job.id).collect();
-    assert_eq!(landing, [second, first, 100]);
-    state.landing.truncate(2);
-    run.repo.save(&state)?;
-    for (id, merged) in [(first, &earlier), (second, &run.host.main.clone())] {
-        let waiting = run.step(id)?;
-        assert_eq!(waiting["pending"]["phase"]["monitoring"], *merged);
-    }
+    assert_eq!(fixes(&run.repo, true)?, [first, second, 101]);
+    thin(&run.repo, 0)?;
+    assert!(run.step(first).is_err(), "looked at an earlier merge");
+    let waiting = run.step(second)?;
+    assert_eq!(waiting["pending"]["phase"]["monitoring"], run.host.main);
     run.host.main_running = false;
-    run.host.cancelled = fails.then(|| run.host.main.clone());
-    let ledger = run.repo.state_dir.join("simulation.json");
-    fs::write(&ledger, "{}")?;
+    let red = fails.then(|| (run.host.main.clone(), Gate::Failed));
+    run.host.told.extend(red);
     for _ in 0..=u32::from(fails) {
         run.step(second)?;
     }
-    let ledger = fixture_text(ledger)?;
-    let state = run.repo.state()?;
-    assert_eq!(state.suspended, fails.then_some(second));
-    assert!(state.deliveries().next().is_none());
+    let good = run.repo.good_merges()?;
+    assert_eq!(run.repo.red_main()?, fails.then_some(second));
+    assert!(run.repo.approvals()?.is_empty());
     let came_back = run.repo.report(200)?["north_star"]["came_back"].clone();
     assert_eq!(came_back, u32::from(fails), "blamed for the next fix");
     for (id, merged, is_good) in [(first, earlier, true), (second, run.host.main, !fails)] {
         let receipt = run.repo.inspect(id, false)?["delivery"].clone();
         assert_eq!(receipt["outcome"], "landed");
-        assert_eq!(ledger.contains(&merged), is_good, "a bad fix is a model");
+        assert_eq!(good.contains(&merged), is_good, "a bad fix is a model");
         assert_eq!(receipt["merged"], merged);
         assert_eq!(receipt["gate"], if fails { "failed" } else { "passed" });
         assert_eq!(receipt["own"], if is_good { "passed" } else { "failed" });
@@ -155,7 +156,8 @@ fn overtakes(mut run: Burst, (first, second): (u64, u64), fails: bool) -> Result
 fn cancelled(mut run: Burst, first: u64) -> Result<()> {
     let ours = run.host.main.clone();
     let newer = "c".repeat(40);
-    (run.host.cancelled, run.host.main) = (Some(ours.clone()), newer.clone());
+    run.host.told.insert(ours.clone(), Gate::Failed);
+    run.host.main.clone_from(&newer);
     let waiting = run.step(first)?;
     assert_eq!(waiting["pending"]["phase"]["monitoring"], ours);
     assert_eq!(
@@ -169,7 +171,7 @@ fn cancelled(mut run: Burst, first: u64) -> Result<()> {
     let both = [&landed["delivery"]["own"], &landed["delivery"]["gate"]];
     assert_eq!(both, ["failed", "passed"], "hid a failed push");
     assert_eq!(landed["delivery"]["merged"], ours);
-    assert!(run.repo.state()?.suspended.is_none());
+    assert!(run.repo.red_main()?.is_none());
     Ok(())
 }
 
@@ -181,7 +183,7 @@ fn blames(mut run: Burst, second: u64) -> Result<()> {
         closed["outcome"], "rejected",
         "a bad fix holds the others up"
     );
-    assert_eq!(run.repo.state()?.landing.len(), 1);
+    assert_eq!(fixes(&run.repo, true)?.len(), 1);
     Ok(())
 }
 
@@ -203,7 +205,6 @@ fn passes(mut run: Burst, first: u64, second: u64) -> Result<()> {
     assert_eq!(run.step(second)?["outcome"], "landed");
     assert_eq!(run.probe.verify_calls, 1);
     run.repo.idle()?;
-    assert!(json!(run.repo.state()?).get("landing").is_none());
     Ok(())
 }
 
@@ -219,7 +220,7 @@ fn fails(mut run: Burst, first: u64, second: u64) -> Result<()> {
     let failed = run.step(first)?;
     assert_eq!(failed["outcome"], "landed");
     assert_eq!(failed["delivery"]["gate"], "failed");
-    assert_eq!(run.repo.state()?.suspended, Some(first));
+    assert_eq!(run.repo.red_main()?, Some(first));
     let held = run.step(second)?;
     assert_eq!(held["pending"]["phase"], "preparing", "built on a red main");
     run.host.red = false;
@@ -285,8 +286,6 @@ pub(super) fn propose(repo: &Repo, case: Sample) -> Result<u64> {
         .round(&mut script(case)?)?
         .context("missing candidate")?;
     assert_eq!(run.outcome, Outcome::Ready);
-    let state = repo.state()?;
-    let last = state.queue.last().or(state.delivery.as_ref());
-    assert_eq!(last.map(|job| job.id), Some(run.ticket.id));
+    assert_eq!(fixes(repo, false)?.last(), Some(&run.ticket.id));
     Ok(run.ticket.id)
 }

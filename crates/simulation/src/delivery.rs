@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::fs;
 use symbiote_core::{
     Outcome,
-    accept::{Gate, Merge, Next, Phase},
+    accept::{Gate, Merge, Next, Open, Phase, Place, UNSETTLED_MAX, due, is_held, rest_ms, turns},
 };
 use symbiote_engine::{
     Repo,
@@ -41,11 +41,72 @@ pub fn sweep() -> Result<()> {
         assert!(phase.decide("base", "patch", None, gate, false) == Next::Monitor);
         assert!(merging.decide("base", "later", None, gate, true) == Next::Monitor);
     }
+    in_turn();
     Ok(())
+}
+
+fn in_turn() {
+    use Place::{InFlight, InLine, Merged};
+    let open = [InLine, Merged(8), Merged(7), InLine, InLine];
+    let place = |(nr, place)| Open {
+        id: nr as u64 + 1,
+        place,
+        is_taken: false,
+        after_ms: 0,
+    };
+    let open: Vec<_> = open.into_iter().enumerate().map(place).collect();
+    let ids = |open: &[Open]| turns(open, 0).map(|fix| fix.id).collect::<Vec<_>>();
+    assert_eq!(
+        ids(&open),
+        [2, 1, 4, 5],
+        "the last one merged, then the line"
+    );
+    let change = |id: usize, place, is_taken, after_ms| {
+        let (mut open, id) = (open.clone(), id as u64);
+        open[id as usize - 1] = Open {
+            id,
+            place,
+            is_taken,
+            after_ms,
+        };
+        open
+    };
+    for (place, is_taken) in [(InFlight, false), (InLine, true), (InFlight, true)] {
+        let busy = change(4, place, is_taken, 9);
+        assert_eq!(ids(&busy), [2, 4], "two fixes in flight");
+        assert_eq!(due(&busy[3..], 8), None, "a fix overtook the one in flight");
+        assert_eq!(due(&busy[3..], 9), Some(4).filter(|_| !is_taken));
+    }
+    let far = change(4, InFlight, false, 60_000);
+    assert_eq!(ids(&far), [2, 1, 4, 5], "a fix at rest is in flight");
+    assert_eq!(due(&far[3..], 8), Some(5));
+    let mut both = change(4, InFlight, true, 9);
+    both[4].place = InFlight;
+    assert_eq!(ids(&both), [2, 4], "two fixes in flight");
+    let resting = change(1, InLine, false, 9);
+    assert_eq!(due(&resting[..1], 8), None);
+    assert_eq!(due(&resting[..1], 9), Some(1));
+    for (is_taken, now_ms) in [(false, 8), (true, 9)] {
+        let watched = change(2, Merged(8), is_taken, 9);
+        assert_eq!(due(&watched, now_ms), Some(1), "an earlier merge came up");
+        let both = [resting[0], watched[1], watched[2], watched[3]];
+        assert_eq!(due(&both, 8), Some(4), "a resting fix held up the line");
+    }
+    let is_full = |merged| is_held(false, merged);
+    assert!(is_full(UNSETTLED_MAX) && !is_full(UNSETTLED_MAX - 1));
+    assert!(is_held(true, 0), "merged on a main that failed");
+    assert_eq!(rest_ms(Some(Next::Rebase), InLine), 0);
+    for next in [Some(Next::Wait), Some(Next::Retry), None] {
+        let rests = [InFlight, Merged(1), InLine].map(|place| rest_ms(next, place));
+        assert_eq!((1_000..10_000).contains(&rests[0]), next.is_some());
+        assert_eq!(rests[0], rests[1]);
+        assert_eq!(rests[2] > rests[0], next == Some(Next::Wait), "{next:?}");
+    }
 }
 
 #[derive(Clone)]
 struct Host {
+    base: String,
     main: String,
     branch: Option<String>,
     candidate: String,
@@ -90,9 +151,13 @@ impl Remote for &mut Host {
         Ok(self.branch.clone())
     }
     fn checks(&mut self, _: &Policy, _: &str, head: &str) -> Result<Gate> {
-        ensure!(head == self.main || head == self.candidate);
-        let is_base = head != self.candidate && self.branch.is_some();
-        Ok(if is_base { Gate::Passed } else { self.gate })
+        let known = [&*self.base, &self.main, &self.candidate];
+        ensure!(known.contains(&head));
+        Ok(if head == self.base {
+            Gate::Passed
+        } else {
+            self.gate
+        })
     }
     fn verify(&mut self, _: &Policy, head: &str, _: &str, base: &str) -> Result<()> {
         ensure!(!self.changed && self.candidate == head && base == self.main);
@@ -122,6 +187,7 @@ impl Remote for &mut Host {
 
 fn host(main: String, candidate: String) -> Host {
     Host {
+        base: main.clone(),
         main,
         branch: None,
         candidate,
@@ -175,7 +241,7 @@ pub(super) fn reject_unclean(repo: &Repo, id: u64) -> Result<()> {
     });
     assert!(refused.is_err());
     assert!(!opened);
-    assert!(repo.state()?.delivery.is_none());
+    assert!(repo.deliveries()?.is_empty());
     Ok(())
 }
 
@@ -192,6 +258,7 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
     let dir = &repo.state_dir;
     let raw = repo.inspect(id, true)?;
     let state = repo.state()?;
+    let handed_over = json!(repo.approvals()?.first()).to_string();
 
     check_evidence(repo, id)?;
     let config = dir.join("github.json");
@@ -207,6 +274,9 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
     fs::remove_file(policy)?;
     let reset = || -> Result<()> {
         repo.save(&state)?;
+        let sql = "UPDATE line SET state = 'waiting', outcome = NULL, after_ms = 0,
+            body = ?1 ->> '$.body' WHERE kind = 'approval'";
+        assert_eq!(repo.write(sql, [&handed_over])?, 1);
         keep(repo, &raw)
     };
 
@@ -217,7 +287,7 @@ pub fn replay(repo: &Repo, id: u64) -> Result<Value> {
     reject_failed_delivery(repo, id, &host, &reset)?;
     replay_lost_replies(repo, id, &mut host, &head)?;
     assert!(repo.base()? == base);
-    assert!(repo.state()?.recent[0].outcome == Outcome::Landed);
+    assert!(repo.recent()?[0].outcome == Outcome::Landed);
     reset()?;
     fs::remove_file(config)?;
     Ok(json!({
@@ -246,7 +316,7 @@ fn replay_lost_replies(repo: &Repo, id: u64, host: &mut Host, head: &str) -> Res
     let receipt = repo.accept(id, || Ok(&mut *host))?;
     assert!(receipt["outcome"] == "landed");
     assert!(receipt["delivery"]["merged"] == head);
-    assert!(repo.state()?.open_fixes().next().is_none());
+    assert!(repo.approvals()?.is_empty());
     assert!(repo.accept(id, || -> Result<&mut Host> { bail!("unexpected write") })? == receipt);
     assert!(host.publishes == 1);
     assert!(host.merges == 1);
@@ -379,13 +449,15 @@ fn reject_failed_delivery(
         repo.accept(id, || -> Result<&mut Host> { bail!("no sign-in") })
             .is_err()
     );
-    assert!(repo.state()?.delivery.is_some());
+    assert_eq!(repo.deliveries()?.len(), 1);
     repo.withdraw(id)?;
     reset()?;
     let mut red = failed.clone();
-    assert!(repo.state()?.waiting.contains(id));
+    assert_eq!(repo.approvals()?.len(), 1);
     repo.accept(id, || Ok(&mut red))?;
-    assert!(repo.state()?.waiting.is_empty(), "two would merge one fix");
+    assert_eq!((repo.approvals()?.len(), repo.deliveries()?.len()), (1, 1));
+    let free = repo.next(u64::MAX >> 1)?;
+    assert!(free.is_none(), "two would merge one fix");
     red.changed = true;
     assert!(repo.accept(id, || Ok(&mut red)).is_err());
     assert!(red.merges == 0);

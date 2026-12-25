@@ -1,21 +1,27 @@
 mod delivery;
 mod evidence;
-mod lanes;
 mod rebase;
 mod reopen;
+mod turn;
 pub use evidence::Bundle;
 pub(crate) use evidence::{seal, validate};
+pub(crate) use turn::approval;
+use turn::{Claimed, Main, Step};
 
-use crate::{Record, Repo, State, Ticket, database::Saving, journal, learning::bounded};
+use crate::database::{Saving, rows};
+use crate::line::{self, Body, Draft, Progress, Row, SYMBIOTE};
+use crate::{Record, Repo, Ticket, Trace, journal, learning::bounded};
 use anyhow::{Context, Result, bail, ensure};
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::fs::File;
 use std::process::Command;
 use symbiote_core::{
     Outcome,
-    accept::{Gate, Merge, Next, Phase, TRIES_MAX, UNSETTLED_MAX, is_refused, may_rerun_main},
+    accept::{Gate, Merge, Phase, TRIES_MAX, UNSETTLED_MAX},
+    line::OPEN_MAX,
+    schedule::{CutOff, Unfinished},
 };
 
 const POLICY_BYTES_MAX: usize = 16384;
@@ -23,6 +29,8 @@ const CHECKS_MAX: usize = 64;
 const NAME_BYTES_MAX: usize = 128;
 const ARCHIVE_BYTES_MAX: usize = 128 * 1024 * 1024;
 const VERIFY_SECS_MAX: u64 = 1800;
+const FIX: &str = "SELECT json_quote(id) FROM line WHERE kind = 'fix' AND run = ?1
+    ORDER BY id DESC LIMIT 1";
 const _: () = {
     assert!(POLICY_BYTES_MAX < ARCHIVE_BYTES_MAX);
     assert!(CHECKS_MAX * NAME_BYTES_MAX <= POLICY_BYTES_MAX);
@@ -93,31 +101,6 @@ impl Policy {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Delivery {
-    pub id: u64,
-    policy: Policy,
-    base: String,
-    branch: String,
-    commit: String,
-    tree: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    proven_on: Option<String>,
-    #[serde(default)]
-    rechecked_after: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    verified_tree: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    refused: Option<String>,
-    #[serde(default)]
-    tries: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    failed: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    own: Option<Gate>,
-    pub phase: Phase,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Approval {
@@ -128,12 +111,15 @@ pub struct Approval {
     tree: String,
     proven_on: Option<String>,
     rechecked_after: u64,
+    failure: Option<String>,
+    #[serde(default)]
+    left: Unfinished,
     verified_tree: Option<String>,
     refused: Option<String>,
     tries: u32,
     failed: Vec<String>,
-    own: Option<Gate>,
-    phase: Phase,
+    merged_nr: Option<u32>,
+    pub phase: Phase,
 }
 
 #[derive(Default)]
@@ -154,40 +140,44 @@ impl std::fmt::Display for Unfit {
 
 impl std::error::Error for Unfit {}
 
-impl Delivery {
+impl Approval {
     fn matches_run(&self, run: &Ticket) -> bool {
-        self.id == run.id
-            && self.base == run.base.head
-            && run
-                .proposal
-                .as_ref()
-                .is_some_and(|p| p.commit == self.commit && p.branch == self.branch)
-    }
-
-    pub fn base(&self) -> &str {
-        &self.base
-    }
-
-    pub fn verified_tree(&self) -> Option<&str> {
-        self.verified_tree.as_deref()
+        assert!(run.id > 0);
+        assert!(sha(&self.commit));
+        let made = run.proposal.as_ref();
+        self.base == run.base.head
+            && made.is_some_and(|p| p.commit == self.commit && p.branch == self.branch)
     }
 
     pub(crate) fn is_merged(&self) -> bool {
-        matches!(self.phase, Phase::Monitoring(_))
+        let is_merged = matches!(self.phase, Phase::Monitoring(_));
+        assert_eq!(is_merged, self.merged_nr.is_some());
+        is_merged
     }
 
-    fn receipt(&self, outcome: Outcome, gate: Gate) -> Receipt {
+    fn landed(&mut self, main: &Main) -> Result<()> {
+        assert!(!self.is_merged());
+        let head = self.phase.sha().context("missing merged revision")?;
+        self.phase = Phase::Monitoring(head.into());
+        self.merged_nr = Some(main.next_nr());
+        assert_ne!(self.merged_nr, Some(0));
+        Ok(())
+    }
+
+    fn receipt(&self, outcome: Outcome, gate: Gate, own: Option<Gate>) -> Result<Receipt> {
         assert!(outcome != Outcome::Landed || self.is_merged());
-        assert_eq!(outcome == Outcome::Landed, self.own.is_some());
-        let merged = self.phase.sha().filter(|_| outcome == Outcome::Landed);
-        Receipt {
-            repository: self.policy.repository.clone(),
+        assert_eq!(outcome == Outcome::Landed, own.is_some());
+        let merged = self.phase.sha().filter(|_| own.is_some());
+        let policy = self.policy.as_ref().context("missing policy")?;
+        Ok(Receipt {
+            repository: policy.repository.clone(),
             merged: merged.map(str::to_owned),
             gate,
-            own: self.own,
+            own,
+            is_red: false,
             outcome,
             note: None,
-        }
+        })
     }
 
     fn unpublish(&mut self) {
@@ -202,52 +192,53 @@ impl Delivery {
         self.phase = Phase::Preparing;
     }
 
-    pub(crate) fn prepare(repo: &Repo, run: &Ticket, policy: Policy) -> Result<Self> {
-        let p = run.proposal.as_ref().context("missing proposal")?;
-        ensure!(
-            policy.branch == run.base.branch && sha(&p.commit),
-            "unexpected proposal identity"
-        );
-        let job = Self {
-            id: run.id,
+    fn prepare(repo: &Repo, run: &Ticket, policy: Option<Policy>) -> Result<Self> {
+        let made = run.proposal.as_ref().context("missing proposal")?;
+        let is_ours = policy.as_ref().is_none_or(|p| p.branch == run.base.branch);
+        ensure!(is_ours && sha(&made.commit), "unexpected proposal identity");
+        let approval = Self {
+            policy,
             base: run.base.head.clone(),
-            branch: p.branch.clone(),
-            commit: p.commit.clone(),
-            tree: repo.git(&["rev-parse", &format!("{}^{{tree}}", p.commit)])?,
+            branch: made.branch.clone(),
+            commit: made.commit.clone(),
+            tree: repo.git(&["rev-parse", &format!("{}^{{tree}}", made.commit)])?,
             proven_on: None,
             rechecked_after: 0,
+            failure: None,
+            left: Unfinished {
+                id: run.id,
+                ..Unfinished::default()
+            },
             verified_tree: None,
             refused: None,
             tries: 0,
             failed: vec![],
-            own: None,
-            policy,
+            merged_nr: None,
             phase: Phase::Preparing,
         };
-        job.validate()?;
-        assert_eq!(job.id, run.id);
-        assert!(job.phase.sha().is_none());
-        assert!(job.verified_tree.is_none());
-        Ok(job)
+        approval.validate(run.id)?;
+        assert!(approval.matches_run(run));
+        assert!(approval.phase.sha().is_none());
+        Ok(approval)
     }
 
-    pub(crate) fn validate(&self) -> Result<()> {
-        self.policy.validate()?;
+    fn validate(&self, run: u64) -> Result<()> {
+        assert!(run > 0);
+        self.policy.as_ref().map_or(Ok(()), Policy::validate)?;
+        let head = self.phase.sha();
         ensure!(
-            self.id > 0
-                && sha(&self.base)
+            sha(&self.base)
                 && sha(&self.commit)
                 && sha(&self.tree)
                 && self.proven_on.as_deref().is_none_or(sha)
                 && self.verified_tree.as_deref().is_none_or(sha)
                 && self.refused.as_deref().is_none_or(sha)
+                && self.left.id == run
                 && self.tries < TRIES_MAX
                 && (self.tries > 0 || self.failed.is_empty())
-                && self
-                    .phase
-                    .sha()
-                    .is_none_or(|head| sha(head) && head != self.base)
-                && self.branch == format!("symbiote/{}-{}", self.id, &self.commit[..12]),
+                && self.merged_nr.is_some() == matches!(self.phase, Phase::Monitoring(_))
+                && head.is_none_or(|head| sha(head) && head != self.base)
+                && self.branch == format!("symbiote/{run}-{}", &self.commit[..12]),
             "invalid delivery"
         );
         Ok(())
@@ -261,6 +252,8 @@ pub struct Receipt {
     pub gate: Gate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub own: Option<Gate>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_red: bool,
     pub outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -301,7 +294,37 @@ pub trait Remote {
     }
 }
 
+fn add(db: &Saving<'_>, run: &Ticket, body: Body) -> Result<u64> {
+    let made = run.proposal.as_ref().context("missing proposal")?;
+    assert!(run.id > 0);
+    assert!(matches!(body, Body::Approval(_)));
+    let fix = rows::<u64>(db, FIX, [run.id])?.pop();
+    line::add(
+        db,
+        &Draft {
+            parent: fix.or(run.bug),
+            words: made.title.clone(),
+            body,
+            added_by: SYMBIOTE.into(),
+            run: Some(run.id),
+        },
+    )
+}
+
 impl Repo {
+    pub(crate) fn approve(
+        &self,
+        db: &Saving<'_>,
+        run: &Ticket,
+        policy: Option<Policy>,
+    ) -> Result<u64> {
+        let approval = Approval::prepare(self, run, policy)?;
+        assert!(!approval.is_merged());
+        let row = add(db, run, Body::Approval(Box::new(approval)))?;
+        assert!(row > 0);
+        Ok(row)
+    }
+
     pub fn automatic(&self) -> Result<bool> {
         Ok(self.delivery_policy()?.is_some())
     }
@@ -358,7 +381,6 @@ impl Repo {
     }
 
     pub fn validate_project(&self) -> Result<Value> {
-        let _lock = self.lock()?;
         self.idle()?;
         let policy = self.binding()?;
         let base = self.base()?;
@@ -367,6 +389,7 @@ impl Repo {
             "expected configured verifier and clean default branch"
         );
         let tree = self.git(&["rev-parse", &format!("{}^{{tree}}", base.head)])?;
+        assert!(sha(&tree));
         if let Some(reason) = self.verify_project(&policy, &tree)? {
             bail!("project verification failed: {reason}");
         }
@@ -376,6 +399,7 @@ impl Repo {
 
     fn binding(&self) -> Result<Policy> {
         let file = self.state_dir.join("github.json");
+        assert!(file.is_absolute());
         ensure!(
             file.is_file() && !file.is_symlink(),
             "missing local GitHub policy in .git/symbiote/github.json"
@@ -387,50 +411,57 @@ impl Repo {
 
     pub fn start_work(&self) -> Result<()> {
         let _lock = self.transaction(true)?;
-        let state = self.state()?;
         ensure!(self.working()?.is_empty(), "outstanding work");
         let policy = self.delivery_policy()?;
         ensure!(policy.is_none() || self.clean()?, "clean checkout required");
-        if state.delivery.is_none() {
+        let is_open = |fix: &Row| fix.merged_nr().is_none();
+        if !self.deliveries()?.iter().any(is_open) {
             self.refresh()?;
         }
         let base = self.base()?;
         let fits = policy.as_ref().is_none_or(|p| p.branch == base.branch);
         ensure!(fits, "wrong branch");
+        assert!(!base.branch.is_empty());
         Ok(())
     }
+
     pub fn github_policy(&self) -> Result<Policy> {
         self.binding()
     }
 
+    pub fn idle(&self) -> Result<()> {
+        ensure!(self.working()?.is_empty(), "work pending");
+        if let Some(row) = self.deliveries()?.first() {
+            let id = row.run.context("missing run")?;
+            assert!(row.is_delivered() && row.outcome.is_none());
+            assert!(id > 0);
+            bail!("GitHub review {id} pending, resume it with review --apply")
+        }
+        Ok(())
+    }
+
     pub fn withdraw(&self, id: u64) -> Result<Value> {
-        let _lock = self.lock()?;
-        let mut state = self.state()?;
-        let job = state.delivery.clone().context("nothing pending")?;
+        let pending = approval(&self.store().open()?, id)?.filter(Row::is_delivered);
+        let row = pending.context("nothing pending")?;
+        let job = row.approval()?;
         ensure!(
-            job.id == id && !matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_)),
-            "different run or merge already attempted"
+            !matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_)),
+            "merge already attempted"
         );
-        let trace = self.trace(id)?.context("missing trace")?;
-        ensure!(
-            trace.delivery.is_none(),
-            "delivery complete, resume with review --apply"
-        );
-        assert!(!state.waiting.contains(id));
-        let closed = self.end_job(&mut state, &job, Outcome::Declined, Gate::Missing, None)?;
-        assert!(state.open_fixes().all(|open| open.id != id));
-        Ok(closed)
+        let receipt = job.receipt(Outcome::Declined, Gate::Missing, None)?;
+        assert_eq!(row.run, Some(id));
+        assert!(!job.is_merged());
+        self.end(&[(row, receipt)], None, vec![])
     }
 
     pub fn review(&self, id: u64) -> Result<Value> {
-        let _lock = self.lock()?;
-        let state = self.state()?;
-        if let Some(job) = state.open_fixes().find(|j| j.id == id) {
-            return Ok(json!({"pending":job}));
-        }
         let trace = self.trace(id)?.context("unknown run")?;
         if trace.outcome != Some(Outcome::Ready) {
             return Ok(json!({"id":id,"outcome":trace.outcome,"delivery":trace.delivery}));
+        }
+        let pending = approval(&self.store().open()?, id)?;
+        if let Some(row) = pending.filter(Row::is_delivered) {
+            return Ok(json!({"id":id,"pending":row.approval()?}));
         }
         let bundle = self.bundle(id)?;
         assert_eq!(bundle.ticket.id, id);
@@ -442,101 +473,17 @@ impl Repo {
             "published":false
         }))
     }
-
-    fn unlocked<T>(
-        &self,
-        lock: &File,
-        state: &mut State,
-        job: &Delivery,
-        work: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        let base = self.base()?;
-        assert_eq!(state.delivery.as_ref(), Some(job));
-        lock.unlock()?;
-        let result = work();
-        lock.lock()?;
-        *state = self.state()?;
-        let value = result?;
-        ensure!(
-            state.delivery.as_ref() == Some(job)
-                && self.binding()? == job.policy
-                && self.base()? == base
-                && self.clean()?,
-            "delivery changed during checks"
-        );
-        assert!(state.sequence >= job.id);
-        Ok(value)
-    }
-
-    fn save_job(&self, state: &mut State, job: &Delivery) -> Result<()> {
-        state.track(job);
-        self.save(state)
-    }
-
-    fn end_job(
-        &self,
-        state: &mut State,
-        job: &Delivery,
-        outcome: Outcome,
-        gate: Gate,
-        told: Option<&str>,
-    ) -> Result<Value> {
-        assert!(state.deliveries().any(|open| open.id == job.id));
-        assert!(matches!(
-            outcome,
-            Outcome::Landed | Outcome::Stale | Outcome::Declined | Outcome::Rejected
-        ));
-        let ended = state.receipt(job, outcome, gate);
-        for fix in &ended {
-            self.note_merge(&fix.receipt(outcome, gate));
-        }
-        self.change(|db| {
-            for fix in &ended {
-                state.close(db, fix.id, &fix.receipt(outcome, gate))?;
-            }
-            told.map_or(Ok(()), |told| journal::explain(db, job.id, told))
-        })?;
-        Ok(json!({"id":job.id,"outcome":outcome,"delivery":job.receipt(outcome, gate)}))
-    }
-
-    pub(crate) fn note_merge(&self, receipt: &Receipt) {
-        assert_eq!(receipt.merged.is_some(), receipt.outcome == Outcome::Landed);
-        let merged = receipt.merged.as_ref().filter(|_| !receipt.broke_main());
-        let learnt = merged.map(|commit| self.record_simulation_mutant(commit));
-        assert!(learnt.is_none() || receipt.merged.is_some());
-    }
 }
 
-impl State {
-    pub(crate) fn close(&mut self, db: &Saving<'_>, id: u64, receipt: &Receipt) -> Result<Record> {
-        assert!(self.open_fixes().all(|open| open.id != id));
-        assert_eq!(receipt.merged.is_some(), receipt.outcome == Outcome::Landed);
-        let run = journal::trace(db, id)?.context("missing trace")?.run;
-        journal::update(db, id, |trace| {
-            trace.delivery = Some(receipt.clone());
-            Ok(())
-        })?;
-        let record = self.finish(db, run, receipt.outcome)?;
-        assert!(!self.waiting.contains(id));
-        assert_eq!(record.ticket.id, id);
-        Ok(record)
-    }
-
-    fn main_gate(&self, policy: &Policy, head: &str, remote: &mut impl Remote) -> Result<Gate> {
-        assert!(sha(head));
-        assert!(!policy.branch.starts_with("symbiote/"));
-        let gate = remote.checks(policy, &policy.branch, head)?;
-        let may_rerun = may_rerun_main(gate, self.landing.len(), false);
-        let is_again = may_rerun && remote.rerun(policy, &policy.branch, head)?;
-        assert!(!is_again || self.landing.is_empty());
-        Ok(if is_again { Gate::Running } else { gate })
-    }
-
-    fn trusts(&self, job: &Delivery, remote: &mut impl Remote) -> Result<bool> {
-        let landing = self.landing.first();
-        assert!(landing.is_none_or(Delivery::is_merged));
-        let is_ours = landing.and_then(|last| last.phase.sha()) == Some(&job.base);
-        let gate = self.main_gate(&job.policy, &job.base, remote)?;
-        Ok(gate == Gate::Passed || gate != Gate::Failed && is_ours)
-    }
+pub(crate) fn close(db: &Saving<'_>, id: u64, receipt: &Receipt) -> Result<Record> {
+    assert_eq!(receipt.merged.is_some(), receipt.outcome == Outcome::Landed);
+    assert!(!receipt.is_red || receipt.gate == Gate::Failed);
+    let run = journal::trace(db, id)?.context("missing trace")?.run;
+    journal::update(db, id, |trace| {
+        trace.delivery = Some(receipt.clone());
+        Ok(())
+    })?;
+    let record = crate::state::finish(db, run, receipt.outcome)?;
+    assert_eq!(record.ticket.id, id);
+    Ok(record)
 }

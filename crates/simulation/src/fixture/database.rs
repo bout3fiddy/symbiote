@@ -9,7 +9,7 @@ pub(super) fn replay() -> Result<()> {
     fs::write(dir.path().join("a.ts"), "export const a = 1\n")?;
     let repo = fixture_repo(dir.path())?;
     let file = repo.state_dir.join("symbiote.db");
-    assert_eq!(repo.state()?.sequence, 0);
+    assert_eq!(repo.last_run()?, 0);
     assert!(repo.inspect(1, true).is_err());
     assert!(repo.written(0)?.is_empty());
     assert!(!file.try_exists()?, "a look created a database");
@@ -24,6 +24,7 @@ pub(super) fn replay() -> Result<()> {
     ] {
         assert!(repo.write(sql, []).is_err(), "accepted {sql}");
     }
+    repo.save(&repo.state()?)?;
     let swollen = "UPDATE state SET record = json_object('x', hex(zeroblob(5000000)))";
     assert_eq!(repo.write(swollen, [])?, 1);
     let refused = repo.state().err().context("decoded an oversized row")?;
@@ -122,9 +123,6 @@ fn busy_writers(repo: &Repo) -> Result<()> {
         bail!("a change was not announced once");
     };
     assert_eq!(again["run"]["id"], 2);
-    let mut state = repo.state()?;
-    state.sequence = 1 + WRITERS;
-    repo.save(&state)?;
     for last in [3, 100] {
         let traced = &repo.report(last)?["window"]["traced"];
         assert_eq!(traced.as_u64(), Some(last.min(1 + WRITERS)));

@@ -248,7 +248,9 @@ impl Repo {
         Ok((branch, commit))
     }
 
-    pub fn land(&self, base: &Base, commit: &str) -> Result<()> {
+    pub(crate) fn can_land(&self, base: &Base, commit: &str) -> Result<()> {
+        assert_ne!(base.head, commit);
+        assert!(!base.branch.is_empty());
         ensure!(
             commit.len() == base.head.len() && commit.bytes().all(|c| c.is_ascii_hexdigit()),
             "invalid commit"
@@ -263,6 +265,11 @@ impl Repo {
         );
         ensure!(self.clean()?, "checkout has local changes");
         ensure!(self.upstream_current()?, "remote branch changed");
+        Ok(())
+    }
+
+    pub(crate) fn land(&self, commit: &str) -> Result<()> {
+        assert!(!commit.is_empty());
         self.git(&[
             "-c",
             "merge.autoStash=false",

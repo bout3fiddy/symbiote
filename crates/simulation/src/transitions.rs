@@ -69,16 +69,6 @@ fn rechecks() {
         checks,
         probes: passes(),
     };
-    let steps = || {
-        let own = [Step::Verify, Step::Review, Step::Publish].map(|step| step(fix.clone()));
-        let ends = [Outcome::Stale, Outcome::Rejected, Outcome::Ready].map(Step::Stop);
-        let foreign = [
-            Step::Hunt,
-            Step::Judge(proof.clone()),
-            Step::Repair(proof.clone()),
-        ];
-        own.into_iter().chain(ends).chain(foreign)
-    };
     for is_touched in [false, true] {
         for (step, reply, is_good) in [
             (Step::Prove(claim.clone()), Reply::Prove(fails()), true),
@@ -89,22 +79,13 @@ fn rechecks() {
             (Step::Review(fix.clone()), Reply::Review(false), false),
         ] {
             let done = step.action().map(|action| (action, is_good));
-            let is_never = matches!(step, Step::Review(_)) && !is_touched;
             let next = step.recheck(reply, &fix, is_touched);
             let next = next.expect("a reply to its own step");
-            for other in steps() {
-                let is_next = other == next && !(is_never && is_good);
-                assert_eq!(
-                    other.follows(done, is_touched),
-                    is_next,
-                    "{other:?} {done:?}"
-                );
-            }
-            let first = Step::Prove(claim.clone());
-            assert!(!first.follows(done, is_touched), "back after {done:?}");
+            let told = Step::after_recheck(fix.clone(), done, is_touched);
+            assert_eq!(told, next, "{done:?}");
         }
-        assert!(Step::Prove(claim.clone()).follows(None, is_touched));
-        assert!(steps().all(|step| !step.follows(None, is_touched)));
+        let first = Step::after_recheck(fix.clone(), None, is_touched);
+        assert_eq!(first, Step::Prove(claim.clone()));
     }
 }
 

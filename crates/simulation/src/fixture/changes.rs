@@ -60,7 +60,7 @@ fn in_turn() {
         row(8, (true, true), Low),
         row(9, again, Low),
     ];
-    let ids = line_up(rows.to_vec(), &[], 0).into_iter().map(|row| row.id);
+    let ids = line_up(rows.to_vec(), &[]).into_iter().map(|row| row.id);
     assert_eq!(ids.collect::<Vec<_>>(), [9, 6, 2, 7, 1, 8, 4, 3, 5]);
     for look in [first, again, (true, false), (true, true)] {
         let mut rows: Vec<_> = (10..60).map(|id| row(id, look, High)).collect();
@@ -70,7 +70,7 @@ fn in_turn() {
             step: Action::Find,
             ..row(1, first, High)
         });
-        let is_open = line_up(rows, &[], 0).iter().any(|row| row.kind == kind);
+        let is_open = line_up(rows, &[]).iter().any(|row| row.kind == kind);
         assert_eq!(is_open, look != first, "repeated looks held up find");
     }
 }
@@ -84,7 +84,7 @@ fn next(repo: &Repo, answers: Answers) -> Result<(&'static str, Value)> {
     let (step, row) = first.context("nothing waits")?;
     assert_eq!(repo.rows(None, None)?, before, "a dry run changed the line");
     let done = round(repo, answers)?.1.remove(0);
-    let run = &repo.inspect(repo.state()?.sequence, false)?["run"];
+    let run = &repo.inspect(repo.last_run()?, false)?["run"];
     assert_eq!(
         (json!(step), json!([row.id, plan.target])),
         (json!(done.0), json!([run["row"], run["target"]])),
@@ -418,7 +418,7 @@ fn changed_first() -> Result<()> {
 }
 
 fn hunted(repo: &Repo) -> Result<((u64, String), String)> {
-    let run = repo.inspect(repo.state()?.sequence, false)?;
+    let run = repo.inspect(repo.last_run()?, false)?;
     let row = run["run"]["row"].as_u64().context("a hunt of no row")?;
     let model = &run["stages"][0]["meter"]["model"];
     let rule = repo.above(row)?.remove(0).parent;

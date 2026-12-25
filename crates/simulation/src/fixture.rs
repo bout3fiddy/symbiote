@@ -176,6 +176,13 @@ fn open_bugs(repo: &Repo, is_tried: bool) -> Result<Vec<Row>> {
     repo.read(sql, [is_tried])
 }
 
+fn fixes(repo: &Repo, is_merged: bool) -> Result<Vec<u64>> {
+    let mut open = repo.deliveries()?;
+    open.retain(|fix| fix.merged_nr().is_some() == is_merged);
+    assert!(open.iter().all(|fix| fix.run.is_some()));
+    Ok(open.iter().filter_map(|fix| fix.run).collect())
+}
+
 fn stage_text(q: &Value) -> &str {
     let messages = q["messages"].as_array().map_or(&[][..], Vec::as_slice);
     let mut texts = messages.iter().filter_map(|m| m["content"].as_str());
@@ -395,7 +402,7 @@ fn options() -> Options {
 fn land(repo: &Repo, run: Option<symbiote_engine::Record>) -> Result<symbiote_engine::Record> {
     let run = run.context("missing round")?;
     assert_eq!(run.outcome, Outcome::Ready);
-    assert!(repo.state()?.waiting.contains(run.ticket.id));
+    assert_eq!(repo.approvals()?[0].run, Some(run.ticket.id));
     repo.land_latest()?.context("nothing landed")
 }
 

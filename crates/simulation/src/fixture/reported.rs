@@ -539,7 +539,7 @@ fn found_before(is_taken: bool) -> Result<()> {
         (end, &actions[..]),
         (Outcome::Duplicate, &[Action::Hunt][..])
     );
-    let last = repo.inspect(repo.state()?.sequence, false)?;
+    let last = repo.inspect(repo.last_run()?, false)?;
     assert_eq!(last["stages"][0]["meter"]["reason"], "open_bug");
     Ok(())
 }

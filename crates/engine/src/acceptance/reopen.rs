@@ -5,22 +5,26 @@ use symbiote_core::clipped;
 
 impl Repo {
     pub fn resume<R: Remote>(&self, open: impl FnOnce() -> Result<R>) -> Result<Option<u64>> {
-        let _lock = self.transaction(true)?;
-        let mut state = self.state()?;
-        let Some(id) = state.suspended else {
+        let Some(id) = self.red_main()? else {
             return Ok(None);
         };
-        assert!(id <= state.sequence);
+        assert!(id > 0);
+        let main = Main::read(&self.store().open()?)?;
         let policy = self.binding()?;
         let mut remote = open()?;
         let head = remote.current(&policy)?;
         ensure!(sha(&head), "invalid default branch head");
-        if state.main_gate(&policy, &head, &mut remote)? != Gate::Passed {
+        if main.gate(&policy, &head, &mut remote)? != Gate::Passed {
             return Ok(None);
         }
-        state.release();
-        self.save(&state)?;
-        assert!(self.state()?.suspended.is_none());
+        self.change(|db| {
+            journal::update(db, id, |trace| {
+                let landed = trace.delivery.as_mut().context("missing delivery")?;
+                assert!(landed.merged.is_some());
+                landed.is_red = false;
+                Ok(())
+            })
+        })?;
         Ok(Some(id))
     }
 

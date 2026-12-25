@@ -122,14 +122,15 @@ impl Repo {
     pub fn report(&self, last: u64) -> Result<Value> {
         let runs = self.traces(last)?;
         let now = crate::now_ms()?;
-        let state = self.state()?;
         let totals = Totals::aggregate(&runs, self.proven(&runs)?, now);
-        let recurrence = self.recurrence(&runs, state.sequence > last)?;
+        let ever = self.last_run()?;
+        assert!(runs.first().is_none_or(|newest| newest.run.id <= ever));
+        let recurrence = self.recurrence(&runs, ever > last)?;
         let mut attention = totals.attention(&runs, &recurrence);
-        let seeds = self.simulation_status(&state, &mut attention)?;
+        let seeds = self.simulation_status(&mut attention)?;
         let advisories = self.advisory_status(&mut attention)?;
         let suggestions = suggestions(&attention);
-        let partial = state.sequence > last
+        let partial = ever > last
             && runs
                 .last()
                 .is_some_and(|t| now.saturating_sub(t.started_ms) < 7 * DAY);
@@ -150,11 +151,10 @@ impl Repo {
             "recurrence":recurrence,"suggestions":suggestions,
             "advisories":advisories,"partial_history":partial,
             "attention":attention,"simulation":seeds,"bugs":self.bug_counts()?,
-            "jobs":self.working()?,"landing":state.landing,
-            "delivery":state.delivery,"queue":state.queue,"waiting":state.waiting,
+            "jobs":self.working()?,"approvals":self.approvals()?,
             "targets_last_50_landings":locations,"imported":self.seed_overview()?,
             "window":{"requested":last,"traced":runs.len(),
-                "untraced":state.sequence.min(last).saturating_sub(runs.len() as u64),
+                "untraced":ever.min(last).saturating_sub(runs.len() as u64),
                 "first_ms":runs.last().map(|t|t.started_ms),
                 "latest_ms":runs.first().map(|t|t.started_ms)},
         });
@@ -167,12 +167,9 @@ impl Repo {
         Ok(report)
     }
 
-    fn simulation_status(
-        &self,
-        state: &crate::State,
-        attention: &mut BTreeSet<&'static str>,
-    ) -> Result<Value> {
-        if state.suspended.is_some() {
+    fn simulation_status(&self, attention: &mut BTreeSet<&'static str>) -> Result<Value> {
+        let is_red = self.red_main()?.is_some();
+        if is_red {
             attention.insert("delivery_paused");
         }
         if !self.running()? && (!self.working()?.is_empty() || self.automatic()?) {
@@ -187,10 +184,7 @@ impl Repo {
         {
             attention.insert("simulator_gap");
         }
-        assert_eq!(
-            attention.contains("delivery_paused"),
-            state.suspended.is_some()
-        );
+        assert_eq!(attention.contains("delivery_paused"), is_red);
         assert_eq!(
             attention.contains("simulator_failure"),
             seeds["failure"].is_object()

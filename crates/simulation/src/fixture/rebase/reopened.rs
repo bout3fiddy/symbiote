@@ -8,7 +8,7 @@ pub(super) fn red_main(repo: &Repo, id: u64, case: Sample) -> Result<()> {
     };
     let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
     host.denied = true;
-    let held = repo.accept_with(id, || Ok(&mut host), Some(&mut idle))?;
+    let held = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut idle))?;
     assert_eq!(held["gate"], "failed");
     assert_ne!(held["pending"]["base"], host.main);
     assert_eq!(host.rerun.as_ref(), Some(&host.main), "left main red");
@@ -36,12 +36,12 @@ pub(super) fn settle(
 ) -> Result<RebaseProbe> {
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
     for _ in 0..SETTLE_STEPS_MAX {
-        let step = repo.accept_with(id, || Ok(&mut *host), Some(&mut probe))?;
+        let step = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut *host)), Some(&mut probe))?;
         if step["outcome"] == "landed" {
             assert_eq!(probe.verify_calls, 1);
             assert_eq!(probe.verify_fast, Some(true));
             assert_eq!(host.merges, 1);
-            assert!(repo.state()?.delivery.is_none());
+            assert!(repo.deliveries()?.is_empty());
             return Ok(probe);
         }
         assert!(step["pending"].is_object(), "waiting fix was lost: {step}");
@@ -50,7 +50,7 @@ pub(super) fn settle(
 }
 
 pub(super) fn check_reopened(repo: &Repo, id: u64) -> Result<()> {
-    assert!(repo.state()?.delivery.is_none());
+    assert!(repo.deliveries()?.is_empty());
     let run = repo.inspect(id, false)?;
     let bugs = open_bugs(repo, true)?;
     let mut bugs = bugs.iter().map(|bug| bug.id);

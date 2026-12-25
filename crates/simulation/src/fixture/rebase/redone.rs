@@ -197,7 +197,7 @@ fn moved(repo: &Repo, case: Sample, after: After) -> Result<()> {
         return check_main(repo, case, &end);
     }
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
-    let closed = repo.accept_with(id, || Ok(&mut host), Some(&mut probe))?;
+    let closed = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe))?;
     assert_eq!(closed["outcome"], "stale");
     assert_eq!(host.merges, 0);
     let kept = open_bugs(repo, true)?;

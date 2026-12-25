@@ -1,8 +1,11 @@
 use super::*;
 use crate::fuse::{self, Cut, SAVES_MAX};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use symbiote_core::accept::Gate;
 
 mod alone;
+mod approved;
 pub(super) mod charges;
 pub(super) mod crash;
 mod entered;
@@ -17,6 +20,7 @@ mod twisted;
 mod unlocked;
 
 pub(super) const SETTLE_STEPS_MAX: usize = 16;
+const ANY_TIME: u64 = u64::MAX >> 1;
 const REFUSAL: &str = "unit:\n(fail) short lines\nat /ci/work/other.test.ts:4:1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,8 +36,9 @@ enum Change {
     Withheld,
 }
 
-pub(super) const SCENES: [Scene; 14] = [
+pub(super) const SCENES: [Scene; 15] = [
     ("cut off at every save", crash::replay),
+    ("approved fixes", || approved::replay(bun())),
     ("fix alone", || alone::replay(bun())),
     ("gates", || gates::replay(bun())),
     ("re-check cut off", || interrupted::replay(bun())),
@@ -82,7 +87,7 @@ fn moved_base(case: Sample) -> Result<()> {
             ..Default::default()
         };
         let mut rebaser = RebaseProbe::new(case, mode.verdict())?;
-        let first = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+        let first = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut rebaser))?;
         let dropped = [Change::AlreadyFixed, Change::Conflict, Change::Withheld];
         if dropped.contains(&mode) {
             assert!(first["outcome"] == "stale");
@@ -92,7 +97,7 @@ fn moved_base(case: Sample) -> Result<()> {
         }
         assert_eq!(first["pending"]["base"], moved_head);
         assert_eq!(first["pending"]["phase"], "preparing");
-        repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut rebaser))?;
         assert!(host.branch.is_some());
         assert_eq!(rebaser.dispatches, 0, "checked again before the push");
         if mode == Change::Disjoint {
@@ -100,7 +105,8 @@ fn moved_base(case: Sample) -> Result<()> {
             assert!(alone.is_err(), "merged a moved fix nobody proved again");
             assert_eq!((host.merges, rebaser.dispatches), (0, 0));
         }
-        let mut settled = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+        let mut settled =
+            repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut rebaser))?;
         let refused = matches!(mode, Change::RejectedReview | Change::Moot);
         if refused {
             check_refused(&repo, id, mode, &settled, (&rebaser, &host))?;
@@ -116,7 +122,7 @@ fn moved_base(case: Sample) -> Result<()> {
             if settled.get("outcome").is_some() {
                 break;
             }
-            settled = repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser))?;
+            settled = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut rebaser))?;
         }
         assert_eq!(rebaser.verify_calls, 1);
         if mode == Change::Disjoint {
@@ -126,8 +132,7 @@ fn moved_base(case: Sample) -> Result<()> {
             assert!(said.contains(why), "landed without a word: {said}");
         }
         assert!(settled["outcome"] == "landed");
-        assert!(host.merges == 1);
-        assert!(host.branch.is_none());
+        assert!(host.merges == 1 && host.branch.is_none());
         assert!(
             host.deletes >= 1,
             "{mode:?} rebase failed to land or clean temp branch: {settled}"
@@ -166,7 +171,7 @@ fn refused(case: Sample, moved: bool) -> Result<()> {
         ..Default::default()
     };
     let mut rebaser = RebaseProbe::new(case, Verdict::Approve)?;
-    let mut step = || repo.accept_with(id, || Ok(&mut host), Some(&mut rebaser));
+    let mut step = || repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut rebaser));
     for _ in 0..=usize::from(moved) {
         step()?;
     }
@@ -413,7 +418,7 @@ fn follow(
 ) -> Result<(String, u32)> {
     let mut errors = 0;
     for _ in 0..SETTLE_STEPS_MAX {
-        match repo.accept_with(id, || Ok(&mut *host), Some(&mut *probe)) {
+        match repo.accept_with(id, ANY_TIME, || Ok(Some(&mut *host)), Some(&mut *probe)) {
             Err(_) => {
                 errors += 1;
                 waited(repo)?;
@@ -429,7 +434,8 @@ fn follow(
 }
 
 fn waited(repo: &Repo) -> Result<usize> {
-    let sql = "UPDATE next SET after_ms = 0 WHERE after_ms > ?1";
+    let sql = "UPDATE line SET body = json_set(body, '$.left.after_ms', 0)
+        WHERE body ->> '$.left.after_ms' > ?1";
     repo.write(sql, [symbiote_engine::now_ms()?])
 }
 
@@ -499,7 +505,7 @@ struct MemHost {
     parent: String,
     tree: String,
     red: bool,
-    cancelled: Option<String>,
+    told: BTreeMap<String, Gate>,
     main_running: bool,
     branch_running: bool,
     failures: u32,
@@ -585,16 +591,16 @@ impl symbiote_engine::acceptance::Remote for &mut MemHost {
         policy: &symbiote_engine::acceptance::Policy,
         branch: &str,
         head: &str,
-    ) -> Result<symbiote_core::accept::Gate> {
+    ) -> Result<Gate> {
         let is_main = branch == policy.branch;
-        Ok(if self.cancelled.as_deref() == Some(head) {
-            symbiote_core::accept::Gate::Failed
+        Ok(if let Some(gate) = self.told.get(head) {
+            *gate
         } else if is_main && self.main_running || !is_main && self.branch_running {
-            symbiote_core::accept::Gate::Running
+            Gate::Running
         } else if self.red || self.failures > 0 && is_main == (self.merges > 0) {
-            symbiote_core::accept::Gate::Failed
+            Gate::Failed
         } else {
-            symbiote_core::accept::Gate::Passed
+            Gate::Passed
         })
     }
     fn verify(

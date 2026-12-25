@@ -108,7 +108,7 @@ fn fell_silent(repo: &Repo, case: Sample) -> Result<()> {
 }
 
 fn retold(repo: &Repo, count: impl Fn() -> Result<usize>) -> Result<()> {
-    let last = repo.state()?.sequence;
+    let last = repo.last_run()?;
     for (action, label, is_earlier, kept) in [
         ("baseline", "failed", false, 1),
         ("verify", "invalid", false, 1),

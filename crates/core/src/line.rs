@@ -146,30 +146,27 @@ pub fn has_seat(step: Action, working: &[Action]) -> bool {
     seats.is_some_and(|seats| busy.count() < seats.1)
 }
 
-fn is_resting(kind: Kind, waiting: &[Waiting], ready: usize) -> bool {
+fn is_resting(kind: Kind, waiting: &[Waiting]) -> bool {
     let next = kind as usize + 1;
     let is_next = |row: &&Waiting| row.kind as usize == next && !row.is_again && !row.is_changed;
-    let count = waiting.iter().filter(is_next);
-    let count = count.count() + [0, ready][usize::from(kind == Kind::Fix)];
+    let count = waiting.iter().filter(is_next).count();
     assert!(PLACES.iter().any(|place| place.0 == kind));
-    assert!(count <= waiting.len() + ready);
+    assert!(count <= waiting.len());
     PLACES
         .iter()
         .any(|place| place.0 == kind && count >= place.1)
 }
 
-pub fn is_quiet(waiting: &[Waiting], ready: usize) -> bool {
+pub fn is_quiet(waiting: &[Waiting]) -> bool {
     let is_early = waiting.iter().any(|row| row.kind < Kind::Bug);
-    let is_quiet = !is_early && !is_resting(Kind::Files, waiting, ready);
+    let is_quiet = !is_early && !is_resting(Kind::Files, waiting);
     assert!(!is_quiet || waiting.iter().all(|row| !row.is_again));
     is_quiet
 }
 
-pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], ready: usize) -> Vec<Waiting> {
+pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action]) -> Vec<Waiting> {
     let place = |row: &Waiting| PLACES.iter().position(|place| place.0 == row.kind);
-    let open = PLACES
-        .iter()
-        .map(|place| !is_resting(place.0, &waiting, ready));
+    let open = PLACES.iter().map(|place| !is_resting(place.0, &waiting));
     let open: Vec<_> = open.collect();
     assert!(waiting.iter().all(|row| place(row).is_some()));
     let is_kind = |is_so: bool, row: &Waiting, kind| !is_so || row.kind == kind;

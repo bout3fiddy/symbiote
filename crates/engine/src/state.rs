@@ -1,9 +1,9 @@
 use crate::Trace;
-use crate::acceptance::Delivery;
+use crate::acceptance::approval;
 use crate::database::{self, Saving};
 use crate::git::{Base, Repo};
 use crate::journal;
-use crate::line;
+use crate::line::{self, Progress};
 use crate::round::next;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -12,8 +12,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
-use symbiote_core::accept::{Phase, UNSETTLED_MAX};
-use symbiote_core::{Budget, Outcome, handover::Handover, schedule::CutOff};
+use symbiote_core::{Budget, Outcome, schedule::CutOff};
 use tempfile::NamedTempFile;
 
 pub(crate) const HISTORY_MAX: usize = 50;
@@ -22,7 +21,6 @@ pub const SUITE_FAILURES_MAX: usize = 32;
 pub const SUITE_FIELD_BYTES_MAX: usize = 256;
 const BASELINE_KEY_BYTES_MAX: usize = 128;
 pub(crate) const REASON_BYTES_MAX: usize = 2400;
-const FLAKY_MAX: usize = 64;
 pub(crate) const STATE_BYTES_MAX: usize = 2 * 1024 * 1024;
 const PAUSED: &str = "paused";
 const AT_WORK: &str = "SELECT json_quote(id) FROM working
@@ -82,23 +80,9 @@ pub struct Record {
 #[serde(deny_unknown_fields)]
 pub struct State {
     pub budget: Budget,
-    pub sequence: u64,
     pub baseline: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baseline_cache: Vec<BaselineCacheEntry>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub queue: Vec<Delivery>,
-    #[serde(default, skip_serializing_if = "Handover::is_empty")]
-    pub waiting: Handover,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub flaky: Vec<String>,
-    #[serde(default)]
-    pub suspended: Option<u64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub landing: Vec<Delivery>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery: Option<Delivery>,
-    pub recent: Vec<Record>,
 }
 
 pub fn atomic(dir: &Path, name: &str, data: &[u8]) -> Result<()> {
@@ -179,23 +163,20 @@ impl Repo {
         let _lock = self.transaction(true)?;
         let mut state = self.state()?;
         let jobs: Vec<_> = self.working()?.iter().map(|job| job.id).collect();
-        let fixes: Vec<_> = state.open_fixes().map(|fix| fix.id).collect();
+        let fixes = self.approvals()?;
         if jobs.len() + fixes.len() > 0 {
             self.change(|db| {
                 for id in &jobs {
                     state.leave(db, *id, CutOff::Killed)?;
                 }
-                for id in &fixes {
-                    if journal::close_late(db, *id)? {
-                        next::cut_off(db, *id, CutOff::Killed)?;
-                    }
-                }
-                Ok(())
+                let mut fixes = fixes.into_iter();
+                fixes.try_for_each(|fix| self.take_back(db, fix))
             })?;
         }
         assert!(self.working()?.is_empty());
-        assert!(jobs.iter().all(|id| *id <= state.sequence));
         assert!(jobs.is_sorted_by(|one, next| one < next));
+        let left = self.approvals()?;
+        assert!(left.iter().all(|fix| fix.state == Progress::Waiting));
         Ok(jobs)
     }
 
@@ -229,59 +210,10 @@ impl Repo {
     pub fn save(&self, state: &State) -> Result<()> {
         self.change(|db| state.save(db))
     }
-
-    pub fn idle(&self) -> Result<State> {
-        let state = self.state()?;
-        let is_resting = state.queue.is_empty() && self.working()?.is_empty();
-        ensure!(is_resting, "work pending");
-        if let Some(job) = state.deliveries().next() {
-            bail!(
-                "GitHub review {} pending, resume it with review --apply",
-                job.id
-            )
-        }
-        assert!(state.queue.is_empty());
-        assert!(state.landing.is_empty());
-        Ok(state)
-    }
 }
 
 impl State {
     fn validate(&self) -> Result<()> {
-        self.validate_jobs()?;
-        self.validate_baseline()?;
-        self.validate_history()
-    }
-
-    fn validate_jobs(&self) -> Result<()> {
-        ensure!(
-            self.delivery.is_some() || self.queue.is_empty(),
-            "orphaned queue"
-        );
-        ensure!(
-            self.landing.len() <= UNSETTLED_MAX
-                && self.landing.iter().all(Delivery::is_merged)
-                && !self.delivery.iter().any(Delivery::is_merged)
-                && self.queue.iter().all(|job| job.phase == Phase::Preparing),
-            "merged and waiting fixes mixed up"
-        );
-        ensure!(
-            self.queue.len() <= HISTORY_MAX
-                && self.waiting.len() <= HISTORY_MAX
-                && self.waiting.ids().all(|id| id <= self.sequence)
-                && self.flaky.len() <= FLAKY_MAX,
-            "invalid queue size"
-        );
-        let mut fixes = BTreeSet::new();
-        for job in self.open_fixes() {
-            job.validate()?;
-            let is_new = job.id <= self.sequence && fixes.insert(job.id);
-            ensure!(is_new, "duplicate delivery");
-        }
-        Ok(())
-    }
-
-    fn validate_baseline(&self) -> Result<()> {
         ensure!(
             self.baseline_cache.len() <= BASELINE_CACHE_MAX,
             "invalid baseline cache size"
@@ -303,22 +235,6 @@ impl State {
                             && !b.chars().any(char::is_control)
                     }),
                 "invalid baseline cache entry"
-            );
-        }
-        Ok(())
-    }
-
-    fn validate_history(&self) -> Result<()> {
-        ensure!(self.recent.len() <= HISTORY_MAX, "invalid history length");
-        for ticket in self.recent.iter().map(|run| &run.ticket) {
-            ensure!(
-                ticket.id > 0 && ticket.id <= self.sequence,
-                "invalid run id"
-            );
-            ensure!(
-                matches!(ticket.base.head.len(), 40 | 64)
-                    && ticket.base.head.bytes().all(|b| b.is_ascii_hexdigit()),
-                "invalid base"
             );
         }
         Ok(())
@@ -351,22 +267,6 @@ impl State {
         assert!(latest.key.is_empty() || (self.baseline == latest.key) == clean);
     }
 
-    pub fn record_flaky(&mut self, tests: Vec<String>) {
-        self.flaky.retain(|known| !tests.contains(known));
-        self.flaky.extend(tests);
-        let extra = self.flaky.len().saturating_sub(FLAKY_MAX);
-        self.flaky.drain(..extra);
-        assert!(self.flaky.len() <= FLAKY_MAX);
-        assert!(self.flaky.iter().all(|test| !test.is_empty()));
-    }
-
-    pub(crate) fn next_id(&mut self) -> Result<u64> {
-        self.sequence = self.sequence.checked_add(1).context("run id exhausted")?;
-        assert!(self.sequence > 0);
-        assert!(self.recent.iter().all(|r| r.ticket.id < self.sequence));
-        Ok(self.sequence)
-    }
-
     pub(crate) fn save(&self, db: &Saving<'_>) -> Result<()> {
         self.validate()?;
         let record = database::record(self, STATE_BYTES_MAX)?;
@@ -396,25 +296,22 @@ impl State {
         ticket: Ticket,
         outcome: Outcome,
     ) -> Result<Record> {
-        assert!(ticket.id <= self.sequence);
-        journal::update(db, ticket.id, |trace| trace.complete(outcome))?;
-        if !matches!(outcome, Outcome::Interrupted | Outcome::Stale) {
-            db.execute("DELETE FROM next WHERE run = ?1", [ticket.id])?;
+        let ended = finish(db, ticket, outcome)?;
+        if ended.ticket.row.is_some() && ended.ticket.bug.is_none() {
+            line::settle(db, &ended.ticket, outcome)?;
         }
-        if outcome != Outcome::Ready {
-            self.waiting.settle(ticket.id);
-        }
-        if ticket.row.is_some() && ticket.bug.is_none() {
-            line::settle(db, &ticket, outcome)?;
-        }
-        let record = Record { ticket, outcome };
-        let id = record.ticket.id;
-        self.recent.retain(|run| run.ticket.id != id);
-        self.recent.insert(0, record.clone());
-        self.recent.truncate(HISTORY_MAX);
-        assert_eq!(self.recent.first().map(|run| run.ticket.id), Some(id));
-        assert!(self.recent.iter().skip(1).all(|run| run.ticket.id != id));
         self.save(db)?;
-        Ok(record)
+        Ok(ended)
     }
+}
+
+pub(crate) fn finish(db: &Saving<'_>, ticket: Ticket, outcome: Outcome) -> Result<Record> {
+    assert!(ticket.id > 0);
+    journal::update(db, ticket.id, |trace| trace.complete(outcome))?;
+    if !matches!(outcome, Outcome::Interrupted | Outcome::Stale) {
+        db.execute("DELETE FROM next WHERE run = ?1", [ticket.id])?;
+    }
+    let is_open = approval(db, ticket.id)?.is_some();
+    assert!(!is_open || outcome == Outcome::Ready, "left a fix behind");
+    Ok(Record { ticket, outcome })
 }

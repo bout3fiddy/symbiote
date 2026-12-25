@@ -4,7 +4,6 @@ pub mod ballot;
 pub mod bug;
 pub mod device;
 pub mod dispatch;
-pub mod handover;
 pub mod intent;
 pub mod knobs;
 mod learning;
@@ -403,22 +402,22 @@ impl Step {
         Ok(next)
     }
 
-    pub fn follows(&self, done: Option<(Action, bool)>, is_touched: bool) -> bool {
+    pub fn after_recheck(known: Candidate, done: Option<(Action, bool)>, is_touched: bool) -> Self {
         use Action::{Prove, Review, Verify};
-        assert!(done.is_none_or(|(last, _)| matches!(last, Prove | Verify | Review)));
-        let is_next = match (self, done) {
-            (Self::Prove(_), None) => true,
-            (Self::Verify(_), Some((Prove, true))) => true,
-            (Self::Review(_), Some((Verify, true))) => is_touched,
-            (Self::Publish(_), Some((Verify, true))) => !is_touched,
-            (Self::Publish(_), Some((Review, true))) => is_touched,
-            (Self::Stop(Outcome::Stale), Some((Prove | Verify, false))) => true,
-            (Self::Stop(Outcome::Rejected), Some((Review, false))) => true,
-            _ => false,
+        let next = match done {
+            None => Self::Prove(known.proof.claim),
+            Some((Prove, true)) => Self::Verify(known),
+            Some((Verify, true)) if is_touched => Self::Review(known),
+            Some((Verify | Review, true)) => Self::Publish(known),
+            Some((Review, false)) => Self::Stop(Outcome::Rejected),
+            Some((last, is_good)) => {
+                assert!(!is_good && matches!(last, Prove | Verify));
+                Self::Stop(Outcome::Stale)
+            }
         };
         let is_good = done.is_some_and(|(_, is_good)| is_good);
-        assert!(!is_next || is_good || !matches!(self, Self::Publish(_)));
-        is_next
+        assert!(is_good || !matches!(next, Self::Publish(_)));
+        next
     }
 }
 
