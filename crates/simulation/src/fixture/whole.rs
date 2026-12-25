@@ -185,7 +185,7 @@ fn hunted(repo: &Repo, rule: u64) -> Result<()> {
     use Outcome::{NoFinding, Ready};
     let rows = listed(repo, Kind::Files)?;
     let places = rows.iter().map(|row| match &row.body {
-        Body::Files(Files { how, files }) => (row.parent, &**how, &*files[0].path),
+        Body::Files(Files { how, files, .. }) => (row.parent, &**how, &*files[0].path),
         _ => (None, "", ""),
     });
     let expected = [

@@ -125,6 +125,10 @@ fn repairable(plan: &Plan, target: String) -> Result<String> {
     Ok(target)
 }
 
+const READ_ON: &str = "Before you end without a finding: only the beginning of some files of this \
+    invariant was read. Read on where it says, or say in covered, in one sentence, why the rest \
+    cannot matter for this invariant:";
+
 fn hunt(
     model: &mut impl ModelProvider,
     task: Exchange<'_>,
@@ -133,21 +137,33 @@ fn hunt(
     bench: Option<&Bench<'_>>,
 ) -> Result<Option<Claim>> {
     let is_mend = !stage["correction"].is_null();
-    let found = task.checked(model, stage, sheet, bench, |_, data, sheet: &mut Sheet| {
+    let is_search = task.plan.basis.is_some() && !is_mend;
+    let (mut is_reminded, mut is_partial) = (false, false);
+    let done = task.checked(model, stage, sheet, bench, |_, data, sheet: &mut Sheet| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
         sheet.covered = note.or(sheet.covered.take());
         let is_own = data["finding"]["breaks_invariant"].as_bool();
         sheet.is_other = is_own == Some(false);
         let found = lead(task.plan, data);
-        let is_told = is_own.is_some() || is_mend || task.plan.basis.is_none();
+        is_partial = false;
+        if is_search && matches!(found, Ok(None)) {
+            let left = context::unread(task.plan, task.snapshot, &sheet.meter)?;
+            sheet.read = Some(task.snapshot.companions.len() + 1 - left.len());
+            is_partial = !left.is_empty() && !is_reminded;
+            is_reminded |= is_partial;
+            if is_partial {
+                return Ok(Err(anyhow::anyhow!("{READ_ON} {}.", left.join(", "))));
+            }
+        }
         Ok(found.and_then(|found| {
             ensure!(
-                is_told || found.is_none(),
+                is_own.is_some() || !is_search || found.is_none(),
                 "invalid finding: breaks_invariant has to be true or false"
             );
             Ok(found)
         }))
-    })??;
+    })?;
+    let found = if is_partial { None } else { done? };
     sheet.thread.take_if(|_| is_mend);
     let (target, claim) = found.unzip();
     sheet.target = target.filter(|path| !is_mend && *path != task.plan.target);

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Lens, Step, model_family};
-use symbiote_engine::{Plan, Sheet, Snapshot};
+use symbiote_engine::{Meter, Plan, Sheet, Snapshot};
 
 const COMPANION_CHARS_MAX: usize = 64000;
 const REPORTED: &str = "This work is about one bug that someone who uses this project reported. \
@@ -175,13 +175,42 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
     stage
 }
 
+fn excerpt(source: &str, count: usize) -> Result<String> {
+    let share = COMPANION_CHARS_MAX / count.max(1);
+    assert!(share <= COMPANION_CHARS_MAX);
+    Ok(page(source, 0)?.chars().take(share).collect())
+}
+
+pub(super) fn unread(plan: &Plan, snapshot: &Snapshot, meter: &Meter) -> Result<Vec<String>> {
+    let count = snapshot.companions.len();
+    let mut shown = vec![(
+        &plan.target,
+        &snapshot.source,
+        page(&snapshot.source, 0)?.len(),
+    )];
+    for file in &snapshot.companions {
+        shown.push((
+            &file.path,
+            &file.source,
+            excerpt(&file.source, count)?.len(),
+        ));
+    }
+    assert_eq!(shown.len(), count + 1);
+    let left = shown.iter().filter_map(|(path, source, shown)| {
+        let (end, size) = (meter.read_up_to(path, *shown), source.len());
+        assert!(end <= size);
+        (end < size).then(|| format!("{path} from byte {end} of {size}"))
+    });
+    Ok(left.collect())
+}
+
 fn companions(snapshot: &Snapshot) -> Result<Vec<Value>> {
-    let share = COMPANION_CHARS_MAX / snapshot.companions.len().max(1);
+    let count = snapshot.companions.len();
     let companions = snapshot
         .companions
         .iter()
         .map(|c| {
-            let excerpt: String = page(&c.source, 0)?.chars().take(share).collect();
+            let excerpt = excerpt(&c.source, count)?;
             let next_byte = excerpt.len();
             Ok(json!({
                 "path": c.path,
@@ -191,7 +220,6 @@ fn companions(snapshot: &Snapshot) -> Result<Vec<Value>> {
             }))
         })
         .collect::<Result<Vec<_>>>()?;
-    assert!(share <= COMPANION_CHARS_MAX);
     assert_eq!(companions.len(), snapshot.companions.len());
     Ok(companions)
 }

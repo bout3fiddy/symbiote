@@ -374,6 +374,7 @@ fn grown(repo: &Repo) -> Result<u64> {
         let files = Files {
             how: "it adds the parts up".into(),
             files: files.iter().map(place).collect(),
+            read: None,
         };
         draft(Some(invariant), PROMISE, Body::Files(files))
     };

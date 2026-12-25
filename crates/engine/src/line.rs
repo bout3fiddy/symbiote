@@ -8,7 +8,7 @@ use crate::database::{self, Saving, rows};
 use crate::{Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{untried, write_down};
-pub(crate) use looks::{decline, find_again, look_at, looked, passed_by, settle};
+pub(crate) use looks::{decline, find_again, look_at, looked, note_read, passed_by, settle};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -146,6 +146,8 @@ pub struct Place {
 pub struct Files {
     pub how: String,
     pub files: Vec<Place>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<usize>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

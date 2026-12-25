@@ -284,7 +284,11 @@ impl Meter {
             return;
         };
         let label = match (&found["path"], &found["query"]) {
-            (Value::String(path), _) => format!("{path}@{}", found["next_byte"]),
+            (Value::String(path), _) => {
+                let next = found["next_byte"].as_u64().unwrap_or_default();
+                let excerpt = found["excerpt"].as_str().unwrap_or_default().len() as u64;
+                format!("{path}@{}-{next}", next.saturating_sub(excerpt))
+            }
             (_, Value::String(query)) => format!("?{query}"),
             _ => format!("!{}", found["code"]),
         };
@@ -292,6 +296,21 @@ impl Meter {
         assert!(call.calls.is_empty());
         call.reads
             .push(label.chars().take(READ_CHARS_MAX).collect());
+    }
+
+    pub fn read_up_to(&self, path: &str, shown: usize) -> usize {
+        assert!(!path.is_empty());
+        let reads = self.calls.iter().flat_map(|call| &call.reads);
+        let pages = reads.filter_map(|read| {
+            let (_, pages) = read.rsplit_once('@').filter(|(one, _)| *one == path)?;
+            let (from, to) = pages.split_once('-')?;
+            Some((from.parse::<usize>().ok()?, to.parse::<usize>().ok()?))
+        });
+        let mut pages: Vec<_> = pages.collect();
+        pages.sort_unstable();
+        assert!(pages.iter().all(|(from, to)| from <= to));
+        let read_on = |end: usize, (from, to)| if from <= end { end.max(to) } else { end };
+        pages.into_iter().fold(shown, read_on)
     }
 
     pub(crate) fn is_idle(&self) -> bool {

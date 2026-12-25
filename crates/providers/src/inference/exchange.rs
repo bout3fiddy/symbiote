@@ -577,11 +577,11 @@ impl<'a> Conversation<'a> {
             let response = match result {
                 Ok(data) => {
                     any_ok = true;
-                    meter.note_read(&data);
                     let output = data.to_string();
                     if running_bytes + output.len() + 2 * CALL_HEADER_BYTES > BATCH_BYTES_MAX {
                         json!({"error":"context_budget","instruction":CONTEXT_FULL}).to_string()
                     } else {
+                        meter.note_read(&data);
                         output
                     }
                 }

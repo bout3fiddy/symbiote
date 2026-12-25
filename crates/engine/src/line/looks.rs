@@ -13,6 +13,8 @@ const PASSED_BY: &str = "SELECT count(*) FROM run JOIN line ON line.id = run.rec
     WHERE run.record ->> '$.run.row' = ?1 AND line.parent IS NOT ?1";
 const SEEN: &str = "UPDATE OR IGNORE line SET body = ?2 ->> '$.body', same = ?3
     WHERE id = ?1 AND state = 'taken'";
+const READ: &str = "UPDATE line SET body = json_set(body, '$.read', ?3)
+    WHERE id = ?1 AND state = 'taken' AND run = ?2 AND kind = 'files'";
 const FIND_AGAIN: &str =
     "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
     WHERE id = ?1 AND kind = 'invariant' AND state = 'done' AND outcome = 'written'";
@@ -49,6 +51,7 @@ pub(crate) fn look_at(db: &Saving<'_>, row: Row, plan: &Plan) -> Result<()> {
     };
     assert_eq!(row.state, Progress::Taken);
     assert!(row.tries > 0);
+    place.read = None;
     for file in &mut place.files {
         let oid = plan.oid(&file.path).context("unknown file")?;
         oid.clone_into(&mut file.oid);
@@ -63,6 +66,13 @@ pub(crate) fn look_at(db: &Saving<'_>, row: Row, plan: &Plan) -> Result<()> {
     let record = database::record(&draft, ROW_BYTES_MAX)?;
     let seen = db.execute(SEEN, (row.id, record, draft.same()))?;
     assert!(seen <= 1);
+    Ok(())
+}
+
+pub(crate) fn note_read(db: &Saving<'_>, ticket: &Ticket, files: usize) -> Result<()> {
+    assert!(ticket.bug.is_none());
+    assert!(files <= PLACES_MAX);
+    db.execute(READ, (ticket.row, ticket.id, files))?;
     Ok(())
 }
 

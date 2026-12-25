@@ -598,6 +598,9 @@ impl Round {
             let model = sheet.meter.model.as_deref().unwrap_or(line::SYMBIOTE);
             return line::write_down(db, (&self.ticket, &self.plan), entries, model);
         }
+        if let Some(files) = sheet.read.take() {
+            line::note_read(db, &self.ticket, files)?;
+        }
         let (None, Reply::Hunt(Some(claim)) | Reply::Recurrence(claim)) =
             (self.ticket.bug, &*reply)
         else {

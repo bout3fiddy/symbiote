@@ -314,8 +314,12 @@ pub(crate) fn write_down(
                     Ok(Place { path, oid, why })
                 };
                 let files = place.files.iter().map(file).collect::<Result<_>>()?;
-                let how = place.how.clone();
-                (&basis.words, Body::Files(Files { how, files }))
+                let files = Files {
+                    how: place.how.clone(),
+                    files,
+                    read: None,
+                };
+                (&basis.words, Body::Files(files))
             }
         };
         let draft = Draft {

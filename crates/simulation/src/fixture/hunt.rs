@@ -22,6 +22,7 @@ pub(super) fn replay() -> Result<()> {
     wrong_sentence()?;
     wrong_promise()?;
     vetoed()?;
+    read_on()?;
     never_judged()?;
     known_already()?;
     passed_by()?;
@@ -385,6 +386,34 @@ fn vetoed() -> Result<()> {
     Ok(())
 }
 
+fn read_on() -> Result<()> {
+    let rest = json!({"read":"other.ts","offset":32_768});
+    for (hunts, whole) in [
+        (vec![rest.clone(), nothing()], 2),
+        (vec![nothing(), rest, nothing()], 2),
+        (vec![nothing(), nothing()], 1),
+    ] {
+        let dir = tempdir()?;
+        let repo = one(dir.path())?;
+        let long = format!("export const other = 1\n{}", "// more\n".repeat(4200));
+        commit(&repo, "other.ts", Some(&long))?;
+        let (outcome, crew) = work(&repo, &hunts, "")?;
+        assert_eq!(outcome, Outcome::NoFinding);
+        let reminder = format!("other.ts from byte 32768 of {}", long.len());
+        let is_told = |call: &&Call| call.messages.contains(&reminder);
+        let told = crew.asked.iter().filter(is_told).count();
+        assert_eq!(
+            told,
+            hunts.iter().skip_while(|hunt| **hunt != nothing()).count() - 1
+        );
+        let Body::Files(place) = files(&repo)?.body else {
+            bail!("no files")
+        };
+        assert_eq!((place.files.len(), place.read), (2, Some(whole)));
+    }
+    Ok(())
+}
+
 fn never_judged() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
@@ -546,7 +575,8 @@ fn withdrawn_at_last() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
     let hunts = [found("no break", PASSING), json!({"finding":null})];
-    let last = "UPDATE line SET state = 'waiting', outcome = NULL, tries = ?1, takes = ?1 WHERE kind = 'files'";
+    let last = "UPDATE line SET state = 'waiting', outcome = NULL, tries = ?1, takes = ?1
+        WHERE kind = 'files'";
     let mut cuts = 0;
     for save in 1..=6 {
         repo.write(last, [LOOKS_MAX - 1])?;
@@ -643,6 +673,7 @@ fn renewed() -> Result<()> {
         bail!("no files")
     };
     assert_ne!(version("range.ts")?, before);
+    assert_eq!(place.read, Some(place.files.len()));
     for file in place.files {
         assert_eq!(
             file.oid,
