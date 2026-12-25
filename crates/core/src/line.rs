@@ -63,6 +63,8 @@ pub fn looked(end: Outcome, is_claimed: bool, tries: u32) -> Option<Outcome> {
     assert_ne!(end, Outcome::Ready);
     assert!(is_claimed || !is_real(end) && end != Outcome::Interrupted);
     if is_refused(end, is_claimed) {
+        let is_withdrawn = end == Outcome::NoFinding;
+        let end = if is_withdrawn { Outcome::Unproven } else { end };
         return (tries >= LOOKS_MAX).then_some(end);
     }
     let answer = if is_real(end) { Outcome::Written } else { end };

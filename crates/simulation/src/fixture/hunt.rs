@@ -24,6 +24,7 @@ pub(super) fn replay() -> Result<()> {
     asked_whose()?;
     fixed_later()?;
     withdrawn()?;
+    withdrawn_at_last()?;
     paused()?;
     broken_off()?;
     gone()?;
@@ -478,6 +479,36 @@ fn withdrawn() -> Result<()> {
     assert!(crew.asked[0].request.contains("did_not_fail"));
     let row = files(&repo)?;
     assert_eq!((row.outcome, row.tries), (Some(outcome), LOOKS_MAX));
+    Ok(())
+}
+
+fn withdrawn_at_last() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let hunts = [found("no break", PASSING), json!({"finding":null})];
+    let last = "UPDATE line SET state = 'waiting', outcome = NULL, tries = ?1 WHERE kind = 'files'";
+    let mut cuts = 0;
+    for save in 1..=6 {
+        repo.write(last, [LOOKS_MAX - 1])?;
+        let bugs = listed(&repo, Kind::Bug)?.len();
+        cut_off(&repo, save)?;
+        let first = work_as(&repo, Crew::new(&hunts, ""));
+        repo.write("DROP TRIGGER cut_off", [])?;
+        if first.is_err() {
+            cuts += 1;
+            repo.recover_workers()?;
+            let is_saved = listed(&repo, Kind::Bug)?.len() > bugs;
+            let left = &hunts[usize::from(is_saved)..];
+            assert_eq!(work(&repo, left, "")?.0, Outcome::NoFinding);
+        }
+        let row = files(&repo)?;
+        let end = (row.outcome, row.tries);
+        assert_eq!(end, (Some(Outcome::Unproven), LOOKS_MAX), "cut at {save}");
+        let run = repo.inspect(row.run.context("no run")?, false)?;
+        assert!(run["run"]["bug"].is_u64(), "no claim was taken back");
+        assert!(repo.unfinished()?.is_empty() && repo.state()?.jobs.is_empty());
+    }
+    assert!(cuts > 2, "only {cuts} cuts");
     Ok(())
 }
 
