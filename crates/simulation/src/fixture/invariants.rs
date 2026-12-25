@@ -20,7 +20,7 @@ type Case = (
     &'static [(&'static str, u64)],
 );
 
-const CASES: [Case; 27] = [
+const CASES: [Case; 28] = [
     (
         "its bug was given up",
         "Not checked yet",
@@ -157,6 +157,12 @@ const CASES: [Case; 27] = [
         "Not checked yet",
         &["empty"],
         &[],
+    ),
+    (
+        "its bug was refused for the rule, which still holds",
+        "Partly checked",
+        &["declined"],
+        &[("refuted", 4)],
     ),
 ];
 
@@ -396,7 +402,7 @@ fn shown(repo: &Repo) -> Result<()> {
         assert_eq!(said["sources"][words], sources, "{words}");
     }
     let [wrong, next] = [DROPPED[4].0, "nothing is found"];
-    assert_eq!(said["misread"], json!([MISREAD]));
+    assert_eq!(said["misread"], json!([MISREAD, MISREAD]));
     for (rule, twins) in [
         (wrong, json!([next])),
         (next, json!([wrong])),

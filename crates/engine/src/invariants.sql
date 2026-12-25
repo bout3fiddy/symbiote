@@ -24,7 +24,7 @@ look AS MATERIALIZED (
   SELECT
     place.id, place.parent AS of, place.body,
     place.same IN (SELECT same FROM miss WHERE is_full) AS is_seen,
-    place.same IN (SELECT same FROM miss) AS is_begun,
+    place.outcome IS 'declined' OR place.same IN (SELECT same FROM miss) AS is_begun,
     place.state <> 'done'
       AND place.id NOT IN (SELECT look FROM bug WHERE NOT is_settled) AS is_left,
     iif(place.state = 'done', 2, place.state = 'waiting') AS turn
