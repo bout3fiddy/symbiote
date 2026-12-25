@@ -185,7 +185,7 @@ const CASES: [Case; 30] = [
     ),
 ];
 
-const DROPPED: [Case; 5] = [
+const DROPPED: [Case; 7] = [
     (
         "its promise is gone and a bug is proved",
         "Broken, no longer promised",
@@ -215,6 +215,18 @@ const DROPPED: [Case; 5] = [
         "The rule was wrong",
         &["declined"],
         &[("refuted", 4)],
+    ),
+    (
+        "somebody refused it before a look",
+        "The rule was wrong",
+        &[],
+        &[],
+    ),
+    (
+        "its formula was put into other words",
+        "No longer promised",
+        &[],
+        &[],
     ),
 ];
 
@@ -300,8 +312,10 @@ fn grown(repo: &Repo) -> Result<()> {
     assert_eq!(repo.write(wide, [])?, 1);
     let named = r#"UPDATE line SET body = json_set(body, '$.formula', json('
         {"file":"formal/Sum.tla","name":"AddsUp","definition":"AddsUp == TRUE"}'))
-        WHERE kind = 'invariant' AND words IN (?1, 'nothing is found')"#;
-    assert_eq!(repo.write(named, [DROPPED[4].0])?, 2);
+        WHERE kind = 'invariant' AND words IN (?1, ?2, 'nothing is found')"#;
+    assert_eq!(repo.write(named, [DROPPED[4].0, DROPPED[6].0])?, 3);
+    let wrong = "UPDATE line SET body = json_set(body, '$.wrong', 'no') WHERE words = ?1";
+    assert_eq!(repo.write(wrong, [DROPPED[5].0])?, 1);
     add(repo, Some(gone), "it went with its promise", invariant())?;
     end(repo, gone, "stale", 3)?;
     Ok(())
@@ -431,11 +445,11 @@ fn shown(repo: &Repo) -> Result<()> {
     ] {
         assert_eq!(said["sources"][words], sources, "{words}");
     }
-    let [wrong, next] = [DROPPED[4].0, "nothing is found"];
+    let [wrong, old, next] = [DROPPED[4].0, DROPPED[6].0, "nothing is found"];
     assert_eq!(said["misread"], json!([MISREAD, MISREAD]));
     for (rule, twins) in [
-        (wrong, json!([next])),
-        (next, json!([wrong])),
+        (wrong, json!([old, next])),
+        (next, json!([wrong, old])),
         (CASES[1].0, json!([])),
     ] {
         assert_eq!(said["twins"][rule], twins, "{rule}");

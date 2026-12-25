@@ -185,7 +185,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   const rest = files_total - files.length
   const ran = (look: Taken) => facts.yard.runs.get(look.run ?? 0)
   const last = rule.looks[0]
-  const misread = flaws.find((f) => f.misread)?.misread ?? ''
+  const wrong = flaws.some((f) => f.misread) ? null : rule.wrong
   const kin = found.rules.filter((r) => r.behaviour === behaviour && r !== rule)
   const checked = last && looked(last) ? ran(last)?.finished_ms : null
   const partly = rule.kind === 'bare' && rule.files_begun > rule.files_seen
@@ -219,9 +219,10 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
         {size < 1000 ? [beside, map] : [map, beside]}
         <div class="half">
           <Panel title="Checks" note={partly ? 'No check is known to have read every file.' : again ? 'The files as they are now still have to be checked.' : last ? 'Newest first. Finding no break does not prove that there is none.' : ''}>
-            {!last ? <Empty title="No check yet" body="Nobody has tried to break it yet." /> : <div class="list">{rule.looks.slice(0, 12).map((look, k) => {
+            {!last && !wrong ? <Empty title="No check yet" body="Nobody has tried to break it yet." /> : <div class="list">{wrong && <Row title="The rule was called wrong" note={short(wrong, 420)} end={<span />} last={!last} />}{rule.looks.slice(0, 12).map((look, k) => {
               const run = ran(look)
-              return <Row key={k} href={run ? to_run(run.id) : ''} title={looks[look.outcome ?? look.state] ?? 'Ended early'} note={look.outcome === 'declined' ? short(misread, 420) : read_of(look)} end={<Words kind="small" tone="quiet">{run ? ago(run.finished_ms ?? run.started_ms, now) : ''}</Words>} last={k === Math.min(12, rule.looks.length) - 1} />
+              const why = flaws.find((f) => f.look === look.id)?.misread
+              return <Row key={k} href={run ? to_run(run.id) : ''} title={looks[why ? 'declined' : look.outcome ?? look.state] ?? 'Ended early'} note={why ? short(why, 420) : read_of(look)} end={<Words kind="small" tone="quiet">{run ? ago(run.finished_ms ?? run.started_ms, now) : ''}</Words>} last={k === Math.min(12, rule.looks.length) - 1} />
             })}</div>}
             {rule.looks_total > 12 && <Words kind="small" tone="quiet">{`${many(rule.looks_total - 12, 'earlier check')} not shown.`}</Words>}
           </Panel>

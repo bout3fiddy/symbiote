@@ -18,10 +18,10 @@ export type Day = { day: string; code: number; tests: number; commits: number }
 export type Code = { head: string; files: File[]; days: Day[] }
 export type Atlas = { areas: { name: string; words: string[] }[]; of: number[]; links: [number, number, number, number, number][]; noted: number }
 export type Taken = { run: number | null; state: 'waiting' | 'taken' | 'done'; outcome: string | null }
-export type Look = Taken & { files: number; read: number | null }
+export type Look = Taken & { id: number; files: number; read: number | null }
 export type Invariant = {
-  id: number; behaviour: number | null; words: string; harm: string; formula: { file: string; name: string } | null; spans: { source: string; words: string }[]; added_by: string; added_ms: number; outcome: string | null; is_dropped: boolean
-  files: { path: string; why: string }[]; files_total: number; files_seen: number; files_begun: number; files_left: number; looks: Look[]; looks_total: number; bugs: (Taken & { id: number; words: string; is_settled: boolean; is_other: boolean; misread: string | null })[]; bugs_total: number
+  id: number; behaviour: number | null; words: string; harm: string; formula: { file: string; name: string } | null; spans: { source: string; words: string }[]; added_by: string; added_ms: number; outcome: string | null; wrong: string | null; is_dropped: boolean
+  files: { path: string; why: string }[]; files_total: number; files_seen: number; files_begun: number; files_left: number; looks: Look[]; looks_total: number; bugs: (Taken & { id: number; look: number; words: string; is_settled: boolean; is_other: boolean; misread: string | null })[]; bugs_total: number
 }
 export type Behaviour = { id: number; kind: 'project' | 'behaviour'; words: string; source: string; quote: string | null; invariants: number }
 export type Line = { behaviours: Behaviour[]; behaviours_total: number; invariants: Invariant[]; invariants_total: number }

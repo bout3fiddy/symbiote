@@ -11,6 +11,10 @@ WITH found AS MATERIALIZED (
   WHERE bug.kind = 'bug'
 ),
 bug AS (SELECT * FROM found WHERE NOT is_other),
+twin AS (
+  SELECT body ->> '$.formula.file' AS file, body ->> '$.formula.name' AS name FROM line
+  WHERE kind = 'invariant' AND name IS NOT NULL GROUP BY file, name HAVING count(*) > 1
+),
 rule AS MATERIALIZED (
   SELECT
     rule.id, iif(rule.kind = 'bug', 0, rule.parent) AS parent, rule.words, rule.body,
@@ -21,7 +25,10 @@ rule AS MATERIALIZED (
     ) AS is_dropped,
     rule.id IN (SELECT of FROM bug WHERE NOT is_settled) AS is_open
   FROM line AS rule LEFT JOIN line AS up ON up.id = rule.parent
-  WHERE rule.kind = 'invariant' AND (NOT is_dropped OR rule.id IN (SELECT of FROM bug))
+  WHERE rule.kind = 'invariant' AND (
+      NOT is_dropped OR rule.id IN (SELECT of FROM bug) OR rule.body ->> '$.wrong' IS NOT NULL
+      OR (rule.body ->> '$.formula.file', rule.body ->> '$.formula.name') IN twin
+    )
     OR rule.kind = 'bug' AND rule.outcome IS NOT 'stale'
       AND rule.id IN (SELECT parent FROM line WHERE kind = 'files')
 ),
@@ -92,6 +99,7 @@ SELECT json_object(
       'added_by', added_by,
       'added_ms', added_ms,
       'outcome', outcome,
+      'wrong', body ->> '$.wrong',
       'is_dropped', json(iif(is_dropped, 'true', 'false')),
       'files', json(coalesce(files.listed, '[]')),
       'files_total', coalesce(files.total, 0),
@@ -104,11 +112,11 @@ SELECT json_object(
       ),
       'looks', json((
         SELECT json_group_array(json_object(
-          'run', run, 'state', state, 'outcome', outcome,
+          'id', id, 'run', run, 'state', state, 'outcome', outcome,
           'files', json_array_length(body, '$.files'), 'read', body ->> '$.read'
         ))
         FROM (
-          SELECT run, state, outcome, body FROM line
+          SELECT id, run, state, outcome, body FROM line
           WHERE parent = rule.id AND kind = 'files' AND state <> 'waiting'
           ORDER BY run DESC, id DESC LIMIT ?2
         )
@@ -116,7 +124,8 @@ SELECT json_object(
       'bugs_total', (SELECT count(*) FROM bug WHERE of = rule.id),
       'bugs', json((
         SELECT json_group_array(json_object(
-          'id', id, 'run', run, 'words', words, 'state', state, 'outcome', outcome,
+          'id', id, 'look', look, 'run', run, 'words', words, 'state', state,
+          'outcome', outcome,
           'is_settled', json(iif(is_settled, 'true', 'false')),
           'is_other', json(iif(is_other, 'true', 'false')), 'misread', (
             SELECT max(record ->> '$.meter.summary') FROM stage
