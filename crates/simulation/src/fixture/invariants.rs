@@ -167,6 +167,9 @@ fn grown(repo: &Repo) -> Result<()> {
     let empty = "UPDATE line SET body = json_set(body, '$.files', json('[]'))
         WHERE words = 'the list of files is empty' AND kind = 'files'";
     assert_eq!(repo.write(empty, [])?, 1);
+    let read = "UPDATE line SET body = json_set(body, '$.read', 1)
+        WHERE words = 'nothing is found' AND kind = 'files'";
+    assert_eq!(repo.write(read, [])?, 1);
     Ok(())
 }
 
@@ -242,6 +245,9 @@ fn shown(repo: &Repo) -> Result<()> {
     let said: Value = serde_json::from_slice(&said)?;
     for (words, state, ..) in CASES.iter().chain(&DROPPED) {
         assert_eq!(said["said"][words], *state, "{words}");
+        let read = ["", "1 of 1 file read"][usize::from(*words == "nothing is found")];
+        let bugs = i32::from(state.starts_with("Broken"));
+        assert_eq!(said["files"][words], json!([read, bugs]), "{words}");
     }
     let known = said["said"].as_object().map(|all| all.len());
     assert_eq!(known, Some(CASES.len() + DROPPED.len()));

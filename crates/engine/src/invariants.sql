@@ -60,9 +60,12 @@ SELECT json_object(
       ), '[]')),
       'looks_total', (SELECT count(*) FROM line WHERE parent = rule.id AND kind = 'files'),
       'looks', json((
-        SELECT json_group_array(json_object('run', run, 'state', state, 'outcome', outcome))
+        SELECT json_group_array(json_object(
+          'run', run, 'state', state, 'outcome', outcome,
+          'files', json_array_length(body, '$.files'), 'read', body ->> '$.read'
+        ))
         FROM (
-          SELECT run, state, outcome FROM line
+          SELECT run, state, outcome, body FROM line
           WHERE parent = rule.id AND kind = 'files' ORDER BY id DESC LIMIT ?1
         )
       )),

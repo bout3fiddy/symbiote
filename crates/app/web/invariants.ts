@@ -1,6 +1,6 @@
 import type { Bug, Facts } from './facts'
 import { base, known_as, many } from './facts'
-import type { Behaviour, Invariant, Line, Taken } from './store'
+import type { Behaviour, Invariant, Line, Look, Taken } from './store'
 import type { Held } from './whole'
 
 export type Kind = 'open' | 'working' | 'bare' | 'fixed' | 'checked'
@@ -12,6 +12,9 @@ export const kinds = Object.keys(words) as Kind[]
 const harms = ['critical', 'high', 'medium', 'low']
 
 export const looked = (look: Taken) => ['no_finding', 'written'].includes(look.outcome ?? '')
+
+export const read_of = (look: Look | undefined) => (look?.read == null ? '' : `${look.read} of ${many(look.files, 'file')} read`)
+export const bugs_at = (path: string, { flaws }: Pick<Rule, 'flaws'>) => flaws.filter((f) => f.kind === 'open' && f.known?.file === path).length
 
 const wanted = new Map<string, string>()
 const got = new Map<string, Line | null>()
