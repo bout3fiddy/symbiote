@@ -45,10 +45,19 @@ pub(super) fn replay() -> Result<()> {
 }
 
 pub(super) fn say(repo: &Repo, words: &str, test: Option<&str>, names: &[&str]) -> Result<Value> {
+    say_below(repo, files(repo)?.parent, (words, test), names)
+}
+
+fn say_below(
+    repo: &Repo,
+    parent: Option<u64>,
+    (words, test): (&str, Option<&str>),
+    names: &[&str],
+) -> Result<Value> {
     repo.tell(&Told {
         kind: Kind::Bug,
         words: words.to_owned(),
-        parent: files(repo)?.parent,
+        parent,
         files: test.iter().map(|_| "range.ts".to_owned()).collect(),
         test: test.map(str::to_owned),
         patch: None,
@@ -100,10 +109,10 @@ fn rewritten() -> Result<()> {
         assert!(told.contains(why), "nobody was told: {why}");
     }
     let run = repo.above(bug)?[0].run.context("no run")?;
-    let forget = "UPDATE line SET body = json_remove(body, '$.overruled') WHERE body ->> ?1 > ''";
-    assert_eq!(repo.write(forget, ["$.overruled"])?, 1);
+    say_below(&repo, None, (WORDS, None), &["range.test.ts:equal numbers"])?;
     assert!(repo.review(run).is_err(), "merged without the owner's word");
     say(&repo, WORDS, None, &[NAMED])?;
+    say(&repo, "It has to be soon.", None, &[])?;
     repo.review(run)?;
     assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
     let kept = repo.git(&["show", &format!("HEAD:{TEST}")])?;
@@ -372,21 +381,12 @@ fn own_report() -> Result<()> {
     commit(&repo, "package.json", Some(PACKAGE))?;
     commit(&repo, TEST, Some(TESTS))?;
     switch_on(&repo)?;
-    let told = |names: &[&str]| {
-        repo.tell(&Told {
-            kind: Kind::Bug,
-            words: WORDS.into(),
-            parent: None,
-            files: vec!["range.ts".into()],
-            test: Some(sample(Runtime::Bun).probe.into()),
-            patch: None,
-            overrules: names.iter().map(|name| (*name).to_owned()).collect(),
-        })
-    };
-    let bug = told(&[NAMED])?["id"].as_u64().context("no number")?;
+    let probe = sample(Runtime::Bun).probe;
+    let told = || say_below(&repo, None, (WORDS, Some(probe)), &[NAMED]);
+    let bug = told()?["id"].as_u64().context("no number")?;
     commit(&repo, TEST, Some(&TESTS.replace('7', "8")))?;
     assert!(lapsed(&repo)?, "nobody hears that the test has changed");
-    assert_eq!(told(&[NAMED])?["id"], json!(bug));
+    assert_eq!(told()?["id"], json!(bug));
     assert!(!lapsed(&repo)?);
     let mut crew = Crew::new(&[], "supported");
     crew.fixes = vec![rewrite("expect(clampToMaximum(20, 10)).toBe(10)", &[])];

@@ -45,9 +45,9 @@ const UPHOLD: &str = "UPDATE line SET outcome = iif(kind = 'invariant', 'written
 const REPLACED: &str = "UPDATE line SET outcome = 'duplicate', added_by = 'agent',
         body = json_set(body, '$.claim', json((SELECT body -> '$.claim' FROM line WHERE id = ?2)))
     WHERE id = ?1 AND state = 'done'";
-const OVERRULE: &str = "UPDATE line SET body = iif(?2 = '[]', json_remove(body, '$.overruled'),
-        json_set(body, '$.overruled', json(?2)))
-    WHERE id = ?1";
+const OVERRULE: &str = "UPDATE line SET body = iif(id = ?1,
+        json_set(body, '$.overruled', json(?3)), json_remove(body, '$.overruled'))
+    WHERE id IN (?1, ?2)";
 const ADOPT: &str = "UPDATE line SET (parent, body) = (SELECT find.parent,
             json_set(line.body, '$.hunt', find.body ->> '$.hunt')
         FROM line AS find WHERE find.id = ?2)
@@ -224,7 +224,7 @@ impl Told {
                         join(db, row.id, claim, &self.words)?;
                     }
                     assert_eq!(db.execute(AHEAD, (row.id, &self.words))?, 1);
-                    return overrule(db, row.id, given);
+                    return overrule(db, row.id, row.id, given);
                 }
             }
             (Body::Invariant(_), _) => return rule_again(db, &draft),
@@ -251,7 +251,6 @@ impl Told {
         let find = rows::<Row>(db, DISPUTED, [rule])?.pop();
         let find = find.with_context(|| format!("row {rule} has no find to go on with"))?;
         assert!(db.execute(UPHOLD, (find.parent, rule))? <= 2);
-        overrule(db, rule, given)?;
         assert_ne!(find.outcome, Some(Outcome::Landed));
         let sought = given.claim.as_ref().map_or(find.bug(), |_| Ok(given))?;
         let twin = known(db, Some(&self.words), sought, true)?;
@@ -282,15 +281,18 @@ impl Told {
         if is_fixed {
             crate::bugs::answer(db, bug.id)?;
         }
-        Ok(bug.id)
+        overrule(db, rule, bug.id, given)
     }
 }
 
-fn overrule(db: &Saving<'_>, row: u64, given: &Bug) -> Result<u64> {
-    let tests = json!(given.overruled).to_string();
-    assert_eq!(given.overruled.is_empty(), tests == "[]");
-    assert_eq!(db.execute(OVERRULE, (row, tests))?, 1);
-    Ok(row)
+fn overrule(db: &Saving<'_>, on: u64, bug: u64, given: &Bug) -> Result<u64> {
+    assert!(on > 0);
+    if !given.overruled.is_empty() {
+        let tests = json!(given.overruled).to_string();
+        let told = db.execute(OVERRULE, (on, bug, tests))?;
+        assert_eq!(told, 1 + usize::from(on != bug));
+    }
+    Ok(bug)
 }
 
 fn told_tests(rows: &[Row]) -> Vec<Overruled> {

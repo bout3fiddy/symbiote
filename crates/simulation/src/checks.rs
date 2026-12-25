@@ -85,7 +85,7 @@ fn borders() {
         ("test('a', () => c())\ntest('a', () => c())\n", "a"),
         ("test(\n  'old',\n  () => {\n    a()\n  },\n)\n", "old"),
         ("test('a', () => is('b'))\ntest('b', () => c())\n", "b"),
-        ("test('a', () => {\n  is(`\n})\n`)\n})\n", "a"),
+        ("test('a', () => {\n  b = `\n})\n`\n})\n", "a"),
         ("test('a', () => {\n  /*\n})\n*/\n  c()\n})\n", "a"),
         ("test('a', () => {\n  is(`\nb\n`)\n})\n", "a"),
         ("test('a', () => c())\n  test('b', () => c())\n", "a"),
