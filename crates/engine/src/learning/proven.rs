@@ -49,9 +49,6 @@ impl Repo {
                 right.insert(*parent);
             }
         }
-        let has_fix = |trace: &&Trace| trace.run.bug.is_some_and(|bug| bugs.contains(&bug));
-        let looks = traces.iter().filter(has_fix);
-        right.extend(looks.filter_map(|trace| trace.run.row));
         let above: BTreeMap<_, _> = rows.iter().map(|row| (row.0, row.1)).collect();
         let is_disputed = |trace: &&Trace| trace.outcome == Some(Outcome::Disputed);
         let disputes = traces.iter().filter(is_disputed);
@@ -74,10 +71,10 @@ impl Repo {
             let has_held = readings.any(|trace| trace.stages.first().is_some_and(is_other));
             let (truth, share) = match verdict.as_deref() {
                 Some("disputed") => (Truth::Open, UNTESTED),
-                _ if right.contains(&id) => (Truth::Shown(true), 1.0),
                 Some(_) if disputed.contains(&id) => (Truth::Shown(true), 1.0),
                 Some("wrong") => (Truth::Shown(false), 1.0),
                 Some(_) => (Truth::Shown(false), UNTESTED),
+                None if right.contains(&id) => (Truth::Shown(true), 1.0),
                 None if has_held => (Truth::Shown(true), UNTESTED),
                 None => (Truth::Open, UNTESTED),
             };

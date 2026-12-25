@@ -283,7 +283,8 @@ fn above() -> Result<()> {
         (28, "derive", ERGO, 12),
         (29, "find", DEEPSEEK, 13),
     ];
-    for (id, bug) in [(30, 18), (31, 9), (32, 10), (33, 18), (FALSE_ALARM, 15)] {
+    let bugs = [(30, 18), (31, 9), (32, 10), (33, 18), (34, 21), (35, 24)];
+    for (id, bug) in bugs.into_iter().chain([(FALSE_ALARM, 15)]) {
         let stages = json!([stage("hunt", "found", &[(ERGO, None, 1)])]);
         let end = [Outcome::Landed, Outcome::Stale][usize::from(id == 30)];
         record(&repo, id, 0, end, stages)?;
@@ -294,7 +295,7 @@ fn above() -> Result<()> {
         (1, "project", None, 0, "written"),
         (2, "behaviour", Some(1), 21, "written"),
         (3, "invariant", Some(2), 22, "interrupted"),
-        (4, "invariant", Some(2), 22, "written"),
+        (4, "invariant", Some(2), 22, "stale"),
         (5, "files", Some(3), 23, "no_finding"),
         (6, "files", Some(4), 24, "refuted"),
         (7, "files", Some(4), 25, "no_finding"),
@@ -309,18 +310,24 @@ fn above() -> Result<()> {
         (16, "behaviour", Some(10), 29, "written"),
         (17, "files", Some(13), 29, "found"),
         (18, "bug", None, 0, "landed"),
+        (19, "invariant", Some(2), 28, "disputed"),
+        (20, "files", Some(19), 29, "written"),
+        (21, "bug", Some(20), 0, "landed"),
+        (22, "invariant", Some(2), 22, "declined"),
+        (23, "files", Some(22), 26, "written"),
+        (24, "bug", Some(23), 0, "landed"),
     ];
     laid_out(&repo, &steps, &rows)?;
     refused(&repo, 4)?;
     let each = [
         ("read", GLM, [0, 0], [4, 4], 0, 1),
         ("read", MIMO, [0, 0], [0, 0], 1, 1),
-        ("derive", KIMI, [0, 0], [4, 4], 1, 1),
-        ("derive", ERGO, [0, 0], [0, 0], 1, 1),
-        ("find", QWEN, [0, 0], [4, 4], 2, 3),
+        ("derive", KIMI, [0, 5], [0, 0], 1, 1),
+        ("derive", ERGO, [0, 0], [0, 0], 2, 1),
+        ("find", QWEN, [0, 0], [8, 8], 2, 3),
         ("find", INKLING, [0, 0], [0, 0], 1, 1),
-        ("find", DEEPSEEK, [0, 0], [4, 4], 1, 1),
-        ("hunt", ERGO, [0, 4], [16, 16], 0, 5),
+        ("find", DEEPSEEK, [0, 0], [4, 4], 2, 1),
+        ("hunt", ERGO, [0, 4], [24, 24], 0, 7),
     ];
     check_quarters(&repo.report(50)?["standings"], &each)
 }

@@ -80,7 +80,6 @@ def main(path, first=0, last=2**62):
     is_good = lambda run: run.get("feedback") not in ("regressed", "false-positive")
     fixed = {run["run"].get("bug") for run in runs if run["outcome"] == "landed" and is_good(run)}
     fixed.discard(None)
-    looked = {run["run"].get("row") for run in runs if run["run"].get("bug") in fixed}
     count, usd, whys = collections.Counter(), collections.Counter(), collections.Counter()
     runs = [run for run in runs if int(first) <= run["run"]["id"] <= int(last)]
     begun = min((run["started_ms"] for run in runs), default=0)
@@ -88,8 +87,7 @@ def main(path, first=0, last=2**62):
     right = set(fixed)
     for row, parent, step, model, added_ms, end in db.execute(ROWS):
         right |= {parent} if row in right else set()
-        word = end if end == "kept" or row not in right | looked else "landed"
-        word = word or "kept"
+        word = end or ("landed" if row in right else "kept")
         if step and begun // 1000 <= added_ms // 1000 <= over // 1000:
             count.update([(step, model, word), (step, "all", word)])
     for run in runs:
