@@ -1,12 +1,12 @@
 import { useState } from 'preact/hooks'
-import type { Facts } from '../facts'
-import { ago, base, cost, ending, many, money, span, spent, track } from '../facts'
+import type { Bug, Facts } from '../facts'
+import { ago, base, cost, disagree, ending, gap, many, money, span, spent, track, tries, useful, won } from '../facts'
 import { Head } from '../head'
 import { to_file, to_run, to_view } from '../links'
-import { Choice, Columns, Empty, Figure, Panel, Prose, Row, State, Steps, Words } from '../parts'
+import { Choice, Columns, Empty, Event, Figure, Panel, Prose, Row, State, Steps, Words } from '../parts'
 import { Probe } from '../probe'
-import { proof_of } from '../story'
-import { told as prose } from '../text'
+import { event, proof_of } from '../story'
+import { short, told as prose } from '../text'
 import { RuleRows, Unread, use_rules } from './invariants'
 import { BugRows, CodeOf, day_name, use_told } from './shared'
 
@@ -43,6 +43,30 @@ export function Bugs({ facts, kind, now }: { facts: Facts; kind: string; now: nu
   )
 }
 
+const ends: Record<string, string> = { [gap]: 'The merged fix was marked wrong later', [disagree]: 'Two sources of the project disagree', 'Fix outdated': 'The project changed before a fix was merged' }
+
+function Why({ facts, bug, now }: { facts: Facts; bug: Bug; now: number }) {
+  const last = bug.runs.findLast((r) => r.end.bug?.[1] === bug.word) ?? bug.runs.at(-1)!
+  const told = use_told(last)
+  const lost = last.steps.findLastIndex((s) => (!won(s) && useful(s)) || s.action === 'publish')
+  const k = lost < 0 ? last.steps.length - 1 : lost
+  const heard = event(last, last.steps[k]!, k, told ?? null)
+  const title = ends[bug.word] ?? (last.steps[k]!.action === 'publish' && heard.tone === 'good' ? 'The fix passed, but it was not merged' : heard.title)
+  const written = bug.runs.flatMap(tries).filter((s) => s.action === 'repair' && s.result === 'proposed').length
+  const row = bug.runs.findLast((r) => r.row)?.row
+  const next = bug.word === disagree ? ['A person has to decide', 'Home shows both sides and how to answer.']
+    : facts.yard.rows.some((each) => each.id === row && !each.is_over) ? ['Symbiote goes on with it', 'It waits for its turn.']
+    : ['Symbiote has stopped trying', 'It starts again once the bug is reported again with `symbiote bug`.']
+  return (
+    <Panel title="Why it is still open" note={written ? `Symbiote wrote ${many(written, 'fix', 'fixes')}, and ${written === 1 ? 'it did not hold' : 'none held'}.` : ''}>
+      <div>
+        <Event title={title} body={ends[bug.word] ? '' : short(heard.body.find((each) => each.text)?.text ?? '', 260)} when={ago(last.finished_ms ?? last.started_ms, now).replace(' ago', '')} took="" />
+        <Event title={next[0]!} body={next[1]!} when="" took="" tone="dim" last />
+      </div>
+    </Panel>
+  )
+}
+
 export function BugView({ facts, id, now }: { facts: Facts; id: number; now: number }) {
   const [view, turn] = useState('The code')
   const bug = facts.bugs.find((b) => b.id === id)
@@ -69,6 +93,7 @@ export function BugView({ facts, id, now }: { facts: Facts; id: number; now: num
         </div>
       </div>
       <div class="wide">
+        {bug.kind === 'open' && !bug.runs.some((r) => facts.yard.active.includes(r.id)) && <Why facts={facts} bug={bug} now={now} />}
         <Panel title="Proof" note="">
           <div onClick={(e) => {
             const name = (e.target as Element).closest('a')?.getAttribute('layer-name')

@@ -1,7 +1,7 @@
 import type { Atlas, Code, End, File, Run, Step, Yard } from './store'
 
 export type BugKind = NonNullable<End['bug']>[0]
-export type Bug = { id: number; title: string; file: string; kind: BugKind | 'bare'; word: string; story: string; severity: string; runs: Run[]; first_ms: number; last_ms: number; fixed_ms: number; gone: boolean }
+export type Bug = { id: number; title: string; file: string; kind: BugKind | 'bare'; word: string; story: string; severity: string; runs: Run[]; first_ms: number; last_ms: number; fixed_ms: number }
 export type Rated = File & { area: string; open: number; fixed: number; checks: number; checked_ms: number; risk: number; why: string; state: string }
 
 export type Near = { path: string; uses: boolean; used: boolean; edits: number; traced: number; pull: number }
@@ -9,6 +9,8 @@ export type Use = { from: string; to: string; count: number }
 export type Station = { name: string; words: string[]; lines: number; files: number; open: number; checked: number; lines_checked: number }
 
 const day = 86_400_000
+export const gap = 'Fix had a gap'
+export const disagree = 'Two sources disagree'
 
 export const base = (file: string) => file.slice(file.lastIndexOf('/') + 1)
 export function known_as(path: string, among: string[]): string {
@@ -62,34 +64,32 @@ export function track(run: Run, going: boolean): string[] {
   })
 }
 
-export function bugs_of(runs: Iterable<Run>): Bug[] {
+function bugs_of(runs: Run[], yard: Yard): Bug[] {
+  const rows = new Map(yard.rows.map((row) => [row.id, row]))
   const groups = new Map<string, Run[]>()
-  for (const run of [...runs].sort((a, b) => a.id - b.id)) {
+  const keys = new Map<string, string>()
+  for (const run of runs) {
     if (!run.title || run.end.kind === 'clean') continue
-    const key = `${run.file}\n${run.title}`
+    const fix = yard.runs.get(rows.get(run.row ?? 0)?.after ?? 0)
+    const said = `${run.file}\n${run.title}`
+    const key = keys.get(`row ${run.row}`) ?? (fix?.end.said === gap ? keys.get(`run ${fix.id}`) : undefined) ?? keys.get(said) ?? said
+    for (const name of [`run ${run.id}`, said, ...(run.row ? [`row ${run.row}`] : [])]) keys.set(name, key)
     groups.set(key, [...(groups.get(key) ?? []), run])
   }
   return [...groups.values()].map((group) => {
-    const landed = group.find((r) => r.end.kind === 'fixed')
-    const last = (landed ?? group.findLast((r) => r.end.bug))?.end.bug ?? ['open', 'Open']
+    const judged = group.filter((r) => r.end.bug)
+    const last = judged.findLast((r) => r.end.bug![1] !== 'Known already') ?? judged.at(-1)
     const proved = group.some((r) => r.steps.some((s) => s.action === 'prove' && s.result === 'reproduced'))
+    const passes = proved && last?.steps.at(-1)?.result === 'did_not_fail'
+    const row = rows.get(last?.row ?? 0)
+    const settled = last?.end.bug?.[1] === disagree && row?.outcome !== 'disputed'
+    const heard: [BugKind, string] = passes ? ['fixed', 'Fixed meanwhile'] : settled && !row ? ['quiet', 'Decided'] : (!settled && last?.end.bug) || ['open', 'Open']
+    const [kind, word] = heard[0] !== 'open' || proved ? heard : ['quiet', 'Not proved'] as const
     const said = group.findLast((r) => r.story) ?? group.at(-1)!
-    const [kind, word]: [BugKind, string] = last[0] !== 'open' || proved ? last : ['quiet', 'Not proved']
     return {
-      id: group[0]!.id, title: group[0]!.title!, file: said.home, kind, word, story: said.story ?? '', severity: said.severity ?? '', runs: group,
-      first_ms: group[0]!.started_ms, last_ms: Math.max(...group.map((r) => r.finished_ms ?? r.started_ms)), fixed_ms: landed?.finished_ms ?? 0, gone: false,
+      id: group[0]!.id, title: said.title!, file: said.home, kind, word, story: said.story ?? '', severity: said.severity ?? '', runs: group,
+      first_ms: group[0]!.started_ms, last_ms: Math.max(...group.map((r) => r.finished_ms ?? r.started_ms)), fixed_ms: kind === 'fixed' ? last?.finished_ms ?? 0 : 0,
     }
-  })
-}
-
-function past(bugs: Bug[], runs: Run[]): Bug[] {
-  const landed = new Map<string, number>()
-  for (const run of runs) if (run.end.kind === 'fixed') for (const file of [run.home, run.file]) landed.set(file, Math.max(landed.get(file) ?? 0, run.finished_ms ?? 0))
-  return bugs.map((bug) => {
-    const newest = bug.runs.at(-1)!.steps.at(-1)?.result
-    const later = Math.max(landed.get(bug.file) ?? 0, landed.get(bug.runs[0]!.file) ?? 0)
-    const gone = bug.kind === 'open' && (newest === 'did_not_fail' || later > bug.last_ms)
-    return gone ? { ...bug, gone, word: 'May be fixed' } : bug
   })
 }
 
@@ -166,7 +166,7 @@ export function why_near(n: Near): string {
 export function facts_of(yard: Yard): Facts {
   const every = [...yard.runs.values()].sort((a, b) => a.id - b.id)
   const runs = every.filter((r) => !is_early(r))
-  const bugs = past(bugs_of(runs), runs)
+  const bugs = bugs_of(runs, yard)
   const files = yard.code ? rate(yard.code, yard.map, runs, bugs, yard.active) : []
   const sizes = new Map<string, number>()
   for (const f of files) sizes.set(f.area, (sizes.get(f.area) ?? 0) + f.lines)
@@ -180,13 +180,13 @@ export function facts_of(yard: Yard): Facts {
   return { yard, every, runs, bugs, files, areas, by_path: new Map(files.map((f) => [f.path, f])), going, learning, stations, ...links_of(yard.map, files) }
 }
 
-export function limits(yard: Yard): { spent: number; cap: number; left: number; machines: number; machines_max: number } {
+export function limits(yard: Yard): { spent: number; cap: number; is_used_up: boolean; machines: number; machines_max: number } {
   const parts = Object.values(yard.budget ?? {}).filter((v): v is Record<string, unknown> => typeof v === 'object' && v !== null)
   const purse = parts.find((p) => 'daily_limit_usd' in p)
   const today = purse?.today_utc as Record<string, number> | undefined
   const yardarm = parts.find((p) => 'concurrency_max' in p)
   return {
-    spent: Number(today?.estimated_usd ?? 0), cap: Number(purse?.daily_limit_usd ?? 0), left: Number(purse?.estimated_left_usd ?? 0),
+    spent: Number(today?.estimated_usd ?? 0), cap: Number(purse?.daily_limit_usd ?? 0), is_used_up: Number(purse?.left_today_usd ?? 1) < Number(purse?.run_usd ?? 0),
     machines: Number(yardarm?.running_sandboxes ?? 0), machines_max: Number(yardarm?.concurrency_max ?? 0),
   }
 }

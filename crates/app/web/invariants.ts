@@ -1,5 +1,5 @@
 import type { Bug, Facts } from './facts'
-import { base, known_as, many } from './facts'
+import { base, disagree, known_as, many } from './facts'
 import type { Behaviour, Invariant, Line, Look, Taken } from './store'
 import type { Held } from './whole'
 
@@ -9,7 +9,6 @@ export type Rule = Omit<Invariant, 'bugs' | 'behaviour'> & { behaviour: Behaviou
 
 export const words: Record<Kind, string> = { open: 'Broken', working: 'Being checked', bare: 'Not checked yet', fixed: 'Bug fixed', checked: 'No break found', quiet: 'No longer promised' }
 export const kinds = Object.keys(words) as Kind[]
-export const disagree = 'Two sources disagree'
 const harms = ['critical', 'high', 'medium', 'low']
 const reports: Behaviour = { id: 0, kind: 'behaviour', words: 'Without a rule', source: '', quote: null, invariants: 0 }
 
@@ -26,7 +25,7 @@ export function read_of(look: Look | undefined): string {
   return look?.outcome === 'no_finding' ? `${many(look.files, 'file')}, not known if read to the end` : ''
 }
 export const is_undecided = ({ kind, outcome }: Pick<Rule, 'kind' | 'outcome'>) => kind === 'bare' && outcome === 'disputed'
-export const reason_of = ({ flaws, wrong }: Pick<Rule, 'flaws' | 'wrong'>) => (flaws.find((f) => f.outcome === 'disputed')?.misread ?? wrong ?? '').split(' | ')[0]!
+export const reason_of = ({ flaws, wrong }: { flaws: Pick<Flaw, 'outcome' | 'misread'>[]; wrong: string | null }) => (flaws.find((f) => f.outcome === 'disputed')?.misread ?? wrong ?? '').split(' | ')[0]!
 export const bugs_at = (path: string, { flaws }: Pick<Rule, 'flaws'>) => flaws.filter((f) => f.kind === 'open' && f.known?.file === path).length
 
 const wanted = new Map<string, string>()
@@ -38,10 +37,10 @@ export const take = (project: string, at: string, line: Line | null) => wanted.g
 export const heading = (path: string) => base(path).replace(/\.\w+(?=$|, part )/, '').replace(/[-_]+/g, ' ').replace(/(?<=[a-z0-9])[A-Z]+/g, (cap) => ` ${cap.length > 1 ? cap : cap.toLowerCase()}`)
 
 function flaw_of(bug: Invariant['bugs'][number], known: Bug | undefined): Flaw {
-  const proved = known !== undefined && known.kind !== 'quiet'
-  const fixed = bug.outcome === 'landed' || known?.kind === 'fixed'
+  const fixed = known ? known.kind === 'fixed' : bug.outcome === 'landed'
+  const open = known && known.kind !== 'quiet' && (bug.outcome === 'landed' || !bug.is_settled)
   if (bug.outcome === 'disputed' && !fixed) return { ...bug, known: known && { ...known, kind: 'bare', word: disagree }, kind: 'bare' }
-  return { ...bug, known, kind: fixed ? 'fixed' : bug.is_settled ? 'quiet' : proved ? 'open' : bug.state === 'done' ? 'quiet' : 'working' }
+  return { ...bug, known, kind: fixed ? 'fixed' : open ? 'open' : bug.state === 'done' ? 'quiet' : 'working' }
 }
 
 function state_of(rule: Invariant, flaws: Flaw[]): [Kind, string] {
@@ -52,8 +51,8 @@ function state_of(rule: Invariant, flaws: Flaw[]): [Kind, string] {
   if (has('working')) return ['working', 'Being tested']
   if (rule.looks.some((look) => look.state === 'taken')) return ['working', rule.looks.some(looked) ? 'Being checked again' : 'Being checked']
   if (rule.outcome === 'disputed') return ['bare', has('bare') ? disagree : 'Called wrong, a person has to decide']
-  if (has('fixed')) return ['fixed', `Bug fixed${more}`]
   if (rule.is_dropped) return ['quiet', rule.wrong || rule.looks.some((look) => look.outcome === 'declined') ? 'The rule was wrong' : words.quiet]
+  if (has('fixed')) return ['fixed', `Bug fixed${more}`]
   if (seen > 0 && seen < all) return ['bare', `No break in ${seen} of ${many(all, 'file')}`]
   if (begun > seen) return ['bare', 'Partly checked']
   const kind = seen > 0 ? 'checked' : 'bare'
@@ -85,7 +84,7 @@ export function rules_of(line: Line, facts: Facts): { behaviours: Behaviour[]; r
     const all = bugs.map((bug) => flaw_of(bug, by_run.get(bug.run ?? 0)))
     const [flaws, others] = [all.filter((f) => !f.is_other), all.filter((f) => f.is_other)]
     const [kind, said] = state_of({ bugs, ...rest }, flaws)
-    return { ...rest, behaviour: by_id.get(rest.behaviour) ?? null, flaws, others, kind: rest.is_dropped && kind === 'fixed' ? 'quiet' : kind, said: rest.is_dropped && kind !== 'quiet' ? `${said}, no longer promised` : said, area: area_of({ bugs, ...rest }, facts) }
+    return { ...rest, behaviour: by_id.get(rest.behaviour) ?? null, flaws, others, kind, said: rest.is_dropped && kind !== 'quiet' ? `${said}, no longer promised` : said, area: area_of({ bugs, ...rest }, facts) }
   })
   return { behaviours: [...heads.values()], rules: rules.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || harms.indexOf(a.harm) - harms.indexOf(b.harm)) }
 }

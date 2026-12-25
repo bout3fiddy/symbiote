@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
-import { ago, base, known_as, many } from '../facts'
+import { ago, base, disagree, known_as, many } from '../facts'
 import { Head } from '../head'
 import type { Flaw, Kind, Rule } from '../invariants'
-import { blocks_of, bugs_at, disagree, held_by, is_undecided, kinds, line_of, looked, read_of, reason_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words } from '../invariants'
+import { blocks_of, bugs_at, held_by, is_undecided, kinds, line_of, looked, read_of, reason_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words } from '../invariants'
 import { to_area, to_file, to_invariant, to_run, to_view } from '../links'
-import { Area, Choice, Empty, Field, Key, Panel, Row, State, Tally, Words } from '../parts'
-import type { Behaviour, Line, Taken } from '../store'
+import { Area, Choice, Code, Empty, Field, Key, Panel, Row, State, Tally, Words } from '../parts'
+import type { Behaviour, Line, Run, Taken } from '../store'
 import { ask } from '../store'
 import { short } from '../text'
 import { Whole, Wide } from '../whole'
@@ -177,6 +177,17 @@ function Flaws({ flaws, now }: { flaws: Flaw[]; now: number }) {
 
 const looks: Record<string, string> = { waiting: 'Waits for its turn', taken: 'Being checked', no_finding: 'No break found', written: 'Suspected a bug', refuted: 'Its suspicions were wrong', unproven: 'No test showed what it suspected', duplicate: 'Found what is known already', declined: 'A second model called the rule wrong', disputed: disagree, interrupted: 'Cut off', stale: 'Left out, the text or the files have changed' }
 
+function answers_of({ id, words, flaws }: Rule, runs: Map<number, Run>) {
+  const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`
+  const flaw = flaws.find((f) => f.outcome === 'disputed')
+  const right = flaw ? [
+    `symbiote inspect ${flaw.run} PROJECT --evidence --json | jq -j .evidence.claim.probe > found.test`,
+    `symbiote bug ${quoted(flaw.words)} PROJECT --file ${quoted(runs.get(flaw.run ?? 0)?.file ?? '')} --test found.test`,
+  ] : [`symbiote add invariant ${quoted(words)} PROJECT`]
+  const line = (text: string, tone = '') => ({ n: null, text, tone })
+  return [line('If the rule is right (PROJECT is the path or URL Symbiote is attached to)', 'file'), ...right.map((text) => line(text)), line('If the rule is wrong', 'file'), line(`symbiote refuse ${id} PROJECT ${flaw ? '--source-is-wrong ' : ''}--because 'Why it is wrong'`)]
+}
+
 export function InvariantView({ facts, id, now, size }: { facts: Facts; id: number; now: number; size: number }) {
   const found = use_rules(facts)
   const rule = found?.rules.find((r) => r.id === id)
@@ -204,7 +215,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   )
   const beside = (
     <div key="beside" class="beside">
-      {undecided && <Panel bare title="A person has to decide" note={short(reason_of(rule), 600)}>{null}</Panel>}
+      {undecided && <Panel bare title="A person has to decide" note={short(reason_of(rule), 600)}><Code says={[]} lines={answers_of(rule, facts.yard.runs)} /></Panel>}
       {flaws.length > 0 && <Panel bare title="Bugs found for it" note="">
         <Flaws flaws={flaws} now={now} />
         <More count={rule.bugs_total - flaws.length} one="bug" />

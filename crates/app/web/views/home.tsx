@@ -1,32 +1,17 @@
 import type { Facts } from '../facts'
-import { ago, base, many, money, spent, time, tries } from '../facts'
+import { ago, base, many, money, spent, tries } from '../facts'
 import type { Point } from '../focus'
-import { fell, paused, points_of } from '../focus'
+import { points_of } from '../focus'
 import { Head } from '../head'
-import { to_bug, to_file, to_view } from '../links'
-import { Bars, Columns, Empty, Event, Figure, Focus, Names, Panel, Row, Tally, Tries, Words } from '../parts'
+import { to_bug, to_view } from '../links'
+import { Empty, Event, Figure, Focus, Names, Panel, Row, Tally, Words } from '../parts'
 import { useClock } from '../store'
 
 const hour = 3_600_000
 
-function Proof({ point, facts, now }: { point: Point; facts: Facts; now: number }) {
-  if (point.kind === 'stuck') return <Tries tries={point.bugs[0]!.runs.filter((r) => r.steps.length > 0).slice(-6).map((r) => (fell(r) ? { name: 'Failed', tone: 'bug' } : { name: 'No result', tone: 'dim' }))} />
-  if (point.kind === 'money') {
-    const hours = Array.from({ length: 24 }, (_, k) => {
-      const from = now - (24 - k) * hour
-      const own = facts.runs.filter((r) => r.started_ms >= from && r.started_ms < from + hour)
-      const cut = own.filter(paused).length
-      return { name: time(from), parts: [{ value: cut, tone: 'plain' }, { value: own.length - cut, tone: 'dim' }] }
-    })
-    return <Columns columns={hours} height={84} names={[{ name: 'Stopped', tone: 'plain' }, { name: 'Other runs', tone: 'dim' }]} />
-  }
-  if (point.kind === 'unread') {
-    const files = point.files.map((path) => facts.by_path.get(path)!)
-    const most = Math.max(1, ...files.map((f) => f.month))
-    return <Bars rows={files.map((f) => ({ name: base(f.path), said: `${many(f.month, 'edit')} this month`, href: to_file(f.path), parts: [{ share: f.month / most, tone: 'bare' }] }))} />
-  }
-  const shown = point.bugs.slice(0, 7)
-  return shown.length ? <Names names={shown.map((b) => b.title)} tone={point.tone === 'bug' ? 'bug' : 'good'} more={point.bugs.length > 7 ? `and ${point.bugs.length - 7} more` : ''} /> : null
+function Proof({ point: { sides, bugs } }: { point: Point }) {
+  if (sides.length) return <div class="list">{sides.map(([title, note], k) => <Row key={title} title={title} note={note} end={<span />} last={k === sides.length - 1} />)}</div>
+  return bugs.length ? <Names names={bugs.slice(0, 7).map((b) => b.title)} tone="good" more={bugs.length > 7 ? `and ${bugs.length - 7} more` : ''} /> : null
 }
 
 function last_day(facts: Facts, now: number): { value: string; name: string; note: string }[] {
@@ -35,7 +20,7 @@ function last_day(facts: Facts, now: number): { value: string; name: string; not
   const usd = facts.every.flatMap(tries).filter((s) => s.started_ms > from).reduce((sum, s) => sum + s.usd, 0)
   const seen = facts.files.filter((f) => f.checks > 0).length
   return [
-    { value: String(facts.bugs.filter((b) => b.fixed_ms > from).length), name: 'Bugs fixed', note: 'in the last day' },
+    { value: String(facts.bugs.filter((b) => b.word === 'Fixed' && b.fixed_ms > from).length), name: 'Bugs fixed', note: 'in the last day' },
     { value: String(new Set(clean.map((r) => r.file)).size), name: 'Files clean', note: 'read, nothing wrong' },
     { value: facts.files.length ? `${Math.round((100 * seen) / facts.files.length)}%` : '0%', name: 'Checked', note: `of ${many(facts.files.length, 'file')} so far` },
     { value: money(usd), name: 'Spent', note: 'in the last day' },
@@ -55,7 +40,7 @@ export function Home({ facts, size }: { facts: Facts; size: number }) {
   }
   const points = points_of(facts, now)
   const day = last_day(facts, now)
-  const fixed = facts.bugs.filter((b) => b.kind === 'fixed').sort((a, b) => b.fixed_ms - a.fixed_ms)
+  const fixed = facts.bugs.filter((b) => b.word === 'Fixed').sort((a, b) => b.fixed_ms - a.fixed_ms)
   const shown = fixed.slice(0, size < 700 ? 4 : 8)
   return (
     <>
@@ -64,7 +49,7 @@ export function Home({ facts, size }: { facts: Facts; size: number }) {
       </Head>
       <div class="grid">
         <div class="points">
-          {points.map((point, k) => <Focus key={point.title + point.quote} number={k + 1} tone={point.tone} title={point.title} quote={point.quote} note={point.note} act={point.act} href={point.href} first={k === 0}><Proof point={point} facts={facts} now={now} /></Focus>)}
+          {points.map((point, k) => <Focus key={point.title + point.quote} number={k + 1} tone={point.tone} title={point.title} quote={point.quote} note={point.note} act={point.act} href={point.href} first={k === 0}><Proof point={point} /></Focus>)}
           {points.length === 0 && <Empty title="Symbiote is getting on by itself" body="Anything that needs a person shows here first." />}
         </div>
         <div class="handled">

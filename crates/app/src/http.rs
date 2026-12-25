@@ -13,7 +13,7 @@ use symbiote_engine::Repo;
 
 const HEAD_BYTES_MAX: usize = 16 * 1024;
 const READ_BYTES: usize = 2048;
-const INVARIANTS_MAX: u32 = 2000;
+pub const INVARIANTS_MAX: u32 = 2000;
 const QUERY_PAIRS_MAX: usize = 8;
 const PATH_BYTES_MAX: usize = 1024;
 const SOURCE_BYTES_MAX: usize = 2 * 1024 * 1024;

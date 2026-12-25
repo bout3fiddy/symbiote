@@ -30,6 +30,7 @@ pub struct Step {
 #[derive(Clone, Debug, Serialize)]
 pub struct Run {
     pub id: u64,
+    pub row: Option<u64>,
     pub file: String,
     pub home: String,
     pub lens: String,
@@ -202,14 +203,17 @@ fn summary(trace: &Value, proof: &Value, hunt_nano_usd: u64) -> Result<Run> {
         .filter(|note| !note.is_empty())
         .map(|note| note.chars().take(NOTE_CHARS_MAX).collect());
     let evidence = claim["evidence"].as_str().unwrap_or_default();
+    let marked = trace["feedback"].as_str();
+    let reason = marked.unwrap_or_else(|| last_reason(&steps));
     Ok(Run {
         id: head.id,
+        row: trace["run"]["bug"].as_u64(),
         home: home(&head.target, &trace["changed"], evidence),
         file: head.target,
         lens: text(&trace["lens"]).unwrap_or_default(),
         started_ms: trace["started_ms"].as_u64().unwrap_or(0),
         finished_ms: trace["finished_ms"].as_u64(),
-        end: End::of(Option::deserialize(&trace["outcome"])?, last_reason(&steps)),
+        end: End::of(Option::deserialize(&trace["outcome"])?, reason),
         title,
         severity: text(&claim["severity"]),
         story: text(&claim["claim"]),

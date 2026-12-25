@@ -1,5 +1,6 @@
 use crate::Budget;
 use crate::code::{self, Code};
+use crate::http::INVARIANTS_MAX;
 use crate::map::{self, Map};
 use crate::runs::{Run, Runs};
 use anyhow::Result;
@@ -17,6 +18,11 @@ const HEAD_BEAT: Duration = Duration::from_secs(20);
 const BUDGET_BEAT: Duration = Duration::from_secs(45);
 const FOLLOWERS_MAX: usize = 48;
 const STATUS_BYTES_MAX: usize = 128 * 1024;
+const ROWS: &str = "SELECT json_object('id', bug.id, 'after', fix.run, 'outcome', bug.outcome,
+        'is_over', json(iif(bug.state = 'done', 'true', 'false')))
+    FROM line AS bug LEFT JOIN line AS fix ON fix.id = bug.parent AND fix.kind = 'fix'
+    WHERE bug.kind = 'bug' AND (bug.state <> 'done' OR bug.outcome = 'disputed'
+        OR fix.id IS NOT NULL)";
 const _: () = {
     assert!(BEAT.as_millis() < HEAD_BEAT.as_millis());
     assert!(HEAD_BEAT.as_secs() < BUDGET_BEAT.as_secs());
@@ -39,6 +45,14 @@ pub struct News {
     pub version: u64,
 }
 
+#[derive(Default, PartialEq, Serialize)]
+struct Service {
+    running: bool,
+    paused: bool,
+    hunts: Option<u64>,
+    automatic: bool,
+}
+
 #[derive(Serialize)]
 struct Sheet<'a> {
     boot: u64,
@@ -47,15 +61,16 @@ struct Sheet<'a> {
     project: &'a str,
     branch: &'a str,
     reading: bool,
-    running: bool,
-    paused: bool,
-    hunts: Option<u64>,
+    #[serde(flatten)]
+    service: &'a Service,
     active: &'a [u64],
     budget: &'a Value,
     runs: Vec<&'a Run>,
     code: Option<&'a Code>,
     map: Option<&'a Map>,
     invariants: u64,
+    disputes: &'a [Value],
+    rows: &'a [Value],
 }
 
 pub struct Yard {
@@ -74,12 +89,12 @@ pub struct Yard {
     map_of: Option<(String, usize)>,
     line: Option<Vec<Value>>,
     line_version: u64,
+    disputes: Vec<Value>,
+    rows: Vec<Value>,
     budget: Value,
     followers: Vec<mpsc::SyncSender<News>>,
     reading: bool,
-    running: bool,
-    paused: bool,
-    hunts: Option<u64>,
+    service: Service,
     asking: bool,
     head_at: Option<Instant>,
     budget_at: Option<Instant>,
@@ -118,12 +133,12 @@ impl Yard {
             map_of: None,
             line: None,
             line_version: 0,
+            disputes: vec![],
+            rows: vec![],
             budget: Value::Null,
             followers: vec![],
             reading: false,
-            running: false,
-            paused: false,
-            hunts: None,
+            service: Service::default(),
             asking: false,
             head_at: None,
             budget_at: None,
@@ -229,9 +244,7 @@ impl Yard {
             project: &self.project,
             branch: &self.branch,
             reading: self.reading,
-            running: self.running,
-            paused: self.paused,
-            hunts: self.hunts,
+            service: &self.service,
             active: &self.runs.active,
             budget: &self.budget,
             runs: runs
@@ -241,6 +254,8 @@ impl Yard {
             code: (self.code_version > since).then_some(&self.code),
             map: (self.map_version > since).then_some(&self.map),
             invariants: self.line_version,
+            disputes: &self.disputes,
+            rows: &self.rows,
         };
         assert!(sheet.runs.len() <= self.runs.kept.len());
         serde_json::to_vec(&sheet).unwrap_or_default()
@@ -256,16 +271,24 @@ impl Yard {
         if line != self.line {
             self.line = line;
             self.line_version = self.version + 1;
+            let found = self.repo.invariants(INVARIANTS_MAX).unwrap_or_default();
+            let rules = found["invariants"].as_array().into_iter().flatten();
+            let is_disputed = |rule: &&Value| rule["outcome"] == "disputed";
+            self.disputes = rules.filter(is_disputed).cloned().collect();
+            self.rows = self.repo.read(ROWS, []).unwrap_or_default();
             self.step();
         }
         if !self.reading && due(self.head_at, HEAD_BEAT) {
             self.head_at = Some(Instant::now());
             self.read_code();
-            let running = self.repo.running().unwrap_or(false);
-            let paused = self.repo.is_paused().unwrap_or(false);
-            let hunts = self.hunts().unwrap_or(None);
-            if (running, paused, hunts) != (self.running, self.paused, self.hunts) {
-                (self.running, self.paused, self.hunts) = (running, paused, hunts);
+            let service = Service {
+                running: self.repo.running().unwrap_or(false),
+                paused: self.repo.is_paused().unwrap_or(false),
+                hunts: self.hunts().unwrap_or(None),
+                automatic: self.repo.automatic().unwrap_or(self.service.automatic),
+            };
+            if service != self.service {
+                self.service = service;
                 self.step();
             }
         }

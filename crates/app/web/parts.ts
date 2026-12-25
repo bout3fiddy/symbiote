@@ -34,7 +34,6 @@ export { default as Words } from './parts/words'
 export { default as Names } from './parts/names'
 export { default as Switch } from './parts/switch'
 export { default as Tally } from './parts/tally'
-export { default as Tries } from './parts/tries'
 export const Band = band as unknown as Holds<ComponentProps<typeof band>>
 export const Focus = focus as unknown as Holds<ComponentProps<typeof focus>>
 export const Key = key as unknown as Holds<ComponentProps<typeof key>>

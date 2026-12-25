@@ -1,46 +1,38 @@
 import type { Bug, Facts } from './facts'
-import { ago, base, cost, many, money, stage_of } from './facts'
+import { ago, base, disagree, limits, many, money, stage_of } from './facts'
+import { reason_of } from './invariants'
 import { root_of } from './links'
-import type { Run } from './store'
+import type { Invariant } from './store'
 import { doing as step_doing } from './story'
+import { short } from './text'
 
 const day = 86_400_000
-const stuck_max = 3
+const kinds = ['stopped', 'disputed', 'waiting', 'money'] as const
 
-export type Point = { kind: 'stopped' | 'stuck' | 'waiting' | 'recheck' | 'money' | 'unread'; tone: 'bug' | 'good' | 'plain'; title: string; quote: string; note: string; act: string; href: string; bugs: Bug[]; files: string[] }
+export type Point = { kind: (typeof kinds)[number]; tone: 'bug' | 'good' | 'plain'; title: string; quote: string; note: string; act: string; href: string; bugs: Bug[]; sides: [string, string][] }
 
-export const fell = (run: Run) => run.end.kind === 'failed'
-export const paused = (run: Run) => run.end.kind === 'paused'
-const tries = (bug: Bug) => bug.runs.filter(fell).length
 const last_seen = (facts: Facts) => Math.max(0, ...facts.every.map((r) => r.finished_ms ?? r.started_ms))
 const stopped = (facts: Facts) => facts.every.length > 0 && !facts.yard.running && facts.going.length + facts.learning.length === 0
 
-function stuck_points(facts: Facts, root: string): Point[] {
-  const stuck = facts.bugs.filter((b) => b.kind === 'open' && !b.gone && tries(b) >= 2).sort((a, b) => tries(b) - tries(a) || cost(b) - cost(a))
-  const out: Point[] = stuck.slice(0, stuck_max).map((b) => ({
-    kind: 'stuck', tone: 'bug', title: 'Symbiote cannot fix this bug', quote: b.title, note: `${many(tries(b), 'fix', 'fixes')} written, none held. ${money(cost(b))} spent so far.`,
-    act: 'Read the bug', href: `${root}/bug/${b.id}`, bugs: [b], files: [],
-  }))
-  const rest = stuck.slice(stuck_max)
-  if (rest.length) out.push({ kind: 'recheck', tone: 'bug', title: `${many(rest.length, 'more bug')} Symbiote cannot fix`, quote: '', note: 'Two fixes or more were written for each, and none held.', act: 'See all open bugs', href: `${root}/bugs/open`, bugs: rest, files: [] })
-  return out
+function sides_of({ bugs, wrong }: Invariant): [string, string][] {
+  const why = reason_of({ flaws: bugs, wrong })
+  const both = why.match(/^(The rule) says (“.+?”), (.+?) says (“.+?”)\./s)
+  if (both) return [[`${both[1]} says`, both[2]!], [`${both[3]} says`, both[4]!]]
+  return why ? [['Why it may be wrong', short(why, 260)]] : bugs.slice(0, 1).map((bug) => ['What breaks it', bug.words])
 }
 
 export function points_of(facts: Facts, now: number): Point[] {
-  const root = root_of(facts.yard.project)
-  const none = { quote: '', bugs: [], files: [] }
+  const { yard, bugs } = facts
+  const root = root_of(yard.project)
+  const none = { quote: '', bugs: [], sides: [] }
   const out: Point[] = []
-  if (stopped(facts)) out.push({ ...none, kind: 'stopped', tone: 'bug', title: 'Symbiote has stopped here', note: `It last did something ${ago(last_seen(facts), now)}. Start it again to go on checking.`, act: 'See the last run', href: `${root}/run/${facts.every.at(-1)!.id}` })
-  out.push(...stuck_points(facts, root))
-  const waiting = facts.bugs.filter((b) => b.kind === 'ready' && b.last_ms < now - 3_600_000)
-  if (waiting.length) out.push({ ...none, kind: 'waiting', tone: 'good', title: `${many(waiting.length, 'fix', 'fixes')} not merged yet`, note: 'Every test passed over an hour ago. Someone may need to approve the change.', act: 'See what is ready', href: `${root}/bugs/ready`, bugs: waiting })
-  const gone = facts.bugs.filter((b) => b.gone)
-  if (gone.length) out.push({ ...none, kind: 'recheck', tone: 'good', title: `${many(gone.length, 'open bug')} may be fixed already`, note: 'The newest test passes, or a fix has landed in the same file since.', act: 'See the open bugs', href: `${root}/bugs/open`, bugs: gone })
-  const recent = facts.runs.filter((r) => r.started_ms > now - day)
-  const cut = recent.filter(paused)
-  if (cut.length) out.push({ ...none, kind: 'money', tone: 'plain', title: `${many(cut.length, 'run')} stopped when the allowance ran out`, note: `That is ${Math.max(1, Math.round((100 * cut.length) / recent.length))}% of the last day. A higher daily limit would let them finish.`, act: 'See the spending', href: `${root}/performance` })
-  const unread = facts.runs.length ? facts.files.filter((f) => f.checks === 0 && f.month > 20).sort((a, b) => b.risk - a.risk).slice(0, 3) : []
-  if (unread.length) out.push({ ...none, kind: 'unread', tone: 'plain', title: `${many(unread.length, 'busy file')} nobody has checked`, note: 'They change often and are hard to follow, so new bugs are likely here.', act: 'See the code', href: `${root}/code`, files: unread.map((f) => f.path) })
+  if (stopped(facts)) out.push({ ...none, kind: 'stopped', tone: 'bug', title: 'Symbiote has stopped here', note: `It last did something ${ago(last_seen(facts), now)}. \`symbiote attach\` with the project’s path or URL starts it again.`, act: 'See the last run', href: `${root}/run/${facts.every.at(-1)!.id}` })
+  for (const rule of yard.disputes) out.push({ ...none, kind: 'disputed', tone: 'bug', title: rule.bugs.some((bug) => bug.outcome === 'disputed') ? disagree : 'Is this rule right?', quote: rule.words, note: `Tell an agent “rule ${rule.id} is right” or “rule ${rule.id} is wrong”. Symbiote then fixes the bug, or drops the rule.`, act: 'How to answer', href: `${root}/invariant/${rule.id}`, sides: sides_of(rule) })
+  for (const bug of bugs) if (bug.word === disagree && !yard.disputes.some((rule) => rule.bugs.some((each) => bug.runs.some((run) => run.id === each.run)))) out.push({ ...none, kind: 'disputed', tone: 'bug', title: disagree, quote: bug.title, note: 'Tell an agent whether this is a bug. Symbiote then fixes it, or leaves it alone.', act: 'Read the bug', href: `${root}/bug/${bug.id}` })
+  const waiting = yard.automatic ? [] : bugs.filter((b) => b.kind === 'ready')
+  if (waiting.length) out.push({ ...none, kind: 'waiting', tone: 'good', title: `${many(waiting.length, 'fix waits', 'fixes wait')} for your approval`, note: 'Every test passed, and this project does not merge by itself. `symbiote next` hands them out, `symbiote done` closes each.', act: 'See what is ready', href: `${root}/bugs/ready`, bugs: waiting })
+  const purse = limits(yard)
+  if (purse.is_used_up) out.push({ ...none, kind: 'money', tone: 'plain', title: 'Today’s allowance is used up', note: `${money(purse.spent)} of ${money(purse.cap)} spent. Symbiote goes on at 00:00 UTC${purse.cap < 72 ? ', or sooner with a higher daily limit in `~/.symbiote/budget.json`' : ''}.`, act: 'See the spending', href: `${root}/performance` })
   return out
 }
 
@@ -58,7 +50,6 @@ export function doing(facts: Facts, now: number): { kind: 'open' | 'working' | '
 }
 
 export function by_need(list: { facts: Facts; points: Point[] }[]): { facts: Facts; points: Point[] }[] {
-  const order = ['stopped', 'stuck', 'waiting', 'recheck', 'money', 'unread']
-  const rank = (each: { facts: Facts; points: Point[] }) => (each.points[0] ? order.indexOf(each.points[0].kind) : each.facts.runs.length ? 10 : 20)
+  const rank = (each: { facts: Facts; points: Point[] }) => (each.points[0] ? kinds.indexOf(each.points[0].kind) : each.facts.runs.length ? 10 : 20)
   return [...list].sort((a, b) => rank(a) - rank(b) || b.points.length - a.points.length || (a.facts.yard.project < b.facts.yard.project ? -1 : 1))
 }

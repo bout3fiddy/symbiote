@@ -30,6 +30,8 @@ pub struct End {
     pub bug: Option<(Standing, &'static str)>,
 }
 
+const GAP: &str = "Fix had a gap";
+
 fn cut(reason: &str) -> (Kind, &'static str) {
     match reason {
         "provider_budget_paused" => (Kind::Paused, "Out of budget"),
@@ -49,7 +51,8 @@ impl End {
         let (kind, said, bug) = match outcome {
             Some(Outcome::Written) => (Kind::Clean, "Written down", None),
             Some(Outcome::NoFinding) => (Kind::Clean, "Nothing found", None),
-            Some(Outcome::Unproven) => alarm(Open, "Open"),
+            Some(_) if reason == "false-positive" => alarm(Quiet, "Not a bug"),
+            Some(Outcome::Unproven) => alarm(Quiet, "Not proved"),
             Some(Outcome::Refuted) => alarm(Quiet, "Not a bug"),
             Some(Outcome::Disputed) => alarm(Open, "Two sources disagree"),
             Some(Outcome::Duplicate) => alarm(Quiet, "Known already"),
@@ -58,6 +61,9 @@ impl End {
             Some(Outcome::Rejected) => failed("Fix turned down"),
             Some(Outcome::Stale) => failed("Fix outdated"),
             Some(Outcome::Ready) => (Kind::Ready, "Fix ready", Some((Ready, "Fix ready"))),
+            Some(Outcome::Landed) if reason == "regressed" => {
+                (Kind::Failed, GAP, Some((Open, GAP)))
+            }
             Some(Outcome::Landed) => (Kind::Fixed, "Bug fixed", Some((Fixed, "Fixed"))),
             Some(Outcome::Declined) => {
                 let state = Some((Quiet, "Declined"));
