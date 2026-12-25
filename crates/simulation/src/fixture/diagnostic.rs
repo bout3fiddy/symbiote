@@ -1,5 +1,5 @@
 use super::*;
-use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MIMO};
 
 const LIMITED: &str = "Math.min.bind(null, 99)";
 const VERDICTS: [&str; 2] = ["special-cased inputs", "missing general fix"];
@@ -42,7 +42,10 @@ test("preserves equal five", () => {
             let task = ctl.pick(&mut held, team.models())?.context("no work")?;
             let run = task.run;
             match ctl.work(task, &mut OneFind(&mut team))? {
-                ControlFlow::Break(run) if run.outcome == Outcome::Written => continue,
+                ControlFlow::Break(run) if run.outcome == Outcome::Written => {
+                    found_by(&repo, MIMO)?;
+                    continue;
+                }
                 ControlFlow::Break(run) => break run,
                 ControlFlow::Continue(round) => held.insert(run, Some(round)),
             };
@@ -59,9 +62,25 @@ test("preserves equal five", () => {
             WHERE kind = 'fix' AND outcome = 'rejected'";
         let refused = repo.read::<u64>(refused, [])?;
         assert_eq!(refused, [2 * u64::from(reject_review)], "refused fixes");
+        let finder = "SELECT json_quote(body ->> '$.finder') FROM line WHERE kind = 'bug'";
+        assert_eq!(repo.read::<String>(finder, [])?, [MIMO]);
+        assert!(resume::apart(&repo, repo.last_run()?)? >= 3);
     }
     Ok(())
 }
+
+fn found_by(repo: &Repo, finder: &str) -> Result<()> {
+    assert!(!finder.is_empty());
+    for sql in [
+        "UPDATE stage SET record = json_set(record, '$.meter.model', ?1)
+            WHERE record ->> '$.action' = 'hunt'",
+        "UPDATE line SET body = json_set(body, '$.finder', ?1) WHERE kind = 'bug'",
+    ] {
+        assert!(repo.write(sql, [finder])? <= 1);
+    }
+    Ok(())
+}
+
 struct CheckRetry {
     turn: usize,
     case: Sample,

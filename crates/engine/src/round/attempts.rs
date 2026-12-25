@@ -60,9 +60,8 @@ impl Attempts {
         let told = self.correction.as_ref();
         let is_refused = told.is_some_and(|told| told["review_summary"].is_array());
         let exclude_models = match step {
-            Step::Find | Step::Judge(_) => finders,
+            Step::Find | Step::Judge(_) | Step::Review(_) => finders,
             Step::Hunt if is_refused => finders,
-            Step::Review(_) => finders.into_iter().chain(self.author.clone()).collect(),
             _ => vec![],
         };
         assert!(exclude_models.iter().all(|model| !model.is_empty()));

@@ -269,13 +269,11 @@ impl Claimed {
 }
 
 impl Rebase {
-    fn review_sheet(&self, trace: &Trace) -> Sheet {
+    fn review_sheet(&self, trace: &Trace, writers: &[String]) -> Sheet {
         assert!(trace.run.proposal.is_some());
-        let author = trace.stages.iter().rfind(|s| s.action == Action::Repair);
-        let author = author.and_then(|stage| stage.meter.model.clone());
-        assert!(author.as_ref().is_some_and(|model| !model.is_empty()));
+        assert!(!writers.is_empty());
         Sheet {
-            exclude_models: self.finders.iter().cloned().chain(author).collect(),
+            exclude_models: [&self.finders, writers].concat(),
             ..Default::default()
         }
     }
@@ -296,7 +294,7 @@ impl Rebase {
         assert!(moved.job.proven_on.is_some());
         assert_eq!(moved.job.left.id, run.id);
         let mut sheet = match action {
-            Action::Review => self.review_sheet(trace),
+            Action::Review => self.review_sheet(trace, &repo.writers(trace)?),
             _ => Sheet::default(),
         };
         sheet.fast = action == Action::Verify;

@@ -379,8 +379,11 @@ impl Round {
         let repo = controller.repo;
         let run = repo.trace(self.ticket.id)?.context("missing trace")?;
         assert!(run.is_pending());
-        let (step, finders) = (self.next.step.clone(), repo.finders(&run)?);
+        let (step, mut finders) = (self.next.step.clone(), repo.finders(&run)?);
         assert!(!matches!(step, Step::Stop(_)));
+        if matches!(step, Step::Judge(_) | Step::Review(_)) {
+            finders.extend(repo.writers(&run)?);
+        }
         let attempts = &mut self.next.attempts;
         let mut sheet = attempts.sheet(&step, finders);
         if matches!(step, Step::Verify(_)) {

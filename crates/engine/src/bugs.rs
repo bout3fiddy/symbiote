@@ -195,6 +195,19 @@ impl Repo {
         Ok(finders)
     }
 
+    pub(crate) fn writers(&self, run: &Trace) -> Result<Vec<String>> {
+        let (id, key) = (run.run.id, run.fingerprint.as_deref());
+        let (mut runs, _) = related(&self.store().open()?, Some(id), key)?;
+        assert!(runs.iter().any(|known| known.run.id == id));
+        runs.retain(|earlier| earlier.run.id < id && earlier.delivery.is_some());
+        assert!(runs.iter().all(|earlier| earlier.outcome.is_some()));
+        let handed_on = runs.last().filter(|last| last.refusal().is_none());
+        let handed_on = handed_on.and_then(|last| last.writers().last());
+        let writers = Vec::from_iter(run.writers().chain(handed_on).cloned());
+        assert!(writers.iter().all(|model| !model.is_empty()));
+        Ok(writers)
+    }
+
     pub(crate) fn remind(&self, run: &Trace, sheet: &mut Sheet) -> Result<()> {
         let key = run.fingerprint.as_deref();
         let (runs, _) = related(&self.store().open()?, Some(run.run.id), key)?;

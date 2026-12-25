@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::Feedback;
 use symbiote_core::line::{Kind, STANDING};
@@ -361,10 +362,6 @@ fn tries_on(repo: &Repo, target: &str) -> Result<Option<u64>> {
 }
 
 fn found_twice(case: Sample) -> Result<()> {
-    let broken = Sample {
-        probe: "no test",
-        ..case
-    };
     for (first, past) in [
         (GLM, Past::Plain),
         (KIMI, Past::Approved(0)),
@@ -372,56 +369,147 @@ fn found_twice(case: Sample) -> Result<()> {
         (GLM, Past::FoundAgain),
         (GLM, Past::OtherTest),
     ] {
-        let dir = tempdir()?;
-        let repo = init(dir.path(), case)?;
-        repo.add_row(&found(broken, Some(first))?.draft())?;
-        given_up(&repo, case, Action::Repair, None)?;
-        let mut run = repo.inspect(1, false)?;
-        assert_eq!(told(&run["stages"])[1], json!(["hunt", "found"]));
-        let mut finders = vec![json!(first), run["stages"][1]["meter"]["model"].clone()];
-        assert_eq!(finders[0], finders[1], "somebody else mends the test");
-        let judge = &mut run["stages"][3]["meter"]["calls"][0];
-        assert_eq!(judge["reason"], "approved");
-        match past {
-            Past::Plain => {}
-            Past::Approved(at) => judge["model"] = finders[at].clone(),
-            Past::FoundAgain => {
-                let voter = judge["model"].clone();
-                finders.push(voter.clone());
-                repo.write(
-                    "UPDATE line SET state = 'done', outcome = 'interrupted'",
-                    [],
-                )?;
-                let mut other = run.clone();
-                (other["run"]["id"], other["fingerprint"]) = (json!(2), "0".repeat(64).into());
-                other["stages"][1]["meter"]["model"] = json!(DEEPSEEK);
-                finders.push(json!(DEEPSEEK));
-                keep(&repo, &other)?;
-                repo.add_row(&found(case, voter.as_str())?.draft())?;
-            }
-            Past::OtherTest => {
-                finders[1] = json!(ERGO);
-                run["stages"][1]["meter"]["model"] = json!(ERGO);
-                run["fingerprint"] = "0".repeat(64).into();
-            }
+        for cut in [None, Some(Action::Judge), Some(Action::Review)] {
+            twice(case, (first, past), cut).with_context(|| format!("{past:?}, cut at {cut:?}"))?;
         }
-        keep(&repo, &run)?;
-        assert_eq!(finish(&repo, case, "supported")?.0, Outcome::Ready);
-        let run = repo.inspect(repo.last_run()?, false)?;
-        let stages = run["stages"].as_array().context("missing stages")?;
-        let calls = stages
-            .iter()
-            .filter_map(|stage| stage["meter"]["calls"].as_array());
-        let votes = calls.flatten().filter(|call| call["reason"] == "approved");
-        let voters: Vec<_> = votes.map(|vote| &vote["model"]).collect();
-        assert!(voters.len() >= 3, "{voters:?}");
-        assert!(
-            !voters.iter().any(|model| finders.contains(model)),
-            "{past:?}: {finders:?} found it, {voters:?} voted"
-        );
-        assert_eq!(refusal(&repo)?, None);
     }
     Ok(())
+}
+
+fn twice(case: Sample, (first, past): (&str, Past), cut: Option<Action>) -> Result<()> {
+    let broken = Sample {
+        probe: "no test",
+        ..case
+    };
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    repo.add_row(&found(broken, Some(first))?.draft())?;
+    given_up(&repo, case, Action::Repair, None)?;
+    let mut run = repo.inspect(1, false)?;
+    assert_eq!(told(&run["stages"])[1], json!(["hunt", "found"]));
+    let mut finders = vec![json!(first), run["stages"][1]["meter"]["model"].clone()];
+    assert_eq!(finders[0], finders[1], "somebody else mends the test");
+    let judge = &mut run["stages"][3]["meter"]["calls"][0];
+    assert_eq!(judge["reason"], "approved");
+    match past {
+        Past::Plain => {}
+        Past::Approved(at) => judge["model"] = finders[at].clone(),
+        Past::FoundAgain => {
+            let voter = judge["model"].clone();
+            finders.push(voter.clone());
+            repo.write(
+                "UPDATE line SET state = 'done', outcome = 'interrupted'",
+                [],
+            )?;
+            let mut other = run.clone();
+            (other["run"]["id"], other["fingerprint"]) = (json!(2), "0".repeat(64).into());
+            other["stages"][1]["meter"]["model"] = json!(DEEPSEEK);
+            finders.push(json!(DEEPSEEK));
+            keep(&repo, &other)?;
+            repo.add_row(&found(case, voter.as_str())?.draft())?;
+        }
+        Past::OtherTest => {
+            finders[1] = json!(ERGO);
+            run["stages"][1]["meter"]["model"] = json!(ERGO);
+            run["fingerprint"] = "0".repeat(64).into();
+        }
+    }
+    keep(&repo, &run)?;
+    let is_cut = |at| stopped(&repo, case, at, End::Restart, None).is_err();
+    let is_cut = cut.map(is_cut);
+    let is_asked = matches!(past, Past::Approved(_)) || cut == Some(Action::Review);
+    assert!(
+        !is_asked || is_cut != Some(false),
+        "the judge was not asked"
+    );
+    if is_cut != Some(false) {
+        let run = next_round(&repo, case, "supported")?.0;
+        assert_eq!(
+            (run.ticket.id, run.outcome),
+            (repo.last_run()?, Outcome::Ready)
+        );
+    }
+    let known = finders_until(&repo, repo.last_run()?)?;
+    let finders = finders.iter().filter_map(Value::as_str);
+    for finder in finders.map(symbiote_core::model_family) {
+        assert!(known.contains(finder), "{finder} left the records");
+    }
+    let votes = apart(&repo, repo.last_run()?)?;
+    assert!(votes >= 3, "{votes} votes");
+    assert_eq!(refusal(&repo)?, None);
+    Ok(())
+}
+
+fn finders_until(repo: &Repo, run: u64) -> Result<BTreeSet<String>> {
+    let sql = "SELECT json_quote(body ->> '$.finder') FROM line
+        WHERE kind = 'bug' AND body ->> '$.finder' IS NOT NULL
+        UNION SELECT json_quote(record ->> '$.meter.model') FROM stage
+        WHERE run <= ?1 AND record ->> '$.action' = 'hunt' AND record ->> '$.result' = 'found'";
+    let found = repo.read::<String>(sql, [run])?;
+    let families = found.iter().map(|model| symbiote_core::model_family(model));
+    Ok(families.map(str::to_owned).collect())
+}
+
+pub(super) fn apart(repo: &Repo, run: u64) -> Result<usize> {
+    let mut finders = finders_until(repo, run - 1)?;
+    let family = |model: &Value| {
+        let model = model.as_str().context("a vote without a model")?;
+        anyhow::Ok(symbiote_core::model_family(model).to_owned())
+    };
+    let handed_on = "SELECT json(iif(run.record ->> '$.delivery.note' IS NULL,
+            json_quote(stage.record ->> '$.meter.model'), 'null'))
+        FROM run JOIN stage ON stage.run = run.id
+        WHERE run.id < ?1 AND run.record -> '$.delivery' IS NOT NULL
+            AND stage.record ->> '$.action' = 'repair' AND stage.record ->> '$.result' = 'proposed'
+        ORDER BY run.id DESC, nr DESC LIMIT 1";
+    let handed_on = repo
+        .read::<Option<String>>(handed_on, [run])?
+        .pop()
+        .flatten();
+    let mut writers = BTreeSet::new();
+    if let Some(model) = handed_on {
+        writers.insert(family(&json!(model))?);
+    }
+    let mut judges = BTreeSet::new();
+    let stages = "SELECT json_array(run = ?1, json(record)) FROM stage
+        WHERE run <= ?1 ORDER BY run, nr";
+    let mut votes = 0;
+    for (is_now, stage) in repo.read::<(u64, Value)>(stages, [run])? {
+        if is_now == 0 {
+            let calls = rows_of(&stage["meter"]["calls"]).filter(|_| stage["action"] == "judge");
+            for call in calls {
+                judges.insert(family(&call["model"])?);
+            }
+            continue;
+        }
+        let (seat, model) = (&stage["action"], &stage["meter"]["model"]);
+        match seat.as_str() {
+            Some("hunt") if stage["result"] == "found" => drop(finders.insert(family(model)?)),
+            Some("repair") if stage["result"] == "proposed" => {
+                writers.insert(family(model)?);
+            }
+            Some("judge" | "review") => {
+                for call in rows_of(&stage["meter"]["calls"]) {
+                    let voter = family(&call["model"])?;
+                    let is_first = seat == "judge" && judges.contains(&voter);
+                    let is_writer = writers.contains(&voter);
+                    ensure!(
+                        !finders.contains(&voter) && (!is_writer || is_first),
+                        "run {run}, {seat}: {voter} voted {}; found by {finders:?}, \
+                         written by {writers:?}",
+                        call["reason"]
+                    );
+                    votes += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(votes)
+}
+
+fn rows_of(all: &Value) -> impl Iterator<Item = &Value> {
+    all.as_array().into_iter().flatten()
 }
 
 fn refusal(repo: &Repo) -> Result<Option<String>> {

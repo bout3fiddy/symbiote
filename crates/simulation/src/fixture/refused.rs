@@ -115,18 +115,30 @@ fn read_again() -> Result<()> {
 }
 
 fn overtaken() -> Result<()> {
+    let voter = overtaken_by(None)?;
+    overtaken_by(Some(&voter)).map(drop)
+}
+
+fn overtaken_by(writer: Option<&str>) -> Result<String> {
     let dir = tempdir()?;
     let (repo, row) = ready(dir.path(), Kind::Fix)?;
     refuse(&repo, row, WHY, false)?;
     let by_a_check = "UPDATE run SET record = json_remove(record, '$.delivery.note')
         WHERE record ->> '$.delivery.note' = ?1";
     assert_eq!(repo.write(by_a_check, [WHY])?, 1);
+    if let Some(writer) = writer {
+        let wrote = "UPDATE stage SET record = json_set(record, '$.meter.model', ?1)
+            WHERE record ->> '$.action' = 'repair'";
+        assert_eq!(repo.write(wrote, [writer])?, 1);
+    }
     at_once(&repo)?;
     let (outcome, crew) = work(&repo, &[], "supported")?;
     assert_eq!(outcome, Outcome::Ready);
     assert_eq!(heard(&crew, "repair", PATCH), [true], "the patch is gone");
     assert_eq!(heard(&crew, "review", WHY), [false; 2]);
-    Ok(())
+    assert!(resume::apart(&repo, repo.last_run()?)? >= 3);
+    let voter = crew.asked.iter().rfind(|call| call.step == "review");
+    Ok(voter.context("no review")?.model.clone())
 }
 
 fn nine_times() -> Result<()> {

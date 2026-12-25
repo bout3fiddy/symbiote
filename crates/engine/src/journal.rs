@@ -585,6 +585,13 @@ impl Trace {
         hunts.filter_map(|s| s.meter.model.as_ref())
     }
 
+    pub(crate) fn writers(&self) -> impl Iterator<Item = &String> {
+        assert!(self.stages.len() <= STAGES_MAX);
+        let stages = self.stages.iter();
+        let drafts = stages.filter(|s| s.action == Action::Repair && s.result == "proposed");
+        drafts.filter_map(|s| s.meter.model.as_ref())
+    }
+
     pub(crate) fn validate(&self, id: u64) -> Result<()> {
         ensure!(
             id != 0 && self.run.id == id && self.version == 1,
