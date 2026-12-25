@@ -585,8 +585,10 @@ fn given_up(repo: &Repo, author: &str) -> Result<()> {
     let again = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
         WHERE kind = 'invariant' AND outcome = 'interrupted'";
     assert_eq!(repo.write(again, [])?, 1);
+    let forget = "UPDATE run SET record = json_set(record, '$.harness_epoch', 1)";
     let mut asked = std::collections::BTreeSet::from([author.to_owned()]);
     for _ in 0..LOOKS_MAX {
+        assert!(repo.write(forget, [])? > 0);
         let (outcome, crew) = work(repo, &[], "stubborn")?;
         assert_eq!(outcome, Outcome::Interrupted);
         let model = &crew.asked[0].model;
