@@ -157,6 +157,7 @@ pub enum Outcome {
     Ready,
     Landed,
     Declined,
+    Disputed,
     Interrupted,
 }
 
@@ -180,6 +181,7 @@ pub enum Reply {
     Judge(bool),
     JudgeDuplicate,
     WrongInvariant,
+    SourcesDisagree,
     InvalidProbe,
     Repair(Option<Edit>),
     Verify {
@@ -315,6 +317,7 @@ impl Step {
             },
             (Judge(proof), Reply::Judge(true)) => Repair(proof),
             (Judge(_) | Review(_), Reply::Judge(false) | Reply::WrongInvariant) => Stop(Refuted),
+            (Judge(_) | Review(_), Reply::SourcesDisagree) => Stop(Disputed),
             (Judge(_), Reply::JudgeDuplicate) => Stop(Duplicate),
             (Judge(_) | Review(_), Reply::InvalidProbe) => Stop(Unproven),
             (Repair(proof), Reply::Repair(Some(edit))) => Verify(Candidate { proof, edit }),

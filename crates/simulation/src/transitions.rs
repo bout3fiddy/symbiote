@@ -15,6 +15,7 @@ pub(super) fn replay() {
     repair();
     suites();
     votes();
+    disputes();
     dispatch();
     corrections();
     flow();
@@ -180,6 +181,21 @@ fn suites() {
             assert!(!clean_suite(false, codes.into_iter()));
             assert!(!clean_suite(true, codes.into_iter()));
         }
+    }
+}
+
+fn disputes() {
+    use Reason::{SourcesDisagree, WrongBehavior, WrongInvariant};
+    for (reasons, said) in [
+        ([SourcesDisagree; 2], Reply::SourcesDisagree),
+        ([WrongInvariant, SourcesDisagree], Reply::SourcesDisagree),
+        ([SourcesDisagree, WrongBehavior], Reply::Judge(false)),
+    ] {
+        let votes = reasons.map(|reason| Vote {
+            approve: false,
+            reason: Some(reason),
+        });
+        assert_eq!(verdict(Action::Judge, &votes), Some(said), "{reasons:?}");
     }
 }
 

@@ -21,8 +21,8 @@ pub fn is_miss(outcome: Outcome) -> bool {
 }
 
 pub fn is_real(outcome: Outcome) -> bool {
-    use Outcome::{Duplicate, Interrupted, Written};
-    !is_miss(outcome) && !matches!(outcome, Duplicate | Interrupted | Written)
+    use Outcome::{Disputed, Duplicate, Interrupted, Written};
+    !is_miss(outcome) && !matches!(outcome, Disputed | Duplicate | Interrupted | Written)
 }
 
 pub fn nano_usd(runs: &[Tried]) -> u64 {
@@ -36,7 +36,7 @@ pub fn closes(is_reported: bool, runs: &[Tried]) -> Option<Outcome> {
     let last = runs.last()?.outcome?;
     let is_settled = match last {
         Outcome::Ready => return None,
-        Outcome::Landed | Outcome::Declined | Outcome::Duplicate => true,
+        Outcome::Landed | Outcome::Declined | Outcome::Disputed | Outcome::Duplicate => true,
         Outcome::NoFinding | Outcome::Unproven | Outcome::Refuted => !is_reported,
         Outcome::Written
         | Outcome::Interrupted

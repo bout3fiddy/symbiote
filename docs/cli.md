@@ -120,6 +120,13 @@ symbiote refuse 468 . --because "The device loses its access, no approval is tak
 
 `refuse` is for an invariant whose sentence is wrong. The number is the one in its address in the app. The files found for it are dropped and nobody hunts there any more. If the sentence came from a formal spec, the next model writes a new one for the same formula and is told your reason. When the second sentence for a formula is refused as well, there is no third. Models do the same to each other: whoever looks for the files reads the sentence against the spec first, and two judges can hold it against the project.
 
+Sometimes the sentence says what its source says, but another document or a test of the project says otherwise. Then the bug that was found ends as `disputed`, and so does the invariant: nobody hunts for it or writes it anew, and `inbox` lists the round. The judges' words quote both sources. Only you can say which one is right. If the source of the invariant is wrong, correct it and use `refuse`. If the code is wrong, report the bug with the test that was written for it, and it is fixed:
+
+```sh
+symbiote inspect 956 . --evidence --json | jq -j .evidence.claim.probe > found.test.ts
+symbiote bug "The old version has to show it at once" . --file src/board.ts --test found.test.ts
+```
+
 ## land
 
 `land ID` fast-forwards a clean checkout to a waiting fix whose whole test suite was clean, while the branch is still at the commit the fix was made for. It never pushes, and it needs a moment when no round is running, so stop `attach` first.

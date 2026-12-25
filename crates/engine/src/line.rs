@@ -37,6 +37,14 @@ const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, run, s
         words = iif(excluded.added_by = 'agent' AND state <> 'done', excluded.words, words),
         added_by = iif(excluded.added_by = 'agent' AND state <> 'done', 'agent', added_by)
     RETURNING id";
+const SETTLE: &str = "WITH bug (id, files) AS (
+        SELECT id, parent FROM line WHERE kind = 'bug' AND outcome = 'disputed' AND same = ?1
+        ORDER BY id DESC LIMIT 1
+    )
+    UPDATE line SET outcome = iif(kind = 'invariant', 'written', NULL),
+        state = CASE kind WHEN 'bug' THEN 'waiting' WHEN 'files' THEN 'taken' ELSE 'done' END
+    WHERE outcome = 'disputed' AND id IN (SELECT id FROM bug UNION SELECT files FROM bug
+        UNION SELECT parent FROM line WHERE id IN (SELECT files FROM bug))";
 const TAKE: &str =
     "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1, takes = takes + 1,
         misses = 0
@@ -63,7 +71,9 @@ const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done'";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE id = ?1 AND state = 'waiting'";
-const DUE: &str = "SELECT id FROM line WHERE state = 'waiting' AND after_ms <= ?1";
+const DUE: &str = "SELECT id FROM line WHERE state = 'waiting' AND after_ms <= ?1
+    AND (kind <> 'files' OR parent NOT IN (
+        SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed'))";
 const UP: &str = "up (id, is_reported, is_wide, harm, parent) AS (
         SELECT id, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent FROM line
         WHERE id IN (SELECT id FROM due)
@@ -327,6 +337,9 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
         draft.run.is_some() || !needs_run,
         "it needs the run that proved it"
     );
+    if draft.added_by == AGENT {
+        assert!(db.execute(SETTLE, [draft.same()])? <= 3);
+    }
     let record = database::record(draft, ROW_BYTES_MAX)?;
     let id = db.query_row(ADD, (record, draft.same()), |row| row.get(0))?;
     if draft.added_by == AGENT {

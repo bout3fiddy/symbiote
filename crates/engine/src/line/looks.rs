@@ -34,6 +34,10 @@ const REFUSE: &str = "UPDATE line SET state = 'done', body = json_set(body, '$.w
                 AND one.body ->> '$.wrong' IS NOT NULL
         ), 'declined', 'stale')
     WHERE id = ?1 AND kind = 'invariant' AND state <> 'taken'";
+const DISPUTE: &str = "UPDATE line SET state = 'done', outcome = 'disputed'
+    WHERE id = ?1 AND (outcome = 'written' OR state = 'waiting')";
+const REFUTE: &str = "UPDATE line SET outcome = 'refuted' WHERE outcome = 'disputed'
+    AND (parent = ?1 OR parent IN (SELECT id FROM line WHERE parent = ?1))";
 
 pub(super) fn refusals(looks: &[Trace]) -> Vec<Value> {
     let is_over = |run: &&Trace| {
@@ -106,8 +110,10 @@ pub(crate) fn looked(db: &Saving<'_>, row: &Row, end: Outcome, is_claimed: bool)
         return put_back(db, row, 0);
     };
     close(db, row, answer)?;
-    if end == Outcome::Landed {
-        look_again(db, row.clone())?;
+    match end {
+        Outcome::Landed => drop(look_again(db, row.clone())?),
+        Outcome::Disputed => drop(db.execute(DISPUTE, [row.parent])?),
+        _ => {}
     }
     Ok(())
 }
@@ -168,6 +174,7 @@ pub(super) fn refuse(db: &Saving<'_>, rule: u64, why: &str) -> Result<Row> {
     ensure!(!why.is_empty(), "say what is wrong with it");
     let ended = db.execute(REFUSE, (rule, why))?;
     changed(ended, rule).context("only an invariant nobody works on can be refused")?;
+    db.execute(REFUTE, [rule])?;
     let rule = super::row(db, rule)?;
     if let (Some(Outcome::Stale), Body::Invariant(told)) = (rule.outcome, &rule.body) {
         let file = told.formula.as_ref().map(|formula| &formula.file);

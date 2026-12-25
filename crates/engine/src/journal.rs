@@ -743,6 +743,7 @@ impl Trace {
             Reply::KnownFinding | Reply::JudgeDuplicate => "duplicate",
             Reply::InvalidProbe => "invalid_probe",
             Reply::WrongInvariant => "wrong_invariant",
+            Reply::SourcesDisagree => "sources_disagree",
             Reply::Baseline => "passed",
             Reply::Judge(true) | Reply::Review(true) => "approved",
             Reply::Judge(false) | Reply::Review(false) => "rejected",

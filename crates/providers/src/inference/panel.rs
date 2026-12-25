@@ -88,7 +88,20 @@ pub(super) fn evaluate(
         }
         ballot.record(voter, vote, local, sheet)?;
     }
-    ballot.conclude(sheet)
+    let is_ours = rule_of(task).is_some();
+    Ok(match ballot.conclude(sheet)? {
+        Reply::WrongInvariant | Reply::SourcesDisagree if !is_ours => Reply::Judge(false),
+        reply => reply,
+    })
+}
+
+fn rule_of(task: Exchange<'_>) -> Option<&str> {
+    let request = &task.plan.basis.as_ref()?.request;
+    let is_told = !request["report"].is_null() || !request["person"].is_null();
+    let rule = request["invariant"].as_str().filter(|_| !is_told);
+    assert!(request.is_object());
+    assert!(rule.is_none_or(|rule| !rule.is_empty()));
+    rule
 }
 
 fn vote(

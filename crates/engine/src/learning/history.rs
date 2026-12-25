@@ -125,6 +125,7 @@ impl History {
                 | Outcome::Regression
                 | Outcome::Rejected
                 | Outcome::Stale
+                | Outcome::Disputed
         ) && trace.feedback != Some(Feedback::FalsePositive)
             && let Some(title) = &trace.title
         {

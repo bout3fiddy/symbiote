@@ -131,6 +131,15 @@ pub(super) fn fitting<T>(all: Vec<T>, bytes_max: usize, bytes: impl Fn(&T) -> us
     all
 }
 
+fn person(rows: &[Row]) -> &str {
+    assert!(rows.len() <= ABOVE_MAX);
+    let mut below = rows.iter().take_while(|row| row.step().is_none());
+    let bug = below.find(|row| row.bug().is_ok_and(|bug| bug.undo.is_none()));
+    let heard = bug.filter(|bug| bug.added_by == AGENT);
+    assert!(heard.is_none_or(|bug| !bug.words.is_empty()));
+    heard.map_or("", |bug| &bug.words)
+}
+
 fn passage(row: &Row, text: String) -> String {
     assert!(row.step().is_some());
     assert!(!row.words.is_empty());
@@ -224,13 +233,13 @@ impl Repo {
         let mut text = text.unwrap_or_default();
         let mut checks = vec![];
         if let Body::Files(place) = &row.body {
-            let said = rows
-                .iter()
-                .find(|row| matches!(row.body, Body::Behaviour(_)));
+            let is_said = |row: &&Row| matches!(row.body, Body::Behaviour(_));
+            let said = rows.iter().find(is_said);
             text = said.map_or_else(String::new, |said| passage(said, text));
             let looks = self.looks(row.id)?;
             let more = [
                 ("passage", json!(text)),
+                ("person", json!(person(all))),
                 ("refused", json!(refusals(&looks))),
                 ("repaired", json!(fixes(&looks))),
             ];

@@ -11,6 +11,7 @@ pub enum Reason {
     Ambiguous,
     WrongBehavior,
     WrongInvariant,
+    SourcesDisagree,
     Overfit,
     Regression,
     Incomplete,
@@ -45,16 +46,19 @@ pub fn verdict(job: Action, votes: &[Vote]) -> Option<Reply> {
         assert!(votes.len() < VOTERS_MAX);
         return None;
     }
-    let agreed = |reason| {
+    let count = |reason| {
         let same = refusals.clone().filter(|vote| vote.reason == Some(reason));
-        same.count() >= MAJORITY
+        same.count()
     };
+    let agreed = |reason| count(reason) >= MAJORITY;
     Some(if agreed(Reason::InvalidProbe) {
         Reply::InvalidProbe
     } else if is_judge && agreed(Reason::Duplicate) {
         Reply::JudgeDuplicate
     } else if agreed(Reason::WrongInvariant) {
         Reply::WrongInvariant
+    } else if count(Reason::WrongInvariant) + count(Reason::SourcesDisagree) >= MAJORITY {
+        Reply::SourcesDisagree
     } else if is_judge || agreed(Reason::WrongBehavior) {
         Reply::Judge(is_approved)
     } else {

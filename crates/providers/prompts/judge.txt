@@ -17,5 +17,5 @@ VERIFICATION CHECKLIST (TRY TO REFUTE):
 - Resolve purely from verified code semantics, never by verbosity, order, or rhetoric.
 
 OUTPUT:
-Approve ONLY if you could not refute the claim. "wrong_invariant" is only for a request about one invariant, in the cases it describes; there it goes before "wrong_behavior". Return raw double-quoted JSON only with no Markdown or free text:
-{"approve":true|false,"reason":"supported|ambiguous|wrong_behavior|overfit|regression|incomplete|duplicate|invalid_probe|wrong_invariant","summary":"who sets it off, doing what, and who loses what; then concise code-grounded file:line evidence deciding the verdict"}
+Approve ONLY if you could not refute the claim. "wrong_invariant" and "sources_disagree" are only for a request about one invariant, in the cases it describes; there they go before "wrong_behavior". Return raw double-quoted JSON only with no Markdown or free text:
+{"approve":true|false,"reason":"supported|ambiguous|wrong_behavior|overfit|regression|incomplete|duplicate|invalid_probe|wrong_invariant|sources_disagree","summary":"who sets it off, doing what, and who loses what; then concise code-grounded file:line evidence deciding the verdict"}

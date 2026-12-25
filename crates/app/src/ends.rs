@@ -51,6 +51,7 @@ impl End {
             Some(Outcome::NoFinding) => (Kind::Clean, "Nothing found", None),
             Some(Outcome::Unproven) => alarm(Open, "Open"),
             Some(Outcome::Refuted) => alarm(Quiet, "Not a bug"),
+            Some(Outcome::Disputed) => alarm(Open, "Two sources disagree"),
             Some(Outcome::Duplicate) => alarm(Quiet, "Known already"),
             Some(Outcome::NoRepair) => failed("No fix yet"),
             Some(Outcome::Regression) => failed("Fix broke a test"),

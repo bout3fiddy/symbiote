@@ -25,6 +25,8 @@ pub(super) fn replay() -> Result<()> {
     wrong_sentence()?;
     wrong_promise()?;
     vetoed()?;
+    disputed()?;
+    handed_in()?;
     read_on()?;
     never_judged()?;
     known_already()?;
@@ -100,7 +102,7 @@ impl Model for Crew<'_> {
             messages: request["messages"].to_string(),
         });
         match step {
-            "judge" if self.verdict == "wrong_invariant" => decode(
+            "judge" if matches!(self.verdict, "wrong_invariant" | "sources_disagree") => decode(
                 input.profile,
                 response(json!({"approve":false,"reason":self.verdict,"summary":MISREAD})),
             ),
@@ -435,6 +437,91 @@ fn vetoed() -> Result<()> {
     let ends = [files(&repo)?.outcome, ends(&repo, Kind::Invariant)?[0]];
     let is_theirs = [Some(Outcome::Stale), Some(Outcome::Declined)];
     assert_eq!(ends, is_theirs, "two judges took over a person's no");
+    Ok(())
+}
+
+fn dispute(root: &Path) -> Result<(Repo, u64)> {
+    let repo = one(root)?;
+    let hunt = found("upper bound", sample(Runtime::Bun).probe);
+    let (outcome, crew) = work(&repo, &[hunt], "sources_disagree")?;
+    assert_eq!(outcome, Outcome::Disputed);
+    let is_told = |call: &Call| {
+        call.request
+            .contains("two sources of this project disagree")
+    };
+    assert!(crew.asked.iter().all(is_told));
+    let bug = listed(&repo, Kind::Bug)?.pop().context("no bug")?.id;
+    assert_eq!(three(&repo, bug)?, [Some(Outcome::Disputed); 3]);
+    let inbox = repo.inbox(9)?;
+    assert_eq!(inbox["items"][0]["reason"], "disputed", "{inbox}");
+    Ok((repo, bug))
+}
+
+fn three(repo: &Repo, bug: u64) -> Result<Vec<Option<Outcome>>> {
+    let above = repo.above(bug)?.into_iter();
+    Ok(above.take(3).map(|row| row.outcome).collect())
+}
+
+fn disputed() -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, bug) = dispute(dir.path())?;
+    let mut look = files(&repo)?;
+    let rule = look.parent.context("no rule")?;
+    let Body::Files(place) = &mut look.body else {
+        bail!("no files")
+    };
+    place.files.truncate(1);
+    repo.add_row(&Draft {
+        parent: look.parent,
+        words: look.words,
+        body: look.body,
+        added_by: look.added_by,
+        run: None,
+    })?;
+    commit(&repo, SPEC, Some(&format!("{MODULE}\\* More words.\n")))?;
+    commit(&repo, "other.ts", Some("export const other = 2\n"))?;
+    assert_eq!(work(&repo, &[], "")?.1.steps(), ["derive"]);
+    for _ in 0..8 {
+        let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
+        let asked = &crew.asked[0];
+        assert_eq!((asked.step, &*asked.request), ("hunt", ""), "hunted on");
+    }
+    let end = ends(&repo, Kind::Invariant)?;
+    assert_eq!(end, [Some(Outcome::Disputed)]);
+    let ended = repo.refuse(rule, "The guide is right.")?;
+    assert_eq!(ended.outcome, Some(Outcome::Stale));
+    let settled = [Outcome::Refuted, Outcome::Refuted, Outcome::Stale].map(Some);
+    assert_eq!(three(&repo, bug)?, settled);
+    let (_, crew) = work(&repo, &[], "")?;
+    let told = &crew.asked[0].messages;
+    assert!(told.contains("The guide is right."), "{told}");
+    Ok(())
+}
+
+fn handed_in() -> Result<()> {
+    const WORDS: &str = "It has to hold for everybody.";
+    use Outcome::{Landed, Ready, Refuted, Written};
+    for (reason, end, after) in [
+        ("sources_disagree", Refuted, [Some(Refuted), None]),
+        ("supported", Ready, [Some(Landed), Some(Written)]),
+    ] {
+        let dir = tempdir()?;
+        let (repo, bug) = dispute(dir.path())?;
+        let test = Some(sample(Runtime::Bun).probe.to_owned());
+        let told = repo.report_bug(WORDS, Some("range.ts"), test)?;
+        let is_open = (&told["id"], &told["state"]);
+        assert_eq!(is_open, (&json!(bug), &json!("waiting")));
+        assert_eq!(three(&repo, bug)?, [None, None, Some(Written)]);
+        let (outcome, crew) = work(&repo, &[], reason)?;
+        assert_eq!(outcome, end, "two judges took over a person's word");
+        assert!(crew.asked.iter().all(|call| call.request.contains(WORDS)));
+        if end == Ready {
+            let run = repo.above(bug)?[0].run.context("no run")?;
+            assert_eq!(repo.land_run(run)?.outcome, Landed);
+        }
+        let after = [after[0], after[1], Some(Written)];
+        assert_eq!(three(&repo, bug)?, after);
+    }
     Ok(())
 }
 
