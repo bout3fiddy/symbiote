@@ -1,0 +1,87 @@
+#!/bin/sh
+set -euf
+umask 022
+
+usage() {
+    echo "copy new NAME | copy from BASE NAME | copy drop NAME" >&2
+    echo "copy run NAME on|off SECONDS COMMAND..." >&2
+    exit 64
+}
+
+at() {
+    case $1 in
+        "" | -* | *[!a-z0-9-]*) usage ;;
+    esac
+    [ "${#1}" -le 64 ] || usage
+    echo "/srv/copies/$1"
+}
+
+run() {
+    copy=$1 net=$2 secs=$3
+    shift 3
+    case $secs in
+        "" | 0* | *[!0-9]* | ??????*) usage ;;
+    esac
+    case $net in
+        on)
+            nft list table inet symbiote >/dev/null
+            net="--ro-bind /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf"
+            lan=:
+            ;;
+        off)
+            net=--unshare-net
+            lan="ip link add lan type dummy && ip address add 10.213.0.1/24 dev lan"
+            lan="$lan && ip link set lan up"
+            ;;
+        *) usage ;;
+    esac
+    etc=
+    for name in ssl alternatives ld.so.cache passwd group hosts nsswitch.conf; do
+        etc="$etc --ro-bind /etc/$name /etc/$name"
+    done
+    drop="setpriv --reuid=agent --regid=agent --clear-groups --inh-caps=-all"
+    drop="$drop --bounding-set=-all --no-new-privs --"
+    tools=/opt/tools/bin:/opt/tools/node/bin:/usr/local/cargo/bin:/usr/local/go/bin
+    exec systemd-run --quiet --scope --collect --slice=agents.slice -p TasksMax=2048 -- \
+        timeout --kill-after=5 "$secs" \
+        bwrap --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup \
+        --die-with-parent --new-session --hostname project --clearenv \
+        --perms 755 --dir /etc --perms 755 --dir /home --perms 755 --dir /opt \
+        --ro-bind /usr /usr --ro-bind /opt/tools /opt/tools \
+        --symlink usr/bin /bin --symlink usr/sbin /sbin \
+        --symlink usr/lib /lib --symlink usr/lib64 /lib64 $etc $net \
+        --proc /proc --dev /dev --bind "$copy/tmp" /tmp --bind "$copy/home" /home/agent \
+        --chdir /home/agent/project --setenv PATH "$tools:/usr/bin:/bin" \
+        --setenv HOME /home/agent --setenv USER agent --setenv LANG C.UTF-8 \
+        --setenv CI 1 --setenv NO_COLOR 1 --setenv RUSTUP_HOME /usr/local/rustup \
+        -- /usr/bin/env PATH=/usr/sbin:/usr/bin /bin/sh -c "$lan && exec $drop "'"$@"' sh \
+        /usr/bin/env "PATH=$tools:/usr/bin:/bin" "$@"
+}
+
+verb=${1-}
+[ $# -eq 0 ] || shift
+case "$verb $#" in
+    "new 1")
+        copy=$(at "$1")
+        btrfs -q subvolume create "$copy"
+        install -d -m 1777 "$copy/tmp"
+        install -d -o agent -g agent "$copy/home" "$copy/home/project"
+        ;;
+    "from 2")
+        base=$(at "$1")
+        copy=$(at "$2")
+        [ ! -e "$copy" ] || usage
+        btrfs -q subvolume snapshot "$base" "$copy"
+        ;;
+    "drop 1")
+        copy=$(at "$1")
+        btrfs -q subvolume delete "$copy"
+        ;;
+    run\ *)
+        [ $# -ge 4 ] || usage
+        copy=$(at "$1")
+        shift
+        run "$copy" "$@"
+        ;;
+    *) usage ;;
+esac

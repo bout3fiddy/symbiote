@@ -71,7 +71,7 @@ fn in_turn() {
         let busy = change(4, place, is_taken, 9);
         assert_eq!(ids(&busy), [2, 4], "two fixes in flight");
         assert_eq!(due(&busy[3..], 8), None, "a fix overtook the one in flight");
-        assert_eq!(due(&busy[3..], 9), Some(4).filter(|_| !is_taken));
+        assert_eq!(due(&busy[3..], 9), (!is_taken).then_some(4));
     }
     let far = change(4, InFlight, false, 60_000);
     assert_eq!(ids(&far), [2, 1, 4, 5], "a fix at rest is in flight");
