@@ -165,6 +165,15 @@ impl Repo {
         Ok((next.clone(), Some(row)))
     }
 
+    pub(super) fn open_runs(&self) -> Result<usize> {
+        let sql = "SELECT id FROM working UNION SELECT id FROM unfinished
+            UNION SELECT run FROM line
+                WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL";
+        let runs = self.read::<u64>(&format!("SELECT json_quote(id) FROM ({sql})"), [])?;
+        assert!(runs.iter().all(|run| *run > 0));
+        Ok(runs.len())
+    }
+
     pub fn unfinished(&self) -> Result<Vec<Unfinished>> {
         let runs = self.read::<Unfinished>(UNFINISHED, [])?;
         assert!(runs.iter().all(|run| run.id > 0));

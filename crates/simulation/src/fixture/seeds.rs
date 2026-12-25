@@ -54,11 +54,15 @@ fn odd_answers(repo: &Repo) -> Result<()> {
     let ledger = || Ok::<Value, anyhow::Error>(serde_json::from_slice(&fixture_bytes(&path)?)?);
     let ended = slice(repo, Says("SEEDS={\"skipped\":true}"))?;
     let skipped = ledger()?;
-    let counts = json!([skipped["seeds"], skipped["skipped"], skipped["slices"]]);
-    assert_eq!((ended, counts), (Outcome::NoFinding, json!([0, 1, 1])));
+    let counts = |told: &Value| json!([told["seeds"], told["skipped"], told["slices"]]);
+    assert_eq!(
+        (ended, counts(&skipped)),
+        (Outcome::NoFinding, json!([0, 1, 1]))
+    );
     fs::write(&path, &kept)?;
     assert_eq!(slice(repo, Says("SEEDS={}"))?, Outcome::Interrupted);
     let broken = ledger()?;
+    assert_eq!(counts(&broken), json!([0, 1, 1]), "a broken one counts");
     assert_eq!(
         broken["head"],
         repo.base()?.head,

@@ -74,7 +74,7 @@ impl Repo {
         }
         ledger.clear_resolved(self)?;
         ledger.head = head;
-        ledger.slices += 1;
+        (ledger.slices, ledger.skipped) = (ledger.slices + 1, ledger.skipped + 1);
         let is_mutated = ledger.slices.is_multiple_of(MUTATION_PERIOD);
         let mutant = ledger.cursor.checked_rem(ledger.mutants.len());
         let undone = mutant
@@ -129,7 +129,11 @@ impl Repo {
     pub(crate) fn sliced(&self, plan: &Plan, slice: &Slice, verdict: &Verdict) -> Result<()> {
         assert!(slice.count > 0);
         assert_eq!(slice.undone.is_some(), slice.first < FIRST);
+        if *verdict == Verdict::Skipped {
+            return Ok(());
+        }
         let mut ledger = Ledger::load(self)?;
+        ledger.skipped = ledger.skipped.saturating_sub(1);
         match &slice.undone {
             Some(sha) => ledger.record_mutant(sha, verdict),
             None => ledger.record(self, plan, slice, verdict)?,
@@ -224,7 +228,7 @@ impl Ledger {
     fn record_mutant(&mut self, sha: &str, verdict: &Verdict) {
         assert!(is_commit(sha));
         match verdict {
-            Verdict::Skipped => self.skipped += 1,
+            Verdict::Skipped => {}
             Verdict::Failed { .. } => self.kills += 1,
             Verdict::Passed => {
                 self.escapes += 1;
@@ -243,10 +247,7 @@ impl Ledger {
         assert!(slice.undone.is_none());
         assert!(slice.first >= FIRST);
         self.seeds += match verdict {
-            Verdict::Skipped => {
-                self.skipped += 1;
-                return Ok(());
-            }
+            Verdict::Skipped => 0,
             Verdict::Passed => slice.count,
             Verdict::Failed { seed, .. } => seed + 1 - slice.first,
         };

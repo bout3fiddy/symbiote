@@ -209,7 +209,7 @@ impl Controller<'_> {
     }
 
     fn is_full(&self, state: &State) -> Result<bool> {
-        let begun = self.repo.unfinished()?.len() + self.repo.working()?.len();
+        let begun = self.repo.open_runs()?;
         let ready = state.queue.len() + state.waiting.len();
         assert!(begun as u64 <= state.sequence);
         assert!(ready as u64 <= state.sequence);
