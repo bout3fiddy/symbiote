@@ -556,6 +556,14 @@ impl Trace {
         }
     }
 
+    pub(crate) fn refusal(&self) -> Option<&String> {
+        let end = self.delivery.as_ref();
+        let why = end.filter(|end| end.merged.is_none())?.note.as_ref()?;
+        assert!(self.outcome.is_some());
+        assert!(!why.is_empty());
+        Some(why)
+    }
+
     pub(crate) fn is_reproduced(&self) -> bool {
         assert!(self.stages.len() <= STAGES_MAX);
         let mut stages = self.stages.iter();

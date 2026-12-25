@@ -22,6 +22,7 @@ const OTHERWISE: &str = "a number above the limit may be shown for a moment";
 const LEARNT: &str = "Whoever hands on a number hands on the limit as well.";
 const STUCK: &str = "CREATE TRIGGER stuck BEFORE INSERT ON stage
     WHEN new.record ->> '$.action' = 'judge' BEGIN SELECT raise(ABORT, 'stuck'); END";
+const TWICE: &str = r#"\"patch_error\":\"proposed edit matches a prior failed attempt"#;
 const PASSING: &str = "import { test, expect } from 'bun:test'\n\
     test('upper bound', () => { expect(1).toBe(1) })\n";
 
@@ -126,6 +127,9 @@ impl Model for Crew<'_> {
             "repair" => {
                 let mut fix = sample(Runtime::Bun).fix();
                 fix["invariant"] = json!(LEARNT);
+                if request["messages"].to_string().contains(TWICE) {
+                    fix["edits"][0]["after"] = json!("Math.min.bind(null)");
+                }
                 decode(input.profile, metered_response(fix, paid))
             }
             "judge" | "review" => {

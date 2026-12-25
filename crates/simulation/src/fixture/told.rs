@@ -43,7 +43,7 @@ pub(super) fn replay() -> Result<()> {
     kept_test()
 }
 
-fn symbiote(repo: &Repo, words: &[&str]) -> Result<Value> {
+pub(super) fn symbiote(repo: &Repo, words: &[&str]) -> Result<Value> {
     let mut command = Command::new(std::env::current_exe()?);
     command
         .args(words)

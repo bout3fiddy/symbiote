@@ -326,7 +326,7 @@ impl Round {
         let is_code = self.plan.editable.contains_key(&self.plan.target);
         assert!(is_code || selection.row.is_some());
         if let Some(known) = selection.known {
-            self.next.attempts.resume(known);
+            self.resume(known);
         }
         let mut run = Trace::new(&self.ticket)?;
         run.planned(&self.plan);
@@ -396,6 +396,9 @@ impl Round {
         let attempts = &mut self.next.attempts;
         let mut sheet = attempts.sheet(&step, &self.state, &self.plan, finders);
         sheet.fast = controller.repo.automatic()?;
+        if matches!(step, Step::Repair(_) | Step::Review(_)) {
+            repo.remind(&run, &mut sheet)?;
+        }
         let begun = run.latest();
         sheet.origin = repo.origin(run.run.id, begun);
         let given = match step {

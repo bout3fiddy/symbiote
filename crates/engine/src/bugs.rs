@@ -1,6 +1,6 @@
 use crate::database::{Saving, rows};
 use crate::line::{self, AGENT, Body, Bug, Draft, Progress, Row};
-use crate::{Plan, Repo, Trace};
+use crate::{Plan, Repo, Sheet, Trace};
 use anyhow::{Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -9,6 +9,7 @@ use symbiote_core::bug::{Tried, closes, is_miss};
 use symbiote_core::line::LOOKS_MAX;
 use symbiote_core::{Outcome, Reply};
 
+pub(crate) const REFUSALS_MAX: usize = 8;
 const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.id = line.parent
     WHERE line.id = ?1 AND above.state = 'taken'
         AND (above.kind = 'bug' OR above.run = line.body ->> '$.hunt')";
@@ -76,6 +77,7 @@ pub(crate) fn tried(db: &Connection, bug: u64, runs: &[Trace]) -> Result<Vec<Tri
     let tried = runs.iter().map(|run| Tried {
         outcome: run.verdict(),
         nano_usd: run.nano_usd(),
+        is_refused: run.refusal().is_some(),
     });
     let mut tried = Vec::from_iter(tried);
     if let Some(first) = tried.first_mut() {
@@ -185,6 +187,24 @@ impl Repo {
         );
         assert!(finders.iter().all(|model| !model.is_empty()));
         Ok(finders)
+    }
+
+    pub(crate) fn remind(&self, run: &Trace, sheet: &mut Sheet) -> Result<()> {
+        let key = run.fingerprint.as_deref();
+        let (runs, _) = related(&self.store().open()?, Some(run.run.id), key)?;
+        let mut refusals: Vec<_> = runs.iter().filter_map(Trace::refusal).cloned().collect();
+        refusals.drain(..refusals.len().saturating_sub(REFUSALS_MAX));
+        if refusals.is_empty() {
+            return Ok(());
+        }
+        let correction = sheet.correction.get_or_insert_with(|| json!({}));
+        assert!(correction.is_object());
+        let told = correction["earlier_failures"].take();
+        let mut told = serde_json::from_value::<Option<Vec<String>>>(told)?.unwrap_or_default();
+        told.retain(|failure| !refusals.contains(failure));
+        assert!(runs.iter().any(|saved| saved.run.id == run.run.id));
+        correction["earlier_failures"] = json!([refusals, told].concat());
+        Ok(())
     }
 
     pub fn hunt_share(&self, bug: u64) -> Result<u64> {

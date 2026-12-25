@@ -11,6 +11,7 @@ const _: () = {
 pub struct Tried {
     pub outcome: Option<Outcome>,
     pub nano_usd: u64,
+    pub is_refused: bool,
 }
 
 pub fn is_miss(outcome: Outcome) -> bool {
@@ -47,6 +48,7 @@ pub fn closes(is_reported: bool, runs: &[Tried]) -> Option<Outcome> {
     };
     assert!(!runs.is_empty());
     assert!(!is_settled || !is_reported || !is_miss(last));
-    let is_given_up = runs.len() >= RUNS_MAX || nano_usd(runs) >= NANO_USD_MAX;
+    let rounds = runs.iter().filter(|run| !run.is_refused).count();
+    let is_given_up = rounds >= RUNS_MAX || nano_usd(runs) >= NANO_USD_MAX;
     (is_settled || is_given_up).then_some(last)
 }

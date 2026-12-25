@@ -1,14 +1,19 @@
 use super::hunt::{Crew, at_once, files, found, nothing, one, work};
 use super::intent::{GUIDE, TEXT, commit, listed, quarters, start};
+use super::told::symbiote;
 use super::*;
+use symbiote_core::bug::NANO_USD_MAX;
 use symbiote_engine::line::Progress;
 
 const WHY: &str = "The limit itself has to go.";
+const PATCH: &str = r#"\"approved_patch\":"#;
 
 pub(super) fn replay() -> Result<()> {
     for kind in [Kind::Approval, Kind::Fix] {
         fix(kind).with_context(|| format!("a refused {kind:?}"))?;
     }
+    overtaken()?;
+    last_round()?;
     for (kind, is_merged) in [(Kind::Proof, false), (Kind::Bug, false), (Kind::Bug, true)] {
         bug(kind, is_merged).with_context(|| format!("a refused {kind:?}, {is_merged}"))?;
     }
@@ -55,11 +60,69 @@ fn fix(kind: Kind) -> Result<()> {
     let again = refuse(&repo, row, WHY, false);
     assert!(again.is_err(), "refused a fix that is gone");
     at_once(&repo)?;
+    if kind == Kind::Fix {
+        let forgotten = "UPDATE stage SET record = json_remove(record, '$.meter.summary')";
+        assert!(repo.write(forgotten, [])? > 0);
+    }
     let (outcome, crew) = work(&repo, &[], "supported")?;
-    let writer = crew.asked.iter().find(|call| call.step == "repair");
-    let told = &writer.context("nobody writes another fix")?.messages;
-    assert!(told.contains(WHY), "{told}");
     assert_eq!(outcome, Outcome::Ready);
+    assert_eq!(
+        told(&crew, "repair", WHY),
+        [true; 2],
+        "the same patch again"
+    );
+    assert_eq!(told(&crew, "repair", PATCH), [false; 2]);
+    assert_eq!(told(&crew, "review", WHY), [true; 2], "no reviewer knows");
+    Ok(())
+}
+
+fn told(crew: &Crew<'_>, step: &str, words: &str) -> Vec<bool> {
+    assert!(!words.is_empty());
+    let calls = crew.asked.iter().filter(|call| call.step == step);
+    calls.map(|call| call.messages.contains(words)).collect()
+}
+
+fn overtaken() -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, row) = ready(dir.path(), Kind::Fix)?;
+    refuse(&repo, row, WHY, false)?;
+    let by_a_check = "UPDATE run SET record = json_remove(record, '$.delivery.note')
+        WHERE record ->> '$.delivery.note' = ?1";
+    assert_eq!(repo.write(by_a_check, [WHY])?, 1);
+    at_once(&repo)?;
+    let (outcome, crew) = work(&repo, &[], "supported")?;
+    assert_eq!(outcome, Outcome::Ready);
+    assert_eq!(told(&crew, "repair", PATCH), [true], "the patch is gone");
+    assert_eq!(told(&crew, "review", WHY), [false; 2]);
+    Ok(())
+}
+
+fn last_round() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let mut hunts = vec![found("upper bound", sample(Runtime::Bun).probe)];
+    for _ in 0..2 {
+        assert_eq!(work(&repo, &hunts, "incomplete")?.0, Outcome::NoRepair);
+        hunts.clear();
+        at_once(&repo)?;
+    }
+    for (spent, state, end) in [
+        (0, "waiting", json!(null)),
+        (NANO_USD_MAX, "done", json!("rejected")),
+    ] {
+        assert_eq!(work(&repo, &[], "supported")?.0, Outcome::Ready);
+        let bill = "UPDATE stage SET record = json_set(record, '$.meter.estimated_nano_usd', ?1)
+            WHERE run = ?2 AND record ->> '$.action' = 'prove'";
+        assert_eq!(repo.write(bill, [spent, repo.last_run()?])?, 1);
+        let fix = last(&repo, Kind::Fix)?.id.to_string();
+        let answer = symbiote(&repo, &["refuse", &fix, "--because", WHY])?;
+        assert_eq!(answer["row"]["outcome"], "ready");
+        assert_eq!(
+            (&answer["bug"]["state"], &answer["bug"]["outcome"]),
+            (&json!(state), &end)
+        );
+        at_once(&repo)?;
+    }
     Ok(())
 }
 

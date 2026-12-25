@@ -1,5 +1,5 @@
 use super::*;
-use crate::normalized_text;
+use crate::{bugs, normalized_text};
 use std::collections::BTreeSet;
 use symbiote_core::{REPAIRS_MAX, Retries, clipped};
 
@@ -24,7 +24,7 @@ pub(super) struct Attempts {
 }
 
 impl Attempts {
-    pub(super) fn resume(&mut self, known: Known) {
+    fn resume(&mut self, known: Known) {
         assert!(!self.retries.known);
         assert!(self.thread.is_none());
         assert_eq!(self.retries.repairs, 0);
@@ -236,6 +236,18 @@ impl Attempts {
 }
 
 impl Round {
+    pub(super) fn resume(&mut self, known: Known) {
+        let refused = known.refused.iter().rev().take(bugs::REFUSALS_MAX);
+        let refused = refused.filter_map(|edit| self.snapshot.patched(&self.plan, edit));
+        let refused: BTreeSet<_> = refused
+            .map(|patches: Vec<_>| patch_digest(&patches))
+            .collect();
+        assert!(self.next.attempts.failed_edit_hashes.is_empty());
+        assert!(refused.len() <= known.refused.len());
+        self.next.attempts.failed_edit_hashes = refused;
+        self.next.attempts.resume(known);
+    }
+
     pub(super) fn changed(
         &mut self,
         step: &Step,

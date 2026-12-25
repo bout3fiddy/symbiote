@@ -207,11 +207,14 @@ fn refuse(refusal: &Refusal, json: bool) -> Result<()> {
     let is_source_wrong = refusal.source_is_wrong;
     let why = (&*refusal.because, is_source_wrong);
     assert!(refusal.row > 0);
-    let row = refusal.at.repo()?.refuse(refusal.row, why, Github::open)?;
+    let repo = refusal.at.repo()?;
+    let row = repo.refuse(refusal.row, why, Github::open)?;
     assert!(row.id >= refusal.row);
     assert!(!is_source_wrong || row.id == refusal.row);
     let next = is_source_wrong.then_some(help::CORRECT);
-    report(json!({"row":row,"next":next}), json);
+    let above = repo.above(row.id)?.into_iter().skip(1);
+    let bug = above.into_iter().find(|row| row.body.kind() == Kind::Bug);
+    report(json!({"row":row,"bug":bug,"next":next}), json);
     Ok(())
 }
 

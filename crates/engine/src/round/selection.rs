@@ -3,10 +3,13 @@ use crate::bugs;
 use crate::line::{self, Body, Bug, Place, Row};
 use std::collections::BTreeSet;
 use std::fs;
+use symbiote_core::Edit;
 use symbiote_core::bug::is_miss;
 use symbiote_core::line::Waiting;
 
 const PATCH_BYTES_MAX: usize = 32 * 1024;
+const EDIT: &str = "SELECT proof -> '$.candidate.edit' FROM run
+    WHERE id = ?1 AND proof -> '$.candidate.edit' IS NOT NULL";
 const STALE: &str = "The earlier patch has not been confirmed on this revision.";
 const REFUSED: &str = "The earlier patch was refused by a later review or check.";
 
@@ -22,6 +25,7 @@ pub(super) struct Known {
     pub(super) failures: Vec<String>,
     pub(super) approval: Option<Sheet>,
     pub(super) patch: Option<String>,
+    pub(super) refused: Vec<Edit>,
 }
 
 impl Known {
@@ -35,7 +39,7 @@ impl Known {
         finders.extend(bug.finder.clone());
         assert!(finders.iter().all(|model| !model.is_empty()));
         let mut failures = Vec::new();
-        let (mut approval, mut patch) = (None, None);
+        let (mut approval, mut patch, mut refused) = (None, None, Vec::new());
         for run in &runs {
             failures.extend(run.objections().cloned());
             let last = run.stages.last().and_then(|s| s.meter.summary.as_ref());
@@ -60,6 +64,10 @@ impl Known {
                 let diff = repo.bytes(&args, vec![], PATCH_BYTES_MAX).ok();
                 patch = diff.and_then(|bytes| String::from_utf8(bytes).ok());
             }
+            if run.refusal().is_some() {
+                patch = None;
+                refused.extend(repo.read::<Edit>(EDIT, [run.run.id])?);
+            }
         }
         assert!(
             patch
@@ -70,6 +78,7 @@ impl Known {
             failures,
             approval,
             patch,
+            refused,
         }))
     }
 }
