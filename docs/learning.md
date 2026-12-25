@@ -38,7 +38,7 @@ The first command stores a policy in `.git/symbiote`, and the second shows what 
 | `max_files` | How many files one fix may change, up to 64. A test it brings along doesn't count. | 1 |
 | `proposals_only` | Blocks `land` and `--auto-land` | `false` |
 | `learning` | `false` disables everything described under [Learning](#learning), though rounds are still recorded | `true` |
-| `retain_regression` | Asks the author of a fix for a test named after the rule the bug broke, in your own test files. That test has to fail without the fix and pass with it, or the fix goes back to its author. A fix goes without one if the runtime can't run a single test by name, if a test you already have shows the bug, if no test file may be changed, if it replaces a fix you took back, or if it was approved before you switched this on. The run then says so. Also lets models read your test files. | `false` |
+| `retain_regression` | Asks the author of a fix for a test named after the rule the bug broke, in your own test files. That test has to fail without the fix and pass with it, or the fix goes back to its author. A fix goes without one if the runtime can't run a single test by name, if a test you already have shows the bug, if no test file may be changed, or if it replaces a fix you took back. The run then says so. A fix without a test that you approved before you switched this on ends when your default branch moves, and its bug is open again. Also lets models read your test files. | `false` |
 | `hardening_paths` | Test files and formal specs a fix may add to, but only after their last line of code. Listing one also lets models read every other test file. | None |
 | `mutation_verify` | A command to run in the sandbox when a fix adds to those files | None |
 
@@ -73,7 +73,7 @@ Once a fix is merged, the rule that the bug broke joins your invariants, unless 
 
 No model has a fixed job. Models that find more real bugs hunt more often. Judges and reviewers are ranked by how much of what they approved stayed valid and how much good work they let through, and hunters and writers by how many of their finds and fixes stayed valid.
 
-However many drafts a model writes in one round, only its last one counts, and it counts as wrong if another model's draft was merged instead. Whoever reads a document, derives an invariant or picks its files is ranked by what comes of it: a bug below it that got fixed counts for each of them. If the bug broke another rule, it counts for the hunter alone. A look without a find says nothing about them. A rule that is refused counts only against the model that wrote it, even if a bug below it was fixed.
+However many drafts a model writes in one round, only its last one counts, and it counts as wrong if another model's draft was merged instead. Whoever reads a document, derives an invariant or picks its files is ranked by what comes of it: a bug below it that got fixed counts for each of them. If the bug broke another rule, it counts for the hunter alone. A look without a find says nothing about them. A rule that is refused counts only against the model that wrote it, even if a bug below it was fixed. If you say that its source is wrong, it counts for that model.
 
 Price only decides between models whose results are equally good, as far as the numbers can tell. What tests, a merged fix or you have shown counts in full, the word of a single model about an invariant counts a quarter, and votes on a find or a fix do not count at all. A result counts half as much after a week, and not at all once Symbiote itself works in a very different way.
 
@@ -87,7 +87,7 @@ The tests of earlier fixes, up to 24 for a file, run again before Symbiote looks
 
 ### Reporting back
 
-Use `symbiote done` as your main report. For anything else, use `feedback`:
+Use `symbiote done` as your main report. If something is wrong, [`refuse`](cli.md#refuse) it and give your reason. For anything else, use `feedback`:
 
 ```sh
 symbiote feedback 7 useful .
@@ -117,7 +117,7 @@ symbiote report . --last 100 --json
 
 Under `standings`, `report` lists for each job and model how many tries were right and what all of them cost, failed ones included. `open` counts the work that only votes have judged so far, and requests that failed. A hunt counts once for each find it reported, and as one wrong try if it found nothing. A find is wrong when its test doesn't fail on the commit it was found on, or when the bug was known.
 
-What `read`, `derive` and `find` wrote down counts one by one, too: right when a fix came of it, and wrong when you refused it. While a rule waits for your word, because two sources of your project disagree or models refused it twice, no model gains or loses by it. If you refuse it after two sources disagreed, its source is wrong and whoever wrote it was right. Everything else counts as a quarter of a try: right for a rule that a model of another family verified against its source before it looked for the files, wrong for one that models refused, open for the rest. That covers only the rounds you ask for with `--last`, while model selection uses the full record, where recent rounds have more weight.
+What `read`, `derive` and `find` wrote down counts one by one, too: right when a fix came of it, and wrong when you refused it. While a rule waits for your word, because two sources of your project disagree or models refused it twice, no model gains or loses by it. After that only your word counts: `refuse` makes its writer wrong, and `refuse` with `--source-is-wrong` makes its writer right. Everything else counts as a quarter of a try: right for a rule that a model of another family verified against its source before it looked for the files, wrong for one that models refused, open for the rest. That covers only the rounds you ask for with `--last`, while model selection uses the full record, where recent rounds have more weight.
 
 `tools/quality.py` prints what became of each model's results, step by step, next to what they cost: led to a merged fix, kept, corrected, refused, or nothing. A vote is corrected when the panel gave the other answer. The last two columns count the votes with a no for which the panel gave the reason in the heading.
 

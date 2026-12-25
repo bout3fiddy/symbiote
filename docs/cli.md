@@ -7,8 +7,8 @@ Most commands take a `TARGET`, the path of a local checkout (default `.`) or a G
 | [`attach`](#attach) | Hunts and repairs, round after round |
 | [`add`, `bug`, `rows`](#add-bug-and-rows) | Adds a row of your own at any step, and shows what became of it |
 | [`next`, `done`](#next-and-done) | Gives out a checked fix, and records the report on it |
-| [`redo`](#redo) | Fixes a bug again without the fix that was merged for it, or gives that fix its test |
-| [`refuse`](#refuse) | Rejects an invariant whose sentence is wrong |
+| [`redo`](#redo) | Gives a merged fix the test it lacks |
+| [`refuse`](#refuse) | Says that a row is wrong, whatever kind it is |
 | `status` | Running and cut-off rounds, waiting fixes and the 50 latest rounds |
 | `pause`, `resume` | Lets the steps at work end and starts nothing after them, even after a restart, until `resume`. `pause` answers at once with the runs still `at_work`; ask again until there are none. Only merges go on. |
 | `inbox`, `inspect`, `report` | What needs you, one round in detail, and the numbers |
@@ -98,7 +98,7 @@ You cannot approve your own fix: a manually added fix is always reviewed by mode
 
 Adding the same thing again gives the same row. A row Symbiote already found jumps ahead in the queue, one it had given up on starts again, and one that has ended stays as it is. Only files and bugs that have ended get a new row.
 
-An open bug is identified by its words or by its test, and the file you pass is only a hint. You can report it in words first and supply the test later: its row takes the test, and new words for the same test are added to it. If you reported the bug twice, once in words and once with a test, submit both together: the report in words ends as `duplicate`, and `same_as` gives the number of the row that continues. While a model works on a report, neither action is possible, and you are asked to try again soon.
+An open bug is identified by its words or by its test, and the file you pass is only a hint. You can report it in words first and supply the test later: its row takes the test, and new words for the same test are added to it. If a similar bug is known, your report still goes on: its own test decides. If you reported the bug twice, once in words and once with a test, submit both together: the report in words ends as `duplicate`, and `same_as` gives the number of the row that continues. While a model works on a report, neither action is possible, and you are asked to try again soon.
 
 An invariant that models called wrong ends as `disputed`. Add it again in the same words, and it starts anew. One you closed with `refuse` stays closed.
 
@@ -137,13 +137,23 @@ The merged fix of that round stays, and the next round only adds the test it lac
 symbiote refuse 468 . --because "The device loses its access, no approval is taken back"
 ```
 
-`refuse` rejects an invariant whose sentence is wrong. The ID is the number in its address in the app. Symbiote drops the files found for it and stops hunting there. If the sentence came from a formal spec, the next model writes a new one for the same formula and is told your reason. When the second sentence for a formula is also refused, there is no third.
+`refuse` says that a row is wrong. The next model that works on the same step is told your reason, and in the [ranking](learning.md) your refusal counts in full against the models that wrote or approved the row. The ID is the number that `rows`, `next` and `inbox` show, and the one in its address in the app. What follows depends on the kind of row:
 
-Models also check each other. The model looking for files reads the sentence against the spec first, and two judges can check it against its source. They have to quote both the words of the sentence and the words of the source that say something else, and Symbiote verifies that both quotes exist. A model never closes an invariant for good: where your refusal would close it, theirs ends it as `disputed`. Symbiote stops hunting for it, and `inbox` lists it with the reason until you `refuse` it or `add` it again.
+- **A fix that waits to be merged.** It is not merged, its pull request is closed, and the next round looks for another fix. The next writer gets your reason, and the reviewers check every new patch against it. The same patch is never accepted again. The round does not use up one of the three a bug gets, but its cost counts: once $1.50 is spent, Symbiote gives the bug up. The answer includes the bug, so you see whether work on it continues. You can pass the number of the fix or of its approval.
+- **A merged fix.** The next round starts from your branch without it and looks for another one. The new fix and the removal of the old one form a single change, with the same limits, checks and reviews as any other. Until it is merged, the old fix stays. After three failed rounds or $1.50, Symbiote gives up and nothing changes. If later changes build on the old fix, it cannot be taken out alone, and the command says so.
+- **A bug or its proof.** The bug is closed, together with a fix that waits, and later hunts are told your reason. A merged fix stays.
+- **The files of an invariant.** Symbiote stops hunting there, and the next model looks for other files. It is not told your reason, and the model that chose the files is not blamed.
+- **A behaviour or an invariant.** Everything below it ends, and Symbiote stops hunting there.
+
+While a model works on a row or its fix is being merged, the command asks you to try again soon.
+
+If the sentence of an invariant came from a formal spec, the next model writes a new one for the same formula and is told your reason. When the second sentence for a formula is also refused, there is no third.
+
+Models also check each other. The model looking for files reads the sentence against the spec first, and two judges can check it against its source. They have to quote both the words of the sentence and the words of the source that say something else, and Symbiote verifies that both quotes exist. A model never closes an invariant for good: when no new sentence follows, it ends as `disputed`. Symbiote stops hunting for it, and `inbox` lists it with the reason until you `refuse` it or `add` it again.
 
 Sometimes the sentence says what its source says, but another document or a test of the project says otherwise. Then both the bug that was found and the invariant end as `disputed`: Symbiote neither hunts for it nor rewrites it, and `inbox` lists the round. The judges have to quote both, and the conflicting source has to be a document or a test rather than program code.
 
-You decide which source is correct. If the source of the invariant is wrong, correct it and use `refuse`. If the code is wrong, report the bug with the test that was written for it, and it is fixed:
+You decide which source is correct. If the source of the invariant is wrong, use `refuse` with `--source-is-wrong` and correct the source yourself. Until then, no model writes a new sentence. If the code is wrong, report the bug with the test that was written for it, and it is fixed:
 
 ```sh
 symbiote inspect 956 . --evidence --json | jq -j .evidence.claim.probe > found.test.ts

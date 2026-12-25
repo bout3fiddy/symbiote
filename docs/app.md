@@ -16,12 +16,11 @@ Everyone the tailnet lets through can read it too. Never use `tailscale funnel` 
 
 The first page lists every project, with the project most in need of a person at the top. With one project, the app opens its home at once. Home lists what to look at, most important first:
 
-1. Symbiote has stopped.
-2. A bug it cannot fix: two or more attempts failed. The first three are listed one by one.
-3. Fixes that passed every test over an hour ago and are not merged.
-4. Open bugs that may be gone: the newest test passes, or a fix landed in the same file later.
-5. Runs from the last day that stopped when the allowance ran out.
-6. The three riskiest files with over 20 edits this month that have not been checked.
+1. Symbiote cannot read some of its records, so the page may be missing something that needs you.
+2. Symbiote has stopped.
+3. A rule it cannot judge: two sources of the project disagree, or models called the rule wrong.
+4. Fixes that wait for you, in a project that does not merge by itself.
+5. Today's allowance is used up.
 
 A line is there only while it is true. The rules are in `crates/app/web/focus.ts`.
 
