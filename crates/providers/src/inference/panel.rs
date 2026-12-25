@@ -9,7 +9,7 @@ use symbiote_core::ballot::{MAJORITY, VOTERS_MAX, Vote, verdict};
 use symbiote_core::intent::says;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Reply, Step, model_family};
-use symbiote_engine::{BudgetStop, Plan, Sheet, Snapshot};
+use symbiote_engine::{Basis, BudgetStop, Plan, Sheet, Snapshot};
 
 const QUOTE_CHARS_MIN: usize = 12;
 const UNQUOTED: &str = "An invariant is only wrong with quotes: rule, words of the invariant, and \
@@ -121,17 +121,16 @@ fn rule_of(task: Exchange<'_>) -> Option<&str> {
     rule
 }
 
-fn sources(request: &Value, snapshot: &Snapshot) -> Vec<String> {
+fn sources(basis: &Basis, snapshot: &Snapshot) -> Vec<String> {
+    let request = &basis.request;
     let told = ["passage", "fixed"].map(|key| request[key].as_str());
     let told: Vec<_> = told.into_iter().flatten().map(str::to_owned).collect();
     if !told.is_empty() {
         return told;
     }
-    let spans = request["spans"].as_array().into_iter().flatten();
-    let paths = spans
-        .map(|said| &said["source"])
-        .chain([&request["source"]]);
-    let files = paths.filter_map(|path| read_source(snapshot, path.as_str()?).ok());
+    let files = basis
+        .sources()
+        .filter_map(|path| read_source(snapshot, path).ok());
     assert!(request["report"].is_null());
     files.collect()
 }
@@ -141,8 +140,8 @@ pub(super) fn quoted(
     quotes: &Value,
     (is_other, why): (bool, &str),
 ) -> Result<String, &'static str> {
-    let request = &plan.basis.as_ref().ok_or(UNQUOTED)?.request;
-    let rule = request["invariant"].as_str().unwrap_or_default();
+    let basis = plan.basis.as_ref().ok_or(UNQUOTED)?;
+    let rule = basis.request["invariant"].as_str().unwrap_or_default();
     let Quotes {
         rule: words,
         source,
@@ -155,7 +154,7 @@ pub(super) fn quoted(
     let texts = if is_other {
         other.collect()
     } else {
-        sources(request, snapshot)
+        sources(basis, snapshot)
     };
     let is_there = texts.iter().any(|text| says(text, &source));
     let is_short = source.trim().chars().count() < QUOTE_CHARS_MIN;

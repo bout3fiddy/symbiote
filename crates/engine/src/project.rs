@@ -410,10 +410,24 @@ impl Repo {
     }
 }
 
+impl Basis {
+    pub fn sources(&self) -> impl Iterator<Item = &str> {
+        assert!(self.request.is_object());
+        let spans = self.request["spans"].as_array().into_iter().flatten();
+        let paths = spans.map(|said| &said["source"]);
+        paths
+            .chain([&self.request["source"]])
+            .filter_map(serde_json::Value::as_str)
+    }
+}
+
 impl Plan {
     pub fn can_disagree(&self, path: &str) -> bool {
+        assert!(!self.documents.contains_key(""));
+        let own = self.basis.iter().flat_map(Basis::sources);
         let is_known = self.context.iter().any(|known| known == path);
-        self.documents.contains_key(path) || is_known && self.recipe.runtime.is_test(path)
+        let is_test = is_known && self.recipe.runtime.is_test(path);
+        (self.documents.contains_key(path) || is_test) && !own.into_iter().any(|own| own == path)
     }
 }
 

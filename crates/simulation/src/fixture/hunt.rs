@@ -161,11 +161,15 @@ fn judged(verdict: &str, request: &str, is_corrected: bool) -> Value {
         "wrong path" => (
             "sources_disagree",
             json!({"rule":rule,"path":"range.ts",
-            "source":sample(Runtime::Bun).before}),
+            "source":code()}),
         ),
         "wrong other" => (
             "sources_disagree",
             json!({"rule":rule,"path":OTHER,"source":own}),
+        ),
+        "wrong own" => (
+            "sources_disagree",
+            json!({"rule":rule,"path":SPEC,"source":"Settles == <>[](shown = limit)"}),
         ),
         "wrong rule" => (
             "wrong_invariant",
@@ -186,12 +190,19 @@ fn judged(verdict: &str, request: &str, is_corrected: bool) -> Value {
         "wrong code" => (
             "wrong_invariant",
             json!({"rule":rule,
-            "source":sample(Runtime::Bun).after}),
+            "source":code()}),
         ),
         "wrong comment" => ("wrong_invariant", json!({"rule":rule,"source":COMMENT})),
         _ => ("wrong_invariant", json!({"rule":rule,"source":own})),
     };
     json!({"approve":false,"reason":reason,"summary":MISREAD,"quotes":quotes})
+}
+
+fn code() -> &'static str {
+    let case = sample(Runtime::Bun);
+    let (code, _) = case.source.split_once(case.before).expect("a mistake");
+    assert!(code.len() > 12);
+    code
 }
 
 pub(super) fn nothing() -> Value {
@@ -571,6 +582,7 @@ fn wrong_words() -> Result<()> {
         "wrong length",
         "wrong path",
         "wrong other",
+        "wrong own",
     ] {
         let dir = tempdir()?;
         let repo = one(dir.path())?;
@@ -1353,6 +1365,8 @@ fn learnt() -> Result<()> {
         assert_eq!(bug.parent.is_some(), is_standing);
         let over = "UPDATE line SET state = 'done', outcome = 'no_finding' WHERE kind = 'files'";
         assert!(repo.write(over, [])? > 1);
+        let beside = repo.git(&["show", "HEAD:range.ts"])?;
+        assert!(beside.contains(code()), "{beside}");
         let probe = PASSING.replace("toBe(1)", "toBe(2)");
         let hunt = [found("lower bound", &probe)];
         for (step, from, hunts, judges) in [
