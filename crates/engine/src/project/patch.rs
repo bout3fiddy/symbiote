@@ -91,6 +91,13 @@ impl Edits {
                 contents,
             });
         }
+        if change.before.len().max(change.after.len()) > EDIT_BYTES_MAX
+            || change.after.contains('\0')
+        {
+            return Err(format!(
+                "edit exceeds size limit or contains NUL for {path}"
+            ));
+        }
         assert_eq!(self.files.len(), self.originals.len());
         let file = self.files.iter_mut().find(|file| file.path == *path);
         let file = file.expect("an opened file");
@@ -101,6 +108,9 @@ impl Edits {
         } else {
             replace(path, &file.contents, &change.before, &change.after)?
         };
+        if file.contents.trim().is_empty() || file.contents.len() > SOURCE_BYTES_MAX {
+            return Err(format!("resulting source empty or oversized for {path}"));
+        }
         assert!(!file.contents.is_empty());
         Ok(())
     }
@@ -239,26 +249,17 @@ fn replace(path: &str, source: &str, before: &str, after: &str) -> Result<String
     if before == after {
         return Err(format!("before and after are identical for {path}"));
     }
-    if before.len().max(after.len()) > EDIT_BYTES_MAX || after.contains('\0') {
-        return Err(format!(
-            "edit exceeds size limit or contains NUL for {path}"
-        ));
-    }
-    let out = if let Some(first) = source.find(before) {
+    if let Some(first) = source.find(before) {
         if source.rfind(before) != Some(first) {
             return Err(format!("before substring matched multiple times in {path}"));
         }
         let replaced = source.replacen(before, after, 1);
         assert_eq!(replaced.len(), source.len() - before.len() + after.len());
         assert!(replaced[first..].starts_with(after));
-        replaced
+        Ok(replaced)
     } else {
-        replace_lines(path, source, before, after)?
-    };
-    if out.trim().is_empty() || out.len() > SOURCE_BYTES_MAX {
-        return Err(format!("resulting source empty or oversized for {path}"));
+        replace_lines(path, source, before, after)
     }
-    Ok(out)
 }
 
 fn replace_lines(path: &str, source: &str, before: &str, after: &str) -> Result<String, String> {

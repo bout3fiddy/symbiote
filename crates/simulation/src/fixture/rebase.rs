@@ -262,10 +262,10 @@ fn advance(repo: &Repo, case: Sample, mode: Change) -> Result<()> {
         Change::Disjoint | Change::CatalogShift | Change::Withheld => {
             fs::write(repo.root.join("other.ts"), "export const extra = 1\n")?;
             repo.git(&["add", "other.ts"])?;
-            if mode == Change::Withheld {
-                let policy = repo.state_dir.join("policy.json");
-                fs::write(policy, r#"{"proposals_only":true}"#)?;
-            }
+            let key =
+                ["retain_regression", "proposals_only"][usize::from(mode == Change::Withheld)];
+            let policy = repo.state_dir.join("policy.json");
+            fs::write(policy, json!({ key: true }).to_string())?;
         }
         Change::Overlap | Change::RejectedReview => {
             fs::write(

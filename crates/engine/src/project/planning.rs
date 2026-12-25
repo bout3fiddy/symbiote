@@ -255,8 +255,8 @@ impl Planning<'_> {
             .collect();
         let context = context_paths(files, guidance, config, runtime);
         let missed_tests = self.missed_tests(&context);
-        let kept_test = self.inventory.own_test(&recipe, primary);
-        let hardening = self.hardening(&editable, kept_test.as_ref());
+        let own = self.inventory.own_test(&recipe, primary);
+        let hardening = self.hardening(&editable, own.as_ref())?;
         assert!(editable.contains_key(primary));
         assert!(companions.len() < guidance.max_files);
         Ok(Plan {
@@ -265,7 +265,7 @@ impl Planning<'_> {
             removed_checks: self.changes.removed_checks,
             change_diff,
             area_focus: guidance.area_focus(primary),
-            kept_test,
+            kept_test: own.filter(|path| hardening.contains_key(path)),
             editable,
             hardening,
             mutation_verify: guidance.mutation_verify.clone(),
@@ -310,13 +310,16 @@ impl Planning<'_> {
     fn hardening(
         &self,
         editable: &BTreeMap<String, String>,
-        kept_test: Option<&String>,
-    ) -> BTreeMap<String, String> {
+        own: Option<&String>,
+    ) -> Result<BTreeMap<String, String>> {
         let Inventory {
             files, guidance, ..
         } = self.inventory;
+        let head = &self.inventory.base.head;
+        let there = |path: &String| self.repo.git(&["ls-tree", head, "--", path]);
+        let there = own.map(there).transpose()?;
+        let new = own.filter(|_| there.as_deref() == Some(""));
         let runtime = self.request.runtime;
-        let new = kept_test.filter(|path| files.iter().all(|file| file.path != **path));
         let tests: BTreeMap<_, _> = files
             .iter()
             .filter(|f| {
@@ -330,6 +333,6 @@ impl Planning<'_> {
             .collect();
         assert!(tests.len() + editable.len() <= files.len() + usize::from(new.is_some()));
         assert!(tests.keys().all(|path| !editable.contains_key(path)));
-        tests
+        Ok(tests)
     }
 }

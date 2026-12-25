@@ -1,7 +1,7 @@
 use super::*;
 use std::ops::ControlFlow;
 use symbiote_core::line::Kind;
-use symbiote_engine::Held;
+use symbiote_engine::{Held, SOURCE_BYTES_MAX};
 use symbiote_providers::catalog::ERGO;
 
 const FIX: [&str; 3] = ["range.ts", "Math.max", "Math.min"];
@@ -139,6 +139,7 @@ fn kept_replay() -> Result<()> {
     let fix = |text: &str| named(case, [TEST, NAME, text]);
     let good = fix(&file(&test(NAME, &red)));
     asked_again(case, &file(&test(NAME, &red)))?;
+    out_of_reach(case)?;
     let bare = case.fix();
     let unasked = "no fix without its test";
     assert!(
@@ -164,6 +165,36 @@ fn kept_replay() -> Result<()> {
         keep(case, &there, &same, "once in its file")?,
         [case.path, TEST]
     );
+    Ok(())
+}
+
+fn out_of_reach(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    switch_on(&repo)?;
+    let file = dir.path().join(TEST);
+    let place = |is_there: bool| -> Result<Plan> {
+        if is_there {
+            repo.git(&["add", TEST])?;
+            repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "tests"])?;
+        }
+        repo.plan(repo.discover(Some(case.runtime))?, case.runtime, "", 0)
+    };
+    assert_eq!(place(false)?.kept_test.as_deref(), Some(TEST));
+    std::os::unix::fs::symlink("gone.ts", &file)?;
+    assert_eq!(place(true)?.kept_test, None, "a test instead of a link");
+    fs::remove_file(&file)?;
+    fs::write(&file, "\n".repeat(SOURCE_BYTES_MAX + 1))?;
+    assert_eq!(place(true)?.kept_test, None, "a test nobody can add");
+    fs::write(&file, "\n".repeat(SOURCE_BYTES_MAX - 1) + "x")?;
+    let plan = place(true)?;
+    assert_eq!(plan.kept_test.as_deref(), Some(TEST));
+    let snapshot = repo.snapshot(&plan)?;
+    for (added, told) in [("let two = 2", "oversized"), ("\0", "NUL")] {
+        let edit = serde_json::from_value(named(case, [TEST, NAME, added]))?;
+        let why = snapshot.try_patched(&plan, &edit).err();
+        assert!(why.is_some_and(|why| why.contains(told)), "took {added:?}");
+    }
     Ok(())
 }
 
