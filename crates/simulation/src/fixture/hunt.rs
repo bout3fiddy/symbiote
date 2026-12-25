@@ -577,8 +577,9 @@ fn asked_whose() -> Result<()> {
         let state = [Progress::Waiting, Progress::Taken][usize::from(is_own)];
         assert_eq!((row.state, row.tries), (state, 1), "{flag}");
         let map = repo.invariants(10)?;
-        let bugs = &map["invariants"][0]["bugs"];
-        assert_eq!(bugs[0]["words"] == "upper bound", is_own, "{bugs}");
+        let bug = &map["invariants"][0]["bugs"][0];
+        assert_eq!(bug["words"], "upper bound");
+        assert_eq!(bug["is_other"], !is_own, "{bug}");
     }
     Ok(())
 }

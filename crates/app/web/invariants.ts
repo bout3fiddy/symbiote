@@ -5,7 +5,7 @@ import type { Held } from './whole'
 
 export type Kind = 'open' | 'working' | 'bare' | 'fixed' | 'checked' | 'quiet'
 export type Flaw = Invariant['bugs'][number] & { kind: 'open' | 'working' | 'fixed' | 'quiet'; known: Bug | undefined }
-export type Rule = Omit<Invariant, 'bugs' | 'behaviour'> & { behaviour: Behaviour | null; kind: Kind; said: string; area: string; flaws: Flaw[] }
+export type Rule = Omit<Invariant, 'bugs' | 'behaviour'> & { behaviour: Behaviour | null; kind: Kind; said: string; area: string; flaws: Flaw[]; others: Flaw[] }
 
 export const words: Record<Kind, string> = { open: 'Broken', working: 'Being checked', bare: 'Not checked yet', fixed: 'Bug fixed', checked: 'No break found', quiet: 'No longer promised' }
 export const kinds = Object.keys(words) as Kind[]
@@ -76,9 +76,10 @@ export function rules_of(line: Line, facts: Facts): { behaviours: Behaviour[]; r
     by_id.set(each.id, head)
   }
   const rules = line.invariants.map(({ bugs, ...rest }): Rule => {
-    const flaws = bugs.map((bug) => flaw_of(bug, by_run.get(bug.run ?? 0)))
+    const all = bugs.map((bug) => flaw_of(bug, by_run.get(bug.run ?? 0)))
+    const [flaws, others] = [all.filter((f) => !f.is_other), all.filter((f) => f.is_other)]
     const [kind, said] = state_of({ bugs, ...rest }, flaws)
-    return { ...rest, behaviour: by_id.get(rest.behaviour) ?? null, flaws, kind, said: rest.is_dropped && kind !== 'quiet' ? `${said}, no longer promised` : said, area: area_of({ bugs, ...rest }, facts) }
+    return { ...rest, behaviour: by_id.get(rest.behaviour) ?? null, flaws, others, kind, said: rest.is_dropped && kind !== 'quiet' ? `${said}, no longer promised` : said, area: area_of({ bugs, ...rest }, facts) }
   })
   return { behaviours: [...heads.values()], rules: rules.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || harms.indexOf(a.harm) - harms.indexOf(b.harm)) }
 }

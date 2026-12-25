@@ -1,12 +1,16 @@
-WITH bug AS MATERIALIZED (
+WITH found AS MATERIALIZED (
   SELECT
     bug.id, bug.run, bug.words, bug.state, bug.outcome, files.id AS look, files.parent AS of,
+    bug.parent IS NULL AS is_other,
     coalesce(bug.outcome IN (
       'landed', 'refuted', 'unproven', 'duplicate', 'declined', 'no_finding'
     ), false) AS is_settled
-  FROM line AS bug JOIN line AS files ON files.id = bug.parent AND files.kind = 'files'
+  FROM line AS bug JOIN line AS files ON files.kind = 'files' AND files.id = coalesce(
+    bug.parent, (SELECT min(record ->> '$.run.row') FROM run WHERE record ->> '$.run.bug' = bug.id)
+  )
   WHERE bug.kind = 'bug'
 ),
+bug AS (SELECT * FROM found WHERE NOT is_other),
 rule AS MATERIALIZED (
   SELECT
     rule.id, rule.parent, rule.words, rule.body, rule.harm, rule.added_by, rule.added_ms,
@@ -108,14 +112,16 @@ SELECT json_object(
       'bugs', json((
         SELECT json_group_array(json_object(
           'id', id, 'run', run, 'words', words, 'state', state, 'outcome', outcome,
-          'is_settled', json(iif(is_settled, 'true', 'false')), 'misread', (
+          'is_settled', json(iif(is_settled, 'true', 'false')),
+          'is_other', json(iif(is_other, 'true', 'false')), 'misread', (
             SELECT max(record ->> '$.meter.summary') FROM stage
-            WHERE stage.run = found.run AND record ->> '$.result' = 'wrong_invariant'
+            WHERE stage.run = one.run AND record ->> '$.result' = 'wrong_invariant'
           )
         ))
         FROM (
-          SELECT * FROM bug WHERE of = rule.id ORDER BY is_settled, id DESC LIMIT ?1
-        ) AS found
+          SELECT * FROM found WHERE of = rule.id
+          ORDER BY is_other, is_settled, id DESC LIMIT ?1
+        ) AS one
       ))
     ))
     FROM shown AS rule LEFT JOIN files ON files.of = rule.id

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'preact/hooks'
 import type { Facts } from '../facts'
 import { ago, base, known_as, many } from '../facts'
 import { Head } from '../head'
-import type { Kind, Rule } from '../invariants'
+import type { Flaw, Kind, Rule } from '../invariants'
 import { blocks_of, bugs_at, held_by, kinds, line_of, looked, read_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words } from '../invariants'
 import { to_area, to_file, to_invariant, to_run, to_view } from '../links'
 import { Area, Choice, Empty, Field, Key, Panel, Row, State, Tally, Words } from '../parts'
@@ -163,6 +163,16 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
   )
 }
 
+function Flaws({ flaws, now }: { flaws: Flaw[]; now: number }) {
+  const known = [...new Set(flaws.flatMap((f) => f.known ?? []))]
+  return (
+    <>
+      {known.length > 0 && <BugRows bugs={known} now={now} area_of={() => ''} />}
+      {flaws.filter((f) => !f.known).map((f) => <Row key={f.id} last href={f.run ? to_run(f.run) : ''} title={f.words} note="" end={<State kind={f.kind} word={f.kind === 'working' ? 'Being tested' : ''} />} />)}
+    </>
+  )
+}
+
 const looks: Record<string, string> = { waiting: 'Waits for its turn', taken: 'Being checked', no_finding: 'No break found', written: 'Suspected a bug', refuted: 'Its suspicions were wrong', unproven: 'No test showed what it suspected', duplicate: 'Found what is known already', declined: 'A second model called the rule wrong', interrupted: 'Cut off', stale: 'Left out, the text or the files have changed' }
 
 export function InvariantView({ facts, id, now, size }: { facts: Facts; id: number; now: number; size: number }) {
@@ -171,13 +181,12 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   if (found === undefined) return <div class="grid"><div class="full"><div class="wait" /></div></div>
   if (found === null) return <Unread />
   if (!rule) return <Empty title="That invariant is not here" body="It may have been taken out since." />
-  const { behaviour, flaws, files, files_total, formula } = rule
+  const { behaviour, flaws, others, files, files_total, formula } = rule
   const rest = files_total - files.length
   const ran = (look: Taken) => facts.yard.runs.get(look.run ?? 0)
   const last = rule.looks[0]
   const misread = flaws.find((f) => f.misread)?.misread ?? ''
   const kin = found.rules.filter((r) => r.behaviour === behaviour && r !== rule)
-  const known = [...new Set(flaws.flatMap((f) => f.known ?? []))]
   const checked = last && looked(last) ? ran(last)?.finished_ms : null
   const partly = rule.kind === 'bare' && rule.files_begun > rule.files_seen
   const read = (rule.kind === 'checked' || partly) && last?.files === files_total ? read_of(last) : ''
@@ -193,14 +202,14 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   const beside = (
     <div key="beside" class="beside">
       {flaws.length > 0 && <Panel bare title="Bugs found for it" note="">
-        {known.length > 0 && <BugRows bugs={known} now={now} area_of={() => ''} />}
-        {flaws.filter((f) => !f.known).map((f) => <Row key={f.id} last href={f.run ? to_run(f.run) : ''} title={f.words} note="" end={<State kind={f.kind} word={f.kind === 'working' ? 'Being tested' : ''} />} />)}
+        <Flaws flaws={flaws} now={now} />
         <More count={rule.bugs_total - flaws.length} one="bug" />
       </Panel>}
       <Panel bare title="Files it touches" note={files.length > 1 && !rest ? 'The likeliest place for a bug is first.' : ''}>
         {files.length ? <FileRows key={id} rule={rule} /> : <Empty title="No files yet" body={rule.outcome === 'no_finding' ? 'Symbiote found no file that decides this.' : 'Symbiote still has to find where this is decided.'} />}
         <More count={rest} one="file" />
       </Panel>
+      {others.length > 0 && <Panel bare title="Also found in these files" note="Breaks another promise, not this one."><Flaws flaws={others} now={now} /></Panel>}
     </div>
   )
   return (

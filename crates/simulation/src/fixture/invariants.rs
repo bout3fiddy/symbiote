@@ -13,6 +13,7 @@ const WEB: [(&str, &str); 3] = [
     ("check.ts", include_str!("invariants.ts")),
 ];
 const MISREAD: &str = "The text allows one more.";
+const OTHER: u64 = 5;
 type Case = (
     &'static str,
     &'static str,
@@ -20,7 +21,7 @@ type Case = (
     &'static [(&'static str, u64)],
 );
 
-const CASES: [Case; 28] = [
+const CASES: [Case; 29] = [
     (
         "its bug was given up",
         "Not checked yet",
@@ -163,6 +164,12 @@ const CASES: [Case; 28] = [
         "Partly checked",
         &["declined"],
         &[("refuted", 4)],
+    ),
+    (
+        "its files showed a bug of another promise",
+        "No break found",
+        &["no_finding"],
+        &[("waiting", OTHER)],
     ),
 ];
 
@@ -308,7 +315,11 @@ fn lay(repo: &Repo, parent: Option<u64>, (words, _, looks, bugs): &Case) -> Resu
     }
     for (how, run) in *bugs {
         let words = format!("{words}, {how}");
-        let bug = add(repo, first, &words, Body::Bug(Bug::default()))?;
+        let above = first.filter(|_| *run != OTHER);
+        let bug = add(repo, above, &words, Body::Bug(Bug::default()))?;
+        if above.is_none() {
+            keep(repo, &json!({"run":{"id":run,"row":first,"bug":bug}}))?;
+        }
         end(repo, bug, how, *run)?;
     }
     Ok(rule)
@@ -410,6 +421,11 @@ fn shown(repo: &Repo) -> Result<()> {
     ] {
         assert_eq!(said["twins"][rule], twins, "{rule}");
     }
+    let other = CASES[28].0;
+    assert_eq!(
+        said["others"],
+        json!({other: [format!("{other}, waiting")]})
+    );
     let headings = json!(["It is gone", "It adds up", "Touch wake", "It says so"]);
     assert_eq!(said["headings"], headings);
     assert_eq!(said["is_newest"], true, "a late answer won");
