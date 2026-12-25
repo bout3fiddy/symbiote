@@ -1,6 +1,6 @@
 use super::*;
 use crate::bugs;
-use crate::line::{Bug, Row};
+use crate::line::{self, Body, Bug, Place, Row};
 use std::collections::BTreeSet;
 use symbiote_core::bug::is_miss;
 
@@ -72,6 +72,19 @@ impl Known {
     }
 }
 
+fn fresh<'a>(runs: impl Iterator<Item = &'a Trace>, hunters: &[&'a str]) -> Vec<&'a str> {
+    let known: BTreeSet<_> = runs.flat_map(Trace::searchers).collect();
+    let is_fresh = |model: &&str| !known.iter().any(|known| known == model);
+    let fresh: Vec<_> = hunters.iter().copied().filter(is_fresh).collect();
+    assert!(fresh.len() <= hunters.len());
+    assert!(fresh.iter().all(|model| hunters.contains(model)));
+    if fresh.is_empty() {
+        hunters.to_vec()
+    } else {
+        fresh
+    }
+}
+
 impl Selection {
     pub(super) fn resolve(
         repo: &Repo,
@@ -102,7 +115,7 @@ impl Selection {
             }
         }
         if selected.start.is_none() {
-            selected.follow(repo, plan)?;
+            selected.follow(repo, plan, &busy, hunters)?;
         }
         assert_eq!(runtime, plan.recipe.runtime);
         let is_placed = selected.bug.is_some() || selected.row.is_some();
@@ -116,7 +129,13 @@ impl Selection {
         Ok(selected)
     }
 
-    fn follow(&mut self, repo: &Repo, plan: &mut Plan) -> Result<()> {
+    fn follow(
+        &mut self,
+        repo: &Repo,
+        plan: &mut Plan,
+        busy: &BTreeSet<String>,
+        hunters: &[&str],
+    ) -> Result<()> {
         assert!(self.bug.is_none());
         assert!(self.start.is_none());
         for next in repo.offered(now_ms()?)? {
@@ -125,7 +144,32 @@ impl Selection {
                 continue;
             };
             assert_eq!(rows[0].id, next.id);
-            if repo.rest_on(plan, &rows)? {
+            let is_so = match &rows[0].body {
+                Body::Files(place) if busy.contains(&place.files[0].path) => continue,
+                Body::Files(place) => {
+                    let is_gone = |file: &Place| !plan.editable.contains_key(&file.path);
+                    if place.files.iter().any(is_gone) {
+                        repo.change(|db| line::find_again(db, &rows[0]))?;
+                        continue;
+                    }
+                    let runtime = plan.recipe.runtime;
+                    let found = repo.discover(Some(runtime))?;
+                    let looks = repo.looks(next.id)?;
+                    let is_seen = |run: &&Trace| {
+                        run.run.bug.is_some() || run.verdict() != Some(Outcome::Interrupted)
+                    };
+                    let pool = fresh(looks.iter().filter(is_seen), hunters);
+                    let target = &place.files[0].path;
+                    let mut focused = repo.plan_for_report(found, runtime, target, &pool)?;
+                    let is_so = repo.rest_on(&mut focused, &rows)?;
+                    if is_so {
+                        *plan = focused;
+                    }
+                    is_so
+                }
+                _ => repo.rest_on(plan, &rows)?,
+            };
+            if is_so {
                 self.start = Some(step);
                 self.row = Some(next.id);
                 break;
@@ -168,7 +212,7 @@ impl Selection {
             };
             assert_eq!(focused.base, plan.base);
             assert!(!focused.retain_regression);
-            self.bug = repo.change(|db| bugs::adopt(db, &focused, &claim, None))?;
+            self.bug = repo.change(|db| bugs::adopt(db, &focused, &claim, None, None))?;
             if self.bug.is_some() {
                 *plan = focused;
                 self.start = Some(Step::Prove(claim));
@@ -219,6 +263,7 @@ impl Selection {
             return Ok(());
         }
         focused.report = row.report().cloned();
+        repo.rest_on(&mut focused, &repo.above(row.id)?)?;
         assert_eq!(focused.target, target);
         self.known = Known::new(repo, bug, &key)?;
         self.bug = Some(row.id);
@@ -245,12 +290,9 @@ impl Selection {
             return Ok(());
         }
         let missed = runs.iter().filter(|run| run.verdict().is_some_and(is_miss));
-        let missed: BTreeSet<_> = missed.flat_map(Trace::searchers).collect();
-        let is_fresh = |model: &&str| !missed.iter().any(|known| known == model);
-        let fresh: Vec<_> = hunters.iter().copied().filter(is_fresh).collect();
-        let pool = if fresh.is_empty() { hunters } else { &fresh };
+        let pool = fresh(missed, hunters);
         let found = repo.discover(Some(runtime))?;
-        *plan = repo.plan_for_report(found, runtime, &target, pool)?;
+        *plan = repo.plan_for_report(found, runtime, &target, &pool)?;
         assert!(plan.guards.len() <= learning::GUARDS_MAX);
         plan.report = row.report().cloned();
         self.bug = Some(row.id);

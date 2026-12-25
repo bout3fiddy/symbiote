@@ -132,6 +132,7 @@ impl Attempts {
                 .get(&journal::fingerprint(&plan.target, &claim.probe))
         {
             sheet.meter.reason = Some(format!("same_as_{other}"));
+            sheet.meter.summary = Some(claim.title.clone());
             *reply = Reply::KnownFinding;
         }
     }

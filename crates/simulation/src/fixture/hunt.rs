@@ -1,0 +1,558 @@
+use super::intent::{
+    CHECKED_BY, GUIDE, MODULE, SPEC, answers, commit, cut_off, ends, listed, project, start,
+};
+use super::*;
+use resume::AnyStage;
+use symbiote_core::line::{Kind, LOOKS_MAX, due_again};
+use symbiote_engine::BudgetStop;
+use symbiote_engine::line::{Body, Draft, Progress, Row};
+use symbiote_providers::boundless::{decode, encode};
+
+const FIRST: &str = "A shown number is never above its limit.";
+const SECOND: &str = "Two limits at once keep the lower one.";
+const DEFINITION: &str = "NeverAbove == shown <= limit";
+const PASSING: &str = "import { test, expect } from 'bun:test'\n\
+    test('upper bound', () => { expect(1).toBe(1) })\n";
+
+pub(super) fn replay() -> Result<()> {
+    walked()?;
+    turned_down()?;
+    known_already()?;
+    passed_by()?;
+    asked_whose()?;
+    fixed_later()?;
+    withdrawn()?;
+    paused()?;
+    broken_off()?;
+    gone()?;
+    renewed()?;
+    cut_at_each_save()?;
+    not_to_be_resumed()?;
+    seated()
+}
+
+struct Call {
+    step: &'static str,
+    model: String,
+    request: String,
+    messages: String,
+}
+
+struct Crew<'a> {
+    hunts: Vec<Value>,
+    verdict: &'static str,
+    asked: Vec<Call>,
+    meanwhile: &'a dyn Fn() -> Result<()>,
+}
+
+impl Crew<'_> {
+    fn new(hunts: &[Value], verdict: &'static str) -> Self {
+        Self {
+            hunts: hunts.to_vec(),
+            verdict,
+            asked: vec![],
+            meanwhile: &|| Ok(()),
+        }
+    }
+
+    fn steps(&self) -> Vec<&'static str> {
+        self.asked.iter().map(|call| call.step).collect()
+    }
+}
+
+impl Model for Crew<'_> {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let request = encode(input)?;
+        let stage: Value = serde_json::from_str(stage_text(&request))?;
+        let told = stage["instructions"].as_str().context("untold")?;
+        let last = request["messages"].as_array().and_then(|all| all.last());
+        if last.is_some_and(|last| last.to_string().contains("finding is recorded.")) {
+            return decode(input.profile, response(nothing()));
+        }
+        let step = [
+            ("SKEPTICAL REFUTATION", "judge"),
+            ("Fix ONLY the single proven", "repair"),
+            ("RAW PROPOSED", "review"),
+            ("behaviours\":[", "read"),
+            ("invariants\":[", "derive"),
+            ("why nothing fits", "find"),
+        ];
+        let step = step.iter().find(|(mark, _)| told.contains(mark));
+        let step = step.map_or("hunt", |(_, step)| *step);
+        self.asked.push(Call {
+            step,
+            model: request["model"].as_str().context("no model")?.to_owned(),
+            request: stage["request"].as_str().unwrap_or_default().to_owned(),
+            messages: request["messages"].to_string(),
+        });
+        match step {
+            "judge" | "repair" | "review" => {
+                let is_late = step == "judge" && self.verdict == "incomplete";
+                let verdict = if is_late { "supported" } else { self.verdict };
+                AnyStage(sample(Runtime::Bun), verdict).complete(input)
+            }
+            "hunt" => {
+                (self.meanwhile)()?;
+                let answer = self.hunts.remove(0);
+                ensure!(!answer.is_null(), BudgetStop("HTTP 429"));
+                decode(input.profile, response(answer))
+            }
+            _ => decode(input.profile, response(answers(step, 0, &stage["request"]))),
+        }
+    }
+}
+
+fn nothing() -> Value {
+    json!({"finding":null,"covered":"checked limits"})
+}
+
+fn found(title: &str, probe: &str) -> Value {
+    json!({"finding":{"title":title,"probe":probe,"breaks_invariant":true},
+        "covered":"checked limits"})
+}
+
+fn work(repo: &Repo, hunts: &[Value], verdict: &'static str) -> Result<(Outcome, Crew<'static>)> {
+    let (outcome, crew) = work_as(repo, Crew::new(hunts, verdict))?;
+    assert!(crew.hunts.is_empty(), "a hunt less than expected");
+    Ok((outcome, crew))
+}
+
+fn work_as<'a>(repo: &Repo, model: Crew<'a>) -> Result<(Outcome, Crew<'a>)> {
+    let mut team = Team {
+        sandbox: Disposable::new(sample(Runtime::Bun))?,
+        model,
+    };
+    let run = Controller {
+        repo,
+        options: options(),
+        emit: &mut |_| {},
+    }
+    .round(&mut team)?
+    .context("no work")?;
+    Ok((run.outcome, team.model))
+}
+
+fn one(root: &Path) -> Result<Repo> {
+    let repo = start(root)?;
+    commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
+    commit(&repo, SPEC, Some(MODULE))?;
+    for step in ["derive", "find"] {
+        assert_eq!(work(&repo, &[], "")?.1.steps(), [step]);
+    }
+    assert_eq!(files(&repo)?.tries, 0);
+    Ok(repo)
+}
+
+fn files(repo: &Repo) -> Result<Row> {
+    let rows = listed(repo, Kind::Files)?;
+    rows.into_iter().next_back().context("no files row")
+}
+
+fn at_once(repo: &Repo) -> Result<()> {
+    repo.write("UPDATE line SET after_ms = 0", [])?;
+    Ok(())
+}
+
+fn walked() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    for step in ["derive", "read", "derive", "find"] {
+        assert_eq!(work(&repo, &[], "")?.1.steps(), [step]);
+    }
+    let (outcome, crew) = work(&repo, &[nothing()], "")?;
+    assert_eq!((outcome, crew.asked.len()), (Outcome::NoFinding, 1));
+    let told = &crew.asked[0];
+    let first = told.model.clone();
+    for words in [
+        FIRST,
+        SPEC,
+        "NeverAbove",
+        DEFINITION,
+        "It clamps.",
+        "\"high\"",
+    ] {
+        assert!(told.request.contains(words), "{words}: {}", told.request);
+    }
+    assert!(told.messages.contains("Try to break that invariant"));
+    assert!(
+        told.messages.contains("export const shown"),
+        "one file only"
+    );
+    assert!(!told.request.contains("\"refused\":"));
+    assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
+    let probe = sample(Runtime::Bun).probe;
+    let (outcome, crew) = work(&repo, &[found("upper bound", probe)], "supported")?;
+    assert_eq!(outcome, Outcome::Ready);
+    assert_ne!(crew.asked[0].model, first, "the ranking forgot that look");
+    let steps = crew.steps();
+    for step in ["hunt", "judge", "repair", "review"] {
+        assert!(steps.contains(&step), "no {step} in {steps:?}");
+    }
+    for call in &crew.asked {
+        for words in [SECOND, GUIDE, "somebody has set.", "It clamps."] {
+            assert!(
+                call.request.contains(words),
+                "{} without {words}",
+                call.step
+            );
+        }
+    }
+    landed(&repo)?;
+    let spent = repo.state()?.budget.rounds;
+    let models = &repo.report(50)?["standings"]["hunt"];
+    let models = models.as_object().context("nobody hunted")?.values();
+    let kinds = models.flat_map(|model| [&model["sound"], &model["unsound"]]);
+    let tried = kinds.filter_map(|kind| kind["tries"].as_f64());
+    assert_eq!((spent, tried.sum::<f64>().round()), (2, 2.0));
+    Ok(())
+}
+
+fn landed(repo: &Repo) -> Result<()> {
+    let [bug] = &listed(repo, Kind::Bug)?[..] else {
+        bail!("not one bug")
+    };
+    let run = bug.run.context("no run")?;
+    let above = repo.above(bug.id)?;
+    assert_eq!((above[1].state, above[1].run), (Progress::Taken, Some(run)));
+    assert_eq!(repo.land_run(run)?.outcome, Outcome::Landed);
+    let above = repo.above(bug.id)?;
+    let told = above.iter().map(|row| (&*row.words, row.outcome));
+    use Outcome::{Landed, Written};
+    assert_eq!(
+        told.collect::<Vec<_>>(),
+        [
+            ("upper bound", Some(Landed)),
+            (SECOND, Some(Written)),
+            (SECOND, Some(Written)),
+            ("Nobody sees a number above the limit.", Some(Written)),
+            (GUIDE, Some(Written)),
+        ]
+    );
+    let first = Some(Outcome::NoFinding);
+    assert_eq!(ends(repo, Kind::Files)?, [first, Some(Written)]);
+    Ok(())
+}
+
+fn turned_down() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let probe = sample(Runtime::Bun).probe;
+    let mut models = vec![];
+    for (tries, title) in (1..=LOOKS_MAX).zip(["first way", "second way", "third way"]) {
+        let row = files(&repo)?;
+        assert_eq!((row.state, row.tries), (Progress::Waiting, tries - 1));
+        let mut hunt = found(title, probe);
+        hunt["finding"]["target"] = json!("other.ts");
+        let (outcome, crew) = work(&repo, &[hunt], "wrong_behavior")?;
+        assert_eq!(outcome, Outcome::Refuted);
+        let told = &crew.asked[0];
+        let earlier = ["first way", "second way"].iter().take(models.len());
+        for known in earlier {
+            assert!(told.request.contains(known), "{known} not told");
+        }
+        assert_eq!(told.request.contains("wrong_behavior"), tries > 1);
+        assert!(!models.contains(&told.model), "{} again", told.model);
+        models.push(told.model.clone());
+        let bugs = listed(&repo, Kind::Bug)?;
+        let bug = bugs.last().context("no bug")?;
+        assert_eq!((bug.parent, &*bug.words), (Some(row.id), title));
+        let run = repo.inspect(bug.run.context("no run")?, false)?;
+        assert_eq!(run["run"]["target"], "other.ts", "stayed at the first file");
+        assert_eq!(run["companions"], json!(["range.ts"]));
+    }
+    let row = files(&repo)?;
+    let end = (row.state, row.outcome, row.tries);
+    assert_eq!(end, (Progress::Done, Some(Outcome::Refuted), LOOKS_MAX));
+    let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
+    assert!(crew.asked[0].request.is_empty(), "a fourth look");
+    Ok(())
+}
+
+fn known_already() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let case = sample(Runtime::Bun);
+    let known = resume::found(case, None)?;
+    let probe = known.claim.as_ref().context("no claim")?.probe.clone();
+    let add = || repo.add_row(&known.clone().draft()).map(drop);
+    let crew = Crew {
+        meanwhile: &add,
+        ..Crew::new(&[found("upper bound", &probe)], "")
+    };
+    assert_eq!(work_as(&repo, crew)?.0, Outcome::Duplicate);
+    let row = files(&repo)?;
+    assert_eq!((row.state, row.tries), (Progress::Waiting, 1));
+    repo.write(
+        "UPDATE line SET after_ms = ?1 WHERE kind = 'bug'",
+        [u32::MAX as u64 * 1000],
+    )?;
+    let (_, crew) = work(&repo, &[nothing()], "")?;
+    let told = &crew.asked[0].request;
+    assert!(
+        told.contains("duplicate") && told.contains("upper bound"),
+        "{told}"
+    );
+    assert_eq!(files(&repo)?.outcome, Some(Outcome::NoFinding));
+    Ok(())
+}
+
+fn passed_by() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    for tries in 1..=2 {
+        let mut hunt = found("another promise", sample(Runtime::Bun).probe);
+        hunt["finding"]["breaks_invariant"] = json!(false);
+        hunt["finding"]["target"] = json!("other.ts");
+        let (outcome, crew) = work(&repo, &[hunt], "wrong_behavior")?;
+        assert_eq!((outcome, crew.steps()[0]), (Outcome::Refuted, "hunt"));
+        for call in &crew.asked[1..] {
+            assert_eq!(call.request, "", "{} told of an invariant", call.step);
+        }
+        let bugs = listed(&repo, Kind::Bug)?;
+        let bug = bugs.last().context("no bug")?;
+        assert_eq!((bugs.len(), bug.parent), (tries, None));
+        let row = files(&repo)?;
+        let end = (tries == 2).then_some(Outcome::NoFinding);
+        assert_eq!((row.tries as usize, row.outcome), (tries, end));
+    }
+    Ok(())
+}
+
+fn asked_whose() -> Result<()> {
+    for (flag, is_asked_again) in [
+        (json!(true), false),
+        (json!(false), false),
+        (Value::Null, true),
+        (json!("yes"), true),
+    ] {
+        let dir = tempdir()?;
+        let repo = one(dir.path())?;
+        let claim = found("upper bound", sample(Runtime::Bun).probe);
+        let mut hunts = vec![claim.clone()];
+        hunts[0]["finding"]["breaks_invariant"] = flag.clone();
+        if flag.is_null() {
+            let first = hunts[0]["finding"].as_object_mut();
+            first.context("no find")?.remove("breaks_invariant");
+        }
+        hunts.extend(is_asked_again.then_some(claim));
+        let (outcome, crew) = work(&repo, &hunts, "supported")?;
+        assert_eq!(outcome, Outcome::Ready);
+        let is_told = crew.asked[1].messages.contains("has to be true or false");
+        assert_eq!(
+            (crew.asked[1].step == "hunt", is_told),
+            (is_asked_again, is_asked_again)
+        );
+        let is_own = flag != false;
+        let row = files(&repo)?;
+        let parent = listed(&repo, Kind::Bug)?[0].parent;
+        assert_eq!(parent, is_own.then_some(row.id), "{flag}");
+        let state = [Progress::Waiting, Progress::Taken][usize::from(is_own)];
+        assert_eq!((row.state, row.tries), (state, 1), "{flag}");
+        let map = repo.invariants(10)?;
+        let bugs = &map["invariants"][0]["bugs"];
+        assert_eq!(bugs[0]["words"] == "upper bound", is_own, "{bugs}");
+    }
+    Ok(())
+}
+
+fn fixed_later() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let hunt = found("upper bound", sample(Runtime::Bun).probe);
+    let (outcome, _) = work(&repo, &[hunt], "incomplete")?;
+    assert!(symbiote_core::bug::is_real(outcome), "{outcome:?}");
+    assert_eq!(
+        files(&repo)?.state,
+        Progress::Taken,
+        "looked on while it is open"
+    );
+    let (outcome, crew) = work(&repo, &[], "supported")?;
+    assert_eq!(outcome, Outcome::Ready);
+    assert!(crew.steps().contains(&"repair") && crew.steps().contains(&"review"));
+    for call in &crew.asked {
+        assert!(call.request.contains(FIRST), "{} without a word", call.step);
+        assert!(call.request.contains(DEFINITION));
+    }
+    assert_eq!(files(&repo)?.outcome, None);
+    Ok(())
+}
+
+fn withdrawn() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let hunts = [found("no break", PASSING), json!({"finding":null})];
+    let (outcome, crew) = work(&repo, &hunts, "")?;
+    assert_eq!((outcome, crew.asked.len()), (Outcome::NoFinding, 2));
+    assert_eq!(files(&repo)?.state, Progress::Waiting, "a claim is no look");
+    let hunts = [found("no break", PASSING), found("no break", PASSING)];
+    assert_eq!(work(&repo, &hunts, "")?.0, Outcome::Unproven);
+    let (outcome, crew) = work(&repo, &[nothing()], "")?;
+    assert_eq!(outcome, Outcome::NoFinding);
+    assert!(crew.asked[0].request.contains("did_not_fail"));
+    let row = files(&repo)?;
+    assert_eq!((row.outcome, row.tries), (Some(outcome), LOOKS_MAX));
+    Ok(())
+}
+
+fn paused() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    for _ in 0..=LOOKS_MAX {
+        let now = symbiote_engine::now_ms()?;
+        let (outcome, crew) = work(&repo, &[Value::Null], "")?;
+        assert_eq!(
+            (outcome, crew.steps()),
+            (Outcome::Interrupted, vec!["hunt"])
+        );
+        let row = files(&repo)?;
+        assert_eq!((row.state, row.tries), (Progress::Waiting, 0));
+        assert!(due_again(0, now) <= Some(row.after_ms), "did not wait");
+        at_once(&repo)?;
+    }
+    assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
+    assert_eq!(files(&repo)?.tries, 1);
+    Ok(())
+}
+
+fn broken_off() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let wrong = json!({"finding":"yes"});
+    for tries in 1..=LOOKS_MAX {
+        let (outcome, _) = work_as(&repo, Crew::new(&vec![wrong.clone(); 99], ""))?;
+        assert_eq!(
+            (outcome, files(&repo)?.tries),
+            (Outcome::Interrupted, tries)
+        );
+        at_once(&repo)?;
+    }
+    assert_eq!(files(&repo)?.outcome, Some(Outcome::Interrupted));
+    Ok(())
+}
+
+fn gone() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    commit(&repo, "other.ts", None)?;
+    let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
+    assert!(
+        crew.asked[0].request.is_empty(),
+        "hunted in a file that is gone"
+    );
+    assert_eq!(files(&repo)?.outcome, Some(Outcome::Stale));
+    let steps = work(&repo, &[], "")?.1.steps();
+    assert_eq!(steps, ["find", "find"], "the invariant is not found again");
+    let Body::Files(place) = files(&repo)?.body else {
+        bail!("no files")
+    };
+    assert_eq!(place.files.len(), 1);
+    assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
+    Ok(())
+}
+
+fn renewed() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let version = |file: &str| {
+        let seen = repo.git(&["rev-parse", &format!("HEAD:{file}")])?;
+        Ok::<_, anyhow::Error>(seen.trim().to_owned())
+    };
+    let before = version("range.ts")?;
+    let newer = format!("{}\nexport const newer = 1\n", sample(Runtime::Bun).source);
+    commit(&repo, "range.ts", Some(&newer))?;
+    let (outcome, crew) = work(&repo, &[nothing()], "")?;
+    assert_eq!(outcome, Outcome::NoFinding);
+    assert!(crew.asked[0].messages.contains("export const newer"));
+    let Body::Files(place) = files(&repo)?.body else {
+        bail!("no files")
+    };
+    assert_ne!(version("range.ts")?, before);
+    for file in place.files {
+        assert_eq!(
+            file.oid,
+            version(&file.path)?,
+            "says it saw another version"
+        );
+    }
+    Ok(())
+}
+
+fn cut_at_each_save() -> Result<()> {
+    let probe = sample(Runtime::Bun).probe;
+    for (save, hunts) in (1..=5).zip([1, 1, 2, 1, 1]) {
+        let dir = tempdir()?;
+        let repo = one(dir.path())?;
+        cut_off(&repo, save)?;
+        let hunt = found("upper bound", probe);
+        let calls = usize::from(save > 2);
+        let first = work(&repo, &vec![hunt.clone(); calls], "supported");
+        assert!(first.is_err(), "not cut off at save {save}");
+        repo.write("DROP TRIGGER cut_off", [])?;
+        repo.recover_workers()?;
+        let hunt = vec![hunt; hunts - calls];
+        let (outcome, _) = work(&repo, &hunt, "supported")?;
+        assert_eq!(outcome, Outcome::Ready, "lost at save {save}");
+        let row = files(&repo)?;
+        assert_eq!((row.state, row.tries), (Progress::Taken, 1));
+        let [bug] = &listed(&repo, Kind::Bug)?[..] else {
+            bail!("not one bug after save {save}")
+        };
+        assert_eq!((bug.parent, bug.run), (Some(row.id), row.run));
+        assert!(repo.unfinished()?.is_empty() && repo.state()?.jobs.is_empty());
+    }
+    Ok(())
+}
+
+fn not_to_be_resumed() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    cut_off(&repo, 3)?;
+    assert!(work(&repo, &[nothing()], "").is_err());
+    repo.write("DROP TRIGGER cut_off", [])?;
+    repo.recover_workers()?;
+    assert_eq!(files(&repo)?.state, Progress::Taken);
+    repo.write("UPDATE next SET record = '{}'", [])?;
+    let (outcome, crew) = work(&repo, &[], "")?;
+    assert_eq!((outcome, crew.asked.len()), (Outcome::Interrupted, 0));
+    let row = files(&repo)?;
+    assert_eq!((row.state, row.tries), (Progress::Waiting, 0));
+    at_once(&repo)?;
+    assert_eq!(work(&repo, &[nothing()], "")?.0, Outcome::NoFinding);
+    Ok(())
+}
+
+fn seated() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let row = files(&repo)?;
+    let bug = |parent: u64| Draft {
+        parent: Some(parent),
+        words: format!("break {parent}"),
+        body: Body::Bug(symbiote_engine::Bug::default()),
+        added_by: row.added_by.clone(),
+    };
+    let more = |at: usize| {
+        let Body::Files(mut place) = row.body.clone() else {
+            bail!("no files")
+        };
+        place.files.truncate(1);
+        place.files[0].oid = format!("{at:040}");
+        let draft = Draft {
+            parent: row.parent,
+            words: row.words.clone(),
+            body: Body::Files(place),
+            added_by: row.added_by.clone(),
+        };
+        repo.add_row(&draft)
+    };
+    let rows = (0..4).map(more).collect::<Result<Vec<_>>>()?;
+    let taken = "UPDATE line SET state = 'taken', run = 1, tries = 1
+        WHERE kind = 'files' AND id <> ?1";
+    assert_eq!(repo.write(taken, [row.id])?, rows.len());
+    let now = symbiote_engine::now_ms()?;
+    assert!(repo.offered(now)?.is_empty(), "five hunts at once");
+    let bug = repo.add_row(&bug(rows[0]))?;
+    let offered: Vec<_> = repo.offered(now)?.iter().map(|row| row.id).collect();
+    assert_eq!(offered, [bug, row.id], "a find that waits holds a seat");
+    Ok(())
+}

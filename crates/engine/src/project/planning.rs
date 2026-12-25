@@ -72,9 +72,11 @@ impl Repo {
     ) -> Result<Plan> {
         let runtime = run.runtime.context("missing runtime")?;
         let target = &run.run.target;
-        let rows = run.run.row.map(|row| self.above(row)).transpose()?;
+        let row = run.run.bug.or(run.run.row);
+        let rows = row.map(|row| self.above(row)).transpose()?;
         let rows = rows.unwrap_or_default();
-        let mut plan = if rows.first().is_some_and(|row| row.step().is_some()) {
+        let step = rows.first().and_then(|row| row.step());
+        let mut plan = if step.is_some_and(|step| step.is_front()) {
             let mut plan = self.plan(inventory, runtime, "", 0)?;
             plan.target.clone_from(target);
             plan
@@ -82,7 +84,7 @@ impl Repo {
             self.plan_for_target(inventory, runtime, target, run.lens, hunter)?
         };
         let is_so = self.rest_on(&mut plan, &rows)?;
-        ensure!(is_so, "the document has changed");
+        ensure!(is_so || run.run.bug.is_some(), "the document has changed");
         plan.take_back(run.run.undo.clone());
         plan.report = self.report_on(run.run.bug)?;
         claim.into_iter().for_each(|claim| plan.keep_to(claim));

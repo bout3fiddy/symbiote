@@ -33,7 +33,8 @@ impl Repo {
                 && let Some(outcome) = trace.outcome
             {
                 let is_open = trace.run.bug.is_none_or(|bug| !reported.contains(&bug));
-                let is_free = is_open && trace.run.row.is_none();
+                let first = trace.stages.first();
+                let is_free = is_open && first.is_none_or(|stage| !stage.action.is_front());
                 let age_ms = now_ms.saturating_sub(trace.finished_ms.unwrap_or(now_ms));
                 trace.rate(&mut history.standings, weight(age_ms), &history.real);
                 history.record(trace, outcome, &base, is_free);

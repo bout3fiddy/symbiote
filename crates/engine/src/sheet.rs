@@ -20,6 +20,10 @@ pub struct Sheet {
     pub baseline_before: Option<Vec<[String; 2]>>,
     pub baseline_observed: Option<(Vec<[String; 2]>, bool)>,
     pub covered: Option<String>,
+    #[serde(skip)]
+    pub target: Option<String>,
+    #[serde(skip)]
+    pub is_other: bool,
     pub leads: Vec<Bug>,
     pub also: Option<Also>,
     pub judge_summaries: Vec<String>,

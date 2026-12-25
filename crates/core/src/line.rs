@@ -1,21 +1,24 @@
-use crate::Severity;
+use crate::bug::{is_miss, is_real};
+use crate::{Outcome, Severity};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
 pub const OPEN_MAX: u32 = 65_536;
+pub const LOOKS_MAX: u32 = 3;
 const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
 const SEATS: [(Kind, usize, usize); 8] = [
     (Kind::Approval, 1, usize::MAX),
     (Kind::Fix, usize::MAX, usize::MAX),
     (Kind::Proof, usize::MAX, usize::MAX),
     (Kind::Bug, usize::MAX, usize::MAX),
-    (Kind::Behaviour, 4, 1000),
+    (Kind::Behaviour, 2, 1000),
     (Kind::Project, 4, 200),
     (Kind::Files, 4, usize::MAX),
     (Kind::Invariant, 2, 40),
 ];
 const _: () = {
     assert!(OPEN_MAX > 10_000);
+    assert!(LOOKS_MAX as usize == RESTS_MS.len() + 1);
     assert!(RESTS_MS[0] < RESTS_MS[1]);
 };
 
@@ -47,6 +50,24 @@ pub fn due_again(tries: u32, now_ms: u64) -> Option<u64> {
     assert!(due.is_none_or(|due| due >= now_ms));
     assert_eq!(due.is_none(), tries as usize > RESTS_MS.len());
     due
+}
+
+pub fn is_refused(end: Outcome, is_claimed: bool) -> bool {
+    let is_refused = end == Outcome::Duplicate || is_claimed && is_miss(end);
+    assert!(!is_refused || !is_real(end));
+    is_refused
+}
+
+pub fn looked(end: Outcome, is_claimed: bool, tries: u32) -> Option<Outcome> {
+    assert!(tries > 0);
+    assert_ne!(end, Outcome::Ready);
+    assert!(is_claimed || !is_real(end) && end != Outcome::Interrupted);
+    if is_refused(end, is_claimed) {
+        return (tries >= LOOKS_MAX).then_some(end);
+    }
+    let end = [Outcome::Written, end][usize::from(end == Outcome::NoFinding)];
+    assert!(matches!(end, Outcome::Written | Outcome::NoFinding));
+    Some(end)
 }
 
 pub fn line_up(mut waiting: Vec<Waiting>, taken: &[Kind]) -> Vec<Waiting> {

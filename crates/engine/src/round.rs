@@ -123,11 +123,12 @@ impl Controller<'_> {
         ensure!(ticket.base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
         let is_busy = state.busy_files().any(|path| *path == plan.target);
-        let is_spent = plan.basis.is_none() && !self.reserve(&mut state)?;
+        let is_front = selection.start.as_ref().is_some_and(Step::is_front);
+        let is_spent = !is_front && !self.reserve(&mut state)?;
         if is_spent || selection.start.is_none() && is_busy {
             return Ok(None);
         }
-        let is_placed = plan.basis.is_none() && !matches!(selection.start, Some(Step::Locate));
+        let is_placed = !is_front && !matches!(selection.start, Some(Step::Locate));
         assert!(!is_busy || !is_placed);
         let mut round = Round {
             lock: Some(lock),
@@ -203,7 +204,8 @@ impl Round {
         controller.repo.change(|db| {
             journal::save(db, &run)?;
             if let Some(row) = selection.row {
-                line::take(db, row, run.run.id, now_ms()?)?;
+                let row = line::take(db, row, run.run.id, now_ms()?)?;
+                line::look_at(db, row, &self.plan)?;
             }
             self.begin(db)?;
             self.next.save(db, self.ticket.id)?;
@@ -352,7 +354,7 @@ impl Round {
     fn record(&mut self, repo: &Repo, mut reply: Reply, mut sheet: Sheet) -> Result<()> {
         assert!(self.lock.is_some());
         let step = self.next.step.clone();
-        let is_moved = self.refocus(repo, &reply)?;
+        let is_moved = self.refocus(repo, &reply, &mut sheet)?;
         let changed = self.changed(&step, &mut reply, &mut sheet);
         let verified = sheet.verified.take();
         if matches!(step, Step::Repair(_)) {
@@ -467,10 +469,15 @@ impl Round {
         };
         assert!(self.ticket.proposal.is_none());
         let finder = sheet.meter.model.clone();
-        self.ticket.bug = bugs::adopt(db, &self.plan, claim, finder)?;
+        let parent = self.ticket.row.filter(|_| self.plan.basis.is_some());
+        self.ticket.bug = bugs::adopt(db, &self.plan, claim, finder, parent)?;
+        if self.ticket.bug.is_some() && parent != self.ticket.row {
+            line::passed_by(db, &self.ticket)?;
+        }
         self.begin(db)?;
         if self.ticket.bug.is_none() {
             sheet.meter.reason = Some("open_bug".into());
+            sheet.meter.summary = Some(claim.title.clone());
             *reply = Reply::KnownFinding;
         }
         assert!(self.ticket.bug.is_some() || sheet.meter.reason.is_some());
@@ -489,17 +496,29 @@ impl Round {
         Ok(nano_usd(&runs) >= NANO_USD_MAX)
     }
 
-    fn refocus(&mut self, repo: &Repo, reply: &Reply) -> Result<bool> {
-        let Reply::Locate(Some(path)) = reply else {
+    fn refocus(&mut self, repo: &Repo, reply: &Reply, sheet: &mut Sheet) -> Result<bool> {
+        let found = sheet.target.take().filter(|_| self.ticket.bug.is_none());
+        if sheet.is_other && self.ticket.bug.is_none() {
+            self.plan.basis = None;
+        }
+        let path = match reply {
+            Reply::Locate(path) => path.clone(),
+            Reply::Hunt(Some(_)) => found,
+            _ => None,
+        };
+        let Some(path) = path.filter(|path| *path != self.plan.target) else {
             return Ok(false);
         };
         let runtime = self.plan.recipe.runtime;
         let found = repo.discover_base(self.plan.base.clone(), Some(runtime))?;
         let (lens, hunter) = (Some(Lens::Break), self.plan.hunter_model.as_deref());
-        let mut plan = repo.plan_for_target(found, runtime, path, lens, hunter)?;
+        let mut plan = repo.plan_for_target(found, runtime, &path, lens, hunter)?;
         plan.report = self.plan.report.take();
+        let row = self.ticket.row.filter(|_| self.plan.basis.is_some());
+        let rows = row.map(|row| repo.above(row)).transpose()?;
+        repo.rest_on(&mut plan, &rows.unwrap_or_default())?;
         ensure!(plan.base == self.ticket.base, "base changed during refocus");
-        assert_eq!(plan.target, *path);
+        assert_eq!(plan.target, path);
         assert_eq!(plan.recipe.runtime, self.plan.recipe.runtime);
         assert!(self.hunted.is_none());
         self.plan = plan;

@@ -729,7 +729,7 @@ impl Trace {
         let is_code = plan.editable.contains_key(&plan.target);
         self.advice = is_code.then(|| plan.advice.clone());
         self.companions = plan.companions.iter().map(|f| f.path.clone()).collect();
-        assert!(self.companions.len() < plan.max_files);
+        assert!(self.companions.len() < crate::learning::FILES_PER_REPAIR);
         assert!(!self.companions.contains(&self.run.target));
     }
 

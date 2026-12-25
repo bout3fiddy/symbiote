@@ -77,7 +77,7 @@ fn in_order() {
 fn seated() {
     for (kind, seats) in [
         (Kind::Project, 4),
-        (Kind::Behaviour, 4),
+        (Kind::Behaviour, 2),
         (Kind::Invariant, 2),
         (Kind::Files, 4),
         (Kind::Approval, 1),
@@ -98,8 +98,8 @@ fn seated() {
         }
     }
     use Kind::{Approval, Behaviour, Bug, Files, Fix, Invariant, Project, Proof};
-    let front = [[Behaviour; 4], [Project; 4]].concat();
-    let quiet = [&front[..], &[Files; 2]].concat();
+    let front = [&[Behaviour; 2][..], &[Project; 4]].concat();
+    let quiet = [&front[..], &[Files; 4]].concat();
     let busy = [&[Approval, Fix, Fix, Proof, Bug], &front[..5]].concat();
     let costly = [&[Project][..], &[Files; 4], &[Invariant; 2]].concat();
     for (counts, expected) in [

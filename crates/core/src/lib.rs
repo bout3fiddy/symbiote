@@ -213,6 +213,12 @@ pub enum Action {
 #[derive(Debug, PartialEq, Eq)]
 pub struct WrongPhase;
 
+impl Action {
+    pub fn is_front(self) -> bool {
+        matches!(self, Self::Read | Self::Derive | Self::Find)
+    }
+}
+
 pub fn reproduced(probes: &[Observation; REPLAYS]) -> Option<&str> {
     let Observation::Assertion(failure) = &probes[0] else {
         return None;
@@ -273,6 +279,10 @@ impl Step {
         })
     }
 
+    pub fn is_front(&self) -> bool {
+        self.action().is_some_and(Action::is_front)
+    }
+
     pub fn advance(self, reply: Reply) -> Result<Self, WrongPhase> {
         use Outcome::*;
         use Step::*;
@@ -315,7 +325,8 @@ impl Step {
             _ => return Err(WrongPhase),
         };
         assert_ne!(previous, next.action());
-        assert!(!matches!(next, Read | Derive | Find | Baseline | Locate));
+        assert!(!next.is_front());
+        assert!(!matches!(next, Baseline | Locate));
         assert!(previous.is_some());
         if matches!(next, Publish(_)) {
             assert_eq!(previous, Some(Action::Review));

@@ -2,7 +2,7 @@
 
 Symbiote finds bugs in a Git repository, proves each one with a failing test, and writes a fix that is ready to merge.
 
-It takes one file at a time and looks for broken behavior and security gaps. A find only counts once a test has failed three times in a sandbox because of it. Then a second model judges whether the bug matters, a fix is written, your project's own checks run on it, and two more models have to approve it. What passes waits on its own branch, with its proof, until you or your coding agent merge it.
+It reads your documents and TLA+ specs, writes down what the project promises, and turns each promise into rules that must always hold. For each rule it finds the files that carry it and tries to break it there. It also takes single files, mostly when no rule is waiting, and looks for broken behavior and security gaps. A find only counts once a test has failed three times in a sandbox because of it. Then a second model judges whether the bug matters, a fix is written, your project's own checks run on it, and two more models have to approve it. What passes waits on its own branch, with its proof, until you or your coding agent merge it.
 
 It knows Bun, Node.js, Python, Rust, Go and Zig, and takes other stacks through a [small config file](docs/profiles.md).
 
@@ -94,7 +94,10 @@ As a guide from our own use, a round that finds nothing costs about $0.12 and on
 
 | Step | What happens |
 | --- | --- |
-| Hunt | A model reads one file, follows it into others, tries things out in the sandbox, and claims a bug with a test that shows it. |
+| Read | A model writes down what a document promises to the people who use the project. |
+| Derive | A model turns each promise, and each property that a TLA+ spec checks, into rules. |
+| Find | A model looks for the files that carry a rule. |
+| Hunt | A model reads those files together, or a single file. It follows them into others, tries things out in the sandbox, and claims a bug with a test that shows it. |
 | Prove | The test runs three times in a sandbox and has to fail the same way each time. |
 | Judge | A model from another family decides whether the bug is real and worth fixing. |
 | Repair | A model writes the smallest fix, at most 100 lines longer than before, and tries it in the sandbox. |
@@ -102,7 +105,7 @@ As a guide from our own use, a round that finds nothing costs about $0.12 and on
 | Review | Two models, neither from the finder's nor the author's family, have to approve. |
 | Hand over | The fix is committed to a `symbiote/…` branch and joins the queue. |
 
-Up to ten rounds run side by side. Symbiote picks files by what changed lately, by how often a file had bugs before, and by what you tell it in a [policy](docs/learning.md). A reported outcome teaches it, so please use `symbiote done`.
+Up to ten rounds run side by side. Documents are read first, because one costs about a cent and a half. Then the rules come whose break would hurt people most. Single files are picked by what changed lately, by how often a file had bugs before, and by what you tell it in a [policy](docs/learning.md). A reported outcome teaches it, so please use `symbiote done`. The dashboard shows every rule with the files behind it and the bugs found there.
 
 Everything it learns stays in `.git/symbiote`, including the promises it read in your documents, code and failure details. Nothing there is pushed, but later rounds send parts of it to the model service.
 

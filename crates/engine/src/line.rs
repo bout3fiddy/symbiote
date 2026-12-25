@@ -1,10 +1,12 @@
 mod basis;
 mod documents;
+mod looks;
 
 use crate::database::{self, Saving, rows};
 use crate::{PROBE_BYTES_MAX, Repo, Runtime, Undo};
 use anyhow::{Context, Result, bail, ensure};
-pub(crate) use basis::{rest, untried, write_down};
+pub(crate) use basis::{untried, write_down};
+pub(crate) use looks::{find_again, look_at, looked, passed_by, settle};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -339,7 +341,8 @@ impl Repo {
         let Some(db) = self.store().saved()? else {
             return Ok(vec![]);
         };
-        let taken = "SELECT json_quote(kind) FROM line WHERE state = 'taken'";
+        let taken = "SELECT json_quote(kind) FROM line WHERE state = 'taken' AND id NOT IN (
+            SELECT parent FROM line WHERE state <> 'done' AND parent IS NOT NULL)";
         let taken = rows::<Kind>(&db, taken, [])?;
         let waiting = rows::<Waiting>(&db, OFFERED, [now_ms])?;
         assert!(waiting.len() <= OPEN_MAX as usize);

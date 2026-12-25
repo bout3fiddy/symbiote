@@ -7,15 +7,15 @@ use symbiote_engine::BudgetStop;
 use symbiote_engine::line::{AGENT, Body, Draft, Invariant, Progress, Row, SYMBIOTE};
 use symbiote_providers::boundless::{decode, encode};
 
-const GUIDE: &str = "docs/upper-limit.md";
-const SPEC: &str = "formal/UpperLimit.tla";
+pub(super) const GUIDE: &str = "docs/upper-limit.md";
+pub(super) const SPEC: &str = "formal/UpperLimit.tla";
 const PROMISE: &str = "A number never gets past\nthe limit somebody has set";
 const LATER: &str = "Limits stay as they are after a restart";
 const TEXT: &str = "# Limits\n\nA number **never** gets past\nthe limit somebody has set.\n";
-const MODULE: &str = "---- MODULE UpperLimit ----\nTypes == shown \\in Nat\n\
+pub(super) const MODULE: &str = "---- MODULE UpperLimit ----\nTypes == shown \\in Nat\n\
     NeverAbove == shown <= limit\nSettles == <>[](shown = limit)\n====\n";
-const CHECKED_BY: &str = "SPECIFICATION Spec \\* PROPERTY Old\nCONSTANTS\n  Slow = FALSE\n\
-    INVARIANTS Types (* INVARIANT\n Gone *) NeverAbove\nPROPERTY Settles\n";
+pub(super) const CHECKED_BY: &str = "SPECIFICATION Spec \\* PROPERTY Old\nCONSTANTS\n\
+    \x20 Slow = FALSE\nINVARIANTS Types (* INVARIANT\n Gone *) NeverAbove\nPROPERTY Settles\n";
 const HOW: &str = "The number comes in, is clamped once, and is shown.";
 const LONG_LINES: usize = 400;
 
@@ -71,7 +71,7 @@ impl Model for Writer {
     }
 }
 
-fn answers(step: &str, _: usize, request: &Value) -> Value {
+pub(super) fn answers(step: &str, _: usize, request: &Value) -> Value {
     let is_promise = request["behaviour"].is_string();
     match step {
         "read" => json!({"behaviours":[{"words":"Nobody sees a number above the limit.",
@@ -89,7 +89,7 @@ fn answers(step: &str, _: usize, request: &Value) -> Value {
     }
 }
 
-fn commit(repo: &Repo, path: &str, text: Option<&str>) -> Result<()> {
+pub(super) fn commit(repo: &Repo, path: &str, text: Option<&str>) -> Result<()> {
     let file = repo.root.join(path);
     match text {
         Some(text) => {
@@ -103,7 +103,7 @@ fn commit(repo: &Repo, path: &str, text: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-fn start(root: &Path) -> Result<Repo> {
+pub(super) fn start(root: &Path) -> Result<Repo> {
     let repo = init(root, sample(Runtime::Bun))?;
     let other = "import { clampToMaximum } from './range'\n\
         export const shown = (n: number) => clampToMaximum(n, 9)\n";
@@ -111,7 +111,7 @@ fn start(root: &Path) -> Result<Repo> {
     Ok(repo)
 }
 
-fn project(root: &Path) -> Result<Repo> {
+pub(super) fn project(root: &Path) -> Result<Repo> {
     let repo = start(root)?;
     commit(&repo, "formal/UpperLimit.cfg", Some(CHECKED_BY))?;
     commit(&repo, SPEC, Some(MODULE))?;
@@ -142,7 +142,7 @@ fn tried(repo: &Repo, answers: Answers) -> Result<(Result<Outcome>, Asked)> {
     Ok((outcome, team.model.asked))
 }
 
-fn listed(repo: &Repo, kind: Kind) -> Result<Vec<Row>> {
+pub(super) fn listed(repo: &Repo, kind: Kind) -> Result<Vec<Row>> {
     let mut rows = repo.rows(Some(kind), None)?;
     rows.reverse();
     Ok(rows)
@@ -165,15 +165,19 @@ fn walked() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path())?;
     let mut seen = vec![];
-    for step in ["derive", "read", "derive", "find", "find", "find"] {
+    let steps = [
+        "derive", "read", "derive", "find", "hunt", "find", "hunt", "find",
+    ];
+    for step in steps {
         let (outcome, asked) = round(&repo, answers)?;
         let [(name, _)] = &asked[..] else {
             bail!("{} calls for {step}", asked.len())
         };
-        assert_eq!((*name, outcome), (step, Outcome::Written));
+        let end = [Outcome::Written, Outcome::NoFinding][usize::from(step == "hunt")];
+        assert_eq!((*name, outcome), (step, end));
         seen.extend(asked);
     }
-    assert_eq!(repo.state()?.budget.rounds, 0, "took a round of the day");
+    assert_eq!(repo.state()?.budget.rounds, 2, "took a round of the day");
     let jobs = &repo.report(50)?["standings"];
     for (job, count) in [("read", 1.0), ("derive", 2.0), ("find", 3.0)] {
         let models = jobs[job].as_object().context("nobody tried")?.values();
@@ -191,7 +195,7 @@ fn walked() -> Result<()> {
     assert_eq!(request(&seen[1])?["known"], json!([]));
     let known = json!(["A shown number is never above its limit. (NeverAbove)"]);
     assert_eq!(request(&seen[2])?["known"], known);
-    let told = request(&seen[5])?;
+    let told = request(&seen[7])?;
     assert_eq!(told["neighbours"][0]["how"], HOW);
     assert_eq!(told["invariant"], "A new limit counts for the next number.");
     assert_eq!(
@@ -199,15 +203,15 @@ fn walked() -> Result<()> {
         (&json!(GUIDE), &json!("low"))
     );
     written(&repo)?;
-    let before = repo.rows(None, None)?;
+    let count = repo.rows(None, None)?.len();
     let (outcome, asked) = round(&repo, answers)?;
     assert_eq!((asked[0].0, outcome), ("hunt", Outcome::NoFinding));
     let files = merge_payload(&asked[0].1)?["catalog"].to_string();
     assert!(files.contains("UpperLimit.tla") && !files.contains("upper-limit.md"));
     commit(&repo, "third.ts", Some("export const third = 3\n"))?;
     round(&repo, answers)?;
-    assert_eq!(repo.rows(None, None)?, before, "one version, two rows");
-    assert_eq!(repo.state()?.budget.rounds, 2);
+    assert_eq!(repo.rows(None, None)?.len(), count, "one version, two rows");
+    assert_eq!(repo.state()?.budget.rounds, 4);
     Ok(())
 }
 
@@ -286,7 +290,7 @@ fn written(repo: &Repo) -> Result<()> {
     assert_eq!(
         above,
         [
-            (words, None),
+            (words, Some(Outcome::NoFinding)),
             (words, Some(Outcome::Written)),
             (
                 "Nobody sees a number above the limit.",
@@ -400,7 +404,7 @@ fn renewed() -> Result<()> {
     Ok(())
 }
 
-fn ends(repo: &Repo, kind: Kind) -> Result<Vec<Option<Outcome>>> {
+pub(super) fn ends(repo: &Repo, kind: Kind) -> Result<Vec<Option<Outcome>>> {
     Ok(listed(repo, kind)?.iter().map(|row| row.outcome).collect())
 }
 
@@ -542,6 +546,7 @@ fn mended() -> Result<()> {
         json!({"how":HOW,"files":[{"path":"range.ts","why":"It clamps."},
             {"path":"gone.ts","why":"It is gone."}]})
     };
+    assert_eq!(round(&repo, answers)?.1[0].0, "hunt");
     let (outcome, asked) = round(&repo, half)?;
     assert_eq!((outcome, asked.len()), (Outcome::Written, 2));
     let files = listed(&repo, Kind::Files)?;
@@ -553,7 +558,7 @@ fn mended() -> Result<()> {
         "{HOW} Refused: entry 2: gone.ts is no production code in catalog that can be \
         repaired here."
     ));
-    assert_eq!(repo.inspect(4, false)?["covered"], told);
+    assert_eq!(repo.inspect(5, false)?["covered"], told);
     Ok(())
 }
 
@@ -704,7 +709,8 @@ fn put_off() -> Result<()> {
     Ok(())
 }
 
-fn killed(repo: &Repo, save: u32) -> Result<Asked> {
+pub(super) fn cut_off(repo: &Repo, save: u32) -> Result<()> {
+    assert!(save > 0);
     repo.write("CREATE TABLE IF NOT EXISTS cut (left INTEGER)", [])?;
     repo.write("DELETE FROM cut", [])?;
     repo.write("INSERT INTO cut VALUES (?1)", [save])?;
@@ -713,6 +719,11 @@ fn killed(repo: &Repo, save: u32) -> Result<Asked> {
         SELECT raise(ABORT, 'cut off') WHERE (SELECT left FROM cut) = 0;
     END";
     repo.write(sql, [])?;
+    Ok(())
+}
+
+fn killed(repo: &Repo, save: u32) -> Result<Asked> {
+    cut_off(repo, save)?;
     let (first, asked) = tried(repo, answers)?;
     assert_eq!(first.is_err(), save < 5, "{save}");
     repo.write("DROP TRIGGER cut_off", [])?;

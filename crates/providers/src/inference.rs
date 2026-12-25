@@ -50,7 +50,7 @@ pub fn ask<M: ModelProvider>(
     bench: Option<&Bench<'_>>,
     trial: impl FnMut(&mut M, (&Edit, bool), &mut Sheet) -> Result<Option<Value>>,
 ) -> Result<Reply> {
-    if matches!(step, Step::Read | Step::Derive | Step::Find) {
+    if step.is_front() {
         return intent::write(model, step, (plan, snapshot), sheet);
     }
     let is_mend = matches!(step, Step::Hunt)
@@ -132,14 +132,27 @@ fn hunt(
     sheet: &mut Sheet,
     bench: Option<&Bench<'_>>,
 ) -> Result<Option<Claim>> {
-    let runtime = task.plan.recipe.runtime;
+    let is_mend = !stage["correction"].is_null();
     let found = task.checked(model, stage, sheet, bench, |_, data, sheet: &mut Sheet| {
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
         sheet.covered = note.or(sheet.covered.take());
-        Ok(finding(runtime, data))
+        let is_own = data["finding"]["breaks_invariant"].as_bool();
+        sheet.is_other = is_own == Some(false);
+        let found = lead(task.plan, data);
+        let is_told = is_own.is_some() || is_mend || task.plan.basis.is_none();
+        Ok(found.and_then(|found| {
+            ensure!(
+                is_told || found.is_none(),
+                "invalid finding: breaks_invariant has to be true or false"
+            );
+            Ok(found)
+        }))
     })??;
-    sheet.thread.take_if(|_| !stage["correction"].is_null());
-    Ok(found)
+    sheet.thread.take_if(|_| is_mend);
+    let (target, claim) = found.unzip();
+    sheet.target = target.filter(|path| !is_mend && *path != task.plan.target);
+    assert!(sheet.target.is_none() || claim.is_some());
+    Ok(claim)
 }
 
 pub fn leads(
@@ -197,7 +210,9 @@ pub fn leads(
             covered: sheet.covered.take(),
         });
         if let Some(claim) = claim {
-            record(plan, sheet, (plan.target.clone(), claim));
+            let target = sheet.target.take();
+            let target = target.unwrap_or_else(|| plan.target.clone());
+            record(plan, sheet, (target, claim));
         }
         asked.other = None;
     }
@@ -218,7 +233,11 @@ fn record(plan: &Plan, sheet: &mut Sheet, (target, claim): (String, Claim)) {
 
 fn lead(plan: &Plan, mut data: Value) -> Result<Option<(String, Claim)>> {
     let found = data.get_mut("finding").and_then(Value::as_object_mut);
-    let target = match found.and_then(|found| found.remove("target")) {
+    let target = found.and_then(|found| {
+        found.remove("breaks_invariant");
+        found.remove("target")
+    });
+    let target = match target {
         Some(Value::String(path)) => path,
         _ => plan.target.clone(),
     };

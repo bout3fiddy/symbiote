@@ -1,6 +1,7 @@
 use super::documents::{lose, parts};
+use super::looks::refusals;
 use super::*;
-use crate::project::{Basis, CONFIGURATION, SPEC};
+use crate::project::{Basis, CONFIGURATION, SPEC, Source};
 use crate::{Plan, Ticket};
 use serde_json::{Map, Value};
 use symbiote_core::Step;
@@ -32,7 +33,8 @@ impl Row {
             Body::Project(_) => Step::Read,
             Body::Behaviour(_) => Step::Derive,
             Body::Invariant(_) => Step::Find,
-            Body::Files(_) | Body::Bug(_) => return None,
+            Body::Files(_) => Step::Hunt,
+            Body::Bug(_) => return None,
         })
     }
 
@@ -99,9 +101,24 @@ fn passage(row: &Row, text: String) -> String {
     }
 }
 
+fn others(place: &Files, plan: &Plan) -> Vec<Source> {
+    let paths = place.files.iter().map(|file| &file.path);
+    let paths = paths.filter(|path| **path != plan.target);
+    let known = paths.filter_map(|path| plan.editable.get_key_value(path));
+    let others = known.map(|(path, mode)| Source {
+        path: path.clone(),
+        mode: mode.clone(),
+    });
+    let others: Vec<_> = others.collect();
+    assert!(others.len() <= place.files.len());
+    assert!(others.iter().all(|other| other.path != plan.target));
+    others
+}
+
 impl Repo {
     pub(crate) fn rest_on(&self, plan: &mut Plan, rows: &[Row]) -> Result<bool> {
-        let Some((row, step)) = rows.first().and_then(|row| Some((row, row.step()?))) else {
+        let asks = rows.iter().find_map(|row| Some((row, row.step()?)));
+        let Some((row, step)) = asks else {
             return Ok(true);
         };
         assert!(plan.basis.is_none());
@@ -119,8 +136,48 @@ impl Repo {
         if !rows.iter().all(is_now) {
             return Ok(false);
         }
-        let (text, mut checks) = (passage(row, text.unwrap_or_default()), vec![]);
-        let known = |kind, bytes_max| self.known(kind, source.as_deref(), bytes_max);
+        let mut text = text.unwrap_or_default();
+        let mut checks = vec![];
+        if let Body::Files(place) = &row.body {
+            let said = rows
+                .iter()
+                .find(|row| matches!(row.body, Body::Behaviour(_)));
+            text = said.map_or_else(String::new, |said| passage(said, text));
+            let refused = refusals(&self.looks(row.id)?);
+            let more = [("passage", json!(text)), ("refused", json!(refused))];
+            let more = more
+                .into_iter()
+                .filter(|(_, told)| *told != json!("") && *told != json!([]));
+            request.extend(more.map(|(key, told)| (key.to_owned(), told)));
+            plan.companions = others(place, plan);
+        } else {
+            text = passage(row, text);
+            checks = self.asks((row, step), source.as_deref(), &text, &mut request)?;
+            plan.target = source.clone().unwrap_or_else(|| plan.target.clone());
+            plan.hunter_model = None;
+            plan.companions.clear();
+        }
+        plan.basis = Some(Basis {
+            words: row.words.clone(),
+            source,
+            text,
+            checks,
+            request: Value::Object(request),
+        });
+        assert!(!plan.target.is_empty());
+        Ok(true)
+    }
+
+    fn asks(
+        &self,
+        (row, step): (&Row, Step),
+        source: Option<&str>,
+        text: &str,
+        request: &mut Map<String, Value>,
+    ) -> Result<Vec<String>> {
+        assert!(step.is_front());
+        let mut checks = vec![];
+        let known = |kind, bytes_max| self.known(kind, source, bytes_max);
         match step {
             Step::Read => {
                 let known = known(Kind::Behaviour, KNOWN_BYTES_MAX[0])?;
@@ -143,18 +200,7 @@ impl Repo {
             }
         }
         assert!(checks.is_empty() || step == Step::Derive);
-        plan.target = source.clone().unwrap_or_else(|| plan.target.clone());
-        plan.hunter_model = None;
-        plan.companions.clear();
-        plan.basis = Some(Basis {
-            words: row.words.clone(),
-            source,
-            text,
-            checks,
-            request: Value::Object(request),
-        });
-        assert!(!plan.target.is_empty());
-        Ok(true)
+        Ok(checks)
     }
 
     fn known(&self, kind: Kind, source: Option<&str>, bytes_max: usize) -> Result<Vec<String>> {
@@ -233,14 +279,14 @@ pub(crate) fn write_down(
     done(db, &row, outcome)
 }
 
-fn taken(db: &Saving<'_>, ticket: &Ticket) -> Result<Option<Row>> {
+pub(super) fn taken(db: &Saving<'_>, ticket: &Ticket) -> Result<Option<Row>> {
     let row = ticket.row.map(|row| super::row(db, row)).transpose()?;
     assert!(ticket.id > 0);
     assert!(row.as_ref().is_none_or(|row| row.step().is_some()));
     Ok(row.filter(|row| (row.state, row.run) == (Progress::Taken, Some(ticket.id))))
 }
 
-pub(crate) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
+pub(super) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
     assert!(ticket.row.is_some());
     let Some(row) = taken(db, ticket)? else {
         return Ok(());
@@ -255,7 +301,8 @@ pub(crate) fn rest(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
 
 pub(crate) fn untried(db: &Saving<'_>, ticket: &Ticket) -> Result<()> {
     assert!(ticket.id > 0);
-    let given = db.execute(UNTRIED, (ticket.row, ticket.id))?;
+    let row = ticket.row.filter(|_| ticket.bug.is_none());
+    let given = db.execute(UNTRIED, (row, ticket.id))?;
     assert!(given <= 1);
     Ok(())
 }

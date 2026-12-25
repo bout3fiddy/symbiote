@@ -39,7 +39,8 @@ impl Round {
             _ => None,
         };
         let (lens, target) = (self.plan.lens.other(), &self.plan.target);
-        let is_due = thread.is_some() && self.state.is_due(lens, target);
+        let is_alone = thread.is_some() && self.ticket.row.is_none();
+        let is_due = is_alone && self.state.is_due(lens, target);
         let base = &self.plan.base.head;
         let plain = ["diff", "--quiet", base, "HEAD", "--", target];
         let other = (is_due && repo.git(&plain).is_ok()).then_some(lens);

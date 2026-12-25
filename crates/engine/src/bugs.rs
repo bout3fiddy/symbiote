@@ -70,12 +70,21 @@ pub(crate) fn settle(db: &Saving<'_>, bug: u64, run: u64) -> Result<()> {
     if row.state == Progress::Done || is_taken && row.run != Some(run) {
         return Ok(());
     }
-    match closes(row.report().is_some(), &tried(db, bug)?) {
-        Some(end) if is_taken => line::done(db, &row, end),
-        Some(end) => line::withdraw(db, bug, end),
-        None if is_taken => line::put_back(db, &row, 0),
-        None => Ok(()),
+    let Some(end) = closes(row.report().is_some(), &tried(db, bug)?) else {
+        return if is_taken {
+            line::put_back(db, &row, 0)
+        } else {
+            Ok(())
+        };
+    };
+    if is_taken {
+        line::done(db, &row, end)?;
+    } else {
+        line::withdraw(db, bug, end)?;
     }
+    let above = row.parent.map(|above| line::row(db, above)).transpose()?;
+    let above = above.filter(|row| row.state == Progress::Taken);
+    above.map_or(Ok(()), |above| line::looked(db, &above, end, true))
 }
 
 pub(crate) fn adopt(
@@ -83,6 +92,7 @@ pub(crate) fn adopt(
     plan: &Plan,
     claim: &Claim,
     finder: Option<String>,
+    parent: Option<u64>,
 ) -> Result<Option<u64>> {
     assert!(plan.editable.contains_key(&plan.target));
     assert!(claim.probe.len() <= crate::PROBE_BYTES_MAX);
@@ -93,10 +103,17 @@ pub(crate) fn adopt(
         finder,
         undo: None,
     };
-    let id = line::add(db, &bug.draft())?;
+    let id = line::add(
+        db,
+        &Draft {
+            parent,
+            ..bug.draft()
+        },
+    )?;
     let row = line::row(db, id)?;
+    let is_own = parent.is_none() || row.parent == parent;
     let is_free = row.state == Progress::Waiting && row.after_ms <= crate::now_ms()?;
-    Ok(is_free.then_some(id))
+    Ok((is_own && is_free).then_some(id))
 }
 
 fn told(db: &Connection, row: &Row) -> Result<Value> {

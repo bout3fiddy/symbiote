@@ -383,10 +383,7 @@ impl State {
 
     pub(crate) fn busy_files(&self) -> impl Iterator<Item = &String> {
         assert!(self.jobs.len() <= WORKERS_MAX);
-        let is_placed = |job: &&Intent| {
-            use Action::{Derive, Discover, Find, Read};
-            !matches!(job.action, Discover | Read | Derive | Find)
-        };
+        let is_placed = |job: &&Intent| job.action != Action::Discover && !job.action.is_front();
         assert!(
             self.jobs
                 .iter()
@@ -564,9 +561,10 @@ impl State {
             self.waiting.settle(ticket.id);
         }
         match ticket.row {
-            _ if outcome != Outcome::Interrupted || ticket.bug.is_some() => {}
-            Some(_) => line::rest(db, &ticket)?,
-            None => self.look_again(db, ticket.id)?,
+            _ if ticket.bug.is_some() => {}
+            Some(_) => line::settle(db, &ticket, outcome)?,
+            None if outcome == Outcome::Interrupted => self.look_again(db, ticket.id)?,
+            None => {}
         }
         let record = Record { ticket, outcome };
         let id = record.ticket.id;
