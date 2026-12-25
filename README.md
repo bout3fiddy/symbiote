@@ -106,7 +106,7 @@ As a guide from our own use, a round that finds nothing costs about $0.12 and on
 | Review | Two models, neither from the finder's nor the author's family, have to approve. |
 | Hand over | The fix is committed to a `symbiote/…` branch and joins the queue. |
 
-Four documents are read and four hunts run at once. The other steps have two places each, counting Prove with Judge and Verify with Review. What is closest to a merged fix goes first, then what would hurt people most. A step rests while the next one has enough to do. Files are looked at again when one changes or a fix for their rule is merged, and by another model when nothing else waits. Outcomes teach it, so please use `symbiote done`. The dashboard shows every rule with its files and bugs.
+Four documents are read and four hunts run at once. The other steps have two places each, counting Prove with Judge and Verify with Review. What is closest to a merged fix goes first, then what would hurt people most. A step rests while the next one has enough to do. A file that changed is looked at again, in line with those nobody has looked at yet. Files also get another look after a fix for their rule is merged, and one by another model when nothing else waits. Outcomes teach it, so please use `symbiote done`. The dashboard shows every rule with its files and bugs.
 
 Everything it learns stays in `.git/symbiote`, including the promises it read in your documents, code and failure details. Nothing there is pushed, but later rounds send parts of it to the model service.
 

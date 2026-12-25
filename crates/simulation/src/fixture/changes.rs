@@ -12,6 +12,7 @@ const RANGE: &str = "range.ts";
 const THIRD: &str = "third.ts";
 const HOW: &str = "The number is clamped, then shown.";
 const FINDER: &str = "finder";
+const NOTHING: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
 
 pub(super) fn replay() -> Result<()> {
     in_turn();
@@ -26,12 +27,13 @@ pub(super) fn replay() -> Result<()> {
     declined(&repo)?;
     gone(&repo)?;
     weighed()?;
+    changed_first()?;
     once_more()?;
     unread_first()
 }
 
 fn in_turn() {
-    let row = |id, is_again, harm: Severity| Waiting {
+    let row = |id, (is_changed, is_again), harm: Severity| Waiting {
         id,
         kind: Kind::Files,
         run: None,
@@ -42,29 +44,34 @@ fn in_turn() {
         is_behind: false,
         is_reported: id == 9,
         is_wide: false,
+        is_changed,
         is_again,
         harm: Some(harm),
     };
+    let (first, again) = ((false, false), (false, true));
     let rows = [
-        row(1, false, Low),
-        row(2, false, High),
-        row(3, true, High),
-        row(4, true, Critical),
-        row(5, true, High),
-        row(9, true, Low),
+        row(1, first, Low),
+        row(2, first, High),
+        row(3, again, High),
+        row(4, again, Critical),
+        row(5, again, High),
+        row(6, (true, false), High),
+        row(7, (true, false), Low),
+        row(8, (true, true), Low),
+        row(9, again, Low),
     ];
     let ids = line_up(rows.to_vec(), &[], 0).into_iter().map(|row| row.id);
-    assert_eq!(ids.collect::<Vec<_>>(), [9, 2, 1, 4, 3, 5]);
-    for is_again in [false, true] {
-        let mut rows: Vec<_> = (10..60).map(|id| row(id, is_again, High)).collect();
+    assert_eq!(ids.collect::<Vec<_>>(), [9, 6, 2, 7, 1, 8, 4, 3, 5]);
+    for look in [first, again, (true, false), (true, true)] {
+        let mut rows: Vec<_> = (10..60).map(|id| row(id, look, High)).collect();
         let kind = Kind::Invariant;
         rows.push(Waiting {
             kind,
             step: Action::Find,
-            ..row(1, false, High)
+            ..row(1, first, High)
         });
-        let is_open = line_up(rows, &[], 0)[0].kind == kind;
-        assert_eq!(is_open, is_again, "repeated looks held up find");
+        let is_open = line_up(rows, &[], 0).iter().any(|row| row.kind == kind);
+        assert_eq!(is_open, look != first, "repeated looks held up find");
     }
 }
 
@@ -291,7 +298,7 @@ fn looked_at(repo: &Repo) -> Result<()> {
         assert_eq!(both.files[0].why, "range.ts decides");
         let offered = repo.offered(u64::MAX >> 1)?;
         let order: Vec<_> = offered.iter().map(|row| (row.id, row.is_again)).collect();
-        let next = [(fresh, false), (first.id, true), (second.id, true)];
+        let next = [(first.id, false), (second.id, false), (fresh, false)];
         assert_eq!(order[..3], next);
         assert!(order[3..].iter().all(|(_, is_again)| *is_again));
     }
@@ -350,6 +357,66 @@ fn weighed() -> Result<()> {
     Ok(())
 }
 
+fn changed_first() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    touch(&repo, RANGE)?;
+    learn(&repo)?;
+    for _ in STANDING {
+        assert_eq!(next(&repo, NOTHING)?.0, "hunt");
+    }
+    assert_eq!(open(&repo)?, both(&[OTHER]));
+    for (words, harm, path, fix) in [
+        ("It is mended.", Critical, RANGE, Some("landed")),
+        ("It is broken.", High, RANGE, Some("rejected")),
+        ("It is shown.", High, OTHER, None),
+        ("It is small.", Low, RANGE, Some("rejected")),
+        ("It is new.", Critical, OTHER, None),
+    ] {
+        let place = found(&repo, rule(&repo, words, harm)?, &[path])?;
+        let Some(fix) = fix else { continue };
+        end(&repo, place, "written", 1)?;
+        let bug = resume::found(sample(Runtime::Bun), None)?.draft();
+        let parent = Some(place);
+        end(&repo, repo.add_row(&Draft { parent, ..bug })?, fix, 1)?;
+        if fix == "landed" {
+            let look = repo.above(place)?.swap_remove(0);
+            repo.add_row(&Draft {
+                parent: look.parent,
+                words: look.words,
+                body: look.body,
+                added_by: SYMBIOTE.into(),
+                run: None,
+            })?;
+        }
+    }
+    touch(&repo, RANGE)?;
+    learn(&repo)?;
+    let [first, second] = [RANGE, OTHER].map(|path| both(&[path]));
+    let own = |(words, path): (&str, &str)| (path.to_owned(), words.to_owned());
+    let mut due = [
+        ("It is new.", OTHER),
+        ("It is broken.", RANGE),
+        ("It is shown.", OTHER),
+        ("It is small.", RANGE),
+    ]
+    .map(own)
+    .to_vec();
+    due.extend(first);
+    due.push(own(("It is mended.", RANGE)));
+    due.extend(second);
+    let offered = repo.offered(u64::MAX >> 1)?.into_iter();
+    let offered = offered.filter(|row| row.kind == Kind::Files).map(|row| {
+        let row = repo.above(row.id)?.swap_remove(0);
+        match row.body {
+            Body::Files(place) => Ok((place.files[0].path.clone(), row.words)),
+            _ => bail!("no files"),
+        }
+    });
+    assert_eq!(offered.collect::<Result<Vec<_>>>()?, due);
+    Ok(())
+}
+
 fn hunted(repo: &Repo) -> Result<((u64, String), String)> {
     let run = repo.inspect(repo.state()?.sequence, false)?;
     let row = run["run"]["row"].as_u64().context("a hunt of no row")?;
@@ -365,7 +432,6 @@ fn once_more() -> Result<()> {
     let repo = start(dir.path())?;
     commit(&repo, OTHER, None)?;
     learn(&repo)?;
-    let nothing: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
     let newest = |sql: &str, rule: u64| {
         let sql = format!(
             "UPDATE line SET {sql} WHERE id = (SELECT max(id) FROM line WHERE parent = ?1)"
@@ -385,19 +451,19 @@ fn once_more() -> Result<()> {
             4 => newest("outcome = 'interrupted'", rules[0])?,
             5 => {
                 commit(&repo, "more.md", Some("Nothing to promise.\n"))?;
-                assert_eq!(next(&repo, nothing)?.0, "read", "a second look went first");
+                assert_eq!(next(&repo, NOTHING)?.0, "read", "a second look went first");
                 0
             }
             6 => newest("body = json_set(body, '$.read', 0)", rules[1])?,
             _ => 0,
         };
-        assert_eq!(next(&repo, nothing)?.0, "hunt");
+        assert_eq!(next(&repo, NOTHING)?.0, "hunt");
         let hunt = hunted(&repo)?;
         assert_eq!(hunt.0.0, rule, "look {look} is at the wrong place");
         assert!(seen.insert(hunt), "a model looked twice");
     }
     assert!(repo.first(repo.discover(None)?, MODELS)?.1.is_none());
-    let (end, asked) = tried(&repo, nothing)?;
+    let (end, asked) = tried(&repo, NOTHING)?;
     assert!(asked.is_empty(), "{asked:?}");
     assert_eq!(end.err().context("a hunt")?.to_string(), "no work");
     assert_eq!(repo.state()?.budget.rounds, 1, "a round for nothing");
@@ -413,7 +479,7 @@ fn once_more() -> Result<()> {
     }
     touch(&repo, RANGE)?;
     assert_eq!(
-        next(&repo, nothing)?.0,
+        next(&repo, NOTHING)?.0,
         "hunt",
         "a change that nobody looks at"
     );

@@ -1342,6 +1342,9 @@ fn learnt() -> Result<()> {
             }
             let is_old = told.contains("It clamps.") && step != "hunt";
             assert!(!is_old, "{step} was told of the files where it was found");
+            if step == "derive" {
+                repo.write(over, [])?;
+            }
         }
     }
     Ok(())

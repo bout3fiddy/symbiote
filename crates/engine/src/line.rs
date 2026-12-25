@@ -91,7 +91,10 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
         'misses', misses,
         'is_reported', json(iif(is_reported, 'true', 'false')),
         'is_wide', json(iif(is_wide, 'true', 'false')),
-        'is_again', json(iif(kind = 'files' AND added_by = 'symbiote', 'true', 'false')),
+        'is_changed', json(iif(was IS NULL, 'false', 'true')),
+        'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
+            OR line.parent IN (SELECT id FROM line WHERE kind = 'invariant'
+                AND added_by = 'symbiote')), 'true', 'false')),
         'is_drafting', json(iif(kind = 'proof' AND body ->> '$.step.repair' IS NULL
             AND body ->> '$.attempts.failures' = '[]', 'true', 'false')),
         'is_behind', json(iif(kind = 'behaviour' AND EXISTS (SELECT 1 FROM line AS near
@@ -108,7 +111,22 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
             WHEN 'proof' THEN iif(body ->> '$.step.repair' IS NULL, 'judge', 'repair')
             WHEN 'fix' THEN 'review'
             ELSE 'land' END)
-    FROM up JOIN line USING (id) WHERE up.parent IS NULL";
+    FROM up JOIN line USING (id) LEFT JOIN (
+        SELECT max(id) AS last, parent AS rule, same AS was, (SELECT group_concat(path) FROM (
+            SELECT value ->> '$.path' AS path FROM json_each(body, '$.files') ORDER BY path
+        )) AS paths
+        FROM line WHERE kind = 'files' AND state = 'done' AND outcome <> 'stale'
+            AND parent IN (SELECT parent FROM line
+                WHERE kind = 'files' AND state = 'waiting' AND added_by = 'symbiote')
+        GROUP BY parent, paths
+    ) ON kind = 'files' AND added_by = 'symbiote' AND rule = line.parent AND was <> same
+        AND paths = (
+            SELECT group_concat(path) FROM (
+                SELECT value ->> '$.path' AS path FROM json_each(line.body, '$.files')
+                ORDER BY path))
+        AND NOT EXISTS (SELECT 1 FROM line AS bug
+            WHERE bug.parent = last AND bug.outcome = 'landed')
+    WHERE up.parent IS NULL";
 const WORKING: &str = "SELECT json_quote(action) FROM working
     UNION ALL SELECT json_quote('repair') FROM working JOIN line ON run = working.id
     WHERE action = 'judge' AND kind = 'proof' AND state = 'taken'

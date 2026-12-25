@@ -70,6 +70,7 @@ pub struct Waiting {
     pub is_behind: bool,
     pub is_reported: bool,
     pub is_wide: bool,
+    pub is_changed: bool,
     pub is_again: bool,
     pub harm: Option<Severity>,
 }
@@ -136,7 +137,7 @@ pub fn has_seat(step: Action, working: &[Action]) -> bool {
 
 fn is_resting(kind: Kind, waiting: &[Waiting], ready: usize) -> bool {
     let next = kind as usize + 1;
-    let is_next = |row: &&Waiting| row.kind as usize == next && !row.is_again;
+    let is_next = |row: &&Waiting| row.kind as usize == next && !row.is_again && !row.is_changed;
     let count = waiting.iter().filter(is_next);
     let count = count.count() + [0, ready][usize::from(kind == Kind::Fix)];
     assert!(PLACES.iter().any(|place| place.0 == kind));
@@ -169,7 +170,7 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], ready: usize) -> V
     assert!(
         waiting
             .iter()
-            .all(|row| is_kind(row.is_again, row, Kind::Files))
+            .all(|row| is_kind(row.is_again || row.is_changed, row, Kind::Files))
     );
     assert!(
         waiting
@@ -184,7 +185,15 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], ready: usize) -> V
     waiting.sort_unstable_by_key(|row| {
         let is_tried = row.tries > 0;
         let harm = (row.harm.is_some(), Reverse(row.harm));
-        let order = (harm, is_tried, !row.is_wide, row.id);
+        let is_known = row.is_again && !row.is_changed;
+        let order = (
+            is_known,
+            harm,
+            is_tried,
+            !row.is_changed,
+            !row.is_wide,
+            row.id,
+        );
         (!row.is_reported, row.is_again, place(row), order)
     });
     assert!(waiting.iter().all(|row| row.id > 0));
