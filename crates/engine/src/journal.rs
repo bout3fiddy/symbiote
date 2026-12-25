@@ -695,6 +695,8 @@ impl Trace {
         mut sheet: Sheet,
         reply: Result<&Reply, &anyhow::Error>,
     ) -> (&'static str, Meter) {
+        let begun = sheet.origin.as_ref().map(|own| (own.run, own.attempt));
+        assert!(begun.is_none_or(|own| own == (self.run.id, self.latest())));
         let label = match reply {
             Ok(reply) => self.reply(reply, &mut sheet),
             Err(error) => {

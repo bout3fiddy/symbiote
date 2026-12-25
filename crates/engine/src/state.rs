@@ -1,5 +1,5 @@
 use crate::acceptance::approval;
-use crate::database::Saving;
+use crate::database::{Saving, rows};
 use crate::git::{Base, Repo};
 use crate::journal;
 use crate::line::{self, Progress};
@@ -141,7 +141,6 @@ impl Repo {
     }
 
     pub fn recover_workers(&self) -> Result<Vec<u64>> {
-        let _lock = self.transaction(true)?;
         let jobs: Vec<_> = self.working()?.iter().map(|job| job.id).collect();
         let fixes = self.approvals()?;
         if jobs.len() + fixes.len() > 0 {
@@ -161,7 +160,6 @@ impl Repo {
     }
 
     pub fn pause(&self, is_paused: bool) -> Result<Vec<u64>> {
-        let _lock = self.transaction(true)?;
         let mark = self.state_dir.join(PAUSED);
         if is_paused {
             atomic(&self.state_dir, PAUSED, b"")?;
@@ -169,7 +167,7 @@ impl Repo {
             fs::remove_file(mark)?;
         }
         assert_eq!(self.is_paused()?, is_paused);
-        let at_work = self.read::<u64>(AT_WORK, [])?;
+        let at_work = self.change(|db| rows::<u64>(db, AT_WORK, []))?;
         assert!(at_work.len() <= HISTORY_MAX);
         assert!(at_work.iter().all(|run| *run > 0));
         Ok(at_work)

@@ -83,7 +83,6 @@ impl Controller<'_> {
                 Err(error) => error,
                 chosen => return chosen,
             };
-            let _lock = self.repo.transaction(true)?;
             match tried {
                 None => return Err(error),
                 Some(Tried::Row(row)) => {
@@ -107,7 +106,6 @@ impl Controller<'_> {
         hunters: &[&str],
         tried: &mut Option<Tried>,
     ) -> Result<Option<Turn>> {
-        let _lock = self.repo.transaction(true)?;
         if (self.options.stop)() || self.repo.is_paused()? {
             return Ok(None);
         }
@@ -119,7 +117,7 @@ impl Controller<'_> {
         if due.is_none_or(|(_, is_told)| !is_told)
             && let Some(round) = self.start(hunters, true, tried)?
         {
-            return Box::new(round).begin(self).map(Some);
+            return Box::new(round).begin(self);
         }
         let Some((id, _)) = due else {
             let round = self.simulate().unwrap_or_else(|error| {
@@ -130,7 +128,7 @@ impl Controller<'_> {
                 None => self.start(hunters, false, tried)?,
                 round => round,
             };
-            return round.map(|round| Box::new(round).begin(self)).transpose();
+            return round.map_or(Ok(None), |round| Box::new(round).begin(self));
         };
         *tried = Some(Tried::Run(id));
         let (next, row) = self.repo.begun(id)?;
@@ -138,7 +136,7 @@ impl Controller<'_> {
         assert!(known.iter().all(|round| round.ticket.id == id));
         if let Some(mut round) = known.filter(|round| json!(round.next) == next) {
             round.row = row;
-            return round.begin(self).map(Some);
+            return round.begin(self);
         }
         let run = self.repo.trace(id)?.context("missing trace")?;
         assert!(!run.is_pending());
@@ -162,7 +160,7 @@ impl Controller<'_> {
             next,
             row,
         };
-        Box::new(round).begin(self).map(Some)
+        Box::new(round).begin(self)
     }
 
     pub fn work(
@@ -353,19 +351,26 @@ impl Round {
         Ok(())
     }
 
-    fn begin(mut self: Box<Self>, controller: &mut Controller<'_>) -> Result<Turn> {
-        let id = self.ticket.id;
+    fn begin(mut self: Box<Self>, controller: &mut Controller<'_>) -> Result<Option<Turn>> {
+        let (repo, id) = (controller.repo, self.ticket.id);
         let Some(action) = self.next.step.action() else {
-            return self.finish(controller);
+            return self.finish(controller).map(Some);
         };
         assert!(id > 0);
-        controller.repo.change(|db| {
+        let is_begun = repo.change(|db| {
+            if repo.is_paused()? {
+                return Ok(false);
+            }
             self.claim(db)?;
             self.drop_fix(db, Outcome::Stale)?;
-            journal::update(db, id, |trace| trace.begin(action))
+            journal::update(db, id, |trace| trace.begin(action))?;
+            Ok(true)
         })?;
+        if !is_begun {
+            return Ok(None);
+        }
         (controller.emit)(Event::Dispatch { id, action });
-        Ok(Turn::Step(self))
+        Ok(Some(Turn::Step(self)))
     }
 
     fn run(
@@ -403,8 +408,7 @@ impl Round {
                 .writers
                 .extend(drafts.filter_map(|stage| stage.meter.model.clone()));
         }
-        let begun = run.latest();
-        sheet.origin = repo.origin(run.run.id, begun);
+        sheet.origin = repo.origin(run.run.id, run.latest());
         let given = match step {
             Step::Repair(_) => repo.given(Kind::Fix, self.ticket.bug)?,
             Step::Review(_) => repo.given(Kind::Approval, self.row.as_ref().map(|row| row.id))?,
@@ -416,10 +420,6 @@ impl Round {
             (Step::Simulate(slice), _) => self.simulate(repo, workers, (&step, slice), &mut sheet),
             _ => workers.execute(&step, &self.plan, &self.snapshot, &mut sheet),
         };
-        let _lock = repo.transaction(true)?;
-        let ours = repo.trace(self.ticket.id)?.context("missing trace")?;
-        let is_ours = ours.is_pending() && ours.latest() == begun;
-        ensure!(is_ours, "worker ticket changed");
         match result {
             Ok(reply) => self.record(repo, reply, sheet, given)?,
             Err(error) => {

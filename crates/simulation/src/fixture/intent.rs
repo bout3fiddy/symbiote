@@ -70,7 +70,7 @@ fn writer<'a>(answers: Answers) -> Writer<'a> {
     }
 }
 
-fn controller<'a>(repo: &'a Repo, emit: &'a mut dyn FnMut(Event)) -> Controller<'a> {
+pub(super) fn controller<'a>(repo: &'a Repo, emit: &'a mut dyn FnMut(Event)) -> Controller<'a> {
     Controller {
         repo,
         options: options(),

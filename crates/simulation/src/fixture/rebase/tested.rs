@@ -2,7 +2,8 @@ use super::*;
 
 pub(super) fn replay(case: Sample) -> Result<()> {
     beside(case).context("other work beside a re-check")?;
-    outrun(case).context("main moved before the work began")?;
+    outrun(case, false).context("main moved before the work began")?;
+    outrun(case, true).context("a pause before the work began")?;
     let case = Sample {
         metadata: r#"{"packageManager":"bun@1.3.5","scripts":{"test":"bun test"}}"#,
         ..case
@@ -54,7 +55,7 @@ fn beside(case: Sample) -> Result<()> {
     Ok(())
 }
 
-fn outrun(case: Sample) -> Result<()> {
+fn outrun(case: Sample, is_paused: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
@@ -70,10 +71,15 @@ fn outrun(case: Sample) -> Result<()> {
     let fix = repo
         .take_recheck(ANY_TIME, &|_| false)
         .context("nothing to check")?;
-    advance(&repo, case, Change::Disjoint)?;
-    host.main = repo.base()?.head;
+    assert!(repo.pause(is_paused)?.is_empty());
+    if !is_paused {
+        advance(&repo, case, Change::Disjoint)?;
+        host.main = repo.base()?.head;
+    }
     assert!(fix.run(&repo, &mut probe).is_err(), "checked another main");
     assert_eq!(probe.dispatches, 0);
+    assert!(repo.pause(false)?.is_empty());
+    waited(&repo)?;
     let settled = follow(&repo, id, &mut host, &mut probe)?;
     assert_eq!(settled, ("landed".to_owned(), 0), "lost to a newer main");
     assert_eq!((probe.dispatches, host.merges), (3, 1));

@@ -1,8 +1,10 @@
 use super::*;
+use intent::controller;
 use std::collections::BTreeSet;
 use std::sync::mpsc;
-use std::time::Duration;
 use symbiote_core::line::Kind;
+use symbiote_engine::{line::take, now_ms};
+use symbiote_providers::catalog::MODELS;
 
 const WORKERS: usize = 3;
 const QUEUE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -129,7 +131,32 @@ impl Model for RecoverNext {
 
 pub(super) fn queue_replay() -> Result<()> {
     side_by_side(true)?;
-    side_by_side(false)
+    side_by_side(false)?;
+    taken_while_planned()
+}
+
+fn taken_while_planned() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Python))?;
+    let pick = || controller(&repo, &mut |_| {}).pick(&mut Held::new(), MODELS);
+    assert!(pick()?.is_some(), "nothing to look at");
+    report(&repo, "a limit is not kept", None, None)?;
+    let left = report(&repo, "a limit is lost", None, None)?["id"].as_u64();
+    let (_, first) = repo.first(repo.discover(None)?, MODELS)?;
+    let first = first.context("nothing waits")?.1.id;
+    let task = std::thread::scope(|scope| {
+        let pick = repo.store().change(|db| {
+            let pick = scope.spawn(pick);
+            std::thread::sleep(MOMENT * 2);
+            take(db, first, 1, now_ms()?)?;
+            Ok(pick)
+        })?;
+        pick.join().expect("no plan")
+    })?;
+    let run = repo.inspect(task.context("no work")?.run, false)?;
+    assert_ne!(left, Some(first));
+    assert_eq!(run["run"]["row"].as_u64(), left, "took what another has");
+    Ok(())
 }
 
 fn side_by_side(is_learning: bool) -> Result<()> {
@@ -151,21 +178,17 @@ fn side_by_side(is_learning: bool) -> Result<()> {
     assert!(repo.lease().is_err(), "two owners");
     let (tx, rx) = mpsc::sync_channel(WORKERS);
     let mut releases = vec![];
+    let mut held = Held::new();
     std::thread::scope(|scope| -> Result<()> {
         let mut jobs = vec![];
         for _ in 0..WORKERS {
             let (release, gate) = mpsc::sync_channel(1);
-            let mut worker = Wait(tx.clone(), gate);
+            let worker = Wait(tx.clone(), gate);
             releases.push(release);
-            let project = &repo;
-            jobs.push(scope.spawn(move || {
-                Controller {
-                    repo: project,
-                    options: options(),
-                    emit: &mut |_| {},
-                }
-                .round(&mut worker)
-            }));
+            let task = controller(&repo, &mut |_| {}).pick(&mut held, worker.models())?;
+            let task = task.context("no work")?;
+            let work = |mut worker| controller(&repo, &mut |_| {}).work(task, &mut worker);
+            jobs.push(scope.spawn(move || work(worker)));
         }
         let mut files = BTreeSet::new();
         for _ in 0..WORKERS {
@@ -178,12 +201,9 @@ fn side_by_side(is_learning: bool) -> Result<()> {
             go.send(())?;
         }
         for job in jobs {
-            assert!(
-                job.join()
-                    .map_err(|_| anyhow::anyhow!("join"))??
-                    .is_some_and(|r| r.outcome == Outcome::NoFinding),
-                "failed completion"
-            );
+            let ended = job.join().expect("stopped")?.break_value();
+            let end = ended.map(|run| run.outcome);
+            assert_eq!(end, Some(Outcome::NoFinding), "failed completion");
         }
         Ok(())
     })?;

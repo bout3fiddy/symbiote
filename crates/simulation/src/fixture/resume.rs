@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::Feedback;
 use symbiote_core::line::{Kind, STANDING};
 use symbiote_engine::line::{AGENT, Progress};
-use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MIMO};
+use symbiote_providers::catalog::{DEEPSEEK, ERGO, GLM, KIMI, MIMO, MODELS};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 const STEPS: [Action; 7] = [
@@ -68,6 +68,7 @@ pub(super) fn interrupted_replay() -> Result<()> {
     }
     cut_off_at_each_step(case)?;
     paused(case)?;
+    paused_at_once(case)?;
     let_go(case)?;
     missed(case)?;
     held_file(case)?;
@@ -201,6 +202,44 @@ fn paused(case: Sample) -> Result<()> {
     assert_eq!((run.ticket.id, run.outcome), (1, Outcome::Ready));
     assert_eq!(actions, STEPS[3..], "judged twice");
     assert!(repo.inspect(1, false)?["prior_attempts"].is_null());
+    Ok(())
+}
+
+fn paused_at_once(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    crate::delivery::preflight(&repo)?;
+    let mut controller = Controller {
+        repo: &repo,
+        options: options(),
+        emit: &mut |event| {
+            if matches!(event, Event::Reserved { .. }) {
+                assert!(repo.pause(true).expect("no pause").is_empty());
+            }
+        },
+    };
+    let next = controller.pick(&mut Held::new(), MODELS)?;
+    assert!(next.is_none(), "began in a pause");
+    assert!(repo.pause(false)?.is_empty());
+    let (run, actions) = next_round(&repo, case, "supported")?;
+    assert_eq!((run.outcome, &actions[..]), (Outcome::Ready, &STEPS[..]));
+    let begin = "UPDATE stage SET record = json_remove(record, '$.duration_ms')
+        WHERE run = 1 AND nr = 0";
+    let at_work = std::thread::scope(|scope| {
+        let pause = repo.store().change(|db| {
+            let pause = scope.spawn(|| repo.pause(true));
+            let is_told = |_| {
+                std::thread::sleep(MOMENT / 10);
+                repo.is_paused().is_ok_and(|is_paused| is_paused)
+            };
+            assert!((0..100).any(is_told), "looked before it told");
+            std::thread::sleep(MOMENT);
+            assert_eq!(db.execute(begin, [])?, 1);
+            Ok(pause)
+        })?;
+        pause.join().expect("no answer")
+    })?;
+    assert_eq!(at_work, [1], "hid a step that began while it answered");
     Ok(())
 }
 

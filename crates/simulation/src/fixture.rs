@@ -6,6 +6,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use symbiote_core::line::Kind;
 use symbiote_core::{Action, Outcome, Reply, Step};
 use symbiote_engine::line::{Body, Document, Draft, Row, SYMBIOTE, Told};
@@ -65,6 +66,7 @@ mod whole;
 use script::{Checks, Disposable, script};
 
 const STEPS_MAX: usize = 256;
+const MOMENT: Duration = Duration::from_millis(300);
 
 trait Case {
     fn round(&mut self, workers: &mut impl Workers) -> Result<Option<Record>>;

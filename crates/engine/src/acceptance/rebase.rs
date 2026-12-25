@@ -304,6 +304,7 @@ impl Rebase {
         sheet.fast = action == Action::Verify;
         assert!(sheet.meter.is_idle());
         repo.change(|db| {
+            ensure!(!repo.is_paused()?, "paused");
             line::write(db, &moved.row, None)?;
             journal::update(db, run.id, |trace| {
                 sheet.origin = repo.origin(run.id, trace.begin_late(action)?);
