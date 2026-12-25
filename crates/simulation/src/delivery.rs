@@ -443,7 +443,8 @@ fn reject_failed_delivery(
             .is_err()
     );
     assert_eq!(repo.deliveries()?.len(), 1);
-    repo.withdraw(id)?;
+    let fix = repo.approvals()?[0].id;
+    repo.refuse(fix, ("It is too wide.", false), || Ok(&mut failed))?;
     reset()?;
     let mut red = failed.clone();
     assert_eq!(repo.approvals()?.len(), 1);

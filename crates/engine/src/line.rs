@@ -12,7 +12,8 @@ use crate::{Repo, Runtime, Undo, journal::PROOF_BYTES_MAX};
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use basis::{missed, put_off, standing, untried, write_down};
 use changes::look_again;
-pub(crate) use looks::{answer, decline, look_at, looked, note_read, passed_by, settle};
+pub(crate) use changes::refuse_files;
+pub(crate) use looks::{answer, decline, look_at, looked, note_read, passed_by, refuse, settle};
 pub(crate) use rule::leave_behind;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,8 @@ pub struct Document {
 pub struct Behaviour {
     pub source: String,
     pub quote: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrong: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +275,14 @@ impl Bug {
 }
 
 impl Body {
+    pub const fn promise(source: String, quote: String) -> Self {
+        Self::Behaviour(Behaviour {
+            source,
+            quote,
+            wrong: None,
+        })
+    }
+
     pub const fn rule(formula: Option<Formula>, harm: Severity, spans: Vec<Said>) -> Self {
         assert!(formula.is_none() || spans.is_empty());
         Self::Invariant(Invariant {

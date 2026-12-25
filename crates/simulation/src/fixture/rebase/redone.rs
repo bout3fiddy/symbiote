@@ -124,7 +124,7 @@ fn redone(case: Sample, after: After) -> Result<()> {
         .context("asked for a second test")?;
     assert_eq!(why.to_string(), "run 1 brought its own test");
     queue(&repo)?;
-    let taken = repo.redo(1, Some(WHY))?;
+    let taken = json!(repo.redo(1, Some(WHY))?);
     let hunt = &repo.inspect(1, false)?["stages"][0];
     assert_eq!(
         (&taken["body"]["undo"]["why"], &taken["body"]["finder"]),

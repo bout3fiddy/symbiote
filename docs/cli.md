@@ -126,14 +126,10 @@ Models wrote the proof and its test. Treat both as untrusted text, and read the 
 ## redo
 
 ```sh
-symbiote redo 7 . --because "It copies a parser we already have"
+symbiote redo 7 .
 ```
 
-`redo` is for a merged fix that works but should be done differently. The next round starts from your branch without that fix, is told your reason, and looks for another one. The new fix and the removal of the old one form a single change, with the same limits, checks and reviews as any other. Until it is merged, the old fix stays. After three failed rounds or $1.50, Symbiote gives up and nothing changes.
-
-Without `--because` the fix stays, and the next round only adds the test it lacks. That test has to fail without the fix and pass with it, and only the test is merged. This needs `retain_regression` in the [policy](learning.md), and a fix that brought its own test is refused.
-
-It refuses when later changes build on the old fix, because it could not be taken out alone.
+The merged fix of that round stays, and the next round only adds the test it lacks. That test has to fail without the fix and pass with it, and only the test is merged. This needs `retain_regression` in the [policy](learning.md), and a fix that brought its own test is refused.
 
 ## refuse
 

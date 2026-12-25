@@ -89,7 +89,11 @@ pub(super) fn check_handoff(case: Sample) -> Result<()> {
     let recovered = Repo::open(queued.path())?;
     assert_eq!(fixes(&recovered, false)?, [1]);
     assert!(recovered.land_run(1).is_err(), "lost automatic handoff");
-    recovered.withdraw(1)?;
+    let fix = recovered.approvals()?[0].id;
+    assert_eq!(
+        refuse(&recovered, fix, "It is too wide.", false)?.outcome,
+        Some(Outcome::Rejected)
+    );
 
     Ok(())
 }

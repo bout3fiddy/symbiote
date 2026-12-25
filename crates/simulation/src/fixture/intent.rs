@@ -859,12 +859,12 @@ fn asked_on() -> Result<()> {
     let [first, second] = &rules[..] else {
         bail!("{} rules", rules.len())
     };
-    let ended = repo.refuse(first.id, "  It may be lowered.\n", false)?;
+    let ended = refuse(&repo, first.id, "  It may be lowered.\n", false)?;
     assert_eq!(
         (ended.outcome, wrong(&ended)),
         (Some(Outcome::Declined), Some("It may be lowered."))
     );
-    let during = || repo.refuse(second.id, "It may be raised.", false).map(drop);
+    let during = || refuse(&repo, second.id, "It may be raised.", false).map(drop);
     let (outcome, asked) = tried_during(&repo, both, &during)?;
     assert_eq!((asked[0].0, outcome?), ("derive", Outcome::Written));
     let told = request(&asked[0])?;
@@ -878,20 +878,21 @@ fn asked_on() -> Result<()> {
     assert_eq!(told["refused"][0]["why"], "It may be raised.");
     next("find")?;
     let place = listed(&repo, Kind::Files)?.pop().context("no files")?;
-    for (row, why) in [(place.id, "No."), (first.id, " "), (999, "No.")] {
+    let document = listed(&repo, Kind::Project)?[0].id;
+    for (row, why) in [(document, "No."), (first.id, " "), (999, "No.")] {
         assert!(
-            repo.refuse(row, why, false).is_err(),
+            refuse(&repo, row, why, false).is_err(),
             "row {row} refused with {why:?}"
         );
     }
     let rule = place.parent.context("no rule")?;
-    let ended = repo.refuse(rule, "It was right before.", false)?;
+    let ended = refuse(&repo, rule, "It was right before.", false)?;
     assert_eq!(ended.outcome, Some(Outcome::Declined));
     assert_eq!(ends(&repo, Kind::Files)?, [Some(Outcome::Stale)]);
     let older = "UPDATE line SET outcome = 'stale' WHERE id = ?1";
     assert_eq!(repo.write(older, [first.id])?, 1);
     let documents = repo.rows(Some(Kind::Project), None)?;
-    let ended = repo.refuse(first.id, "It may be lowered.", false)?;
+    let ended = refuse(&repo, first.id, "It may be lowered.", false)?;
     assert_eq!(ended.outcome, Some(Outcome::Declined));
     let still = repo.rows(Some(Kind::Project), None)?;
     assert_eq!(still, documents, "asked again for what was asked");

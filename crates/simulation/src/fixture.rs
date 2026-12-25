@@ -44,6 +44,7 @@ mod pipeline;
 mod rebase;
 mod recovery;
 mod redaction;
+mod refused;
 mod remote;
 mod repairs;
 mod reported;
@@ -110,7 +111,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 36] = [
+const SCENES: [Scene; 37] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -140,6 +141,7 @@ const SCENES: [Scene; 36] = [
     ("from document to files", intent::replay),
     ("rules searched together", together::replay),
     ("from files to a fix", hunt::replay),
+    ("refused rows", refused::replay),
     ("several finds", finds::replay),
     ("rules of the whole application", whole::replay),
     ("changed files", changes::replay),
@@ -186,6 +188,11 @@ fn report(repo: &Repo, words: &str, file: Option<&str>, test: Option<String>) ->
         test,
         patch: None,
     })
+}
+
+fn refuse(repo: &Repo, row: u64, why: &str, is_source_wrong: bool) -> Result<Row> {
+    let nowhere = || -> Result<symbiote_providers::github::Github> { bail!("nothing is open") };
+    repo.refuse(row, (why, is_source_wrong), nowhere)
 }
 
 fn reports(repo: &Repo, before: Option<u64>) -> Result<Vec<Value>> {

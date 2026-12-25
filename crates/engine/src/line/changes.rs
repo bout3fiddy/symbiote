@@ -217,6 +217,16 @@ impl Due {
     }
 }
 
+pub(crate) fn refuse_files(db: &Saving<'_>, place: &Row) -> Result<()> {
+    assert!(matches!(place.body, Body::Files(_)));
+    let rule = place.parent.context("files of no invariant")?;
+    assert!(rule < place.id);
+    let ended = db.execute(GONE, [place.id])?;
+    changed(ended, place.id).context("a model works on it, try again soon")?;
+    let again = db.execute(FIND_AGAIN, [rule])?;
+    changed(again, rule).context("nobody can search for other files here")
+}
+
 pub(super) fn look_again(db: &Saving<'_>, row: Row) -> Result<Option<u64>> {
     let Body::Files(place) = row.body else {
         bail!("row {} has no files", row.id);

@@ -911,11 +911,23 @@ pub(crate) fn flaked(db: &Saving<'_>, id: u64, tests: Vec<String>) -> Result<()>
 pub(crate) fn explain(db: &Saving<'_>, id: u64, reason: &str) -> Result<()> {
     assert!(!reason.is_empty());
     update(db, id, |trace| {
-        assert!(trace.delivery.is_some());
+        assert!(trace.outcome.is_some());
         let last = trace.stages.last_mut().context("missing stage")?;
         last.meter.summary = Some(clipped(reason, crate::state::REASON_BYTES_MAX).to_owned());
         Ok(())
     })
+}
+
+pub(crate) fn refuse(db: &Saving<'_>, id: u64, feedback: Feedback, why: &str) -> Result<()> {
+    assert_ne!(feedback, Feedback::Useful);
+    update(db, id, |trace| {
+        let is_over = trace.outcome.is_some();
+        ensure!(is_over, "a model works on it, try again soon");
+        assert!(trace.fingerprint.is_some());
+        trace.feedback = Some(feedback);
+        Ok(())
+    })?;
+    explain(db, id, why)
 }
 
 impl Repo {

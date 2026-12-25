@@ -2,7 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 use symbiote_core::Severity;
 use symbiote_engine::line::{
-    Behaviour, Body, Bug, Document, Draft, Files, Place, SYMBIOTE, done, put_back, take,
+    Body, Bug, Document, Draft, Files, Place, SYMBIOTE, done, put_back, take,
 };
 
 const WEB: [(&str, &str); 3] = [
@@ -311,12 +311,7 @@ fn grown(repo: &Repo) -> Result<()> {
     let spec = add(repo, None, "formal/TouchWake.tla", Body::Project(spec))?;
     let promise = |words: &str| {
         let (source, quote) = ("README.md".into(), words.into());
-        add(
-            repo,
-            None,
-            words,
-            Body::Behaviour(Behaviour { source, quote }),
-        )
+        add(repo, None, words, Body::promise(source, quote))
     };
     let held = promise("It adds up")?;
     let gone = promise("It is gone")?;

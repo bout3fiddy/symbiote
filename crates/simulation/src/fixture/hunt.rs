@@ -66,7 +66,7 @@ pub(super) fn replay() -> Result<()> {
 }
 
 pub(super) struct Call {
-    step: &'static str,
+    pub(super) step: &'static str,
     pub(super) model: String,
     pub(super) request: String,
     pub(super) messages: String,
@@ -131,7 +131,9 @@ impl Model for Crew<'_> {
             "judge" | "review" => {
                 let is_late = step == "judge" && self.verdict == "incomplete";
                 let verdict = if is_late { "supported" } else { self.verdict };
-                AnyStage(sample(Runtime::Bun), verdict).complete(input)
+                let mut vote = AnyStage(sample(Runtime::Bun), verdict).complete(input)?;
+                (vote.usage.input_tokens, vote.usage.output_tokens) = (Some(10), Some(5));
+                Ok(vote)
             }
             "hunt" => {
                 (self.meanwhile)()?;
@@ -242,7 +244,7 @@ pub(super) fn work(
     Ok((outcome, crew))
 }
 
-fn work_as<'a>(repo: &Repo, model: Crew<'a>) -> Result<(Outcome, Crew<'a>)> {
+pub(super) fn work_as<'a>(repo: &Repo, model: Crew<'a>) -> Result<(Outcome, Crew<'a>)> {
     let mut team = Team {
         sandbox: Disposable::new(sample(Runtime::Bun))?,
         model,
@@ -535,7 +537,7 @@ fn wrong_sentence() -> Result<()> {
         assert_ne!(again["runs"], json!([]), "forgot what was said");
         if state == "waiting" {
             assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
-            repo.refuse(rule, "It says the opposite.", false)?;
+            refuse(&repo, rule, "It says the opposite.", false)?;
         }
     }
     Ok(())
@@ -560,7 +562,7 @@ fn wrong_promise() -> Result<()> {
     assert!(!told.contains("(declined"), "no person said no");
     let rule = listed(&repo, Kind::Files)?.remove(0).parent;
     let why = "The guide says never above.";
-    let ended = repo.refuse(rule.context("no rule")?, why, false)?;
+    let ended = refuse(&repo, rule.context("no rule")?, why, false)?;
     assert_eq!(ended.outcome, Some(Declined), "a person has the last word");
     Ok(())
 }
@@ -812,7 +814,7 @@ fn disputed() -> Result<()> {
     }
     let end = ends(&repo, Kind::Invariant)?;
     assert_eq!(end, [Some(Outcome::Disputed)]);
-    repo.refuse(rule, "The guide is right.", true)?;
+    refuse(&repo, rule, "The guide is right.", true)?;
     let settled = [Outcome::Refuted, Outcome::Refuted, Outcome::Declined].map(Some);
     assert_eq!(three(&repo, bug)?, settled);
     let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
@@ -846,7 +848,7 @@ fn last_word() -> Result<()> {
         let repo = one(dir.path())?;
         told_otherwise(&repo)?;
         let rule = files(&repo)?.parent.context("no rule")?;
-        let refuse = || repo.refuse(rule, why, is_source_wrong).map(drop);
+        let refuse = || refuse(&repo, rule, why, is_source_wrong).map(drop);
         let mut crew = Crew::new(
             &[found("upper bound", sample(Runtime::Bun).probe)],
             "sources_disagree",

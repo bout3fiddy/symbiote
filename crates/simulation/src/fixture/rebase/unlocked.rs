@@ -17,7 +17,6 @@ struct Open<'a> {
     repo: &'a Repo,
     inner: RebaseProbe,
     event: Meanwhile,
-    id: u64,
 }
 
 impl Workers for Open<'_> {
@@ -39,7 +38,9 @@ impl Workers for Open<'_> {
                 Meanwhile::Crash => panic!("killed during verification"),
                 Meanwhile::Withdraw => {
                     drop(guard);
-                    self.repo.withdraw(self.id)?;
+                    let fix = self.repo.approvals()?[0].id;
+                    let (mut host, why) = (MemHost::default(), "It is too wide.");
+                    self.repo.refuse(fix, (why, false), || Ok(&mut host))?;
                     return self.inner.execute(step, plan, snapshot, sheet);
                 }
             }
@@ -66,6 +67,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     for is_merged in [false, true] {
         renewed(case, is_merged).context("a policy that changes under a fix")?;
     }
+    turned_down(case).context("a fix that a person refuses")?;
     new_policy(case)
 }
 
@@ -157,6 +159,19 @@ fn pushed(root: &Path, case: Sample, mode: Option<Change>) -> Result<(Repo, u64,
     }
     assert_eq!((idle.dispatches, host.published.len()), (0, 1));
     Ok((repo, id, host))
+}
+
+fn turned_down(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let (repo, id, mut host) = pushed(dir.path(), case, None)?;
+    let fix = repo.approvals()?.remove(0);
+    let why = "It is too wide.";
+    assert!(refuse(&repo, fix.id, why, false).is_err(), "left it open");
+    assert_eq!(repo.approvals()?, std::slice::from_ref(&fix));
+    let ended = repo.refuse(fix.id, (why, false), || Ok(&mut host))?;
+    assert_eq!(ended.outcome, Some(Outcome::Rejected));
+    assert_eq!((host.branch, host.merges, host.deletes), (None, 0, 1));
+    reopened::check_reopened(&repo, id)
 }
 
 fn overtaken(case: Sample) -> Result<()> {
@@ -275,7 +290,6 @@ fn check(case: Sample, event: Meanwhile) -> Result<()> {
         repo: &repo,
         inner: RebaseProbe::new(case, Verdict::Approve)?,
         event,
-        id,
     };
     let held = repo.lock()?;
     let result = std::thread::scope(|scope| {

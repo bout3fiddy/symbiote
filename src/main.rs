@@ -64,11 +64,7 @@ fn main() -> Result<()> {
             report(json!(project.repo()?.policy(file.as_deref())?), json)
         }
         Cmd::Learn { project, file } => report(project.repo()?.learn(&file)?, json),
-        Cmd::Review {
-            run,
-            apply,
-            withdraw,
-        } => review(&run, withdraw, apply, json)?,
+        Cmd::Review { run, apply } => review(&run, apply, json)?,
         Cmd::Add { kind, row } => add(kind, row, json)?,
         Cmd::Bug(row) => add(Kind::Bug, row, json)?,
         Cmd::Rows(page) => {
@@ -81,7 +77,7 @@ fn main() -> Result<()> {
             report(json!({"fix":fix,"how":help::HOW}), json);
         }
         Cmd::Done(answer) => done(&answer, json)?,
-        Cmd::Redo { run, because } => report(run.repo()?.redo(run.id, because.as_deref())?, json),
+        Cmd::Redo(run) => report(json!(run.repo()?.redo(run.id, None)?), json),
         Cmd::Refuse(refusal) => refuse(&refusal, json)?,
         Cmd::Land(run) => land(&run, json)?,
         Cmd::Simulate {
@@ -208,13 +204,12 @@ fn done(answer: &Answer, json: bool) -> Result<()> {
 }
 
 fn refuse(refusal: &Refusal, json: bool) -> Result<()> {
-    let Refusal { rule, at, .. } = refusal;
     let is_source_wrong = refusal.source_is_wrong;
-    assert!(*rule > 0);
-    let row = at
-        .repo()?
-        .refuse(*rule, &refusal.because, is_source_wrong)?;
-    assert_eq!(row.id, *rule);
+    let why = (&*refusal.because, is_source_wrong);
+    assert!(refusal.row > 0);
+    let row = refusal.at.repo()?.refuse(refusal.row, why, Github::open)?;
+    assert!(row.id >= refusal.row);
+    assert!(!is_source_wrong || row.id == refusal.row);
     let next = is_source_wrong.then_some(help::CORRECT);
     report(json!({"row":row,"next":next}), json);
     Ok(())
@@ -231,14 +226,11 @@ fn land(run: &Run, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn review(run: &Run, withdraw: bool, apply: bool, json: bool) -> Result<()> {
+fn review(run: &Run, apply: bool, json: bool) -> Result<()> {
     assert!(run.id > 0);
-    assert!(!(withdraw && apply));
     let connection = connect(&run.project.path, Access::Existing)?;
     let repo = &connection.repo;
-    let response = if withdraw {
-        repo.withdraw(run.id)?
-    } else if apply {
+    let response = if apply {
         let _lease = repo.lease()?;
         repo.recover_workers()?;
         repo.accept(run.id, Github::open)?
@@ -381,7 +373,7 @@ enum Cmd {
     Feedback {
         #[arg(value_parser=clap::value_parser!(u64).range(1..),help=help::ID)]
         id: u64,
-        #[arg(value_parser=["useful","false-positive","regressed"])]
+        #[arg(value_parser=["useful","regressed"])]
         decision: String,
         #[command(flatten)]
         at: Project,
@@ -404,17 +396,8 @@ enum Cmd {
     Review {
         #[command(flatten)]
         run: Run,
-        #[arg(
-            long,
-            conflicts_with = "withdraw",
-            help = "Publish or fast-forward under the local GitHub policy"
-        )]
+        #[arg(long, help = "Publish or fast-forward under the local GitHub policy")]
         apply: bool,
-        #[arg(
-            long,
-            help = "Abandon a pending candidate before merging, keeping its branch"
-        )]
-        withdraw: bool,
     },
     #[command(about=help::ADD)]
     Add {
@@ -432,12 +415,7 @@ enum Cmd {
     #[command(about=help::DONE)]
     Done(Answer),
     #[command(about=help::REDO)]
-    Redo {
-        #[command(flatten)]
-        run: Run,
-        #[arg(long,value_name="WHY",help=help::BECAUSE)]
-        because: Option<String>,
-    },
+    Redo(Run),
     #[command(about=help::REFUSE)]
     Refuse(Refusal),
     #[command(about=help::LAND)]
@@ -530,8 +508,8 @@ struct Answer {
 
 #[derive(Args)]
 struct Refusal {
-    #[arg(help=help::RULE,value_parser=clap::value_parser!(u64).range(1..))]
-    rule: u64,
+    #[arg(help=help::ROW,value_parser=clap::value_parser!(u64).range(1..))]
+    row: u64,
     #[command(flatten)]
     at: Project,
     #[arg(long,value_name="WHY",help=help::WRONG)]

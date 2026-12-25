@@ -45,8 +45,9 @@ const ASKED_ONCE: &str = "SELECT json_quote(body ->> '$.formula.file') FROM line
         SELECT 1 FROM line AS one WHERE one.id <= line.id AND one.body ->> '$.wrong' IS NOT NULL
             AND one.body ->> '$.formula' = line.body ->> '$.formula')";
 const REFUSE: &str = "UPDATE line SET state = 'done', outcome = ?3,
-        body = json_set(body, '$.wrong', ?2, '$.is_source_wrong', json(iif(?4, 'true', 'false')))
-    WHERE id = ?1 AND kind = 'invariant' AND state <> 'taken'";
+        body = iif(kind = 'behaviour', json_set(body, '$.wrong', ?2),
+            json_set(body, '$.wrong', ?2, '$.is_source_wrong', json(iif(?4, 'true', 'false'))))
+    WHERE id = ?1 AND kind IN ('behaviour', 'invariant') AND state <> 'taken'";
 const DISPUTE: &str = "UPDATE line SET state = 'done', outcome = 'disputed'
     WHERE id = ?1 AND (outcome = 'written' OR state = 'waiting')";
 const REFUTE: &str = "UPDATE line SET outcome = 'refuted' WHERE outcome = 'disputed'
@@ -199,7 +200,7 @@ pub(crate) fn decline(db: &Saving<'_>, row: &Row, why: Option<&String>) -> Resul
     refuse(db, rule.id, (Outcome::Disputed, why), false).map(drop)
 }
 
-pub(super) fn refuse(
+pub(crate) fn refuse(
     db: &Saving<'_>,
     rule: u64,
     (last, why): (Outcome, &str),
@@ -214,7 +215,7 @@ pub(super) fn refuse(
     let is_final = again.is_none() || last == Outcome::Declined;
     let end = [Outcome::Stale, last][usize::from(is_final)];
     let ended = db.execute(REFUSE, (rule, why, json!(end).as_str(), is_source_wrong))?;
-    changed(ended, rule).context("only an invariant nobody works on can be refused")?;
+    changed(ended, rule).context("a model works on it, try again soon")?;
     db.execute(REFUTE, [rule])?;
     if let Some(file) = again {
         db.execute(READ_AGAIN, [file])?;
@@ -302,11 +303,6 @@ impl Repo {
                 _ => None,
             });
         Ok(told.collect())
-    }
-
-    pub fn refuse(&self, rule: u64, why: &str, is_source_wrong: bool) -> Result<Row> {
-        assert!(rule > 0);
-        self.change(|db| refuse(db, rule, (Outcome::Declined, why), is_source_wrong))
     }
 
     pub(crate) fn looks(&self, row: u64) -> Result<Vec<Trace>> {

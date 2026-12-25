@@ -371,10 +371,7 @@ impl Repo {
         assert!(files.len() <= told.files.len());
         assert!(files.len() <= PLACES_MAX);
         Ok(match told.kind {
-            Kind::Behaviour => Body::Behaviour(Behaviour {
-                source: String::new(),
-                quote: String::new(),
-            }),
+            Kind::Behaviour => Body::promise(String::new(), String::new()),
             Kind::Files => Body::Files(Files {
                 how: told.words.clone(),
                 files,

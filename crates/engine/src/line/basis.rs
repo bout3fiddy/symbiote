@@ -376,7 +376,7 @@ fn write_below(
             Entry::Wrong(why) => return refuse(db, row.id, (Disputed, why), false).map(drop),
             Entry::Behaviour(told) => {
                 let (source, quote) = (source.to_owned(), told.quote.clone());
-                (&told.words, Body::Behaviour(Behaviour { source, quote }))
+                (&told.words, Body::promise(source, quote))
             }
             Entry::Invariant(told) => {
                 let name = told.formula.clone().filter(|_| source.ends_with(SPEC));

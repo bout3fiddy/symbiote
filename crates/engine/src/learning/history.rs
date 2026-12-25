@@ -131,8 +131,12 @@ impl History {
         {
             self.open.push((trace.run.target.clone(), title.clone()));
         }
+        let is_false = trace.feedback == Some(Feedback::FalsePositive);
         let note = trace.delivery.as_ref().and_then(|d| d.note.clone());
-        if (outcome == Outcome::Refuted || outcome == Outcome::Declined && note.is_some())
+        let note = note.or_else(|| trace.last_word().filter(|_| is_false).cloned());
+        if (outcome == Outcome::Refuted
+            || outcome == Outcome::Declined && note.is_some()
+            || is_false)
             && let Some(title) = &trace.title
         {
             let judge = trace

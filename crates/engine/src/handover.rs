@@ -65,8 +65,9 @@ impl Repo {
         assert!(trace.run.proposal.is_some());
         assert!(row.takes > 0);
         Ok(Some(json!({
-            "id": id, "claim": row.takes, "title": trace.title, "target": trace.run.target,
-            "changed": trace.changed, "base": trace.run.base, "proposal": trace.run.proposal,
+            "id": id, "row": row.id, "claim": row.takes, "title": trace.title,
+            "target": trace.run.target, "changed": trace.changed, "base": trace.run.base,
+            "proposal": trace.run.proposal,
             "checkout": self.root, "clean_suite": trace.clean_suite(), "proof": candidate["proof"],
         })))
     }

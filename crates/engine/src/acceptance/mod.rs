@@ -449,20 +449,6 @@ impl Repo {
         Ok(())
     }
 
-    pub fn withdraw(&self, id: u64) -> Result<Value> {
-        let pending = approval(&self.store().open()?, id)?.filter(Row::is_delivered);
-        let row = pending.context("nothing pending")?;
-        let job = row.approval()?;
-        ensure!(
-            !matches!(job.phase, Phase::Monitoring(_) | Phase::Merging(_)),
-            "merge already attempted"
-        );
-        let receipt = job.receipt(Outcome::Declined, Gate::Missing, None)?;
-        assert_eq!(row.run, Some(id));
-        assert!(!job.is_merged());
-        self.end(&[(row, receipt)], None, vec![])
-    }
-
     pub fn review(&self, id: u64) -> Result<Value> {
         let trace = self.trace(id)?.context("unknown run")?;
         if trace.outcome != Some(Outcome::Ready) {

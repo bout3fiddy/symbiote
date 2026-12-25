@@ -34,7 +34,7 @@ pub(crate) fn leave_behind(db: &Saving<'_>, row: &Row, run: u64) -> Result<()> {
     let draft = Draft {
         parent: Some(row.id),
         words,
-        body: Body::Behaviour(Behaviour { source, quote }),
+        body: Body::promise(source, quote),
         added_by: author.unwrap_or(SYMBIOTE.into()),
         run: Some(run),
     };

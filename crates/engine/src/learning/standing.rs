@@ -93,7 +93,8 @@ impl Trace {
         let is_landed = self.outcome == Some(Outcome::Landed);
         let is_real = is_landed || self.run.bug.is_some_and(|bug| proven.bugs.contains(&bug));
         let is_red = |receipt: &Receipt| {
-            let is_refused = receipt.outcome == Outcome::Rejected && receipt.gate == Gate::Failed;
+            let is_shown = receipt.gate == Gate::Failed || receipt.note.is_some();
+            let is_refused = receipt.outcome == Outcome::Rejected && is_shown;
             assert!(!is_refused || receipt.merged.is_none());
             is_refused || receipt.broke_main()
         };

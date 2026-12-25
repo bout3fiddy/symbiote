@@ -161,6 +161,8 @@ fn check_refused(
     assert_eq!(rebaser.verify_calls, u32::from(!moot));
     assert_eq!(host.merges, 0, "{mode:?} merged");
     assert!(host.branch.is_none());
+    let blamed = super::intent::quarters(repo, "repair")?;
+    assert_eq!(blamed, [0, 0, 4], "a vote alone is no proof");
     reopened::check_reopened(repo, id)
 }
 

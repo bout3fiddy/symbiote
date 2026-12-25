@@ -240,7 +240,7 @@ fn suggestions(attention: &BTreeSet<&'static str>) -> BTreeMap<&'static str, &'s
 impl Repo {
     pub fn inbox(&self, last: u64) -> Result<Value> {
         let current = self.base()?;
-        let mut items = vec![];
+        let (mut items, fixes) = (vec![], self.approvals()?);
         let mut grouped = BTreeSet::new();
         for t in self.traces(last)? {
             if let Some(key) = &t.fingerprint
@@ -268,9 +268,11 @@ impl Repo {
                 }
                 _ => continue,
             };
+            let fix = fixes.iter().find(|fix| fix.run == Some(t.run.id));
+            let row = fix.map(|fix| fix.id).or(t.run.bug);
             items.push(
-                json!({"id":t.run.id,"base":t.run.base,"target":t.run.target,"title":t.title,
-                "changed":t.changed,"reason":reason,"outcome":t.outcome,
+                json!({"id":t.run.id,"row":row,"base":t.run.base,"target":t.run.target,
+                "title":t.title,"changed":t.changed,"reason":reason,"outcome":t.outcome,
                 "proposal":t.run.proposal,"delivery":t.delivery}),
             );
         }

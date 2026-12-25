@@ -91,7 +91,6 @@ Use `symbiote done` as your main report. For anything else, use `feedback`:
 
 ```sh
 symbiote feedback 7 useful .
-symbiote feedback 7 false-positive .
 symbiote feedback 7 regressed .
 ```
 

@@ -341,7 +341,7 @@ fn crowded() -> Result<()> {
     assert_eq!(repo.write(no, [refused])?, 1);
     let against = "The guide says otherwise.";
     assert_eq!(
-        repo.refuse(judged, against, false)?.outcome,
+        refuse(&repo, judged, against, false)?.outcome,
         Some(Outcome::Declined)
     );
     let nothing: Answers = |_, _, _| json!({"invariants":[],"finding":null,"why":"All is known."});
