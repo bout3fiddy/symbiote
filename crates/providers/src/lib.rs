@@ -34,10 +34,10 @@ pub struct Team<M, S> {
 fn bench<'a, S: Sandbox>(
     sandbox: &'a RefCell<&mut S>,
     place: (&'a Plan, &'a Snapshot),
-) -> impl Fn(Claim) -> Result<Value> + 'a {
+) -> impl Fn((Claim, &str)) -> Result<Value> + 'a {
     assert!(!place.0.target.is_empty());
     assert_eq!(place.0.recipe.probe_path, place.1.probe_path);
-    move |claim| verification::experiment(*sandbox.borrow_mut(), place, claim)
+    move |test| verification::experiment(*sandbox.borrow_mut(), place, test)
 }
 
 impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {

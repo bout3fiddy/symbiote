@@ -208,7 +208,7 @@ fn configuration(
 pub fn experiment(
     sandbox: &mut impl Sandbox,
     (plan, snapshot): (&Plan, &Snapshot),
-    claim: Claim,
+    (claim, target): (Claim, &str),
 ) -> Result<serde_json::Value> {
     assert!(claim.existing.is_none());
     assert!(!claim.probe.is_empty());
@@ -219,7 +219,12 @@ pub fn experiment(
     let (paths, probe) = ([plan.target.clone()], claim.probe.clone());
     let step = Step::Prove(claim);
     let mut config = configuration(plan, snapshot, &step, &paths, Some(&probe), options)?;
+    let recipe = plan.recipe_beside(target)?;
+    let is_free = !snapshot.path().join(&recipe.probe_path).exists();
+    ensure!(is_free, "probe path already exists");
     config["replays"] = json!(1);
+    config["probe_path"] = json!(recipe.probe_path);
+    config["recipe"] = json!(recipe);
     let mut verdict = run_once(sandbox, snapshot, &config)?;
     ensure!(verdict.checks, "sandbox preparation failed");
     let ran = verdict.probes.pop().context("missing test run")?;

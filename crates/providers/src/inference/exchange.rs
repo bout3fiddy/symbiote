@@ -547,7 +547,7 @@ impl<'a> Conversation<'a> {
             } else if running_bytes + TOOL_RESERVE_BYTES >= BATCH_BYTES_MAX {
                 Err(("context_budget", CONTEXT_FULL))
             } else if tool.name == "run_test" {
-                self.run_test(&tool.arguments)
+                self.run_test(&tool.arguments, task.plan)
                     .map_err(|why| (why, TEST_FAILURE))
             } else {
                 run_tool_call(
@@ -594,7 +594,7 @@ impl<'a> Conversation<'a> {
         Ok(())
     }
 
-    fn run_test(&mut self, args: &str) -> Result<Value, &'static str> {
+    fn run_test(&mut self, args: &str, plan: &Plan) -> Result<Value, &'static str> {
         assert!(!self.wrapping);
         let bench = self.bench.ok_or("unknown tool")?;
         let args: Value = serde_json::from_str(args).unwrap_or_default();
@@ -605,12 +605,16 @@ impl<'a> Conversation<'a> {
             .filter(|claim| (1..=PROBE_BYTES_MAX).contains(&claim.probe.trim().len()))
             .filter(|claim| !claim.probe.contains('\0'))
             .ok_or("invalid test file")?;
+        let target = args["target"].as_str().unwrap_or(&plan.target);
+        if !plan.editable.contains_key(target) {
+            return Err("unknown target");
+        }
         if self.tests == TESTS_MAX {
             return Err("no test runs left");
         }
         self.tests += 1;
         assert!(self.tests <= TESTS_MAX);
-        bench(claim).map_err(|_| "sandbox unavailable")
+        bench((claim, target)).map_err(|_| "sandbox unavailable")
     }
 
     fn failed_read(&mut self, meter: &mut Meter, reason: &str) -> Result<()> {

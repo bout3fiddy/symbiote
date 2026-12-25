@@ -2,6 +2,7 @@ use super::*;
 use symbiote_providers::catalog::ERGO;
 
 const RUNS_MAX: usize = 8;
+const DEEP: &str = "deep/least.ts";
 const TRIED: [(&str, &str); 4] = [
     ("console.log('gives ' + clampToMaximum(12, 9))", "gives 12"),
     (
@@ -22,6 +23,10 @@ pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
+    fs::create_dir(dir.path().join("deep"))?;
+    fs::write(dir.path().join(DEEP), "export const least = 0\n")?;
+    repo.git(&["add", DEEP])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "deep"])?;
     let choices = repo.discover(Some(Runtime::Bun))?;
     let lens = Some(symbiote_core::Lens::Guards);
     let plan = repo.plan_for_target(choices, Runtime::Bun, case.path, lens, Some(ERGO))?;
@@ -81,19 +86,20 @@ impl Model for Tinkerer {
                 let found = json!({"title":"wrong bound","probe":rolled(self.case.probe)});
                 return Ok(response(json!({"finding":found})));
             }
+            let is_deep = turn > TRIED.len();
             let source = format!(
                 "import {{ test }} from 'bun:test'\n\
-                import {{ clampToMaximum }} from './range.ts'\n\
+                import {{ clampToMaximum }} from '{}/range.ts'\n\
                 test('look', () => {{ {} }})",
+                [".", ".."][usize::from(is_deep)],
                 TRIED[turn.saturating_sub(1) % TRIED.len()].0
             );
-            let source = match turn {
-                0 => String::new(),
-                1..=4 => source,
-                _ => rolled(&source),
+            let test = match turn {
+                0 => json!({"source":""}),
+                _ if is_deep => json!({"source":rolled(&source),"target":DEEP}),
+                _ => json!({"source":source}),
             };
-            let source = json!({"source":source});
-            Ok(tool_calls(&[("run_test", source)]))
+            Ok(tool_calls(&[("run_test", test)]))
         })
     }
 }

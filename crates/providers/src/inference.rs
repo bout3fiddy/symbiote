@@ -34,7 +34,7 @@ const _: () = {
     assert!(DRAFT_PROJECTION_CHARS_MAX * 4 <= REASONING_ECHO_BYTES_MAX);
 };
 
-pub type Bench<'a> = dyn Fn(Claim) -> Result<Value> + 'a;
+pub type Bench<'a> = dyn Fn((Claim, &str)) -> Result<Value> + 'a;
 
 pub fn ask(
     model: &mut impl ModelProvider,

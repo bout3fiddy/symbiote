@@ -133,6 +133,7 @@ impl Repo {
         ensure!(!targets.is_empty(), "no eligible sources at HEAD");
         assert!(targets.len() <= inventory.files.len());
         let mut plan = planning.finish(&targets, request)?;
+        plan.config = (inventory.config, inventory.package);
         plan.files = inventory.files;
         assert_eq!(plan.recipe.runtime, runtime);
         assert_eq!(plan.base, inventory.base);
@@ -220,6 +221,7 @@ impl Planning<'_> {
             undo: None,
             basis: None,
             documents: self.inventory.documents(),
+            config: Default::default(),
             files: Vec::new(),
         })
     }

@@ -85,7 +85,7 @@ fn run_test() -> Value {
         "function": {
             "name": "run_test",
             "description": concat!(
-                "Run one complete test file at probe_path against the unchanged code, in the ",
+                "Run one complete test file beside target against the unchanged code, in the ",
                 "project's own sandbox. Returns its exit code, up to 12 KiB of output, and a ",
                 "verdict: whether it would count as a proof, and if not, why."
             ),
@@ -95,6 +95,13 @@ fn run_test() -> Value {
                     "source": {
                         "type": "string",
                         "description": "Complete source of the test file, as probe_format asks."
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": concat!(
+                            "Path of the source file the test stands beside, the one the finding ",
+                            "names as target. Without it the test stands at probe_path."
+                        )
                     }
                 },
                 "required": ["source"],
