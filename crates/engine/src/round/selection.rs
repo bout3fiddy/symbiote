@@ -288,7 +288,8 @@ impl Selection {
     fn seen(&self, repo: &Repo, bug: &Bug, runs: &[Trace]) -> Result<Option<(String, Claim)>> {
         assert!(self.start.is_none());
         assert!(self.bug.is_none());
-        let is_missed = |run: &&Trace| run.verdict().is_some_and(is_miss);
+        let is_over = |end| is_miss(end) || end == Outcome::Disputed;
+        let is_missed = |run: &&Trace| run.verdict().is_some_and(is_over);
         for run in runs.iter().rev().take_while(|run| !is_missed(run)) {
             if let Some(seen) = repo.evidence(run.run.id)? {
                 return Ok(Some((run.run.target.clone(), seen.claim)));

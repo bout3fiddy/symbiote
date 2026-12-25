@@ -240,9 +240,9 @@ fn kept_test_fault(
     (plan, snapshot): (&Plan, &Snapshot),
     candidate: &Candidate,
 ) -> Result<Option<String>> {
-    let test = match snapshot.kept_test(plan, &candidate.edit) {
-        Ok(Some(test)) => test,
-        Ok(None) => return Ok(None),
+    let tests = match snapshot.kept_tests(plan, &candidate.edit) {
+        Ok(tests) if tests.is_empty() => return Ok(None),
+        Ok(tests) => tests,
         Err(why) => return Ok(Some(why)),
     };
     let fixed = snapshot
@@ -252,20 +252,21 @@ fn kept_test_fault(
     let broken: Vec<_> = fixed.iter().filter(is_test).cloned().collect();
     assert!(!broken.is_empty());
     assert!(broken.len() < fixed.len());
-    let step = Step::Prove(test.clone());
     let target = std::slice::from_ref(&plan.target);
-    for (patches, is_fixed) in [(broken, false), (fixed, true)] {
+    let ways = [(&broken, false), (&fixed, true)];
+    for (test, (patches, is_fixed)) in tests.iter().flat_map(|test| ways.map(|way| (test, way))) {
+        let step = Step::Prove(test.clone());
         let options = Checks {
             hardening: false,
             is_fast: false,
         };
-        let (_, originals) = apply_patches(snapshot, patches)?;
+        let (_, originals) = apply_patches(snapshot, patches.clone())?;
         let config = configuration(plan, snapshot, &step, target, Some(&test.probe), options);
         let ran = config.and_then(|config| run_once(sandbox, snapshot, &config));
         restore_files(snapshot, originals)?;
         let mut ran = ran?;
         ensure!(ran.checks, "sandbox preparation failed");
-        let seen = ran.observations(&test, plan)?;
+        let seen = ran.observations(test, plan)?;
         let is_due = |seen: &Observation| match seen {
             Observation::Pass => is_fixed,
             Observation::Assertion(_) => !is_fixed,
@@ -278,7 +279,7 @@ fn kept_test_fault(
                 Observation::Assertion(why) => why,
                 Observation::Other => "it gave neither a pass nor a failed assertion",
             };
-            let title = test.title;
+            let title = &test.title;
             return Ok(Some(format!(
                 "the test {title:?} has to {due} the fix, but {seen}"
             )));

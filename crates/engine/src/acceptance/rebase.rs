@@ -191,7 +191,7 @@ impl Repo {
             Err(_) if plan.undo.is_some() => return Ok(None),
             taken => taken?,
         };
-        let is_tested = snapshot.kept_test(&plan, &candidate.edit).is_ok();
+        let is_tested = snapshot.kept_tests(&plan, &candidate.edit).is_ok();
         let changes = snapshot.patched(&plan, &candidate.edit);
         let Some(changes) = changes.filter(|_| is_tested) else {
             return Ok(None);

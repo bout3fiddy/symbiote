@@ -5,6 +5,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use symbiote_core::{Action, Feedback, Outcome, REPLAYS, ballot::MAJORITY};
+use symbiote_core::{Overruled, keeps_tests};
 
 const FILE_BYTES_MAX: usize = crate::project::SOURCE_BYTES_MAX;
 
@@ -188,6 +189,8 @@ impl Repo {
         let clean_suite = trace.clean_suite();
         let ticket = trace.run;
         let base = &ticket.base.head;
+        let rows = ticket.bug.or(ticket.row).map(|row| self.above(row));
+        let tests = self.overruled(&rows.transpose()?.unwrap_or_default(), base);
         let commit = &ticket.proposal.as_ref().context("missing proposal")?.commit;
         let mut paths = trace.changed;
         paths.sort();
@@ -201,7 +204,7 @@ impl Repo {
         for path in paths {
             let eligible = scope.get(path.as_str()) == Some(&"eligible");
             let is_test = !eligible && runtime.is_test(&path);
-            files.push(self.bundle_file(path, base, commit, (eligible, is_test))?);
+            files.push(self.bundle_file(path, (base, commit), (eligible, is_test), &tests)?);
         }
         assert_eq!(files.len(), actual.split_terminator('\0').count());
         assert!(!files.is_empty());
@@ -291,9 +294,9 @@ impl Repo {
     fn bundle_file(
         &self,
         path: String,
-        base: &str,
-        commit: &str,
+        (base, commit): (&str, &str),
         (eligible, is_test): (bool, bool),
+        tests: &[Overruled],
     ) -> Result<crate::Patch> {
         let entry = self.git(&["--literal-pathspecs", "ls-tree", "-z", commit, "--", &path])?;
         let mode = entry
@@ -324,7 +327,7 @@ impl Repo {
                 FILE_BYTES_MAX,
             )?)?;
             ensure!(
-                symbiote_core::is_strictly_additive(&before, &contents),
+                keeps_tests(&path, (&before, &contents), tests),
                 "hardening edit weakened existing assertions"
             );
         }

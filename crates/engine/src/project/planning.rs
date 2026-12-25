@@ -158,8 +158,7 @@ impl Planning<'_> {
     fn finish(self, targets: &[&File], request: Request<'_>) -> Result<Plan> {
         let Request { lens, pool, .. } = request;
         let runtime = self.runtime;
-        let base = &self.inventory.base;
-        let guidance = &self.inventory.guidance;
+        let (base, guidance) = (&self.inventory.base, &self.inventory.guidance);
         let (files, config) = (&self.inventory.files, &self.inventory.config);
         let is_asked = |file: &&&File| request.target.is_none_or(|path| file.path == path);
         let target = targets.iter().find(is_asked);
@@ -220,6 +219,7 @@ impl Planning<'_> {
             mode: target.mode.clone(),
             undo: None,
             basis: None,
+            overruled: Vec::new(),
             documents: self.inventory.documents(),
             config: Default::default(),
             files: Vec::new(),

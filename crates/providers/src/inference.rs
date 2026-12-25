@@ -218,7 +218,7 @@ fn proposal(
     let patches = fits?;
     assert!(!patches.is_empty());
     assert!(patches.len() <= plan.files_max());
-    snapshot.kept_test(plan, &edit)?;
+    snapshot.kept_tests(plan, &edit)?;
     Ok(edit)
 }
 

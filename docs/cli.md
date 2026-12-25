@@ -85,7 +85,7 @@ Symbiote works in steps, and each step takes rows of one kind and adds rows of t
 | `behaviour` | Something the program promises | Nothing | Invariants are worked out from it |
 | `invariant` | What must always be true | Nothing. `--parent` specifies the behaviour it follows from. | The files behind it are looked for |
 | `files` | What must always be true there. With `--parent`, how the files work. | `--file` for each file, 1 to 12, the likeliest first. `--parent` specifies the invariant; without it, the words become one. | They are read together and tested for a way to break it |
-| `bug` | What someone did, what happened, and what should have happened | Nothing. `--file` specifies the file you suspect, `--test` a test of up to 32 KB that fails because of the bug and stands beside that file. `--parent` specifies the merged fix it came with. | The files are looked for, then the bug. With a test, both are skipped. |
+| `bug` | What someone did, what happened, and what should have happened | Nothing. `--file` specifies the file you suspect, `--test` a test of up to 32 KB that fails because of the bug and stands beside that file. `--parent` specifies the merged fix it came with, or a [disputed invariant](#refuse) that is right. | The files are looked for, then the bug. With a test, both are skipped. |
 | `proof` | What the test shows | `--parent`, a bug that has no test yet, and `--test`. Include `--file` if the bug specifies none. | The test is run, then a fix is written |
 | `fix` | What the patch does | `--parent`, a bug that has a test, and `--patch`, the output of `git diff` | It is tested and reviewed like any other fix |
 | `approval` | That you have read the fix, and what you make of it | `--parent`, a fix written by a model and not reviewed yet | Once the tests have passed, no model reviews it |
@@ -154,12 +154,18 @@ Models also check each other. The model looking for files reads the sentence aga
 
 Sometimes the sentence says what its source says, but another document or a test of the project says otherwise. Then both the bug that was found and the invariant end as `disputed`: Symbiote neither hunts for it nor rewrites it, and `inbox` lists the round. The judges have to quote both, and the conflicting source has to be a document or a test rather than program code.
 
-You decide which source is correct. If the source of the invariant is wrong, use `refuse` with `--source-is-wrong` and correct the source yourself. Until then, no model writes a new sentence. If the code is wrong, report the bug with the test that was written for it, and it is fixed:
+You decide which source is correct. If the source of the invariant is wrong, use `refuse` with `--source-is-wrong` and correct the source yourself. Until then, no model writes a new sentence. If the code is wrong, say that the invariant is right, and the bug that was found is fixed:
 
 ```sh
-symbiote inspect 956 . --evidence --json | jq -j .evidence.claim.probe > found.test.ts
-symbiote bug "The old version has to show it at once" . --file src/board.ts --test found.test.ts
+symbiote bug "The limit counts, also while somebody types" . --parent 52 \
+  --overrules "src/range.test.ts:a number may pass its limit for a moment"
 ```
+
+`--parent` specifies the invariant. It is valid again, and work on the bug continues with the test it has, or with a better one from `--test` beside its `--file`. Every model that works on it is told your words. If you reported the same bug on its own before, with the same words and a test, that report continues below the invariant with everything that was done for it, and the bug that was found ends as `duplicate`.
+
+`--overrules FILE:NAME` specifies an existing test that expects the opposite. Repeat it for more tests, in up to two files. Copy the name as the code has it: it has to be there exactly once, in a test file that a fix may change. The fix then rewrites that test in its place, and models are told that you decided against the old one. The new version keeps the name, fails without the fix and passes with it, and the full suite passes afterwards. All other tests stay as they are.
+
+Your decision applies to the text you read: once somebody changes that test or the invariant, or the fix is merged, no fix may rewrite the test any more. If that happens before there is a fix, `rows` says so in the `note` of the bug. The same command with another list replaces the names, starting with the next round. It also gives a bug that ended without a fix one more round.
 
 ## land
 

@@ -182,6 +182,7 @@ fn add(kind: Kind, row: Added, json: bool) -> Result<()> {
         files: row.file,
         test: test.transpose()?,
         patch: row.patch.as_deref().map(read).transpose()?,
+        overrules: row.overrules,
     })?;
     assert!(added["id"].is_u64());
     added["attached"] = json!(notify(&storage_home()?, &repo).is_ok());
@@ -483,6 +484,8 @@ struct Added {
     test: Option<String>,
     #[arg(long,value_name="PATH",help=help::PATCH)]
     patch: Option<String>,
+    #[arg(long,value_name="FILE:NAME",help=help::OVERRULES)]
+    overrules: Vec<String>,
 }
 
 #[derive(Args)]

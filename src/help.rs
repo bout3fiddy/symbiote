@@ -14,10 +14,13 @@ pub const KIND: &str =
 pub const WORDS: &str = "What it says in one sentence. For a bug what someone did, what \
     happened, and what should have happened. For a project the path of a document";
 pub const PARENT: &str = "The row it belongs to, for a proof and a fix the bug, for an \
-    approval the fix of a model, for a bug the merged fix it came with";
+    approval the fix of a model, for a bug the merged fix it came with, or the \
+    disputed invariant that counts";
 pub const PLACE: &str = "A source file to look in, the likeliest first. Files take several";
 pub const TEST: &str = "A test file that shows the bug, written to stand beside its file. Exactly \
     one of its tests has to fail, on an assertion. For a fix the name of the test its patch adds";
+pub const OVERRULES: &str =
+    "An existing test that expects the opposite of that invariant, so the fix may rewrite it";
 pub const PATCH: &str = "The fix, as git diff prints it";
 pub const ROWS: &str = "List the rows added by hand, the newest first, and what became of them";
 pub const ALL: &str = "List what Symbiote added, too";

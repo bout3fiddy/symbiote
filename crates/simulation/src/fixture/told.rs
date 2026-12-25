@@ -251,6 +251,7 @@ fn by_hand(after: &str, is_moving: bool, asked: &[&str], end: &str) -> Result<()
         files: vec![],
         test: None,
         patch: None,
+        overrules: vec![],
     };
     let refusal = repo.tell(&told).unwrap_err().to_string();
     assert!(refusal.contains("models review it"), "{refusal}");
@@ -267,11 +268,7 @@ fn by_hand(after: &str, is_moving: bool, asked: &[&str], end: &str) -> Result<()
         let is_asked = model.1.contains(&step);
         assert_eq!(is_asked, asked.contains(&step), "{step}: {:?}", model.1);
     }
-    let why = if is_moving {
-        "before substring"
-    } else {
-        "Math.floor"
-    };
+    let why = ["Math.floor", "before substring"][usize::from(is_moving)];
     assert!(model.2.is_empty() || model.2.contains(why), "{}", model.2);
     let row = now(&repo, &row["id"])?;
     assert_eq!((&row["state"], &row["runs"]), (&json!(end), &json!([1])));

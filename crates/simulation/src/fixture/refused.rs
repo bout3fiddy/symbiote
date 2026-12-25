@@ -222,6 +222,7 @@ fn told(kind: Kind, parent: Option<u64>, words: &str) -> Told {
         files: Vec::from_iter(is_tested.then(|| case.path.into())),
         test: is_tested.then(|| FLAWED.into()),
         patch: by_hand.then(|| words.into()),
+        overrules: vec![],
     }
 }
 

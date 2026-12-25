@@ -207,6 +207,7 @@ impl Repo {
             return Ok(true);
         }
         let (all, rows) = (rows, resting(rows));
+        plan.overruled = self.overruled(all, &plan.base.head);
         let Some((row, step)) = rows.first().and_then(|row| Some((row, row.step()?))) else {
             let request = told(all);
             plan.basis = (!request.is_empty()).then(|| Basis {
@@ -223,16 +224,14 @@ impl Repo {
             plan.basis = Some(basis);
             return Ok(true);
         }
-        let request = told(&rows[usize::from(step == Step::Find)..]);
-        let source = request.get("source").and_then(Value::as_str);
-        let source = source.filter(|path| plan.documents.contains_key(*path));
-        let source = source.map(str::to_owned);
+        let request = json!(told(&rows[usize::from(step == Step::Find)..]));
+        let source = request["source"].as_str().map(str::to_owned);
+        let source = source.filter(|path| plan.documents.contains_key(path));
         let version = source.as_ref().map(|path| plan.documents[path].as_str());
         let text = version.map(|version| self.document(version)).transpose()?;
-        let is_now = |one: &Row| match (&one.body, &text) {
-            (Body::Project(document), _) => one.id != row.id || version == Some(&document.oid),
-            (_, Some(text)) => one.is_said(text),
-            (_, None) => true,
+        let is_now = |one: &Row| match &one.body {
+            Body::Project(document) => one.id != row.id || version == Some(&document.oid),
+            _ => text.as_ref().is_none_or(|text| one.is_said(text)),
         };
         if !rows.iter().all(is_now) {
             return Ok(false);
@@ -241,7 +240,7 @@ impl Repo {
         let mut basis = Basis {
             rows: vec![row.clone()],
             source,
-            request: Value::Object(request),
+            request,
             ..Basis::default()
         };
         if basis.request.get("report").is_some() {
@@ -257,6 +256,7 @@ impl Repo {
                 ("person", json!(person(all))),
                 ("refused", json!(refusals(&looks))),
                 ("repaired", json!(fixes(&looks))),
+                ("overruled", json!(plan.overruled)),
             ];
             let is_told = |(_, told): &(&str, Value)| *told != json!("") && *told != json!([]);
             let more = more.into_iter().filter(is_told);

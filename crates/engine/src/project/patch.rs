@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
-use symbiote_core::Claim;
+use symbiote_core::{Claim, Overruled, keeps_tests};
 
 const TEST_NAME_CHARS_MAX: usize = 80;
 
@@ -76,9 +76,22 @@ impl Snapshot {
         Ok(edits)
     }
 
-    pub fn kept_test(&self, plan: &Plan, edit: &Edit) -> Result<Option<Claim>, String> {
+    pub fn kept_tests(&self, plan: &Plan, edit: &Edit) -> Result<Vec<Claim>, String> {
+        let files = self.try_patched(plan, edit)?;
+        let claim = |title: &str, test: &Patch| Claim {
+            title: title.to_owned(),
+            probe: test.contents.clone(),
+            existing: Some(test.path.clone()),
+            ..Claim::default()
+        };
+        let overruled = plan.overruled.iter().filter_map(|test| {
+            let file = files.iter().find(|file| file.path == test.path)?;
+            let is_new = !file.contents.contains(&test.text);
+            is_new.then(|| claim(&test.name, file))
+        });
+        let mut tests: Vec<_> = overruled.collect();
         let Ok(own) = &plan.kept_test else {
-            return Ok(None);
+            return Ok(tests);
         };
         let title = edit.test.clone().unwrap_or_default();
         let is_kept = |file: &Patch| {
@@ -86,7 +99,7 @@ impl Snapshot {
                 && file.contents.matches(&title).count() == 1
         };
         let is_short = title.chars().count() <= TEST_NAME_CHARS_MAX;
-        let test = self.try_patched(plan, edit)?.into_iter().find(is_kept);
+        let test = files.iter().find(|file| is_kept(file));
         let Some(test) = test.filter(|_| is_short) else {
             return Err(format!(
                 "no fix without its test: add one and name it in \"test\", exactly as in the \
@@ -95,12 +108,9 @@ impl Snapshot {
             ));
         };
         assert!(plan.hardening.contains_key(&test.path));
-        Ok(Some(Claim {
-            title,
-            probe: test.contents,
-            existing: Some(test.path),
-            ..Claim::default()
-        }))
+        tests.push(claim(&title, test));
+        tests.dedup();
+        Ok(tests)
     }
 }
 
@@ -209,7 +219,7 @@ impl Edits {
                         "edit touches more than {HARDENING_FILES_MAX} hardening files"
                     ));
                 }
-                check_hardening(file, original)?;
+                check_hardening(file, original, &plan.overruled)?;
             } else if nonempty(original).saturating_sub(nonempty(&file.contents))
                 > PROD_NET_DELETED_LINES_MAX
             {
@@ -252,7 +262,7 @@ fn nonempty(text: &str) -> usize {
     text.lines().filter(|l| !l.trim().is_empty()).count()
 }
 
-fn check_hardening(file: &Patch, orig: &str) -> Result<(), String> {
+fn check_hardening(file: &Patch, orig: &str, tests: &[Overruled]) -> Result<(), String> {
     let new_nonempty = nonempty(&file.contents);
     let orig_nonempty = nonempty(orig);
     let added_lines = new_nonempty.saturating_sub(orig_nonempty);
@@ -264,15 +274,15 @@ fn check_hardening(file: &Patch, orig: &str) -> Result<(), String> {
             file.path
         ));
     }
-    if !symbiote_core::is_strictly_additive(orig, &file.contents) {
+    if !keeps_tests(&file.path, (orig, &file.contents), tests) {
         return Err(format!(
             "hardening edit in {} must keep every line and add new ones after the last line \
-                     of code, where only closing brackets may follow",
+                     of code, where only closing brackets may follow. Only a test in overruled is \
+                     rewritten, in its place",
             file.path
         ));
     }
-    assert!(added_lines > 0);
-    assert_eq!(new_nonempty, orig_nonempty + added_lines);
+    assert!(added_lines > 0 || !tests.is_empty());
     let skip_tokens = [
         "test.skip(",
         "it.skip(",

@@ -192,7 +192,7 @@ impl Controller<'_> {
         let claim = next.step.claim().or(known);
         let (plan, snapshot) = self.rebuild(run, claim, next.hunter.as_deref())?;
         if let Step::Verify(fix) | Step::Review(fix) | Step::Publish(fix) = &next.step
-            && let Err(why) = snapshot.kept_test(&plan, &fix.edit)
+            && let Err(why) = snapshot.kept_tests(&plan, &fix.edit)
         {
             next.attempts.untested(fix, &why);
             next.step = next.step.untested();

@@ -78,6 +78,7 @@ pub(super) struct Call {
 
 pub(super) struct Crew<'a> {
     pub(super) hunts: Vec<Value>,
+    pub(super) fixes: Vec<Value>,
     verdict: &'static str,
     pub(super) asked: Vec<Call>,
     meanwhile: &'a dyn Fn() -> Result<()>,
@@ -87,6 +88,7 @@ impl Crew<'_> {
     pub(super) fn new(hunts: &[Value], verdict: &'static str) -> Self {
         Self {
             hunts: hunts.to_vec(),
+            fixes: vec![],
             verdict,
             asked: vec![],
             meanwhile: &|| Ok(()),
@@ -132,9 +134,9 @@ impl Model for Crew<'_> {
                 decode(input.profile, response(json!({"edits":"range.ts"})))
             }
             "repair" => {
-                let mut fix = sample(Runtime::Bun).fix();
+                let told = request["messages"].to_string();
+                let mut fix = self.fixes.pop().unwrap_or_else(|| draft(&told));
                 fix["invariant"] = json!(LEARNT);
-                fix["edits"][0]["after"] = json!(drafted(&request["messages"].to_string()));
                 decode(input.profile, metered_response(fix, paid))
             }
             "judge" | "review" => {
@@ -177,6 +179,12 @@ pub(super) fn drafted(told: &str) -> String {
         "Math.min{}",
         ".bind(null)".repeat(told.matches(TWICE).count())
     )
+}
+
+fn draft(told: &str) -> Value {
+    let mut fix = sample(Runtime::Bun).fix();
+    fix["edits"][0]["after"] = json!(drafted(told));
+    fix
 }
 
 fn judged(verdict: &str, request: &str, is_corrected: bool) -> Value {
@@ -557,6 +565,7 @@ fn wrong_sentence() -> Result<()> {
             files: vec![],
             test: None,
             patch: None,
+            overrules: vec![],
         })?;
         let told = json!([again["id"], again["state"], again["note"].is_string()]);
         assert_eq!(told, json!([rule, state, state == "declined"]));
@@ -787,7 +796,7 @@ pub(super) fn told_otherwise(repo: &Repo) -> Result<()> {
     set_aside(repo)
 }
 
-fn dispute(root: &Path) -> Result<(Repo, u64)> {
+pub(super) fn dispute(root: &Path) -> Result<(Repo, u64)> {
     let repo = one(root)?;
     told_otherwise(&repo)?;
     let hunt = found("upper bound", sample(Runtime::Bun).probe);
@@ -809,7 +818,7 @@ fn dispute(root: &Path) -> Result<(Repo, u64)> {
     Ok((repo, bug))
 }
 
-fn three(repo: &Repo, bug: u64) -> Result<Vec<Option<Outcome>>> {
+pub(super) fn three(repo: &Repo, bug: u64) -> Result<Vec<Option<Outcome>>> {
     let above = repo.above(bug)?.into_iter();
     Ok(above.take(3).map(|row| row.outcome).collect())
 }
@@ -927,8 +936,7 @@ fn handed_in() -> Result<()> {
     ] {
         let dir = tempdir()?;
         let (repo, bug) = dispute(dir.path())?;
-        let test = Some(sample(Runtime::Bun).probe.to_owned());
-        let told = report(&repo, WORDS, Some("range.ts"), test)?;
+        let told = overruled::say(&repo, WORDS, None, &[])?;
         let is_open = (&told["id"], &told["state"]);
         assert_eq!(is_open, (&json!(bug), &json!("waiting")));
         assert_eq!(three(&repo, bug)?, [None, None, Some(Written)]);

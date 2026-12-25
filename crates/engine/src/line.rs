@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use symbiote_core::intent::{PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, OPEN_MAX, Waiting, is_quiet, line_up};
 use symbiote_core::pace::DAY_MS;
-use symbiote_core::{Action, Claim, Outcome, Severity};
+use symbiote_core::{Action, Claim, Outcome, Overruled, Severity};
 pub use told::Told;
 use told::unused;
 pub(crate) use told::{drop_bug, hand_over};
@@ -43,14 +43,6 @@ const ADD: &str = "INSERT INTO line (kind, parent, words, body, added_by, run, s
         words = iif(excluded.added_by = 'agent' AND state <> 'done', excluded.words, words),
         added_by = iif(excluded.added_by = 'agent' AND state <> 'done', 'agent', added_by)
     RETURNING id";
-const SETTLE: &str = "WITH bug (id, files) AS (
-        SELECT id, parent FROM line WHERE kind = 'bug' AND outcome = 'disputed' AND same = ?1
-        ORDER BY id DESC LIMIT 1
-    )
-    UPDATE line SET outcome = iif(kind = 'invariant', 'written', NULL),
-        state = CASE kind WHEN 'bug' THEN 'waiting' WHEN 'files' THEN 'taken' ELSE 'done' END
-    WHERE outcome = 'disputed' AND id IN (SELECT id FROM bug UNION SELECT files FROM bug
-        UNION SELECT parent FROM line WHERE id IN (SELECT files FROM bug))";
 const TAKE: &str =
     "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1, takes = takes + 1,
         misses = 0
@@ -187,6 +179,8 @@ pub struct Invariant {
     pub wrong: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_source_wrong: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overruled: Vec<Overruled>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -297,6 +291,7 @@ impl Body {
             spans,
             wrong: None,
             is_source_wrong: false,
+            overruled: Vec::new(),
         })
     }
 
@@ -388,9 +383,6 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
         draft.run.is_some() || is_given || draft.body.kind() < Kind::Proof,
         "it needs the run that proved it"
     );
-    if draft.added_by == AGENT {
-        assert!(db.execute(SETTLE, [draft.same()])? <= 3);
-    }
     let record = database::record(draft, ROW_BYTES_MAX)?;
     let id = db.query_row(ADD, (record, draft.same()), |row| row.get(0))?;
     if draft.added_by == AGENT {

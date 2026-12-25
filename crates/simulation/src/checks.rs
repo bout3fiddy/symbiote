@@ -16,6 +16,7 @@ pub(super) fn replay() -> Result<()> {
         "model family mismatch"
     );
     additions();
+    rewritten();
 
     Ok(())
 }
@@ -42,6 +43,68 @@ fn additions() {
         assert!(!is_additive(test, after), "taken from a test: {after}");
     }
     assert!(!is_additive("a\nb", "a\nbc\nd"));
+}
+fn rewritten() {
+    use symbiote_core::{Overruled, keeps_tests, test_text};
+    const OLD: &str = "test('old', () => {\n  a()\n\n  b()\n})";
+    let [one, two] = ["one", "two"].map(|name| format!("test('{name}', () => {{\n  {name}()\n}})"));
+    let source = format!("{one}\n\n{OLD}\n\n{two}\n");
+    assert_eq!(test_text(&source, "old"), Some(OLD));
+    for (source, name, text) in [
+        (
+            "def test_a():\n    a()\n\ndef b():\n    b()\n",
+            "test_a",
+            "def test_a():\n    a()",
+        ),
+        (
+            "func TestA(t *T) {\n\ta()\n}\nfunc B() {\n}\n",
+            "TestA",
+            "func TestA(t *T) {\n\ta()\n}",
+        ),
+        (
+            "g(() => {\n  it(\"a\", () => b())\n})\n",
+            "a",
+            "  it(\"a\", () => b())",
+        ),
+    ] {
+        assert_eq!(test_text(source, name), Some(text));
+    }
+    let twice = format!("{source}{OLD}\n");
+    let header = "test(\n  'old',\n  () => {\n    a()\n  },\n)\n";
+    for (source, name) in [
+        (&*twice, "old"),
+        (header, "old"),
+        (&source, "ol"),
+        (&source, ""),
+    ] {
+        assert_eq!(test_text(source, name), None, "{name:?} in {source}");
+    }
+    let test = |path: &str| Overruled {
+        path: path.into(),
+        name: "old".into(),
+        text: OLD.into(),
+    };
+    let new = "test('old', () => {\n  c()\n})";
+    let keeps = |path, before: &str, after: &str| keeps_tests("a", (before, after), &[test(path)]);
+    let rewritten = source.replace(OLD, new);
+    let longer = format!("{rewritten}\ntest('new', () => d())\n");
+    assert!(keeps("a", &source, &rewritten) && keeps("a", &source, &longer));
+    assert!(!keeps("b", &source, &rewritten), "a name in another file");
+    let since = source.replace("  a()", "  a(1)");
+    assert!(
+        !keeps("a", &since, &rewritten),
+        "another text than the one read"
+    );
+    for (kept, lost) in [
+        ("  one()", "  1"),
+        ("  two()", "  2"),
+        (new, ""),
+        ("'old'", "'o'"),
+    ] {
+        let after = rewritten.replace(kept, lost);
+        assert_ne!(after, rewritten);
+        assert!(!keeps("a", &source, &after), "lost {kept}");
+    }
 }
 fn advisory_sweep() -> Result<()> {
     use symbiote_engine::lockfiles::{

@@ -41,6 +41,7 @@ mod learning;
 mod line;
 mod memory;
 mod model;
+mod overruled;
 mod panel;
 mod pipeline;
 mod rebase;
@@ -121,7 +122,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 37] = [
+const SCENES: [Scene; 38] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -152,6 +153,7 @@ const SCENES: [Scene; 37] = [
     ("rules searched together", together::replay),
     ("from files to a fix", hunt::replay),
     ("refused rows", refused::replay),
+    ("overruled tests", overruled::replay),
     ("several finds", finds::replay),
     ("rules of the whole application", whole::replay),
     ("changed files", changes::replay),
@@ -196,6 +198,7 @@ fn report(repo: &Repo, words: &str, file: Option<&str>, test: Option<String>) ->
         files: file.map(str::to_owned).into_iter().collect(),
         test,
         patch: None,
+        overrules: vec![],
     })
 }
 

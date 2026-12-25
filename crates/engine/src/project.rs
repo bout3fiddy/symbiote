@@ -31,7 +31,7 @@ const EDIT_BYTES_MAX: usize = SOURCE_BYTES_MAX;
 pub(crate) const MANIFEST_BYTES_MAX: usize = 1024 * 1024;
 const CHANGE_DIFF_BYTES_MAX: usize = 12 * 1024;
 const REPO_DOCS_BYTES_MAX: usize = 12 * 1024;
-const HARDENING_FILES_MAX: usize = 2;
+pub const HARDENING_FILES_MAX: usize = 2;
 pub const HARDENING_ADDED_LINES_MAX: usize = 80;
 pub const HARDENING_ADDED_BYTES_MAX: usize = 6 * 1024;
 const PROD_NET_DELETED_LINES_MAX: usize = 40;
@@ -100,6 +100,7 @@ pub struct Plan {
     pub mode: String,
     pub undo: Option<crate::Undo>,
     pub basis: Option<Basis>,
+    pub overruled: Vec<symbiote_core::Overruled>,
     pub(crate) documents: std::collections::BTreeMap<String, String>,
     config: (Config, serde_json::Value),
     files: Vec<File>,
