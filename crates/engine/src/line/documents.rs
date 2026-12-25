@@ -1,6 +1,7 @@
 use super::*;
 use crate::project::{CONFIGURATION, Inventory, SPEC};
 use crate::{Plan, Sheet};
+use std::collections::BTreeMap;
 use symbiote_core::intent::{Entry, checked_names, definition, is_defined, says};
 use symbiote_core::{Reply, clipped};
 
@@ -22,6 +23,10 @@ const LOST: &str = "WITH RECURSIVE below (id) AS (
         state = 'waiting' AND kind <> 'bug'
         OR state = 'done' AND kind IN ('behaviour', 'invariant') AND outcome <> 'declined'
     )";
+const MOVED: &str = "UPDATE OR IGNORE line
+    SET body = json_replace(body, '$.source', ?2, '$.formula.file', ?2),
+        same = json_replace(same, '$[1][0]', ?2)
+    WHERE id = ?1";
 const _: () = assert!(PART_BYTES_MAX * 2 < crate::SOURCE_BYTES_MAX);
 
 pub(crate) fn parts(text: &str) -> Vec<&str> {
@@ -66,7 +71,8 @@ impl Repo {
         let sql = "SELECT DISTINCT json_array(body ->> '$.path', body ->> '$.oid') FROM line
             WHERE kind = 'project' AND coalesce(outcome, '') <> 'stale'";
         let known: BTreeSet<(String, String)> = self.read(sql, [])?.into_iter().collect();
-        let mut found = inventory.documents();
+        let documents = inventory.documents();
+        let mut found = documents.clone();
         let gone = known.iter().filter(|(path, _)| !found.contains_key(path));
         let gone: Vec<_> = gone
             .map(|(path, _)| (path.clone(), String::new()))
@@ -87,10 +93,42 @@ impl Repo {
         if changed.is_empty() {
             return Ok(());
         }
+        let moved = self.moved(&changed, &documents)?;
         self.change(|db| {
+            for (row, path) in moved {
+                db.execute(MOVED, (row, path))?;
+            }
             let mut changed = changed.iter();
             changed.try_for_each(|(path, version, text)| renew(db, path, version, text.as_deref()))
         })
+    }
+}
+
+impl Repo {
+    fn moved(
+        &self,
+        changed: &[(String, String, Option<String>)],
+        documents: &BTreeMap<String, String>,
+    ) -> Result<Vec<(u64, String)>> {
+        let (mut lost, mut moved) = (vec![], vec![]);
+        for (path, _, text) in changed {
+            let is_lost = |row: &Row| {
+                row.outcome != Some(Outcome::Stale) && !row.is_said(text.as_deref().unwrap_or(""))
+            };
+            lost.extend(self.read(RESTING, [path])?.into_iter().filter(is_lost));
+        }
+        let count = lost.len();
+        for (path, version) in documents {
+            if lost.is_empty() {
+                break;
+            }
+            let text = self.document(version)?;
+            let held = lost.extract_if(.., |row| row.is_said(&text));
+            moved.extend(held.map(|row| (row.id, path.clone())));
+        }
+        assert_eq!(lost.len() + moved.len(), count);
+        assert!(moved.iter().all(|(row, _)| *row > 0));
+        Ok(moved)
     }
 }
 

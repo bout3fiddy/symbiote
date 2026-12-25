@@ -139,7 +139,14 @@ impl Selection {
         assert!(self.bug.is_none());
         assert!(self.start.is_none());
         for next in repo.offered(now_ms()?)? {
-            let rows = repo.above(next.id)?;
+            let rows = match repo.above(next.id) {
+                Err(error) if error.is::<serde_json::Error>() => {
+                    eprintln!("Row {} can't be read: {error:#}", next.id);
+                    repo.change(|db| line::withdraw(db, next.id, Outcome::Interrupted))?;
+                    continue;
+                }
+                rows => rows?,
+            };
             let Some(step) = rows[0].step() else {
                 continue;
             };

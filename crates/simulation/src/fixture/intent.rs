@@ -32,6 +32,8 @@ pub(super) fn replay() -> Result<()> {
     helped()?;
     meanwhile()?;
     declined()?;
+    moved()?;
+    unreadable()?;
     mended()?;
     counted()?;
     many()?;
@@ -609,6 +611,57 @@ fn declined() -> Result<()> {
     round(&repo, again)?;
     assert_eq!(ends(&repo, Kind::Behaviour)?, [Some(Outcome::Declined)]);
     assert_eq!(waiting(&repo)?, 0);
+    Ok(())
+}
+
+fn moved() -> Result<()> {
+    const OTHER: [&str; 3] = ["docs/other.md", "formal/Other.tla", "formal/Other.cfg"];
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    let steps = |steps: &[&str]| -> Result<()> {
+        for step in steps {
+            assert_eq!(round(&repo, answers)?.1[0].0, *step);
+        }
+        Ok(())
+    };
+    steps(&["derive", "read", "derive", "find"])?;
+    for (path, text) in OTHER.into_iter().zip([TEXT, MODULE, CHECKED_BY]) {
+        commit(&repo, path, Some(text))?;
+    }
+    for path in [GUIDE, SPEC, "formal/UpperLimit.cfg"] {
+        commit(&repo, path, None)?;
+    }
+    steps(&["derive", "read", "hunt", "find", "hunt", "find", "hunt"])?;
+    let (promises, rules) = (
+        listed(&repo, Kind::Behaviour)?,
+        listed(&repo, Kind::Invariant)?,
+    );
+    assert_eq!((promises.len(), rules.len()), (1, 3), "written down twice");
+    let mut rows = promises.iter().chain(&rules);
+    assert!(rows.all(|row| row.outcome == Some(Outcome::Written)));
+    let (Body::Behaviour(promise), Body::Invariant(rule)) = (&promises[0].body, &rules[0].body)
+    else {
+        bail!("other rows")
+    };
+    let file = rule.formula.as_ref().map(|formula| &*formula.file);
+    assert_eq!((&*promise.source, file), (OTHER[0], Some(OTHER[1])));
+    Ok(())
+}
+
+fn unreadable() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = start(dir.path())?;
+    commit(&repo, GUIDE, Some(TEXT))?;
+    assert_eq!(round(&repo, answers)?.1[0].0, "read");
+    let sql = "UPDATE line SET body = json_set(body, '$.quote', 5) WHERE id = 2";
+    assert_eq!(repo.write(sql, [])?, 1);
+    assert_eq!(
+        round(&repo, answers)?.1[0].0,
+        "hunt",
+        "one row stopped the work"
+    );
+    let sql = "SELECT json_quote(outcome) FROM line WHERE id = 2";
+    assert_eq!(repo.read::<Outcome>(sql, [])?, [Outcome::Interrupted]);
     Ok(())
 }
 
