@@ -61,10 +61,7 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     let plan = repo.discover(Some(Runtime::Bun))?;
     let plan = repo.plan(plan, Runtime::Bun)?;
     let known = &plan.advice.open_findings;
-    assert!(
-        known.is_empty(),
-        "a merged fix still counts as open: {known:?}"
-    );
+    assert_eq!(*known, [words], "a merged fix still counts as open");
     let next = again(repo, second)?.context("waited for main's checks")?;
     assert_eq!(next.outcome, Outcome::Ready);
     assert_eq!(

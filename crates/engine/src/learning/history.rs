@@ -1,10 +1,14 @@
 use super::*;
 use crate::{Base, Trace};
+use serde_json::json;
 use symbiote_core::standing::{Standings, weight};
 use symbiote_core::{Action, Feedback, Outcome};
 
 const OPEN: &str = "SELECT json_array(body ->> '$.target', body ->> '$.claim.title') FROM line
-    WHERE kind = 'bug' AND state <> 'done' AND body ->> '$.claim' IS NOT NULL ORDER BY id DESC";
+    WHERE kind = 'bug' AND state <> 'done' AND body ->> '$.claim' IS NOT NULL AND id NOT IN (
+        SELECT record ->> '$.run.bug' FROM run JOIN json_each(?1) ON run.id = value
+        WHERE record ->> '$.run.bug' IS NOT NULL
+    ) ORDER BY id DESC";
 
 impl Repo {
     pub(crate) fn standings(&self, learning: bool) -> Result<Standings> {
@@ -35,7 +39,7 @@ impl Repo {
         let traces = self.traces(TRAINING_RUNS)?;
         let trace_count = traces.len();
         history.proven = self.proven(&traces)?;
-        history.open = self.read(OPEN, [])?;
+        history.open = self.read(OPEN, [json!(merged).to_string()])?;
         assert!(
             traces
                 .windows(2)
