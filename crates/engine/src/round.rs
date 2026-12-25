@@ -462,6 +462,7 @@ impl Round {
 
     fn adopt(&mut self, db: &Saving<'_>, reply: &mut Reply, sheet: &mut Sheet) -> Result<()> {
         if let Reply::Rows(entries) = &*reply {
+            assert!(entries.is_empty() || sheet.meter.model.is_some());
             let model = sheet.meter.model.as_deref().unwrap_or(line::SYMBIOTE);
             return line::write_down(db, (&self.ticket, &self.plan), entries, model);
         }
