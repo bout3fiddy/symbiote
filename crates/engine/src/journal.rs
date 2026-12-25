@@ -778,12 +778,9 @@ impl Trace {
             Reply::Simulate(Verdict::Skipped) => "skipped",
             Reply::Simulate(Verdict::Passed) | Reply::Baseline => "passed",
             Reply::Hunt(Some(claim)) => {
+                assert!(claim.existing.is_none());
                 self.claimed(claim);
-                if claim.existing.is_some() {
-                    "existing_test"
-                } else {
-                    "found"
-                }
+                "found"
             }
             Reply::Rows(_) if reply.has_rows() => "written",
             Reply::Rows(_) | Reply::Hunt(None) => "no_finding",
