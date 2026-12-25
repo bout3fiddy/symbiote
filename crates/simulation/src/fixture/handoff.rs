@@ -67,7 +67,7 @@ fn run_once(
     Controller {
         repo,
         options: Options {
-            rounds_per_day: 20,
+            hunts_per_day: 20,
             runtime: Some(Runtime::Bun),
             ..options()
         },

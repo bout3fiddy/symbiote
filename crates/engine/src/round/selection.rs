@@ -103,13 +103,13 @@ impl Selection {
         state: &State,
         plan: &mut Plan,
         hunters: &[&str],
-        is_told: bool,
+        (is_told, can_hunt): (bool, bool),
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
         let busy = repo.held_files(state)?;
         let mut offered = repo.offered(now_ms()?)?;
-        offered.retain(|row| row.kind <= Kind::Bug && (row.is_reported || !is_told));
+        offered.retain(|row| row.starts(is_told, can_hunt));
         let seen = offered.iter().map(|row| row.id).collect();
         let mut selected = Self::default();
         let is_first = offered.first().is_some_and(|row| row.is_reported);
@@ -126,7 +126,7 @@ impl Selection {
                 _ => selected.follow(repo, plan, &next, &busy, hunters)?,
             }
         }
-        if selected.start.is_none() && !is_told {
+        if selected.start.is_none() && !is_told && can_hunt {
             let again = repo.look_once_more(&seen, &busy, hunters)?;
             if let Some(next) = again {
                 *tried = Some(Tried::Row(next));
@@ -341,8 +341,8 @@ impl Repo {
         repo.study(&now)?;
         let runtime = now.selection();
         let mut plan = repo.plan(now, runtime)?;
-        let first =
-            Selection::resolve(&repo, &repo.state()?, &mut plan, hunters, false, &mut None)?;
+        let (state, may) = (repo.state()?, (false, true));
+        let first = Selection::resolve(&repo, &state, &mut plan, hunters, may, &mut None)?;
         let row = first.bug.or(first.row).map(|id| repo.row(id)).transpose()?;
         assert_eq!(row.is_some(), first.start.is_some());
         let step = |row: Row| Some((row.step().or(first.start)?.action()?, row));

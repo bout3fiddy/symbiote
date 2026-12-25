@@ -531,12 +531,13 @@ struct Attach {
     interval: u64,
     #[arg(
         long,
-        help=help::ROUNDS_PER_DAY,
+        alias="rounds-per-day",
+        help=help::HUNTS_PER_DAY,
         default_value_t=u32::MAX,
         hide_default_value=true,
         value_parser=clap::value_parser!(u32).range(1..)
     )]
-    rounds_per_day: u32,
+    hunts_per_day: u32,
     #[arg(
         long,
         conflicts_with = "auto_land",
@@ -571,7 +572,6 @@ fn describe(event: Event, json: bool) {
                 assert!(run.ticket.proposal.is_some());
             }
         }
-        Event::Budget { rounds, .. } => assert!(*rounds > 0),
     }
     if json {
         report(json!(event), true);
@@ -586,7 +586,6 @@ fn describe(event: Event, json: bool) {
                 println!("  {}\n  {}", p.branch, p.title);
             }
         }
-        Event::Budget { rounds, .. } => println!("UTC daily limit reached ({rounds} rounds)"),
     }
 }
 
@@ -669,7 +668,7 @@ fn status(path: &Path, json: bool) -> Result<()> {
     let today = state.budget.used(now_ms()? / DAY_MS);
     report(
         json!({
-            "checkout":repo.root,"state_dir":repo.state_dir,"rounds_today":today,
+            "checkout":repo.root,"state_dir":repo.state_dir,"hunts_today":today,
             "running":repo.running()?,"paused":repo.is_paused()?,"jobs":repo.working()?,
             "unfinished":repo.unfinished()?,"queue":state.queue,"bugs":repo.bug_counts()?,
             "waiting":state.waiting,

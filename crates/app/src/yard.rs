@@ -9,12 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use symbiote_engine::{Repo, now_ms};
+use symbiote_core::pace::DAY_MS;
+use symbiote_engine::{Repo, bounded, now_ms};
 
 const BEAT: Duration = Duration::from_millis(700);
 const HEAD_BEAT: Duration = Duration::from_secs(20);
 const BUDGET_BEAT: Duration = Duration::from_secs(45);
 const FOLLOWERS_MAX: usize = 48;
+const STATUS_BYTES_MAX: usize = 128 * 1024;
 const _: () = {
     assert!(BEAT.as_millis() < HEAD_BEAT.as_millis());
     assert!(HEAD_BEAT.as_secs() < BUDGET_BEAT.as_secs());
@@ -47,6 +49,7 @@ struct Sheet<'a> {
     reading: bool,
     running: bool,
     paused: bool,
+    hunts: Option<u64>,
     active: &'a [u64],
     budget: &'a Value,
     runs: Vec<&'a Run>,
@@ -76,6 +79,7 @@ pub struct Yard {
     reading: bool,
     running: bool,
     paused: bool,
+    hunts: Option<u64>,
     asking: bool,
     head_at: Option<Instant>,
     budget_at: Option<Instant>,
@@ -119,6 +123,7 @@ impl Yard {
             reading: false,
             running: false,
             paused: false,
+            hunts: None,
             asking: false,
             head_at: None,
             budget_at: None,
@@ -226,6 +231,7 @@ impl Yard {
             reading: self.reading,
             running: self.running,
             paused: self.paused,
+            hunts: self.hunts,
             active: &self.runs.active,
             budget: &self.budget,
             runs: runs
@@ -257,8 +263,9 @@ impl Yard {
             self.read_code();
             let running = self.repo.running().unwrap_or(false);
             let paused = self.repo.is_paused().unwrap_or(false);
-            if (running, paused) != (self.running, self.paused) {
-                (self.running, self.paused) = (running, paused);
+            let hunts = self.hunts().unwrap_or(None);
+            if (running, paused, hunts) != (self.running, self.paused, self.hunts) {
+                (self.running, self.paused, self.hunts) = (running, paused, hunts);
                 self.step();
             }
         }
@@ -271,6 +278,15 @@ impl Yard {
             thread::spawn(move || asks.send(Ask::Budget(budget_of().ok())));
         }
         assert!(self.code_version <= self.version);
+    }
+
+    fn hunts(&self) -> Result<Option<u64>> {
+        let status = bounded(&self.repo.state_dir.join("service.json"), STATUS_BYTES_MAX)?;
+        let status: Value = serde_json::from_slice(&status)?;
+        let limit = status["hunts_per_day"].as_u64();
+        assert!(limit != Some(0));
+        let used = self.repo.state()?.budget.used(now_ms()? / DAY_MS);
+        Ok(limit.filter(|limit| u64::from(used) >= *limit))
     }
 
     fn read_code(&mut self) {

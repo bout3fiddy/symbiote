@@ -54,7 +54,8 @@ export function doing(facts: Facts, now: number): { kind: 'open' | 'working' | '
   if (yard.paused) return { kind: 'open', word: 'Paused', note: 'Nothing new starts until it is resumed' }
   if (stopped(facts)) return { kind: 'open', word: 'Stopped', note: `Last seen ${ago(last_seen(facts), now)}` }
   const wait = Number(yard.budget?.wait_ms ?? 0)
-  return { kind: 'quiet', word: 'Waiting', note: wait > 0 ? `For its allowance, back in ${Math.max(1, Math.round(wait / 60_000))} min` : 'The next file starts soon' }
+  const rest = yard.hunts ? `No more than ${many(yard.hunts, 'hunt')} a day, the next at ${new Date((Math.floor(now / day) + 1) * day).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}` : 'The next file starts soon'
+  return { kind: 'quiet', word: 'Waiting', note: wait > 0 ? `For its allowance, back in ${Math.max(1, Math.round(wait / 60_000))} min` : rest }
 }
 
 export function by_need(list: { facts: Facts; points: Point[] }[]): { facts: Facts; points: Point[] }[] {

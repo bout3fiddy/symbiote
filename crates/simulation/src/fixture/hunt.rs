@@ -26,6 +26,7 @@ const PASSING: &str = "import { test, expect } from 'bun:test'\n\
 
 pub(super) fn replay() -> Result<()> {
     walked()?;
+    hunted_out()?;
     turned_down()?;
     wrong_sentence()?;
     wrong_promise()?;
@@ -306,6 +307,34 @@ fn walked() -> Result<()> {
     let tried = kinds.filter_map(|kind| kind["tries"].as_f64());
     assert_eq!((spent, tried.sum::<f64>().round()), (2, 2.0));
     told_of(&repo)
+}
+
+fn hunted_out() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    let set = |day, rounds| -> Result<()> {
+        let mut state = repo.state()?;
+        state.budget = symbiote_core::Budget { day, rounds };
+        repo.save(&state)
+    };
+    let limit = options().hunts_per_day;
+    let bug = resume::found(sample(Runtime::Bun), None)?;
+    repo.add_row(&bug.draft())?;
+    set(options().day, limit)?;
+    let (outcome, crew) = work(&repo, &[], "supported")?;
+    assert_eq!((outcome, crew.steps()[0]), (Outcome::Ready, "judge"));
+    for step in ["derive", "read", "derive", "derive", "find", "find", "find"] {
+        assert_eq!(work(&repo, &[], "")?.1.steps(), [step], "waited for a hunt");
+    }
+    let idle = || work(&repo, &[], "").err().map(|error| error.to_string());
+    assert_eq!(idle().as_deref(), Some("no work"), "hunted on");
+    commit(&repo, "more.md", Some(TEXT))?;
+    assert_eq!(work(&repo, &[], "")?.1.steps(), ["read"], "left unread");
+    assert_eq!(repo.state()?.budget.rounds, limit, "counted another step");
+    set(options().day - 1, limit)?;
+    assert_eq!(work(&repo, &[nothing()], "")?.1.steps(), ["hunt"]);
+    assert_eq!(repo.state()?.budget.rounds, 1);
+    Ok(())
 }
 
 fn landed(repo: &Repo) -> Result<()> {

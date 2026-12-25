@@ -116,7 +116,12 @@ pub(super) fn reviewed(repo: &Repo, id: u64, event: &str) -> Result<()> {
     write(repo, REVIEW, &value)
 }
 
-pub(super) fn served(repo: &Repo, event: &str, wait_secs: u64) -> Result<Value> {
+pub(super) fn served(
+    repo: &Repo,
+    event: &str,
+    wait_secs: u64,
+    hunts_per_day: u32,
+) -> Result<Value> {
     assert!(!event.is_empty());
     assert!(event != "stopped" || wait_secs == 0);
     let attention = match repo.report(ATTENTION_RECORDS_MAX) {
@@ -131,6 +136,7 @@ pub(super) fn served(repo: &Repo, event: &str, wait_secs: u64) -> Result<Value> 
         "since_ms": now_ms()?,
         "pid": std::process::id(),
         "wait_secs": wait_secs,
+        "hunts_per_day": hunts_per_day,
         "attention": attention,
     });
     write(repo, SERVICE, &value)?;

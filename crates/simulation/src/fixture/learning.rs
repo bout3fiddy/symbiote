@@ -76,7 +76,7 @@ fn land_initial(repo: &Repo, case: Sample, policy: &Path) -> Result<String> {
         repo,
         options: Options {
             day: 7,
-            rounds_per_day: 4,
+            hunts_per_day: 4,
             ..options()
         },
         emit: &mut |_| {},
@@ -110,7 +110,7 @@ fn reintroduce(repo: &Repo, case: Sample, first: String) -> Result<()> {
         repo,
         options: Options {
             day: 7,
-            rounds_per_day: 4,
+            hunts_per_day: 4,
             ..options()
         },
         emit: &mut |_| {},

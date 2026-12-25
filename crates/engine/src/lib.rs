@@ -39,7 +39,7 @@ pub use state::{Proposal, Record, State, Ticket, Undo, atomic};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use symbiote_core::schedule::CutOff;
-use symbiote_core::{Action, Candidate, Limit, Outcome, Reply, Step};
+use symbiote_core::{Action, Candidate, Outcome, Reply, Step};
 
 #[derive(Debug)]
 pub struct StreamFailure;
@@ -110,7 +110,7 @@ pub trait Workers {
 
 pub struct Options {
     pub day: u64,
-    pub rounds_per_day: u32,
+    pub hunts_per_day: u32,
     pub runtime: Option<Runtime>,
     pub stop: fn() -> bool,
 }
@@ -121,7 +121,6 @@ pub enum Event {
     Reserved { id: u64, path: String },
     Dispatch { id: u64, action: Action },
     Finished { run: Box<Record> },
-    Budget { day: u64, rounds: u32 },
 }
 
 pub struct Controller<'a> {

@@ -501,11 +501,17 @@ impl Repo {
         Ok(offered)
     }
 
-    pub(crate) fn is_quiet(&self, now_ms: u64, tried: &BTreeSet<u64>) -> Result<bool> {
+    pub(crate) fn is_quiet(
+        &self,
+        now_ms: u64,
+        tried: &BTreeSet<u64>,
+        can_hunt: bool,
+    ) -> Result<bool> {
         let (mut waiting, ready) = self.waiting(now_ms)?;
         let count = waiting.len();
         waiting.retain(|row| row.kind >= Kind::Bug || !tried.contains(&row.id));
         assert!(waiting.len() + tried.len() >= count);
+        waiting.retain(|row| can_hunt || row.kind != Kind::Files);
         Ok(is_quiet(&waiting, ready))
     }
 

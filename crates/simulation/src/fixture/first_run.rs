@@ -42,7 +42,7 @@ pub(super) fn propose_dirty(repo: &Repo, case: Sample) -> Result<Vec<Action>> {
     let mut ctl = Controller {
         repo,
         options: Options {
-            rounds_per_day: 2,
+            hunts_per_day: 2,
             ..options()
         },
         emit: &mut emit,
@@ -80,7 +80,7 @@ pub(super) fn check_handoff(case: Sample) -> Result<()> {
     let mut automatic = Controller {
         repo: &checkout,
         options: Options {
-            rounds_per_day: 1,
+            hunts_per_day: 1,
             ..options()
         },
         emit: &mut |_| {},

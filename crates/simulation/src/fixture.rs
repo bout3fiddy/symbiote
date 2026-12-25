@@ -236,7 +236,7 @@ fn learn(repo: &Repo) -> Result<()> {
         options: options(),
         emit: &mut |_| {},
     };
-    let (day, rounds) = (controller.options.day, controller.options.rounds_per_day);
+    let (day, rounds) = (controller.options.day, controller.options.hunts_per_day);
     state.budget = symbiote_core::Budget { day, rounds };
     repo.save(&state)?;
     assert!(controller.round(&mut Cut)?.is_none(), "a round too many");
@@ -386,7 +386,7 @@ fn check_runtime(runtime: Runtime) -> Result<()> {
 fn options() -> Options {
     Options {
         day: 1,
-        rounds_per_day: 10,
+        hunts_per_day: 10,
         runtime: None,
         stop: || false,
     }

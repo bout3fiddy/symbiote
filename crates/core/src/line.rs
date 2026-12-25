@@ -75,6 +75,16 @@ pub struct Waiting {
     pub harm: Option<Severity>,
 }
 
+impl Waiting {
+    pub fn starts(&self, is_told: bool, can_hunt: bool) -> bool {
+        assert!(self.id > 0);
+        let is_held = is_told && !self.is_reported || !can_hunt && self.kind == Kind::Files;
+        let starts = self.kind <= Kind::Bug && !is_held;
+        assert!(!starts || self.is_reported || !is_told);
+        starts
+    }
+}
+
 pub fn due_again(tries: u32, now_ms: u64) -> Option<u64> {
     let rest = RESTS_MS.get(tries.saturating_sub(1) as usize);
     let due = rest.map(|rest| now_ms.saturating_add(*rest));

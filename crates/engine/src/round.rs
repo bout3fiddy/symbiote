@@ -213,10 +213,12 @@ impl Controller<'_> {
         if ready + begun >= state::HISTORY_MAX {
             return Ok(None);
         }
+        let (day, limit) = (self.options.day, self.options.hunts_per_day);
+        let can_hunt = state.budget.used(day) < limit;
         let is_open = !is_told && has_seat(Action::Hunt, &self.repo.steps()?);
         let mut offered = self.repo.offered(now_ms()?)?.into_iter();
-        let is_new = offered.any(|row| row.kind <= Kind::Bug && (row.is_reported || !is_told));
-        let is_idle = is_open && self.repo.is_quiet(now_ms()?, &BTreeSet::new())?;
+        let is_new = offered.any(|row| row.starts(is_told, can_hunt));
+        let is_idle = is_open && self.repo.is_quiet(now_ms()?, &BTreeSet::new(), can_hunt)?;
         if !is_new && !is_idle {
             return Ok(None);
         }
@@ -234,15 +236,17 @@ impl Controller<'_> {
         assert_eq!(ticket.id, state.sequence);
         let runtime = inventory.selection();
         let mut plan = self.repo.plan(inventory, runtime)?;
-        let mut selection =
-            Selection::resolve(self.repo, &state, &mut plan, hunters, is_told, tried)?;
+        let may = (is_told, can_hunt);
+        let mut selection = Selection::resolve(self.repo, &state, &mut plan, hunters, may, tried)?;
         let Some(step) = selection.start.take() else {
             return Ok(None);
         };
         ensure!(ticket.base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
-        if !step.is_front() && !self.reserve(&mut state)? {
-            return Ok(None);
+        if matches!(step, Step::Baseline | Step::Hunt) {
+            let reserved = state.budget.reserve(day, limit);
+            ensure!(reserved.is_ok(), "system day precedes the last hunt");
+            assert!((1..=limit).contains(&state.budget.rounds));
         }
         let mut working = self.repo.working()?.into_iter().filter(Working::is_placed);
         let is_busy = working.any(|run| run.target == plan.target);
@@ -257,25 +261,6 @@ impl Controller<'_> {
         };
         round.reserve(self, selection)?;
         Ok(Some(round))
-    }
-
-    fn reserve(&mut self, state: &mut State) -> Result<bool> {
-        let day = self.options.day;
-        match state.budget.reserve(day, self.options.rounds_per_day) {
-            Ok(()) => {}
-            Err(Limit::DailyRounds) => {
-                (self.emit)(Event::Budget {
-                    day,
-                    rounds: state.budget.rounds,
-                });
-                return Ok(false);
-            }
-            Err(Limit::ClockMovedBack) => anyhow::bail!("system day precedes the last reservation"),
-        }
-        assert!(state.budget.rounds > 0);
-        assert_eq!(day, state.budget.day);
-        assert!(state.budget.rounds <= self.options.rounds_per_day);
-        Ok(true)
     }
 
     fn inventory(&self) -> Result<Inventory> {

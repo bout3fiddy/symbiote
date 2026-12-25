@@ -60,7 +60,7 @@ fn select_runtime(repo: &Repo, case: Sample) -> Result<()> {
     let mut ctl = Controller {
         repo,
         options: Options {
-            rounds_per_day: 1,
+            hunts_per_day: 1,
             ..options()
         },
         emit: &mut |_| {},

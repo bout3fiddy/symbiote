@@ -34,6 +34,7 @@ pub(super) fn replay() -> Result<()> {
 #[derive(Default)]
 struct Switches {
     is_down: AtomicBool,
+    is_lost: AtomicBool,
     is_spent: AtomicBool,
     is_red: AtomicBool,
     is_reachable: AtomicBool,
@@ -201,7 +202,7 @@ impl Upstream {
 
 impl Remote for Upstream {
     fn current(&mut self, policy: &Policy) -> Result<String> {
-        if self.switches.is_down.swap(false, Ordering::Relaxed) {
+        if self.switches.is_lost.swap(false, Ordering::Relaxed) {
             self.switches.is_reachable.store(false, Ordering::Relaxed);
             bail!("GitHub transport failed");
         }
@@ -303,7 +304,7 @@ fn settings(home: &Path) -> Settings {
     Settings {
         home: home.to_owned(),
         runtime: None,
-        rounds_per_day: 1,
+        hunts_per_day: 1,
         interval_secs: DAY_SECS,
         once: false,
         auto_land: false,
@@ -314,12 +315,12 @@ fn settings(home: &Path) -> Settings {
 fn attached(
     repo: &Arc<Repo>,
     is_down: bool,
-    rounds_per_day: u32,
+    hunts_per_day: u32,
     act: impl FnOnce(&Loop<'_>) -> Result<()>,
 ) -> Result<()> {
     let home = tempdir()?;
     let settings = Settings {
-        rounds_per_day,
+        hunts_per_day,
         ..settings(home.path())
     };
     let (stage, heard) = Stage::new(repo, home.path(), is_down);
@@ -524,11 +525,11 @@ fn handed_in(case: Sample) -> Result<()> {
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
         let is_first = seen.until("reserved")?["path"] == case.path;
-        assert_eq!(seen.until("budget")?["rounds"], 1);
         let path = [case.path, "other.py"][usize::from(is_first)];
         let told = report(&repo, "a limit is not kept", Some(path), None)?;
-        seen.change(|state| state.budget.day -= 1)?;
         assert_eq!(seen.until("reserved")?["path"], ".", "no search first");
+        assert_eq!(repo.state()?.budget.rounds, 1, "counted a search");
+        seen.change(|state| state.budget.day -= 1)?;
         let working: Vec<_> = repo.working()?.iter().map(|run| run.id).collect();
         assert_eq!(working.first(), Some(&1), "waited for the long hunt");
         seen.switches.is_held.store(false, Ordering::Relaxed);
@@ -553,7 +554,7 @@ fn signs_in(seen: &Loop<'_>) -> Result<()> {
         "asked without a pause"
     );
     assert_eq!(seen.logins(), 2, "asked again with a refused sign-in");
-    seen.switches.is_down.store(true, Ordering::Relaxed);
+    seen.switches.is_lost.store(true, Ordering::Relaxed);
     seen.switches.is_reachable.store(true, Ordering::Relaxed);
     seen.switches.revision.store(1, Ordering::Relaxed);
     seen.until("github_login_pending")?;
@@ -604,16 +605,15 @@ fn delivered(case: Sample) -> Result<()> {
         seen.wake()?;
         assert_eq!(seen.until("delivery_resumed")?["id"], 1);
         assert!(seen.rests()?);
-        seen.switches.is_down.store(true, Ordering::Relaxed);
+        seen.switches.is_lost.store(true, Ordering::Relaxed);
         add(&origin, "more.py", case.source)?;
         seen.nudge()?;
         assert_eq!(seen.until("github_attention")?["wait_secs"], 1);
         assert!(seen.rests()?);
-        assert_ne!(repo.base()?.head, origin.base()?.head, "asked a lost host");
+        assert_eq!(repo.base()?.head, origin.base()?.head, "left behind main");
         let logins = seen.logins();
         seen.switches.is_reachable.store(true, Ordering::Relaxed);
         assert!(seen.rests()?, "slept through a login");
-        assert_eq!(repo.base()?.head, origin.base()?.head, "left behind main");
         assert_eq!(seen.logins(), logins, "dropped a pending login");
         Ok(())
     })

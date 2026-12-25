@@ -64,7 +64,7 @@ fn run_phase(
     let run = Controller {
         repo,
         options: Options {
-            rounds_per_day: 20,
+            hunts_per_day: 20,
             runtime: Some(Runtime::Bun),
             ..options()
         },

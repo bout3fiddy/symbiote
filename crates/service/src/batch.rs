@@ -4,7 +4,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use symbiote_core::Outcome;
 use symbiote_core::pace::Account;
 use symbiote_core::schedule::{
-    Batch, Completion, DELIVERY_WAIT_SECS, WORKERS_MAX, after_batch, sync_due,
+    Batch, Completion, DELIVERY_WAIT_SECS, REMOTE_WAKE_SECS, WORKERS_MAX, after_batch, sync_due,
 };
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
 use symbiote_providers::seeds;
@@ -41,13 +41,6 @@ impl<H: Host> Service<'_, H> {
         }
         if self.repo.is_paused()? {
             return Ok(("paused", Some(watch.delay(DAY_SECS, active))));
-        }
-        let due_secs = self.due_secs()?;
-        if self.rounds_left()? == 0 && due_secs > 0 {
-            let secs = due_secs.min(DAY_SECS - now_ms()? / 1000 % DAY_SECS);
-            assert!(secs > 0);
-            assert!(secs <= DAY_SECS);
-            return Ok(("daily_limit", Some(watch.delay(secs, active))));
         }
         let pace = self.host.pace()?;
         if !is_once && (pace.wait_ms == 0 || pace.resting()) && self.simulated(&pace)? {
@@ -104,8 +97,8 @@ impl<H: Host> Service<'_, H> {
         Ok(wait_ms.div_ceil(1000).min(DAY_SECS))
     }
 
-    fn rounds_left(&self) -> Result<u32> {
-        let limit = self.settings.rounds_per_day;
+    fn hunts_left(&self) -> Result<u32> {
+        let limit = self.settings.hunts_per_day;
         let used = self.repo.state()?.budget.used(now_ms()? / DAY_MS);
         let left = limit.saturating_sub(used);
         assert!(left <= limit);
@@ -227,9 +220,15 @@ impl<H: Host> Pool<'_, H> {
                 Err(error) => eprintln!("Left the fix in the queue: {error:#}"),
             }
         }
-        let interval_secs = settings.interval_secs.min(self.service.due_secs()?);
-        assert!(interval_secs <= DAY_SECS);
-        let (reason, planned_secs) = after_batch(result?, interval_secs);
+        let (done, due_secs) = (result?, self.service.due_secs()?);
+        assert!(due_secs <= DAY_SECS);
+        let is_spent = self.service.hunts_left()? == 0 && due_secs > 0;
+        let (reason, planned_secs) = if done.is_none() && is_spent {
+            ("daily_limit", Some(due_secs.min(REMOTE_WAKE_SECS)))
+        } else {
+            after_batch(done, settings.interval_secs.min(due_secs))
+        };
+        assert!(planned_secs.is_none_or(|secs| secs <= DAY_SECS));
         let delay = |secs| watch.delay(secs, flight.delivery);
         Ok((reason, planned_secs.map(delay)))
     }
@@ -308,12 +307,12 @@ impl<H: Host> Pool<'_, H> {
         } = self.service;
         let day = now_ms()? / DAY_MS;
         assert!(day > 0);
-        assert!(settings.rounds_per_day > 0);
+        assert!(settings.hunts_per_day > 0);
         act(&mut Controller {
             repo,
             options: Options {
                 day,
-                rounds_per_day: settings.rounds_per_day,
+                hunts_per_day: settings.hunts_per_day,
                 runtime: settings.runtime,
                 stop: settings.stop,
             },

@@ -28,7 +28,7 @@ const _: () = {
 pub struct Settings {
     pub home: PathBuf,
     pub runtime: Option<Runtime>,
-    pub rounds_per_day: u32,
+    pub hunts_per_day: u32,
     pub interval_secs: u64,
     pub once: bool,
     pub auto_land: bool,
@@ -60,7 +60,7 @@ struct Watch<S: SignIn> {
 }
 
 pub fn run(repo: &Repo, settings: &Settings, host: &impl Host) -> Result<()> {
-    assert!(settings.rounds_per_day > 0);
+    assert!(settings.hunts_per_day > 0);
     assert!(settings.interval_secs <= DAY_SECS);
     assert!(!settings.auto_land || !repo.automatic()?);
     std::fs::create_dir_all(&settings.home)?;
@@ -120,7 +120,7 @@ impl<H: Host> Service<'_, H> {
     fn mark(&self, event: &str, delay_secs: u64) -> Result<()> {
         assert!(!event.is_empty());
         assert!(delay_secs <= DAY_SECS);
-        let value = notice::served(self.repo, event, delay_secs)?;
+        let value = notice::served(self.repo, event, delay_secs, self.settings.hunts_per_day)?;
         self.host.report(value);
         Ok(())
     }

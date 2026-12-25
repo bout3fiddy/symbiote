@@ -4,7 +4,7 @@ pub const ATTACH: &str = "Hunt for bugs and prepare checked fixes, round after r
 pub const APP: &str = "Open the live dashboard for every project attached by URL, read only";
 pub const APP_PATH: &str = "A checkout to show as well as the attached projects";
 pub const PORT: &str = "Local port to serve the app on, or 0 for any free port";
-pub const STATUS: &str = "Show recent runs, interrupted work, and reserved rounds for today";
+pub const STATUS: &str = "Show recent runs, interrupted work, and today's hunts";
 pub const PAUSE: &str =
     "Start nothing new until resume, not even the next step, and show which runs are still at work";
 pub const ADD: &str = "Add a row at any step, to be worked on before all that Symbiote found";
@@ -46,8 +46,8 @@ pub const ID: &str = "Specify a positive run number from status";
 pub const ONCE: &str = "Stop after one round";
 pub const DRY_RUN: &str = "Preview without calling providers, using a temporary clone for Git URLs";
 pub const INTERVAL: &str = "Seconds to wait after a batch without a ready fix, default 0";
-pub const ROUNDS_PER_DAY: &str =
-    "Start at most this many rounds per UTC day, without a limit by default";
+pub const HUNTS_PER_DAY: &str =
+    "Start at most this many hunts per UTC day, without a limit by default. All other work goes on";
 pub const JSON: &str = "Emit machine-readable JSON with one object per event";
 pub const SEED: &str = "Choose a repeatable simulation seed";
 pub const RUNS: &str = "Set the number of simulated rounds";
