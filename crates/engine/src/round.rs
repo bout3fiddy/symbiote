@@ -295,9 +295,7 @@ impl Controller<'_> {
         assert!(!inventory.choices.is_empty());
         if let Some(policy) = self.repo.delivery_policy()? {
             ensure!(
-                !inventory.guidance.proposals_only
-                    && inventory.base.branch == policy.branch
-                    && self.repo.clean()?,
+                !inventory.guidance.proposals_only && inventory.base.branch == policy.branch,
                 "GitHub preflight changed"
             );
         }

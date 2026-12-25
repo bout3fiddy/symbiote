@@ -154,8 +154,8 @@ impl Selection {
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
-        let busy = repo.held_files(Action::Hunt)?;
-        let held = repo.held_files(Action::Prove)?;
+        let busy = repo.held_files(Action::Hunt, &plan.base.head)?;
+        let held = repo.held_files(Action::Prove, &plan.base.head)?;
         let mut offered = repo.offered(now_ms()?)?;
         let is_idle = !is_told && offered.iter().all(|row| row.step != Action::Prove);
         let is_idle = is_idle && has_seat(Action::Prove, &repo.steps()?);

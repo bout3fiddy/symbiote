@@ -160,7 +160,6 @@ impl Run {
 fn pause(repo: &Repo, is_paused: bool, json: bool) -> Result<()> {
     let at_work = repo.pause(is_paused)?;
     assert!(at_work.iter().all(|run| *run > 0));
-    assert_eq!(repo.is_paused()?, is_paused);
     let _ = notify(&storage_home()?, repo);
     report(json!({"paused":is_paused,"at_work":at_work}), json);
     Ok(())

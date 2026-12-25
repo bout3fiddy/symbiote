@@ -359,17 +359,17 @@ impl Repo {
         Ok(plan)
     }
 
-    pub(crate) fn held_files(&self, step: Action) -> Result<BTreeSet<String>> {
+    pub(crate) fn held_files(&self, step: Action, head: &str) -> Result<BTreeSet<String>> {
         let is_held = |run: &Working| match run.action {
             Action::Hunt => step == Action::Hunt,
             action => !action.is_front(),
         };
         let mut out = BTreeSet::new();
-        let cut_off = self.unfinished()?.into_iter().map(|run| run.id);
         let working = self.working()?.into_iter().filter(is_held);
         let working = working.map(|run| run.id);
+        let cut_off = self.unfinished()?.into_iter().map(|run| run.id);
         let approved = self.approvals()?;
-        let is_open = |row: &&Row| !row.merged().is_some_and(|commit| self.has(commit));
+        let is_open = |row: &&Row| !row.merged().is_some_and(|commit| self.has(commit, head));
         let approved = approved.iter().filter(is_open).filter_map(|row| row.run);
         let open: Vec<u64> = approved.chain(cut_off).chain(working).collect();
         assert!(open.iter().all(|id| *id > 0));

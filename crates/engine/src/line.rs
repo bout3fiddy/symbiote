@@ -54,7 +54,8 @@ const SETTLE: &str = "WITH bug (id, files) AS (
 const TAKE: &str =
     "UPDATE line SET state = 'taken', run = ?2, tries = tries + 1, takes = takes + 1,
         misses = 0
-    WHERE id = ?1 AND state = 'waiting' AND after_ms <= ?3 RETURNING record";
+    WHERE id = ?1 AND state = 'waiting' AND after_ms <= ?3 AND (kind <> 'files' OR parent NOT IN (
+        SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed')) RETURNING record";
 const DONE: &str = "UPDATE line SET state = 'done', outcome = ?3
     WHERE id = ?1 AND state = 'taken' AND takes = ?2";
 const PUT_BACK: &str = "UPDATE line SET state = 'waiting', after_ms = ?3, tries = ?4

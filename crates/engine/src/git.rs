@@ -144,10 +144,10 @@ impl Repo {
         Ok(Base { branch, head })
     }
 
-    pub(crate) fn has(&self, commit: &str) -> bool {
+    pub(crate) fn has(&self, commit: &str, head: &str) -> bool {
         assert!(crate::acceptance::sha(commit));
         assert!(self.root.is_absolute());
-        self.git(&["merge-base", "--is-ancestor", commit, "HEAD"])
+        self.git(&["merge-base", "--is-ancestor", commit, head])
             .is_ok()
     }
 

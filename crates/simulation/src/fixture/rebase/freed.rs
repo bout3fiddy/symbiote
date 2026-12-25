@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_providers::catalog::MODELS;
 
 const TWO: &str = "export const clampToMaximum = (n: number, limit: number) => Math.max(n, limit)\n\
     \n\n\n\n\n\nexport const raiseToMinimum = (n: number, limit: number) => Math.min(limit, n)\n";
@@ -49,8 +50,14 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     assert_eq!((host.merges, repo.base()?.head), (1, old.clone()));
     let new = host.main.clone();
     repo.git(&["push", "-q", "origin", &format!("{new}:refs/heads/main")])?;
+    let before = repo.discover(None)?;
     let watched = deliver(repo, id, &mut host, &mut probe)?;
     assert_eq!(watched["pending"]["phase"]["monitoring"], new);
+    let chosen = repo.first(before, MODELS)?.1;
+    assert!(
+        chosen.is_none(),
+        "chose a freed file on the main before the fix"
+    );
     let next = again(repo, second)?.context("waited for main's checks")?;
     assert_eq!(next.outcome, Outcome::Ready);
     assert_eq!(

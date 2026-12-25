@@ -7,7 +7,7 @@ use crate::fuse::{self, SAVES_MAX};
 use resume::AnyStage;
 use symbiote_core::line::{Kind, LOOKS_MAX, due_again};
 use symbiote_engine::BudgetStop;
-use symbiote_engine::line::{AGENT, Body, Bug, Draft, Progress, Row};
+use symbiote_engine::line::{AGENT, Body, Bug, Draft, Progress, Row, take};
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::{GLM, GLM_FLASH, MIMO, MODELS};
 
@@ -819,13 +819,16 @@ fn disputed() -> Result<()> {
         bail!("no files")
     };
     place.files.truncate(1);
-    repo.add_row(&Draft {
+    let other = repo.add_row(&Draft {
         parent: look.parent,
         words: look.words,
         body: look.body,
         added_by: look.added_by,
         run: None,
     })?;
+    let (last, now) = (repo.last_run()?, symbiote_engine::now_ms()?);
+    let taken = repo.store().change(|db| take(db, other, last, now));
+    assert!(taken.is_err(), "took what a disputed rule has below it");
     commit(&repo, SPEC, Some(&format!("{MODULE}\\* More words.\n")))?;
     commit(&repo, "other.ts", Some("export const other = 2\n"))?;
     assert_eq!(work(&repo, &[], "")?.1.steps(), ["derive"]);

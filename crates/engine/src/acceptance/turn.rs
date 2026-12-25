@@ -298,7 +298,7 @@ impl Repo {
         let is_local = !fix.is_delivered();
         assert!(fix.takes > 0);
         assert!(!is_local || !is_cut_off, "checked what an agent has");
-        if is_local && self.has(&fix.approval()?.commit) {
+        if is_local && self.has(&fix.approval()?.commit, "HEAD") {
             return self.landed(db, &fix).map(drop);
         }
         if let Body::Approval(Approved::Made(job)) = &mut fix.body

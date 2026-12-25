@@ -140,7 +140,10 @@ impl Repo {
         } else if mark.try_exists()? {
             fs::remove_file(mark)?;
         }
-        assert_eq!(self.is_paused()?, is_paused);
+        ensure!(
+            self.is_paused()? == is_paused,
+            "another command ran as well"
+        );
         let at_work = self.change(|db| rows::<u64>(db, AT_WORK, []))?;
         assert!(at_work.len() <= HISTORY_MAX);
         assert!(at_work.iter().all(|run| *run > 0));
