@@ -3,18 +3,21 @@ import { base, known_as, many } from './facts'
 import type { Behaviour, Invariant, Line, Look, Taken } from './store'
 import type { Held } from './whole'
 
-export type Kind = 'open' | 'working' | 'bare' | 'fixed' | 'checked'
+export type Kind = 'open' | 'working' | 'bare' | 'fixed' | 'checked' | 'quiet'
 export type Flaw = Invariant['bugs'][number] & { kind: 'open' | 'working' | 'fixed' | 'quiet'; known: Bug | undefined }
 export type Rule = Omit<Invariant, 'bugs' | 'behaviour'> & { behaviour: Behaviour | null; kind: Kind; said: string; area: string; flaws: Flaw[] }
 
-export const words: Record<Kind, string> = { open: 'Broken', working: 'Being checked', bare: 'Not checked yet', fixed: 'Bug fixed', checked: 'No break found' }
+export const words: Record<Kind, string> = { open: 'Broken', working: 'Being checked', bare: 'Not checked yet', fixed: 'Bug fixed', checked: 'No break found', quiet: 'No longer promised' }
 export const kinds = Object.keys(words) as Kind[]
 const harms = ['critical', 'high', 'medium', 'low']
 
 export const looked = (look: Taken) => look.state === 'done' && !['stale', 'interrupted'].includes(look.outcome ?? '')
 
 export const sources_of = ({ spans, behaviour }: Pick<Rule, 'spans' | 'behaviour'>): [string, string][] =>
-  spans.length ? spans.map((said) => [said.source, `“${said.words}”`]) : behaviour ? [[behaviour.source, behaviour.quote ? `“${behaviour.quote}”` : 'Read from here']] : []
+  spans.length ? spans.map((said) => [said.source, `“${said.words}”`]) : behaviour ? [[behaviour.source, behaviour.quote ? `“${behaviour.quote}”` : behaviour.quote === '' ? 'Learnt from a bug fixed here' : 'Read from here']] : []
+
+export const twins_of = ({ id, formula }: Rule, rules: Rule[]) =>
+  rules.filter((r) => r.id !== id && formula && r.formula?.file === formula.file && r.formula.name === formula.name).sort((a, b) => a.id - b.id)
 
 export function read_of(look: Look | undefined): string {
   if (look?.read != null) return `${look.read} of ${many(look.files, 'file')} read`
@@ -44,6 +47,7 @@ function state_of(rule: Invariant, flaws: Flaw[]): [Kind, string] {
   if (has('working')) return ['working', 'Being tested']
   if (rule.looks.some((look) => look.state === 'taken')) return ['working', rule.looks.some(looked) ? 'Being checked again' : 'Being checked']
   if (has('fixed')) return ['fixed', `Bug fixed${more}`]
+  if (rule.is_dropped) return ['quiet', flaws.some((f) => f.misread) ? 'The rule was wrong' : words.quiet]
   if (seen > 0 && seen < all) return ['bare', `No break in ${seen} of ${many(all, 'file')}`]
   if (begun > seen) return ['bare', 'Partly checked']
   const kind = seen > 0 ? 'checked' : 'bare'
@@ -74,7 +78,7 @@ export function rules_of(line: Line, facts: Facts): { behaviours: Behaviour[]; r
   const rules = line.invariants.map(({ bugs, ...rest }): Rule => {
     const flaws = bugs.map((bug) => flaw_of(bug, by_run.get(bug.run ?? 0)))
     const [kind, said] = state_of({ bugs, ...rest }, flaws)
-    return { ...rest, behaviour: by_id.get(rest.behaviour) ?? null, flaws, kind, said: rest.is_dropped ? `${said}, no longer promised` : said, area: area_of({ bugs, ...rest }, facts) }
+    return { ...rest, behaviour: by_id.get(rest.behaviour) ?? null, flaws, kind, said: rest.is_dropped && kind !== 'quiet' ? `${said}, no longer promised` : said, area: area_of({ bugs, ...rest }, facts) }
   })
   return { behaviours: [...heads.values()], rules: rules.sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind) || harms.indexOf(a.harm) - harms.indexOf(b.harm)) }
 }

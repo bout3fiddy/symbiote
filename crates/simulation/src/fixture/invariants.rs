@@ -12,6 +12,7 @@ const WEB: [(&str, &str); 3] = [
     ),
     ("check.ts", include_str!("invariants.ts")),
 ];
+const MISREAD: &str = "The text allows one more.";
 type Case = (
     &'static str,
     &'static str,
@@ -159,7 +160,7 @@ const CASES: [Case; 27] = [
     ),
 ];
 
-const DROPPED: [Case; 2] = [
+const DROPPED: [Case; 5] = [
     (
         "its promise is gone and a bug is proved",
         "Broken, no longer promised",
@@ -172,6 +173,24 @@ const DROPPED: [Case; 2] = [
         &["written", "stale"],
         &[("waiting", 2)],
     ),
+    (
+        "its text is gone and its bug is fixed",
+        "Bug fixed, no longer promised",
+        &["written"],
+        &[("landed", 1)],
+    ),
+    (
+        "its text is gone and its suspicion was wrong",
+        "No longer promised",
+        &["written"],
+        &[("refuted", 2)],
+    ),
+    (
+        "its bug showed that it is wrong",
+        "The rule was wrong",
+        &["declined"],
+        &[("refuted", 4)],
+    ),
 ];
 
 pub(super) fn replay() -> Result<()> {
@@ -182,6 +201,8 @@ pub(super) fn replay() -> Result<()> {
     for run in 1..=3 {
         keep(&repo, &json!({"run":{"id":run}}))?;
     }
+    let judge = json!({"action":"judge","result":"wrong_invariant","meter":{"summary":MISREAD}});
+    keep(&repo, &json!({"run":{"id":4},"stages":[judge]}))?;
     grown(&repo)?;
     cut(&repo)?;
     shown(&repo)?;
@@ -237,10 +258,12 @@ fn grown(repo: &Repo) -> Result<()> {
     let held = promise("It adds up")?;
     let gone = promise("It is gone")?;
     promise("It says so")?;
-    let [left, dropped] = &DROPPED;
+    let [left, dropped @ ..] = &DROPPED;
     lay(repo, Some(gone), left)?;
-    let rule = lay(repo, None, dropped)?;
-    end(repo, rule, "stale", 3)?;
+    for case in dropped {
+        let rule = lay(repo, None, case)?;
+        end(repo, rule, "stale", 3)?;
+    }
     for (nr, case) in CASES.iter().enumerate() {
         lay(repo, [Some(spec), Some(held), None][nr % 3], case)?;
     }
@@ -248,6 +271,10 @@ fn grown(repo: &Repo) -> Result<()> {
         {"source":"a.md","words":"It adds."},{"source":"b.md","words":"It shows."}]'))
         WHERE words = 'no file is known'"#;
     assert_eq!(repo.write(wide, [])?, 1);
+    let named = r#"UPDATE line SET body = json_set(body, '$.formula', json('
+        {"file":"formal/Sum.tla","name":"AddsUp","definition":"AddsUp == TRUE"}'))
+        WHERE kind = 'invariant' AND words IN (?1, 'nothing is found')"#;
+    assert_eq!(repo.write(named, [DROPPED[4].0])?, 2);
     add(repo, Some(gone), "it went with its promise", invariant())?;
     end(repo, gone, "stale", 3)?;
     Ok(())
@@ -367,6 +394,15 @@ fn shown(repo: &Repo) -> Result<()> {
         ),
     ] {
         assert_eq!(said["sources"][words], sources, "{words}");
+    }
+    let [wrong, next] = [DROPPED[4].0, "nothing is found"];
+    assert_eq!(said["misread"], json!([MISREAD]));
+    for (rule, twins) in [
+        (wrong, json!([next])),
+        (next, json!([wrong])),
+        (CASES[1].0, json!([])),
+    ] {
+        assert_eq!(said["twins"][rule], twins, "{rule}");
     }
     let headings = json!(["It is gone", "It adds up", "Touch wake", "It says so"]);
     assert_eq!(said["headings"], headings);

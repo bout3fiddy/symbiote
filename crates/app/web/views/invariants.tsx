@@ -3,11 +3,12 @@ import type { Facts } from '../facts'
 import { ago, base, known_as, many } from '../facts'
 import { Head } from '../head'
 import type { Kind, Rule } from '../invariants'
-import { blocks_of, bugs_at, held_by, kinds, line_of, looked, read_of, rules_of, said_of, sources_of, take, touched, want, words } from '../invariants'
+import { blocks_of, bugs_at, held_by, kinds, line_of, looked, read_of, rules_of, said_of, sources_of, take, touched, twins_of, want, words } from '../invariants'
 import { to_area, to_file, to_invariant, to_run, to_view } from '../links'
 import { Area, Choice, Empty, Field, Key, Panel, Row, State, Tally, Words } from '../parts'
 import type { Behaviour, Line, Taken } from '../store'
 import { ask } from '../store'
+import { short } from '../text'
 import { Whole, Wide } from '../whole'
 import { BugRows } from './shared'
 
@@ -49,7 +50,7 @@ function FileRows({ rule }: { rule: Rule }) {
 
 export const Sides = ({ value }: { value: 'Files' | 'Invariants' }) => <Choice options={['Files', 'Invariants']} value={value} hrefs={[to_view('code'), to_view('invariants')]} />
 
-const present = (rules: Rule[]) => kinds.filter((kind) => kind !== 'working' || rules.some((r) => r.kind === kind))
+const present = (rules: Rule[]) => kinds.filter((kind) => !['working', 'quiet'].includes(kind) || rules.some((r) => r.kind === kind))
 
 function Counts({ rules }: { rules: Rule[] }) {
   const count = (kind: Kind) => rules.filter((r) => r.kind === kind).length
@@ -67,7 +68,7 @@ function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boole
   const [kind, turn] = useState<Kind | ''>('')
   const [find, seek] = useState('')
   const wanted = find.trim().toLowerCase()
-  const fits = (r: Rule) => (!kind || r.kind === kind) && [r.words, r.behaviour?.words ?? '', ...r.files.map((f) => f.path)].some((text) => text.toLowerCase().includes(wanted))
+  const fits = (r: Rule) => (kind ? r.kind === kind : wanted || r.kind !== 'quiet') && [r.words, r.behaviour?.words ?? '', ...r.files.map((f) => f.path)].some((text) => text.toLowerCase().includes(wanted))
   const groups = new Map<Behaviour | null, Rule[]>()
   for (const rule of rules) if (fits(rule)) groups.set(rule.behaviour, [...(groups.get(rule.behaviour) ?? []), rule])
   const bare = whole && !kind && !wanted ? behaviours.filter((b) => b.invariants === 0) : []
@@ -79,7 +80,7 @@ function Behaviours({ behaviours, rules, whole, narrow }: Found & { whole: boole
       <div onClick={(e) => {
         const name = (e.target as Element).closest('a')?.getAttribute('layer-name')
         if (name) turn(kinds.find((each) => words[each] === name) ?? '')
-      }}><Choice options={['All', ...shown.map((each) => words[each])]} value={kind ? words[kind] : 'All'} hrefs={[]} counts={[rules.length, ...shown.map((each) => rules.filter((r) => r.kind === each).length)]} /></div>
+      }}><Choice options={['All', ...shown.map((each) => words[each])]} value={kind ? words[kind] : 'All'} hrefs={[]} counts={[rules.filter((r) => r.kind !== 'quiet').length, ...shown.map((each) => rules.filter((r) => r.kind === each).length)]} /></div>
       <List key={`${kind} ${wanted}`} items={listed} first={8} row={([behaviour, own], last) => (
         <Row
           key={behaviour?.id ?? 0} href={own[0] ? to_invariant(own[0].id) : ''} title={behaviour?.words ?? 'Added on their own'} last={last}
@@ -124,12 +125,13 @@ function Map_of({ facts, rules, area, narrow }: { facts: Facts; rules: Rule[]; a
 
 export function Invariants({ facts, area: asked, size }: { facts: Facts; area: string; size: number }) {
   const found = use_rules(facts)
-  const { behaviours, rules, more, more_behaviours } = found ?? { behaviours: [], rules: [], more: 0, more_behaviours: 0 }
+  const { behaviours, rules: every, more, more_behaviours } = found ?? { behaviours: [], rules: [], more: 0, more_behaviours: 0 }
+  const rules = every.filter((r) => r.kind !== 'quiet')
   const area = facts.areas.includes(asked) ? asked : ''
   const inside = rules.filter((r) => !area || r.area === area)
   const broken = inside.filter((r) => r.kind === 'open')
   const seen = inside.filter((r) => !['bare', 'working'].includes(r.kind)).length
-  const none = found && !behaviours.length && !rules.length
+  const none = found && !behaviours.length && !every.length
   const counted = size >= 1100 && inside.length > 0
   const drawn = rules.length > 0 && facts.stations.length > 0
   const map = drawn && <Map_of key="map" facts={facts} rules={rules} area={area} narrow={size < 700} />
@@ -155,13 +157,13 @@ export function Invariants({ facts, area: asked, size }: { facts: Facts; area: s
           <More count={more_behaviours} one="behaviour" />
         </div>
         {size < 1000 ? [beside, map] : [map, beside]}
-        {behaviours.length + rules.length > 0 && <div class="full"><Behaviours behaviours={behaviours} rules={inside} whole={!area} narrow={size < 700} /></div>}
+        {behaviours.length + every.length > 0 && <div class="full"><Behaviours behaviours={behaviours} rules={every.filter((r) => !area || r.area === area)} whole={!area} narrow={size < 700} /></div>}
       </div>
     </>
   )
 }
 
-const looks: Record<string, string> = { waiting: 'Waits for its turn', taken: 'Being checked', no_finding: 'No break found', written: 'Suspected a bug', refuted: 'Its suspicions were wrong', unproven: 'No test showed what it suspected', duplicate: 'Found what is known already', interrupted: 'Cut off', stale: 'Left out, the text or the files have changed' }
+const looks: Record<string, string> = { waiting: 'Waits for its turn', taken: 'Being checked', no_finding: 'No break found', written: 'Suspected a bug', refuted: 'Its suspicions were wrong', unproven: 'No test showed what it suspected', duplicate: 'Found what is known already', declined: 'A second model called the rule wrong', interrupted: 'Cut off', stale: 'Left out, the text or the files have changed' }
 
 export function InvariantView({ facts, id, now, size }: { facts: Facts; id: number; now: number; size: number }) {
   const found = use_rules(facts)
@@ -173,6 +175,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
   const rest = files_total - files.length
   const ran = (look: Taken) => facts.yard.runs.get(look.run ?? 0)
   const last = rule.looks[0]
+  const misread = flaws.find((f) => f.misread)?.misread ?? ''
   const kin = found.rules.filter((r) => r.behaviour === behaviour && r !== rule)
   const known = [...new Set(flaws.flatMap((f) => f.known ?? []))]
   const checked = last && looked(last) ? ran(last)?.finished_ms : null
@@ -209,7 +212,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
           <Panel title="Checks" note={partly ? 'No check is known to have read every file.' : again ? 'The files as they are now still have to be checked.' : last ? 'Newest first. Finding no break does not prove that there is none.' : ''}>
             {!last ? <Empty title="No check yet" body="Nobody has tried to break it yet." /> : <div class="list">{rule.looks.slice(0, 12).map((look, k) => {
               const run = ran(look)
-              return <Row key={k} href={run ? to_run(run.id) : ''} title={looks[look.outcome ?? look.state] ?? 'Ended early'} note={read_of(look)} end={<Words kind="small" tone="quiet">{run ? ago(run.finished_ms ?? run.started_ms, now) : ''}</Words>} last={k === Math.min(12, rule.looks.length) - 1} />
+              return <Row key={k} href={run ? to_run(run.id) : ''} title={looks[look.outcome ?? look.state] ?? 'Ended early'} note={look.outcome === 'declined' ? short(misread, 420) : read_of(look)} end={<Words kind="small" tone="quiet">{run ? ago(run.finished_ms ?? run.started_ms, now) : ''}</Words>} last={k === Math.min(12, rule.looks.length) - 1} />
             })}</div>}
             {rule.looks_total > 12 && <Words kind="small" tone="quiet">{`${many(rule.looks_total - 12, 'earlier check')} not shown.`}</Words>}
           </Panel>
@@ -217,6 +220,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
             <div class="list">
               {sources_of(rule).map(([title, note]) => <Row key={note} title={title} note={note} end={<span />} />)}
               {formula && <Row title={formula.name} note={`The same as a formula, in ${formula.file}`} end={<span />} />}
+              {twins_of(rule, found.rules).map((r) => <Row key={r.id} href={to_invariant(r.id)} title={r.words} note={`Read from the same formula ${r.id < id ? 'before' : 'later'}`} end={<State kind={r.kind} word={r.said} />} />)}
               <Row last title={base(rule.added_by)} note={`Wrote it down ${ago(rule.added_ms, now)}`} end={<span />} />
             </div>
           </Panel>

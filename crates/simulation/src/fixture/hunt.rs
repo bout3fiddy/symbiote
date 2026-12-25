@@ -361,7 +361,8 @@ fn wrong_itself(repo: &Repo) -> Result<[Option<Outcome>; 3]> {
     let map = repo.invariants(10)?;
     let shown = map["invariants"].as_array().context("no list")?;
     let row = files(repo)?;
-    assert!(shown.iter().all(|one| json!(row.parent) != one["id"]));
+    let rule = shown.iter().find(|one| json!(row.parent) == one["id"]);
+    assert_eq!(rule.context("gone from the map")?["is_dropped"], true);
     let bug = listed(repo, Kind::Bug)?.pop().context("no bug")?;
     let above = repo.above(bug.id)?;
     Ok([0, 1, 2].map(|at| above[at].outcome))

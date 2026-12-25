@@ -15,9 +15,11 @@ rule AS MATERIALIZED (
       OR up.kind = 'behaviour' AND coalesce(up.outcome, '') IN ('stale', 'declined') AS is_dropped,
     rule.id IN (SELECT of FROM bug WHERE NOT is_settled) AS is_open
   FROM line AS rule LEFT JOIN line AS up ON up.id = rule.parent
-  WHERE rule.kind = 'invariant' AND (is_open OR NOT is_dropped)
+  WHERE rule.kind = 'invariant' AND (NOT is_dropped OR rule.id IN (SELECT of FROM bug))
 ),
-shown AS MATERIALIZED (SELECT * FROM rule ORDER BY is_open DESC, id DESC LIMIT ?1),
+shown AS MATERIALIZED (
+  SELECT * FROM rule ORDER BY is_open DESC, is_dropped, id DESC LIMIT ?1
+),
 look AS MATERIALIZED (
   SELECT
     place.id, place.parent AS of, place.body,
@@ -106,9 +108,14 @@ SELECT json_object(
       'bugs', json((
         SELECT json_group_array(json_object(
           'id', id, 'run', run, 'words', words, 'state', state, 'outcome', outcome,
-          'is_settled', json(iif(is_settled, 'true', 'false'))
+          'is_settled', json(iif(is_settled, 'true', 'false')), 'misread', (
+            SELECT max(record ->> '$.meter.summary') FROM stage
+            WHERE stage.run = found.run AND record ->> '$.result' = 'wrong_invariant'
+          )
         ))
-        FROM (SELECT * FROM bug WHERE of = rule.id ORDER BY is_settled, id DESC LIMIT ?1)
+        FROM (
+          SELECT * FROM bug WHERE of = rule.id ORDER BY is_settled, id DESC LIMIT ?1
+        ) AS found
       ))
     ))
     FROM shown AS rule LEFT JOIN files ON files.of = rule.id
