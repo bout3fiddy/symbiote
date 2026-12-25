@@ -87,7 +87,7 @@ fn keep(case: Sample, tests: &str, fixes: &[Value], told: &str) -> Result<Vec<St
     Ok(serde_json::from_value(record["changed"].clone())?)
 }
 
-fn switch_on(repo: &Repo) -> Result<()> {
+pub(super) fn switch_on(repo: &Repo) -> Result<()> {
     let policy = repo.root.join(".git/policy.json");
     fs::write(&policy, r#"{"retain_regression":true}"#)?;
     repo.policy(Some(&policy)).map(drop)

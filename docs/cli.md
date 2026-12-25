@@ -5,7 +5,7 @@ Most commands take a `TARGET`, the path of a local checkout (default `.`) or a G
 | Command | What it does |
 | --- | --- |
 | [`attach`](#attach) | Hunts and repairs, round after round |
-| [`bug`, `bugs`](#bug-and-bugs) | Report a bug in your own words, and see what became of it |
+| [`add`, `bug`, `rows`](#add-bug-and-rows) | Put a row of your own in line at any step, and see what became of it |
 | [`next`, `done`](#next-and-done) | Hand out a checked fix, and take the report on it |
 | [`redo`](#redo) | Fixes a bug again without the fix that was merged for it, or gives that fix its test |
 | [`refuse`](#refuse) | Turns down an invariant whose sentence is wrong |
@@ -65,24 +65,41 @@ Every step of a round is saved together with the step that comes next. When a ro
 
 Only a request whose price never becomes known ends its round for good, because Symbiote cannot tell what it has spent. The bug it found stays in line, and a new round goes on from there without a second hunt.
 
-## bug and bugs
+## add, bug and rows
 
 ```sh
 symbiote bug "I asked for 12 with a limit of 9 and got 12 back, it should be 9" .
-symbiote bug "Asking for 12 with a limit of 9 gives 12" . --file src/range.ts --test limit.test.ts
-symbiote bugs .
+symbiote add invariant "A number never gets past the limit" .
+symbiote add files "A number never gets past the limit" . --file src/range.ts --file src/show.ts
+symbiote add proof "12 with a limit of 9" . --parent 34 --file src/range.ts --test limit.test.ts
+symbiote rows .
 ```
 
-`bug` puts a report in line, ahead of everything Symbiote found by itself. Say what someone did, what happened, and what should have happened. That is enough: Symbiote looks for the files behind it, writes a test that fails because of the bug, and then works on it like on a find of its own. Up to three models, one after the other, look for the bug in those files. Reporting the same words again while the bug is open adds nothing. If Symbiote already found the bug your test shows, your words go to that find and move it ahead.
+Symbiote works in steps, and each takes rows of one kind and adds rows of the next. `add KIND "words"` puts a row of your own in line at any of them, ahead of everything Symbiote found by itself, and so does what comes of it. `bug` is short for `add bug`.
 
-| Option | Meaning |
-| --- | --- |
-| `--file PATH` | The source file you suspect. The search for the files starts there. |
-| `--test PATH` | A test that fails because of the bug, written to stand beside that file. Skips the search and the hunt. |
+| Kind | The words | What else it needs | What happens next |
+| --- | --- | --- | --- |
+| `project` | The path of a document, or `.` for the application as a whole | Nothing | It is read for what the program promises |
+| `behaviour` | Something the program promises | Nothing | Invariants are worked out from it |
+| `invariant` | What must always hold | Nothing. `--parent` names the behaviour it follows from. | The files behind it are looked for |
+| `files` | What must always hold there. With `--parent`, how the files work. | `--file` for each file, 1 to 12, the likeliest first. `--parent` names the invariant, without it the words become one. | They are read together and tested for a way to break it |
+| `bug` | What someone did, what happened, and what should have happened | Nothing. `--file` names the file you suspect, `--test` a test that fails because of the bug and stands beside that file. | The files are looked for, then the bug. With a test, both are skipped. |
+| `proof` | What the test shows | `--parent`, a bug that has no test yet, and `--test`. `--file` too, if the bug names none. | The test is run, then a fix is written |
+| `fix` | What the patch does | `--parent`, a bug that has a test, and `--patch`, the output of `git diff` | It is tested and reviewed like any other fix |
 
-`bugs` lists the reports, the newest first, 100 at a time. `--before ID` shows the ones before that. `state` is `waiting`, `working`, or `ready` while the fix waits to be merged, and then how it ended, such as `landed`, `declined` or `no_finding`. `answer` is the last thing a round found out about it.
+Words alone can't stand for files, a test or a patch: those three have to be given. A proof only counts once the test was seen to fail, so `add proof` gives the test to the bug and shows the bug's row. If the [policy](learning.md) has `retain_regression`, the patch has to add a test of its own, and `--test` gives its name.
 
-A report is sent to the model service, like the code it is about.
+A fix waits until the bug is proved. If another fix is being checked by then, yours is next in case that one fails. If your patch fails, the next writer is told why.
+
+Adding the same thing again gives the same row. What Symbiote found already moves ahead, what it had given up starts again, and what has ended stays as it is. Only files and bugs that have ended get a new row.
+
+An open bug is known by its words or by its test, and the file you name is only a hint. So you can report it in words first and hand in the test later: its row takes the test, and new words for the same test are added to it. While a model is looking for its files, it can't, and you are asked to try again soon.
+
+An invariant that models called wrong ends as `disputed`. Add it again in the same words, and it starts anew. One you closed with `refuse` stays closed.
+
+`rows` lists the rows added by hand, the newest first, 100 at a time. `--before ID` shows the ones before that, `--kind KIND` one kind, and `--all` also what Symbiote added. `state` is `waiting`, `working`, or `ready` while a fix waits to be merged, and then how it ended, such as `written` when the next rows are there, `landed`, `declined` or `no_finding`. `below` holds the rows that came of it, `runs` the rounds that worked on it, and `answer` the last thing they found out.
+
+What you add is sent to the model service, like the code it is about.
 
 ## next and done
 
@@ -119,7 +136,7 @@ It refuses when later changes build on the old fix, because it could not be take
 symbiote refuse 468 . --because "The device loses its access, no approval is taken back"
 ```
 
-`refuse` is for an invariant whose sentence is wrong. The number is the one in its address in the app. The files found for it are dropped and nobody hunts there any more. If the sentence came from a formal spec, the next model writes a new one for the same formula and is told your reason. When the second sentence for a formula is refused as well, there is no third. Models check each other: whoever looks for the files reads the sentence against the spec first, and two judges can hold it against its source. They have to quote both, the words of the sentence and the words of the source that say something else, and Symbiote checks that they are there. A model never closes an invariant for good: where your refusal would, theirs ends it as `disputed`. Nobody hunts for it then, and `inbox` lists it with the reason until you `refuse` it.
+`refuse` is for an invariant whose sentence is wrong. The number is the one in its address in the app. The files found for it are dropped and nobody hunts there any more. If the sentence came from a formal spec, the next model writes a new one for the same formula and is told your reason. When the second sentence for a formula is refused as well, there is no third. Models check each other: whoever looks for the files reads the sentence against the spec first, and two judges can hold it against its source. They have to quote both, the words of the sentence and the words of the source that say something else, and Symbiote checks that they are there. A model never closes an invariant for good: where your refusal would, theirs ends it as `disputed`. Nobody hunts for it then, and `inbox` lists it with the reason until you `refuse` it or `add` it again.
 
 Sometimes the sentence says what its source says, but another document or a test of the project says otherwise. Then the bug that was found ends as `disputed`, and so does the invariant: nobody hunts for it or writes it anew, and `inbox` lists the round. The judges have to quote both, and the other one has to be a document or a test, not program code. Only you can say which one is right. If the source of the invariant is wrong, correct it and use `refuse`. If the code is wrong, report the bug with the test that was written for it, and it is fixed:
 

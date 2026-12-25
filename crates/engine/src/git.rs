@@ -78,7 +78,7 @@ pub(crate) fn private_dir(root: &Path) -> Result<TempDir> {
     Ok(dir)
 }
 
-fn text(cmd: &mut Command, input: Vec<u8>) -> Result<String> {
+pub(crate) fn text(cmd: &mut Command, input: Vec<u8>) -> Result<String> {
     let bytes = run(cmd, input, TEXT_BYTES_MAX, GIT_TIMEOUT_SECS)?;
     assert!(bytes.len() <= TEXT_BYTES_MAX);
     let output = String::from_utf8(bytes)?.trim_end_matches('\n').to_owned();

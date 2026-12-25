@@ -376,9 +376,11 @@ impl Round {
         sheet.fast = controller.repo.automatic()?;
         let begun = run.latest();
         sheet.origin = repo.origin(run.run.id, begun);
-        let result = match &step {
-            Step::Publish(candidate) => self.publish(repo, candidate),
-            Step::Judge(proof) if self.next.attempts.failures.is_empty() => {
+        let given = repo.given(self.ticket.bug)?;
+        let result = match (&step, &given) {
+            (Step::Repair(_), Some(fix)) => self.snapshot.hand_in(&self.plan, fix, &mut sheet),
+            (Step::Publish(candidate), _) => self.publish(repo, candidate),
+            (Step::Judge(proof), None) if self.next.attempts.failures.is_empty() => {
                 self.judge(repo, workers, &step, proof, &mut sheet)
             }
             _ => workers.execute(&step, &self.plan, &self.snapshot, &mut sheet),
@@ -388,8 +390,9 @@ impl Round {
         let ours = repo.trace(self.ticket.id)?.context("missing trace")?;
         let is_ours = ours.is_pending() && ours.latest() == begun;
         ensure!(is_ours, "worker ticket changed");
+        let given = given.filter(|_| matches!(step, Step::Repair(_)));
         match result {
-            Ok(reply) => self.record(repo, reply, sheet)?,
+            Ok(reply) => self.record(repo, reply, sheet, given)?,
             Err(error) => {
                 let run = self.leave(controller, &error, sheet)?;
                 return Ok(Turn::Ended(Box::new(run)));
@@ -445,13 +448,23 @@ impl Round {
         Ok(Reply::Publish { branch, commit })
     }
 
-    fn record(&mut self, repo: &Repo, mut reply: Reply, mut sheet: Sheet) -> Result<()> {
+    fn record(
+        &mut self,
+        repo: &Repo,
+        mut reply: Reply,
+        mut sheet: Sheet,
+        given: Option<Row>,
+    ) -> Result<()> {
         assert!(self.ticket.proposal.is_none());
         let is_moved = self.refocus(repo, &reply, &mut sheet)?;
         if let Some(row) = self.ticket.row {
             repo.recheck((&self.plan, row), &mut reply, &mut sheet)?;
         }
         repo.change(|db| {
+            if let Some(fix) = given {
+                let is_fit = matches!(reply, Reply::Repair(Some(_)));
+                line::hand_over(db, &fix, self.ticket.id, is_fit)?;
+            }
             let mut result = Some((reply, sheet));
             while let Some((reply, sheet)) = result {
                 result = self.result(db, reply, sheet, is_moved)?;

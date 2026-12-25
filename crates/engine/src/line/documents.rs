@@ -1,4 +1,4 @@
-use super::whole::WHOLE;
+use super::whole::{WHOLE, WORDS};
 use super::*;
 use crate::project::{CONFIGURATION, Inventory, SPEC};
 use crate::{Plan, Sheet};
@@ -108,7 +108,7 @@ impl Repo {
         let again = self.said_elsewhere(&changed, &documents)?;
         self.change(|db| {
             for (path, version, text) in &changed {
-                renew(db, path, version, text.as_deref())?;
+                renew(db, path, version, text.as_deref(), SYMBIOTE)?;
             }
             let mut again = again.iter();
             again.try_for_each(|path| Ok(db.execute(READ_AGAIN, [path]).map(drop)?))
@@ -240,7 +240,13 @@ pub(crate) fn lose(db: &Saving<'_>, rows: &[u64]) -> Result<()> {
     Ok(())
 }
 
-fn renew(db: &Saving<'_>, path: &str, version: &str, text: Option<&str>) -> Result<()> {
+pub(super) fn renew(
+    db: &Saving<'_>,
+    path: &str,
+    version: &str,
+    text: Option<&str>,
+    added_by: &str,
+) -> Result<Option<u64>> {
     assert_eq!(version.is_empty(), text.is_none());
     assert!(!path.is_empty());
     let replaced = db.execute(REPLACED, (path, version))?;
@@ -258,8 +264,10 @@ fn renew(db: &Saving<'_>, path: &str, version: &str, text: Option<&str>) -> Resu
         None => vec![],
     };
     assert_eq!(parts.is_empty(), text.is_none());
+    let mut first = None;
     for part in 0..parts.len() {
         let words = match parts.len() {
+            1 if path == WHOLE => WORDS.to_owned(),
             1 => path.to_owned(),
             _ => format!("{path}, part {}", part + 1),
         };
@@ -272,10 +280,11 @@ fn renew(db: &Saving<'_>, path: &str, version: &str, text: Option<&str>) -> Resu
             parent: None,
             words,
             body: Body::Project(document),
-            added_by: SYMBIOTE.into(),
+            added_by: added_by.into(),
             run: None,
         };
-        add(db, &draft)?;
+        let id = add(db, &draft)?;
+        first = first.or(Some(id));
     }
-    Ok(())
+    Ok(first)
 }

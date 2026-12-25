@@ -72,7 +72,8 @@ impl Row {
                 tell("behaviour", json!(self.words));
                 let quote = Some(&behaviour.quote).filter(|quote| !quote.is_empty());
                 tell("quote", json!(quote));
-                tell("source", json!(behaviour.source));
+                let source = Some(&behaviour.source).filter(|source| !source.is_empty());
+                tell("source", json!(source));
             }
             Body::Invariant(invariant) => {
                 tell("invariant", json!(self.words));

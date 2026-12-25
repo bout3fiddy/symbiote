@@ -6,8 +6,9 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use symbiote_core::line::Kind;
 use symbiote_core::{Action, Outcome, Reply, Step};
-use symbiote_engine::line::{Body, Document, Draft, Row, SYMBIOTE};
+use symbiote_engine::line::{Body, Document, Draft, Row, SYMBIOTE, Told};
 use symbiote_engine::{
     Bug, Controller, Event, Options, Plan, RUNNER, Record, Repo, Snapshot, Workers, process,
 };
@@ -54,6 +55,7 @@ mod seeds;
 mod service;
 mod standings;
 mod stored;
+mod told;
 mod tools;
 mod whole;
 
@@ -87,7 +89,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 34] = [
+const SCENES: [Scene; 35] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -120,6 +122,7 @@ const SCENES: [Scene; 34] = [
     ("rules of the whole application", whole::replay),
     ("changed files", changes::replay),
     ("reported bug", reported::replay),
+    ("rows by hand", told::replay),
     ("own code", first_run::own_code),
     ("handed over", handover::replay),
 ];
@@ -150,6 +153,21 @@ fn wake(repo: &Repo) -> Result<()> {
     ];
     assert!(woken.iter().sum::<usize>() <= 8, "woke {woken:?}");
     Ok(())
+}
+
+fn report(repo: &Repo, words: &str, file: Option<&str>, test: Option<String>) -> Result<Value> {
+    repo.tell(&Told {
+        kind: Kind::Bug,
+        words: words.to_owned(),
+        parent: None,
+        files: file.map(str::to_owned).into_iter().collect(),
+        test,
+        patch: None,
+    })
+}
+
+fn reports(repo: &Repo, before: Option<u64>) -> Result<Vec<Value>> {
+    repo.listed(Some(Kind::Bug), before, false)
 }
 
 fn open_bugs(repo: &Repo, is_tried: bool) -> Result<Vec<Row>> {

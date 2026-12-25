@@ -1,0 +1,390 @@
+use super::*;
+use hardening::switch_on;
+use intent::{Answers, GUIDE, SPEC, answers, commit, ends, listed, project, request};
+use resume::{AnyStage, found};
+use symbiote_core::Edit;
+use symbiote_providers::boundless::encode;
+
+const PROMISE: &str = "A number never gets past the limit";
+const REPORT: &str = "I asked for 12 with a limit of 9 and got 12 back";
+const HOW: &str = "It clamps every number";
+const OUTPUT_BYTES_MAX: usize = 256 * 1024;
+const NAME: &str = "a number stays below its limit";
+
+pub(super) fn replay() -> Result<()> {
+    patches()?;
+    refused()?;
+    for (kind, step, end) in [
+        ("project", "read", "written"),
+        ("behaviour", "derive", "written"),
+        ("invariant", "find", "written"),
+        ("files", "hunt", "no_finding"),
+    ] {
+        walked(kind, step, end).with_context(|| format!("add {kind}"))?;
+    }
+    let by_models = &["repair", "review"][..];
+    for (after, is_moving, asked, end) in [
+        ("Math.min", false, &[][..], "written"),
+        ("Math.floor", false, by_models, "written"),
+        ("Math.min", true, by_models, "stale"),
+    ] {
+        by_hand(after, is_moving, asked, end)
+            .with_context(|| format!("{after}, main moves: {is_moving}"))?;
+    }
+    searched(false)?;
+    searched(true).context("while a model hunts")?;
+    unused()?;
+    kept_test()
+}
+
+fn symbiote(repo: &Repo, words: &[&str]) -> Result<Value> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(words)
+        .arg(&repo.root)
+        .arg("--json")
+        .env("SYMBIOTE_HOME", repo.root.join(".git"));
+    let said = process::run(&mut command, vec![], OUTPUT_BYTES_MAX, 30)?;
+    assert!(!said.is_empty());
+    Ok(serde_json::from_slice(&said)?)
+}
+
+fn number(row: &Value) -> Result<u64> {
+    assert!(row["words"].is_string());
+    row["id"].as_u64().context("a row without a number")
+}
+
+fn now(repo: &Repo, id: &Value) -> Result<Value> {
+    let rows = symbiote(repo, &["rows"])?["rows"].take();
+    let rows = rows.as_array().context("no rows")?.iter();
+    let row = rows.clone().find(|row| row["id"] == *id);
+    Ok(row.context("a row nobody can see")?.clone())
+}
+
+fn refused() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    assert_eq!(symbiote(&repo, &["rows"])?["rows"], json!([]));
+    assert!(!repo.state_dir.exists(), "a look at the rows left a file");
+    let promise = symbiote(&repo, &["add", "behaviour", PROMISE])?;
+    let bug = symbiote(&repo, &["bug", REPORT])?;
+    assert_eq!(symbiote(&repo, &["add", "bug", REPORT])?["id"], bug["id"]);
+    let count = repo.rows(None, None)?.len();
+    fs::write(repo.root.join("a.test.ts"), "test")?;
+    let test = repo.root.join("a.test.ts");
+    let (test, bug) = (test.to_str().context("path")?, bug["id"].to_string());
+    let promise = promise["id"].to_string();
+    for words in [
+        &["project", "gone.md"][..],
+        &["behaviour", " "],
+        &["behaviour", PROMISE, "--file", "range.ts"],
+        &["files", PROMISE],
+        &["files", PROMISE, "--file", "range.ts", "--file", "gone.ts"],
+        &["files", PROMISE, "--file", "range.ts", "--parent", &promise],
+        &["bug", REPORT, "--file", "gone.ts"],
+        &["bug", REPORT, "--test", test],
+        &["bug", REPORT, "--patch", test],
+        &["proof", REPORT, "--parent", &bug],
+        &["proof", REPORT, "--parent", &bug, "--test", test],
+        &["fix", REPORT, "--parent", &bug, "--patch", test],
+        &["approval", REPORT, "--parent", &bug],
+    ] {
+        let taken = symbiote(&repo, &[&["add"], words].concat());
+        assert!(taken.is_err(), "took {words:?}");
+    }
+    assert_eq!(repo.rows(None, None)?.len(), count, "kept a refused row");
+    Ok(())
+}
+
+fn walked(kind: &str, step: &str, end: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    let told = [PROMISE, GUIDE][usize::from(kind == "project")];
+    let words: &[&str] = match kind {
+        "files" => &[
+            "add", kind, told, "--file", "range.ts", "--file", "other.ts",
+        ],
+        _ => &["add", kind, told],
+    };
+    let first = symbiote(&repo, words)?;
+    assert_eq!(
+        (&first["kind"], &first["state"]),
+        (&json!(kind), &json!("waiting"))
+    );
+    assert_eq!(symbiote(&repo, words)?["id"], first["id"], "added twice");
+    let (_, asked) = intent::round(&repo, answers)?;
+    assert_eq!(asked[0].0, step, "worked on something else first");
+    let asked = request(&asked[0])?;
+    let is_told = asked.to_string().contains(PROMISE);
+    assert_eq!(is_told, kind != "project", "{asked}");
+    assert_ne!(asked["source"], "", "a source without a name");
+    let row = now(&repo, &first["id"])?;
+    assert_eq!((&row["state"], &row["runs"]), (&json!(end), &json!([1])));
+    let below = row["below"].as_array().map(Vec::len);
+    assert_eq!(below > Some(0), kind != "files", "{row}");
+    let documents = symbiote(&repo, &["rows", "--all", "--kind", "project"])?;
+    assert!(documents.to_string().contains(SPEC), "{documents}");
+    let again = symbiote(&repo, words)?;
+    assert_eq!(again["id"] == first["id"], kind != "files", "{again}");
+    if kind == "files" {
+        let rule = &listed(&repo, Kind::Invariant)?[0];
+        assert_eq!(
+            (&*rule.words, json!(rule.id)),
+            (PROMISE, first["parent"].clone())
+        );
+        let rule = rule.id.to_string();
+        let looks = ["add", kind, HOW, "--parent", &rule, "--file", "range.ts"];
+        let looks = symbiote(&repo, &looks)?;
+        assert_eq!(
+            (&looks["words"], &looks["note"]),
+            (&json!(PROMISE), &json!(HOW))
+        );
+    }
+    Ok(())
+}
+
+struct Asked(Sample, Vec<&'static str>, String);
+
+impl Model for Asked {
+    fn complete(&mut self, input: Request<'_>) -> Result<Response> {
+        let request = encode(input)?["messages"].to_string();
+        let steps = [
+            ("Fix ONLY the single proven", "repair"),
+            ("SKEPTICAL REFUTATION", "judge"),
+            ("RAW PROPOSED", "review"),
+        ];
+        let step = steps.iter().find(|(mark, _)| request.contains(mark));
+        let step = step.map_or("hunt", |(_, step)| *step);
+        if !self.1.contains(&step) {
+            self.1.push(step);
+        }
+        if step == "repair" {
+            self.2 += &request;
+        }
+        AnyStage(self.0, "supported").complete(input)
+    }
+}
+
+fn worked(repo: &Repo) -> Result<(Outcome, Asked)> {
+    let case = sample(Runtime::Bun);
+    let mut team = Team {
+        sandbox: Disposable::new(case)?,
+        model: Asked(case, vec![], String::new()),
+    };
+    let mut ctl = Controller {
+        repo,
+        options: options(),
+        emit: &mut |_| {},
+    };
+    let run = ctl.round(&mut team)?.context("missing run")?;
+    Ok((run.outcome, team.model))
+}
+
+fn saved(repo: &Repo, name: &str, text: &str) -> Result<String> {
+    let path = repo.root.join(".git").join(name);
+    fs::write(&path, text)?;
+    Ok(path.to_str().context("path")?.to_owned())
+}
+
+fn patch(after: &str) -> String {
+    let case = sample(Runtime::Bun);
+    let (path, line) = (case.path, case.source.trim_end());
+    let fixed = line.replace(case.before, after);
+    assert_ne!(line, fixed);
+    format!("--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-{line}\n+{fixed}\n")
+}
+
+fn proven(repo: &Repo, bug: &str) -> Result<Value> {
+    let case = sample(Runtime::Bun);
+    let test = saved(repo, "limit.test.ts", case.probe)?;
+    let file = ["--file", case.path];
+    let proof = ["add", "proof", HOW, "--parent", bug, "--test", &test];
+    let proof = symbiote(repo, &[&proof[..], &file].concat())?;
+    assert_eq!(proof["id"].to_string(), bug, "{proof}");
+    Ok(proof)
+}
+
+fn by_hand(after: &str, is_moving: bool, asked: &[&str], end: &str) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let bug = symbiote(&repo, &["bug", REPORT])?["id"].to_string();
+    let path = saved(&repo, "fix.patch", &patch(after))?;
+    let fix = [
+        "add",
+        "fix",
+        "Take the other number",
+        "--parent",
+        &bug,
+        "--patch",
+        &path,
+    ];
+    assert!(symbiote(&repo, &fix).is_err(), "a fix without a test");
+    proven(&repo, &bug)?;
+    proven(&repo, &bug).context("added twice")?;
+    let row = symbiote(&repo, &fix)?;
+    assert_eq!(symbiote(&repo, &fix)?["id"], row["id"], "added twice");
+    assert_eq!(
+        (&row["state"], &row["runs"]),
+        (&json!("waiting"), &json!([]))
+    );
+    assert!(repo.unfinished()?.is_empty(), "a patch is no round");
+    let source = sample(Runtime::Bun).source;
+    if is_moving {
+        commit(&repo, "range.ts", Some(&source.replace("=> ", "=>  ")))?;
+    }
+    let (outcome, model) = worked(&repo)?;
+    assert_eq!(outcome, Outcome::Ready);
+    let models: Vec<_> = model.1.iter().filter(|step| asked.contains(step)).collect();
+    assert_eq!(models.len(), asked.len(), "{:?}", model.1);
+    assert_eq!(
+        model.1.contains(&"repair"),
+        !asked.is_empty(),
+        "{:?}",
+        model.1
+    );
+    let why = if is_moving {
+        "before substring"
+    } else {
+        "Math.floor"
+    };
+    assert!(asked.is_empty() || model.2.contains(why), "{}", model.2);
+    let row = now(&repo, &row["id"])?;
+    assert_eq!((&row["state"], &row["runs"]), (&json!(end), &json!([1])));
+    assert_eq!(now(&repo, &json!(number(&row)? - 1))?["state"], "ready");
+    let stages = repo.inspect(1, false)?["stages"].take();
+    let stages = stages.as_array().context("no stages")?;
+    let own = stages.iter().find(|stage| stage["action"] == "repair");
+    let own = &own.context("no fix")?["meter"];
+    assert_eq!(
+        (&own["model"], &own["calls"]),
+        (&json!("agent"), &Value::Null)
+    );
+    Ok(())
+}
+
+fn searched(is_hunted: bool) -> Result<()> {
+    let elsewhere: Answers = |step, tries, request| match step {
+        "find" => json!({"how":HOW,"files":[{"path":"other.ts","why":"It shows it."}]}),
+        _ => answers(step, tries, request),
+    };
+    let dir = tempdir()?;
+    let repo = intent::start(dir.path())?;
+    let bug = symbiote(&repo, &["bug", REPORT])?["id"].to_string();
+    let early = || {
+        assert!(
+            proven(&repo, &bug).is_err(),
+            "took a row out of other hands"
+        );
+        Ok(())
+    };
+    let (outcome, _) = intent::tried_during(&repo, elsewhere, &early)?;
+    assert_eq!(outcome?, Outcome::Written);
+    let own = || {
+        proven(&repo, &bug)?;
+        assert_eq!(worked(&repo)?.0, Outcome::Ready);
+        Ok(())
+    };
+    if is_hunted {
+        let (outcome, _) = intent::tried_during(&repo, elsewhere, &own)?;
+        assert_eq!(outcome?, Outcome::NoFinding);
+    } else {
+        own()?;
+    }
+    let end = [Outcome::Stale, Outcome::NoFinding][usize::from(is_hunted)];
+    assert_eq!(ends(&repo, Kind::Files)?[0], Some(end));
+    let row = now(&repo, &serde_json::from_str(&bug)?)?;
+    assert_eq!(
+        row["state"], "ready",
+        "the search closed a proven bug: {row}"
+    );
+    Ok(())
+}
+
+fn unused() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = intent::start(dir.path())?;
+    let path = "other.ts";
+    repo.add_row(&found(Sample { path, ..case }, None)?.draft())?;
+    let bug = repo.add_row(&found(case, None)?.draft())?.to_string();
+    let add = |after: &str| -> Result<Value> {
+        let path = saved(&repo, "fix.patch", &patch(after))?;
+        symbiote(
+            &repo,
+            &["add", "fix", HOW, "--parent", &bug, "--patch", &path],
+        )
+    };
+    add("Math.min")?;
+    let first = repo.offered(symbiote_engine::now_ms()?)?.swap_remove(0);
+    assert_eq!(
+        (first.id.to_string(), first.is_reported),
+        (bug.clone(), true)
+    );
+    assert_eq!(worked(&repo)?.0, Outcome::Ready);
+    let late = add("0 + Math.min")?;
+    assert_eq!(late["state"], "waiting");
+    repo.done(1, None, None, Some("not wanted"))?;
+    assert_eq!(now(&repo, &late["id"])?["state"], "stale", "waits for ever");
+    assert!(add("Math.min").is_err(), "a fix for a bug that has ended");
+    Ok(())
+}
+
+fn kept_test() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    switch_on(&repo)?;
+    let bug = symbiote(&repo, &["bug", REPORT])?["id"].to_string();
+    proven(&repo, &bug)?;
+    let test = format!(
+        "+import {{ test, expect }} from 'bun:test'\n+import {{ clampToMaximum }} from './range'\n\
+            +test('{NAME}', () => expect(clampToMaximum(20, 10)).toBe(10))\n"
+    );
+    let test = format!("--- /dev/null\n+++ b/range.test.ts\n@@ -0,0 +1,3 @@\n{test}");
+    let path = saved(&repo, "fix.patch", &(patch("Math.min") + &test))?;
+    let fix = ["add", "fix", HOW, "--parent", &bug, "--patch", &path];
+    assert!(symbiote(&repo, &fix).is_err(), "a fix without its own test");
+    symbiote(&repo, &[&fix[..], &["--test", NAME]].concat())?;
+    assert_eq!(worked(&repo)?.0, Outcome::Ready);
+    let changed = &repo.inspect(1, false)?["changed"];
+    assert_eq!(*changed, json!(["range.ts", "range.test.ts"]));
+    Ok(())
+}
+
+fn patches() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let source = format!("// a\n// b\n// a\n{}", case.source);
+    commit(&repo, case.path, Some(&source))?;
+    let found = repo.discover(None)?;
+    let plan = repo.plan_for_target(found, Runtime::Bun, case.path, None, None)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let path = repo.root.join(case.path);
+    for (before, after) in [
+        ("// a\n// b", "// a\n// c\n// b"),
+        ("// b\n// a", "// b\n// c"),
+        ("// b\n", ""),
+        (case.source.trim_end(), "export const none = 1"),
+    ] {
+        let fixed = source.replacen(before, after, 1);
+        assert_ne!(fixed, source);
+        fs::write(&path, &fixed)?;
+        let patch = repo.bytes(&["diff"], vec![], OUTPUT_BYTES_MAX)?;
+        let edits = snapshot.edits(&plan, &String::from_utf8(patch)?)?;
+        let (invariant, test) = (None, None);
+        let edit = Edit {
+            invariant,
+            test,
+            edits,
+        };
+        let files = snapshot.try_patched(&plan, &edit);
+        let files = files.map_err(anyhow::Error::msg)?;
+        assert_eq!(files[0].contents, fixed, "{edit:?}");
+    }
+    let line = patch("Math.min");
+    let outside = line.replace("range.ts", "../range.ts");
+    for wrong in ["", "no patch", &line[..line.len() / 2], &line, &outside] {
+        assert!(snapshot.edits(&plan, wrong).is_err(), "took {wrong}");
+    }
+    Ok(())
+}

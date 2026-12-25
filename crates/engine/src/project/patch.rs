@@ -42,6 +42,31 @@ impl Snapshot {
         Ok(files)
     }
 
+    pub fn edits(&self, plan: &Plan, patch: &str) -> Result<Vec<FileEdit>> {
+        let patched = self.twin(plan)?;
+        let apply = |how: &[&str]| {
+            let mut git = git_command(patched.path());
+            let git = git.args(["apply", "--whitespace=nowarn"]).args(how);
+            let said = text(git, patch.as_bytes().to_vec());
+            said.context("the patch does not fit, git apply --check tells why")
+        };
+        let files = apply(&["--numstat"])?;
+        apply(&[])?;
+        let read = |snapshot: &Self, path: &str| {
+            let is_there = snapshot.path().join(path).try_exists()?;
+            let source = is_there.then(|| snapshot_source(snapshot.path(), path));
+            Ok::<_, anyhow::Error>(source.transpose()?.unwrap_or_default())
+        };
+        let edits = files.lines().map(|file| {
+            let (_, path) = file.rsplit_once('\t').context("no file")?;
+            Ok(narrowed(path, &read(self, path)?, &read(&patched, path)?))
+        });
+        let edits = edits.collect::<Result<Vec<_>>>()?;
+        assert!(!edits.is_empty());
+        assert!(edits.iter().all(|edit| !edit.path.is_empty()));
+        Ok(edits)
+    }
+
     pub fn kept_test(&self, plan: &Plan, edit: &Edit) -> Result<Option<Claim>, String> {
         let Ok(own) = &plan.kept_test else {
             return Ok(None);
@@ -68,6 +93,30 @@ impl Snapshot {
             existing: Some(test.path),
             ..Claim::default()
         }))
+    }
+}
+
+fn narrowed(path: &str, source: &str, patched: &str) -> FileEdit {
+    let [old, new] = [source, patched].map(|text| text.split_inclusive('\n').collect::<Vec<_>>());
+    let is_same = |(old, new): &(&&str, &&str)| old == new;
+    let head = old.iter().zip(&new).take_while(is_same).count();
+    let rest = old[head..].iter().rev().zip(new[head..].iter().rev());
+    let tail = rest.take_while(is_same).count();
+    let around = |lines: &[&str], more: usize| {
+        lines[head.saturating_sub(more)..lines.len() - tail.saturating_sub(more)].concat()
+    };
+    let is_one = |more: &usize| {
+        let before = around(&old, *more);
+        !before.trim().is_empty() && source.find(&before) == source.rfind(&before)
+    };
+    let more = (0..old.len()).find(is_one).unwrap_or(old.len());
+    let (before, after) = (around(&old, more), around(&new, more));
+    assert!(source.contains(&before));
+    assert!(patched.contains(&after));
+    FileEdit {
+        path: path.to_owned(),
+        before,
+        after,
     }
 }
 

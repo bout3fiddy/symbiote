@@ -145,7 +145,7 @@ fn side_by_side(is_learning: bool) -> Result<()> {
     fs::write(&policy, json!({"learning": is_learning}).to_string())?;
     repo.policy(Some(&policy))?;
     crate::delivery::preflight(&repo)?;
-    repo.report_bug("a limit is not kept", None, None)?;
+    report(&repo, "a limit is not kept", None, None)?;
     let lease = repo.lease()?;
     assert!(repo.running()?);
     assert!(repo.lease().is_err(), "two owners");
@@ -191,7 +191,7 @@ fn side_by_side(is_learning: bool) -> Result<()> {
     assert!(!repo.running()?);
     assert!(repo.working()?.is_empty());
     assert!(repo.state()?.recent.len() == WORKERS, "leaked jobs");
-    let told = repo.bugs(None)?;
+    let told = reports(&repo, None)?;
     let runs = told[0]["runs"].as_array().context("missing runs")?;
     assert_eq!(runs.len(), 1, "several took the same report at once");
     Ok(())

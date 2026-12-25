@@ -459,6 +459,24 @@ fn wrong_sentence() -> Result<()> {
     let (_, crew) = work_as(&repo, Crew::new(&[nothing(), nothing()], ""))?;
     let is_over = crew.asked[0].step == "hunt" && crew.asked[0].request.is_empty();
     assert!(is_over, "a third sentence");
+    let rule = listed(&repo, Kind::Invariant)?.pop().context("no rule")?.id;
+    for state in ["waiting", "declined"] {
+        let again = repo.tell(&Told {
+            kind: Kind::Invariant,
+            words: REVERSED.into(),
+            parent: None,
+            files: vec![],
+            test: None,
+            patch: None,
+        })?;
+        let told = json!([again["id"], again["state"], again["note"].is_string()]);
+        assert_eq!(told, json!([rule, state, state == "declined"]));
+        assert_ne!(again["runs"], json!([]), "forgot what was said");
+        if state == "waiting" {
+            assert_eq!(work(&repo, &[], "")?.1.steps(), ["find"]);
+            repo.refuse(rule, "It says the opposite.")?;
+        }
+    }
     Ok(())
 }
 
@@ -699,7 +717,7 @@ fn handed_in() -> Result<()> {
         let dir = tempdir()?;
         let (repo, bug) = dispute(dir.path())?;
         let test = Some(sample(Runtime::Bun).probe.to_owned());
-        let told = repo.report_bug(WORDS, Some("range.ts"), test)?;
+        let told = report(&repo, WORDS, Some("range.ts"), test)?;
         let is_open = (&told["id"], &told["state"]);
         assert_eq!(is_open, (&json!(bug), &json!("waiting")));
         assert_eq!(three(&repo, bug)?, [None, None, Some(Written)]);
@@ -1133,7 +1151,7 @@ fn unsaid() -> Result<()> {
 fn unreadable() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
-    repo.report_bug("a limit is not kept", None, None)?;
+    report(&repo, "a limit is not kept", None, None)?;
     let broken = "UPDATE line SET body = json_set(body, '$.other', 1), tries = 2, takes = 2
         WHERE kind = 'bug'";
     assert_eq!(repo.write(broken, [])?, 1);

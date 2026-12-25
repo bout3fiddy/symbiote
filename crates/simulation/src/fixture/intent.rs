@@ -193,7 +193,7 @@ fn tried_while(
     tried_during(repo, answers, &|| changes.iter().try_for_each(change))
 }
 
-fn tried_during(
+pub(super) fn tried_during(
     repo: &Repo,
     answers: Answers,
     meanwhile: &dyn Fn() -> Result<()>,

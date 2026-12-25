@@ -15,7 +15,7 @@ const reports: Behaviour = { id: 0, kind: 'behaviour', words: 'Without a rule', 
 export const looked = (look: Taken) => look.state === 'done' && !['stale', 'interrupted'].includes(look.outcome ?? '')
 
 export const sources_of = ({ spans, behaviour }: Pick<Rule, 'spans' | 'behaviour'>): [string, string][] =>
-  spans.length ? spans.map((said) => [said.source, `“${said.words}”`]) : behaviour?.id ? [[behaviour.source, behaviour.quote ? `“${behaviour.quote}”` : behaviour.quote === '' ? 'Learnt from a bug fixed here' : 'Read from here']] : []
+  spans.length ? spans.map((said) => [said.source, `“${said.words}”`]) : behaviour?.id ? [[behaviour.source || 'Added by hand', behaviour.quote || !behaviour.source ? `“${behaviour.quote || behaviour.words}”` : behaviour.quote === '' ? 'Learnt from a bug fixed here' : 'Read from here']] : []
 
 export const twins_of = ({ id, formula }: Rule, rules: Rule[]) =>
   rules.filter((r) => r.id !== id && formula && r.formula?.file === formula.file && r.formula.name === formula.name).sort((a, b) => a.id - b.id)

@@ -526,7 +526,7 @@ fn handed_in(case: Sample) -> Result<()> {
         let is_first = seen.until("reserved")?["path"] == case.path;
         assert_eq!(seen.until("budget")?["rounds"], 1);
         let path = [case.path, "other.py"][usize::from(is_first)];
-        let told = repo.report_bug("a limit is not kept", Some(path), None)?;
+        let told = report(&repo, "a limit is not kept", Some(path), None)?;
         seen.change(|state| state.budget.day -= 1)?;
         assert_eq!(seen.until("reserved")?["path"], ".", "no search first");
         let working: Vec<_> = repo.working()?.iter().map(|run| run.id).collect();

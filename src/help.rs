@@ -7,13 +7,20 @@ pub const PORT: &str = "Local port to serve the app on, or 0 for any free port";
 pub const STATUS: &str = "Show recent runs, interrupted work, and reserved rounds for today";
 pub const PAUSE: &str =
     "Start nothing new until resume, not even the next step, and show which runs are still at work";
-pub const BUG: &str = "Report a bug in your own words, to be looked into next";
-pub const WORDS: &str = "What someone did, what happened, and what should have happened";
-pub const BUG_FILE: &str = "The source file to look in, if you know it";
-pub const BUG_TEST: &str =
-    "A test that fails because of the bug, written to stand beside that file";
-pub const BUGS: &str = "List the reported bugs, the newest first, and what became of them";
-pub const BEFORE: &str = "Show the reports that came before this one";
+pub const ADD: &str = "Add a row at any step, to be worked on before all that Symbiote found";
+pub const BUG: &str = "Report a bug in your own words, short for add bug";
+pub const KIND: &str =
+    "project, behaviour, invariant, files, bug, proof or fix, each is worked into the next one";
+pub const WORDS: &str = "What it says in one sentence. For a bug what someone did, what \
+    happened, and what should have happened. For a project the path of a document";
+pub const PARENT: &str = "The row it belongs to, for a proof and a fix the bug";
+pub const PLACE: &str = "A source file to look in, the likeliest first. Files take several";
+pub const TEST: &str = "A test that fails because of the bug, written to stand beside its file. \
+    For a fix the name of the test that its patch adds";
+pub const PATCH: &str = "The fix, as git diff prints it";
+pub const ROWS: &str = "List the rows added by hand, the newest first, and what became of them";
+pub const ALL: &str = "List what Symbiote added, too";
+pub const BEFORE: &str = "Show the rows that came before this one";
 pub const NEXT: &str = "Take the next waiting fix, with its proof, to merge it yourself";
 pub const DONE: &str = "Report what became of a fix you took";
 pub const CLAIM: &str = "The claim that came with the fix, needed once somebody took it";

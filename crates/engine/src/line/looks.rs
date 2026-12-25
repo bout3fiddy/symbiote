@@ -15,6 +15,7 @@ const LOOKS: &str = "WITH RECURSIVE below (id) AS (
     SELECT record FROM trace WHERE id IN (
         SELECT id FROM run WHERE record ->> '$.run.row' IN (SELECT id FROM below)
             OR record ->> '$.run.bug' IN (SELECT id FROM below)
+            OR id = (SELECT run FROM line WHERE id = ?1 AND kind IN ('proof', 'fix', 'approval'))
         ORDER BY id DESC LIMIT 32
     ) ORDER BY id";
 const SEARCHERS: &str = "SELECT DISTINCT json_quote(model) FROM looked
@@ -121,7 +122,8 @@ pub(crate) fn looked(db: &Saving<'_>, row: &Row, end: Outcome, is_claimed: bool)
 fn report(db: &Saving<'_>, row: &Row) -> Result<Option<Row>> {
     let above = row.parent.map(|above| super::row(db, above)).transpose()?;
     assert!(above.iter().all(|above| above.id < row.id));
-    let is_open = |above: &Row| above.state == Progress::Taken && above.bug().is_ok();
+    let is_searched = |above: &Row| above.bug().is_ok_and(|bug| bug.claim.is_none());
+    let is_open = |above: &Row| above.state == Progress::Taken && is_searched(above);
     let report = above.filter(is_open);
     assert!(report.is_none() || matches!(row.body, Body::Files(_)));
     Ok(report)

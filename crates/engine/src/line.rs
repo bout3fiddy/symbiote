@@ -3,6 +3,7 @@ mod changes;
 mod documents;
 mod looks;
 mod rule;
+mod told;
 mod whole;
 
 use crate::acceptance::Approval;
@@ -20,6 +21,9 @@ use std::collections::BTreeSet;
 use symbiote_core::intent::{PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, OPEN_MAX, Waiting, is_quiet, line_up};
 use symbiote_core::{Action, Claim, Outcome, Severity};
+pub use told::Told;
+pub(crate) use told::hand_over;
+use told::unused;
 
 pub const AGENT: &str = "agent";
 pub const SYMBIOTE: &str = "symbiote";
@@ -311,6 +315,7 @@ impl Draft {
                     title.map(|claim| &claim.title)
                 ])
             }
+            Body::Fix(edit) if self.run.is_none() => json!([self.parent, edit]),
             Body::Proof(next) | Body::Fix(next) => {
                 json!([self.run, next["attempts"]["retries"]["repairs"]])
             }
@@ -332,9 +337,9 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
         let is_few = (1..=PLACES_MAX).contains(&place.files.len());
         ensure!(is_few, "name 1 to {PLACES_MAX} files");
     }
-    let needs_run = draft.body.kind() >= Kind::Proof;
+    let is_given = draft.added_by == AGENT && draft.body.kind() == Kind::Fix;
     ensure!(
-        draft.run.is_some() || !needs_run,
+        draft.run.is_some() || is_given || draft.body.kind() < Kind::Proof,
         "it needs the run that proved it"
     );
     if draft.added_by == AGENT {
@@ -416,6 +421,7 @@ pub fn done(db: &Saving<'_>, row: &Row, outcome: Outcome) -> Result<()> {
     assert_ne!(outcome, Outcome::Ready);
     let outcome = json!(outcome);
     let ended = db.execute(DONE, (row.id, row.takes, outcome.as_str()))?;
+    unused(db, row.id)?;
     changed(ended, row.id)
 }
 
@@ -439,6 +445,7 @@ pub fn withdraw(db: &Saving<'_>, id: u64, outcome: Outcome) -> Result<()> {
     let outcome = json!(outcome);
     assert!(outcome.is_string());
     let ended = db.execute(WITHDRAW, (id, outcome.as_str()))?;
+    unused(db, id)?;
     changed(ended, id)
 }
 
@@ -450,17 +457,6 @@ impl Repo {
         assert!(self.state_dir.is_absolute());
         assert!(!draft.added_by.is_empty());
         self.change(|db| add(db, draft))
-    }
-
-    pub fn rows(&self, kind: Option<Kind>, before: Option<u64>) -> Result<Vec<Row>> {
-        let sql = "SELECT record FROM line
-            WHERE kind = coalesce(?1, kind) AND id < coalesce(?2, id + 1)
-            ORDER BY id DESC LIMIT ?3";
-        let kind = json!(kind);
-        let listed: Vec<Row> = self.read(sql, (kind.as_str(), before, LISTED_MAX as u32))?;
-        assert!(listed.len() <= LISTED_MAX);
-        assert!(listed.is_sorted_by(|newer, older| newer.id > older.id));
-        Ok(listed)
     }
 
     pub fn above(&self, id: u64) -> Result<Vec<Row>> {

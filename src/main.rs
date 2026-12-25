@@ -8,9 +8,10 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use symbiote_core::{Action, pace::DAY_MS};
+use symbiote_core::{Action, line::Kind, pace::DAY_MS};
 use symbiote_engine::{
-    Access, Event, PROBE_BYTES_MAX, Plan, Repo, Runtime, attached, bounded, connect, line::Row,
+    Access, Event, Plan, Repo, Runtime, SOURCE_BYTES_MAX, attached, bounded, connect,
+    line::{Row, Told},
     now_ms, storage_home,
 };
 use symbiote_providers::{catalog::MODELS, factory, github::Github};
@@ -24,6 +25,7 @@ const DEFAULT_RUNS: u32 = 1_000;
 const INBOX_RECORDS: u64 = 256;
 const REPORT_RECORDS: u64 = 50;
 const RECORDS_MAX: u64 = 4096;
+const KIND: fn(&str) -> serde_json::Result<Kind> = |kind| serde_json::from_value(json!(kind));
 
 const _: () = {
     assert!(REPORT_RECORDS > 0);
@@ -67,11 +69,12 @@ fn main() -> Result<()> {
             apply,
             withdraw,
         } => review(&run, withdraw, apply, json)?,
-        Cmd::Bug(words) => bug(&words, json)?,
-        Cmd::Bugs { project, before } => {
-            let repo = project.repo()?;
-            let listed = json!({"bugs":repo.bugs(before)?,"all":repo.bug_counts()?});
-            report(listed, json);
+        Cmd::Add { kind, row } => add(kind, row, json)?,
+        Cmd::Bug(row) => add(Kind::Bug, row, json)?,
+        Cmd::Rows(page) => {
+            let rows = page.project.repo()?;
+            let rows = rows.listed(page.kind, page.before, page.all)?;
+            report(json!({"rows":rows}), json);
         }
         Cmd::Next(project) => {
             let fix = project.repo()?.next(symbiote_engine::now_ms()?)?;
@@ -170,15 +173,27 @@ fn pause(repo: &Repo, is_paused: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn bug(told: &Words, json: bool) -> Result<()> {
-    let repo = told.project.repo()?;
-    let test = told.test.as_deref();
-    let test = test.map(|path| bounded(path, PROBE_BYTES_MAX));
-    let test = test.transpose()?.map(String::from_utf8).transpose()?;
-    let mut bug = repo.report_bug(&told.words, told.file.as_deref(), test)?;
-    assert!(bug["id"].is_u64());
-    bug["attached"] = json!(notify(&storage_home()?, &repo).is_ok());
-    report(bug, json);
+fn add(kind: Kind, row: Added, json: bool) -> Result<()> {
+    let repo = row.project.repo()?;
+    let read = |path: &str| -> Result<String> {
+        let bytes = bounded(Path::new(path), SOURCE_BYTES_MAX)?;
+        Ok(String::from_utf8(bytes)?)
+    };
+    let test = row.test.map(|test| match kind {
+        Kind::Fix => Ok(test),
+        _ => read(&test),
+    });
+    let mut added = repo.tell(&Told {
+        kind,
+        words: row.words.trim().to_owned(),
+        parent: row.parent,
+        files: row.file,
+        test: test.transpose()?,
+        patch: row.patch.as_deref().map(read).transpose()?,
+    })?;
+    assert!(added["id"].is_u64());
+    added["attached"] = json!(notify(&storage_home()?, &repo).is_ok());
+    report(added, json);
     Ok(())
 }
 
@@ -378,15 +393,17 @@ enum Cmd {
         )]
         withdraw: bool,
     },
-    #[command(about=help::BUG)]
-    Bug(Words),
-    #[command(about=help::BUGS)]
-    Bugs {
+    #[command(about=help::ADD)]
+    Add {
+        #[arg(help=help::KIND,value_parser=KIND)]
+        kind: Kind,
         #[command(flatten)]
-        project: Project,
-        #[arg(long,value_name="ID",help=help::BEFORE)]
-        before: Option<u64>,
+        row: Added,
     },
+    #[command(about=help::BUG)]
+    Bug(Added),
+    #[command(about=help::ROWS)]
+    Rows(Page),
     #[command(about=help::NEXT)]
     Next(Project),
     #[command(about=help::DONE)]
@@ -441,21 +458,37 @@ enum Cmd {
 }
 
 #[derive(Args)]
+struct Page {
+    #[command(flatten)]
+    project: Project,
+    #[arg(long,help=help::KIND,value_parser=KIND)]
+    kind: Option<Kind>,
+    #[arg(long,help=help::ALL)]
+    all: bool,
+    #[arg(long,value_name="ID",help=help::BEFORE)]
+    before: Option<u64>,
+}
+
+#[derive(Args)]
 struct Project {
     #[arg(default_value=".",help=help::PATH)]
     path: PathBuf,
 }
 
 #[derive(Args)]
-struct Words {
+struct Added {
     #[arg(help=help::WORDS)]
     words: String,
     #[command(flatten)]
     project: Project,
-    #[arg(long,value_name="PATH",help=help::BUG_FILE)]
-    file: Option<String>,
-    #[arg(long,value_name="PATH",help=help::BUG_TEST,requires="file")]
-    test: Option<PathBuf>,
+    #[arg(long,value_name="ROW",help=help::PARENT,value_parser=clap::value_parser!(u64).range(1..))]
+    parent: Option<u64>,
+    #[arg(long,value_name="PATH",help=help::PLACE)]
+    file: Vec<String>,
+    #[arg(long,value_name="PATH",help=help::TEST)]
+    test: Option<String>,
+    #[arg(long,value_name="PATH",help=help::PATCH)]
+    patch: Option<String>,
 }
 
 #[derive(Args)]

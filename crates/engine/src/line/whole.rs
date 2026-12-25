@@ -1,4 +1,5 @@
 use super::basis::{KNOWN_BYTES_MAX, KNOWN_MAX, fitting};
+use super::documents::renew;
 use super::*;
 use crate::Plan;
 use crate::project::Basis;
@@ -6,7 +7,7 @@ use std::collections::BTreeMap;
 use symbiote_core::line::{Known, is_due};
 
 pub(super) const WHOLE: &str = ".";
-const WORDS: &str = "The application as a whole";
+pub(super) const WORDS: &str = "The application as a whole";
 const TEXT_BYTES_MAX: usize = 160 * 1024;
 const CODE_BYTES_MAX: usize = 24 * 1024;
 const CODE_DEPTH_MAX: usize = 8;
@@ -35,7 +36,8 @@ const SENTENCES: &str = "WITH said AS (
         WHERE kind IN ('behaviour', 'invariant') AND source IS NOT NULL
             AND coalesce(outcome, '') NOT IN ('stale', 'declined') AND id < ?1
     )
-    SELECT json_array(id, json_object('source', source, 'words', words)) FROM said
+    SELECT json_array(id, json_object('source', iif(source = '', 'Added by hand', source),
+        'words', words)) FROM said
     ORDER BY row_number() OVER (
         PARTITION BY source ORDER BY instr('critical high medium low', harm), id
     ), source LIMIT ?2";
@@ -53,17 +55,9 @@ impl Repo {
         if !known.first().is_some_and(is_due) {
             return Ok(());
         }
-        let (path, oid) = (WHOLE.to_owned(), head.to_owned());
-        let draft = Draft {
-            parent: None,
-            words: WORDS.into(),
-            body: Body::Project(Document { path, oid, part: 0 }),
-            added_by: SYMBIOTE.into(),
-            run: None,
-        };
         self.change(|db| {
             db.execute(REPLACED, [WHOLE])?;
-            add(db, &draft).map(drop)
+            renew(db, WHOLE, head, Some(""), SYMBIOTE).map(drop)
         })
     }
 

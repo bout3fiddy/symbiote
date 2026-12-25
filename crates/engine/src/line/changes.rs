@@ -114,18 +114,12 @@ impl Repo {
         if !fresh.is_empty() {
             self.change(|db| {
                 fresh.iter().try_for_each(|(_, words)| {
-                    let (formula, harm) = (None, Severity::High);
                     let rule = add(
                         db,
                         &Draft {
                             parent: None,
                             words: (*words).into(),
-                            body: Body::Invariant(Invariant {
-                                formula,
-                                harm,
-                                spans: vec![],
-                                wrong: None,
-                            }),
+                            body: told::UNSTATED,
                             added_by: SYMBIOTE.into(),
                             run: None,
                         },

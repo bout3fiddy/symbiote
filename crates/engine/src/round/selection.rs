@@ -3,6 +3,7 @@ use crate::bugs;
 use crate::line::{self, Body, Bug, Place, Row};
 use std::collections::BTreeSet;
 use std::fs;
+use symbiote_core::bug::is_miss;
 use symbiote_core::line::Waiting;
 
 const PATCH_BYTES_MAX: usize = 32 * 1024;
@@ -279,7 +280,8 @@ impl Selection {
     fn seen(&self, repo: &Repo, bug: &Bug, runs: &[Trace]) -> Result<Option<(String, Claim)>> {
         assert!(self.start.is_none());
         assert!(self.bug.is_none());
-        for run in runs.iter().rev() {
+        let is_missed = |run: &&Trace| run.verdict().is_some_and(is_miss);
+        for run in runs.iter().rev().take_while(|run| !is_missed(run)) {
             if let Some(seen) = repo.evidence(run.run.id)? {
                 return Ok(Some((run.run.target.clone(), seen.claim)));
             }

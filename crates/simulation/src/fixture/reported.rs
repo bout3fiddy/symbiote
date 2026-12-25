@@ -16,6 +16,7 @@ const WRONG: &str = "gone.ts";
 pub(super) fn replay() -> Result<()> {
     unread()?;
     named()?;
+    said_again()?;
     for is_moving in [false, true] {
         searched(is_moving).with_context(|| format!("main moves: {is_moving}"))?;
     }
@@ -73,7 +74,7 @@ fn search<'a>(
 ) -> Result<(Outcome, Vec<Action>, Vec<String>)> {
     let (end, actions, _) = round(repo, model())?;
     assert_eq!((end, &actions[..]), (Outcome::Written, &[Action::Find][..]));
-    let found = &repo.bugs(None)?;
+    let found = &reports(repo, None)?;
     let is_open = |bug: &Value| bug["state"] == "waiting";
     assert!(found.iter().any(is_open), "an answer before the hunt");
     round(repo, model())
@@ -82,7 +83,7 @@ fn search<'a>(
 fn unread() -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
-    assert!(repo.bugs(None)?.is_empty());
+    assert!(reports(&repo, None)?.is_empty());
     assert!(!repo.state_dir.exists(), "a look at the list left a file");
     Ok(())
 }
@@ -93,20 +94,20 @@ fn named() -> Result<()> {
     let repo = start(dir.path(), case)?;
     for (words, file) in [(" \n", None), (WORDS, Some("package.json"))] {
         assert!(
-            repo.report_bug(words, file, None).is_err(),
+            report(&repo, words, file, None).is_err(),
             "took {words} {file:?}"
         );
     }
     let long = "é".repeat(2001);
-    assert!(repo.report_bug(&long, None, None).is_err());
-    assert!(repo.bugs(None)?.is_empty(), "kept a refused report");
+    assert!(report(&repo, &long, None, None).is_err());
+    assert!(reports(&repo, None)?.is_empty(), "kept a refused report");
     let lead = Sample {
         path: "other.ts",
         ..case
     };
     repo.add_row(&found(lead, None)?.draft())?;
-    let told = repo.report_bug(WORDS, Some(case.path), None)?;
-    let again = repo.report_bug(WORDS, Some(case.path), None)?;
+    let told = report(&repo, WORDS, Some(case.path), None)?;
+    let again = report(&repo, WORDS, Some(case.path), None)?;
     assert_eq!(told, again, "added twice");
     assert_eq!(told["state"], "waiting");
     let (end, actions, hunters) = search(&repo, || Reporter::new(&repo, case))?;
@@ -114,7 +115,7 @@ fn named() -> Result<()> {
     assert_eq!(hunters.len(), 1);
     assert_eq!(repo.inspect(2, false)?["run"]["target"], case.path);
     assert_eq!(open_bugs(&repo, false)?.len(), 1, "worked off a lead first");
-    let bugs = repo.bugs(None)?;
+    let bugs = reports(&repo, None)?;
     let [bug] = &bugs[..] else {
         bail!("{} rows", bugs.len());
     };
@@ -123,7 +124,7 @@ fn named() -> Result<()> {
         (&json!("ready"), &json!([1, 2]))
     );
     assert_eq!(bug["title"], "upper bound");
-    let same = repo.report_bug(WORDS, Some(case.path), None)?;
+    let same = report(&repo, WORDS, Some(case.path), None)?;
     assert_eq!(
         same["id"], told["id"],
         "a bug with a fix ready is still open"
@@ -137,15 +138,50 @@ fn named() -> Result<()> {
     let later = "UPDATE run SET record = json_set(record, '$.run.row',
         (SELECT id FROM line WHERE kind = 'behaviour')) WHERE id = 1";
     assert_eq!(repo.write(later, [])?, 1);
-    let over = &repo.bugs(None)?[0];
+    let over = &reports(&repo, None)?[0];
     let own = (&over["state"], &over["runs"]);
     assert_eq!(own, (&json!("landed"), &json!([2])), "a rule's looks");
     assert!(repo.offered(now_ms()?)?.iter().all(|row| !row.is_reported));
-    let again = repo.report_bug(WORDS, Some(case.path), None)?;
+    let again = report(&repo, WORDS, Some(case.path), None)?;
     assert_ne!(
         again["id"], told["id"],
         "a closed report swallowed a new one"
     );
+    Ok(())
+}
+
+fn said_again() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    let test = Some(case.probe);
+    let words = (WORDS, Some("other.ts"), None);
+    let both = (WORDS, Some(case.path), test);
+    let other = ("It says too much", Some(case.path), test);
+    for told in [
+        [words, both, other],
+        [both, words, other],
+        [other, both, words],
+    ] {
+        let dir = tempdir()?;
+        let repo = start(dir.path(), case)?;
+        let mut said = vec![];
+        for (words, file, test) in told {
+            report(&repo, words, file, test.map(str::to_owned))?;
+            let bugs = reports(&repo, None)?;
+            assert_eq!(bugs.len(), 1, "one bug, two jobs");
+            if !said.contains(&words) {
+                said.push(words);
+            }
+            assert_eq!(bugs[0]["words"], said.join("\n"), "forgot what was said");
+        }
+        let row = open_bugs(&repo, false)?.swap_remove(0);
+        let bug = row.bug()?;
+        let given = bug.claim.as_ref().map(|claim| &*claim.probe);
+        assert_eq!((given, bug.target.as_deref()), (test, Some(case.path)));
+        let wrong = report(&repo, WORDS, Some(case.path), Some("other".to_owned()));
+        assert!(wrong.is_err(), "a second test for one bug");
+        let (end, actions, _) = round(&repo, Reporter::new(&repo, case))?;
+        assert_eq!((end, actions[0]), (Outcome::Ready, Action::Prove));
+    }
     Ok(())
 }
 
@@ -158,7 +194,7 @@ fn searched(is_moving: bool) -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
-    repo.report_bug(WORDS, None, None)?;
+    report(&repo, WORDS, None, None)?;
     let model = || {
         let mut model = Reporter::new(&repo, case);
         model.is_moving = is_moving;
@@ -169,7 +205,7 @@ fn searched(is_moving: bool) -> Result<()> {
     assert_eq!(end, Outcome::Ready);
     let run = repo.inspect(2, false)?;
     assert_eq!(run["run"]["target"], case.path, "stayed in the wrong file");
-    assert_eq!(repo.bugs(None)?[0]["state"], "ready");
+    assert_eq!(reports(&repo, None)?[0]["state"], "ready");
     let mut free = Reporter::new(&repo, case);
     (free.words, free.finds) = (None, false);
     let (_, actions, _) = round(&repo, free)?;
@@ -181,7 +217,7 @@ fn missed() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
-    repo.report_bug(WORDS, None, None)?;
+    report(&repo, WORDS, None, None)?;
     let mut cut = Controller {
         repo: &repo,
         options: options(),
@@ -189,7 +225,11 @@ fn missed() -> Result<()> {
     };
     let run = cut.round(&mut Cut)?.context("missing run")?;
     assert_eq!(run.outcome, Outcome::Interrupted);
-    assert_eq!(repo.bugs(None)?[0]["state"], "waiting", "lost a report");
+    assert_eq!(
+        reports(&repo, None)?[0]["state"],
+        "waiting",
+        "lost a report"
+    );
     wake(&repo)?;
     let blind = |place| {
         let mut model = Reporter::new(&repo, case);
@@ -197,7 +237,7 @@ fn missed() -> Result<()> {
         model
     };
     let told = || -> Result<Value> {
-        let bug = repo.bugs(None)?.swap_remove(0);
+        let bug = reports(&repo, None)?.swap_remove(0);
         assert_eq!(bug["answer"], NOTE);
         Ok(bug["state"].clone())
     };
@@ -234,9 +274,9 @@ fn mixed() -> Result<()> {
         SELECT '[\"project\",\"behaviour\",\"invariant\",\"files\",\"bug\"]' ->> (n % 5),
             n, 'row ' || n, 'symbiote', '{}' FROM nr";
     assert_eq!(repo.write(crowd, [OPEN_MAX])?, OPEN_MAX as usize);
-    let told = repo.report_bug(WORDS, Some(case.path), None)?;
+    let told = report(&repo, WORDS, Some(case.path), None)?;
     for _ in 0..2 {
-        let again = repo.report_bug(WORDS, Some(case.path), None)?;
+        let again = report(&repo, WORDS, Some(case.path), None)?;
         assert_eq!(again["id"], told["id"], "one report, two rows");
     }
     let open = "SELECT json_quote(count(*)) FROM line WHERE state <> 'done'";
@@ -255,29 +295,33 @@ fn answered() -> Result<()> {
     ] {
         let dir = tempdir()?;
         let repo = start(dir.path(), case)?;
-        repo.report_bug(WORDS, None, None)?;
+        report(&repo, WORDS, None, None)?;
         let model = || Reporter {
             verdict,
             ..Reporter::new(&repo, case)
         };
         search(&repo, model)?;
         for nr in 1..hunts {
-            assert_eq!(repo.bugs(None)?[0]["state"], "waiting", "{verdict}: {nr}");
+            assert_eq!(
+                reports(&repo, None)?[0]["state"],
+                "waiting",
+                "{verdict}: {nr}"
+            );
             round(&repo, model())?;
         }
-        let bug = &repo.bugs(None)?[0];
+        let bug = &reports(&repo, None)?[0];
         assert_eq!(bug["state"], end, "{verdict}");
         assert_eq!(bug["runs"].as_array().map(Vec::len), Some(1 + hunts));
         assert!(repo.offered(now_ms()?)?.iter().all(|row| !row.is_reported));
     }
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
-    repo.report_bug(WORDS, None, None)?;
+    report(&repo, WORDS, None, None)?;
     for state in ["waiting", "waiting", "no_finding"] {
         let mut model = Reporter::new(&repo, case);
         model.place = None;
         assert_eq!(round(&repo, model)?.1, [Action::Find]);
-        assert_eq!(repo.bugs(None)?[0]["state"], state);
+        assert_eq!(reports(&repo, None)?[0]["state"], state);
     }
     Ok(())
 }
@@ -289,13 +333,13 @@ fn known() -> Result<()> {
     let lead = repo.add_row(&found(case, Some(DEEPSEEK))?.draft())?;
     let later = now_ms()? + 3_600_000;
     repo.write("UPDATE line SET after_ms = ?1", [later])?;
-    repo.report_bug(WORDS, None, None)?;
+    report(&repo, WORDS, None, None)?;
     let (end, actions, _) = search(&repo, || Reporter::new(&repo, case))?;
     assert_eq!(
         (end, &actions[..]),
         (Outcome::Duplicate, &[Action::Hunt][..])
     );
-    let [older, newer] = &repo.bugs(None)?[..] else {
+    let [older, newer] = &reports(&repo, None)?[..] else {
         bail!("the find in line did not hear of the report");
     };
     assert_eq!(
@@ -316,7 +360,7 @@ fn moved() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
-    repo.report_bug(WORDS, None, None)?;
+    report(&repo, WORDS, None, None)?;
     let mut model = Reporter::new(&repo, case);
     model.place = Some("other.ts");
     assert_eq!(round(&repo, model)?.0, Outcome::Written);
@@ -332,7 +376,7 @@ fn outlived() -> Result<()> {
     for step in ["locate", "hunt"] {
         let dir = tempdir()?;
         let repo = start(dir.path(), case)?;
-        let told = repo.report_bug(WORDS, None, None)?;
+        let told = report(&repo, WORDS, None, None)?;
         intent::cut_off(&repo, 2)?;
         assert!(round(&repo, Reporter::new(&repo, case)).is_err());
         assert_eq!(intent::revive(&repo)?.len(), 1);
@@ -343,7 +387,7 @@ fn outlived() -> Result<()> {
         assert_eq!(repo.write(saved, [step])?, 1);
         let (end, actions, _) = round(&repo, Reporter::new(&repo, case))?;
         assert_eq!((end, actions), (Outcome::Interrupted, vec![]), "{step}");
-        assert_eq!(repo.bugs(None)?[0]["state"], "waiting", "{step}: lost");
+        assert_eq!(reports(&repo, None)?[0]["state"], "waiting", "{step}: lost");
         let (end, ..) = search(&repo, || Reporter::new(&repo, case))?;
         assert_eq!(end, Outcome::Ready, "{step}");
     }
@@ -354,7 +398,7 @@ fn given_up() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
-    let told = repo.report_bug(WORDS, None, None)?;
+    let told = report(&repo, WORDS, None, None)?;
     assert_eq!(round(&repo, Reporter::new(&repo, case))?.1, [Action::Find]);
     let stuck = format!(
         "CREATE TRIGGER stuck BEFORE UPDATE ON line
@@ -367,7 +411,11 @@ fn given_up() -> Result<()> {
         let mut free = Reporter::new(&repo, case);
         (free.words, free.finds) = (None, false);
         assert_eq!(round(&repo, free)?.1, [Action::Hunt], "stopped the others");
-        assert_eq!(repo.bugs(None)?[0]["state"], state, "a report without end");
+        assert_eq!(
+            reports(&repo, None)?[0]["state"],
+            state,
+            "a report without end"
+        );
         hunt::at_once(&repo)?;
     }
     Ok(())
@@ -378,7 +426,7 @@ fn outside_rows() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
     repo.save(&repo.state()?)?;
-    assert!(repo.bugs(None)?.is_empty());
+    assert!(reports(&repo, None)?.is_empty());
     let add = |values: &str| {
         let sql = format!(
             "INSERT INTO line (kind, added_by, same, words, body) VALUES ('bug', 'agent', {values})"
@@ -405,7 +453,7 @@ fn outside_rows() -> Result<()> {
     add(&format!("'a', '{WORDS}', '{{\"target\":\"gone.ts\"}}'"))?;
     let (end, ..) = search(&repo, || Reporter::new(&repo, case))?;
     assert_eq!(end, Outcome::Ready);
-    assert_eq!(repo.bugs(None)?[0]["runs"], json!([1, 2]));
+    assert_eq!(reports(&repo, None)?[0]["runs"], json!([1, 2]));
     Ok(())
 }
 
@@ -414,10 +462,10 @@ fn tested() -> Result<()> {
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
     let test = || Some(case.probe.to_owned());
-    assert!(repo.report_bug(WORDS, None, test()).is_err(), "no file");
+    assert!(report(&repo, WORDS, None, test()).is_err(), "no file");
     let wrong = case.probe.replace("toBe(", "toBeLessThan(90 + ");
     assert_ne!(wrong, case.probe);
-    repo.report_bug(WORDS, Some(case.path), Some(wrong))?;
+    report(&repo, WORDS, Some(case.path), Some(wrong))?;
     let mut blind = Reporter::new(&repo, case);
     blind.finds = false;
     let (end, actions, _) = round(&repo, blind)?;
@@ -427,7 +475,7 @@ fn tested() -> Result<()> {
     assert_eq!((end, actions[0]), (Outcome::Ready, Action::Hunt));
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
-    repo.report_bug(WORDS, Some(case.path), test())?;
+    report(&repo, WORDS, Some(case.path), test())?;
     let (end, actions, _) = round(&repo, Reporter::new(&repo, case))?;
     assert_eq!((end, actions[0]), (Outcome::Ready, Action::Prove));
     Ok(())
@@ -444,10 +492,10 @@ fn found_before(is_taken: bool) -> Result<()> {
         keep(&repo, &json!({"run":{"id":1}}))?;
         claim = Some(line.change(|db| take(db, id, 1, 0))?);
     }
-    let told = repo.report_bug(WORDS, Some(case.path), Some(case.probe.to_owned()))?;
+    let told = report(&repo, WORDS, Some(case.path), Some(case.probe.to_owned()))?;
     let heard = (&told["id"], &told["words"]);
     assert_eq!(heard, (&json!(id), &json!(WORDS)), "lost a report");
-    assert_eq!(repo.bugs(None)?, [told], "a report nobody can see");
+    assert_eq!(reports(&repo, None)?, [told], "a report nobody can see");
     if let Some(claim) = claim {
         line.change(|db| put_back(db, &claim, 0))?;
     }
@@ -492,7 +540,7 @@ fn red_main() -> Result<()> {
     let red = [test, "upper bound"].map(str::to_owned);
     state.record_baseline(plan.key(), vec![red], false);
     repo.save(&state)?;
-    let told = repo.report_bug(WORDS, Some("other.ts"), None)?;
+    let told = report(&repo, WORDS, Some("other.ts"), None)?;
     let mut blind = Reporter::new(&repo, case);
     blind.finds = false;
     let (_, actions, _) = round(&repo, blind)?;
@@ -505,13 +553,13 @@ fn crowded() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
-    let oldest = repo.report_bug(WORDS, Some(case.path), None)?;
+    let oldest = report(&repo, WORDS, Some(case.path), None)?;
     let crowd = "WITH RECURSIVE nr(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM nr WHERE n < ?1)
         INSERT OR IGNORE INTO line (kind, same, words, added_by, body)
         SELECT 'bug', n, 'bug ' || n, iif(n % 2, 'agent', 'symbiote'),
             json_object('target', 'gone.ts', 'runtime', 'bun') FROM nr";
     assert_eq!(repo.write(crowd, [CROWD])?, CROWD);
-    let again = repo.report_bug(WORDS, Some(case.path), None)?;
+    let again = report(&repo, WORDS, Some(case.path), None)?;
     assert_eq!(again["id"], oldest["id"], "forgot what was reported first");
     let shared = &repo;
     std::thread::scope(|scope| {
@@ -522,8 +570,8 @@ fn crowded() -> Result<()> {
     });
     assert_eq!(repo.bug_counts()?["open"], 1 + CROWD + REPORTERS / 4);
     let (mut seen, mut before) = (0, None);
-    while let Some(last) = repo.bugs(before)?.last() {
-        seen += repo.bugs(before)?.len();
+    while let Some(last) = reports(&repo, before)?.last() {
+        seen += reports(&repo, before)?.len();
         before = last["id"].as_u64();
         assert!(seen <= CROWD, "a page came twice");
     }
@@ -534,10 +582,10 @@ fn crowded() -> Result<()> {
     repo.write(crowd, [OPEN_MAX as usize - 2 - REPORTERS / 4])?;
     for _ in 0..2 {
         assert_eq!(repo.bug_counts()?["open"], OPEN_MAX);
-        let refused = repo.report_bug("one too many", None, None);
+        let refused = report(&repo, "one too many", None, None);
         let refused = refused.err().context("a line without end")?;
         assert!(format!("{refused:#}").contains("open already"));
-        let again = repo.report_bug(WORDS, Some(case.path), None)?;
+        let again = report(&repo, WORDS, Some(case.path), None)?;
         assert_eq!(again["id"], oldest["id"], "a full line forgot a report");
     }
     Ok(())
@@ -547,7 +595,7 @@ fn passed_over() -> Result<()> {
     let case = sample(Runtime::Bun);
     let dir = tempdir()?;
     let repo = start(dir.path(), case)?;
-    repo.report_bug(WORDS, Some(case.path), Some(case.probe.to_owned()))?;
+    report(&repo, WORDS, Some(case.path), Some(case.probe.to_owned()))?;
     let (end, ..) = round(&repo, Reporter::new(&repo, case))?;
     assert_eq!(end, Outcome::Ready);
     repo.done(1, None, None, Some("not wanted"))?;
@@ -555,7 +603,7 @@ fn passed_over() -> Result<()> {
         INSERT INTO line (kind, same, words, added_by, body)
         SELECT kind, n, 'again ' || n, added_by, body FROM nr, line WHERE kind = 'bug'";
     assert_eq!(repo.write(again, [DECLINED])?, DECLINED);
-    let last = repo.report_bug(WORDS, Some("other.ts"), None)?;
+    let last = report(&repo, WORDS, Some("other.ts"), None)?;
     let mut blind = Reporter::new(&repo, case);
     blind.finds = false;
     let (end, actions, _) = round(&repo, blind)?;
@@ -567,7 +615,7 @@ fn passed_over() -> Result<()> {
 
 fn add_words(repo: &Repo, nr: usize) -> Result<()> {
     let words = format!("seen by several at once: {nr}");
-    assert_eq!(repo.report_bug(&words, None, None)?["words"], words);
+    assert_eq!(report(repo, &words, None, None)?["words"], words);
     Ok(())
 }
 

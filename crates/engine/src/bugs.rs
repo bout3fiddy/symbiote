@@ -1,14 +1,13 @@
 use crate::database::{Saving, rows};
 use crate::line::{self, AGENT, Body, Bug, Draft, Progress, Row};
-use crate::{Plan, Repo, TITLE_BYTES_MAX, Trace};
+use crate::{Plan, Repo, Trace};
 use anyhow::{Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::bug::{Tried, closes, is_miss};
-use symbiote_core::{Claim, Outcome, clipped};
+use symbiote_core::{Claim, Outcome};
 
-const LISTED_MAX: u32 = 100;
 const FINDER: &str = "SELECT above.record FROM line JOIN line AS above ON above.id = line.parent
     WHERE line.id = ?1 AND above.state = 'taken' AND (above.kind = 'bug'
         OR above.run IN (SELECT id FROM run WHERE record ->> '$.run.bug' = ?1))";
@@ -182,82 +181,6 @@ impl Repo {
         let open = self.read::<u64>(sql, [bug])?;
         assert!(open.is_empty() || open == [bug]);
         Ok(!open.is_empty())
-    }
-
-    pub fn report_bug(
-        &self,
-        words: &str,
-        target: Option<&str>,
-        test: Option<String>,
-    ) -> Result<Value> {
-        let words = words.trim();
-        let mut runtime = None;
-        if let Some(path) = target {
-            let found = self.discover(None)?;
-            let chosen = found.selection();
-            let is_source = found.path_scope(chosen).get(path) == Some(&"eligible");
-            ensure!(is_source, "{path} is no file that Symbiote may change here");
-            runtime = Some(chosen);
-        }
-        ensure!(test.is_none() || target.is_some(), "a test needs its file");
-        let title = clipped(words.lines().next().unwrap_or(words), TITLE_BYTES_MAX).to_owned();
-        assert!(title.len() <= TITLE_BYTES_MAX);
-        let bug = Bug {
-            target: target.map(str::to_owned),
-            runtime,
-            claim: test.map(|probe| Claim {
-                title,
-                probe,
-                ..Claim::default()
-            }),
-            ..Bug::default()
-        };
-        let id = self.add_row(&Draft {
-            parent: None,
-            words: words.to_owned(),
-            body: Body::Bug(bug),
-            added_by: AGENT.into(),
-            run: None,
-        })?;
-        let row = self.row(id)?;
-        assert_eq!(row.added_by, AGENT);
-        self.told(&row)
-    }
-
-    fn told(&self, row: &Row) -> Result<Value> {
-        let runs = self.looks(row.id)?;
-        let last = runs.last();
-        let state = match (row.outcome, last.map(|run| run.outcome)) {
-            (Some(end), _) | (None, Some(Some(end @ Outcome::Ready))) => json!(end),
-            (None, Some(None)) => json!("working"),
-            _ => json!("waiting"),
-        };
-        assert!(!row.words.is_empty());
-        assert!(state.is_string());
-        Ok(json!({
-            "id": row.id, "words": row.words, "target": row.bug()?.target,
-            "added_ms": row.added_ms, "state": state,
-            "runs": runs.iter().map(|run| run.run.id).collect::<Vec<_>>(),
-            "title": last.and_then(|run| run.title.as_ref()),
-            "answer": last.and_then(Trace::last_word),
-            "fix": last.and_then(|run| run.run.proposal.as_ref()),
-        }))
-    }
-
-    pub fn bugs(&self, before: Option<u64>) -> Result<Vec<Value>> {
-        let sql = "SELECT record FROM line
-            WHERE kind = 'bug' AND added_by = 'agent' AND id < coalesce(?1, id + 1)
-            ORDER BY id DESC LIMIT ?2";
-        let mut listed = Vec::new();
-        let Some(db) = self.store().saved()? else {
-            return Ok(listed);
-        };
-        for bug in rows::<Row>(&db, sql, (before, LISTED_MAX))? {
-            assert!(before.is_none_or(|before| bug.id < before));
-            listed.push(self.told(&bug)?);
-        }
-        assert!(listed.len() <= LISTED_MAX as usize);
-        Ok(listed)
     }
 
     pub fn bug_counts(&self) -> Result<Value> {

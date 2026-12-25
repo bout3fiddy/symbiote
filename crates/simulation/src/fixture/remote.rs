@@ -51,7 +51,12 @@ fn select_runtime(repo: &Repo, case: Sample) -> Result<()> {
     zig.context("missed Zig")?.sources += 2;
     assert_eq!(inventory.selection(), Runtime::Zig, "took the smaller part");
     let test = Some(case.probe.to_owned());
-    repo.report_bug("a number above the limit comes back", Some(case.path), test)?;
+    report(
+        repo,
+        "a number above the limit comes back",
+        Some(case.path),
+        test,
+    )?;
     let mut ctl = Controller {
         repo,
         options: Options {

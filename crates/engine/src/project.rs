@@ -12,7 +12,7 @@ use paths::{
 pub use snapshot::Snapshot;
 use snapshot::snapshot_source;
 
-use crate::git::{Base, Repo};
+use crate::git::{Base, Repo, command as git_command, text};
 use crate::learning::{Advice, Guidance};
 use crate::profile::{Choice, Config, Recipe, Runtime, choices, test_stem};
 use anyhow::{Context, Result, ensure};

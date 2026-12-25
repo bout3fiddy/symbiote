@@ -1,0 +1,425 @@
+use super::documents::renew;
+use super::whole::WHOLE;
+use super::*;
+use crate::project::Inventory;
+use crate::{Plan, Sheet, Snapshot, TITLE_BYTES_MAX, Trace};
+use anyhow::anyhow;
+use symbiote_core::{Edit, Reply, clipped};
+
+const GIVEN: &str = "SELECT record FROM line WHERE kind = 'fix' AND run IS NULL
+    AND state = 'waiting' AND parent = ?1 ORDER BY id DESC LIMIT 1";
+const UNUSED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
+    WHERE kind = 'fix' AND run IS NULL AND state = 'waiting' AND parent = ?1";
+const AHEAD: &str = "UPDATE line SET added_by = 'agent',
+        words = CASE WHEN ?2 IS NULL THEN words WHEN added_by <> 'agent' THEN ?2
+            WHEN instr(char(10) || words || char(10), char(10) || ?2 || char(10))
+                OR length(words || ?2) >= 2000 THEN words
+            ELSE words || char(10) || ?2 END,
+        after_ms = iif(state = 'waiting', 0, after_ms)
+    WHERE id = ?1 AND state <> 'done'";
+const SAID: &str = "SELECT json_quote(id) FROM line WHERE kind = 'invariant' AND words = ?1
+        AND (outcome IS NOT 'stale' OR body ->> '$.wrong' IS NOT NULL)
+    ORDER BY coalesce(outcome, '') IN ('stale', 'declined'), id DESC LIMIT 1";
+const RETRIED: &str = "UPDATE line SET state = 'waiting', outcome = NULL, tries = 0,
+        body = json_set(body, '$.wrong', NULL)
+    WHERE id = ?1 AND kind = 'invariant' AND outcome = 'disputed'";
+const KNOWN: &str = "SELECT record FROM line
+    WHERE kind = 'bug' AND state <> 'done' AND (body ->> '$.claim.probe' = ?2
+        OR instr(char(10) || words || char(10), char(10) || ?1 || char(10)))
+    ORDER BY coalesce(body ->> '$.claim.probe' = ?2, 0) DESC, id LIMIT 1";
+const FOUND: &str = "SELECT json_quote(bug.id) FROM line JOIN line AS bug ON bug.parent = line.id
+    WHERE line.parent = ?1 AND line.kind = 'files' AND bug.kind = 'bug' AND bug.state <> 'done'";
+const TESTED: &str = "UPDATE line SET state = 'waiting', tries = 0, after_ms = 0,
+        body = ?2 ->> '$.body', same = ?3
+    WHERE id = ?1 AND state <> 'done' AND NOT EXISTS (SELECT 1 FROM run
+        WHERE run.id = line.run AND line.state = 'taken' AND record ->> '$.outcome' IS NULL)";
+const SEARCHED: &str = "UPDATE line SET state = 'done', outcome = 'stale'
+    WHERE kind = 'files' AND state = 'waiting' AND parent = ?1";
+const PAGE: &str = "SELECT record FROM line
+    WHERE kind = coalesce(?1, kind) AND id < coalesce(?2, id + 1)
+        AND (?3 OR added_by = 'agent')
+    ORDER BY id DESC LIMIT ?4";
+const BELOW: &str = "SELECT json_object('id', id, 'kind', kind, 'words', words,
+        'state', coalesce(outcome, state))
+    FROM line WHERE parent = ?1 ORDER BY id DESC LIMIT ?2";
+
+pub(super) const UNSTATED: Body = Body::Invariant(Invariant {
+    formula: None,
+    harm: Severity::High,
+    spans: Vec::new(),
+    wrong: None,
+});
+
+#[derive(Clone, Debug)]
+pub struct Told {
+    pub kind: Kind,
+    pub words: String,
+    pub parent: Option<u64>,
+    pub files: Vec<String>,
+    pub test: Option<String>,
+    pub patch: Option<String>,
+}
+
+impl Told {
+    fn check(&self) -> Result<()> {
+        let more = (self.parent.is_some(), self.files.len(), self.test.is_some());
+        let (is_so, needs) = match self.kind {
+            Kind::Project => (more == (false, 0, false), "a document needs only its path"),
+            Kind::Behaviour => (more == (false, 0, false), "a behaviour needs only words"),
+            Kind::Invariant => (
+                matches!(more, (_, 0, false)),
+                "an invariant needs only words, --parent names the behaviour it follows from",
+            ),
+            Kind::Files => (
+                matches!(more, (_, 1..=PLACES_MAX, false)),
+                "files need --file, once for each, --parent names the invariant they belong to",
+            ),
+            Kind::Bug => (
+                matches!(more, (false, 0, false) | (false, 1, _)),
+                "a bug needs only words, and with --test also the --file it stands beside",
+            ),
+            Kind::Proof => (
+                matches!(more, (true, 0 | 1, true)),
+                "a proof needs the bug as --parent and a --test that fails because of it",
+            ),
+            Kind::Fix => (
+                matches!(more, (true, 0, _)) && self.patch.is_some(),
+                "a fix needs the bug as --parent and a --patch",
+            ),
+            Kind::Approval => (false, "nobody approves a fix by hand yet"),
+        };
+        ensure!(is_so, needs);
+        ensure!(
+            self.patch.is_none() || self.kind == Kind::Fix,
+            "only a fix takes --patch"
+        );
+        assert!(self.files.len() <= PLACES_MAX);
+        assert!(self.kind != Kind::Approval);
+        Ok(())
+    }
+
+    fn stands_on(&self, above: &Row) -> Result<()> {
+        let kind = match self.kind {
+            Kind::Invariant => Kind::Behaviour,
+            Kind::Files => Kind::Invariant,
+            _ => Kind::Bug,
+        };
+        let is_over = |end| match kind {
+            Kind::Bug => true,
+            _ => matches!(end, Outcome::Stale | Outcome::Declined | Outcome::Disputed),
+        };
+        assert!(above.id > 0);
+        assert!(kind < self.kind);
+        ensure!(
+            above.body.kind() == kind,
+            "row {} is no {}",
+            above.id,
+            json!(kind)
+        );
+        ensure!(
+            !above.outcome.is_some_and(is_over),
+            "row {} has ended",
+            above.id
+        );
+        Ok(())
+    }
+
+    fn claim(&self) -> Option<Claim> {
+        let title = clipped(self.words.lines().next().unwrap_or(""), TITLE_BYTES_MAX);
+        assert!(title.len() <= TITLE_BYTES_MAX);
+        assert!(self.test.is_none() || matches!(self.kind, Kind::Bug | Kind::Proof));
+        self.test.clone().map(|probe| Claim {
+            title: title.to_owned(),
+            probe,
+            ..Claim::default()
+        })
+    }
+
+    fn put(&self, db: &Saving<'_>, body: Body) -> Result<u64> {
+        let above = self.parent.map(|id| row(db, id)).transpose()?;
+        above.iter().try_for_each(|above| self.stands_on(above))?;
+        let mut draft = Draft {
+            parent: self.parent,
+            words: self.words.clone(),
+            body,
+            added_by: AGENT.into(),
+            run: None,
+        };
+        match (&draft.body, above) {
+            (Body::Bug(given), Some(bug)) => return prove(db, &bug, given),
+            (Body::Bug(given), None) => {
+                if let Some(row) = known(db, Some(&self.words), given)? {
+                    if given.claim.is_some() {
+                        prove(db, &row, given)?;
+                    }
+                    assert_eq!(db.execute(AHEAD, (row.id, &self.words))?, 1);
+                    return Ok(row.id);
+                }
+            }
+            (Body::Invariant(_), _) => return rule_again(db, &draft),
+            (Body::Files(_), Some(rule)) => draft.words = rule.words,
+            (Body::Files(_), None) => {
+                let rule = Draft {
+                    body: UNSTATED,
+                    ..draft.clone()
+                };
+                let rule = row(db, rule_again(db, &rule)?)?;
+                self.stands_on(&rule)?;
+                draft.parent = Some(rule.id);
+            }
+            (Body::Fix(_), Some(bug)) => {
+                assert_eq!(db.execute(AHEAD, (bug.id, None::<&str>))?, 1);
+            }
+            _ => {}
+        }
+        assert!(draft.parent.is_some() || self.kind < Kind::Proof);
+        add(db, &draft)
+    }
+}
+
+fn rule_again(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
+    assert_eq!(draft.added_by, AGENT);
+    let Some(rule) = rows::<u64>(db, SAID, [&draft.words])?.pop() else {
+        return add(db, draft);
+    };
+    assert!(db.execute(RETRIED, [rule])? <= 1);
+    reopen(db, &[rule])?;
+    db.execute(AHEAD, (rule, None::<&str>))?;
+    Ok(rule)
+}
+
+fn known(db: &Saving<'_>, words: Option<&str>, given: &Bug) -> Result<Option<Row>> {
+    let test = given.claim.as_ref().map(|claim| &claim.probe);
+    let known = rows::<Row>(db, KNOWN, (words, test))?.pop();
+    assert!(words.is_some() || test.is_some());
+    assert!(known.iter().all(|row| row.outcome.is_none()));
+    Ok(known)
+}
+
+fn prove(db: &Saving<'_>, row: &Row, given: &Bug) -> Result<u64> {
+    let (bug, given) = (row.bug()?.clone(), given.clone());
+    let test = |bug: &Bug| bug.claim.as_ref().map(|claim| claim.probe.clone());
+    assert!(given.claim.is_some());
+    if test(&bug) == test(&given) {
+        return Ok(row.id);
+    }
+    let is_tested = bug.claim.is_some() || !rows::<u64>(db, FOUND, [row.id])?.is_empty();
+    ensure!(!is_tested, "row {} has its test already", row.id);
+    let target = given.target.or(bug.target.clone());
+    ensure!(target.is_some(), "name the --file the test stands beside");
+    let bug = Bug {
+        target,
+        runtime: given.runtime.or(bug.runtime),
+        claim: given.claim,
+        ..bug
+    };
+    if let Some(other) = known(db, None, &bug)? {
+        bail!("row {} has this test already", other.id);
+    }
+    let draft = Draft {
+        parent: row.parent,
+        words: row.words.clone(),
+        body: Body::Bug(bug),
+        added_by: AGENT.into(),
+        run: None,
+    };
+    let record = database::record(&draft.body, ROW_BYTES_MAX)?;
+    let tested = db.execute(TESTED, (row.id, record, draft.same()))?;
+    assert!(tested <= 1);
+    changed(tested, row.id).context("a model looks for its files right now, try again soon")?;
+    db.execute(SEARCHED, [row.id])?;
+    Ok(row.id)
+}
+
+pub(super) fn unused(db: &Saving<'_>, bug: u64) -> Result<()> {
+    assert!(bug > 0);
+    db.execute(UNUSED, [bug])?;
+    assert!(rows::<Row>(db, GIVEN, [bug])?.is_empty());
+    Ok(())
+}
+
+pub(crate) fn hand_over(db: &Saving<'_>, fix: &Row, run: u64, is_fit: bool) -> Result<()> {
+    assert_eq!(fix.added_by, AGENT);
+    assert_eq!(fix.body.kind(), Kind::Fix);
+    let fix = take(db, fix.id, run, crate::now_ms()?)?;
+    done(
+        db,
+        &fix,
+        [Outcome::Stale, Outcome::Written][usize::from(is_fit)],
+    )
+}
+
+impl Snapshot {
+    fn fits(&self, plan: &Plan, edit: &Edit) -> Result<(), String> {
+        assert!(!edit.edits.is_empty());
+        assert!(!plan.target.is_empty());
+        self.try_patched(plan, edit)?;
+        self.kept_test(plan, edit).map(drop)
+    }
+
+    pub(crate) fn hand_in(&self, plan: &Plan, fix: &Row, sheet: &mut Sheet) -> Result<Reply> {
+        let Body::Fix(edit) = &fix.body else {
+            bail!("row {} is no fix", fix.id)
+        };
+        let edit: Edit = serde_json::from_value(edit.clone())?;
+        assert!(sheet.meter.calls.is_empty());
+        assert_eq!(fix.added_by, AGENT);
+        (sheet.meter.model, sheet.meter.summary) = (Some(AGENT.into()), Some(fix.words.clone()));
+        let fits = self.fits(plan, &edit);
+        let is_fit = fits.is_ok();
+        sheet.correction = fits.err().map(|why| json!({"patch_error": why}));
+        Ok(Reply::Repair(is_fit.then_some(edit)))
+    }
+}
+
+impl Repo {
+    pub fn tell(&self, told: &Told) -> Result<Value> {
+        told.check()?;
+        if !self.state_dir.try_exists()? {
+            drop(self.transaction(true)?);
+        }
+        assert!(self.state_dir.is_absolute());
+        let found = self.discover(None)?;
+        let id = match told.kind {
+            Kind::Project => self.read_first(&found, &told.words)?,
+            _ => {
+                let body = self.body(found, told)?;
+                self.change(|db| told.put(db, body))?
+            }
+        };
+        assert!(id > 0);
+        self.show(&self.row(id)?)
+    }
+
+    fn read_first(&self, found: &Inventory, path: &str) -> Result<u64> {
+        let (version, text) = if path == WHOLE {
+            (found.base.head.clone(), String::new())
+        } else {
+            let version = found.documents().remove(path);
+            let version =
+                version.with_context(|| format!("{path} is no document of the project"))?;
+            let text = self.document(&version)?;
+            (version, text)
+        };
+        assert!(!version.is_empty());
+        let first = self.change(|db| renew(db, path, &version, Some(&text), AGENT))?;
+        assert_ne!(first, Some(0));
+        first.context("a document without a part")
+    }
+
+    fn body(&self, found: Inventory, told: &Told) -> Result<Body> {
+        let versions = found.versions();
+        let mut seen = BTreeSet::new();
+        let paths = told.files.iter().filter(|path| seen.insert(*path));
+        let place = |path: &String| {
+            let oid = versions.get(path.as_str());
+            let oid = oid.with_context(|| format!("{path} is no file Symbiote may change here"))?;
+            let (path, oid, why) = (path.clone(), (*oid).to_owned(), String::new());
+            Ok(Place { path, oid, why })
+        };
+        let files = paths.map(place).collect::<Result<Vec<_>>>()?;
+        assert!(files.len() <= told.files.len());
+        assert!(files.len() <= PLACES_MAX);
+        Ok(match told.kind {
+            Kind::Behaviour => Body::Behaviour(Behaviour {
+                source: String::new(),
+                quote: String::new(),
+            }),
+            Kind::Files => Body::Files(Files {
+                how: told.words.clone(),
+                files,
+                read: None,
+            }),
+            Kind::Bug | Kind::Proof => Body::Bug(Bug {
+                runtime: files.first().map(|_| found.selection()),
+                target: files.into_iter().next().map(|file| file.path),
+                claim: told.claim(),
+                ..Bug::default()
+            }),
+            Kind::Fix => Body::Fix(json!(self.fitting(found, told)?)),
+            _ => UNSTATED,
+        })
+    }
+
+    fn fitting(&self, found: Inventory, told: &Told) -> Result<Edit> {
+        let row = self.row(told.parent.context("no bug")?)?;
+        told.stands_on(&row)?;
+        let bug = row.bug()?.clone();
+        let (Some(target), Some(claim)) = (bug.target, bug.claim) else {
+            bail!("row {} has no test yet, add a proof first", row.id)
+        };
+        let runtime = bug.runtime.unwrap_or(found.selection());
+        let mut plan = self.plan_for_target(found, runtime, &target, None, None)?;
+        plan.take_back(bug.undo);
+        plan.keep_to(&claim);
+        assert_eq!(plan.target, target);
+        let snapshot = self.snapshot(&plan)?;
+        let edit = Edit {
+            invariant: None,
+            test: told.test.clone(),
+            edits: snapshot.edits(&plan, told.patch.as_deref().unwrap_or_default())?,
+        };
+        assert!(!edit.edits.is_empty());
+        let fits = snapshot.fits(&plan, &edit);
+        fits.map_err(|why| anyhow!("the patch does not fit: {why}"))?;
+        Ok(edit)
+    }
+
+    pub(crate) fn given(&self, bug: Option<u64>) -> Result<Option<Row>> {
+        assert_ne!(bug, Some(0));
+        let given = self.read::<Row>(GIVEN, [bug])?.pop();
+        assert!(given.iter().all(|fix| fix.added_by == AGENT));
+        Ok(given)
+    }
+
+    pub fn rows(&self, kind: Option<Kind>, before: Option<u64>) -> Result<Vec<Row>> {
+        let rows: Vec<Row> = self.read(PAGE, (json!(kind).as_str(), before, true, LISTED_MAX))?;
+        assert!(rows.len() <= LISTED_MAX);
+        assert!(rows.is_sorted_by(|newer, older| newer.id > older.id));
+        Ok(rows)
+    }
+
+    pub fn listed(
+        &self,
+        kind: Option<Kind>,
+        before: Option<u64>,
+        is_all: bool,
+    ) -> Result<Vec<Value>> {
+        let kind = json!(kind);
+        let rows = self.read::<Row>(PAGE, (kind.as_str(), before, is_all, LISTED_MAX))?;
+        assert!(before.is_none_or(|before| rows.iter().all(|row| row.id < before)));
+        assert!(is_all || rows.iter().all(|row| row.added_by == AGENT));
+        rows.iter().map(|row| self.show(row)).collect()
+    }
+
+    fn show(&self, row: &Row) -> Result<Value> {
+        let runs = self.looks(row.id)?;
+        let last = runs.last();
+        let state = match (row.outcome, last.map(|run| run.outcome)) {
+            (Some(end), _) | (None, Some(Some(end @ Outcome::Ready))) => json!(end),
+            (None, Some(None)) => json!("working"),
+            _ => json!("waiting"),
+        };
+        let (files, note) = match &row.body {
+            Body::Bug(bug) => (bug.target.iter().collect(), None),
+            Body::Files(place) => (
+                place.files.iter().map(|file| &file.path).collect(),
+                Some(&place.how),
+            ),
+            Body::Invariant(rule) => (vec![], rule.wrong.as_ref()),
+            _ => (vec![], None),
+        };
+        let below = self.read::<Value>(BELOW, (row.id, LISTED_MAX as u32))?;
+        assert!(!row.words.is_empty());
+        assert!(state.is_string());
+        Ok(json!({
+            "id": row.id, "kind": row.body.kind(), "words": row.words, "parent": row.parent,
+            "files": files, "note": note, "added_by": row.added_by, "added_ms": row.added_ms,
+            "state": state, "runs": runs.iter().map(|run| run.run.id).collect::<Vec<_>>(),
+            "title": last.and_then(|run| run.title.as_ref()),
+            "answer": last.and_then(Trace::last_word),
+            "fix": last.and_then(|run| run.run.proposal.as_ref()),
+            "below": below,
+        }))
+    }
+}
