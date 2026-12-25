@@ -313,16 +313,16 @@ fn above() -> Result<()> {
     laid_out(&repo, &steps, &rows)?;
     refused(&repo, 4)?;
     let each = [
-        ("read", GLM, [0, 0], [1, 1], 0, 1),
+        ("read", GLM, [0, 0], [4, 4], 0, 1),
         ("read", MIMO, [0, 0], [0, 0], 1, 1),
-        ("derive", KIMI, [0, 0], [1, 1], 1, 1),
+        ("derive", KIMI, [0, 0], [4, 4], 1, 1),
         ("derive", ERGO, [0, 0], [0, 0], 1, 1),
-        ("find", QWEN, [0, 0], [1, 1], 2, 3),
+        ("find", QWEN, [0, 0], [4, 4], 2, 3),
         ("find", INKLING, [0, 0], [0, 0], 1, 1),
-        ("find", DEEPSEEK, [0, 0], [1, 1], 1, 1),
-        ("hunt", ERGO, [0, 1], [4, 4], 0, 5),
+        ("find", DEEPSEEK, [0, 0], [4, 4], 1, 1),
+        ("hunt", ERGO, [0, 4], [16, 16], 0, 5),
     ];
-    check_tallies(&repo.report(50)?["standings"], &each)
+    check_quarters(&repo.report(50)?["standings"], &each)
 }
 
 fn declined() -> Result<()> {
@@ -339,6 +339,12 @@ fn declined() -> Result<()> {
         (28, "derive", DEEPSEEK, 9),
         (29, "find", ERGO, 12),
         (30, "derive", GLM, 9),
+        (31, "find", KIMI, 16),
+        (32, "find", GLM, 17),
+        (33, "find", KIMI, 18),
+        (34, "find", KIMI, 15),
+        (35, "find", MIMO, 17),
+        (36, "find", GLM_FLASH, 17),
     ];
     let rows = [
         (1, "project", None, 0, "written"),
@@ -355,30 +361,51 @@ fn declined() -> Result<()> {
         (12, "invariant", Some(9), 28, "declined"),
         (13, "files", Some(12), 29, "declined"),
         (14, "invariant", Some(9), 27, "stale"),
-        (15, "invariant", Some(9), 30, "written"),
+        (15, "invariant", Some(9), 30, "disputed"),
         (16, "invariant", Some(9), 30, "written"),
         (17, "invariant", Some(9), 30, "written"),
         (18, "invariant", Some(9), 30, "written"),
         (19, "invariant", Some(9), 30, "written"),
+        (20, "invariant", Some(9), 30, "disputed"),
     ];
     laid_out(&repo, &steps, &rows)?;
     refused(&repo, 14)?;
     refused(&repo, 19)?;
+    refused(&repo, 20)?;
     let formula = "UPDATE line SET body = json_set(body, '$.formula', 'Rule') WHERE parent = ?1";
-    assert_eq!(repo.write(formula, [9])?, 8);
+    assert_eq!(repo.write(formula, [9])?, 9);
+    read_against(&repo)?;
     let each = [
         ("read", INKLING, [0, 0], [0, 0], 1, 1),
         ("read", QWEN, [0, 0], [0, 0], 1, 1),
-        ("read", KIMI, [0, 1], [0, 0], 0, 1),
-        ("derive", MIMO, [0, 0], [0, 0], 1, 1),
-        ("derive", QWEN, [0, 1], [0, 0], 0, 1),
-        ("derive", INKLING, [0, 1], [0, 0], 1, 1),
-        ("derive", DEEPSEEK, [0, 1], [0, 0], 0, 1),
-        ("derive", GLM, [0, 1], [1, 1], 3, 1),
-        ("find", KIMI, [0, 0], [0, 0], 1, 1),
-        ("find", ERGO, [0, 0], [0, 0], 1, 1),
+        ("read", KIMI, [0, 4], [0, 0], 0, 1),
+        ("derive", MIMO, [0, 4], [0, 0], 0, 1),
+        ("derive", QWEN, [0, 4], [0, 0], 0, 1),
+        ("derive", INKLING, [0, 4], [0, 0], 1, 1),
+        ("derive", DEEPSEEK, [0, 4], [0, 0], 0, 1),
+        ("derive", GLM, [0, 4], [1, 1], 4, 1),
+        ("find", KIMI, [0, 0], [0, 0], 1, 4),
+        ("find", ERGO, [0, 0], [0, 0], 5, 2),
+        ("find", GLM, [0, 0], [0, 0], 0, 1),
+        ("find", GLM_FLASH, [0, 0], [0, 0], 0, 1),
     ];
-    check_tallies(&repo.report(50)?["standings"], &each)
+    check_quarters(&repo.report(50)?["standings"], &each)
+}
+
+fn read_against(repo: &Repo) -> Result<()> {
+    for (id, version) in [(31, 4), (32, 4), (33, 3), (34, 4), (35, 4), (36, 4)] {
+        let sql = "UPDATE run SET record = json_set(record,
+            '$.knobs', json_object('find_version', ?2)) WHERE id = ?1";
+        assert_eq!(repo.write(sql, (id, version))?, 1);
+    }
+    let unknown = "UPDATE stage SET record = json_set(record, '$.meter.model', NULL,
+        '$.meter.calls[0].model', NULL) WHERE run = 35";
+    assert_eq!(repo.write(unknown, [])?, 1);
+    let stood_in = "UPDATE stage SET record = json_insert(json_set(record,
+        '$.meter.calls[0].model', ?1, '$.meter.calls[0].reason', 'no_answer'),
+        '$.meter.calls[#]', json_extract(record, '$.meter.calls[0]')) WHERE run = 32";
+    assert_eq!(repo.write(stood_in, [ERGO])?, 1);
+    Ok(())
 }
 
 type Placed<'a> = (u64, &'a str, Option<u64>, u64, &'a str);
@@ -439,15 +466,24 @@ const TALLIES: [Row<'_>; 22] = [
 ];
 
 fn check_tallies(jobs: &Value, rows: &[Row<'_>]) -> Result<()> {
+    counted(jobs, rows, 1.0)
+}
+
+fn check_quarters(jobs: &Value, rows: &[Row<'_>]) -> Result<()> {
+    counted(jobs, rows, 4.0)
+}
+
+fn counted(jobs: &Value, rows: &[Row<'_>], parts: f64) -> Result<()> {
     for &(job, model, unsound, sound, open, usd) in rows {
         let row = &jobs[job][model];
         let of = |kind: &str| {
             let counts = [&row[kind]["right"], &row[kind]["tries"]];
-            counts.map(|count| count.as_f64().map(|count| count as u64))
+            counts.map(|count| count.as_f64().map(|count| (count * parts) as u64))
         };
         assert_eq!(of("unsound"), unsound.map(Some), "{job} by {model}");
         assert_eq!(of("sound"), sound.map(Some), "{job} by {model}");
-        assert_eq!(row["open"], f64::from(open), "{job} by {model}");
+        let left = row["open"].as_f64().map(|left| left * parts);
+        assert_eq!(left, Some(f64::from(open)), "{job} by {model}");
         let spent = row["usd"].as_f64().context("no cost")?;
         let is_billed = (spent * 1000.0 - usd as f64).abs() < 1e-6;
         assert!(is_billed, "{job} by {model} cost {spent}");

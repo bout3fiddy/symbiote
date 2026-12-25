@@ -12,10 +12,14 @@ NO = ("duplicate", "invalid_probe")
 ROWS = """SELECT line.id, line.parent, CASE WHEN line.added_by IN ('agent', 'symbiote') THEN NULL
         WHEN line.kind = 'behaviour' AND up.kind = 'project' THEN 'read'
         WHEN line.kind = 'invariant' THEN 'derive' WHEN line.kind = 'files' THEN 'find' END,
-    line.added_by, line.added_ms, line.body ->> '$.wrong' IS NOT NULL
-        OR line.kind <> 'files' AND line.outcome IS 'declined'
-        AND (line.body ->> '$.formula' IS NOT NULL OR NOT EXISTS (SELECT 1 FROM line AS files
-            WHERE files.parent = line.id AND files.outcome = 'declined'))
+    line.added_by, line.added_ms, CASE
+        WHEN line.kind = 'invariant' AND line.outcome = 'disputed' THEN 'kept'
+        WHEN line.body ->> '$.wrong' <> '' AND line.id IN (SELECT files.parent FROM trace
+            JOIN line AS bug ON bug.id = trace.record ->> '$.run.bug'
+            JOIN line AS files ON files.id = bug.parent
+            WHERE trace.record ->> '$.outcome' = 'disputed') THEN 'landed'
+        WHEN line.body ->> '$.wrong' <> '' OR line.kind <> 'files' AND line.outcome = 'declined'
+            THEN 'refused' END
     FROM line JOIN line AS up ON up.id = line.parent ORDER BY line.id DESC"""
 
 
@@ -82,9 +86,10 @@ def main(path, first=0, last=2**62):
     begun = min((run["started_ms"] for run in runs), default=0)
     over = max((run["finished_ms"] or 2**62 for run in runs), default=0)
     right = set(fixed)
-    for row, parent, step, model, added_ms, is_wrong in db.execute(ROWS):
+    for row, parent, step, model, added_ms, end in db.execute(ROWS):
         right |= {parent} if row in right else set()
-        word = "landed" if row in right | looked else "refused" if is_wrong else "kept"
+        word = end if end == "kept" or row not in right | looked else "landed"
+        word = word or "kept"
         if step and begun // 1000 <= added_ms // 1000 <= over // 1000:
             count.update([(step, model, word), (step, "all", word)])
     for run in runs:

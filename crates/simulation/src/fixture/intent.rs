@@ -235,6 +235,20 @@ pub(super) fn request(asked: &(&str, Value)) -> Result<Value> {
     Ok(stage["request"].clone())
 }
 
+pub(super) fn quarters(repo: &Repo, job: &str) -> Result<[u64; 3]> {
+    let report = repo.report(50)?;
+    let models = report["standings"][job]
+        .as_object()
+        .context("nobody tried")?;
+    let of = |path: &str| {
+        let counts = models
+            .values()
+            .filter_map(|row| row.pointer(path)?.as_f64());
+        (counts.sum::<f64>() * 4.0).round() as u64
+    };
+    Ok(["/unsound/tries", "/sound/right", "/open"].map(of))
+}
+
 fn walked() -> Result<()> {
     let dir = tempdir()?;
     let repo = project(dir.path())?;
@@ -255,16 +269,12 @@ fn walked() -> Result<()> {
     assert_eq!(repo.state()?.budget.rounds, 2, "took a round of the day");
     let version = &repo.inspect(1, false)?["knobs"]["derive_version"];
     assert_eq!(version, &json!(KNOBS.derive_version), "which instructions?");
-    let jobs = &repo.report(50)?["standings"];
-    for (job, ends) in [("read", [0, 1]), ("derive", [0, 3]), ("find", [0, 3])] {
-        let models = jobs[job].as_object().context("nobody tried")?;
-        let of = |path: &str| {
-            let counts = models
-                .values()
-                .filter_map(|row| row.pointer(path)?.as_f64());
-            counts.sum::<f64>().round() as u64
-        };
-        assert_eq!(["/unsound/tries", "/open"].map(of), ends, "{job}");
+    for (job, ends) in [
+        ("read", [0, 0, 1]),
+        ("derive", [0, 3, 4]),
+        ("find", [0, 0, 3]),
+    ] {
+        assert_eq!(quarters(&repo, job)?, ends, "{job}");
     }
     let passage: Value = serde_json::from_str(
         seen[0].1["messages"][1]["content"]

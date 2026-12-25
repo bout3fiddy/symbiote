@@ -1,6 +1,6 @@
 use super::intent::{
     CHECKED_BY, GUIDE, MODULE, SPEC, TEXT, answers, commit, cut_off, ends, hold, listed, project,
-    revive, start,
+    quarters, revive, start,
 };
 use super::*;
 use resume::AnyStage;
@@ -108,20 +108,18 @@ impl Model for Crew<'_> {
             request: stage["request"].as_str().unwrap_or_default().to_owned(),
             messages: request["messages"].to_string(),
         });
+        let paid = json!({"input_tokens":10,"output_tokens":5});
         match step {
             "judge" if self.verdict.starts_with("wrong") || self.verdict == "sources_disagree" => {
                 let is_corrected = request["messages"].to_string().contains(UNQUOTED);
                 let asked = stage["request"].as_str().unwrap_or_default();
                 let vote = judged(self.verdict, asked, is_corrected);
-                decode(input.profile, response(vote))
+                decode(input.profile, metered_response(vote, paid))
             }
             "repair" => {
                 let mut fix = sample(Runtime::Bun).fix();
                 fix["invariant"] = json!(LEARNT);
-                decode(
-                    input.profile,
-                    metered_response(fix, json!({"input_tokens":10,"output_tokens":5})),
-                )
+                decode(input.profile, metered_response(fix, paid))
             }
             "judge" | "review" => {
                 let is_late = step == "judge" && self.verdict == "incomplete";
@@ -331,20 +329,12 @@ fn landed(repo: &Repo) -> Result<()> {
             (GUIDE, Some(Written)),
         ]
     );
-    let jobs = &repo.report(50)?["standings"];
     for (job, ends) in [
-        ("read", [0, 1, 0]),
-        ("derive", [0, 1, 3]),
-        ("find", [0, 1, 1]),
+        ("read", [0, 4, 0]),
+        ("derive", [0, 5, 5]),
+        ("find", [0, 4, 1]),
     ] {
-        let models = jobs[job].as_object().context("nobody tried")?;
-        let of = |path: &str| {
-            let counts = models
-                .values()
-                .filter_map(|row| row.pointer(path)?.as_f64());
-            counts.sum::<f64>().round() as u64
-        };
-        let ended = ["/unsound/tries", "/sound/right", "/open"].map(of);
+        let ended = quarters(repo, job)?;
         assert_eq!(ended, ends, "{job} not judged by what came below");
     }
     let last = Some(Outcome::NoFinding);
@@ -644,6 +634,10 @@ fn dispute(root: &Path) -> Result<(Repo, u64)> {
     assert_eq!(three(&repo, bug)?, [Some(Outcome::Disputed); 3]);
     let inbox = repo.inbox(9)?;
     assert_eq!(inbox["items"][0]["reason"], "disputed", "{inbox}");
+    for (job, open) in [("derive", 1), ("hunt", 4), ("judge", 8)] {
+        let ended = quarters(&repo, job)?;
+        assert_eq!(ended, [0, 0, open], "{job} settled before a person did");
+    }
     Ok((repo, bug))
 }
 
@@ -682,6 +676,8 @@ fn disputed() -> Result<()> {
     assert_eq!(ended.outcome, Some(Outcome::Stale));
     let settled = [Outcome::Refuted, Outcome::Refuted, Outcome::Stale].map(Some);
     assert_eq!(three(&repo, bug)?, settled);
+    let ended = quarters(&repo, "derive")?;
+    assert_eq!(ended, [0, 4, 4], "blamed for what the source says");
     let (_, crew) = work(&repo, &[], "")?;
     let told = &crew.asked[0].messages;
     assert!(told.contains("The guide is right."), "{told}");
@@ -691,9 +687,14 @@ fn disputed() -> Result<()> {
 fn handed_in() -> Result<()> {
     const WORDS: &str = "It has to hold for everybody.";
     use Outcome::{Landed, Ready, Refuted, Written};
-    for (reason, end, after) in [
-        ("sources_disagree", Refuted, [Some(Refuted), None]),
-        ("supported", Ready, [Some(Landed), Some(Written)]),
+    for (reason, end, after, ended) in [
+        (
+            "sources_disagree",
+            Refuted,
+            [Some(Refuted), None],
+            [0, 1, 0],
+        ),
+        ("supported", Ready, [Some(Landed), Some(Written)], [0, 4, 0]),
     ] {
         let dir = tempdir()?;
         let (repo, bug) = dispute(dir.path())?;
@@ -702,6 +703,7 @@ fn handed_in() -> Result<()> {
         let is_open = (&told["id"], &told["state"]);
         assert_eq!(is_open, (&json!(bug), &json!("waiting")));
         assert_eq!(three(&repo, bug)?, [None, None, Some(Written)]);
+        assert_eq!(quarters(&repo, "derive")?, [0, 1, 0]);
         let (outcome, crew) = work(&repo, &[], reason)?;
         assert_eq!(outcome, end, "two judges took over a person's word");
         assert!(crew.asked.iter().all(|call| call.request.contains(WORDS)));
@@ -711,6 +713,7 @@ fn handed_in() -> Result<()> {
         }
         let after = [after[0], after[1], Some(Written)];
         assert_eq!(three(&repo, bug)?, after);
+        assert_eq!(quarters(&repo, "derive")?, ended, "{end:?}");
     }
     Ok(())
 }

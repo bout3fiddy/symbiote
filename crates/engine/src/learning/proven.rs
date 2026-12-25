@@ -1,8 +1,9 @@
-use crate::{Repo, Trace};
+use crate::{Repo, Trace, journal::Stage};
 use anyhow::Result;
-use std::collections::BTreeSet;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use symbiote_core::standing::{Standings, Truth};
-use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Outcome};
+use symbiote_core::{Action, Feedback, HARNESS_EPOCH, Outcome, model_family};
 
 const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
             WHEN line.added_by IN ('agent', 'symbiote') THEN NULL
@@ -10,17 +11,17 @@ const ROWS: &str = "SELECT json_array(line.id, line.parent, CASE
             WHEN line.kind = 'invariant' THEN 'derive'
             WHEN line.kind = 'files' THEN 'find' END,
         line.added_by, line.added_ms, CASE
+            WHEN line.kind = 'invariant' AND line.outcome = 'disputed' THEN 'disputed'
             WHEN line.body ->> '$.wrong' IS NOT NULL
-                OR line.kind <> 'files' AND line.outcome = 'declined'
-                AND (line.body ->> '$.formula' IS NOT NULL OR NOT EXISTS (
-                    SELECT 1 FROM line AS files
-                    WHERE files.parent = line.id AND files.outcome = 'declined')) THEN -1
-            WHEN line.kind = 'invariant' AND line.outcome = 'written' THEN 0.25
-            ELSE 0 END)
+                OR line.kind <> 'files' AND line.outcome = 'declined' THEN 'wrong' END)
     FROM line JOIN line AS up ON up.id = line.parent
     WHERE line.added_ms / 1000 >= ?1 / 1000 ORDER BY line.id DESC";
 
-type Written = (Action, String, u64, f64);
+const UNTESTED: f64 = 0.25;
+const SECOND_READER: u64 = 4;
+
+type Told = (u64, u64, Option<Action>, String, u64, Option<String>);
+type Written = (Action, String, u64, Truth, f64);
 
 #[derive(Debug, Default)]
 pub(crate) struct Proven {
@@ -39,7 +40,7 @@ impl Repo {
             .filter(|run| run.harness_epoch >= HARNESS_EPOCH);
         let since = own.map(|run| run.started_ms).min();
         let rows = since.map(|since| self.read(ROWS, [since])).transpose()?;
-        let rows: Vec<(u64, u64, Option<Action>, String, u64, f64)> = rows.unwrap_or_default();
+        let rows: Vec<Told> = rows.unwrap_or_default();
         assert!(rows.is_sorted_by(|newer, older| newer.0 > older.0));
         let mut right = bugs.clone();
         for (id, parent, ..) in &rows {
@@ -51,10 +52,34 @@ impl Repo {
         let has_fix = |trace: &&Trace| trace.run.bug.is_some_and(|bug| bugs.contains(&bug));
         let looks = traces.iter().filter(has_fix);
         right.extend(looks.filter_map(|trace| trace.run.row));
+        let above: BTreeMap<_, _> = rows.iter().map(|row| (row.0, row.1)).collect();
+        let is_disputed = |trace: &&Trace| trace.outcome == Some(Outcome::Disputed);
+        let disputes = traces.iter().filter(is_disputed);
+        let rules = disputes.filter_map(|trace| above.get(above.get(&trace.run.bug?)?));
+        let disputed: BTreeSet<_> = rules.copied().collect();
+        let is_reading = |trace: &&Trace| {
+            let version = trace.knobs.as_ref().map(|knobs| &knobs["find_version"]);
+            let is_new = version.and_then(Value::as_u64) >= Some(SECOND_READER);
+            is_new && trace.outcome == Some(Outcome::Written)
+        };
+        let readings: Vec<_> = traces.iter().filter(is_reading).collect();
         let written = rows.into_iter().filter_map(|row| {
-            let (id, _, step, writer, added_ms, share) = row;
-            let share = if right.contains(&id) { 1.0 } else { share };
-            Some((step?, writer, added_ms, share))
+            let (id, _, step, writer, added_ms, verdict) = row;
+            let is_other = |stage: &Stage| {
+                let reader = stage.meter.model.as_deref().map(model_family);
+                let is_known = reader.is_some_and(|reader| reader != model_family(&writer));
+                is_known && stage.action == Action::Find
+            };
+            let mut readings = readings.iter().filter(|trace| trace.run.row == Some(id));
+            let has_held = readings.any(|trace| trace.stages.first().is_some_and(is_other));
+            let (truth, share) = match verdict.as_deref() {
+                Some("disputed") => (Truth::Open, UNTESTED),
+                _ if right.contains(&id) => (Truth::Shown(true), 1.0),
+                Some(_) => (Truth::Shown(disputed.contains(&id)), 1.0),
+                None if has_held => (Truth::Shown(true), UNTESTED),
+                None => (Truth::Open, UNTESTED),
+            };
+            Some((step?, writer, added_ms, truth, share))
         });
         let written = written.collect();
         Ok(Proven { bugs, written })
@@ -63,13 +88,11 @@ impl Repo {
 
 impl Proven {
     pub(crate) fn rate(&self, standings: &mut Standings, weight: impl Fn(u64) -> f64) {
-        for (step, writer, added_ms, share) in &self.written {
+        for (step, writer, added_ms, truth, share) in &self.written {
             assert!(step.is_front());
-            assert!((-1.0..=1.0).contains(share));
-            let (is_right, share, weight) = (*share > 0.0, share.abs(), weight(*added_ms));
-            let truth = Truth::Shown(is_right);
-            standings.tried(*step, writer, truth, is_right, weight * share);
-            standings.tried(*step, writer, Truth::Open, false, weight * (1.0 - share));
+            assert!((UNTESTED..=1.0).contains(share));
+            let is_right = *truth == Truth::Shown(true);
+            standings.tried(*step, writer, *truth, is_right, weight(*added_ms) * share);
         }
     }
 }
