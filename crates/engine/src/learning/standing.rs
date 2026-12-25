@@ -77,10 +77,12 @@ fn drafted(later: &[Stage], fate: Fate) -> Truth {
     let mut own = later
         .iter()
         .take_while(|stage| stage.action != Action::Repair);
+    let held = fate.proves(Action::Repair, true);
     let verdict = own.find_map(|stage| match (stage.action, &*stage.result) {
         (Action::Verify, "checks_failed" | "probe_failed") => Some(Truth::Shown(false)),
         (Action::Review, "error" | "interrupted") => None,
-        (Action::Review, end) => Some(fate.proves(Action::Repair, end == "approved")),
+        (Action::Review, "approved") => Some(held),
+        (Action::Review, _) if held == Truth::Shown(true) => Some(Truth::Shown(false)),
         _ => None,
     });
     verdict.unwrap_or(Truth::Open)
@@ -155,7 +157,10 @@ impl Trace {
                     _ => continue,
                 };
                 let heard = heard(stage);
-                if self.outcome != Some(Outcome::Written) {
+                let model = &stage.meter.model;
+                let is_next = |s: &Stage| (s.action, &s.meter.model) == (Action::Repair, model);
+                let is_mended = job == Action::Repair && stages[at + 1..].iter().any(is_next);
+                if self.outcome != Some(Outcome::Written) && !is_mended {
                     standings.voted(job, &heard, truth, weight);
                 }
                 let is_silent = |model: &&str| !heard.iter().any(|(known, _)| known == model);

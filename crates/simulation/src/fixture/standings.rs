@@ -244,6 +244,8 @@ fn drafts() -> Result<()> {
         stage("verify", "passed", &[]),
         stage("review", "rejected", &split),
         stage("repair", "proposed", &[(ERGO, None, 1)]),
+        stage("verify", "checks_failed", &[]),
+        stage("repair", "proposed", &[(ERGO, None, 1)]),
         stage("verify", "passed", &[]),
         stage(
             "review",
@@ -252,17 +254,42 @@ fn drafts() -> Result<()> {
         ),
     ]);
     record(&repo, 1, 0, Outcome::Landed, stages)?;
+    let draft = |model| stage("repair", "proposed", &[(model, None, 1)]);
+    let [red, passed] = ["checks_failed", "passed"].map(|end| stage("verify", end, &[]));
+    let refused = stage("review", "rejected", &split);
+    let first = stage(
+        "repair",
+        "proposed",
+        &[(ERGO, None, 1), (INKLING, Some("no_answer"), 1)],
+    );
+    let refusals = json!([
+        first,
+        red,
+        draft(ERGO),
+        passed,
+        refused,
+        draft(ERGO),
+        red,
+        draft(QWEN),
+        passed,
+        refused
+    ]);
+    record(&repo, 2, 0, Outcome::Regression, refusals)?;
+    let cut_off = stage("repair", "error", &[(ERGO, None, 1)]);
+    let broken_off = json!([draft(ERGO), red, cut_off]);
+    record(&repo, 3, 0, Outcome::Interrupted, broken_off)?;
     let each = [
         ("hunt", DEEPSEEK, [0, 0], [0, 0], 0, 5),
         ("repair", KIMI, [0, 0], [0, 0], 0, 1),
-        ("repair", QWEN, [0, 0], [0, 0], 1, 1),
+        ("repair", QWEN, [0, 0], [0, 0], 2, 2),
         ("repair", MIMO, [0, 1], [0, 0], 0, 1),
-        ("repair", DEEPSEEK, [0, 0], [0, 0], 1, 1),
-        ("repair", ERGO, [0, 0], [1, 1], 0, 1),
+        ("repair", DEEPSEEK, [0, 1], [0, 0], 0, 1),
+        ("repair", INKLING, [0, 0], [0, 0], 1, 1),
+        ("repair", ERGO, [0, 1], [1, 1], 1, 7),
         ("repair", GLM, [0, 1], [0, 0], 0, 1),
-        ("review", KIMI, [0, 0], [2, 2], 1, 4),
-        ("review", INKLING, [0, 0], [0, 0], 1, 1),
-        ("review", QWEN, [0, 0], [0, 0], 1, 1),
+        ("review", KIMI, [0, 0], [2, 2], 3, 6),
+        ("review", INKLING, [0, 0], [0, 0], 3, 3),
+        ("review", QWEN, [0, 0], [0, 0], 3, 3),
         ("review", MIMO, [0, 0], [1, 1], 0, 1),
     ];
     check_tallies(&repo.report(50)?["standings"], &each)
@@ -544,7 +571,7 @@ const TALLIES: [Row<'_>; 22] = [
     ("judge", QWEN, [0, 0], [0, 0], 1, 1),
     ("repair", DEEPSEEK, [0, 1], [0, 0], 0, 1),
     ("repair", ERGO, [0, 0], [1, 1], 0, 70),
-    ("repair", GLM, [0, 2], [0, 0], 2, 42),
+    ("repair", GLM, [0, 3], [0, 0], 1, 42),
     ("repair", INKLING, [0, 0], [0, 0], 1, 4),
     ("repair", KIMI, [0, 0], [0, 0], 1, 50),
     ("repair", MIMO, [0, 1], [0, 0], 0, 1),
@@ -621,9 +648,9 @@ fn check_seats(repo: &Repo) -> Result<()> {
         repo,
         &plan,
         (&repair, 0),
-        &[GLM_FLASH, ERGO, INKLING, DEEPSEEK],
+        &[GLM_FLASH, ERGO, DEEPSEEK, QWEN],
     )?;
-    check_line(repo, &plan, (&repair, 1), &[ERGO, GLM, INKLING, DEEPSEEK])?;
+    check_line(repo, &plan, (&repair, 1), &[ERGO, GLM, DEEPSEEK, QWEN])?;
     for _ in 0..9 {
         let standings = &mut plan.standings;
         standings.tried(Action::Repair, KIMI, Truth::Shown(true), true, 1.0);

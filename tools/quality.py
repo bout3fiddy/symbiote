@@ -73,6 +73,9 @@ def results(run, fixed):
                     why = None if vote or result in ("approved", "rejected") else result
                     yield step, call["model"], voted(vote, result, step, end, is_fixed), why
         elif step == "repair":
+            later = [s["meter"].get("model") for s in stages[at + 1 :] if s["action"] == step]
+            if meter["model"] in later:
+                continue
             is_empty = result == "no_valid_edit"
             word = drafted([] if is_empty else stages[at + 1 :], end, is_fixed)
             yield step, meter["model"], "refused" if is_empty and word == "kept" else word, None
