@@ -18,7 +18,9 @@ pub fn trial(
         ..Default::default()
     };
     let scope = [Scope::Full, Scope::Trial][usize::from(sheet.fast)];
-    let reply = examine(sandbox, &step, place, scope, &mut verified)?;
+    let reply = crate::timed(&mut verified, |sheet| {
+        examine(sandbox, &step, place, scope, sheet)
+    })?;
     if let Some((failures, unknown)) = verified.baseline_observed.take() {
         sheet.baseline_before = (!unknown).then(|| failures.clone());
         sheet.baseline_observed = Some((failures, unknown));

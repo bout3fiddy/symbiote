@@ -389,7 +389,7 @@ impl Round {
         assert!(id <= self.state.sequence);
         controller.repo.change(|db| {
             self.claim(db)?;
-            journal::update(db, id, |trace| trace.begin(action))
+            journal::update(db, id, |trace| trace.begin(action, None))
         })?;
         (controller.emit)(Event::Dispatch { id, action });
         Ok(Turn::Step(self))
@@ -604,7 +604,8 @@ impl Round {
         journal::update(db, self.ticket.id, |trace| {
             trace.run.clone_from(&self.ticket);
             if !trace.is_pending() {
-                trace.begin(step.action().context("terminal step")?)?;
+                let action = step.action().context("terminal step")?;
+                trace.begin(action, sheet.meter.started_ms)?;
             }
             trace.measured(sheet, Ok(reply))?;
             if is_moved {

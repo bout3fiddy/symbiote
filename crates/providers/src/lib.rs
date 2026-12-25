@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 use symbiote_core::{Candidate, Claim, Edit, Reply, Step};
-use symbiote_engine::{BudgetStop, Plan, Sheet, Snapshot, Work, Workers};
+use symbiote_engine::{BudgetStop, Plan, Sheet, Snapshot, Work, Workers, now_ms};
 
 type AtomicFlag = Arc<AtomicBool>;
 
@@ -146,10 +146,13 @@ fn outlived(trial: Receiver<Infallible>, patience: Duration, moot: &AtomicBool) 
 
 fn timed(sheet: &mut Sheet, work: impl FnOnce(&mut Sheet) -> Result<Reply>) -> Result<Reply> {
     assert!(sheet.meter.duration_ms.is_none());
-    let started = std::time::Instant::now();
+    let began = now_ms()?;
+    assert!(began > 0);
     let reply = work(sheet);
-    sheet.meter.duration_ms = u64::try_from(started.elapsed().as_millis()).ok();
-    assert!(sheet.meter.duration_ms.is_some());
+    let next = sheet.ahead.iter().find_map(|next| next.1.meter.started_ms);
+    let ended = next.map_or_else(now_ms, Ok)?;
+    sheet.meter.started_ms = Some(began);
+    sheet.meter.duration_ms = Some(ended.saturating_sub(began));
     reply
 }
 
@@ -164,14 +167,10 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
-        execute_with(
-            &mut self.model,
-            &mut self.sandbox,
-            step,
-            plan,
-            snapshot,
-            sheet,
-        )
+        let (model, sandbox) = (&mut self.model, &mut self.sandbox);
+        timed(sheet, |sheet| {
+            execute_with(model, sandbox, step, plan, snapshot, sheet)
+        })
     }
     fn execute_both(
         &mut self,

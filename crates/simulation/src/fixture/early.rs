@@ -108,6 +108,7 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
     .round(&mut pair)?
     .context("missing round")?;
     let trace = repo.inspect(run.ticket.id, false)?;
+    assert!(is_dated(&trace["stages"]), "{fault:?} misdated a stage");
     let kept = |key: &str| trace[key].as_array().into_iter().flatten();
     let stages: Vec<_> = kept("stages").chain(kept("prior_attempts")).collect();
     let billed = || {
@@ -144,6 +145,17 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
             .min()
             .unwrap_or(REPAIR_MS),
     })
+}
+
+fn is_dated(stages: &Value) -> bool {
+    let at = |step: &Value| step["started_ms"].as_u64();
+    let end = |step: &Value| Some(at(step)? + step["duration_ms"].as_u64()?);
+    let steps = stages.as_array().expect("no stages");
+    let bumped = |call: u64| Some(call + steps.len() as u64);
+    let mut asked = steps.iter().map(|s| (s, &s["meter"]["calls"][0]));
+    let mut pairs = steps.iter().zip(&steps[1..]);
+    asked.all(|(step, call)| at(call).is_none_or(|call| at(step) <= bumped(call)))
+        && pairs.all(|(step, next)| step["action"] != "repair" || end(step) <= at(next))
 }
 
 struct Pair<'a> {
