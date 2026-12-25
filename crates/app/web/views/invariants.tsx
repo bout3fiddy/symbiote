@@ -3,7 +3,7 @@ import type { Facts } from '../facts'
 import { ago, base, known_as, many } from '../facts'
 import { Head } from '../head'
 import type { Kind, Rule } from '../invariants'
-import { blocks_of, bugs_at, held_by, kinds, line_of, looked, read_of, rules_of, said_of, take, touched, want, words } from '../invariants'
+import { blocks_of, bugs_at, held_by, kinds, line_of, looked, read_of, rules_of, said_of, sources_of, take, touched, want, words } from '../invariants'
 import { to_area, to_file, to_invariant, to_run, to_view } from '../links'
 import { Area, Choice, Empty, Field, Key, Panel, Row, State, Tally, Words } from '../parts'
 import type { Behaviour, Line, Taken } from '../store'
@@ -215,7 +215,7 @@ export function InvariantView({ facts, id, now, size }: { facts: Facts; id: numb
           </Panel>
           <Panel title="Where it comes from" note="">
             <div class="list">
-              {behaviour && <Row title={behaviour.source} note={behaviour.quote ? `“${behaviour.quote}”` : 'Read from here'} end={<span />} />}
+              {sources_of(rule).map(([title, note]) => <Row key={note} title={title} note={note} end={<span />} />)}
               {formula && <Row title={formula.name} note={`The same as a formula, in ${formula.file}`} end={<span />} />}
               <Row last title={base(rule.added_by)} note={`Wrote it down ${ago(rule.added_ms, now)}`} end={<span />} />
             </div>

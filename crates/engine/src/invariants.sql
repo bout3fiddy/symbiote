@@ -77,6 +77,7 @@ SELECT json_object(
       'words', words,
       'harm', harm,
       'formula', body -> '$.formula',
+      'spans', json(coalesce(body ->> '$.spans', '[]')),
       'added_by', added_by,
       'added_ms', added_ms,
       'outcome', outcome,

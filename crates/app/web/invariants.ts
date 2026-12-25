@@ -13,6 +13,9 @@ const harms = ['critical', 'high', 'medium', 'low']
 
 export const looked = (look: Taken) => look.state === 'done' && !['stale', 'interrupted'].includes(look.outcome ?? '')
 
+export const sources_of = ({ spans, behaviour }: Pick<Rule, 'spans' | 'behaviour'>): [string, string][] =>
+  spans.length ? spans.map((said) => [said.source, `“${said.words}”`]) : behaviour ? [[behaviour.source, behaviour.quote ? `“${behaviour.quote}”` : 'Read from here']] : []
+
 export function read_of(look: Look | undefined): string {
   if (look?.read != null) return `${look.read} of ${many(look.files, 'file')} read`
   return look?.outcome === 'no_finding' ? `${many(look.files, 'file')}, not known if read to the end` : ''

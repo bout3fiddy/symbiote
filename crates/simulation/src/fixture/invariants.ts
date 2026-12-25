@@ -1,5 +1,5 @@
 import { bugs_of, type Facts } from './facts'
-import { bugs_at, line_of, read_of, rules_of, take, want } from './invariants'
+import { bugs_at, line_of, read_of, rules_of, sources_of, take, want } from './invariants'
 import type { Line, Run } from './store'
 
 const line = (await Bun.stdin.json()) as Line
@@ -14,4 +14,4 @@ take('project', 'newer', line)
 take('project', 'older', null)
 
 const at = (rule: (typeof rules)[number]) => [read_of(rule.looks[0]), bugs_at('sum.ts', rule)]
-console.log(JSON.stringify({ files: Object.fromEntries(rules.map((rule) => [rule.words, at(rule)])), said: Object.fromEntries(rules.map((rule) => [rule.words, rule.said])), headings: behaviours.map((each) => each.words), is_newest: line_of('project') === line }))
+console.log(JSON.stringify({ sources: Object.fromEntries(rules.map((rule) => [rule.words, sources_of(rule)])), files: Object.fromEntries(rules.map((rule) => [rule.words, at(rule)])), said: Object.fromEntries(rules.map((rule) => [rule.words, rule.said])), headings: behaviours.map((each) => each.words), is_newest: line_of('project') === line }))

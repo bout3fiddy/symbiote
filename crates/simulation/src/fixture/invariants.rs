@@ -244,6 +244,10 @@ fn grown(repo: &Repo) -> Result<()> {
     for (nr, case) in CASES.iter().enumerate() {
         lay(repo, [Some(spec), Some(held), None][nr % 3], case)?;
     }
+    let wide = r#"UPDATE line SET body = json_set(body, '$.spans', json('[
+        {"source":"a.md","words":"It adds."},{"source":"b.md","words":"It shows."}]'))
+        WHERE words = 'no file is known'"#;
+    assert_eq!(repo.write(wide, [])?, 1);
     add(repo, Some(gone), "it went with its promise", invariant())?;
     end(repo, gone, "stale", 3)?;
     Ok(())
@@ -350,6 +354,20 @@ fn shown(repo: &Repo) -> Result<()> {
     }
     let known = said["said"].as_object().map(|all| all.len());
     assert_eq!(known, Some(CASES.len() + DROPPED.len()));
+    for (words, sources) in [
+        (
+            CASES[0].0,
+            json!([["formal/TouchWake.tla", "Read from here"]]),
+        ),
+        (CASES[1].0, json!([["README.md", "“It adds up”"]])),
+        (CASES[2].0, json!([])),
+        (
+            "no file is known",
+            json!([["a.md", "“It adds.”"], ["b.md", "“It shows.”"]]),
+        ),
+    ] {
+        assert_eq!(said["sources"][words], sources, "{words}");
+    }
     let headings = json!(["It is gone", "It adds up", "Touch wake", "It says so"]);
     assert_eq!(said["headings"], headings);
     assert_eq!(said["is_newest"], true, "a late answer won");
