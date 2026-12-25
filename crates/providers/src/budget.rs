@@ -145,6 +145,10 @@ impl Pace {
         self.change(|books| books.ended(sent.id))
     }
 
+    pub fn runs_elsewhere(&self, project: &str) -> Result<usize> {
+        self.change(|books| books.runs_elsewhere(project))
+    }
+
     pub fn cut_off(&self, project: &str) -> Result<usize> {
         self.change(|books| books.cut_off(project))
     }

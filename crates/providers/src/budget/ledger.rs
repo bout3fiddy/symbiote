@@ -167,6 +167,16 @@ impl<'a> Books<'a> {
         Ok(())
     }
 
+    pub(super) fn runs_elsewhere(&self, project: &str) -> Result<usize> {
+        assert!(!project.is_empty());
+        let sql = "SELECT json_quote(max(id)) FROM request
+            WHERE charge IS NULL AND next_ms IS NULL AND closes_ms > ?1 AND project <> ?2
+            GROUP BY project, run";
+        let runs: Vec<u64> = rows(self.db, sql, (self.now, project))?;
+        assert!(runs.len() <= OPEN_MAX);
+        Ok(runs.len())
+    }
+
     pub(super) fn cut_off(&self, project: &str) -> Result<usize> {
         assert!(!project.is_empty());
         let sql = "UPDATE request SET next_ms = ?2 + ?3

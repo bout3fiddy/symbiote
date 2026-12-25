@@ -227,7 +227,7 @@ impl<H: Host> Pool<'_, H> {
             };
             loop {
                 if flight.is_due && batch.has_room(width) {
-                    let task = self.control(|control| control.pick(&mut watch.held, hunters));
+                    let task = self.pick(&mut watch.held, hunters, &batch, width);
                     let task = task.unwrap_or_else(|error| {
                         first_error.get_or_insert(error);
                         batch.drain();
@@ -266,6 +266,24 @@ impl<H: Host> Pool<'_, H> {
                 Ok(outcome)
             }
         }
+    }
+
+    fn pick(
+        &self,
+        held: &mut Held,
+        hunters: &[&str],
+        batch: &Batch,
+        width: usize,
+    ) -> Result<Option<Task>> {
+        assert!(batch.has_room(width));
+        assert_eq!(self.pace.wait_ms, 0);
+        let elsewhere = self.pace.runs_elsewhere(&self.service.repo.project())?;
+        self.control(|control| {
+            if !batch.leaves_room(width, elsewhere) {
+                control.options.hunts_per_day = 0;
+            }
+            control.pick(held, hunters)
+        })
     }
 
     fn control<T>(&self, act: impl FnOnce(&mut Controller<'_>) -> Result<T>) -> Result<T> {

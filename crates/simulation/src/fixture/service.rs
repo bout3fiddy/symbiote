@@ -28,6 +28,7 @@ pub(super) fn replay() -> Result<()> {
     unattended(case).context("rounds without a code host")?;
     muddled(case).context("a round that breaks off")?;
     handed_in(case).context("a bug handed in during a long hunt")?;
+    crowded(case).context("a jar with two places left")?;
     delivered(case).context("rounds with a code host")
 }
 
@@ -515,6 +516,45 @@ fn handed_in(case: Sample) -> Result<()> {
         seen.switches.is_held.store(false, Ordering::Relaxed);
         seen.until("ready")?;
         assert_eq!(repo.inspect(2, false)?["run"]["row"], told["id"]);
+        Ok(())
+    })
+}
+
+fn crowded(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    for name in ["other.py", "third.py"] {
+        add(&repo, name, case.source)?;
+    }
+    attached(&repo, true, 2, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_held.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        seen.until("reserved")?;
+        let elsewhere = Origin {
+            project: "elsewhere".into(),
+            run: 1,
+            attempt: 1,
+        };
+        let pace = Pace::acquire_in(seen.home, None)?;
+        let send = |_| {
+            pace.send("any", Some(&elsewhere))?
+                .ok()
+                .context("held back")
+        };
+        let sent = (0..6).map(send).collect::<Result<Vec<_>>>()?;
+        assert_eq!(pace.runs_elsewhere(&repo.project())?, 1);
+        seen.switches.is_held.store(false, Ordering::Relaxed);
+        seen.until("idle")?;
+        assert_eq!(repo.approvals()?.len(), 1, "the find got no place");
+        assert_eq!(repo.hunts_today()?, 1, "a hunt took the last place");
+        for sent in &sent {
+            pace.settle(sent, &Charge::Refused)?;
+        }
+        seen.wake()?;
+        assert!(seen.rests()?);
+        assert_eq!(repo.hunts_today()?, 2, "no hunt though nothing runs");
         Ok(())
     })
 }

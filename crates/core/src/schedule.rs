@@ -1,5 +1,6 @@
 use crate::Outcome;
 use crate::pace::DAY_MS;
+use crate::request::OPEN_MAX;
 use serde::{Deserialize, Serialize};
 
 pub const WORKERS_MAX: usize = 10;
@@ -127,6 +128,13 @@ impl Batch {
         assert!(self.active <= WORKERS_MAX);
         let width = if self.is_single { width.min(1) } else { width };
         !self.draining && self.active < width
+    }
+
+    pub fn leaves_room(&self, width: usize, elsewhere: usize) -> bool {
+        assert!(width <= WORKERS_MAX);
+        assert!(elsewhere <= OPEN_MAX);
+        let busy = self.active + elsewhere;
+        self.is_single || busy == 0 || busy + 1 < width
     }
 
     pub fn start(&mut self) {

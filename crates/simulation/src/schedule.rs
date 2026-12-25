@@ -9,6 +9,9 @@ pub(super) fn replay() {
     cut_offs();
     let mut batch = Batch::default();
     assert!(!batch.has_room(0));
+    assert!(batch.leaves_room(1, 0), "a hunt waits for nobody");
+    assert!(!batch.leaves_room(2, 1), "a hunt took the last place");
+    assert!(batch.leaves_room(3, 1));
     for pending in 1..=WORKERS_MAX {
         assert!(batch.has_room(pending));
         batch.start();
@@ -41,6 +44,7 @@ pub(super) fn replay() {
     for ended in [None, Some(Outcome::Ready)] {
         single.start();
         assert!(!single.has_room(WORKERS_MAX));
+        assert!(single.leaves_room(1, 1), "a single round waits for others");
         single.finish(ended);
     }
     assert!(!single.has_room(1), "began a second case");
