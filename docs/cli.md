@@ -44,7 +44,7 @@ symbiote attach https://github.com/owner/project.git --hunts-per-day 8
 | `--dry-run` | Prints the plan and stops. No service is called. A URL is cloned to a temporary folder that is deleted afterwards. |
 | `--once` | Runs at most one round. It ends without one when nothing is left to look at, or when fixes, money or sandboxes say wait. |
 | `--runtime NAME` | Settles which [runtime](profiles.md) to use when several fit. |
-| `--hunts-per-day N` | Starts at most this many hunts per UTC day, for example 8 hunts a day. After that it still reads your documents, looks for the files behind each rule, and finishes the bugs it knows. There is no limit by default. |
+| `--hunts-per-day N` | Starts at most this many hunts per UTC day, for example 8 hunts a day. Hunts for a bug you report do not count and never wait. When the number is reached, it still reads your documents, looks for the files behind each rule, and finishes the bugs it knows. There is no limit by default. |
 | `--interval SECONDS` | Waits this long after a batch without a ready fix. |
 | `--auto-land` | Fast-forwards your branch to each checked fix, one round at a time. |
 

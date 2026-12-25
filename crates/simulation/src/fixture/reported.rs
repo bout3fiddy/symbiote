@@ -77,7 +77,17 @@ fn search<'a>(
     let found = &reports(repo, None)?;
     let is_open = |bug: &Value| bug["state"] == "waiting";
     assert!(found.iter().any(is_open), "an answer before the hunt");
-    round(repo, model())
+    let (day, limit) = (options().day, options().hunts_per_day);
+    let spend = |rounds| {
+        let mut state = repo.state()?;
+        state.budget = symbiote_core::Budget { day, rounds };
+        repo.save(&state)
+    };
+    spend(limit)?;
+    let ended = round(repo, model())?;
+    assert_eq!(repo.state()?.budget.rounds, limit, "counted a report");
+    spend(0)?;
+    Ok(ended)
 }
 
 fn unread() -> Result<()> {

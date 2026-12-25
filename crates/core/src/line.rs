@@ -79,7 +79,7 @@ pub struct Waiting {
 impl Waiting {
     pub fn starts(&self, is_told: bool, can_hunt: bool) -> bool {
         assert!(self.id > 0);
-        let is_held = is_told && !self.is_reported || !can_hunt && self.kind == Kind::Files;
+        let is_held = !self.is_reported && (is_told || !can_hunt && self.kind == Kind::Files);
         let starts = self.kind <= Kind::Bug && !is_held;
         assert!(!starts || self.is_reported || !is_told);
         starts

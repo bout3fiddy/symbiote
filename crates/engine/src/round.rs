@@ -262,7 +262,7 @@ impl Controller<'_> {
         };
         ensure!(base == plan.base, "base changed during selection");
         assert_eq!(plan.recipe.runtime, runtime);
-        if matches!(step, Step::Baseline | Step::Hunt) {
+        if !is_told && matches!(step, Step::Baseline | Step::Hunt) {
             let reserved = state.budget.reserve(day, limit);
             ensure!(reserved.is_ok(), "system day precedes the last hunt");
             assert!((1..=limit).contains(&state.budget.rounds));

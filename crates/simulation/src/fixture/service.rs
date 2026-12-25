@@ -529,7 +529,6 @@ fn handed_in(case: Sample) -> Result<()> {
         let told = report(&repo, "a limit is not kept", Some(path), None)?;
         assert_eq!(seen.until("reserved")?["path"], ".", "no search first");
         assert_eq!(repo.state()?.budget.rounds, 1, "counted a search");
-        seen.change(|state| state.budget.day -= 1)?;
         let working: Vec<_> = repo.working()?.iter().map(|run| run.id).collect();
         assert_eq!(working.first(), Some(&1), "waited for the long hunt");
         seen.switches.is_held.store(false, Ordering::Relaxed);
