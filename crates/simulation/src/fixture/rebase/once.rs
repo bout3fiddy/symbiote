@@ -40,11 +40,11 @@ fn merged_once(case: Sample, stop: Stop, is_moved: bool) -> Result<()> {
     fuse::light(&store, &crash::TABLES, Cut::AtSave)?;
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
     for _ in 0..2 {
-        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe))?;
+        deliver(&repo, id, &mut host, &mut probe)?;
     }
     host.branch_running = false;
     fuse::refuel(&store, CLAIMED_AND_SENT)?;
-    let cut = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe));
+    let cut = deliver(&repo, id, &mut host, &mut probe);
     assert!(cut.is_err(), "outlived its last save");
     assert_eq!(
         repo.deliveries()?[0].approval()?.phase.sha(),
@@ -60,7 +60,7 @@ fn merged_once(case: Sample, stop: Stop, is_moved: bool) -> Result<()> {
     if stop == Stop::Unseen {
         assert!(repo.recover_workers()?.is_empty());
         let now = std::mem::replace(&mut host.main, base.clone());
-        let step = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe))?;
+        let step = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)))?;
         assert!(step["pending"]["phase"]["checking"].is_string());
         host.main = now;
     }

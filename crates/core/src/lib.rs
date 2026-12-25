@@ -398,48 +398,22 @@ impl Step {
         }
     }
 
-    pub fn recheck(
-        self,
-        reply: Reply,
-        known: &Candidate,
-        is_touched: bool,
-    ) -> Result<Self, WrongPhase> {
-        let is_review = matches!(self, Self::Review(_));
-        assert!(is_review || matches!(self, Self::Prove(_) | Self::Verify(_)));
-        let lost = if is_review {
-            Outcome::Rejected
-        } else {
-            Outcome::Stale
-        };
-        let next = match self.advance(reply)? {
-            Self::Judge(proof) => {
-                let mut fix = known.clone();
-                fix.proof.failure = proof.failure;
-                Self::Verify(fix)
-            }
-            Self::Review(fix) if !is_touched => Self::Publish(fix),
-            Self::Stop(_) => Self::Stop(lost),
-            next => next,
-        };
-        assert!(!matches!(next, Self::Judge(_) | Self::Repair(_)));
-        Ok(next)
-    }
-
     pub fn after_recheck(known: Candidate, done: Option<(Action, bool)>, is_touched: bool) -> Self {
         use Action::{Prove, Review, Verify};
+        let has_test = known.edit.test.is_some();
         let next = match done {
-            None => Self::Prove(known.proof.claim),
+            None if !has_test => Self::Prove(known.proof.claim),
             Some((Prove, true)) => Self::Verify(known),
-            Some((Verify, true)) if is_touched => Self::Review(known),
-            Some((Verify | Review, true)) => Self::Publish(known),
+            None | Some((Verify, true)) if is_touched => Self::Review(known),
+            None | Some((Verify | Review, true)) => Self::Publish(known),
             Some((Review, false)) => Self::Stop(Outcome::Rejected),
             Some((last, is_good)) => {
                 assert!(!is_good && matches!(last, Prove | Verify));
                 Self::Stop(Outcome::Stale)
             }
         };
-        let is_good = done.is_some_and(|(_, is_good)| is_good);
-        assert!(is_good || !matches!(next, Self::Publish(_)));
+        let is_lost = done.is_some_and(|(_, is_good)| !is_good);
+        assert_eq!(is_lost, matches!(next, Self::Stop(_)));
         next
     }
 }

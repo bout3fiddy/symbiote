@@ -108,7 +108,7 @@ impl Stage {
         self.result = label.to_owned();
     }
 
-    fn is_done(&self) -> bool {
+    pub(crate) fn is_done(&self) -> bool {
         !matches!(&*self.result, "error" | "interrupted" | "pending")
     }
 
@@ -410,14 +410,34 @@ impl Trace {
         open
     }
 
+    fn oldest_check(&self) -> Option<usize> {
+        assert!(self.outcome.is_some());
+        assert!(self.prior_attempts.len() <= STAGES_MAX);
+        let is_unpaid = |s: &Stage| s.meter.calls.is_empty();
+        let is_check = |s: &Stage| matches!(s.action, Action::Prove | Action::Verify);
+        let mut attempts = self.prior_attempts.iter();
+        attempts.position(|s| is_check(s) && is_unpaid(s))
+    }
+
+    pub(crate) fn is_full(&self) -> bool {
+        let is_full = self.prior_attempts.len() == STAGES_MAX && self.oldest_check().is_none();
+        assert!(self.run.proposal.is_some());
+        assert!(!is_full || !self.prior_attempts.is_empty());
+        is_full
+    }
+
     pub(crate) fn begin_late(&mut self, action: Action) -> Result<u64> {
         assert!(self.outcome.is_some());
         assert!(!matches!(action, Action::Repair | Action::Publish));
         ensure!(self.open_late().is_none(), "an attempt is running");
         let is_idle = |stage: &mut Stage| stage.result == "error" && stage.meter.is_idle();
         self.prior_attempts.pop_if(is_idle);
-        ensure!(self.prior_attempts.len() < STAGES_MAX, "history full");
+        ensure!(!self.is_full(), "history full");
         let begun = self.begun_ms()?;
+        if self.prior_attempts.len() == STAGES_MAX {
+            let oldest = self.oldest_check().context("history full")?;
+            self.prior_attempts.remove(oldest);
+        }
         self.prior_attempts.push(Stage::pending(action, begun));
         assert!(self.open_late().is_some());
         Ok(begun)
@@ -437,12 +457,17 @@ impl Trace {
         Ok(begun)
     }
 
-    pub(crate) fn last_recheck(&self, after: u64) -> Option<(Action, bool)> {
+    pub(crate) fn last_recheck(&self, after: u64) -> Option<(Action, Option<bool>)> {
         assert!(self.run.proposal.is_some());
         let is_own = |s: &&Stage| s.started_ms > after && s.action != Action::Hunt;
         let mut own = self.prior_attempts.iter().filter(is_own);
         let last = own.rfind(|stage| stage.is_done())?;
-        let is_good = matches!(&*last.result, "reproduced" | "passed" | "approved");
+        let is_good = match (last.action, &*last.result) {
+            (_, "reproduced" | "passed" | "approved") => Some(true),
+            (Action::Prove, "invalid_probe" | "inconsistent") => None,
+            (Action::Verify, "checks_failed") => None,
+            _ => Some(false),
+        };
         assert_ne!(last.action, Action::Repair);
         Some((last.action, is_good))
     }

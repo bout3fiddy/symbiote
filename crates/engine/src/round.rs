@@ -3,6 +3,7 @@ pub(crate) mod next;
 mod selection;
 
 use super::*;
+use acceptance::Recheck;
 use attempts::Attempts;
 use database::Saving;
 use line::{Body, Bug, Draft, Progress, Row, SYMBIOTE};
@@ -28,6 +29,7 @@ pub struct Task {
 
 enum Turn {
     Step(Box<Round>),
+    Recheck(Box<Recheck>),
     Ended(Box<Record>),
 }
 
@@ -49,6 +51,7 @@ impl Turn {
     fn run(&self) -> u64 {
         let run = match self {
             Self::Step(round) => round.ticket.id,
+            Self::Recheck(fix) => fix.id(),
             Self::Ended(run) => run.ticket.id,
         };
         assert!(run > 0);
@@ -109,6 +112,9 @@ impl Controller<'_> {
         let mut state = self.repo.state()?;
         if (self.options.stop)() || self.repo.is_paused()? {
             return Ok(None);
+        }
+        if let Some(fix) = self.repo.take_recheck(now_ms()?) {
+            return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
         let due = self.repo.due(&is_out)?;
@@ -177,6 +183,7 @@ impl Controller<'_> {
         Ok(match done {
             Turn::Step(round) => ControlFlow::Continue(round),
             Turn::Ended(run) => ControlFlow::Break(*run),
+            Turn::Recheck(fix) => ControlFlow::Break(fix.work(self.repo, workers)),
         })
     }
 

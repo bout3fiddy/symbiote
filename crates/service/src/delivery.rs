@@ -2,10 +2,8 @@ use super::batch::TICK_SECS;
 use super::*;
 use std::thread::JoinHandle;
 use symbiote_core::schedule::DELIVERY_STEPS_MAX;
-use symbiote_core::{Reply, Step};
 use symbiote_engine::acceptance::Remote;
-use symbiote_engine::{Plan, Sheet, Snapshot, now_ms};
-use symbiote_providers::check_sandbox;
+use symbiote_engine::now_ms;
 
 const LOGIN_POLLS_MAX: usize = 5;
 const LOGIN_POLL_MS: u64 = 50;
@@ -98,39 +96,11 @@ fn sign_in<S: SignIn>(
     })
 }
 
-struct Rebaser<'a, H>(&'a Service<'a, H>, Option<&'a Pace>);
-
-impl<H: Host> Workers for Rebaser<'_, H> {
-    fn execute(
-        &mut self,
-        step: &Step,
-        plan: &Plan,
-        snapshot: &Snapshot,
-        sheet: &mut Sheet,
-    ) -> Result<Reply> {
-        let Self(service, shared) = self;
-        assert!(sheet.origin.is_some(), "nobody to bill");
-        if matches!(step, Step::Prove(_) | Step::Verify(_)) {
-            return check_sandbox(&mut service.host.sandbox(), step, plan, snapshot, sheet);
-        }
-        assert!(matches!(step, Step::Review(_)));
-        if let Some(pace) = shared {
-            let mut team = service.host.workers(pace)?;
-            return team.execute(step, plan, snapshot, sheet);
-        }
-        let pace = Pace::acquire_in(&service.settings.home, None)?;
-        let mut team = service.host.workers(&pace)?;
-        let reply = team.execute(step, plan, snapshot, sheet)?;
-        pace.finish()?;
-        Ok(reply)
-    }
-}
-
 impl<H: Host> Service<'_, H> {
     pub(super) fn poll_delivery(
         &self,
         watch: &mut Watch<H::Access>,
-        pace: Option<&Pace>,
+        is_alone: bool,
     ) -> Result<bool> {
         if std::mem::take(&mut watch.is_woken) {
             self.repo.wake_deliveries()?;
@@ -142,7 +112,7 @@ impl<H: Host> Service<'_, H> {
             };
             assert!(now_ms > 0);
             assert!(nr == 0 || !self.settings.once);
-            match self.attempt((id, now_ms), &mut watch.access, pace) {
+            match self.attempt((id, now_ms), &mut watch.access, is_alone) {
                 Ok(answer) => self.host.report(answer),
                 Err(error) => {
                     if !watch.access.is_refused() {
@@ -173,20 +143,19 @@ impl<H: Host> Service<'_, H> {
         &self,
         (id, now_ms): (u64, u64),
         access: &mut Login<H::Access>,
-        pace: Option<&Pace>,
+        is_alone: bool,
     ) -> Result<Value> {
         assert!(id > 0);
         let mut is_out = false;
         let open = || {
             let client = access.open(self)?;
             is_out = client.is_none();
-            if !is_out && pace.is_none() {
+            if !is_out && is_alone {
                 self.mark("delivery", 0)?;
             }
             Ok(client)
         };
-        let mut rebaser = Rebaser(self, pace);
-        let mut result = self.repo.accept_with(id, now_ms, open, Some(&mut rebaser));
+        let mut result = self.repo.accept_with(id, now_ms, open);
         let event = match &result {
             _ if access.is_refused() => "github_attention",
             Ok(_) if is_out => "github_login_pending",

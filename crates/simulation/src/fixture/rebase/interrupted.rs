@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) const USD: f64 = 0.125;
 pub(super) const CUT_OFFS: u32 = 3;
-const ATTEMPTS: u32 = 30;
+const ATTEMPTS: u32 = 32;
 const SOON_MS: u64 = 45_000;
 
 const DAMAGES: [&str; 4] = [
@@ -20,7 +20,8 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     restarted(case)?;
     moved_again(case)?;
     skipped(case)?;
-    crowded(case)?;
+    crowded(case, "review", "stale")?;
+    crowded(case, "prove", "landed")?;
     std::thread::scope(|scope| {
         let reads = DAMAGES.map(|how| scope.spawn(move || unread(case, how)));
         let mut reads = reads.into_iter().map(|read| read.join());
@@ -38,9 +39,9 @@ fn cut_short(root: &Path, case: Sample) -> Result<(Repo, u64, MemHost, RebasePro
     };
     let mut probe = RebaseProbe::new(case, Verdict::Interrupted)?;
     for _ in 0..2 {
-        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe))?;
+        deliver(&repo, id, &mut host, &mut probe)?;
     }
-    let cut = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe));
+    let cut = deliver(&repo, id, &mut host, &mut probe);
     assert!(cut.is_err(), "an unknown review counted");
     assert_eq!((probe.dispatches, host.merges), (3, 0));
     let soon = symbiote_engine::now_ms()? + SOON_MS;
@@ -58,7 +59,7 @@ fn restarted(case: Sample) -> Result<()> {
     }
     for is_paused in [true, false] {
         assert!(repo.pause(is_paused)?.is_empty());
-        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe))?;
+        deliver(&repo, id, &mut host, &mut probe)?;
         let done = u32::from(!is_paused);
         assert_eq!((probe.dispatches, host.merges), (3 + done, done));
     }
@@ -91,7 +92,7 @@ fn skipped(case: Sample) -> Result<()> {
     };
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
     for _ in 0..3 {
-        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe))?;
+        deliver(&repo, id, &mut host, &mut probe)?;
     }
     assert_eq!(probe.dispatches, 2, "never checked on the newer main");
     fs::write(repo.root.join("more.ts"), "export const more = 1\n")?;
@@ -120,14 +121,14 @@ fn unread(case: Sample, damage: &str) -> Result<()> {
     reopened::check_reopened(&repo, id)
 }
 
-fn crowded(case: Sample) -> Result<()> {
+fn crowded(case: Sample, stage: &str, end: &str) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
-    let sql =
-        "INSERT INTO attempt (run, nr, record) SELECT run, ?1, record FROM stage WHERE nr = 0";
+    let sql = "INSERT INTO attempt (run, nr, record) SELECT run, ?1, record FROM stage
+        WHERE record ->> '$.action' = ?2";
     for nr in 0..ATTEMPTS {
-        repo.write(sql, [nr])?;
+        assert_eq!(repo.write(sql, (nr, stage))?, 1);
     }
     advance(&repo, case, Change::Disjoint)?;
     let mut host = MemHost {
@@ -136,8 +137,12 @@ fn crowded(case: Sample) -> Result<()> {
     };
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
     let settled = follow(&repo, id, &mut host, &mut probe)?;
-    assert_eq!(settled, ("stale".to_owned(), 0), "no room for a re-check");
-    assert_eq!((probe.dispatches, host.merges), (0, 0));
+    assert_eq!(settled, (end.to_owned(), 0), "{ATTEMPTS} times {stage}");
+    let merges = u32::from(end == "landed");
+    assert_eq!((probe.dispatches, host.merges), (2 * merges, merges));
+    if merges > 0 {
+        return Ok(());
+    }
     reopened::check_reopened(&repo, id)
 }
 
@@ -151,7 +156,7 @@ fn killed(case: Sample) -> Result<()> {
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
-    let mut step = || repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe));
+    let mut step = || deliver(&repo, id, &mut host, &mut probe);
     for _ in 0..2 {
         step()?;
     }
@@ -184,7 +189,7 @@ fn lost(case: Sample) -> Result<()> {
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Interrupted)?;
-    let mut step = || repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe));
+    let mut step = || deliver(&repo, id, &mut host, &mut probe);
     for _ in 0..2 {
         step()?;
     }

@@ -30,7 +30,7 @@ pub(super) fn reply(twist: &mut Option<Twist>, reply: Reply, meter: &mut Meter) 
 pub(super) fn replay(case: Sample) -> Result<()> {
     for (twist, end, errors, verified) in [
         (Twist::Late, "landed", 1, 2),
-        (Twist::Dirty, "stale", 0, 1),
+        (Twist::Dirty, "landed", 0, 2),
         (Twist::Reworded, "landed", 0, 1),
     ] {
         let dir = tempdir()?;
@@ -43,6 +43,16 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         };
         let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
         probe.twist = Some(twist);
+        if twist == Twist::Dirty {
+            for _ in 0..SETTLE_STEPS_MAX {
+                let step = deliver(&repo, id, &mut host, &mut probe)?;
+                assert!(step["pending"].is_object(), "blamed for main: {step}");
+            }
+            assert_eq!((probe.verify_calls, host.merges), (1, 0));
+            probe.twist = None;
+            advance(&repo, case, Change::Disjoint)?;
+            host.main = repo.base()?.head;
+        }
         let settled = follow(&repo, id, &mut host, &mut probe)?;
         assert_eq!(settled, (end.to_owned(), errors), "{twist:?}");
         assert_eq!(probe.verify_calls, verified, "{twist:?}");

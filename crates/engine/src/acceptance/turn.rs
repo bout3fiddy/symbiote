@@ -35,7 +35,7 @@ fn open_approvals(db: &Connection, run: Option<u64>) -> Result<Vec<Row>> {
     Ok(open)
 }
 
-fn in_turn(open: &[Row]) -> Vec<Open> {
+pub(super) fn in_turn(open: &[Row]) -> Vec<Open> {
     let fix = |row: &Row| {
         let job = row.approval().ok().filter(|job| job.policy.is_some())?;
         Some(Open {
@@ -49,6 +49,16 @@ fn in_turn(open: &[Row]) -> Vec<Open> {
     assert!(fixes.len() <= open.len());
     assert!(fixes.is_sorted_by_key(|fix| fix.id));
     fixes
+}
+
+pub(super) fn is_next(open: &[Row], id: u64, now_ms: u64) -> bool {
+    let mut fixes = in_turn(open);
+    assert!(open.iter().any(|row| row.id == id));
+    assert!(now_ms > 0);
+    for fix in fixes.iter_mut().filter(|fix| fix.id == id) {
+        (fix.is_taken, fix.after_ms) = (false, 0);
+    }
+    turns(&fixes, now_ms).any(|fix| fix.id == id)
 }
 
 pub(crate) fn approval(db: &Connection, run: u64) -> Result<Option<Row>> {
@@ -173,7 +183,8 @@ impl Repo {
         Ok(next.and_then(|row| row.run))
     }
 
-    pub(super) fn claim(&self, run: &Ticket, now_ms: u64) -> Result<Claimed> {
+    pub(super) fn claim(&self, run: &Ticket, now_ms: u64, until_ms: u64) -> Result<Claimed> {
+        assert!(now_ms <= until_ms);
         let known = approval(&self.store().open()?, run.id)?;
         let mut fresh = None;
         if !known.is_some_and(|row| row.is_delivered()) {
@@ -187,16 +198,12 @@ impl Repo {
                 (None, Some(body)) => add(db, run, body.clone())?,
                 (None, None) => bail!("the delivery has ended"),
             };
-            let mut row = line::take(db, id, run.id, now_ms)?;
+            let mut row = line::take(db, id, run.id, until_ms)?;
             if let Some(body) = fresh {
                 row.body = body;
                 line::write(db, &row, None)?;
             }
-            let mut open = in_turn(&open_approvals(db, None)?);
-            for fix in &mut open {
-                fix.is_taken &= fix.id != row.id;
-            }
-            let is_next = turns(&open, now_ms).any(|fix| fix.id == row.id);
+            let is_next = is_next(&open_approvals(db, None)?, row.id, now_ms);
             ensure!(is_next, "another proposal is pending");
             let job = row.approval()?;
             let is_sent = matches!(job.phase, Phase::Merging(_) | Phase::Monitoring(_));

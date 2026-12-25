@@ -332,11 +332,13 @@ impl Scene {
             self.host.main = self.repo.base()?.head;
             self.is_moved = true;
         }
-        if let Some(fix) = self.repo.due_delivery(u64::MAX)? {
-            let (host, team) = (&mut self.host, &mut self.team);
+        if let Some(fix) = self.repo.take_recheck(ANY_TIME) {
+            return fix.run(&self.repo, &mut self.team);
+        }
+        if let Some(fix) = self.repo.due_delivery(ANY_TIME)? {
             let step = self
                 .repo
-                .accept_with(fix, ANY_TIME, || Ok(Some(host)), Some(team));
+                .accept_with(fix, ANY_TIME, || Ok(Some(&mut self.host)));
             return step.map(|_| ());
         }
         if !self.repo.approvals()?.is_empty() {

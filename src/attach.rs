@@ -3,7 +3,7 @@ use anyhow::{Result, ensure};
 use serde_json::Value;
 use symbiote_engine::{Event, Repo, Workers, storage_home};
 use symbiote_providers::budget::Pace;
-use symbiote_providers::{Sandbox, factory, github};
+use symbiote_providers::{factory, github};
 use symbiote_service::{Host, Settings, notify};
 
 struct Live {
@@ -23,10 +23,6 @@ impl Host for Live {
 
     fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a> {
         factory::workers(pace, stopped)
-    }
-
-    fn sandbox(&self) -> impl Sandbox {
-        factory::sandbox()
     }
 
     fn show(&self, event: Event) {

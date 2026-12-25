@@ -99,10 +99,6 @@ impl Host for Stage {
         Ok(Shift(team, self.upstream.switches.clone(), pace))
     }
 
-    fn sandbox(&self) -> impl Sandbox {
-        Checks(self.case)
-    }
-
     fn show(&self, event: Event) {
         self.report(json!(event));
     }

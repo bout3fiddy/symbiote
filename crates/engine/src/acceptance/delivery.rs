@@ -1,4 +1,5 @@
 use super::*;
+use symbiote_core::Step as Check;
 use symbiote_core::accept::{Next, is_refused};
 
 const SETTLED_MAX: usize = 8;
@@ -35,7 +36,7 @@ impl Repo {
     pub fn accept<R: Remote>(&self, id: u64, open: impl FnOnce() -> Result<R>) -> Result<Value> {
         assert!(id > 0);
         self.wake_deliveries()?;
-        self.accept_with(id, crate::now_ms()?, || open().map(Some), None)
+        self.accept_with(id, crate::now_ms()?, || open().map(Some))
     }
 
     pub fn accept_with<R: Remote>(
@@ -43,16 +44,16 @@ impl Repo {
         id: u64,
         now_ms: u64,
         open: impl FnOnce() -> Result<Option<R>>,
-        workers: Option<&mut dyn crate::Workers>,
     ) -> Result<Value> {
+        assert!(id > 0);
         let trace = self.trace(id)?.context("unknown run")?;
         if let Some(receipt) = trace.delivery {
             return Ok(json!({"id":id,"delivery":receipt,"outcome":receipt.outcome}));
         }
         assert!(now_ms > 0);
-        let mut fix = self.claim(&trace.run, now_ms)?;
+        let mut fix = self.claim(&trace.run, now_ms, now_ms)?;
         assert_eq!(fix.id, id);
-        let step = self.deliver(&mut fix, &trace, open, workers);
+        let step = self.deliver(&mut fix, &trace, open);
         if let Ok(Step::Ended(told)) = step {
             assert!(told["outcome"].is_string());
             return Ok(told);
@@ -66,7 +67,6 @@ impl Repo {
         fix: &mut Claimed,
         trace: &Trace,
         open: impl FnOnce() -> Result<Option<R>>,
-        workers: Option<&mut dyn crate::Workers>,
     ) -> Result<Step> {
         assert_eq!(fix.id, trace.run.id);
         let is_known = fix.job.matches_run(&trace.run);
@@ -78,7 +78,7 @@ impl Repo {
         let Some(mut remote) = open()? else {
             return Ok(Step::Rests(Next::Retry, Gate::Missing));
         };
-        let error = match self.drive(fix, &mut remote, workers) {
+        let error = match self.drive(fix, &mut remote) {
             Err(error) if error.is::<Unfit>() => error,
             step => return step,
         };
@@ -102,32 +102,28 @@ impl Repo {
         Ok(Step::Ended(told))
     }
 
-    fn drive(
-        &self,
-        fix: &mut Claimed,
-        remote: &mut impl Remote,
-        workers: Option<&mut dyn crate::Workers>,
-    ) -> Result<Step> {
+    fn drive(&self, fix: &mut Claimed, remote: &mut impl Remote) -> Result<Step> {
         let main = Main::read(&self.store().open()?)?;
         let observed = self.observe(fix, remote)?;
         assert!(observed.next != Next::Rebase || !fix.job.is_merged());
-        if let Some(workers) = workers {
-            if observed.next == Next::Rebase {
-                if fix.job.phase.sha().is_some() {
-                    fix.job.unpublish();
-                    fix.save(self, |_| Ok(()))?;
-                    let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
-                }
-                return self.advance_rebase(fix, observed);
-            }
-            if observed.settling(&fix.job)
-                && let Some(held) = self.recheck_delivery(fix, workers)?
-            {
+        if observed.next == Next::Rebase {
+            if fix.job.phase.sha().is_some() {
+                fix.job.unpublish();
+                fix.save(self, |_| Ok(()))?;
                 let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
-                return self.close(fix, held, observed.gate, None);
             }
-            if observed.next == Next::Merge && fix.job.proven_on.is_some() {
-                return Ok(Step::Rests(Next::Wait, observed.gate));
+            return self.advance_rebase(fix, observed);
+        }
+        if observed.settling(&fix.job) && fix.job.proven_on.is_some() {
+            assert_eq!(observed.current, fix.job.base);
+            let trace = self.trace(fix.id)?.context("missing trace")?;
+            match self.recheck_step(&trace, &fix.job)? {
+                Some(Check::Publish(proven)) => self.rechecked(fix, &trace, &proven)?,
+                Some(Check::Stop(outcome)) => {
+                    let _ = remote.delete_branch(&fix.policy, &fix.job.branch);
+                    return self.close(fix, outcome, observed.gate, None);
+                }
+                _ => return Ok(Step::Rests(Next::Wait, observed.gate)),
             }
         }
         self.advance_delivery(fix, &main, remote, observed)
@@ -415,7 +411,7 @@ impl Repo {
         assert_eq!(fix.job.phase, Phase::Checking(head.clone()));
         assert_ne!(head, fix.job.base);
         assert_eq!(fix.job.verified_tree.as_ref(), Some(&fix.job.tree));
-        ensure!(fix.job.proven_on.is_none(), "a moved fix is not proven yet");
+        assert!(fix.job.proven_on.is_none());
         remote.verify(&fix.policy, &head, &fix.job.tree, &fix.job.base)?;
         self.write_allowed(fix.id, &fix.job)?;
         ensure!(

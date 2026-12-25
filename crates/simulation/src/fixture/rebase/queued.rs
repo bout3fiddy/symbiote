@@ -19,12 +19,7 @@ pub(super) struct Burst {
 
 impl Burst {
     pub(super) fn step(&mut self, id: u64) -> Result<Value> {
-        self.repo.accept_with(
-            id,
-            ANY_TIME,
-            || Ok(Some(&mut self.host)),
-            Some(&mut self.probe),
-        )
+        deliver(&self.repo, id, &mut self.host, &mut self.probe)
     }
 }
 

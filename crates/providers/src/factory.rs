@@ -32,7 +32,6 @@ struct SandboxConfig {
 enum SelectedSandbox {
     Boat(Boat),
     E2b(E2b),
-    Invalid(String),
 }
 
 impl Sandbox for SelectedSandbox {
@@ -40,10 +39,6 @@ impl Sandbox for SelectedSandbox {
         match self {
             Self::Boat(provider) => provider.run(root),
             Self::E2b(provider) => provider.run(root),
-            Self::Invalid(message) => {
-                assert!(!message.is_empty());
-                Err(anyhow::anyhow!("{message}").context(Unavailable("sandbox_unavailable")))
-            }
         }
     }
 }
@@ -53,7 +48,6 @@ impl Capacity for SelectedSandbox {
         match self {
             Self::Boat(provider) => provider.name(),
             Self::E2b(provider) => provider.name(),
-            Self::Invalid(_) => "sandbox",
         }
     }
 
@@ -61,7 +55,6 @@ impl Capacity for SelectedSandbox {
         match self {
             Self::Boat(provider) => provider.unavailable(),
             Self::E2b(provider) => provider.unavailable(),
-            Self::Invalid(_) => Unavailable("sandbox_unavailable"),
         }
     }
 
@@ -69,10 +62,6 @@ impl Capacity for SelectedSandbox {
         match self {
             Self::Boat(provider) => provider.available(),
             Self::E2b(provider) => provider.available(),
-            Self::Invalid(message) => {
-                assert!(!message.is_empty());
-                bail!("{message}")
-            }
         }
     }
 }
@@ -84,13 +73,6 @@ pub fn workers(pace: &Pace, stop: fn() -> bool) -> Result<impl Workers + '_> {
     })
 }
 
-pub fn sandbox() -> impl Sandbox {
-    match selected_sandbox() {
-        Ok(selected) => selected,
-        Err(error) => SelectedSandbox::Invalid(format!("{error:#}")),
-    }
-}
-
 pub fn pace() -> Result<Pace> {
     Pace::acquire(selected_sandbox()?)
 }
@@ -100,7 +82,6 @@ pub fn login() -> Result<()> {
     match selected_sandbox()? {
         SelectedSandbox::Boat(_) => Boat::login(),
         SelectedSandbox::E2b(_) => E2b::login(),
-        SelectedSandbox::Invalid(message) => bail!("{message}"),
     }
 }
 

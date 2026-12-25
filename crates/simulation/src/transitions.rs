@@ -38,46 +38,43 @@ fn reruns() {
 }
 
 fn rechecks() {
-    let (claim, edit) = (
-        sample_claim(),
-        Edit {
-            invariant: None,
-            test: None,
-            edits: vec![],
-        },
-    );
+    use Action::{Prove, Review, Verify};
+    let claim = sample_claim();
     let proof = Proof {
         claim: claim.clone(),
         failure: "limit".into(),
         judge_reasons: vec![],
     };
-    let fix = Candidate {
-        proof: proof.clone(),
-        edit,
-    };
-    let fails = || std::array::from_fn(|_| Observation::Assertion(proof.failure.clone()));
-    let passes = || std::array::from_fn(|_| Observation::Pass);
-    let verified = |checks| Reply::Verify {
-        checks,
-        probes: passes(),
-    };
-    for is_touched in [false, true] {
-        for (step, reply, is_good) in [
-            (Step::Prove(claim.clone()), Reply::Prove(fails()), true),
-            (Step::Prove(claim.clone()), Reply::Prove(passes()), false),
-            (Step::Verify(fix.clone()), verified(true), true),
-            (Step::Verify(fix.clone()), verified(false), false),
-            (Step::Review(fix.clone()), Reply::Review(true), true),
-            (Step::Review(fix.clone()), Reply::Review(false), false),
+    let lost = Step::Stop(Outcome::Stale);
+    let own = Some("limit test");
+    for (is_touched, test) in [(false, None), (true, None), (false, own), (true, own)] {
+        let edit = Edit {
+            invariant: None,
+            test: test.map(str::to_owned),
+            edits: vec![],
+        };
+        let proof = proof.clone();
+        let fix = Candidate { proof, edit };
+        let checked = match is_touched {
+            true => Step::Review(fix.clone()),
+            false => Step::Publish(fix.clone()),
+        };
+        let first = match test {
+            None => Step::Prove(claim.clone()),
+            Some(_) => checked.clone(),
+        };
+        for (done, next) in [
+            (None, first),
+            (Some((Prove, true)), Step::Verify(fix.clone())),
+            (Some((Prove, false)), lost.clone()),
+            (Some((Verify, true)), checked),
+            (Some((Verify, false)), lost.clone()),
+            (Some((Review, true)), Step::Publish(fix.clone())),
+            (Some((Review, false)), Step::Stop(Outcome::Rejected)),
         ] {
-            let done = step.action().map(|action| (action, is_good));
-            let next = step.recheck(reply, &fix, is_touched);
-            let next = next.expect("a reply to its own step");
             let told = Step::after_recheck(fix.clone(), done, is_touched);
-            assert_eq!(told, next, "{done:?}");
+            assert_eq!(told, next, "{done:?}, touched: {is_touched}, {test:?}");
         }
-        let first = Step::after_recheck(fix.clone(), None, is_touched);
-        assert_eq!(first, Step::Prove(claim.clone()));
     }
 }
 

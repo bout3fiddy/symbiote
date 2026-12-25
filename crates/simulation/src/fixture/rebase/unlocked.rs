@@ -100,7 +100,7 @@ fn overtake(
     assert!(repo.recover_workers()?.is_empty());
     fuse::light(&store, &crash::TABLES, Cut::AtSave)?;
     fuse::refuel(&store, saves)?;
-    let next = repo.accept_with(id, ANY_TIME, || Ok(Some(host)), Some(probe));
+    let next = deliver(repo, id, host, probe);
     assert!(next.is_err(), "outlived its last save");
     fuse::refuel(&store, SAVES_MAX)?;
     assert_eq!(repo.approvals()?[0].state, Progress::Taken);
@@ -153,7 +153,7 @@ fn pushed(root: &Path, case: Sample, mode: Option<Change>) -> Result<(Repo, u64,
     };
     let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
     for _ in 0..2 {
-        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut idle))?;
+        deliver(&repo, id, &mut host, &mut idle)?;
     }
     assert_eq!((idle.dispatches, host.published.len()), (0, 1));
     Ok((repo, id, host))
@@ -162,22 +162,13 @@ fn pushed(root: &Path, case: Sample, mode: Option<Change>) -> Result<(Repo, u64,
 fn overtaken(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let (repo, id, mut host) = pushed(dir.path(), case, Some(Change::Disjoint))?;
-    let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
     let mut seen = Value::Null;
-    let begun = repo.accept_with(
-        id,
-        ANY_TIME,
-        || {
-            assert!(repo.recover_workers()?.is_empty());
-            seen = known(&repo, id)?;
-            Ok(Some(&mut host))
-        },
-        Some(&mut idle),
-    );
-    assert!(
-        begun.is_err() && idle.dispatches == 0,
-        "began without a claim"
-    );
+    let begun = repo.accept_with(id, ANY_TIME, || {
+        assert!(repo.recover_workers()?.is_empty());
+        seen = known(&repo, id)?;
+        Ok(Some(&mut host))
+    });
+    assert!(begun.is_err(), "began without a claim");
     assert_eq!(known(&repo, id)?, seen, "began without a claim");
     let mut late = Overtaken {
         repo: &repo,
@@ -194,7 +185,7 @@ fn overtaken(case: Sample) -> Result<()> {
         ],
         seen: None,
     };
-    let answer = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut late));
+    let answer = deliver(&repo, id, &mut host, &mut late);
     assert!(answer.is_err(), "a late answer counted");
     let seen = late.seen.context("never overtaken")?;
     assert_eq!(
@@ -223,15 +214,10 @@ fn late_step(case: Sample, is_merged: bool) -> Result<()> {
     }
     let merges = u32::from(is_merged);
     let mut seen = Value::Null;
-    let answer = repo.accept_with(
-        id,
-        ANY_TIME,
-        || {
-            seen = overtake(&repo, 1, id, &mut host, &mut idle)?;
-            Ok(Some(&mut host))
-        },
-        None,
-    );
+    let answer = repo.accept_with(id, ANY_TIME, || {
+        seen = overtake(&repo, 1, id, &mut host, &mut idle)?;
+        Ok(Some(&mut host))
+    });
     assert!(answer.is_err(), "a late step counted");
     assert_eq!(known(&repo, id)?, seen, "a late step left something behind");
     assert_eq!(
@@ -298,7 +284,7 @@ fn check(case: Sample, event: Meanwhile) -> Result<()> {
             drop(held);
         });
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut team))
+            deliver(&repo, id, &mut host, &mut team)
         }))
     });
     assert_eq!(result.is_err(), event == Meanwhile::Crash);

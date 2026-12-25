@@ -61,13 +61,13 @@ fn flaky(
         assert_eq!(repo.write(known, [])?, 1);
     }
     for _ in 0..if merged { 2 } else { 1 } {
-        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), None)?;
+        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)))?;
     }
     assert_eq!(host.merges, u32::from(merged));
     host.failures = failures;
     let (mut last, mut retries) = (Value::Null, 0);
     for _ in 0..SETTLE_STEPS_MAX {
-        last = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), None)?;
+        last = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)))?;
         if last.get("outcome").is_some() {
             break;
         }
@@ -137,7 +137,7 @@ fn mended(case: Sample) -> Result<()> {
     };
     let mut last = Value::Null;
     for _ in 0..SETTLE_STEPS_MAX {
-        last = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), None)?;
+        last = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)))?;
         if last.get("outcome").is_some() {
             break;
         }

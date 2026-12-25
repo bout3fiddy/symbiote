@@ -194,10 +194,8 @@ fn red_main(case: Sample) -> Result<()> {
         "held up by a red main"
     );
     run.host.branch = None;
-    let (host, probe) = (&mut run.host, &mut run.probe);
-    let now_ms = now_ms()?;
     run.repo
-        .accept_with(second, now_ms, || Ok(Some(host)), Some(probe))?;
+        .accept_with(second, now_ms()?, || Ok(Some(&mut run.host)))?;
     let mends = run
         .host
         .branch

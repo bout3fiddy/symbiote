@@ -17,10 +17,12 @@ mod patient;
 mod queued;
 mod redone;
 mod reopened;
+mod tested;
 mod twisted;
 mod unlocked;
 
 pub(super) const SETTLE_STEPS_MAX: usize = 16;
+const RECHECKS_MAX: usize = 3;
 const MERGE_ANSWER: u32 = 5;
 const ANY_TIME: u64 = u64::MAX >> 1;
 const REFUSAL: &str = "unit:\n(fail) short lines\nat /ci/work/other.test.ts:4:1";
@@ -38,7 +40,7 @@ enum Change {
     Withheld,
 }
 
-pub(super) const SCENES: [Scene; 16] = [
+pub(super) const SCENES: [Scene; 17] = [
     ("cut off at every save", crash::replay),
     ("approved fixes", || approved::replay(bun())),
     ("fix alone", || alone::replay(bun())),
@@ -49,6 +51,7 @@ pub(super) const SCENES: [Scene; 16] = [
     ("twisted change", || twisted::replay(bun())),
     ("patient host", || patient::replay(bun())),
     ("moved base", || moved_base(bun())),
+    ("own test after a move", || tested::replay(bun())),
     ("refused fix", || refused(bun(), false)),
     ("refused fix after a move", || refused(bun(), true)),
     ("queued fixes", || queued::replay(bun())),
@@ -90,7 +93,7 @@ fn moved_base(case: Sample) -> Result<()> {
             ..Default::default()
         };
         let mut rebaser = RebaseProbe::new(case, mode.verdict())?;
-        let first = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut rebaser))?;
+        let first = deliver(&repo, id, &mut host, &mut rebaser)?;
         let dropped = [Change::AlreadyFixed, Change::Conflict, Change::Withheld];
         if dropped.contains(&mode) {
             assert!(first["outcome"] == "stale");
@@ -100,16 +103,16 @@ fn moved_base(case: Sample) -> Result<()> {
         }
         assert_eq!(first["pending"]["base"], moved_head);
         assert_eq!(first["pending"]["phase"], "preparing");
-        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut rebaser))?;
+        deliver(&repo, id, &mut host, &mut rebaser)?;
         assert!(host.branch.is_some());
         assert_eq!(rebaser.dispatches, 0, "checked again before the push");
         if mode == Change::Disjoint {
-            let alone = repo.accept(id, || Ok(&mut host));
-            assert!(alone.is_err(), "merged a moved fix nobody proved again");
-            assert_eq!((host.merges, rebaser.dispatches), (0, 0));
+            repo.accept(id, || Ok(&mut host))?;
+            let is_due = repo.is_recheck_due(symbiote_engine::now_ms()?);
+            assert!(is_due, "no worker sees what the delivery waits for");
+            assert_eq!(host.merges, 0, "merged a moved fix nobody proved again");
         }
-        let mut settled =
-            repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut rebaser))?;
+        let mut settled = deliver(&repo, id, &mut host, &mut rebaser)?;
         let refused = matches!(mode, Change::RejectedReview | Change::Moot);
         if refused {
             check_refused(&repo, id, mode, &settled, (&rebaser, &host))?;
@@ -125,7 +128,7 @@ fn moved_base(case: Sample) -> Result<()> {
             if settled.get("outcome").is_some() {
                 break;
             }
-            settled = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut rebaser))?;
+            settled = deliver(&repo, id, &mut host, &mut rebaser)?;
         }
         assert_eq!(rebaser.verify_calls, 1);
         if mode == Change::Disjoint {
@@ -174,7 +177,7 @@ fn refused(case: Sample, moved: bool) -> Result<()> {
         ..Default::default()
     };
     let mut rebaser = RebaseProbe::new(case, Verdict::Approve)?;
-    let mut step = || repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut rebaser));
+    let mut step = || deliver(&repo, id, &mut host, &mut rebaser);
     for _ in 0..=usize::from(moved) {
         step()?;
     }
@@ -413,6 +416,16 @@ impl Workers for RebaseProbe {
     }
 }
 
+fn deliver(repo: &Repo, id: u64, host: &mut MemHost, workers: &mut impl Workers) -> Result<Value> {
+    for _ in 0..RECHECKS_MAX {
+        let Some(fix) = repo.take_recheck(ANY_TIME) else {
+            break;
+        };
+        fix.run(repo, workers)?;
+    }
+    repo.accept_with(id, ANY_TIME, || Ok(Some(host)))
+}
+
 fn follow(
     repo: &Repo,
     id: u64,
@@ -421,7 +434,7 @@ fn follow(
 ) -> Result<(String, u32)> {
     let mut errors = 0;
     for _ in 0..SETTLE_STEPS_MAX {
-        match repo.accept_with(id, ANY_TIME, || Ok(Some(&mut *host)), Some(&mut *probe)) {
+        match deliver(repo, id, host, probe) {
             Err(_) => {
                 errors += 1;
                 waited(repo)?;

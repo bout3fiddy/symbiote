@@ -15,7 +15,7 @@ use symbiote_core::schedule::Backoff;
 use symbiote_engine::acceptance::SignIn;
 use symbiote_engine::{Event, Held, Repo, Runtime, Workers};
 use symbiote_providers::budget::Pace;
-use symbiote_providers::{Sandbox, sandbox};
+use symbiote_providers::sandbox;
 
 pub const DAY_SECS: u64 = DAY_MS / 1000;
 const SIGNALS_PER_TICK_MAX: usize = 64;
@@ -40,7 +40,6 @@ pub trait Host: Sync {
     fn access(&self) -> Self::Access;
     fn pace(&self) -> Result<Pace>;
     fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a>;
-    fn sandbox(&self) -> impl Sandbox;
     fn show(&self, event: Event);
     fn report(&self, value: Value);
 }

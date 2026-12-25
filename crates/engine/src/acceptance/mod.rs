@@ -5,6 +5,7 @@ mod reopen;
 mod turn;
 pub use evidence::Bundle;
 pub(crate) use evidence::{seal, validate};
+pub use rebase::Recheck;
 pub(crate) use turn::approval;
 use turn::{Claimed, Main, Step};
 

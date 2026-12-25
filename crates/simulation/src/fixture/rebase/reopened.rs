@@ -3,20 +3,32 @@ use super::*;
 pub(super) fn red_main(repo: &Repo, id: u64, case: Sample) -> Result<()> {
     let mut host = MemHost {
         main: repo.base()?.head,
-        red: true,
+        denied: true,
         ..Default::default()
     };
     let mut idle = RebaseProbe::new(case, Verdict::Approve)?;
-    host.denied = true;
-    for _ in 0..SETTLE_STEPS_MAX {
-        repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut idle))?;
+    for own in [Gate::Running, Gate::Passed, Gate::Failed] {
+        host.branch_running = own == Gate::Running;
+        host.red = own == Gate::Failed;
+        for _ in 0..SETTLE_STEPS_MAX {
+            let step = deliver(repo, id, &mut host, &mut idle)?;
+            let is_waiting = step["pending"].is_object() && host.merges == 0;
+            assert!(is_waiting, "ended by a red main, {own:?}: {step}");
+        }
     }
     let held = repo.deliveries()?.pop().context("lost a waiting fix")?;
     let held = json!(held.approval()?);
     assert_eq!(held["base"], host.main);
     assert_eq!(held["tries"], 0, "blamed for a broken main");
     assert_eq!(host.rerun.as_ref(), Some(&host.main), "left main red");
-    assert_eq!((idle.dispatches, host.published.len()), (0, 1));
+    let tried = &repo.inspect(id, false)?["prior_attempts"];
+    assert_eq!(
+        (resume::told(tried), host.published.len()),
+        (
+            json!([["prove", "reproduced"], ["verify", "checks_failed"]]),
+            1
+        )
+    );
     fs::write(
         repo.root.join("other.test.ts"),
         "import { test, expect } from 'bun:test'\n\
@@ -39,7 +51,7 @@ pub(super) fn settle(
 ) -> Result<RebaseProbe> {
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
     for _ in 0..SETTLE_STEPS_MAX {
-        let step = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut *host)), Some(&mut probe))?;
+        let step = deliver(repo, id, host, &mut probe)?;
         if step["outcome"] == "landed" {
             assert_eq!(probe.verify_calls, 1);
             assert_eq!(probe.verify_fast, Some(true));

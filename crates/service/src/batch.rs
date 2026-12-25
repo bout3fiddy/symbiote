@@ -28,9 +28,10 @@ impl<H: Host> Service<'_, H> {
         self.recover()?;
         assert!(self.repo.working()?.is_empty());
         let is_open = !self.repo.deliveries()?.is_empty();
-        let active = self.poll_delivery(watch, None)?;
+        let active = self.poll_delivery(watch, true)?;
         assert!(is_open || !active, "a delivery out of nothing");
-        if is_open && (is_once || self.stopped()) {
+        let is_checked = !self.repo.is_recheck_due(now_ms()?);
+        if is_open && (is_once && is_checked || self.stopped()) {
             return Ok(("delivery", Some(0)));
         }
         if !active {
@@ -65,10 +66,10 @@ impl<H: Host> Service<'_, H> {
     }
 
     fn due_secs(&self) -> Result<u64> {
-        if !self.repo.working()?.is_empty() {
+        let now_ms = now_ms()?;
+        if !self.repo.working()?.is_empty() || self.repo.is_recheck_due(now_ms) {
             return Ok(0);
         }
-        let now_ms = now_ms()?;
         let unfinished = self.repo.unfinished()?;
         let first_ms = unfinished.iter().map(|run| run.after_ms).min();
         assert!(first_ms.is_some() || unfinished.is_empty());
@@ -143,7 +144,7 @@ impl Flight {
         let service = pool.service;
         assert!(!service.settings.once || batch.active() <= 1);
         watch.drain_signals()?;
-        self.delivery = service.poll_delivery(watch, Some(pool.pace))?;
+        self.delivery = service.poll_delivery(watch, false)?;
         service.sync(watch, self.delivery)?;
         if batch.draining() {
             return Ok(0);

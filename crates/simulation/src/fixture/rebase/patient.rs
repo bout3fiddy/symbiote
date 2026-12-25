@@ -14,12 +14,12 @@ pub(super) fn replay(case: Sample) -> Result<()> {
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
-    let moving = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe));
+    let moving = deliver(&repo, id, &mut host, &mut probe);
     assert!(moving.is_err(), "judged by a revision it could not see");
     for head in [&after, &before, &after] {
         repo.git(&["reset", "--hard", head])?;
         host.main.clone_from(head);
-        let moved = repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe))?;
+        let moved = deliver(&repo, id, &mut host, &mut probe)?;
         assert_eq!(moved["pending"]["base"], *head);
         let is_new = moved["pending"]["proven_on"].is_string();
         assert_eq!(is_new, *head == after, "checked on the wrong revision");
@@ -27,11 +27,13 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     (host.lost_writes, probe.down) = (3, OUTAGE_POLLS);
     let mut errors = 0;
     for _ in 0..OUTAGE_POLLS as usize + SETTLE_STEPS_MAX {
-        let step = match repo.accept_with(id, ANY_TIME, || Ok(Some(&mut host)), Some(&mut probe)) {
+        let step = match deliver(&repo, id, &mut host, &mut probe) {
             Ok(step) => step,
             Err(error) => {
                 errors += 1;
                 let is_lost = error.to_string().contains("GitHub");
+                let is_rested = waited(&repo)? == 1;
+                assert_ne!(is_rested, is_lost, "tried again without a rest");
                 host.lost_writes -= u32::from(is_lost);
                 continue;
             }

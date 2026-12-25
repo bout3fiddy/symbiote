@@ -197,3 +197,5 @@ symbiote simulate --fixture --runtime go
 ## Delivery to GitHub
 
 Symbiote can push a checked fix to a branch, wait for the required checks and fast-forward the default branch. This needs a GitHub App that is installed on the repository. The app built into Symbiote belongs to its maintainer, so please use the queue with `next` and `done` instead.
+
+If the default branch moves first, the fix is made again on top of it and the required checks run there. A fix that brought its own test needs no more than that, because the required checks run the test too. A fix without one is also tested again by Symbiote. If the move changed the same files, models review the fix once more. Checks that fail there may be the fault of the default branch, so the fix waits until the branch moves again.

@@ -1,12 +1,16 @@
-use super::{evidence::has_shown, turn::Claimed, *};
-use crate::{
-    BudgetStop, Meter, Plan, Sheet, Snapshot, Trace, Workers,
-    journal::{STAGES_MAX, Stage},
+use super::{evidence::has_shown, turn::Claimed, turn::Step as Turn, turn::is_next, *};
+use crate::{BudgetStop, Meter, Plan, Sheet, Snapshot, Trace, Workers, journal::Stage};
+use std::collections::BTreeSet;
+use symbiote_core::{
+    Action, Candidate, Reply, Step,
+    accept::{Next, rest_ms},
+    reproduced,
 };
-use symbiote_core::{Action, Candidate, Reply, Step, reproduced};
 
-const RECHECKS_MAX: usize = 3;
-const _: () = assert!(RECHECKS_MAX < STAGES_MAX);
+pub struct Recheck {
+    fix: Claimed,
+    ticket: Ticket,
+}
 
 struct Rebase {
     plan: Plan,
@@ -40,54 +44,128 @@ impl Repo {
         Ok(true)
     }
 
-    pub(super) fn recheck_delivery(
-        &self,
-        fix: &mut Claimed,
-        workers: &mut dyn Workers,
-    ) -> Result<Option<Outcome>> {
-        let (id, job) = (fix.id, &fix.job);
-        assert!(matches!(job.phase, Phase::Checking(_)));
-        assert!(!job.is_merged());
-        let Some(earlier) = job.proven_on.clone() else {
+    pub fn is_recheck_due(&self, now_ms: u64) -> bool {
+        assert!(now_ms > 0);
+        self.next_recheck(now_ms).is_ok_and(|next| next.is_some())
+    }
+
+    pub fn take_recheck(&self, now_ms: u64) -> Option<Recheck> {
+        let taken = self.next_recheck(now_ms).and_then(|next| {
+            let Some((ticket, until_ms)) = next else {
+                return Ok(None);
+            };
+            let fix = self.claim(&ticket, now_ms, until_ms)?;
+            assert_eq!(fix.id, ticket.id);
+            Ok(Some(Recheck { fix, ticket }))
+        });
+        taken.unwrap_or_else(|error| {
+            eprintln!("Left a moved fix for later: {error:#}");
+            None
+        })
+    }
+
+    fn next_recheck(&self, now_ms: u64) -> Result<Option<(Ticket, u64)>> {
+        let (open, real_ms) = (self.deliveries()?, crate::now_ms()?);
+        let is_unproven = |job: &Approval| {
+            let is_pushed = matches!(job.phase, Phase::Checking(_));
+            is_pushed && job.proven_on.is_some() && job.left.is_due(real_ms)
+        };
+        let is_due = |row: &&Row| {
+            row.state == Progress::Waiting
+                && row.approval().is_ok_and(is_unproven)
+                && is_next(&open, row.id, now_ms)
+        };
+        let Some(row) = open.iter().find(is_due) else {
             return Ok(None);
         };
-        assert_ne!(earlier, job.base);
-        let is_due = job.left.is_due(crate::now_ms()?);
-        if !is_due || self.is_paused()? || self.base()?.head != job.base {
+        let (id, job) = (row.run.context("missing run")?, row.approval()?);
+        assert!(!job.is_merged());
+        let is_current = self.base()?.head == job.base && job.policy == Some(self.binding()?);
+        if self.is_paused()? || !is_current {
             return Ok(None);
         }
         let trace = self.trace(id)?.context("missing trace")?;
-        let Some(mut rebase) = self.prepare_rebase(&trace)? else {
-            return Ok(Some(Outcome::Stale));
-        };
-        ensure!(rebase.tree == job.tree, Unfit(id));
-        let is_touched = rebase.overlaps(self, &trace, &earlier)?;
+        let step = self.recheck_step(&trace, job)?;
+        assert_eq!(trace.run.id, id);
+        let is_open = step.is_some_and(|step| !matches!(step, Step::Stop(_) | Step::Publish(_)));
+        Ok(is_open.then_some((trace.run, now_ms.max(row.after_ms))))
+    }
+
+    pub(super) fn recheck_step(&self, trace: &Trace, job: &Approval) -> Result<Option<Step>> {
+        assert!(job.matches_run(&trace.run));
+        assert!(matches!(job.phase, Phase::Checking(_)));
+        let earlier = job.proven_on.as_deref().context("nothing to prove again")?;
+        assert_ne!(earlier, job.base);
+        let (mut fix, _) = self.sealed(trace)?;
         let after = job.rechecked_after;
-        let step = rebase.step(&trace, job, is_touched).context(Unfit(id))?;
-        let is_full = trace.prior_attempts.len() + RECHECKS_MAX > STAGES_MAX;
-        if is_full || job.left.is_given_up() {
-            return Ok(Some(Outcome::Stale));
+        let proof = |s: &&Stage| s.started_ms > after && s.action == Action::Prove && s.is_done();
+        let proof = trace.prior_attempts.iter().rfind(proof);
+        let proof = proof.filter(|stage| stage.result == "reproduced");
+        match (&job.failure, proof) {
+            (None, None) => {}
+            (Some(failure), Some(proof)) if has_shown(&proof.meter, failure) => {
+                fix.proof.failure.clone_from(failure);
+            }
+            _ => return Err(Unfit(trace.run.id).into()),
         }
-        let held = rebase.recheck(self, fix, &trace, workers, (step, is_touched))?;
-        self.write_allowed(id, &fix.job)?;
-        if held.is_none() {
-            fix.job.proven_on = None;
-            fix.save(self, |db| {
-                rebase.record(db, &trace.run, |t| replace_evidence(t, after, is_touched))
-            })?;
+        let done = match trace.last_recheck(after) {
+            Some((_, None)) => return Ok(None),
+            Some((action, Some(is_good))) => Some((action, is_good)),
+            None => None,
+        };
+        let is_touched = self.is_touched(trace, earlier)?;
+        let step = Step::after_recheck(fix, done, is_touched);
+        let is_ended = matches!(step, Step::Stop(_) | Step::Publish(_));
+        if !is_ended && (trace.is_full() || job.left.is_given_up()) {
+            return Ok(Some(Step::Stop(Outcome::Stale)));
         }
-        assert_eq!(fix.job.proven_on.is_none(), held.is_none());
-        Ok(held)
+        Ok(Some(step))
+    }
+
+    pub(super) fn rechecked(
+        &self,
+        fix: &mut Claimed,
+        trace: &Trace,
+        proven: &Candidate,
+    ) -> Result<()> {
+        assert!(!fix.job.is_merged());
+        assert!(fix.job.proven_on.is_some());
+        let after = fix.job.rechecked_after;
+        assert!(after > 0);
+        fix.job.proven_on = None;
+        fix.save(self, |db| {
+            record(db, &trace.run, proven, |t| {
+                replace_evidence(t, after);
+                Ok(())
+            })
+        })
+    }
+
+    fn is_touched(&self, trace: &Trace, earlier: &str) -> Result<bool> {
+        let base = &trace.run.base.head;
+        assert!(sha(earlier));
+        assert_ne!(earlier, base);
+        assert!(!trace.changed.is_empty());
+        let diff = self.git(&["diff", "--name-only", "--no-renames", "-z", earlier, base])?;
+        let moved: BTreeSet<&str> = diff.split_terminator('\0').collect();
+        let mut own = trace.changed.iter().chain(&trace.companions);
+        let is_moved = |path: &String| moved.contains(path.as_str());
+        Ok(is_moved(&trace.run.target) || own.any(is_moved))
+    }
+
+    fn sealed(&self, trace: &Trace) -> Result<(Candidate, Vec<String>)> {
+        let info = self.inspect(trace.run.id, true)?;
+        let (known, finders) = (&info["evidence"]["candidate"], self.finders(trace)?);
+        validate(trace, known, &finders).context(Unfit(trace.run.id))?;
+        let fix = serde_json::from_value(known.clone()).context("missing candidate")?;
+        assert_eq!(trace.outcome, Some(Outcome::Ready));
+        assert!(finders.iter().all(|model| !model.is_empty()));
+        Ok((fix, finders))
     }
 
     fn prepare_rebase(&self, trace: &Trace) -> Result<Option<Rebase>> {
         let runtime = trace.runtime.context("missing runtime")?;
-        let info = self.inspect(trace.run.id, true)?;
-        let finders = self.finders(trace)?;
-        validate(trace, &info["evidence"]["candidate"], &finders).context(Unfit(trace.run.id))?;
-        let candidate: symbiote_core::Candidate =
-            serde_json::from_value(info["evidence"]["candidate"].clone())
-                .context("missing candidate")?;
+        let (candidate, finders) = self.sealed(trace)?;
         let full_inv = self.discover(Some(runtime))?;
         if full_inv.guidance.proposals_only {
             return Ok(None);
@@ -122,57 +200,69 @@ impl Repo {
     }
 }
 
-impl Rebase {
-    fn step(&self, trace: &Trace, job: &Approval, is_touched: bool) -> Result<Step> {
-        assert_eq!(self.tree, job.tree);
-        assert!(job.proven_on.is_some());
-        let (after, mut fix) = (job.rechecked_after, self.candidate.clone());
-        let done = trace.last_recheck(after);
-        let is_proven = done.is_some_and(|last| last != (Action::Prove, false));
-        ensure!(
-            is_proven == job.failure.is_some(),
-            "a step without its evidence"
+impl Recheck {
+    pub fn run(self, repo: &Repo, workers: &mut impl Workers) -> Result<()> {
+        let mut fix = self.fix;
+        assert_eq!(fix.id, self.ticket.id);
+        assert!(!fix.job.is_merged());
+        let done = fix.prove_again(repo, workers);
+        if let Err(error) = &done {
+            let (left, now_ms) = (&mut fix.job.left, crate::now_ms()?);
+            if error.is::<Unfit>() {
+                *left = left.cut_off(CutOff::Unpriced);
+                assert!(left.is_given_up());
+            }
+            left.after_ms = left.after_ms.max(now_ms + rest_ms(None));
+            fix.row = fix.changed();
+        }
+        let done = done.map(|()| Turn::Rests(Next::Rebase, Gate::Running));
+        let given = repo.give_back(fix, &done);
+        done.and(given).map(drop)
+    }
+
+    pub(crate) fn work(self, repo: &Repo, workers: &mut impl Workers) -> Record {
+        let ticket = self.ticket.clone();
+        assert!(ticket.proposal.is_some());
+        assert_eq!(ticket.id, self.id());
+        let outcome = self.run(repo, workers).map_or_else(
+            |error| {
+                eprintln!("Could not check run {} again: {error:#}", ticket.id);
+                Outcome::Interrupted
+            },
+            |()| Outcome::Ready,
         );
-        if let Some(failure) = &job.failure {
-            let is_proof = |s: &&Stage| s.started_ms > after && s.action == Action::Prove;
-            let proof = trace.prior_attempts.iter().rfind(is_proof);
-            let is_shown = |s: &Stage| s.result == "reproduced" && has_shown(&s.meter, failure);
-            ensure!(proof.is_some_and(is_shown), "another failure");
-            fix.proof.failure.clone_from(failure);
-        }
-        Ok(Step::after_recheck(fix, done, is_touched))
+        Record { ticket, outcome }
     }
 
-    fn recheck(
-        &mut self,
-        repo: &Repo,
-        moved: &mut Claimed,
-        trace: &Trace,
-        workers: &mut dyn Workers,
-        (mut step, is_touched): (Step, bool),
-    ) -> Result<Option<Outcome>> {
-        assert!(sha(&self.tree));
-        assert!(!self.paths.is_empty());
-        assert_eq!(trace.outcome, Some(Outcome::Ready));
-        for _ in 0..=RECHECKS_MAX {
-            step = match step {
-                Step::Stop(outcome) => return Ok(Some(outcome)),
-                Step::Publish(fix) => {
-                    self.candidate = fix;
-                    return Ok(None);
-                }
-                step => self.attempt(repo, moved, trace, workers, (step, is_touched))?,
-            };
-        }
-        bail!("a re-check exceeded its steps")
+    pub(crate) fn id(&self) -> u64 {
+        assert!(self.fix.id > 0);
+        assert_eq!(self.fix.id, self.ticket.id);
+        self.fix.id
     }
+}
 
+impl Claimed {
+    fn prove_again(&mut self, repo: &Repo, workers: &mut impl Workers) -> Result<()> {
+        assert_eq!(self.row.state, Progress::Taken);
+        let trace = repo.trace(self.id)?.context("missing trace")?;
+        ensure!(self.job.matches_run(&trace.run), "stale queue identity");
+        let step = repo.recheck_step(&trace, &self.job)?;
+        let step = step.context("main has to move first")?;
+        assert_eq!(trace.run.id, self.id);
+        let rebase = repo.prepare_rebase(&trace)?;
+        ensure!(repo.base()?.head == self.job.base, "main moved again");
+        let same = rebase.filter(|rebase| rebase.tree == self.job.tree);
+        let same = same.context(Unfit(self.id))?;
+        same.attempt(repo, self, (&trace, step), workers)
+    }
+}
+
+impl Rebase {
     fn review_sheet(&self, trace: &Trace) -> Sheet {
         assert!(trace.run.proposal.is_some());
         let author = trace.stages.iter().rfind(|s| s.action == Action::Repair);
         let author = author.and_then(|stage| stage.meter.model.clone());
         assert!(author.as_ref().is_some_and(|model| !model.is_empty()));
-        assert!(self.finders.iter().all(|model| !model.is_empty()));
         Sheet {
             exclude_models: self.finders.iter().cloned().chain(author).collect(),
             ..Default::default()
@@ -183,20 +273,23 @@ impl Rebase {
         &self,
         repo: &Repo,
         moved: &mut Claimed,
-        trace: &Trace,
-        workers: &mut dyn Workers,
-        (step, is_touched): (Step, bool),
-    ) -> Result<Step> {
-        let (run, action) = (&trace.run, step.action().context("terminal step")?);
+        (trace, step): (&Trace, Step),
+        workers: &mut impl Workers,
+    ) -> Result<()> {
+        let (run, action) = (&trace.run, step.action());
+        let action = action.filter(|action| *action != Action::Publish);
+        let action = action.context("nothing left to check")?;
+        assert!(!matches!(action, Action::Judge | Action::Repair));
         assert_eq!(run.target, self.plan.target);
         assert_eq!(moved.id, run.id);
+        assert!(moved.job.proven_on.is_some());
+        assert_eq!(moved.job.left.id, run.id);
         let mut sheet = match action {
             Action::Review => self.review_sheet(trace),
             _ => Sheet::default(),
         };
         sheet.fast = action == Action::Verify;
         assert!(sheet.meter.is_idle());
-        assert!(sheet.baseline_before.is_none());
         repo.change(|db| {
             line::write(db, &moved.row, None)?;
             journal::update(db, run.id, |trace| {
@@ -215,31 +308,12 @@ impl Rebase {
         if let Ok(Reply::Prove(probes)) = &reply {
             job.failure = reproduced(probes).map(str::to_owned);
         }
-        let row = moved.changed();
-        repo.change(|db| {
-            journal::update(db, run.id, |trace| trace.rechecked(sheet, reply.as_ref()))?;
-            line::write(db, &row, None)
+        moved.save(repo, |db| {
+            journal::update(db, run.id, |trace| trace.rechecked(sheet, reply.as_ref()))
         })?;
-        moved.row = row;
-        let step = step.recheck(reply?, &self.candidate, is_touched);
-        step.map_err(|_| anyhow::anyhow!("reply belongs to another stage"))
-    }
-
-    fn overlaps(&self, repo: &Repo, trace: &Trace, earlier: &str) -> Result<bool> {
-        assert_eq!(self.plan.target, trace.run.target);
-        assert!(sha(earlier));
-        let diff = repo.git(&[
-            "diff",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            earlier,
-            &self.plan.base.head,
-        ])?;
-        let moved: std::collections::BTreeSet<&str> = diff.split_terminator('\0').collect();
-        Ok(self.paths.iter().any(|path| moved.contains(path.as_str()))
-            || trace.companions.iter().any(|p| moved.contains(p.as_str()))
-            || moved.contains(trace.run.target.as_str()))
+        let is_own = step.advance(reply?).is_ok();
+        ensure!(is_own, "reply belongs to another stage");
+        Ok(())
     }
 
     fn publish(self, repo: &Repo, fix: &mut Claimed, trace: &Trace) -> Result<()> {
@@ -274,33 +348,31 @@ impl Rebase {
         assert_ne!(job.proven_on.as_ref(), Some(&job.base));
         let companions = self.plan.companions.iter().map(|c| c.path.clone());
         fix.save(repo, |db| {
-            self.record(db, &ticket, |t| {
+            record(db, &ticket, &self.candidate, |t| {
                 t.changed.clone_from(&self.paths);
                 t.companions = companions.collect();
                 Ok(())
             })
         })
     }
+}
 
-    fn record(
-        &self,
-        db: &Saving<'_>,
-        ticket: &Ticket,
-        update: impl FnOnce(&mut Trace) -> Result<()>,
-    ) -> Result<()> {
-        assert_eq!(ticket.base, self.plan.base);
-        assert!(ticket.proposal.is_some());
-        let proof = json!({"run": ticket, "candidate": self.candidate});
-        journal::prove(db, ticket.id, &proof)?;
-        journal::update(db, ticket.id, |t| {
-            assert_eq!(t.run.bug, ticket.bug);
-            assert_eq!(t.run.target, ticket.target);
-            t.run.clone_from(ticket);
-            update(t)?;
-            t.seal = Some(seal(ticket, &self.candidate, t)?);
-            Ok(())
-        })
-    }
+fn record(
+    db: &Saving<'_>,
+    ticket: &Ticket,
+    fix: &Candidate,
+    update: impl FnOnce(&mut Trace) -> Result<()>,
+) -> Result<()> {
+    assert!(ticket.proposal.is_some());
+    journal::prove(db, ticket.id, &json!({"run": ticket, "candidate": fix}))?;
+    journal::update(db, ticket.id, |t| {
+        assert_eq!(t.run.bug, ticket.bug);
+        assert_eq!(t.run.target, ticket.target);
+        t.run.clone_from(ticket);
+        update(t)?;
+        t.seal = Some(seal(ticket, fix, t)?);
+        Ok(())
+    })
 }
 
 fn settled(reply: Reply, meter: &Meter) -> Result<Reply> {
@@ -315,24 +387,17 @@ fn settled(reply: Reply, meter: &Meter) -> Result<Reply> {
     Ok(Reply::Verify { checks, probes })
 }
 
-fn replace_evidence(trace: &mut Trace, after: u64, is_touched: bool) -> Result<()> {
+fn replace_evidence(trace: &mut Trace, after: u64) {
     let known = trace.stages.len() + trace.prior_attempts.len();
-    let count = if is_touched { RECHECKS_MAX } else { 2 };
-    let actions = [Action::Prove, Action::Verify, Action::Review];
-    assert!(count <= trace.prior_attempts.len());
     assert!(trace.outcome.is_some());
-    for action in actions.into_iter().take(count) {
-        let is_it = |stage: &&mut Stage| stage.action == action;
+    for action in [Action::Prove, Action::Verify, Action::Review] {
+        let is_it = |stage: &&mut Stage| stage.action == action && stage.is_done();
         let own = trace.prior_attempts.iter_mut();
         let fresh = own.filter(|stage| stage.started_ms > after).rfind(is_it);
-        let fresh = fresh.context("missing new evidence")?;
         let earlier = trace.stages.iter_mut().rfind(is_it);
-        let earlier = earlier.context("missing previous evidence")?;
-        ensure!(fresh.duration_ms.is_some(), "unfinished evidence");
-        std::mem::swap(earlier, fresh);
-        assert_eq!(earlier.action, fresh.action);
-        assert_ne!(earlier.result, "pending");
+        if let Some((earlier, fresh)) = earlier.zip(fresh) {
+            std::mem::swap(earlier, fresh);
+        }
     }
     assert_eq!(trace.stages.len() + trace.prior_attempts.len(), known);
-    Ok(())
 }
