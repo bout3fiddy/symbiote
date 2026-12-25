@@ -1050,6 +1050,20 @@ fn put_off() -> Result<()> {
     Ok(())
 }
 
+pub(super) fn hold(repo: &Repo, row: u64, step: Action) -> Result<()> {
+    let run = "INSERT INTO run (id, record, written)
+        SELECT 90 + ?1, json_set(json_remove(record, '$.outcome', '$.finished_ms'),
+            '$.run.id', 90 + ?1), -?1 FROM run WHERE id = 1";
+    let stage = "INSERT INTO stage (run, nr, record)
+        SELECT 90 + ?1, 0, json_set(json_remove(record, '$.duration_ms'), '$.action', ?2 ->> '$')
+        FROM stage WHERE run = 1 AND nr = 0";
+    let taken = "UPDATE line SET state = 'taken', run = 90 + ?1, takes = takes + 1 WHERE id = ?1";
+    assert_eq!(repo.write(run, [row])?, 1);
+    assert_eq!(repo.write(stage, (row, json!(step).to_string()))?, 1);
+    assert_eq!(repo.write(taken, [row])?, 1);
+    Ok(())
+}
+
 pub(super) fn cut_off(repo: &Repo, save: u32) -> Result<()> {
     assert!(save > 0);
     repo.write("CREATE TABLE IF NOT EXISTS cut (left INTEGER)", [])?;
@@ -1142,8 +1156,9 @@ fn rested() -> Result<()> {
     }
     let nothing: Answers = |_, _, _| json!({"behaviours":[],"finding":null});
     assert_eq!(round(&repo, nothing)?.1[0].0, "read");
-    let busy = "UPDATE line SET state = 'taken', run = 1 WHERE state = 'waiting'";
-    assert_eq!(repo.write(busy, [])?, 4);
+    for row in repo.offered(0)? {
+        hold(&repo, row.id, Action::Read)?;
+    }
     commit(&repo, "d.md", Some(TEXT))?;
     let (_, asked) = round(&repo, nothing)?;
     assert_eq!(asked[0].0, "hunt", "five readers at once");

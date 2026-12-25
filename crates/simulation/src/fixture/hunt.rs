@@ -1,5 +1,6 @@
 use super::intent::{
-    CHECKED_BY, GUIDE, MODULE, SPEC, TEXT, answers, commit, cut_off, ends, listed, project, start,
+    CHECKED_BY, GUIDE, MODULE, SPEC, TEXT, answers, commit, cut_off, ends, hold, listed, project,
+    start,
 };
 use super::*;
 use resume::AnyStage;
@@ -723,12 +724,15 @@ fn seated() -> Result<()> {
         repo.add_row(&draft)
     };
     let rows = (0..4).map(more).collect::<Result<Vec<_>>>()?;
-    let taken = "UPDATE line SET state = 'taken', run = 1, tries = 1
-        WHERE kind = 'files' AND id <> ?1";
-    assert_eq!(repo.write(taken, [row.id])?, rows.len());
+    for row in &rows {
+        hold(&repo, *row, Action::Hunt)?;
+    }
     let now = symbiote_engine::now_ms()?;
     assert!(repo.offered(now)?.is_empty(), "five hunts at once");
     let bug = repo.add_row(&bug(rows[0]))?;
+    let ended =
+        "UPDATE stage SET record = json_set(record, '$.duration_ms', 1) WHERE run = 90 + ?1";
+    assert_eq!(repo.write(ended, [rows[0]])?, 1);
     let offered: Vec<_> = repo.offered(now)?.iter().map(|row| row.id).collect();
     assert_eq!(offered, [bug, row.id], "a find that waits holds a seat");
     Ok(())

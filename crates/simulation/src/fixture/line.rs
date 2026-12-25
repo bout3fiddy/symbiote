@@ -1,16 +1,31 @@
 use super::*;
+use std::collections::VecDeque;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, Waiting, due_again, line_up};
+use symbiote_core::line::{Kind, Waiting, due_again, has_seat, line_up};
+use symbiote_core::request::FLYING_MAX;
 use symbiote_engine::line::{
     AGENT, Behaviour, Body, Bug, Document, Draft, Files, Formula, Invariant, Place, Progress, Row,
     SYMBIOTE, done, put_back, take, withdraw, write,
 };
+use symbiote_providers::budget::Pace;
 
+const SEATS: [(Kind, Action, usize); 8] = [
+    (Kind::Approval, Action::Land, 1),
+    (Kind::Fix, Action::Review, 2),
+    (Kind::Proof, Action::Repair, 2),
+    (Kind::Bug, Action::Prove, 2),
+    (Kind::Behaviour, Action::Derive, 2),
+    (Kind::Project, Action::Read, 4),
+    (Kind::Files, Action::Hunt, 4),
+    (Kind::Invariant, Action::Find, 2),
+];
 const PROMISE: &str = "The total is the sum of the parts";
 
 pub(super) fn replay() -> Result<()> {
     in_order();
     seated();
+    mixed()?;
+    crowded()?;
     rested();
     let dir = tempdir()?;
     let repo = init(dir.path(), sample(Runtime::Bun))?;
@@ -32,15 +47,20 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
         kind,
         run: None,
         tries: 0,
+        step: SEATS
+            .iter()
+            .find(|seat| seat.0 == kind)
+            .map_or(Action::Plan, |seat| seat.1),
+        is_drafting: false,
         is_reported: false,
         is_wide: false,
         harm: None,
     }
 }
 
-fn ids(rows: Vec<Waiting>, taken: &[Kind]) -> Vec<u64> {
+fn ids(rows: Vec<Waiting>, working: &[Action]) -> Vec<u64> {
     let count = rows.len();
-    let ids: Vec<_> = line_up(rows, taken).iter().map(|row| row.id).collect();
+    let ids: Vec<_> = line_up(rows, working).iter().map(|row| row.id).collect();
     assert!(ids.len() <= count);
     ids
 }
@@ -78,23 +98,34 @@ fn in_order() {
 }
 
 fn seated() {
-    for (kind, seats) in [
-        (Kind::Project, 4),
-        (Kind::Behaviour, 2),
-        (Kind::Invariant, 2),
-        (Kind::Files, 4),
-        (Kind::Proof, 4),
-        (Kind::Fix, 2),
-        (Kind::Approval, 1),
-    ] {
-        let offered = |busy| ids(vec![waiting(1, kind)], &vec![kind; busy]).len();
+    for (kind, step, seats) in SEATS {
+        let offered = |busy| ids(vec![waiting(1, kind)], &vec![step; busy]).len();
         assert_eq!(offered(seats - 1), 1, "{kind:?} rests too early");
         assert_eq!(offered(seats), 0, "{kind:?} at {seats}");
     }
+    use Action::{Baseline, Discover, Hunt, Judge, Prove, Publish, Repair, Review, Verify};
+    for (step, other) in [
+        (Hunt, Discover),
+        (Hunt, Baseline),
+        (Judge, Prove),
+        (Review, Verify),
+        (Review, Publish),
+    ] {
+        assert!(!has_seat(step, &[other; 4]), "{other:?} has its own seats");
+        assert!(!has_seat(other, &[step; 4]), "{other:?} has its own seats");
+    }
+    let judged = Waiting {
+        step: Judge,
+        is_drafting: true,
+        ..waiting(1, Kind::Proof)
+    };
+    assert_eq!(ids(vec![judged], &[Judge, Repair]), [1]);
+    assert!(ids(vec![judged], &[Repair; 2]).is_empty(), "a third fix");
+    use Kind::{Behaviour, Files, Invariant, Project};
     for (kind, next, count) in [
-        (Kind::Project, Kind::Behaviour, 200),
-        (Kind::Behaviour, Kind::Invariant, 1000),
-        (Kind::Invariant, Kind::Files, 12),
+        (Project, Behaviour, 200),
+        (Behaviour, Invariant, 1000),
+        (Invariant, Files, 12),
     ] {
         for (count, is_resting) in [(count - 1, false), (count, true)] {
             let rows = (2..).take(count).map(|id| waiting(id, next));
@@ -102,39 +133,138 @@ fn seated() {
             assert_eq!(!rows.contains(&1), is_resting, "{kind:?} at {count}");
         }
     }
-    use Kind::{Approval, Behaviour, Bug, Files, Fix, Invariant, Project, Proof};
-    let front = [&[Behaviour; 2][..], &[Project; 4]].concat();
-    let quiet = [&front[..], &[Files; 4]].concat();
-    let busy = [&[Approval, Fix, Fix, Proof, Bug], &front[..5]].concat();
-    let costly = [&[Project][..], &[Files; 4], &[Invariant; 2]].concat();
-    for (counts, expected) in [
-        ([5, 5, 5, 30, 0, 0, 0, 0], quiet),
-        ([5, 5, 5, 30, 1, 1, 2, 3], busy),
-        ([0, 0, 0, 0, 12, 0, 0, 0], vec![Bug; 10]),
-        ([1, 0, 5, 15, 0, 0, 0, 0], costly),
-        (
-            [0, 0, 0, 30, 0, 0, 0, 3],
-            [&[Approval][..], &[Files; 4]].concat(),
-        ),
-    ] {
-        let kinds = [
-            Project, Behaviour, Invariant, Files, Bug, Proof, Fix, Approval,
-        ];
-        let rows = kinds.iter().zip(counts);
-        let rows = rows.flat_map(|(kind, count)| vec![*kind; count]);
-        let mut rows: Vec<_> = (1..)
-            .zip(rows)
-            .map(|(id, kind)| waiting(id, kind))
-            .collect();
-        let mut taken = vec![];
-        while taken.len() < 10
-            && let Some(first) = line_up(rows.clone(), &taken).first()
-        {
-            taken.push(first.kind);
-            rows.retain(|row| row.id != first.id);
-        }
-        assert_eq!(taken, expected, "{counts:?}");
+}
+
+struct Queue(Repo, u64);
+
+impl Queue {
+    fn new(root: &Path) -> Result<Self> {
+        let repo = init(root, sample(Runtime::Bun))?;
+        drop(repo.lock()?);
+        Ok(Self(repo, 0))
     }
+
+    fn add(&self, count: usize, kind: Kind, body: &Value) -> Result<()> {
+        let add = "WITH RECURSIVE place (nr) AS (
+                SELECT 1 UNION ALL SELECT nr + 1 FROM place WHERE nr < ?3
+            )
+            INSERT INTO line (kind, words, body, same, added_by)
+            SELECT ?1 ->> '$', 'x', ?2, ?2 || nr, 'x' FROM place";
+        let row = (json!(kind).to_string(), body.to_string(), count as u32);
+        assert_eq!(self.0.write(add, row)?, count);
+        Ok(())
+    }
+
+    fn first(&self) -> Result<Option<Waiting>> {
+        Ok(self.0.offered(0)?.first().copied())
+    }
+
+    fn begin(&mut self, row: u64, step: Option<Action>) -> Result<u64> {
+        self.1 += 1;
+        keep(&self.0, &json!({"run":{"id":self.1}}))?;
+        let sql = "UPDATE line SET state = 'taken', run = ?1 WHERE id = ?2";
+        assert_eq!(self.0.write(sql, (self.1, row))?, 1);
+        if let Some(step) = step {
+            let stage = json!({ "action": step }).to_string();
+            let sql = "INSERT INTO stage (run, nr, record) VALUES (?1, 0, ?2)";
+            self.0.write(sql, (self.1, stage))?;
+        }
+        Ok(self.1)
+    }
+
+    fn end(&self, run: u64) -> Result<()> {
+        let sql = "UPDATE stage SET record = json_set(record, '$.duration_ms', 1) WHERE run = ?1";
+        self.0.write(sql, [run])?;
+        let sql = "UPDATE line SET state = 'done', outcome = 'landed' WHERE run = ?1";
+        assert_eq!(self.0.write(sql, [run])?, 1);
+        Ok(())
+    }
+}
+
+fn mixed() -> Result<()> {
+    let dir = tempdir()?;
+    let mut queue = Queue::new(dir.path())?;
+    for (kind, ..) in SEATS {
+        let body = match kind {
+            Kind::Project => json!({"path":"a.md"}),
+            Kind::Bug => json!({"claim":{}}),
+            Kind::Proof => json!({"step":{"repair":{}}}),
+            _ => json!({}),
+        };
+        queue.add(5, kind, &body)?;
+    }
+    queue.add(5, Kind::Project, &json!({"path":"a.tla"}))?;
+    let rows = queue.0.offered(0)?;
+    let mut ready = rows.iter().filter(|row| row.kind == Kind::Bug).take(2);
+    ready.try_for_each(|row| queue.begin(row.id, None).map(drop))?;
+    let pace = Pace::acquire_in(&dir.path().join(".git/home"), None)?;
+    let (mut taken, mut sent) = (vec![], 0);
+    while let Some(first) = queue.first()? {
+        taken.push((first.kind, first.step));
+        let origin = symbiote_engine::Origin {
+            project: queue.0.project(),
+            run: queue.begin(first.id, Some(first.step))?,
+            attempt: 1,
+        };
+        sent += usize::from(pace.send("any", Some(&origin))?.is_ok());
+    }
+    let seats = SEATS.map(|(kind, step, seats)| vec![(kind, step); seats]);
+    assert_eq!(taken, seats.concat(), "another number of seats");
+    assert_eq!((taken.len(), sent), (19, FLYING_MAX), "requests at once");
+    Ok(())
+}
+
+fn crowded() -> Result<()> {
+    use Kind::{Behaviour, Bug, Files, Fix, Invariant, Project, Proof};
+    const ROOM: usize = 3;
+    let dir = tempdir()?;
+    let mut queue = Queue::new(dir.path())?;
+    let begun = [
+        (Bug, json!({"claim":{}})),
+        (Proof, json!({"step":{"repair":{}}})),
+        (Fix, json!({})),
+    ];
+    for (kind, body) in begun {
+        queue.add(2, kind, &body)?;
+    }
+    queue.add(100, Project, &json!({"path":"a.md"}))?;
+    queue.add(300, Invariant, &json!({}))?;
+    queue.add(40, Files, &json!({}))?;
+    let (mut busy, mut taken) = (VecDeque::new(), vec![]);
+    loop {
+        while busy.len() < ROOM
+            && let Some(first) = queue.first()?
+        {
+            busy.push_back(queue.begin(first.id, Some(first.step))?);
+            taken.push(first.kind);
+        }
+        let Some(run) = busy.pop_front() else {
+            break;
+        };
+        queue.end(run)?;
+        if taken.len() == 50 {
+            queue.add(1, Behaviour, &json!({}))?;
+            let told = "UPDATE line SET added_by = 'agent' WHERE id =
+                (SELECT max(id) FROM line WHERE kind = 'invariant')";
+            assert_eq!(queue.0.write(told, [])?, 1);
+        }
+    }
+    let order = [
+        (Fix, 2),
+        (Proof, 2),
+        (Bug, 2),
+        (Project, 44),
+        (Invariant, 1),
+        (Behaviour, 1),
+        (Project, 56),
+        (Files, 40),
+        (Invariant, 299),
+    ];
+    let order = order.map(|(kind, count)| vec![kind; count]);
+    assert_eq!(taken, order.concat(), "another order");
+    let open = "SELECT json_quote(count(*)) FROM line WHERE state <> 'done'";
+    assert_eq!(queue.0.read::<u64>(open, [])?, [0], "somebody starved");
+    Ok(())
 }
 
 fn rested() {

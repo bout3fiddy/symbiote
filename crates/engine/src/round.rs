@@ -56,21 +56,22 @@ impl Controller<'_> {
             ControlFlow::Continue(round) => round,
         };
         assert!(round.lock.is_some());
-        let id = round.ticket.id;
+        if let Some(action) = round.next.step.action() {
+            let id = round.ticket.id;
+            (self.emit)(Event::Dispatch { id, action });
+            let (reply, sheet) = match round.dispatch(self, workers, action)? {
+                (Ok(reply), sheet) => (reply, sheet),
+                (Err(error), sheet) => {
+                    let run = round.leave(self, &error, sheet)?;
+                    return Ok(ControlFlow::Break(Some(run)));
+                }
+            };
+            round.record(self.repo, reply, sheet)?;
+        }
         if let Step::Stop(outcome) = round.next.step {
             let run = round.finish(self, workers, outcome)?;
             return Ok(ControlFlow::Break(Some(run)));
         }
-        let action = round.next.step.action().context("terminal step")?;
-        (self.emit)(Event::Dispatch { id, action });
-        let (reply, sheet) = match round.dispatch(self, workers, action)? {
-            (Ok(reply), sheet) => (reply, sheet),
-            (Err(error), sheet) => {
-                let run = round.leave(self, &error, sheet)?;
-                return Ok(ControlFlow::Break(Some(run)));
-            }
-        };
-        round.record(self.repo, reply, sheet)?;
         *own = Some(round);
         Ok(ControlFlow::Continue(()))
     }

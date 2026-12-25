@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use symbiote_core::intent::{PLACES_MAX, plain, settled};
 use symbiote_core::line::{Kind, OPEN_MAX, Waiting, line_up};
-use symbiote_core::{Claim, Outcome, Severity};
+use symbiote_core::{Action, Claim, Outcome, Severity};
 
 pub const AGENT: &str = "agent";
 pub const SYMBIOTE: &str = "symbiote";
@@ -56,22 +56,35 @@ const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE run = ?1 AND kind IN ('proof', 'fix') AND state <> 'done'";
 const WITHDRAW: &str = "UPDATE line SET state = 'done', outcome = ?2
     WHERE id = ?1 AND state = 'waiting'";
-const OFFERED: &str = "WITH RECURSIVE
-    up (id, kind, run, tries, is_reported, is_wide, harm, parent) AS (
-        SELECT id, kind, run, tries, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm,
-            parent
-        FROM line
+const OFFERED: &str = "WITH RECURSIVE up (id, is_reported, is_wide, harm, parent) AS (
+        SELECT id, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent FROM line
         WHERE state = 'waiting' AND after_ms <= ?1
         UNION ALL
-        SELECT up.id, up.kind, up.run, up.tries, is_reported OR added_by = 'agent',
+        SELECT up.id, is_reported OR added_by = 'agent',
             is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
             line.parent
         FROM up JOIN line ON line.id = up.parent
     )
-    SELECT json_object('id', id, 'kind', kind, 'run', run, 'tries', tries,
+    SELECT json_object('id', id, 'kind', kind, 'run', run, 'tries', tries, 'harm', up.harm,
         'is_reported', json(iif(is_reported, 'true', 'false')),
-        'is_wide', json(iif(is_wide, 'true', 'false')), 'harm', harm)
-    FROM up WHERE parent IS NULL";
+        'is_wide', json(iif(is_wide, 'true', 'false')),
+        'is_drafting', json(iif(kind = 'proof' AND body ->> '$.step.repair' IS NULL
+            AND body ->> '$.attempts.failures' = '[]', 'true', 'false')),
+        'step', CASE kind
+            WHEN 'project' THEN iif(body ->> '$.path' = '.' OR body ->> '$.path' GLOB '*.tla',
+                'derive', 'read')
+            WHEN 'behaviour' THEN 'derive'
+            WHEN 'invariant' THEN 'find'
+            WHEN 'files' THEN 'hunt'
+            WHEN 'bug' THEN iif(body ->> '$.claim' IS NULL, 'hunt', 'prove')
+            WHEN 'proof' THEN iif(body ->> '$.step.repair' IS NULL, 'judge', 'repair')
+            WHEN 'fix' THEN 'review'
+            ELSE 'land' END)
+    FROM up JOIN line USING (id) WHERE up.parent IS NULL";
+const WORKING: &str = "SELECT json_quote(action) FROM working
+    UNION ALL SELECT json_quote('repair') FROM working JOIN line ON run = working.id
+    WHERE action = 'judge' AND kind = 'proof' AND state = 'taken'
+        AND body ->> '$.attempts.failures' = '[]'";
 const ABOVE: &str = "WITH RECURSIVE up (id, parent) AS (
         SELECT id, parent FROM line WHERE id = ?1
         UNION ALL
@@ -422,12 +435,10 @@ impl Repo {
         let Some(db) = self.store().saved()? else {
             return Ok(vec![]);
         };
-        let taken = "SELECT json_quote(kind) FROM line WHERE state = 'taken' AND id NOT IN (
-            SELECT parent FROM line WHERE state <> 'done' AND parent IS NOT NULL)";
-        let taken = rows::<Kind>(&db, taken, [])?;
+        let working = rows::<Action>(&db, WORKING, [])?;
         let waiting = rows::<Waiting>(&db, OFFERED, [now_ms])?;
         assert!(waiting.len() <= 2 * OPEN_MAX as usize);
-        assert!(taken.len() <= 2 * OPEN_MAX as usize);
-        Ok(line_up(waiting, &taken))
+        assert!(working.len() <= crate::state::HISTORY_MAX);
+        Ok(line_up(waiting, &working))
     }
 }

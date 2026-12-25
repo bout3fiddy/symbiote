@@ -1,5 +1,5 @@
 use crate::bug::{is_miss, is_real};
-use crate::{Outcome, Severity};
+use crate::{Action, Outcome, Severity};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 
@@ -7,15 +7,25 @@ pub const OPEN_MAX: u32 = 65_536;
 const FRESH_SHARE: u32 = 4;
 pub const LOOKS_MAX: u32 = 3;
 const RESTS_MS: [u64; 2] = [600_000, 2_400_000];
-const SEATS: [(Kind, usize, usize); 8] = [
-    (Kind::Approval, 1, usize::MAX),
-    (Kind::Fix, 2, usize::MAX),
-    (Kind::Proof, 4, usize::MAX),
-    (Kind::Bug, usize::MAX, usize::MAX),
-    (Kind::Behaviour, 2, 1000),
-    (Kind::Project, 4, 200),
-    (Kind::Files, 4, usize::MAX),
-    (Kind::Invariant, 2, 12),
+const SEATS: [(Action, usize); 8] = [
+    (Action::Land, 1),
+    (Action::Review, 2),
+    (Action::Repair, 2),
+    (Action::Judge, 2),
+    (Action::Derive, 2),
+    (Action::Read, 4),
+    (Action::Hunt, 4),
+    (Action::Find, 2),
+];
+const PLACES: [(Kind, usize); 8] = [
+    (Kind::Approval, usize::MAX),
+    (Kind::Fix, usize::MAX),
+    (Kind::Proof, usize::MAX),
+    (Kind::Bug, usize::MAX),
+    (Kind::Behaviour, 1000),
+    (Kind::Project, 200),
+    (Kind::Files, usize::MAX),
+    (Kind::Invariant, 12),
 ];
 const _: () = {
     assert!(OPEN_MAX > 10_000);
@@ -42,6 +52,8 @@ pub struct Waiting {
     pub kind: Kind,
     pub run: Option<u64>,
     pub tries: u32,
+    pub step: Action,
+    pub is_drafting: bool,
     pub is_reported: bool,
     pub is_wide: bool,
     pub harm: Option<Severity>,
@@ -91,25 +103,39 @@ pub fn looked(end: Outcome, is_claimed: bool, tries: u32) -> Option<Outcome> {
     Some(answer)
 }
 
-pub fn line_up(mut waiting: Vec<Waiting>, taken: &[Kind]) -> Vec<Waiting> {
-    let count = |rows: &[Waiting], place: usize| {
-        let rows = rows.iter().filter(|row| row.kind as usize == place);
-        rows.count()
+pub fn has_seat(step: Action, working: &[Action]) -> bool {
+    let seat = |step| match step {
+        Action::Plan | Action::Discover | Action::Baseline => Action::Hunt,
+        Action::Prove => Action::Judge,
+        Action::Verify | Action::Publish => Action::Review,
+        _ => step,
     };
-    let open = SEATS.iter().map(|(kind, seats, rest)| {
-        let busy = taken.iter().filter(|busy| *busy == kind).count();
-        busy < *seats && count(&waiting, *kind as usize + 1) < *rest
+    let seats = SEATS.iter().find(|seats| seats.0 == seat(step));
+    let busy = working.iter().filter(|work| seat(**work) == seat(step));
+    assert!(seats.is_some(), "a step without a seat");
+    seats.is_some_and(|seats| busy.count() < seats.1)
+}
+
+pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action]) -> Vec<Waiting> {
+    let place = |row: &Waiting| PLACES.iter().position(|place| place.0 == row.kind);
+    let open = PLACES.iter().map(|(kind, rest)| {
+        let below = *kind as usize + 1;
+        let below = waiting.iter().filter(|row| row.kind as usize == below);
+        below.count() < *rest
     });
     let open: Vec<_> = open.collect();
-    let place = |row: &Waiting| SEATS.iter().position(|seat| seat.0 == row.kind);
-    waiting.retain(|row| place(row).is_some_and(|place| open[place]));
+    waiting.retain(|row| {
+        let is_open = place(row).is_some_and(|place| open[place]);
+        let is_free = !row.is_drafting || has_seat(Action::Repair, working);
+        (is_open || row.is_reported) && is_free && has_seat(row.step, working)
+    });
     waiting.sort_unstable_by_key(|row| {
         let is_tried = row.tries > 0;
         let harm = (row.harm.is_some(), Reverse(row.harm));
         let order = (harm, is_tried, !row.is_wide, row.id);
-        (place(row), !row.is_reported, order)
+        (!row.is_reported, place(row), order)
     });
     assert!(waiting.iter().all(|row| row.id > 0));
-    assert!(waiting.is_sorted_by_key(place));
+    assert!(waiting.is_sorted_by_key(|row| (!row.is_reported, place(row))));
     waiting
 }
