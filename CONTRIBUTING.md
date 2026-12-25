@@ -17,7 +17,7 @@ Where things go:
 | --- | --- |
 | `core` | Which step follows which. It never reads the clock or a file. |
 | `engine` | Git, projects, stored state and running programs |
-| `providers` | Models, sandboxes and GitHub |
+| `providers` | Models, project copies and GitHub |
 | `service` | The loop that starts rounds, waits, and delivers fixes |
 | `app` | The dashboard |
 | `simulation` | Made-up rounds with faults, and scripted full rounds |
@@ -30,8 +30,6 @@ cargo fetch --locked
 ./tiger
 ```
 
-Symbiote checks its own fixes the same way. To run it on this repository, build a [sandbox image](docs/profiles.md#sandbox-image) with these tools first:
+Symbiote checks its own fixes the same way. The [machine](docs/profiles.md#the-machine) already has the tools for that.
 
-```sh
-e2b template create symbiote-rust --dockerfile examples/symbiote.Dockerfile --cpu-count 4 --memory-mb 4096
-```
+After a change in `vm/`, run `vm/setup.sh` on a machine and then `vm/check.sh` as the user `symbiote`. It tries to break out of a copy, to reach the internet, and to fill the memory and the disk.

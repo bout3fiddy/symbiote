@@ -50,7 +50,7 @@ pub(super) fn write(
         Step::Derive => (include_str!("../../prompts/derive.txt"), passage(basis)),
         _ => (
             include_str!("../../prompts/find.txt"),
-            context::prefix(plan, snapshot, step)?,
+            context::prefix(plan, snapshot, step, false)?,
         ),
     };
     assert!(!spares.contains(&id));

@@ -105,6 +105,24 @@ fn run(
     outcome
 }
 
+pub(crate) fn commands(
+    plan: &Plan,
+    snapshot: &Snapshot,
+    claim: Option<&Claim>,
+    is_fast: bool,
+) -> Vec<Vec<String>> {
+    let checks = Checks {
+        hardening: false,
+        is_fast,
+    };
+    let existing = claim.is_some_and(|claim| claim.existing.is_some());
+    let paths = std::slice::from_ref(&plan.target);
+    let commands = checks.recipe(plan, snapshot, paths, existing).checks;
+    assert!(is_fast || commands == plan.recipe.checks);
+    assert!(commands.iter().all(|command| !command.is_empty()));
+    commands
+}
+
 struct Checks {
     hardening: bool,
     is_fast: bool,

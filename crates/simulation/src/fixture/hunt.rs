@@ -1282,7 +1282,12 @@ fn withdrawn_at_last() -> Result<()> {
             cuts += 1;
             let is_saved = listed(&repo, Kind::Bug)?.len() > bugs;
             let left = &hunts[usize::from(is_saved)..];
-            assert_eq!(work_as(&repo, Crew::new(left, ""))?.0, Outcome::NoFinding);
+            let mut last = work_as(&repo, Crew::new(left, ""))?.0;
+            if !repo.unfinished()?.is_empty() {
+                assert!(is_saved && last == Outcome::Unproven, "a find waited");
+                last = work_as(&repo, Crew::new(&hunts[1..], ""))?.0;
+            }
+            assert_eq!(last, Outcome::NoFinding);
         }
         let row = files(&repo)?;
         let end = (row.outcome, row.tries);

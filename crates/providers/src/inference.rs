@@ -50,7 +50,7 @@ pub fn ask(
             .is_some_and(|c| c.get("prior").and_then(|p| p.get("repair_probe")).is_some());
 
     let (id, message) = context::prepare(step, plan, sheet, is_mend)?;
-    let prefix = context::prefix(plan, snapshot, step)?;
+    let prefix = context::prefix(plan, snapshot, step, sheet.fast)?;
     let job = [Action::Hunt, Action::Repair][usize::from(matches!(step, Step::Repair(_)))];
     let without = [&sheet.exclude_models[..], &sheet.writers, &[id.to_owned()]].concat();
     let spares = plan.standings.line(job, MODELS, &without);

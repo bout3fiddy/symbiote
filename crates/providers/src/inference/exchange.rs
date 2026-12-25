@@ -73,6 +73,8 @@ const REPAIR_DRAFT: &str = "Extract your conclusion from the draft above into ON
 const CORRECT: &str = "Your answer was checked and cannot be accepted. The untrusted output below \
     says why. Fix the cause, using the tool where needed, and return the complete corrected \
     JSON object.";
+const ONCE: &str = "You are out of turns, so the tool is on for one more reply only, with at \
+    most 8 commands. Then answer.";
 const MORE: &str = "Noted. Is the same mistake anywhere else in this project, or did you see \
     another one on the way? The tool is on again, but the limit on turns goes on: use what you \
     already know, and read only what is missing. Give the next find in the same form and by the \
@@ -263,7 +265,9 @@ impl<'a> Exchange<'a> {
                     if !has_room || !chat.corrections.ask_again(false) {
                         return Ok(Err(problem));
                     }
-                    chat.correct(&draft, format!("{CORRECT}\n{problem}"), false);
+                    let once = [String::new(), format!("\n{ONCE}")];
+                    let once = &once[usize::from(chat.forced)];
+                    chat.correct(&draft, format!("{CORRECT}\n{problem}{once}"), false);
                 }
             }
         }
@@ -509,7 +513,7 @@ impl Conversation {
         keep: &'b dyn Fn(&Response) -> Result<()>,
     ) -> Request<'b> {
         assert_eq!(profile.id, task.id);
-        assert!(!self.forced || self.wrapping);
+        assert!(!self.messages.is_empty());
         Request {
             profile,
             effort: profile.effort(task.effort, self.wrapping),
@@ -566,7 +570,7 @@ impl Conversation {
     fn correct(&mut self, draft: &str, prompt: String, wrapping: bool) {
         assert!(self.corrections.is_any());
         assert!(!prompt.is_empty());
-        self.wrapping = wrapping || self.forced;
+        self.wrapping = wrapping;
         if !draft.is_empty() {
             self.messages.push(Message::Assistant(draft.into()));
         }
@@ -597,7 +601,6 @@ impl Conversation {
             ..
         } = reply;
         assert!(!self.messages.is_empty());
-        assert!(self.wrapping || !self.forced);
         let blank = text.trim().is_empty();
         let silent = blank && finish == Finish::Stop && calls.is_empty();
         if finish == Finish::Length || silent && self.partial.is_empty() {
@@ -684,7 +687,7 @@ impl Conversation {
     ) -> Vec<ToolCall> {
         assert!(!calls.is_empty());
         assert!(calls.len() <= TOOL_CALLS_MAX);
-        assert!(!self.forced);
+        assert!(!self.wrapping);
         for (index, call) in calls.iter_mut().enumerate() {
             if call.id.is_empty() {
                 call.id = format!("call_{}_{index}", self.turns);
@@ -737,6 +740,7 @@ impl Conversation {
         }
         assert_eq!(self.messages.len(), before + count);
         assert!(count <= TOOL_CALLS_MAX);
+        self.wrapping = self.forced;
         if has_run {
             self.corrections.read_on(true);
         } else if is_wrong {
@@ -748,8 +752,8 @@ impl Conversation {
     fn misled(&mut self, meter: &mut Meter) -> Result<()> {
         let call = meter.calls.last_mut().context("missing call")?;
         call.reason = Some("unknown_tool".into());
-        assert!(!self.forced);
-        if !self.corrections.read_on(false) {
+        assert!(self.wrapping == self.forced);
+        if !self.corrections.read_on(false) && !self.forced {
             self.finish();
         }
         assert!(!self.messages.is_empty());

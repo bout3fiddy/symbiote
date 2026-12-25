@@ -6,6 +6,8 @@ const NOTE: &str = "notes.txt";
 const LOST: &str = "no usable Git history";
 const FULL: &str = "disk is full, which is no fault of the code";
 const KILLED: &str = "needed too much memory";
+const ONCE: &str = "with at most 8 commands. Then answer.";
+const TURNS: usize = 60;
 const WIDE: usize = 3 * 1024 * 1024;
 
 pub(super) fn replay() -> Result<()> {
@@ -18,6 +20,7 @@ pub(super) fn replay() -> Result<()> {
     let snapshot = repo.snapshot(&plan)?;
     look_around((&plan, &snapshot), case)?;
     fix_there((&plan, &snapshot), case)?;
+    out_of_turns((&plan, &snapshot), case)?;
     machine_fails((&plan, &snapshot), case)
 }
 
@@ -37,11 +40,11 @@ impl Watched {
 
     pub(super) fn note(&self, args: &[&str]) {
         assert!(!args.is_empty());
-        let name = args[args.len() - 1];
+        let name = args[args.len() - 1 - usize::from(args[0] == "publish")];
         let open = &self.open[usize::from(name.starts_with("talk-"))];
-        if args[0] == "from" {
+        if matches!(args[0], "from" | "new") {
             open.fetch_add(1, Ordering::Relaxed);
-        } else if args[0] == "drop" && !name.starts_with("base-") {
+        } else if matches!(args[0], "drop" | "publish") && !name.starts_with("base-") {
             let before = open.fetch_sub(1, Ordering::Relaxed);
             assert!(before > 0, "dropped a copy twice");
         }
@@ -264,6 +267,29 @@ fn fix_there(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
         "{}",
         said(11)
     );
+    Ok(())
+}
+
+fn out_of_turns(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
+    let fixed = case.source.replace(case.before, case.after);
+    let write = format!("echo x >{NOTE}; cat >{} <<'END'\n{fixed}END\n", case.path);
+    let done = json!({"invariant":"The limit holds."});
+    let clean = json!([format!("rm {NOTE}")]);
+    let mut says = vec![json!(["true"]); TURNS];
+    says.extend([done.clone(), json!([write]), clean.clone()]);
+    says.extend([done.clone(), clean, done]);
+    let (reply, heard, _) = talk(&proven(case), place, &says, Watched::new(None));
+    let Reply::Repair(Some(fix)) = reply? else {
+        bail!("no fix: {heard:?}")
+    };
+    assert_eq!(fix.edits.len(), 1, "more than the fix");
+    let said = |after: usize| heard[TURNS + after].last().map_or("", String::as_str);
+    assert!(said(0).starts_with("You are out of turns"), "{}", said(0));
+    for refused in [1, 4] {
+        assert!(said(refused).ends_with(ONCE), "{}", said(refused));
+        assert_eq!(said(refused + 1), "exit 0\n");
+    }
+    assert!(said(3).starts_with("You are out of turns"), "{}", said(3));
     Ok(())
 }
 

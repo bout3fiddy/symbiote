@@ -7,7 +7,6 @@ use std::sync::atomic::AtomicBool;
 use symbiote_engine::Origin;
 
 const CUT_OFF: &str = "Symbiote stopped while this command ran";
-const KILLED: &str = "killed during simulation";
 const NOTE: &str = "notes.txt";
 const SPARE: &str = "SPARE = 1\n";
 const STARTS: [&str; 3] = [
@@ -22,6 +21,8 @@ const TALK_BYTES: usize = 1024 * 1024;
 const SAVES: usize = 40;
 const PAGES: &str = "SELECT json_quote(page_count * 4096) FROM pragma_page_count()";
 const TALKS: &str = "SELECT json_quote(who) FROM talk";
+
+struct Killed;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum End {
@@ -113,6 +114,10 @@ impl Machine for &Fragile {
         kept: [usize; 2],
         secs: u64,
     ) -> Result<process::Ran> {
+        let is_shared = args[0] == "drop" && args[1].starts_with("base-");
+        if is_shared {
+            return self.own.call(args, input, kept, secs);
+        }
         let nr = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
         assert!(nr > 0);
         let end = [self.end, End::Never][usize::from(self.over.load(Ordering::Relaxed))];
@@ -127,7 +132,7 @@ impl Machine for &Fragile {
         if end == End::AtCall(nr) {
             let is_command = args[args.len() - 1].contains("$HOME/.command");
             self.is_in_command.store(is_command, Ordering::Relaxed);
-            resume_unwind(Box::new(KILLED));
+            resume_unwind(Box::new(Killed));
         }
         Ok(ran)
     }
@@ -180,7 +185,7 @@ impl Model for Worker<'_> {
             lives.asked.push(text);
             lives.hunts += usize::from(stage.contains("probe_format") && is_hunt(stage));
             if self.end == End::BeforeReply(lives.asked.len()) {
-                resume_unwind(Box::new(KILLED));
+                resume_unwind(Box::new(Killed));
             }
             let is_last = |text: &&&str| text.starts_with(CUT_OFF);
             lives.cut_off += usize::from(told.last().as_ref().is_some_and(is_last));
@@ -190,7 +195,7 @@ impl Model for Worker<'_> {
             Ok(response(answer))
         })?;
         if self.end == End::AfterReply(self.lives.borrow().asked.len()) {
-            resume_unwind(Box::new(KILLED));
+            resume_unwind(Box::new(Killed));
         }
         Ok(reply)
     }
@@ -281,7 +286,7 @@ fn live(root: &Path, team: &mut Crew<'_>) -> Result<bool> {
         team.tidy(&repo.project()).map(|()| true)
     });
     let ended = catch_unwind(one);
-    let is_over = ended.as_ref().is_err_and(|why| why.is::<&str>());
+    let is_over = ended.as_ref().is_err_and(|why| why.is::<Killed>());
     assert!(is_over || ended.is_ok(), "a scene went wrong");
     ended.unwrap_or(Ok(false))
 }

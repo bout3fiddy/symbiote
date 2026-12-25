@@ -13,8 +13,8 @@ Most commands take a `TARGET`, the path of a local checkout (default `.`) or a G
 | `pause`, `resume` | Lets the steps at work end and starts nothing after them, even after a restart, until `resume`. `pause` answers at once with the runs still `at_work`; ask again until there are none. Only merges go on. |
 | `inbox`, `inspect`, `report` | What needs you, one round in detail, and the numbers |
 | `app` | The [dashboard](app.md) |
-| `budget` | Model money left now and today, and free sandboxes |
-| `login` | Checks that the model key is set (without testing whether it works) and signs in to the sandbox service |
+| `budget` | Model money left now and today |
+| `login` | Checks that the model key is set (without testing whether it works) and that this machine can make copies |
 | `policy`, `learn`, `feedback`, `coverage` | [What to look at, and what to learn from](learning.md) |
 | [`land`](#land) | Fast-forward to a fix |
 | `prepare` | Clones a URL ahead of time and prints the plan, free of charge. Needs a moment when no round is running. |
@@ -42,7 +42,7 @@ symbiote attach https://github.com/owner/project.git --hunts-per-day 8
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | Prints the plan and stops. No service is called. A URL is cloned to a temporary folder that is deleted afterwards. |
-| `--once` | Runs at most one round. A round that searches writes down what it found, and the next rounds prove and fix it. It ends without one when nothing is left to look at, or when fixes, money or sandboxes say wait. |
+| `--once` | Runs at most one round. A round that searches writes down what it found, and the next rounds prove and fix it. It ends without one when nothing is left to look at, or when fixes or money say wait. |
 | `--runtime NAME` | Picks which [runtime](profiles.md) to use when several fit. |
 | `--hunts-per-day N` | Starts at most this many hunts per UTC day, for example 8 hunts a day. Hunts for a bug you report do not count and never wait. When the number is reached, it still reads your documents, looks for the files behind each rule, and finishes the bugs it knows. There is no limit by default. |
 | `--interval SECONDS` | Waits this long after a batch without a ready fix. |
@@ -181,15 +181,9 @@ Your decision applies to the text you read: once somebody changes that test or t
 | `BOUNDLESS_API_KEY` | The model key. Symbiote never saves it or passes it to another program. |
 | `~/.symbiote/budget.json` | `{"usd_per_day": 5}`, the daily limit for models, from 0.5 to 72 |
 | `~/.symbiote/ledger.db` | Every request to a model with its round and its price, and what is left of the allowance |
-| `~/.symbiote/sandbox.json` | `{"provider": "e2b", "template": "base", "concurrency": 10}` |
-| `SYMBIOTE_SANDBOX` | `e2b` or `boat`, before the file |
-| `SYMBIOTE_E2B_TEMPLATE`, `SYMBIOTE_E2B_CONCURRENCY` | The same for the image and for how many sandboxes may run at once |
-| `E2B_API_KEY` | Used instead of the E2B sign-in |
 | `SYMBIOTE_HOME` | An absolute folder to use instead of `~/.symbiote` |
 
-A running `attach` reads both files again before every batch. When it sleeps because the day's money is gone, `symbiote notify .` makes it look again.
-
-To use [Boat](https://boat.dev/) for sandboxes instead of E2B, install its `boat` program and set the provider to `boat`.
+A running `attach` reads the limit again before every batch. When it sleeps because the day's money is gone, `symbiote notify .` makes it look again.
 
 A project's own records are in `.git/symbiote`. They contain code and failure details, so keep them private. Symbiote does not delete old records or `symbiote/…` branches.
 

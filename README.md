@@ -4,16 +4,16 @@ Symbiote finds bugs in a Git repository, proves each one with a failing test, an
 
 It reads your documents and TLA+ specs, writes down what the project promises, and converts each promise into rules that must always be true. For each rule, it locates the files that implement it and tries to break it there. Mostly when no rule is waiting, it also checks single files for broken behavior and security gaps.
 
-A find counts only after a test fails three times in a sandbox because of it. Next, a second model judges whether the bug should be fixed, a fix is written, your project's own checks run on it, and two more models have to approve it. Approved fixes wait on their own branch, with their proof, until you or your coding agent merge them.
+A find counts only after a test fails three times in a fresh copy of the project because of it. Next, a second model judges whether the bug should be fixed, a fix is written, your project's own checks run on it, and two more models have to approve it. Approved fixes wait on their own branch, with their proof, until you or your coding agent merge them.
 
 It supports Bun, Node.js, Python, Rust, Go and Zig, and accepts other stacks through a [small config file](docs/profiles.md).
 
 ## Know this first
 
-- Your code leaves this computer. The sandbox service gets the committed files. The model service gets your Markdown documents and TLA+ specs (which Symbiote reads for what the project promises), the file being checked with its recent Git history, its imports and nearest test, the start of `AGENTS.md` and `CLAUDE.md`, your policy, notes from earlier rounds, test output, the names of all files models may read, and any of those files a model asks for. The `exclude` setting in a [policy](docs/learning.md) keeps folders away from it.
-- Secrets stay on this computer only if their file name indicates a secret, such as `.env`, `*.pem` or `secrets.yml`. The [full list](crates/engine/src/project/paths.rs) is fixed, and the dry run below lists what it finds. A secret in any other file is sent, so attach only code you may share with both services.
-- Running Symbiote spends money. Models may use up to $5 a day until you [change that](#spending), and the sandbox service bills its machines separately.
-- Your project runs in throwaway sandboxes instead of on this computer. Those sandboxes can reach the internet.
+- Your code goes to the model service. It gets your Markdown documents and TLA+ specs (which Symbiote reads for what the project promises), the file being checked with its recent Git history, its imports and nearest test, the start of `AGENTS.md` and `CLAUDE.md`, your policy, notes from earlier rounds, test output, the names of all files models may read, and whatever a model prints from its copy of the committed files. The `exclude` setting in a [policy](docs/learning.md) keeps folders away from it.
+- Secrets stay out of the copies only if their file name indicates a secret, such as `.env`, `*.pem` or `secrets.yml`. The [full list](crates/engine/src/project/paths.rs) is fixed, and the dry run below lists what it finds. A model can read a secret in any other file, so attach only code you may share with the model service.
+- Running Symbiote spends money. Models may use up to $5 a day until you [change that](#spending).
+- Models run commands. Give Symbiote a Linux machine of its own, with nothing else on it. Every model works in a throwaway copy of your project there, as a user without keys and without internet. Only installing a project's dependencies can reach the internet.
 
 [SECURITY.md](SECURITY.md) says what Symbiote guards against and what it does not.
 
@@ -51,18 +51,17 @@ Stays here  config/prod.env, named like a secret
 Nothing was sent or changed. Add --json for every detail.
 ```
 
-### 2. Connect two services
+### 2. Prepare the machine
 
-Models run on [Boundless](https://inference.boundless.network/), which has to offer you the models listed in [catalog.rs](crates/providers/src/catalog.rs). Sandboxes run on [E2B](https://e2b.dev/).
+Models run on [Boundless](https://inference.boundless.network/), which has to offer you the models listed in [catalog.rs](crates/providers/src/catalog.rs). Everything else runs on one Ubuntu machine with at least 8 GB of memory and 45 GB of free disk. The [setup](docs/profiles.md#the-machine) makes a user `symbiote` there, and a user `agent` for the commands of the models.
 
 ```sh
 export BOUNDLESS_API_KEY=...
-npm install -g @e2b/cli
 symbiote login
 symbiote budget
 ```
 
-E2B's standard machine has 512 MB of memory, too little for many test suites. [Build a bigger one](docs/profiles.md#sandbox-image) before the first live round.
+`symbiote login` checks that the key is set and that the machine can make copies.
 
 ### 3. Run one round, then keep going
 
@@ -112,13 +111,15 @@ As a guide from our own use, a round that finds nothing costs about $0.12 and on
 | Read | A model writes down what a document promises to the people who use the project. |
 | Derive | A model converts each promise, and each property that a TLA+ spec checks, into rules. Application-wide rules come from all documents together. |
 | Find | A model looks for the files that implement a rule. |
-| Hunt | A model reads those files together, or a single file. It follows them into others, tries things out in the sandbox, and claims a bug with a test that shows it. |
-| Prove | The test runs three times in a sandbox and has to fail the same way each time. |
+| Hunt | A model reads those files together, or a single file. It follows them into others, tries things out in its copy, and claims a bug with a test that shows it. |
+| Prove | The test runs three times in a fresh copy and has to fail the same way each time. |
 | Judge | A model from another family decides whether the bug is real and should be fixed. |
-| Repair | A model writes the smallest fix, at most 100 lines longer than before. |
+| Repair | A model writes the smallest fix in its copy, at most 100 lines longer than before. What it changed there is the fix. |
 | Verify | The test has to pass three times, and no check of your project may break. If one does, the writer gets the output and goes on. With [delivery to GitHub](docs/cli.md#delivery-to-github) only the first check and the nearest tests run here, and the checks GitHub requires decide before the merge. |
 | Review | Two models have to approve, neither from the finder's family nor from that of anyone who wrote part of the fix. |
 | Queue | The fix is committed to a `symbiote/…` branch and joins the queue. |
+
+Every model has a command line in its copy and may read, build and test there, but nobody makes it. A conversation is saved after every turn, so a restart goes on where it stopped, and it is deleted once no later step can use it.
 
 Four documents are read and four hunts run at once. The other steps have two slots each, counting Prove with Judge and Verify with Review. Work closest to a merged fix goes first, then what would hurt people most, and a step pauses while the next one has enough to do.
 
@@ -131,7 +132,7 @@ Everything it learns stays in `.git/symbiote`, including the promises it read in
 ## More
 
 - [Command reference](docs/cli.md)
-- [Runtimes, checks and sandbox images](docs/profiles.md)
+- [Runtimes, checks and the machine](docs/profiles.md)
 - [Policy and learning](docs/learning.md)
 - [Dashboard](docs/app.md)
 - [Security](SECURITY.md) and [contributing](CONTRIBUTING.md)

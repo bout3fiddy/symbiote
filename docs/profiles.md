@@ -1,4 +1,4 @@
-# Runtimes, checks and sandbox images
+# Runtimes, checks and the machine
 
 Symbiote reads the committed files at `HEAD` and works out how to install, check and test the project. `symbiote attach . --dry-run` shows what it chose.
 
@@ -17,7 +17,7 @@ When several runtimes fit, pin one with `--runtime rust` or in `.symbiote.json`;
 
 Node runs TypeScript directly, which only works with syntax it can erase. Use Node 22.18 or newer.
 
-A project can have up to 25,000 files totaling 128 MB, with individual source files up to 512 KiB. Tests, config and generated files are never picked as targets. Symbolic links, submodules and committed `node_modules` folders stay out of the sandbox, and a fix leaves them as they are.
+A project can have up to 25,000 files totaling 128 MB, with individual source files up to 512 KiB. Tests, config and generated files are never picked as targets. Symbolic links, submodules and committed `node_modules` folders stay out of the copies, and a fix leaves them as they are.
 
 ## What counts as passing
 
@@ -31,23 +31,20 @@ If a check fails on the fixed code, Symbiote also runs it on the original code. 
 
 Any other check that already fails on your main branch blocks every fix: a type check, another test runner, and everything in a `custom` project. Get those clean first, since each blocked fix still costs money. A runner that stops at its first failure also hides what it would have run next.
 
-## Sandbox image
+## The machine
 
-Setup, checks and tests only run in a fresh sandbox. Missing Bun, Node, Go, Zig or Rust is downloaded at the start of each run, for Linux on x86_64. Each setup command may take 4 minutes, each check 12, and a full run 20.
-
-E2B's standard image has 2 cores and 512 MB of memory. An image of your own is faster and rarely runs out of memory. Start from [the example](../examples/e2b.Dockerfile), add what your tests need, and build it:
+Symbiote runs on one Ubuntu machine that has systemd, Git, Python 3, `uv`, Go, Rust, `btrfs-progs`, `bubblewrap` and `nftables`. Run the setup there as root. It adds Bun, Node and Zig, a 24 GB disk for the copies (or as many GB as you say), and the two users:
 
 ```sh
-e2b template create my-project --dockerfile examples/e2b.Dockerfile --cpu-count 4 --memory-mb 4096
+sudo vm/setup.sh 24
+sudo -iu symbiote sh /path/to/vm/check.sh
 ```
 
-Then set it in `~/.symbiote/sandbox.json`:
+The second command proves that the walls hold: it reports everything that gets through.
 
-```json
-{"provider": "e2b", "template": "my-project"}
-```
+A project is prepared once for each commit and set of dependencies, with internet. Every model and every check then gets its own copy of that within a second, without internet. A copy takes only the space of what is changed in it. The six newest prepared projects are kept.
 
-The image has to keep `sh`, `tar`, Git, Python 3 and the user `user` from E2B's base image.
+A command of a model may take 2 minutes unless it asks for more, preparing a project 25, and a full check 50. All copies together get the machine's memory less 1.5 GB. A check that runs out of time, memory or disk says nothing about a fix, so the step is tried again later.
 
 ## .symbiote.json
 

@@ -12,23 +12,23 @@ Symbiote reads code it does not trust, asks models it does not trust, and runs t
 
 | From | What stops it |
 | --- | --- |
-| A hostile project | Nothing from the project runs on this computer. Git runs without the project's hooks and file watchers. Filters from your own Git settings, such as Git LFS, still run on files the project specifies. Hidden repositories and odd paths are refused, and links and submodules are left out. Programs are only started from absolute folders in your `PATH`. |
-| A model's answer | It is read as data. A model can ask to read files of the project, but it cannot run a command on this computer. The tests and fixes it writes run in the sandbox. It can only change files a round may touch. |
+| A hostile project | What runs from the project runs in a copy, as the user `agent`: without keys, without a view of Symbiote's files or of other copies, and without internet. Git runs without the project's hooks and file watchers. Filters from your own Git settings, such as Git LFS, still run on files the project specifies. Hidden repositories and odd paths are refused, and links and submodules are left out. Programs are only started from absolute folders in your `PATH`. |
+| A model's answer | Its commands run in a copy of its own that is thrown away. Only the difference to the commit it started from is taken from there, and only in files a round may touch. Tests and fixes are checked in a fresh copy that no model has touched. |
 | A test's output | It is cut to a fixed size and read as data. |
-| A web page you have open | The dashboard answers only to `localhost`, `127.0.0.1` and `ts.net` names, and changes nothing in your projects. While a page is open, it deletes sandboxes that a crashed Symbiote left behind. |
+| A web page you have open | The dashboard answers only to `localhost`, `127.0.0.1` and `ts.net` names, and changes nothing in your projects. |
 | Other accounts on this computer | Working copies are in folders only you can open. |
 
-Your model key is read from the environment and is never saved, printed, or passed to another program. Conversations with models are not stored either.
+Your model key is read from the environment and is never saved, printed, or passed to another program. A conversation with a model is stored in the project's own records until no later step can go on with it, and then deleted.
 
 ## What it does not guard against
 
 Decide for yourself whether you can accept these.
 
-- Both services see your code. The sandbox service gets the committed files except those whose names are on a [fixed list](crates/engine/src/project/paths.rs) of typical secrets, and the model service gets your Markdown documents, TLA+ specs, and whatever else the models read. A password in any other file is sent too.
-- Sandboxes can reach the internet, so code in a project or its dependencies, or a test or fix that a model wrote, can send out whatever is in its sandbox. Your keys are not in there.
-- Code in the sandbox can lie: a hostile project or dependency can make a test look passed or failed. Someone should read a fix before it is merged, and you should use `--auto-land` or delivery to GitHub only where you trust the project's tests and dependencies.
+- The model service sees your code: your Markdown documents, TLA+ specs, and whatever else the models read. Files whose names are on a [fixed list](crates/engine/src/project/paths.rs) of typical secrets are never in a copy. A password in any other file can be sent.
+- Installing the dependencies of a project runs with internet, so their code can send out whatever is in that copy. Your keys are not in there, and nothing a model wrote runs with internet.
+- A copy is walled off with Linux namespaces, and all copies share one kernel. A hole in the kernel can let a command out, so keep nothing else on the machine.
+- Code in a copy can lie: a hostile project or dependency can make a test look passed or failed. Someone should read a fix before it is merged, and you should use `--auto-land` or delivery to GitHub only where you trust the project's tests and dependencies.
 - Your agent works on your computer, and `symbiote next` gives it a test that a model wrote. Read the test before you run it.
 - The open dashboard has no password, so every account on this computer can read it while it runs.
 - Symbiote trusts the Git settings of any checkout you give it, including a `.git` folder from somebody else. Clone a project yourself instead of unpacking one that came with its own `.git`.
 - If you put a program of your own at `.git/symbiote/verify`, delivery to GitHub runs it as a check on this computer with the project's code.
-- Two computers with the same name on one E2B account can mistake each other's sandboxes for leftovers and delete them.

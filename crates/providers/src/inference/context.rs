@@ -1,5 +1,5 @@
 use crate::catalog::MODELS;
-use crate::verification::probe_of;
+use crate::verification::{commands, probe_of};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -254,13 +254,18 @@ fn shown(command: &[String]) -> String {
     shown
 }
 
-pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, step: &Step) -> Result<String> {
+pub(super) fn prefix(
+    plan: &Plan,
+    snapshot: &Snapshot,
+    step: &Step,
+    is_fast: bool,
+) -> Result<String> {
     let is_vote = matches!(step, Step::Judge(_) | Step::Review(_));
     let mut prefix = match step {
         Step::Find => {
             json!({"runtime": plan.recipe.runtime, "package": snapshot.package})
         }
-        _ => focused(plan, snapshot, step)?,
+        _ => focused(plan, snapshot, step, is_fast)?,
     };
     if !is_vote && !matches!(step, Step::Find) {
         prefix["companions"] = json!(companions(snapshot));
@@ -276,10 +281,10 @@ pub(super) fn prefix(plan: &Plan, snapshot: &Snapshot, step: &Step) -> Result<St
     Ok(prefix)
 }
 
-fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step) -> Result<Value> {
+fn focused(plan: &Plan, snapshot: &Snapshot, step: &Step, is_fast: bool) -> Result<Value> {
     let (probe_path, probe_command) = probe_of(plan, step.claim())?;
-    let checks = plan.recipe.checks.iter();
-    let checks: Vec<_> = checks.map(|command| shown(command)).collect();
+    let checks = commands(plan, snapshot, step.claim(), is_fast);
+    let checks: Vec<_> = checks.iter().map(|command| shown(command)).collect();
     let source = page(&snapshot.source);
     assert!(source.len() <= snapshot.source.len());
     let mut focused = json!({
