@@ -31,14 +31,18 @@ SELECT json_object(
       'id', id,
       'kind', kind,
       'words', words,
-      'source', coalesce(body ->> '$.source', body ->> '$.path'),
+      'source', coalesce(
+        body ->> '$.source',
+        (SELECT max(rule.body ->> '$.formula.file') FROM rule WHERE rule.parent = shown_up.id),
+        body ->> '$.path'
+      ),
       'quote', body ->> '$.quote',
       'invariants', invariants
     ))
     FROM (
       SELECT * FROM behaviour
       ORDER BY id IN (SELECT parent FROM shown) DESC, id DESC LIMIT 2 * ?1
-    )
+    ) AS shown_up
   )),
   'invariants_total', (SELECT count(*) FROM rule),
   'invariants', json((

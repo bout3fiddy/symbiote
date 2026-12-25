@@ -95,11 +95,26 @@ pub fn says(text: &str, quote: &str) -> bool {
     !quote.is_empty() && bare(text).contains(&quote)
 }
 
+pub fn settled(definition: &str) -> String {
+    let parts = definition.split('"').enumerate();
+    let parts = parts.map(|(at, part)| match at % 2 {
+        0 => squeezed(part),
+        _ => part.to_owned(),
+    });
+    let settled = parts.collect::<Vec<_>>().join("\"");
+    assert!(settled.len() <= definition.len());
+    assert_eq!(
+        settled.matches('"').count(),
+        definition.matches('"').count()
+    );
+    settled
+}
+
 pub fn is_defined(module: &str, name: &str, earlier: &str) -> bool {
     let now = definition(module, name);
-    let mut now = now.split(GAP).map(squeezed);
-    let mut earlier = earlier.split(GAP).map(squeezed);
-    earlier.all(|part| now.next() == Some(part))
+    assert!(!name.is_empty());
+    let own = now.split(GAP).next().unwrap_or_default();
+    settled(&now) == settled(earlier) || settled(own) == settled(earlier)
 }
 
 pub fn checked_names(configuration: &str) -> Vec<String> {

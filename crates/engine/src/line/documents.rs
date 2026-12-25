@@ -94,6 +94,7 @@ impl Repo {
             return Ok(());
         }
         let moved = self.moved(&changed, &documents)?;
+        assert!(moved.iter().all(|(_, path)| documents.contains_key(path)));
         self.change(|db| {
             for (row, path) in moved {
                 db.execute(MOVED, (row, path))?;
@@ -145,6 +146,7 @@ impl Repo {
         let Some(source) = &basis.source else {
             return Ok(());
         };
+        assert!(!source.is_empty());
         let now = self.discover(None)?.documents().remove(source);
         if now.as_ref() == plan.documents.get(source) {
             return Ok(());

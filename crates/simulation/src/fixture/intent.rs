@@ -552,27 +552,29 @@ fn helped() -> Result<()> {
     let whole = "NeverAbove == shown <= Most \\/ state = \"Off\"\n\nMost == limit";
     assert_eq!(told["definition"], whole);
     let none = json!([]);
-    for (most, state) in [("limit + 1", "Off"), ("limit + 1", "off")] {
+    for (most, state) in [
+        ("limit + 1", "Off"),
+        ("limit + 1", "off"),
+        ("limit + 1", "o ff"),
+        ("limit + 1", "o  ff"),
+    ] {
         commit(&repo, SPEC, Some(&module(most, state)))?;
         let asked = next()?;
         assert_eq!((asked.0, &request(&asked)?["known"]), ("derive", &none));
     }
-    let other = module("limit + 1", "off").replace("Unused == 1", "Unused == 2");
+    let other = module("limit + 1", "o  ff").replace("Unused == 1", "Unused == 2");
     commit(&repo, SPEC, Some(&other))?;
-    assert_eq!(next()?.0, "find", "another rule changed");
     let asked = next()?;
     assert_eq!(asked.0, "derive");
-    assert_ne!(request(&asked)?["known"], none);
+    assert_ne!(request(&asked)?["known"], none, "another rule changed");
+    assert_eq!(next()?.0, "find");
     commit(&repo, SPEC, Some(&module("limit + 2", "off")))?;
     assert_eq!(next()?.0, "derive");
     let limit = Some((SPEC, module("limit + 3", "off")));
     let (outcome, asked) = tried_while(&repo, answers, limit)?;
     assert_eq!((asked[0].0, outcome?), ("find", Outcome::NoFinding));
-    assert_eq!(
-        listed(&repo, Kind::Files)?.len(),
-        2,
-        "files for an old rule"
-    );
+    let files = listed(&repo, Kind::Files)?.len();
+    assert_eq!(files, 2, "files for an old rule");
     Ok(())
 }
 
@@ -635,7 +637,14 @@ fn moved() -> Result<()> {
     for path in [GUIDE, SPEC, "formal/UpperLimit.cfg"] {
         commit(&repo, path, None)?;
     }
-    steps(&["derive", "read", "hunt", "find", "hunt", "find", "hunt"])?;
+    steps(&["derive", "read", "hunt"])?;
+    let (_, asked) = round(&repo, answers)?;
+    assert_eq!(
+        request(&asked[0])?["source"],
+        OTHER[0],
+        "looked in a file that is gone"
+    );
+    steps(&["hunt", "find", "hunt"])?;
     let (promises, rules) = (
         listed(&repo, Kind::Behaviour)?,
         listed(&repo, Kind::Invariant)?,
@@ -649,6 +658,29 @@ fn moved() -> Result<()> {
     };
     let file = rule.formula.as_ref().map(|formula| &*formula.file);
     assert_eq!((&*promise.source, file), (OTHER[0], Some(OTHER[1])));
+    let made_from = repo.above(rules[1].id)?;
+    let made_from: Vec<_> = made_from.iter().map(|row| &*row.words).collect();
+    assert_eq!(
+        made_from[1..],
+        [&*promises[0].words, GUIDE],
+        "another parent"
+    );
+    let shown = repo.invariants(10)?;
+    let groups = shown["behaviours"].as_array().context("no groups")?;
+    let sources: BTreeSet<_> = groups.iter().map(|one| one["source"].as_str()).collect();
+    assert_eq!(sources, BTreeSet::from([Some(OTHER[0]), Some(OTHER[1])]));
+    commit(&repo, GUIDE, Some(TEXT))?;
+    steps(&["read"])?;
+    commit(&repo, OTHER[0], None)?;
+    steps(&["hunt"])?;
+    assert_eq!(ends(&repo, Kind::Behaviour)?, [Some(Outcome::Written)]);
+    commit(&repo, GUIDE, None)?;
+    steps(&["hunt"])?;
+    assert_eq!(
+        ends(&repo, Kind::Behaviour)?,
+        [Some(Outcome::Stale)],
+        "nobody says it"
+    );
     Ok(())
 }
 
@@ -840,6 +872,20 @@ fn strict() {
         assert_eq!(quoted(text, quote), is_there, "{quote:?}");
     }
     assert!(quoted("No loss.\n", "no loss."), "the whole text is short");
+    let module = "Kept == Held \\/ word = \"a  b\"\n\nHeld == 1\n";
+    let whole = intent::definition(module, "Kept");
+    let own = "Kept == Held \\/ word = \"a  b\"";
+    for (from, to, earlier, is_same) in [
+        ("==", "  ==\n   ", &*whole, true),
+        ("a  b", "a b", &*whole, false),
+        ("Held == 1", "Held == 2", &*whole, false),
+        ("Held == 1", "Other == 1", &*whole, false),
+        ("Held == 1", "Held == 2", own, true),
+        ("a  b", "a b", own, false),
+    ] {
+        let now = intent::is_defined(&module.replace(from, to), "Kept", earlier);
+        assert_eq!(now, is_same, "{from} to {to}");
+    }
 }
 
 fn put_off() -> Result<()> {
