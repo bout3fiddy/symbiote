@@ -60,9 +60,9 @@ fn select_runtime(repo: &Repo, case: Sample) -> Result<()> {
         },
         emit: &mut |_| {},
     };
-    let record = ctl
-        .round(&mut script(case)?)?
-        .context("expected remote round")?;
+    let mut team = script(case)?;
+    team.model.calls = 1;
+    let record = ctl.round(&mut team)?.context("expected remote round")?;
     assert!(record.outcome == Outcome::Ready);
     Ok(())
 }
