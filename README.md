@@ -117,7 +117,7 @@ As a guide from our own use, a round that finds nothing costs about $0.12 and on
 | Judge | A model from another family decides whether the bug is real and should be fixed. |
 | Repair | A model writes the smallest fix, at most 100 lines longer than before. |
 | Verify | The test has to pass three times, and no check of your project may break. If one does, the writer gets the output and goes on. With [delivery to GitHub](docs/cli.md#delivery-to-github) only the first check and the nearest tests run here, and the checks GitHub requires decide before the merge. |
-| Review | Two models, neither from the finder's nor the author's family, have to approve. |
+| Review | Two models have to approve, neither from the finder's family nor from that of anyone who wrote part of the fix. |
 | Queue | The fix is committed to a `symbiote/…` branch and joins the queue. |
 
 Four documents are read and four hunts run at once. The other steps have two slots each, counting Prove with Judge and Verify with Review. Work closest to a merged fix goes first, then what would hurt people most, and a step pauses while the next one has enough to do.

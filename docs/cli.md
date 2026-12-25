@@ -165,7 +165,7 @@ symbiote bug "The limit counts, also while somebody types" . --parent 52 \
 
 `--overrules FILE:NAME` specifies an existing test that expects the opposite. Repeat it for more tests, in up to two files. It works for every bug you report, with or without `--parent`. Copy the name as the code has it: it has to be there exactly once, in a test file that a fix may change. If Symbiote can't tell for sure on which line the test ends, for example because a string in it holds a single bracket, it refuses the name. The fix then rewrites that test in its place, and models are told that you decided against the old one. The new version keeps the name, fails without the fix and passes with it, and the full suite passes afterwards. All other tests stay as they are.
 
-Your decision applies to the text you read: once somebody changes that test or the invariant, or the fix is merged, no fix may rewrite the test any more. If that happens before there is a fix, `rows` says so in the `note` of the bug. The same command with another list replaces the names, and a finished fix that rewrites a test you no longer name is not merged. Without the option, the names stay. The command also gives a bug that ended without a fix one more round.
+Your decision applies to the text you read: once somebody changes that test or the invariant, or the fix is merged, no fix may rewrite the test any more. If that happens before there is a fix, `rows` says so in the `note` of the bug. The same command with another list replaces the names, and a finished fix that rewrites a test you no longer name is not merged. Without the option, the names stay. With `--parent`, the command also gives a bug that ended without a fix one more round.
 
 ## land
 

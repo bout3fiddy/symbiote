@@ -19,8 +19,7 @@ pub const PARENT: &str = "The row it belongs to, for a proof and a fix the bug, 
 pub const PLACE: &str = "A source file to look in, the likeliest first. Files take several";
 pub const TEST: &str = "A test file that shows the bug, written to stand beside its file. Exactly \
     one of its tests has to fail, on an assertion. For a fix the name of the test its patch adds";
-pub const OVERRULES: &str =
-    "An existing test that expects the opposite of that invariant, so the fix may rewrite it";
+pub const OVERRULES: &str = "An existing test that expects the opposite, so the fix may rewrite it";
 pub const PATCH: &str = "The fix, as git diff prints it";
 pub const ROWS: &str = "List the rows added by hand, the newest first, and what became of them";
 pub const ALL: &str = "List what Symbiote added, too";
