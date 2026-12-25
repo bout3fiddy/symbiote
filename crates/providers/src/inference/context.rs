@@ -52,10 +52,12 @@ pub(super) fn prepare<'a>(
     if matches!(step, Step::Hunt) && plan.hunter_model.as_ref().is_some_and(String::is_empty) {
         bail!("missing hunter model");
     }
-    let hunters = plan.standings.line(Action::Hunt, MODELS, &[]);
+    let without = &sheet.exclude_models;
+    let hunters = plan.standings.line(Action::Hunt, MODELS, without);
     let best = *hunters.first().context("no hunter")?;
     assert!(MODELS.contains(&best));
-    let hunter = plan.hunter_model.as_deref().unwrap_or(best);
+    let is_free = |own: &&str| !without.iter().any(|other| other == own);
+    let hunter = plan.hunter_model.as_deref().filter(is_free).unwrap_or(best);
     let (hunt, repair) = (hunting(plan), repairing());
     let (id, system, evidence) = match step {
         Step::Hunt => (

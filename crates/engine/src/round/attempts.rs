@@ -57,8 +57,11 @@ impl Attempts {
     pub(super) fn sheet(&mut self, step: &Step, finders: Vec<String>) -> Sheet {
         assert!(!matches!(step, Step::Stop(_)));
         assert!(self.correction.is_none() || matches!(step, Step::Hunt | Step::Repair(_)));
+        let told = self.correction.as_ref();
+        let is_refused = told.is_some_and(|told| told["review_summary"].is_array());
         let exclude_models = match step {
-            Step::Find | Step::Judge(_) | Step::Repair(_) => finders,
+            Step::Find | Step::Judge(_) => finders,
+            Step::Hunt if is_refused => finders,
             Step::Review(_) => finders.into_iter().chain(self.author.clone()).collect(),
             _ => vec![],
         };
@@ -155,7 +158,8 @@ impl Attempts {
     pub(super) fn retry(&mut self, step: &Step, reply: &Reply, sheet: &Sheet) -> Option<Step> {
         let revise = self.retries.correction(step, reply)?;
         assert!(self.correction.is_none());
-        assert_eq!(matches!(revise, Step::Hunt), matches!(step, Step::Prove(_)));
+        let is_test = matches!(step, Step::Prove(_) | Step::Judge(_));
+        assert_eq!(matches!(revise, Step::Hunt), is_test);
         assert!(self.retries.repairs < REPAIRS_MAX);
         self.thread
             .take_if(|_| self.retries.repairs == REPAIRS_MAX / 2);
@@ -164,7 +168,7 @@ impl Attempts {
         }
         let details = sheet.correction.as_ref().unwrap_or(&Value::Null);
         let prior = match step {
-            Step::Prove(claim) => json!({"repair_probe":claim}),
+            Step::Prove(_) | Step::Judge(_) => json!({"repair_probe":step.claim()}),
             Step::Review(candidate) | Step::Verify(candidate) => {
                 json!({"replace_patch":candidate.edit})
             }

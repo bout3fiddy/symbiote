@@ -24,6 +24,7 @@ const LEARNT: &str = "Whoever hands on a number hands on the limit as well.";
 const STUCK: &str = "CREATE TRIGGER stuck BEFORE INSERT ON stage
     WHEN new.record ->> '$.action' = 'judge' BEGIN SELECT raise(ABORT, 'stuck'); END";
 const TWICE: &str = r#"\"patch_error\":\"proposed edit matches a prior failed attempt"#;
+const SECOND_TEST: &str = "export const way = 'second'";
 const PASSING: &str = "import { test, expect } from 'bun:test'\n\
     test('upper bound', () => { expect(1).toBe(1) })\n";
 
@@ -50,6 +51,7 @@ pub(super) fn replay() -> Result<()> {
     asked_whose()?;
     fixed_later()?;
     withdrawn()?;
+    refused_test()?;
     withdrawn_at_last()?;
     paused()?;
     broken_off()?;
@@ -120,7 +122,8 @@ impl Model for Crew<'_> {
         let paid = json!({"input_tokens":10,"output_tokens":5});
         match step {
             "judge" if self.verdict.starts_with("wrong") || self.verdict == "sources_disagree" => {
-                let is_corrected = request["messages"].to_string().contains(UNQUOTED);
+                let told = request["messages"].to_string();
+                let is_corrected = [UNQUOTED, SECOND_TEST].iter().any(|one| told.contains(one));
                 let asked = stage["request"].as_str().unwrap_or_default();
                 let vote = judged(self.verdict, asked, is_corrected);
                 decode(input.profile, metered_response(vote, paid))
@@ -136,6 +139,7 @@ impl Model for Crew<'_> {
             }
             "judge" | "review" => {
                 let is_late = matches!(self.verdict, "incomplete" | "no edit") && step == "judge";
+                let is_late = is_late || self.verdict == "wrong test";
                 let verdict = if is_late { "supported" } else { self.verdict };
                 let mut vote = AnyStage(sample(Runtime::Bun), verdict).complete(input)?;
                 (vote.usage.input_tokens, vote.usage.output_tokens) = (Some(10), Some(5));
@@ -153,14 +157,12 @@ impl Model for Crew<'_> {
                 let family = symbiote_core::model_family(input.profile.id);
                 let is_mute = self.verdict == "author alone" && self.hunts[0] != family;
                 ensure!(!is_mute, "no answer");
-                let place = |path| json!({"how":path,"files":[{"path":path,"why":"It shows."}]});
+                let at = |path| json!({"how":path,"files":[{"path":path,"why":"It shows."}]});
                 let quotes = json!({"rule":"nobody wrote this","source":"nor this"});
                 let answer = by_rule(&stage["request"], |told| match (self.verdict, step) {
                     ("stubborn", "find") => json!({"differs":MISREAD,"quotes":quotes}),
                     ("gone", "find") => json!({"how":"It is gone.","files":[]}),
-                    ("two places", "find") => {
-                        json!({"places":[place("range.ts"), place("other.ts")]})
-                    }
+                    ("two places", "find") => json!({"places":[at("range.ts"), at("other.ts")]}),
                     _ => answers(step, 0, told),
                 });
                 decode(input.profile, response(answer))
@@ -185,6 +187,8 @@ fn judged(verdict: &str, request: &str, is_corrected: bool) -> Value {
     let own = [&told["definition"], &told["quote"]].into_iter();
     let own = own.filter_map(Value::as_str).next().unwrap_or_default();
     let (reason, quotes) = match verdict {
+        "wrong test" if is_corrected => ("supported", Value::Null),
+        "wrong test" => ("invalid_probe", Value::Null),
         "wrong probe" if is_told => ("wrong_behavior", Value::Null),
         "wrong_behavior" => (verdict, Value::Null),
         _ if is_corrected => ("wrong_behavior", Value::Null),
@@ -229,7 +233,7 @@ fn judged(verdict: &str, request: &str, is_corrected: bool) -> Value {
         "wrong comment" => ("wrong_invariant", json!({"rule":rule,"source":COMMENT})),
         _ => ("wrong_invariant", json!({"rule":rule,"source":own})),
     };
-    json!({"approve":false,"reason":reason,"summary":MISREAD,"quotes":quotes})
+    json!({"approve":reason == "supported","reason":reason,"summary":MISREAD,"quotes":quotes})
 }
 
 fn code() -> &'static str {
@@ -1259,6 +1263,35 @@ fn withdrawn() -> Result<()> {
     assert!(crew.asked[0].request.contains("did_not_fail"));
     let row = files(&repo)?;
     assert_eq!((row.outcome, row.tries), (Some(outcome), LOOKS_MAX));
+    Ok(())
+}
+
+fn refused_test() -> Result<()> {
+    let probe = sample(Runtime::Bun).probe;
+    let refused = Outcome::Unproven;
+    for (second, outcome) in [("", refused), (SECOND_TEST, Outcome::Ready)] {
+        let dir = tempdir()?;
+        let repo = one(dir.path())?;
+        let second = format!("{probe}\n{second};\n");
+        let hunts = [found("upper bound", probe), found("upper bound", &second)];
+        let (end, crew) = work(&repo, &hunts, "wrong test")?;
+        assert_eq!(end, outcome);
+        assert_eq!(ends(&repo, Kind::Proof)?, [refused, outcome].map(Some));
+        let tests = crew.asked.iter().filter(|call| call.step == "hunt");
+        let tests: Vec<_> = tests.collect();
+        let [first, last] = tests[..] else {
+            bail!("{} tests", tests.len())
+        };
+        assert!(!first.messages.contains(MISREAD));
+        assert!(last.messages.contains(MISREAD), "nobody said why");
+        let family = |call: &Call| symbiote_core::model_family(&call.model).to_owned();
+        let writers = [family(first), family(last)];
+        assert_ne!(writers[0], writers[1], "one model wrote both tests");
+        let mut judges = crew.asked.iter().filter(|call| call.step == "judge");
+        assert!(judges.all(|judge| judge.model != first.model));
+        let last = crew.asked.iter().rfind(|call| call.step == "judge");
+        assert!(last.is_some_and(|judge| !writers.contains(&family(judge))));
+    }
     Ok(())
 }
 

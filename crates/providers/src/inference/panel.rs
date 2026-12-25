@@ -335,7 +335,7 @@ impl Ballot {
         assert_eq!(is_yes, approved);
         if job == Action::Judge && approved {
             sheet.judge_summaries = summaries;
-        } else if job == Action::Review && !approved && !summaries.is_empty() {
+        } else if !approved {
             sheet.correction = Some(json!({"review_summary": summaries}));
         }
         Ok(reply)

@@ -587,7 +587,8 @@ fn stopped(
 fn finish(repo: &Repo, case: Sample, verdict: &'static str) -> Result<(Outcome, Action)> {
     let (run, actions) = next_round(repo, case, verdict)?;
     assert_eq!(actions.first(), Some(&Action::Prove));
-    assert!(!actions.contains(&Action::Hunt), "{actions:?}");
+    let is_refused = verdict == "invalid_probe" && actions.contains(&Action::Judge);
+    assert_eq!(actions.contains(&Action::Hunt), is_refused, "{actions:?}");
     let is_open = tries_on(repo, case.path)?.is_some();
     let is_due = run.outcome == Outcome::NoRepair;
     assert_eq!(is_open, is_due, "known bug never settles");

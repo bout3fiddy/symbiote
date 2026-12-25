@@ -360,7 +360,7 @@ impl Round {
                 return Ok(false);
             }
             self.claim(db)?;
-            self.drop_fix(db, Outcome::Stale)?;
+            self.drop_row(db, Outcome::Stale)?;
             journal::update(db, id, |trace| trace.begin(action))?;
             Ok(true)
         })?;
@@ -495,6 +495,7 @@ impl Round {
         self.claim(db)?;
         let step = self.next.step.clone();
         let refused = match step {
+            Step::Judge(_) => Outcome::Unproven,
             Step::Review(_) => Outcome::Rejected,
             _ => Outcome::Regression,
         };
@@ -519,8 +520,11 @@ impl Round {
         Ok(approval.map(|sheet| (Reply::Judge(true), sheet)))
     }
 
-    fn drop_fix(&mut self, db: &Saving<'_>, end: Outcome) -> Result<()> {
-        let kind = self.next.step.kind().unwrap_or(Kind::Fix);
+    fn drop_row(&mut self, db: &Saving<'_>, end: Outcome) -> Result<()> {
+        let kind = match &self.next.step {
+            Step::Hunt => Kind::Bug,
+            step => step.kind().unwrap_or(Kind::Fix),
+        };
         assert!(self.row.iter().all(|row| row.run == Some(self.ticket.id)));
         if let Some(fix) = self.row.take_if(|row| row.body.kind() > kind) {
             line::done(db, &fix, end)?;
@@ -531,7 +535,7 @@ impl Round {
     }
 
     fn hand_on(&mut self, db: &Saving<'_>, refused: Outcome) -> Result<()> {
-        self.drop_fix(db, refused)?;
+        self.drop_row(db, refused)?;
         let above = self.row.take();
         let kind = above.as_ref().map(|row| row.body.kind());
         let Some(kind) = self.next.step.kind().or(kind) else {

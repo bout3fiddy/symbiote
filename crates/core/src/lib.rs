@@ -445,6 +445,12 @@ impl Retries {
                 self.mended = true;
                 return Some(Step::Hunt);
             }
+            (Step::Judge(proof), Reply::InvalidProbe)
+                if proof.claim.existing.is_none() && !self.mended =>
+            {
+                self.mended = true;
+                return Some(Step::Hunt);
+            }
             (Step::Repair(p), Reply::Repair(None)) => p,
             (Step::Verify(c), Reply::Verify { checks, probes }) if !verified(*checks, probes) => {
                 &c.proof

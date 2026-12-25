@@ -363,9 +363,7 @@ impl Draft {
                 ])
             }
             Body::Fix(edit) if self.run.is_none() => json!([self.parent, edit]),
-            Body::Proof(next) | Body::Fix(next) => {
-                json!([self.run, next["attempts"]["retries"]["repairs"]])
-            }
+            Body::Proof(next) | Body::Fix(next) => json!([self.run, next["attempts"]["retries"]]),
             Body::Approval(Approved::Given {}) => json!([self.run, self.parent]),
             Body::Approval(_) => json!([self.run]),
         };
