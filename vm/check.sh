@@ -110,6 +110,25 @@ side_by_side() {
     wait "$one" "$two" || :
 }
 
+used() {
+    systemctl show --value --property CPUUsageNSec "copy-$1.scope"
+}
+
+shares() {
+    busy='for _ in $(seq $(nproc)); do while :; do :; done & done; wait'
+    copy run check-a off 60 sh -c "$busy" &
+    one=$!
+    copy check check-b off 60 sh -c "$busy" &
+    two=$!
+    sleep 5
+    times=$(($(used check-b) / $(used check-a)))
+    [ "$times" -ge 3 ] && times="3 or more"
+    result "$times" "3 or more" "times the processor for the final check beside a busy agent"
+    copy end check-a
+    copy end check-b
+    wait "$one" "$two" || :
+}
+
 ends() {
     started=$(date +%s)
     code=0
@@ -121,11 +140,14 @@ ends() {
         "setsid sleep 7777 >/dev/null 2>&1 & sleep 1; pgrep -f 'sleep 7777'"
     pgrep -f "sleep 7777" >/dev/null && left=1 || left=0
     result "$left left" "0 left" "and does not outlive its command"
-    code=0
-    copy run check-a off 60 python3 -c "x = [bytearray(2**20) for _ in range(2**14)]" \
-        >"$said" 2>&1 || code=$?
-    result "$code" 137 "a command that takes all memory is ended"
+    for verb in run check; do
+        code=0
+        copy "$verb" check-a off 60 python3 -c "x = [bytearray(2**20) for _ in range(2**14)]" \
+            >"$said" 2>&1 || code=$?
+        result "$code" 137 "a $verb that takes all memory is ended"
+    done
     side_by_side
+    shares
     copy end check-a
     result "$?" 0 "nothing to end is no fault"
     copy drop check-c 2>/dev/null || true

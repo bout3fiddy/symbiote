@@ -4,7 +4,7 @@ umask 022
 
 usage() {
     echo "copy new NAME | copy publish NAME BASE | copy from BASE NAME" >&2
-    echo "copy run NAME on|off SECONDS COMMAND... | copy end NAME | copy drop NAME" >&2
+    echo "copy run|check NAME on|off SECONDS COMMAND... | copy end NAME | copy drop NAME" >&2
     echo "copy list | copy free" >&2
     exit 64
 }
@@ -33,8 +33,8 @@ is_base() {
 }
 
 run() {
-    name=$1 copy=$2 net=$3 secs=$4
-    shift 4
+    slice=$1 name=$2 copy=$3 net=$4 secs=$5
+    shift 5
     case $secs in
         "" | 0* | *[!0-9]* | ??????*) usage ;;
     esac
@@ -59,7 +59,7 @@ run() {
     drop="$drop --bounding-set=-all --no-new-privs --"
     own=/home/agent/project/.venv/bin:/home/agent/venv/bin
     tools=$own:/opt/tools/bin:/opt/tools/node/bin:/usr/local/cargo/bin:/usr/local/go/bin
-    exec systemd-run --quiet --scope --collect --slice=agents.slice \
+    exec systemd-run --quiet --scope --collect --slice="$slice" \
         --unit="copy-$name" -p TasksMax=2048 -p OOMPolicy=kill -- \
         timeout --kill-after=5 "$secs" \
         bwrap --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup \
@@ -108,13 +108,15 @@ case "$verb $#" in
         hold "$copy" --exclusive
         btrfs -q subvolume delete "$copy"
         ;;
-    run\ *)
+    run\ * | check\ *)
         [ $# -ge 4 ] || usage
+        slice=agents.slice
+        [ "$verb" = run ] || slice=checks.slice
         name=$1
         copy=$(at "$name")
         shift
         hold "$copy" --exclusive
-        run "$name" "$copy" "$@"
+        run "$slice" "$name" "$copy" "$@"
         ;;
     "end 1")
         copy=$(at "$1")

@@ -47,17 +47,23 @@ disk() {
     chmod 700 /srv/copies
 }
 
-limits() {
-    memory_mb=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
-    cat >/etc/systemd/system/agents.slice <<UNIT
+share() {
+    cat >"/etc/systemd/system/$1.slice" <<UNIT
 [Slice]
-MemoryMax=$((memory_mb - 1536))M
+MemoryMax=$2M
 MemorySwapMax=0
-CPUWeight=50
+CPUWeight=$3
 TasksMax=8192
 ManagedOOMMemoryPressure=kill
 ManagedOOMMemoryPressureLimit=40%
 UNIT
+}
+
+limits() {
+    memory_mb=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
+    checks_mb=$((memory_mb / 4))
+    share checks "$checks_mb" 400
+    share agents $((memory_mb - checks_mb - 1536)) 50
     command -v oomctl >/dev/null || apt-get install -yqq systemd-oomd >/dev/null
     install -d /etc/systemd/oomd.conf.d
     cat >/etc/systemd/oomd.conf.d/symbiote.conf <<'UNIT'

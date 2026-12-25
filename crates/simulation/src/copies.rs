@@ -10,6 +10,7 @@ use symbiote_engine::{SOURCE_BYTES_MAX, bounded};
 use symbiote_providers::machine::Machine;
 
 const STARTED: &str = "symbiote:started\n";
+const CHECK: &str = "exec python3 .symbiote-run.py";
 const FREE: &str = "99999999999\n";
 const OWN_SECS: u64 = 60;
 const COPIES_MAX: usize = 4096;
@@ -140,7 +141,11 @@ impl Machine for Folders {
         fs::create_dir_all(root())?;
         match args {
             ["run", _, "on", ..] => Ok(said(STARTED)),
-            ["run", name, "off", _, command @ ..] => self.run(name, command, (input, kept, secs)),
+            [verb @ ("run" | "check"), name, "off", _, command @ ..] => {
+                let is_check = command[command.len() - 1].ends_with(CHECK);
+                assert_eq!(*verb == "check", is_check, "another's share: {args:?}");
+                self.run(name, command, (input, kept, secs))
+            }
             ["end", _] => Ok(said("")),
             ["drop", base] if base.starts_with("base-") => Ok(said("")),
             ["free"] => Ok(said(FREE)),

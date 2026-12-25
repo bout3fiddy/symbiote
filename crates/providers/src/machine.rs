@@ -73,6 +73,7 @@ pub(crate) struct Limits {
 pub(crate) struct Copy<'a> {
     machine: &'a dyn Machine,
     pub name: String,
+    verb: &'static str,
 }
 
 pub(crate) fn digest(value: &Value) -> String {
@@ -121,7 +122,11 @@ impl<'a> Copy<'a> {
     pub(crate) fn known(machine: &'a dyn Machine, name: String) -> Self {
         assert!(!name.is_empty());
         assert!(!name.starts_with('-'));
-        Self { machine, name }
+        Self {
+            machine,
+            name,
+            verb: "run",
+        }
     }
 
     pub(crate) fn of(machine: &'a dyn Machine, plan: &Plan, name: String) -> Result<Self> {
@@ -154,7 +159,7 @@ impl<'a> Copy<'a> {
         let net = ["off", "on"][usize::from(is_online)];
         let shown = secs.to_string();
         let args = [
-            "run", &self.name, net, &shown, "bash", "-c", START, "bash", command,
+            self.verb, &self.name, net, &shown, "bash", "-c", START, "bash", command,
         ];
         let kept = [head + STARTED.len(), tail];
         let ran = self.machine.call(&args, input, kept, secs + WAIT_SECS);
@@ -290,7 +295,8 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
     };
     let files = archive(root)?;
     assert!(!files.is_empty());
-    let copy = Copy::of(machine, plan, passing())?;
+    let mut copy = Copy::of(machine, plan, passing())?;
+    copy.verb = "check";
     let output = copy.must(CHECK, files, limits);
     copy.drop()?;
     output

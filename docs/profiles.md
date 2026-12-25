@@ -44,7 +44,7 @@ The second command proves that the walls hold: it reports everything that gets t
 
 A project is prepared once for each commit and set of dependencies, with internet. Every model and every check then gets its own copy of that within a second, without internet. A copy takes only the space of what is changed in it. The six newest prepared projects are kept.
 
-A command of a model may take 2 minutes unless it asks for more, preparing a project 25, and a full check 50. All copies together get the machine's memory less 1.5 GB. A check that runs out of time, memory or disk says nothing about a fix, so the step is tried again later.
+A command of a model may take 2 minutes unless it asks for more, preparing a project 25, and a full check 50. Symbiote keeps 1.5 GB of the memory for itself, the checks have a quarter of the whole, and the models get the rest. A check also goes first at the processors, so busy models don't make a test miss its time limit. A check that runs out of time, memory or disk says nothing about a fix, so the step is tried again later.
 
 ## .symbiote.json
 
