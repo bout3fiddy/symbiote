@@ -625,11 +625,9 @@ impl Model for Reporter<'_> {
             None => assert!(stage["request"].is_null(), "told of a closed report"),
         }
         let told = stage["instructions"].as_str().context("missing words")?;
-        let messages = request["messages"].to_string();
         let is_search = told.contains("Find the code it rests on");
         let is_mend = told.contains("Your previous probe");
-        let is_first = !messages.contains("finding is recorded.");
-        let is_hunt = is_first && (is_mend || told.contains("OBJECTIVE:"));
+        let is_hunt = is_mend || told.contains("OBJECTIVE:");
         let model = request["model"].as_str().context("missing model")?;
         if is_hunt {
             self.hunters.push(model.to_owned());

@@ -196,8 +196,6 @@ fn check_history(
     let history = trace["prior_attempts"]
         .as_array()
         .context("missing history")?;
-    let (asked, history) = history.split_first().context("never asked on")?;
-    assert_eq!(asked["action"], "hunt");
     assert_eq!(history.len(), if repeated_review { 3 } else { 2 });
     assert_eq!(history[0]["action"], "prove");
     assert_eq!(history[1]["action"], "verify");

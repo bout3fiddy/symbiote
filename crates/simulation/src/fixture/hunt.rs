@@ -82,10 +82,6 @@ impl Model for Crew<'_> {
         let request = encode(input)?;
         let stage: Value = serde_json::from_str(stage_text(&request))?;
         let told = stage["instructions"].as_str().context("untold")?;
-        let last = request["messages"].as_array().and_then(|all| all.last());
-        if last.is_some_and(|last| last.to_string().contains("finding is recorded.")) {
-            return decode(input.profile, response(nothing()));
-        }
         let step = [
             ("SKEPTICAL REFUTATION", "judge"),
             ("Fix ONLY the single proven", "repair"),

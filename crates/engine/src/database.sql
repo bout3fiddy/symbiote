@@ -89,10 +89,7 @@ CREATE INDEX attempt_open ON attempt (run) WHERE record ->> '$.duration_ms' IS N
 
 CREATE VIEW working AS
 SELECT run AS id, record ->> '$.action' AS action FROM stage
-WHERE record ->> '$.duration_ms' IS NULL
-UNION ALL
-SELECT run, record ->> '$.action' FROM attempt
-WHERE record ->> '$.duration_ms' IS NULL AND record ->> '$.action' = 'hunt';
+WHERE record ->> '$.duration_ms' IS NULL;
 
 CREATE VIEW unfinished AS
 SELECT run.id, cut_offs, after_ms, next.record FROM next JOIN run ON run.id = next.run

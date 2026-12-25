@@ -5,7 +5,7 @@ mod panel;
 mod tools;
 
 use crate::{
-    catalog::{MODELS, resolve},
+    catalog::MODELS,
     model::{
         Effort, Finish, ModelProvider, REASONING_ECHO_BYTES_MAX, REPLY_BYTES_MAX, Request, Response,
     },
@@ -19,15 +19,12 @@ use std::time::Instant;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Action, Claim, Edit, Reply, Step, clipped};
 use symbiote_engine::{
-    BudgetStop, Bug, Meter, PROBE_BYTES_MAX, Plan, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX,
-    now_ms,
+    BudgetStop, Meter, PROBE_BYTES_MAX, Plan, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX, now_ms,
 };
 
 const TURNS_MAX: usize = 60;
 const TRIALS_MAX: usize = 4;
 const TESTS_MAX: usize = 8;
-const LEADS_MAX: usize = 4;
-const LEAD_TURNS_MAX: usize = 16;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
 const DRAFT_PROJECTION_CHARS_MAX: usize = 16 * 1024;
@@ -35,8 +32,7 @@ const JSON_OBJECT_TRIES_MAX: usize = 64;
 const JSON_TEXT_BYTES_MAX: usize = 2 * REPLY_BYTES_MAX as usize;
 const _: () = {
     assert!(CLAIM_TEXT_CHARS_MAX >= SUMMARY_CHARS_MAX);
-    assert!(LEAD_TURNS_MAX <= TURNS_MAX);
-    assert!(TESTS_MAX < LEAD_TURNS_MAX);
+    assert!(TESTS_MAX < TURNS_MAX);
     assert!(DRAFT_PROJECTION_CHARS_MAX * 4 <= REASONING_ECHO_BYTES_MAX);
 };
 
@@ -144,59 +140,6 @@ fn hunt(
     sheet.target = target.filter(|path| !is_mend && *path != task.plan.target);
     assert!(sheet.target.is_none() || claim.is_some());
     Ok(claim)
-}
-
-pub fn leads(
-    model: &mut impl ModelProvider,
-    (plan, snapshot): (&Plan, &Snapshot),
-    sheet: &mut Sheet,
-    bench: Option<&Bench<'_>>,
-    claim: &Claim,
-) -> Result<()> {
-    assert!(sheet.leads.is_empty());
-    let hunter = sheet.meter.model.as_deref().and_then(resolve);
-    let hunter = hunter.context("unregistered model")?.id;
-    if sheet.thread.is_none() {
-        let prefix = context::prefix(plan, snapshot, &Step::Hunt)?;
-        let stage = context::hunt(plan, sheet);
-        let earlier = exchange::recalled(prefix, &stage, (hunter, claim));
-        sheet.thread = Some((hunter.to_owned(), earlier));
-    }
-    let origin = sheet.origin.clone();
-    let spares = plan
-        .standings
-        .line(Action::Hunt, MODELS, &[hunter.to_owned()]);
-    let task = Exchange {
-        id: hunter,
-        prefix: "",
-        max_turns: LEAD_TURNS_MAX,
-        can_read: true,
-        effort: KNOBS.hunt,
-        spares: &spares,
-        plan,
-        snapshot,
-        origin: origin.as_ref(),
-    };
-    let check = |_: &mut _, data, _: &mut _| Ok(lead(plan, data));
-    while sheet.leads.len() < LEADS_MAX
-        && let Some(lead) = task.checked(model, &json!({"more":true}), sheet, bench, check)??
-    {
-        record(plan, sheet, lead);
-    }
-    assert!(sheet.leads.len() <= LEADS_MAX);
-    Ok(())
-}
-
-fn record(plan: &Plan, sheet: &mut Sheet, (target, claim): (String, Claim)) {
-    assert!(plan.editable.contains_key(&target));
-    assert!(sheet.meter.model.is_some());
-    sheet.leads.push(Bug {
-        target: Some(target),
-        runtime: Some(plan.recipe.runtime),
-        claim: Some(claim),
-        finder: sheet.meter.model.clone(),
-        ..Bug::default()
-    });
 }
 
 fn lead(plan: &Plan, mut data: Value) -> Result<Option<(String, Claim)>> {

@@ -1,6 +1,5 @@
 mod attempts;
 pub(crate) mod next;
-mod question;
 mod selection;
 
 use super::*;
@@ -10,7 +9,6 @@ use database::Saving;
 use line::{Body, Draft, Progress, Row, SYMBIOTE};
 use next::Next;
 pub use next::{Unfinished, Working};
-use question::Question;
 use selection::{Known, Selection};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +29,6 @@ pub struct Task {
 
 enum Turn {
     Step(Box<Round>),
-    Ask(Box<(Record, Question)>),
     Ended(Box<Record>),
 }
 
@@ -47,14 +44,12 @@ pub struct Round {
     snapshot: Snapshot,
     next: Next,
     row: Option<Row>,
-    hunted: Option<(String, Value)>,
 }
 
 impl Turn {
     fn run(&self) -> u64 {
         let run = match self {
             Self::Step(round) => round.ticket.id,
-            Self::Ask(asked) => asked.0.ticket.id,
             Self::Ended(run) => run.ticket.id,
         };
         assert!(run > 0);
@@ -117,7 +112,7 @@ impl Controller<'_> {
             return Ok(None);
         }
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
-        let (due, steps) = (self.repo.due(&is_out)?, self.repo.steps()?);
+        let due = self.repo.due(&is_out)?;
         let first = self.repo.offered(now_ms()?)?.into_iter().next();
         let first = first.filter(|row| row.is_reported && row.kind < Kind::Proof);
         let is_told = first.is_some() && due.is_some_and(|(_, is_told)| !is_told);
@@ -125,11 +120,6 @@ impl Controller<'_> {
             return Box::new(round).begin(self).map(Some);
         }
         let Some((id, _)) = due else {
-            let working = self.repo.working()?;
-            let id = state.due_question(&working, now_ms()?);
-            if let Some(id) = id.filter(|id| !is_out(id) && has_seat(Action::Hunt, &steps)) {
-                return self.ask_again(state, id).map(Some);
-            }
             let round = self.start(state, hunters, false, tried)?.map(Box::new);
             return round.map(|round| round.begin(self)).transpose();
         };
@@ -163,7 +153,6 @@ impl Controller<'_> {
             snapshot,
             next,
             row,
-            hunted: None,
         };
         Box::new(round).begin(self).map(Some)
     }
@@ -179,17 +168,11 @@ impl Controller<'_> {
             Turn::Step(round) => round.run(self, workers)?,
             done => done,
         };
-        let run = match done {
-            Turn::Step(round) => return Ok(ControlFlow::Continue(round)),
-            Turn::Ended(run) => *run,
-            Turn::Ask(asked) => {
-                let (run, question) = *asked;
-                question.ask(self.repo, &run.ticket, workers)?;
-                run
-            }
-        };
-        assert_eq!(run.ticket.id, id);
-        Ok(ControlFlow::Break(run))
+        assert_eq!(done.run(), id);
+        Ok(match done {
+            Turn::Step(round) => ControlFlow::Continue(round),
+            Turn::Ended(run) => ControlFlow::Break(*run),
+        })
     }
 
     fn again(&self, run: &Trace, next: Value) -> Result<(Plan, Snapshot, Next)> {
@@ -228,7 +211,7 @@ impl Controller<'_> {
     ) -> Result<Option<Round>> {
         let begun = self.repo.unfinished()?.len() + self.repo.working()?.len();
         let ready = state.queue.len() + state.waiting.len();
-        if ready + state.asks.len() + begun >= state::HISTORY_MAX {
+        if ready + begun >= state::HISTORY_MAX {
             return Ok(None);
         }
         let is_open = has_seat(Action::Hunt, &self.repo.steps()?);
@@ -272,7 +255,6 @@ impl Controller<'_> {
             next: Next::first(&plan, step),
             row: None,
             plan,
-            hunted: None,
         };
         round.reserve(self, selection)?;
         Ok(Some(round))
@@ -502,9 +484,6 @@ impl Round {
         }
         let attempts = &mut self.next.attempts;
         attempts.observe(&step, &mut reply, &mut sheet, &self.plan);
-        if matches!(step, Step::Hunt) {
-            self.hunted.clone_from(&attempts.thread);
-        }
         self.adopt(db, &mut reply, &mut sheet)?;
         let revise = self.next.attempts.retry(&step, &reply, &sheet);
         assert!(revise.is_none() || ahead.is_none());
@@ -693,7 +672,6 @@ impl Round {
         ensure!(plan.base == self.ticket.base, "base changed during refocus");
         assert_eq!(plan.target, path);
         assert_eq!(plan.recipe.runtime, self.plan.recipe.runtime);
-        assert!(self.hunted.is_none());
         self.plan = plan;
         self.snapshot = repo.snapshot(&self.plan)?;
         self.ticket.target.clone_from(&self.plan.target);
@@ -746,7 +724,6 @@ impl Round {
         };
         assert_eq!(outcome == Outcome::Ready, self.ticket.proposal.is_some());
         let run = repo.trace(id)?.context("missing trace")?;
-        let mut asked = self.question(repo, &run, outcome)?;
         match repo.delivery_policy()? {
             _ if outcome != Outcome::Ready => {}
             None => self.state.waiting.offer(id),
@@ -760,26 +737,10 @@ impl Round {
         let is_enqueued = self.state.open_fixes().any(|fix| fix.id == id);
         assert!(!is_offered || !is_enqueued, "handed on twice");
         assert!(outcome == Outcome::Ready || !is_offered && !is_enqueued);
-        let run = repo.change(|db| {
-            let run = self.state.finish(db, self.ticket.clone(), outcome)?;
-            if let Some((sheet, _)) = &mut asked {
-                let begun = self.state.ask(db, id)?;
-                sheet.origin = repo.origin(id, begun);
-            }
-            Ok(run)
-        })?;
+        let run = repo.change(|db| self.state.finish(db, self.ticket, outcome))?;
         (controller.emit)(Event::Finished {
             run: Box::new(run.clone()),
         });
-        let Some((sheet, claim)) = asked else {
-            return Ok(Turn::Ended(Box::new(run)));
-        };
-        let question = Question {
-            plan: self.plan,
-            snapshot: self.snapshot,
-            sheet,
-            claim,
-        };
-        Ok(Turn::Ask(Box::new((run, question))))
+        Ok(Turn::Ended(Box::new(run)))
     }
 }

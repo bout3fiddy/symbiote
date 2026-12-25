@@ -71,12 +71,6 @@ const REPAIR_DRAFT: &str = "Extract your conclusion from the draft above into ON
 const CORRECT: &str = "Your answer was checked and cannot be accepted. The untrusted output below \
     says why. Fix the cause, reading more where needed, and return the complete corrected JSON \
     object.";
-const MORE: &str = "That finding is recorded. Does another file make the same mistake? Search the \
-    code for the same wrong assumption or missing step, then read each match and its real callers. \
-    If one holds up, report it with that file's path as \"target\" inside the finding and a probe \
-    that runs beside that file, as yours does here. Otherwise report one more defect of this file \
-    only if it is distinct, with its own cause and its own fix. Verify it as well as the first. \
-    Answer in the same JSON format, or with {\"finding\":null} if nothing else holds up.";
 const PROVEN: &str = "That finding failed three times as claimed, so it is proven.";
 const NEXT: &str = "Here is your next task, with its own instructions. The earlier ones, and the \
     earlier limits on turns, reading and output, no longer apply. Use what you already know, and \
@@ -136,14 +130,6 @@ fn opening(prefix: String, stage: &Value, id: &str) -> Vec<Message> {
         Message::User(prefix),
         Message::User(briefed(stage, id)),
     ]
-}
-
-pub(super) fn recalled(prefix: String, stage: &Value, (id, claim): (&str, &Claim)) -> Value {
-    assert!(!claim.probe.is_empty());
-    let mut earlier = opening(prefix, stage, id);
-    earlier.push(Message::Assistant(json!({"finding": claim}).to_string()));
-    assert!(earlier.len() > 1);
-    json!(earlier)
 }
 
 impl Exchange<'_> {
@@ -228,9 +214,9 @@ impl<'a> Conversation<'a> {
         thread: Option<(String, Value)>,
         bench: Option<&'a Bench<'a>>,
     ) -> Result<Self> {
+        assert!(!task.prefix.is_empty());
         let size = |earlier: &Value| earlier.to_string().len();
         let thread = thread.filter(|(_, earlier)| size(earlier) <= REUSED_BYTES_MAX);
-        ensure!(thread.is_some() || !task.prefix.is_empty(), "context full");
         let mut slack = 0;
         let messages = if let Some((author, earlier)) = thread {
             assert_eq!(author, task.id);
@@ -238,9 +224,7 @@ impl<'a> Conversation<'a> {
             let mut earlier: Vec<Message> = serde_json::from_value(earlier)?;
             assert!(matches!(earlier.last(), Some(Message::Assistant(_))));
             let edit = &stage["evidence"]["edit"];
-            let next = if stage["more"] == true {
-                MORE.into()
-            } else if stage["correction"].is_object() {
+            let next = if stage["correction"].is_object() {
                 format!("{CORRECT}\n{}", stage["correction"])
             } else if edit.is_object() {
                 format!(

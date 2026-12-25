@@ -93,11 +93,9 @@ impl<H: Host> Service<'_, H> {
         if !self.repo.working()?.is_empty() {
             return Ok(0);
         }
-        let state = self.repo.state()?;
         let now_ms = now_ms()?;
         let unfinished = self.repo.unfinished()?;
-        let left = unfinished.iter().chain(&state.asks);
-        let first_ms = left.map(|run| run.after_ms).min();
+        let first_ms = unfinished.iter().map(|run| run.after_ms).min();
         assert!(first_ms.is_some() || unfinished.is_empty());
         let wait_ms = first_ms.map_or(DAY_MS, |at_ms| at_ms.saturating_sub(now_ms));
         Ok(wait_ms.div_ceil(1000).min(DAY_SECS))

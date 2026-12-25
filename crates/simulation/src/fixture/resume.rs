@@ -137,10 +137,7 @@ fn carried_on(case: Sample, at: usize, end: End) -> Result<()> {
     let done = told(&run["stages"]);
     let steps = done.as_array().into_iter().flatten().map(|step| &step[0]);
     assert_eq!(json!(steps.collect::<Vec<_>>()), json!(STEPS));
-    let late = run["prior_attempts"].as_array().context("no attempts")?;
-    let (asked, tried) = late.split_last().context("never asked on")?;
-    assert_eq!(told(&json!(tried)), lost);
-    assert_eq!(told(&json!([asked])), json!([["hunt", "no_finding"]]));
+    assert_eq!(told(&run["prior_attempts"]), lost);
     assert!(repo.unfinished()?.is_empty());
     Ok(())
 }
@@ -231,17 +228,9 @@ fn held_file(case: Sample) -> Result<()> {
     let after = [&before[..], &[(3, 0)]].concat();
     assert_eq!(waits()?, after, "a restart cut another wait short");
     repo.write("UPDATE next SET record = '{}' WHERE run = 3", [])?;
-    let mut state = repo.state()?;
-    state.asks.push(symbiote_engine::Unfinished {
-        id: 2,
-        ..Default::default()
-    });
-    repo.save(&state)?;
-    for id in [3, 2] {
-        let run = next_round(&repo, case, "")?.0;
-        let ended = (run.ticket.id, run.outcome);
-        assert_eq!(ended, (id, Outcome::Interrupted), "asked on too early");
-    }
+    let run = next_round(&repo, case, "")?.0;
+    let ended = (run.ticket.id, run.outcome);
+    assert_eq!(ended, (3, Outcome::Interrupted), "another run first");
     Ok(())
 }
 

@@ -2,9 +2,9 @@ use crate::Trace;
 use crate::acceptance::Delivery;
 use crate::database::{self, Saving};
 use crate::git::{Base, Repo};
-use crate::journal::{self, Late};
+use crate::journal;
 use crate::line;
-use crate::round::next::{self, Unfinished, Working};
+use crate::round::next;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -13,7 +13,7 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 use symbiote_core::accept::{Phase, UNSETTLED_MAX};
-use symbiote_core::{Action, Budget, Outcome, handover::Handover, schedule::CutOff};
+use symbiote_core::{Budget, Outcome, handover::Handover, schedule::CutOff};
 use tempfile::NamedTempFile;
 
 pub(crate) const HISTORY_MAX: usize = 50;
@@ -87,8 +87,6 @@ pub struct State {
     pub queue: Vec<Delivery>,
     #[serde(default, skip_serializing_if = "Handover::is_empty")]
     pub waiting: Handover,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub asks: Vec<Unfinished>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flaky: Vec<String>,
     #[serde(default)]
@@ -185,7 +183,7 @@ impl Repo {
                     state.leave(db, *id, CutOff::Killed)?;
                 }
                 for id in &fixes {
-                    if journal::close_late(db, *id, Late::Recheck)? {
+                    if journal::close_late(db, *id)? {
                         next::cut_off(db, *id, CutOff::Killed)?;
                     }
                 }
@@ -248,8 +246,6 @@ impl State {
             self.queue.len() <= HISTORY_MAX
                 && self.waiting.len() <= HISTORY_MAX
                 && self.waiting.ids().all(|id| id <= self.sequence)
-                && self.asks.len() <= HISTORY_MAX
-                && self.asks.iter().all(|ask| ask.id <= self.sequence)
                 && self.flaky.len() <= FLAKY_MAX,
             "invalid queue size"
         );
@@ -356,65 +352,15 @@ impl State {
         Ok(())
     }
 
-    pub(crate) fn ask(&mut self, db: &Saving<'_>, id: u64) -> Result<u64> {
-        if !self.asks.iter().any(|ask| ask.id == id) {
-            self.asks.push(Unfinished {
-                id,
-                ..Unfinished::default()
-            });
-        }
-        assert!(self.asks.len() <= HISTORY_MAX);
-        assert!(self.asks.iter().any(|ask| ask.id == id));
-        let mut begun = 0;
-        journal::update(db, id, |trace| {
-            begun = trace.begin_late(Action::Hunt)?;
-            Ok(())
-        })?;
-        assert!(begun > 0);
-        self.save(db)?;
-        Ok(begun)
-    }
-
-    pub(crate) fn due_question(&self, working: &[Working], now: u64) -> Option<u64> {
-        assert!(now > 0);
-        assert!(self.asks.len() <= HISTORY_MAX);
-        let is_running = |id| working.iter().any(|run| run.id == id);
-        let mut due = self.asks.iter().filter(|ask| ask.is_due(now));
-        due.find(|ask| !is_running(ask.id)).map(|ask| ask.id)
-    }
-
-    pub(crate) fn ask_later(&mut self, id: u64, by: CutOff) {
-        assert!(id > 0);
-        let asked = self.asks.len();
-        for ask in self.asks.iter_mut().filter(|ask| ask.id == id) {
-            *ask = ask.cut_off(by);
-        }
-        self.asks.retain(|ask| !ask.is_given_up());
-        assert!(self.asks.len() + 1 >= asked);
-        assert!(by != CutOff::Unpriced || self.asks.iter().all(|ask| ask.id != id));
-    }
-
-    pub(crate) fn answered(&mut self, id: u64) {
-        assert!((1..=self.sequence).contains(&id));
-        self.asks.retain(|ask| ask.id != id);
-        assert!(self.asks.iter().all(|ask| ask.id != id));
-    }
-
     pub(crate) fn leave(&mut self, db: &Saving<'_>, id: u64, by: CutOff) -> Result<Record> {
         let run = journal::trace(db, id)?.context("missing trace")?;
         let ticket = run.run;
-        if let Some(outcome) = run.outcome {
-            journal::close_late(db, id, Late::Question)?;
-            self.ask_later(id, by);
-            self.save(db)?;
-            return Ok(Record { ticket, outcome });
-        }
+        assert!(run.outcome.is_none());
         let goes_on = next::cut_off(db, id, by)?;
         assert!(!goes_on || by != CutOff::Unpriced);
         if !goes_on || run.prior_attempts.len() >= journal::STAGES_MAX {
             return self.finish(db, ticket, Outcome::Interrupted);
         }
-        assert!(run.finished_ms.is_none());
         journal::update(db, id, Trace::set_aside)?;
         self.save(db)?;
         let outcome = Outcome::Interrupted;

@@ -1,6 +1,5 @@
 use super::*;
 use std::time::Duration;
-use symbiote_engine::Sheet;
 
 const HOLD: Duration = Duration::from_millis(300);
 const KEY: &str = "worker:Bun";
@@ -59,8 +58,6 @@ pub(super) fn replay(case: Sample) -> Result<()> {
     ] {
         check(case, event).with_context(|| format!("{event:?} during a re-check"))?;
     }
-    late_answer(case, false)?;
-    late_answer(case, true)?;
     new_policy(case)
 }
 
@@ -92,120 +89,6 @@ fn new_policy(case: Sample) -> Result<()> {
         ..Default::default()
     };
     reopened::settle(&repo, 1, case, &mut host).map(drop)
-}
-
-struct Killed;
-
-impl Workers for Killed {
-    fn execute(&mut self, _: &Step, _: &Plan, _: &Snapshot, _: &mut Sheet) -> Result<Reply> {
-        panic!("killed during verification")
-    }
-}
-
-struct Late<'a> {
-    is_killed: bool,
-    repo: &'a Repo,
-    case: Sample,
-    team: Team<resume::AnyStage, Disposable>,
-    host: MemHost,
-}
-
-impl Late<'_> {
-    fn moved(&mut self) -> Result<Value> {
-        advance(self.repo, self.case, Change::Disjoint)?;
-        self.host.main = self.repo.base()?.head;
-        let mut idle = RebaseProbe::new(self.case, Verdict::Approve)?;
-        let host = &mut self.host;
-        self.repo.accept_with(1, || Ok(host), Some(&mut idle))
-    }
-}
-
-impl Workers for Late<'_> {
-    fn execute(
-        &mut self,
-        step: &Step,
-        plan: &Plan,
-        snapshot: &Snapshot,
-        sheet: &mut Sheet,
-    ) -> Result<Reply> {
-        self.team.execute(step, plan, snapshot, sheet)
-    }
-    fn ask_on(
-        &mut self,
-        plan: &Plan,
-        snapshot: &Snapshot,
-        sheet: &mut Sheet,
-        claim: &symbiote_core::Claim,
-    ) -> Result<()> {
-        let moved = self.moved()?;
-        assert_eq!(moved["pending"]["base"], self.host.main);
-        for _ in 0..if self.is_killed { SETTLE_STEPS_MAX } else { 0 } {
-            let host = &mut self.host;
-            self.repo.accept_with(1, || Ok(host), Some(&mut Killed))?;
-        }
-        self.team.ask_on(plan, snapshot, sheet, claim)?;
-        assert!(!sheet.meter.calls.is_empty());
-        Ok(())
-    }
-}
-
-fn round(repo: &Repo, workers: &mut impl Workers) -> Result<Option<Outcome>> {
-    crate::delivery::preflight(repo)?;
-    let mut controller = Controller {
-        repo,
-        options: options(),
-        emit: &mut |_| {},
-    };
-    Ok(controller.round(workers)?.map(|run| run.outcome))
-}
-
-fn late_answer(case: Sample, is_killed: bool) -> Result<()> {
-    let dir = tempdir()?;
-    let repo = init(dir.path(), case)?;
-    let mut team = Late {
-        is_killed,
-        repo: &repo,
-        case,
-        team: Team {
-            model: resume::AnyStage(case, "supported"),
-            sandbox: Disposable::new(case)?,
-        },
-        host: MemHost::default(),
-    };
-    let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| round(&repo, &mut team)));
-    assert_eq!(first.is_err(), is_killed);
-    if let Ok(run) = first {
-        assert_eq!(run?, Some(Outcome::Ready));
-    }
-    let base = &repo.inspect(1, false)?["run"]["base"]["head"];
-    assert_eq!(*base, team.host.main, "a late answer moved a fix back");
-    let mut lost = json!([]);
-    if is_killed {
-        let tries = "SELECT json_quote(cut_offs) FROM next";
-        assert_eq!(repo.read::<u32>(tries, [])?, [0]);
-        assert_eq!(repo.recover_workers()?, [1]);
-        assert_eq!(repo.read::<u32>(tries, [])?, [1]);
-        lost = json!([["hunt", "interrupted"], ["prove", "interrupted"]]);
-        assert_eq!(
-            resume::told(&repo.inspect(1, false)?["prior_attempts"]),
-            lost
-        );
-    }
-    reopened::settle(&repo, 1, case, &mut team.host)?;
-    if is_killed {
-        assert_eq!(round(&repo, &mut team.team)?, Some(Outcome::Landed));
-    }
-    let run = repo.inspect(1, false)?;
-    let late = resume::told(&run["prior_attempts"]);
-    let late = late.as_array().context("no attempts")?;
-    let known = lost.as_array().context("no attempts")?;
-    assert!(known.iter().all(|stage| late.contains(stage)), "{late:?}");
-    let asked = late
-        .iter()
-        .filter(|stage| **stage == json!(["hunt", "no_finding"]));
-    assert_eq!(asked.count(), 1, "{late:?}");
-    assert!(repo.state()?.asks.is_empty());
-    Ok(())
 }
 
 fn check(case: Sample, event: Meanwhile) -> Result<()> {

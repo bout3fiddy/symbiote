@@ -125,21 +125,6 @@ impl Stage {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Late {
-    Question,
-    Recheck,
-}
-
-impl Late {
-    fn of(action: Action) -> Self {
-        match action {
-            Action::Hunt => Self::Question,
-            _ => Self::Recheck,
-        }
-    }
-}
-
 fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
@@ -417,37 +402,29 @@ impl Trace {
             .filter_map(|s| s.meter.summary.as_ref())
     }
 
-    fn open_late(&mut self, late: Late) -> Option<&mut Stage> {
+    fn open_late(&mut self) -> Option<&mut Stage> {
         assert!(self.prior_attempts.len() <= STAGES_MAX);
-        let is_it =
-            |stage: &&mut Stage| stage.duration_ms.is_none() && Late::of(stage.action) == late;
-        let open = self.prior_attempts.iter_mut().find(is_it);
+        let mut late = self.prior_attempts.iter_mut();
+        let open = late.find(|stage| stage.duration_ms.is_none());
         assert!(open.as_ref().is_none_or(|open| open.result == "pending"));
         open
-    }
-
-    pub(crate) fn has_room(&self) -> bool {
-        assert!(self.prior_attempts.len() <= STAGES_MAX);
-        self.prior_attempts.len() < STAGES_MAX
     }
 
     pub(crate) fn begin_late(&mut self, action: Action) -> Result<u64> {
         assert!(self.outcome.is_some());
         assert!(!matches!(action, Action::Repair | Action::Publish));
-        let late = Late::of(action);
-        ensure!(self.open_late(late).is_none(), "an attempt is running");
-        let is_idle = |stage: &mut Stage| {
-            Late::of(stage.action) == late && stage.result == "error" && stage.meter.is_idle()
-        };
+        ensure!(self.open_late().is_none(), "an attempt is running");
+        let is_idle = |stage: &mut Stage| stage.result == "error" && stage.meter.is_idle();
         self.prior_attempts.pop_if(is_idle);
-        ensure!(self.has_room(), "history full");
+        ensure!(self.prior_attempts.len() < STAGES_MAX, "history full");
         let begun = self.begun_ms(None)?;
         self.prior_attempts.push(Stage::pending(action, begun));
-        assert!(self.open_late(late).is_some());
+        assert!(self.open_late().is_some());
         Ok(begun)
     }
 
     pub(crate) fn latest(&self) -> u64 {
+        assert!(self.prior_attempts.len() <= STAGES_MAX);
         let known = self.stages.iter().chain(&self.prior_attempts);
         known.map(|stage| stage.started_ms).max().unwrap_or(0)
     }
@@ -462,7 +439,7 @@ impl Trace {
 
     pub(crate) fn last_recheck(&self, after: u64) -> Option<(Action, bool)> {
         assert!(self.run.proposal.is_some());
-        let is_own = |s: &&Stage| s.started_ms > after && Late::of(s.action) == Late::Recheck;
+        let is_own = |s: &&Stage| s.started_ms > after && s.action != Action::Hunt;
         let mut own = self.prior_attempts.iter().filter(is_own);
         let last = own.rfind(|stage| stage.is_done())?;
         let is_good = matches!(&*last.result, "reproduced" | "passed" | "approved");
@@ -477,27 +454,9 @@ impl Trace {
     ) -> Result<()> {
         assert!(self.run.proposal.is_some());
         let (label, meter) = self.told(sheet, reply);
-        let open = self.open_late(Late::Recheck);
-        let open = open.context("missing re-check")?;
+        let open = self.open_late().context("missing re-check")?;
         assert_ne!(open.action, Action::Repair);
         open.measure(label, meter)
-    }
-
-    pub(crate) fn asked_on(&mut self, label: &str, meter: Meter) -> Result<()> {
-        assert!(self.outcome.is_some());
-        let open = self.open_late(Late::Question);
-        let open = open.context("missing question")?;
-        assert_eq!(open.action, Action::Hunt);
-        open.measure(label, meter)
-    }
-
-    pub(crate) fn is_asked_on(&self) -> bool {
-        assert!(self.prior_attempts.len() <= STAGES_MAX);
-        let mut late = self.prior_attempts.iter();
-        let is_answer = |stage: &Stage| Late::of(stage.action) == Late::Question && stage.is_done();
-        let is_asked = late.any(is_answer);
-        assert!(!is_asked || self.outcome.is_some());
-        is_asked
     }
 
     pub(crate) fn final_verification(&self) -> Option<&Stage> {
@@ -606,14 +565,9 @@ impl Trace {
             "invalid trace base"
         );
         let is_open = |stage: &&Stage| stage.duration_ms.is_none();
-        let late = self.prior_attempts.iter().filter(is_open);
-        let late: Vec<_> = late.map(|stage| Late::of(stage.action)).collect();
         ensure!(
             self.stages.iter().rev().skip(1).filter(is_open).count() == 0
-                && matches!(
-                    late[..],
-                    [] | [_] | [Late::Question, Late::Recheck] | [Late::Recheck, Late::Question]
-                ),
+                && self.prior_attempts.iter().filter(is_open).count() <= 1,
             "unresolved prior stage"
         );
         for s in self.stages.iter().chain(&self.prior_attempts) {
@@ -884,14 +838,14 @@ pub(crate) fn prove(db: &Saving<'_>, id: u64, proof: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn close_late(db: &Saving<'_>, id: u64, late: Late) -> Result<bool> {
+pub(crate) fn close_late(db: &Saving<'_>, id: u64) -> Result<bool> {
     assert!(id > 0);
     let mut run = trace(db, id)?.context("missing trace")?;
-    let Some(open) = run.open_late(late) else {
+    let Some(open) = run.open_late() else {
         return Ok(false);
     };
     open.finish("interrupted", now()?.saturating_sub(open.started_ms));
-    assert!(run.open_late(late).is_none());
+    assert!(run.open_late().is_none());
     save(db, &run)?;
     Ok(true)
 }

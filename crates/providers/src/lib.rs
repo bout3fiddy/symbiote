@@ -204,23 +204,4 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         assert!(stopped || matches!(verdict, Ok(Reply::Judge(true))));
         (verdict, ahead.filter(|reply| reply.is_ok() || !stopped))
     }
-    fn ask_on(
-        &mut self,
-        plan: &Plan,
-        snapshot: &Snapshot,
-        sheet: &mut Sheet,
-        claim: &Claim,
-    ) -> Result<()> {
-        assert!(sheet.meter.model.is_some());
-        assert!(sheet.meter.calls.is_empty());
-        let sandbox = RefCell::new(&mut self.sandbox);
-        let bench = bench(&sandbox, (plan, snapshot));
-        inference::leads(
-            &mut self.model,
-            (plan, snapshot),
-            sheet,
-            Some(&bench),
-            claim,
-        )
-    }
 }

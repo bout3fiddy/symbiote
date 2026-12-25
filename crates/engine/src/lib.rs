@@ -39,7 +39,7 @@ pub use state::{Proposal, Record, State, Ticket, Undo, atomic};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use symbiote_core::schedule::CutOff;
-use symbiote_core::{Action, Candidate, Claim, Limit, Outcome, Reply, Step};
+use symbiote_core::{Action, Candidate, Limit, Outcome, Reply, Step};
 
 #[derive(Debug)]
 pub struct StreamFailure;
@@ -105,9 +105,6 @@ pub trait Workers {
         _: Work<'_>,
     ) -> (Result<Reply>, Option<Result<Reply>>) {
         (self.execute(step, plan, snapshot, sheet), None)
-    }
-    fn ask_on(&mut self, _: &Plan, _: &Snapshot, _: &mut Sheet, _: &Claim) -> Result<()> {
-        Ok(())
     }
 }
 

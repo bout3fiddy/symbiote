@@ -132,7 +132,7 @@ fn crowded(case: Sample) -> Result<()> {
     let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
     let sql =
         "INSERT INTO attempt (run, nr, record) SELECT run, ?1, record FROM stage WHERE nr = 0";
-    for nr in 1..ATTEMPTS {
+    for nr in 0..ATTEMPTS {
         repo.write(sql, [nr])?;
     }
     advance(&repo, case, Change::Disjoint)?;
@@ -232,14 +232,10 @@ fn check_history(trace: &Value) -> Result<()> {
     let history = trace["prior_attempts"]
         .as_array()
         .context("missing attempts")?;
-    let (done, reviews) = history.split_at(3);
+    let (done, reviews) = history.split_at(2);
     assert_eq!(
         resume::told(&json!(done)),
-        json!([
-            ["hunt", "no_finding"],
-            ["prove", "reproduced"],
-            ["verify", "passed"]
-        ])
+        json!([["prove", "reproduced"], ["verify", "passed"]])
     );
     assert_eq!(reviews.len(), CUT_OFFS as usize);
     for review in reviews {

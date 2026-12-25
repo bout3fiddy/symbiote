@@ -52,16 +52,14 @@ impl Told {
 
     pub fn stopped_late(&self, at: Action, patch: &Value) -> Result<(Vec<Self>, u64)> {
         let mut own = self.clone();
-        let is_question = |step: &Value| step[0] == json!(Action::Hunt);
-        for step in own.late.iter_mut().filter(|step| !is_question(step)) {
+        for step in &mut own.late {
             let nr = place(&own.stages, &step[0])?;
             std::mem::swap(step, &mut own.stages[nr]);
         }
         let mut next = own.clone();
         let nr = place(&own.late, &json!(at))?;
         refuse(&mut own.late[nr..]);
-        let mut rechecks = own.late.iter().filter(|step| !is_question(step));
-        if rechecks.all(|step| step[1] != "error") {
+        if own.late.iter().all(|step| step[1] != "error") {
             return Ok((vec![own], 1));
         }
         let failure = "The earlier patch has not been confirmed on this revision.";
@@ -69,8 +67,7 @@ impl Told {
             json!({"earlier_failures":[failure],"prior":{"approved_patch":patch}});
         next.stages[2][2][0][0] = Value::Null;
         next.stages.remove(0);
-        next.late
-            .retain(|step| at == Action::Hunt && is_question(step));
+        next.late.clear();
         Ok((vec![own, next], 2))
     }
 }

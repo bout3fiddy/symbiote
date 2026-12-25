@@ -95,13 +95,6 @@ fn hunting(plan: &Plan) -> String {
     told
 }
 
-pub(super) fn hunt(plan: &Plan, sheet: &mut Sheet) -> Value {
-    assert!(sheet.correction.is_none());
-    let stage = message(&Step::Hunt, plan, &hunting(plan), Value::Null, sheet);
-    assert!(stage["correction"].is_null());
-    stage
-}
-
 pub(crate) fn writers(plan: &Plan) -> [&'static str; 2] {
     let pick = |seat, without: &[String]| {
         let writer = plan.standings.pick(Action::Repair, seat, MODELS, without);

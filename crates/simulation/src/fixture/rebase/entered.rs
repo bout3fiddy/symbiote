@@ -91,11 +91,13 @@ fn once(case: Sample) -> Result<()> {
     let nowhere = till.pay(5, Charge::Answered(PRICE))?;
     assert_eq!(till.told()?, (paid, vec![nowhere]), "forgot a request");
 
+    let again = till.begun("publish")? + 1;
+    let sql = "INSERT INTO attempt SELECT run, 0, json_set(record, '$.started_ms', ?1)
+        FROM stage WHERE record ->> '$.action' = 'verify'";
+    assert_eq!(till.repo.write(sql, [again])?, 1);
     let sql = "UPDATE attempt SET record = json_set(record, '$.duration_ms', ?1, '$.result', ?2)";
     assert_eq!(till.repo.write(sql, (None::<u64>, "pending"))?, 1);
-    let asked = "SELECT record -> '$.started_ms' FROM attempt";
-    let asked = till.repo.read::<u64>(asked, [])?.pop();
-    let running = till.pay(asked.context("never asked on")?, Charge::Answered(PRICE))?;
+    let running = till.pay(again, Charge::Answered(PRICE))?;
     let left = vec![nowhere, running];
     assert_eq!(till.told()?, (paid, left), "wrote into a running attempt");
     assert_eq!(till.repo.write(sql, (1, "interrupted"))?, 1);

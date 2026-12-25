@@ -121,10 +121,7 @@ fn attempt(repo: &Repo, case: Sample, fault: Fault, early: bool) -> Result<Attem
             .filter(move |c| !recalled(c))
     };
     let calls = pair.team.model.asked.len();
-    let found = |stage: &&Value| stage["action"] == "hunt" && stage["result"] == "found";
-    let is_over = !matches!(run.outcome, Outcome::Interrupted | Outcome::Refuted);
-    let more = usize::from(is_over && stages.iter().any(found));
-    assert_eq!(billed().count(), calls + more, "{fault:?} hid a call");
+    assert_eq!(billed().count(), calls, "{fault:?} hid a call");
     let repairs = stages.iter().filter(|stage| stage["action"] == "repair");
     let steps = stages.iter().map(|s| [&s["action"], &s["result"]]);
     let health = &repo.report(1)?["health"];
@@ -187,15 +184,6 @@ impl Workers for Pair<'_> {
         }
         self.team.sandbox.readers = vec![now.1.path().to_owned(), next.1.path().to_owned()];
         self.team.execute_both(plan, now, next)
-    }
-    fn ask_on(
-        &mut self,
-        plan: &Plan,
-        snapshot: &Snapshot,
-        sheet: &mut symbiote_engine::Sheet,
-        claim: &symbiote_core::Claim,
-    ) -> Result<()> {
-        self.team.ask_on(plan, snapshot, sheet, claim)
     }
 }
 

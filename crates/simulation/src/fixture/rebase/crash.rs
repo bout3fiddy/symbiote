@@ -75,11 +75,6 @@ pub(super) fn replay() -> Result<()> {
         let [all] = &whole.tally.runs[..] else {
             bail!("not one run");
         };
-        let asked = json!(all.late).to_string();
-        assert!(
-            asked.contains("That finding is recorded."),
-            "never asked on"
-        );
         assert!(whole.saves < SAVES_MAX && whole.charges < SAVES_MAX);
         assert!(whole.saves > 0 && whole.charges > 0);
         let next = AtomicU64::new(0);
@@ -171,7 +166,7 @@ fn live(way: Way, death: Death) -> Result<Life> {
             }
             step => step?,
         }
-        if scene.is_over()? {
+        if scene.landed()?.is_some() {
             return Ok(Life {
                 requests: bills.len(),
                 unsaved,
@@ -334,10 +329,6 @@ impl Scene {
         Ok(landed.first().copied())
     }
 
-    fn is_over(&self) -> Result<bool> {
-        Ok(self.landed()?.is_some() && self.repo.state()?.asks.is_empty())
-    }
-
     fn end(&self) -> Result<Value> {
         let state = self.repo.state()?;
         let open = self.repo.working()?.len() + state.waiting.len() + state.open_fixes().count();
@@ -424,15 +415,5 @@ impl Workers for Mortal {
             Ok(()) => self.team.execute_both(plan, now, next),
             Err(killed) => (Err(killed), None),
         }
-    }
-    fn ask_on(
-        &mut self,
-        plan: &Plan,
-        snapshot: &Snapshot,
-        sheet: &mut Sheet,
-        claim: &symbiote_core::Claim,
-    ) -> Result<()> {
-        self.begin(sheet)?;
-        self.team.ask_on(plan, snapshot, sheet, claim)
     }
 }

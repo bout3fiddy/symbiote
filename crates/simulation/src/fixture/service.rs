@@ -41,7 +41,6 @@ struct Switches {
     revision: AtomicU64,
     is_muddled: AtomicBool,
     is_fruitless: AtomicBool,
-    is_mute: AtomicBool,
     is_held: AtomicBool,
 }
 
@@ -153,16 +152,6 @@ impl<W: Workers> Workers for Shift<'_, W> {
         next: Work<'_>,
     ) -> (Result<Reply>, Option<Result<Reply>>) {
         self.0.execute_both(plan, now, next)
-    }
-    fn ask_on(
-        &mut self,
-        plan: &Plan,
-        snapshot: &Snapshot,
-        sheet: &mut Sheet,
-        claim: &symbiote_core::Claim,
-    ) -> Result<()> {
-        ensure!(!self.1.is_mute.swap(false, Ordering::Relaxed), "no answer");
-        self.0.ask_on(plan, snapshot, sheet, claim)
     }
 }
 
@@ -460,19 +449,11 @@ fn unattended(case: Sample) -> Result<()> {
         assert_eq!(seen.until("provider_budget")?["wait_secs"], DAY_SECS);
         assert_eq!(repo.state()?.sequence, 0, "worked without an allowance");
         seen.switches.is_spent.store(false, Ordering::Relaxed);
-        seen.switches.is_mute.store(true, Ordering::Relaxed);
         seen.wake()?;
-        let wait_secs = seen.until("daily_limit")?["wait_secs"].as_u64();
-        assert!(matches!(wait_secs, Some(30..=60)), "{wait_secs:?}");
+        assert!(seen.rests()?);
         let state = repo.state()?;
         assert_eq!((state.sequence, state.budget.rounds), (1, 1));
         assert!(state.waiting.contains(1), "lost a finished fix");
-        assert_eq!(state.asks.len(), 1, "forgot what it did not ask");
-        seen.change(|state| state.asks[0].after_ms = 0)?;
-        assert!(seen.rests()?);
-        let state = repo.state()?;
-        assert!(state.asks.is_empty(), "never asked again");
-        assert_eq!((state.sequence, state.budget.rounds), (1, 1));
         let others = 2..=12;
         add(&repo, "other.py", case.source)?;
         seen.switches.is_fruitless.store(true, Ordering::Relaxed);
