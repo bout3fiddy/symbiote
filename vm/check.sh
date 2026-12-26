@@ -119,6 +119,17 @@ side_by_side() {
     copy end check-b
     result "$(alive 5551) $(alive 5552)" "gone gone" "until it is ended too"
     wait "$one" "$two" || :
+    code=0
+    started=$(date +%s)
+    for secs in 0.003 0.005 0.007 0.009 0.011 0.013; do
+        copy run check-a on 60 sleep 5551 2>/dev/null &
+        sleep "$secs"
+        copy end check-a || code=$?
+    done
+    [ $(($(date +%s) - started)) -le 60 ] || code=slow
+    result "$code" 0 "a command is ended while it starts"
+    copy end check-a
+    wait "$!" || :
 }
 
 told() {

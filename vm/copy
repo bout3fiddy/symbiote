@@ -20,12 +20,18 @@ at() {
 hold() {
     [ -d "$1" ] || usage
     exec 9<"$1"
-    flock --wait 30 --conflict-exit-code 75 "$2" 9
+    flock --wait "${3-30}" --conflict-exit-code 75 "$2" 9 || exit
     [ "$1" -ef /proc/self/fd/9 ] || exit 66
 }
 
 end() {
-    systemctl --quiet stop "copy-$1.*.scope" 2>/dev/null || :
+    copy=$(at "$1")
+    [ -d "$copy" ] || usage
+    for secs in 1 1 1 1; do
+        systemctl --quiet stop "copy-$1.*.scope" 2>/dev/null || :
+        ! (hold "$copy" --exclusive "$secs") || break
+    done
+    hold "$copy" --exclusive
 }
 
 is_base() {
@@ -60,7 +66,7 @@ run() {
     own=/home/agent/project/.venv/bin:/home/agent/venv/bin
     tools=$own:/opt/tools/bin:/opt/tools/node/bin:/usr/local/cargo/bin:/usr/local/go/bin
     exec systemd-run --quiet --scope --collect --slice="$slice" \
-        --unit="copy-$name.$$" -p TasksMax=2048 -p OOMPolicy=kill -- \
+        --unit="copy-$name.$$" -p TimeoutStopSec=5 -p TasksMax=2048 -p OOMPolicy=kill -- \
         timeout --kill-after=5 "$secs" \
         bwrap --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup \
         --die-with-parent --new-session --hostname project --clearenv \
@@ -103,9 +109,7 @@ case "$verb $#" in
         btrfs -q subvolume snapshot "$base" "$copy"
         ;;
     "drop 1")
-        copy=$(at "$1")
         end "$1"
-        hold "$copy" --exclusive
         if is_base "$copy"; then
             btrfs -q subvolume delete --commit-after "$copy"
             exec 9<&-
@@ -127,9 +131,7 @@ case "$verb $#" in
         run "$slice" "$name" "$copy" "$@"
         ;;
     "end 1")
-        copy=$(at "$1")
         end "$1"
-        hold "$copy" --exclusive
         ;;
     "list 0") ls -1t /srv/copies ;;
     "free 0") df --output=avail -B1 /srv/copies | tail -n 1 ;;
