@@ -11,6 +11,8 @@ use symbiote_engine::{Plan, SOURCE_BYTES_MAX, Sheet, Snapshot, bounded};
 const COMPANION_CHARS_MAX: usize = 64000;
 const PAGE_BYTES: usize = 32 * 1024;
 const NEARBY: &str = "the tests next to every other file the fix changes";
+const AFTER: &str = "runs on a fix as soon as it is handed in. prior has the fix as it was checked \
+    after that. The copy it was written in is unchanged.";
 const REPORTED: &str = "This work is about one bug that someone who uses this project reported. \
     Find, judge, fix, or review that bug and no other, whatever its kind. report has their words. \
     They may be wrong about the cause and the place. how and files, when present, come from an \
@@ -180,6 +182,11 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         if let Ok(path) = &plan.kept_test {
             stage["test_file"] = json!(path);
         }
+        if let Some(command) = plan.after.get(&Action::Repair)
+            && stage["correction"]["prior"]["replace_patch"].is_object()
+        {
+            stage["correction"]["after"] = json!(format!("{} {AFTER}", shown(command)));
+        }
         if !proof.judge_reasons.is_empty() {
             stage["judge_reasons"] = json!(proof.judge_reasons);
         }
@@ -241,7 +248,7 @@ fn folders<'a>(paths: impl Iterator<Item = &'a String>) -> BTreeMap<&'a str, Str
     folders
 }
 
-fn shown(command: &[String]) -> String {
+pub(super) fn shown(command: &[String]) -> String {
     assert!(!command.is_empty());
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
     let words = command.iter().map(|word| {

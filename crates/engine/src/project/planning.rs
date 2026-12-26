@@ -198,6 +198,7 @@ impl Planning<'_> {
             editable,
             hardening,
             mutation_verify: guidance.mutation_verify.clone(),
+            after: guidance.after.clone(),
             max_files: guidance.max_files,
             missed_tests,
             context,

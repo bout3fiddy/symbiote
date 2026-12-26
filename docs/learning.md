@@ -41,6 +41,7 @@ The first command stores a policy in `.git/symbiote`, and the second shows what 
 | `retain_regression` | Asks the author of a fix for a test named after the rule the bug broke, in your own test files. That test has to fail without the fix and pass with it, or the fix goes back to its author. A fix goes without one if the runtime can't run a single test by name, if a test you already have shows the bug, or if no test file may be changed. The run then says so. A fix without a test from before you switched this on ends when your default branch moves, and its bug is open again. Also lets models read your test files. | `false` |
 | `hardening_paths` | Test files and formal specs a fix may add to, but only after their last line of code. Only a test you [overruled](cli.md#refuse) is rewritten in its place. Listing one also lets models read every other test file. | None |
 | `mutation_verify` | A command to run in the final check when a fix adds to those files | None |
+| `after` | A command to run once a step is done, for example `{"repair": ["bun", "run", "format"]}`. So far only `repair` takes one. It runs on a fix before that is checked, and what it changes in the files of the fix is kept. If it fails, takes longer than two minutes, or breaks a rule for fixes, the fix stays as its author wrote it. Only a stored policy can set it. | None |
 
 A rule or focus can be up to 320 bytes. Keep it short and concrete: state what must stay true and how someone could break it.
 

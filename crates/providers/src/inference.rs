@@ -20,7 +20,8 @@ use std::time::Instant;
 use symbiote_core::knobs::KNOBS;
 use symbiote_core::{Action, Claim, Edit, Reply, Step, clipped};
 use symbiote_engine::{
-    BudgetStop, Meter, PROBE_BYTES_MAX, Plan, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX, now_ms,
+    BudgetStop, Check, Meter, PROBE_BYTES_MAX, Plan, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX,
+    now_ms,
 };
 
 const TURNS_MAX: usize = 120;
@@ -185,12 +186,54 @@ fn repair(
         let edit = proposal(&data, desk)?;
         Ok(edit.map_err(|why| json!({"patch_error": why})))
     })?;
-    if let Err(problem) = &draft {
-        sheet.meter.reason = Some("invalid_edit".into());
-        sheet.correction = Some(problem.clone());
+    let draft = match draft {
+        Ok(edit) => Some(after(edit, task, sheet)?),
+        Err(problem) => {
+            sheet.meter.reason = Some("invalid_edit".into());
+            sheet.correction = Some(problem);
+            None
+        }
+    };
+    assert!(draft.is_some() || sheet.correction.is_some());
+    Ok(Reply::Repair(draft))
+}
+
+fn after(edit: Edit, task: Exchange<'_>, sheet: &mut Sheet) -> Result<Edit> {
+    let (plan, snapshot) = (task.plan, task.snapshot);
+    let Some(command) = plan.after.get(&Action::Repair) else {
+        return Ok(edit);
+    };
+    let started = Instant::now();
+    let mut files = snapshot
+        .try_patched(plan, &edit)
+        .map_err(anyhow::Error::msg)?;
+    files.retain(|file| edit.edits.iter().any(|own| own.path == file.path));
+    let files = files
+        .into_iter()
+        .map(|file| (file.path, file.contents))
+        .collect();
+    let mut desk = Exchange {
+        origin: None,
+        files: &files,
+        ..task
     }
-    assert!(draft.is_ok() || sheet.correction.is_some());
-    Ok(Reply::Repair(draft.ok()))
+    .desk();
+    let ran = desk.after(&context::shown(command));
+    desk.close()?;
+    let (code, edits) = ran?;
+    let edits = edits.map(|edits| Edit {
+        edits,
+        ..edit.clone()
+    });
+    let changed = edits.and_then(|edit| fitting(edit, desk.place).ok());
+    let is_refused = code == 0 && changed.is_none();
+    sheet.meter.checks.push(Check {
+        phase: ["after", "after_refused"][usize::from(is_refused)].into(),
+        index: 0,
+        code,
+        duration_ms: started.elapsed().as_millis() as u64,
+    });
+    Ok(changed.unwrap_or(edit))
 }
 
 fn proposal(data: &Value, desk: &mut Desk<'_>) -> Result<Result<Edit, String>> {
@@ -205,12 +248,14 @@ fn proposal(data: &Value, desk: &mut Desk<'_>) -> Result<Result<Edit, String>> {
         test: text("test"),
         invariant: clean_summary(text("invariant")),
     };
-    let (plan, snapshot) = desk.place;
-    let fits = snapshot.try_patched(plan, &edit).and_then(|patches| {
-        assert!(patches.len() <= plan.files_max());
-        snapshot.kept_tests(plan, &edit)
-    });
-    Ok(fits.map(|_| edit))
+    Ok(fitting(edit, desk.place))
+}
+
+fn fitting(edit: Edit, (plan, snapshot): (&Plan, &Snapshot)) -> Result<Edit, String> {
+    let patches = snapshot.try_patched(plan, &edit)?;
+    assert!(patches.len() <= plan.files_max());
+    snapshot.kept_tests(plan, &edit)?;
+    Ok(edit)
 }
 
 fn clean_text(text: Option<String>, max: usize) -> Option<String> {

@@ -105,6 +105,9 @@ impl Folders {
 }
 
 fn hand(folder: &Path, original: &str) -> Result<()> {
+    if original.ends_with('^') {
+        return Ok(());
+    }
     let Some(edits) = HANDED.take() else {
         return Ok(());
     };

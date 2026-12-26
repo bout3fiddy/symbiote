@@ -9,6 +9,7 @@ use symbiote_engine::Origin;
 const CUT_OFF: &str = "Symbiote stopped while this command ran";
 const NOTE: &str = "notes.txt";
 const SPARE: &str = "SPARE = 1\n";
+const TIDY: &str = "# tidy";
 const STARTS: [&str; 3] = [
     "\"instructions\":",
     "Your answer was checked",
@@ -218,7 +219,8 @@ impl Worker<'_> {
         let is_again = asked.contains("left over");
         let write = if is_fix {
             let spare = [SPARE, ""][usize::from(is_again)];
-            format!("cat >{} <<'END'\n{fixed}{spare}END\n", case.path)
+            let path = case.path;
+            format!("! grep '{TIDY}' {path} && cat >{path} <<'END'\n{fixed}{spare}END\n")
         } else {
             format!("echo noted >>{NOTE}\n")
         };
@@ -232,6 +234,8 @@ impl Worker<'_> {
         let Some(last) = told.last() else {
             return Ok(json!({"command":write}));
         };
+        let is_changed = is_fix && last.contains(TIDY);
+        assert!(!is_changed, "changed the copy of the writer");
         let Some(seen) = last
             .strip_prefix("exit 0\n")
             .filter(|seen| !seen.is_empty())
@@ -240,12 +244,15 @@ impl Worker<'_> {
         };
         if is_fix {
             assert_eq!(seen.contains(SPARE), !is_again, "{seen}");
+            let is_told = asked.contains("as soon as it is handed in");
+            assert_eq!(is_told, is_again, "{asked}");
             return Ok(json!({}));
         }
         let seen = seen.strip_prefix("noted\n").context("another's notes")?;
         assert!(!seen.contains("noted"), "a copy that was used before");
         Ok(if stage.contains(REVIEW) {
             assert!(seen.contains(case.after), "a copy without the patch");
+            assert!(seen.contains(TIDY), "a copy without what came after");
             let is_left = seen.contains(SPARE);
             let why = ["supported", "incomplete"][usize::from(is_left)];
             json!({"approve":!is_left,"reason":why,"summary":"SPARE is left over"})
@@ -293,7 +300,12 @@ fn live(root: &Path, team: &mut Crew<'_>) -> Result<bool> {
 }
 
 fn started(root: &Path, end: End) -> Result<Fragile> {
-    init(root, sample(Runtime::Python))?;
+    let repo = init(root, sample(Runtime::Python))?;
+    let policy = root.join(".git/policy.json");
+    let command = format!("echo '{TIDY}' >>clamp.py");
+    let after = json!({"after":{"repair":["bash","-c",command]}});
+    fs::write(&policy, after.to_string())?;
+    repo.policy(Some(&policy))?;
     Ok(Fragile {
         own: Watched::new(None),
         calls: AtomicUsize::new(0),
@@ -322,6 +334,8 @@ fn lives(end: End) -> Result<Lives> {
     let repo = Repo::open(dir.path())?;
     let landed = repo.land_latest()?.context("nothing landed")?;
     assert_eq!(landed.outcome, Outcome::Landed);
+    let fixed = fixture_text(dir.path().join("clamp.py"))?;
+    assert_eq!(fixed.matches(TIDY).count(), 1, "{end:?}: {fixed}");
     let calls = own.calls.load(Ordering::Relaxed);
     let team = crew(&own, &lives, End::Never);
     own.over.store(true, Ordering::Relaxed);

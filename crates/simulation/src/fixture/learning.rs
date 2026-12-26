@@ -14,11 +14,15 @@ pub(super) fn learning_scenario() -> Result<Value> {
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "pair"])?;
     let base = repo.base()?;
     let policy = dir.path().join(".git/policy.json");
-    fs::write(&policy, r#"{"max_files":3,"commands":["forbidden"]}"#)?;
-    assert!(
-        repo.policy(Some(&policy)).is_err(),
-        "unexpected policy field"
-    );
+    for wrong in [
+        r#"{"max_files":3,"commands":["forbidden"]}"#,
+        r#"{"after":{"tidy":["true"]}}"#,
+        r#"{"after":{"review":["true"]}}"#,
+        r#"{"after":{"repair":[]}}"#,
+    ] {
+        fs::write(&policy, wrong)?;
+        assert!(repo.policy(Some(&policy)).is_err(), "took {wrong}");
+    }
     fs::write(
         &policy,
         r#"{"max_files":2,"rules":[{"path":"clamp.py","expectation":"Respect both limits"}]}"#,
@@ -46,6 +50,15 @@ pub(super) fn learning_scenario() -> Result<Value> {
         excluded.advice.signal.prior_fixes == 0,
         "exclusion or learning override failed"
     );
+    let own = r#"{"guidance":{"after":{"repair":["true"]}}}"#;
+    fs::write(root.join(".symbiote.json"), own)?;
+    repo.git(&["add", ".symbiote.json"])?;
+    repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "own command"])?;
+    let why = repo
+        .discover(None)
+        .err()
+        .context("the project ran its own command")?;
+    assert!(format!("{why:#}").contains("stored policy"), "{why:#}");
     Ok(json!({
         "files_per_patch": 2,
         "invalid_paths_blocked": 3,

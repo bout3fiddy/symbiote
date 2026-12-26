@@ -4,6 +4,7 @@ use symbiote_engine::Origin;
 use symbiote_providers::sandbox::Unavailable;
 
 const NOTE: &str = "notes.txt";
+const TIDY: &str = "// tidy\n";
 const LOST: &str = "no usable Git history";
 const FULL: &str = "disk is full, which is no fault of the code";
 const KILLED: &str = "needed too much memory";
@@ -22,13 +23,14 @@ pub(super) fn replay() -> Result<()> {
     repo.git(&["-c", "commit.gpgSign=false", "commit", "-qm", "test"])?;
     let choices = repo.discover(Some(Runtime::Bun))?;
     let lens = Some(symbiote_core::Lens::Break);
-    let plan = repo.plan_for_target(choices, Runtime::Bun, case.path, lens, None)?;
+    let mut plan = repo.plan_for_target(choices, Runtime::Bun, case.path, lens, None)?;
     let snapshot = repo.snapshot(&plan)?;
     look_around((&plan, &snapshot), case)?;
     fix_there((&plan, &snapshot), case)?;
     out_of_turns((&plan, &snapshot), case)?;
     checks_shown((&plan, &snapshot), case)?;
-    machine_fails((&plan, &snapshot), case)
+    machine_fails((&plan, &snapshot), case)?;
+    after_hand_in((&mut plan, &snapshot), case)
 }
 
 pub(super) struct Watched {
@@ -250,10 +252,11 @@ fn fix_there(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
         json!(["rm .gitignore"]),
         done,
     ];
-    let (reply, heard, _) = talk(&proven(case), place, &says, Watched::new(None));
+    let (reply, heard, sheet) = talk(&proven(case), place, &says, Watched::new(None));
     let Reply::Repair(Some(fix)) = reply? else {
         bail!("no fix: {heard:?}")
     };
+    assert!(sheet.meter.checks.is_empty(), "ran what nobody asked for");
     assert_eq!(fix.invariant.as_deref(), Some("The limit holds."));
     assert_eq!(fix.edits.len(), 1, "more than the fix");
     assert_eq!(fix.edits[0].path, case.path);
@@ -315,6 +318,39 @@ fn checks_shown((plan, snapshot): (&Plan, &Snapshot), case: Sample) -> Result<()
         let is_shown = told.iter().any(|one| one.contains(test));
         assert_eq!(is_shown, is_apart, "{told:?}");
         assert_eq!(told.last().is_some_and(|one| one == OTHERS), is_apart);
+    }
+    Ok(())
+}
+
+fn after_hand_in((plan, snapshot): (&mut Plan, &Snapshot), case: Sample) -> Result<()> {
+    let (path, fixed) = (case.path, case.source.replace(case.before, case.after));
+    let says = [
+        json!([format!("cat >{path} <<'END'\n{fixed}END\n")]),
+        json!({"invariant":"The limit holds."}),
+    ];
+    let tidy = format!("printf '{}' >>{path}", TIDY.replace('\n', "\\n"));
+    let many = format!("yes '{}' | head -n 200 >>{path}", TIDY.trim());
+    for (command, is_kept, noted) in [
+        (format!("{tidy}; echo x >{NOTE}"), true, ("after", 0)),
+        (format!("{tidy}; exit 3"), false, ("after", 3)),
+        (many, false, ("after_refused", 0)),
+    ] {
+        let command = ["bash", "-c", &command].map(str::to_owned);
+        plan.after = [(Action::Repair, command.into())].into();
+        let place = (&*plan, snapshot);
+        let (reply, heard, sheet) = talk(&proven(case), place, &says, Watched::new(None));
+        let Reply::Repair(Some(fix)) = reply? else {
+            bail!("no fix: {heard:?}")
+        };
+        let files = snapshot.try_patched(plan, &fix);
+        let files = files.map_err(anyhow::Error::msg)?;
+        assert_eq!(files.len(), 1, "more than the files of the fix");
+        let kept = format!("{fixed}{}", ["", TIDY][usize::from(is_kept)]);
+        assert_eq!(files[0].contents, kept, "{noted:?}");
+        assert_eq!(fix.invariant.as_deref(), Some("The limit holds."));
+        let checks = sheet.meter.checks.iter();
+        let seen: Vec<_> = checks.map(|check| (&*check.phase, check.code)).collect();
+        assert_eq!(seen, [noted]);
     }
     Ok(())
 }

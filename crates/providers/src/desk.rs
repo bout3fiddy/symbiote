@@ -26,7 +26,7 @@ git rev-parse HEAD";
 const DIFF: &str = "set -e; given=(); while IFS= read -r line; do given+=(\"$line\"); done
 git add -A
 git diff --cached --binary --no-renames --no-color --no-ext-diff \"${given[0]}\" \\
-    -- . \"${given[@]:1}\"";
+    -- \"${given[@]:1}\"";
 const LOST: &str = "your copy has no usable Git history any more. Bring it back, the fix is the \
     difference between your files and the commit you started from";
 const _: () = {
@@ -125,14 +125,30 @@ impl<'a> Desk<'a> {
         Ok(told(&ran, &why))
     }
 
-    pub(crate) fn edits(&mut self) -> Result<Result<Vec<FileEdit>, String>> {
-        let copy = self.open()?;
+    pub(crate) fn after(&mut self, command: &str) -> Result<(i32, Option<Vec<FileEdit>>)> {
+        assert!(!self.files.is_empty());
+        let ran = self.open()?.run(command, vec![], own(HEAD_BYTES))?;
+        if ran.code != 0 {
+            return Ok((ran.code, None));
+        }
         let original = self.original.as_ref().context("no original")?;
-        let own_files = self
-            .files
-            .keys()
-            .map(|path| format!(":(exclude,top,literal){path}\n"));
-        let given = format!("{original}\n{}", own_files.collect::<String>());
+        let own_files = self.files.keys();
+        let own_files = own_files.map(|path| format!(":(top,literal){path}\n"));
+        let given = format!("{original}^\n{}", own_files.collect::<String>());
+        Ok((0, self.difference(given)?.ok()))
+    }
+
+    pub(crate) fn edits(&mut self) -> Result<Result<Vec<FileEdit>, String>> {
+        self.open()?;
+        let original = self.original.as_ref().context("no original")?;
+        let own_files = self.files.keys();
+        let own_files = own_files.map(|path| format!(":(exclude,top,literal){path}\n"));
+        self.difference(format!("{original}\n.\n{}", own_files.collect::<String>()))
+    }
+
+    fn difference(&self, given: String) -> Result<Result<Vec<FileEdit>, String>> {
+        assert!(self.original.is_some());
+        let copy = self.copy();
         let ran = copy.run(DIFF, given.into(), own(DIFF_BYTES_MAX))?;
         if let Some(fault) = copy.fault(&ran)? {
             return Err(fault.into());
@@ -151,7 +167,6 @@ impl<'a> Desk<'a> {
         if said.trim().is_empty() {
             return Ok(Err("your copy is unchanged: make the fix there".into()));
         }
-        assert!(!original.is_empty());
         let (plan, snapshot) = self.place;
         let edits = snapshot.edits(plan, &said);
         Ok(edits.map_err(|why| format!("{why:#}")))

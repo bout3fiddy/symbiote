@@ -158,7 +158,7 @@ pub(super) fn is_spent(origin: &Origin, who: &str) -> Result<bool> {
 }
 
 impl<'a> Exchange<'a> {
-    fn desk(&self) -> Desk<'a> {
+    pub(super) fn desk(&self) -> Desk<'a> {
         let own = self.origin;
         let name = own.map_or_else(passing, |own| kept(own, self.who, self.files));
         assert!(!self.who.is_empty());

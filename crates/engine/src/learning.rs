@@ -2,14 +2,14 @@ mod history;
 mod proven;
 mod standing;
 
-use super::{Repo, state::atomic};
+use super::{Repo, profile::valid_arglist, state::atomic};
 use anyhow::{Context, Result, ensure};
 pub(crate) use proven::{Proven, SECOND_READER};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Component, Path};
-use symbiote_core::Signals;
+use symbiote_core::{Action, Signals};
 
 const POLICY_BYTES_MAX: usize = 64 * 1024;
 const SEED_BYTES_MAX: usize = 2 * 1024 * 1024;
@@ -55,6 +55,7 @@ pub struct Guidance {
     pub exclude: Vec<String>,
     pub hardening_paths: Vec<String>,
     pub mutation_verify: Option<Vec<String>>,
+    pub after: BTreeMap<Action, Vec<String>>,
     pub areas: Vec<AreaWeight>,
     pub rules: Vec<Rule>,
     pub groups: Vec<Vec<String>>,
@@ -72,6 +73,7 @@ impl Default for Guidance {
             exclude: vec![],
             hardening_paths: vec![],
             mutation_verify: None,
+            after: BTreeMap::new(),
             areas: vec![],
             rules: vec![],
             groups: vec![],
@@ -122,15 +124,15 @@ impl Guidance {
                 && self.hardening_paths.iter().all(|p| valid(p)),
             "invalid hardening paths"
         );
-        if let Some(cmd) = &self.mutation_verify {
-            ensure!(
-                (1..=64).contains(&cmd.len())
-                    && cmd.iter().all(|a| !a.is_empty()
-                        && a.len() <= 1024
-                        && !a.chars().any(char::is_control)),
-                "invalid mutation verify command"
-            );
-        }
+        let mut commands = self.mutation_verify.iter().chain(self.after.values());
+        ensure!(
+            commands.all(|args| valid_arglist(args)),
+            "invalid command in the policy"
+        );
+        ensure!(
+            self.after.keys().all(|step| *step == Action::Repair),
+            "after takes only the step repair"
+        );
         ensure!(
             self.areas.len() <= RULES_MAX
                 && self.areas.iter().all(|a| valid(&a.path)

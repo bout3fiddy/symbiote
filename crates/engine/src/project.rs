@@ -84,6 +84,7 @@ pub struct Plan {
     pub editable: std::collections::BTreeMap<String, String>,
     pub hardening: std::collections::BTreeMap<String, String>,
     pub mutation_verify: Option<Vec<String>>,
+    pub after: std::collections::BTreeMap<Action, Vec<String>>,
     pub(crate) max_files: usize,
     pub kept_test: Result<String, &'static str>,
     pub change_diff: Option<String>,
