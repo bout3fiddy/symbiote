@@ -110,8 +110,8 @@ side_by_side() {
     wait "$one" "$two" || :
 }
 
-used() {
-    systemctl show --value --property CPUUsageNSec "copy-$1.*.scope"
+told() {
+    systemctl show --value --property "$2" "copy-$1.*.scope"
 }
 
 shares() {
@@ -121,12 +121,38 @@ shares() {
     copy check check-b off 60 sh -c "$busy" &
     two=$!
     sleep 5
-    times=$(($(used check-b) / $(used check-a)))
+    result "$(told check-a Slice) $(told check-b Slice)" "agents.slice checks.slice" \
+        "agents and checks have a share each"
+    times=$(($(told check-b CPUUsageNSec) / $(told check-a CPUUsageNSec)))
     [ "$times" -ge 3 ] && times="3 or more"
     result "$times times" "3 or more times" "a check goes before a busy agent at the processor"
     copy end check-a
     copy end check-b
     wait "$one" "$two" || :
+}
+
+fill() {
+    copy "$1" check-a off 60 python3 -c "x = b'x' * $2" >"$said" 2>&1
+}
+
+memory() {
+    left=$(awk '/^MemTotal/ {print int($2 / 1024)}' /proc/meminfo)
+    for verb in run check; do
+        share=agents
+        [ "$verb" = run ] || share=checks
+        most=$(cat "/sys/fs/cgroup/$share.slice/memory.max")
+        result "$(cat "/sys/fs/cgroup/$share.slice/memory.swap.max")" 0 "$share get no swap"
+        [ "$most" != max ] || most=0
+        left=$((left - (most >> 20)))
+        code=0
+        fill "$verb" $((most / 4 * 3)) || code=$?
+        result "$code" 0 "a $verb may use what its share holds"
+        code=0
+        fill "$verb" "$most" || code=$?
+        result "$code" 137 "a $verb that takes more is ended"
+    done
+    [ "$left" -ge 1530 ] && [ "$left" -le 1540 ] && left=1536
+    result "$left MB" "1536 MB" "the machine keeps memory for itself"
 }
 
 ends() {
@@ -140,14 +166,9 @@ ends() {
         "setsid sleep 7777 >/dev/null 2>&1 & sleep 1; pgrep -f 'sleep 7777'"
     pgrep -f "sleep 7777" >/dev/null && left=1 || left=0
     result "$left left" "0 left" "and does not outlive its command"
-    for verb in run check; do
-        code=0
-        copy "$verb" check-a off 60 python3 -c "x = [bytearray(2**20) for _ in range(2**14)]" \
-            >"$said" 2>&1 || code=$?
-        result "$code" 137 "a $verb that takes all memory is ended"
-    done
     side_by_side
     shares
+    memory
     copy end check-a
     result "$?" 0 "nothing to end is no fault"
     copy drop check-c 2>/dev/null || true
