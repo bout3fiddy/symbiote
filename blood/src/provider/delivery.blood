@@ -60,7 +60,7 @@ priv fn Delivery.advance(mut job: Delivery, mut host: Host)
     if gate == .Running { return .Wait }
     let contains = host.merges > 0 && head == host.candidate && host.main != job.base
     let visible = checking || (job.phase is .Publishing(_))
-    let branch = if visible { host.branch.clone() } else { .None }
+    let branch: Option<str> = if visible { host.branch.clone() } else { .None }
     let next = job.phase.decide(job.base, host.main, branch, gate, contains)
     if checking && (next is .Wait | .Merge) && host.verifier is .Some(expected) {
         let actual = std.enc.hex_32(std.crypto.sha256("echo verified"))
@@ -72,7 +72,8 @@ priv fn Delivery.advance(mut job: Delivery, mut host: Host)
         .Merge => job.merge(mut host, head)?,
         .Monitor => job.phase = .Monitoring(head.clone()),
         .Learn => {
-            let before: Option<symbiote.decisions.Gate> = if gate == .Failed { .Some(host.base_gate) } else { .None }
+            let before: Option<symbiote.decisions.Gate> = .None
+            if gate == .Failed { before = .Some(host.base_gate) }
             if before == .Some(.Running) { return .Wait }
             job.receipt = .Some(DeliveryReceipt {
                 outcome: .Landed, gate, merged: .Some(head.clone()), own: .Some(host.gate), before,
@@ -173,7 +174,7 @@ pub fn delivery_replay() -> DeliveryReplay fails { symbiote.Error } {
     let resumed = job.advance(mut host)?
     assert resumed == .Monitor
     assert job.advance(mut host)? == .Learn
-    let .Some(receipt) = job.receipt else { fail problem("missing delivery receipt") }
+    let .Some(receipt) = job.receipt.clone() else { fail problem("missing delivery receipt") }
     assert receipt.outcome == .Landed
     let reconciled = host.main != candidate && receipt.merged == .Some(candidate)
     let _ = job.advance(mut host)?
