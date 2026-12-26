@@ -53,9 +53,7 @@ priv fn machine_restart(folder: str)
     if recovered != [1u64] { fail Error { message: "no interrupted command" } }
     resume_fixture(case)?
     let _ = machine_verb(["drop", case.copy.clone()])?
-    let _ = store.change(case.db) { tx =>
-        tx.rows("DELETE FROM talk WHERE run=1 AND who='hunt' RETURNING run", [])?
-    }?
+    assert repo.query("SELECT run FROM talk")?.is_empty()
     if machine_verb(["list"])?.lines().contains(case.copy) {
         fail Error { message: "kept its copy" }
     }
