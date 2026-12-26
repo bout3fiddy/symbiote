@@ -19,7 +19,9 @@ pub fn model_call(client: Access, origin: symbiote.budget.Origin, request: Reque
     fails { Failure, symbiote.Error, std.sys.IoError, std.json.Bad } {
     let home = client.home
     let payload = encode(request, true)?
-    let .Some(key) = client.key else { fail problem("provider unavailable") }
+    let .Some(key) = client.key else {
+        fail symbiote.Error { message: "provider unavailable", retry: .Paused }
+    }
     let auth = bearer(key)?
     let asked = std.sys.Clock.now()
     let sent = reserve(home, origin, request.profile.id, auth, client.signal)?
@@ -41,7 +43,9 @@ pub fn model_call(client: Access, origin: symbiote.budget.Origin, request: Reque
 
 priv fn require_unpaused(marker: str, signal: i32) needs { std.sys.Fs, std.os.Libc }
     fails { Failure, std.sys.IoError } {
-    if stopping(signal) || std.sys.Fs.exists(marker)? { fail Failure { message: "cancelled" } }
+    if stopping(signal) || std.sys.Fs.exists(marker)? {
+        fail Failure { message: "cancelled", paused: true }
+    }
 }
 
 priv fn reserve(home: str, origin: symbiote.budget.Origin, model: str, auth: str, signal: i32)
@@ -74,7 +78,7 @@ priv fn reserve(home: str, origin: symbiote.budget.Origin, model: str, auth: str
             },
         }
     }
-    fail Failure { message: "inference limit" }
+    fail Failure { message: "inference limit", paused: true }
 }
 
 priv enum Completion { Answer(Response), Refusal(Failure), Missing }

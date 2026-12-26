@@ -11,6 +11,7 @@ pub struct Headers {
 }
 
 pub struct Failure {
+    pub paused: bool = false
     pub fault: Option<symbiote.decisions.Fault> = .None
     pub message: str
     pub usage: Option<Usage> = .None
@@ -115,9 +116,9 @@ priv fn rejection(
         account.observe_limits(hints, now)
         account.refused(kind, wait, now)
         assert account.last_refusal == .Some(kind)
-        return Failure { fault: .Some(.RateLimited(wait)), message: "HTTP 429" }
+        return Failure { fault: .Some(.RateLimited(wait)), message: "HTTP 429", paused: true }
     }
-    if code == 402 { return Failure { message: "HTTP 402 budget exceeded" } }
+    if code == 402 { return Failure { message: "HTTP 402 budget exceeded", paused: true } }
     if code == 404 && text.ascii_lower_str().contains("capacity") {
         return Failure { fault: .Some(.Capacity), message: "model_at_capacity" }
     }

@@ -22,7 +22,7 @@ pub fn recover_workers(repo: Repo) -> Vec<u64>
         for raw in pending {
             let id = std.json.decode<u64>(raw)?
             if id <= previous { fail Error { message: "invalid working order" } }
-            interrupt_worker(tx, id, now_ms)?
+            interrupt_worker(tx, id, now_ms, .Killed)?
             previous = id
             jobs.push(id)
         }
@@ -40,7 +40,7 @@ pub fn recover_workers(repo: Repo) -> Vec<u64>
     }?
 }
 
-priv fn interrupt_worker(tx: store.Transaction, id: u64, now: u64)
+priv fn interrupt_worker(tx: store.Transaction, id: u64, now: u64, by: queue.CutOff)
     needs { store.SQLite } fails { Error, std.json.Bad } {
     let trace = single_trace(tx.rows("SELECT record FROM trace WHERE id=$id", [])?, id)?
     let stages = trace.stages
@@ -49,7 +49,7 @@ priv fn interrupt_worker(tx: store.Transaction, id: u64, now: u64)
     let last = stages[stages.len() - 1]
     if last.duration_ms.is_some() { fail bad }
     let duration = now.saturating_sub(last.started_ms)
-    let retry = cut_off_worker(tx, id, now)?
+    let retry = cut_off_worker(tx, id, now, by)?
     if retry && trace.prior_attempts.len() < STAGES_MAX {
         let changes = """
             '$.stages', json_remove(record -> '$.stages', '$[#-1]'),
@@ -75,7 +75,7 @@ priv fn interrupt_worker(tx: store.Transaction, id: u64, now: u64)
     if !tx.rows(sql, [])?.is_empty() { fail Error { message: "left a fix behind" } }
 }
 
-priv fn cut_off_worker(tx: store.Transaction, id: u64, now: u64) -> bool
+priv fn cut_off_worker(tx: store.Transaction, id: u64, now: u64, by: queue.CutOff) -> bool
     needs { store.SQLite } fails { Error, std.json.Bad } {
     let steps = """
         SELECT record FROM line WHERE run=$id AND kind IN ('proof', 'fix')
@@ -96,17 +96,21 @@ priv fn cut_off_worker(tx: store.Transaction, id: u64, now: u64) -> bool
         }
         if row.tries == 0 { fail Error { message: "missing worker attempt" } }
         let prior = queue.Unfinished { id, cut_offs: row.tries - 1 }
-        let left = prior.cut_off(.Killed)
+        let left = prior.cut_off(by)
         let tries = std.num.min(row.tries, left.cut_offs)
-        update_held(tx, row, "state='waiting', after_ms=0, tries=$tries", [])?
+        let changes = "state='waiting', after_ms=${left.after_ms}, tries=$tries"
+        update_held(tx, row, changes, [])?
         return !left.is_given_up()
     }
     let pending = tx.rows("SELECT cut_offs FROM next WHERE run=$id", [])?
     if pending.is_empty() { return false }
     let old = queue.Unfinished { id, cut_offs: std.json.decode<u32>(pending[0])? }
-    let left = old.cut_off(.Killed)
-    let sql = "UPDATE next SET cut_offs=${left.cut_offs}, after_ms=0 WHERE run=$id RETURNING run"
+    let left = old.cut_off(by)
+    let sql = """
+        UPDATE next SET cut_offs=${left.cut_offs}, after_ms=${left.after_ms}
+        WHERE run=$id RETURNING run
+        """
     assert tx.rows(sql, [])?.len() == 1
-    assert left.after_ms == 0
+    assert by != .Killed || left.after_ms == 0
     !left.is_given_up()
 }

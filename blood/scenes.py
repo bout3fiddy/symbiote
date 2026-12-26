@@ -13,26 +13,39 @@ import sys
 import tempfile
 
 
-def mismatches(a, b, path=""):
-    if type(a) is not type(b):
-        yield path, type(a).__name__, type(b).__name__
-    elif isinstance(a, dict):
+MISSING = object()
+
+
+def children(a, b, path):
+    if isinstance(a, dict):
         for key in sorted(a.keys() | b.keys()):
-            field = f"{path}.{key}"
-            if key not in a or key not in b:
-                yield field, key in a, key in b
-            else:
-                yield from mismatches(a[key], b[key], field)
-    elif isinstance(a, list):
-        if len(a) != len(b):
-            yield f"{path}.length", len(a), len(b)
+            yield a.get(key, MISSING), b.get(key, MISSING), f"{path}.{key}"
+    else:
         for i, (left, right) in enumerate(zip(a, b)):
-            yield from mismatches(left, right, f"{path}[{i}]")
-    elif isinstance(a, float):
-        if not math.isclose(a, b, rel_tol=1e-14, abs_tol=0.0):
+            yield left, right, f"{path}[{i}]"
+
+
+def mismatches(a, b, path=""):
+    stack = [iter([(a, b, path)])]
+    while stack:
+        item = next(stack[-1], None)
+        if item is None:
+            stack.pop()
+            continue
+        a, b, path = item
+        if a is MISSING or b is MISSING:
+            yield path, a is not MISSING, b is not MISSING
+        elif type(a) is not type(b):
+            yield path, type(a).__name__, type(b).__name__
+        elif isinstance(a, (dict, list)):
+            if isinstance(a, list) and len(a) != len(b):
+                yield f"{path}.length", len(a), len(b)
+            stack.append(children(a, b, path))
+        elif isinstance(a, float):
+            if not math.isclose(a, b, rel_tol=1e-14, abs_tol=0.0):
+                yield path, a, b
+        elif a != b:
             yield path, a, b
-    elif a != b:
-        yield path, a, b
 
 
 def jobs(database):

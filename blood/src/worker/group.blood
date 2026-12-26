@@ -4,6 +4,7 @@ priv struct WorkResult {
     id: u64
     outcome: Option<decisions.Outcome> = .None
     error: Option<str> = .None
+    retry: Retry = .Failed
 }
 
 priv fn fill_batch(
@@ -50,7 +51,7 @@ priv fn run_stage(repo: Repo, project: Project, task: Task, supplied: Supply) ->
     }
     let job = task.clone()
     let outcome = execute_stage(repo, project, mut job, action, supplied) catch {
-        Error { message } => return WorkResult { id, error: .Some(message.clone()) }
+        Error { message, retry } => return WorkResult { id, error: .Some(move message), retry }
         std.json.Bad { .. } => return WorkResult { id, error: .Some("invalid worker reply") }
         std.sys.IoError { .. } => return WorkResult { id, error: .Some("worker I/O failed") }
     }

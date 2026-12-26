@@ -65,13 +65,16 @@ priv fn model_response(
         return provider.Response { finish: .Stop, text: text.clone() }
     }
     if std.sys.Fs.exists(std.path.join(panel.project, "paused"))? {
-        fail Error { message: "paused before model request" }
+        fail Error { message: "paused before model request", retry: .Paused }
     }
     let origin = budget.Origin {
         project: panel.project.clone(), run: panel.run, attempt: panel.attempt
     }
     provider.model_call(panel.client, origin, request) catch {
-        provider.Failure { .. } => fail Error { message: "model request did not complete" }
+        provider.Failure { paused, .. } => {
+            let retry: Retry = if paused { .Paused } else { .Failed }
+            fail Error { message: "model request did not complete", retry }
+        }
         _ => ?
     }
 }

@@ -9,19 +9,25 @@ priv fn controller_step(
     } fails { Error, std.sys.IoError, std.json.Bad } {
     let repo = live.repo
     let delivery = !repo.query(github_open())?.is_empty()
-    if delivery && c.woken { wake_github(repo)? }
-    c.woken = false
-    if delivery && github_due(repo, now)? is .Some(id) {
-        let _ = github_delivery(repo, id, now) catch {
-            Error { message } => {
-                if c.once { fail Error { message } }
-                return ("github_attention", c.backoff.delay(.Some(queue.DELIVERY_WAIT_SECS)))
-            }
-            _ => ?
-        }
-        return ("delivery", c.backoff.delay(.Some(queue.DELIVERY_WAIT_SECS)))
+    if delivery && c.woken {
+        wake_github(repo)?
+        c.delivery_after = 0
     }
-    if std.sys.Fs.exists(std.path.join(repo.state, "paused"))? {
+    c.woken = false
+    let paused = std.sys.Fs.exists(std.path.join(repo.state, "paused"))?
+    if delivery && now >= c.delivery_after && github_due(repo, now)? is .Some(id) {
+        let wait = queue.DELIVERY_WAIT_SECS
+        if c.once {
+            let _ = github_delivery(repo, id, now)?
+            return ("delivery", c.backoff.delay(.Some(wait)))
+        }
+        let sent: Option<str> = try github_delivery(repo, id, now)
+        if sent.is_some() { return ("delivery", c.backoff.delay(.Some(wait))) }
+        c.delivery_after = time_ms()? + wait * 1000
+        if paused { return ("github_attention", c.backoff.delay(.Some(wait))) }
+        publish_live(live, c, "github_attention", 0)?
+    }
+    if paused {
         return ("paused", c.backoff.delay(.Some(queue.delay(DAY_SECS, delivery))))
     }
     if repo.tracking is .Some(reference) && c.sync(delivery, now) {
@@ -33,7 +39,8 @@ priv fn controller_step(
             _ => ?
         }
     }
-    run_work(live, mut c, delivery)?
+    let (event, wait) = run_work(live, mut c, delivery)?
+    (move event, queue.delay(wait, delivery))
 }
 
 priv fn run_work(live: Live, mut c: Controller, delivery: bool) -> (str, u64)
@@ -59,6 +66,9 @@ priv fn run_work(live: Live, mut c: Controller, delivery: bool) -> (str, u64)
     publish_live(live, c, "working", 0)?
     let results = process_group(repo, project, tasks, live)?
     for result in results {
+        if result.error.is_some() {
+            save_failure(db, result, time_ms()?)?
+        }
         worker.finish(result.id, result.outcome, result.error)
         if result.outcome == .Some(.Ready) && c.auto_land {
             assert results.len() == 1
@@ -84,4 +94,20 @@ priv fn execute_stage(
         return .Some(document_stage(repo, project, mut task, supply)?)
     }
     work_step(repo, project, mut task, action, supply)?
+}
+
+priv fn save_failure(db: str, result: WorkResult, now: u64)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert result.error.is_some() && result.outcome.is_none()
+    let by: queue.CutOff = match result.retry {
+        .Paused => .Paused(now)
+        .Failed => .Failed(now)
+        .Unpriced => .Unpriced
+    }
+    let id = result.id
+    store.change(db) { tx =>
+        if !tx.rows("SELECT id FROM working WHERE id=$id", [])?.is_empty() {
+            interrupt_worker(tx, id, now, by)?
+        }
+    }?
 }

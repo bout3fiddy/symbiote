@@ -72,7 +72,7 @@ priv fn Books.wait(b: Books, project: str, run: str) -> u64
     let rows = b.tx.rows(sql, [project.clone(), run.clone(), "${b.now}"])?
     let holds = std.json.decode<Holds>(rows[0])?
     if holds.unpriced != 0 {
-        fail symbiote.Error { message: "an earlier request has no known price" }
+        fail symbiote.Error { message: "an earlier request has no known price", retry: .Unpriced }
     }
     assert holds.flying <= symbiote.meter.OPEN_MAX
     let delay = b.account.call_wait_ms(b.now)
@@ -97,7 +97,7 @@ pub fn Books.send(mut b: Books, model: str, origin: Option<Origin>) -> Admission
     let wait = b.wait(project, run)?
     if wait > 0 { return .Wait(wait) }
     if b.account.today.unconfirmed_calls.to_u64() >= symbiote.meter.OPEN_MAX {
-        fail symbiote.Error { message: "too many requests without an answer" }
+        fail symbiote.Error { message: "too many requests without an answer", retry: .Paused }
     }
     let sent = b.account.send(model, b.now)
     let add = """

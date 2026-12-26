@@ -15,7 +15,9 @@ priv fn look_up(home: str, sent: symbiote.meter.Sent, auth: str, signal: i32) ->
     fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
     let found: Option<Vec<Receipt>> = try receipts(sent, auth, signal)
     let paid = claim(home, sent, found, wall_ms())?
-    if found.is_none() { fail problem("unreadable request list") }
+    if found.is_none() {
+        fail symbiote.Error { message: "unreadable request list", retry: .Paused }
+    }
     move paid
 }
 
@@ -59,6 +61,7 @@ priv fn lost(home: str, call: Call, auth: str, elapsed: u64, signal: i32) -> Fai
     let measured = call.timed(known.clone() ?? Usage {})
     measured.stalled = stalled
     let failure = Failure {
+        paused: known.is_none(),
         message: "a lost reply without a known charge",
         usage: .Some(move measured),
     }

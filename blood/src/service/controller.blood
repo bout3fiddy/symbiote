@@ -13,6 +13,7 @@ pub struct Controller {
     login: ServiceLogin = ServiceLogin {}
     last_sync: Option<u64> = .None
     woken: bool = true
+    delivery_after: u64 = 0
 }
 
 @derive(std.Json)

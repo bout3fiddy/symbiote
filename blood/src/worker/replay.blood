@@ -37,6 +37,9 @@ priv fn replay_tasks(scratch: str)
             task = resume_task(repo, id, again)?
             assert open_task(repo, mut task, again)? == action
         }
+        if action == .Judge {
+            task = replay_backoff(repo, id, start)?
+        }
         let supply = replay_supply(action, example, scratch)?
         let end = execute_stage(repo, project, mut task, action, supply)?
         if action == .Publish {
@@ -134,4 +137,34 @@ priv fn replay_report(repo: Repo, project: Project, report: u64, example: Sample
     let rows = repo.query(find)?
     if rows.len() != 1 { fail Error { message: "no reported test" } }
     std.json.decode<u64>(rows[0])?
+}
+
+priv fn replay_backoff(repo: Repo, id: u64, now: u64) -> Task
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(repo.state, "symbiote.db")
+    let tries: u32 = 0
+    for retry in [Retry.Paused, .Failed] {
+        let result = WorkResult { id, error: .Some("offline"), retry }
+        save_failure(path, result, now)?
+        assert repo.jobs()?.is_empty()
+        let deadline = now + 60_000
+        let rows = repo.query("""
+            SELECT tries FROM line WHERE run=$id AND kind='proof'
+                AND state='waiting' AND after_ms=$deadline
+            """)?
+        if retry == .Failed { tries += 1 }
+        assert rows.len() == 1 && std.json.decode<u32>(rows[0])? == tries
+        assert live_selection(repo, deadline - 1, 0, true)?.is_none()
+        assert eligible_step(repo, id, deadline, true)?
+        store.change(path) { tx =>
+            let sql = "UPDATE line SET after_ms=$now WHERE run=$id AND kind='proof' RETURNING id"
+            assert tx.rows(sql, [])?.len() == 1
+        }?
+        assert live_selection(repo, now, 0, true)? == .Some(.Resume(id))
+        let task = resume_task(repo, id, now)?
+        assert open_task(repo, mut task, now)? == .Judge
+        if retry == .Failed { return move task }
+    }
+    fail Error { message: "no judge retry" }
 }
