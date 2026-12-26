@@ -29,6 +29,16 @@ priv fn replay_tasks(scratch: str)
         }
         let got = open_task(repo, mut task, start)?
         assert got == action
+        if action == .Prove {
+            let result = WorkResult { id, error: .Some("no copy"), retry: .Paused }
+            save_failure(std.path.join(repo.state, "symbiote.db"), result, start)?
+            let due = start + 60_000
+            assert live_selection(repo, due - 1, 0, true)?.is_none()
+            assert live_selection(repo, due, 0, true)? == .Some(.Resume(id))
+            assert repo.query("SELECT cut_offs FROM next WHERE run=$id")? == ["0"]
+            task = resume_task(repo, id, due)?
+            assert open_task(repo, mut task, due)? == action
+        }
         if action == .Prove || action == .Repair {
             assert recover_workers(repo)? == [id]
             assert repo.jobs()?.is_empty()

@@ -36,7 +36,7 @@ priv fn machine_pipe(cmd: std.sys.Command, input: [u8], limit: u64)
     if streamed.is_err() || bytes.len() > limit {
         child.abort()
         if bytes.len() > limit { fail Error { message: "oversized sandbox output" } }
-        fail Error { message: "machine_unavailable" }
+        fail Error { message: "machine_unavailable", retry: .Paused }
     }
     let status = child.close_exit()?
     let code: i32 = if status is .Code { code } { code.to_i32() } else { 137 }
@@ -45,7 +45,7 @@ priv fn machine_pipe(cmd: std.sys.Command, input: [u8], limit: u64)
 
 priv fn machine_copy(args: Vec<str>, input: [u8], secs: u64, limit: u64)
     -> (i32, str) needs { std.sys.Process } fails { Error, std.sys.IoError } {
-    if !std.os.linux() { fail Error { message: "machine_unavailable" } }
+    if !std.os.linux() { fail Error { message: "machine_unavailable", retry: .Paused } }
     assert args[0] is "new" | "from" | "drop" | "list" | "free" | "publish" | "run" | "check"
     let cmd = machine_command(VM_TOOL, "/", secs)
     cmd.args = ["-n", "/usr/local/sbin/copy"]
@@ -57,7 +57,9 @@ priv fn machine_copy(args: Vec<str>, input: [u8], secs: u64, limit: u64)
 priv fn machine_verb(args: Vec<str>) -> str needs { std.sys.Process }
     fails { Error, std.sys.IoError } {
     let (code, text) = machine_copy(args, [], VM_VERB_SECS, IDLE_RESPONSE_BYTES)?
-    if code != 0 { fail Error { message: "copy ${args[0]} exited with $code" } }
+    if code != 0 {
+        fail Error { message: "copy ${args[0]} exited with $code", retry: .Paused }
+    }
     text
 }
 
@@ -72,10 +74,10 @@ priv fn machine_fault(code: i32, text: str, checking: bool) -> Error needs { std
         let message = match reason {
             "timed_out" => "check_timed_out",
             "killed" => "machine_out_of_memory",
-            "busy" => "check_not_started",
+            "busy" => return Error { message: "check_not_started", retry: .Paused },
             "not_started" => "check_cannot_start",
             "disk_full" => "machine_out_of_disk",
-            _ => "machine_unavailable",
+            _ => return Error { message: "machine_unavailable", retry: .Paused },
         }
         return Error { message }
     }

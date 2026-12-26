@@ -58,29 +58,46 @@ priv fn run_stage(repo: Repo, project: Project, task: Task, supplied: Supply) ->
     WorkResult { id, outcome }
 }
 
+priv fn prepare_check(repo: Repo, project: Project, task: Task) -> Supply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let step = task.round.step
+    if step is .Publish(_) { return Supply {} }
+    if !(step is .Prove(_) | .Verify(_)) { fail Error { message: "unsupported check" } }
+    let (plan, notes) = repair_plan(repo, project, task.round.trace.run)?
+    if step.claim() is .Some(claim) && claim.existing.is_some() {
+        plan.kept_test = .None
+    }
+    if step is .Verify(fix) {
+        let _ = prepare_edit(repo, project, mut plan, fix.edit)?
+    }
+    let checks = checked_stage(repo, project, plan, step, notes.guards)?
+    Supply { checks: .Some(move checks) }
+}
+
+priv fn run_check(repo: Repo, project: Project, task: Task) -> WorkResult
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite, std.os.Libc } {
+    let id = task.round.trace.run.id
+    let supply = prepare_check(repo, project, task) catch {
+        Error { message, retry } => return WorkResult { id, error: .Some(move message), retry }
+        std.json.Bad { .. } => return WorkResult { id, error: .Some("invalid check result") }
+        std.sys.IoError { .. } => return WorkResult {
+            id, error: .Some("check unavailable"), retry: .Paused
+        }
+    }
+    run_stage(repo, project, task, supply)
+}
+
 priv fn process_group(repo: Repo, project: Project, tasks: Vec<Task>, live: Live)
     -> Vec<WorkResult>
     needs {
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite,
         std.tasks.Tasks, std.os.Libc
-    } fails { Error, std.sys.IoError, std.json.Bad } {
+    } {
     assert !tasks.is_empty()
-    let step = tasks[0].round.step
-    if step.action() is .Some(action) && action.is_free() {
+    if tasks[0].round.step.action() is .Some(action) && action.is_free() {
         assert tasks.len() == 1
-        let supply = Supply {}
-        if action != .Publish {
-            let ticket = tasks[0].round.trace.run
-            let (plan, notes) = repair_plan(repo, project, ticket)?
-            if step.claim() is .Some(claim) && claim.existing.is_some() {
-                plan.kept_test = .None
-            }
-            if step is .Verify(fix) {
-                let _ = prepare_edit(repo, project, mut plan, fix.edit)?
-            }
-            supply.checks = .Some(checked_stage(repo, project, plan, step, notes.guards)?)
-        }
-        return [run_stage(repo, project, tasks[0], supply)]
+        return [run_check(repo, project, tasks[0])]
     }
     let supply = Supply { client: provider.access(live.home, live.signal) }
     std.tasks.par_map_dynamic(tasks, 1) { task => run_stage(repo, project, task, supply) }

@@ -64,7 +64,7 @@ priv fn run_work(live: Live, mut c: Controller, delivery: bool) -> (str, u64)
     let tasks = fill_batch(repo, project, mut worker, c.hunts_per_day)?
     if tasks.is_empty() { return c.after(worker, repo, at, pending)? }
     publish_live(live, c, "working", 0)?
-    let results = process_group(repo, project, tasks, live)?
+    let results = process_group(repo, project, tasks, live)
     for result in results {
         if result.error.is_some() {
             save_failure(db, result, time_ms()?)?

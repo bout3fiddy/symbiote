@@ -44,7 +44,7 @@ priv fn machine_run(name: str, step: CopyStep, input: [u8]) -> str
     ]
     let (code, raw) = machine_copy(args, input, secs + IDLE_WAIT_SECONDS, cap + IDLE_STARTED.len())?
     let .Ok(text) = (try raw.strip_prefix(IDLE_STARTED)) else {
-        fail Error { message: "machine_unavailable" }
+        fail Error { message: "machine_unavailable", retry: .Paused }
     }
     if code != 0 { fail machine_fault(code, text, check) }
     text.clone()
