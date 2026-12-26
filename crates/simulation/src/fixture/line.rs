@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, Waiting, due_again, has_seat, is_quiet, line_up};
+use symbiote_core::line::{Kind, Rank, Waiting, due_again, has_seat, is_quiet, line_up};
 use symbiote_core::request::FLYING_MAX;
 use symbiote_engine::line::{
     AGENT, Body, Bug, Document, Draft, Files, Formula, Place, Progress, Row, SYMBIOTE, done,
@@ -55,7 +55,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
             .find(|seat| seat.0 == kind)
             .map_or(Action::Plan, |seat| seat.1),
         is_behind: false,
-        is_reported: false,
+        rank: Rank::Own,
         is_wide: false,
         is_changed: false,
         is_again: false,
@@ -83,21 +83,21 @@ fn in_order() {
     ];
     let rows = (1..).zip(steps).map(|(id, kind)| waiting(id, kind));
     assert_eq!(ids(rows.collect(), &[]), [8, 7, 6, 5, 3, 2, 1, 4]);
-    let bug = |id, tries, is_reported, harm: Option<Severity>| Waiting {
+    let bug = |id, tries, rank, harm: Option<Severity>| Waiting {
         tries,
-        is_reported,
+        rank,
         harm,
         ..waiting(id, Kind::Bug)
     };
     let bugs = vec![
-        bug(1, 0, false, None),
-        bug(2, 1, false, Some(High)),
-        bug(3, 0, false, Some(Low)),
-        bug(5, 0, false, Some(High)),
-        bug(4, 0, false, Some(High)),
-        bug(6, 2, false, Some(Critical)),
-        bug(7, 1, true, None),
-        bug(8, 0, true, None),
+        bug(1, 0, Rank::Own, None),
+        bug(2, 1, Rank::Own, Some(High)),
+        bug(3, 0, Rank::Own, Some(Low)),
+        bug(5, 0, Rank::Own, Some(High)),
+        bug(4, 0, Rank::Own, Some(High)),
+        bug(6, 2, Rank::Own, Some(Critical)),
+        bug(7, 1, Rank::Report, None),
+        bug(8, 0, Rank::Report, None),
     ];
     assert_eq!(ids(bugs, &[]), [8, 7, 1, 6, 4, 5, 2, 3]);
 }
@@ -140,7 +140,7 @@ fn rests() {
     ] {
         for (count, is_resting) in [(count - 1, false), (count, true)] {
             let told = Waiting {
-                is_reported: true,
+                rank: Rank::Asked,
                 ..waiting(2, kind)
             };
             let rows = (3..).take(count).map(|id| waiting(id, next));
@@ -404,9 +404,9 @@ fn grown(repo: &Repo) -> Result<u64> {
     let offered = repo.offered(0)?;
     let row = offered.iter().find(|row| row.id == files);
     let row = row.context("the files are not offered")?;
-    assert_eq!((row.is_reported, row.harm), (true, Some(High)));
+    assert_eq!((row.rank, row.harm), (Rank::Asked, Some(High)));
     let row = offered.iter().find(|row| row.id == first);
-    assert!(!row.context("the document is not offered")?.is_reported);
+    assert_eq!(row.context("the document is not offered")?.rank, Rank::Own);
     assert_eq!(repo.rows(Some(Kind::Files), None)?.len(), 3);
     let older = repo.rows(None, Some(named))?;
     assert_eq!(older[0].id, promise);

@@ -75,22 +75,23 @@ const DUE: &str = "SELECT id FROM line
         state = 'waiting' AND after_ms <= ?1)
     AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed'))";
-const UP: &str = "up (id, is_reported, is_wide, harm, parent) AS (
-        SELECT id, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent FROM line
+const UP: &str = "up (id, asked, is_wide, harm, parent) AS (
+        SELECT id, iif(added_by = 'agent', 1 + (kind = 'bug'), 0),
+            body ->> '$.spans' IS NOT NULL, harm, parent FROM line
         WHERE id IN (SELECT id FROM due)
         UNION ALL
-        SELECT up.id, iif(line.outcome = 'landed', nullif(is_reported, 0),
-                max(is_reported, added_by = 'agent')),
+        SELECT up.id, iif(line.outcome = 'landed', nullif(asked, 0),
+                max(asked, iif(added_by = 'agent', 1 + (line.kind = 'bug'), 0))),
             is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
             line.parent
         FROM up JOIN line ON line.id = up.parent
     )";
 const TODAY: &str = "SELECT record ->> '$.run.row' FROM run WHERE record ->> '$.started_ms' >= ?1";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
-    WHERE up.parent IS NULL AND kind = 'files' AND is_reported IS NOT TRUE";
+    WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
         'misses', misses,
-        'is_reported', json(iif(is_reported, 'true', 'false')),
+        'rank', CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
         'is_wide', json(iif(is_wide, 'true', 'false')),
         'is_changed', json(iif(was IS NULL, 'false', 'true')),
         'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL

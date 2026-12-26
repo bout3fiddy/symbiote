@@ -13,7 +13,7 @@ use selection::{Known, Selection};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
-use symbiote_core::line::{Kind, Waiting, has_seat};
+use symbiote_core::line::{Kind, Rank, Waiting, has_seat};
 use symbiote_core::schedule::{CutOff, WORKERS_MAX};
 use symbiote_core::{Claim, Lens, Proof, REPAIRS_MAX, Slice, Verdict};
 
@@ -115,10 +115,12 @@ impl Controller<'_> {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
         let due = self.repo.due(can_ask, &is_out)?;
-        if due.is_none_or(|(_, is_told)| !is_told)
-            && let Some(round) = self.start(hunters, true, tried)?
-        {
-            return Box::new(round).begin(self);
+        for rank in [Rank::Report, Rank::Asked] {
+            if due.is_none_or(|(_, due)| due > rank)
+                && let Some(round) = self.start(hunters, rank, tried)?
+            {
+                return Box::new(round).begin(self);
+            }
         }
         let Some((id, _)) = due else {
             let round = self.simulate().unwrap_or_else(|error| {
@@ -126,7 +128,7 @@ impl Controller<'_> {
                 None
             });
             let round = match round {
-                None => self.start(hunters, false, tried)?,
+                None => self.start(hunters, Rank::Own, tried)?,
                 round => round,
             };
             return round.map_or(Ok(None), |round| Box::new(round).begin(self));
@@ -245,7 +247,7 @@ impl Controller<'_> {
     fn start(
         &mut self,
         hunters: &[&str],
-        is_told: bool,
+        rank: Rank,
         tried: &mut Option<Tried>,
     ) -> Result<Option<Round>> {
         if self.is_full()? {
@@ -253,9 +255,9 @@ impl Controller<'_> {
         }
         let can_ask = self.options.can_ask;
         let can_hunt = can_ask && self.repo.hunts_today()? < self.options.hunts_per_day;
-        let is_open = can_ask && !is_told && has_seat(Action::Hunt, &self.repo.steps()?);
+        let is_open = can_ask && rank == Rank::Own && has_seat(Action::Hunt, &self.repo.steps()?);
         let mut offered = self.repo.offered(now_ms()?)?.into_iter();
-        let is_new = offered.any(|row| row.starts(is_told, can_ask, can_hunt));
+        let is_new = offered.any(|row| row.starts(rank, can_ask, can_hunt));
         let is_idle = is_open && self.repo.is_quiet(now_ms()?, &BTreeSet::new(), can_hunt)?;
         if !is_new && !is_idle {
             return Ok(None);
@@ -264,7 +266,7 @@ impl Controller<'_> {
         self.repo.study(&inventory)?;
         let (base, runtime) = (inventory.base.clone(), inventory.selection());
         let mut plan = self.repo.plan(inventory, runtime)?;
-        let may = (is_told, can_ask, can_hunt);
+        let may = (rank, can_ask, can_hunt);
         let mut selection = Selection::resolve(self.repo, &mut plan, hunters, may, tried)?;
         let Some(step) = selection.start.take() else {
             return Ok(None);

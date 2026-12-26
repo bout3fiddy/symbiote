@@ -3,7 +3,7 @@ use intent::{Answers, answers, commit, round, start, tried};
 use invariants::end;
 use std::collections::BTreeSet;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, STANDING, Waiting, line_up};
+use symbiote_core::line::{Kind, Rank, STANDING, Waiting, line_up};
 use symbiote_engine::line::{AGENT, Body, Draft, Files, Place, Progress, Row, SYMBIOTE};
 use symbiote_providers::catalog::MODELS;
 
@@ -42,7 +42,7 @@ fn in_turn() {
         misses: 0,
         step: Action::Hunt,
         is_behind: false,
-        is_reported: id == 9,
+        rank: [Rank::Own, Rank::Asked][usize::from(id == 9)],
         is_wide: false,
         is_changed,
         is_again,

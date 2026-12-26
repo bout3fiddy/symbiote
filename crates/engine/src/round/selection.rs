@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use symbiote_core::Edit;
 use symbiote_core::bug::is_miss;
-use symbiote_core::line::Waiting;
+use symbiote_core::line::{Rank, Waiting};
 
 const PATCH_BYTES_MAX: usize = 32 * 1024;
 const EDIT: &str = "SELECT proof -> '$.candidate.edit' FROM run
@@ -153,19 +153,20 @@ impl Selection {
         repo: &Repo,
         plan: &mut Plan,
         hunters: &[&str],
-        (is_told, can_ask, can_hunt): (bool, bool, bool),
+        (rank, can_ask, can_hunt): (Rank, bool, bool),
         tried: &mut Option<Tried>,
     ) -> Result<Self> {
         let runtime = plan.recipe.runtime;
         let busy = repo.held_files(Action::Hunt, &plan.base.head)?;
         let held = repo.held_files(Action::Prove, &plan.base.head)?;
         let mut offered = repo.offered(now_ms()?)?;
-        let is_idle = !is_told && offered.iter().all(|row| row.step != Action::Prove);
+        let is_own = rank == Rank::Own;
+        let is_idle = is_own && offered.iter().all(|row| row.step != Action::Prove);
         let is_idle = is_idle && has_seat(Action::Prove, &repo.steps()?);
         if is_idle && list_failure(repo, plan)? {
             offered = repo.offered(now_ms()?)?;
         }
-        offered.retain(|row| row.starts(is_told, can_ask, can_hunt));
+        offered.retain(|row| row.starts(rank, can_ask, can_hunt));
         let seen = offered.iter().map(|row| row.id).collect();
         let mut selected = Self::default();
         for next in offered {
@@ -178,7 +179,7 @@ impl Selection {
                 _ => selected.follow(repo, plan, &next, &busy, hunters)?,
             }
         }
-        if selected.start.is_none() && !is_told && can_hunt {
+        if selected.start.is_none() && is_own && can_hunt {
             let again = repo.look_once_more(&seen, &busy, hunters)?;
             if let Some(next) = again {
                 *tried = Some(Tried::Row(next));
@@ -354,7 +355,13 @@ impl Repo {
         repo.study(&now)?;
         let runtime = now.selection();
         let mut plan = repo.plan(now, runtime)?;
-        let first = Selection::resolve(&repo, &mut plan, hunters, (false, true, true), &mut None)?;
+        let first = Selection::resolve(
+            &repo,
+            &mut plan,
+            hunters,
+            (Rank::Own, true, true),
+            &mut None,
+        )?;
         let row = first.bug.or(first.row).map(|id| repo.row(id)).transpose()?;
         assert_eq!(row.is_some(), first.start.is_some());
         let step = |row: Row| Some((row.step().or(first.start)?.action()?, row));

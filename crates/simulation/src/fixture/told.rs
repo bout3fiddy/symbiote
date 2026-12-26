@@ -3,6 +3,7 @@ use hardening::switch_on;
 use intent::{GUIDE, SPEC, answers, commit, ends, listed, project, request};
 use resume::{AnyStage, found};
 use symbiote_core::Edit;
+use symbiote_core::line::Rank;
 use symbiote_engine::{Held, now_ms};
 use symbiote_providers::boundless::encode;
 
@@ -396,8 +397,8 @@ fn unused() -> Result<()> {
     add("Math.min")?;
     let first = repo.offered(now_ms()?)?.swap_remove(0);
     assert_eq!(
-        (first.id.to_string(), first.is_reported),
-        (bug.clone(), true)
+        (first.id.to_string(), first.rank),
+        (bug.clone(), Rank::Report)
     );
     assert_eq!(worked(&repo)?.0, Outcome::Ready);
     let next = repo.next(now_ms()?)?.context("nothing waits")?;

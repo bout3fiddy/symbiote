@@ -1,9 +1,10 @@
 use super::hunt::{Crew, PASSING, files, found, nothing, one, told_otherwise, work};
-use super::intent::{commit, cut_off, ends, listed, quarters, revive};
+use super::intent::{commit, cut_off, ends, killed, listed, quarters, revive};
 use super::standings::{record, stage};
+use super::told::symbiote;
 use super::*;
 use symbiote_core::FINDS_MAX;
-use symbiote_core::line::Kind;
+use symbiote_core::line::{Kind, Rank};
 use symbiote_engine::line::Progress;
 use symbiote_engine::{PROBE_BYTES_MAX, Task, now_ms};
 use symbiote_providers::catalog::ERGO;
@@ -34,6 +35,7 @@ pub(super) fn replay() -> Result<()> {
     all_stale()?;
     asked_by_a_person()?;
     asked_about_another()?;
+    proven_before_asked()?;
     side_by_side()?;
     refused_untried()
 }
@@ -559,7 +561,11 @@ fn asked_by_a_person() -> Result<()> {
     ] {
         let first = &repo.offered(symbiote_engine::now_ms()?)?[0];
         assert_eq!(first.step, step);
-        assert!(first.is_reported, "{step:?} lost the place of the report");
+        assert_eq!(
+            first.rank,
+            Rank::Report,
+            "{step:?} lost the place of the report"
+        );
         if state == "landed" {
             landed(&repo, 2)?;
         } else {
@@ -571,7 +577,7 @@ fn asked_by_a_person() -> Result<()> {
     }
     let left = repo.offered(symbiote_engine::now_ms()?)?;
     assert!(
-        left.iter().all(|row| !row.is_reported),
+        left.iter().all(|row| row.rank == Rank::Own),
         "a second job for one report"
     );
     let steps = hunters.model.steps();
@@ -598,6 +604,38 @@ fn asked_about_another() -> Result<()> {
     assert_eq!(bugs[1].outcome, None, "a known bug answered for another");
     let place = files(&repo)?;
     assert_eq!((place.state, place.tries), (Progress::Waiting, 1));
+    Ok(())
+}
+
+fn proven_before_asked() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let mut crew = team(&[find("first way"), nothing()], "supported")?;
+    assert_eq!(hunted(&repo, &mut crew)?, Outcome::Written);
+    let mut held = Held::new();
+    let proof = pick(&repo, &mut held, &crew)?;
+    let run = proof.run;
+    assert_eq!(act(&repo, &mut held, proof, &mut crew)?, None);
+    let rest = "UPDATE line SET after_ms = ?1 WHERE kind = 'proof'";
+    assert_eq!(repo.write(rest, [now_ms()? + 3_600_000])?, 1);
+    for words in ["The text is never empty.", "The text is never cut."] {
+        symbiote(&repo, &["add", "invariant", words])?;
+    }
+    killed(&repo)?;
+    wake(&repo)?;
+    let begun = repo.unfinished()?;
+    let [_, begun] = begun[..] else {
+        bail!("no paused search")
+    };
+    let next = pick(&repo, &mut held, &crew)?;
+    assert_eq!(next.run, run, "a search somebody asked for came first");
+    let bug = report(&repo, "The limit is not kept.", None, None)?;
+    let next = pick(&repo, &mut held, &crew)?.run;
+    let row = "SELECT record -> '$.run.row' FROM run WHERE id = ?1";
+    let row = repo.read::<Value>(row, [next])?;
+    assert_eq!(row, [bug["id"].clone()], "the report waited");
+    let next = pick(&repo, &mut held, &crew)?;
+    assert_eq!(next.run, begun.id, "a search was left lying");
     Ok(())
 }
 

@@ -59,6 +59,15 @@ pub enum Kind {
     Approval,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rank {
+    Report,
+    Proven,
+    Asked,
+    Own,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 pub struct Waiting {
     pub id: u64,
@@ -68,7 +77,7 @@ pub struct Waiting {
     pub misses: u32,
     pub step: Action,
     pub is_behind: bool,
-    pub is_reported: bool,
+    pub rank: Rank,
     pub is_wide: bool,
     pub is_changed: bool,
     pub is_again: bool,
@@ -76,12 +85,13 @@ pub struct Waiting {
 }
 
 impl Waiting {
-    pub fn starts(&self, is_told: bool, can_ask: bool, can_hunt: bool) -> bool {
+    pub fn starts(&self, rank: Rank, can_ask: bool, can_hunt: bool) -> bool {
         assert!(self.id > 0);
-        let is_held = !self.is_reported && (is_told || !can_hunt && self.kind == Kind::Files);
+        let is_own = self.rank == Rank::Own;
+        let is_held = self.rank > rank || is_own && !can_hunt && self.kind == Kind::Files;
         let is_held = is_held || !can_ask && !self.step.is_free();
         let starts = self.kind <= Kind::Bug && !is_held;
-        assert!(!starts || self.is_reported || !is_told);
+        assert!(!starts || self.rank <= rank);
         starts
     }
 }
@@ -182,7 +192,7 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action]) -> Vec<Waiting> {
     );
     waiting.retain(|row| {
         let is_open = place(row).is_some_and(|place| open[place]);
-        (is_open || row.is_reported) && !row.is_behind && has_seat(row.step, working)
+        (is_open || row.rank < Rank::Own) && !row.is_behind && has_seat(row.step, working)
     });
     waiting.sort_unstable_by_key(|row| {
         let is_tried = row.tries > 0;
@@ -196,10 +206,10 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action]) -> Vec<Waiting> {
             !row.is_wide,
             row.id,
         );
-        (!row.is_reported, row.is_again, place(row), order)
+        (row.rank, row.is_again, place(row), order)
     });
     assert!(waiting.iter().all(|row| row.id > 0));
-    let order = |row: &Waiting| (!row.is_reported, row.is_again, place(row));
+    let order = |row: &Waiting| (row.rank, row.is_again, place(row));
     assert!(waiting.is_sorted_by_key(order));
     waiting
 }

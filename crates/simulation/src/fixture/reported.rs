@@ -2,7 +2,7 @@ use super::*;
 use intent::by_rule;
 use resume::{AnyStage, found};
 use std::collections::BTreeSet;
-use symbiote_core::line::{LOOKS_MAX, OPEN_MAX};
+use symbiote_core::line::{LOOKS_MAX, OPEN_MAX, Rank};
 use symbiote_engine::line::{put_back, take};
 use symbiote_engine::{PROBE_BYTES_MAX, now_ms};
 use symbiote_providers::boundless::{decode, encode};
@@ -160,7 +160,8 @@ fn named() -> Result<()> {
     let over = &reports(&repo, None)?[0];
     let own = (&over["state"], &over["runs"]);
     assert_eq!(own, (&json!("landed"), &json!([2, fix])), "a rule's looks");
-    assert!(repo.offered(now_ms()?)?.iter().all(|row| !row.is_reported));
+    let left = repo.offered(now_ms()?)?;
+    assert!(left.iter().all(|row| row.rank == Rank::Own));
     let again = report(&repo, WORDS, Some(case.path), None)?;
     assert_ne!(
         again["id"], told["id"],
@@ -372,7 +373,8 @@ fn answered() -> Result<()> {
         let bug = &reports(&repo, None)?[0];
         assert_eq!(bug["state"], "refuted", "{verdict}");
         assert_eq!(bug["runs"].as_array().map(Vec::len), Some(7));
-        assert!(repo.offered(now_ms()?)?.iter().all(|row| !row.is_reported));
+        let left = repo.offered(now_ms()?)?;
+        assert!(left.iter().all(|row| row.rank == Rank::Own));
     }
     Ok(())
 }
@@ -401,7 +403,7 @@ fn known() -> Result<()> {
         (&newer["state"], &newer["words"]),
         (&json!("waiting"), &json!(WORDS))
     );
-    assert!(repo.offered(0)?[0].is_reported);
+    assert_eq!(repo.offered(0)?[0].rank, Rank::Report);
     let (end, actions, _) = round(&repo, Reporter::new(&repo, case))?;
     assert_eq!((end, actions[0]), (Outcome::Ready, Action::Prove));
     Ok(())
@@ -564,7 +566,11 @@ fn found_before(is_taken: bool) -> Result<()> {
         Some(DEEPSEEK),
         "forgot who found it"
     );
-    assert!(repo.offered(0)?[0].is_reported, "a report in the crowd");
+    assert_eq!(
+        repo.offered(0)?[0].rank,
+        Rank::Report,
+        "a report in the crowd"
+    );
     if is_taken {
         return Ok(());
     }

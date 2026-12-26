@@ -1,7 +1,7 @@
 use super::*;
 use database::rows;
 use line::{Body, Row};
-use symbiote_core::line::Kind;
+use symbiote_core::line::{Kind, Rank};
 use symbiote_core::schedule::CutOff;
 pub use symbiote_core::schedule::Unfinished;
 
@@ -106,42 +106,43 @@ impl Repo {
         &self,
         can_ask: bool,
         is_out: &impl Fn(&u64) -> bool,
-    ) -> Result<Option<(u64, bool)>> {
+    ) -> Result<Option<(u64, Rank)>> {
         let now_ms = now_ms()?;
         let is_open = |step: Action| can_ask || step.is_free();
         let begun = self.offered(now_ms)?.into_iter();
         let begun = begun.filter(|row| matches!(row.kind, Kind::Proof | Kind::Fix));
         let begun = begun.filter(|row| is_open(row.step));
         let working = self.steps()?;
-        let mut due = Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.is_reported))));
-        for (run, step, is_told) in self.paused(now_ms)? {
+        let mut due =
+            Vec::from_iter(begun.filter_map(|row| Some((row.run?, row.rank.min(Rank::Proven)))));
+        for (run, step, rank) in self.paused(now_ms)? {
             if step.is_none_or(|step| is_open(step) && has_seat(step, &working)) {
-                due.push((run, is_told));
+                due.push((run, rank));
             }
         }
         assert!(due.len() <= state::HISTORY_MAX);
         due.retain(|(run, _)| !is_out(run));
         assert!(due.iter().all(|(run, _)| *run > 0));
-        Ok(due.into_iter().min_by_key(|(_, is_told)| !is_told))
+        Ok(due.into_iter().min_by_key(|(_, rank)| *rank))
     }
 
-    pub(crate) fn paused(&self, now_ms: u64) -> Result<Vec<(u64, Option<Action>, bool)>> {
+    pub(crate) fn paused(&self, now_ms: u64) -> Result<Vec<(u64, Option<Action>, Rank)>> {
         let sql = line::climbing(
             "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run
                 WHERE id IN (SELECT id FROM unfinished WHERE after_ms <= ?1)",
             "SELECT json_array(run.id, unfinished.record -> '$.step',
-                    json(iif(is_reported, 'true', 'false')))
+                    CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END)
                 FROM unfinished JOIN run USING (id) LEFT JOIN up ON up.parent IS NULL
                     AND up.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
                 WHERE after_ms <= ?1 ORDER BY run.id",
         );
-        let paused = self.read::<(u64, Value, bool)>(&sql, [now_ms])?;
+        let paused = self.read::<(u64, Value, Rank)>(&sql, [now_ms])?;
         assert!(paused.len() <= state::HISTORY_MAX);
         assert!(paused.iter().all(|(run, ..)| *run > 0));
         let step = |step| serde_json::from_value::<Step>(step).ok()?.action();
         let paused = paused.into_iter();
         Ok(Vec::from_iter(
-            paused.map(|(run, next, is_told)| (run, step(next), is_told)),
+            paused.map(|(run, next, rank)| (run, step(next), rank)),
         ))
     }
 

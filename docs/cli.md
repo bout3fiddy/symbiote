@@ -77,7 +77,7 @@ symbiote add proof "12 with a limit of 9" . --parent 34 --file src/range.ts --te
 symbiote rows .
 ```
 
-Symbiote works in steps, and each step takes rows of one kind and adds rows of the next. `add KIND "words"` puts a row of your own in line at any step, ahead of everything Symbiote found by itself, and the rows that follow from it also stay ahead. `bug` is short for `add bug`.
+Symbiote works in steps, and each step takes rows of one kind and adds rows of the next. `add KIND "words"` puts a row of your own in line at any step, ahead of what Symbiote found by itself. Bugs that are already proven are finished before it, unless your row is a `bug`. The rows that follow from yours keep its place. `bug` is short for `add bug`.
 
 | Kind | The words | What else it needs | What happens next |
 | --- | --- | --- | --- |
