@@ -1,0 +1,174 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct DocumentBrief {
+    @std.Json(omit_empty)
+    together: Option<Together> = .None
+    source: str = ""
+    text: str = ""
+    @std.Json(omit_empty)
+    behaviour: str = ""
+    @std.Json(omit_empty)
+    quote: str = ""
+    known: Vec<str> = []
+    @std.Json(omit_empty)
+    others: Vec<str> = []
+    @std.Json(omit_empty)
+    checks: Option<Vec<str>> = .None
+    @std.Json(omit_empty)
+    correction: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Passage {
+    kind: str
+    words: str
+    body: std.json.Value
+}
+
+priv fn document_brief(
+    repo: Repo, project: Project, row: u64, run: u64, action: decisions.Action
+) -> DocumentBrief needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let bad = Error { message: "expected the current document or behaviour" }
+    let sql = "SELECT record FROM line WHERE id=$row AND state='taken' AND run=$run"
+    let held = repo.query(sql)?
+    if held.len() != 1 { fail bad }
+    let page = std.json.decode<Passage>(held[0])?
+    let versions = document_versions(project)
+    let brief = DocumentBrief {}
+    if page.kind == "project" {
+        let doc = std.json.decode<Document>(page.body.encode())?
+        if doc.path == "." {
+            if action != .Derive { fail bad }
+            return whole_document(repo, project, row)?
+        }
+        if versions.lookup(doc.path) != .Some(doc.oid.clone()) { fail bad }
+        brief.source = doc.path.clone()
+        let text = document_text(repo, doc.oid)?
+        if doc.path.ends_with(".tla") {
+            if action != .Derive { fail bad }
+            brief.text = move text
+            if (try brief.text.rfind(CONFIGURATION)) is .Ok(at) {
+                brief.checks = .Some(missing_checks(repo, brief, at)?)
+            }
+            return move brief
+        }
+        if action != .Read { fail bad }
+        let parts = document_parts(text)
+        if doc.part >= parts.len() { fail bad }
+        brief.text = parts[doc.part].clone()
+        brief.known = known_statements(repo, "behaviour", brief.source, 24 * 1024)?
+    } else {
+        if action != .Derive || page.kind != "behaviour" { fail bad }
+        let told = std.json.decode<Quotation>(page.body.encode())?
+        brief.behaviour = page.words.clone()
+        brief.quote = told.quote.clone()
+        if versions.lookup(told.source) is .Some(oid) {
+            brief.source = told.source.clone()
+            let text = document_text(repo, oid)?
+            if !told.quote.is_empty() && !decisions.says(text, told.quote) { fail bad }
+            brief.text = quoted_passage(text, page.words, told.quote)
+        }
+        brief.known = known_statements(repo, "invariant", brief.source, 48 * 1024)?
+        let siblings = """
+            SELECT near.body ->> '$.quote'
+            FROM line JOIN line AS near ON near.parent = line.parent
+            WHERE line.id = $row AND near.id <> $row AND near.kind = 'behaviour'
+                AND near.outcome IS NOT 'stale' AND near.body ->> '$.quote' <> ''
+            ORDER BY near.id LIMIT 64
+            """
+        brief.others = repo.query(siblings)?
+    }
+    move brief
+}
+
+priv fn quoted_passage(text: str, words: str, quote: str) -> str {
+    let parts = document_parts(text)
+    for part in parts {
+        if decisions.says(part, quote) { return part.clone() }
+    }
+    for i in 1..parts.len() {
+        let pair = "${parts[i - 1]}${parts[i]}"
+        if decisions.says(pair, quote) { return move pair }
+    }
+    "$words\n$quote"
+}
+
+priv fn known_statements(repo: Repo, kind: str, source: str, limit: u64) -> Vec<str>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    assert kind == "behaviour" || kind == "invariant"
+    let key = source.replace("'", "''")
+    let sql = """
+        SELECT l.words || coalesce(' (' || (l.body ->> '$.formula.name') || ' in '
+            || (l.body ->> '$.formula.file') || ')', '')
+            || iif(l.outcome = 'declined', ' (declined'
+            || coalesce(': ' || (l.body ->> '$.wrong'), ' by a person') || ')', '')
+        FROM line l LEFT JOIN line up ON up.id = l.parent
+        WHERE l.kind='$kind' AND l.added_by <> 'symbiote' AND l.outcome IS NOT 'stale'
+            AND l.body ->> '$.spans' IS NULL
+        ORDER BY l.outcome IS NOT 'declined', '$key' IS NOT coalesce(l.body ->> '$.source',
+            l.body ->> '$.formula.file', up.body ->> '$.source'), l.id DESC LIMIT 1024
+        """
+    let output: Vec<str> = []
+    let used: u64 = 0
+    for words in repo.query(sql)? {
+        used += words.len()
+        if used > limit { break }
+        output.push(words.clone())
+    }
+    move output
+}
+
+priv fn missing_checks(repo: Repo, brief: DocumentBrief, at: u64) -> Vec<str>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let names = decisions.checked_names(brief.text[at + CONFIGURATION.len()..])
+    let key = brief.source.replace("'", "''")
+    let sql = """
+        SELECT body FROM line WHERE kind='invariant' AND body ->> '$.formula.file'='$key'
+            AND (outcome IS NOT 'stale' OR body ->> '$.wrong' IS NOT NULL)
+        """
+    let done: Set<str> = []
+    let refused: Set<str> = []
+    for record in repo.values(sql)? {
+        let formula = std.json.decode<Formula>((record.get("formula") ?? .Null).encode())?
+        if !names.contains(formula.name) { continue }
+        if !decisions.is_defined(brief.text[..at], formula.name, formula.definition) { continue }
+        let disputed = !(record.get("wrong") ?? .Null).is_null()
+        let final = (record.get("is_source_wrong") ?? .Null).as_bool() ?? false
+        if disputed && !final && refused.insert(formula.name.clone()) { continue }
+        let _ = done.insert(formula.name.clone())
+    }
+    names.filter { name => !done.contains(name) }
+}
+
+priv fn recheck_document(repo: Repo, project: Project, brief: DocumentBrief, mut answer: TaskAnswer)
+    needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError, std.json.Bad } {
+    if brief.source.is_empty() || repo.base()? == project.base { return }
+    let old = document_versions(project).lookup(brief.source)
+    let versions = document_versions(repo.discover(.None)?)
+    for (_, oid) in versions.entries() {
+        if old == .Some(oid.clone()) { return }
+    }
+    let text = ""
+    if versions.lookup(brief.source) is .Some(oid) { text = document_text(repo, oid)? }
+    let said = brief.quote.is_empty() || decisions.says(text, brief.quote)
+    let count = answer.entries.len()
+    let kept: Vec<decisions.Entry> = []
+    for entry in answer.entries {
+        if !said { continue }
+        if entry is .Behaviour(item) && !decisions.says(text, item.quote) { continue }
+        if entry is .Invariant(item) && item.formula is .Some(name) {
+            let .Ok(at) = (try text.rfind(CONFIGURATION)) else { continue }
+            let checks = decisions.checked_names(text[at + CONFIGURATION.len()..])
+            if !checks.contains(name) { continue }
+            if !decisions.is_defined(text[..at], name, decisions.definition(brief.text, name)) {
+                continue
+            }
+        }
+        kept.push(entry.clone())
+    }
+    let lost = count - kept.len()
+    answer.entries = move kept
+    answer.note = .Some("${brief.source} changed meanwhile, $lost of $count left out.")
+}

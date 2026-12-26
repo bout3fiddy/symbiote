@@ -29,7 +29,7 @@ priv fn save_search(tx: store.Transaction, row: u64, groups: Vec<Places>)
     let sql = """
         INSERT INTO line (kind, parent, words, body, same, added_by)
         SELECT 'files', id, words, ?1, ?2, 'finder' FROM line
-        WHERE id=$row AND state='taken' AND kind='bug'
+        WHERE id=$row AND state='taken' AND kind IN ('bug','invariant')
         ON CONFLICT (kind, same) WHERE state <> 'done'
             OR kind NOT IN ('bug', 'files') AND outcome <> 'stale'
         DO UPDATE SET words=excluded.words RETURNING id

@@ -1,0 +1,97 @@
+namespace symbiote
+
+priv fn advance_task(
+    mut task: Task, reply: decisions.Reply, label: str, reading: Reading, now: u64,
+) fails { Error, std.json.Bad } {
+    let before = task.round.step.clone()
+    let record = task.next.attempts.clone()
+    if before is .Repair(_) && reading.model is .Some(model) {
+        record.insert("author", std.json.Value.parse(std.json.encode(model))?)
+    }
+    let raw = (record.get("retries") ?? .Null).encode()
+    let retries = std.json.decode<decisions.Retries>(raw)?
+    record_reply(mut task.round, reply, label, reading, now)?
+    if reply.repair_failed() && retries.repairs < decisions.REPAIRS_MAX {
+        if retries.correction(before, reply) is .Some(next) {
+            task.round.step = move next
+            record.insert("retries", std.json.Value.parse(std.json.encode(retries))?)
+            if reading.summary is .Some(why) {
+                record.insert("correction", std.json.Value.parse(std.json.encode(why))?)
+            }
+        }
+    }
+    task.next.attempts = move record
+    task.next.step = task.round.step.clone()
+    if task.round.step is .Stop(outcome) {
+        task.round.trace.finished_ms = .Some(now)
+        task.round.trace.outcome = .Some(std.json.decode<str>(std.json.encode(outcome))?)
+    }
+}
+
+priv fn checkpoint_task(repo: Repo, task: Task)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.json.Bad, std.sys.IoError } {
+    let trace = task.round.trace
+    let raw = std.json.encode(trace)
+    if raw.len() > TRACE_BYTES_MAX { fail Error { message: "trace too large" } }
+    let _ = decode_trace(raw)?
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        finish_stage(tx, trace, raw, .None)?
+        save_progress(tx, task)?
+    }?
+}
+
+priv fn save_progress(tx: store.Transaction, task: Task)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let ticket = task.round.trace.run
+    let id = ticket.id
+    let _ = tx.rows("DELETE FROM next WHERE run=$id RETURNING run", [])?
+    let step = task.round.step
+    let current = task.row ?? 0
+    if step is .Stop(end) {
+        if current > 0 && current != (ticket.bug ?? 0) {
+            let held = held_row(tx, current)?
+            if held.run != .Some(id) { fail Error { message: "lost task" } }
+            finish_line(tx, held, end)?
+        }
+        if ticket.bug is .Some(bug) { settle_bug(tx, bug, id)? }
+        return
+    }
+    let body = std.json.encode(task.next)
+    if body.len() > TRACE_BYTES_MAX { fail Error { message: "pending work too large" } }
+    if ticket.bug is .Some(bug) && step.kind() is .Some(kind) {
+        return queue_step(tx, task, bug, kind, body)?
+    }
+    let save = "INSERT INTO next (run,record) VALUES ($id,?1) RETURNING run"
+    let _ = tx.rows(save, [body.clone()])?
+}
+
+priv fn queue_step(
+    tx: store.Transaction, task: Task, bug: u64, kind: queue.Kind, body: str
+) needs { store.SQLite } fails { Error, std.json.Bad } {
+    let trace = task.round.trace
+    let id = trace.run.id
+    let name = kind.name()
+    let parent = bug
+    if task.row is .Some(row) && row != bug {
+        let held = held_row(tx, row)?
+        if held.run != .Some(id) || held.state != "taken" {
+            fail Error { message: "wrong pending row" }
+        }
+        if held.kind == name || held.kind == "fix" && kind == .Proof {
+            let change = "state='waiting', after_ms=0, tries=0, body=?1"
+            update_held(tx, held, change, [body.clone()])?
+            return
+        }
+        finish_line(tx, held, .Written)?
+        if kind == .Fix { parent = row }
+    }
+    let insert = """
+        INSERT INTO line (kind, parent, words, body, same, added_by, run)
+        VALUES (?1, $parent, ?2, ?3, ?4, ?5, $id) RETURNING id
+        """
+    let author = (task.next.attempts.get("author") ?? .Null).as_str() ?? "symbiote"
+    let args: Vec<str> = [name, trace.title.clone() ?? "Repair", body.clone(), "[$id]", author]
+    let saved = tx.rows(insert, args)?
+    assert saved.len() == 1
+}

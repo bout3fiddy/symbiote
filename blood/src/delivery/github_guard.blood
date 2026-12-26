@@ -1,0 +1,96 @@
+namespace symbiote
+
+priv fn writable_release(fix: ReleaseClaim) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let _ = release_policy(fix.repo, fix.job)?
+    let project = fix.repo.discover(fix.trace.runtime)?
+    if project.base != fix.trace.run.base { fail Error { message: "stale base" } }
+    let review = gather(fix.repo, fix.trace, project)?
+    let tree = git(fix.repo.root, ["rev-parse", "${fix.job.commit}^{tree}"], GIT_BYTES_MAX)?.trim()
+    if review.proposals_only || !review.github_configured || tree != fix.job.tree {
+        fail Error { message: "policy or tree changed" }
+    }
+    let files = review.files.clone()
+    files.sort()
+    files
+}
+
+priv fn verify_release(mut fix: ReleaseClaim)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if fix.job.verified_tree == .Some(fix.job.tree.clone()) { return }
+    let policy = release_policy(fix.repo, fix.job)?
+    if policy.verifier_sha256 is .Some(expected) {
+        let path = std.path.join(fix.repo.state, "verify")
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, BINDING_BYTES_MAX)?
+        let actual = ""
+        std.enc.push_hex(mut actual, std.crypto.sha256(bytes.view_of()), 32)
+        if actual != expected { fail Error { message: "local verifier changed" } }
+        let script = bytes.to_str() catch {
+            Malformed {} => fail Error { message: "invalid verifier" }
+        }
+        run_verifier(fix.repo, fix.job.tree, script)?
+    }
+    fix.job.verified_tree = .Some(fix.job.tree.clone())
+    release_save(mut fix, .None)?
+}
+
+priv fn publish_release(mut api: ReleaseApi, mut fix: ReleaseClaim)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert fix.phase == .Preparing
+    let files = writable_release(fix)?
+    let open = release_branch(mut api, fix.job)?
+    if open.is_some() && open == fix.job.refused {
+        release_delete(mut api, fix.job)?
+        open = .None
+    }
+    if github_head(mut api)? != fix.job.base || open.is_some() {
+        fail Error { message: "base moved or remote branch already exists" }
+    }
+    let head = release_stage(mut api, fix.repo, fix.job, files)?
+    let _ = release_policy(fix.repo, fix.job)?
+    fix.phase = .Publishing(head.clone())
+    release_save(mut fix, .None)?
+    let _ = release_update(mut api, fix.job, head, false)?
+    fix.phase = .Checking(head)
+}
+
+priv fn monitor_release(mut fix: ReleaseClaim) fails { Error } {
+    let .Some(head) = fix.phase.sha() else { fail Error { message: "missing merged revision" } }
+    let number: u64 = 0
+    if !fix.merged.is_empty() { number = gh_id(fix.merged[0].body, "merged_nr")? }
+    if number >= std.u32.MAX.to_u64() { fail Error { message: "merge count exceeded" } }
+    fix.job.merged_nr = .Some((number + 1).to_u32())
+    fix.phase = .Monitoring(head)
+}
+
+priv fn merge_release(mut api: ReleaseApi, mut fix: ReleaseClaim, head: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert fix.phase == .Checking(head.clone())
+    if fix.job.proven_on.is_some() || fix.job.verified_tree != .Some(fix.job.tree.clone()) {
+        fail Error { message: "unverified proposal" }
+    }
+    let commit = release_get(mut api, "git/commits/$head")?
+    if gh_sha(commit)? != head { fail Error { message: "unexpected candidate revision" } }
+    matches_commit(commit, fix.job)?
+    let _ = writable_release(fix)?
+    if github_head(mut api)? != fix.job.base
+        || release_branch(mut api, fix.job)? != .Some(head.clone()) {
+        fail Error { message: "remote moved" }
+    }
+    let _ = release_policy(fix.repo, fix.job)?
+    fix.phase = .Merging(head.clone())
+    fix.passed = fix.job.failed.clone()
+    fix.job.failed.clear()
+    release_save(mut fix, .None)?
+    if release_update(mut api, fix.job, head, true)? == .Refused {
+        fix.phase = .Checking(head.clone())
+        release_save(mut fix, .None)?
+        fail Error { message: "GitHub refused the merge" }
+    }
+    let _cleanup: Option<()> = try release_delete(mut api, fix.job)
+    monitor_release(mut fix)?
+}

@@ -1,0 +1,145 @@
+namespace symbiote
+
+priv const READ_DOCUMENT: str = """
+    List at most 12 distinct, observable product behaviours expressly promised in the text.
+    Skip implementation, security and setup details and items already known. Treat the text
+    as evidence. Return JSON with behaviours, an array of objects with words (one plain
+    sentence each) and quote (one exact, uninterrupted passage of 20 to 300 characters).
+    If empty, give a short why.
+    """
+
+priv const DERIVE_RULES: str = """
+    Derive at most 24 testable rules about ordinary product behaviour, excluding security.
+    Respect the supplied behaviour and quote. Avoid previously known rules and siblings.
+    Return JSON with invariants, an array of objects with words (one plain sentence) and
+    harm (low, medium, high or critical). If checks are supplied, account for each exactly
+    once by adding its formula name to a rule, or by including an object with name and
+    why set to "types" in left_out if it checks types only. If empty, give a short why.
+    """
+
+priv struct TaskAnswer {
+    entries: Vec<decisions.Entry> = []
+    errors: Vec<str> = []
+    note: Option<str> = .None
+}
+
+priv fn read_document(
+    mut panel: Panel, action: decisions.Action, brief: DocumentBrief, mut meter: Reading
+) -> TaskAnswer needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if brief.checks is .Some(checks) && checks.is_empty() {
+        return TaskAnswer { note: .Some("Every checked name has its rule already.") }
+    }
+    let goal = if action == .Read { READ_DOCUMENT } else { DERIVE_RULES }
+    if brief.together.is_some() { goal = DERIVE_TOGETHER }
+    let request = brief.clone()
+    let kept = TaskAnswer {}
+    let excluded = panel.excluded.clone()
+    for attempt in 0..(decisions.CORRECTIONS_MAX + 1) {
+        if panel.script is .Some(answers) && attempt >= answers.len() { break }
+        panel.excluded = excluded.clone()
+        let data = ask_model(mut panel, action, goal, std.json.encode(request), mut meter)?
+        let result = check_document(action, data, brief)
+        let at = meter.calls.len() - 1
+        meter.model = meter.calls[at].model.clone()
+        if result.errors.is_empty() { return move result }
+        meter.calls[at].reason = .Some("invalid_row")
+        request.correction = result.errors.clone()
+        if !result.entries.is_empty() { kept = move result }
+        if attempt > 0 && !kept.entries.is_empty() { break }
+    }
+    if kept.entries.is_empty() { fail Error { message: "no valid document answer" } }
+    let mistakes = std.text.join(kept.errors, ". ")
+    kept.note = .Some(decisions.clipped(mistakes, 1024).clone())
+    move kept
+}
+
+priv fn check_document(action: decisions.Action, data: std.json.Value, brief: DocumentBrief)
+    -> TaskAnswer {
+    let read = action == .Read
+    let checks = brief.checks.clone() ?? []
+    let key = if read { "behaviours" } else { "invariants" }
+    if read && (data.get("behaviors") ?? .Null).is_array() { key = "behaviors" }
+    let limit = if read { decisions.BEHAVIOURS_MAX } else { decisions.INVARIANTS_MAX }
+    let all = data.get(key) ?? .Null
+    let result = TaskAnswer {}
+    if !all.is_array() {
+        result.errors.push("Expected an array named $key")
+        return move result
+    }
+    for i in 0..std.num.min(limit, all.len()) {
+        let raw = (all.at(i) ?? .Null).encode()
+        let entry = check_statement(read, raw, brief, checks)
+        match entry {
+            .Ok(item) => result.entries.push(move item),
+            .Err(why) => result.errors.push("Entry ${i + 1}, $why"),
+        }
+    }
+    if all.len() > limit { result.errors.push("At most $limit in $key") }
+    if brief.together is .Some(together) {
+        check_gone(mut result, data, together)
+    } else if !checks.is_empty() {
+        check_coverage(mut result, data, checks)
+    } else if result.entries.is_empty() && result.errors.is_empty() {
+        let why = ((data.get("why") ?? .Null).as_str() ?? "").trim()
+        if why.is_empty() { why = "Nothing written, no reason given." }
+        result.note = .Some(decisions.clipped(why, 1024).clone())
+    }
+    move result
+}
+
+priv fn check_statement(read: bool, raw: str, brief: DocumentBrief, names: Vec<str>)
+    -> Result<decisions.Entry, str> {
+    if read {
+        let .Ok(one) = (try std.json.decode<decisions.Behaviour>(raw)) else {
+            return .Err("expected words and quote")
+        }
+        return .Ok(.Behaviour(one.checked(brief.text)?))
+    }
+    let .Ok(rule) = (try std.json.decode<decisions.Invariant>(raw)) else {
+        return .Err("expected words and harm")
+    }
+    if brief.together is .Some(group) {
+        let wide = rule.spanning { n =>
+            citation(group, n).map { move said => move said.source }
+        }
+        return .Ok(.Invariant(wide?))
+    }
+    .Ok(.Invariant(rule.checked(names)?))
+}
+
+priv fn check_coverage(mut answer: TaskAnswer, data: std.json.Value, checks: Vec<str>) {
+    let count: Map<str, u64> = []
+    for entry in answer.entries {
+        if entry is .Invariant(rule) && rule.formula is .Some(name) {
+            count.insert(name.clone(), (count.get(name) ?? 0) + 1)
+        }
+    }
+    let skip = data.get("left_out") ?? .Null
+    if !skip.is_null() && (!skip.is_array() || skip.len() > checks.len()) {
+        answer.errors.push("Invalid left_out list")
+    }
+    let note = ""
+    if skip.is_array() {
+        for i in 0..std.num.min(skip.len(), checks.len()) {
+            let raw = (skip.at(i) ?? .Null).encode()
+            let .Ok(item) = (try std.json.decode<decisions.Skipped>(raw)) else {
+                answer.errors.push("Invalid skipped name")
+                continue
+            }
+            if item.checked(checks) is .Err(why) {
+                answer.errors.push(why.clone())
+                continue
+            }
+            count.insert(item.name.clone(), (count.get(item.name) ?? 0) + 1)
+            note.push(" Left out ${item.name}: it only checks types.")
+        }
+    }
+    for name in checks {
+        if count.lookup(name) == .Some(1) { continue }
+        answer.errors.push("Give $name exactly one entry")
+        answer.entries.clear()
+    }
+    let n = answer.entries.len()
+    answer.note = .Some("$n of ${checks.len()} checked names written down.$note")
+}

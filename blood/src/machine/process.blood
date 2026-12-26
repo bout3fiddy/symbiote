@@ -1,0 +1,84 @@
+namespace symbiote
+
+priv const VM_TOOL: str = "/usr/bin/sudo"
+priv const VM_VERB_SECS: u64 = 120
+priv const VM_PREPARE_SECS: u64 = 1500
+priv const VM_CHECK_SECS: u64 = 3000
+priv const VM_OUTPUT_MAX: u64 = 256 * 1024
+priv const VM_NOTE_MAX: u64 = 4 * 1024
+priv const VM_SPARE_BYTES: u64 = 512 * 1024 * 1024
+
+priv fn machine_command(program: str, dir: str, seconds: u64) -> std.sys.Command {
+    assert program.starts_with("/") && dir.starts_with("/")
+    let cmd = std.sys.command(program)
+    cmd.cwd = dir.clone()
+    cmd.env = .Some([
+        "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C", "COPYFILE_DISABLE=1",
+        "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+    ])
+    cmd.timeout_ns = seconds * 1_000_000_000
+    cmd.stderr = .Null
+    cmd
+}
+
+priv fn machine_pipe(cmd: std.sys.Command, input: [u8], limit: u64)
+    -> (i32, std.bytes.Bytes) needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    assert limit > 0 && cmd.timeout_ns > 0
+    let child = std.sys.spawn_stdin(cmd)?
+    let bytes = std.bytes.Bytes.new()
+    let streamed = try {
+        child.write_all(input)?
+        child.close_stdin()
+        while bytes.len() <= limit {
+            if child.read_within(mut bytes, cmd.timeout_ns)? == 0 { break }
+        }
+    }
+    if streamed.is_err() || bytes.len() > limit {
+        child.abort()
+        if bytes.len() > limit { fail Error { message: "oversized sandbox output" } }
+        fail Error { message: "machine_unavailable" }
+    }
+    let status = child.close_exit()?
+    let code: i32 = if status is .Code { code } { code.to_i32() } else { 137 }
+    (code, move bytes)
+}
+
+priv fn machine_copy(args: Vec<str>, input: [u8], secs: u64, limit: u64)
+    -> (i32, str) needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    if !std.os.linux() { fail Error { message: "machine_unavailable" } }
+    assert args[0] is "new" | "from" | "drop" | "list" | "free" | "publish" | "run" | "check"
+    let cmd = machine_command(VM_TOOL, "/", secs)
+    cmd.args = ["-n", "/usr/local/sbin/copy"]
+    cmd.args.append_cloned(args)
+    let (code, bytes) = machine_pipe(cmd, input, limit)?
+    (code, bytes.into_str_lossy())
+}
+
+priv fn machine_verb(args: Vec<str>) -> str needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    let (code, text) = machine_copy(args, [], VM_VERB_SECS, IDLE_RESPONSE_BYTES)?
+    if code != 0 { fail Error { message: "copy ${args[0]} exited with $code" } }
+    text
+}
+
+priv fn machine_fault(code: i32, text: str, checking: bool) -> Error needs { std.sys.Process } {
+    if code == 137 { return Error { message: "machine_out_of_memory" } }
+    let free = machine_verb(["free"]) ?? ""
+    if (std.num.parse_u64(free.trim()) ?? std.u64.MAX) < VM_SPARE_BYTES {
+        return Error { message: "machine_out_of_disk" }
+    }
+    for line in text.lines() {
+        let .Ok(reason) = (try line.strip_prefix("SYMBIOTE_FAULT=")) else { continue }
+        let message = match reason {
+            "timed_out" => "check_timed_out",
+            "killed" => "machine_out_of_memory",
+            "busy" => "check_not_started",
+            "not_started" => "check_cannot_start",
+            "disk_full" => "machine_out_of_disk",
+            _ => "machine_unavailable",
+        }
+        return Error { message }
+    }
+    if checking && code == 124 { return Error { message: "check_timed_out" } }
+    Error { message: "sandbox command exited with $code" }
+}

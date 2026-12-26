@@ -1,9 +1,11 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
-if [ "$(uname -s)" != Darwin ]; then
-    exec cargo install --path . --locked --force
-fi
+case "$(uname -s)" in
+    Linux) exec sh blood/install ;;
+    Darwin) ;;
+    *) exec cargo install --path . --locked --force ;;
+esac
 
 umask 077
 bin="${CARGO_HOME:-$HOME/.cargo}/bin"

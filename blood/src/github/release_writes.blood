@@ -1,0 +1,100 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct GitChange {
+    path: str
+    mode: str
+    @std.Json(rename: "type")
+    kind: str = "blob"
+    content: str
+}
+
+priv fn matches_commit(reply: std.json.Value, job: Approval) fails { Error } {
+    let parents = reply.get("parents") ?? .Null
+    if gh_sha(reply.get("tree") ?? .Null)? != job.tree
+        || !parents.is_array() || parents.len() != 1
+        || gh_sha(parents.at(0) ?? .Null)? != job.base {
+        fail Error { message: "incorrect staged tree or parent" }
+    }
+}
+
+priv fn candidate_ref(job: Approval) -> str fails { Error } {
+    let expected = "symbiote/${job.left.id}-${job.commit[..12]}"
+    if job.left.id == 0 || !commit_id(job.commit) || job.branch != expected {
+        fail Error { message: "invalid candidate branch" }
+    }
+    "refs/heads/$expected"
+}
+
+priv fn release_stage(mut api: ReleaseApi, repo: Repo, job: Approval, files: Vec<str>)
+    -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let tree = git(repo.root, ["rev-parse", "${job.base}^{tree}"], GIT_BYTES_MAX)?.trim()
+    if !commit_id(tree) || files.is_empty() { fail Error { message: "invalid release" } }
+    let changes: Vec<GitChange> = []
+    for path in files {
+        let mode = tree_mode(repo, job.commit, path)?
+        if !(mode is "100644" | "100755") { fail Error { message: "invalid file mode" } }
+        let content = blob(repo, job.commit, path)?
+        changes.push(GitChange { path: path.clone(), mode, content })
+    }
+    let body = "{\"base_tree\":\"$tree\",\"tree\":${std.json.encode(changes)}}"
+    let (code, data) = release_call(mut api, "POST", "git/trees", body)?
+    if gh_sha(release_json(code, data)?)? != job.tree {
+        fail Error { message: "remote tree differs from verified tree" }
+    }
+    let actor = r#"{"name":"Symbiote","email":"symbiote@localhost"}"#
+    let commit = "{\"message\":\"Verified repair ${job.left.id}\",\"tree\":\"${job.tree}\","
+    commit.push("\"parents\":[\"${job.base}\"],\"author\":$actor,\"committer\":$actor}")
+    let (status, raw) = release_call(mut api, "POST", "git/commits", commit)?
+    let result = release_json(status, raw)?
+    matches_commit(result, job)?
+    let head = gh_sha(result)?
+    if head == job.base || job.refused == .Some(head.clone()) {
+        fail Error { message: "invalid staged revision" }
+    }
+    move head
+}
+
+priv fn release_branch(mut api: ReleaseApi, job: Approval) -> Option<str>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let name = candidate_ref(job)?
+    let (status, body) = release_call(mut api, "GET", "git/ref/heads/${job.branch}", "")?
+    if status == 404 { return .None }
+    let reply = release_json(status, body)?
+    if gh_text(reply, "ref") != name { fail Error { message: "unexpected candidate ref" } }
+    .Some(gh_sha(reply.get("object") ?? .Null)?)
+}
+
+priv fn release_delete(mut api: ReleaseApi, job: Approval)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let name = candidate_ref(job)?
+    let (code, _) = release_call(mut api, "DELETE", "git/$name", "")?
+    if !(code is 404 | 422) && (code < 200 || code >= 300) {
+        fail Error { message: "GitHub HTTP $code" }
+    }
+}
+
+priv fn release_update(mut api: ReleaseApi, job: Approval, head: str, merge: bool)
+    -> decisions.Merge
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert commit_id(head) && head != job.base
+    let name = if merge { "refs/heads/${api.policy.branch}" } else { candidate_ref(job)? }
+    let (status, body) = if merge {
+        let data = "{\"sha\":\"$head\",\"force\":false}"
+        release_call(mut api, "PATCH", "git/$name", data)?
+    } else {
+        let data = "{\"ref\":\"$name\",\"sha\":\"$head\"}"
+        release_call(mut api, "POST", "git/refs", data)?
+    }
+    if merge && (status is 401 | 403 | 404 | 409 | 422) { return .Refused }
+    let reply = release_json(status, body)?
+    if gh_text(reply, "ref") != name || gh_sha(reply.get("object") ?? .Null)? != head {
+        fail Error { message: "unconfirmed GitHub update" }
+    }
+    .Confirmed
+}

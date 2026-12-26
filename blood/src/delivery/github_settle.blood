@@ -1,0 +1,184 @@
+namespace symbiote
+
+priv const BATCH_MERGES: u64 = 8
+
+priv struct ReleaseEnd {
+    row: HeldRow
+    receipt: Receipt
+}
+
+priv fn gate_name(gate: decisions.Gate) -> str {
+    match gate {
+        .Running => "running"
+        .Failed => "failed"
+        .Passed => "passed"
+        .Missing => "missing"
+    }
+}
+
+priv fn end_release(fix: ReleaseClaim, outcome: decisions.Outcome, gate: decisions.Gate, now: u64)
+    -> str
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(policy) = fix.job.policy else { fail Error { message: "missing policy" } }
+    let receipt = Receipt {
+        repository: policy.repository.clone(), merged: .None, gate: gate_name(gate),
+        outcome: std.json.decode<str>(std.json.encode(outcome))?
+    }
+    assert outcome == .Stale || outcome == .Rejected
+    close_releases(fix, [ReleaseEnd { row: fix.row.clone(), receipt }], now)?
+}
+
+priv fn close_releases(fix: ReleaseClaim, ended: Vec<ReleaseEnd>, now: u64) -> str
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert !ended.is_empty() && ended.len() <= BATCH_MERGES
+    store.change(fix.path) { tx =>
+        for i in 0..ended.len() {
+            let item = ended[ended.len() - 1 - i]
+            let row = held_row(tx, item.row.id)?
+            let .Some(id) = row.run else { fail Error { message: "missing run" } }
+            if row.takes != item.row.takes || row.state != item.row.state
+                || row.run != item.row.run {
+                fail Error { message: "the delivery went on" }
+            }
+            let trace = single_trace(tx.rows("SELECT record FROM trace WHERE id=$id", [])?, id)?
+            if trace.delivery.is_some() || trace.outcome != .Some("ready") {
+                fail Error { message: "delivery already closed" }
+            }
+            let _ = close_late_attempt(tx, trace, now)?
+            let name = item.receipt.outcome
+            let outcome = std.json.decode<decisions.Outcome>(std.json.encode(name))?
+            finish_line(tx, row, outcome)?
+            let receipt = std.json.encode(item.receipt)
+            let _ = amend_trace(tx, id, "'$.delivery', json(?1)", [receipt])?
+            if outcome == .Stale {
+                let updates = "'$.outcome', 'stale', '$.finished_ms', $now"
+                let _ = amend_trace(tx, id, updates, [])?
+                let _ = tx.rows("DELETE FROM next WHERE run=$id RETURNING run", [])?
+                let _ = tx.rows("DELETE FROM talk WHERE run=$id RETURNING run", [])?
+                if trace.run.row is .Some(r) && trace.run.bug.is_none() { settle_hunt(tx, r, id)? }
+            } else {
+                let _ = finish_fix(tx, id, name, now)?
+            }
+            if id == fix.id { release_flakes(tx, id, fix.passed)? }
+            if fix.reason is .Some(text) { explain_refusal(tx, trace, text)? }
+        }
+    }?
+    let first = ended[0]
+    std.json.encode(Closed {
+        id: first.row.run ?? 0, outcome: .Some(first.receipt.outcome.clone()),
+        delivery: .Some(first.receipt.clone())
+    })
+}
+
+priv fn before_release(mut api: ReleaseApi, repo: Repo, base: str) -> decisions.Gate
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let at = base.clone()
+    let main = api.policy.branch.clone()
+    for _ in 0..BATCH_MERGES {
+        let gate = release_checks(mut api, main, at)?
+        if gate != .Missing { return gate }
+        let args: Vec<str> = ["rev-parse", "--verify", "$at^"]
+        let parent: Option<str> = try git(repo.root, args, GIT_BYTES_MAX)
+        let .Some(sha) = parent else { break }
+        at = sha.trim()
+        if !commit_id(at) { fail Error { message: "invalid default branch head" } }
+    }
+    .Missing
+}
+
+priv fn settle_release(mut api: ReleaseApi, mut fix: ReleaseClaim, seen: ReleaseView, now: u64)
+    -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if fix.merged.is_empty() || fix.merged[0].id != fix.row.id {
+        fail Error { message: "the delivery went on" }
+    }
+    let main = api.policy.branch.clone()
+    if seen.gate == .Failed && release_rerun(mut api, main, seen.current)? {
+        return pending_release(mut fix, .Retry, .Running, now, true)?
+    }
+    let start = ((fix.merged.len() - 1) / BATCH_MERGES) * BATCH_MERGES
+    let ended: Vec<ReleaseEnd> = []
+    for i in start..fix.merged.len() {
+        let row = if i == 0 { fix.row.clone() } else { fix.merged[i].clone() }
+        let job = checked_approval(row.run ?? 0, row.body)?
+        let _ = release_policy(fix.repo, job)?
+        let .Some(head) = phase_head(job.phase)? else { fail Error { message: "missing head" } }
+        let own = release_checks(mut api, main, head)?
+        let receipt = Receipt {
+            repository: api.policy.repository.clone(), merged: .Some(head.clone()),
+            own: .Some(gate_name(own)), gate: gate_name(seen.gate), outcome: "landed"
+        }
+        if broke_main(receipt) {
+            let before = before_release(mut api, fix.repo, job.base)?
+            if own == .Running || before == .Running {
+                return pending_release(mut fix, .Wait, seen.gate, now, false)?
+            }
+            receipt.before = .Some(gate_name(before))
+        }
+        ended.push(ReleaseEnd { row, receipt })
+    }
+    let told = close_releases(fix, ended, now)?
+    if start > 0 { return pending_release(mut fix, .Retry, seen.gate, now, false)? }
+    let _cleanup: Option<()> = try release_delete(mut api, fix.job)
+    move told
+}
+
+priv fn reject_release(mut api: ReleaseApi, mut fix: ReleaseClaim, now: u64) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Checking(head) = fix.phase else { fail Error { message: "missing checked revision" } }
+    let gate = before_release(mut api, fix.repo, fix.job.base)?
+    let main = api.policy.branch.clone()
+    if gate == .Failed && fix.merged.is_empty() {
+        let _ = release_rerun(mut api, main, fix.job.base)?
+    }
+    let ours = !fix.merged.is_empty()
+        && phase_head((fix.merged[0].body.get("phase") ?? .Null))? == .Some(fix.job.base.clone())
+    if gate == .Failed || (gate == .Running && !ours) {
+        return pending_release(mut fix, .Wait, .Failed, now, false)?
+    }
+    let failed: Option<BuildFailure> = try release_failure(mut api, fix.job, head)
+    let told = failed ?? BuildFailure {}
+    let flaky = release_history(fix.repo)?
+    let over = decisions.is_refused(told.tests, fix.job.failed, flaky, fix.job.tries)
+    if !told.tests.is_empty() {
+        fix.passed = fix.job.failed.filter { name => !told.tests.contains(name) }
+        fix.job.failed = told.tests.clone()
+    }
+    if over {
+        if !told.text.is_empty() { fix.reason = .Some(told.text.clone()) }
+        let _cleanup: Option<()> = try release_delete(mut api, fix.job)
+        return end_release(fix, .Rejected, .Failed, now)?
+    }
+    let again = release_rerun(mut api, fix.job.branch, head)?
+    fix.job.refused = .Some(head.clone())
+    fix.job.tries += 1
+    if !again { fix.phase = .Preparing }
+    pending_release(mut fix, .Retry, .Running, now, true)?
+}
+
+priv fn release_history(repo: Repo) -> Vec<str>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let sql = """
+        SELECT json_quote(value) FROM run, json_each(record, '$.flaky')
+        GROUP BY value ORDER BY max(run.id) DESC LIMIT 64
+        """
+    let tests: Vec<str> = []
+    for value in repo.query(sql)? { tests.push(std.json.decode<str>(value)?) }
+    assert tests.len() <= 64
+    move tests
+}
+
+priv fn release_flakes(tx: store.Transaction, id: u64, passed: Vec<str>)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    if passed.is_empty() { return }
+    let trace = single_trace(tx.rows("SELECT record FROM trace WHERE id=$id", [])?, id)?
+    let tests = trace.flaky.clone()
+    for name in passed {
+        if tests.len() == 64 { break }
+        if !name.is_empty() { tests.push(name.clone()) }
+    }
+    let _ = amend_trace(tx, id, "'$.flaky', json(?1)", [std.json.encode(tests)])?
+}

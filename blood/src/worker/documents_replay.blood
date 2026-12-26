@@ -1,0 +1,86 @@
+namespace symbiote
+
+priv fn document_replay(repo: Repo)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let source = "Each new page opens at the saved line."
+    std.sys.write_text(std.path.join(repo.root, "Pages.md"), source)?
+    let formal = "Saved == position = last\nTypes == position \\in Nat\n"
+    std.sys.write_text(std.path.join(repo.root, "Pages.tla"), formal)?
+    std.sys.write_text(std.path.join(repo.root, "Pages.cfg"), "INVARIANTS Saved Types\n")?
+    let _ = fixture_git(repo.root, ["add", "Pages.md", "Pages.cfg", "Pages.tla"])?
+    let _ = fixture_git(repo.root, ["commit", "-qm", "Describe opening a page"])?
+    let project = repo.discover(.None)?
+    let id = add_project(repo, "Pages.md")?
+    let read = queue.Waiting { id, kind: .Project, step: .Read }
+    let made_up = r#"{"behaviours":[{"words":"Invented","quote":"A different passage."}]}"#
+    let valid = r#"{"behaviors":[{"words":"Reopen at the saved line.","quote":"#
+    valid.push(std.json.encode(source))
+    valid.push("}]}")
+    replay_document_row(repo, project, read, [made_up, valid], .Written)?
+    let rows = repo.query("SELECT id FROM line WHERE parent=$id AND kind='behaviour'")?
+    assert rows.len() == 1
+    let row = std.json.decode<u64>(rows[0])?
+    let derive = queue.Waiting { id: row, kind: .Behaviour, step: .Derive }
+    let rule = r#"{"words":"The first visible line matches the saved line.","harm":"high"}"#
+    replay_document_row(repo, project, derive, ["{\"invariants\":[$rule,$rule]}"], .Written)?
+    let found = repo.query("SELECT added_by FROM line WHERE parent=$row AND kind='invariant'")?
+    assert found.len() == 1 && catalog.resolve(found[0]).is_some()
+    let spec = add_project(repo, "Pages.tla")?
+    let check = queue.Waiting { id: spec, kind: .Project, step: .Derive }
+    let formula = r#"{"words":"The line stays saved.","harm":"medium","formula":"Saved"}"#
+    let left = r#""left_out":[{"name":"Types","why":"types"}]}"#
+    let valid_rule = "{\"invariants\":[$formula],$left"
+    let incomplete = "{\"invariants\":[$formula]}"
+    replay_document_row(repo, project, check, [incomplete, valid_rule], .Written)?
+    let sql = "SELECT body ->> '$.formula.name' FROM line WHERE parent=$spec"
+    assert repo.query(sql)? == ["Saved"]
+    let formulas = repo.query("SELECT id FROM line WHERE parent=$spec")?
+    let empty = add_entry(repo, service_request(.Behaviour, "An empty page"))?
+    let none = queue.Waiting { id: empty, kind: .Behaviour, step: .Derive }
+    replay_document_row(repo, project, none, [r#"{"invariants":[]}"#], .NoFinding)?
+    replay_wide(repo, project, row, std.json.decode<u64>(formulas[0])?)?
+    assert repo.query("SELECT count(*) FROM next")? == ["0"]
+    assert repo.query("SELECT count(*) FROM working")? == ["0"]
+}
+
+priv fn replay_document_row(
+    repo: Repo, project: Project, job: queue.Waiting,
+    answers: Vec<str>, expected: decisions.Outcome,
+) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let now = time_ms()?
+    let task = assigned_task(repo, project, .Begin(job), now)?
+    assert open_task(repo, mut task, now)? == job.step
+    let end = document_stage(repo, project, mut task, .Some(answers.clone()))?
+    assert end == expected
+    let id = task.round.trace.run.id
+    let stage = single_trace(repo.query("SELECT record FROM trace WHERE id=$id")?, id)?
+    assert stage.stages[0].meter.calls.len() == answers.len()
+    let sql = "SELECT outcome FROM line WHERE state='done' AND run=$id AND id=${job.id}"
+    assert repo.query(sql)? == [stage.outcome ?? ""]
+}
+
+priv fn replay_wide(repo: Repo, project: Project, first: u64, second: u64)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let all = add_project(repo, ".")?
+    let read = queue.Waiting { id: all, kind: .Project, step: .Derive }
+    let body = r#"{"invariants":[{"words":"Reopen at the saved line.","harm":"high","spans":"#
+    let one = "$body[$first,$first]}]}"
+    let two = "$body[$first,$second]}]}"
+    replay_document_row(repo, project, read, [one, two], .Written)?
+    let rows = repo.query("SELECT id FROM line WHERE parent=$all AND kind='invariant'")?
+    assert rows.len() == 1
+    let rule = std.json.decode<u64>(rows[0])?
+    let size = "SELECT json_array_length(body -> '$.spans') FROM line WHERE id=$rule"
+    assert repo.query(size)? == ["2"]
+    let _ = fixture_git(repo.root, ["commit", "--allow-empty", "-qm", "Read again"])?
+    let later = repo.discover(.None)?
+    let next = add_project(repo, ".")?
+    let check = queue.Waiting { id: next, kind: .Project, step: .Derive }
+    let gone = "{\"name\":\"$rule\",\"why\":\"The project dropped this promise.\"}"
+    let answer = "{\"invariants\":[],\"gone\":[$gone]}"
+    replay_document_row(repo, later, check, [answer], .Written)?
+    assert repo.query("SELECT outcome FROM line WHERE id=$rule")? == ["stale"]
+}

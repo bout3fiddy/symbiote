@@ -1,0 +1,84 @@
+namespace symbiote
+
+priv fn gh_page(reply: std.json.Value, field: str, limit: u64) -> Vec<std.json.Value>
+    fails { Error, std.json.Bad } {
+    let list = reply.get(field) ?? .Null
+    if !list.is_array() || list.len() > limit || gh_id(reply, "total_count")? != list.len() {
+        fail Error { message: "incomplete GitHub checks" }
+    }
+    std.json.decode<Vec<std.json.Value>>(list.encode())?
+}
+
+priv fn release_checks(mut api: ReleaseApi, branch: str, head: str) -> decisions.Gate
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert commit_id(head)
+    let app = api.policy.app_id
+    let required = required_checks(api.policy, branch)
+    assert !required.is_empty() && required.len() <= CHECKS_MAX
+    let path = "commits/$head/check-suites?app_id=$app&per_page=100"
+    let suites = gh_page(release_get(mut api, path)?, "check_suites", 8)?
+    let complete = false
+    for suite in suites {
+        if gh_text(suite, "head_branch") != branch { continue }
+        if gh_text(suite, "head_sha") != head || gh_id(suite.get("app") ?? .Null, "id")? != app {
+            fail Error { message: "unexpected check suite" }
+        }
+        let doc = std.json.Doc.parse(suite.encode())?
+        let gate = provider.suite_gate(doc.root(), branch == api.policy.branch)
+        if gate == .Missing { continue }
+        if gate != .Passed { return gate }
+        let id = gh_id(suite, "id")?
+        let target = "check-suites/$id/check-runs?filter=latest&per_page=100"
+        let jobs = gh_page(release_get(mut api, target)?, "check_runs", 100)?
+        if gh_id(suite, "latest_check_runs_count")? != jobs.len() {
+            fail Error { message: "check list changed" }
+        }
+        let passed: Set<str> = []
+        for job in jobs {
+            if gh_text(job, "head_sha") != head || gh_id(job.get("app") ?? .Null, "id")? != app
+                || gh_id(job.get("check_suite") ?? .Null, "id")? != id {
+                fail Error { message: "unexpected check source" }
+            }
+            if gh_text(job, "status") != "completed" { return .Running }
+            let name = gh_text(job, "name")
+            if name.is_empty() { fail Error { message: "missing GitHub check" } }
+            let result = gh_text(job, "conclusion")
+            if result == "success" {
+                let _ = passed.insert(name.clone())
+            } else if result != "skipped" || required.contains(name) {
+                return .Failed
+            }
+        }
+        let missing = required.any { name => !passed.contains(name) }
+        if !missing { complete = true }
+    }
+    if complete { .Passed } else { .Missing }
+}
+
+priv fn release_rerun(mut api: ReleaseApi, branch: str, head: str) -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert commit_id(head)
+    let path = "actions/runs?head_sha=$head&branch=$branch&per_page=8"
+    let reply = release_get(mut api, path)?
+    let list = reply.get("workflow_runs") ?? .Null
+    if !list.is_array() || list.len() > 100 { fail Error { message: "missing runs" } }
+    for i in 0..list.len() {
+        let run = list.at(i) ?? .Null
+        if gh_text(run, "head_sha") != head { fail Error { message: "unexpected workflow run" } }
+        if gh_text(run, "status") != "completed" { return true }
+        let result = gh_text(run, "conclusion")
+        if result is "success" | "skipped" { continue }
+        let tries = gh_id(run, "run_attempt")?
+        if tries == 0 { fail Error { message: "missing attempt" } }
+        if !decisions.may_rerun(tries, branch == api.policy.branch) { return false }
+        let id = gh_id(run, "id")?
+        let what = if result == "cancelled" { "rerun" } else { "rerun-failed-jobs" }
+        let request = "actions/runs/$id/$what"
+        let answer: Option<(u64, str)> = try release_call(mut api, "POST", request, "")
+        let .Some((status, _)) = answer else { return false }
+        return status >= 200 && status < 300
+    }
+    false
+}

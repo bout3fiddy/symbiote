@@ -8,20 +8,7 @@ priv struct Books {
 priv fn report_standings(repo: Repo, runs: Vec<RunTrace>, now: u64)
     -> Map<str, Map<str, Standing>> needs { std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
-    let known = proven(repo, runs)?
-    let books = Books {}
-    for i in 0..runs.len() {
-        let run = runs[runs.len() - 1 - i]
-        if (run.harness_epoch ?? 0) < decisions.HARNESS_EPOCH { continue }
-        let fate = fate_of(run, known)
-        let age = now.saturating_sub(run.finished_ms ?? now)
-        let factor = queue.weight(age)
-        rate_hunt(mut books, run, fate, factor)
-        let written = run.outcome == .Some("written")
-        rate_steps(mut books, run.stages, fate, written, factor)?
-        rate_steps(mut books, run.prior_attempts, fate, written, factor)?
-    }
-    rate_entries(mut books, known, now)
+    let books = ratings(repo, runs, now)?
     let all = books.all.rows()
     let recent = books.recent.rows()
     assert all.len() == recent.len()
@@ -206,4 +193,23 @@ priv fn count_bill(
     if !discarded && (!voted || call.input_tokens.is_some()) {
         let _ = asked.insert(model.clone())
     }
+}
+
+priv fn ratings(repo: Repo, runs: Vec<RunTrace>, now: u64) -> Books
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let known = proven(repo, runs)?
+    let books = Books {}
+    for i in 0..runs.len() {
+        let run = runs[runs.len() - 1 - i]
+        if (run.harness_epoch ?? 0) < decisions.HARNESS_EPOCH { continue }
+        let fate = fate_of(run, known)
+        let age = now.saturating_sub(run.finished_ms ?? now)
+        let factor = queue.weight(age)
+        rate_hunt(mut books, run, fate, factor)
+        let written = run.outcome == .Some("written")
+        rate_steps(mut books, run.stages, fate, written, factor)?
+        rate_steps(mut books, run.prior_attempts, fate, written, factor)?
+    }
+    rate_entries(mut books, known, now)
+    move books
 }

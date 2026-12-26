@@ -1,0 +1,52 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct Brief {
+    target: str
+    runtime: str
+    files: Map<str, str>
+    keep: Option<str>
+    limit: u64
+    step: decisions.Step
+    guidance: Option<Advice>
+    correction: Option<std.json.Value> = .None
+}
+
+priv fn repair_brief(plan: verification.Plan, step: decisions.Step, advice: Option<Advice>)
+    -> Brief {
+    Brief {
+        target: plan.target.clone(), runtime: plan.recipe.runtime.clone(),
+        files: plan.context.clone(), keep: plan.kept_test.clone(), limit: plan.files_max(),
+        step: step.clone(), guidance: advice.clone()
+    }
+}
+
+priv fn review_again(repo: Repo, trace: RunTrace, plan: verification.Plan, fix: decisions.Candidate)
+    -> (decisions.Reply, str, Reading)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let step = decisions.Step.Review(fix.clone())
+    functional(step, trace)?
+    let panel = panel_for(repo, trace, step)?
+    let brief = repair_brief(plan, step, trace.advice)
+    take_votes(mut panel, .Review, std.json.encode(brief))?
+}
+
+priv fn proposal_reply(mut panel: Panel, brief: Brief) -> (decisions.Reply, str, Reading)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let task = """
+        Fix the reproduced functional defect without changing unrelated behavior.
+        Respond with edits, an array of objects containing path, before and after.
+        Match before exactly once in the named source. If keep is set, also add a permanent
+        regression test there and give its exact name in test. Use an empty before to append
+        a test. Give an empty edits array if you cannot produce a sound fix.
+        """
+    let limits = verification.repair_instructions()
+    let meter = blank_meter()
+    let raw = ask_model(mut panel, .Repair, "$task\n$limits", std.json.encode(brief), mut meter)?
+    let edit = std.json.decode<decisions.Edit>(raw.encode())?
+    meter.model = meter.calls[0].model.clone()
+    if edit.edits.is_empty() { return (.Repair(.None), "no_repair", move meter) }
+    (.Repair(.Some(move edit)), "proposed", move meter)
+}

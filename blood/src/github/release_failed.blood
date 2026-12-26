@@ -1,0 +1,70 @@
+namespace symbiote
+
+priv fn scripted_failure(job: Approval, head: str, name: str, retry: bool) -> Vec<ReleaseReply> {
+    let calls: Vec<ReleaseReply> = []
+    scripted_gate(mut calls, job.branch, head, "failure")
+    scripted_main(mut calls, job.base)
+    let ref = "{\"ref\":\"refs/heads/${job.branch}\",\"object\":{\"sha\":\"$head\"}}"
+    calls.push(recorded("GET", "git/ref/heads/${job.branch}", 200, ref))
+    scripted_gate(mut calls, "main", job.base, "success")
+    let runs = "actions/runs?head_sha=$head&branch=${job.branch}&per_page=8"
+    let results = "{\"workflow_runs\":[{\"id\":81,\"head_sha\":\"$head\",\"run_attempt\":1,"
+    results.push("\"status\":\"completed\",\"conclusion\":\"failure\"}]}")
+    calls.push(recorded("GET", runs, 200, results))
+    let tasks = r#"{"jobs":[{"id":83,"name":"unit","conclusion":"failure"}]}"#
+    calls.push(recorded("GET", "actions/runs/81/jobs?filter=latest&per_page=100", 200, tasks))
+    let log = "build details https://example.invalid/build\n"
+    log.push("2026-01-02T03:04:05.6Z Error: wrong value\n(fail) $name\n")
+    let status: u64 = if name.is_empty() { 503 } else { 200 }
+    calls.push(recorded("LOG", "actions/jobs/83/logs", status, log))
+    if retry {
+        calls.push(recorded("GET", runs, 200, results))
+        calls.push(recorded("POST", "actions/runs/81/rerun-failed-jobs", 201, ""))
+    } else {
+        calls.push(recorded("DELETE", "git/refs/heads/${job.branch}", 204, ""))
+    }
+    move calls
+}
+
+priv fn replay_build_failures(repo: Repo, policy: Binding, job: Approval, head: str, now: u64)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert valid_log_target("https://pipelines.actions.githubusercontent.com/logs/sample")
+    assert valid_log_target("https://productionresultssa.blob.core.windows.net/logs/sample")
+    assert !valid_log_target("https://example.invalid/build")
+    assert github_log_path("actions/jobs/83/logs")
+    assert !github_log_path("actions/jobs/0/logs")
+    let id = job.left.id
+    let path = std.path.join(repo.state, "symbiote.db")
+    let phase = decisions.Phase.Checking(head.clone())
+    store.change(path) { tx =>
+        let saved = job.clone()
+        saved.phase = std.json.Value.parse(std.json.encode(phase))?
+        update_held(tx, held_row(tx, 1)?, "body=?1", [std.json.encode(saved)])?
+    }?
+    let names = ["initial", "", "regression", "regression"]
+    for i in 0..names.len() {
+        let retry = i + 1 < names.len()
+        let replies = scripted_failure(job, head, names[i], retry)
+        let count = replies.len()
+        let api = ReleaseApi { policy: policy.clone(), script: .Some(replies) }
+        wake_github(repo)?
+        let result = release_step(mut api, repo, id, now)?
+        assert api.cursor == count
+        if retry {
+            let waiting = std.json.decode<ReleasePending>(result)?
+            assert waiting.rerun && waiting.pending.tries.to_u64() == i + 1
+            let expected = if i < 2 { "initial" } else { "regression" }
+            assert waiting.pending.failed == ["(fail) $expected"]
+        } else {
+            assert std.json.decode<Closed>(result)?.outcome == .Some("rejected")
+        }
+    }
+    let trace = single_trace(repo.query("SELECT record FROM trace WHERE id=$id")?, id)?
+    let known = release_history(repo)?
+    assert known == ["(fail) initial"] && known == trace.flaky
+    assert !decisions.is_refused(known, known, known, 1)
+    let summary = trace.stages[trace.stages.len() - 1].meter.summary
+    assert summary == .Some("unit:\n(fail) regression\nError: wrong value")
+    assert repo.approvals()?.is_empty()
+}

@@ -1,0 +1,137 @@
+namespace symbiote
+
+priv fn recheck_release(mut api: ReleaseApi, mut fix: ReleaseClaim, gate: decisions.Gate, now: u64)
+    -> Option<str>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(earlier) = fix.job.proven_on else { return .None }
+    let candidate = release_candidate(fix)?
+    let touched = touched_release(fix, earlier)?
+    let step = recheck_after_job(fix.trace, fix.job, candidate, touched)
+    if step is .Some(.Publish(proven)) {
+        replace_history(mut fix.trace, fix.job.rechecked_after)
+        fix.job.proven_on = .None
+        save_release_evidence(mut fix, proven)?
+        return .None
+    }
+    if step is .Some(.Stop(end)) {
+        let _quiet: Option<()> = try release_delete(mut api, fix.job)
+        return .Some(end_release(fix, end, gate, now)?)
+    }
+    if step.is_none() && gate == .Passed {
+        for i in 0..fix.trace.prior_attempts.len() {
+            let item = fix.trace.prior_attempts[fix.trace.prior_attempts.len() - 1 - i]
+            if item.result is "pending" | "interrupted" | "error" { continue }
+            if item.action == "prove" && item.started_ms > fix.job.rechecked_after {
+                let _quiet: Option<()> = try release_delete(mut api, fix.job)
+                return .Some(end_release(fix, .Stale, gate, now)?)
+            }
+            break
+        }
+    }
+    let paused = std.sys.Fs.exists(std.path.join(fix.repo.state, "paused"))?
+    let waiting = decisions.Next.Wait
+    if !paused && fix.job.left.is_due(now) && step is .Some(next)
+        && fix.repo.base()? == fix.trace.run.base && can_recheck(api, next, now)? {
+        attempt_release(mut api, mut fix, candidate, next, now)?
+        waiting = .Rebase
+    }
+    .Some(pending_release(mut fix, waiting, gate, now, false)?)
+}
+
+priv fn can_recheck(api: ReleaseApi, step: decisions.Step, now: u64) -> bool
+    needs { std.sys.Fs, std.sys.Env, store.SQLite } fails { Error, std.sys.IoError } {
+    let .Some(action) = step.action() else { return false }
+    if action.may_recheck(false) { return true }
+    if api.script.is_some() { return action.may_recheck(api.funded) }
+    let funds = budget.account(storage_home()?, now)?
+    let pace = budget.pace(funds, .Some(budget.Capacity { parallel_starts: 1 }), now)
+    action.may_recheck(pace.width(funds) > 0)
+}
+
+priv fn record_recheck(fix: ReleaseClaim)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let history = std.json.encode(fix.trace.prior_attempts)
+    store.change(fix.path) { tx =>
+        update_held(tx, fix.row, "body=?1", [std.json.encode(fix.job)])?
+        let _ = amend_trace(tx, fix.id, "'$.prior_attempts', json(?1)", [history.clone()])?
+    }?
+}
+
+priv fn begin_recheck(mut fix: ReleaseClaim, step: decisions.Step, now: u64) -> u64
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(action) = step.action() else { fail Error { message: "no recheck" } }
+    let last = release_latest(fix.trace)
+    let begun = std.num.max(last + 1, now)
+    let attempts = fix.trace.prior_attempts.clone()
+    let oldest = attempts.len()
+    for i in 0..attempts.len() {
+        let stage = attempts[i]
+        if stage.duration_ms.is_none() { fail Error { message: "an attempt is running" } }
+        if stage.meter.calls.is_empty() && (stage.action is "prove" | "verify") {
+            oldest = std.num.min(i, oldest)
+        }
+    }
+    if attempts.len() == STAGES_MAX {
+        let _ = attempts.remove(oldest) catch {
+            NotFound {} => fail Error { message: "history full" }
+        }
+    }
+    let name = std.json.decode<str>(std.json.encode(action))?
+    attempts.push(ReportStage {
+        action: name, started_ms: begun, duration_ms: .None, meter: blank_meter(), result: "pending"
+    })
+    fix.trace.prior_attempts = move attempts
+    record_recheck(fix)?
+    begun
+}
+
+priv fn failed_recheck(mut fix: ReleaseClaim, index: u64, now: u64)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    fix.job.left = fix.job.left.cut_off(.Failed { at: now })
+    fix.trace.prior_attempts[index].result = "error"
+    fix.trace.prior_attempts[index].duration_ms = .Some(0)
+    record_recheck(fix)?
+}
+
+priv fn attempt_release(mut api: ReleaseApi, mut fix: ReleaseClaim, candidate: decisions.Candidate,
+    step: decisions.Step, now: u64)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let repo = fix.repo.clone()
+    let project = repo.discover(fix.trace.runtime)?
+    let (plan, notes) = repair_plan(repo, project, fix.trace.run)?
+    if candidate.proof.claim.existing.is_some() { plan.kept_test = .None }
+    let files = prepare_edit(repo, project, mut plan, candidate.edit)?
+    let reviewed = writable_release(fix)?
+    if files.len() != reviewed.len() { fail Error { message: "changed file set" } }
+    for file in files {
+        if !reviewed.contains(file.path) || blob(repo, fix.job.commit, file.path)? != file.contents
+            || tree_mode(repo, fix.job.commit, file.path)? != file.mode {
+            fail Error { message: "proposal no longer matches proof" }
+        }
+    }
+    let begun = begin_recheck(mut fix, step, now)?
+    let i = fix.trace.prior_attempts.len() - 1
+    errdefer { let _quiet: Option<()> = try failed_recheck(mut fix, i, now) }
+    let (reply, result, meter) = if api.script.is_some() {
+        api.checks.remove(0) catch { NotFound {} => fail Error { message: "missing replay" } }
+    } else if step is .Review(known) {
+        review_again(repo, fix.trace, plan, known)?
+    } else {
+        checked_stage(repo, project, plan, step, notes.guards)?
+    }
+    if decisions.advance(step, reply).is_err() { fail Error { message: "unexpected reply" } }
+    if reply is .Prove(probes) { fix.job.failure = decisions.reproduced(probes) }
+    if step is .Verify(_) {
+        if (meter.checks.any { item => item.code == TIMEOUT_CODE }) {
+            fail Error { message: "rebase verification timed out" }
+        }
+        if meter.differential_pass ?? false { result = "checks_failed" }
+    }
+    fix.trace.prior_attempts[i].result = move result
+    fix.trace.prior_attempts[i].duration_ms = .Some(time_ms()?.saturating_sub(begun))
+    fix.trace.prior_attempts[i].meter = move meter
+    fix.job.left = fix.job.left.tried(.None, false)
+    record_recheck(fix)?
+}

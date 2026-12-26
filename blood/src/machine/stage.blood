@@ -1,0 +1,104 @@
+namespace symbiote
+
+priv fn checked_stage(
+    repo: Repo, project: Project, plan: verification.Plan, step: decisions.Step, guards: Vec<u64>,
+) -> (decisions.Reply, str, Reading) needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if !(step is .Prove(_)) && plan.guards.len() != guards.len() {
+        fail Error { message: "incomplete guard selection" }
+    }
+    let patches: Vec<verification.Patch> = []
+    let tests: Vec<verification.Patch> = []
+    if step is .Verify(candidate) {
+        patches = plan.try_patched(candidate.edit)?
+        for file in patches {
+            if plan.hardening.contains(file.path) && !plan.closed.contains(file.path) {
+                tests.push(file.clone())
+            }
+        }
+    }
+    let report = machine_check(repo, project, plan, step, patches, false, !tests.is_empty())?
+    let extra = verification.Followup {}
+    let result = plan.assess(step, report, extra)?
+    if step is .Verify(candidate) && result.reply is .Verify(_, probes)
+        && (probes.all { observation => observation == .Pass }) {
+        let clean = result.guards.all { status => status == "pass" }
+        if clean && !report.checks && report.suite_only_fail && !plan.undo {
+            compare_checks(repo, project, plan, patches, report, mut extra)?
+            result = plan.assess(step, report, extra)?
+        }
+        if result.reply is .Verify(true, _) {
+            extra.kept_test_fault = check_regressions(repo, project, plan, candidate, patches)?
+            if plan.kept_test.is_none() {
+                extra.spare_reason = .Some(spared_test(project, plan, candidate))
+                if !tests.is_empty() {
+                    let paths: Vec<str> = []
+                    for file in tests { paths.push(file.path.clone()) }
+                    let commands = plan.hardening_commands(paths)
+                    let mutant = comparison_suite(repo, project, plan, tests, commands)?
+                    extra.mutant_passed = .Some(mutant.checks)
+                }
+            }
+            result = plan.assess(step, report, extra)?
+        }
+    }
+    let label = checked_label(result.reply)?
+    let meter = checked_reading(report, result, guards)?
+    (result.reply, label, meter)
+}
+
+priv fn checked_label(reply: decisions.Reply) -> str fails { Error } {
+    match reply {
+        .Baseline => "passed",
+        .Recurrence(_) => "recurrence",
+        .Prove(probes) => {
+            if decisions.reproduced(probes).is_some() { return "reproduced" }
+            if (probes.all { observation => observation == .Pass }) { return "did_not_fail" }
+            if probes.contains(.Other) { return "invalid_probe" }
+            "inconsistent"
+        },
+        .Verify(checks, probes) => {
+            if !checks { return "checks_failed" }
+            if (probes.all { observation => observation == .Pass }) { "passed" }
+            else { "probe_failed" }
+        },
+        _ => fail Error { message: "unsupported sandbox reply" },
+    }
+}
+
+priv fn checked_reading(
+    report: verification.ResultSet, result: verification.Assessment, guards: Vec<u64>,
+) -> Reading fails { Error } {
+    let meter = blank_meter()
+    for item in report.timings {
+        meter.checks.push(CheckResult {
+            phase: item.phase.clone(), index: item.index, code: item.code,
+            duration_ms: item.duration_ms,
+        })
+    }
+    for i in 0..result.guards.len() {
+        let id = guards[i]
+        if id == 0 || meter.guards.contains("$id") {
+            fail Error { message: "invalid guard selection" }
+        }
+        meter.guards.insert("$id", result.guards[i].clone())
+    }
+    let seen: Vec<decisions.Observation> = match result.reply {
+        .Prove(probes) => probes.clone(),
+        .Verify(_, probes) => probes.clone(),
+        _ => [],
+    }
+    for observation in seen {
+        let label = match observation {
+            .Assertion(reason) => "assertion:${digest(reason)}",
+            .Pass => "pass",
+            .Other => "invalid",
+        }
+        meter.replays.push(move label)
+    }
+    if result.differential_pass { meter.differential_pass = .Some(true) }
+    meter.summary = result.summary.clone()
+    assert meter.checks.len() == report.timings.len()
+    assert meter.guards.len() == result.guards.len()
+    meter
+}

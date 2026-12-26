@@ -39,7 +39,7 @@ priv fn publish(repo: Repo, ticket: Ticket, title: str, files: Vec<verification.
     if !commit_id(commit) || commit == base { fail bad }
     let branch = "symbiote/${ticket.id}-${commit[..12]}"
     let update: Vec<str> = ["update-ref", "refs/heads/$branch", commit.clone(), ""]
-    let _ = git(repo.root, update, GIT_BYTES_MAX)?
+    let _ = git_run(repo.root, update, GIT_BYTES_MAX, env)?
     Proposal { title: title.clone(), branch, commit }
 }
 
@@ -63,15 +63,20 @@ priv fn enqueue(tx: store.Transaction, row: RunTrace, approval: Approval)
     let body = std.json.encode(approval)
     let _ = checked_approval(id, std.json.Value.parse(body)?)?
     let sql = """
-        INSERT INTO line (kind, words, body, same, added_by, run)
-        VALUES ('approval', ?1, ?2, ?3, 'symbiote', $id) RETURNING id
+        INSERT INTO line (kind, parent, words, body, same, added_by, run)
+        VALUES ('approval', coalesce((SELECT id FROM line WHERE run=$id AND kind='fix'
+            AND coalesce(outcome, 'ready')='ready' ORDER BY id DESC LIMIT 1),
+            nullif(${row.run.bug ?? 0},0)), ?1, ?2, ?3, 'symbiote', $id) RETURNING id
         """
     let inserted = tx.rows(sql, [row.title.clone() ?? "Review", body, "[$id]"])?
     assert inserted.len() == 1
     assert row.run.proposal.is_some()
 }
 
-priv fn save_proposal(repo: Repo, mut round: Round, proposal: Proposal)
+priv fn save_proposal(
+    repo: Repo, mut round: Round, proposal: Proposal, pending: Option<u64> = .None,
+    automatic: Option<Binding> = .None,
+)
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let .Publish(fix) = round.step.clone() else { fail Error { message: "missing candidate" } }
@@ -88,6 +93,23 @@ priv fn save_proposal(repo: Repo, mut round: Round, proposal: Proposal)
     trace.seal = .Some(seal(trace, candidate, end)?)
     let job = approval_body(trace.run.id, trace.run.base, proposal, repo)?
     let proof = "{\"run\":${std.json.encode(trace.run)},\"candidate\":${candidate.encode()}}"
-    persist(repo, trace, .Some(proof), .Some(job))?
+    job.policy = automatic.clone()
+    let raw = std.json.encode(trace)
+    if raw.len() > TRACE_BYTES_MAX { fail Error { message: "trace too large" } }
+    let _ = decode_trace(raw)?
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        finish_stage(tx, trace, raw, .Some(proof.clone()))?
+        let id = trace.run.id
+        let _ = tx.rows("DELETE FROM next WHERE run=$id RETURNING run", [])?
+        if pending is .Some(row) {
+            let held = held_row(tx, row)?
+            if held.kind != "fix" || held.run != .Some(id) || held.state != "taken" {
+                fail Error { message: "invalid proposal parent" }
+            }
+            update_held(tx, held, "state='done', outcome='ready'", [])?
+        }
+        enqueue(tx, trace, job)?
+    }?
     round.trace = move trace
 }

@@ -7,26 +7,39 @@ priv struct Round {
 
 priv fn round_start(repo: Repo, base: Base, runtime: str, target: str, now: u64) -> Round
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
-    assert profile.valid_runtime(runtime)
-    assert !target.is_empty()
     repo.folder()?
     let path = std.path.join(repo.state, "symbiote.db")
     store.change(path) { tx =>
         let last = tx.rows("SELECT coalesce(max(id), 0) FROM run", [])?
         let id = std.json.decode<u64>(last[0])? + 1
-        let ticket = Ticket { id, base: base.clone(), target: target.clone() }
-        let trace = RunTrace {
-            version: 1, harness_epoch: .Some(decisions.HARNESS_EPOCH), run: ticket,
-            started_ms: now, finished_ms: .None, runtime: .Some(runtime.clone()),
-            knobs: .None, advice: .None, companions: [], changed: [],
-            title: .None, fingerprint: .None, covered: .None, stages: [],
-            outcome: .None, feedback: .None, seal: .None, delivery: .None
-        }
+        let round = draft_round(base, runtime, target, now, id)
         let sql = "INSERT INTO trace (record) VALUES (?1) RETURNING 'ok'"
-        let rows = tx.rows(sql, [std.json.encode(trace)])?
+        let rows = tx.rows(sql, [std.json.encode(round.trace)])?
         assert rows.len() == 1
-        Round { trace, step: decisions.start(false) }
+        move round
     }?
+}
+
+priv fn draft_round(base: Base, runtime: str, target: str, now: u64, id: u64) -> Round {
+    assert profile.valid_runtime(runtime)
+    assert !target.is_empty()
+    let ticket = Ticket { id, base: base.clone(), target: target.clone() }
+    let trace = RunTrace {
+        version: 1, harness_epoch: .Some(decisions.HARNESS_EPOCH), run: ticket,
+        started_ms: now, finished_ms: .None, runtime: .Some(runtime.clone()),
+        knobs: .None, advice: .None, companions: [], changed: [],
+        title: .None, fingerprint: .None, covered: .None, stages: [],
+        outcome: .None, feedback: .None, seal: .None, delivery: .None
+    }
+    Round { trace, step: decisions.start(false) }
+}
+
+priv fn next_round(repo: Repo, project: Project, target: str, now: u64) -> Round
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let last = repo.query("SELECT coalesce(max(id), 0) FROM run")?
+    if last.len() != 1 { fail Error { message: "no project database" } }
+    let id = std.json.decode<u64>(last[0])? + 1
+    draft_round(project.base, project.runtime, target, now, id)
 }
 
 priv fn blank_meter() -> Reading {
@@ -89,21 +102,26 @@ priv fn record_reply(
 
 priv fn persist(repo: Repo, trace: RunTrace, proof: Option<str>, job: Option<Approval>)
     needs { std.sys.Fs, store.SQLite } fails { Error, std.json.Bad, std.sys.IoError } {
-    let id = trace.run.id
     let path = std.path.join(repo.state, "symbiote.db")
     let raw = std.json.encode(trace)
     if raw.len() > TRACE_BYTES_MAX { fail Error { message: "trace too large" } }
     let _ = decode_trace(raw)?
+    store.change(path) { tx =>
+        finish_stage(tx, trace, raw, proof)?
+        if job is .Some(approval) { enqueue(tx, trace, approval)? }
+    }?
+}
+
+priv fn finish_stage(tx: store.Transaction, trace: RunTrace, raw: str, proof: Option<str>)
+    needs { store.SQLite } fails { Error } {
+    let id = trace.run.id
     let stage = trace.stages.len() - 1
     let sql = """
         INSERT INTO trace (record, proof) SELECT ?1, nullif(?2,'')
         WHERE EXISTS (SELECT run FROM stage WHERE run=$id AND nr=$stage
             AND record ->> '$.duration_ms' IS NULL) RETURNING 'ok'
         """
-    store.change(path) { tx =>
-        let saved = tx.rows(sql, [raw.clone(), proof.clone() ?? ""])?
-        if saved.is_empty() { fail Error { message: "run $id no longer active" } }
-        if job is .Some(approval) { enqueue(tx, trace, approval)? }
-        assert saved.len() == 1
-    }?
+    let saved = tx.rows(sql, [raw.clone(), proof.clone() ?? ""])?
+    if saved.is_empty() { fail Error { message: "run $id no longer active" } }
+    assert saved.len() == 1
 }

@@ -10,7 +10,9 @@ priv fn web_assets() -> Map<str, Response> needs { std.sys.Fs, std.sys.Env }
         .None => {
             let bin = std.sys.Fs.resolve("/proc/self/exe")?
             let parent = std.path.parent(bin) ?? ""
-            std.path.join(parent, "../crates/app/dist")
+            let assets = std.path.join(parent, "../lib/symbiote/dist")
+            if std.sys.Fs.exists(assets)? { assets.clone() }
+            else { std.path.join(parent, "../crates/app/dist") }
         }
     }
     if !source.starts_with("/") { fail Error { message: "expected absolute assets path" } }

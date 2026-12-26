@@ -56,6 +56,14 @@ priv fn github_reply(url: str, data: str) -> str
         "--write-out", "%{http_code}", "--header", "Accept: $accept",
         if get { "--header" } else { "--data-binary" }, "@-", url.clone()
     ]
+    let (http, reply) = github_exchange(cmd, data)?
+    if http == 401 { fail Error { message: "GitHub authorization revoked, $RECONNECT" } }
+    if http < 200 || http >= 300 { fail Error { message: "GitHub HTTP $http" } }
+    move reply
+}
+
+priv fn github_exchange(cmd: std.sys.Command, data: str) -> (u64, str)
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
     let child = std.sys.spawn_stdin(cmd)?
     let reply = std.bytes.Bytes.new()
     let received = try {
@@ -74,13 +82,10 @@ priv fn github_reply(url: str, data: str) -> str
     if !(status is .Code { code: 0 }) || reply.len() < 3 { fail bad }
     let offset = reply.len() - 3
     let code = reply.to_str_range(offset, reply.len()) catch { Malformed {} => fail bad }
-    if code == "401" { fail Error { message: "GitHub authorization revoked, $RECONNECT" } }
-    if !code.starts_with("2") {
-        let http = std.num.parse_u64(code) ?? 0
-        if http < 100 { fail bad }
-        fail Error { message: "GitHub HTTP $http" }
-    }
-    reply.to_str_range(0, offset) catch { Malformed {} => fail bad }
+    let http = std.num.parse_u64(code) ?? 0
+    if http < 100 || http >= 600 { fail bad }
+    let body = reply.to_str_range(0, offset) catch { Malformed {} => fail bad }
+    (http, move body)
 }
 
 priv fn identity(access: str) -> Identity

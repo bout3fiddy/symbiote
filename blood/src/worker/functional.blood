@@ -1,0 +1,93 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct Question {
+    requirement: str
+    automatic: Option<AutomatedReport>
+    paths: Vec<str> = []
+    code: Option<Brief> = .None
+}
+
+priv fn functional_question(repo: Repo, project: Project, ticket: Ticket) -> Question
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(row) = ticket.row else { fail Error { message: "no source row" } }
+    let sql = "SELECT words FROM line WHERE id=$row AND state='taken' AND run=${ticket.id}"
+    let words = repo.query(sql)?
+    if words.len() != 1 || !functional_row(repo, row)? {
+        fail Error { message: "report no longer eligible" }
+    }
+    Question { requirement: words[0].clone(), automatic: automated(repo, row)? }
+}
+
+priv fn locate(
+    mut panel: Panel, project: Project, row: u64, mut q: Question, mut meter: Reading,
+) -> decisions.Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let goal = """
+        Locate the implementation of this functional behavior among the supplied paths.
+        Return how (a short explanation) and files (an array with at most three objects,
+        each containing path and why). Use an empty files array for an unrelated report.
+        """
+    q.paths = preview_targets(project)
+    let data = ask_model(mut panel, .Find, goal, std.json.encode(q), mut meter)?
+    let group = std.json.decode<decisions.Places>(data.encode())?
+    if group.files.is_empty() { return .Rows([(row, [])]) }
+    if group.files.len() > 3 || group.how.len() > 2000 {
+        fail Error { message: "invalid file selection" }
+    }
+    for file in group.files {
+        if !q.paths.contains(file.path) || file.why.len() > 2000 || file.why.trim().is_empty() {
+            fail Error { message: "unusable location" }
+        }
+    }
+    .Rows([(row, [.Files(move group)])])
+}
+
+priv fn regression(
+    mut panel: Panel, repo: Repo, project: Project, ticket: Ticket, mut q: Question,
+    mut meter: Reading,
+) -> Option<decisions.Claim>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let goal = """
+        Check the described functional requirement against these files. If normal use gives a
+        wrong result, return title and probe, a small deterministic regression test demonstrating
+        the discrepancy. Exercise only local public behavior using synthetic data. Otherwise
+        return an empty object. Exclude security concerns.
+        """
+    let (plan, notes) = repair_plan(repo, project, ticket)?
+    q.code = .Some(repair_brief(plan, .Hunt, .Some(notes.advice.clone())))
+    let format = verification.probe_format(project.runtime)
+    let value = ask_model(mut panel, .Hunt, "$goal\n$format", std.json.encode(q), mut meter)?
+    if value.is_object() && value.len() == 0 { return .None }
+    let claim = std.json.decode<decisions.Claim>(value.encode())?
+    if claim.kind == .Some(.Security) || claim.existing.is_some() || claim.title.trim().is_empty()
+        || claim.title.len() > TITLE_BYTES_MAX || claim.probe.trim().is_empty()
+        || claim.probe.len() > PROBE_BYTES_MAX || claim.probe.contains("\0") {
+        fail Error { message: "invalid regression test" }
+    }
+    .Some(move claim)
+}
+
+priv fn investigate(repo: Repo, project: Project, mut task: Task, script: Option<Vec<str>>)
+    -> decisions.Outcome
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let ticket = task.round.trace.run.clone()
+    let panel = panel_for(repo, task.round.trace, task.round.step)?
+    panel.script = script.clone()
+    let q = functional_question(repo, project, ticket)?
+    let meter = blank_meter()
+    let claim: Option<decisions.Claim> = .None
+    let answer: decisions.Reply = match task.round.step {
+        .Find => locate(mut panel, project, ticket.row ?? 0, mut q, mut meter)?,
+        .Hunt => {
+            claim = regression(mut panel, repo, project, ticket, mut q, mut meter)?
+            if claim.is_some() { .Listed } else { .Hunt(.None) }
+        }
+        _ => fail Error { message: "unexpected functional stage" }
+    }
+    meter.model = meter.calls[0].model.clone()
+    service_answer(repo, mut task.round, answer, time_ms()?, claim, .Some(meter))?
+}

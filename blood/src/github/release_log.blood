@@ -1,0 +1,101 @@
+namespace symbiote
+
+priv const GH_JOB_LOGS_MAX: u64 = 3
+priv const GH_REASON_MAX: u64 = 2400
+
+priv fn valid_log_target(target: str) -> bool {
+    if target.len() > 8192 || !target.starts_with("https://") { return false }
+    for i in 8..target.len() {
+        let byte = target.byte(i)
+        if byte <= 32 || byte >= 127 || byte == '"' || byte == '\\' || byte == '#' { return false }
+    }
+    let end = target.find_from("/", 8) ?? target.len()
+    if end == target.len() || end == 8 { return false }
+    let host = target[8..end].lower()
+    for part in host.split(".") {
+        if part.is_empty() || part.len() > 63 { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' { return false }
+        }
+    }
+    let account = host.split(".")[0]
+    let azure = account.starts_with("productionresultssa") || account.starts_with("pipelinesghub")
+    host.ends_with(".actions.githubusercontent.com") || host == "objects.githubusercontent.com"
+        || (azure && host == "$account.blob.core.windows.net")
+}
+
+priv fn github_job_log(target: str) -> (u64, str)
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    if !valid_log_target(target) { fail Error { message: "invalid GitHub job log address" } }
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.env = .Some([])
+    cmd.stderr = .Null
+    cmd.timeout_ns = GH_TIMEOUT_NS
+    cmd.args = [
+        "--disable", "--silent", "--globoff", "--proto", "=https", "--max-time", "20",
+        "--max-filesize", "$GH_RESPONSE_MAX", "--user-agent", "Symbiote CLI",
+        "--write-out", "%{http_code}", "--config", "-"
+    ]
+    github_exchange(cmd, "url = ${std.json.encode(target)}\n")?
+}
+
+priv struct BuildFailure {
+    text: str = ""
+    tests: Vec<str> = []
+}
+
+priv fn build_text(line: str) -> bool {
+    let lower = line.lower()
+    !lower.contains("://") && !lower.contains("authorization:") && !lower.contains("token=")
+}
+
+priv fn release_logs(mut api: ReleaseApi, mut told: BuildFailure, run: u64)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = "actions/runs/$run/jobs?filter=latest&per_page=100"
+    let jobs = release_get(mut api, path)?.get("jobs") ?? .Null
+    if !jobs.is_array() || jobs.len() > 100 { fail Error { message: "invalid job list" } }
+    let count: u64 = 0
+    for i in 0..jobs.len() {
+        let job = jobs.at(i) ?? .Null
+        if gh_text(job, "conclusion") != "failure" { continue }
+        let id = gh_id(job, "id")?
+        let name = gh_text(job, "name")
+        if id == 0 || name.is_empty() { fail Error { message: "invalid job" } }
+        let (status, log) = release_call(mut api, "LOG", "actions/jobs/$id/logs", "")?
+        if status != 200 || log.len() > GH_RESPONSE_MAX {
+            fail Error { message: "GitHub job log unavailable" }
+        }
+        let symptoms = provider.symptoms(log)
+        for item in symptoms.tests {
+            if !item.is_empty() && build_text(item) { told.tests.push(item.clone()) }
+        }
+        if build_text(name) && told.text.len() < GH_REASON_MAX {
+            let lines = symptoms.lines.filter { line => build_text(line) }
+            let reason = "$name:\n${std.text.join(lines, "\n")}\n\n"
+            told.text.push(decisions.clipped(reason, GH_REASON_MAX - told.text.len()))
+        }
+        count += 1
+        if count == GH_JOB_LOGS_MAX { break }
+    }
+}
+
+priv fn release_failure(mut api: ReleaseApi, job: Approval, head: str) -> BuildFailure
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let _ = candidate_ref(job)?
+    assert commit_id(head)
+    let query = "actions/runs?head_sha=$head&branch=${job.branch}&per_page=8"
+    let runs = release_get(mut api, query)?.get("workflow_runs") ?? .Null
+    if !runs.is_array() || runs.len() > 8 { fail Error { message: "invalid run list" } }
+    let told = BuildFailure {}
+    for i in 0..runs.len() {
+        let run = runs.at(i) ?? .Null
+        if gh_text(run, "conclusion") != "failure" { continue }
+        if gh_text(run, "head_sha") != head { fail Error { message: "unexpected workflow run" } }
+        release_logs(mut api, mut told, gh_id(run, "id")?)?
+    }
+    told.text = told.text.trim_end()
+    move told
+}

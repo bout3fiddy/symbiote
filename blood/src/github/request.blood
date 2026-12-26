@@ -1,0 +1,101 @@
+namespace symbiote
+
+priv fn delivery_access() -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let dir = github_dir()?
+    let path = std.path.join(dir, "github-session.json")
+    let file = std.path.OsPath.from_str(std.path.join(dir, "github.lock"))
+    let lock = std.sys.Fs.open_mode_os(file, .ReadWriteCreateNoFollow, 0o600)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    let current = revision(lock, false)?
+    if !has_session(path)? { fail authorization(.Reauthorize) }
+    let saved = load_session(path)?
+    let now = time_ms()? / 1000
+    let action = saved.action(now) catch { reason => fail authorization(reason) }
+    let .Refresh(refresh) = action else {
+        if action is .Access(token) { return token.clone() }
+        fail authorization(.Reauthorize)
+    }
+    save_session(path, .Refreshing)?
+    let session = refresh_device(refresh)?
+    let at = time_ms()? / 1000
+    let window = session.window(at, current) catch { reason => fail authorization(reason) }
+    assert window.reusable(at, current)
+    let .Ok(.Access(token)) = session.action(at) else { fail authorization(.Invalid) }
+    save_session(path, session)?
+    token.clone()
+}
+
+priv fn repository_url(repository: str, path: str) -> str fails { Error } {
+    let bad = Error { message: "invalid GitHub repository path" }
+    let pieces = repository.split("/")
+    if pieces.len() != 2 || !valid_name(pieces[0]) || !valid_name(pieces[1]) { fail bad }
+    let root = "https://api.github.com/repos/$repository"
+    if path.is_empty() { return root }
+    if path.len() > 4096 || path.starts_with("/") || path.contains("//") { fail bad }
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if std.text.is_ascii_alnum(c) { continue }
+        if c is '-' | '_' | '.' | '/' | '?' | '&' | '=' | ':' { continue }
+        fail bad
+    }
+    for part in path.split("?")[0].split("/") {
+        if part == ".." || part == "." { fail bad }
+    }
+    "$root/$path"
+}
+
+priv fn github_log_path(path: str) -> bool {
+    let parts = path.split("/")
+    if parts.len() != 4 { return false }
+    let id = std.num.parse_u64(parts[2]) ?? 0
+    id > 0 && path == "actions/jobs/$id/logs"
+}
+
+priv fn github_request(repository: str, method: str, path: str, body: str) -> (u64, str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let url = repository_url(repository, path)?
+    let log = method == "LOG"
+    if log {
+        if !github_log_path(path) || !body.is_empty() {
+            fail Error { message: "invalid GitHub log request" }
+        }
+    } else if !(method is "GET" | "POST" | "PATCH" | "DELETE") {
+        fail Error { message: "invalid GitHub method" }
+    }
+    let input = ""
+    if !body.is_empty() {
+        if !(method is "POST" | "PATCH") || body.len() > GH_RESPONSE_MAX {
+            fail Error { message: "invalid GitHub request" }
+        }
+        let _ = std.json.Value.parse(body)?
+        input.push("data-binary = ")
+        input.push(std.json.encode(body))
+        input.push("\n")
+    }
+    let token = delivery_access()?
+    input.push("header = ")
+    input.push(std.json.encode("Authorization: Bearer $token"))
+    input.push("\n")
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.env = .Some([])
+    cmd.stderr = .Null
+    cmd.timeout_ns = GH_TIMEOUT_NS
+    let output = if log { "%{redirect_url}%{http_code}" } else { "%{http_code}" }
+    let verb = if log { "GET" } else { method.clone() }
+    cmd.args = [
+        "--disable", "--silent", "--globoff", "--proto", "=https", "--max-time", "20",
+        "--max-filesize", "$GH_RESPONSE_MAX", "--user-agent", "Symbiote CLI",
+        "--write-out", output, "--request", verb,
+        "--header", "Accept: application/vnd.github+json",
+        "--header", "Content-Type: application/json", "--config", "-", url.clone()
+    ]
+    if !log { return github_exchange(cmd, input)? }
+    cmd.args.push("--output")
+    cmd.args.push("/dev/null")
+    let (status, target) = github_exchange(cmd, input)?
+    if status != 302 { fail Error { message: "missing GitHub job log" } }
+    github_job_log(target)?
+}

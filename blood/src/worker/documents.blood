@@ -1,0 +1,108 @@
+namespace symbiote
+
+priv fn document_stage(repo: Repo, project: Project, mut task: Task, script: Option<Vec<str>>)
+    -> decisions.Outcome
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let step = task.round.step
+    let ticket = task.round.trace.run
+    functional(step, task.round.trace)?
+    let .Some(row) = ticket.row else { fail Error { message: "no document row" } }
+    let .Some(action) = step.action() else { fail Error { message: "document already read" } }
+    if ticket.base != project.base || !functional_row(repo, row)? {
+        fail Error { message: "document no longer eligible" }
+    }
+    let brief = document_brief(repo, project, row, ticket.id, action)?
+    let panel = panel_for(repo, task.round.trace, step)?
+    panel.script = script.clone()
+    let meter = blank_meter()
+    let result = read_document(mut panel, action, brief, mut meter)?
+    recheck_document(repo, project, brief, mut result)?
+    let entries = result.entries
+    let label = if entries.is_empty() { "no_finding" } else { "written" }
+    task.row = .Some(row)
+    task.round.trace.covered = result.note.clone()
+    let reply: decisions.Reply = .Rows([(row, entries.clone())])
+    advance_task(mut task, reply, label, meter, time_ms()?)?
+    let .Stop(end) = task.round.step else { fail Error { message: "unfinished document" } }
+    let trace = task.round.trace
+    let raw = std.json.encode(trace)
+    if raw.len() > TRACE_BYTES_MAX { fail Error { message: "trace too large" } }
+    let _ = decode_trace(raw)?
+    let model = meter.model ?? ""
+    store.change(std.path.join(repo.state, "symbiote.db")) { tx =>
+        finish_stage(tx, trace, raw, .None)?
+        save_progress(tx, task)?
+        for entry in entries { write_document_entry(tx, row, brief, entry, model)? }
+    }?
+    end
+}
+
+@derive(std.Json)
+priv struct Quotation { source: str, quote: str }
+
+@derive(std.Json)
+priv struct Formula { file: str, name: str, definition: str }
+
+@derive(std.Json)
+priv struct DocumentRule {
+    formula: Option<Formula> = .None
+    harm: decisions.Severity
+    @std.Json(omit_empty)
+    spans: Vec<Said> = []
+}
+
+priv fn write_document_entry(
+    tx: store.Transaction, row: u64, brief: DocumentBrief, entry: decisions.Entry, model: str
+) needs { store.SQLite } fails { Error, std.json.Bad } {
+    assert row > 0 && !model.is_empty()
+    if entry is .Gone(id) && brief.together.is_some() {
+        let _ = tx.rows(LOSE_PROMISES, ["[$id]"])?
+        return
+    }
+    let (kind, words, body, same) = match entry {
+        .Behaviour(item) => {
+            let quote = Quotation { source: brief.source.clone(), quote: item.quote.clone() }
+            let key = std.json.encode(decisions.plain(item.words))
+            ("behaviour", item.words.clone(), std.json.encode(quote), "[$key]")
+        },
+        .Invariant(item) => {
+            let key = std.json.encode(decisions.plain(item.words))
+            let formula = "null"
+            let rule = DocumentRule { harm: item.harm }
+            if brief.together is .Some(together) {
+                for n in item.spans {
+                    let .Some(said) = citation(together, n) else {
+                        fail Error { message: "unknown sentence" }
+                    }
+                    rule.spans.push(move said)
+                }
+                formula = "\".\""
+            } else if item.formula is .Some(name) {
+                let definition = decisions.definition(brief.text, name)
+                let parts: Vec<str> = [
+                    brief.source.clone(), name.clone(), decisions.settled(definition)
+                ]
+                formula = std.json.encode(parts)
+                rule.formula = .Some(Formula {
+                    file: brief.source.clone(), name: name.clone(), definition
+                })
+            }
+            ("invariant", item.words.clone(), std.json.encode(rule), "[$key,$formula]")
+        },
+        _ => fail Error { message: "invalid document row" },
+    }
+    let sql = """
+        INSERT INTO line (kind, parent, words, body, added_by, same)
+        VALUES (?1, $row, ?2, ?3, ?4, ?5)
+        ON CONFLICT (kind, same) WHERE state <> 'done'
+            OR kind NOT IN ('bug', 'files') AND outcome <> 'stale'
+        DO NOTHING RETURNING id
+        """
+    let _ = tx.rows(sql, [kind.clone(), words.clone(), body.clone(), model.clone(), same.clone()])?
+    let count = "SELECT count(*) FROM line WHERE state <> 'done' AND kind = ?1"
+    let current = tx.rows(count, [kind.clone()])?
+    if std.json.decode<u32>(current[0])? > queue.OPEN_MAX {
+        fail Error { message: "too many open rows of this kind" }
+    }
+}

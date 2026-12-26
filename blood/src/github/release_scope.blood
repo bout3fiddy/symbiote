@@ -1,0 +1,51 @@
+namespace symbiote
+
+priv fn replay_delivery_scope(repo: Repo, policy: Binding, id: u64, now: u64)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(repo.state, "symbiote.db")
+    let api = ReleaseApi { policy: policy.clone(), script: .Some([]) }
+    assert functional_proposal(repo, id)?
+    let hold = now + 30_000
+    let reset = "UPDATE line SET after_ms=$hold WHERE run=$id RETURNING id"
+    let record = repo.query("SELECT record FROM run WHERE id=$id")?[0].clone()
+    let proof = repo.query("SELECT proof FROM run WHERE id=$id")?[0].clone()
+    let blocked = [
+        "record=json_set(record, '$.lens', 'guards')",
+        "record=json_set(record, '$.also.lens', 'guards')",
+        "proof=json_set(proof, '$.candidate.proof.claim.kind', 'security')",
+        "record=json_set(record, '$.run.row', 2)",
+        "record=json_set(record, '$.run.bug', 2)"
+    ]
+    let _ = store.change(path) { tx =>
+        let source = """
+            INSERT INTO line (id,kind,words,body,same,added_by)
+            VALUES (2,'bug','excluded','{"claim":{"kind":"security"}}','[2]','fixture')
+            RETURNING id
+            """
+        let _ = tx.rows(source, [])?
+        tx.rows(reset, [])?
+    }?
+    for change in blocked {
+        store.change(path) { tx =>
+            let sql = "UPDATE run SET $change WHERE id=$id RETURNING id"
+            assert tx.rows(sql, [])?.len() == 1
+        }?
+        assert !functional_proposal(repo, id)?
+        assert github_due(repo, hold)?.is_none()
+        wake_github(repo)?
+        let skipped: Option<str> = try release_step(mut api, repo, id, hold)
+        assert skipped.is_none() && api.cursor == 0
+        store.change(path) { tx =>
+            let sql = "UPDATE run SET record=?1,proof=?2 WHERE id=$id RETURNING id"
+            assert tx.rows(sql, [record.clone(), proof.clone()])?.len() == 1
+            let row = held_row(tx, 1)?
+            assert row.after_ms == hold && row.takes == 0
+        }?
+    }
+    let _ = store.change(path) { tx =>
+        tx.rows("DELETE FROM line WHERE id=2 RETURNING id", [])?
+    }?
+    wake_github(repo)?
+    assert github_due(repo, now)? == .Some(id)
+}

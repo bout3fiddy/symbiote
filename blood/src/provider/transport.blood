@@ -39,7 +39,7 @@ pub fn Call.stalled(mut call: Call, received: u64, now: u64) -> bool {
     call.flow.stalled(received, now - call.sent.at_ms)
 }
 
-priv fn Call.timed(call: Call, usage: Usage) -> Usage {
+pub fn Call.timed(call: Call, usage: Usage) -> Usage {
     let measured = usage.clone()
     assert usage.wait_ms.is_none()
     assert call.flow.first_ms.is_some() == (call.received > 0)
@@ -85,7 +85,24 @@ pub fn Call.rejected(
     headers: Headers,
     now: u64,
 ) -> Option<Failure> {
+    if !definite(code) { return .None }
+    call.settle(mut account, .Refused, now)
+    .Some(rejection(mut account, code, body, headers, now))
+}
+
+priv fn definite(code: u16) -> bool {
     assert code < 200 || code >= 300
+    (code >= 400 && code <= 405) || code is 413 | 415 | 422 | 429
+}
+
+priv fn rejection(
+    mut account: symbiote.meter.Account,
+    code: u16,
+    body: str,
+    headers: Headers,
+    now: u64,
+) -> Failure {
+    assert definite(code)
     let text = if body.len() <= REFUSAL_BYTES_MAX { body.clone() } else { "" }
     if code == 429 {
         let delay = headers.retry_after.clone() ?? ""
@@ -95,22 +112,19 @@ pub fn Call.rejected(
         let limited = hints.window_exhausted || !limit.trim_view().is_empty()
         let kind = symbiote.meter.refusal(seconds, limited, text)
         let wait = std.num.max(1, std.num.max(seconds, hints.reset_secs ?? 0))
-        call.settle(mut account, .Refused, now)
         account.observe_limits(hints, now)
         account.refused(kind, wait, now)
         assert account.last_refusal == .Some(kind)
-        return .Some(Failure { fault: .Some(.RateLimited(wait)), message: "HTTP 429" })
+        return Failure { fault: .Some(.RateLimited(wait)), message: "HTTP 429" }
     }
-    if !(code >= 400 && code <= 405) && !(code is 413 | 415 | 422) { return .None }
-    call.settle(mut account, .Refused, now)
-    if code == 402 { return .Some(Failure { message: "HTTP 402 budget exceeded" }) }
+    if code == 402 { return Failure { message: "HTTP 402 budget exceeded" } }
     if code == 404 && text.ascii_lower_str().contains("capacity") {
-        return .Some(Failure { fault: .Some(.Capacity), message: "model_at_capacity" })
+        return Failure { fault: .Some(.Capacity), message: "model_at_capacity" }
     }
     let kind: symbiote.decisions.Fault = if code == 400 { .UnsupportedHistory } else { .Rejected }
     let message = "Boundless HTTP $code"
     if error_code(text) is .Some(name) { message.push(" ($name)") }
-    .Some(Failure { fault: .Some(kind), message })
+    Failure { fault: .Some(kind), message }
 }
 
 priv fn error_code(body: str) -> Option<str> {

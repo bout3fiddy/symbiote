@@ -1,0 +1,97 @@
+namespace symbiote
+
+priv const VM_UNPACK: str = """
+    set -e
+    tar -xzmf -
+    git init -q -b main
+    git -c core.hooksPath=/dev/null add -Af .
+    git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
+        commit -qm project
+    """
+priv const VM_INSTALL: str = """
+    set -e
+    cat >.symbiote-run.py
+    python3 .symbiote-run.py
+    git ls-files -o --exclude-standard --directory | sed 's|^|/|' >>.git/info/exclude
+    git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
+        commit -qam ready --allow-empty
+    """
+priv const VM_CHECK: str = """
+    set -e
+    git ls-files -z | xargs -0r rm -f --
+    tar -xzmf -
+    exec python3 .symbiote-run.py
+    """
+
+@derive(Copy, Eq)
+priv enum CopyStep { Unpack, Install, Check }
+
+priv fn machine_run(name: str, step: CopyStep, input: [u8]) -> str
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    assert name.starts_with("temp-") && !input.is_empty()
+    let check = step == .Check
+    let verb = if check { "check" } else { "run" }
+    let network = if step == .Install { "on" } else { "off" }
+    let secs = if check { VM_CHECK_SECS } else { VM_PREPARE_SECS }
+    let cap = if check { VM_OUTPUT_MAX } else { VM_NOTE_MAX }
+    let script = match step {
+        .Check => VM_CHECK.clone(),
+        .Unpack => VM_UNPACK.clone(),
+        .Install => VM_INSTALL.clone(),
+    }
+    let args: Vec<str> = [
+        verb, name.clone(), network, "$secs", "bash", "-c", IDLE_START.clone(), "bash", script
+    ]
+    let (code, raw) = machine_copy(args, input, secs + IDLE_WAIT_SECONDS, cap + IDLE_STARTED.len())?
+    let .Ok(text) = (try raw.strip_prefix(IDLE_STARTED)) else {
+        fail Error { message: "machine_unavailable" }
+    }
+    if code != 0 { fail machine_fault(code, text, check) }
+    text.clone()
+}
+
+priv fn machine_lock(base: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Env }
+    fails { Error, std.sys.IoError } {
+    let locks = std.path.join(storage_home()?, "bases")
+    std.sys.Fs.make_dir_all(locks)?
+    assert base.starts_with("base-") && base.len() == 17
+    let path = std.path.join(locks, base[..9].clone())
+    let lock = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    errdefer { std.sys.Fs.close_quiet(move lock) }
+    std.sys.Fs.lock(lock, .Shared)?
+    move lock
+}
+
+priv fn machine_install(
+    repo: Repo, project: Project, recipe: profile.Recipe, base: str,
+) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    if project.runtime != recipe.runtime || !recipe.setup.all(profile.valid_arglist) {
+        fail Error { message: "invalid preparation recipe" }
+    }
+    if machine_verb(["list"])?.lines().contains(base) { return }
+    let config = "{\"recipe\":${std.json.encode(recipe)},\"prepare\":true}"
+    let script = machine_script(config)?
+    let archive = machine_archive(repo, project, [], .None)?
+    let name = "temp-${std.sys.Process.pid()}-${base[5..]}"
+    let _ = machine_verb(["new", name.clone()])?
+    let published = false
+    defer {
+        if !published { let _: Option<str> = try machine_verb(["drop", name.clone()]) }
+    }
+    let _ = machine_run(name, .Unpack, archive.view_of())?
+    let _ = machine_run(name, .Install, script)?
+    let result: Option<str> = try machine_verb(["publish", name.clone(), base.clone()])
+    published = result.is_some()
+    if !machine_verb(["list"])?.lines().contains(base) {
+        fail Error { message: "sandbox preparation failed" }
+    }
+}
+
+priv fn machine_prepare(repo: Repo, project: Project, recipe: profile.Recipe) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    let base = idle_base(project.base.head, recipe)
+    let lock = machine_lock(base)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    machine_install(repo, project, recipe, base)?
+    base
+}

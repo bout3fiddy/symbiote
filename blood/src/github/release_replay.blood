@@ -1,0 +1,178 @@
+namespace symbiote
+
+priv fn recorded(method: str, path: str, status: u64, body: str) -> ReleaseReply {
+    ReleaseReply { method: method.clone(), path: path.clone(), status, body: body.clone() }
+}
+
+priv fn scripted_main(mut replies: Vec<ReleaseReply>, head: str) {
+    let identity = r#"{"id":7,"full_name":"sample/local","default_branch":"main"}"#
+    replies.push(recorded("GET", "", 200, identity))
+    let main = "{\"name\":\"main\",\"protected\":true,\"commit\":{\"sha\":\"$head\"}}"
+    replies.push(recorded("GET", "branches/main", 200, main))
+}
+
+priv fn scripted_gate(mut replies: Vec<ReleaseReply>, branch: str, head: str, gate: str) {
+    let path = "commits/$head/check-suites?app_id=11&per_page=100"
+    let mode = if gate == "running" { "queued" } else { "completed" }
+    let identity = "\"head_sha\":\"$head\",\"app\":{\"id\":11},\"status\":\"$mode\""
+    let suite = "{\"total_count\":1,\"check_suites\":[{$identity,\"head_branch\":\"$branch\","
+    suite.push("\"id\":16,\"latest_check_runs_count\":1,\"conclusion\":\"success\"}]}")
+    replies.push(recorded("GET", path, 200, suite))
+    if mode == "queued" { return }
+    let name = if branch == "main" { "default" } else { "unit" }
+    let job = "{\"total_count\":1,\"check_runs\":[{$identity,\"check_suite\":{\"id\":16},"
+    job.push("\"name\":\"$name\",\"conclusion\":\"$gate\"}]}")
+    replies.push(recorded("GET", "check-suites/16/check-runs?filter=latest&per_page=100", 200, job))
+}
+
+priv fn release_script(job: Approval, head: str) -> Vec<ReleaseReply> {
+    let replies: Vec<ReleaseReply> = []
+    let path = "git/ref/heads/${job.branch}"
+    let tree = "{\"sha\":\"${job.tree}\"}"
+    let commit = "{\"sha\":\"$head\",\"tree\":$tree,\"parents\":[{\"sha\":\"${job.base}\"}]}"
+    let ref = "{\"ref\":\"refs/heads/${job.branch}\",\"object\":{\"sha\":\"$head\"}}"
+    scripted_main(mut replies, job.base)
+    replies.push(recorded("GET", path, 404, ""))
+    scripted_main(mut replies, job.base)
+    replies.push(recorded("POST", "git/trees", 201, tree))
+    replies.push(recorded("POST", "git/commits", 201, commit))
+    replies.push(recorded("POST", "git/refs", 0, ""))
+    scripted_main(mut replies, job.base)
+    replies.push(recorded("GET", path, 200, ref))
+    let passes: u64 = if job.proven_on.is_some() { 4 } else { 1 }
+    for _ in 0..passes { scripted_gate(mut replies, job.branch, head, "running") }
+    scripted_gate(mut replies, job.branch, head, "success")
+    scripted_main(mut replies, job.base)
+    replies.push(recorded("GET", path, 200, ref))
+    replies.push(recorded("GET", "git/commits/$head", 200, commit))
+    scripted_main(mut replies, job.base)
+    replies.push(recorded("GET", path, 200, ref))
+    replies.push(recorded("PATCH", "git/refs/heads/main", 0, ""))
+    scripted_main(mut replies, head)
+    scripted_gate(mut replies, "main", head, "success")
+    scripted_main(mut replies, head)
+    scripted_gate(mut replies, "main", head, "success")
+    replies.push(recorded("DELETE", "git/refs/heads/${job.branch}", 204, ""))
+    replies
+}
+
+priv fn github_replay(scratch: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "release-")?
+    defer { temp.close_quiet() }
+    release_case(temp.join("sample")?, temp.path(), false)?
+    release_case(temp.join("moved")?, temp.path(), true)?
+    release_case(temp.join("failed")?, temp.path(), false, true)?
+}
+
+priv fn release_case(root: str, scratch: str, moved: bool, failing: bool = false)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let example = sample("python")?
+    let repo = fixture_repo(root, example)?
+    let _ = fixture_git(root, ["config", "user.name", "Replay"])?
+    let _ = fixture_git(root, ["config", "user.email", "local@example.org"])?
+    let actions: Vec<decisions.Action> = []
+    let (id, _) = propose(repo, example, scratch, mut actions)?
+    let now = time_ms()?
+    assert github_due(repo, now)?.is_none()
+    let script = "tar -xOf - clamp.py | grep -q 'return min(' && echo verified"
+    let policy = Binding {
+        repository: "sample/local", repository_id: 7, branch: "main", app_id: 11,
+        automatic: true, checks: ["unit"], default_checks: .Some(["default"]),
+        verifier_sha256: .Some(digest(script))
+    }
+    std.sys.write_text(std.path.join(repo.state, "verify"), script)?
+    std.sys.write_text(std.path.join(repo.state, "github.json"), std.json.encode(policy))?
+    let path = std.path.join(repo.state, "symbiote.db")
+    let job = store.change(path) { tx =>
+        let row = held_row(tx, 1)?
+        let approval = checked_approval(id, row.body)?
+        approval.policy = .Some(policy.clone())
+        update_held(tx, row, "body=?1", [std.json.encode(approval)])?
+        move approval
+    }?
+    if moved { job = scripted_move(repo, job, example, policy, now)? }
+    let head = "e".repeat(40)
+    if failing { return replay_build_failures(repo, policy, job, head, now)? }
+    if !moved { release_blocks(repo, policy, job, head, now)? }
+    let replies = release_script(job, head)
+    let count = replies.len()
+    let api = ReleaseApi { policy, script: .Some(replies) }
+    let merge: u64 = if moved { 6 } else { 3 }
+    if moved {
+        let probes: Vec<decisions.Observation> = Vec.filled(3, .Assertion("12 != 9"))
+        let passes: Vec<decisions.Observation> = Vec.filled(3, .Pass)
+        api.checks = [
+            (.Prove(probes.clone()), "reproduced", checks(probes, 0)),
+            (.Verify(true, passes.clone()), "passed", checks(passes, 1)),
+            (.Review(true), "approved", panel(["first", "second"])),
+        ]
+    }
+    run_release_script(mut api, repo, job, head, merge, now)?
+    assert api.cursor == count && api.checks.is_empty()
+}
+
+priv fn run_release_script(
+    mut api: ReleaseApi, repo: Repo, job: Approval, head: str, merge: u64, now: u64
+) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let id = job.left.id
+    for i in 0..(merge + 3) {
+        wake_github(repo)?
+        assert github_due(repo, now)? == .Some(id)
+        api.funded = i >= 5
+        let result = release_step(mut api, repo, id, now) catch {
+            Error { message } => {
+                if message != "lost GitHub response" { fail Error { message } }
+                ""
+            }
+            _ => ?
+        }
+        assert result.is_empty() == (i == 0 || i == merge)
+        let rechecking = merge == 6 && i >= 2 && i < merge
+        let held = rechecking && i == 4
+        if held { assert api.checks.len() == 1 }
+        assert github_due(repo, now)?.is_some() == (rechecking && !held)
+        if i < merge + 2 {
+            let open = repo.approvals()?
+            assert open.len() == 1
+            let saved = checked_approval(id, open[0].get("body") ?? .Null)?
+            let phase = std.json.decode<decisions.Phase>(saved.phase.encode())?
+            assert phase.sha() == .Some(head.clone())
+            if i == 0 { assert phase is .Publishing(_) }
+            if i >= 1 && i < merge { assert phase is .Checking(_) }
+            if rechecking { assert saved.proven_on.is_some() && saved.verified_tree.is_none() }
+            if i >= merge {
+                assert saved.proven_on.is_none()
+                assert saved.verified_tree == .Some(job.tree.clone())
+            }
+            if i == merge { assert phase is .Merging(_) }
+            if i == merge + 1 { assert phase is .Monitoring(_) }
+        }
+    }
+    let again = release_step(mut api, repo, id, now)?
+    let done = std.json.decode<Closed>(again)?
+    assert done.outcome == .Some("landed") && done.id == id
+    assert repo.approvals()?.is_empty()
+}
+
+priv fn scripted_move(repo: Repo, job: Approval, example: Sample, policy: Binding, now: u64)
+    -> Approval
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    std.sys.write_text(std.path.join(repo.root, example.path), "${example.source}\n")?
+    let _ = fixture_git(repo.root, ["commit", "-qam", "Advance"])?
+    let moved = repo.base()?.head
+    let replies: Vec<ReleaseReply> = []
+    scripted_main(mut replies, moved)
+    let api = ReleaseApi { policy: policy.clone(), script: .Some(replies) }
+    let result = release_step(mut api, repo, job.left.id, now)?
+    let updated = std.json.decode<ReleasePending>(result)?.pending
+    assert updated.proven_on == .Some(job.base.clone())
+    assert updated.base == moved && updated.tree != job.tree
+    assert updated.commit != job.commit && updated.verified_tree.is_none()
+    assert api.cursor == 2
+    move updated
+}

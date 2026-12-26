@@ -1,0 +1,93 @@
+namespace symbiote
+
+priv fn controller_step(
+    live: Live, mut c: Controller, now: u64,
+) -> (str, u64)
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+        store.SQLite, std.os.Libc
+    } fails { Error, std.sys.IoError, std.json.Bad } {
+    let repo = live.repo
+    let delivery = !repo.query(github_open())?.is_empty()
+    if delivery && c.woken { wake_github(repo)? }
+    c.woken = false
+    if delivery && github_due(repo, now)? is .Some(id) {
+        let _ = github_delivery(repo, id, now) catch {
+            Error { message } => {
+                if c.once { fail Error { message } }
+                return ("github_attention", c.backoff.delay(.Some(queue.DELIVERY_WAIT_SECS)))
+            }
+            _ => ?
+        }
+        return ("delivery", c.backoff.delay(.Some(queue.DELIVERY_WAIT_SECS)))
+    }
+    if std.sys.Fs.exists(std.path.join(repo.state, "paused"))? {
+        return ("paused", c.backoff.delay(.Some(queue.delay(DAY_SECS, delivery))))
+    }
+    if repo.tracking is .Some(reference) && c.sync(delivery, now) {
+        refresh(repo, reference) catch {
+            Error { message } => {
+                c.last_sync = .None
+                fail Error { message }
+            }
+            _ => ?
+        }
+    }
+    run_work(live, mut c, delivery)?
+}
+
+priv fn run_work(live: Live, mut c: Controller, delivery: bool) -> (str, u64)
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, store.SQLite
+    } fails { Error, std.sys.IoError, std.json.Bad } {
+    let repo = live.repo
+    let project = repo.discover(live.runtime)?
+    let db = std.path.join(repo.state, "symbiote.db")
+    if !std.sys.Fs.exists(db)? {
+        store.change(db) { tx => let _ = tx.rows("SELECT count(*) FROM line", [])? }?
+    }
+    let at = time_ms()?
+    let funds = budget.account(live.home, at)?
+    let worker = c.flight(funds, at, 1)
+    let pending = PendingWork { delivering: delivery }
+    let limit = c.hunts_per_day
+    let funded = worker.width > 0
+    let selected = live_selection(repo, at, limit, funded)?
+    if selected.is_none() && funded && hunts_today(repo)? < limit {
+        if fresh_work(repo, project)? {
+            selected = live_selection(repo, time_ms()?, limit, funded)?
+        }
+    }
+    let .Some(work) = selected else { return c.after(worker, repo, at, pending)? }
+    if std.sys.Fs.exists(std.path.join(repo.state, "paused"))? { return ("paused", DAY_SECS) }
+    let task = assigned_task(repo, project, work, at)?
+    if !funded && task.round.step.action() is .Some(next) && !next.is_free() {
+        return c.after(worker, repo, at, pending)?
+    }
+    let id = task.round.trace.run.id
+    let action = open_task(repo, mut task, time_ms()?)?
+    publish_live(live, c, "working", 0)?
+    worker.start(id)
+    let end = execute_stage(repo, project, mut task, action, Supply {})?
+    worker.finish(id, end, .None)
+    if end == .Some(.Ready) && c.auto_land {
+        let _ = land_locked(repo, id)?
+        return ("landed", c.backoff.delay(.Some(c.interval_secs)))
+    }
+    if end.is_none() { return ("working", c.backoff.delay(.Some(0))) }
+    c.after(worker, repo, time_ms()?, pending)?
+}
+
+priv fn execute_stage(
+    repo: Repo, project: Project, mut task: Task, action: decisions.Action, supply: Supply,
+) -> Option<decisions.Outcome>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if action is .Find | .Hunt {
+        return .Some(investigate(repo, project, mut task, supply.replies)?)
+    }
+    if action is .Read | .Derive {
+        return .Some(document_stage(repo, project, mut task, supply.replies)?)
+    }
+    work_step(repo, project, mut task, action, supply)?
+}

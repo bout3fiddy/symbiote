@@ -1,0 +1,95 @@
+namespace symbiote
+
+priv fn machine_verify(
+    repo: Repo, project: Project, request: verification.Request, patches: [verification.Patch],
+) -> verification.ResultSet needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { Error, std.sys.IoError } {
+    let recipe = request.recipe
+    if project.tree.paths.contains(recipe.probe_path) {
+        fail Error { message: "probe path already exists" }
+    }
+    let base = idle_base(project.base.head, recipe)
+    let lock = machine_lock(base)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    machine_install(repo, project, recipe, base)?
+    let script = machine_script(std.json.encode(request))?
+    let archive = machine_archive(repo, project, patches, .Some(script))?
+    let path = std.path.join(storage_home()?, "check.lock")
+    let turn = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    defer { std.sys.Fs.close_quiet(move turn) }
+    std.sys.Fs.lock(turn, .Exclusive)?
+    let copy = "temp-${std.sys.Process.pid()}-check"
+    if machine_verb(["list"])?.lines().contains(copy) {
+        let _ = machine_verb(["drop", copy.clone()])?
+    }
+    let _ = machine_verb(["from", base, copy.clone()])?
+    let running = true
+    errdefer {
+        if running { let _: Option<str> = try machine_verb(["drop", copy.clone()]) }
+    }
+    let output = machine_run(copy, .Check, archive.view_of())?
+    running = false
+    let _ = machine_verb(["drop", copy.clone()])?
+    let report = verification.results(output)?
+    confirm_checks(request, report)?
+    report
+}
+
+priv fn confirm_checks(request: verification.Request, report: verification.ResultSet)
+    fails { Error } {
+    if !request.suite || (!report.checks && !report.suite_only_fail) { return }
+    let count = request.recipe.checks.len()
+    let seen: u64 = 0
+    let invalid = Error { message: "incomplete project checks" }
+    for timing in report.timings {
+        if timing.phase != "check" { continue }
+        if timing.index != seen || seen >= count { fail invalid }
+        seen += 1
+        let last_failed = !report.checks && seen == count
+        if last_failed != (timing.code != 0) || timing.code == TIMEOUT_CODE { fail invalid }
+    }
+    if seen != count || count == 0 { fail invalid }
+}
+
+priv fn machine_check(
+    repo: Repo, project: Project, plan: verification.Plan, step: decisions.Step,
+    patches: Vec<verification.Patch>, fast: bool, hardening: bool,
+) -> verification.ResultSet needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { Error, std.sys.IoError } {
+    if step.claim() is .Some(claim) && claim.kind == .Some(.Security) {
+        fail Error { message: "unsupported test" }
+    }
+    if (plan.guards.any { guard => guard.kind == .Some(.Security) }) {
+        fail Error { message: "unsupported test" }
+    }
+    if patches.len() > plan.files_max() { fail Error { message: "too many patched files" } }
+    let paths: Vec<str> = []
+    for patch in patches {
+        if !plan.editable.contains(patch.path) && !plan.hardening.contains(patch.path) {
+            fail Error { message: "unexpected verification patch" }
+        }
+        paths.push(patch.path.clone())
+    }
+    if !(step is .Verify(_)) { paths = [plan.target.clone()] }
+    if paths.is_empty() { fail Error { message: "no changes" } }
+    let fixed = plan.with_patches(patches, true)
+    let request = fixed.configuration(step, paths, fast, hardening)?
+    machine_verify(repo, project, request, patches)?
+}
+
+priv fn machine_suite(
+    repo: Repo, project: Project, recipe: profile.Recipe, commands: Vec<Vec<str>>,
+) -> verification.ResultSet needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { Error, std.sys.IoError } {
+    let checks = recipe.clone()
+    if !commands.is_empty() { checks.checks = commands.clone() }
+    if checks.checks.is_empty() || checks.checks.len() > 32
+        || !checks.checks.all(profile.valid_arglist) {
+        fail Error { message: "invalid verification commands" }
+    }
+    let request = verification.Request {
+        recipe: checks, probe_path: recipe.probe_path.clone(), target: "",
+        expected: [], replays: decisions.REPLAYS, suite: true,
+    }
+    machine_verify(repo, project, request, [])?
+}

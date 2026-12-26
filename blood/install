@@ -1,0 +1,55 @@
+#!/bin/sh
+set -eu
+umask 077
+
+stop() {
+    echo "symbiote: $*" >&2
+    exit 1
+}
+
+[ "$(uname -s)" = Linux ] || stop 'Blood installation requires Linux'
+root=${CARGO_HOME:-"$HOME/.cargo"}
+case "$root" in
+    /*) ;;
+    *) stop 'expected an absolute install directory' ;;
+esac
+for tool in blood gzip sha256sum /usr/bin/git /usr/bin/tar /usr/bin/sudo /usr/bin/curl; do
+    command -v "$tool" >/dev/null || stop "missing $tool"
+done
+case "$(cd / && blood --version)" in
+    'blood 0.0.23'|'blood 0.0.23 '*) ;;
+    *) stop 'install Blood 0.0.23 first' ;;
+esac
+if [ -z "${BLOOD_CC:-}" ]; then
+    BLOOD_CC=$(command -v clang || command -v clang-18) || stop 'install clang or set BLOOD_CC'
+    export BLOOD_CC
+fi
+
+cd "$(dirname "$0")"
+bin="$root/bin"
+lib="$root/lib/symbiote"
+mkdir -p "$bin" "$lib"
+swap=$(mktemp -d "$bin/.symbiote.XXXXXXXX")
+trap 'rm -rf "$swap"' EXIT
+trap 'exit 1' HUP INT TERM
+release=$(mktemp -d "$lib/release.XXXXXXXX")
+trap 'rm -rf "$swap" "$release"' EXIT
+ln -s "$release/bin/symbiote" "$swap/symbiote"
+trap 'if [ -L "$swap/symbiote" ]; then rm -rf "$release"; fi; rm -rf "$swap"' EXIT
+
+assets="$release/lib/symbiote"
+mkdir -p "$release/bin" "$assets/dist"
+runner=16c0d58a960a75230f4cc3f2fb07d5538ceab6cb91a0c3ea110a193abaa065db
+cp ../crates/providers/src/runner.py "$assets/runner.py"
+(cd "$assets" && echo "$runner  runner.py" | sha256sum --check --status) ||
+    stop 'runner.py differs from the pinned runner'
+for name in app.css.gz app.js.gz index.html.gz app.webmanifest icon.png icon.svg \
+    plate.woff2 read.woff2 archivo-license.txt martian-mono-license.txt preact-license.txt stamp; do
+    file="$assets/dist/$name"
+    cp "../crates/app/dist/$name" "$file"
+    [ -s "$file" ] && [ "$(wc -c < "$file")" -le 524288 ] || stop "invalid asset $name"
+done
+gzip -t "$assets/dist/"*.gz
+blood build --release -o "$release/bin/symbiote"
+chmod 700 "$release/bin/symbiote"
+mv -fT "$swap/symbiote" "$bin/symbiote"

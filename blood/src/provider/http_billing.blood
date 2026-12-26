@@ -1,0 +1,69 @@
+namespace symbiote.provider
+
+priv fn receipts(sent: symbiote.meter.Sent, auth: str) -> Vec<Receipt>
+    needs { std.sys.Process, std.sys.Clock } fails { symbiote.Error, std.sys.IoError } {
+    let .Some(profile) = symbiote.catalog.resolve(sent.model) else { return [] }
+    let call = Call.start(sent, 1, sent.at_ms)
+    let reply = exchange(mut call, profile, auth, "")?
+    if !reply.ok() { fail problem("no request list") }
+    listed(profile, reply.text()?)?
+}
+
+priv fn look_up(home: str, sent: symbiote.meter.Sent, auth: str) -> Option<Usage>
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let found: Option<Vec<Receipt>> = try receipts(sent, auth)
+    claim(home, sent, found, wall_ms())?
+}
+
+priv fn claim(
+    home: str,
+    sent: symbiote.meter.Sent,
+    found: Option<Vec<Receipt>>,
+    now: u64,
+) -> Option<Usage> needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let rows: Option<Vec<symbiote.meter.Listed>> = .None
+    if found is .Some(items) {
+        let entries: Vec<symbiote.meter.Listed> = []
+        for item in items { entries.push(item.row.clone()) }
+        rows = .Some(move entries)
+    }
+    let charge = symbiote.budget.change(home, now) { mut books =>
+        books.claim(sent, rows)?
+    }?
+    let .Some(.Listed(row)) = charge else { return .None }
+    let .Some(items) = found else { return .None }
+    for item in items {
+        if row.id == item.row.id { return .Some(item.usage.clone()) }
+    }
+    .None
+}
+
+priv fn lost(home: str, call: Call, auth: str, elapsed: u64) -> Failure
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let stalled = elapsed >= call.flow.until_ms
+    symbiote.budget.change(home, wall_ms()) { mut books => books.ended(call.sent.id)? }?
+    let known: Option<Usage> = .None
+    for wait in LOOKS_MS {
+        std.sys.Clock.sleep(std.time.millis(wait.to_i64()))
+        let result: Option<Option<Usage>> = try look_up(home, call.sent, auth)
+        known = result ?? .None
+        if known.is_some() || stalled { break }
+    }
+    let measured = call.timed(known.clone() ?? Usage {})
+    measured.stalled = stalled
+    let failure = Failure {
+        message: "a lost reply without a known charge",
+        usage: .Some(move measured),
+    }
+    if stalled {
+        failure.fault = .Some(.Rejected)
+        failure.message = "Boundless stream stalled"
+    } else if known.is_some() {
+        failure.fault = .Some(.Lost)
+        failure.message = "lost reply"
+    }
+    move failure
+}

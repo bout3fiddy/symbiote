@@ -1,0 +1,102 @@
+namespace symbiote
+
+priv struct ReleaseReply {
+    method: str
+    path: str
+    status: u64
+    body: str
+}
+
+priv struct ReleaseApi {
+    policy: Binding
+    script: Option<Vec<ReleaseReply>> = .None
+    funded: bool = false
+    cursor: u64 = 0
+    checks: Vec<(decisions.Reply, str, Reading)> = []
+}
+
+priv fn release_call(mut api: ReleaseApi, method: str, path: str, body: str)
+    -> (u64, str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let policy = api.policy
+    validate_binding(policy)?
+    if !policy.automatic { fail Error { message: "automatic GitHub delivery is off" } }
+    assert !path.starts_with("/") && !path.contains("../") && !path.contains("#")
+    assert method is "GET" | "POST" | "PATCH" | "DELETE" | "LOG"
+    if api.script is .Some(replies) {
+        let _ = repository_url(policy.repository, path)?
+        scripted_body(method, path, body)?
+        let i = api.cursor
+        assert i < replies.len()
+        assert replies[i].method == method && replies[i].path == path
+        api.cursor += 1
+        if replies[i].status == 0 { fail Error { message: "lost GitHub response" } }
+        return (replies[i].status, replies[i].body.clone())
+    }
+    github_request(policy.repository, method, path, body)?
+}
+
+priv fn release_json(status: u64, body: str) -> std.json.Value fails { Error, std.json.Bad } {
+    if status < 200 || status >= 300 { fail Error { message: "GitHub HTTP $status" } }
+    std.json.Value.parse(body)?
+}
+
+priv fn release_get(mut api: ReleaseApi, path: str) -> std.json.Value
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let (status, body) = release_call(mut api, "GET", path, "")?
+    release_json(status, body)?
+}
+
+priv fn gh_text(value: std.json.Value, key: str) -> str {
+    (value.get(key) ?? .Null).as_str() ?? ""
+}
+
+priv fn gh_id(value: std.json.Value, key: str) -> u64 fails { Error } {
+    let .Some(id) = (value.get(key) ?? .Null).as_u64() else {
+        fail Error { message: "missing GitHub field $key" }
+    }
+    id
+}
+
+priv fn gh_sha(value: std.json.Value) -> str fails { Error } {
+    let sha = gh_text(value, "sha")
+    if !commit_id(sha) { fail Error { message: "invalid GitHub revision" } }
+    move sha
+}
+
+priv fn github_head(mut api: ReleaseApi) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let repo = release_get(mut api, "")?
+    let branch = api.policy.branch.clone()
+    if gh_id(repo, "id")? != api.policy.repository_id
+        || gh_text(repo, "full_name") != api.policy.repository
+        || gh_text(repo, "default_branch") != branch {
+        fail Error { message: "repository binding changed" }
+    }
+    let value = release_get(mut api, "branches/$branch")?
+    if (value.get("protected") ?? .Null).as_bool() != .Some(true)
+        || gh_text(value, "name") != branch {
+        fail Error { message: "expected protected default branch" }
+    }
+    gh_sha(value.get("commit") ?? .Null)?
+}
+
+priv fn github_contains(mut api: ReleaseApi, head: str, tip: str) -> bool
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert commit_id(head) && commit_id(tip)
+    let reply = release_get(mut api, "compare/${head}...$tip?per_page=1")?
+    if gh_sha(reply.get("base_commit") ?? .Null)? != head {
+        fail Error { message: "unexpected comparison base" }
+    }
+    let relation = gh_text(reply, "status")
+    if relation is "behind" | "diverged" { return false }
+    if !(relation is "ahead" | "identical")
+        || gh_sha(reply.get("merge_base_commit") ?? .Null)? != head {
+        fail Error { message: "uncertain commit ancestry" }
+    }
+    true
+}

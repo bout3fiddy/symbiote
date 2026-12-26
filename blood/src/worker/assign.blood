@@ -1,0 +1,60 @@
+namespace symbiote
+
+priv fn assigned_task(repo: Repo, project: Project, work: Assignment, now: u64) -> Task
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    if work is .Resume(id) { return resume_task(repo, id, now)? }
+    let .Begin(job) = work else { fail Error { message: "delivery belongs to the publisher" } }
+    if job.step == .Prove { return reported_task(repo, project, job, now)? }
+    let .Some(choice) = offer(repo, job)? else { fail Error { message: "row unavailable" } }
+    let step: decisions.Step = match job.step {
+        .Hunt => .Hunt
+        .Find => .Find
+        .Read => .Read
+        .Derive => .Derive
+        _ => fail Error { message: "unsupported start" }
+    }
+    let row = job.id
+    if !functional_row(repo, row)? { fail Error { message: "outside functional repair scope" } }
+    let target = choice.files.get(0) ?? (choice.source ?? ".")
+    if job.step == .Hunt && !preview_targets(project).contains(target) {
+        fail Error { message: "source no longer eligible" }
+    }
+    let round = next_round(repo, project, target, now)?
+    round.step = step.clone()
+    round.trace.run.row = .Some(row)
+    round.trace.knobs = .Some(std.json.Value.parse(std.json.encode(decisions.KNOBS))?)
+    let next = new_checkpoint(step, .None)?
+    Task { round, row: .Some(row), next, origin: .Some(row) }
+}
+
+priv fn functional_row(repo: Repo, id: u64) -> bool
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    let excluded = queue.standing()[1].1.replace("'", "''")
+    let sql = """
+        WITH RECURSIVE parents(id, parent, words, body) AS (
+            SELECT id, parent, words, body FROM line WHERE id=$id
+            UNION
+            SELECT l.id, l.parent, l.words, l.body FROM line l JOIN parents p ON l.id=p.parent
+        )
+        SELECT 1 FROM parents WHERE words='$excluded' OR body ->> '$.claim.kind'='security'
+            OR coalesce(body ->> '$.lens','break')<>'break' OR body ->> '$.undo' IS NOT NULL
+        LIMIT 1
+        """
+    repo.query(sql)?.is_empty()
+}
+
+priv fn live_selection(
+    repo: Repo, now: u64, limit: u64, funded: bool
+) -> Option<Assignment> needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assign(repo, [], now, limit, .None, funded, true)?
+}
+
+priv fn eligible_step(repo: Repo, id: u64, now: u64, funded: bool) -> bool
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let candidate: Option<Task> = try resume_task(repo, id, now)
+    let .Some(task) = candidate else { return false }
+    let .Some(action) = task.round.step.action() else { return false }
+    if action is .Baseline | .Simulate { return false }
+    funded || action.is_free()
+}

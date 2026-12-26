@@ -69,13 +69,15 @@ priv fn service_resume(repo: Repo, work: Assignment, now: u64) -> Round
 
 priv fn service_answer(
     repo: Repo, mut round: Round, reply: decisions.Reply, now: u64,
-    finding: Option<decisions.Claim> = .None
+    finding: Option<decisions.Claim> = .None, actual: Option<Reading> = .None
 ) -> decisions.Outcome needs { std.sys.Fs, std.sys.Process, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     assert (reply is .Listed) == finding.is_some()
     let below = search_replies(repo, round.trace.run, reply)?
     let label = if reply is .Listed || reply.has_rows() { "found" } else { "no_finding" }
-    record_reply(mut round, reply, label, actor("finder"), now)?
+    let reading = actual.clone() ?? actor("finder")
+    let finder = reading.model.clone() ?? "finder"
+    record_reply(mut round, reply, label, reading, now)?
     let .Stop(end) = round.step else { fail Error { message: "unexpected next step" } }
     let id = round.trace.run.id
     let row = round.trace.run.row ?? 0
@@ -92,19 +94,22 @@ priv fn service_answer(
         if finding is .Some(claim) {
             let bug = Bug {
                 target: .Some(round.trace.run.target.clone()), runtime: round.trace.runtime.clone(),
-                claim: .Some(claim.clone()), finder: .Some("finder"), hunt: .Some(id)
+                claim: .Some(claim.clone()), finder: .Some(finder.clone()), hunt: .Some(id)
             }
             let insert = """
                 INSERT INTO line (kind, parent, words, body, same, added_by)
-                VALUES ('bug', $row, ?1, ?2, ?3, 'finder') RETURNING id
+                VALUES ('bug', $row, ?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING RETURNING id
                 """
-            let args: Vec<str> = [claim.title.clone(), std.json.encode(bug), bug_key(bug, "")]
+            let args: Vec<str> = [
+                claim.title.clone(), std.json.encode(bug), bug_key(bug, ""), finder.clone()
+            ]
             let saved = tx.rows(insert, args)?
-            assert saved.len() == 1
+            if saved.is_empty() { looked(tx, held, .Duplicate, false)? }
         } else if held.kind == "files" {
             looked(tx, held, end, false)?
-        } else if held.kind == "bug" && !below.is_empty() {
+        } else if !below.is_empty() {
             save_search(tx, held.id, below)?
+            if held.kind != "bug" { finish_line(tx, held, end)? }
         } else if held.kind == "bug" && look_count(tx, held, .None)? < queue.LOOKS_MAX {
             retry_line(tx, held, false)?
         } else {

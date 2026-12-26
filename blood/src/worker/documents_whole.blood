@@ -1,0 +1,148 @@
+namespace symbiote
+
+priv const DERIVE_TOGETHER: str = """
+    Compare ordinary functional promises across documents. Return up to 24 invariants,
+    each with words, harm (low, medium, high or critical), and spans, an array of 2 to 12
+    sentence numbers from at least two documents. Avoid single-document or known rules.
+    If an existing rule no longer holds, list its string name and why in gone. Return JSON.
+    """
+
+@derive(std.Json)
+priv struct Said { source: str, words: str }
+
+@derive(std.Json)
+priv struct Citation { number: u64, sentence: Said }
+
+@derive(std.Json)
+priv struct WideRule {
+    name: str
+    words: str
+    harm: decisions.Severity
+    rests_on: Vec<str> = []
+    no_longer_said: Vec<str> = []
+}
+
+@derive(std.Json)
+priv struct Together {
+    sentences: u64
+    text: Vec<Citation> = []
+    known: Vec<WideRule> = []
+    code: Vec<str> = []
+}
+
+priv fn whole_document(repo: Repo, project: Project, row: u64) -> DocumentBrief
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let excluded = queue.standing()[1].1.replace("'", "''")
+    let sql = """
+        WITH said AS (
+            SELECT id, words, harm,
+                coalesce(body ->> '$.source', body ->> '$.formula.file') AS source
+            FROM line WHERE kind IN ('behaviour', 'invariant') AND source IS NOT NULL
+                AND id < $row AND words <> '$excluded'
+                AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')
+        )
+        SELECT json_object('number', id, 'sentence', json_object('words', words,
+            'source', iif(source = '', 'Added by hand', source)))
+        FROM said ORDER BY row_number() OVER (
+            PARTITION BY source ORDER BY instr('critical high medium low', harm), id
+        ), source LIMIT 4096
+        """
+    let all = repo.query(sql)?
+    let seen: Set<str> = []
+    let sources: Set<str> = []
+    let info = Together { sentences: all.len() }
+    let bytes: u64 = 0
+    for raw in all {
+        let item = std.json.decode<Citation>(raw)?
+        let _ = seen.insert(item.sentence.words.clone())
+        bytes += item.sentence.source.len() + item.sentence.words.len()
+        if bytes > 160 * 1024 { continue }
+        let _ = sources.insert(item.sentence.source.clone())
+        info.text.push(move item)
+    }
+    if sources.len() < 2 { fail Error { message: "need two current documents" } }
+    info.known = earlier_rules(repo, seen)?
+    let paths = preview_targets(project)
+    for i in 0..8 {
+        let unique: Set<str> = []
+        let size: u64 = 0
+        for path in paths {
+            let parts = path.split("/")
+            let n = std.num.min(parts.len(), 8 - i)
+            let prefix: Vec<str> = []
+            for part in 0..n { prefix.push(parts[part].clone()) }
+            let key = std.text.join(prefix, "/")
+            if unique.insert(key.clone()) { size += key.len() }
+            if size > 24 * 1024 { break }
+        }
+        if size <= 24 * 1024 {
+            for path in unique.items_view() { info.code.push(path.clone()) }
+            info.code.sort()
+            break
+        }
+    }
+    DocumentBrief { together: .Some(move info) }
+}
+
+priv fn earlier_rules(repo: Repo, seen: Set<str>) -> Vec<WideRule>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let sql = """
+        SELECT json_object('name', cast(id AS TEXT), 'harm', harm, 'words', words ||
+            iif(outcome='declined', ' (declined' ||
+            coalesce(': ' || (body ->> '$.wrong'), ' by a person') || ')', ''),
+            'spans', json(body ->> '$.spans'))
+        FROM line WHERE kind='invariant' AND body ->> '$.spans' IS NOT NULL
+            AND outcome IS NOT 'stale' ORDER BY id DESC LIMIT 1024
+        """
+    let known: Vec<WideRule> = []
+    let used: u64 = 0
+    for record in repo.values(sql)? {
+        let rule = std.json.decode<WideRule>(record.encode())?
+        let spans = std.json.decode<Vec<Said>>((record.get("spans") ?? .Null).encode())?
+        for span in spans {
+            if seen.contains(span.words) {
+                rule.rests_on.push(span.words.clone())
+            } else {
+                rule.no_longer_said.push(span.words.clone())
+            }
+        }
+        used += std.json.encode(rule).len()
+        if used > 48 * 1024 { break }
+        known.push(move rule)
+    }
+    move known
+}
+
+priv fn citation(together: Together, n: u64) -> Option<Said> {
+    for item in together.text {
+        if item.number == n { return .Some(item.sentence.clone()) }
+    }
+    .None
+}
+
+priv fn check_gone(mut result: TaskAnswer, data: std.json.Value, together: Together) {
+    let gone = data.get("gone") ?? .Null
+    let note = "${together.text.len()} of ${together.sentences} sentences read together."
+    if !gone.is_null() && (!gone.is_array() || gone.len() > decisions.INVARIANTS_MAX) {
+        result.errors.push("Expected at most 24 entries in gone")
+    }
+    let names = together.known.map { rule => rule.name.clone() }
+    if gone.is_array() {
+        for i in 0..std.num.min(gone.len(), decisions.INVARIANTS_MAX) {
+            let raw = (gone.at(i) ?? .Null).encode()
+            let .Ok(one) = (try std.json.decode<decisions.Gone>(raw)) else {
+                result.errors.push("Expected name and why in gone")
+                continue
+            }
+            let .Ok(item) = one.checked(names) else {
+                result.errors.push("Unknown or unexplained rule in gone")
+                continue
+            }
+            let id = std.num.parse_u64(item.name) ?? 0
+            assert id > 0
+            result.entries.push(.Gone(id))
+            note.push(" No longer true: ${item.name} ${item.why}.")
+        }
+    }
+    result.note = .Some(decisions.clipped(note, 1024).clone())
+}

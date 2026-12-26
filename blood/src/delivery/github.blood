@@ -1,0 +1,128 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct ReleasePending {
+    id: u64
+    pending: Approval
+    gate: decisions.Gate
+    rerun: bool
+}
+
+priv struct ReleaseView {
+    current: str
+    gate: decisions.Gate
+    next: decisions.Next
+}
+
+priv fn github_delivery(repo: Repo, id: u64, now: u64) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(policy) = binding(repo)? else { fail Error { message: "missing GitHub policy" } }
+    let api = ReleaseApi { policy }
+    release_step(mut api, repo, id, now)?
+}
+
+priv fn release_step(mut api: ReleaseApi, repo: Repo, id: u64, now: u64) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert id > 0 && now > 0
+    let trace = single_trace(repo.query("SELECT record FROM trace WHERE id=$id")?, id)?
+    if trace.delivery.is_some() {
+        return std.json.encode(Closed { id, outcome: trace.outcome, delivery: trace.delivery })
+    }
+    let fix = release_claim(repo, id, now)?
+    errdefer { let _quiet: Option<()> = try release_failed(fix, now) }
+    if std.json.encode(api.policy) != std.json.encode(fix.job.policy) {
+        fail Error { message: "GitHub policy changed" }
+    }
+    if !(fix.phase is .Monitoring(_) | .Merging(_)) {
+        let _ = release_candidate(fix)?
+    }
+    let seen = observe_release(mut api, fix)?
+    advance_release(mut api, mut fix, seen, now)?
+}
+
+priv fn observe_release(mut api: ReleaseApi, fix: ReleaseClaim) -> ReleaseView
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let phase = fix.phase
+    let job = fix.job
+    let head = phase.sha() ?? ""
+    let main = api.policy.branch.clone()
+    let own: decisions.Gate = match phase {
+        .Checking(_) => release_checks(mut api, job.branch, head)?
+        .Monitoring(_) => release_checks(mut api, main, head)?
+        _ => .Missing
+    }
+    if own == .Running {
+        return ReleaseView { current: job.base.clone(), gate: own, next: .Wait }
+    }
+    let current = github_head(mut api)?
+    let ancestor = false
+    let merged = phase is .Monitoring(_)
+    if (phase is .Checking(_) | .Merging(_) | .Monitoring(_)) && current != job.base
+        && current != head && (own != .Passed || !merged) {
+        ancestor = github_contains(mut api, head, current)?
+    }
+    let branch: Option<str> = .None
+    if phase is .Publishing(_) | .Checking(_) { branch = release_branch(mut api, job)? }
+    let gate = if merged && ancestor { release_checks(mut api, main, current)? } else { own }
+    let next = phase.decide(job.base, current, branch, gate, ancestor)
+    ReleaseView { current, gate, next }
+}
+
+priv fn pending_release(mut fix: ReleaseClaim, next: decisions.Next, gate: decisions.Gate,
+    now: u64, rerun: bool) -> str
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let after = std.num.max(now + decisions.rest_ms(.Some((next, gate))), fix.job.left.after_ms)
+    release_save(mut fix, .Some(after))?
+    std.json.encode(ReleasePending { id: fix.id, pending: fix.job.clone(), gate, rerun })
+}
+
+priv fn advance_release(mut api: ReleaseApi, mut fix: ReleaseClaim, seen: ReleaseView, now: u64)
+    -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let head = fix.phase.sha() ?? ""
+    let main = api.policy.branch.clone()
+    let gate = seen.gate
+    if (seen.next is .Merge | .Wait) && (fix.phase is .Checking(_)) {
+        let checked = recheck_release(mut api, mut fix, gate, now)?
+        if checked is .Some(answer) { return answer.clone() }
+        let _ = writable_release(fix)?
+        verify_release(mut fix) catch {
+            Error { message } => {
+                let rejected = "project verification failed: "
+                if !message.starts_with(rejected) { fail Error { message } }
+                let _cleanup: Option<()> = try release_delete(mut api, fix.job)
+                fix.reason = .Some(decisions.clipped(message[rejected.len()..], GH_REASON_MAX))
+                return end_release(fix, .Stale, gate, now)?
+            }
+            _ => ?
+        }
+    }
+    match seen.next {
+        .Publish => publish_release(mut api, mut fix)?,
+        .Check => fix.phase = .Checking(head.clone()),
+        .Merge => merge_release(mut api, mut fix, head)?,
+        .Monitor => monitor_release(mut fix)?,
+        .Learn => return settle_release(mut api, mut fix, seen, now)?,
+        .Reject => return reject_release(mut api, mut fix, now)?,
+        .Rebase => return rebase_release(mut api, mut fix, seen, now)?,
+        .Stale => return end_release(fix, .Stale, gate, now)?,
+        .Retry => {
+            if fix.phase is .Merging(_) {
+                fix.phase = .Checking(head.clone())
+            } else {
+                fix.job.refused = .Some(head.clone())
+                fix.phase = .Preparing
+            }
+        },
+        .Wait => {
+            if (fix.phase is .Monitoring(_)) && gate == .Missing {
+                let _ = release_rerun(mut api, main, seen.current)?
+            }
+        },
+    }
+    pending_release(mut fix, seen.next, gate, now, false)?
+}

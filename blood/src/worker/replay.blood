@@ -1,0 +1,104 @@
+namespace symbiote
+
+priv fn replay_tasks(scratch: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let example = sample("python")?
+    let repo = fixture_repo(std.path.join(scratch, "worker"), example)?
+    let report = add_entry(repo, service_request(.Bug, example.claim.title))?
+    let lock = lease(repo)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    let project = repo.discover(.None)?
+    let bug = replay_report(repo, project, report, example)?
+    let now = time_ms()?
+    let .Some(.Begin(job)) = assign(repo, [], now, 0, .None, false)? else {
+        fail Error { message: "no free proof available" }
+    }
+    assert job.id == bug && job.step == .Prove
+    let task = reported_task(repo, project, job, now)?
+    let id = task.round.trace.run.id
+    let actions: Vec<decisions.Action> = [.Prove, .Judge, .Repair, .Verify, .Review, .Publish]
+    for action in actions {
+        let start = time_ms()?
+        if action != .Prove {
+            let due = assign(repo, [], start, 0, .None, !action.is_free() || action == .Verify)?
+            if due != .Some(.Resume(id)) { fail Error { message: "worker lost a step" } }
+            task = resume_task(repo, id, start)?
+        }
+        let got = open_task(repo, mut task, start)?
+        assert got == action
+        if action == .Prove || action == .Repair {
+            assert recover_workers(repo)? == [id]
+            assert repo.jobs()?.is_empty()
+            let again = time_ms()?
+            assert live_selection(repo, again, 0, true)? == .Some(.Resume(id))
+            task = resume_task(repo, id, again)?
+            assert open_task(repo, mut task, again)? == action
+        }
+        let supply = replay_supply(action, example, scratch)?
+        let end = execute_stage(repo, project, mut task, action, supply)?
+        if action == .Publish {
+            assert end == .Some(.Ready)
+        } else {
+            assert end.is_none()
+        }
+        assert repo.jobs()?.is_empty()
+    }
+    let _ = review(repo, id)?
+    assert repo.approvals()?.len() == 1
+    assert repo.base()? == project.base
+}
+
+priv fn replay_supply(action: decisions.Action, example: Sample, scratch: str) -> Supply
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    let supplied = Supply { replies: .Some([]) }
+    let yes = r#"{"approve":true,"reason":"supported"}"#
+    match action {
+        .Prove => {
+            let seen = probes(scratch, example, example.source)?
+            let meter = checks(seen, 0)
+            supplied.checks = .Some((.Prove(seen), "reproduced", meter))
+        }
+        .Verify => {
+            let change = example.edit.edits[0]
+            let fixed = example.source.replace(change.before, change.after)
+            let seen = probes(scratch, example, fixed)?
+            let meter = checks(seen, sample_recipe(example)?.checks.len())
+            supplied.checks = .Some((.Verify(true, seen), "passed", meter))
+        }
+        .Judge => supplied.replies = .Some([yes.clone()])
+        .Review => supplied.replies = .Some([yes.clone(), yes.clone()])
+        .Repair => supplied.replies = .Some([std.json.encode(example.edit)])
+        .Publish => {}
+        _ => fail Error { message: "unexpected worker action" }
+    }
+    move supplied
+}
+
+priv fn replay_report(repo: Repo, project: Project, report: u64, example: Sample) -> u64
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let file = decisions.Location { path: example.path.clone(), why: "clamp" }
+    let choice = decisions.Places { how: "limit", files: [file] }
+    for action in [decisions.Action.Find, .Hunt] {
+        let start = time_ms()?
+        let .Some(work) = live_selection(repo, start, 8, true)? else {
+            fail Error { message: "no assigned report" }
+        }
+        let task = assigned_task(repo, project, work, start)?
+        if action == .Find { assert task.row == .Some(report) }
+        assert open_task(repo, mut task, start)? == action
+        let text = if action == .Find {
+            std.json.encode(choice)
+        } else {
+            std.json.encode(example.claim)
+        }
+        let script = Supply { replies: .Some([text]) }
+        let end = execute_stage(repo, project, mut task, action, script)?
+        assert end == .Some(.Written)
+        assert repo.jobs()?.is_empty()
+    }
+    let rows = repo.query("SELECT id FROM line WHERE kind='bug' AND state='waiting'")?
+    if rows.len() != 1 { fail Error { message: "no reported test" } }
+    std.json.decode<u64>(rows[0])?
+}

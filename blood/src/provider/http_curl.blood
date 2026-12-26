@@ -1,0 +1,98 @@
+namespace symbiote.provider
+
+priv fn bearer(value: str) -> str fails { symbiote.Error } {
+    let bad = problem("invalid BOUNDLESS_API_KEY")
+    if value.is_empty() || value.len() > 4096 { fail bad }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < 33 || c > 126 { fail bad }
+    }
+    let header = std.json.encode("Authorization: Bearer $value")
+    "header = $header\n"
+}
+
+priv fn instructions(auth: str, payload: str) -> str {
+    if payload.is_empty() { return auth.clone() }
+    assert payload.starts_with("{") && payload.len() <= REQUEST_BYTES_MAX
+    let body = std.json.encode(payload)
+    assert !body.contains("\n") && !body.contains("\r")
+    "${auth}data-binary = $body\n"
+}
+
+priv fn receive_http(
+    mut child: std.sys.PipeChild,
+    mut call: Call,
+    profile: symbiote.catalog.Profile,
+    listing: bool,
+    start: u64,
+    timeout: u64,
+) -> Http needs { std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError, symbiote.Error, StreamFailure } {
+    let h = Http {}
+    let chunk = std.bytes.Bytes.new()
+    while !h.stream.done() && !h.truncated {
+        let elapsed = (std.sys.Clock.now() - start) / NS_PER_MS
+        let limit = if listing { timeout } else { std.num.min(timeout, call.flow.until_ms) }
+        if elapsed >= limit {
+            if h.reading_head || h.ok() { fail problem("Boundless stream stalled") }
+            h.truncated = true
+            break
+        }
+        chunk.clear()
+        let read = try child.read_within(mut chunk, (limit - elapsed) * NS_PER_MS)
+        let .Ok(n) = read else {
+            if h.reading_head || h.ok() { fail problem("Boundless transport error") }
+            h.truncated = true
+            break
+        }
+        if n == 0 { break }
+        h.feed(chunk.view_range(0, n), profile, listing)?
+        if !listing && h.event && h.ok() {
+            let at = call.sent.at_ms + (std.sys.Clock.now() - start) / NS_PER_MS
+            if call.stalled(h.stream.bytes(), at) { fail problem("Boundless stream stalled") }
+        }
+    }
+    h.finish(profile, listing)?
+    move h
+}
+
+priv fn exchange(
+    mut call: Call,
+    profile: symbiote.catalog.Profile,
+    auth: str,
+    payload: str,
+) -> Http needs { std.sys.Process, std.sys.Clock } fails { symbiote.Error, std.sys.IoError } {
+    let listing = payload.is_empty()
+    let path = if listing { call.lookup_path() } else { "/chat/completions" }
+    let timeout = if listing { 3000u64 } else { symbiote.meter.CALL_MS_MAX }
+    let seconds = timeout / 1000
+    let limit = if listing { LIST_BYTES_MAX } else { SSE_BYTES_MAX }
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.env = .Some([])
+    cmd.stderr = .Null
+    cmd.timeout_ns = timeout * NS_PER_MS
+    cmd.args = [
+        "--disable", "--silent", "--proto", "=https", "--http1.1", "--globoff",
+        "--connect-timeout", "30", "--max-time", "$seconds", "--max-filesize", "$limit",
+        "--no-buffer", "--include", "--header", "Expect:", "--header",
+        "Content-Type: application/json", "--url", "$ENDPOINT$path", "--config", "-",
+    ]
+    let start = std.sys.Clock.now()
+    let child = std.sys.spawn_stdin(cmd)?
+    let result: Option<Http> = try {
+        child.write_all(instructions(auth, payload))?
+        child.close_stdin()
+        receive_http(mut child, mut call, profile, listing, start, timeout)?
+    }
+    let bad = problem("Boundless transport error")
+    let .Some(reply) = result else {
+        child.abort()
+        fail bad
+    }
+    if reply.stream.done() || reply.truncated {
+        child.abort()
+    } else if !(child.close_exit()? is .Code { code: 0 }) && reply.ok() {
+        fail bad
+    }
+    move reply
+}

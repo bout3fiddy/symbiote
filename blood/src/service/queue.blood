@@ -35,7 +35,7 @@ priv fn paused_runs(repo: Repo, now: u64) -> Vec<WaitingRun>
 
 priv fn due_run(
     repo: Repo, rows: Vec<queue.Waiting>, busy: Set<u64>, now: u64,
-    working: Vec<decisions.Action>, can_ask: bool
+    working: Vec<decisions.Action>, can_ask: bool, live: bool
 ) -> Option<(u64, queue.Priority)> needs { std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let due: Option<(u64, queue.Priority)> = .None
@@ -44,6 +44,7 @@ priv fn due_run(
         if !can_ask && !row.step.is_free() { continue }
         let .Some(id) = row.run else { continue }
         if busy.contains(id) { continue }
+        if live && !eligible_step(repo, id, now, can_ask)? { continue }
         if row.rank == .Report { return .Some((id, .Report)) }
         due = .Some((id, .Proven))
         break
@@ -56,6 +57,7 @@ priv fn due_run(
             if !can_ask && !action.is_free() { continue }
             if !queue.has_seat(action, working) { continue }
         }
+        if live && !eligible_step(repo, run.id, now, can_ask)? { continue }
         assert run.id > 0
         due = .Some((run.id, run.rank))
     }
@@ -65,13 +67,15 @@ priv fn due_run(
 priv fn hunts_today(repo: Repo) -> u64
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
     let rows = repo.query(HUNTS)?
+    if rows.is_empty() { return 0 }
     assert rows.len() == 1
     std.json.decode<u64>(rows[0])?
 }
 
 priv fn assign(
     repo: Repo, busy: Set<u64>, now: u64, limit: u64,
-    recheck: Option<(u64, decisions.Action)>, can_ask: bool = true
+    recheck: Option<(u64, decisions.Action)>, can_ask: bool = true,
+    live: bool = false
 ) -> Option<Assignment> needs { std.sys.Fs, std.sys.Process, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     if std.sys.Fs.exists(std.path.join(repo.state, "paused"))? { return .None }
@@ -80,7 +84,7 @@ priv fn assign(
     }
     let working = workers(repo)?
     let rows = offered(repo, working)?
-    let due = due_run(repo, rows, busy, now, working, can_ask)?
+    let due = due_run(repo, rows, busy, now, working, can_ask, live)?
     let active = """
         SELECT id FROM working UNION SELECT id FROM unfinished
         UNION SELECT run FROM line
@@ -98,6 +102,7 @@ priv fn assign(
         let policy = queue.Start { rank, can_ask, can_hunt }
         for row in rows {
             if !row.starts(policy) { continue }
+            if live && !functional_row(repo, row.id)? { continue }
             if row.step == .Hunt || row.step == .Prove {
                 let .Some(choice) = offer(repo, row)? else { continue }
                 if row.step == .Hunt {

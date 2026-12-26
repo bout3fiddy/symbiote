@@ -67,7 +67,8 @@ pub fn status(home: str, now_ms: u64) -> str
 }
 
 pub fn copies() -> u64 needs { std.sys.Process } fails { symbiote.Error } {
-    let cmd = std.sys.command("sudo")
+    let cmd = std.sys.command("/usr/bin/sudo")
+    cmd.env = .Some([])
     cmd.cwd = "/"
     cmd.args = ["-n", "/usr/local/sbin/copy", "list"]
     cmd.timeout_ns = LIST_TIMEOUT_NS

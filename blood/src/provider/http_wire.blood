@@ -1,0 +1,108 @@
+namespace symbiote.provider
+
+priv const ENDPOINT: str = "https://api.inference.boundless.network/v1"
+priv const HEAD_BYTES_MAX: u64 = 64 * 1024
+priv const NS_PER_MS: u64 = 1_000_000
+
+pub struct Http {
+    code: u16 = 0
+    headers: Headers = Headers {}
+    event: bool = false
+    reading_head: bool = true
+    header_bytes: u64 = 0
+    stream: Stream = Stream {}
+    pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    truncated: bool = false
+}
+
+pub fn Http.ok(h: Http) -> bool { h.code >= 200 && h.code < 300 }
+
+priv fn Http.header(mut h: Http, raw: str) fails { symbiote.Error } {
+    let line = raw.trim_view().to_owned()
+    let bad = problem("invalid Boundless HTTP header")
+    if h.code == 0 {
+        let fields = line.split(" ")
+        if fields.len() < 2 || !fields[0].starts_with("HTTP/1.") { fail bad }
+        let code = std.num.parse_u64(fields[1]) ?? 0
+        if code < 100 || code > 599 { fail bad }
+        h.code = code.to_u16()
+        return
+    }
+    if line.is_empty() {
+        if h.code < 200 {
+            h.code = 0
+            h.headers = Headers {}
+            h.event = false
+        } else {
+            h.reading_head = false
+        }
+        return
+    }
+    let .Ok(pair) = (try line.split_once(":")) else { fail bad }
+    let value = pair.after.trim_view().to_owned()
+    match pair.before.ascii_lower_str() {
+        "ratelimit-policy" => h.headers.policy = .Some(value.clone()),
+        "ratelimit" => h.headers.limit = .Some(value.clone()),
+        "retry-after" => h.headers.retry_after = .Some(value.clone()),
+        "content-type" => h.event = value.ascii_lower_str().contains("event-stream"),
+        _ => {},
+    }
+}
+
+pub fn Http.text(h: Http) -> str fails { symbiote.Error } {
+    if h.truncated { return "" }
+    h.pending.to_str_range(0, h.pending.len()) catch {
+        _ => fail problem("invalid Boundless response encoding")
+    }
+}
+
+pub fn Http.feed(
+    mut h: Http,
+    chunk: [u8],
+    profile: symbiote.catalog.Profile,
+    listing: bool,
+) fails { symbiote.Error, StreamFailure } {
+    let at: u64 = 0
+    while at < chunk.len() && !h.stream.done() && !h.truncated {
+        let start = at
+        if h.reading_head || (h.ok() && h.event && !listing) {
+            while at < chunk.len() && chunk[at] != '\n' { at += 1 }
+            if at < chunk.len() { at += 1 }
+            h.pending.push_bytes(chunk[start..at])
+            if h.reading_head {
+                h.header_bytes += at - start
+                if h.header_bytes > HEAD_BYTES_MAX { fail problem("oversized HTTP header") }
+            } else if h.pending.len() > SSE_LINE_MAX {
+                fail problem("oversized SSE response")
+            }
+            if chunk[at - 1] != '\n' { return }
+            let line = h.text()?
+            h.pending.clear()
+            if h.reading_head {
+                h.header(line)?
+            } else {
+                h.stream.feed(profile, line)?
+            }
+        } else {
+            let cap = if listing { LIST_BYTES_MAX } else { REPLY_BYTES_MAX }
+            let size = h.pending.len() + chunk.len() - at
+            if !h.ok() && size > REFUSAL_BYTES_MAX {
+                h.truncated = true
+                return
+            }
+            if size > cap { fail problem("oversized Boundless response") }
+            h.pending.push_bytes(chunk[at..])
+            return
+        }
+    }
+}
+
+pub fn Http.finish(mut h: Http, profile: symbiote.catalog.Profile, listing: bool)
+    fails { symbiote.Error, StreamFailure } {
+    if h.reading_head { fail problem("missing Boundless HTTP header") }
+    if h.ok() && h.event && !listing && h.pending.len() > 0 {
+        let line = h.text()?
+        h.stream.feed(profile, line)?
+        h.pending.clear()
+    }
+}

@@ -1,0 +1,75 @@
+namespace symbiote
+
+priv fn repair_plan(repo: Repo, project: Project, ticket: Ticket) -> (verification.Plan, Notes)
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let target = ticket.target
+    if project.base != ticket.base { fail Error { message: "base changed during repair" } }
+    let notes = advice(repo, project, target)?
+    let plan = check_plan(project, target, notes)?
+    editable_files(mut plan, project, true)?
+    plan.overruled = overruled(repo, ticket)?
+    plan.mutation_verify = project.guidance.mutation_verify.clone()
+    let source = repo.blob(project.base, target)?
+    let eligible = preview_targets(project)
+    if !eligible.contains(target) { fail Error { message: "target outside project" } }
+    let peers = companions(project.guidance, target, eligible, source, notes.groups)
+    plan.context.insert(target.clone(), move source)
+    for path in peers {
+        if plan.editable.contains(path) { read_for_plan(repo, project, mut plan, path)? }
+    }
+    for item in plan.overruled {
+        let path = item.path
+        if !plan.editable.contains(path) && !plan.hardening.contains(path) {
+            let mode = project.tree.modes.get(path) ?? ""
+            if mode.is_empty() { fail Error { message: "missing test file" } }
+            plan.hardening.insert(path.clone(), mode)
+            plan.closed.insert(path.clone())
+        }
+        read_for_plan(repo, project, mut plan, path)?
+    }
+    if plan.kept_test is .Some(path) && project.tree.versions.contains(path) {
+        read_for_plan(repo, project, mut plan, path)?
+    }
+    for id in notes.guards {
+        let sql = "SELECT proof -> '$.candidate.proof.claim' FROM run WHERE id=$id"
+        let rows = repo.query(sql)?
+        if rows.len() != 1 { fail Error { message: "missing regression proof" } }
+        let claim = std.json.decode<decisions.Claim>(rows[0])?
+        if claim.kind == .Some(.Security) { fail Error { message: "unsupported test" } }
+        plan.guards.push(move claim)
+    }
+    assert plan.guards.len() == notes.guards.len()
+    (move plan, move notes)
+}
+
+priv fn read_for_plan(repo: Repo, project: Project, mut plan: verification.Plan, path: str)
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    if plan.context.contains(path) { return }
+    if !project.guidance.can_read(path) || learning.secret_path(path)
+        || !learning.safe_path(path) || !project.tree.versions.contains(path) {
+        fail Error { message: "file outside project" }
+    }
+    let source = repo.blob(project.base, path)?
+    if source.contains("\0") || source.len() > learning.SOURCE_BYTES_MAX {
+        fail Error { message: "cannot read file for repair" }
+    }
+    plan.context.insert(path.clone(), move source)
+}
+
+priv fn prepare_edit(
+    repo: Repo, project: Project, mut plan: verification.Plan, edit: decisions.Edit
+) -> Vec<verification.Patch> needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    if edit.edits.is_empty() || edit.edits.len() > 256 {
+        fail Error { message: "invalid edit count" }
+    }
+    for item in edit.edits {
+        let path = item.path
+        if !plan.editable.contains(path) && !plan.hardening.contains(path) {
+            fail Error { message: "file outside edit policy" }
+        }
+        if project.tree.versions.contains(path) { read_for_plan(repo, project, mut plan, path)? }
+    }
+    let _ = plan.kept_tests(edit)?
+    plan.try_patched(edit)?
+}

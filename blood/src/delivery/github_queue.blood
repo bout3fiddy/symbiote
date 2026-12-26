@@ -1,0 +1,163 @@
+namespace symbiote
+
+priv fn functional_approvals(filter: str) -> str {
+    let excluded = queue.standing()[1].1.replace("'", "''")
+    """
+    WITH RECURSIVE proposal AS (
+        SELECT a.id, r.record ->> '$.run.bug' AS bug, r.record ->> '$.run.row' AS origin
+        FROM line a JOIN run r ON r.id=a.run
+        WHERE a.kind='approval' AND $filter
+            AND json_type(r.proof, '$.candidate.proof.claim')='object'
+            AND coalesce(r.proof ->> '$.candidate.proof.claim.kind', 'bug')='bug'
+            AND coalesce(r.record ->> '$.lens', 'break')='break'
+            AND coalesce(r.record ->> '$.also.lens', 'break')='break'
+    ), parents(approval, id) AS (
+        SELECT id, id FROM proposal
+        UNION SELECT id, bug FROM proposal WHERE bug IS NOT NULL
+        UNION SELECT id, origin FROM proposal WHERE origin IS NOT NULL
+        UNION SELECT p.approval, l.parent FROM parents p JOIN line l ON l.id=p.id
+            WHERE l.parent IS NOT NULL
+    )
+    SELECT id FROM proposal WHERE id NOT IN (
+        SELECT p.approval FROM parents p LEFT JOIN line l ON l.id=p.id
+        WHERE l.id IS NULL OR l.words='$excluded'
+            OR coalesce(l.body ->> '$.claim.kind', 'bug')<>'bug'
+            OR coalesce(l.body ->> '$.lens', 'break')<>'break'
+    )
+    """
+}
+
+priv fn functional_proposal(repo: Repo, id: u64) -> bool
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    repo.query(functional_approvals("a.run=$id"))?.len() == 1
+}
+
+priv fn automatic_approvals() -> str {
+    functional_approvals("a.state<>'done' AND a.body ->> '$.policy' IS NOT NULL")
+}
+
+priv fn github_open() -> str {
+    "SELECT record FROM line WHERE id IN (${automatic_approvals()}) ORDER BY id"
+}
+
+priv struct ReleaseClaim {
+    repo: Repo
+    path: str
+    id: u64
+    row: HeldRow
+    job: Approval
+    phase: decisions.Phase
+    trace: RunTrace
+    merged: Vec<HeldRow>
+    reason: Option<str> = .None
+    passed: Vec<str> = []
+}
+
+priv fn open_releases(records: Vec<str>, now: u64) -> (Option<u64>, Vec<HeldRow>)
+    fails { Error, std.json.Bad } {
+    let queue: Vec<decisions.Open> = []
+    let runs: Map<u64, u64> = []
+    let landed: Vec<HeldRow> = []
+    let seen: Set<u32> = []
+    for record in records {
+        let row = std.json.decode<HeldRow>(record)?
+        let .Some(run) = row.run else { fail Error { message: "missing run" } }
+        let job = checked_approval(run, row.body)?
+        let phase = std.json.decode<decisions.Phase>(job.phase.encode())?
+        if job.merged_nr is .Some(nr) {
+            if nr == 0 || !seen.insert(nr) { fail Error { message: "two merges at one place" } }
+            landed.push(row.clone())
+        }
+        let place = phase.place(job.merged_nr)
+        queue.push(decisions.Open {
+            id: row.id, place, is_taken: row.state == "taken", after_ms: row.after_ms
+        })
+        runs.insert(row.id, run)
+    }
+    landed.sort_by { a, b =>
+        let left = (a.body.get("merged_nr") ?? .Null).as_u64() ?? 0
+        let right = (b.body.get("merged_nr") ?? .Null).as_u64() ?? 0
+        right.cmp(left)
+    }
+    let due = decisions.due(queue, now)
+    if due is .Some(row) { return (runs.lookup(row), move landed) }
+    (.None, move landed)
+}
+
+priv fn github_due(repo: Repo, now: u64) -> Option<u64>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    open_releases(repo.query(github_open())?, now)?.0
+}
+
+priv fn wake_github(repo: Repo)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(repo.state, "symbiote.db")
+    let sql = """
+        UPDATE line SET after_ms=0 WHERE state='waiting'
+            AND id IN (${automatic_approvals()}) RETURNING id
+        """
+    let _ = store.change(path) { tx => tx.rows(sql, [])? }?
+}
+
+priv fn release_policy(repo: Repo, job: Approval) -> Binding
+    needs { std.sys.Fs } fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(policy) = binding(repo)? else { fail Error { message: "missing GitHub policy" } }
+    if !policy.automatic || std.json.encode(job.policy) != std.json.encode(policy) {
+        fail Error { message: "GitHub policy changed" }
+    }
+    move policy
+}
+
+priv fn release_claim(repo: Repo, id: u64, now: u64) -> ReleaseClaim
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(repo.state, "symbiote.db")
+    let sql = """
+        UPDATE line SET state='taken', tries=tries+1, takes=takes+1, misses=0
+        WHERE run=$id AND state='waiting' AND after_ms<=$now
+            AND id IN (${automatic_approvals()}) RETURNING record
+        """
+    store.change(path) { tx =>
+        let (due, merged) = open_releases(tx.rows(github_open(), [])?, now)?
+        if due != .Some(id) { fail Error { message: "another proposal is pending" } }
+        let rows = tx.rows(sql, [])?
+        if rows.len() != 1 { fail Error { message: "the row is not waiting" } }
+        let row = std.json.decode<HeldRow>(rows[0])?
+        let job = checked_approval(id, row.body)?
+        let trace = single_trace(tx.rows("SELECT record FROM trace WHERE id=$id", [])?, id)?
+        let phase = std.json.decode<decisions.Phase>(job.phase.encode())?
+        let policy = release_policy(repo, job)?
+        if policy.branch != trace.run.base.branch || job.base != trace.run.base.head
+            || trace.outcome != .Some("ready") || trace.delivery.is_some() {
+            fail Error { message: "pending identity mismatch" }
+        }
+        let made = trace.run.proposal.clone() ?? .Null
+        if gh_text(made, "commit") != job.commit || gh_text(made, "branch") != job.branch {
+            fail Error { message: "pending identity mismatch" }
+        }
+        ReleaseClaim { repo: repo.clone(), path: path.clone(), id, row, job, phase, trace, merged }
+    }?
+}
+
+priv fn release_save(mut fix: ReleaseClaim, after: Option<u64>)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    fix.job.phase = std.json.Value.parse(std.json.encode(fix.phase))?
+    let body = std.json.encode(fix.job)
+    let _ = checked_approval(fix.id, std.json.Value.parse(body)?)?
+    let changes = match after {
+        .Some(next) => "body=?1, state='waiting', tries=0, after_ms=$next"
+        .None => "body=?1"
+    }
+    store.change(fix.path) { tx =>
+        update_held(tx, fix.row, changes, [body.clone()])?
+        release_flakes(tx, fix.id, fix.passed)?
+    }?
+    fix.passed.clear()
+}
+
+priv fn release_failed(fix: ReleaseClaim, now: u64)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let after = std.num.max(now + decisions.rest_ms(.None), fix.job.left.after_ms)
+    store.change(fix.path) { tx =>
+        update_held(tx, fix.row, "state='waiting', tries=0, after_ms=$after", [])?
+    }?
+}

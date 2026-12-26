@@ -1,0 +1,73 @@
+namespace symbiote
+
+priv fn scripted_body(method: str, path: str, raw: str) fails { Error, std.json.Bad } {
+    if (method is "GET" | "DELETE" | "LOG") || path.starts_with("actions/runs/") {
+        assert raw.is_empty()
+        return
+    }
+    let body = std.json.Value.parse(raw)?
+    if path == "git/trees" {
+        assert commit_id(gh_text(body, "base_tree"))
+        let files = body.get("tree") ?? .Null
+        assert files.len() == 1
+        let file = files.at(0) ?? .Null
+        assert gh_text(file, "path") == "clamp.py" && gh_text(file, "type") == "blob"
+        assert gh_text(file, "content").contains("return min(")
+    } else if path == "git/commits" {
+        assert commit_id(gh_text(body, "tree")) && (body.get("parents") ?? .Null).len() == 1
+    } else {
+        assert commit_id(gh_text(body, "sha"))
+    }
+    if method == "PATCH" {
+        assert path == "git/refs/heads/main"
+        assert (body.get("force") ?? .Null).as_bool() == .Some(false)
+    } else {
+        assert method == "POST"
+        assert (body.get("force") ?? .Null).is_null()
+        if path == "git/refs" { assert gh_text(body, "ref").starts_with("refs/heads/symbiote/") }
+    }
+}
+
+priv fn release_blocks(repo: Repo, policy: Binding, job: Approval, head: str, now: u64)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    replay_delivery_scope(repo, policy, job.left.id, now)?
+    let path = std.path.join(repo.state, "github.json")
+    let off = policy.clone()
+    off.automatic = false
+    std.sys.write_text(path, std.json.encode(off))?
+    let api = ReleaseApi { policy: policy.clone(), script: .Some([]) }
+    let disabled: Option<str> = try release_step(mut api, repo, job.left.id, now)
+    assert disabled.is_none() && api.cursor == 0
+    std.sys.write_text(path, std.json.encode(policy))?
+    for i in 0..3 {
+        let replies: Vec<ReleaseReply> = []
+        scripted_main(mut replies, job.base)
+        match i {
+            0 => replies[0].body = replies[0].body.replace("sample/local", "sample/moved")
+            1 => replies[1].body = replies[1].body.replace("true", "false")
+            _ => {
+                replies = release_script(job, head)
+                replies[5].body = "{\"sha\":\"$head\"}"
+            }
+        }
+        api.script = .Some(replies)
+        api.cursor = 0
+        wake_github(repo)?
+        let result: Option<str> = try release_step(mut api, repo, job.left.id, now)
+        assert result.is_none()
+        assert api.cursor == [1u64, 2, 6][i]
+        let waiting = repo.approvals()?
+        let saved = checked_approval(job.left.id, waiting[0].get("body") ?? .Null)?
+        assert phase_head(saved.phase)?.is_none()
+    }
+    let replies: Vec<ReleaseReply> = []
+    scripted_gate(mut replies, job.branch, head, "skipped")
+    scripted_gate(mut replies, job.branch, head, "success")
+    replies[3].body = replies[3].body.replace("\"total_count\":1", "\"total_count\":2")
+    api.script = .Some(replies)
+    api.cursor = 0
+    assert release_checks(mut api, job.branch, head)? == .Failed
+    let invalid: Option<decisions.Gate> = try release_checks(mut api, job.branch, head)
+    assert invalid.is_none() && api.cursor == 4
+}

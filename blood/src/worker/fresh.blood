@@ -1,0 +1,66 @@
+namespace symbiote
+
+priv fn fresh_work(repo: Repo, project: Project) -> bool
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let documents = document_versions(project)
+    let changed = document_changes(repo, documents)?
+    if (try changed.fresh.get(0)) is .Ok(path) {
+        let version = documents.get(path) ?? ""
+        if version.is_empty() { fail Error { message: "missing document" } }
+        return schedule_document(repo, path, version)?
+    }
+    let held = held_files(repo, project.base)?
+    let seen: Set<str> = []
+    let sql = """
+        SELECT DISTINCT json_array(body ->> '$.files[0].path', body ->> '$.files[0].oid')
+        FROM line WHERE kind='files' AND outcome IS NOT 'stale'
+            AND body ->> '$.files[0].path' IS NOT NULL AND body ->> '$.files[0].oid' IS NOT NULL
+        """
+    for raw in repo.query(sql)? {
+        let key = std.json.decode<Vec<str>>(raw)?
+        if (project.tree.versions.get(key[0]) ?? "") == key[1] { seen.insert(key[0].clone()) }
+    }
+    let targets: Vec<str> = []
+    for path in preview_targets(project) {
+        if !seen.contains(path) && !file_busy(held, path) { targets.push(path.clone()) }
+    }
+    if targets.is_empty() { return false }
+    let choice = new_file(repo, project, targets)
+    let files = places(project, [choice.target.clone()])?
+    let body = Places { how: "Check normal behavior", files }
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        let words = queue.standing()[0].1.clone()
+        let sql = """
+            INSERT INTO line (kind, words, body, same, added_by)
+            VALUES ('files', ?1, ?2, ?3, 'symbiote') ON CONFLICT DO NOTHING RETURNING id
+            """
+        let args: Vec<str> = [words, std.json.encode(body), place_key(.None, body.files)]
+        !tx.rows(sql, args)?.is_empty()
+    }?
+}
+
+priv fn schedule_document(repo: Repo, path: str, version: str) -> bool
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let text = document_text(repo, version)?
+    let count = if path.ends_with(".tla") { 1 } else { document_parts(text).len() }
+    let sql = """
+        INSERT INTO line (kind, words, body, same, added_by)
+        VALUES ('project',?1,?2,?3,'symbiote') ON CONFLICT DO NOTHING RETURNING id
+        """
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        refresh_document(tx, path, version, text)?
+        let added = false
+        for part in 0..count {
+            let name = if count > 1 { "$path, part ${part + 1}" } else { path.clone() }
+            let document = Document { path: path.clone(), oid: version.clone(), part }
+            let same = "[${std.json.encode(path)},${std.json.encode(version)},$part]"
+            let ids = tx.rows(sql, [name, std.json.encode(document), same])?
+            if !ids.is_empty() { added = true }
+        }
+        added
+    }?
+}

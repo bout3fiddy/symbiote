@@ -1,0 +1,81 @@
+namespace symbiote
+
+priv fn comparison_suite(
+    repo: Repo, project: Project, plan: verification.Plan, patches: Vec<verification.Patch>,
+    commands: Vec<Vec<str>>,
+) -> verification.ResultSet needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { Error, std.sys.IoError } {
+    let paths: Vec<str> = []
+    for patch in patches { paths.push(patch.path.clone()) }
+    if paths.is_empty() { paths.push(plan.target.clone()) }
+    let changed = plan.with_patches(patches, true)
+    let request = changed.configuration(.Baseline, paths, false, false)?
+    request.recipe.checks = commands.clone()
+    request.suite = true
+    request.guards = []
+    request.replays = 0
+    assert !request.expected.is_empty()
+    assert !request.recipe.checks.is_empty()
+    machine_verify(repo, project, request, patches)?
+}
+
+priv fn compare_checks(
+    repo: Repo, project: Project, plan: verification.Plan, patches: Vec<verification.Patch>,
+    report: verification.ResultSet, mut extra: verification.Followup,
+) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    assert report.suite_only_fail && !plan.undo
+    if report.failed_tests.is_empty() { return }
+    let prior = comparison_suite(repo, project, plan, [], plan.recipe.checks)?
+    extra.before = prior.baseline()
+    let .Some(before) = extra.before else { return }
+    let fresh: Vec<Vec<str>> = []
+    for pair in report.failed_tests {
+        if !before.contains(pair) { fresh.push(pair.clone()) }
+    }
+    if fresh.is_empty() { return }
+    let commands = plan.targeted(fresh)
+    extra.recheck = .Some(comparison_suite(repo, project, plan, patches, commands)?)
+}
+
+priv fn check_regressions(
+    repo: Repo, project: Project, plan: verification.Plan, candidate: decisions.Candidate,
+    patches: Vec<verification.Patch>,
+) -> Option<str> needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { Error, std.sys.IoError } {
+    let claims = plan.kept_tests(candidate.edit) catch {
+        Error { message } => return .Some(move message)
+    }
+    if claims.is_empty() { return .None }
+    let before: Vec<verification.Patch> = []
+    for patch in patches {
+        if plan.hardening.contains(patch.path) { before.push(patch.clone()) }
+    }
+    if before.is_empty() || before.len() == patches.len() {
+        fail Error { message: "incomplete regression patch" }
+    }
+    for claim in claims {
+        let step = decisions.Step.Prove(claim.clone())
+        for fixed in [false, true] {
+            let changes = if fixed { patches.clone() } else { before.clone() }
+            let ran = machine_check(repo, project, plan, step, changes, false, false)?
+            let fault = ran.kept_test_fault(claim, plan.recipe.runtime, fixed)?
+            if fault.is_some() { return fault }
+        }
+    }
+    .None
+}
+
+priv fn spared_test(project: Project, plan: verification.Plan, candidate: decisions.Candidate)
+    -> str {
+    if !project.guidance.retain_regression { return "the policy asks for none" }
+    let runtime = plan.recipe.runtime
+    let package = profile.package_for(runtime, plan.target, project.tree.paths)
+    let own = profile.own_test(runtime, plan.target, package)
+    let unsupported = "this runtime can't run one test by its name"
+    let .Some(path) = own else { return unsupported }
+    if plan.recipe.test_command(path, .Some("name")).is_none() { return unsupported }
+    if candidate.proof.claim.existing.is_some() {
+        return "a test the project already had shows the bug"
+    }
+    "no test file here may be changed"
+}

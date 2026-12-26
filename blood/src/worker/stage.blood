@@ -1,0 +1,79 @@
+namespace symbiote
+
+priv struct Supply {
+    replies: Option<Vec<str>> = .None
+    checks: Option<(decisions.Reply, str, Reading)> = .None
+}
+
+priv fn work_step(
+    repo: Repo, project: Project, mut task: Task, action: decisions.Action, supply: Supply,
+) -> Option<decisions.Outcome>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let step = task.round.step.clone()
+    assert step.action() == .Some(action)
+    let ticket = task.round.trace.run.clone()
+    functional(step, task.round.trace)?
+    if ticket.base != project.base {
+        fail Error { message: "base changed before execution" }
+    }
+    let (plan, notes) = repair_plan(repo, project, ticket)?
+    if step.claim() is .Some(claim) && claim.existing.is_some() {
+        plan.kept_test = .None
+    }
+    let patches: Vec<verification.Patch> = []
+    if step is .Verify(fix) | .Review(fix) | .Publish(fix) {
+        patches = prepare_edit(repo, project, mut plan, fix.edit)?
+    }
+    if step is .Publish(fix) {
+        let binding = automatic_binding(repo, project)?
+        let proposal = publish(repo, ticket, fix.proof.claim.title, patches)?
+        save_proposal(repo, mut task.round, proposal, task.row, binding)?
+        let _ = checked_evidence(repo, task.round.trace)?
+        return .Some(.Ready)
+    }
+    let (reply, result, reading) = if action.is_free() {
+        if supply.checks is .Some(answer) {
+            answer.clone()
+        } else {
+            checked_stage(repo, project, plan, step, notes.guards)?
+        }
+    } else {
+        paid_stage(repo, task, action, plan, notes, supply.replies)?
+    }
+    if reply is .Repair(.Some(edit)) {
+        let proposed = prepare_edit(repo, project, mut plan, edit)?
+        task.round.trace.changed = plan.changed(proposed)
+    }
+    advance_task(mut task, reply, result, reading, time_ms()?)?
+    checkpoint_task(repo, task)?
+    if task.round.step is .Stop(outcome) { return .Some(outcome) }
+    .None
+}
+
+priv fn automatic_binding(repo: Repo, project: Project) -> Option<Binding>
+    needs { std.sys.Fs } fails { Error, std.sys.IoError, std.json.Bad } {
+    if project.guidance.proposals_only { return .None }
+    let .Some(policy) = binding(repo)? else { return .None }
+    if !policy.automatic { return .None }
+    if policy.branch != project.base.branch { fail Error { message: "wrong default branch" } }
+    .Some(move policy)
+}
+
+priv fn paid_stage(
+    repo: Repo, task: Task, action: decisions.Action, plan: verification.Plan,
+    notes: Notes, script: Option<Vec<str>>,
+) -> (decisions.Reply, str, Reading)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let step = task.round.step
+    let panel = panel_for(repo, task.round.trace, step)?
+    panel.script = script.clone()
+    let brief = repair_brief(plan, step, .Some(notes.advice.clone()))
+    brief.correction = task.next.attempts.lookup("correction")
+    match action {
+        .Judge | .Review => take_votes(mut panel, action, std.json.encode(brief))?,
+        .Repair => proposal_reply(mut panel, brief)?,
+        _ => fail Error { message: "unsupported repair stage" },
+    }
+}

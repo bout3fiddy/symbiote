@@ -1,0 +1,125 @@
+namespace symbiote.provider
+
+priv fn wall_ms() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns.to_u64() / NS_PER_MS
+}
+
+pub fn model_call(home: str, origin: symbiote.budget.Origin, request: Request) -> Response
+    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite }
+    fails { Failure, symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let payload = encode(request, true)?
+    let .Some(key) = std.sys.Env.var("BOUNDLESS_API_KEY") else {
+        fail problem("export BOUNDLESS_API_KEY before attaching")
+    }
+    let auth = bearer(key)?
+    let asked = std.sys.Clock.now()
+    let sent = reserve(home, origin, request.profile.id, auth)?
+    let call = Call.start(sent, payload.len(), sent.at_ms)
+    call.wait_ms = (std.sys.Clock.now() - asked) / NS_PER_MS
+    let start = std.sys.Clock.now()
+    let response: Option<Http> = try exchange(mut call, request.profile, auth, payload)
+    if response is .Some(http) {
+        match complete(home, call, http, request.profile, wall_ms())? {
+            .Answer(reply) => return move reply,
+            .Refusal(failure) => fail move failure,
+            .Missing => {},
+        }
+    }
+    let spent = (std.sys.Clock.now() - start) / NS_PER_MS
+    fail lost(home, call, auth, spent)?
+}
+
+priv fn require_unpaused(marker: str) needs { std.sys.Fs } fails { Failure, std.sys.IoError } {
+    if std.sys.Fs.exists(marker)? { fail Failure { message: "cancelled" } }
+}
+
+priv fn reserve(home: str, origin: symbiote.budget.Origin, model: str, auth: str)
+    -> symbiote.meter.Sent
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite }
+    fails { Failure, symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let paused = std.path.join(origin.project, "paused")
+    require_unpaused(paused)?
+    let left = symbiote.decisions.WAIT_SECS_MAX
+    for _ in 0..(symbiote.decisions.WAIT_SECS_MAX + 1) {
+        let due = symbiote.budget.change(home, wall_ms()) { mut books => books.due()? }?
+        for sent in due {
+            require_unpaused(paused)?
+            let _: Option<Option<Usage>> = try look_up(home, sent, auth)
+        }
+        require_unpaused(paused)?
+        let admission = symbiote.budget.change(home, wall_ms()) { mut books =>
+            books.send(model, .Some(origin.clone()))?
+        }?
+        match admission {
+            .Sent(sent) => return move sent,
+            .Wait(ms) => {
+                let seconds = (ms - 1) / 1000 + 1
+                if seconds > left { break }
+                left -= seconds
+                for _ in 0..seconds {
+                    std.sys.Clock.sleep(std.time.seconds(1))
+                    require_unpaused(paused)?
+                }
+            },
+        }
+    }
+    fail Failure { message: "inference limit" }
+}
+
+priv enum Completion { Answer(Response), Refusal(Failure), Missing }
+
+priv fn complete(
+    home: str,
+    call: Call,
+    http: Http,
+    profile: symbiote.catalog.Profile,
+    now: u64,
+) -> Completion needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    if !http.ok() { return rejected(home, call, http, now)? }
+    let hints = symbiote.meter.parse_ratelimit(http.headers.policy, http.headers.limit)
+    if hints.concurrency_cap.is_some() || hints.min_remaining.is_some() {
+        symbiote.budget.change(home, now) { mut books =>
+            books.account.observe_limits(hints, now)
+        }?
+    }
+    let response: Option<Response> = .None
+    let measured = Usage {}
+    if http.event {
+        let .Ok(reply) = (try http.stream.build()) else { return .Missing }
+        measured = reply.usage.clone()
+        response = .Some(move reply)
+    } else {
+        let .Ok(body) = (try http.text()) else { return .Missing }
+        let .Ok(doc) = (try std.json.Doc.parse(body)) else { return .Missing }
+        measured = usage(profile, doc.root())
+        response = try decode(profile, body)
+    }
+    symbiote.budget.change(home, now) { mut books =>
+        if measured.nano_usd() is .Some(price) {
+            books.settle(call.sent, .Answered(price))?
+        } else {
+            books.ended(call.sent.id)?
+        }
+    }?
+    let timed = call.timed(measured)
+    let .Some(reply) = response else {
+        return .Refusal(Failure {
+            message: "invalid Boundless response", usage: .Some(move timed)
+        })
+    }
+    reply.usage = move timed
+    .Answer(move reply)
+}
+
+priv fn rejected(home: str, call: Call, http: Http, now: u64) -> Completion
+    needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    if !definite(http.code) { return .Missing }
+    let body = http.text() catch { _ => "" }
+    let fault = symbiote.budget.change(home, now) { mut books =>
+        books.settle(call.sent, .Refused)?
+        rejection(mut books.account, http.code, body, http.headers, now)
+    }?
+    .Refusal(move fault)
+}

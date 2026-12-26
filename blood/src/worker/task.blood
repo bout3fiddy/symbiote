@@ -1,0 +1,133 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct Checkpoint {
+    step: decisions.Step
+    hunter: Option<str> = .None
+    attempts: Map<str, std.json.Value> = []
+}
+
+@derive(std.Json)
+priv struct WaitingTask {
+    row: Option<u64>
+    next: Checkpoint
+}
+
+priv struct Task {
+    round: Round
+    next: Checkpoint
+    row: Option<u64> = .None
+    origin: Option<u64> = .None
+}
+
+priv fn new_checkpoint(step: decisions.Step, hunter: Option<str>) -> Checkpoint
+    fails { std.json.Bad } {
+    let empty = r#"{"retries":{},"failures":[],"failed_edit_hashes":[]}"#
+    let next = Checkpoint { step: step.clone(), hunter: hunter.clone() }
+    next.attempts = std.json.decode(empty)?
+    let retries = std.json.decode<decisions.Retries>("{}")?
+    next.attempts.insert("retries", std.json.Value.parse(std.json.encode(retries))?)
+    move next
+}
+
+priv fn functional(step: decisions.Step, trace: RunTrace) fails { Error } {
+    let excluded = Error { message: "work outside functional repair scope" }
+    if (trace.lens ?? "break") != "break" { fail excluded }
+    if trace.also is .Some(extra) && (try extra.get("lens")) is .Ok(lens)
+        && lens.as_str() != .Some("break") { fail excluded }
+    if step.claim() is .Some(claim) && claim.kind == .Some(.Security) { fail excluded }
+    if trace.run.undo.is_some() { fail Error { message: "requires a reversal plan" } }
+}
+
+priv fn resume_task(repo: Repo, id: u64, now: u64) -> Task
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let trace = single_trace(repo.query("SELECT record FROM trace WHERE id=$id")?, id)?
+    let sql = """
+        SELECT json_object('row', id, 'next', json(body)) FROM line
+        WHERE run=$id AND state='waiting'
+            AND kind IN ('proof', 'fix') AND after_ms <= $now
+        UNION ALL SELECT json_object('next', json(record)) FROM next
+            WHERE run=$id AND after_ms <= $now
+        """
+    let pending = repo.query(sql)?
+    if pending.len() != 1 || trace.outcome.is_some() {
+        fail Error { message: "expected a single pending step for run $id" }
+    }
+    let held = std.json.decode<WaitingTask>(pending[0])?
+    let row = held.row
+    let next = held.next
+    functional(next.step, trace)?
+    let round = Round { trace, step: next.step.clone() }
+    let origin = round.trace.run.bug ?? (round.trace.run.row ?? 0)
+    if origin > 0 && !functional_row(repo, origin)? {
+        fail Error { message: "unsupported pending work" }
+    }
+    Task { round, row, next, origin: if origin > 0 { .Some(origin) } else { .None } }
+}
+
+priv fn reported_task(repo: Repo, project: Project, work: queue.Waiting, now: u64) -> Task
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let row = work.id
+    let bad = Error { message: "invalid report or unsupported proof" }
+    let body = repo.query("SELECT body FROM line WHERE id=$row AND state='waiting'")?
+    if body.len() != 1 { fail bad }
+    let bug = std.json.decode<Bug>(body[0])?
+    let .Some(claim) = bug.claim else { fail bad }
+    let .Some(target) = bug.target else { fail bad }
+    if bug.undo.is_some() || claim.kind == .Some(.Security) { fail bad }
+    if !project.guidance.permits(target) || !project.tree.versions.contains(target) { fail bad }
+    if bug.runtime is .Some(runtime) && runtime != project.runtime { fail bad }
+    let step = decisions.Step.Prove(claim.clone())
+    let next = new_checkpoint(step, bug.finder)?
+    let round = next_round(repo, project, target, now)?
+    round.step = move step
+    round.trace.run.bug = .Some(row)
+    round.trace.title = .Some(claim.title.clone())
+    round.trace.fingerprint = .Some(probe_key(target, claim.existing, claim.title, claim.probe))
+    Task { round, next, row: .Some(row), origin: .Some(row) }
+}
+
+priv fn open_task(repo: Repo, mut task: Task, now: u64) -> decisions.Action
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let round = task.round
+    let id = round.trace.run.id
+    let nr = round.trace.stages.len()
+    let .Some(action) = round.step.action() else { fail Error { message: "finished run" } }
+    if nr >= STAGES_MAX { fail Error { message: "stage limit reached" } }
+    let stage = ReportStage {
+        action: std.json.decode<str>(std.json.encode(action))?,
+        result: "pending", started_ms: now, duration_ms: .None, meter: blank_meter()
+    }
+    let path = std.path.join(repo.state, "symbiote.db")
+    store.change(path) { tx =>
+        if nr == 0 && round.trace.prior_attempts.is_empty() && task.row.is_some() {
+            let create = """
+                INSERT INTO trace (record) SELECT ?1
+                WHERE NOT EXISTS (SELECT id FROM run WHERE id=$id) RETURNING 'ok'
+                """
+            if tx.rows(create, [std.json.encode(round.trace)])?.is_empty() {
+                fail Error { message: "run already allocated" }
+            }
+            let insert = "INSERT INTO next (run,record) VALUES ($id,?1) RETURNING run"
+            let _ = tx.rows(insert, [std.json.encode(task.next)])?
+        }
+        if task.row is .Some(row) {
+            let take = """
+                UPDATE line SET state='taken', tries=tries+1, takes=takes+1, run=$id
+                WHERE id=$row AND state='waiting' AND after_ms <= $now RETURNING id
+                """
+            if tx.rows(take, [])?.is_empty() { fail Error { message: "row unavailable" } }
+        }
+        let add = """
+            INSERT INTO stage (run,nr,record) SELECT $id,$nr,?1
+            WHERE NOT EXISTS (SELECT id FROM working WHERE id=$id)
+                AND EXISTS (SELECT id FROM run WHERE id=$id AND record ->> '$.outcome' IS NULL)
+            RETURNING run
+            """
+        if tx.rows(add, [std.json.encode(stage)])?.is_empty() {
+            fail Error { message: "run is already active" }
+        }
+    }?
+    task.round.trace.stages.push(move stage)
+    action
+}

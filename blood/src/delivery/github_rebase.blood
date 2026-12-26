@@ -1,0 +1,109 @@
+namespace symbiote
+
+priv fn release_candidate(fix: ReleaseClaim) -> decisions.Candidate
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let evidence = checked_evidence(fix.repo, fix.trace)?
+    if !evidence.clean || evidence.claim.kind == .Some(.Security) {
+        fail Error { message: "unsupported release" }
+    }
+    let sql = "SELECT proof -> '$.candidate' FROM run WHERE id=${fix.id}"
+    let rows = fix.repo.query(sql)?
+    if rows.len() != 1 { fail Error { message: "missing candidate" } }
+    std.json.decode<decisions.Candidate>(rows[0])?
+}
+
+priv fn release_latest(trace: RunTrace) -> u64 {
+    let latest: u64 = 0
+    for stage in trace.stages { latest = std.num.max(stage.started_ms, latest) }
+    for stage in trace.prior_attempts { latest = std.num.max(stage.started_ms, latest) }
+    assert latest > 0
+    latest
+}
+
+priv fn save_release_evidence(mut fix: ReleaseClaim, candidate: decisions.Candidate)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let _ = release_policy(fix.repo, fix.job)?
+    let known = std.json.Value.parse(std.json.encode(candidate))?
+    let at = publication(fix.trace.stages)?
+    fix.trace.seal = .Some(seal(fix.trace, known, at.end)?)
+    fix.job.phase = std.json.Value.parse(std.json.encode(fix.phase))?
+    let proof = "{\"run\":${std.json.encode(fix.trace.run)},\"candidate\":${known.encode()}}"
+    let record = std.json.encode(fix.trace)
+    let _ = decode_trace(record)?
+    let body = std.json.encode(fix.job)
+    let _ = checked_approval(fix.id, std.json.Value.parse(body)?)?
+    store.change(fix.path) { tx =>
+        update_held(tx, fix.row, "body=?1", [body.clone()])?
+        let sql = "INSERT INTO trace (record, proof) VALUES (?1, ?2) RETURNING 'ok'"
+        let saved = tx.rows(sql, [record.clone(), proof.clone()])?
+        assert saved.len() == 1
+    }?
+}
+
+priv fn rebase_release(mut api: ReleaseApi, mut fix: ReleaseClaim, seen: ReleaseView, now: u64)
+    -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.os.Libc, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let repo = fix.repo.clone()
+    assert seen.current != fix.job.base && fix.job.merged_nr.is_none()
+    if api.script.is_none() && repo.tracking is .Some(reference)
+        && repo.base()?.head != seen.current {
+        refresh(repo, reference)?
+    }
+    let project = repo.discover(fix.trace.runtime)?
+    if project.base.head != seen.current || project.base.branch != api.policy.branch {
+        fail Error { message: "the default branch moved again" }
+    }
+    if fix.phase is .Checking(head) {
+        fix.job.refused = .Some(head.clone())
+        fix.phase = .Preparing
+        release_save(mut fix, .None)?
+        let _cleanup: Option<()> = try release_delete(mut api, fix.job)
+    }
+    if project.guidance.proposals_only || fix.trace.run.undo.is_some() {
+        return end_release(fix, .Stale, seen.gate, now)?
+    }
+    let candidate = release_candidate(fix)?
+    let ticket = fix.trace.run.clone()
+    ticket.base = project.base.clone()
+    let (plan, _) = repair_plan(repo, project, ticket) catch {
+        Error { .. } => return end_release(fix, .Stale, seen.gate, now)?
+        _ => ?
+    }
+    if candidate.proof.claim.existing.is_some() { plan.kept_test = .None }
+    let patched = prepare_edit(repo, project, mut plan, candidate.edit) catch {
+        Error { .. } => return end_release(fix, .Stale, seen.gate, now)?
+        _ => ?
+    }
+    let proposal = publish(repo, ticket, candidate.proof.claim.title, patched)?
+    let approval = approval_body(fix.id, ticket.base, proposal, repo)?
+    if repo.base()? != ticket.base { fail Error { message: "base changed" } }
+    let earlier = fix.job.proven_on.clone() ?? fix.job.base.clone()
+    fix.job.proven_on = if earlier == ticket.base.head { .None } else { .Some(earlier) }
+    fix.job.rechecked_after = release_latest(fix.trace)
+    fix.job.left = fix.job.left.tried(.None, false)
+    fix.job.failure = .None
+    fix.job.verified_tree = .None
+    fix.job.base = approval.base
+    fix.job.commit = approval.commit
+    fix.job.branch = approval.branch
+    fix.job.tree = approval.tree
+    ticket.proposal = .Some(std.json.Value.parse(std.json.encode(proposal))?)
+    fix.trace.run = move ticket
+    fix.trace.changed = plan.changed(patched)
+    save_release_evidence(mut fix, candidate)?
+    pending_release(mut fix, .Rebase, seen.gate, now, false)?
+}
+
+priv fn touched_release(fix: ReleaseClaim, earlier: str) -> bool
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let args: Vec<str> = [
+        "diff", "--name-only", "--no-renames", "-z", earlier.clone(), fix.job.base.clone()
+    ]
+    let paths = git(fix.repo.root, args, GIT_BYTES_MAX)?.split("\0")
+    for path in paths {
+        if path == fix.trace.run.target || fix.trace.changed.contains(path)
+            || fix.trace.companions.contains(path) { return true }
+    }
+    false
+}

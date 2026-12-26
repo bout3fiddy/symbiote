@@ -19,7 +19,7 @@ priv fn watch_live(
     live: Live, mut c: Controller, stop: std.sys.SignalWatcher, socket: NoticeSocket
 ) needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
-    store.SQLite, Notice, std.os.Libc
+    std.sys.Env, store.SQLite, Notice, std.os.Libc
 } fails { Error, std.sys.IoError, std.json.Bad } {
     let idle = IdleSchedule {}
     let adapter = IdleAdapter {}
@@ -36,10 +36,24 @@ priv fn watch_live(
         }
         let clock = std.sys.Clock.now()
         if c.woken || clock >= due {
+            let (event, delay) = live.batch(mut c, now) catch {
+                Error { message } => {
+                    if c.once { fail Error { message } }
+                    let label = if message.contains("GitHub") {
+                        "github_attention"
+                    } else if message.contains("sandbox_unavailable") {
+                        "sandbox_unavailable"
+                    } else {
+                        "controller_error"
+                    }
+                    std.sys.Stdio.eprintln("Controller failed, will retry ($label)")
+                    (label, c.backoff.delay(.None))
+                }
+                _ => ?
+            }
             c.woken = false
-            let (event, delay) = live.batch(mut c, now)?
             publish_live(live, c, event, delay)?
-            if c.once { break }
+            if c.once && event != "working" { break }
             due = std.sys.Clock.now() + delay * 1_000_000_000
         }
         let left = due.saturating_sub(std.sys.Clock.now())
@@ -49,15 +63,13 @@ priv fn watch_live(
 }
 
 priv fn Live.batch(live: Live, mut c: Controller, now: u64) -> (str, u64)
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env,
+        std.os.Libc, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let recovery = recover_locked(live.repo, live.home, now)?
     if !recovery.closed.is_empty() {
         let ids = std.json.encode(recovery.closed)
         std.sys.Stdio.write_out("{\"event\":\"interrupted_workers_closed\",\"ids\":$ids}\n")?
     }
-    if std.sys.Fs.exists(std.path.join(live.repo.state, "paused"))? {
-        return ("paused", c.backoff.delay(.Some(DAY_SECS)))
-    }
-    fail Error { message: "no live worker configured" }
+    controller_step(live, mut c, now)?
 }

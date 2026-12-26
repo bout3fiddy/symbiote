@@ -19,6 +19,12 @@ priv fn land(repo: Repo, id: u64) -> str
     let lock = lease(repo)?
     defer { std.sys.Fs.close_quiet(move lock) }
     let _ = recover_workers(repo)?
+    land_locked(repo, id)?
+}
+
+priv fn land_locked(repo: Repo, id: u64) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
     if repo.automatic()? {
         fail Error { message: "automatic GitHub delivery requires the configured checks" }
     }
@@ -56,6 +62,9 @@ priv fn land(repo: Repo, id: u64) -> str
 priv fn landable(repo: Repo, trace: RunTrace, policy: learning.Guidance) -> Proposal
     needs { std.sys.Fs, std.sys.Process, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
+    if !functional_proposal(repo, trace.run.id)? {
+        fail Error { message: "outside functional repair scope" }
+    }
     let evidence = checked_evidence(repo, trace)?
     if !evidence.clean { fail Error { message: "clean project checks required to land" } }
     let .Some(runtime) = trace.runtime else { fail Error { message: "missing runtime" } }

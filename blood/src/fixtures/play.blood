@@ -23,6 +23,11 @@ priv fn replay_fixture(runtime: str) -> str
     budget.ledger_replay(scratch)?
     if runtime == "bun" {
         if std.os.linux() { notice_replay(scratch)? }
+        github_replay(scratch)?
+        provider.http_replay(scratch)?
+        replay_tasks(scratch)?
+        let docs = fixture_repo(temp.join("docs")?, sample("python")?)?
+        document_replay(docs)?
         service_replay(scratch)?
         idle_replay()
         replay_callbacks(scratch)?

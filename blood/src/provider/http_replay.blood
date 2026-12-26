@@ -1,0 +1,142 @@
+namespace symbiote.provider
+
+pub fn http_replay(scratch: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let .Some(profile) = symbiote.catalog.resolve(symbiote.catalog.GLM) else {
+        fail problem("missing catalog entry")
+    }
+    let dir = std.r#test.TempDir.new_in(scratch, "wire-")?
+    defer { dir.close_quiet() }
+    let home = dir.path()
+    let paused = std.path.join(home, "paused")
+    let owner = symbiote.budget.Origin { project: home.clone(), run: 1, attempt: 1 }
+    std.sys.Fs.write_atomic(paused, "")?
+    let stopped: Option<symbiote.meter.Sent> = try reserve(home, owner, profile.id, "")
+    assert stopped.is_none()
+    assert !std.sys.Fs.exists(std.path.join(home, "ledger.db"))?
+    std.sys.Fs.remove(paused)?
+    assert (try bearer("a\nb")).is_err()
+    assert (try bearer("a\rb")).is_err()
+    let content = "line\n\"quoted\"\\end"
+    let request = Request {
+        profile: profile.clone(), max_tokens: 100, effort: .High,
+        messages: [.User(content)], can_call: true,
+    }
+    let payload = encode(request, true)?
+    let input = instructions(bearer("demo")?, payload)
+    let lines = input.split("\n")
+    assert lines.len() == 3 && lines[2].is_empty()
+    assert lines[0] == "header = \"Authorization: Bearer demo\""
+    assert lines[1].starts_with("data-binary = ")
+    assert std.json.decode<str>(lines[1][14..])? == payload
+    let events = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n"
+    events.push("Content-Type: text/event-stream\r\n\r\n")
+    events.push(r#"data: {"choices":[{"delta":{"content":"yes"},"finish_reason":"stop"}]}"#)
+    events.push("\n\n")
+    events.push(r#"data: {"usage":{"input_tokens":10,"output_tokens":2,"cached_tokens":1}}"#)
+    events.push("\ndata: [DONE]\n")
+    let call = scripted_call(home, SENT_MS)?
+    let http = scripted_reply(mut call, profile, events)?
+    let .Answer(reply) = complete(home, call, http, profile, SENT_MS + 2)? else {
+        fail problem("expected model answer")
+    }
+    assert reply.text == "yes" && reply.finish == .Stop
+    assert reply.usage.nano_usd().is_some() && reply.usage.first_ms.is_some()
+    assert reply.usage.request == .Some(call.sent.id)
+    assert reply.usage.wait_ms == .Some(1)
+    scripted_json(home, profile)?
+    scripted_lost(home, profile)?
+    scripted_refusal(home, profile)?
+}
+
+priv fn scripted_call(home: str, now: u64) -> Call
+    needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let origin = symbiote.budget.Origin { project: "fixture", run: 1, attempt: 2 }
+    let result = symbiote.budget.change(home, now) { mut books =>
+        books.send(symbiote.catalog.GLM, .Some(origin.clone()))?
+    }?
+    let .Sent(sent) = result else { fail problem("expected model admission") }
+    Call.start(sent, 100, now - 1)
+}
+
+priv fn scripted_reply(mut call: Call, profile: symbiote.catalog.Profile, source: str) -> Http
+    needs { std.sys.Process, std.sys.Clock } fails { symbiote.Error, std.sys.IoError } {
+    assert source.len() <= 4096
+    let cmd = std.sys.command("/bin/cat")
+    cmd.env = .Some([])
+    let child = std.sys.spawn_stdin(cmd)?
+    let start = std.sys.Clock.now()
+    let result: Option<Http> = try {
+        child.write_all(source)?
+        child.close_stdin()
+        receive_http(mut child, mut call, profile, false, start, 5000)?
+    }
+    let .Some(http) = result else {
+        child.abort()
+        fail problem("synthetic response unreadable")
+    }
+    assert child.close_exit()? is .Code { code: 0 }
+    move http
+}
+
+priv fn scripted_json(home: str, profile: symbiote.catalog.Profile)
+    needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let now = SENT_MS + 1000
+    let call = scripted_call(home, now)?
+    let h = Http {}
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n")
+    bytes.push_str(r#"{"choices":[{"message":{"content":"yes"},"finish_reason":"stop"}],"#)
+    bytes.push_str(r#""usage":{"cost_usd":0.001}}"#)
+    for i in 0..bytes.len() {
+        h.feed(bytes.view_range(i, i + 1), profile, false) catch {
+            _ => fail problem("failed fragmented response")
+        }
+    }
+    let .Answer(reply) = complete(home, call, h, profile, now + 1)? else {
+        fail problem("expected JSON response")
+    }
+    assert reply.text == "yes" && reply.finish == .Stop
+    assert reply.usage.nano_usd() == .Some(1_000_000)
+    assert reply.usage.first_ms.is_none()
+}
+
+priv fn scripted_lost(home: str, profile: symbiote.catalog.Profile)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let call = scripted_call(home, SENT_MS + 2000)?
+    let response = scripted_reply(mut call, profile, "HTTP/1.1 502 Bad Gateway\r\n\r\n")?
+    assert complete(home, call, response, profile, SENT_MS + 2100)? is .Missing
+    symbiote.budget.change(home, SENT_MS + 2100) { mut books =>
+        books.ended(call.sent.id)?
+        assert books.account.today.unconfirmed_calls == 1
+    }?
+    let bill = r#"{"data":[{"id":"own","model":"glm-5.3","created_at":"2024-03-01T00:00:03.000Z","#
+    bill.push(r#""duration_ms":1,"input_tokens":10,"cached_tokens":1,"output_tokens":2}],"#)
+    bill.push(r#""has_more":false}"#)
+    let found = listed(profile, bill)?
+    let measured = claim(home, call.sent, .Some(move found), SENT_MS + 15000)?
+    assert measured.is_some()
+}
+
+priv fn scripted_refusal(home: str, profile: symbiote.catalog.Profile)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let now = SENT_MS + 20000
+    let call = scripted_call(home, now)?
+    let text = "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 7\r\n\r\n"
+    let http = scripted_reply(mut call, profile, text)?
+    let .Refusal(failure) = complete(home, call, http, profile, now + 1)? else {
+        fail problem("expected model refusal")
+    }
+    assert failure.fault == .Some(.RateLimited(7))
+    symbiote.budget.change(home, now + 2) { mut books =>
+        assert books.account.today.metered_calls == 3
+        assert books.account.today.unconfirmed_calls == 0
+        assert books.account.retry_ms > now + 2
+        assert books.paid("fixture")?.len() == 3
+    }?
+}
