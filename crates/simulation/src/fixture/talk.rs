@@ -130,7 +130,16 @@ impl Machine for &Fragile {
         assert!(nr > 0);
         let end = [self.end, End::Never][usize::from(self.over.load(Ordering::Relaxed))];
         if end == End::NoStart(nr) {
-            bail!("the machine starts nothing");
+            let is_told = nr.is_multiple_of(2) && args[0] != "run";
+            ensure!(is_told, "the machine starts nothing");
+            let (code, size) = (75, 0);
+            let [head, tail] = [vec![], vec![]];
+            return Ok(process::Ran {
+                code,
+                head,
+                tail,
+                size,
+            });
         }
         let ran = self.own.call(args, input, kept, secs)?;
         let is_talk = args[args.len() - 1].starts_with("talk-");
