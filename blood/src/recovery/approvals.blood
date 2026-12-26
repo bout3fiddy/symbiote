@@ -1,0 +1,46 @@
+namespace symbiote
+
+priv fn take_back_approval(tx: store.Transaction, repo: Repo, row: HeldRow, now: u64)
+    needs { store.SQLite, std.sys.Process } fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(id) = row.run else { fail Error { message: "missing run" } }
+    let job = checked_approval(id, row.body)?
+    let trace = single_trace(tx.rows("SELECT record FROM trace WHERE id=$id", [])?, id)?
+    let interrupted = close_late_attempt(tx, trace, now)?
+    if row.state != "taken" { return }
+    assert row.takes > 0 && row.outcome.is_none()
+    if job.policy.is_none() {
+        if interrupted { fail Error { message: "unexpected local approval attempt" } }
+        let args: Vec<str> = ["merge-base", "--is-ancestor", job.commit.clone(), "HEAD"]
+        let merged: Option<str> = try git(repo.root, args, GIT_BYTES_MAX)
+        if merged.is_some() {
+            if trace.outcome != .Some("ready") { fail Error { message: "invalid delivery" } }
+            finish_line(tx, row, .Landed)?
+            let _ = finish_fix(tx, id, "landed", now)?
+            return
+        }
+    }
+    if interrupted { job.left = job.left.cut_off(.Killed) }
+    let changes = "body=?1, state='waiting', tries=0, after_ms=0"
+    update_held(tx, row, changes, [std.json.encode(job)])?
+}
+
+priv fn close_late_attempt(tx: store.Transaction, trace: RunTrace, now: u64)
+    -> bool needs { store.SQLite } fails { Error, std.json.Bad } {
+    let id = trace.run.id
+    assert id > 0
+    assert trace.prior_attempts.len() <= STAGES_MAX
+    for i in 0..trace.prior_attempts.len() {
+        let stage = trace.prior_attempts[i]
+        if stage.duration_ms.is_some() { continue }
+        if stage.result != "pending" { fail Error { message: "invalid open attempt" } }
+        let duration = now.saturating_sub(stage.started_ms)
+        let changes = """
+            '$.prior_attempts[$i].result', 'interrupted',
+            '$.prior_attempts[$i].duration_ms', $duration
+            """
+        let updated = amend_trace(tx, id, changes, [])?
+        assert updated.prior_attempts[i].duration_ms == .Some(duration)
+        return true
+    }
+    false
+}

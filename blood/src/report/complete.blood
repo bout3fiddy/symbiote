@@ -1,0 +1,64 @@
+namespace symbiote
+
+priv const NOTE_BYTES_MAX: u64 = 1200
+
+pub fn complete(
+    repo: Repo, id: u64, claim: Option<u32>, merged: Option<str>, declined: Option<str>
+) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert id > 0
+    assert merged.is_none() || declined.is_none()
+    repo.folder()?
+    let path = std.path.join(repo.state, "symbiote.db")
+    let _ = store.change(path) { tx => answers(tx, id, claim)? }?
+    if merged is .Some(commit) {
+        if !commit_id(commit) { fail Error { message: "expected a full commit id" } }
+        if repo.tracking is .Some(reference) { refresh(repo, reference)? }
+        let args: Vec<str> = ["merge-base", "--is-ancestor", commit.clone(), "HEAD"]
+        let _ = git(repo.root, args, GIT_BYTES_MAX) catch {
+            Error { .. } => fail Error { message: "that commit is not on the branch yet" }
+            _ => ?
+        }
+    }
+    let note: Option<str> = .None
+    if declined is .Some(why) { note = .Some(decisions.clipped(why.trim(), NOTE_BYTES_MAX)) }
+    if merged.is_none() && (note ?? "").is_empty() {
+        fail Error { message: "say why it was turned down" }
+    }
+    let outcome: decisions.Outcome = if merged.is_some() { .Landed } else { .Declined }
+    let receipt = Receipt {
+        repository: repo.root.clone(),
+        merged: merged.clone(),
+        gate: "missing",
+        outcome: if outcome == .Landed { "landed" } else { "declined" },
+        note
+    }
+    store.change(path) { tx =>
+        let row = answers(tx, id, claim)?
+        finish_line(tx, row, outcome)?
+        let changes = "'$.delivery', json(?1)"
+        let trace = amend_trace(tx, id, changes, [std.json.encode(receipt)])?
+        if trace.outcome != .Some("ready") || trace.run.proposal.is_none() {
+            fail Error { message: "invalid delivery" }
+        }
+        let now = std.sys.Clock.wall().ns
+        if now < 0 { fail Error { message: "invalid clock" } }
+        finish_fix(tx, id, receipt.outcome, now.to_u64() / 1_000_000)?
+    }?
+}
+
+priv fn finish_fix(tx: store.Transaction, id: u64, end: str, now_ms: u64)
+    -> str needs { store.SQLite } fails { Error, std.json.Bad } {
+    assert end == "landed" || end == "declined" || end == "rejected"
+    let changes = "'$.outcome', ?1, '$.finished_ms', $now_ms"
+    let trace = amend_trace(tx, id, changes, [end.clone()])?
+    let _ = tx.rows("DELETE FROM next WHERE run = $id RETURNING run", [])?
+    let _ = tx.rows("DELETE FROM talk WHERE run = $id RETURNING run", [])?
+    if trace.run.row is .Some(row) && trace.run.bug.is_none() { settle_hunt(tx, row, id)? }
+    let sql = "SELECT id FROM line WHERE kind='approval' AND run=$id AND state <> 'done'"
+    if !tx.rows(sql, [])?.is_empty() { fail Error { message: "left a fix behind" } }
+    assert trace.run.id == id
+    let record = std.json.decode<Map<str, std.json.Value>>(std.json.encode(trace.run))?
+    record.insert("outcome", std.json.Value.parse(std.json.encode(end))?)
+    std.json.encode(record)
+}

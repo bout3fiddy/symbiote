@@ -1,0 +1,189 @@
+namespace symbiote.verification
+
+pub const HARDENING_FILES_MAX: u64 = 2
+pub const HARDENING_ADDED_LINES_MAX: u64 = 80
+pub const HARDENING_ADDED_BYTES_MAX: u64 = 6 * 1024
+priv const PROD_NET_DELETED_LINES_MAX: u64 = 40
+priv const PROD_NET_ADDED_LINES_MAX: u64 = 100
+priv const TEST_NAME_CHARS_MAX: u64 = 80
+
+@derive(Eq)
+pub struct Patch {
+    pub path: str
+    pub mode: str
+    pub contents: str
+}
+
+pub fn Plan.files_max(plan: Plan) -> u64 {
+    assert plan.max_files > 0
+    let extra: u64 = if plan.kept_test.is_some() { 1 } else { 0 }
+    std.num.min(plan.max_files + extra, symbiote.learning.FILES_PER_REPAIR)
+}
+
+pub fn Plan.try_patched(plan: Plan, edit: symbiote.decisions.Edit)
+    -> Vec<Patch> fails { symbiote.Error } {
+    let files: Vec<Patch> = []
+    let positions: Map<str, u64> = []
+    for change in edit.edits {
+        let path = change.path
+        let index = positions.get(path) ?? files.len()
+        if index == files.len() {
+            files.push(plan.open_file(path)?)
+            positions.insert(path.clone(), index)
+        }
+        assert files.len() == positions.len()
+        files[index].apply(change, plan.hardening.contains(path))?
+    }
+    plan.validate(files)?
+    assert !files.is_empty() && files.len() <= plan.files_max()
+    for undone in plan.undone {
+        if !positions.contains(undone.path) { files.push(undone.clone()) }
+    }
+    let limit = plan.files_max()
+    if files.len() > limit { fail invalid("edit and the files taken back exceed max_files $limit") }
+    files
+}
+
+pub fn Plan.changed(plan: Plan, files: [Patch]) -> Vec<str> {
+    let own: Vec<str> = []
+    for file in files {
+        if (plan.undone.any { prior => prior.path == file.path }) { continue }
+        own.push(file.path.clone())
+    }
+    assert !own.is_empty()
+    assert plan.undone.is_empty() || own.len() < files.len()
+    own
+}
+
+priv fn Plan.open_file(plan: Plan, path: str) -> Patch fails { symbiote.Error } {
+    let hardening = plan.hardening.contains(path)
+    if !hardening && !plan.editable.contains(path) {
+        let name = first_chars(path, 200)
+        fail invalid("$name is not an editable or hardening path")
+    }
+    let mode = plan.editable.get(path) ?? (plan.hardening.get(path) ?? "")
+    let source = plan.source(path)
+    let contents = source.clone() ?? ""
+    let missing = !hardening && source.is_none()
+    if missing || contents.contains("\0") || contents.len() > symbiote.learning.SOURCE_BYTES_MAX {
+        fail invalid("unreadable, binary or oversized file $path")
+    }
+    assert !mode.is_empty()
+    Patch { path: path.clone(), mode, contents }
+}
+
+priv fn Patch.apply(mut file: Patch, change: symbiote.decisions.FileEdit, hardening: bool)
+    fails { symbiote.Error } {
+    let path = change.path
+    assert path == file.path
+    let size = std.num.max(change.before.len(), change.after.len())
+    if size > symbiote.learning.SOURCE_BYTES_MAX || change.after.contains("\0") {
+        fail invalid("edit exceeds size limit or contains NUL for $path")
+    }
+    if change.before.is_empty() && hardening {
+        let contents = file.contents.trim_end()
+        let added = change.after.trim_view()
+        if !added.is_empty() {
+            if !contents.is_empty() { contents.push("\n\n") }
+            contents.push(added)
+        }
+        contents.push("\n")
+        file.contents = move contents
+    } else {
+        file.contents = replace(file.contents, change)?
+    }
+    let empty = file.contents.trim_view().is_empty()
+    if empty || file.contents.len() > symbiote.learning.SOURCE_BYTES_MAX {
+        fail invalid("resulting source empty or oversized for $path")
+    }
+    assert !file.contents.is_empty()
+}
+
+priv fn Plan.validate(plan: Plan, files: [Patch]) fails { symbiote.Error } {
+    let limit = plan.files_max()
+    if files.is_empty() { fail invalid("edit changed no files") }
+    if files.len() > limit {
+        fail invalid("edit touches §{files.len()} files, exceeding max_files $limit")
+    }
+    let fix = files.any { file => plan.editable.contains(file.path) }
+    if fix && plan.undo {
+        fail invalid("the merged fix stays as it is: answer with its test alone")
+    }
+    if !fix && !plan.undo {
+        fail invalid("edit must modify at least one eligible production file")
+    }
+    for file in files {
+        if (plan.source(file.path) ?? "") == file.contents {
+            fail invalid("edit produced no net change")
+        }
+    }
+    let touched: u64 = 0
+    let before: u64 = 0
+    let after: u64 = 0
+    for file in files {
+        let original = plan.source(file.path) ?? ""
+        if plan.hardening.contains(file.path) {
+            let named = plan.overruled.any { item => item.path == file.path }
+            if !named { touched += 1 }
+            if touched > HARDENING_FILES_MAX {
+                fail invalid("edit touches more than $HARDENING_FILES_MAX hardening files")
+            }
+            plan.check_hardening(file, original)?
+        } else {
+            let old = nonempty(original)
+            let new = nonempty(file.contents)
+            if old.saturating_sub(new) > PROD_NET_DELETED_LINES_MAX {
+                let reason = "edit deletes too many lines in §{file.path} (max "
+                reason.push("$PROD_NET_DELETED_LINES_MAX net deleted lines); ")
+                reason.push("fix the root cause without removing features")
+                fail invalid(reason)
+            }
+            before += old
+            after += new
+        }
+    }
+    assert touched <= HARDENING_FILES_MAX && touched <= files.len()
+    let added = after.saturating_sub(before)
+    if added > PROD_NET_ADDED_LINES_MAX {
+        let reason = "edit adds $added lines net (max $PROD_NET_ADDED_LINES_MAX); "
+        reason.push("correct or call what exists instead of copying or rebuilding it")
+        fail invalid(reason)
+    }
+}
+
+priv fn nonempty(text: str) -> u64 {
+    let count: u64 = 0
+    for line in text.lines() {
+        if !line.trim_view().is_empty() { count += 1 }
+    }
+    count
+}
+
+priv fn Plan.check_hardening(plan: Plan, file: Patch, original: str) fails { symbiote.Error } {
+    let path = file.path
+    let added = nonempty(file.contents).saturating_sub(nonempty(original))
+    let bytes = file.contents.len().saturating_sub(original.len())
+    if added > HARDENING_ADDED_LINES_MAX || bytes > HARDENING_ADDED_BYTES_MAX {
+        let reason = "hardening edit in $path exceeds scope limit (max "
+        reason.push("$HARDENING_ADDED_LINES_MAX added lines / $HARDENING_ADDED_BYTES_MAX bytes)")
+        fail invalid(reason)
+    }
+    let open = !plan.closed.contains(path)
+    let grows = added > 0 || !plan.overruled.is_empty()
+    if !grows || !keeps_tests(path, original, file.contents, plan.overruled, open) {
+        let reason = "hardening edit in $path must keep every line and add new ones after "
+        reason.push("the last line of code, where only closing brackets may follow. Only a ")
+        reason.push("test in overruled is rewritten, in its place, and outside the policy's ")
+        reason.push("paths nothing else changes")
+        fail invalid(reason)
+    }
+    let skip = [
+        "test.skip(", "it.skip(", "describe.skip(", "test.only(", "it.only(", "describe.only(",
+        "#[ignore]", "@pytest.mark.skip", "t.Skip(",
+    ]
+    for token in skip {
+        if file.contents.count(token) > original.count(token) {
+            fail invalid("hardening edit in $path must not skip or filter tests")
+        }
+    }
+}

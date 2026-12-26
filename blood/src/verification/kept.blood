@@ -1,0 +1,61 @@
+namespace symbiote.verification
+
+pub fn Plan.with_patches(plan: Plan, files: [Patch], fixed: bool) -> Plan {
+    let changed = plan.clone()
+    for file in files {
+        if !fixed && !plan.hardening.contains(file.path) { continue }
+        if plan.context.contains(file.path) {
+            changed.context.insert(file.path.clone(), file.contents.clone())
+        } else {
+            changed.extra_files.insert(file.path.clone(), file.contents.clone())
+        }
+        assert changed.source(file.path) == .Some(file.contents.clone())
+    }
+    assert plan.target == changed.target
+    changed
+}
+
+pub fn Plan.kept_tests(plan: Plan, edit: symbiote.decisions.Edit)
+    -> Vec<symbiote.decisions.Claim> fails { symbiote.Error } {
+    let files = plan.try_patched(edit)?
+    let claims: Vec<symbiote.decisions.Claim> = []
+    for item in plan.overruled {
+        for file in files {
+            if item.path != file.path { continue }
+            let run = item.path.clone()
+            if plan.closed.contains(item.path) {
+                if (try item.path.rsplit_once("/")) is .Ok(parts) { run = parts.after.clone() }
+            }
+            let runs = plan.recipe.test_command(run, .None).is_some()
+            if runs && !file.contents.contains(item.text) {
+                claims.push(existing_claim(item.name, file))
+            }
+            break
+        }
+    }
+    let .Some(own) = plan.kept_test else { return claims }
+    let title = edit.r#test.clone() ?? ""
+    let short = first_chars(title, TEST_NAME_CHARS_MAX) == title
+    if short {
+        for file in files {
+            if plan.recipe.test_command(file.path, .Some(title.clone())).is_none() { continue }
+            if file.contents.count(title) != 1 { continue }
+            assert plan.hardening.contains(file.path)
+            claims.push(existing_claim(title, file))
+            claims.dedup()
+            return claims
+        }
+    }
+    let reason = "no fix without its test: add one and name it in \"test\", exactly as in the "
+    reason.push("code, with at most $TEST_NAME_CHARS_MAX characters and once in its file. It ")
+    reason.push("belongs in the test file that covers this code, or in $own if none does")
+    fail invalid(reason)
+}
+
+priv fn existing_claim(title: str, file: Patch) -> symbiote.decisions.Claim {
+    symbiote.decisions.Claim {
+        title: title.clone(),
+        probe: file.contents.clone(),
+        existing: .Some(file.path.clone()),
+    }
+}

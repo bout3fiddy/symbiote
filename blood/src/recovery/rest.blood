@@ -1,0 +1,58 @@
+namespace symbiote
+
+priv fn rest_interrupted(tx: store.Transaction, run: u64, id: u64, now: u64)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let row = held_row(tx, id)?
+    let taken = row.state == "taken" && row.run == .Some(run)
+    if taken && row.kind == "files" {
+        let hunts = "SELECT id FROM line WHERE kind='bug' AND body ->> '$.hunt'=$run LIMIT 1"
+        if !tx.rows(hunts, [])?.is_empty() { return settle_hunt(tx, id, run)? }
+    }
+    let again = queue.due_again(1, now) ?? now
+    let release = """
+        UPDATE line SET state='waiting', tries=0, after_ms=$again
+        WHERE run=$run AND id<>$id AND state='taken' AND kind='invariant' RETURNING id
+        """
+    let _ = tx.rows(release, [])?
+    if !taken { return }
+    let report = open_report(tx, row)?
+    let tries = row.tries
+    if row.kind == "bug" || report.is_some() {
+        let answered = answers_count(tx, row, .Some(row.clone()))?
+        tries = tries.saturating_sub(answered)
+    }
+    if queue.due_again(tries, now) is .Some(due) {
+        return update_held(tx, row, "state='waiting', after_ms=$due", [])?
+    }
+    let end = decisions.Outcome.Interrupted
+    if row.kind == "bug" {
+        let .Some(final) = interruption_outcome(tx, id)? else { return }
+        end = final
+    }
+    finish_line(tx, row, end)?
+    if report is .Some(parent) {
+        if answer(tx, parent)? is .Some(value) { finish_line(tx, parent, value)? }
+    }
+}
+
+priv fn interruption_outcome(tx: store.Transaction, id: u64)
+    -> Option<decisions.Outcome> needs { store.SQLite } fails { Error, std.json.Bad } {
+    let sql = """
+        SELECT json_quote(outcome) FROM line
+        WHERE (kind='bug' OR kind='files' AND coalesce(outcome,'') NOT IN ('stale','written'))
+            AND (parent=$id OR parent IN (SELECT id FROM line
+                WHERE parent=$id AND kind='files' AND outcome='written')) ORDER BY id
+        """
+    let best = decisions.Outcome.Interrupted
+    for raw in tx.rows(sql, [])? {
+        let .Some(end) = std.json.decode<Option<decisions.Outcome>>(raw)? else { return .None }
+        if best == .Disputed { continue }
+        if end == .Disputed || end == .Landed {
+            best = end
+        } else if best != .Landed && end != .Stale && (end == .Written || decisions.is_real(end)) {
+            best = end
+        }
+    }
+    assert best != .Stale
+    .Some(best)
+}

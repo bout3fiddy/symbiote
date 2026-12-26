@@ -4,6 +4,7 @@ pub fn replay() {
     borders()
     no_tests()
     rewritten()
+    assert (try patch_replay()).is_ok()
     verdicts()
     bun_replay()
     assert (try differential()).is_ok()

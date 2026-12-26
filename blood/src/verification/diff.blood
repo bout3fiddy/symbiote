@@ -1,0 +1,126 @@
+namespace symbiote.verification
+
+priv const SNAPSHOT_BYTES_MAX: u64 = 128 * 1024 * 1024
+priv const GIT_BYTES_MAX: u64 = 2 * 1024 * 1024
+priv const GIT_TIMEOUT_NS: u64 = 90_000_000_000
+
+pub fn Plan.edits(plan: Plan, scratch: str, patch: str) -> Vec<symbiote.decisions.FileEdit>
+    needs { std.sys.Fs, std.sys.Process } fails { symbiote.Error, std.sys.IoError } {
+    if patch.len() > SNAPSHOT_BYTES_MAX { fail invalid("oversized patch") }
+    only_text(patch)?
+    let temp = std.r#test.TempDir.new_in(scratch, "patch-")?
+    defer { temp.close_quiet() }
+    let tree = temp.join("tree")?
+    std.sys.Fs.create_dir_mode(tree, 0o700)?
+    let input = temp.join("changes.diff")?
+    std.sys.write_text(input, patch)?
+    let names = diff_names(tree, input)?
+    let size: u64 = 0
+    for name in names {
+        let .Some(contents) = plan.source(name) else { continue }
+        size += contents.len()
+        if size > SNAPSHOT_BYTES_MAX { fail invalid("oversized snapshot") }
+        let full = std.path.join(tree, name)
+        let .Ok(parent) = (try std.path.parent(full)) else { fail invalid("missing parent") }
+        std.sys.Fs.make_dir_all(parent)?
+        std.sys.write_text(full, contents)?
+    }
+    let _ = apply_diff(tree, input, false)?
+    let edits: Vec<symbiote.decisions.FileEdit> = []
+    for path in names {
+        let original = plan.source(path) ?? ""
+        let patched = read_patch(std.path.join(tree, path))?
+        edits.push(narrowed(path, original, patched))
+    }
+    assert edits.len() == names.len()
+    assert edits.all { item => !item.path.is_empty() }
+    edits
+}
+
+pub fn patch_paths(scratch: str, patch: str) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process } fails { symbiote.Error, std.sys.IoError } {
+    if patch.len() > SNAPSHOT_BYTES_MAX { fail invalid("oversized patch") }
+    only_text(patch)?
+    let temp = std.r#test.TempDir.new_in(scratch, "patch-")?
+    defer { temp.close_quiet() }
+    let tree = temp.join("tree")?
+    std.sys.Fs.create_dir_mode(tree, 0o700)?
+    let input = temp.join("changes.diff")?
+    std.sys.write_text(input, patch)?
+    diff_names(tree, input)?
+}
+
+priv fn diff_names(tree: str, input: str) -> Vec<str>
+    needs { std.sys.Process } fails { symbiote.Error, std.sys.IoError } {
+    let files = apply_diff(tree, input, true)?
+    let names: Vec<str> = []
+    for line in files.lines() {
+        let .Ok(pair) = (try line.rsplit_once("\t")) else { fail invalid("no file") }
+        let name = pair.after
+        if !symbiote.learning.safe_path(name) || symbiote.learning.secret_path(name) {
+            fail invalid("unsafe file in patch")
+        }
+        names.push(name.clone())
+    }
+    if names.is_empty() { fail invalid("no file") }
+    names
+}
+
+priv fn apply_diff(tree: str, input: str, stats: bool) -> str
+    needs { std.sys.Process } fails { symbiote.Error, std.sys.IoError } {
+    let .Ok(ceiling) = (try std.path.parent(tree)) else { fail invalid("missing parent") }
+    let cmd = std.sys.command("git")
+    cmd.cwd = tree.clone()
+    cmd.env = .Some([
+        "GIT_CEILING_DIRECTORIES=$ceiling", "GIT_CONFIG_NOSYSTEM=1", "GIT_OPTIONAL_LOCKS=0",
+        "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
+    ])
+    cmd.args = ["-c", "core.hooksPath=/dev/null", "apply", "--whitespace=nowarn"]
+    if stats { cmd.args.push("--numstat") }
+    cmd.args.push("--")
+    cmd.args.push(input.clone())
+    cmd.timeout_ns = GIT_TIMEOUT_NS
+    let result = std.sys.run_bytes(cmd, GIT_BYTES_MAX)?
+    if result.timed_out || result.truncated || !(result.status is .Code { code: 0 }) {
+        fail invalid("the patch does not fit, git apply --check tells why")
+    }
+    result.stdout.to_str() catch {
+        Malformed {} => fail invalid("invalid UTF-8 in Git output")
+    }
+}
+
+priv fn read_patch(path: str) -> str needs { std.sys.Fs }
+    fails { symbiote.Error, std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return "" }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, symbiote.learning.SOURCE_BYTES_MAX)?
+    let text = bytes.to_str() catch {
+        Malformed {} => fail invalid("invalid UTF-8 in patch")
+    }
+    if text.contains("\0") { fail invalid("binary source") }
+    text
+}
+
+pub fn replay_diff(scratch: str) needs { std.sys.Fs, std.sys.Process }
+    fails { symbiote.Error, std.sys.IoError } {
+    let plan = fixture()
+    plan.hardening.insert("src/new.test.ts", "100644")
+    let source = plan.source("range.ts") ?? ""
+    let fixed = source.replace("Math.max", "Math.min")
+    let diff = "diff --git a/range.ts b/range.ts\n--- a/range.ts\n+++ b/range.ts\n"
+    diff.push("@@ -1 +1 @@\n-$source+$fixed")
+    diff.push("diff --git a/src/new.test.ts b/src/new.test.ts\nnew file mode 100644\n")
+    diff.push("--- /dev/null\n+++ b/src/new.test.ts\n@@ -0,0 +1 @@\n")
+    diff.push("+test('limit', () => expect(clamp(30, 10)).toBe(10))\n")
+    assert patch_paths(scratch, diff)? == ["range.ts", "src/new.test.ts"]
+    let edit = symbiote.decisions.Edit { r#test: .Some("limit"), edits: plan.edits(scratch, diff)? }
+    assert edit.edits.len() == 2
+    let patches = plan.try_patched(edit)?
+    assert patches[0].contents == fixed
+    assert patches[0].mode == "100755"
+    assert patches[1].mode == "100644"
+    assert plan.kept_tests(edit)?.len() == 1
+    assert plan.source("range.ts") == .Some(source)
+    assert plan.source("src/new.test.ts").is_none()
+    let broken: Option<Vec<symbiote.decisions.FileEdit>> = try plan.edits(scratch, "not a diff")
+    assert broken.is_none()
+}

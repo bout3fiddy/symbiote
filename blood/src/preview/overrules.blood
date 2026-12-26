@@ -1,0 +1,106 @@
+namespace symbiote
+
+priv fn test_at(repo: Repo, head: str, path: str, name: str) -> Option<str>
+    needs { std.sys.Process } {
+    if head.len() != 40 && head.len() != 64 { return .None }
+    for i in 0..head.len() {
+        if !std.text.is_ascii_hexdigit(head.byte(i)) { return .None }
+    }
+    if !learning.safe_path(path) || learning.secret_path(path) { return .None }
+    let source: Option<str> = try git(repo.root, ["cat-file", "blob", "$head:$path"], GIT_BYTES_MAX)
+    let .Some(contents) = source else { return .None }
+    verification.test_text(contents, name)
+}
+
+priv fn named_tests(repo: Repo, head: str, names: Vec<str>) -> Vec<verification.Overruled>
+    needs { std.sys.Process } fails { Error } {
+    let tests: Vec<verification.Overruled> = []
+    let bytes: u64 = 0
+    for item in names {
+        let .Ok(pair) = (try item.split_once(":")) else {
+            fail Error { message: "name it as FILE:NAME" }
+        }
+        let path = pair.before
+        let name = pair.after
+        let .Some(text) = test_at(repo, head, path, name) else {
+            let why = "$path has no test ${std.json.encode(name)}, once and with clear borders"
+            fail Error { message: why }
+        }
+        assert text.contains(name)
+        bytes += text.len()
+        if bytes > PROBE_BYTES_MAX {
+            let why = "name tests of $PROBE_BYTES_MAX bytes at most, all together"
+            fail Error { message: why }
+        }
+        tests.push(verification.Overruled { path: path.clone(), name: name.clone(), text })
+    }
+    assert names.len() == tests.len()
+    tests
+}
+
+@derive(std.Json)
+priv struct Exceptions {
+    tests: Vec<verification.Overruled> = []
+    stale: bool = false
+}
+
+priv fn told_tests(repo: Repo, id: u64) -> Exceptions needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert id > 0
+    let sql = """
+        WITH RECURSIVE above AS (
+            SELECT id, parent, kind, body, outcome FROM line WHERE id = $id
+            UNION ALL
+            SELECT l.id, l.parent, l.kind, l.body, l.outcome FROM above
+            JOIN line l ON l.id = above.parent
+            WHERE above.kind <> 'fix' AND l.kind <> 'fix' LIMIT 16
+        )
+        SELECT json_object('tests', json(body -> '$.overruled'),
+            'stale', json(iif((SELECT outcome FROM above WHERE kind = 'invariant'
+                ORDER BY id DESC LIMIT 1) = 'stale', 'true', 'false')))
+        FROM above WHERE kind IN ('bug', 'invariant') AND json_array_length(body, '$.overruled') > 0
+        ORDER BY id DESC LIMIT 1
+        """
+    let records = repo.query(sql)?
+    if records.is_empty() { return Exceptions {} }
+    assert records.len() == 1
+    std.json.decode<Exceptions>(records[0])?
+}
+
+priv fn kept(repo: Repo, head: str, item: verification.Overruled) -> bool
+    needs { std.sys.Process } {
+    match test_at(repo, head, item.path, item.name) {
+        .Some(text) => item.text == text,
+        .None => false,
+    }
+}
+
+priv fn overruled(repo: Repo, ticket: Ticket) -> Vec<verification.Overruled>
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let id = ticket.bug ?? ticket.row ?? 0
+    if id == 0 { return [] }
+    let told = told_tests(repo, id)?
+    let valid: Vec<verification.Overruled> = []
+    if told.stale { return [] }
+    for item in told.tests {
+        if kept(repo, ticket.base.head, item) { valid.push(item.clone()) }
+    }
+    assert valid.len() <= told.tests.len()
+    valid
+}
+
+priv fn lapsed(repo: Repo, id: u64) -> Option<str>
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let told = told_tests(repo, id)?
+    if told.tests.is_empty() { return .None }
+    let head = repo.base()?.head
+    for item in told.tests {
+        if !told.stale && kept(repo, head, item) { continue }
+        let why = "no fix may rewrite ${item.path}:${item.name} any more, because it or the "
+        why.push("invariant has changed since. Overrule it again if it still expects the opposite")
+        return .Some(why)
+    }
+    .None
+}

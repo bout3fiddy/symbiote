@@ -3,7 +3,8 @@ namespace symbiote
 priv const LISTED_MAX: u64 = 100
 
 pub fn Repo.listed(repo: Repo, kind: Option<queue.Kind>, before: Option<u64>, all: bool) -> str
-    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
     let predicate = if all { "1" } else { "added_by = 'agent'" }
     if kind is .Some(filter) { predicate.push(" AND kind = '${filter.name()}'") }
     if before is .Some(id) { predicate.push(" AND id < $id") }
@@ -13,7 +14,8 @@ pub fn Repo.listed(repo: Repo, kind: Option<queue.Kind>, before: Option<u64>, al
 }
 
 pub fn Repo.show(repo: Repo, id: u64, attached: bool) -> str
-    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
     assert id > 0
     let rows = repo.page("id = $id")?
     if rows.len() != 1 { fail Error { message: "no row $id" } }
@@ -23,7 +25,8 @@ pub fn Repo.show(repo: Repo, id: u64, attached: bool) -> str
 }
 
 priv fn Repo.page(repo: Repo, predicate: str) -> Vec<str>
-    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
     let sql = """
         WITH RECURSIVE page AS (
             SELECT * FROM line WHERE $predicate ORDER BY id DESC LIMIT $LISTED_MAX
@@ -57,7 +60,10 @@ priv fn Repo.page(repo: Repo, predicate: str) -> Vec<str>
                 ELSE '[]' END),
             'fix', json(last.record -> '$.run.proposal'), 'id', p.id, 'kind', p.kind,
             'note', CASE p.kind WHEN 'files' THEN p.body ->> '$.how'
-                WHEN 'invariant' THEN p.body ->> '$.wrong' END,
+                WHEN 'invariant' THEN p.body ->> '$.wrong'
+                WHEN 'bug' THEN CASE WHEN p.added_by = 'agent' AND p.body ->> '$.undo' IS NULL
+                    AND coalesce(p.outcome, '') NOT IN ('landed', 'duplicate')
+                    THEN json_object('lapsed', p.id) END END,
             'parent', p.parent,
             'runs', json((SELECT json_group_array(id)
                 FROM (SELECT id FROM runs WHERE root = p.id AND position <= 32 ORDER BY id))),
@@ -75,5 +81,14 @@ priv fn Repo.page(repo: Repo, predicate: str) -> Vec<str>
         """
     let rows = repo.query(sql)?
     assert rows.len() <= LISTED_MAX
+    for i in 0..rows.len() {
+        if !rows[i].contains(r#""note":{"lapsed":"#) { continue }
+        let row = std.json.decode<Map<str, std.json.Value>>(rows[i])?
+        let note = row.get("note") ?? std.json.Value.Null
+        let .Some(id) = (note.get("lapsed") ?? std.json.Value.Null).as_u64() else { continue }
+        let why = lapsed(repo, id)?
+        row.insert("note", std.json.Value.parse(std.json.encode(why))?)
+        rows[i] = std.json.encode(row)
+    }
     rows
 }

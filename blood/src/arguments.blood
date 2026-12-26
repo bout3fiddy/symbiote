@@ -12,10 +12,16 @@ priv fn option_label(flag: str) -> str {
         "--runtime" => "--runtime <RUNTIME>"
         "--file" => "--file <FILE>"
         "--parent" => "--parent <ROW>"
+        "--overrules" => "--overrules <FILE:NAME>"
+        "--patch" => "--patch <PATH>"
         "--test" => "--test <PATH>"
         "--kind" => "--kind <KIND>"
         "--before" => "--before <ID>"
         "--last" => "--last <LAST>"
+        "--because" => "--because <WHY>"
+        "--claim" => "--claim <NUMBER>"
+        "--merged" => "--merged <COMMIT>"
+        "--declined" => "--declined <WHY>"
         "--restart" => "--restart <RESTART>"
         _ => flag.clone()
     }
@@ -30,7 +36,9 @@ priv fn accepts(command: str, flag: str) -> bool {
         }
         "--last" => command == "inbox" || command == "report"
         "--file" => command == "learn" || command == "policy" || command == "bug" || command == "add"
-        "--parent" | "--test" => command == "add" || command == "bug"
+        "--parent" | "--test" | "--patch" | "--overrules" => command == "add" || command == "bug"
+        "--because" => command == "refuse"
+        "--claim" | "--merged" | "--declined" => command == "done"
         "--kind" | "--before" => command == "rows"
         _ => false
     }
@@ -67,6 +75,7 @@ priv fn parse(args: Vec<str>) -> Cli fails { Invalid } {
             "simulate" => arg == "--fixture"
             "attach" => arg == "--dry-run"
             "rows" => arg == "--all"
+            "refuse" => arg == "--source-is-wrong"
             "inspect" => arg == "--evidence"
             _ => false
         }
@@ -85,6 +94,8 @@ priv fn parse(args: Vec<str>) -> Cli fails { Invalid } {
             }
             if flag == "--file" && (cli.command == "bug" || cli.command == "add") {
                 cli.files.push(move value)
+            } else if flag == "--overrules" {
+                cli.overrules.push(move value)
             } else {
                 cli.options.insert(move flag, move value)
             }

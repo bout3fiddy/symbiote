@@ -33,15 +33,19 @@ pub fn Plan.probe_of(plan: Plan, claim: symbiote.decisions.Claim)
     (path.clone(), command)
 }
 
-priv fn Plan.source(plan: Plan, path: str) -> Option<str> {
+pub fn Plan.source(plan: Plan, path: str) -> Option<str> {
     if (try plan.context.get(path)) is .Ok(source) { return .Some(source.clone()) }
-    try plan.hardening.get(path)
+    if !plan.hardening.contains(path) && !plan.editable.contains(path) { return .None }
+    try plan.extra_files.get(path)
 }
 
 priv fn Plan.existing_test(plan: Plan, claim: symbiote.decisions.Claim)
     -> Option<Existing> fails { symbiote.Error } {
     if claim.existing.is_none() { return .None }
     let (path, command) = plan.probe_of(claim)?
+    if !plan.context.contains(path) && !plan.hardening.contains(path) {
+        fail invalid("changed original test")
+    }
     let .Some(source) = plan.source(path) else {
         fail symbiote.Error { message: "changed original test" }
     }
@@ -63,7 +67,7 @@ priv fn Plan.hashes(plan: Plan, paths: [str]) -> Map<str, str> fails { symbiote.
         }
         let hash = std.enc.hex_32(std.crypto.sha256(source))
         assert hash.len() == 64
-        if (try hashes.get(path)).is_ok() {
+        if hashes.contains(path) {
             fail symbiote.Error { message: "duplicate verification path" }
         }
         hashes.insert(path.clone(), hash)
@@ -96,7 +100,7 @@ pub fn Plan.configuration(
         request.existing = plan.existing_test(claim)?
         request.probe = .Some(claim.probe.clone())
         if request.existing is .Some(item) {
-            if (try request.expected.get(item.path)).is_ok() {
+            if request.expected.contains(item.path) {
                 fail symbiote.Error { message: "changed original test" }
             }
             let digest = std.enc.hex_32(std.crypto.sha256(claim.probe))

@@ -25,37 +25,37 @@ pub fn feedback(repo: Repo, id: u64, decision: str) -> str needs { std.sys.Fs, s
         if decision == "regressed" && trace.outcome != .Some("landed") {
             fail Error { message: "regressed requires landed repair" }
         }
-        trace.feedback = .Some(decision.clone())
-        save_feedback(tx, trace, decision)?
-        let saved = single_trace(tx.rows(sql, [])?, id)?
-        if saved.feedback != trace.feedback { fail Error { message: "missing updated run" } }
+        let saved = amend_trace(tx, id, "'$.feedback', ?1", [decision.clone()])?
+        if saved.feedback != .Some(decision.clone()) {
+            fail Error { message: "missing updated run" }
+        }
         FeedbackResult { id, feedback: decision.clone() }
     }?
     std.json.encode(result)
 }
 
-priv fn save_feedback(tx: store.Transaction, trace: RunTrace, decision: str)
-    needs { store.SQLite } fails { Error, std.json.Bad } {
-    let id = trace.run.id
+priv fn amend_trace(tx: store.Transaction, id: u64, changes: str, values: Vec<str>)
+    -> RunTrace needs { store.SQLite } fails { Error, std.json.Bad } {
     assert id > 0
-    if trace.outcome.is_some() && !trace.stages.is_empty()
-        && trace.stages[trace.stages.len() - 1].duration_ms.is_none() {
-        fail Error { message: "a stage is running" }
-    }
-    let record = std.json.encode(trace)
-    if record.len() > TRACE_BYTES_MAX {
-        fail Error { message: "record exceeds $TRACE_BYTES_MAX bytes" }
-    }
+    assert !changes.is_empty()
     let insert = """
         INSERT INTO trace (record)
-        SELECT json_set(record, '$.feedback', ?1) FROM trace WHERE id = $id RETURNING 'ok'
+        SELECT json_set(record, $changes) FROM trace WHERE id = $id RETURNING 'ok'
         """
-    let updated = tx.rows(insert, [decision.clone()])?
-    assert updated.len() == 1
+    let updated = tx.rows(insert, values)?
+    if updated.len() != 1 { fail Error { message: "missing updated run" } }
+    let trace = single_trace(tx.rows("SELECT record FROM trace WHERE id = $id", [])?, id)?
+    if std.json.encode(trace).len() > TRACE_BYTES_MAX {
+        fail Error { message: "record exceeds $TRACE_BYTES_MAX bytes" }
+    }
     if trace.outcome is .Some(end) {
+        if !trace.stages.is_empty() && trace.stages[trace.stages.len() - 1].duration_ms.is_none() {
+            fail Error { message: "a stage is running" }
+        }
         close_steps(tx, id, end)?
         if end != "ready" && trace.run.bug is .Some(bug) { settle_bug(tx, bug, id)? }
     }
+    move trace
 }
 
 priv fn close_steps(tx: store.Transaction, id: u64, end: str)

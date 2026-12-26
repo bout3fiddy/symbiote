@@ -18,7 +18,40 @@ priv fn answer_finder(tx: store.Transaction, bug: HeldRow)
         }
     }
     let .Some(end) = answer(tx, row)? else { return }
+    looked(tx, row, end)?
+}
+
+priv fn settle_hunt(tx: store.Transaction, id: u64, run: u64)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let row = held_row(tx, id)?
+    if row.state != "taken" || row.run != .Some(run) || row.kind != "files" { return }
+    let sql = "SELECT json_quote(parent) FROM line WHERE kind='bug' AND body ->> '$.hunt'=$run"
+    let finds = tx.rows(sql, [])?
+    if finds.contains("$id") {
+        if answer(tx, row)? is .Some(end) { looked(tx, row, end)? }
+        return
+    }
+    if finds.is_empty() { fail Error { message: "no finding for repair" } }
+    let previous = """
+        SELECT count(*) FROM line JOIN run ON run.id = line.body ->> '$.hunt'
+        WHERE line.kind='bug' AND line.parent IS NOT $id
+            AND run.record ->> '$.run.row' = $id AND run.id <> $run
+        """
+    let before = std.json.decode<u32>(tx.rows(previous, [])?[0])?
     let report = open_report(tx, row)?
+    if (before > 0 && report.is_none()) || answers_count(tx, row, report)? >= queue.LOOKS_MAX {
+        finish_line(tx, row, .Interrupted)?
+        if report is .Some(above) {
+            if answer(tx, above)? is .Some(done) { finish_line(tx, above, done)? }
+        }
+        return
+    }
+    retry_line(tx, row, false)?
+}
+
+priv fn answers_count(tx: store.Transaction, row: HeldRow, report: Option<HeldRow>)
+    -> u32 needs { store.SQLite } fails { Error, std.json.Bad } {
+    let id = row.id
     let tries = row.tries
     if report.is_some() {
         let count = """
@@ -29,6 +62,14 @@ priv fn answer_finder(tx: store.Transaction, bug: HeldRow)
             """
         tries = std.json.decode<u32>(tx.rows(count, [])?[0])?
     }
+    tries
+}
+
+priv fn looked(tx: store.Transaction, row: HeldRow, end: decisions.Outcome)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let id = row.id
+    let report = open_report(tx, row)?
+    let tries = answers_count(tx, row, report)?
     let look = queue.Look { is_claimed: true, is_told: report.is_some() }
     let .Some(value) = queue.looked(end, look, tries) else {
         return retry_line(tx, row, false)?
@@ -124,34 +165,41 @@ priv fn decline_rule(tx: store.Transaction, files: HeldRow, rule: HeldRow, run: 
     }
     let why = decisions.clipped(reason.trim(), 2400)
     if why.is_empty() { fail Error { message: "say what is wrong with it" } }
-    let id = rule.id
+    refuse_rule(tx, rule.id, why, "disputed", false)?
+}
+
+priv fn refuse_rule(tx: store.Transaction, id: u64, why: str, final: str, source: bool)
+    needs { store.SQLite } fails { Error } {
+    assert !why.is_empty()
+    assert final == "declined" || final == "disputed"
     let once = """
         SELECT body ->> '$.formula.file' FROM line
         WHERE id=$id AND body ->> '$.formula' IS NOT NULL AND NOT EXISTS (
             SELECT 1 FROM line AS one WHERE one.id <= line.id AND one.body ->> '$.wrong' IS NOT NULL
             AND one.body ->> '$.formula' = line.body ->> '$.formula')
         """
-    let again = tx.rows(once, [])?
-    let end = if again.is_empty() { "disputed" } else { "stale" }
+    let again: Vec<str> = if source { [] } else { tx.rows(once, [])? }
+    let end = if !again.is_empty() && final == "disputed" { "stale" } else { final.clone() }
     let refuse = """
         UPDATE line SET state='done', outcome=?1,
-            body=json_set(body, '$.wrong', ?2, '$.is_source_wrong', json('false'))
+            body=iif(kind='behaviour', json_set(body, '$.wrong', ?2),
+                json_set(body, '$.wrong', ?2, '$.is_source_wrong', json(?3)))
         WHERE id=$id AND state <> 'taken' RETURNING id
         """
-    let refused = tx.rows(refuse, [end, move why])?
+    let refused = tx.rows(refuse, [end.clone(), why.clone(), std.json.encode(source)])?
     if refused.is_empty() { fail Error { message: "a model works on it, try again soon" } }
     let refute = """
         UPDATE line SET outcome='refuted' WHERE outcome='disputed'
             AND (parent=$id OR parent IN (SELECT id FROM line WHERE parent=$id)) RETURNING id
         """
     let _ = tx.rows(refute, [])?
-    if again.is_empty() { return }
+    if end == "disputed" { return }
     let read = """
         UPDATE line SET state='waiting', outcome=NULL, tries=0, after_ms=0
         WHERE kind='project' AND body ->> '$.path'=?1 AND state='done' AND outcome <> 'stale'
         RETURNING id
         """
-    let _ = tx.rows(read, again)?
+    if !again.is_empty() { let _ = tx.rows(read, again)? }
     let lost = """
         WITH RECURSIVE below(id) AS (
             SELECT $id UNION SELECT line.id FROM below JOIN line ON line.parent=below.id

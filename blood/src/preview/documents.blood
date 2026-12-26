@@ -1,0 +1,188 @@
+namespace symbiote
+
+priv const CONFIGURATION: str = "\n==== configuration ====\n"
+priv const WHOLE_PROJECT: str = "The application as a whole"
+
+@derive(std.Json)
+priv struct Document {
+    path: str
+    oid: str
+    part: u64
+}
+
+priv fn document_versions(project: Project) -> Map<str, str> {
+    let versions: Map<str, str> = []
+    let configs: Map<str, str> = []
+    for (path, size) in project.tree.files {
+        if size > learning.SOURCE_BYTES_MAX || !project.guidance.can_read(path) { continue }
+        let oid = project.tree.versions.get(path) ?? ""
+        assert oid.len() == 40 || oid.len() == 64
+        if path.ends_with(".cfg") {
+            let stem = path[..path.len() - 4]
+            configs.insert("${stem}.tla", oid.clone())
+        } else if (path.ends_with(".tla") || path.ends_with(".md")) && learning.source(path, size) {
+            versions.insert(path.clone(), oid.clone())
+        }
+    }
+    for (path, oid) in configs.entries() {
+        if versions.lookup(path) is .Some(module) {
+            let version = "${module}+$oid"
+            versions.insert(path.clone(), version)
+        }
+    }
+    assert versions.len() + configs.len() <= project.tree.files.len()
+    versions
+}
+
+priv fn document_text(repo: Repo, version: str) -> str needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    let text = ""
+    for oid in version.split("+") {
+        assert oid.len() == 40 || oid.len() == 64
+        let args: Vec<str> = ["cat-file", "blob", oid.clone()]
+        let blob = git_bytes(repo.root, args, learning.SOURCE_BYTES_MAX, [])?
+        if !text.is_empty() { text.push(CONFIGURATION) }
+        text.push(std.text.from_utf8_lossy(blob).replace("\0", ""))
+    }
+    assert text.len() <= learning.SOURCE_BYTES_MAX * 8
+    text
+}
+
+priv fn document_parts(text: str) -> Vec<str> {
+    let start: u64 = 0
+    let parts: Vec<str> = []
+    while text.len() - start > PART_BYTES_MAX {
+        let page = decisions.clipped(text[start..], PART_BYTES_MAX)
+        let half = page.floor_char_boundary(PART_BYTES_MAX / 2)
+        let end = page.len()
+        for mark in ["\n#", "\n\n", "\n"] {
+            if (try page[half..].rfind(mark)) is .Ok(cut) {
+                end = half + cut + 1
+                break
+            }
+        }
+        assert end > 0 && end <= PART_BYTES_MAX
+        parts.push(page[..end].clone())
+        start += end
+    }
+    parts.push(text[start..].clone())
+    assert std.text.join(parts, "") == text
+    parts
+}
+
+priv fn add_project(repo: Repo, words: str) -> u64
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let project = repo.discover(.None)?
+    let version = project.base.head.clone()
+    let text = ""
+    if words != "." {
+        let versions = document_versions(project)
+        let .Some(oid) = versions.lookup(words) else {
+            fail Error { message: "$words is no document of the project" }
+        }
+        version = oid.clone()
+        text = document_text(repo, version)?
+    }
+    let parts = if words.ends_with(".tla") { 1 } else { document_parts(text).len() }
+    assert parts > 0
+    assert !version.is_empty()
+    repo.folder()?
+    let path = std.path.join(repo.state, "symbiote.db")
+    store.change(path) { tx =>
+        refresh_document(tx, words, version, text)?
+        let first: u64 = 0
+        for part in 0..parts {
+            let name = if words == "." {
+                WHOLE_PROJECT
+            } else if parts > 1 {
+                "$words, part ${part + 1}"
+            } else {
+                words.clone()
+            }
+            let document = Document { path: words.clone(), oid: version.clone(), part }
+            let same = "[${std.json.encode(words)},${std.json.encode(version)},$part]"
+            let id = insert_row(tx, .Project, .None, name, std.json.encode(document), same)?
+            if part == 0 { first = id }
+        }
+        assert first > 0
+        first
+    }?
+}
+
+@derive(std.Json)
+priv struct Promise {
+    id: u64
+    quote: Option<str>
+    name: Option<str>
+    definition: Option<str>
+}
+
+priv fn Promise.still_said(promise: Promise, text: str) -> bool {
+    if promise.quote is .Some(quote) {
+        return quote.is_empty() || decisions.says(text, quote)
+    }
+    let .Some(name) = promise.name else { return true }
+    let .Ok(at) = (try text.rfind(CONFIGURATION)) else { return false }
+    let checks = decisions.checked_names(text[at + CONFIGURATION.len()..])
+    if name.is_empty() || !checks.contains(name) { return false }
+    decisions.is_defined(text[..at], name, promise.definition ?? "")
+}
+
+priv fn refresh_document(tx: store.Transaction, path: str, oid: str, text: str)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let replaced = tx.rows(REPLACED, [path.clone(), oid.clone()])?
+    let said: Vec<u64> = []
+    let lost: Vec<u64> = []
+    let rows = tx.rows(PROMISES, [path.clone()])?
+    for row in rows {
+        let promise = std.json.decode<Promise>(row)?
+        if promise.still_said(text) { said.push(promise.id) } else { lost.push(promise.id) }
+    }
+    assert lost.len() + said.len() == rows.len()
+    if !lost.is_empty() { let _ = tx.rows(LOSE_PROMISES, [std.json.encode(lost)])? }
+    if !replaced.is_empty() && !said.is_empty() {
+        let _ = tx.rows(REOPEN_PROMISES, [std.json.encode(said)])?
+    }
+}
+
+priv const REPLACED: str = """
+    UPDATE line SET state = 'done', outcome = 'stale'
+    WHERE kind = 'project' AND body ->> '$.path' = ?1 AND body ->> '$.oid' <> ?2
+        AND outcome IS NOT 'stale'
+        AND (state = 'waiting' OR state = 'done' AND NOT EXISTS (
+            SELECT 1 FROM line WHERE state = 'taken' AND kind IN ('behaviour', 'invariant')))
+    RETURNING id
+    """
+
+priv const PROMISES: str = """
+    SELECT json_object('id', id, 'quote', body ->> '$.quote',
+        'name', body ->> '$.formula.name', 'definition', body ->> '$.formula.definition')
+    FROM line WHERE kind IN ('behaviour', 'invariant')
+        AND ?1 IN (body ->> '$.source', body ->> '$.formula.file')
+    """
+
+priv const LOSE_PROMISES: str = """
+    WITH RECURSIVE below(id) AS (
+        SELECT value FROM json_each(?1)
+        UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
+        WHERE line.kind <> 'bug'
+    )
+    UPDATE line SET state = 'done', outcome = 'stale'
+    WHERE id IN (SELECT id FROM below) AND (state = 'waiting'
+        OR state = 'done' AND kind IN ('behaviour', 'invariant') AND outcome <> 'declined')
+    RETURNING id
+    """
+
+priv const REOPEN_PROMISES: str = """
+    WITH RECURSIVE below(id) AS (
+        SELECT line.id FROM json_each(?1) JOIN line ON line.id = value
+        WHERE outcome IS NOT 'stale'
+        UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
+        WHERE outcome IS NOT 'stale'
+    )
+    UPDATE OR IGNORE line SET state = 'waiting', outcome = NULL, tries = 0, after_ms = 0
+    WHERE id IN (SELECT id FROM below) AND outcome = 'interrupted'
+        AND kind IN ('project', 'behaviour', 'invariant', 'files')
+    RETURNING id
+    """

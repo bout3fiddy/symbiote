@@ -99,7 +99,7 @@ pub fn Repo.approvals(repo: Repo) -> Vec<std.json.Value>
         SELECT record FROM line WHERE kind = 'approval' AND state <> 'done'
             AND run IS NOT NULL ORDER BY id
         """
-    repo.values(sql)?
+    validated_approvals(repo.values(sql)?)?
 }
 
 priv fn Repo.controller(repo: Repo, approvals: Vec<std.json.Value>) -> std.json.Value

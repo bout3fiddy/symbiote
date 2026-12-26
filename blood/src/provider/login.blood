@@ -1,0 +1,17 @@
+namespace symbiote
+
+priv const KEY_BYTES_MAX: u64 = 4096
+
+priv fn login() needs { std.sys.Env, std.sys.Process } fails { Error } {
+    let .Some(value) = std.sys.Env.var("BOUNDLESS_API_KEY") else {
+        let context = "export BOUNDLESS_API_KEY before attaching"
+        fail Error { message: "$context\n\nCaused by:\n    environment variable not found" }
+    }
+    let invalid = Error { message: "invalid BOUNDLESS_API_KEY" }
+    if value.is_empty() || value.len() > KEY_BYTES_MAX { fail invalid }
+    for i in 0..value.len() {
+        let ch = value.byte(i)
+        if ch < 33 || ch > 126 { fail invalid }
+    }
+    let _ = budget.copies()?
+}

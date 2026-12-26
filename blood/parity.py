@@ -6,6 +6,9 @@ import subprocess
 import sys
 import tempfile
 
+import handoff
+import history
+
 
 def run(root, *args, status=0):
     env = {
@@ -68,6 +71,7 @@ def verifier(root, pair):
 
 def repository(root, pair):
     rust, blood = pair
+    compare(root, pair, "login", status=1)
     run(root, "git", "init", "-q", "-b", "main")
     (root / "unit.py").write_text("def answer(): return 42\n")
     run(root, "git", "add", "unit.py")
@@ -103,6 +107,11 @@ def repository(root, pair):
     compare(root, pair, "rows", "--kind", "bug", "--json")
     run(root, blood, "resume")
     compare(root, pair, "notify", status=1)
+    compare(root, pair, "next", status=1)
+    (root / "commits").unlink()
+    (root / "policy").unlink()
+    handoff.replay(root, pair, run, compare)
+    history.replay(root, pair, run, compare)
 
 
 def main():

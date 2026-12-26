@@ -1,0 +1,158 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct Closed {
+    id: u64
+    outcome: Option<str>
+    delivery: Option<Receipt>
+}
+
+@derive(std.Json)
+priv struct Reviewed {
+    id: u64
+    base: Base
+    proposal: Proposal
+    independent_review: bool = true
+    files: Vec<str>
+    proposals_only: bool
+    github_configured: bool
+    published: bool = false
+}
+
+priv fn review(repo: Repo, id: u64) -> str needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let trace = single_trace(repo.query("SELECT record FROM trace WHERE id=$id")?, id)?
+    if trace.outcome != .Some("ready") {
+        return std.json.encode(Closed { id, outcome: trace.outcome, delivery: trace.delivery })
+    }
+    let sql = "SELECT body FROM line WHERE kind='approval' AND run=$id AND state <> 'done'"
+    let pending = repo.values(sql)?
+    if pending.len() > 1 { fail Error { message: "one run is approved twice" } }
+    if pending.len() == 1 {
+        let job = checked_approval(id, pending[0])?
+        if job.policy.is_some() {
+            return "{\"id\":$id,\"pending\":${std.json.encode(job)}}"
+        }
+    }
+    let project = repo.discover(trace.runtime)?
+    if project.base != trace.run.base { fail Error { message: "stale base" } }
+    let checked = gather(repo, trace, project) catch {
+        Error { message } => {
+            let why = "the evidence of run $id no longer holds\n\nCaused by:\n    $message"
+            fail Error { message: why }
+        }
+        _ => ?
+    }
+    std.json.encode(checked)
+}
+
+priv fn gather(repo: Repo, trace: RunTrace, project: Project) -> Reviewed
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let evidence = checked_evidence(repo, trace)?
+    let .Some(runtime) = trace.runtime else { fail Error { message: "missing runtime" } }
+    assert runtime == project.runtime
+    let proposal = proposal_at(repo, trace.run)?
+    let tests = overruled(repo, trace.run)?
+    let guidance = project.guidance
+    let scope = learning.path_scope(runtime, project.tree.files, guidance, project.config)
+    if evidence.claim.existing is .Some(file) {
+        let first = trace.stages[0]
+        let baseline = first.action == "baseline" && first.result == "existing_test"
+        if !profile.is_test(runtime, file) || !guidance.readable(file)
+            || trace.changed.len() > guidance.max_files || (!baseline && first.action != "prove")
+            || blob(repo, project.base.head, file)? != evidence.claim.probe {
+            fail Error { message: "existing test evidence mismatch" }
+        }
+    }
+    let paths = trace.changed.clone()
+    paths.sort()
+    let eligible = paths.any { path => (scope.get(path) ?? "") == "eligible" }
+    if paths.is_empty() || paths.len() > guidance.fix_files_max()
+        || (trace.run.undo.is_none() && !eligible) {
+        fail Error { message: "repair outside policy" }
+    }
+    let args: Vec<str> = [
+        "diff", "--no-renames", "--name-only", "-z",
+        project.base.head.clone(), proposal.commit.clone()
+    ]
+    if git(repo.root, args, GIT_BYTES_MAX)? != "${std.text.join(paths, "\0")}\0" {
+        fail Error { message: "changed file set" }
+    }
+    for path in paths {
+        let source = (scope.get(path) ?? "") == "eligible"
+        let check = guidance.takes_checks(runtime, path)
+        let named = tests.any { item => item.path == path }
+        if !source && !check && !named { fail Error { message: "repair outside policy" } }
+        let mode = Permission { source, check, test_file: profile.is_test(runtime, path) }
+        inspect_file(repo, project.base.head, proposal.commit, path, mode, tests)?
+    }
+    let configured = (binding(repo) ?? .None).is_some()
+    let last = trace.stages[trace.stages.len() - 1].action
+    let allowed = evidence.clean && !guidance.proposals_only && last == "publish"
+    Reviewed {
+        id: trace.run.id, base: trace.run.base.clone(), proposal,
+        files: trace.changed.clone(), proposals_only: !allowed, github_configured: configured
+    }
+}
+
+priv fn proposal_at(repo: Repo, ticket: Ticket) -> Proposal needs { std.sys.Process }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(raw) = ticket.proposal else { fail Error { message: "missing proposal" } }
+    let proposal = std.json.decode<Proposal>(raw.encode())?
+    let commit = proposal.commit
+    if !commit_id(commit) || !commit_id(ticket.base.head)
+        || proposal.branch != "symbiote/${ticket.id}-${commit[..12]}" {
+        fail Error { message: "invalid proposal identity" }
+    }
+    let branch: Vec<str> = ["rev-parse", "--verify", "refs/heads/${proposal.branch}"]
+    let show: Vec<str> = ["show", "-s", "--format=%P", commit.clone()]
+    if git(repo.root, branch, GIT_BYTES_MAX)?.trim() != commit
+        || git(repo.root, show, GIT_BYTES_MAX)?.trim() != ticket.base.head {
+        fail Error { message: "changed proposal or parent" }
+    }
+    move proposal
+}
+
+priv struct Permission {
+    source: bool
+    check: bool
+    test_file: bool
+}
+
+priv fn blob(repo: Repo, head: str, file: str) -> str needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    if !learning.safe_path(file) { fail Error { message: "invalid file" } }
+    assert commit_id(head)
+    git(repo.root, ["cat-file", "blob", "$head:$file"], learning.SOURCE_BYTES_MAX)?
+}
+
+priv fn tree_mode(repo: Repo, head: str, file: str) -> str needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    let args: Vec<str> = ["--literal-pathspecs", "ls-tree", "-z", head.clone(), "--", file.clone()]
+    let entry = git(repo.root, args, GIT_BYTES_MAX)?
+    if entry.is_empty() { return "" }
+    entry.split(" ")[0].clone()
+}
+
+priv fn inspect_file(
+    repo: Repo, base: str, commit: str, file: str, allow: Permission,
+    tests: Vec<verification.Overruled>
+) needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let old = tree_mode(repo, base, file)?
+    let new = tree_mode(repo, commit, file)?
+    let allowed = if old.is_empty() {
+        allow.test_file && !allow.source && new == "100644"
+    } else {
+        old == new && (new == "100644" || new == "100755")
+    }
+    if !allowed { fail Error { message: "mode changed" } }
+    let contents = blob(repo, commit, file)?
+    if !allow.source && !old.is_empty() {
+        let before = blob(repo, base, file)?
+        if before == contents
+            || !verification.keeps_tests(file, before, contents, tests.view_of(), allow.check) {
+            fail Error { message: "hardening edit weakened existing assertions" }
+        }
+    }
+}

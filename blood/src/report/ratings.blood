@@ -41,7 +41,7 @@ priv fn report_standings(repo: Repo, runs: Vec<RunTrace>, now: u64)
             worth: recent[i].worth,
         }
         assert !models.contains(row.model)
-        models.insert(row.model.clone(), move score)
+        models.insert(row.model.clone(), score)
         jobs.insert(key, move models)
     }
     jobs

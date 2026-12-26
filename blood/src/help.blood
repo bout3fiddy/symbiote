@@ -17,7 +17,8 @@ priv fn commands() -> Vec<Command> {
     let path = "[PATH]"
     let runtime = "[--runtime <RUNTIME>] $path"
     let last = "[--last <LAST>] $path"
-    let row = "<WORDS> [--parent <ROW>] [--file <FILE>]... [--test <PATH>] $path"
+    let row = "<WORDS> [--parent <ROW>] [--file <FILE>]... [--test <PATH>]"
+    row.push(" [--patch <PATH>] [--overrules <FILE:NAME>]... $path")
     [
         command("attach", "--dry-run $runtime", "Preview the next round"),
         command("prepare", runtime, "Create or refresh a managed clone or plan a local attachment"),
@@ -26,6 +27,7 @@ priv fn commands() -> Vec<Command> {
         command("pause", path, "Stop starting new work and show active runs"),
         command("resume", path, "Go on after a pause"),
         command("notify", path, "Notify the running controller after a push or check event"),
+        command("login", "", "Check the provider configuration and local copy service"),
         command("budget", "", "Show estimated model allowance and sandbox provider capacity"),
         command("verify", path, "Run the local delivery verifier on the committed default branch"),
         command("inbox", last, "List proposals, interrupted attempts and confirmed defects"),
@@ -34,9 +36,17 @@ priv fn commands() -> Vec<Command> {
         command("feedback", "<ID> <useful|regressed> $path", "Record feedback on a run"),
         command("learn", "--file <FILE> $path", "Import accepted repair commits, one SHA per line"),
         command("policy", "[--file <FILE>] $path", "Show or import private rules from JSON"),
-        command("add", "<KIND> $row", "Add a behaviour, invariant, files or bug row"),
+        command("add", "<KIND> $row", "Add project, behaviour, invariant, files or bug"),
         command("bug", row, "Report a bug in your own words, short for add bug"),
         command("rows", "[--kind <KIND>] [--all] [--before <ID>] $path", "List rows, newest first"),
+        command("redo", "<ID> $path", "Give a merged fix the test it lacks"),
+        command("refuse", "<ROW> --because <WHY> [--source-is-wrong] $path",
+            "Record why a row is wrong"),
+        command("land", "<ID> $path", "Fast-forward a clean checkout to a verified fix"),
+        command("review", "<ID> $path", "Check the evidence and local proposal for a run"),
+        command("next", path, "Claim the next waiting fix and its proof for two hours"),
+        command("done", "<ID> [--claim <NUMBER>] (--merged <COMMIT>|--declined <WHY>) $path",
+            "Report what became of a fix you took"),
         command("simulate", "[--seed <SEED>] [--runs <RUNS>]",
             "Replay seeded success and failure traces offline with mutation checks")
     ]

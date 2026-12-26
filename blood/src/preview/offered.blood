@@ -121,7 +121,7 @@ priv fn offer(repo: Repo, row: queue.Waiting) -> Option<Offer>
 }
 
 priv fn saved_choice(
-    repo: Repo, project: Project, targets: Vec<str>, documents: Vec<str>, fresh: bool
+    repo: Repo, project: Project, targets: Vec<str>, documents: Map<str, str>, fresh: bool
 ) -> Option<Choice> needs { std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let start = queue.Start { is_told: false, can_hunt: true }
@@ -156,9 +156,12 @@ priv fn saved_choice(
                 choice.primary = name.clone()
                 choice.claim = row.title.clone()
             },
-            .Read | .Derive if next.kind == .Project && path != "." => {
+            .Derive if next.kind == .Project && path == "." => {
+                if !enough_sources(repo, next.id)? { continue }
+            },
+            .Read | .Derive if next.kind == .Project => {
                 if choice.target != path { continue }
-                let version: Option<str> = try project.tree.versions.get(path)
+                let version: Option<str> = try documents.get(path)
                 if version != row.version { continue }
             },
             _ => (),
@@ -170,7 +173,7 @@ priv fn saved_choice(
     .None
 }
 
-priv fn new_documents(repo: Repo, project: Project, documents: Vec<str>) -> Vec<str>
+priv fn new_documents(repo: Repo, documents: Map<str, str>) -> Vec<str>
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
     if documents.is_empty() { return [] }
     let sql = """
@@ -181,9 +184,20 @@ priv fn new_documents(repo: Repo, project: Project, documents: Vec<str>) -> Vec<
     for record in repo.query(sql)? {
         let version = std.json.decode<Vec<str>>(record)?
         if version.len() != 2 { fail Error { message: "invalid document row" } }
-        if (project.tree.versions.get(version[0]) ?? "") == version[1] {
+        if (documents.get(version[0]) ?? "") == version[1] {
             known.insert(version[0].clone())
         }
     }
-    documents.filter { path => !known.contains(path) }
+    documents.keys().filter { path => !known.contains(path) }
+}
+
+priv fn enough_sources(repo: Repo, before: u64) -> bool needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError } {
+    let sql = """
+        SELECT DISTINCT coalesce(body ->> '$.source', body ->> '$.formula.file') AS source
+        FROM line WHERE id < $before AND kind IN ('behaviour', 'invariant')
+        AND source IS NOT NULL AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')
+        LIMIT 2
+        """
+    repo.query(sql)?.len() >= 2
 }

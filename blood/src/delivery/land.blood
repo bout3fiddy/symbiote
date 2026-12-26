@@ -1,0 +1,123 @@
+namespace symbiote
+
+priv fn lease(repo: Repo) -> std.os.Fd needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    repo.folder()?
+    let path = std.path.join(repo.state, "controller.lock")
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    std.sys.Fs.lock(fd, .ExclusiveNonBlocking) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            fail Error { message: "a controller is running" }
+        }
+    }
+    move fd
+}
+
+priv fn land(repo: Repo, id: u64) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let lock = lease(repo)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    let _ = recover_workers(repo)?
+    if repo.automatic()? {
+        fail Error { message: "automatic GitHub delivery requires the configured checks" }
+    }
+    repo.idle()?
+    let project = repo.discover(.None)?
+    if project.guidance.proposals_only { fail Error { message: "policy requires proposals only" } }
+    let trace = single_trace(repo.query("SELECT record FROM trace WHERE id=$id")?, id)?
+    let proposal = landable(repo, trace, project.guidance)?
+    let needs_merge = project.base.head != proposal.commit
+    if needs_merge { check_parent(repo, trace.run.base, proposal.commit)? }
+    let path = std.path.join(repo.state, "symbiote.db")
+    let start = time_ms()?
+    let row = store.change(path) { tx => hold_fix(tx, id, start)? }?
+    assert row.run == .Some(id)
+    assert row.takes > 0
+    if needs_merge {
+        fast_forward(repo, proposal.commit) catch {
+            Error { message } => {
+                store.change(path) { tx => retry_line(tx, row, false)? }?
+                fail Error { message }
+            }
+            std.sys.IoError { .. } => {
+                store.change(path) { tx => retry_line(tx, row, false)? }?
+                fail Error { message: "git merge failed" }
+            }
+        }
+    }
+    let now = time_ms()?
+    store.change(path) { tx =>
+        finish_line(tx, row, .Landed)?
+        finish_fix(tx, id, "landed", now)?
+    }?
+}
+
+priv fn landable(repo: Repo, trace: RunTrace, policy: learning.Guidance) -> Proposal
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let evidence = checked_evidence(repo, trace)?
+    if !evidence.clean { fail Error { message: "clean project checks required to land" } }
+    let .Some(runtime) = trace.runtime else { fail Error { message: "missing runtime" } }
+    let exceptions = overruled(repo, trace.run)?
+    let outside = Error { message: "repair outside current policy" }
+    if trace.changed.is_empty() || trace.changed.len() > policy.fix_files_max() { fail outside }
+    for file in trace.changed {
+        if policy.selected(file) || policy.takes_checks(runtime, file) { continue }
+        if !(exceptions.any { item => item.path == file }) { fail outside }
+    }
+    let .Some(value) = trace.run.proposal else { fail Error { message: "missing proposal" } }
+    std.json.decode<Proposal>(value.encode())?
+}
+
+priv fn check_parent(repo: Repo, base: Base, commit: str)
+    needs { std.sys.Process, std.sys.Env } fails { Error, std.sys.IoError } {
+    if commit.len() != base.head.len() || !commit_id(commit) {
+        fail Error { message: "invalid commit" }
+    }
+    let parent = git(repo.root, ["rev-parse", "$commit^"], GIT_BYTES_MAX)?.trim()
+    if parent != base.head { fail Error { message: "unexpected parent" } }
+    if repo.base()? != base {
+        fail Error { message: "base changed, leaving the proposal on its branch" }
+    }
+    let status: Vec<str> = ["status", "--porcelain=v1", "--untracked-files=normal"]
+    if !git(repo.root, status, GIT_BYTES_MAX)?.is_empty() {
+        fail Error { message: "checkout has local changes" }
+    }
+    if repo.tracking is .Some(reference) {
+        let branch = reference[TRACKING_PREFIX.len()..]
+        let current: Vec<str> = ["ls-remote", "--exit-code", "origin", "refs/heads/$branch"]
+        let upstream = remote_result(repo.root, current)?
+        let known = git(repo.root, ["rev-parse", reference.clone()], GIT_BYTES_MAX)?.trim()
+        let args: Vec<str> = ["merge-base", known.clone(), "HEAD"]
+        if !upstream.starts_with("$known\t") || git(repo.root, args, GIT_BYTES_MAX)?.trim() != known {
+            fail Error { message: "remote branch changed" }
+        }
+    }
+}
+
+priv fn hold_fix(tx: store.Transaction, id: u64, now: u64) -> HeldRow
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let sql = """
+        UPDATE line SET state='taken', tries=tries+1, takes=takes+1, misses=0
+        WHERE run=$id AND kind='approval' AND state='waiting'
+            AND body ->> '$.policy' IS NULL AND after_ms <= $now RETURNING record
+        """
+    let saved = tx.rows(sql, [])?
+    if saved.len() != 1 { fail Error { message: "fix $id is not waiting" } }
+    let row = std.json.decode<HeldRow>(saved[0])?
+    let _ = checked_approval(id, row.body)?
+    assert row.state == "taken"
+    move row
+}
+
+priv fn fast_forward(repo: Repo, commit: str) needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    assert commit_id(commit)
+    let args: Vec<str> = [
+        "-c", "merge.autoStash=false", "merge", "--ff-only", "--no-edit", "--no-autostash",
+        commit.clone()
+    ]
+    let _ = git(repo.root, args, GIT_BYTES_MAX)?
+    if repo.base()?.head != commit { fail Error { message: "fast-forward did not land" } }
+}

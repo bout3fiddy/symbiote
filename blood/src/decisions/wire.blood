@@ -56,7 +56,7 @@ priv fn read_rows(body: str) -> Reply fails { std.json.Bad } {
     let rows: Vec<(u64, Vec<Entry>)> = []
     let cursor = std.json.Cursor.new(body)
     while cursor.next_elem()? is .Some(item) {
-        let row = item.clone()
+        let row = item
         let .Some(id) = row.next_elem()? else { fail malformed(cursor.offset()) }
         let id = id.as_u64()?
         let .Some(entries) = row.next_elem()? else { fail malformed(cursor.offset()) }

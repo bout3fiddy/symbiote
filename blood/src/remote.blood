@@ -68,6 +68,11 @@ priv fn managed(url: str, root: str, access: Checkout) -> Repo
 
 priv fn git_network(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.Env }
     fails { Error, std.sys.IoError } {
+    let _ = remote_result(dir, args)?
+}
+
+priv fn remote_result(dir: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env }
+    fails { Error, std.sys.IoError } {
     let env: Vec<str> = []
     let names: Vec<str> = ["HOME", "PATH", "SSH_AUTH_SOCK", "XDG_CONFIG_HOME"]
     for name in names {
@@ -75,7 +80,7 @@ priv fn git_network(dir: str, args: Vec<str>) needs { std.sys.Process, std.sys.E
     }
     assert env.len() <= names.len()
     let limit = if args[0] == "clone" { CLONE_BYTES_MAX } else { GIT_BYTES_MAX }
-    let _ = git_run(dir, args, limit, env)?
+    git_run(dir, args, limit, env)?
 }
 
 priv fn clone_into(url: str, root: str, dir: str)

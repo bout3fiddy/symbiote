@@ -1,6 +1,6 @@
 namespace symbiote
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Window {
     requested: u64
     traced: u64
@@ -9,7 +9,7 @@ priv struct Window {
     latest_ms: Option<u64> = .None
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct AdvisoryStatus { count: u64 = 0, reachable: u64 = 0 }
 
 @derive(std.Json)
@@ -156,7 +156,7 @@ priv fn suggestion(code: str) -> str {
     }
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Score { tries: f64, right: f64 }
 
 @derive(std.Json)

@@ -39,7 +39,8 @@ priv struct Preview {
 pub fn preview(repo: Repo, project: Project, json: bool) -> str
     needs { std.sys.Process, std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
-    let (targets, documents) = preview_inputs(project)
+    let targets = preview_targets(project)
+    let documents = document_versions(project)
     let runtime = project.runtime
     let tree = project.tree
     let policy = project.guidance
@@ -89,27 +90,22 @@ pub fn preview(repo: Repo, project: Project, json: bool) -> str
     if json { std.json.encode(report) } else { report.outline() }
 }
 
-priv fn preview_inputs(project: Project) -> (Vec<str>, Vec<str>) {
+priv fn preview_targets(project: Project) -> Vec<str> {
     let targets: Vec<str> = []
-    let documents: Vec<str> = []
     let runtime = project.runtime
     let tree = project.tree
     let policy = project.guidance
     for (path, size) in tree.files {
         if !learning.source(path, size) { continue }
-        if (path.ends_with(".md") || path.ends_with(".tla")) && policy.can_read(path) {
-            documents.push(path.clone())
-        }
         if policy.selected(path) && project.config.accepts(runtime, path) {
             targets.push(path.clone())
         }
     }
     assert targets.len() <= tree.files.len()
-    assert documents.len() <= tree.files.len()
-    (targets, documents)
+    targets
 }
 
-priv fn Repo.blob(repo: Repo, base: Base, path: str) -> str needs { std.sys.Process }
+pub fn Repo.blob(repo: Repo, base: Base, path: str) -> str needs { std.sys.Process }
     fails { Error, std.sys.IoError } {
     assert learning.safe_path(path)
     assert !learning.secret_path(path)
@@ -127,12 +123,12 @@ priv fn has_neighbor(repo: Repo, project: Project, target: str) -> bool needs { 
 }
 
 priv fn choose_first(
-    repo: Repo, project: Project, targets: Vec<str>, documents: Vec<str>
+    repo: Repo, project: Project, targets: Vec<str>, documents: Map<str, str>
 ) -> Choice needs { std.sys.Process, std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     assert !targets.is_empty()
     assert targets.len() <= FILES_MAX
-    let fresh = new_documents(repo, project, documents)?
+    let fresh = new_documents(repo, documents)?
     let saved = saved_choice(repo, project, targets, documents, !fresh.is_empty())?
     if saved is .Some(choice) { return choice }
     let document: Option<str> = .None
@@ -148,7 +144,8 @@ priv fn choose_first(
         let spec = target.ends_with(".tla")
         let step = if spec { "derive" } else { "read" }
         let words = target.clone()
-        if !spec && repo.blob(project.base, target)?.replace("\0", "").len() > PART_BYTES_MAX {
+        let version = documents.get(target) ?? ""
+        if !spec && document_text(repo, version)?.len() > PART_BYTES_MAX {
             words.push(", part 1")
         }
         let first = First { step, words }

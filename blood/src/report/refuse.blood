@@ -1,0 +1,213 @@
+namespace symbiote
+
+priv const NO_CONCURRENT_WORK: str = "a model works on it, try again soon"
+priv const REFUSAL_BYTES_MAX: u64 = 2400
+priv const CORRECT_SOURCE: str = "Now correct the source, or report it with symbiote bug"
+
+priv fn refuse(repo: Repo, row: u64, why: str, source: bool) -> str
+    needs { std.sys.Fs, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert row > 0
+    let path = std.path.join(repo.state, "symbiote.db")
+    if !std.sys.Fs.exists(path)? { fail Error { message: "unknown row $row" } }
+    store.change(path) { tx =>
+        let item = held_row(tx, row)?
+        let reason = decisions.clipped(why.trim(), REFUSAL_BYTES_MAX)
+        if reason.is_empty() { fail Error { message: "say what is wrong with it" } }
+        if source && item.kind != "invariant" { fail Error { message: "row $row has no source" } }
+        match item.kind {
+            "project" => fail Error { message: "row $row is a document, correct it instead" }
+            "files" => refuse_files(tx, item)?
+            "bug" => refuse_bug(tx, repo, item, reason)?
+            "proof" => {
+                let .Some(id) = item.parent else { fail Error { message: "no bug" } }
+                refuse_bug(tx, repo, held_row(tx, id)?, reason)?
+            }
+            "fix" | "approval" => refuse_fix(tx, repo, item, reason)?
+            _ => refuse_rule(tx, row, reason, "declined", source)?
+        }
+        let above = ancestor(tx, row, "bug")?
+        let next = if source { std.json.encode(CORRECT_SOURCE) } else { "null" }
+        let sql = """
+            SELECT iif(kind='invariant' AND body ->> '$.is_source_wrong' = 0,
+                json_remove(record, '$.body.is_source_wrong'), record) FROM line WHERE id=$row
+            """
+        let data = tx.rows(sql, [])?[0].clone()
+        if item.kind == "approval" && item.run.is_some() {
+            data = validated_approvals([std.json.Value.parse(data)?])?[0].encode()
+        }
+        let bug = above ?? "null"
+        "{\"row\":$data,\"bug\":$bug,\"next\":$next}"
+    }?
+}
+
+priv fn ancestor(tx: store.Transaction, row: u64, kind: str) -> Option<str>
+    needs { store.SQLite } fails { Error } {
+    let sql = """
+        WITH RECURSIVE up (id, kind, parent) AS (
+            SELECT id, kind, parent FROM line WHERE id=$row
+            UNION ALL
+            SELECT l.id, l.kind, l.parent FROM up JOIN line l ON l.id=up.parent
+            WHERE NOT (up.kind='bug' AND l.kind='fix') LIMIT 16
+        )
+        SELECT record FROM line WHERE id IN (SELECT id FROM up)
+            AND id <> $row AND kind=?1 ORDER BY id DESC LIMIT 1
+        """
+    let rows = tx.rows(sql, [kind.clone()])?
+    if rows.is_empty() { return .None }
+    .Some(rows[0].clone())
+}
+
+priv fn refuse_files(tx: store.Transaction, row: HeldRow) needs { store.SQLite } fails { Error } {
+    let .Some(rule) = row.parent else { fail Error { message: "files of no invariant" } }
+    assert rule < row.id
+    let gone = """
+        UPDATE line SET state='done', outcome='stale'
+        WHERE id=${row.id} AND state <> 'taken' RETURNING id
+        """
+    if tx.rows(gone, [])?.is_empty() { fail Error { message: NO_CONCURRENT_WORK } }
+    let find = """
+        UPDATE line SET state='waiting', outcome=NULL, tries=0, after_ms=0
+        WHERE id=$rule AND (state='done' AND outcome='written' AND added_by <> 'symbiote'
+            OR kind='bug' AND state='taken') RETURNING id
+        """
+    if tx.rows(find, [])?.is_empty() {
+        fail Error { message: "nobody can search for other files here" }
+    }
+}
+
+priv fn refuse_bug(tx: store.Transaction, repo: Repo, bug: HeldRow, why: str)
+    needs { store.SQLite, std.sys.Clock } fails { Error, std.json.Bad } {
+    let id = bug.id
+    if bug.outcome == .Some(.Disputed) && ancestor(tx, id, "invariant")? is .Some(raw) {
+        let rule = std.json.decode<HeldRow>(raw)?
+        fail Error { message: "its rule is in dispute, so refuse row ${rule.id} instead" }
+    }
+    let sql = """
+        SELECT record FROM trace WHERE record ->> '$.run.bug' = $id
+            AND record ->> '$.fingerprint' IS NOT NULL ORDER BY id DESC LIMIT 1
+        """
+    let runs = tx.rows(sql, [])?
+    if !runs.is_empty() {
+        let run = decode_trace(runs[0])?.run.id
+        if still_open(tx, run)? is .Some(fix) { turn_down(tx, repo, fix, "declined", why)? }
+        record_refusal(tx, run, "false-positive", why)?
+        settle_bug(tx, id, run)?
+    }
+    let row = held_row(tx, id)?
+    if row.state == "done" { return }
+    if row.state == "taken" { return drop_bug(tx, id)? }
+    finish_line(tx, row, .Declined)?
+    let .Some(parent) = row.parent else { return }
+    let above = held_row(tx, parent)?
+    let hunt = (row.body.get("hunt") ?? .Null).as_u64()
+    if above.state != "taken" || (above.kind != "bug" && above.run != hunt) { return }
+    let .Some(end) = answer(tx, above)? else { return }
+    if above.kind == "bug" { return finish_line(tx, above, end)? }
+    looked(tx, above, end)?
+}
+
+priv fn drop_bug(tx: store.Transaction, id: u64) needs { store.SQLite } fails { Error } {
+    assert id > 0
+    let drop = """
+        UPDATE line SET state='done', outcome='declined',
+            body=json_set(body, '$.claim', json(body -> '$.claim'))
+        WHERE id=$id AND NOT EXISTS (SELECT 1 FROM line AS part JOIN run ON run.id=part.run
+            WHERE (part.id=line.id OR part.parent=line.id)
+            AND part.state='taken' AND run.record ->> '$.outcome' IS NULL) RETURNING id
+        """
+    if tx.rows(drop, [])?.is_empty() { fail Error { message: NO_CONCURRENT_WORK } }
+    let clear = """
+        UPDATE line SET state='done', outcome='stale'
+        WHERE kind='files' AND state='waiting' AND parent=$id RETURNING id
+        """
+    let _ = tx.rows(clear, [])?
+}
+
+priv fn refuse_fix(tx: store.Transaction, repo: Repo, row: HeldRow, why: str)
+    needs { store.SQLite, std.sys.Clock } fails { Error, std.json.Bad } {
+    let .Some(run) = row.run else {
+        if row.state != "waiting" { fail Error { message: "it has ended already" } }
+        return finish_line(tx, row, .Declined)?
+    }
+    let trace = single_trace(tx.rows("SELECT record FROM trace WHERE id=$run", [])?, run)?
+    let open = still_open(tx, run)?
+    let end: Option<str> = match row.outcome {
+        .None | .Some(.Ready) | .Some(.Landed) => trace.outcome.clone()
+        .Some(value) => .Some(std.json.decode<str>(std.json.encode(value))?)
+    }
+    if end == .Some("ready") && open is .Some(fix) {
+        return turn_down(tx, repo, fix, "rejected", why)?
+    }
+    if end == .Some("landed") || end == .Some("declined") {
+        return record_refusal(tx, run, "regressed", why)?
+    }
+    if end.is_none() {
+        fail Error { message: "it is still under review, refuse it once it waits to be merged" }
+    }
+    fail Error { message: "it has ended as ${std.json.encode(end)} already" }
+}
+
+priv fn still_open(tx: store.Transaction, id: u64) -> Option<HeldRow>
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let sql = "SELECT record FROM line WHERE kind='approval' AND state <> 'done' AND run=$id"
+    let fixes = tx.rows(sql, [])?
+    if fixes.is_empty() { return .None }
+    if fixes.len() != 1 { fail Error { message: "one run is approved twice" } }
+    let row = std.json.decode<HeldRow>(fixes[0])?
+    let _ = checked_approval(id, row.body)?
+    .Some(move row)
+}
+
+priv fn turn_down(tx: store.Transaction, repo: Repo, fix: HeldRow, end: str, why: str)
+    needs { store.SQLite, std.sys.Clock } fails { Error, std.json.Bad } {
+    let .Some(run) = fix.run else { fail Error { message: "missing run" } }
+    let job = checked_approval(run, fix.body)?
+    if job.phase.get_view("merging").is_some() || job.phase.get_view("monitoring").is_some() {
+        fail Error { message: "it is being merged, try again soon" }
+    }
+    if phase_head(job.phase)?.is_some() {
+        fail Error { message: "a published fix needs GitHub branch deletion" }
+    }
+    let name = match job.policy {
+        .Some(policy) => policy.repository.clone()
+        .None => repo.root.clone()
+    }
+    let receipt = Receipt {
+        repository: name, merged: .None, gate: "missing",
+        outcome: end.clone(), note: .Some(why.clone())
+    }
+    let now = std.sys.Clock.wall().ns
+    if now < 0 { fail Error { message: "invalid clock" } }
+    let ms = now.to_u64() / 1_000_000
+    let trace = single_trace(tx.rows("SELECT record FROM trace WHERE id=$run", [])?, run)?
+    if trace.outcome != .Some("ready") { fail Error { message: "invalid delivery" } }
+    for i in 0..trace.prior_attempts.len() {
+        let stage = trace.prior_attempts[i]
+        if stage.duration_ms.is_some() { continue }
+        let duration = ms.saturating_sub(stage.started_ms)
+        let path = "$.prior_attempts[$i]"
+        let keys = "'$path.result', 'interrupted', '$path.duration_ms', $duration"
+        let _ = amend_trace(tx, run, keys, [])?
+    }
+    finish_line(tx, fix, std.json.decode<decisions.Outcome>(std.json.encode(end))?)?
+    let _ = amend_trace(tx, run, "'$.delivery', json(?1)", [std.json.encode(receipt)])?
+    let _ = finish_fix(tx, run, end, ms)?
+    explain_refusal(tx, trace, why)?
+}
+
+priv fn record_refusal(tx: store.Transaction, run: u64, label: str, why: str)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let trace = single_trace(tx.rows("SELECT record FROM trace WHERE id=$run", [])?, run)?
+    if trace.outcome.is_none() { fail Error { message: NO_CONCURRENT_WORK } }
+    if trace.fingerprint.is_none() { fail Error { message: "no finding for feedback" } }
+    let _ = amend_trace(tx, run, "'$.feedback', ?1", [label.clone()])?
+    explain_refusal(tx, trace, why)?
+}
+
+priv fn explain_refusal(tx: store.Transaction, trace: RunTrace, why: str)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    if trace.stages.is_empty() { fail Error { message: "missing stage" } }
+    let last = trace.stages.len() - 1
+    let _ = amend_trace(tx, trace.run.id, "'$.stages[$last].meter.summary', ?1", [why.clone()])?
+}

@@ -1,0 +1,112 @@
+namespace symbiote
+
+priv const OPEN_APPROVALS: str = """
+    SELECT record FROM line WHERE kind='approval' AND state<>'done'
+        AND run IS NOT NULL ORDER BY id
+    """
+
+pub fn recover_workers(repo: Repo) -> Vec<u64>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(repo.state, "symbiote.db")
+    assert path.starts_with("/")
+    if !std.sys.Fs.exists(path)? { return [] }
+    let now = std.sys.Clock.wall().ns
+    if now < 0 { fail Error { message: "invalid clock" } }
+    let now_ms = now.to_u64() / 1_000_000
+    store.change(path) { tx =>
+        let jobs: Vec<u64> = []
+        let pending = tx.rows("SELECT id FROM working ORDER BY id", [])?
+        let fixes = tx.rows(OPEN_APPROVALS, [])?
+        let previous: u64 = 0
+        for raw in pending {
+            let id = std.json.decode<u64>(raw)?
+            if id <= previous { fail Error { message: "invalid working order" } }
+            interrupt_worker(tx, id, now_ms)?
+            previous = id
+            jobs.push(id)
+        }
+        for raw in fixes {
+            let fix = std.json.decode<HeldRow>(raw)?
+            take_back_approval(tx, repo, fix, now_ms)?
+        }
+        let busy = "SELECT id FROM line WHERE kind='approval' AND state='taken' LIMIT 1"
+        if !tx.rows("SELECT id FROM working LIMIT 1", [])?.is_empty()
+            || !tx.rows(busy, [])?.is_empty() {
+            fail Error { message: "incomplete worker recovery" }
+        }
+        assert jobs.len() == pending.len()
+        jobs
+    }?
+}
+
+priv fn interrupt_worker(tx: store.Transaction, id: u64, now: u64)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let trace = single_trace(tx.rows("SELECT record FROM trace WHERE id=$id", [])?, id)?
+    let stages = trace.stages
+    let bad = Error { message: "invalid working trace" }
+    if trace.outcome.is_some() || stages.is_empty() || trace.run.target.is_empty() { fail bad }
+    let last = stages[stages.len() - 1]
+    if last.duration_ms.is_some() { fail bad }
+    let duration = now.saturating_sub(last.started_ms)
+    let retry = cut_off_worker(tx, id, now)?
+    if retry && trace.prior_attempts.len() < STAGES_MAX {
+        let changes = """
+            '$.stages', json_remove(record -> '$.stages', '$[#-1]'),
+            '$.prior_attempts', json_insert(record -> '$.prior_attempts', '$[#]',
+                json_set(record -> '$.stages[#-1]', '$.duration_ms', $duration,
+                    '$.result', 'interrupted'))
+            """
+        let updated = amend_trace(tx, id, changes, [])?
+        assert updated.stages.len() + 1 == stages.len()
+        assert updated.prior_attempts.len() == trace.prior_attempts.len() + 1
+        return
+    }
+    let changes = """
+        '$.stages[#-1].result', 'interrupted', '$.stages[#-1].duration_ms', $duration,
+        '$.finished_ms', $now, '$.outcome', 'interrupted'
+        """
+    let _ = amend_trace(tx, id, changes, [])?
+    let _ = tx.rows("DELETE FROM talk WHERE run=$id RETURNING run", [])?
+    if trace.run.row is .Some(row) && trace.run.bug.is_none() {
+        rest_interrupted(tx, id, row, now)?
+    }
+    let sql = "SELECT id FROM line WHERE kind='approval' AND run=$id AND state <> 'done'"
+    if !tx.rows(sql, [])?.is_empty() { fail Error { message: "left a fix behind" } }
+}
+
+priv fn cut_off_worker(tx: store.Transaction, id: u64, now: u64) -> bool
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let steps = """
+        SELECT record FROM line WHERE run=$id AND kind IN ('proof', 'fix')
+            AND state <> 'done' ORDER BY kind LIMIT 1
+        """
+    let rows = tx.rows(steps, [])?
+    if !rows.is_empty() {
+        let row = std.json.decode<HeldRow>(rows[0])?
+        if row.state == "waiting" {
+            let sql = """
+                UPDATE line SET state='taken', tries=tries+1, takes=takes+1, misses=0
+                WHERE id=${row.id} AND run=$id AND state='waiting' AND after_ms<=$now
+                RETURNING record
+                """
+            let held = tx.rows(sql, [])?
+            if held.is_empty() { fail Error { message: "the row is not waiting" } }
+            row = std.json.decode<HeldRow>(held[0])?
+        }
+        if row.tries == 0 { fail Error { message: "missing worker attempt" } }
+        let prior = queue.Unfinished { id, cut_offs: row.tries - 1 }
+        let left = prior.cut_off(.Killed)
+        let tries = std.num.min(row.tries, left.cut_offs)
+        update_held(tx, row, "state='waiting', after_ms=0, tries=$tries", [])?
+        return !left.is_given_up()
+    }
+    let pending = tx.rows("SELECT cut_offs FROM next WHERE run=$id", [])?
+    if pending.is_empty() { return false }
+    let old = queue.Unfinished { id, cut_offs: std.json.decode<u32>(pending[0])? }
+    let left = old.cut_off(.Killed)
+    let sql = "UPDATE next SET cut_offs=${left.cut_offs}, after_ms=0 WHERE run=$id RETURNING run"
+    assert tx.rows(sql, [])?.len() == 1
+    assert left.after_ms == 0
+    !left.is_given_up()
+}

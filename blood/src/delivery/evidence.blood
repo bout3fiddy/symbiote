@@ -1,0 +1,223 @@
+namespace symbiote
+
+priv const SEAL_DEPTH_MAX: u64 = 64
+priv const TIMEOUT_CODE: i32 = 124
+
+priv struct Evidence {
+    proof: std.json.Value
+    claim: decisions.Claim
+    clean: bool
+}
+
+priv fn digest(text: str) -> str {
+    let hex = ""
+    std.enc.push_hex(mut hex, std.crypto.sha256(text), 32)
+    assert hex.len() == 64
+    hex
+}
+
+priv fn ordered(value: std.json.Value, mut output: str, depth: u64) fails { Error } {
+    if depth > SEAL_DEPTH_MAX { fail Error { message: "evidence nested too deeply" } }
+    match value {
+        .Object { keys, values } => {
+            let order: Vec<u64> = []
+            for i in 0..keys.len() { order.push(i) }
+            order.sort_by { a, b => std.text.cmp(keys[a], keys[b]) }
+            output.push("{")
+            for i in 0..order.len() {
+                let key = keys[order[i]]
+                if i > 0 {
+                    if key == keys[order[i - 1]] { fail Error { message: "duplicate field" } }
+                    output.push(",")
+                }
+                output.push(std.json.encode(key))
+                output.push(":")
+                ordered(values[order[i]], mut output, depth + 1)?
+            }
+            output.push("}")
+        }
+        .List { items } => {
+            output.push("[")
+            for i in 0..items.len() {
+                if i > 0 { output.push(",") }
+                ordered(items[i], mut output, depth + 1)?
+            }
+            output.push("]")
+        }
+        _ => output.push(value.encode())
+    }
+}
+
+priv fn seal(trace: RunTrace, candidate: std.json.Value, end: u64) -> str
+    fails { Error, std.json.Bad } {
+    assert end < trace.stages.len()
+    assert trace.stages[end].action == "publish"
+    let stages: Vec<ReportStage> = []
+    for i in 0..=end { stages.push(trace.stages[i].clone()) }
+    let parts: Vec<str> = [
+        std.json.encode(trace.run), candidate.encode(), std.json.encode(trace.runtime),
+        std.json.encode(trace.changed), std.json.encode(stages)
+    ]
+    let text = ""
+    ordered(std.json.Value.parse("[${std.text.join(parts, ",")}]")?, mut text, 0)?
+    digest(text)
+}
+
+priv fn checked_evidence(repo: Repo, trace: RunTrace) -> Evidence
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    if trace.outcome != .Some("ready") || trace.feedback == .Some("false-positive") {
+        fail Error { message: "proposal is not ready" }
+    }
+    let rules = publication(trace.stages)?
+    let id = trace.run.id
+    let query = "SELECT coalesce(proof -> '$.candidate', 'null') FROM run WHERE id=$id"
+    let candidate = repo.values(query)?.get(0) ?? .Null
+    if trace.seal != .Some(seal(trace, candidate, rules.end)?) {
+        fail Error { message: "missing or changed evidence" }
+    }
+    let proof = candidate.get("proof") ?? .Null
+    let claim = std.json.decode<decisions.Claim>((proof.get("claim") ?? .Null).encode())?
+    let .Some(failure) = (proof.get("failure") ?? .Null).as_str() else {
+        fail Error { message: "missing failure" }
+    }
+    let name = match claim.existing {
+        .Some(file) => "${trace.run.target}\0$file\0${claim.title}"
+        .None => trace.run.target.clone()
+    }
+    let key = digest("$name\0${claim.probe.trim()}")
+    if failure.is_empty() || claim.probe.is_empty() || trace.fingerprint != .Some(key.clone()) {
+        fail Error { message: "probe mismatch" }
+    }
+    let finders = related_models(repo, trace.run, key)?
+    check_panel(trace.stages, rules, finders)?
+    let before = trace.stages[rules.prove].meter
+    let after = trace.stages[rules.repair + 1].meter
+    Evidence { proof, claim, clean: passed(before, after, failure)? }
+}
+
+priv struct Sequence {
+    prove: u64
+    repair: u64
+    end: u64
+}
+
+priv fn publication(stages: Vec<ReportStage>) -> Sequence fails { Error } {
+    let prove = stages.len()
+    let judge = stages.len()
+    let repair = stages.len()
+    for i in 0..stages.len() {
+        match stages[i].action {
+            "prove" => prove = i
+            "judge" => judge = i
+            "repair" => repair = i
+            "publish" => {
+                if prove + 1 != judge || judge >= repair || repair + 3 != i {
+                    fail Error { message: "incomplete verification sequence" }
+                }
+                return Sequence { prove, repair, end: i }
+            }
+            _ => ()
+        }
+    }
+    fail Error { message: "missing publication" }
+}
+
+priv fn voters(meter: Reading, forbidden: Set<str>) -> u64 fails { Error } {
+    let families: Set<str> = []
+    for call in meter.calls {
+        if call.reason != .Some("approved") { continue }
+        let .Some(model) = call.model else { continue }
+        let family = decisions.model_family(model)
+        if forbidden.contains(family) { fail Error { message: "panel lacked family independence" } }
+        let _ = families.insert(move family)
+    }
+    assert families.len() <= meter.calls.len()
+    families.len()
+}
+
+priv fn check_panel(stages: Vec<ReportStage>, at: Sequence, related: Set<str>) fails { Error } {
+    let plan: Vec<(u64, str, str)> = [
+        (at.prove, "prove", "reproduced"),
+        (at.prove + 1, "judge", "approved"),
+        (at.repair, "repair", "proposed"),
+        (at.repair + 1, "verify", "passed"),
+        (at.repair + 2, "review", "approved"),
+        (at.end, "publish", "completed")
+    ]
+    for (i, action, result) in plan {
+        let stage = stages[i]
+        if stage.action != action || stage.result != result || stage.duration_ms.is_none() {
+            fail Error { message: "incomplete or out-of-order review" }
+        }
+    }
+    let author = stages[at.repair].meter.model ?? ""
+    if author.is_empty() { fail Error { message: "missing author" } }
+    let count = voters(stages[at.prove + 1].meter, related)?
+    let excluded = related.clone()
+    let _ = excluded.insert(decisions.model_family(author))
+    let review = stages[at.repair + 2].meter
+    let hand = author != "agent" && review.model == .Some("agent")
+    let votes = voters(review, excluded)?
+    if count == 0 || (!hand && votes < decisions.MAJORITY) {
+        fail Error { message: "panel incomplete" }
+    }
+}
+
+priv fn passed(before: Reading, after: Reading, failure: str) -> bool fails { Error } {
+    let expected = "assertion:${digest(failure)}"
+    let mismatch = Error { message: "reproduction mismatch" }
+    if before.replays.len() != decisions.REPLAYS || after.replays.len() != decisions.REPLAYS {
+        fail mismatch
+    }
+    for i in 0..decisions.REPLAYS {
+        if before.replays[i] != expected || after.replays[i] != "pass" { fail mismatch }
+    }
+    let incomplete = Error { message: "project checks incomplete" }
+    let suite: Option<u64> = .None
+    for check in after.checks {
+        if check.phase == "check" { suite = .Some(std.num.max(suite ?? 0, check.index)) }
+    }
+    let .Some(last) = suite else { fail incomplete }
+    let differential = after.differential_pass ?? false
+    for check in after.checks {
+        if check.code == 0 { continue }
+        if !differential || check.phase != "check" || check.index != last
+            || check.code == TIMEOUT_CODE { fail incomplete }
+    }
+    for result in after.guards.values_view() {
+        if result != "pass" { fail incomplete }
+    }
+    !differential
+}
+
+priv fn related_models(repo: Repo, ticket: Ticket, key: str) -> Set<str>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    assert key.len() == 64
+    let row = ticket.row ?? 0
+    let sql = """
+        WITH matches AS (
+            SELECT id, record ->> '$.run.bug' AS bug FROM run
+            WHERE id=${ticket.id} OR record ->> '$.fingerprint'='$key'
+        ), related AS (
+            SELECT id FROM matches UNION SELECT id FROM run
+            WHERE record ->> '$.run.bug' IN (SELECT bug FROM matches)
+        ), readers AS (
+            SELECT stage.record ->> '$.meter.model' AS model FROM run JOIN stage ON stage.run=run.id
+            WHERE run.record ->> '$.run.row'=$row AND stage.record ->> '$.action'='find'
+            AND stage.record ->> '$.result' <> 'written' AND model IS NOT NULL
+            ORDER BY run.id DESC LIMIT 2
+        )
+        SELECT model FROM readers
+        UNION SELECT added_by FROM line WHERE id=$row AND kind='invariant'
+        UNION SELECT body ->> '$.finder' FROM line
+            WHERE body ->> '$.finder' IS NOT NULL AND id IN (SELECT bug FROM matches)
+        UNION SELECT record ->> '$.meter.model' FROM stage WHERE run IN related
+            AND record ->> '$.action'='hunt' AND record ->> '$.result'='found'
+            AND record ->> '$.meter.model' IS NOT NULL
+        """
+    let families: Set<str> = []
+    for model in move repo.query(sql)? {
+        let _ = families.insert(decisions.model_family(model))
+    }
+    families
+}

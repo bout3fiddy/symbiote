@@ -1,0 +1,11 @@
+namespace symbiote
+
+priv fn fixture_git(path: str, args: Vec<str>) -> str needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    let identity: Vec<str> = [
+        "GIT_AUTHOR_NAME=Replay", "GIT_AUTHOR_EMAIL=local@example.org",
+        "GIT_COMMITTER_NAME=Replay", "GIT_COMMITTER_EMAIL=local@example.org"
+    ]
+    assert path.starts_with("/")
+    git_run(path, args, GIT_BYTES_MAX, identity)?.trim()
+}

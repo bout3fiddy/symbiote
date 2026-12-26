@@ -31,7 +31,7 @@ priv struct Repeat {
     target: str
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct DurationReport {
     p50: Option<u64> = .None
     p95: Option<u64> = .None

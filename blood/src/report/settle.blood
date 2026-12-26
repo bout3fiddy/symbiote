@@ -9,6 +9,7 @@ priv struct HeldRow {
     parent: Option<u64>
     outcome: Option<decisions.Outcome>
     takes: u64
+    after_ms: u64
     tries: u32
     added_by: str
     body: std.json.Value
@@ -136,7 +137,7 @@ priv fn settle_bug(tx: store.Transaction, bug: u64, run: u64)
 }
 
 priv fn leave_behind(tx: store.Transaction, bug: u64, run: u64)
-    needs { store.SQLite } fails { Error, std.json.Bad } {
+    needs { store.SQLite } fails { Error } {
     let sql = """
         WITH RECURSIVE up (id, kind, parent, added_by) AS (
             SELECT id, kind, parent, added_by FROM line WHERE id = $bug

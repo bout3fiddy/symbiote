@@ -1,0 +1,81 @@
+namespace symbiote
+
+priv fn uphold(tx: store.Transaction, rule: u64, given: Bug, words: str)
+    -> u64 needs { store.SQLite } fails { Error, std.json.Bad } {
+    let sql = """
+        SELECT bug.record FROM line JOIN line AS bug ON bug.parent = line.id
+        WHERE line.parent = $rule AND line.kind = 'files' AND bug.kind = 'bug'
+            AND (bug.state <> 'done' OR bug.outcome = 'disputed' OR bug.added_by = 'agent'
+                AND bug.outcome NOT IN ('landed', 'duplicate', 'declined'))
+        ORDER BY bug.outcome IS NOT 'disputed', bug.state = 'done', bug.id DESC LIMIT 1
+        """
+    let finds = tx.rows(sql, [])?
+    if finds.is_empty() { fail Error { message: "row $rule has no find to go on with" } }
+    let find = std.json.decode<HeldRow>(finds[0])?
+    let .Some(parent) = find.parent else { fail Error { message: "a find with no parent" } }
+    uphold_pair(tx, parent, rule)?
+    let sought = if given.claim.is_some() {
+        given.clone()
+    } else {
+        std.json.decode<Bug>(find.body.encode())?
+    }
+    let bug = adopt_report(tx, rule, find, sought, words)?
+    let fixed = bug.outcome == .Some(.Landed)
+    if given.claim.is_some() && !fixed { let _ = prove_bug(tx, bug, given)? }
+    let .Some(claim) = sought.claim else { fail Error { message: "a find without a test" } }
+    join_reports(tx, bug.id, claim, words)?
+    prefer(tx, bug.id, .Some(words.clone()))?
+    let rows = tx.rows("SELECT words FROM line WHERE id=${bug.id}", [])?
+    if rows.is_empty() || !rows[0].contains(words) {
+        let why = "say it in 1 to $WORDS_MAX characters, with all said before"
+        fail Error { message: why }
+    }
+    if fixed {
+        let row = held_row(tx, parent)?
+        if row.state == "taken" && answer(tx, row)? is .Some(end) { looked(tx, row, end)? }
+    }
+    overrule(tx, rule, bug.id, given)?
+}
+
+priv fn uphold_pair(tx: store.Transaction, id: u64, rule: u64) needs { store.SQLite }
+    fails { Error } {
+    let sql = """
+        UPDATE line SET outcome=iif(kind='invariant', 'written', NULL),
+            state=CASE kind WHEN 'bug' THEN 'waiting' WHEN 'files' THEN 'taken' ELSE 'done' END
+        WHERE id IN ($id,$rule) AND state='done' AND (outcome='disputed' OR kind='bug')
+        RETURNING id
+        """
+    let rows = tx.rows(sql, [])?
+    assert rows.len() <= 2
+}
+
+priv fn adopt_report(tx: store.Transaction, rule: u64, find: HeldRow, sought: Bug, words: str)
+    -> HeldRow needs { store.SQLite } fails { Error, std.json.Bad } {
+    let known = known_bug(tx, .Some(words.clone()), sought, true)?
+    if known is .Some(twin) && twin.id != find.id {
+        let claim = twin.body.get("claim") ?? std.json.Value.Null
+        if !claim.is_null() {
+            let id = twin.id
+            let sql = """
+                UPDATE line SET (parent, body)=(SELECT other.parent,
+                    json_set(line.body, '$.hunt', other.body ->> '$.hunt')
+                    FROM line AS other WHERE other.id=${find.id})
+                WHERE id=$id AND parent IS NULL AND id > ${find.parent ?? 0}
+                RETURNING id
+                """
+            if find.outcome.is_none() || tx.rows(sql, [])?.is_empty() {
+                fail Error { message: "row $id is about the same bug already" }
+            }
+            let replace = """
+                UPDATE line SET outcome='duplicate', added_by='agent',
+                    body=json_set(body, '$.claim', json(?1))
+                WHERE id=${find.id} AND state='done' RETURNING id
+                """
+            let rows = tx.rows(replace, [claim.encode()])?
+            assert rows.len() == 1
+            return twin
+        }
+    }
+    uphold_pair(tx, find.id, rule)?
+    find.clone()
+}

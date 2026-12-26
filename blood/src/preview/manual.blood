@@ -1,0 +1,205 @@
+namespace symbiote
+
+priv fn stands_on(kind: queue.Kind, row: HeldRow) fails { Error } {
+    let id = row.id
+    let expected = match kind {
+        .Invariant => "behaviour",
+        .Files => "invariant",
+        .Bug if row.kind == "invariant" => "invariant",
+        .Bug | .Approval => "fix",
+        _ => "bug",
+    }
+    if row.kind != expected {
+        fail Error { message: "row $id is no ${std.json.encode(expected)}" }
+    }
+    if row.outcome is .Some(end) {
+        let over = match row.kind {
+            "fix" if kind == .Bug => end != .Ready,
+            "bug" | "fix" => true,
+            _ if end == .Disputed => kind != .Bug,
+            _ => end == .Stale || end == .Declined,
+        }
+        if over { fail Error { message: "row $id has ended" } }
+    }
+    if kind == .Approval {
+        let attempts = row.body.get("attempts") ?? std.json.Value.Null
+        let author = (attempts.get("author") ?? std.json.Value.Null).as_str()
+        if author.is_none() || author == .Some("agent") {
+            let why = "row $id was written by hand, so models review it once its tests have passed"
+            fail Error { message: why }
+        }
+    }
+}
+
+priv fn given_bug(
+    entry: Entry, files: Vec<Place>, runtime: str, tests: Vec<verification.Overruled>
+) -> Bug {
+    assert files.len() <= 1
+    assert entry.kind == .Bug || entry.kind == .Proof
+    let bug = Bug { overruled: tests.clone() }
+    if !files.is_empty() {
+        bug.target = .Some(files[0].path.clone())
+        bug.runtime = .Some(runtime.clone())
+    }
+    if entry.probe is .Some(probe) {
+        let title = decisions.clipped(entry.words.lines()[0], TITLE_BYTES_MAX)
+        bug.claim = .Some(decisions.Claim { title, probe: probe.clone() })
+    }
+    bug
+}
+
+priv fn bug_key(bug: Bug, words: str) -> str {
+    let request = if bug.claim.is_some() { "null" } else { std.json.encode(words) }
+    let target = std.json.encode(bug.target)
+    let undo = std.json.encode(bug.undo)
+    let probe = "null"
+    let title = "null"
+    if bug.claim is .Some(claim) {
+        probe = std.json.encode(claim.probe)
+        if claim.existing.is_some() { title = std.json.encode(claim.title) }
+    }
+    "[$request,$target,$undo,$probe,$title]"
+}
+
+priv fn add_bug(tx: store.Transaction, entry: Entry, given: Bug, above: Option<HeldRow>)
+    -> u64 needs { store.SQLite } fails { Error, std.json.Bad } {
+    if above is .Some(parent) {
+        if entry.kind == .Proof { return prove_bug(tx, parent, given)? }
+        if parent.kind == "invariant" { return uphold(tx, parent.id, given, entry.words)? }
+        let run = parent.run ?? 0
+        let sql = "SELECT id FROM run WHERE id=$run AND record ->> '$.outcome'='landed'"
+        if tx.rows(sql, [])?.is_empty() {
+            fail Error { message: "row ${parent.id} is not merged" }
+        }
+    }
+    let words = entry.words
+    let same = known_bug(tx, .Some(words.clone()), given, false)?
+    if same is .Some(row) {
+        if entry.parent.is_some() && entry.parent != row.parent {
+            let why = "row ${row.id} is this bug already, and not below that fix"
+            fail Error { message: why }
+        }
+        if given.claim is .Some(claim) {
+            let _ = prove_bug(tx, row, given)?
+            join_reports(tx, row.id, claim, words)?
+        }
+        prefer(tx, row.id, .Some(words.clone()))?
+        return overrule(tx, row.id, row.id, given)?
+    }
+    insert_row(tx, .Bug, entry.parent, words, std.json.encode(given), bug_key(given, words))?
+}
+
+priv fn known_bug(tx: store.Transaction, words: Option<str>, given: Bug, landed: bool)
+    -> Option<HeldRow> needs { store.SQLite } fails { Error, std.json.Bad } {
+    let sql = """
+        SELECT record FROM line WHERE kind='bug'
+            AND (state <> 'done' OR ${if landed { "1" } else { "0" }} AND outcome='landed'
+                AND parent IS NULL)
+            AND (body ->> '$.claim.probe' = ?2 ->> '$.probe'
+                OR instr(char(10)||words||char(10),char(10)||json_extract(?1,'$')||char(10)))
+        ORDER BY state='done', coalesce(body ->> '$.claim.probe' = ?2 ->> '$.probe',0) DESC, id
+        LIMIT 1
+        """
+    let rows = tx.rows(sql, [std.json.encode(words), std.json.encode(given.claim)])?
+    if rows.is_empty() { return .None }
+    .Some(std.json.decode<HeldRow>(rows[0])?)
+}
+
+priv fn prefer(tx: store.Transaction, id: u64, words: Option<str>) needs { store.SQLite }
+    fails { Error } {
+    let sql = """
+        UPDATE line SET added_by='agent', after_ms=iif(state='waiting',0,after_ms),
+            words=CASE WHEN json_extract(?1,'$') IS NULL THEN words
+                WHEN added_by <> 'agent' THEN json_extract(?1,'$')
+                WHEN instr(char(10)||words||char(10),char(10)||json_extract(?1,'$')||char(10))
+                    OR length(words||json_extract(?1,'$')) >= 2000 THEN words
+                ELSE words||char(10)||json_extract(?1,'$') END
+        WHERE id=$id AND (state <> 'done' OR outcome='landed') RETURNING id
+        """
+    let _ = tx.rows(sql, [std.json.encode(words)])?
+}
+
+priv fn prove_bug(tx: store.Transaction, row: HeldRow, given: Bug)
+    -> u64 needs { store.SQLite } fails { Error, std.json.Bad } {
+    let id = row.id
+    let bug = std.json.decode<Bug>(row.body.encode())?
+    let .Some(claim) = given.claim else { fail Error { message: "missing test" } }
+    if bug.claim is .Some(old) && old.probe == claim.probe { return id }
+    if row.outcome.is_none() && (bug.claim.is_some() || has_find(tx, id)?) {
+        fail Error { message: "row $id has its test already" }
+    }
+    if given.target.is_some() { bug.target = given.target.clone() }
+    if bug.target.is_none() { fail Error { message: "name the --file the test stands beside" } }
+    if given.runtime.is_some() { bug.runtime = given.runtime.clone() }
+    bug.claim = given.claim.clone()
+    if known_bug(tx, .None, bug, false)? is .Some(other) {
+        fail Error { message: "row ${other.id} has this test already" }
+    }
+    let sql = """
+        UPDATE line SET state='waiting', tries=0, after_ms=0, body=?1, same=?2
+        WHERE id=$id AND state <> 'done' AND NOT EXISTS (
+            SELECT 1 FROM run WHERE run.id=line.run AND line.state='taken'
+                AND record ->> '$.outcome' IS NULL)
+        RETURNING id
+        """
+    if tx.rows(sql, [std.json.encode(bug), bug_key(bug, "")])?.is_empty() {
+        fail Error { message: "a model looks for its files right now, try again soon" }
+    }
+    retire_search(tx, id)?
+    id
+}
+
+priv fn has_find(tx: store.Transaction, id: u64) -> bool needs { store.SQLite } fails { Error } {
+    let sql = """
+        SELECT bug.id FROM line JOIN line AS bug ON bug.parent=line.id
+        WHERE line.parent=$id AND line.kind='files' AND bug.kind='bug' AND bug.state <> 'done'
+        LIMIT 1
+        """
+    !tx.rows(sql, [])?.is_empty()
+}
+
+priv fn retire_search(tx: store.Transaction, id: u64) needs { store.SQLite } fails { Error } {
+    let sql = """
+        UPDATE line SET state='done', outcome='stale'
+        WHERE kind='files' AND state='waiting' AND parent=$id RETURNING id
+        """
+    let _ = tx.rows(sql, [])?
+}
+
+priv fn join_reports(tx: store.Transaction, bug: u64, claim: decisions.Claim, words: str)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let query = """
+        SELECT id FROM line WHERE kind='bug' AND state <> 'done' AND body ->> '$.claim' IS NULL
+            AND instr(char(10)||words||char(10),char(10)||?1||char(10))
+        """
+    for row in tx.rows(query, [words.clone()])? {
+        let id = std.json.decode<u64>(row)?
+        assert id != bug
+        if has_find(tx, id)? { continue }
+        let sql = """
+            UPDATE line SET state='done', outcome='duplicate',
+                body=json_set(body, '$.claim', json(?1))
+            WHERE id=$id AND NOT EXISTS (SELECT 1 FROM line AS part JOIN run ON run.id=part.run
+                WHERE (part.id=line.id OR part.parent=line.id) AND part.state='taken'
+                    AND run.record ->> '$.outcome' IS NULL)
+            RETURNING words
+            """
+        let changed = tx.rows(sql, [std.json.encode(claim)])?
+        if changed.is_empty() { fail Error { message: "a model works on it, try again soon" } }
+        retire_search(tx, id)?
+        prefer(tx, bug, .Some(changed[0].clone()))?
+    }
+}
+
+priv fn overrule(tx: store.Transaction, rule: u64, bug: u64, given: Bug)
+    -> u64 needs { store.SQLite } fails { Error } {
+    if !given.overruled.is_empty() {
+        let sql = """
+            UPDATE line SET body=iif(id=$rule, json_set(body,'$.overruled',json(?1)),
+                json_remove(body,'$.overruled')) WHERE id IN ($rule,$bug) RETURNING id
+            """
+        let rows = tx.rows(sql, [std.json.encode(given.overruled)])?
+        assert rows.len() == if rule == bug { 1 } else { 2 }
+    }
+    bug
+}

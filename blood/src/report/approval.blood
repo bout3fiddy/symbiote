@@ -1,0 +1,102 @@
+namespace symbiote
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Approval {
+    policy: Option<Binding>
+    base: str
+    branch: str
+    commit: str
+    tree: str
+    proven_on: Option<str>
+    rechecked_after: u64
+    failure: Option<str>
+    left: queue.Unfinished = queue.Unfinished { id: 0 }
+    verified_tree: Option<str>
+    refused: Option<str>
+    tries: u32
+    failed: Vec<str>
+    merged_nr: Option<u32>
+    phase: std.json.Value
+}
+
+priv fn commit_id(value: str) -> bool {
+    if value.len() != 40 { return false }
+    for i in 0..value.len() {
+        if !std.text.is_ascii_hexdigit(value.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn phase_head(phase: std.json.Value) -> Option<str> fails { Error } {
+    if phase.as_str() == .Some("preparing") { return .None }
+    let names: Vec<str> = ["publishing", "checking", "merging", "monitoring"]
+    if phase.is_object() && phase.len() == 1 {
+        for name in names {
+            let hash = (phase.get(name) ?? .Null).as_str()
+            if hash.is_some() { return move hash }
+        }
+    }
+    fail Error { message: "invalid delivery" }
+}
+
+priv fn validated_approvals(rows: Vec<std.json.Value>)
+    -> Vec<std.json.Value> fails { Error, std.json.Bad } {
+    let checked: Vec<std.json.Value> = []
+    for row in rows {
+        let .Some(id) = (row.get("run") ?? .Null).as_u64() else {
+            fail Error { message: "missing run" }
+        }
+        let delivery = checked_approval(id, row.get("body") ?? .Null)?
+        let record = std.json.decode<Map<str, std.json.Value>>(row.encode())?
+        record.insert("body", std.json.Value.parse(std.json.encode(delivery))?)
+        checked.push(std.json.Value.parse(std.json.encode(record))?)
+    }
+    assert checked.len() == rows.len()
+    checked
+}
+
+priv fn checked_approval(id: u64, body: std.json.Value) -> Approval fails { Error, std.json.Bad } {
+    assert id > 0
+    let delivery = std.json.decode<Approval>(body.encode())?
+    if delivery.policy is .Some(policy) { validate_binding(policy)? }
+    let head = phase_head(delivery.phase)?
+    let merged = !(delivery.phase.get("monitoring") ?? .Null).is_null()
+    let invalid = Error { message: "invalid delivery" }
+    if !commit_id(delivery.base) || !commit_id(delivery.commit) || !commit_id(delivery.tree)
+        || (delivery.proven_on is .Some(base) && !commit_id(base))
+        || (delivery.verified_tree is .Some(tree) && !commit_id(tree))
+        || (delivery.refused is .Some(refusal) && !commit_id(refusal))
+        || delivery.left.id != id || delivery.tries >= decisions.TRIES_MAX
+        || (delivery.tries == 0 && !delivery.failed.is_empty())
+        || delivery.merged_nr.is_some() != merged
+        || (head is .Some(hash) && (!commit_id(hash) || hash == delivery.base)) {
+        fail invalid
+    }
+    if delivery.branch != "symbiote/$id-${delivery.commit[0..12]}" { fail invalid }
+    move delivery
+}
+
+priv fn answers(tx: store.Transaction, id: u64, claim: Option<u32>) -> HeldRow
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let sql = """
+        SELECT record FROM line WHERE kind='approval' AND state <> 'done' AND run=$id
+        """
+    let rows = tx.rows(sql, [])?
+    let waiting = Error { message: "fix $id is not waiting" }
+    if rows.len() != 1 { fail waiting }
+    let row = std.json.decode<HeldRow>(rows[0])?
+    assert row.run == .Some(id)
+    assert row.outcome.is_none()
+    let delivery = checked_approval(id, row.body)?
+    if row.state != "waiting" || delivery.policy.is_some() { fail waiting }
+    let current = match claim {
+        .Some(number) => number > 0 && number.to_u64() == row.takes
+        .None => row.after_ms == 0
+    }
+    if !current {
+        let why = "only the claim that symbiote next gave last can answer for fix $id"
+        fail Error { message: why }
+    }
+    move row
+}

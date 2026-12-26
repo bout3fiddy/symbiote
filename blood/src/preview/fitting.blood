@@ -1,0 +1,93 @@
+namespace symbiote
+
+priv fn fitting(repo: Repo, project: Project, entry: Entry) -> decisions.Edit
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Some(id) = entry.parent else { fail Error { message: "no bug" } }
+    let rows = repo.query("SELECT record FROM line WHERE id=$id")?
+    if rows.is_empty() { fail Error { message: "unknown row $id" } }
+    let row = std.json.decode<HeldRow>(rows[0])?
+    stands_on(.Fix, row)?
+    let bug = std.json.decode<Bug>(row.body.encode())?
+    let missing = Error { message: "row $id has no test yet, add a proof first" }
+    let .Some(target) = bug.target else { fail missing }
+    let .Some(claim) = bug.claim else { fail missing }
+    let runtime = bug.runtime ?? project.runtime
+    let tree = project.tree
+    let recipe = project.config.recipe(runtime, target, project.package, tree.paths)?
+    let plan = verification.Plan {
+        recipe,
+        target: target.clone(),
+        max_files: project.guidance.max_files,
+        undo: bug.undo.is_some(),
+    }
+    editable_files(mut plan, project, claim.existing.is_none())?
+    let ticket = Ticket { id, base: project.base.clone(), target: target.clone(), bug: .Some(id) }
+    plan.overruled = overruled(repo, ticket)?
+    for item in plan.overruled {
+        let path = item.path
+        if plan.editable.contains(path) || plan.hardening.contains(path) { continue }
+        let .Some(mode) = tree.modes.lookup(path) else { fail Error { message: "missing mode" } }
+        plan.hardening.insert(path.clone(), mode.clone())
+        plan.closed.insert(path.clone())
+    }
+    let patch = entry.patch ?? ""
+    for path in verification.patch_paths(repo.state, patch)? {
+        if !tree.versions.contains(path) { continue }
+        if !plan.editable.contains(path) && !plan.hardening.contains(path) { continue }
+        let text = repo.blob(project.base, path)?
+        plan.extra_files.insert(path.clone(), text)
+    }
+    let edits = plan.edits(repo.state, patch)?
+    assert !edits.is_empty()
+    let edit = decisions.Edit { edits, r#test: entry.probe.clone() }
+    let _ = plan.kept_tests(edit) catch {
+        Error { message } => fail Error { message: "the patch does not fit: $message" }
+    }
+    if plan.kept_test.is_none() { edit.r#test = .None }
+    assert edit.r#test.is_some() == plan.kept_test.is_some()
+    edit
+}
+
+priv fn editable_files(mut plan: verification.Plan, project: Project, keep: bool) fails { Error } {
+    let runtime = plan.recipe.runtime
+    let policy = project.guidance
+    let tree = project.tree
+    for (path, size) in tree.files {
+        if size > learning.SOURCE_BYTES_MAX { continue }
+        let allowed = policy.selected(path) && project.config.accepts(runtime, path)
+        let mode = tree.modes.get(path) ?? ""
+        if allowed && learning.source(path, size) {
+            plan.editable.insert(path.clone(), mode.clone())
+        } else if policy.takes_checks(runtime, path) {
+            if (path.split("/").any { part => part.starts_with(".") }) { continue }
+            plan.hardening.insert(path.clone(), mode.clone())
+        }
+    }
+    if !plan.editable.contains(plan.target) {
+        fail Error { message: "target not eligible at revision" }
+    }
+    if !policy.retain_regression { return }
+    let package = profile.package_for(runtime, plan.target, tree.paths)
+    let .Some(own) = profile.own_test(runtime, plan.target, package) else { return }
+    if plan.recipe.test_command(own, .Some("name")).is_none() { return }
+    if !tree.paths.contains(own) && policy.takes_checks(runtime, own) {
+        plan.hardening.insert(own.clone(), "100644")
+    }
+    if !keep { return }
+    let choices = plan.hardening.keys()
+    choices.sort()
+    let nearest: u64 = 0
+    for path in choices {
+        if plan.recipe.test_command(path, .Some("name")).is_none() { continue }
+        let count: u64 = 0
+        while count < std.num.min(path.len(), own.len()) && own.byte(count) == path.byte(count) {
+            count += 1
+        }
+        if count >= nearest || path == own {
+            nearest = count
+            plan.kept_test = .Some(path.clone())
+        }
+        if path == own { break }
+    }
+}

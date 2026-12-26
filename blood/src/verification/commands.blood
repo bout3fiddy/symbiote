@@ -6,7 +6,15 @@ pub struct Plan {
     pub recipe: symbiote.profile.Recipe
     pub target: str
     pub context: Map<str, str> = []
+    pub extra_files: Map<str, str> = []
+    pub editable: Map<str, str> = []
     pub hardening: Map<str, str> = []
+    pub closed: Set<str> = Set.new()
+    pub overruled: Vec<Overruled> = []
+    pub max_files: u64 = 1
+    pub kept_test: Option<str> = .None
+    pub undo: bool = false
+    pub undone: Vec<Patch> = []
     pub missed_tests: Vec<str> = []
     pub nearest: Option<str> = .None
     pub mutation_verify: Option<Vec<str>> = .None
@@ -25,7 +33,7 @@ priv fn Plan.neighbors(plan: Plan, paths: [str]) -> Vec<str> {
             continue
         }
         for nearby in symbiote.profile.neighbor_candidates(runtime, path) {
-            if found.contains(nearby) || (try plan.context.get(nearby)).is_err() { continue }
+            if found.contains(nearby) || !plan.context.contains(nearby) { continue }
             found.push(nearby.clone())
             break
         }
@@ -89,7 +97,7 @@ pub fn Plan.targeted(plan: Plan, failed: Vec<Vec<str>>) -> Vec<Vec<str>> {
     for pair in failed {
         let path = pair[0]
         if paths.contains(path) { continue }
-        if paths.len() >= NEIGHBORS_MAX || (try plan.context.get(path)).is_err() {
+        if paths.len() >= NEIGHBORS_MAX || !plan.context.contains(path) {
             return plan.recipe.checks.clone()
         }
         paths.push(path.clone())

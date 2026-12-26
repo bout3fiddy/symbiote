@@ -1,0 +1,143 @@
+namespace symbiote.verification
+
+pub fn normalized_text(text: str) -> str {
+    let output = ""
+    for line in text.lines() {
+        let trimmed = line.trim_view()
+        if trimmed.is_empty() { continue }
+        output.push(trimmed)
+        output.push("\n")
+    }
+    assert output.len() <= text.len().saturating_add(1)
+    assert output.is_empty() || output.ends_with("\n")
+    output
+}
+
+priv fn replace(source: str, edit: symbiote.decisions.FileEdit) -> str fails { symbiote.Error } {
+    let path = edit.path
+    let before = edit.before
+    let after = edit.after
+    if source.len() > symbiote.learning.SOURCE_BYTES_MAX {
+        fail invalid("oversized original for $path")
+    }
+    if before.trim_view().is_empty() { fail invalid("empty before substring for $path") }
+    if before == after { fail invalid("before and after are identical for $path") }
+    let .Ok(first) = (try source.find(before)) else { return replace_lines(source, edit)? }
+    if (source.rfind(before) ?? source.len()) != first {
+        fail invalid("before substring matched multiple times in $path")
+    }
+    let replaced = replace_first(source, before, after)
+    assert replaced.len() == source.len() - before.len() + after.len()
+    assert replaced[first..].starts_with(after)
+    replaced
+}
+
+priv fn offsets(source: str) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    for i in 0..source.len() {
+        if source.byte(i) == '\n' { starts.push(i + 1) }
+    }
+    if starts[starts.len() - 1] < source.len() { starts.push(source.len()) }
+    assert starts.len() <= source.len() + 1
+    assert starts[starts.len() - 1] == source.len()
+    starts
+}
+
+priv fn replace_lines(source: str, edit: symbiote.decisions.FileEdit)
+    -> str fails { symbiote.Error } {
+    let starts = offsets(source)
+    let before = edit.before.lines()
+    let missing = "before substring not found in ${edit.path}"
+    if before.is_empty() || before.len() >= starts.len() { fail invalid(missing) }
+    let found: Option<u64> = .None
+    for start in 0..(starts.len() - before.len()) {
+        let matches = true
+        for i in 0..before.len() {
+            let at = start + i
+            let line = source[starts[at]..starts[at + 1]]
+            if line.trim_view() != before[i].trim_view() {
+                matches = false
+                break
+            }
+        }
+        if !matches { continue }
+        if found.is_some() {
+            fail invalid("before substring matched multiple times in ${edit.path}")
+        }
+        found = .Some(start)
+    }
+    let .Some(index) = found else { fail invalid(missing) }
+    let start = starts[index]
+    let end = starts[index + before.len()]
+    assert start < end && end <= source.len()
+    let rebuilt = source[..start].clone()
+    rebuilt.push(edit.after)
+    if source.byte(end - 1) == '\n' && !edit.after.ends_with("\n") { rebuilt.push("\n") }
+    rebuilt.push(source[end..])
+    assert rebuilt.starts_with(source[..start])
+    assert rebuilt.ends_with(source[end..])
+    rebuilt
+}
+
+priv fn line(source: str, starts: [u64], index: u64) -> view str from { source } {
+    source[starts[index]..starts[index + 1]]
+}
+
+pub fn narrowed(path: str, source: str, patched: str) -> symbiote.decisions.FileEdit {
+    let old = offsets(source)
+    let new = offsets(patched)
+    let common = std.num.min(old.len(), new.len()) - 1
+    let head: u64 = 0
+    while head < common {
+        if line(source, old, head) != line(patched, new, head) { break }
+        head += 1
+    }
+    let end_old = old.len() - 1
+    let end_new = new.len() - 1
+    let tail: u64 = 0
+    while head + tail < common {
+        let a = line(source, old, end_old - tail - 1)
+        let b = line(patched, new, end_new - tail - 1)
+        if a != b { break }
+        tail += 1
+    }
+    let lo: u64 = 0
+    let hi = end_old
+    while lo < hi {
+        let more = lo + (hi - lo) / 2
+        let first = old[head.saturating_sub(more)]
+        let last = old[end_old - tail.saturating_sub(more)]
+        let before = source[first..last]
+        let unique = (source.find(before) ?? 0) == (source.rfind(before) ?? 0)
+        if !before.trim_view().is_empty() && unique {
+            hi = more
+        } else {
+            lo = more + 1
+        }
+    }
+    let start = head.saturating_sub(lo)
+    let rest = tail.saturating_sub(lo)
+    let before = source[old[start]..old[end_old - rest]].clone()
+    let after = patched[new[start]..new[end_new - rest]].clone()
+    assert source.contains(before)
+    assert patched.contains(after)
+    symbiote.decisions.FileEdit { path: path.clone(), before, after }
+}
+
+pub fn only_text(patch: str) fails { symbiote.Error } {
+    let odd = ["old mode ", "new file mode ", "GIT binary patch", "Binary files "]
+    let file = ""
+    for line in patch.lines() {
+        if (try line.strip_prefix("diff --git ")) is .Ok(name) { file = first_chars(name, 200) }
+        if line == "new file mode 100644" { continue }
+        for prefix in odd {
+            if !line.starts_with(prefix) { continue }
+            let change = first_chars(line, 80)
+            fail invalid("$file: $change. A fix changes text in files and keeps their mode")
+        }
+    }
+}
+
+priv fn invalid(message: str) -> symbiote.Error {
+    symbiote.Error { message: message.clone() }
+}

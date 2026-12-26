@@ -1,0 +1,131 @@
+namespace symbiote.verification
+
+priv fn change(path: str, before: str, after: str) -> symbiote.decisions.FileEdit {
+    symbiote.decisions.FileEdit { path: path.clone(), before: before.clone(), after: after.clone() }
+}
+
+priv fn fixture() -> Plan {
+    let recipe = symbiote.profile.Recipe { runtime: "bun" }
+    let plan = Plan { target: "range.ts", recipe, kept_test: .Some("range.test.ts") }
+    plan.editable.insert("range.ts", "100755")
+    plan.hardening.insert("range.test.ts", "100644")
+    plan.context.insert("range.ts", "export const clamp = (n, limit) => Math.max(n, limit)\n")
+    plan.context.insert("range.test.ts", "test('old', () => expect(clamp(20, 10)).toBe(20))\n")
+    plan
+}
+
+priv fn patch_replay() fails { symbiote.Error } {
+    let plan = fixture()
+    let fix = change("range.ts", "Math.max", "Math.min")
+    let path = "range.test.ts"
+    let extra = "test('limit', () => expect(clamp(30, 10)).toBe(10))"
+    let add = change(path, "", extra)
+    let edit = symbiote.decisions.Edit {
+        r#test: .Some("limit"),
+        edits: [fix.clone(), add.clone()],
+    }
+    let files = plan.try_patched(edit)?
+    assert files.len() == 2 && files[0].mode == "100755"
+    assert files[0].contents.contains("Math.min")
+    assert files[1].contents.ends_with("\n\n$extra\n")
+    assert plan.changed(files) == ["range.ts", path.clone()]
+    let tests = plan.kept_tests(edit)?
+    assert tests.len() == 1 && tests[0].title == "limit"
+    assert tests[0].probe == files[1].contents
+    let broken = plan.with_patches(files, false)
+    let fixed = plan.with_patches(files, true)
+    assert broken.source(plan.target) == plan.source(plan.target)
+    assert fixed.source(plan.target) != plan.source(plan.target)
+    assert fixed.source(path) == broken.source(path)
+    assert plan.source(path) != fixed.source(path)
+    let both = change(path, ".toBe(20)", ".toBe(10)")
+    edit.edits.push(both)
+    assert (try plan.try_patched(edit)).is_err()
+    let old = (plan.source(path) ?? "").trim_end()
+    plan.overruled.push(Overruled { path: path.clone(), name: "old", text: old })
+    let corrected = plan.kept_tests(edit)?
+    assert corrected.len() == 2 && corrected[0].title == "old"
+    let _ = plan.closed.insert(path.clone())
+    assert (try plan.try_patched(edit)).is_err()
+    edit.edits = [fix.clone(), change(path, ".toBe(20)", ".toBe(10)")]
+    edit.r#test = .Some("old")
+    assert plan.kept_tests(edit)?.len() == 1
+    edit.r#test = .Some("gone")
+    assert (try plan.kept_tests(edit)).is_err()
+    let reverted = fixture()
+    reverted.undo = true
+    reverted.undone = [files[0].clone()]
+    assert (try reverted.try_patched(edit)).is_err()
+    edit.edits = [add]
+    let with_undo = reverted.try_patched(edit)?
+    assert reverted.changed(with_undo) == ["range.test.ts"]
+    assert with_undo.len() == 2
+    replay_bounds(fix)?
+    replay_replacement()?
+}
+
+priv fn replay_bounds(fix: symbiote.decisions.FileEdit) fails { symbiote.Error } {
+    let plan = fixture()
+    let path = "range.test.ts"
+    let choices: Vec<Vec<symbiote.decisions.FileEdit>> = [
+        [],
+        [change("unknown", "Math.max", "Math.min")],
+        [change("range.ts", "", "append")],
+        [change("range.ts", "Math.max", "Math.max")],
+        [change("range.ts", "Math.max", "\0")],
+        [change("range.ts", "bad", "Math.min")],
+        [change("range.ts", "Math.max", "x\n".repeat(101))],
+        [fix.clone(), change("range.ts", "Math.min", "Math.max")],
+        [fix.clone(), change(path, "", "test.only('bad', () => {})")],
+        [fix.clone(), change(path, "", "x\n".repeat(81))],
+        [fix.clone(), change(path, "", "x".repeat(6145))],
+        [change(path, "", "test('bad', () => {})")],
+    ]
+    for edits in choices {
+        let edit = symbiote.decisions.Edit { edits: edits.clone() }
+        assert (try plan.try_patched(edit)).is_err()
+    }
+    let extra = change(path, "", "x\n".repeat(80))
+    let edit = symbiote.decisions.Edit { edits: [fix.clone(), extra.clone()] }
+    assert plan.try_patched(edit)?.len() == 2
+    plan.kept_test = .None
+    assert (try plan.try_patched(edit)).is_err()
+    plan.max_files = 4
+    for name in ["more.test.ts", "last.test.ts"] {
+        plan.hardening.insert(name.clone(), "100644")
+        edit.edits.push(change(name, "", "test('x', () => {})"))
+    }
+    assert (try plan.try_patched(edit)).is_err()
+    let big = "x\n".repeat(42)
+    plan.context.insert("range.ts", big.clone())
+    edit.edits = [change("range.ts", big, "x\n")]
+    assert (try plan.try_patched(edit)).is_err()
+    edit.edits = [change("range.ts", big, "x\nx\n")]
+    assert plan.try_patched(edit)?.len() == 1
+}
+
+priv fn replay_replacement() fails { symbiote.Error } {
+    let path = "a"
+    let edit = change(path, "a\nb", "A\nB")
+    assert replace(" a \r\n  b \n c\n", edit)? == "A\nB\n c\n"
+    assert (try replace(" a \n b \n a \n b \n", edit)).is_err()
+    assert (try replace("aaa", change(path, "aa", "bb"))).is_err()
+    assert normalized_text(" a\n \nb \n\n") == "a\nb\n"
+    for (before, after) in [
+        ("one\ntwo\none\n", "one\ntwo\nthree\n"),
+        ("one\ntwo\none\n", "one\ntwo\n"),
+        ("one\ntwo\n", "x\none\ntwo\n"),
+        ("a\nb", "a\nb\n"),
+        ("a\nb\n", "a\nb"),
+        ("a\n\nb\n", "a\nb\n"),
+        ("é\nü\n", "ê\nü\n"),
+    ] {
+        let edit = narrowed(path, before, after)
+        assert replace(before, edit)? == after
+    }
+    assert narrowed(path, "", "new").before.is_empty()
+    only_text("diff --git a/a b/a\nnew file mode 100644\n")?
+    for line in ["new file mode 100755", "old mode 100755", "Binary files a", "GIT binary patch"] {
+        assert (try only_text(line)).is_err()
+    }
+}

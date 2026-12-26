@@ -1,0 +1,164 @@
+namespace symbiote
+
+priv const REDO_DIFF_MAX: u64 = 1024 * 1024
+priv const APPLY_OUTPUT_MAX: u64 = 64 * 1024
+
+@derive(std.Json)
+priv struct Retest {
+    target: str
+    runtime: str
+    claim: decisions.Claim
+    finder: Option<str>
+    hunt: Option<u64> = .None
+    undo: Undo
+}
+
+@derive(std.Json)
+priv struct ProofClaim {
+    claim: decisions.Claim
+    judge_reasons: Vec<str> = []
+}
+
+priv fn redo(repo: Repo, id: u64) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert id > 0
+    if repo.tracking is .Some(reference) { refresh(repo, reference)? }
+    let trace = single_trace(repo.query("SELECT record FROM trace WHERE id = $id")?, id)?
+    if trace.outcome != .Some("landed") { fail Error { message: "run $id merged no fix" } }
+    let finder = first_finder(repo, trace)?
+    let .Some(made) = trace.run.proposal else { fail Error { message: "missing proposal" } }
+    let undo = Undo { commit: std.json.decode<Proposal>(made.encode())?.commit }
+    let .Some(runtime) = trace.runtime else { fail Error { message: "missing runtime" } }
+    let sql = """
+        SELECT coalesce(proof -> '$.candidate.proof', proof -> '$.proof', proof)
+        FROM run WHERE id = $id AND proof IS NOT NULL
+        """
+    let proof = repo.query(sql)?
+    if proof.is_empty() { fail Error { message: "missing proof" } }
+    let claim = std.json.decode<ProofClaim>(proof[0])?.claim
+    let project = repo.discover(.Some(runtime.clone()))?
+    let target = trace.run.target
+    let targets = preview_targets(project)
+    if targets.is_empty() { fail Error { message: "no eligible sources at HEAD" } }
+    if !targets.contains(target) { fail Error { message: "target not eligible at revision" } }
+    let recipe = project.config.recipe(runtime, target, project.package, project.tree.paths)?
+    let notes = advice(repo, project, target)?
+    let brought = """
+        SELECT id FROM run WHERE id=$id AND proof ->> '$.candidate.edit.test' IS NOT NULL
+        """
+    if !repo.query(brought)?.is_empty() { fail Error { message: "run $id brought its own test" } }
+    if test_blocker(repo, project, target, targets, recipe)? is .Some(why) {
+        fail Error { message: "no test can be added to run $id: $why" }
+    }
+    can_revert(repo, project, targets, undo.commit)?
+    let source = repo.blob(project.base, target)?
+    let peers = companions(project.guidance, target, targets, source, notes.groups)
+    if source.contains("\0") { fail Error { message: "binary source" } }
+    for peer in peers {
+        if repo.blob(project.base, peer)?.contains("\0") {
+            fail Error { message: "binary companion" }
+        }
+    }
+    if project.tree.paths.contains(recipe.probe_path) {
+        fail Error { message: "probe path already exists" }
+    }
+    let bug = Retest { target: target.clone(), runtime: runtime.clone(), claim, finder, undo }
+    let path = std.path.join(repo.state, "symbiote.db")
+    store.change(path) { tx =>
+        let existing = if bug.claim.existing.is_some() {
+            std.json.encode(bug.claim.title)
+        } else { "null" }
+        let base = "[null,${std.json.encode(target)},${std.json.encode(bug.undo)}"
+        let same = "$base,${std.json.encode(bug.claim.probe)},$existing]"
+        let parent = trace.run.bug
+        let key = insert_row(tx, .Bug, parent, bug.claim.title, std.json.encode(bug), same)?
+        tx.rows("SELECT record FROM line WHERE id=$key", [])?[0].clone()
+    }?
+}
+
+priv fn first_finder(repo: Repo, trace: RunTrace) -> Option<str> needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if trace.run.bug is .Some(id) {
+        let found = repo.query("SELECT record FROM line WHERE id=$id")?
+        if found.is_empty() { fail Error { message: "unknown row $id" } }
+        let row = std.json.decode<HeldRow>(found[0])?
+        if row.kind != "bug" { fail Error { message: "row $id is no bug" } }
+        let model = (row.body.get("finder") ?? .Null).as_str()
+        if model.is_some() { return move model }
+    }
+    for stage in trace.stages {
+        if stage.action == "hunt" && stage.result == "found" && stage.meter.model.is_some() {
+            return stage.meter.model.clone()
+        }
+    }
+    .None
+}
+
+priv fn test_blocker(
+    repo: Repo, project: Project, target: str, targets: Vec<str>, recipe: profile.Recipe
+) -> Option<str> needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let policy = project.guidance
+    let runtime = project.runtime
+    if !policy.retain_regression { return .Some("the policy asks for none") }
+    let package = profile.package_for(runtime, target, project.tree.paths)
+    let unsupported = "this runtime can't run one test by its name"
+    let .Some(path) = profile.own_test(runtime, target, package) else { return .Some(unsupported) }
+    if recipe.test_command(path, .Some("name")).is_none() { return .Some(unsupported) }
+    let args: Vec<str> = ["ls-tree", project.base.head.clone(), "--", path.clone()]
+    if git(repo.root, args, GIT_BYTES_MAX)?.is_empty() && policy.takes_checks(runtime, path) {
+        return .None
+    }
+    for (name, bytes) in project.tree.files {
+        if bytes > learning.SOURCE_BYTES_MAX || targets.contains(name) { continue }
+        if (name.split("/").any { part => part.starts_with(".") }) { continue }
+        if policy.takes_checks(runtime, name)
+            && recipe.test_command(name, .Some("name")).is_some() {
+            return .None
+        }
+    }
+    .Some("no test file here may be changed")
+}
+
+priv fn can_revert(repo: Repo, project: Project, targets: Vec<str>, commit: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { Error, std.sys.IoError } {
+    if !commit_id(commit) { fail Error { message: "invalid commit to take back" } }
+    let names: Vec<str> = ["diff", "--name-only", "--no-renames", "-z", "$commit^", commit.clone()]
+    let changed = git(repo.root, names, TREE_BYTES_MAX)?
+    let sources: Vec<str> = []
+    for path in changed.split("\0") {
+        if targets.contains(path) { sources.push(path.clone()) }
+    }
+    let blocked = Error { message: "later changes build on this fix, so it cannot be taken back" }
+    if sources.is_empty() || sources.len() > project.guidance.fix_files_max() { fail blocked }
+    let temp = std.r#test.TempDir.new()?
+    defer { temp.close_quiet() }
+    let tree = temp.join("tree")?
+    std.sys.Fs.create_dir_mode(tree, 0o700)?
+    let args: Vec<str> = [
+        "diff", "--no-textconv", "--no-ext-diff", "--no-renames", "--binary",
+        "$commit^", commit.clone(), "--"
+    ]
+    for path in sources {
+        assert learning.safe_path(path)
+        assert !learning.secret_path(path)
+        let file = std.path.join(tree, path)
+        std.sys.Fs.make_dir_all(std.path.parent(file) ?? tree.clone())?
+        let blob: Vec<str> = ["cat-file", "blob", "${project.base.head}:$path"]
+        let data = git_bytes(repo.root, blob, learning.SOURCE_BYTES_MAX, [])?
+        std.sys.Fs.write(file, data)?
+        args.push(path.clone())
+    }
+    let patch = git_bytes(repo.root, args, REDO_DIFF_MAX, []) catch {
+        Error { .. } => fail blocked
+        _ => ?
+    }
+    if patch.is_empty() { fail blocked }
+    let diff = temp.join("repair.diff")?
+    std.sys.Fs.write(diff, patch)?
+    let apply: Vec<str> = ["apply", "--reverse", "--whitespace=nowarn", diff]
+    let _ = git(tree, apply, APPLY_OUTPUT_MAX) catch {
+        Error { .. } => fail blocked
+        _ => ?
+    }
+}
