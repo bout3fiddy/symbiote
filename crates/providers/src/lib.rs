@@ -5,6 +5,7 @@ pub mod catalog;
 mod desk;
 pub mod factory;
 pub mod github;
+pub mod idle;
 mod inference;
 pub mod machine;
 pub mod model;

@@ -56,6 +56,8 @@ pub struct Guidance {
     pub hardening_paths: Vec<String>,
     pub mutation_verify: Option<Vec<String>>,
     pub after: BTreeMap<Action, Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle: Option<Vec<String>>,
     pub areas: Vec<AreaWeight>,
     pub rules: Vec<Rule>,
     pub groups: Vec<Vec<String>>,
@@ -74,6 +76,7 @@ impl Default for Guidance {
             hardening_paths: vec![],
             mutation_verify: None,
             after: BTreeMap::new(),
+            idle: None,
             areas: vec![],
             rules: vec![],
             groups: vec![],
@@ -124,7 +127,8 @@ impl Guidance {
                 && self.hardening_paths.iter().all(|p| valid(p)),
             "invalid hardening paths"
         );
-        let mut commands = self.mutation_verify.iter().chain(self.after.values());
+        let commands = self.mutation_verify.iter().chain(&self.idle);
+        let mut commands = commands.chain(self.after.values());
         ensure!(
             commands.all(|args| valid_arglist(args)),
             "invalid command in the policy"

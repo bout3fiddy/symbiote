@@ -84,7 +84,7 @@ pub(crate) struct Limits {
 pub(crate) struct Copy<'a> {
     machine: &'a dyn Machine,
     pub name: String,
-    verb: &'static str,
+    pub verb: &'static str,
 }
 
 pub(crate) fn digest(value: &Value) -> String {

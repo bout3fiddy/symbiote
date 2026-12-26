@@ -3,6 +3,7 @@ use anyhow::{Result, ensure};
 use serde_json::Value;
 use symbiote_engine::{Event, Repo, Workers, storage_home};
 use symbiote_providers::budget::Pace;
+use symbiote_providers::machine::Machine;
 use symbiote_providers::{factory, github};
 use symbiote_service::{Host, Settings, notify};
 
@@ -12,6 +13,7 @@ struct Live {
 
 impl Host for Live {
     type Access = github::Access;
+    const MACHINE: &'static dyn Machine = factory::MACHINE;
 
     fn access(&self) -> Self::Access {
         github::Access::default()

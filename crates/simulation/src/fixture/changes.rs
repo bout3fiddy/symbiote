@@ -43,6 +43,7 @@ fn in_turn() {
         step: Action::Hunt,
         is_behind: false,
         rank: [Rank::Own, Rank::Asked][usize::from(id == 9)],
+        is_idle: false,
         is_wide: false,
         is_changed,
         is_again,
@@ -60,7 +61,9 @@ fn in_turn() {
         row(8, (true, true), Low),
         row(9, again, Low),
     ];
-    let ids = line_up(rows.to_vec(), &[]).into_iter().map(|row| row.id);
+    let ids = line_up(rows.to_vec(), &[], [false; 2])
+        .into_iter()
+        .map(|row| row.id);
     assert_eq!(ids.collect::<Vec<_>>(), [9, 6, 2, 7, 1, 8, 4, 3, 5]);
     for look in [first, again, (true, false), (true, true)] {
         let mut rows: Vec<_> = (10..60).map(|id| row(id, look, High)).collect();
@@ -70,7 +73,9 @@ fn in_turn() {
             step: Action::Find,
             ..row(1, first, High)
         });
-        let is_open = line_up(rows, &[]).iter().any(|row| row.kind == kind);
+        let is_open = line_up(rows, &[], [false; 2])
+            .iter()
+            .any(|row| row.kind == kind);
         assert_eq!(is_open, look != first, "repeated looks held up find");
     }
 }

@@ -104,7 +104,8 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         if let Some(policy) = &self.guidance {
             policy.validate()?;
-            ensure!(policy.after.is_empty(), "after needs a stored policy");
+            let is_plain = policy.after.is_empty() && policy.idle.is_none();
+            ensure!(is_plain, "after and idle need a stored policy");
         }
         if let Some(setup) = &self.setup {
             ensure!(

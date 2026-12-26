@@ -147,8 +147,9 @@ told() {
     systemctl show --value --property "$2" "copy-$1.*.scope"
 }
 
+busy='for _ in $(seq $(nproc)); do while :; do :; done & done; wait'
+
 shares() {
-    busy='for _ in $(seq $(nproc)); do while :; do :; done & done; wait'
     copy run check-a off 60 sh -c "$busy" &
     one=$!
     copy check check-b off 60 sh -c "$busy" &
@@ -188,6 +189,52 @@ memory() {
     result "$left MB" "1536 MB" "the machine keeps memory for itself"
 }
 
+idle() {
+    code=0
+    copy idle "$@" 2>/dev/null || code=$?
+    echo "$code"
+}
+
+quiet() {
+    for _ in $(seq 60); do
+        code=$(idle "$@")
+        [ "$code" = 75 ] || break
+        sleep 1
+    done
+    echo "$code"
+}
+
+spares() {
+    for _ in $(seq 60); do
+        copy idle check-a off 60 sleep 5553 2>/dev/null &
+        one=$!
+        sleep 8
+        [ -z "$(told check-a Slice)" ] || break
+    done
+    result "$(told check-a Slice) $(cat /sys/fs/cgroup/agents.slice/agents-idle.slice/memory.max)" \
+        "agents-idle.slice 2147483648" "an idle command has a small share of its own"
+    started=$(date +%s)
+    code=$(idle check-b off 5 true)
+    result "$code $(($(date +%s) - started < 4))" "75 1" "a second one waits"
+    copy end check-a
+    wait "$one" || :
+    result "$(quiet check-b off 5 true)" 0 "until the first is ended"
+    copy from check-base check-c
+    copy idle check-c off 60 sleep 5554 2>/dev/null &
+    one=$!
+    sleep 2
+    copy drop check-c
+    wait "$one" || :
+    result "$(alive 5554) $(copy list | grep -c '^check-c$')" "gone 0" \
+        "nothing starts in a copy that is dropped meanwhile"
+    copy run check-a off 60 sh -c "$busy" &
+    one=$!
+    sleep 2
+    result "$(idle check-b off 5 true)" 75 "none starts on a busy machine"
+    copy end check-a
+    wait "$one" || :
+}
+
 ends() {
     started=$(date +%s)
     code=0
@@ -200,6 +247,7 @@ ends() {
     pgrep -f "sleep 7777" >/dev/null && left=1 || left=0
     result "$left left" "0 left" "and does not outlive its command"
     side_by_side
+    spares
     shares
     memory
     copy end check-a

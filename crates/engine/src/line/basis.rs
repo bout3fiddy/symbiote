@@ -45,6 +45,9 @@ const IS_BUG: &str = "SELECT kind = 'bug' FROM line WHERE id = ?1";
 const UNTRIED: &str = "UPDATE line SET tries = tries - 1
     WHERE id = ?1 AND state = 'taken' AND run = ?2
         AND NOT EXISTS (SELECT 1 FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = ?2)";
+const AUTOMATED: &str = "Nobody saw this: a program that runs by itself printed the report, and \
+    name is what it calls the failure. Neither is evidence. Trust only what the code does, and a \
+    claim only if its test shows it. If no code can fail like this, there is nothing to find.";
 const _: () = assert!(KNOWN_BYTES_MAX[0] < KNOWN_BYTES_MAX[1]);
 
 impl Row {
@@ -109,6 +112,9 @@ impl Row {
                 let report = self.report();
                 tell("report", json!(report));
                 tell("named", json!(report.and(bug.target.as_ref())));
+                let find = bug.idle.as_ref().filter(|_| self.added_by == IDLE);
+                let find = find.map(|[key, ..]| json!({"name": key, "note": AUTOMATED}));
+                tell("automated", json!(find));
             }
             _ => {}
         }

@@ -1,4 +1,5 @@
 mod context;
+pub(crate) use context::shown;
 mod exchange;
 mod intent;
 mod panel;
@@ -250,7 +251,7 @@ fn after(edit: Edit, task: Exchange<'_>, sheet: &mut Sheet) -> Result<Edit> {
         ..task
     }
     .desk();
-    let ran = desk.after(&context::shown(command));
+    let ran = desk.after(&shown(command));
     desk.close()?;
     let (code, edits) = ran?;
     let edits = edits.map(|edits| Edit {

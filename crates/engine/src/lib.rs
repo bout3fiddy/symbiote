@@ -2,6 +2,7 @@ pub mod acceptance;
 pub mod advisory;
 mod bill;
 mod bugs;
+pub mod callback;
 pub mod database;
 mod git;
 mod handover;

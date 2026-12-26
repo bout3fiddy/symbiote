@@ -37,6 +37,7 @@ mod handover;
 mod hardening;
 mod hostile;
 mod hunt;
+mod idle;
 mod intent;
 mod invariants;
 mod learning;
@@ -128,7 +129,7 @@ const SCENE_THREADS: usize = 4;
 
 type Scene = (&'static str, fn() -> Result<()>);
 
-const SCENES: [Scene; 39] = [
+const SCENES: [Scene; 40] = [
     ("service", service::replay),
     ("interrupted bug", resume::interrupted_replay),
     ("existing assertion history", checks::existing_test_history),
@@ -167,6 +168,7 @@ const SCENES: [Scene; 39] = [
     ("reported bug", reported::replay),
     ("rows by hand", told::replay),
     ("own code", first_run::own_code),
+    ("idle command", idle::replay),
     ("handed over", handover::replay),
 ];
 

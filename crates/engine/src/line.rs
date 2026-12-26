@@ -28,6 +28,7 @@ use told::unused;
 pub(crate) use told::{drop_bug, hand_over};
 
 pub const AGENT: &str = "agent";
+pub const IDLE: &str = "idle";
 pub const SYMBIOTE: &str = "symbiote";
 const WORDS_CHARS_MAX: usize = 2000;
 const ROW_BYTES_MAX: usize = PROOF_BYTES_MAX;
@@ -75,23 +76,31 @@ const DUE: &str = "SELECT id FROM line
         state = 'waiting' AND after_ms <= ?1)
     AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed'))";
-const UP: &str = "up (id, asked, is_wide, harm, parent) AS (
-        SELECT id, iif(added_by = 'agent', 1 + (kind = 'bug'), 0),
+const UP: &str = "up (id, asked, is_idle, is_wide, harm, parent) AS (
+        SELECT id, iif(added_by = 'agent', 1 + (kind = 'bug'), 0), added_by = 'idle',
             body ->> '$.spans' IS NOT NULL, harm, parent FROM line
         WHERE id IN (SELECT id FROM due)
         UNION ALL
         SELECT up.id, iif(line.outcome = 'landed', nullif(asked, 0),
                 max(asked, iif(added_by = 'agent', 1 + (line.kind = 'bug'), 0))),
+            is_idle OR added_by = 'idle' AND line.outcome IS NOT 'landed',
             is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
             line.parent
         FROM up JOIN line ON line.id = up.parent
     )";
 const TODAY: &str = "SELECT record ->> '$.run.row' FROM run WHERE record ->> '$.started_ms' >= ?1";
+const LAST: &str = "SELECT id FROM (
+        SELECT line.id, max(run.id) FROM run JOIN line
+            ON line.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
+        GROUP BY kind = 'files')";
+const WAS_IDLE: &str = "SELECT json_array(kind = 'files', is_idle) FROM up JOIN line USING (id)
+    WHERE up.parent IS NULL";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
         'misses', misses,
         'rank', CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
+        'is_idle', json(iif(is_idle, 'true', 'false')),
         'is_wide', json(iif(is_wide, 'true', 'false')),
         'is_changed', json(iif(was IS NULL, 'false', 'true')),
         'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
@@ -201,6 +210,15 @@ pub struct Files {
     pub read: Option<usize>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Find {
+    pub key: String,
+    pub words: String,
+    pub replay: String,
+    pub commit: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bug {
@@ -210,6 +228,8 @@ pub struct Bug {
     pub finder: Option<String>,
     pub hunt: Option<u64>,
     pub undo: Option<Undo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle: Option<[String; 3]>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overruled: Vec<Overruled>,
 }
@@ -327,7 +347,8 @@ impl Row {
             .bug()
             .is_ok_and(|bug| bug.undo.is_none() && is_own(bug));
         assert!(!self.words.is_empty());
-        (is_new && self.added_by == AGENT).then_some(&self.words)
+        let is_told = [AGENT, IDLE].contains(&self.added_by.as_str());
+        (is_new && is_told).then_some(&self.words)
     }
 }
 
@@ -349,6 +370,10 @@ impl Draft {
                 let files = place.files.iter().map(|file| (&file.path, &file.oid));
                 json!([self.parent, files.collect::<BTreeSet<_>>()])
             }
+            Body::Bug(Bug {
+                idle: Some([key, ..]),
+                ..
+            }) => json!([IDLE, key]),
             Body::Bug(bug) => {
                 let claim = bug.claim.as_ref();
                 let title = claim.filter(|claim| claim.existing.is_some());
@@ -517,7 +542,13 @@ impl Repo {
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
         let waiting = self.waiting(now_ms)?;
         let count = waiting.len();
-        let offered = line_up(waiting, &self.steps()?);
+        let mut was_idle = [false; 2];
+        if waiting.iter().any(|row| row.is_idle) {
+            for (kind, is_idle) in self.read::<(usize, u8)>(&climbing(LAST, WAS_IDLE), [])? {
+                was_idle[kind] = is_idle > 0;
+            }
+        }
+        let offered = line_up(waiting, &self.steps()?, was_idle);
         assert!(offered.len() <= count);
         Ok(offered)
     }

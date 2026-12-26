@@ -15,6 +15,8 @@ use symbiote_core::schedule::Backoff;
 use symbiote_engine::acceptance::SignIn;
 use symbiote_engine::{Event, Held, Repo, Runtime, Workers, sweep};
 use symbiote_providers::budget::Pace;
+use symbiote_providers::idle::Idle;
+use symbiote_providers::machine::Machine;
 use symbiote_providers::sandbox;
 
 pub const DAY_SECS: u64 = DAY_MS / 1000;
@@ -37,6 +39,7 @@ pub struct Settings {
 
 pub trait Host: Sync {
     type Access: SignIn;
+    const MACHINE: &'static dyn Machine;
     fn access(&self) -> Self::Access;
     fn pace(&self) -> Result<Pace>;
     fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a>;
@@ -57,6 +60,7 @@ struct Watch<S: SignIn> {
     is_woken: bool,
     last_sync: Option<Instant>,
     held: Held,
+    idle: Option<Idle>,
 }
 
 pub fn run(repo: &Repo, settings: &Settings, host: &impl Host) -> Result<()> {
@@ -83,6 +87,7 @@ impl<H: Host> Service<'_, H> {
             is_woken: true,
             last_sync: None,
             held: Held::new(),
+            idle: None,
         };
         let mut backoff = Backoff::default();
         while !self.stopped() {
@@ -106,9 +111,18 @@ impl<H: Host> Service<'_, H> {
                 let wait = Some(Duration::from_secs(delay_secs));
                 watch.signal.set_read_timeout(wait)?;
                 watch.receive()?;
+                self.hear(&mut watch);
             }
         }
         Ok(())
+    }
+
+    fn hear(&self, watch: &mut Watch<H::Access>) {
+        assert!(watch.idle.is_none() || !self.settings.once);
+        let told = watch.idle.as_mut().map(|idle| idle.hear(self.repo));
+        if let Some(Err(error)) = told {
+            eprintln!("Left the idle command: {error:#}");
+        }
     }
 
     fn stopped(&self) -> bool {

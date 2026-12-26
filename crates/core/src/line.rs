@@ -6,6 +6,7 @@ use std::cmp::Reverse;
 pub const OPEN_MAX: u32 = 65_536;
 const FRESH_SHARE: u32 = 4;
 pub const LOOKS_MAX: u32 = 3;
+pub const IDLE_MAX: u32 = 12;
 pub const STANDING: [(Lens, &str); 2] = [
     (
         Lens::Break,
@@ -78,6 +79,7 @@ pub struct Waiting {
     pub step: Action,
     pub is_behind: bool,
     pub rank: Rank,
+    pub is_idle: bool,
     pub is_wide: bool,
     pub is_changed: bool,
     pub is_again: bool,
@@ -156,9 +158,14 @@ pub fn has_seat(step: Action, working: &[Action]) -> bool {
     seats.is_some_and(|seats| busy.count() < seats.1)
 }
 
+fn has_own_places(row: &Waiting) -> bool {
+    row.is_idle && row.kind <= Kind::Bug
+}
+
 fn is_resting(kind: Kind, waiting: &[Waiting]) -> bool {
     let next = kind as usize + 1;
-    let is_next = |row: &&Waiting| row.kind as usize == next && !row.is_again && !row.is_changed;
+    let is_extra = |row: &Waiting| row.is_again || row.is_changed || has_own_places(row);
+    let is_next = |row: &&Waiting| row.kind as usize == next && !is_extra(row);
     let count = waiting.iter().filter(is_next).count();
     assert!(PLACES.iter().any(|place| place.0 == kind));
     assert!(count <= waiting.len());
@@ -174,7 +181,7 @@ pub fn is_quiet(waiting: &[Waiting]) -> bool {
     is_quiet
 }
 
-pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action]) -> Vec<Waiting> {
+pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], was_idle: [bool; 2]) -> Vec<Waiting> {
     let place = |row: &Waiting| PLACES.iter().position(|place| place.0 == row.kind);
     let open = PLACES.iter().map(|place| !is_resting(place.0, &waiting));
     let open: Vec<_> = open.collect();
@@ -192,8 +199,11 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action]) -> Vec<Waiting> {
     );
     waiting.retain(|row| {
         let is_open = place(row).is_some_and(|place| open[place]);
-        (is_open || row.rank < Rank::Own) && !row.is_behind && has_seat(row.step, working)
+        let is_open = is_open || row.rank < Rank::Own || has_own_places(row);
+        is_open && !row.is_behind && has_seat(row.step, working)
     });
+    let is_late = |row: &Waiting| row.is_idle == was_idle[usize::from(row.kind == Kind::Files)];
+    let turn = |row: &Waiting| (row.rank, is_late(row), row.is_again, place(row));
     waiting.sort_unstable_by_key(|row| {
         let is_tried = row.tries > 0;
         let harm = (row.harm.is_some(), Reverse(row.harm));
@@ -206,10 +216,9 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action]) -> Vec<Waiting> {
             !row.is_wide,
             row.id,
         );
-        (row.rank, row.is_again, place(row), order)
+        (turn(row), order)
     });
     assert!(waiting.iter().all(|row| row.id > 0));
-    let order = |row: &Waiting| (row.rank, row.is_again, place(row));
-    assert!(waiting.is_sorted_by_key(order));
+    assert!(waiting.is_sorted_by_key(turn));
     waiting
 }

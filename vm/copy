@@ -4,8 +4,8 @@ umask 022
 
 usage() {
     echo "copy new NAME | copy publish NAME BASE | copy from BASE NAME" >&2
-    echo "copy run|check NAME on|off SECONDS COMMAND... | copy end NAME | copy drop NAME" >&2
-    echo "copy list | copy free" >&2
+    echo "copy run|check|idle NAME on|off SECONDS COMMAND..." >&2
+    echo "copy end NAME | copy drop NAME | copy list | copy free" >&2
     exit 64
 }
 
@@ -32,6 +32,14 @@ end() {
         ! (hold "$copy" --exclusive "$secs") || break
     done
     hold "$copy" --exclusive
+}
+
+spare() {
+    exec 8>/run/copy-idle.lock
+    flock --nonblock --conflict-exit-code 75 8
+    look="head -n 1 /proc/stat"
+    { $look && sleep 5 && $look; } | awk -v ticks="$(getconf CLK_TCK)" \
+        'NR == 1 { was = $5 } END { exit ($5 - was) / ticks / 5 < 2 ? 75 : 0 }'
 }
 
 is_base() {
@@ -120,10 +128,16 @@ case "$verb $#" in
             btrfs -q subvolume delete "$copy"
         fi
         ;;
-    run\ * | check\ *)
+    run\ * | check\ * | idle\ *)
         [ $# -ge 4 ] || usage
-        slice=agents.slice
-        [ "$verb" = run ] || slice=checks.slice
+        case $verb in
+            run) slice=agents.slice ;;
+            check) slice=checks.slice ;;
+            idle)
+                slice=agents-idle.slice
+                spare
+                ;;
+        esac
         name=$1
         copy=$(at "$name")
         shift

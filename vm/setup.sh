@@ -64,6 +64,7 @@ limits() {
     checks_mb=$((memory_mb / 4))
     share checks "$checks_mb" 400
     share agents $((memory_mb - checks_mb - 1536)) 50
+    share agents-idle 2048 10
     command -v oomctl >/dev/null || apt-get install -yqq systemd-oomd >/dev/null
     install -d /etc/systemd/oomd.conf.d
     cat >/etc/systemd/oomd.conf.d/symbiote.conf <<'UNIT'

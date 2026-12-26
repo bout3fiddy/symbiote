@@ -46,7 +46,7 @@ impl Repo {
                 .all(|pair| pair[0].run.id > pair[1].run.id)
         );
         let sql = "WITH RECURSIVE below (id) AS (
-                SELECT id FROM line WHERE kind = 'bug' AND added_by = 'agent'
+                SELECT id FROM line WHERE kind = 'bug' AND added_by IN ('agent', 'idle')
                 UNION SELECT line.id FROM below JOIN line ON line.parent = below.id
                 WHERE line.kind IN ('files', 'bug')
             ) SELECT json_quote(id) FROM below";

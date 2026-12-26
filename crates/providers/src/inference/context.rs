@@ -257,7 +257,7 @@ fn folders<'a>(paths: impl Iterator<Item = &'a String>) -> BTreeMap<&'a str, Str
     folders
 }
 
-pub(super) fn shown(command: &[String]) -> String {
+pub(crate) fn shown(command: &[String]) -> String {
     assert!(!command.is_empty());
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
     let words = command.iter().map(|word| {

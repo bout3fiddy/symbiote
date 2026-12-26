@@ -129,6 +129,10 @@ impl Repo {
         let mut attention = totals.attention(&runs, &recurrence);
         let seeds = self.simulation_status(&mut attention)?;
         let advisories = self.advisory_status(&mut attention)?;
+        let idle = self.idle_broken()?;
+        if idle.is_some() {
+            attention.insert("idle_broken");
+        }
         let suggestions = suggestions(&attention);
         let partial = ever > last
             && runs
@@ -147,7 +151,7 @@ impl Repo {
         assert!(suggestions.keys().all(|key| attention.contains(key)));
         assert!(runs.len() as u64 <= last);
         let mut report = totals.summary();
-        let status = json!({
+        let mut status = json!({
             "recurrence":recurrence,"suggestions":suggestions,
             "advisories":advisories,"partial_history":partial,
             "attention":attention,"simulation":seeds,"bugs":self.bug_counts()?,
@@ -158,6 +162,9 @@ impl Repo {
                 "first_ms":runs.last().map(|t|t.started_ms),
                 "latest_ms":runs.first().map(|t|t.started_ms)},
         });
+        if let Some(idle) = idle {
+            status["idle"] = idle;
+        }
         if let (Value::Object(summary), Value::Object(extra)) = (&mut report, status) {
             assert!(extra.keys().all(|key| !summary.contains_key(key)));
             summary.extend(extra);
@@ -206,9 +213,12 @@ impl Repo {
         Ok(json!({"count":count,"reachable":reachable_advisories}))
     }
 
-    fn read_status(&self, name: &str) -> Result<Value> {
+    pub(crate) fn read_status(&self, name: &str) -> Result<Value> {
         const STATUS_BYTES_MAX: usize = 16 * 1024 * 1024;
-        assert!(matches!(name, "simulation.json" | "advisories.json"));
+        assert!(matches!(
+            name,
+            "simulation.json" | "advisories.json" | "idle.json"
+        ));
         let path = self.state_dir.join(name);
         if !path.try_exists()? {
             return Ok(Value::Null);
@@ -229,6 +239,8 @@ fn suggestions(attention: &BTreeSet<&'static str>) -> BTreeMap<&'static str, &'s
                 "Repeat the saved seed at its shortest failing step count.",
             "simulator_gap"=>
                 "Add a check for the surviving mutation and rerun it.",
+            "idle_broken"=>
+                "Run the policy's idle command in a fresh clone of the default branch.",
             "recurring_rule"=>
                 "Compare the repeated cases and propose one stronger regression check.",
             "reachable_advisory"=>

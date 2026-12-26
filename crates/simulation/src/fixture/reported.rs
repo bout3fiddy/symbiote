@@ -3,12 +3,13 @@ use intent::by_rule;
 use resume::{AnyStage, found};
 use std::collections::BTreeSet;
 use symbiote_core::line::{LOOKS_MAX, OPEN_MAX, Rank};
-use symbiote_engine::line::{put_back, take};
+use symbiote_engine::line::{Find, put_back, take};
 use symbiote_engine::{PROBE_BYTES_MAX, now_ms};
 use symbiote_providers::boundless::{decode, encode};
 use symbiote_providers::catalog::DEEPSEEK;
 
 const WORDS: &str = "I asked for 12 with a limit of 9 and got 12 back, it should be 9";
+const REPLAY: &str = "bun run totals --only 7";
 const NOTE: &str = "clampToMaximum keeps the larger number";
 const CROWD: usize = 10_050;
 const REPORTERS: usize = 16;
@@ -26,6 +27,8 @@ pub(super) fn replay() -> Result<()> {
     unplaced()?;
     answered()?;
     known()?;
+    by_command()?;
+    once_only()?;
     moved()?;
     outlived()?;
     given_up()?;
@@ -409,6 +412,86 @@ fn known() -> Result<()> {
     Ok(())
 }
 
+fn by_itself(root: &Path, case: Sample) -> Result<Repo> {
+    let repo = start(root, case)?;
+    let plan = repo.plan(repo.discover(None)?, case.runtime)?;
+    let find = Find {
+        key: "limit".into(),
+        words: WORDS.into(),
+        replay: REPLAY.into(),
+        commit: None,
+    };
+    idle::heard(&repo, &plan, find)?;
+    Ok(repo)
+}
+
+fn alone(repo: &Repo, model: Reporter<'_>) -> Result<(Outcome, Vec<Action>, Vec<String>)> {
+    let own = "UPDATE line SET after_ms = ?1 WHERE added_by = 'symbiote' AND state = 'waiting'";
+    repo.write(own, [now_ms()? + 3_600_000])?;
+    round(repo, model)
+}
+
+fn once_only() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    for (place, verdict, runs) in [
+        (None, "supported", 1),
+        (Some(case.path), "none", 2),
+        (Some(case.path), "wrong_behavior", 3),
+    ] {
+        let dir = tempdir()?;
+        let repo = by_itself(dir.path(), case)?;
+        let model = || Reporter {
+            is_automated: true,
+            finds: verdict != "none",
+            place,
+            verdict,
+            ..Reporter::new(&repo, case)
+        };
+        for _ in 0..runs.min(2) {
+            alone(&repo, model())?;
+        }
+        let end = [Outcome::NoFinding, Outcome::Refuted][usize::from(runs == 3)];
+        let ends = "SELECT json_quote(outcome) FROM line WHERE added_by = 'idle'";
+        assert_eq!(repo.read::<Value>(ends, [])?, [json!(end)], "{verdict}");
+        assert_eq!(repo.last_run()?, runs, "{verdict}: more than one look");
+    }
+    Ok(())
+}
+
+fn by_command() -> Result<()> {
+    let case = sample(Runtime::Bun);
+    for is_known in [false, true] {
+        let dir = tempdir()?;
+        let repo = by_itself(dir.path(), case)?;
+        let lead = repo.add_row(&found(case, Some(DEEPSEEK))?.draft())?;
+        let is_lead = || -> Result<bool> { Ok(repo.offered(now_ms()?)?[0].id == lead) };
+        let model = || Reporter {
+            is_automated: true,
+            ..Reporter::new(&repo, case)
+        };
+        assert!(!is_lead()?, "not its turn");
+        let (end, actions, _) = alone(&repo, model())?;
+        assert_eq!((end, &actions[..]), (Outcome::Written, &[Action::Find][..]));
+        assert!(is_lead()?, "two turns in a row");
+        if is_known {
+            let later = "UPDATE line SET after_ms = ?1 WHERE id = ?2";
+            repo.write(later, [now_ms()? + 3_600_000, lead])?;
+        } else {
+            repo.write("DELETE FROM line WHERE id = ?1", [lead])?;
+        }
+        let (end, actions, _) = alone(&repo, model())?;
+        assert_eq!(actions[0], Action::Hunt);
+        assert_eq!(
+            end,
+            [Outcome::Ready, Outcome::Duplicate][usize::from(is_known)]
+        );
+        let told = "SELECT json_quote(added_by) FROM line WHERE id = ?1";
+        let told = repo.read::<String>(told, [lead])?;
+        assert!(told.iter().all(|who| who == DEEPSEEK), "{told:?}");
+    }
+    Ok(())
+}
+
 fn moved() -> Result<()> {
     let case = sample(Runtime::Bun);
     for finds in [true, false] {
@@ -688,6 +771,7 @@ struct Reporter<'a> {
     place: Option<&'static str>,
     finds: bool,
     is_moving: bool,
+    is_automated: bool,
     verdict: &'static str,
     hunters: Vec<String>,
 }
@@ -701,6 +785,7 @@ impl<'a> Reporter<'a> {
             place: Some(case.path),
             finds: true,
             is_moving: false,
+            is_automated: false,
             verdict: "supported",
             hunters: vec![],
         }
@@ -728,11 +813,17 @@ impl Model for Reporter<'_> {
     fn complete(&mut self, input: Request<'_>) -> Result<Response> {
         let request = encode(input)?;
         let stage: Value = serde_json::from_str(stage_text(&request))?;
-        let is_told = |words: &str| stage["request"].to_string().contains(words);
+        let heard = stage["request"].to_string().replace('\\', "");
+        let is_told = |words: &str| heard.contains(words);
         match self.words {
             Some(words) => assert!(is_told(words), "worked without the report"),
             None => assert!(stage["request"].is_null(), "told of a closed report"),
         }
+        let is_noted = is_told("\"automated\":{\"name\":\"limit\",\"note\":\"Nobody saw this");
+        assert_eq!(is_noted, self.is_automated, "whose words are these");
+        let is_noted = request.to_string().contains("automated");
+        assert_eq!(is_noted, self.is_automated, "a longer prompt for all");
+        assert!(!is_told(REPLAY), "a command nobody checked");
         let told = stage["instructions"].as_str().context("missing words")?;
         let is_search = told.contains("Find the code each of them rests on");
         let is_mend = told.contains("Your previous probe");

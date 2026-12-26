@@ -2,7 +2,7 @@ use crate::Team;
 use crate::advisory::{self, osv::Osv};
 use crate::boundless::{Boundless, check_key};
 use crate::budget::{self, Pace};
-use crate::machine::{self, Vm};
+use crate::machine::{self, Machine, Vm};
 use crate::sandbox::{Capacity, Local, Sandbox};
 use anyhow::Result;
 use serde_json::Value;
@@ -10,7 +10,8 @@ use symbiote_core::advisory::AdvisoryRecord;
 use symbiote_engine::advisory::{AdvisoryLedger, Reachability, Verdict, scan};
 use symbiote_engine::{Plan, Repo, Runtime, Snapshot, Workers};
 
-const LOCAL: Local = Local(&Vm);
+const LOCAL: Local = Local(MACHINE);
+pub const MACHINE: &dyn Machine = &Vm;
 
 pub const ADVISORIES_HELP: &str =
     "Scan locked dependencies against OSV advisories (cached by lockfile hash)";
