@@ -6,6 +6,7 @@ mod replay;
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use symbiote_core::{Action, Outcome, line::Kind};
@@ -565,10 +566,14 @@ struct Attach {
 }
 
 fn report(value: Value, json: bool) {
-    if json {
-        println!("{value}");
+    let mut out = std::io::stdout();
+    let written = if json {
+        writeln!(out, "{value}")
     } else {
-        println!("{value:#}");
+        writeln!(out, "{value:#}")
+    };
+    if let Err(error) = written {
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe, "{error}");
     }
 }
 
@@ -590,7 +595,7 @@ fn describe(event: Event, json: bool) {
         }
     }
     if json {
-        report(json!(event), true);
+        println!("{}", json!(event));
         return;
     }
     match event {

@@ -38,6 +38,7 @@ pub(super) fn replay() -> Result<()> {
     joined(true).context("while a model hunts")?;
     unused()?;
     not_its_own()?;
+    cut_off()?;
     read_by_hand(false)?;
     read_by_hand(true).context("a fix by hand after an approved one")?;
     kept_test()
@@ -55,6 +56,21 @@ pub(super) fn symbiote(repo: &Repo, words: &[&str]) -> Result<Value> {
     let said = process::run(&mut command, vec![], OUTPUT_BYTES_MAX, 30)?;
     assert!(!said.is_empty());
     Ok(serde_json::from_slice(&said)?)
+}
+
+fn cut_off() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = project(dir.path())?;
+    let (reader, writer) = std::io::pipe()?;
+    drop(reader);
+    let mut command = Command::new(std::env::current_exe()?);
+    let command = command.arg("status").arg(&repo.root).arg("--json");
+    let ended = command
+        .env("SYMBIOTE_HOME", repo.root.join(".git/home"))
+        .stdout(writer)
+        .status()?;
+    assert!(ended.success(), "a report nobody reads to its end: {ended}");
+    Ok(())
 }
 
 fn number(row: &Value) -> Result<u64> {
