@@ -40,7 +40,16 @@ pub fn Repo.base(repo: Repo) -> Base needs { std.sys.Process } fails { Error, st
 
 pub fn Repo.discover(repo: Repo, selected: Option<str>) -> Project
     needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError, std.json.Bad } {
-    let base = repo.base()?
+    discover_base(repo, repo.base()?, selected)?
+}
+
+priv fn discover_base(repo: Repo, base: Base, selected: Option<str>) -> Project
+    needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError, std.json.Bad } {
+    let invalid = Error { message: "invalid project revision" }
+    if base.head.len() != 40 && base.head.len() != 64 { fail invalid }
+    for i in 0..base.head.len() {
+        if !std.text.is_ascii_hexdigit(base.head.byte(i)) { fail invalid }
+    }
     let data = git(repo.root, ["ls-tree", "-rlz", base.head.clone()], TREE_BYTES_MAX)?
     let tree = inventory(data)?
     let manifest = repo.manifest(base, tree, ".symbiote.json", "{}")?
@@ -69,7 +78,7 @@ pub fn Repo.discover(repo: Repo, selected: Option<str>) -> Project
     }
     assert found[best].sources <= eligible.len()
     let runtime = found[best].runtime.clone()
-    Project { base, tree, runtime, config, package, guidance }
+    Project { base: base.clone(), tree, runtime, config, package, guidance }
 }
 
 priv fn check_plan(project: Project, target: str, notes: Notes) -> verification.Plan

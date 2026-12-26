@@ -18,6 +18,7 @@ priv fn repair_plan(repo: Repo, project: Project, ticket: Ticket) -> (verificati
     for path in peers {
         if plan.editable.contains(path) { read_for_plan(repo, project, mut plan, path)? }
     }
+    notes.companions = move peers
     for item in plan.overruled {
         let path = item.path
         if !plan.editable.contains(path) && !plan.hardening.contains(path) {

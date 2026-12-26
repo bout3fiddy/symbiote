@@ -66,7 +66,7 @@ priv fn rebase_release(mut api: ReleaseApi, mut fix: ReleaseClaim, seen: Release
     let candidate = release_candidate(fix)?
     let ticket = fix.trace.run.clone()
     ticket.base = project.base.clone()
-    let (plan, _) = repair_plan(repo, project, ticket) catch {
+    let (plan, notes) = repair_plan(repo, project, ticket) catch {
         Error { .. } => return end_release(fix, .Stale, seen.gate, now)?
         _ => ?
     }
@@ -90,6 +90,7 @@ priv fn rebase_release(mut api: ReleaseApi, mut fix: ReleaseClaim, seen: Release
     fix.job.tree = approval.tree
     ticket.proposal = .Some(std.json.Value.parse(std.json.encode(proposal))?)
     fix.trace.run = move ticket
+    fix.trace.companions = notes.companions.clone()
     fix.trace.changed = plan.changed(patched)
     save_release_evidence(mut fix, candidate)?
     pending_release(mut fix, .Rebase, seen.gate, now, false)?

@@ -11,6 +11,7 @@ priv fn replay_tasks(scratch: str)
     let lock = lease(repo)?
     defer { std.sys.Fs.close_quiet(move lock) }
     let project = repo.discover(.None)?
+    let current = project.clone()
     let bug = replay_report(repo, project, report, example)?
     let now = time_ms()?
     let .Some(.Begin(job)) = live_selection(repo, now, 0, false)? else {
@@ -51,17 +52,19 @@ priv fn replay_tasks(scratch: str)
             task = replay_backoff(repo, id, start)?
         }
         let supply = replay_supply(action, example, scratch)?
-        let end = execute_stage(repo, project, mut task, action, supply)?
-        if action == .Publish {
-            assert end == .Some(.Ready)
-        } else {
-            assert end.is_none()
-        }
+        let result = run_stage(repo, current, task, supply)
+        if result.error is .Some(message) { fail Error { message: message.clone() } }
+        if action == .Judge { current = move_fixture_head(repo, example)? }
+        if action == .Publish { assert result.outcome == .Some(.Ready) }
+        else { assert result.outcome.is_none() }
         assert repo.jobs()?.is_empty()
     }
-    let _ = review(repo, id)?
-    assert repo.approvals()?.len() == 1
-    assert repo.base()? == project.base
+    let trace = single_trace(repo.query("SELECT record FROM trace WHERE id=$id")?, id)?
+    let reviewed = gather(repo, trace, project)?
+    assert reviewed.base == project.base && project.base != current.base
+    assert repo.approvals()?.len() == 1 && repo.base()? == current.base
+    let refused: Option<str> = try review(repo, id)
+    assert refused.is_none()
     assert repo.query(PRESERVED)? == protected
 }
 
@@ -177,4 +180,12 @@ priv fn replay_backoff(repo: Repo, id: u64, now: u64) -> Task
         if retry == .Failed { return move task }
     }
     fail Error { message: "no judge retry" }
+}
+
+priv fn move_fixture_head(repo: Repo, example: Sample) -> Project
+    needs { std.sys.Process, std.sys.Fs } fails { Error, std.sys.IoError, std.json.Bad } {
+    let file = std.path.join(repo.root, example.path)
+    std.sys.write_text(file, "def clamp(n, limit): return min(n, limit)\n")?
+    let _ = fixture_git(repo.root, ["commit", "-qam", "Move the target"])?
+    repo.discover(.None)?
 }

@@ -18,6 +18,7 @@ priv struct Task {
     next: Checkpoint
     row: Option<u64> = .None
     origin: Option<u64> = .None
+    resumed: bool = false
 }
 
 priv fn new_checkpoint(step: decisions.Step, hunter: Option<str>) -> Checkpoint
@@ -67,7 +68,8 @@ priv fn resume_task(repo: Repo, id: u64, now: u64) -> Task
             fail Error { message: "unsupported pending work" }
         }
     }
-    Task { round, row, next, origin: if origin > 0 { .Some(origin) } else { .None } }
+    let source: Option<u64> = if origin > 0 { .Some(origin) } else { .None }
+    Task { round, row, next, origin: source, resumed: true }
 }
 
 priv fn reported_task(repo: Repo, project: Project, work: queue.Waiting, now: u64) -> Task
@@ -95,7 +97,9 @@ priv fn reported_task(repo: Repo, project: Project, work: queue.Waiting, now: u6
 priv fn open_task(repo: Repo, mut task: Task, now: u64) -> decisions.Action
     needs { std.sys.Process, std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
-    if repo.base()? != task.round.trace.run.base {
+    let current = repo.base()?
+    let base = task.round.trace.run.base
+    if current.branch != base.branch || (!task.resumed && current.head != base.head) {
         fail Error { message: "base changed before claiming work" }
     }
     let round = task.round
@@ -110,6 +114,12 @@ priv fn open_task(repo: Repo, mut task: Task, now: u64) -> decisions.Action
     let path = std.path.join(repo.state, "symbiote.db")
     store.change(path) { tx =>
         guard_source(tx, task)?
+        if task.resumed {
+            let saved = "SELECT record ->> '$.run.base.head' FROM run WHERE id=$id"
+            if tx.rows(saved, [])? != [base.head.clone()] {
+                fail Error { message: "saved revision changed" }
+            }
+        }
         if nr == 0 && round.trace.prior_attempts.is_empty() && task.row.is_some() {
             let create = """
                 INSERT INTO trace (record) SELECT ?1
@@ -140,23 +150,4 @@ priv fn open_task(repo: Repo, mut task: Task, now: u64) -> decisions.Action
     }?
     task.round.trace.stages.push(move stage)
     action
-}
-
-priv fn retire_old_step(repo: Repo, task: Task, now: u64)
-    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
-    let run = task.round.trace.run
-    let id = run.id
-    store.change(std.path.join(repo.state, "symbiote.db")) { tx =>
-        guard_source(tx, task)?
-        let valid = """
-            SELECT id FROM run WHERE id=$id AND record ->> '$.outcome' IS NULL
-                AND NOT EXISTS (SELECT id FROM working WHERE id=$id)
-            """
-        if tx.rows(valid, [])?.is_empty() { fail Error { message: "step is no longer waiting" } }
-        let _ = amend_trace(tx, id, "'$.finished_ms',$now,'$.outcome','stale'", [])?
-        let _ = tx.rows("DELETE FROM next WHERE run=$id RETURNING run", [])?
-        if run.row is .Some(row) && run.bug.is_none() {
-            rest_interrupted(tx, id, row, now)?
-        }
-    }?
 }

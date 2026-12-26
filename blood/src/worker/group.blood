@@ -26,10 +26,6 @@ priv fn fill_batch(
         }
         let .Some(work) = selected else { break }
         let task = assigned_task(repo, project, work, time_ms()?)?
-        if task.round.trace.run.base != project.base {
-            retire_old_step(repo, task, at)?
-            continue
-        }
         let .Some(step) = task.round.step.action() else { fail Error { message: "no work" } }
         if !funded && !step.is_free() { break }
         if !tasks.is_empty() && step.is_free() { break }
@@ -43,7 +39,36 @@ priv fn fill_batch(
     move tasks
 }
 
+priv fn same_project(project: Project, task: Task) -> bool {
+    let trace = task.round.trace
+    if trace.run.base != project.base { return false }
+    if trace.runtime is .Some(runtime) { return runtime == project.runtime }
+    true
+}
+
+priv fn saved_project(repo: Repo, task: Task) -> Option<Project>
+    needs { std.sys.Fs, std.sys.Process } {
+    let trace = task.round.trace
+    if !task.resumed { return .None }
+    try discover_base(repo, trace.run.base, trace.runtime)
+}
+
+priv fn missing_project(task: Task) -> WorkResult {
+    WorkResult {
+        id: task.round.trace.run.id, error: .Some("saved project unavailable"), retry: .Paused
+    }
+}
+
 priv fn run_stage(repo: Repo, project: Project, task: Task, supplied: Supply) -> WorkResult
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite, std.os.Libc } {
+    if same_project(project, task) {
+        return run_on(repo, project, task, supplied)
+    }
+    let .Some(saved) = saved_project(repo, task) else { return missing_project(task) }
+    run_on(repo, saved, task, supplied)
+}
+
+priv fn run_on(repo: Repo, project: Project, task: Task, supplied: Supply) -> WorkResult
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite, std.os.Libc } {
     let id = task.round.trace.run.id
     let .Some(action) = task.round.step.action() else {
@@ -77,6 +102,13 @@ priv fn prepare_check(repo: Repo, project: Project, task: Task) -> Supply
 
 priv fn run_check(repo: Repo, project: Project, task: Task) -> WorkResult
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite, std.os.Libc } {
+    if same_project(project, task) { return check_on(repo, project, task) }
+    let .Some(saved) = saved_project(repo, task) else { return missing_project(task) }
+    check_on(repo, saved, task)
+}
+
+priv fn check_on(repo: Repo, project: Project, task: Task) -> WorkResult
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite, std.os.Libc } {
     let id = task.round.trace.run.id
     let supply = prepare_check(repo, project, task) catch {
         Error { message, retry } => return WorkResult { id, error: .Some(move message), retry }
@@ -85,7 +117,7 @@ priv fn run_check(repo: Repo, project: Project, task: Task) -> WorkResult
             id, error: .Some("check unavailable"), retry: .Paused
         }
     }
-    run_stage(repo, project, task, supply)
+    run_on(repo, project, task, supply)
 }
 
 priv fn process_group(repo: Repo, project: Project, tasks: Vec<Task>, live: Live)

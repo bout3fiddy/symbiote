@@ -6,7 +6,9 @@ priv fn publish(repo: Repo, ticket: Ticket, title: str, files: Vec<verification.
     if title.is_empty() || files.is_empty() || files.len() > learning.FILES_PER_REPAIR {
         fail bad
     }
-    if repo.base()? != ticket.base { fail Error { message: "stale base" } }
+    if !commit_id(ticket.base.head) || repo.base()?.branch != ticket.base.branch {
+        fail Error { message: "invalid proposal base" }
+    }
     let temp = std.r#test.TempDir.new_in(repo.state, "proposal-")?
     defer { temp.close_quiet() }
     let index = temp.join("index")?

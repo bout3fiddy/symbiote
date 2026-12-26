@@ -19,6 +19,7 @@ priv fn work_step(
         fail Error { message: "base changed before execution" }
     }
     let (plan, notes) = repair_plan(repo, project, ticket)?
+    task.round.trace.companions = notes.companions.clone()
     if step.claim() is .Some(claim) && claim.existing.is_some() {
         plan.kept_test = .None
     }

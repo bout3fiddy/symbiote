@@ -33,6 +33,7 @@ priv struct Advice {
 
 priv struct Notes {
     advice: Advice
+    companions: Vec<str> = []
     guards: Vec<u64> = []
     groups: Vec<Vec<str>> = []
     refusals: Vec<str> = []
