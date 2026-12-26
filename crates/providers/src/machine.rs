@@ -40,7 +40,8 @@ const UNPACK: &str = "set -e; tar -xzmf -; git init -q -b main; git add -Af .
     git -c user.name=symbiote -c user.email=symbiote@localhost commit -qm project";
 const PREPARE: &str = "set -e; cat >.symbiote-run.py; python3 .symbiote-run.py
     git ls-files -o --exclude-standard --directory | sed 's|^|/|' >>.git/info/exclude
-    git -c user.name=symbiote -c user.email=symbiote@localhost commit -qam ready --allow-empty";
+    git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
+    commit -qam ready --allow-empty";
 const CHECK: &str = "set -e; git ls-files -z | xargs -0r rm -f --
     tar -xzmf -; exec python3 .symbiote-run.py";
 const _: () = {

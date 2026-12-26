@@ -21,7 +21,8 @@ for path, text in json.load(sys.stdin).items():
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(text.encode())'
 git add -A
-git -c user.name=symbiote -c user.email=symbiote@localhost commit -qm symbiote --allow-empty
+git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
+    commit -qm symbiote --allow-empty
 git rev-parse HEAD";
 const DIFF: &str = "set -e; given=(); while IFS= read -r line; do given+=(\"$line\"); done
 git add -A
