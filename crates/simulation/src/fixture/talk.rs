@@ -490,8 +490,8 @@ fn another_name(whole: &Lives) -> Result<()> {
     };
     let [old, new] = ["clamp.symbiote.py", "clamp_symbiote.py"];
     let [before, now] = [old, new].map(|name| {
-        let probe = sample(Runtime::Python).probe;
-        kept(&origin, "repair", &[(name.into(), probe.into())].into())
+        let probe = format!("{}\n", sample(Runtime::Python).probe);
+        kept(&origin, "repair", &[(name.into(), probe)].into())
     });
     let place = FOLDERS.project(&before);
     let of = |path: &Path| path.ancestors().nth(2).map(Path::to_owned);
