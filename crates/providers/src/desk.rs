@@ -29,7 +29,6 @@ git -c core.hooksPath=/dev/null add -A
 git diff --cached --binary --no-renames --no-color --no-ext-diff --no-textconv \\
     --src-prefix=a/ --dst-prefix=b/ \"${given[0]}\" -- \"${given[@]:1}\"";
 const READ: &str = "IFS= read -r path; cat -- \"$path\"";
-const REMOVE: &str = "IFS= read -r path; rm -rf -- \"$path\"";
 const LOST: &str = "your copy has no usable Git history any more. Bring it back, the fix is the \
     difference between your files and the commit you started from";
 const _: () = {
@@ -174,13 +173,6 @@ impl<'a> Desk<'a> {
         }
         let text = String::from_utf8(ran.head);
         Ok(text.map_err(|_| format!("{path} is not UTF-8")))
-    }
-
-    pub(crate) fn remove(&self, path: &str) -> Result<()> {
-        assert!(self.original.is_some());
-        assert!(!path.is_empty());
-        let path = format!("{path}\n").into();
-        self.copy().must(REMOVE, path, own(HEAD_BYTES)).map(drop)
     }
 
     fn difference(&self, given: String) -> Result<Result<Vec<FileEdit>, String>> {

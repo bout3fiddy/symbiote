@@ -160,6 +160,11 @@ fn hunt(
 }
 
 fn take_probe(data: &mut Value, is_mend: bool, desk: &mut Desk<'_>) -> Result<Result<(), String>> {
+    for typed in ["/probe", "/finding/probe"] {
+        if let Some(Value::String(probe)) = data.pointer_mut(typed) {
+            *probe = unrolled(probe);
+        }
+    }
     let found = data.get_mut("finding").and_then(Value::as_object_mut);
     let Some(found) = found else {
         return Ok(Ok(()));
@@ -317,7 +322,6 @@ fn finding(runtime: Runtime, data: Value) -> Result<Option<Claim>> {
     let mut claim: Claim =
         serde_json::from_value(raw).map_err(|why| anyhow::anyhow!("invalid claim: {why}"))?;
     claim.existing = None;
-    claim.probe = unrolled(&claim.probe);
     let title = clean_summary(Some(claim.title)).context("invalid title: expected one line")?;
     claim.title = clipped(&title, TITLE_BYTES_MAX).to_owned();
     assert!(claim.title.len() <= TITLE_BYTES_MAX);

@@ -212,6 +212,7 @@ fn from_its_copy() -> Result<()> {
     };
     let (first, other) = (bare("first way", "range.ts"), bare("second way", deep));
     let away = probe("second way").replace("./range", "../range");
+    let away = away.replace('\n', ";") + "way.split(/\\n/)\n";
     let size = PROBE_BYTES_MAX + 1;
     let hunts = [
         first.clone(),
@@ -224,6 +225,7 @@ fn from_its_copy() -> Result<()> {
         other.clone(),
         write(&far, &away),
         other,
+        bare("third way", "range.ts"),
         nothing(),
     ];
     let mut hunters = team(&hunts, "")?;
@@ -238,6 +240,7 @@ fn from_its_copy() -> Result<()> {
         (6, 2, &none[0]),
         (8, 1, &none[1]),
         (8, 1, &how),
+        (11, 3, &none[0]),
     ] {
         assert_eq!(asked[at].messages.matches(told).count(), count, "{told}");
     }
