@@ -1,5 +1,5 @@
 use crate::sandbox::{OUTPUT_BYTES_MAX, Unavailable, archive};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::cell::Cell;
@@ -112,14 +112,16 @@ pub(crate) fn kept(own: &Origin, who: &str, files: &BTreeMap<String, String>) ->
 
 fn verb(machine: &dyn Machine, args: &[&str]) -> Result<String> {
     assert!(args.iter().all(|arg| !arg.is_empty()));
-    let ran = machine.call(args, vec![], [NAMES_BYTES_MAX, 0], VERB_SECS)?;
-    ensure!(ran.code == 0, "copy {} exited with {}", args[0], ran.code);
+    let ran = machine.call(args, vec![], [NAMES_BYTES_MAX, 0], VERB_SECS);
+    let ran = ran.context(MACHINE)?;
+    let why = || format!("copy {} exited with {}", args[0], ran.code);
+    ensure!(ran.code == 0, anyhow!(why()).context(MACHINE));
     ensure!(ran.head.len() == ran.size, "too many copies");
     Ok(String::from_utf8(ran.head)?)
 }
 
 pub(crate) fn names(machine: &dyn Machine) -> Result<Vec<String>> {
-    let names = verb(machine, &["list"]).context(MACHINE)?;
+    let names = verb(machine, &["list"])?;
     let names: Vec<_> = names.lines().map(str::to_owned).collect();
     assert!(names.iter().all(|name| !name.is_empty()));
     assert!(names.iter().all(|name| !name.contains('/')));
@@ -147,7 +149,7 @@ impl<'a> Copy<'a> {
         let (copy, base) = (Self::known(machine, name), base(plan));
         assert_ne!(copy.name, base);
         assert!(!copy.name.starts_with("base-"));
-        verb(machine, &["from", &base, &copy.name]).context(MACHINE)?;
+        verb(machine, &["from", &base, &copy.name])?;
         Ok(copy)
     }
 
@@ -238,7 +240,7 @@ fn make_room(machine: &dyn Machine, names: &[String]) -> Result<()> {
     assert!(names.len() <= NAMES_BYTES_MAX);
     assert!(names.iter().all(|name| !name.is_empty()));
     for base in names.iter().rev().filter(|name| name.starts_with("base-")) {
-        let free = free(machine).context(MACHINE)?;
+        let free = free(machine)?;
         if free >= BASES_SPARE_BYTES {
             break;
         }
@@ -269,7 +271,7 @@ pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -
         secs: PREPARE_SECS,
         is_online: false,
     };
-    verb(machine, &["new", &draft.name]).context(MACHINE)?;
+    verb(machine, &["new", &draft.name])?;
     let ready = (|| {
         draft.must(UNPACK, archive(snapshot.path())?, limits)?;
         let is_online = true;

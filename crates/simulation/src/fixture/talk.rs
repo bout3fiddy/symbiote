@@ -25,6 +25,8 @@ const THREADS: usize = 8;
 const MISSED_MAX: usize = 16;
 const TALK_BYTES: usize = 1024 * 1024;
 const SAVES: usize = 40;
+const TRIES: &str = "SELECT json(cut_offs) FROM next
+    UNION ALL SELECT json(tries) FROM line WHERE state = 'waiting' AND run IS NOT NULL";
 const PAGES: &str = "SELECT json_quote(page_count * 4096) FROM pragma_page_count()";
 const TALKS: &str = "SELECT json_quote(who) FROM talk";
 
@@ -404,6 +406,12 @@ fn lives(end: End) -> Result<Lives> {
     let is_done = live(dir.path(), &mut team);
     if !is_done.unwrap_or_default() {
         assert_ne!(end, End::Never);
+        let tries = Repo::open(dir.path())?.read::<u64>(TRIES, [])?;
+        let is_free = !matches!(end, End::NoStart(_)) || tries.iter().all(|tries| *tries == 0);
+        assert!(
+            is_free,
+            "a machine that does not answer cost a try: {end:?}"
+        );
         lives.borrow_mut().outages += 1;
         assert!(live(dir.path(), &mut team)?, "died twice");
     }
