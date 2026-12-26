@@ -5,7 +5,7 @@ import sys
 
 
 FIXTURE = Path("crates/simulation/src/fixture.rs")
-PIN = "9cb16b5fbd57d1ad5d3d8e7814a8a71579c7baeeeb4bc568cafda523a6e19b08"
+PIN = "90613a20555eb2c35806e5dbbe772afa52cb22ad89bc8722a8a28b561253ab48"
 KEEP = """
 thread_local! {
     static SCENE: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };

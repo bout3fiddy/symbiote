@@ -1,0 +1,79 @@
+namespace symbiote
+
+priv fn idle_drop(mut a: IdleAdapter) needs { std.sys.Process } {
+    assert a.copy.starts_with("temp-")
+    assert a.children.len() <= 1
+    let args: Vec<str> = ["drop", a.copy.clone()]
+    let child = idle_spawn(args, IDLE_VERB_SECONDS, true) catch {
+        std.sys.IoError { .. } => return
+    }
+    a.children.push_linear(move child)
+}
+
+pub fn IdleAdapter.cancel(mut a: IdleAdapter) needs { std.sys.Process } {
+    let opening = a.worker.phase is .Preparing
+    let dropping = a.worker.phase is .Cleaning(_) && !a.children.is_empty()
+    if a.worker.cancel() == .None { return }
+    if opening {
+        a.creating = !a.children.is_empty()
+    } else if !dropping {
+        idle_drop(mut a)
+    }
+}
+
+pub fn IdleAdapter.reap(mut a: IdleAdapter) needs { std.sys.Process } {
+    reap_idle(mut a, 0)
+}
+
+priv fn reap_idle(mut a: IdleAdapter, now: u64) needs { std.sys.Process } {
+    if !(a.worker.phase is .Done(_)) { return }
+    let expired = now.saturating_sub(a.until_ms) >= IDLE_VERB_SECONDS * 1000
+    let i = a.children.len()
+    while i > 0 {
+        i -= 1
+        let status = a.children[i].try_wait() catch {
+            std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown)
+        }
+        if status.is_none() && !expired { continue }
+        let child = a.children.swap_remove(i) catch {
+            std.NotFound {} => return
+        }
+        child.abort()
+        if a.creating {
+            a.creating = false
+            if expired || status is .Some(.Code { code: 0 }) {
+                a.until_ms = now
+                idle_drop(mut a)
+            }
+        }
+    }
+}
+
+priv fn detach_idle(move child: std.sys.IoChild) needs { std.sys.Process } {
+    let result = child.detach()
+    match move result {
+        .Ok(_) => {}
+        .Err(reason) => {
+            let std.sys.IoDetachError { child: stale, .. } = move reason
+            stale.abort()
+        }
+    }
+}
+
+pub fn IdleAdapter.close(move a: IdleAdapter) needs { std.sys.Process } {
+    a.cancel()
+    if a.creating {
+        let child = a.children.pop_linear() catch {
+            std.NotFound {} => {
+                assert false
+                let IdleAdapter { children, .. } = move a
+                children.drain_with(detach_idle)
+                return
+            }
+        }
+        child.abort()
+        idle_drop(mut a)
+    }
+    let IdleAdapter { children, .. } = move a
+    children.drain_with(detach_idle)
+}

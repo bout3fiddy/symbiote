@@ -8,7 +8,7 @@ priv const UPDATE_PAUSE_MS: i64 = 100
 priv const TRACKING_PREFIX: str = "refs/remotes/origin/"
 
 @derive(Copy, Eq)
-priv enum Checkout { Preview, Prepare, Existing }
+priv enum Checkout { Preview, Prepare, Attach, Existing }
 
 priv fn remote(path: str) -> bool needs { std.sys.Fs } fails { Error, std.sys.IoError } {
     if std.sys.Fs.exists(path)? && std.sys.Fs.stat(path)?.kind is .Dir { return false }

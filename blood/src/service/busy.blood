@@ -57,8 +57,18 @@ priv fn service_crowded(repo: Repo, scratch: str, sample: Sample, now: u64)
     assert search.trace.run.row == .Some(row) && search.trace.run.target == "."
     f.start(found)
     assert repo.jobs()?.len() == 2 && hunts_today(repo)? == 1
-    let answered = service_answer(repo, mut search, .Rows([]), at)?
+    let answered = service_answer(repo, mut search, .Rows([(row, [])]), at)?
     f.finish(found, .Some(answered), .None)
+    for _ in 1..queue.LOOKS_MAX.to_u64() {
+        let .Some(task) = f.pick(repo, 2, elsewhere, at, .None)? else {
+            fail Error { message: "no repeat search for report" }
+        }
+        let retry = service_begin(repo, task, at)?
+        assert retry.trace.run.row == .Some(row)
+        f.start(retry.trace.run.id)
+        let missed = service_answer(repo, mut retry, .Rows([(row, [])]), at)?
+        f.finish(retry.trace.run.id, .Some(missed), .None)
+    }
     f.finish(id, .None, .Some("invalid reply"))
     assert c.after(f, repo, at, PendingWork {})? == ("complete", 0)
     budget.change(home, at) { mut b =>

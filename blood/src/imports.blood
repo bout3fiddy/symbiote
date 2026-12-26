@@ -48,10 +48,13 @@ pub fn Repo.set_policy(repo: Repo, file: str)
     let bytes = std.sys.Fs.read_regular_bounded(file, POLICY_BYTES_MAX)?
     let policy = std.json.decode_bytes<learning.Guidance>(bytes.view_of())?
     policy.validate()?
+    let command = std.json.encode(policy.idle)
+    policy.idle = .None
     let encoded = std.json.encode(policy)
     if encoded.len() > POLICY_BYTES_MAX { fail Error { message: "policy too large" } }
     assert !encoded.is_empty()
     assert policy.max_files > 0
+    repo.save("policy_idle.json", command)?
     repo.save("policy.json", encoded)?
 }
 
@@ -74,7 +77,7 @@ pub fn Repo.idle(repo: Repo) needs { std.sys.Fs, store.SQLite }
 pub fn Repo.save(repo: Repo, name: str, data: str) needs { std.sys.Fs }
     fails { Error, std.sys.IoError } {
     assert repo.state.starts_with("/")
-    assert name == "policy.json" || name == "seed.json" || name == "paused"
+    assert name is "policy.json" | "policy_idle.json" | "idle.json" | "seed.json" | "paused"
     repo.folder()?
     let file = std.sys.AtomicFile.create(std.path.join(repo.state, name), 0o600)?
     file.write_all(data) catch {

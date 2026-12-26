@@ -1,7 +1,8 @@
 namespace symbiote
 
 priv fn service_charge(home: str, repo: Repo, id: u64, now: u64)
-    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
     let own = budget.Origin { project: repo.state.clone(), run: id, attempt: now }
     budget.change(home, now) { mut ledger =>
         let .Sent(paid) = ledger.send("finder", .Some(own.clone()))? else {
@@ -84,7 +85,8 @@ priv fn service_crashes(repo: Repo, home: str, example: Sample, now: u64)
 }
 
 priv fn delayed_resume(repo: Repo, id: u64, now: u64) -> u64
-    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
     let at = now + 1001
     let db = std.path.join(repo.state, "symbiote.db")
     store.change(db) { tx =>

@@ -24,6 +24,7 @@ priv fn held_files(repo: Repo, base: Base) -> HeldFiles
             UNION SELECT run, NULL, NULL FROM line
                 WHERE state='waiting' AND kind IN ('proof','fix') AND run IS NOT NULL
             UNION SELECT id, record ->> '$.step', NULL FROM unfinished
+                WHERE record ->> '$.step' IS NOT 'hunt' AND record ->> '$.step.simulate' IS NULL
         )
         SELECT json_object('target', run.record ->> '$.run.target',
             'changed', coalesce(run.record -> '$.changed', '[]') -> '$',

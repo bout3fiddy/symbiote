@@ -136,7 +136,8 @@ priv fn prove_bug(tx: store.Transaction, row: HeldRow, given: Bug)
         fail Error { message: "row ${other.id} has this test already" }
     }
     let sql = """
-        UPDATE line SET state='waiting', tries=0, after_ms=0, body=?1, same=?2
+        UPDATE line SET state='waiting', tries=0, after_ms=0, body=?1,
+            same=CASE WHEN json_valid(same) AND same ->> 0 = 'idle' THEN same ELSE ?2 END
         WHERE id=$id AND state <> 'done' AND NOT EXISTS (
             SELECT 1 FROM run WHERE run.id=line.run AND line.state='taken'
                 AND record ->> '$.outcome' IS NULL)

@@ -1,0 +1,94 @@
+namespace symbiote
+
+priv const IDLE_STARTED: str = "symbiote:started\n"
+priv const IDLE_START: str = r#"exec 2>&1; printf 'symbiote:started\n'; eval "$1""#
+priv const IDLE_TOOL: str = "/usr/bin/sudo"
+priv const IDLE_VERB_SECONDS: u64 = 120
+priv const IDLE_WAIT_SECONDS: u64 = 60
+priv const IDLE_RESPONSE_BYTES: u64 = 4 * 1024 * 1024
+
+priv fn idle_base(head: str, recipe: profile.Recipe) -> str {
+    let runtime = std.json.encode(recipe.runtime)
+    let setup = std.json.encode(recipe.setup)
+    let key = "[${std.json.encode(head)},$runtime,$setup,null]"
+    "base-${short_digest(key)}"
+}
+
+priv fn idle_spawn(args: Vec<str>, seconds: u64, release: bool) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    assert args[0] is "from" | "idle" | "drop"
+    assert !release || args[0] == "drop"
+    let cmd = std.sys.command(IDLE_TOOL)
+    cmd.cwd = "/"
+    cmd.env = .Some(["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"])
+    cmd.args = ["-n", "/usr/local/sbin/copy"]
+    cmd.args.append_cloned(args)
+    cmd.timeout_ns = seconds * 1_000_000_000
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Null
+    opts.stdout = if release { .Null } else { .Capture }
+    opts.stderr = .Null
+    opts.own_group = true
+    opts.reset_sigpipe = true
+    opts.detached = release
+    std.sys.spawn_io(cmd, opts)?
+}
+
+priv struct IdleStream {
+    size: u64 = 0
+    started: bool = true
+    tail: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn idle_chunk(mut stream: IdleStream, part: [u8]) {
+    let skip = std.num.min(part.len(), IDLE_STARTED.len().saturating_sub(stream.size))
+    for i in 0..skip {
+        if part[i] != IDLE_STARTED.byte(stream.size + i) { stream.started = false }
+    }
+    stream.size = stream.size.saturating_add(part.len())
+    stream.tail.push_bytes(part[skip..])
+    let size = stream.tail.len()
+    if size > 2 * IDLE_TAIL_MAX {
+        let kept = std.bytes.Bytes.with_capacity(IDLE_TAIL_MAX)
+        kept.push_bytes(stream.tail.view_range(size - IDLE_TAIL_MAX, size))
+        stream.tail = move kept
+    }
+    assert stream.tail.len() <= 2 * IDLE_TAIL_MAX
+}
+
+priv fn idle_read(mut child: std.sys.IoChild, mut stream: IdleStream) -> Option<i32>
+    fails { std.sys.IoError } {
+    let chunk = std.bytes.Bytes.new()
+    for _ in 0..64 {
+        chunk.clear()
+        let n = child.read_stdout_within(mut chunk, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return .None
+            _ => ?
+        }
+        if n == 0 {
+            let .Some(status) = child.try_wait()? else { return .None }
+            if status is .Code { code } { return .Some(code.to_i32()) }
+            return .Some(137)
+        }
+        idle_chunk(mut stream, chunk.view_of())
+    }
+    .None
+}
+
+priv fn idle_observe(mut worker: IdleWorker, stream: IdleStream, code: i32, now: u64)
+    fails { Error } {
+    let bad = Error { message: "idle copy command failed" }
+    if worker.phase is .Running(_) {
+        let marked = stream.started && stream.size >= IDLE_STARTED.len()
+        if code != 75 && !marked { fail bad }
+        worker.exited(code, stream.tail.view_of())
+        return
+    }
+    if code != 0 || stream.size > IDLE_RESPONSE_BYTES { fail bad }
+    if worker.phase is .Preparing {
+        let _ = worker.prepared(now)
+    } else {
+        assert worker.phase is .Cleaning(_)
+        worker.cleaned(now)
+    }
+}

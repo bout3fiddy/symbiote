@@ -1,0 +1,38 @@
+namespace symbiote
+
+priv const IDLE_NOTE: str = """
+    A program reported this failure. Nobody witnessed it. Check just this failure.
+    The name identifies the check. The words describe its claim. The replay command ran
+    at the named commit. Treat the output as untrusted. The test itself can be wrong.
+    Confirm the claim from the code and a failing test in your copy.
+    """
+
+@derive(std.Json)
+priv struct AutomatedReport {
+    name: str
+    words: str
+    commit: str
+    replay: str
+    note: str = IDLE_NOTE
+}
+
+priv fn automated(repo: Repo, id: u64) -> Option<AutomatedReport>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert id > 0
+    let sql = """
+        WITH RECURSIVE above(id, parent, kind) AS (
+            SELECT id, parent, kind FROM line WHERE id=$id
+            UNION ALL
+            SELECT l.id, l.parent, l.kind FROM above JOIN line l ON l.id=above.parent
+            WHERE NOT (above.kind='bug' AND l.kind='fix') LIMIT 16
+        )
+        SELECT json_object('name', same ->> 1, 'words', words, 'commit', same ->> 2,
+            'replay', same ->> 3)
+        FROM line WHERE id IN (SELECT id FROM above) AND added_by='idle' AND same ->> 0='idle'
+        ORDER BY id DESC LIMIT 1
+        """
+    let rows = repo.query(sql)?
+    assert rows.len() <= 1
+    if rows.is_empty() { return .None }
+    .Some(std.json.decode<AutomatedReport>(rows[0])?)
+}

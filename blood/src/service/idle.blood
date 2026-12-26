@@ -1,0 +1,77 @@
+namespace symbiote
+
+priv const IDLE_RETRY_MS: u64 = 30_000
+priv const OPEN_IDLE: str = "kind='bug' AND added_by='idle' AND state<>'done'"
+
+priv struct IdleJob {
+    command: Vec<str>
+    commit: str
+}
+
+pub struct IdleSchedule {
+    retry_ms: u64 = 0
+    active: Option<IdleJob> = .None
+}
+
+pub fn IdleSchedule.start(mut schedule: IdleSchedule, repo: Repo, now: u64, once: bool)
+    -> bool needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if once || schedule.active.is_some() || now < schedule.retry_ms { return false }
+    if std.sys.Fs.exists(std.path.join(repo.state, "paused"))? { return false }
+    schedule.retry_ms = now.saturating_add(IDLE_RETRY_MS)
+    let .Some(command) = repo.idle_command()? else { return false }
+    let count = repo.query("SELECT count(*) FROM line WHERE $OPEN_IDLE")?
+    assert count.len() <= 1
+    if std.json.decode<u32>(count.get(0) ?? "0")? >= queue.IDLE_MAX { return false }
+    if repo.idle_broken(now)?.is_some() { return false }
+    let head = repo.base()?.head
+    assert commit_id(head) && !command.is_empty()
+    schedule.active = .Some(IdleJob { command, commit: head })
+    schedule.retry_ms = now
+    true
+}
+
+pub fn IdleSchedule.finish(
+    mut schedule: IdleSchedule, repo: Repo, result: Option<IdleAnswer>, now: u64
+) -> bool needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    let .Some(job) = schedule.active.clone() else { return false }
+    schedule.active = .None
+    schedule.retry_ms = now.saturating_add(IDLE_RETRY_MS)
+    if std.sys.Fs.exists(std.path.join(repo.state, "paused"))? { return false }
+    let .Some(answer) = result else { return false }
+    let added = false
+    match answer {
+        .Passed => {}
+        .Found(find) => added = record_idle_find(repo, job.commit, find)?
+        .Broken { code, said } => {
+            repo.save_idle_broken(job.command, job.commit, code, said, now)?
+        }
+    }
+    assert schedule.active.is_none()
+    schedule.retry_ms = now
+    added
+}
+
+priv fn record_idle_find(repo: Repo, commit: str, find: IdleFind) -> bool
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    assert commit_id(commit)
+    assert !find.key.is_empty() && !find.replay.is_empty()
+    let path = std.path.join(repo.state, "symbiote.db")
+    let insert = """
+        INSERT INTO line (kind, words, body, same, added_by)
+        SELECT 'bug', ?2, ?3, json_array('idle', ?1, ?4, ?5), 'idle'
+        WHERE NOT EXISTS (
+            SELECT 1 FROM line WHERE kind='bug' AND same ->> 0='idle' AND same ->> 1=?1
+        ) AND (SELECT count(*) FROM line WHERE $OPEN_IDLE) < ${queue.IDLE_MAX}
+        RETURNING id
+        """
+    let args: Vec<str> = [
+        find.key.clone(), find.words.clone(), std.json.encode(Bug {}), commit.clone(),
+        find.replay.clone()
+    ]
+    store.change(path) { tx =>
+        let ids = tx.rows(insert, args)?
+        assert ids.len() <= 1
+        !ids.is_empty()
+    }?
+}

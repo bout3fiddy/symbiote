@@ -1,0 +1,35 @@
+namespace symbiote
+
+priv fn idle_tick(
+    mut schedule: IdleSchedule, mut adapter: IdleAdapter, repo: Repo, runtime: Option<str>,
+    now: u64,
+) -> bool needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    errdefer {
+        adapter.cancel()
+        schedule.active = .None
+        schedule.retry_ms = now.saturating_add(IDLE_RETRY_MS)
+    }
+    reap_idle(mut adapter, now)
+    if schedule.active.is_some() {
+        if std.sys.Fs.exists(std.path.join(repo.state, "paused"))? {
+            adapter.cancel()
+            schedule.active = .None
+            schedule.retry_ms = now
+            return false
+        }
+        let .Done(answer) = adapter.tick(now)? else { return false }
+        return schedule.finish(repo, answer, now)?
+    }
+    if !adapter.children.is_empty() || !schedule.start(repo, now, false)? { return false }
+    let .Some(job) = schedule.active else { fail Error { message: "no scheduled idle job" } }
+    let project = repo.discover(runtime)?
+    if project.base.head != job.commit { fail Error { message: "idle base changed" } }
+    let targets = preview_targets(project)
+    if targets.is_empty() { fail Error { message: "no eligible sources at HEAD" } }
+    let recipe = project.config.recipe(
+        project.runtime, targets[0], project.package, project.tree.paths
+    )?
+    adapter.start(job.command, job.commit, recipe, now)?
+    false
+}

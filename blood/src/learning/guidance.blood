@@ -39,6 +39,8 @@ pub struct Guidance {
     pub hardening_paths: Vec<str> = []
     pub mutation_verify: Option<Vec<str>> = .None
     pub after: Map<str, Vec<str>> = []
+    @std.Json(omit_empty)
+    pub idle: Option<Vec<str>> = .None
     pub areas: Vec<AreaWeight> = []
     pub rules: Vec<Rule> = []
     pub groups: Vec<Vec<str>> = []
@@ -72,8 +74,10 @@ pub fn Guidance.validate(policy: Guidance) fails { symbiote.Error } {
     }
     if !valid_paths(policy.exclude, RULES_MAX) { fail invalid("invalid exclusions") }
     if !valid_paths(policy.hardening_paths, RULES_MAX) { fail invalid("invalid hardening paths") }
-    if policy.mutation_verify is .Some(args) && !symbiote.profile.valid_arglist(args) {
-        fail invalid("invalid command in the policy")
+    for command in [policy.mutation_verify.clone(), policy.idle.clone()] {
+        if command is .Some(args) && !symbiote.profile.valid_arglist(args) {
+            fail invalid("invalid command in the policy")
+        }
     }
     for action in policy.after.keys_view() {
         if !symbiote.profile.valid_arglist(policy.after.get(action) ?? []) {

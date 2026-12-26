@@ -39,7 +39,7 @@ priv fn settle_hunt(tx: store.Transaction, id: u64, run: u64)
         """
     let before = std.json.decode<u32>(tx.rows(previous, [])?[0])?
     let report = open_report(tx, row)?
-    if (before > 0 && report.is_none()) || answers_count(tx, row, report)? >= queue.LOOKS_MAX {
+    if (before > 0 && report.is_none()) || look_count(tx, row, report)? >= queue.LOOKS_MAX {
         finish_line(tx, row, .Interrupted)?
         if report is .Some(above) {
             if answer(tx, above)? is .Some(done) { finish_line(tx, above, done)? }
@@ -49,28 +49,35 @@ priv fn settle_hunt(tx: store.Transaction, id: u64, run: u64)
     retry_line(tx, row, false)?
 }
 
-priv fn answers_count(tx: store.Transaction, row: HeldRow, report: Option<HeldRow>)
+priv fn look_count(tx: store.Transaction, row: HeldRow, report: Option<HeldRow>)
     -> u32 needs { store.SQLite } fails { Error, std.json.Bad } {
     let id = row.id
-    let tries = row.tries
-    if report.is_some() {
-        let count = """
-            SELECT count(*) FROM run WHERE record ->> '$.run.row' = $id
-                AND record ->> '$.run.bug' IS NOT $id
-                AND (coalesce(record ->> '$.outcome','') NOT IN ('interrupted','written')
-                    OR id IN (SELECT body ->> '$.hunt' FROM line WHERE kind = 'bug'))
-            """
-        tries = std.json.decode<u32>(tx.rows(count, [])?[0])?
+    if report is .Some(above) {
+        if above.added_by == "idle" { return queue.LOOKS_MAX }
+    } else if row.kind == "bug" && row.added_by == "idle" {
+        return queue.LOOKS_MAX
     }
-    tries
+    if report.is_none() && row.kind != "bug" { return row.tries }
+    answers_count(tx, id)?
 }
 
-priv fn looked(tx: store.Transaction, row: HeldRow, end: decisions.Outcome)
+priv fn answers_count(tx: store.Transaction, id: u64)
+    -> u32 needs { store.SQLite } fails { Error, std.json.Bad } {
+    let count = """
+        SELECT count(*) FROM run WHERE record ->> '$.run.row' = $id
+            AND record ->> '$.run.bug' IS NOT $id
+            AND (coalesce(record ->> '$.outcome','') NOT IN ('interrupted','written')
+                OR id IN (SELECT body ->> '$.hunt' FROM line WHERE kind = 'bug'))
+        """
+    std.json.decode<u32>(tx.rows(count, [])?[0])?
+}
+
+priv fn looked(tx: store.Transaction, row: HeldRow, end: decisions.Outcome, claimed: bool = true)
     needs { store.SQLite } fails { Error, std.json.Bad } {
     let id = row.id
     let report = open_report(tx, row)?
-    let tries = answers_count(tx, row, report)?
-    let look = queue.Look { is_claimed: true, is_told: report.is_some() }
+    let tries = look_count(tx, row, report)?
+    let look = queue.Look { is_claimed: claimed, is_told: report.is_some() }
     let .Some(value) = queue.looked(end, look, tries) else {
         return retry_line(tx, row, false)?
     }

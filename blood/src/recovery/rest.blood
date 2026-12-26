@@ -18,7 +18,7 @@ priv fn rest_interrupted(tx: store.Transaction, run: u64, id: u64, now: u64)
     let report = open_report(tx, row)?
     let tries = row.tries
     if row.kind == "bug" || report.is_some() {
-        let answered = answers_count(tx, row, .Some(row.clone()))?
+        let answered = answers_count(tx, row.id)?
         tries = tries.saturating_sub(answered)
     }
     if queue.due_again(tries, now) is .Some(due) {

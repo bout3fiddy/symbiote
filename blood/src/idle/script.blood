@@ -1,0 +1,35 @@
+namespace symbiote
+
+priv struct IdleExit {
+    code: i32
+    said: str
+    took_ms: u64 = 0
+    setup_ms: u64 = 0
+}
+
+priv fn idle_script(command: Vec<str>, first: IdleExit, replay: Option<IdleExit>)
+    -> Option<IdleAnswer> {
+    if command.is_empty() { return .None }
+    let now: u64 = 0
+    let worker = IdleWorker.begin(command, now)
+    let results: [Option<IdleExit>; 2] = [.Some(first.clone()), replay.clone()]
+    for result in results {
+        let .Some(out) = result else {
+            let _ = worker.cancel()
+            return .None
+        }
+        assert worker.phase is .Preparing
+        now = now.saturating_add(out.setup_ms)
+        let cleanup = worker.prepared(now)
+        assert cleanup == .None
+        if worker.phase is .Running(call) {
+            assert !call.online && call.head == 0 && call.tail == IDLE_TAIL_MAX
+            now = now.saturating_add(out.took_ms)
+            worker.exited(out.code, std.bytes.of_str(out.said))
+        }
+        worker.cleaned(now)
+        if worker.phase is .Done(answer) { return answer.clone() }
+    }
+    assert false
+    .None
+}

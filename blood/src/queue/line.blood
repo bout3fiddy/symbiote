@@ -2,6 +2,7 @@ namespace symbiote.queue
 
 pub const OPEN_MAX: u32 = 65_536
 pub const LOOKS_MAX: u32 = 3
+pub const IDLE_MAX: u32 = 12
 priv const FRESH_SHARE: u32 = 4
 priv const FIRST_REST_MS: u64 = 600_000
 priv const SECOND_REST_MS: u64 = 2_400_000
@@ -59,6 +60,7 @@ pub struct Waiting {
     pub step: symbiote.decisions.Action
     pub is_behind: bool = false
     pub rank: Priority = .Own
+    pub is_idle: bool = false
     pub is_wide: bool = false
     pub is_changed: bool = false
     pub is_again: bool = false
@@ -170,6 +172,10 @@ priv fn place(kind: Kind) -> u64 {
     }
 }
 
+priv fn separate_place(row: Waiting) -> bool {
+    row.is_idle && row.kind <= .Bug
+}
+
 priv fn is_resting(kind: Kind, waiting: [Waiting]) -> bool {
     let rule: (Kind, u64) = match kind {
         .Project => (.Behaviour, 200),
@@ -183,7 +189,8 @@ priv fn is_resting(kind: Kind, waiting: [Waiting]) -> bool {
     }
     let count: u64 = 0
     for row in waiting {
-        if row.kind == rule.0 && !row.is_again && !row.is_changed { count += 1 }
+        if row.kind != rule.0 || row.is_again || row.is_changed || separate_place(row) { continue }
+        count += 1
     }
     assert kind < rule.0
     assert count <= waiting.len()
@@ -201,26 +208,31 @@ pub fn is_quiet(waiting: [Waiting]) -> bool {
     quiet
 }
 
-pub fn line_up(move waiting: Vec<Waiting>, working: [symbiote.decisions.Action]) -> Vec<Waiting> {
+pub fn line_up(
+    move waiting: Vec<Waiting>, working: [symbiote.decisions.Action], was_idle: bool
+) -> Vec<Waiting> {
     let kinds: [Kind; 8] = [.Approval, .Fix, .Proof, .Bug, .Behaviour, .Project, .Files, .Invariant]
     let open: [bool; 8] = [false; 8]
     for kind in kinds { open[place(kind)] = !is_resting(kind, waiting) }
     waiting.retain { row =>
         assert !(row.is_again || row.is_changed) || row.kind == .Files
         assert !row.is_behind || row.kind == .Behaviour
-        let ready = open[place(row.kind)] || row.rank < .Own
+        let ready = open[place(row.kind)] || row.rank < .Own || separate_place(row)
         ready && !row.is_behind && has_seat(row.step, working)
     }
-    waiting.sort_by { a, b => priority(a, b) }
+    waiting.sort_by { a, b => priority(a, b, was_idle) }
     for i in 0..waiting.len() {
         assert waiting[i].id > 0
-        assert i == 0 || priority(waiting[i - 1], waiting[i]) != .Greater
+        assert i == 0 || priority(waiting[i - 1], waiting[i], was_idle) != .Greater
     }
     waiting
 }
 
-priv fn priority(a: Waiting, b: Waiting) -> Ordering {
+priv fn priority(a: Waiting, b: Waiting, was_idle: bool) -> Ordering {
     if a.rank != b.rank { return a.rank.cmp(b.rank) }
+    if a.rank == .Own && a.is_idle != b.is_idle {
+        return (a.is_idle == was_idle).cmp(b.is_idle == was_idle)
+    }
     if a.is_again != b.is_again { return a.is_again.cmp(b.is_again) }
     if a.kind != b.kind { return place(a.kind).cmp(place(b.kind)) }
     let known_a = a.is_again && !a.is_changed

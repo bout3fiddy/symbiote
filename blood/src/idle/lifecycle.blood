@@ -1,0 +1,74 @@
+namespace symbiote
+
+priv fn idle_deadline_replay() {
+    let worker = IdleWorker.begin(["check", "two entries"], 100)
+    let started = worker.prepared(100)
+    assert started == .None
+    let .Running(first) = worker.phase.clone() else {
+        assert false
+        return
+    }
+    assert first.command == "check 'two entries'"
+    assert first.seconds == 240
+    worker.exited(1, std.bytes.of_str(IDLE_SAMPLE))
+    assert worker.phase is .Cleaning(_)
+    worker.cleaned(1200)
+    assert worker.phase is .Preparing
+    let next = worker.prepared(1700)
+    assert next == .None
+    let .Running(again) = worker.phase.clone() else {
+        assert false
+        return
+    }
+    assert again.command == "repeat sum"
+    assert again.seconds == 238
+    worker.exited(137, [])
+    worker.cleaned(240100)
+    assert worker.phase is .Done(.Some(.Passed))
+    let exhausted = IdleExit { code: 2, said: "", setup_ms: IDLE_DEADLINE_MS - 1 }
+    assert idle_script(["check"], exhausted, .None) == .Some(.Passed)
+    let one = IdleExit { code: 1, said: IDLE_SAMPLE.clone() }
+    assert idle_script(["check"], one, .Some(exhausted)) == .Some(.Passed)
+    let codes: [i32; 2] = [124, 137]
+    for code in codes {
+        let late = IdleExit { code, said: "late", took_ms: IDLE_DEADLINE_MS }
+        let broken = IdleAnswer.Broken { code, said: "late" }
+        assert idle_script(["check"], late, .None) == .Some(broken)
+        assert idle_script(["check"], one, .Some(late)) == .Some(.Passed)
+    }
+}
+
+priv fn idle_cancel_replay() {
+    for stop in 0..6 {
+        let worker = IdleWorker.begin(["check"], 0)
+        let runs: u64 = 0
+        for turn in 0..2 {
+            assert worker.phase is .Preparing
+            if stop == 3 * turn {
+                let detached = worker.cancel()
+                assert detached == .Detach
+                let arrived = worker.prepared(1)
+                assert arrived == .Detach
+                break
+            }
+            let ready = worker.prepared(1)
+            assert ready == .None
+            runs += 1
+            if stop == 3 * turn + 1 {
+                let detached = worker.cancel()
+                assert detached == .Detach
+            }
+            worker.exited(1, std.bytes.of_str(IDLE_SAMPLE))
+            if stop == 3 * turn + 2 {
+                let detached = worker.cancel()
+                assert detached == .Detach
+            }
+            worker.cleaned(2)
+            if worker.phase is .Done(_) { break }
+        }
+        assert worker.phase is .Done(.None)
+        assert runs == stop / 3 + if stop % 3 == 0 { 0 } else { 1 }
+        let repeated = worker.cancel()
+        assert repeated == .None
+    }
+}

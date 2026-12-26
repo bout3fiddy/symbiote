@@ -5,6 +5,7 @@ priv fn service_place(repo: Repo, path: str) -> u64
     fails { Error, std.sys.IoError, std.json.Bad } {
     let source = repo.discover(.None)?
     let files = places(source, [path.clone()])?
+    let same = place_key(.None, files)
     let body = Places { how: "Check the limit", files }
     let sql = """
         INSERT INTO line (kind, words, body, same, added_by)
@@ -12,7 +13,7 @@ priv fn service_place(repo: Repo, path: str) -> u64
         """
     let db = std.path.join(repo.state, "symbiote.db")
     store.change(db) { tx =>
-        let saved = tx.rows(sql, [std.json.encode(body), path.clone()])?
+        let saved = tx.rows(sql, [std.json.encode(body), same.clone()])?
         assert saved.len() == 1
         std.json.decode<u64>(saved[0])?
     }?
@@ -69,10 +70,11 @@ priv fn service_resume(repo: Repo, work: Assignment, now: u64) -> Round
 priv fn service_answer(
     repo: Repo, mut round: Round, reply: decisions.Reply, now: u64,
     finding: Option<decisions.Claim> = .None
-) -> decisions.Outcome needs { std.sys.Fs, store.SQLite }
+) -> decisions.Outcome needs { std.sys.Fs, std.sys.Process, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     assert (reply is .Listed) == finding.is_some()
-    let label = if reply is .Listed { "found" } else { "no_finding" }
+    let below = search_replies(repo, round.trace.run, reply)?
+    let label = if reply is .Listed || reply.has_rows() { "found" } else { "no_finding" }
     record_reply(mut round, reply, label, actor("finder"), now)?
     let .Stop(end) = round.step else { fail Error { message: "unexpected next step" } }
     let id = round.trace.run.id
@@ -99,6 +101,12 @@ priv fn service_answer(
             let args: Vec<str> = [claim.title.clone(), std.json.encode(bug), bug_key(bug, "")]
             let saved = tx.rows(insert, args)?
             assert saved.len() == 1
+        } else if held.kind == "files" {
+            looked(tx, held, end, false)?
+        } else if held.kind == "bug" && !below.is_empty() {
+            save_search(tx, held.id, below)?
+        } else if held.kind == "bug" && look_count(tx, held, .None)? < queue.LOOKS_MAX {
+            retry_line(tx, held, false)?
         } else {
             finish_line(tx, held, end)?
         }

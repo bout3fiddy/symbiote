@@ -68,6 +68,11 @@ priv fn execute(args: Vec<str>) -> str
             return dashboard(cli, port.to_u16())?
         }
         "simulate" => cli.simulation()?
+        "attach" => {
+            let service = settings(cli)?
+            if !cli.flags.contains("--dry-run") { return attach(cli, service)? }
+            cli.project()?
+        }
         "login" | "budget" => {
             if !cli.operands.is_empty() { fail Invalid { message: "unexpected path" } }
             if cli.command == "login" {
@@ -153,8 +158,8 @@ priv fn Cli.dispatch(cli: Cli, repo: Repo) -> str
         "attach" | "prepare" => {
             if cli.command == "prepare" {
                 repo.idle()?
-            } else if !cli.flags.contains("--dry-run") {
-                fail Invalid { message: "live attachment is unavailable in this build" }
+            } else {
+                assert cli.flags.contains("--dry-run")
             }
             preview(repo, repo.discover(cli.runtime()?)?, cli.flags.contains("--json"))?
         }
@@ -175,7 +180,8 @@ priv fn Cli.window(cli: Cli, fallback: u64) -> u64 fails { Invalid } {
 }
 
 priv fn Cli.simulation(cli: Cli) -> str
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite,
+        Notice, std.os.Libc }
     fails { Invalid, Error, std.sys.IoError, std.json.Bad } {
     let seed = cli.number("--seed", 42)?
     let runs = cli.number("--runs", 1000)?
@@ -274,4 +280,57 @@ priv fn time_ms() -> u64 needs { std.sys.Clock } fails { Error } {
     let now = std.sys.Clock.wall().ns
     if now < 0 { fail Error { message: "invalid clock" } }
     now.to_u64() / 1_000_000
+}
+
+priv fn settings(cli: Cli) -> Controller fails { Invalid } {
+    let interval = cli.number("--interval", 0)?
+    let hunts = cli.number("--hunts-per-day", std.u32.MAX.to_u64())?
+    if interval > DAY_SECS { fail bad_value("--interval", "$interval", "exceeds a day") }
+    if hunts == 0 || hunts > std.u32.MAX.to_u64() {
+        fail bad_value("--hunts-per-day", "$hunts", "expected a positive 32-bit integer")
+    }
+    let land = cli.flags.contains("--auto-land")
+    if land && cli.flags.contains("--github") {
+        fail Invalid { message: "--github cannot be used with --auto-land" }
+    }
+    Controller {
+        hunts_per_day: hunts, interval_secs: interval,
+        once: cli.flags.contains("--once"), auto_land: land
+    }
+}
+
+priv fn attach(cli: Cli, settings: Controller) -> str
+    needs {
+        std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Signals,
+        std.sys.Stdio, store.SQLite, Notice, std.os.Libc
+    }
+    fails { Error, Invalid, std.sys.IoError, std.json.Bad } {
+    let path = cli.path(0)?
+    let runtime = cli.runtime()?
+    let home = storage_home()?
+    if !std.sys.Fs.exists(home)? { std.sys.Fs.create_dir_mode(home, 0o700)? }
+    let repo = if remote(path)? {
+        managed(path, std.path.join(home, "repos"), .Attach)?
+    } else {
+        open_repo(path)?
+    }
+    let automatic = repo.automatic()?
+    if cli.flags.contains("--github") && !automatic {
+        let why = "set automatic in the GitHub policy, or leave out --github to queue the fixes"
+        fail Error { message: why }
+    }
+    if automatic && settings.auto_land {
+        fail Error { message: "configured GitHub delivery conflicts with local landing" }
+    }
+    let serving = settings.clone()
+    let stop = std.sys.Signals.open([.Int, .Term])?
+    defer { let _ = try std.sys.Signals.close(move stop) }
+    let lock = lease(repo)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    let socket = listen_notices(home, repo)?
+    defer { let _quiet: Option<()> = try socket.stop() }
+    let live = Live { home, repo, runtime, json: cli.flags.contains("--json") }
+    watch_live(live, mut serving, stop, socket)?
+    publish_live(live, serving, "stopped", 0)?
+    ""
 }

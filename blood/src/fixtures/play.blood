@@ -13,7 +13,8 @@ priv struct Replay {
 }
 
 priv fn replay_fixture(runtime: str) -> str
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite,
+        Notice, std.os.Libc }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let temp = std.r#test.TempDir.with_prefix("symbiote-")?
     defer { temp.close_quiet() }
@@ -21,7 +22,10 @@ priv fn replay_fixture(runtime: str) -> str
     verification.replay_diff(scratch)?
     budget.ledger_replay(scratch)?
     if runtime == "bun" {
+        if std.os.linux() { notice_replay(scratch)? }
         service_replay(scratch)?
+        idle_replay()
+        replay_callbacks(scratch)?
         conversation_replay(scratch)?
         rebase_replay(scratch)?
     }

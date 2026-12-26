@@ -298,7 +298,7 @@ priv fn reported_bugs(repo: Repo) -> Set<u64> needs { std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let sql = """
         WITH RECURSIVE below (id) AS (
-            SELECT id FROM line WHERE kind='bug' AND added_by='agent'
+            SELECT id FROM line WHERE kind='bug' AND added_by IN ('agent','idle')
             UNION SELECT line.id FROM below JOIN line INDEXED BY line_parent
                 ON line.parent=below.id WHERE line.kind IN ('files','bug')
         )

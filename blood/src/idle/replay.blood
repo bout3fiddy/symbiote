@@ -1,0 +1,72 @@
+namespace symbiote
+
+priv const IDLE_SAMPLE: str =
+    r#"{"key":"sum","words":"Double undo leaves one","replay":"repeat sum","commit":"0"}"#
+
+priv fn idle_replay() {
+    assert IDLE_TEXT_MAX * 3 < IDLE_TAIL_MAX
+    let command: Vec<str> = ["check", "two entries"]
+    let first = IdleExit { code: 1, said: "log\n$IDLE_SAMPLE\n\t " }
+    let report = IdleFind { key: "sum", words: "Double undo leaves one", replay: "repeat sum" }
+    let second = IdleExit {
+        code: 1, said: r#"{"key":"sum","words":"other","replay":"another"}"#
+    }
+    let found = idle_script(command, first, .Some(second.clone()))
+    assert found == .Some(.Found(report))
+    assert idle_script([], first, .None).is_none()
+    assert idle_script(command, first, .None).is_none()
+    let busy = IdleExit { code: 75, said: IDLE_SAMPLE.clone() }
+    assert idle_script(command, busy, .None).is_none()
+    assert idle_script(command, first, .Some(busy)).is_none()
+    let pass = IdleExit { code: 0, said: IDLE_SAMPLE.clone() }
+    assert idle_script(command, pass, .None) == .Some(.Passed)
+    assert idle_script(command, first, .Some(pass)) == .Some(.Passed)
+    second.said = second.said.replace("sum", "different")
+    assert idle_script(command, first, .Some(second)) == .Some(.Passed)
+    let noise = IdleExit { code: 1, said: "no key" }
+    assert idle_script(command, first, .Some(noise)) == .Some(.Passed)
+    let codes: [i32; 4] = [2, 124, 137, 127]
+    for code in codes {
+        let out = IdleExit { code, said: IDLE_SAMPLE.clone() }
+        let failure = IdleAnswer.Broken { code, said: out.said.clone() }
+        assert idle_script(command, out, .None) == .Some(failure.clone())
+        assert idle_script(command, first, .Some(out)) == .Some(failure.clone())
+    }
+    idle_output_replay()
+    idle_deadline_replay()
+    idle_cancel_replay()
+}
+
+priv fn idle_output_replay() {
+    let bad = [
+        "nothing", " $IDLE_SAMPLE", "$IDLE_SAMPLE\nbye", r#"["k","w","r",null]"#,
+        r#"{"key":"k","words":"w","replay":"r","seed":7}"#,
+        r#"{"key":"k","key":"l","words":"w","replay":"r"}"#,
+        r#"{"key":"k","words":"w","replay":"r","commit":1}"#,
+        r#"{"key":"k","words":"w","replay":"r\u0000"}"#,
+        r#"{"key":" ","words":"w","replay":"r"}"#,
+        r#"{"key":"k","words":"w"}"#,
+    ]
+    for line in bad {
+        let said = "$line\n"
+        let out = IdleExit { code: 1, said: said.clone() }
+        let broken = IdleAnswer.Broken { code: 1, said: said.clone() }
+        assert idle_script(["check"], out, .None) == .Some(broken)
+    }
+    let invalid = std.bytes.of_str(IDLE_SAMPLE)
+    invalid[8] = 0xff
+    let broken = idle_result(1, invalid)
+    assert broken.found.is_none()
+    assert broken.said.contains("�")
+    let noise = "x".repeat(IDLE_TAIL_MAX)
+    let full = idle_result(1, std.bytes.of_str("$noise\n$IDLE_SAMPLE"))
+    assert full.found.is_some()
+    assert full.said.len() == IDLE_TAIL_MAX && full.said.ends_with(IDLE_SAMPLE)
+    let large = "é".repeat(IDLE_TEXT_MAX / 2)
+    for field in ["sum", "Double undo leaves one", "repeat sum"] {
+        let line = IDLE_SAMPLE.replace(std.json.encode(field), std.json.encode("  $large  "))
+        assert idle_result(1, std.bytes.of_str(line)).found.is_some()
+        let over = line.replace(large, "${large}x")
+        assert idle_result(1, std.bytes.of_str(over)).found.is_none()
+    }
+}

@@ -23,6 +23,7 @@ priv fn replay_line() {
     check_shared_seats()
     check_files(rows[0])
     check_ranks()
+    check_idle_turns()
     let bug = rows[4]
     let bugs: Vec<Waiting> = [
         Waiting { id: 1, ..bug },
@@ -61,8 +62,35 @@ priv fn check_ranks() {
     assert own.starts(begin)
 }
 
-priv fn ids(rows: Vec<Waiting>) -> Vec<u64> {
-    let ordered = line_up(rows.clone(), [])
+priv fn check_idle_turns() {
+    let bug = Waiting { id: 1, kind: .Bug, step: .Prove }
+    let files = Waiting { id: 2, kind: .Files, step: .Hunt }
+    let proof = Waiting { id: 3, kind: .Proof, step: .Repair }
+    let rows: Vec<Waiting> = [
+        bug, files, proof,
+        Waiting { id: 4, is_idle: true, ..bug },
+        Waiting { id: 5, is_idle: true, ..files },
+        Waiting { id: 6, is_idle: true, ..proof },
+        Waiting { id: 7, kind: .Invariant, step: .Find, rank: .Report },
+    ]
+    assert ids(rows) == [7, 6, 4, 5, 3, 1, 2]
+    assert ids(rows, true) == [7, 3, 1, 2, 6, 4, 5]
+    for is_idle in [true, false] {
+        let pile: Vec<Waiting> = [files, rows[4]]
+        for id in 10..22 { pile.push(Waiting { id, is_idle, ..bug }) }
+        let order = ids(pile)
+        assert order.contains(files.id) == is_idle
+        assert order.contains(5) && order.len() > IDLE_MAX.to_u64()
+    }
+    let fixes: Vec<Waiting> = [proof]
+    for id in 10..22 {
+        fixes.push(Waiting { id, is_idle: true, kind: .Fix, step: .Review })
+    }
+    assert ids(fixes).len() == 12
+}
+
+priv fn ids(rows: Vec<Waiting>, was_idle: bool = false) -> Vec<u64> {
+    let ordered = line_up(rows.clone(), [], was_idle)
     assert ordered.len() <= rows.len()
     ordered.map { row => row.id }
 }

@@ -9,7 +9,7 @@ Package {
             "sqlite3_step",
             "sqlite3_column_bytes", "sqlite3_column_text", "sqlite3_prepare_v2",
             "sqlite3_stmt_readonly", "sqlite3_finalize", "sqlite3_column_count",
-            "sqlite3_exec", "sqlite3_bind_text", "socket", "sendto", "close"]
+            "sqlite3_exec", "sqlite3_bind_text", "socket", "bind", "recv", "sendto", "close"]
         common: Link { libs: ["sqlite3"] }
     }
 }

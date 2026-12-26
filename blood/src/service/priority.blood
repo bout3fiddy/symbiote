@@ -41,6 +41,7 @@ priv fn service_hold(repo: Repo, round: Round)
 priv fn service_priority(repo: Repo, sample: Sample, home: str, now: u64)
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
+    service_turns(home, sample)?
     let own = service_place(repo, sample.path)?
     let .Some(task) = assign(repo, [], now, 1, .None)? else {
         fail Error { message: "no first hunt" }
@@ -48,9 +49,15 @@ priv fn service_priority(repo: Repo, sample: Sample, home: str, now: u64)
     let interrupted = service_begin(repo, task, now)?
     let lost = interrupted.trace.run.id
     assert interrupted.trace.run.row == .Some(own)
+    let base = repo.base()?
+    assert file_busy(held_files(repo, base)?, sample.path)
+    let report = service_request(.Bug, "A new report on the same file")
+    let _ = add_entry(repo, report)?
     let first = add_entry(repo, service_request(.Invariant, "Text is never empty"))?
     let other = add_entry(repo, service_request(.Invariant, "Text is never cut"))?
     assert recover_service(repo, home, now)?.closed == [lost]
+    assert !file_busy(held_files(repo, base)?, sample.path)
+    search_once(repo, sample, now, false)?
     let .Some(search) = assign(repo, [], now, 1, .None)? else {
         fail Error { message: "missing requested search" }
     }

@@ -1,0 +1,93 @@
+namespace symbiote
+
+priv const IDLE_DEADLINE_MS: u64 = 240_000
+
+priv struct IdleCall {
+    command: str
+    seconds: u64
+    online: bool = false
+    head: u64 = 0
+    tail: u64 = IDLE_TAIL_MAX
+}
+
+priv enum IdlePhase {
+    Preparing
+    Running(IdleCall)
+    Cleaning(IdleResult)
+    Done(Option<IdleAnswer>)
+}
+
+@derive(Copy, Eq)
+priv enum IdleCleanup { Detach, None }
+
+pub struct IdleWorker {
+    deadline_ms: u64
+    command: str
+    first: Option<IdleFind> = .None
+    phase: IdlePhase = .Preparing
+}
+
+pub fn IdleWorker.begin(command: Vec<str>, now_ms: u64) -> IdleWorker {
+    assert !command.is_empty()
+    let deadline_ms = now_ms.saturating_add(IDLE_DEADLINE_MS)
+    IdleWorker { deadline_ms, command: probe_command(command) }
+}
+
+pub fn IdleWorker.prepared(mut w: IdleWorker, now_ms: u64) -> IdleCleanup {
+    if w.phase is .Done(.None) { return .Detach }
+    assert w.phase is .Preparing
+    let left = w.deadline_ms.saturating_sub(now_ms)
+    let seconds = std.num.min(left, IDLE_DEADLINE_MS) / 1000
+    assert seconds <= IDLE_DEADLINE_MS / 1000
+    if seconds == 0 {
+        w.phase = .Cleaning(IdleResult { code: 0, said: "" })
+    } else {
+        let command = if w.first is .Some(one) { one.replay.clone() } else { w.command.clone() }
+        w.phase = .Running(IdleCall { command, seconds })
+    }
+    .None
+}
+
+pub fn IdleWorker.exited(mut w: IdleWorker, code: i32, output: [u8]) {
+    if w.phase is .Done(.None) { return }
+    assert w.phase is .Running(_)
+    w.phase = .Cleaning(idle_result(code, output))
+}
+
+pub fn IdleWorker.cleaned(mut w: IdleWorker, now_ms: u64) {
+    if w.phase is .Done(.None) { return }
+    let .Cleaning(out) = w.phase else {
+        assert false
+        return
+    }
+    if out.code == 75 {
+        w.phase = .Done(.None)
+        return
+    }
+    if out.code == 0 {
+        w.phase = .Done(.Some(.Passed))
+        return
+    }
+    if w.first is .Some(one) {
+        let late = (out.code is 124 | 137) && now_ms >= w.deadline_ms
+        if out.found is .Some(again) && again.key == one.key {
+            w.phase = .Done(.Some(.Found(one.clone())))
+            return
+        }
+        if late || out.code == 1 {
+            w.phase = .Done(.Some(.Passed))
+            return
+        }
+    } else if out.found is .Some(found) {
+        w.first = .Some(found.clone())
+        w.phase = .Preparing
+        return
+    }
+    w.phase = .Done(.Some(.Broken { code: out.code, said: out.said.clone() }))
+}
+
+pub fn IdleWorker.cancel(mut w: IdleWorker) -> IdleCleanup {
+    if w.phase is .Done(_) { return .None }
+    w.phase = .Done(.None)
+    .Detach
+}

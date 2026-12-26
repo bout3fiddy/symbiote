@@ -4,6 +4,8 @@ pub extern service Notice {
     fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket"
     fn send(fd: i32, @ptr data: [u8], size: u64, flags: i32, @ptr path: [u8], len: u32) -> i64
         = "sendto"
+    fn bind_socket(fd: i32, @ptr address: [u8], len: u32) -> i32 = "bind"
+    fn receive(fd: i32, mut bytes: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
     fn close(fd: i32) -> i32 = "close"
 }
 
@@ -36,7 +38,7 @@ pub fn notice_socket(home: str, state: str) -> str {
     std.path.join(home, "notice-$suffix.sock")
 }
 
-priv fn send_work(path: str) needs { Notice } fails { Error } {
+priv fn notice_address(path: str) -> std.bytes.Bytes fails { Error } {
     let limit: u64 = if std.os.macos() { 104 } else { 108 }
     if path.len() >= limit || path.contains("\0") {
         fail Error { message: "invalid controller endpoint" }
@@ -52,12 +54,21 @@ priv fn send_work(path: str) needs { Notice } fails { Error } {
     address.push_byte(0)
     assert address.len() == path.len() + 3
     assert address.len() <= limit + 2
+    address
+}
+
+priv fn send_work(path: str) needs { Notice } fails { Error } {
+    tell_notice(path, "work")?
+}
+
+priv fn tell_notice(path: str, word: str) needs { Notice } fails { Error } {
+    assert word.len() == 4
+    let address = notice_address(path)?
     let flags: i32 = if std.os.linux() { std.os.O_CLOEXEC | std.os.O_NONBLOCK } else { 0 }
     let fd = Notice.socket(std.os.AF_UNIX, std.os.SOCK_DGRAM | flags, 0)
     if fd < 0 { fail Error { message: "cannot open controller socket" } }
     defer { let _ = Notice.close(fd) }
-    let work = "work"
     let no_wait: i32 = if std.os.macos() { 0x80 } else { 0x40 }
-    let sent = Notice.send(fd, work, work.len(), no_wait, address, address.len().to_u32())
-    if sent != work.len().to_i64() { fail Error { message: "cannot notify controller" } }
+    let sent = Notice.send(fd, word, word.len(), no_wait, address, address.len().to_u32())
+    if sent != word.len().to_i64() { fail Error { message: "cannot notify controller" } }
 }

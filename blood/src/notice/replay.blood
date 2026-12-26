@@ -1,0 +1,70 @@
+namespace symbiote
+
+priv fn notice_replay(scratch: str)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Notice }
+    fails { Error, std.sys.IoError } {
+    let dir = std.r#test.TempDir.new_in(scratch, "state-")?
+    defer { dir.close_quiet() }
+    let repo = Repo { root: dir.path().clone(), state: dir.path().clone() }
+    let local = std.r#test.TempDir.new_in("/tmp", "notice-")?
+    defer { local.close_quiet() }
+    let home = local.path()
+    let path = notice_socket(home, repo.state)
+    assert !notify_if_running(home, repo)
+    let lock = lease(repo)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    std.sys.Fs.write_atomic(path, "keep")?
+    assert !can_listen(home, repo)?
+    assert (std.sys.Fs.read_regular_bounded(path, 4)?.to_str() ?? "") == "keep"
+    std.sys.Fs.remove(path)?
+    {
+        let socket = replace_notice(home, repo)?
+        defer { let _quiet: Option<()> = try socket.stop() }
+        assert socket_inode(path)?.is_some()
+        notice_delivery(home, repo, socket)?
+    }
+    assert !std.sys.Fs.exists(path)?
+}
+
+priv fn replace_notice(home: str, repo: Repo) -> NoticeSocket
+    needs { std.sys.Fs, Notice } fails { Error, std.sys.IoError } {
+    let old = listen_notices(home, repo)?
+    defer { let _quiet: Option<()> = try old.stop() }
+    listen_notices(home, repo)?
+}
+
+priv fn can_listen(home: str, repo: Repo) -> bool needs { std.sys.Fs, Notice }
+    fails { Error, std.sys.IoError } {
+    let socket = listen_notices(home, repo) catch {
+        Error { message } => {
+            assert message == "invalid controller endpoint"
+            return false
+        }
+        _ => ?
+    }
+    socket.stop()?
+    true
+}
+
+priv fn notice_delivery(home: str, repo: Repo, socket: NoticeSocket)
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Notice } fails { Error, std.sys.IoError } {
+    let c = Controller { woken: false, last_sync: .Some(1) }
+    assert c.login.open(.Some(1), .Denied) == "github_attention"
+    assert socket.drain(mut c)? == 0
+    let start = std.sys.Clock.now()
+    assert !socket.wait(mut c, 30)?
+    assert std.sys.Clock.now() - start >= 30_000_000
+    assert !c.woken
+    let path = notice_socket(home, repo.state)
+    tell_notice(path, "auth")?
+    assert socket.wait(mut c, 100)?
+    assert c.woken && c.last_sync == .Some(1)
+    assert c.login.open(.Some(1), .Available) == "github_attention"
+    c.woken = false
+    notify(home, repo)?
+    assert notify_if_running(home, repo)
+    assert socket.drain(mut c)? == 2
+    assert c.woken && c.last_sync.is_none()
+    assert c.login.open(.Some(1), .Available) == "delivery"
+    assert !socket.wait(mut c, 0)?
+}

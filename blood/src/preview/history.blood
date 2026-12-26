@@ -29,6 +29,9 @@ priv fn revisits(repo: Repo, project: Project, targets: Vec<str>, held: HeldFile
                 AND bug.outcome = 'landed'), 'true', 'false')))
         FROM place AS p JOIN line AS rule ON rule.id = p.parent
         WHERE rule.outcome IN ('written', 'interrupted') AND p.outcome IS NOT 'stale'
+            AND (rule.kind <> 'bug' OR p.state <> 'done' OR (
+                rule.outcome = 'written' AND p.outcome NOT IN ('stale', 'written')
+                AND p.body ->> '$.files[0].path' IS NOT NULL))
         ORDER BY p.outcome <> 'interrupted' AND p.id NOT IN (
             SELECT id FROM miss WHERE NOT is_full
         ), p.run, p.id

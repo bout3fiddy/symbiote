@@ -1,13 +1,14 @@
 namespace symbiote
 
 priv const LINE_ANCESTRY: str = """
-    up(id, asked, is_wide, harm, parent) AS (
-        SELECT id, iif(added_by = 'agent', 1 + (kind = 'bug'), 0),
+    up(id, asked, is_idle, is_wide, harm, parent) AS (
+        SELECT id, iif(added_by = 'agent', 1 + (kind = 'bug'), 0), added_by = 'idle',
             body ->> '$.spans' IS NOT NULL, harm, parent FROM line
         WHERE id IN (SELECT id FROM due)
         UNION ALL
         SELECT up.id, iif(line.outcome = 'landed', nullif(asked, 0),
                 max(asked, iif(added_by = 'agent', 1 + (line.kind = 'bug'), 0))),
+            is_idle OR added_by = 'idle' AND line.outcome IS NOT 'landed',
             is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
             line.parent
         FROM up JOIN line ON line.id = up.parent
@@ -27,6 +28,7 @@ priv const OFFERED: str = """
     SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
             'misses', misses,
             'rank', CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
+            'is_idle', json(iif(is_idle, 'true', 'false')),
             'is_wide', json(iif(is_wide, 'true', 'false')),
             'is_changed', json(iif(was IS NULL, 'false', 'true')),
             'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
@@ -75,6 +77,23 @@ priv fn workers(repo: Repo) -> Vec<decisions.Action>
     move working
 }
 
+priv fn last_was_idle(repo: Repo) -> bool
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    let sql = """
+        WITH RECURSIVE due(id) AS (
+            SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run
+        ), $LINE_ANCESTRY
+        SELECT is_idle FROM up JOIN (
+            SELECT max(id) AS last, coalesce(record ->> '$.run.bug', record ->> '$.run.row') AS id
+            FROM run GROUP BY 2) USING (id)
+        WHERE up.parent IS NULL AND asked IS NOT 1 AND asked IS NOT 2
+        ORDER BY last DESC LIMIT 1
+        """
+    let last = repo.query(sql)?
+    assert last.len() <= 1
+    last == ["1"]
+}
+
 priv fn offered(repo: Repo, working: Vec<decisions.Action>) -> Vec<queue.Waiting>
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
     let waiting: Vec<queue.Waiting> = []
@@ -83,7 +102,9 @@ priv fn offered(repo: Repo, working: Vec<decisions.Action>) -> Vec<queue.Waiting
     }
     let count = waiting.len()
     assert count / 8 <= queue.OPEN_MAX.to_u64()
-    let ready = queue.line_up(move waiting, working)
+    let has_idle = waiting.any { row => row.is_idle }
+    let was_idle = has_idle && last_was_idle(repo)?
+    let ready = queue.line_up(move waiting, working, was_idle)
     assert ready.len() <= count
     ready
 }
@@ -164,7 +185,8 @@ priv fn saved_choice(
     let whole = !fresh && queue.has_seat(.Derive, working) && whole_due(repo)?
     for next in rows {
         if next.kind > .Bug { continue }
-        let ordinary = next.rank == .Own && (next.kind == .Files || next.kind == .Invariant)
+        let ordinary = next.rank == .Own && !next.is_idle
+            && (next.kind == .Files || next.kind == .Invariant)
         if (fresh || whole) && ordinary {
             break
         }
@@ -178,7 +200,7 @@ priv fn saved_choice(
         let choice = Choice { target, primary: targets[0].clone(), first: .Some(first) }
         match next.step {
             .Hunt => {
-                if next.is_again && !next.is_changed && next.rank == .Own {
+                if next.is_again && !next.is_changed && ordinary {
                     let again = revisits(repo, project, targets, held)?
                     if again.missing.is_some() { return again.missing }
                     if again.updated.is_some() { return again.updated }
@@ -205,6 +227,7 @@ priv fn saved_choice(
             },
             _ => (),
         }
+        if next.is_idle { choice.reported = true }
         assert targets.contains(choice.primary)
         assert !choice.target.is_empty()
         return .Some(choice)

@@ -1,0 +1,90 @@
+namespace symbiote
+
+priv fn replay_idle_policy(repo: Repo)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(repo.state, "policy-input.json")
+    let command: Vec<str> = ["make", "stress"]
+    let encoded = std.json.encode(command)
+    let policy = r#"{"idle":["make","stress"]}"#
+    let initial = repo.discover(.None)?
+    assert initial.guidance.idle.is_none()
+    assert !std.json.encode(initial.guidance).contains("\"idle\"")
+    repo.save("idle.json", r#"{"command":[]}"#)?
+    let malformed: Option<Option<std.json.Value>> = try repo.idle_broken(0)
+    assert malformed.is_none()
+    repo.save("idle.json", r#"{"commit":"0","command":[]}"#)?
+    repo.save("policy_idle.json", encoded)?
+    assert repo.idle_command()?.is_none()
+    assert idle_alert(repo)?.is_none()
+    for bad in [r#"{"idle":[]}"#, r#"{"idle":[""]}"#, r#"{"idle":["a\u0000b"]}"#] {
+        std.sys.Fs.write_atomic(path, bad)?
+        let accepted: Option<()> = try repo.set_policy(path)
+        assert accepted.is_none()
+    }
+    let project = r#"{"guidance":{"idle":["make","stress"]}}"#
+    let refusal = try {
+        let _ = profile.config(project)?
+        ""
+    } catch { Error { message } => message }
+    assert refusal.contains("stored policy")
+    std.sys.Fs.write_atomic(path, policy)?
+    repo.set_policy(path)?
+    let main: Option<std.json.Value> = repo.saved("policy.json", POLICY_BYTES_MAX)?
+    let side: Option<Vec<str>> = repo.saved("policy_idle.json", POLICY_BYTES_MAX)?
+    assert main.is_some() && !(main ?? .Null).encode().contains("\"idle\"")
+    assert side == .Some(command.clone())
+    assert repo.idle_command()? == side
+    assert repo.discover(.None)?.guidance.idle == side
+    replay_idle_backoff(repo, command, initial.base.head, path)?
+    std.sys.Fs.write_atomic(path, "{}")?
+    repo.set_policy(path)?
+    assert repo.idle_command()?.is_none()
+    let cleared: Option<std.json.Value> = repo.saved("policy_idle.json", POLICY_BYTES_MAX)?
+    assert cleared.is_some() && (cleared ?? .Null).is_null()
+    repo.save("policy.json", policy)?
+    assert repo.idle_command()?.is_none()
+    std.sys.Fs.remove(std.path.join(repo.state, "policy_idle.json"))?
+    assert repo.idle_command()? == .Some(command.clone())
+    for name in ["policy.json", "idle.json", "policy-input.json"] {
+        std.sys.Fs.remove(std.path.join(repo.state, name))?
+    }
+    assert repo.idle_command()?.is_none()
+}
+
+priv fn idle_alert(repo: Repo) -> Option<IdleFailure>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let raw = report(repo, 1)?
+    let summary = std.json.decode<Summary>(raw)?
+    let flagged = summary.attention.contains("idle_broken")
+    assert flagged == summary.idle.is_some()
+    assert flagged == summary.suggestions.contains("idle_broken")
+    let .Some(status) = summary.idle else {
+        assert !raw.contains("\"idle\":")
+        return .None
+    }
+    let advice = summary.suggestions.get("idle_broken") ?? ""
+    assert advice == "Run the policy's idle command in a fresh clone of the default branch."
+    .Some(std.json.decode<IdleFailure>(status.encode())?)
+}
+
+priv fn replay_idle_backoff(repo: Repo, command: Vec<str>, head: str, path: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let now = time_ms()?
+    let said = "failed\ntwo words\n"
+    repo.save_idle_broken(command, head, 127, said, now)?
+    let .Some(note) = idle_alert(repo)? else { fail Error { message: "no idle failure" } }
+    assert note.command == command && note.commit == head && note.code == 127
+    assert note.said == said && note.at_ms == now
+    assert repo.idle_broken(now - 1)?.is_some()
+    assert repo.idle_broken(now + IDLE_REST_MS - 1)?.is_some()
+    assert repo.idle_broken(now + IDLE_REST_MS)?.is_none()
+    repo.save_idle_broken(command, "0".repeat(40), 2, said, now)?
+    assert idle_alert(repo)?.is_none()
+    repo.save_idle_broken(command, head, 2, said, now)?
+    std.sys.Fs.write_atomic(path, r#"{"idle":["make","check"]}"#)?
+    repo.set_policy(path)?
+    assert idle_alert(repo)?.is_none()
+}

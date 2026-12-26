@@ -1,0 +1,114 @@
+namespace symbiote
+
+priv fn service_turns(home: str, sample: Sample)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(home, "turns-")?
+    defer { temp.close_quiet() }
+    let repo = fixture_repo(temp.join("search")?, sample)?
+    repo.folder()?
+    let now = time_ms()?
+    let head = repo.base()?.head
+    let find = IdleFind { key: "limit", words: "Limit exceeded", replay: "check 7" }
+    assert record_idle_find(repo, head, find)?
+    let rows = offered(repo, [])?
+    assert rows.len() == 1 && rows[0].is_idle && rows[0].rank == .Own
+    let entry = service_request(.Bug, find.words)
+    assert add_entry(repo, entry)? == rows[0].id
+    assert !record_idle_find(repo, head, find)?
+    entry.files = [sample.path.clone()]
+    entry.probe = .Some(sample.claim.probe.clone())
+    assert add_entry(repo, entry)? == rows[0].id
+    assert !record_idle_find(repo, head, find)?
+    let promoted = offered(repo, [])?
+    assert promoted.len() == 1 && !promoted[0].is_idle && promoted[0].rank == .Report
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        let close = "UPDATE line SET state='done', outcome='refuted' RETURNING id"
+        assert tx.rows(close, [])?.len() == 1
+    }?
+    assert !record_idle_find(repo, head, find)?
+    let next = IdleFind { key: "upper", words: "Wrong limit", replay: "check 8" }
+    assert record_idle_find(repo, head, next)?
+    search_once(repo, sample, now, true)?
+    let missed = IdleFind { key: "lower", words: "Wrong floor", replay: "check 9" }
+    assert record_idle_find(repo, head, missed)?
+    let left = offered(repo, [])?
+    assert left.len() == 1 && left[0].is_idle
+    let run = service_begin(repo, .Begin(left[0]), now)?
+    let reply: decisions.Reply = .Rows([(left[0].id, [])])
+    assert service_answer(repo, mut run, reply, now)? == .NoFinding
+    assert offered(repo, [])?.is_empty()
+    alternating(temp.join("inherited")?, true)?
+    alternating(temp.join("direct")?, false)?
+}
+
+priv fn search_once(repo: Repo, sample: Sample, now: u64, idle: bool)
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let expected: queue.Priority = if idle { .Own } else { .Report }
+    let .Some(.Begin(job)) = assign(repo, [], now, 1, .None)? else {
+        fail Error { message: "no pending report" }
+    }
+    assert job.step == .Find && job.is_idle == idle && job.rank == expected
+    let run = service_begin(repo, .Begin(job), now)?
+    let file = decisions.Location { path: sample.path.clone(), why: "clamp" }
+    let place = decisions.Places { how: "limit", files: [file] }
+    let reply: decisions.Reply = .Rows([(job.id, [.Files(place)])])
+    assert service_answer(repo, mut run, reply, now)? == .Written
+    let count = if idle { 1u64 } else { queue.LOOKS_MAX.to_u64() }
+    for _ in 0..count {
+        let .Some(.Begin(task)) = assign(repo, [], now, 1, .None)? else {
+            fail Error { message: "file held by a paused hunt" }
+        }
+        assert task.step == .Hunt && task.is_idle == idle && task.rank == expected
+        let search = service_begin(repo, .Begin(task), now)?
+        assert search.trace.run.target == sample.path
+        assert service_answer(repo, mut search, .Hunt(.None), now)? == .NoFinding
+    }
+    let state = "SELECT outcome FROM line WHERE id=${job.id}"
+    assert repo.query(state)? == ["no_finding"]
+}
+
+priv fn alternating(path: str, inherited: bool)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let repo = Repo { root: path.clone(), state: path.clone() }
+    repo.folder()?
+    let db = std.path.join(path, "symbiote.db")
+    let rows = if inherited {
+        """
+        WITH nums(id) AS (VALUES(1),(2),(3),(4),(5),(6),(7))
+        INSERT INTO line (id,kind,parent,words,body,added_by,same,state,outcome)
+        SELECT id,iif(id=1,'bug','files'),iif(id>4,1,NULL),'limit','{}',
+            CASE WHEN id=1 THEN 'idle' WHEN id<5 THEN 'symbiote' ELSE 'finder' END,
+            json_array(id),iif(id=1,'done','waiting'),iif(id=1,'written',NULL) FROM nums
+        RETURNING id
+        """
+    } else {
+        """
+        WITH nums(id) AS (VALUES(1),(2),(3),(4))
+        INSERT INTO line (id,kind,words,body,added_by,same)
+        SELECT id,iif(id<3,'invariant','files'),'limit','{}',
+            iif(id<3,'idle','finder'),json_array(id) FROM nums RETURNING id
+        """
+    }
+    let order: Vec<u64> = if inherited { [5, 2, 6, 3, 7, 4] } else { [1, 3, 2, 4] }
+    store.change(db) { tx =>
+        let count = tx.rows(rows, [])?.len()
+        assert count >= order.len()
+    }?
+    for id in order {
+        let ready = offered(repo, [])?
+        assert !ready.is_empty() && ready[0].id == id
+        let save = """
+            INSERT INTO trace(record) SELECT json_object('run',json_object(
+                'id',coalesce(max(id),0)+1,'row',$id)) FROM run RETURNING 'ok'
+            """
+        let end = "UPDATE line SET state='done', outcome='written' WHERE id=$id RETURNING id"
+        store.change(db) { tx =>
+            assert tx.rows(save, [])?.len() == 1
+            assert tx.rows(end, [])?.len() == 1
+        }?
+    }
+    assert offered(repo, [])?.is_empty()
+}

@@ -44,6 +44,8 @@ priv struct Summary {
     advisories: AdvisoryStatus = AdvisoryStatus {}
     partial_history: bool = false
     attention: Vec<str> = []
+    @std.Json(omit_empty)
+    idle: Option<std.json.Value> = .None
     simulation: std.json.Value
     bugs: std.json.Value
     jobs: Vec<std.json.Value>
@@ -53,7 +55,8 @@ priv struct Summary {
     window: Window
 }
 
-pub fn report(repo: Repo, last: u64) -> str needs { std.sys.Clock, std.sys.Fs, store.SQLite }
+pub fn report(repo: Repo, last: u64) -> str
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let runs = traces(repo, last)?
     let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000
@@ -79,6 +82,7 @@ pub fn report(repo: Repo, last: u64) -> str needs { std.sys.Clock, std.sys.Fs, s
         imported: repo.seed()?.overview(),
         recurrence: recurrence(repo, runs, ever > last)?,
         simulation: ledger ?? .Null,
+        idle: repo.idle_broken(now)?,
         bugs: repo.bugs()?,
         jobs: repo.jobs()?,
         approvals: repo.approvals()?,
@@ -129,6 +133,7 @@ priv fn attention(mut totals: Summary, history: History, runs: Vec<RunTrace>, re
     }
     assert totals.advisories.reachable <= totals.advisories.count
     if totals.advisories.reachable > 0 { totals.attention.push("reachable_advisory") }
+    if totals.idle.is_some() { totals.attention.push("idle_broken") }
     totals.attention.sort()
     for code in totals.attention { totals.suggestions.insert(code.clone(), suggestion(code)) }
 }
@@ -148,6 +153,9 @@ priv fn suggestion(code: str) -> str {
         },
         "simulator_failure" => "Repeat the saved seed at its shortest failing step count.",
         "simulator_gap" => "Add a check for the surviving mutation and rerun it.",
+        "idle_broken" => {
+            "Run the policy's idle command in a fresh clone of the default branch."
+        },
         "recurring_rule" => "Compare the repeated cases and propose one stronger regression check.",
         "reachable_advisory" => {
             "Upgrade locked dependencies with reachable or unverified published advisories."

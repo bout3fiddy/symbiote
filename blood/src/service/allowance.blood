@@ -120,9 +120,12 @@ priv fn service_reproduce(repo: Repo, sample: Sample, home: str, now: u64, mut p
 priv fn unfunded_report(repo: Repo, sample: Sample, home: str, now: u64)
     needs { std.sys.Fs, std.sys.Process, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
+    std.sys.write_text(std.path.join(repo.root, "other.py"), sample.source)?
+    let _ = fixture_git(repo.root, ["add", "other.py"])?
+    let _ = fixture_git(repo.root, ["commit", "-qm", "Second target"])?
     let search = add_entry(repo, service_request(.Bug, "One more limit"))?
     let entry = service_request(.Bug, "Another limit")
-    entry.files = [sample.path.clone()]
+    entry.files = ["other.py"]
     entry.probe = .Some("${sample.claim.probe}\nother = 1\n")
     let bug = add_entry(repo, entry)?
     let c = Controller {}

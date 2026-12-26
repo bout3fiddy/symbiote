@@ -49,8 +49,8 @@ pub fn valid_arglist(args: Vec<str>) -> bool {
 pub fn Config.validate(settings: Config) fails { symbiote.Error } {
     if settings.guidance is .Some(policy) {
         policy.validate()?
-        if !policy.after.is_empty() {
-            fail symbiote.Error { message: "after needs a stored policy" }
+        if !policy.after.is_empty() || policy.idle.is_some() {
+            fail symbiote.Error { message: "after and idle need a stored policy" }
         }
     }
     if settings.setup is .Some(setup) {

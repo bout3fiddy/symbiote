@@ -1,0 +1,41 @@
+namespace symbiote
+
+priv const IDLE_REST_MS: u64 = 3_600_000
+
+@derive(std.Json)
+priv struct IdleFailure {
+    at_ms: u64
+    code: i32
+    command: Vec<str>
+    commit: str
+    said: str
+}
+
+pub fn Repo.save_idle_broken(
+    repo: Repo, command: Vec<str>, commit: str, code: i32, said: str, now: u64,
+) needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    assert code != 0 && !commit.is_empty()
+    assert profile.valid_arglist(command)
+    let failure = IdleFailure {
+        at_ms: now, code, command: command.clone(), commit: commit.clone(), said: said.clone(),
+    }
+    let record = std.json.encode(failure)
+    if record.len() > REPORT_STATUS_BYTES_MAX { fail Error { message: "idle status too large" } }
+    repo.save("idle.json", record)?
+}
+
+pub fn Repo.idle_broken(repo: Repo, now: u64) -> Option<std.json.Value>
+    needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError, std.json.Bad } {
+    let saved: Option<std.json.Value> = repo.saved("idle.json", REPORT_STATUS_BYTES_MAX)?
+    let .Some(status) = saved else { return .None }
+    if status.is_null() { return .None }
+    let head = (status.get("commit") ?? .Null).as_str()
+    let recorded = status.get("command") ?? .Null
+    if head.is_none() || !recorded.is_array() { fail Error { message: "invalid idle status" } }
+    let time = (status.get("at_ms") ?? .Null).as_u64() ?? 0
+    if now.saturating_sub(time) >= IDLE_REST_MS { return .None }
+    let .Some(command) = repo.idle_command()? else { return .None }
+    if recorded.encode() != std.json.encode(command) { return .None }
+    if head != .Some(repo.base()?.head) { return .None }
+    .Some(move status)
+}

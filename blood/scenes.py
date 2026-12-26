@@ -157,8 +157,8 @@ def main():
         groups = [folder for folder in groups if folder.name in args.scene]
         if len(groups) != len(set(args.scene)):
             raise ValueError("missing scene")
-    elif len(groups) != 57:
-        raise ValueError("expected all 39 workflow scenes and 18 delivery scenes")
+    elif len(groups) != 58:
+        raise ValueError("expected all 40 workflow scenes and 18 delivery scenes")
     checked = failed = rejected = projects = optimized = 0
     clock = args.clock.resolve(strict=True)
     if not clock.name.startswith("libfaketime"):

@@ -20,7 +20,7 @@ priv fn commands() -> Vec<Command> {
     let row = "<WORDS> [--parent <ROW>] [--file <FILE>]... [--test <PATH>]"
     row.push(" [--patch <PATH>] [--overrules <FILE:NAME>]... $path")
     [
-        command("attach", "--dry-run $runtime", "Preview the next round"),
+        command("attach", runtime, "Run the controller or preview the next round"),
         command("prepare", runtime, "Create or refresh a managed clone or plan a local attachment"),
         command("coverage", runtime, "Compare repair history with the current scope"),
         command("status", path, "Show recent runs, interrupted work, and today's hunts"),
@@ -66,7 +66,7 @@ priv fn usage(name: str) -> str {
 priv fn help(name: str) -> str fails { Invalid } {
     let rows: Vec<str> = []
     if name.is_empty() {
-        rows.push("Find bugs and security gaps in a Git project, prove them, and prepare fixes")
+        rows.push("Reproduce functional regressions in a Git project and prepare fixes")
         rows.push("\n$COMMANDS\n\nCommands:")
         for entry in commands() {
             let pad = "            "[entry.name.len()..]
@@ -88,6 +88,14 @@ priv fn help(name: str) -> str fails { Invalid } {
         }
         rows.push("\nOptions:")
         rows.push("      --json               $JSON_HELP")
+        if name == "attach" {
+            rows.push("      --dry-run            Preview work without starting the service")
+            rows.push("      --once               Stop after one batch")
+            rows.push("      --interval <SECONDS> Wait up to one day between batches")
+            rows.push("      --hunts-per-day <N>  Limit new searches per day")
+            rows.push("      --github             Require automatic delivery in local policy")
+            rows.push("      --auto-land          Land locally after verification")
+        }
         if name == "simulate" {
             rows.push("      --fixture            Replay a repair in a disposable Git clone")
             rows.push("      --runtime <RUNTIME>  Choose the fixture runtime [default: python]")

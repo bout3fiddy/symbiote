@@ -197,15 +197,19 @@ priv fn add_entry(repo: Repo, entry: Entry) -> u64
 priv fn add_places(
     tx: store.Transaction, entry: Entry, words: str, parent: Option<u64>, files: Vec<Place>
 ) -> u64 needs { store.SQLite } fails { Error, std.json.Bad } {
+    let same = place_key(parent, files)
+    let body = std.json.encode(Places { how: entry.words.clone(), files: files.clone() })
+    insert_row(tx, .Files, parent, words, body, same)?
+}
+
+priv fn place_key(parent: Option<u64>, files: Vec<Place>) -> str {
     let keys: Vec<str> = []
     for file in files {
         let key: Vec<str> = [file.path.clone(), file.oid.clone()]
         keys.push(std.json.encode(key))
     }
     keys.sort()
-    let same = "[${std.json.encode(parent)},[${std.text.join(keys, ",")}]]"
-    let body = std.json.encode(Places { how: entry.words.clone(), files: files.clone() })
-    insert_row(tx, .Files, parent, words, body, same)?
+    "[${std.json.encode(parent)},[${std.text.join(keys, ",")}]]"
 }
 
 priv fn add_invariant(tx: store.Transaction, words: str, parent: Option<u64>) -> u64

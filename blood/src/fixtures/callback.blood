@@ -1,0 +1,76 @@
+namespace symbiote
+
+priv fn replay_callbacks(scratch: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(scratch, "callbacks")
+    let repo = fixture_repo(path, sample("python")?)?
+    repo.folder()?
+    replay_idle_policy(repo)?
+    let schedule = IdleSchedule {}
+    let now = time_ms()?
+    assert !schedule.start(repo, now, false)?
+    let command: Vec<str> = ["make", "check"]
+    repo.save("policy.json", "{}")?
+    repo.save("policy_idle.json", std.json.encode(command))?
+    now += IDLE_RETRY_MS
+    assert !schedule.start(repo, now, true)?
+    assert schedule.start(repo, now, false)?
+    assert !schedule.start(repo, now, false)?
+    let busy = idle_script(command, IdleExit { code: 75, said: "busy" }, .None)
+    assert !schedule.finish(repo, busy, now)?
+    assert !schedule.start(repo, now + 1, false)? && idle_alert(repo)?.is_none()
+    now += IDLE_RETRY_MS
+    let find = IdleFind { key: "sum", words: "Expected zero", replay: "make sum" }
+    let text = std.json.encode(find)
+    let out = IdleExit { code: 1, said: "result\n$text\n" }
+    assert schedule.start(repo, now, false)?
+    let answer = idle_script(command, out, .Some(out.clone()))
+    let _ = repo.pause(true)?
+    assert !schedule.finish(repo, answer, now)?
+    assert !schedule.start(repo, now + IDLE_RETRY_MS, false)?
+    let _ = repo.pause(false)?
+    now += IDLE_RETRY_MS
+    assert schedule.start(repo, now, false)?
+    assert schedule.finish(repo, answer, now)?
+    assert schedule.start(repo, now, false)?
+    assert !schedule.finish(repo, answer, now)?
+    let rows = offered(repo, [])?
+    assert rows.len() == 1 && rows[0].is_idle && rows[0].rank == .Own
+    let id = rows[0].id
+    assert reported_bugs(repo)?.contains(id)
+    let .Some(note) = automated(repo, id)? else { fail Error { message: "no automated note" } }
+    assert note.name == find.key && note.replay == find.replay
+    assert note.words == find.words && note.commit == repo.base()?.head
+    let human = add_entry(repo, service_request(.Bug, find.words))?
+    assert human == id && automated(repo, id)?.is_none()
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        let close = "UPDATE line SET state='done',outcome='refuted' WHERE id=$id RETURNING id"
+        assert tx.rows(close, [])? == ["$id"]
+    }?
+    let _ = fixture_git(repo.root, ["commit", "--allow-empty", "-qm", "Next"])?
+    let head = repo.base()?.head
+    assert head != note.commit && !record_idle_find(repo, head, find)?
+    replay_idle_limit(repo, head, mut schedule, now)?
+}
+
+priv fn replay_idle_limit(repo: Repo, head: str, mut schedule: IdleSchedule, now: u64)
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert schedule.start(repo, now, false)?
+    let failure = IdleAnswer.Broken { code: 127, said: "missing" }
+    assert !schedule.finish(repo, .Some(failure), now)?
+    assert !schedule.start(repo, now, false)?
+    let ready = now + IDLE_REST_MS
+    assert schedule.start(repo, ready, false)?
+    assert !schedule.finish(repo, .Some(.Passed), ready)?
+    for i in 0..queue.IDLE_MAX {
+        let find = IdleFind { key: "sum-$i", words: "Unexpected sum", replay: "make sum" }
+        assert record_idle_find(repo, head, find)?
+    }
+    assert !schedule.start(repo, ready, false)?
+    let late = IdleFind { key: "late", words: "Unexpected sum", replay: "make sum" }
+    assert !record_idle_find(repo, head, late)?
+    assert repo.query("SELECT id FROM line WHERE $OPEN_IDLE")?.len() == queue.IDLE_MAX.to_u64()
+}

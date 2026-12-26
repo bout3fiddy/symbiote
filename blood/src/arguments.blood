@@ -8,6 +8,8 @@ priv fn bad_value(flag: str, raw: str, reason: str) -> Invalid {
 priv fn option_label(flag: str) -> str {
     match flag {
         "--runs" => "--runs <RUNS>"
+        "--interval" => "--interval <INTERVAL>"
+        "--hunts-per-day" => "--hunts-per-day <HUNTS_PER_DAY>"
         "--port" => "--port <PORT>"
         "--seed" => "--seed <SEED>"
         "--runtime" => "--runtime <RUNTIME>"
@@ -30,6 +32,7 @@ priv fn option_label(flag: str) -> str {
 
 priv fn accepts(command: str, flag: str) -> bool {
     match flag {
+        "--hunts-per-day" | "--interval" => command == "attach"
         "--port" => command == "app"
         "--seed" | "--runs" | "--restart" => command == "simulate"
         "--runtime" => match command {
@@ -68,6 +71,7 @@ priv fn parse(args: Vec<str>) -> Cli fails { Invalid } {
         }
         let split = arg.find("=") ?? arg.len()
         let flag = arg[0..split].clone()
+        if flag == "--rounds-per-day" { flag = "--hunts-per-day" }
         let label = option_label(flag)
         if cli.options.contains(flag) || cli.flags.contains(flag) {
             let why = "the argument '$label' cannot be used multiple times"
@@ -76,7 +80,7 @@ priv fn parse(args: Vec<str>) -> Cli fails { Invalid } {
         let toggle = match cli.command {
             "connect" => arg is "--status" | "--forget" | "--reauthorize" | "--no-browser"
             "simulate" => arg == "--fixture"
-            "attach" => arg == "--dry-run"
+            "attach" => arg is "--dry-run" | "--auto-land" | "--once" | "--github"
             "rows" => arg == "--all"
             "refuse" => arg == "--source-is-wrong"
             "inspect" => arg == "--evidence"

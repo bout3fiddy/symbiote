@@ -1,0 +1,58 @@
+namespace symbiote
+
+priv const IDLE_TAIL_MAX: u64 = 16 * 1024
+priv const IDLE_TEXT_MAX: u64 = 2000
+
+@derive(Eq, std.Json)
+priv struct IdleFind {
+    key: str
+    words: str
+    replay: str
+}
+
+@derive(Eq)
+priv enum IdleAnswer {
+    Passed
+    Found(IdleFind)
+    Broken { code: i32, said: str }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct IdleLine {
+    key: str
+    words: str
+    replay: str
+    commit: Option<str> = .None
+}
+
+priv struct IdleResult {
+    code: i32
+    said: str
+    found: Option<IdleFind> = .None
+}
+
+priv fn idle_line(tail: [u8]) -> Option<IdleFind> {
+    assert tail.len() <= IDLE_TAIL_MAX
+    let end = tail.len()
+    while end > 0 && tail[end - 1] is 9 | 10 | 12 | 13 | 32 { end -= 1 }
+    let at = end
+    while at > 0 && tail[at - 1] != '\n' { at -= 1 }
+    if at == end || tail[at] != '{' { return .None }
+    let .Ok(line) = (try std.json.decode_bytes<IdleLine>(tail[at..end])) else { return .None }
+    let sizes = [
+        line.key.trim_view().len(), line.words.trim_view().len(), line.replay.trim_view().len(),
+    ]
+    for size in sizes {
+        if size == 0 || size > IDLE_TEXT_MAX { return .None }
+    }
+    if line.replay.contains("\0") { return .None }
+    .Some(IdleFind { key: line.key, words: line.words, replay: line.replay })
+}
+
+priv fn idle_result(code: i32, output: [u8]) -> IdleResult {
+    let at = output.len().saturating_sub(IDLE_TAIL_MAX)
+    let tail = output[at..]
+    let found: Option<IdleFind> = if code == 1 { idle_line(tail) } else { .None }
+    IdleResult { code, said: std.text.from_utf8_lossy(tail), found }
+}

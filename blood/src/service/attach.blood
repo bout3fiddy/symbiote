@@ -1,0 +1,63 @@
+namespace symbiote
+
+priv struct Live {
+    home: str
+    repo: Repo
+    runtime: Option<str>
+    json: bool
+}
+
+priv fn publish_live(live: Live, c: Controller, event: str, delay: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let line = c.mark(live.repo, event, delay)?
+    let text = if live.json { move line } else { std.json.format_pretty(line)? }
+    std.sys.Stdio.write_out("$text\n")?
+}
+
+priv fn watch_live(
+    live: Live, mut c: Controller, stop: std.sys.SignalWatcher, socket: NoticeSocket
+) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
+    store.SQLite, Notice, std.os.Libc
+} fails { Error, std.sys.IoError, std.json.Bad } {
+    let idle = IdleSchedule {}
+    let adapter = IdleAdapter {}
+    defer { adapter.close() }
+    let due: u64 = 0
+    while std.sys.Signals.try_recv(stop)?.is_none() {
+        let _ = socket.drain(mut c)?
+        let now = time_ms()?
+        if !c.once {
+            let added: Option<bool> = try idle_tick(mut idle, mut adapter, live.repo,
+                live.runtime, now)
+            if added.is_none() { std.sys.Stdio.eprintln("Idle check failed, will retry") }
+            if added ?? false { c.woken = true }
+        }
+        let clock = std.sys.Clock.now()
+        if c.woken || clock >= due {
+            c.woken = false
+            let (event, delay) = live.batch(mut c, now)?
+            publish_live(live, c, event, delay)?
+            if c.once { break }
+            due = std.sys.Clock.now() + delay * 1_000_000_000
+        }
+        let left = due.saturating_sub(std.sys.Clock.now())
+        let wait_ms = std.num.min((left + 999_999) / 1_000_000, 1_000)
+        let _ = socket.wait(mut c, wait_ms)?
+    }
+}
+
+priv fn Live.batch(live: Live, mut c: Controller, now: u64) -> (str, u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let recovery = recover_locked(live.repo, live.home, now)?
+    if !recovery.closed.is_empty() {
+        let ids = std.json.encode(recovery.closed)
+        std.sys.Stdio.write_out("{\"event\":\"interrupted_workers_closed\",\"ids\":$ids}\n")?
+    }
+    if std.sys.Fs.exists(std.path.join(live.repo.state, "paused"))? {
+        return ("paused", c.backoff.delay(.Some(DAY_SECS)))
+    }
+    fail Error { message: "no live worker configured" }
+}

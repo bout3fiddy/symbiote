@@ -1,0 +1,74 @@
+namespace symbiote
+
+priv enum IdlePoll { Pending, Done(Option<IdleAnswer>) }
+
+pub struct IdleAdapter {
+    worker: IdleWorker = IdleWorker { deadline_ms: 0, command: "", phase: .Done(.None) }
+    base: str = ""
+    copy: str = ""
+    serial: u64 = 0
+    stream: IdleStream = IdleStream {}
+    until_ms: u64 = 0
+    children: Vec<std.sys.IoChild> = Vec.new_linear<std.sys.IoChild>()
+    creating: bool = false
+}
+
+pub fn IdleAdapter.start(
+    mut a: IdleAdapter, command: Vec<str>, commit: str, recipe: profile.Recipe, now: u64,
+) needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    a.reap()
+    if !a.children.is_empty() || !(a.worker.phase is .Done(_)) {
+        fail Error { message: "idle copy still busy" }
+    }
+    if !std.os.linux() || !commit_id(commit) || !profile.valid_arglist(command) {
+        fail Error { message: "invalid idle work" }
+    }
+    a.serial = std.num.max(a.serial + 1, now)
+    a.copy = "temp-${std.sys.Process.pid()}-${a.serial}"
+    a.base = idle_base(commit, recipe)
+    a.worker = IdleWorker.begin(command, now)
+    errdefer { a.cancel() }
+    issue_idle(mut a, now)?
+}
+
+priv fn issue_idle(mut a: IdleAdapter, now: u64) needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    assert a.children.is_empty()
+    assert a.copy.starts_with("temp-") && a.base.starts_with("base-")
+    let seconds = IDLE_VERB_SECONDS
+    let args: Vec<str> = match a.worker.phase {
+        .Preparing => ["from", a.base.clone(), a.copy.clone()],
+        .Running(call) => {
+            assert !call.online && call.seconds > 0
+            seconds = call.seconds + IDLE_WAIT_SECONDS
+            let secs = call.seconds
+            ["idle", a.copy.clone(), "off", "$secs", "bash", "-c", IDLE_START.clone(),
+                "bash", call.command.clone()]
+        },
+        .Cleaning(_) => ["drop", a.copy.clone()],
+        .Done(_) => fail Error { message: "idle worker already stopped" },
+    }
+    a.stream = IdleStream {}
+    a.until_ms = now.saturating_add(seconds * 1000)
+    a.children.push_linear(idle_spawn(args, seconds, false)?)
+}
+
+pub fn IdleAdapter.tick(mut a: IdleAdapter, now: u64) -> IdlePoll needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    if a.worker.phase is .Done(_) {
+        a.reap()
+        return .Done(.None)
+    }
+    assert a.children.len() == 1
+    errdefer { a.cancel() }
+    if now >= a.until_ms { fail Error { message: "idle copy command timed out" } }
+    let .Some(code) = idle_read(mut a.children[0], mut a.stream)? else { return .Pending }
+    let child = a.children.pop_linear() catch {
+        std.NotFound {} => fail Error { message: "lost idle child" }
+    }
+    let _ = child.close_exit()?
+    idle_observe(mut a.worker, a.stream, code, now)?
+    if a.worker.phase is .Done(answer) { return .Done(answer.clone()) }
+    issue_idle(mut a, now)?
+    .Pending
+}

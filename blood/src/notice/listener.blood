@@ -1,0 +1,98 @@
+namespace symbiote
+
+pub linear struct NoticeSocket {
+    priv fd: i32
+    priv path: str
+    priv inode: u64
+}
+
+priv fn socket_inode(path: str) -> Option<u64> needs { std.sys.Fs }
+    fails { Error, std.sys.IoError } {
+    let meta = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None
+        _ => ?
+    }
+    if (meta.mode & 0o170000) != 0o140000 {
+        fail Error { message: "invalid controller endpoint" }
+    }
+    .Some(meta.inode)
+}
+
+pub fn listen_notices(home: str, repo: Repo) -> NoticeSocket
+    needs { std.sys.Fs, Notice } fails { Error, std.sys.IoError } {
+    if !std.os.linux() { fail Error { message: "controller requires Linux" } }
+    let dir = std.sys.Fs.lstat(home)?
+    if !(dir.kind is .Dir) || (dir.mode & 0o077) != 0 {
+        fail Error { message: "expected a private Symbiote home" }
+    }
+    let path = notice_socket(home, repo.state)
+    let address = notice_address(path)?
+    if socket_inode(path)?.is_some() { std.sys.Fs.remove(path)? }
+    let flags = std.os.SOCK_DGRAM | std.os.O_CLOEXEC | std.os.O_NONBLOCK
+    let fd = Notice.socket(std.os.AF_UNIX, flags, 0)
+    if fd < 0 { fail Error { message: "cannot open controller socket" } }
+    errdefer { let _ = Notice.close(fd) }
+    if Notice.bind_socket(fd, address, address.len().to_u32()) != 0 {
+        fail Error { message: "cannot bind controller socket" }
+    }
+    let .Some(inode) = socket_inode(path)? else {
+        fail Error { message: "missing controller socket" }
+    }
+    NoticeSocket { fd, path, inode }
+}
+
+pub fn NoticeSocket.stop(move socket: NoticeSocket) needs { std.sys.Fs, Notice }
+    fails { Error, std.sys.IoError } {
+    let NoticeSocket { fd, path, inode } = move socket
+    defer { let _ = Notice.close(fd) }
+    if socket_inode(path)? == .Some(inode) { std.sys.Fs.remove(path)? }
+}
+
+priv fn NoticeSocket.read(socket: NoticeSocket, mut c: Controller) -> bool
+    needs { Notice } fails { Error } {
+    let bytes: [u8; 5] = [0; 5]
+    let n = Notice.receive(socket.fd, mut bytes, 0) catch {
+        std.os.Errno { code } => {
+            if code == std.os.EAGAIN || code == std.os.EINTR { return false }
+            fail Error { message: "controller receive failed" }
+        }
+    }
+    assert n >= 0 && n <= 5
+    let work = n == 4 && std.bytes.starts_with(bytes, "work")
+    let count = c.receive([if work { "work" } else { "auth" }])
+    assert count == 1
+    true
+}
+
+pub fn NoticeSocket.drain(socket: NoticeSocket, mut c: Controller) -> u64
+    needs { Notice } fails { Error } {
+    for n in 0..SIGNALS_MAX {
+        if !socket.read(mut c)? { return n }
+    }
+    SIGNALS_MAX
+}
+
+pub fn NoticeSocket.wait(socket: NoticeSocket, mut c: Controller, timeout_ms: u64) -> bool
+    needs { Notice, std.os.Libc, std.sys.Clock } fails { Error } {
+    assert timeout_ms <= meter.DAY_MS
+    let end = std.sys.Clock.now() + timeout_ms * 1_000_000
+    let batch = std.os.poll_batch(socket.fd, std.os.POLLIN)
+    let one = std.ffi.CNfds.from_u64(1)
+    loop {
+        let left = end.saturating_sub(std.sys.Clock.now())
+        if left == 0 { return socket.read(mut c)? }
+        let wait_ms = ((left + 999_999) / 1_000_000).to_i32()
+        let n = std.os.Libc.poll(mut batch, one, wait_ms) catch {
+            std.os.Errno { code } => {
+                if code != std.os.EINTR { fail Error { message: "controller wait failed" } }
+                -1
+            }
+        }
+        if n == 0 { return false }
+        if n > 0 && (batch.items[0].revents & std.os.POLLIN) == 0 {
+            fail Error { message: "controller wait failed" }
+        }
+        if n > 0 && socket.read(mut c)? { return true }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}

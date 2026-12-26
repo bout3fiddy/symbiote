@@ -65,7 +65,7 @@ priv fn service_pauses(repo: Repo, now: u64)
     for expected in [1u64, 2, 4] {
         let event = c.blocked(repo, down, PendingWork {}, now)? ?? ("missing", 0)
         assert event.0 == "sandbox_unavailable" && event.1 == expected
-        c.mark(repo, event.0, event.1)?
+        let _ = c.mark(repo, event.0, event.1)?
         let saved: Option<ControllerNotice> = repo.saved("service.json", STATUS_BYTES_MAX)?
         let .Some(seen) = saved else { fail Error { message: "no controller notice" } }
         assert seen.pid == std.sys.Process.pid() && seen.wait_secs == expected
@@ -134,7 +134,7 @@ priv fn service_single(repo: Repo, example: Sample, home: str, now: u64)
     let daily = c.after(idle, repo, now, PendingWork {})?
     assert daily == ("daily_limit", queue.REMOTE_WAKE_SECS)
     assert c.after(idle, repo, now, delivery)? == ("daily_limit", queue.DELIVERY_WAIT_SECS)
-    c.mark(repo, "stopped", 0)?
+    let _ = c.mark(repo, "stopped", 0)?
     let status = std.json.decode<Status>(repo.status()?)?
     assert (status.controller.get("event") ?? .Null).as_str() == .Some("stopped")
     assert !status.running && status.jobs.is_empty()

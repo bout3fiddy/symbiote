@@ -1,0 +1,41 @@
+namespace symbiote
+
+priv fn search_replies(repo: Repo, ticket: Ticket, reply: decisions.Reply) -> Vec<Places>
+    needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Rows(rows) = reply else { return [] }
+    let groups: Vec<Places> = []
+    for (row, entries) in rows {
+        if ticket.row != .Some(row) { fail Error { message: "unexpected report" } }
+        if entries.is_empty() { continue }
+        let source = repo.discover(.None)?
+        if source.base != ticket.base { fail Error { message: "stale report" } }
+        for entry in entries {
+            let .Files(place) = entry else { fail Error { message: "expected files" } }
+            let paths = place.files.map { file => file.path.clone() }
+            let files = places(source, paths)?
+            if files.is_empty() || files.len() != paths.len() {
+                fail Error { message: "invalid report files" }
+            }
+            for i in 0..files.len() { files[i].why = place.files[i].why.clone() }
+            groups.push(Places { how: place.how.clone(), files })
+        }
+    }
+    move groups
+}
+
+priv fn save_search(tx: store.Transaction, row: u64, groups: Vec<Places>)
+    needs { store.SQLite } fails { Error } {
+    assert row > 0 && !groups.is_empty()
+    let sql = """
+        INSERT INTO line (kind, parent, words, body, same, added_by)
+        SELECT 'files', id, words, ?1, ?2, 'finder' FROM line
+        WHERE id=$row AND state='taken' AND kind='bug'
+        ON CONFLICT (kind, same) WHERE state <> 'done'
+            OR kind NOT IN ('bug', 'files') AND outcome <> 'stale'
+        DO UPDATE SET words=excluded.words RETURNING id
+        """
+    for group in groups {
+        let saved = tx.rows(sql, [std.json.encode(group), place_key(.Some(row), group.files)])?
+        assert saved.len() == 1
+    }
+}

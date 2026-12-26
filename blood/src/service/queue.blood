@@ -72,7 +72,7 @@ priv fn hunts_today(repo: Repo) -> u64
 priv fn assign(
     repo: Repo, busy: Set<u64>, now: u64, limit: u64,
     recheck: Option<(u64, decisions.Action)>, can_ask: bool = true
-) -> Option<Assignment> needs { std.sys.Fs, store.SQLite }
+) -> Option<Assignment> needs { std.sys.Fs, std.sys.Process, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     if std.sys.Fs.exists(std.path.join(repo.state, "paused"))? { return .None }
     if recheck is .Some((id, action)) && !busy.contains(id) && action.may_recheck(can_ask) {
@@ -91,12 +91,22 @@ priv fn assign(
         return .None
     }
     let can_hunt = can_ask && hunts_today(repo)? < limit
+    let held = held_files(repo, repo.base()?)?
     let ranks: [queue.Priority; 3] = [.Report, .Asked, .Own]
     for rank in ranks {
         if due is .Some((id, waiting)) && waiting <= rank { return .Some(.Resume(id)) }
         let policy = queue.Start { rank, can_ask, can_hunt }
         for row in rows {
-            if row.starts(policy) { return .Some(.Begin(row)) }
+            if !row.starts(policy) { continue }
+            if row.step == .Hunt || row.step == .Prove {
+                let .Some(choice) = offer(repo, row)? else { continue }
+                if row.step == .Hunt {
+                    if choice.files.is_empty() || file_busy(held, choice.files[0]) { continue }
+                } else if choice.target is .Some(path) && held.occupied.contains(path) {
+                    continue
+                }
+            }
+            return .Some(.Begin(row))
         }
     }
     assert due.is_none()

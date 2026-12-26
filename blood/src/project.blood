@@ -50,8 +50,7 @@ pub fn Repo.discover(repo: Repo, selected: Option<str>) -> Project
     }
     let package = repo.manifest(base, tree, "package.json", "null")?
     let _ = std.json.Value.parse(package)?
-    let local: Option<learning.Guidance> = repo.saved("policy.json", POLICY_BYTES_MAX)?
-    let guidance = learning.guidance(local, config.guidance)?
+    let guidance = repo.guidance(config.guidance)?
     if tree.paths.contains("crates/engine/Cargo.toml")
         && tree.paths.contains("crates/providers/Cargo.toml") {
         let manifest = repo.manifest(base, tree, "Cargo.toml", "")?
@@ -146,6 +145,20 @@ pub fn Repo.saved<T: std.Json>(repo: Repo, name: str, limit: u64) -> Option<T>
     if !std.sys.Fs.exists(path)? { return .None }
     let data = std.sys.Fs.read_regular_bounded_nofollow(path, limit)?
     .Some(std.json.decode_bytes<T>(data.view_of())?)
+}
+
+priv fn Repo.guidance(repo: Repo, committed: Option<learning.Guidance>) -> learning.Guidance
+    needs { std.sys.Fs } fails { Error, std.sys.IoError, std.json.Bad } {
+    let saved: Option<learning.Guidance> = repo.saved("policy.json", POLICY_BYTES_MAX)?
+    let .Some(local) = saved else { return committed.clone() ?? learning.Guidance {} }
+    let idle: Option<Option<Vec<str>>> = repo.saved("policy_idle.json", POLICY_BYTES_MAX)?
+    if idle is .Some(command) { local.idle = command.clone() }
+    learning.guidance(.Some(move local), committed)?
+}
+
+pub fn Repo.idle_command(repo: Repo) -> Option<Vec<str>> needs { std.sys.Fs }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    repo.guidance(.None)?.idle
 }
 
 pub fn Repo.seed(repo: Repo) -> learning.Seed
