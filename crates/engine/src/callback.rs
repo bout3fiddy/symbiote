@@ -9,12 +9,10 @@ const RESTS_MS: u64 = 3_600_000;
 const OPEN: &str = "SELECT json_quote(count(*)) FROM line
     WHERE kind = 'bug' AND added_by = 'idle' AND state <> 'done'";
 const KNOWN: &str = "SELECT count(*) > 0 FROM line
-    WHERE kind = 'bug' AND added_by = 'idle' AND same ->> 1 = ?1";
-const FOUND: &str = "SELECT same FROM line
-    WHERE id = ?1 AND added_by = 'idle' AND same ->> 0 = 'idle'";
+    WHERE kind = 'bug' AND same ->> 0 = 'idle' AND same ->> 1 = ?1";
 const AUTOMATED: &str = "SELECT json_object('name', same ->> 1, 'words', words,
         'commit', same ->> 2, 'replay', same ->> 3, 'note', ?2)
-    FROM line WHERE id = ?1";
+    FROM line WHERE id = ?1 AND same ->> 0 = 'idle'";
 const NOTE: &str = "Nobody saw this: a program printed it while it ran by itself. This work is \
     about that one failure and no other. name is what the program calls it, words what it takes \
     to be broken, replay the command that printed it at commit: you may run it in your copy to \
@@ -81,10 +79,9 @@ impl Repo {
     pub(crate) fn automated(&self, rows: &[line::Row]) -> Result<Option<Value>> {
         assert!(rows.iter().all(|row| row.id > 0));
         for row in rows.iter().filter(|row| row.added_by == IDLE) {
-            if !self.read::<Vec<String>>(FOUND, [row.id])?.is_empty() {
-                let told = self.read::<Value>(AUTOMATED, (row.id, NOTE))?.pop();
-                assert!(told.iter().all(|told| told["name"].is_string()));
-                return Ok(told);
+            if let Some(told) = self.read::<Value>(AUTOMATED, (row.id, NOTE))?.pop() {
+                assert!(told["name"].is_string());
+                return Ok(Some(told));
             }
         }
         Ok(None)

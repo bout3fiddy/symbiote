@@ -172,8 +172,8 @@ case "$verb $#" in
                 ;;
             idle)
                 slice=idle.slice
-                spare
                 owner=$(ps -o ppid= -p "$PPID" | tr -d ' ')
+                spare
                 guard=$watch
                 ;;
         esac

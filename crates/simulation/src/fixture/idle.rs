@@ -3,7 +3,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use symbiote_core::line::{IDLE_MAX, Rank};
 use symbiote_engine::callback::Answer;
-use symbiote_engine::line::{Body, Bug, Find};
+use symbiote_engine::line::{AGENT, Body, Bug, Find, IDLE};
 use symbiote_engine::now_ms;
 use symbiote_engine::process::Ran;
 use symbiote_providers::idle::{self, Idle};
@@ -19,7 +19,8 @@ const STUCK: Duration = Duration::from_secs(3);
 const SLOW: &str = "for _ in $(seq 1000); do [ -e ended ] && break; sleep 0.02; done; ";
 const FINDS: &str = "SELECT record FROM line
     WHERE kind = 'bug' AND added_by = 'idle' AND state <> 'done' ORDER BY id";
-const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?1 WHERE added_by = 'idle'";
+const CLOSE: &str =
+    "UPDATE line SET state = 'done', outcome = ?1, added_by = ?2 WHERE added_by = 'idle'";
 
 static ROOM: Room = Room::new();
 
@@ -333,8 +334,8 @@ fn stopped(seat: &Seat<'_>) -> Result<()> {
 
 fn answered(seat: &Seat<'_>) -> Result<()> {
     seat.finds("a sum")?;
-    for outcome in ["stale", "landed", "refuted"] {
-        assert!(seat.repo.write(CLOSE, [outcome])? > 0);
+    for (outcome, by) in [("stale", IDLE), ("landed", IDLE), ("refuted", AGENT)] {
+        assert!(seat.repo.write(CLOSE, [outcome, by])? > 0);
         another(seat.repo, outcome)?;
         prepare(seat.repo)?;
         seat.once(2)?;
@@ -398,7 +399,7 @@ fn crowded(seat: &Seat<'_>) -> Result<()> {
     }
     assert_eq!(finds(repo)?.len(), IDLE_MAX as usize);
     assert!(seat.rests()?, "ran with every place taken");
-    repo.write(CLOSE, ["refuted"]).map(drop)
+    repo.write(CLOSE, ["refuted", IDLE]).map(drop)
 }
 
 fn broken(seat: &Seat<'_>) -> Result<()> {

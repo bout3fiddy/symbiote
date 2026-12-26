@@ -77,6 +77,9 @@ pub fn start(
     let worker = thread::spawn(move || {
         let deadline = Instant::now() + DEADLINE;
         let ran = |command: &str| {
+            if ended.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
             let mut copy = Copy::of(machine, &plan, own.clone())?;
             copy.verb = "idle";
             let secs = deadline.saturating_duration_since(Instant::now()).as_secs();
