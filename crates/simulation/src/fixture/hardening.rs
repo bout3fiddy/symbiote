@@ -258,7 +258,7 @@ fn shelf(case: Sample) -> Result<()> {
         Local(&Shelf).prepare(&plan, &snapshot)?;
         Ok(NAMES.take())
     };
-    let old: Vec<_> = (10..19).map(|nr| format!("base-{nr}")).collect();
+    let old: Vec<_> = (10..19).map(|nr| format!("base-{nr}00")).collect();
     let mut names = prepared("one", &old, 99)?;
     assert_eq!(names[1..], old, "took a base with enough room");
     names.rotate_left(1);
