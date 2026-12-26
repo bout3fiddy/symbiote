@@ -7,6 +7,7 @@ import type { Run } from '../store'
 import { day_name } from './shared'
 
 const tones: Partial<Record<Run['end']['kind'], string>> = { fixed: 'good', failed: 'bug', lost: 'dim', paused: 'dim' }
+const short = (name: string) => name.slice(name.lastIndexOf('/') + 1)
 const lost = (run: Run) => run.end.kind === 'lost' || run.end.kind === 'paused'
 
 export function Performance({ facts, now }: { facts: Facts; now: number }) {
@@ -42,6 +43,14 @@ export function Performance({ facts, now }: { facts: Facts; now: number }) {
     const counts = run.steps.includes(s)
     models.set(s.model, { usd: model.usd + s.usd, steps: model.steps + Number(counts), good: model.good + Number(counts && useful(s)) })
   }
+  const written = new Map<string, { merged: number; runs: number }>()
+  for (const run of runs.filter((r) => !lost(r))) {
+    const writer = tries(run).findLast((s) => s.action === 'repair' && s.result === 'proposed')?.model
+    if (!writer) continue
+    const own = written.get(writer) ?? { merged: 0, runs: 0 }
+    written.set(writer, { merged: own.merged + Number(run.end.kind === 'fixed'), runs: own.runs + 1 })
+  }
+  const top = Math.max(1, ...[...written.values()].map((own) => own.merged))
   const dear = Math.max(0.01, ...[...models.values()].map((m) => m.usd))
   const slow = Math.max(1, ...steps.map((s) => s.middle))
   return (
@@ -78,9 +87,14 @@ export function Performance({ facts, now }: { facts: Facts; now: number }) {
           <Bars rows={steps.map((s) => ({ name: s.name, said: s.middle ? span(s.middle) : 'none', href: '', parts: [{ share: s.middle / slow, tone: 'plain' }] }))} />
         </Panel>
       </div>
-      <div class="full">
-        <Panel title="Models" note="What each one has cost, and how often its answer was usable.">
-          <Bars rows={[...models].sort((a, b) => b[1].usd - a[1].usd).map(([name, m]) => ({ name: name.slice(name.lastIndexOf('/') + 1), said: `${money(m.usd)}, ${Math.round((100 * m.good) / m.steps)}% of ${many(m.steps, 'step')}`, href: '', parts: [{ share: m.usd / dear, tone: 'plain' }] }))} />
+      <div class="half">
+        <Panel title="Models" note="What each one has cost, and how often its answer could be read. That doesn't mean it was right.">
+          <Bars rows={[...models].sort((a, b) => b[1].usd - a[1].usd).map(([name, m]) => ({ name: short(name), said: `${money(m.usd)}, ${Math.round((100 * m.good) / m.steps)}% of ${many(m.steps, 'step')}`, href: '', parts: [{ share: m.usd / dear, tone: 'plain' }] }))} />
+        </Panel>
+      </div>
+      <div class="half">
+        <Panel title="Merged fixes" note="How many of the fixes each model wrote were merged. Runs that were cut off don't count.">
+          <Bars rows={[...written].sort((a, b) => b[1].merged - a[1].merged).map(([name, own]) => ({ name: short(name), said: `${own.merged} of ${own.runs}`, href: '', parts: [{ share: own.merged / top, tone: 'good' }] }))} />
         </Panel>
       </div>
     </div>
