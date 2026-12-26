@@ -340,7 +340,7 @@ pub fn restart(root: &Path) -> Result<()> {
     let is_first = !mark.exists();
     if is_first {
         fs::create_dir_all(&project)?;
-        init(&project, case)?;
+        tidied(&project)?;
     }
     let repo = Repo::open(&project)?;
     let list = || -> Result<String> {
@@ -371,13 +371,17 @@ pub fn restart(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn started(root: &Path, end: End) -> Result<Fragile> {
+fn tidied(root: &Path) -> Result<()> {
     let repo = init(root, sample(Runtime::Python))?;
     let policy = root.join(".git/policy.json");
     let command = format!("echo '{TIDY}' >>clamp.py");
     let after = json!({"after":{"repair":["bash","-c",command]}});
     fs::write(&policy, after.to_string())?;
-    repo.policy(Some(&policy))?;
+    repo.policy(Some(&policy)).map(drop)
+}
+
+fn started(root: &Path, end: End) -> Result<Fragile> {
+    tidied(root)?;
     Ok(Fragile {
         own: Watched::new(None),
         calls: AtomicUsize::new(0),
