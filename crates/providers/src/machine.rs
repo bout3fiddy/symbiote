@@ -3,11 +3,12 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_engine::process::{self, KILLED, Ran, is_gone};
-use symbiote_engine::{Origin, Plan, RUNNER, Snapshot, open_copies, open_runs};
+use symbiote_engine::{Origin, Plan, RUNNER, Snapshot, open_copies, open_runs, storage_home};
 
 const TOOL: &str = "/usr/local/sbin/copy";
 const STARTED: &[u8] = b"symbiote:started\n";
@@ -20,7 +21,7 @@ const BASES_SPARE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const NAME_CHARS: usize = 12;
 const NOTE_BYTES_MAX: usize = 4 * 1024;
 const NAMES_BYTES_MAX: usize = 4 * 1024 * 1024;
-const MACHINE: Unavailable = Unavailable("machine_unavailable");
+pub(crate) const MACHINE: Unavailable = Unavailable("machine_unavailable");
 const FULL: Unavailable = Unavailable("machine_out_of_disk");
 const CROWDED: Unavailable = Unavailable("machine_out_of_memory");
 const FAULTS: [(&str, Unavailable); 4] = [
@@ -308,6 +309,8 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
     };
     let files = archive(root)?;
     assert!(!files.is_empty());
+    let turn = File::create(storage_home()?.join("check.lock"))?;
+    turn.lock()?;
     let mut copy = Copy::of(machine, plan, passing())?;
     copy.verb = "check";
     let output = copy.must(CHECK, files, limits);

@@ -3,12 +3,16 @@ use super::{
     hardening_commands, hashes, quick, restore_files, restore_snapshot, run_once,
 };
 use crate::Probe;
+use crate::machine::MACHINE;
+use crate::sandbox::Unavailable;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::time::Instant;
 use symbiote_core::{Candidate, Claim, Observation};
 use symbiote_core::{REPLAYS, Reply, Step};
-use symbiote_engine::{Patch, Sheet};
+use symbiote_engine::process::KILLED;
+use symbiote_engine::{Check, Patch, Sheet};
 use symbiote_engine::{Plan, Snapshot};
 
 use super::differential::{Differential, check_hardening};
@@ -51,7 +55,9 @@ pub fn check(
         hardening: !hardening.is_empty(),
         is_fast,
     };
-    let mut verdict = run(sandbox, step, plan, snapshot, options)?;
+    let started = Instant::now();
+    let ran = run(sandbox, step, plan, snapshot, options);
+    let mut verdict = ran.inspect_err(|error| sheet.meter.checks.extend(died(error, started)))?;
     sheet.meter.checks = std::mem::take(&mut verdict.timings);
     assert!(sheet.meter.checks.len() <= TIMINGS_MAX);
     let guards = guard_results(plan, step, &mut verdict, sheet)?;
@@ -69,6 +75,17 @@ pub fn check(
         }
         _ => bail!("unsupported sandbox action"),
     }
+}
+
+fn died(error: &anyhow::Error, started: Instant) -> Option<Check> {
+    let fault = error.downcast_ref::<Unavailable>()?;
+    assert!(!fault.event().is_empty());
+    (*fault != MACHINE).then(|| Check {
+        phase: fault.event().into(),
+        index: 0,
+        code: KILLED,
+        duration_ms: started.elapsed().as_millis() as u64,
+    })
 }
 
 fn run(

@@ -18,6 +18,7 @@ const DAMAGES: [&str; 4] = [
 pub(super) fn replay(case: Sample) -> Result<()> {
     lost(case)?;
     killed(case)?;
+    out_of_memory(case)?;
     restarted(case)?;
     moved_again(case)?;
     skipped(case)?;
@@ -207,6 +208,33 @@ fn killed(case: Sample) -> Result<()> {
         Repo::open(&repo.root)?.recover_workers()?;
     }
     assert_eq!(step()?["outcome"], "stale", "kills the service for ever");
+    assert_eq!((probe.dispatches, host.merges), (CUT_OFFS, 0));
+    reopened::check_reopened(&repo, id)
+}
+
+fn out_of_memory(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
+    advance(&repo, case, Change::Disjoint)?;
+    let mut host = MemHost {
+        main: repo.base()?.head,
+        ..Default::default()
+    };
+    let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
+    probe.inner.sandbox.kills = usize::MAX;
+    let mut step = || deliver(&repo, id, &mut host, &mut probe);
+    for _ in 0..2 {
+        step()?;
+    }
+    for cut_off in 1..=CUT_OFFS {
+        assert!(step().is_err(), "a killed check counted");
+        if cut_off < CUT_OFFS {
+            assert!(step()?["pending"].is_object(), "did not wait");
+            assert_eq!(waited(&repo)?, 1, "how long to wait is unknown");
+        }
+    }
+    assert_eq!(step()?["outcome"], "stale", "checks for ever");
     assert_eq!((probe.dispatches, host.merges), (CUT_OFFS, 0));
     reopened::check_reopened(&repo, id)
 }

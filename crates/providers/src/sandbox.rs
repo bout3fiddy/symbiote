@@ -12,7 +12,7 @@ pub(crate) const OUTPUT_BYTES_MAX: usize = 256 * 1024;
 pub const ARCHIVE_BYTES_MAX: usize = 128 * 1024 * 1024;
 const ARCHIVE_TIMEOUT_SECS: u64 = 120;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Unavailable(pub &'static str);
 
 impl Unavailable {

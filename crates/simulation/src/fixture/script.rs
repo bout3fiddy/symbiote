@@ -1,5 +1,6 @@
 use super::*;
 use symbiote_core::model_family;
+use symbiote_providers::sandbox::Unavailable;
 
 pub(super) fn script(case: Sample) -> Result<Team<Script, Disposable>> {
     Ok(Team {
@@ -141,6 +142,7 @@ pub(super) struct Disposable {
     case: Sample,
     pub(super) cache: tempfile::TempDir,
     pub(super) trips: usize,
+    pub(super) kills: usize,
 }
 
 impl Disposable {
@@ -149,6 +151,7 @@ impl Disposable {
             case,
             cache: tempdir()?,
             trips: 0,
+            kills: 0,
         })
     }
 }
@@ -162,6 +165,9 @@ impl Sandbox for Disposable {
         const OUTPUT_BYTES_MAX: usize = 128 * 1024;
         const TIMEOUT_SECONDS: u64 = 180;
         self.trips += 1;
+        if self.trips <= self.kills {
+            return Err(Unavailable("machine_out_of_memory").into());
+        }
         let fresh = tempdir()?;
         assert!(!root.join(".env").exists(), "untracked input copied");
         for name in [self.case.path, self.case.manifest, RUNNER] {

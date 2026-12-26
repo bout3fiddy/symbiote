@@ -1,6 +1,8 @@
 use super::*;
 use std::cell::{Cell, RefCell};
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use symbiote_core::line::Kind;
 use symbiote_engine::{Held, SOURCE_BYTES_MAX};
 use symbiote_providers::catalog::ERGO;
@@ -202,6 +204,8 @@ fn kept_replay() -> Result<()> {
 
 struct Shelf;
 
+static CHECKS: AtomicUsize = AtomicUsize::new(0);
+
 thread_local! {
     static NAMES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
     static FREE: Cell<&'static str> = const { Cell::new("") };
@@ -214,9 +218,19 @@ impl Machine for Shelf {
             ["list"] => said = names.iter().map(|name| format!("{name}\n")).collect(),
             ["free"] => said += FREE.get(),
             ["run", ..] => said += "symbiote:started\n",
+            ["check", ..] => {
+                assert_eq!(
+                    CHECKS.fetch_add(1, Ordering::SeqCst),
+                    0,
+                    "two checks at once"
+                );
+                std::thread::sleep(Duration::from_millis(200));
+                assert_eq!(CHECKS.fetch_sub(1, Ordering::SeqCst), 1);
+                said += "symbiote:started\n";
+            }
             ["publish", _, base] => names.insert(0, (*base).into()),
             ["drop", name] => names.retain(|one| one != name),
-            _ => assert_eq!(args[0], "new"),
+            _ => assert!(["new", "from"].contains(&args[0])),
         });
         Ok(process::Ran {
             code: 0,
@@ -245,7 +259,13 @@ fn bases_kept(case: Sample) -> Result<()> {
         assert_eq!(names.len(), kept, "{setup}: {names:?}");
         assert_eq!(names.last(), Some(&format!("base-{oldest}")), "{setup}");
     }
-    Ok(())
+    fs::write(snapshot.path().join(RUNNER), "")?;
+    let check = || Local(&Shelf).run(&plan, snapshot.path()).map(|_| ());
+    std::thread::scope(|all| {
+        let both = [(); 2].map(|()| all.spawn(check));
+        both.into_iter()
+            .try_for_each(|one| one.join().expect("one check at a time"))
+    })
 }
 
 struct Broken {
