@@ -66,6 +66,7 @@ mod together;
 mod told;
 mod tools;
 mod whole;
+pub use talk::restart;
 
 use script::{Checks, Disposable, script};
 

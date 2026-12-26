@@ -85,9 +85,14 @@ fn main() -> Result<()> {
             runs,
             fixture,
             runtime,
+            restart: None,
         } => {
             simulation(seed, runs, fixture, runtime, json)?;
         }
+        Cmd::Simulate {
+            restart: Some(folder),
+            ..
+        } => symbiote_simulation::restart(&folder)?,
         Cmd::Advisories {
             project,
             runtime,
@@ -436,6 +441,8 @@ enum Cmd {
         fixture: bool,
         #[arg(long,requires="fixture",help=help::FIXTURE_RUNTIME)]
         runtime: Option<Runtime>,
+        #[arg(long,conflicts_with="fixture",help=help::RESTART)]
+        restart: Option<PathBuf>,
     },
     #[command(about=factory::ADVISORIES_HELP)]
     Advisories {

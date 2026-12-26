@@ -3,8 +3,11 @@ use desk::Watched;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use symbiote_engine::Origin;
+use symbiote_providers::machine::Vm;
+use symbiote_providers::sandbox::Local;
 
 const CUT_OFF: &str = "Symbiote stopped while this command ran";
 const NOT_BEGUN: &str = "Symbiote stopped before this command began";
@@ -286,7 +289,7 @@ fn crew<'a>(own: &'a Fragile, lives: &'a RefCell<Lives>, end: End) -> Crew<'a> {
     Team { model, sandbox }
 }
 
-fn live(root: &Path, team: &mut Crew<'_>) -> Result<bool> {
+fn live(root: &Path, team: &mut impl Workers) -> Result<bool> {
     let repo = Repo::open(root)?;
     let mut controller = Controller {
         repo: &repo,
@@ -310,6 +313,62 @@ fn live(root: &Path, team: &mut Crew<'_>) -> Result<bool> {
     let is_over = ended.as_ref().is_err_and(|why| why.is::<Killed>());
     assert!(is_over || ended.is_ok(), "a scene went wrong");
     ended.unwrap_or(Ok(false))
+}
+
+struct Real(PathBuf);
+
+impl Machine for Real {
+    fn call(
+        &self,
+        args: &[&str],
+        mut input: Vec<u8>,
+        kept: [usize; 2],
+        secs: u64,
+    ) -> Result<process::Ran> {
+        let is_command = args[args.len() - 1].contains("$HOME/.command");
+        if is_command && !self.0.exists() {
+            input.extend(b"sleep 100");
+            fs::write(&self.0, "")?;
+        }
+        Vm.call(args, input, kept, secs)
+    }
+}
+
+pub fn restart(root: &Path) -> Result<()> {
+    let case = sample(Runtime::Python);
+    let (project, mark) = (root.join("project"), root.join("in-command"));
+    let is_first = !mark.exists();
+    if is_first {
+        fs::create_dir_all(&project)?;
+        init(&project, case)?;
+    }
+    let repo = Repo::open(&project)?;
+    let list = || -> Result<String> {
+        let names = Vm.call(&["list"], vec![], [TALK_BYTES, 0], 120)?;
+        Ok(String::from_utf8(names.head)?)
+    };
+    let copies = repo.read::<String>("SELECT record -> '$.copy' FROM talk", [])?;
+    if !is_first {
+        assert_eq!(copies.len(), 1, "not one conversation");
+        assert!(list()?.contains(&copies[0]), "lost its copy");
+    }
+    let lives = RefCell::new(Lives::default());
+    let mut team = Team {
+        model: Worker {
+            case,
+            lives: &lives,
+            end: End::Never,
+        },
+        sandbox: Local(Box::leak(Box::new(Real(mark)))),
+    };
+    assert!(live(&project, &mut team)?, "a fault of the machine");
+    ensure!(!is_first, "nothing restarted the machine");
+    let asked = lives.into_inner().asked;
+    assert!(asked[0].contains("echo noted"), "began again: {}", asked[0]);
+    assert!(!list()?.contains(&copies[0]), "kept its copy");
+    let landed = repo.land_latest()?.context("nothing landed")?;
+    assert_eq!(landed.outcome, Outcome::Landed);
+    Ok(())
 }
 
 fn started(root: &Path, end: End) -> Result<Fragile> {
