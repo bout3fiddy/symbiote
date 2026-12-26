@@ -56,8 +56,11 @@ priv fn check_regressions(
     for claim in claims {
         let step = decisions.Step.Prove(claim.clone())
         for fixed in [false, true] {
-            let changes = if fixed { patches.clone() } else { before.clone() }
-            let ran = machine_check(repo, project, plan, step, changes, false, false)?
+            let ran = if fixed {
+                machine_check(repo, project, plan, step, patches, false, false)?
+            } else {
+                machine_check(repo, project, plan, step, before, false, false)?
+            }
             let fault = ran.kept_test_fault(claim, plan.recipe.runtime, fixed)?
             if fault.is_some() { return fault }
         }

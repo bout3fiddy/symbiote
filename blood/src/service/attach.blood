@@ -19,21 +19,42 @@ priv fn watch_live(
     live: Live, mut c: Controller, stop: std.sys.SignalWatcher, socket: NoticeSocket
 ) needs {
     std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
-    std.sys.Env, store.SQLite, Notice, std.os.Libc
+    std.sys.Env, store.SQLite, Notice, std.os.Libc, std.tasks.Tasks
 } fails { Error, std.sys.IoError, std.json.Bad } {
+    if c.once { return watch_batches(live, mut c, stop, socket)? }
+    scope {
+        let idle = fork { idle_loop(live) }
+        defer { idle.cancel() }
+        watch_batches(live, mut c, stop, socket)?
+    }
+}
+
+priv fn idle_loop(live: Live) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, store.SQLite, Notice,
+    std.tasks.Tasks
+} {
     let idle = IdleSchedule {}
     let adapter = IdleAdapter {}
     defer { adapter.close() }
+    while true {
+        let added: Option<bool> = try idle_tick(mut idle, mut adapter, live.repo,
+            live.runtime, time_ms() ?? 0)
+        if added.is_none() { std.sys.Stdio.eprintln("Idle check failed, will retry") }
+        if added ?? false { let _ = notify_if_running(live.home, live.repo) }
+        if (try std.tasks.sleep(std.time.millis(250))).is_err() { break }
+    }
+}
+
+priv fn watch_batches(
+    live: Live, mut c: Controller, stop: std.sys.SignalWatcher, socket: NoticeSocket
+) needs {
+    std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Signals, std.sys.Stdio,
+    std.sys.Env, store.SQLite, Notice, std.os.Libc, std.tasks.Tasks
+} fails { Error, std.sys.IoError, std.json.Bad } {
     let due: u64 = 0
     while std.sys.Signals.try_recv(stop)?.is_none() {
         let _ = socket.drain(mut c)?
         let now = time_ms()?
-        if !c.once {
-            let added: Option<bool> = try idle_tick(mut idle, mut adapter, live.repo,
-                live.runtime, now)
-            if added.is_none() { std.sys.Stdio.eprintln("Idle check failed, will retry") }
-            if added ?? false { c.woken = true }
-        }
         let clock = std.sys.Clock.now()
         if c.woken || clock >= due {
             let (event, delay) = live.batch(mut c, now) catch {
@@ -64,7 +85,7 @@ priv fn watch_live(
 
 priv fn Live.batch(live: Live, mut c: Controller, now: u64) -> (str, u64)
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Env,
-        std.os.Libc, store.SQLite }
+        std.os.Libc, store.SQLite, std.tasks.Tasks }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let recovery = recover_locked(live.repo, live.home, now)?
     if !recovery.closed.is_empty() {

@@ -9,7 +9,7 @@ priv const NO_FOLLOW: i32 = 0x01000000
 priv const ROW: i32 = 100
 priv const DONE: i32 = 101
 
-pub extern service SQLite {
+pub shareable extern service SQLite {
     fn open(path: std.ffi.CStr, @ptr mut out: [u64], flags: i32, vfs: u64) -> i32
         = "sqlite3_open_v2"
     fn exec(db: u64, query: std.ffi.CStr, callback: u64, arg: u64, err: u64) -> i32 = "sqlite3_exec"

@@ -1,6 +1,6 @@
 namespace symbiote
 
-pub extern service Notice {
+pub shareable extern service Notice {
     fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket"
     fn send(fd: i32, @ptr data: [u8], size: u64, flags: i32, @ptr path: [u8], len: u32) -> i64
         = "sendto"

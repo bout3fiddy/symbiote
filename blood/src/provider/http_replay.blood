@@ -48,6 +48,7 @@ pub fn http_replay(scratch: str)
     scripted_json(home, profile)?
     scripted_lost(home, profile)?
     scripted_refusal(home, profile)?
+    unreadable_bill(scratch, profile)?
 }
 
 priv fn scripted_call(home: str, now: u64) -> Call
@@ -138,5 +139,27 @@ priv fn scripted_refusal(home: str, profile: symbiote.catalog.Profile)
         assert books.account.today.unconfirmed_calls == 0
         assert books.account.retry_ms > now + 2
         assert books.paid("fixture")?.len() == 3
+    }?
+}
+
+priv fn unreadable_bill(scratch: str, profile: symbiote.catalog.Profile)
+    needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let dir = std.r#test.TempDir.new_in(scratch, "unpriced-")?
+    defer { dir.close_quiet() }
+    let home = dir.path()
+    let call = scripted_call(home, SENT_MS)?
+    symbiote.budget.change(home, SENT_MS + 1) { mut books =>
+        books.ended(call.sent.id)?
+    }?
+    let list: Option<Vec<Receipt>> = try listed(profile, r#"{"data":[],"has_more":true}"#)
+    assert list.is_none()
+    let now = SENT_MS + symbiote.meter.LISTED_MS + 1
+    assert claim(home, call.sent, list, now)?.is_none()
+    let origin = symbiote.budget.Origin { project: "fixture", run: 1, attempt: 2 }
+    symbiote.budget.change(home, now) { mut books =>
+        assert books.send(profile.id, .Some(origin.clone()))? is .Wait(_)
+        assert books.account.today.unconfirmed_calls == 1
+        assert books.account.today.metered_calls == 0
     }?
 }

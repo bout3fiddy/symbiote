@@ -102,7 +102,7 @@ pub fn Controller.blocked(
     .Some(c.rest(repo, now, pace.wait_ms, pending.delivering)?)
 }
 
-priv fn Controller.rest(
+pub fn Controller.rest(
     mut c: Controller, repo: Repo, now: u64, remaining_ms: u64, delivering: bool
 ) -> (str, u64) needs { std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {

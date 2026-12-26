@@ -16,7 +16,7 @@ priv const VOTE_FORMAT: str = """
     """
 
 priv struct Panel {
-    home: str
+    client: provider.Access
     run: u64
     project: str
     attempt: u64
@@ -25,8 +25,9 @@ priv struct Panel {
     script: Option<Vec<str>> = .None
 }
 
-priv fn panel_for(repo: Repo, trace: RunTrace, step: decisions.Step) -> Panel
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+priv fn panel_for(repo: Repo, trace: RunTrace, step: decisions.Step, supply: Supply)
+    -> Panel
+    needs { std.sys.Fs, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let now = time_ms()?
     let families: Set<str> = []
@@ -48,7 +49,8 @@ priv fn panel_for(repo: Repo, trace: RunTrace, step: decisions.Step) -> Panel
     }
     let book = ratings(repo, traces(repo, HISTORY_LIMIT)?, now)?
     Panel {
-        home: storage_home()?, run: trace.run.id, project: repo.state.clone(),
+        client: supply.client.clone(), script: supply.replies.clone(),
+        run: trace.run.id, project: repo.state.clone(),
         attempt: started, ranking: book.recent, excluded: families
     }
 }
@@ -56,7 +58,7 @@ priv fn panel_for(repo: Repo, trace: RunTrace, step: decisions.Step) -> Panel
 priv fn model_response(
     panel: Panel, request: provider.Request, index: u64,
 ) -> provider.Response
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     if panel.script is .Some(answers) {
         let .Ok(text) = (try answers.get(index)) else { fail Error { message: "missing reply" } }
@@ -68,7 +70,7 @@ priv fn model_response(
     let origin = budget.Origin {
         project: panel.project.clone(), run: panel.run, attempt: panel.attempt
     }
-    provider.model_call(panel.home, origin, request) catch {
+    provider.model_call(panel.client, origin, request) catch {
         provider.Failure { .. } => fail Error { message: "model request did not complete" }
         _ => ?
     }
@@ -95,7 +97,7 @@ priv fn call_reading(model: str, usage: provider.Usage, at: u64, now: u64) -> Re
 priv fn ask_model(
     mut panel: Panel, job: decisions.Action, goal: str, data: str, mut meter: Reading
 ) -> std.json.Value
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let pool: Vec<str> = []
     for model in catalog.MODELS {
@@ -129,7 +131,7 @@ priv fn ask_model(
 
 priv fn take_votes(mut panel: Panel, action: decisions.Action, data: str)
     -> (decisions.Reply, str, Reading)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let meter = blank_meter()
     let votes: Vec<decisions.Vote> = []

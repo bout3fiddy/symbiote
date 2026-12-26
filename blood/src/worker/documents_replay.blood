@@ -52,7 +52,8 @@ priv fn replay_document_row(
     let now = time_ms()?
     let task = assigned_task(repo, project, .Begin(job), now)?
     assert open_task(repo, mut task, now)? == job.step
-    let end = document_stage(repo, project, mut task, .Some(answers.clone()))?
+    let script = Supply { replies: .Some(answers.clone()) }
+    let end = document_stage(repo, project, mut task, script)?
     assert end == expected
     let id = task.round.trace.run.id
     let stage = single_trace(repo.query("SELECT record FROM trace WHERE id=$id")?, id)?

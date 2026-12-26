@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     toolchain: "0.0.23"
     entry: "symbiote.main"
-    caps: [.Env, .Stdio, .Fs, .Process, .Clock, .Net]
+    caps: [.Env, .Stdio, .Fs, .Process, .Clock, .Net, .Scheduler]
     ffi: Ffi {
         symbols: ["sqlite3_open_v2", "sqlite3_errmsg", "sqlite3_close", "sqlite3_busy_timeout",
             "sqlite3_step",

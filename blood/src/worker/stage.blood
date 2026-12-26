@@ -1,6 +1,7 @@
 namespace symbiote
 
 priv struct Supply {
+    client: provider.Access = provider.Access {}
     replies: Option<Vec<str>> = .None
     checks: Option<(decisions.Reply, str, Reading)> = .None
 }
@@ -8,7 +9,7 @@ priv struct Supply {
 priv fn work_step(
     repo: Repo, project: Project, mut task: Task, action: decisions.Action, supply: Supply,
 ) -> Option<decisions.Outcome>
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let step = task.round.step.clone()
     assert step.action() == .Some(action)
@@ -36,10 +37,10 @@ priv fn work_step(
         if supply.checks is .Some(answer) {
             answer.clone()
         } else {
-            checked_stage(repo, project, plan, step, notes.guards)?
+            fail Error { message: "no sandbox result" }
         }
     } else {
-        paid_stage(repo, task, action, plan, notes, supply.replies)?
+        paid_stage(repo, task, action, plan, notes, supply)?
     }
     if reply is .Repair(.Some(edit)) {
         let proposed = prepare_edit(repo, project, mut plan, edit)?
@@ -62,13 +63,12 @@ priv fn automatic_binding(repo: Repo, project: Project) -> Option<Binding>
 
 priv fn paid_stage(
     repo: Repo, task: Task, action: decisions.Action, plan: verification.Plan,
-    notes: Notes, script: Option<Vec<str>>,
+    notes: Notes, supply: Supply,
 ) -> (decisions.Reply, str, Reading)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let step = task.round.step
-    let panel = panel_for(repo, task.round.trace, step)?
-    panel.script = script.clone()
+    let panel = panel_for(repo, task.round.trace, step, supply)?
     let brief = repair_brief(plan, step, .Some(notes.advice.clone()))
     brief.correction = task.next.attempts.lookup("correction")
     match action {

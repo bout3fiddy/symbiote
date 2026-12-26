@@ -27,13 +27,14 @@ priv fn review_again(repo: Repo, trace: RunTrace, plan: verification.Plan, fix: 
     fails { Error, std.sys.IoError, std.json.Bad } {
     let step = decisions.Step.Review(fix.clone())
     functional(step, trace)?
-    let panel = panel_for(repo, trace, step)?
+    let client = provider.access(storage_home()?)
+    let panel = panel_for(repo, trace, step, Supply { client })?
     let brief = repair_brief(plan, step, trace.advice)
     take_votes(mut panel, .Review, std.json.encode(brief))?
 }
 
 priv fn proposal_reply(mut panel: Panel, brief: Brief) -> (decisions.Reply, str, Reading)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let task = """
         Fix the reproduced functional defect without changing unrelated behavior.

@@ -1,8 +1,8 @@
 namespace symbiote
 
-priv fn document_stage(repo: Repo, project: Project, mut task: Task, script: Option<Vec<str>>)
+priv fn document_stage(repo: Repo, project: Project, mut task: Task, supply: Supply)
     -> decisions.Outcome
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let step = task.round.step
     let ticket = task.round.trace.run
@@ -13,8 +13,7 @@ priv fn document_stage(repo: Repo, project: Project, mut task: Task, script: Opt
         fail Error { message: "document no longer eligible" }
     }
     let brief = document_brief(repo, project, row, ticket.id, action)?
-    let panel = panel_for(repo, task.round.trace, step)?
-    panel.script = script.clone()
+    let panel = panel_for(repo, task.round.trace, step, supply)?
     let meter = blank_meter()
     let result = read_document(mut panel, action, brief, mut meter)?
     recheck_document(repo, project, brief, mut result)?

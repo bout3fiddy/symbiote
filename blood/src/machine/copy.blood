@@ -92,6 +92,7 @@ priv fn machine_prepare(repo: Repo, project: Project, recipe: profile.Recipe) ->
     let base = idle_base(project.base.head, recipe)
     let lock = machine_lock(base)?
     defer { std.sys.Fs.close_quiet(move lock) }
+    tidy_machine()?
     machine_install(repo, project, recipe, base)?
     base
 }

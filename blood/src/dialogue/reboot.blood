@@ -1,0 +1,122 @@
+namespace symbiote
+
+priv struct Restart {
+    repo: Repo
+    example: Sample
+    project: Project
+    recipe: profile.Recipe
+    copy: str
+    mark: str
+    db: str
+}
+
+priv fn machine_restart(folder: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if folder.is_empty() { fail Error { message: "missing restart folder" } }
+    let root = std.sys.Fs.resolve(folder)?
+    std.sys.Fs.make_dir_all(root)?
+    let path = std.path.join(root, "project")
+    let mark = std.path.join(root, "in-command")
+    let first = !std.sys.Fs.exists(mark)?
+    let example = sample("python")?
+    if first && std.sys.Fs.exists(path)? { fail Error { message: "project already exists" } }
+    let repo = if first { fixture_repo(path, example)? } else { open_repo(path)? }
+    let bad = Error { message: "not the restart fixture" }
+    if repo.root != path { fail bad }
+    let base = repo.base()?
+    if base.branch != "main" || repo.blob(base, example.path)? != example.source
+        || repo.blob(base, example.manifest)? != example.metadata { fail bad }
+    let project = repo.discover(.Some("python"))?
+    if project.tree.files.len() != 2 || project.base != base { fail bad }
+    let lock = lease(repo)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    let name = short_digest(std.json.encode(repo.state))
+    let copy = "talk-$name-1-${short_digest(r#"["hunt",{}]"#)}"
+    let case = Restart {
+        repo: repo.clone(), example: example.clone(), project: project.clone(),
+        recipe: sample_recipe(example)?, copy, mark, db: std.path.join(repo.state, "symbiote.db")
+    }
+    if first { return interrupt_fixture(case)? }
+    let tag = std.sys.Fs.read_regular_bounded_nofollow(case.mark, 128)?
+    if (tag.to_str() ?? "") != base.head { fail bad }
+    let talks = repo.query("SELECT record ->> '$.copy' FROM talk")?
+    if talks.len() != 1 || talks[0] != case.copy { fail bad }
+    if !machine_verb(["list"])?.lines().contains(case.copy) {
+        fail Error { message: "lost its copy" }
+    }
+    let original = repo.query("SELECT record ->> '$.original' FROM talk")?
+    if original.len() != 1 || original[0] != restart_command(case, "")?.trim() {
+        fail Error { message: "copy changed during restart" }
+    }
+    let recovered = recover_workers(case.repo)?
+    if recovered != [1u64] { fail Error { message: "no interrupted command" } }
+    resume_fixture(case)?
+    let _ = machine_verb(["drop", case.copy.clone()])?
+    let _ = store.change(case.db) { tx =>
+        tx.rows("DELETE FROM talk WHERE run=1 AND who='hunt' RETURNING run", [])?
+    }?
+    if machine_verb(["list"])?.lines().contains(case.copy) {
+        fail Error { message: "kept its copy" }
+    }
+    let result = land_locked(case.repo, 1)?
+    assert std.json.decode<Closed>(result)?.outcome == .Some("landed")
+    let fixed = case.repo.blob(case.repo.base()?, case.example.path)?
+    assert fixed == restart_fix(case.example, false)
+}
+
+priv fn interrupt_fixture(case: Restart)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let repo = case.repo
+    let _ = fixture_git(repo.root, ["config", "user.name", "Replay"])?
+    let _ = fixture_git(repo.root, ["config", "user.email", "local@example.org"])?
+    let base = machine_prepare(repo, case.project, case.recipe)?
+    let _ = machine_verb(["from", base, case.copy.clone()])?
+    let armed = false
+    errdefer {
+        if !armed { let _: Option<str> = try machine_verb(["drop", case.copy.clone()]) }
+    }
+    let round = round_start(repo, case.project.base, "python", case.example.path, time_ms()?)?
+    let task = Task { round, next: new_checkpoint(.Hunt, .None)? }
+    store.change(case.db) { tx => save_progress(tx, task)? }?
+    assert open_task(repo, mut task, time_ms()?)? == .Hunt
+    let command = restart_write(case)
+    let original = restart_command(case, "")?.trim()
+    if !commit_id(original) { fail Error { message: "missing copy revision" } }
+    store.change(case.db) { tx =>
+        let job = restart_job(case, tx)
+        let chat = start_dialogue(job)?
+        chat.original = .Some(original.clone())
+        let check = restart_call("import", "python3 -B -c 'import clamp'")
+        let calls: Vec<provider.ToolCall> = [restart_call("write", command), check]
+        let batch = ToolBatch { text: "", reasoning: .None, calls }
+        chat.messages.push(Utterance { batch: .Some(batch) })
+        chat.turns = 1
+        save_talk(job, chat)?
+    }?
+    std.sys.write_text(case.mark, case.project.base.head)?
+    armed = true
+    let _ = restart_command(case, "${command}sleep 100\n")?
+    std.sys.Fs.remove(case.mark)?
+    armed = false
+    fail Error { message: "nothing restarted the machine" }
+}
+
+priv fn restart_command(case: Restart, contents: str) -> str needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    let exec = if contents.is_empty() {
+        "git rev-parse HEAD"
+    } else {
+        r#"cat >"$HOME/.command"; exec bash "$HOME/.command" </dev/null"#
+    }
+    let args: Vec<str> = [
+        "run", case.copy.clone(), "off", "120", "bash", "-c", IDLE_START.clone(), "bash", exec
+    ]
+    let (code, raw) = machine_copy(args, contents, 180, VM_OUTPUT_MAX)?
+    let .Ok(text) = (try raw.strip_prefix(IDLE_STARTED)) else {
+        fail Error { message: "machine_unavailable" }
+    }
+    if code != 0 { fail machine_fault(code, text, false) }
+    text.clone()
+}

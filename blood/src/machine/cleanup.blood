@@ -1,0 +1,62 @@
+namespace symbiote
+
+priv const CACHE_SPARE_BYTES: u64 = 8 * 1024 * 1024 * 1024
+
+priv fn cache_digest(suffix: str) -> bool {
+    if suffix.len() != 12 { return false }
+    for i in 0..suffix.len() {
+        let c = suffix.byte(i)
+        if !std.text.is_ascii_hexdigit(c) || std.text.is_ascii_upper(c) { return false }
+    }
+    true
+}
+
+priv fn abandoned_copy(name: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = name.split("-")
+    if parts.len() != 3 || parts[0] != "temp" { return false }
+    let pid = std.num.parse_u64(parts[1]) ?? 0
+    if pid == 0 || pid > std.u32.MAX.to_u64() || "$pid" != parts[1] { return false }
+    let tag = parts[2]
+    let serial = std.num.parse_u64(tag) ?? 0
+    if tag != "check" && !cache_digest(tag) && (serial == 0 || "$serial" != tag) {
+        return false
+    }
+    let _ = std.sys.Fs.lstat("/proc/$pid") catch {
+        std.sys.IoError { kind: .NotFound, .. } => return true
+        _ => ?
+    }
+    false
+}
+
+priv fn free_base(locks: str, name: str) needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError } {
+    assert name.starts_with("base-") && cache_digest(name[5..])
+    let path = std.path.join(locks, name[..9].clone())
+    let lock = std.sys.Fs.open(path, .ReadWriteCreateNoFollow)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return
+        _ => ?
+    }
+    let _: Option<str> = try machine_verb(["drop", name.clone()])
+}
+
+priv fn tidy_machine() needs { std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { Error, std.sys.IoError } {
+    let names = machine_verb(["list"])?.lines()
+    if std.sys.Fs.exists("/proc/self")? && std.sys.Fs.exists("/proc/1")? {
+        for name in names {
+            if abandoned_copy(name)? {
+                let _: Option<str> = try machine_verb(["drop", name.clone()])
+            }
+        }
+    }
+    let locks = std.path.join(storage_home()?, "bases")
+    for offset in 0..names.len() {
+        let name = names[names.len() - 1 - offset]
+        if !name.starts_with("base-") || !cache_digest(name[5..]) { continue }
+        let bytes = machine_verb(["free"])?
+        if (std.num.parse_u64(bytes.trim()) ?? std.u64.MAX) >= CACHE_SPARE_BYTES { break }
+        free_base(locks, name)?
+    }
+}

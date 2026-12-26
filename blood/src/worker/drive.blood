@@ -5,7 +5,7 @@ priv fn controller_step(
 ) -> (str, u64)
     needs {
         std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
-        store.SQLite, std.os.Libc
+        store.SQLite, std.os.Libc, std.tasks.Tasks
     } fails { Error, std.sys.IoError, std.json.Bad } {
     let repo = live.repo
     let delivery = !repo.query(github_open())?.is_empty()
@@ -38,7 +38,8 @@ priv fn controller_step(
 
 priv fn run_work(live: Live, mut c: Controller, delivery: bool) -> (str, u64)
     needs {
-        std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, store.SQLite
+        std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock, store.SQLite,
+        std.tasks.Tasks
     } fails { Error, std.sys.IoError, std.json.Bad } {
     let repo = live.repo
     let project = repo.discover(live.runtime)?
@@ -48,46 +49,39 @@ priv fn run_work(live: Live, mut c: Controller, delivery: bool) -> (str, u64)
     }
     let at = time_ms()?
     let funds = budget.account(live.home, at)?
-    let worker = c.flight(funds, at, 1)
+    if funds.sandbox_resume_ms > at {
+        return c.rest(repo, at, funds.sandbox_resume_ms - at, delivery)?
+    }
+    let worker = c.flight(funds, at)
     let pending = PendingWork { delivering: delivery }
-    let limit = c.hunts_per_day
-    let funded = worker.width > 0
-    let selected = live_selection(repo, at, limit, funded)?
-    if selected.is_none() && funded && hunts_today(repo)? < limit {
-        if fresh_work(repo, project)? {
-            selected = live_selection(repo, time_ms()?, limit, funded)?
+    let tasks = fill_batch(repo, project, mut worker, c.hunts_per_day)?
+    if tasks.is_empty() { return c.after(worker, repo, at, pending)? }
+    publish_live(live, c, "working", 0)?
+    let results = process_group(repo, project, tasks, live.home)?
+    for result in results {
+        worker.finish(result.id, result.outcome, result.error)
+        if result.outcome == .Some(.Ready) && c.auto_land {
+            assert results.len() == 1
+            let _ = land_locked(repo, result.id)?
+            return ("landed", c.backoff.delay(.Some(c.interval_secs)))
         }
     }
-    let .Some(work) = selected else { return c.after(worker, repo, at, pending)? }
-    if std.sys.Fs.exists(std.path.join(repo.state, "paused"))? { return ("paused", DAY_SECS) }
-    let task = assigned_task(repo, project, work, at)?
-    if !funded && task.round.step.action() is .Some(next) && !next.is_free() {
-        return c.after(worker, repo, at, pending)?
+    if worker.first_error.is_none() && worker.batch.completion().is_none() {
+        return ("working", c.backoff.delay(.Some(0)))
     }
-    let id = task.round.trace.run.id
-    let action = open_task(repo, mut task, time_ms()?)?
-    publish_live(live, c, "working", 0)?
-    worker.start(id)
-    let end = execute_stage(repo, project, mut task, action, Supply {})?
-    worker.finish(id, end, .None)
-    if end == .Some(.Ready) && c.auto_land {
-        let _ = land_locked(repo, id)?
-        return ("landed", c.backoff.delay(.Some(c.interval_secs)))
-    }
-    if end.is_none() { return ("working", c.backoff.delay(.Some(0))) }
     c.after(worker, repo, time_ms()?, pending)?
 }
 
 priv fn execute_stage(
     repo: Repo, project: Project, mut task: Task, action: decisions.Action, supply: Supply,
 ) -> Option<decisions.Outcome>
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     if action is .Find | .Hunt {
-        return .Some(investigate(repo, project, mut task, supply.replies)?)
+        return .Some(investigate(repo, project, mut task, supply)?)
     }
     if action is .Read | .Derive {
-        return .Some(document_stage(repo, project, mut task, supply.replies)?)
+        return .Some(document_stage(repo, project, mut task, supply)?)
     }
     work_step(repo, project, mut task, action, supply)?
 }

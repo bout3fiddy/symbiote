@@ -22,7 +22,7 @@ priv fn functional_question(repo: Repo, project: Project, ticket: Ticket) -> Que
 
 priv fn locate(
     mut panel: Panel, project: Project, row: u64, mut q: Question, mut meter: Reading,
-) -> decisions.Reply needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+) -> decisions.Reply needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let goal = """
         Locate the implementation of this functional behavior among the supplied paths.
@@ -48,7 +48,7 @@ priv fn regression(
     mut panel: Panel, repo: Repo, project: Project, ticket: Ticket, mut q: Question,
     mut meter: Reading,
 ) -> Option<decisions.Claim>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let goal = """
         Check the described functional requirement against these files. If normal use gives a
@@ -70,13 +70,12 @@ priv fn regression(
     .Some(move claim)
 }
 
-priv fn investigate(repo: Repo, project: Project, mut task: Task, script: Option<Vec<str>>)
+priv fn investigate(repo: Repo, project: Project, mut task: Task, supply: Supply)
     -> decisions.Outcome
-    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let ticket = task.round.trace.run.clone()
-    let panel = panel_for(repo, task.round.trace, task.round.step)?
-    panel.script = script.clone()
+    let panel = panel_for(repo, task.round.trace, task.round.step, supply)?
     let q = functional_question(repo, project, ticket)?
     let meter = blank_meter()
     let claim: Option<decisions.Claim> = .None

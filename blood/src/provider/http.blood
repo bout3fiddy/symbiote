@@ -4,13 +4,21 @@ priv fn wall_ms() -> u64 needs { std.sys.Clock } {
     std.sys.Clock.wall().ns.to_u64() / NS_PER_MS
 }
 
-pub fn model_call(home: str, origin: symbiote.budget.Origin, request: Request) -> Response
-    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite }
+pub struct Access {
+    pub home: str = ""
+    key: Option<str> = .None
+}
+
+pub fn access(home: str) -> Access needs { std.sys.Env } {
+    Access { home: home.clone(), key: std.sys.Env.var("BOUNDLESS_API_KEY") }
+}
+
+pub fn model_call(client: Access, origin: symbiote.budget.Origin, request: Request) -> Response
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, symbiote.store.SQLite }
     fails { Failure, symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let home = client.home
     let payload = encode(request, true)?
-    let .Some(key) = std.sys.Env.var("BOUNDLESS_API_KEY") else {
-        fail problem("export BOUNDLESS_API_KEY before attaching")
-    }
+    let .Some(key) = client.key else { fail problem("provider unavailable") }
     let auth = bearer(key)?
     let asked = std.sys.Clock.now()
     let sent = reserve(home, origin, request.profile.id, auth)?
@@ -44,7 +52,7 @@ priv fn reserve(home: str, origin: symbiote.budget.Origin, model: str, auth: str
         let due = symbiote.budget.change(home, wall_ms()) { mut books => books.due()? }?
         for sent in due {
             require_unpaused(paused)?
-            let _: Option<Option<Usage>> = try look_up(home, sent, auth)
+            let _ = look_up(home, sent, auth)?
         }
         require_unpaused(paused)?
         let admission = symbiote.budget.change(home, wall_ms()) { mut books =>
@@ -116,7 +124,7 @@ priv fn rejected(home: str, call: Call, http: Http, now: u64) -> Completion
     needs { std.sys.Fs, symbiote.store.SQLite }
     fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
     if !definite(http.code) { return .Missing }
-    let body = http.text() catch { _ => "" }
+    let body = if http.truncated { "" } else { std.text.from_utf8_lossy(http.pending.view_of()) }
     let fault = symbiote.budget.change(home, now) { mut books =>
         books.settle(call.sent, .Refused)?
         rejection(mut books.account, http.code, body, http.headers, now)

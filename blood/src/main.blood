@@ -23,7 +23,9 @@ pub fn main() -> u8
     }
     fails { std.sys.IoError } {
     let args = std.os.args()
-    let output = provide { store.SQLite, Notice, std.os.Libc } { execute(args)? } catch {
+    let output = provide { store.SQLite, Notice, std.os.Libc, std.tasks.PoolTasks } {
+        execute(args)?
+    } catch {
         Error { message } => {
             std.sys.Stdio.eprintln("Error: $message")
             return 1
@@ -50,7 +52,7 @@ pub fn main() -> u8
 priv fn execute(args: Vec<str>) -> str
     needs {
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite, Notice,
-        std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio
+        std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks
     }
     fails { Invalid, Error, std.json.Bad, std.sys.IoError } {
     if args.len() > ARGS_MAX { fail Invalid { message: "too many arguments" } }
@@ -194,8 +196,12 @@ priv fn Cli.simulation(cli: Cli) -> str
         let why = "the following required arguments were not provided:\n  --fixture"
         fail Invalid { message: "$why\n\n$usage" }
     }
-    if cli.options.contains("--restart") {
-        fail Invalid { message: "machine restart is unavailable in this build" }
+    if cli.options.lookup("--restart") is .Some(folder) {
+        if cli.flags.contains("--fixture") {
+            fail Invalid { message: "--restart cannot be combined with --fixture" }
+        }
+        machine_restart(folder)?
+        return ""
     }
     if cli.flags.contains("--fixture") {
         return replay_fixture(cli.runtime()? ?? "python")?
@@ -302,7 +308,7 @@ priv fn settings(cli: Cli) -> Controller fails { Invalid } {
 priv fn attach(cli: Cli, settings: Controller) -> str
     needs {
         std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Signals,
-        std.sys.Stdio, store.SQLite, Notice, std.os.Libc
+        std.sys.Stdio, store.SQLite, Notice, std.os.Libc, std.tasks.Tasks
     }
     fails { Error, Invalid, std.sys.IoError, std.json.Bad } {
     let path = cli.path(0)?

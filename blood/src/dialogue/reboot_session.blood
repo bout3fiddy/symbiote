@@ -1,0 +1,144 @@
+namespace symbiote
+
+priv fn restart_job(case: Restart, tx: store.Transaction) -> DialogueTask {
+    let head = case.project.base.head
+    DialogueTask {
+        tx: tx.clone(), directory: case.repo.state.clone(), who: "hunt", run: 1,
+        step: digest("restart-$head"), base: idle_base(head, case.recipe), copy: case.copy.clone(),
+        original: case.example.source.clone(), revision: false,
+        probe_path: case.recipe.probe_path.clone()
+    }
+}
+
+priv fn restart_call(id: str, cmd: str) -> provider.ToolCall {
+    let arguments = "{\"command\":${std.json.encode(cmd)}}"
+    provider.ToolCall { id: id.clone(), name: "run", arguments }
+}
+
+priv fn restart_write(case: Restart) -> str {
+    let path = case.recipe.probe_path
+    assert path == "clamp_symbiote.py"
+    "cat >$path <<'END'\n${case.example.claim.probe}\nEND\necho noted >>notes.txt\n"
+}
+
+priv fn restart_chat(case: Restart) -> str
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let write = restart_write(case)
+    let command = "set -e\ngrep -qs noted notes.txt || {\n$write}\n"
+    command.push("python3 -B -c 'import clamp'\ncat notes.txt ${case.recipe.probe_path}\n")
+    store.change(case.db) { tx =>
+        let job = restart_job(case, tx)
+        let bad = Error { message: "lost conversation" }
+        let .Some(saved) = read_talk(job)? else { fail bad }
+        let chat = saved.chat.clone()
+        if chat.copy != job.copy || chat.base != job.base || saved.step != job.step
+            || chat.answer.is_some() || chat.original.is_none() || chat.messages.len() != 4 {
+            fail bad
+        }
+        let .Some(batch) = chat.messages[3].batch else { fail bad }
+        if batch.calls.len() != 2 || batch.calls[0] != restart_call("write", write) { fail bad }
+        restore_calls(mut chat)
+        let .Some(model) = catalog.resolve(chat.model) else { fail bad }
+        let next = request_turn(chat, model)?
+        if !next.contains("echo noted") || !next.contains("Symbiote stopped while")
+            || !next.contains("Symbiote stopped before") { fail bad }
+        let retry = ToolBatch {
+            text: "", reasoning: .None, calls: [restart_call("check", command)]
+        }
+        chat.messages.push(Utterance { batch: .Some(retry) })
+        chat.turns += 1
+        save_talk(job, chat)?
+    }?
+    move command
+}
+
+priv fn resume_fixture(case: Restart)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let repo = case.repo
+    let sample = case.example
+    let now = time_ms()?
+    let task = resume_task(repo, 1, now)?
+    if task.round.step != .Hunt || task.round.trace.run.base != case.project.base {
+        fail Error { message: "unexpected restart step" }
+    }
+    assert open_task(repo, mut task, now)? == .Hunt
+    let text = restart_command(case, restart_chat(case)?)?
+    if text != "noted\n${sample.claim.probe}\n" {
+        fail Error { message: "the interrupted command did not leave exactly one note" }
+    }
+    store.change(case.db) { tx =>
+        let job = restart_job(case, tx)
+        let .Some(saved) = read_talk(job)? else { fail Error { message: "lost conversation" } }
+        let chat = saved.chat.clone()
+        let result = ToolResult { id: "check", content: "exit 0\n$text" }
+        chat.messages.push(Utterance { tool: .Some(result) })
+        let answer = std.json.encode(sample.claim)
+        chat.messages.push(Utterance { assistant: .Some(answer.clone()) })
+        chat.answer = .Some(std.json.Value.parse(answer)?)
+        assert pending_calls(chat) == 0
+        save_talk(job, chat)?
+    }?
+    let found = decisions.Reply.Hunt(.Some(sample.claim.clone()))
+    advance_task(mut task, found, "found", actor("finder"), time_ms()?)?
+    task.round.trace.title = .Some(sample.claim.title.clone())
+    let key = digest("${sample.path}\0${sample.claim.probe.trim()}")
+    task.round.trace.fingerprint = .Some(key)
+    checkpoint_task(repo, task)?
+    restart_repair(case)?
+}
+
+priv fn restart_fix(example: Sample, spare: bool) -> str {
+    let edit = example.edit.edits[0]
+    let fixed = example.source.replace(edit.before, edit.after)
+    if spare { fixed.push("SPARE = 1\n") }
+    fixed.push("# tidy\n")
+    move fixed
+}
+
+priv fn restart_repair(case: Restart)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let repo = case.repo
+    let example = case.example
+    let first = true
+    let yes = r#"{"approve":true,"reason":"supported"}"#
+    let no = r#"{"approve":false,"reason":"incomplete"}"#
+    let actions: Vec<decisions.Action> = [
+        .Prove, .Judge, .Repair, .Verify, .Review, .Repair, .Verify, .Review, .Publish
+    ]
+    for action in actions {
+        let now = time_ms()?
+        let task = resume_task(repo, 1, now)?
+        if open_task(repo, mut task, now)? != action {
+            fail Error { message: "unexpected repair stage" }
+        }
+        let answers: Vec<str> = []
+        if action == .Judge { answers.push(yes.clone()) }
+        if action == .Review {
+            let vote = if first { no.clone() } else { yes.clone() }
+            answers = [vote.clone(), vote]
+            first = false
+        }
+        if action == .Repair {
+            let edit = example.edit.clone()
+            edit.edits[0].before = example.source.clone()
+            edit.edits[0].after = restart_fix(example, first)
+            answers.push(std.json.encode(edit))
+        }
+        let scripted = Supply { replies: .Some(answers) }
+        if action == .Prove || action == .Verify {
+            let step = task.round.step
+            let (plan, notes) = repair_plan(repo, case.project, task.round.trace.run)?
+            if step is .Verify(fix) {
+                let _ = prepare_edit(repo, case.project, mut plan, fix.edit)?
+            }
+            scripted.checks = .Some(checked_stage(repo, case.project, plan, step, notes.guards)?)
+        }
+        let result = work_step(repo, case.project, mut task, action, scripted)?
+        let expected: Option<decisions.Outcome> = if action == .Publish {
+            .Some(.Ready)
+        } else { .None }
+        if result != expected { fail Error { message: "repair did not finish" } }
+    }
+}

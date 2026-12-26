@@ -1,0 +1,81 @@
+namespace symbiote
+
+priv struct WorkResult {
+    id: u64
+    outcome: Option<decisions.Outcome> = .None
+    error: Option<str> = .None
+}
+
+priv fn fill_batch(
+    repo: Repo, project: Project, mut worker: Flight, limit: u64
+) -> Vec<Task> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let tasks: Vec<Task> = []
+    let paused = std.path.join(repo.state, "paused")
+    for _ in 0..worker.pace.room {
+        if !worker.batch.has_room(worker.pace.room) || std.sys.Fs.exists(paused)? { break }
+        let funded = worker.batch.has_room(worker.width)
+        let hunts: u64 = if worker.batch.leaves_room(worker.width, 0) { limit } else { 0 }
+        let at = time_ms()?
+        let selected = assign(repo, worker.held, at, hunts, .None, funded, true)?
+        if selected.is_none() && funded && hunts_today(repo)? < hunts {
+            if fresh_work(repo, project)? {
+                selected = assign(repo, worker.held, time_ms()?, hunts, .None, funded, true)?
+            }
+        }
+        let .Some(work) = selected else { break }
+        let task = assigned_task(repo, project, work, time_ms()?)?
+        let .Some(step) = task.round.step.action() else { fail Error { message: "no work" } }
+        if !funded && !step.is_free() { break }
+        if !tasks.is_empty() && step.is_free() { break }
+        if std.sys.Fs.exists(paused)? { break }
+        let action = open_task(repo, mut task, time_ms()?)?
+        worker.start(task.round.trace.run.id)
+        tasks.push(move task)
+        if action.is_free() { break }
+    }
+    assert worker.held.len() == tasks.len()
+    move tasks
+}
+
+priv fn run_stage(repo: Repo, project: Project, task: Task, supplied: Supply) -> WorkResult
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, store.SQLite } {
+    let id = task.round.trace.run.id
+    let .Some(action) = task.round.step.action() else {
+        return WorkResult { id, error: .Some("missing stage") }
+    }
+    let job = task.clone()
+    let outcome = execute_stage(repo, project, mut job, action, supplied) catch {
+        Error { message } => return WorkResult { id, error: .Some(message.clone()) }
+        std.json.Bad { .. } => return WorkResult { id, error: .Some("invalid worker reply") }
+        std.sys.IoError { .. } => return WorkResult { id, error: .Some("worker I/O failed") }
+    }
+    WorkResult { id, outcome }
+}
+
+priv fn process_group(repo: Repo, project: Project, tasks: Vec<Task>, home: str)
+    -> Vec<WorkResult>
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite, std.tasks.Tasks
+    } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert !tasks.is_empty()
+    let step = tasks[0].round.step
+    if step.action() is .Some(action) && action.is_free() {
+        assert tasks.len() == 1
+        let supply = Supply {}
+        if action != .Publish {
+            let ticket = tasks[0].round.trace.run
+            let (plan, notes) = repair_plan(repo, project, ticket)?
+            if step.claim() is .Some(claim) && claim.existing.is_some() {
+                plan.kept_test = .None
+            }
+            if step is .Verify(fix) {
+                let _ = prepare_edit(repo, project, mut plan, fix.edit)?
+            }
+            supply.checks = .Some(checked_stage(repo, project, plan, step, notes.guards)?)
+        }
+        return [run_stage(repo, project, tasks[0], supply)]
+    }
+    let supply = Supply { client: provider.access(home) }
+    std.tasks.par_map_dynamic(tasks, 1) { task => run_stage(repo, project, task, supply) }
+}

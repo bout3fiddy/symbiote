@@ -86,7 +86,7 @@ priv fn service_answer(
     round.trace.outcome = .Some(std.json.decode<str>(std.json.encode(end))?)
     let raw = std.json.encode(round.trace)
     let db = std.path.join(repo.state, "symbiote.db")
-    store.change(db) { tx =>
+    let duplicate = store.change(db) { tx =>
         let held = held_row(tx, row)?
         assert held.run == .Some(id) && held.state == "taken"
         let _ = tx.rows("INSERT INTO trace (record) VALUES (?1) RETURNING 'ok'", [raw.clone()])?
@@ -104,7 +104,11 @@ priv fn service_answer(
                 claim.title.clone(), std.json.encode(bug), bug_key(bug, ""), finder.clone()
             ]
             let saved = tx.rows(insert, args)?
-            if saved.is_empty() { looked(tx, held, .Duplicate, false)? }
+            if saved.is_empty() {
+                let _ = amend_trace(tx, id, "'$.outcome','duplicate'", [])?
+                looked(tx, held, .Duplicate, false)?
+                return true
+            }
         } else if held.kind == "files" {
             looked(tx, held, end, false)?
         } else if !below.is_empty() {
@@ -115,7 +119,13 @@ priv fn service_answer(
         } else {
             finish_line(tx, held, end)?
         }
+        false
     }?
+    if duplicate {
+        round.trace.outcome = .Some("duplicate")
+        round.step = .Stop(.Duplicate)
+        return .Duplicate
+    }
     end
 }
 
