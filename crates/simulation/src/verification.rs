@@ -103,6 +103,12 @@ fn check_runtime(case: Sample, path: &str, command: &str) -> Result<()> {
     assert!(recipe.test_command(path, Some("")).is_none());
     assert!(recipe.test_command(path, Some("x\ny")).is_none());
     assert_eq!(snapshot.probe_path, recipe.probe_path);
+    let dots = recipe
+        .probe_path
+        .replace(".test.", ".")
+        .matches('.')
+        .count();
+    assert_eq!(dots, 1, "no usual name for a file: {}", recipe.probe_path);
     let mut sandbox = Capture {
         calls: 0,
         request: Value::Null,

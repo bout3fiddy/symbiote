@@ -261,6 +261,17 @@ impl Recipe {
         }
     }
 
+    pub(crate) fn rename_probe(&mut self, path: String) {
+        assert!(!path.is_empty());
+        assert!(Path::new(&path).is_relative());
+        let known = format!("./{}", self.probe_path);
+        for arg in self.probe_command.iter_mut().filter(|arg| **arg == known) {
+            *arg = format!("./{path}");
+        }
+        self.probe_path = path;
+        self.assert_ready(self.runtime);
+    }
+
     pub fn test_command(&self, path: &str, title: Option<&str>) -> Option<Vec<String>> {
         if !self.runtime.is_test(path) || path.split('/').any(|p| matches!(p, "" | "." | "..")) {
             return None;

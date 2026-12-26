@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use symbiote_engine::Origin;
-use symbiote_providers::machine::Vm;
+use symbiote_providers::machine::{Vm, kept};
 use symbiote_providers::sandbox::Local;
 
 const CUT_OFF: &str = "Symbiote stopped while this command ran";
@@ -66,6 +66,7 @@ pub(super) fn replay() -> Result<()> {
     let missed = ends.len() - outages.into_inner();
     assert!(missed <= MISSED_MAX, "{missed} lives without an end");
     another_base(&whole.asked)?;
+    another_name(&whole)?;
     no_bloat()
 }
 
@@ -469,6 +470,51 @@ fn another_base(whole: &[String]) -> Result<()> {
     assert!(asked.len() > whole.len());
     let is_carried = asked.iter().any(is_old);
     assert!(!is_carried, "carried on from another base");
+    Ok(())
+}
+
+fn another_name(whole: &Lives) -> Result<()> {
+    let is_writer = |text: &String| text.contains("Fix ONLY the single proven");
+    let writer = whole.asked.iter().position(is_writer);
+    let end = End::BeforeReply(writer.context("no writer")? + 3);
+    let dir = tempdir()?;
+    let own = started(dir.path(), end)?;
+    let lives = RefCell::new(Lives::default());
+    assert!(!live(dir.path(), &mut crew(&own, &lives, end))?);
+    let repo = Repo::open(dir.path())?;
+    let origin = Origin {
+        project: repo.project(),
+        run: repo.last_run()?,
+        attempt: 1,
+        step: "any".into(),
+    };
+    let [old, new] = ["clamp.symbiote.py", "clamp_symbiote.py"];
+    let [before, now] = [old, new].map(|name| {
+        let probe = sample(Runtime::Python).probe;
+        kept(&origin, "repair", &[(name.into(), probe.into())].into())
+    });
+    let place = FOLDERS.project(&before);
+    let of = |path: &Path| path.ancestors().nth(2).map(Path::to_owned);
+    let folders = [FOLDERS.project(&now), place.clone()].map(|path| of(&path));
+    let [Some(from), Some(to)] = folders else {
+        bail!("no folder of a copy")
+    };
+    fs::rename(from, to)?;
+    let rename = format!(
+        "set -e; own=(-c core.hooksPath=/dev/null -c user.name=a -c user.email=a@b)
+        git \"${{own[@]}}\" mv {new} {old}; git \"${{own[@]}}\" commit -q --amend --no-edit
+        rm {old}; git rev-parse HEAD"
+    );
+    let mut shell = Command::new("bash");
+    let shell = shell.args(["-c", &rename]).current_dir(place);
+    let head = String::from_utf8(process::run(shell, vec![], TALK_BYTES, 30)?)?;
+    let older = "UPDATE talk SET record = json_set(replace(record, ?1, ?2),
+        '$.copy', ?3, '$.original', ?4)";
+    assert_eq!(repo.write(older, (new, old, before, head.trim()))?, 1);
+    assert!(live(dir.path(), &mut crew(&own, &lives, End::Never))?);
+    let asked = lives.into_inner().asked;
+    assert_eq!(asked.len(), whole.asked.len() + 1, "began again");
+    assert_eq!(own.copies.into_inner(), whole.copies, "another copy");
     Ok(())
 }
 

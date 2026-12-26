@@ -120,7 +120,7 @@ fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
     } else {
         node_suffix(project.ext)
     };
-    recipe.probe_path = format!("{}.symbiote.test.{ext}", project.stem);
+    recipe.probe_path = format!("{}_symbiote.test.{ext}", project.stem);
     assert!(recipe.runtime.is_test(&recipe.probe_path));
     Ok(test_command(
         recipe,

@@ -78,6 +78,11 @@ impl Repo {
         ensure!(is_so || run.run.bug.is_some(), "the document has changed");
         plan.take_back(run.run.undo.clone());
         claim.into_iter().for_each(|claim| plan.keep_to(claim));
+        let told = self.told_probe(run.run.id)?;
+        let is_own = |path: &String| plan.files.iter().all(|file| file.path != *path);
+        if let Some(path) = told.filter(is_own) {
+            plan.recipe.rename_probe(path);
+        }
         assert_eq!(plan.target, run.run.target);
         assert_eq!(plan.undo, run.run.undo);
         Ok(plan)

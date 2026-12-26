@@ -51,7 +51,7 @@ fn test_command(recipe: &Recipe, path: &str, title: Option<&str>) -> Vec<String>
 }
 fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
     recipe.python(project.paths);
-    recipe.probe_path = format!("{}.symbiote.py", project.stem);
+    recipe.probe_path = format!("{}_symbiote.py", project.stem);
     assert_eq!(project.ext, "py");
     assert_ne!(recipe.probe_path, project.target);
     Ok(argv("python3 {probe}"))

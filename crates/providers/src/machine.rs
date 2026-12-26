@@ -102,7 +102,7 @@ pub(crate) fn passing() -> String {
     format!("temp-{}-{nr}", std::process::id())
 }
 
-pub(crate) fn kept(own: &Origin, who: &str, files: &BTreeMap<String, String>) -> String {
+pub fn kept(own: &Origin, who: &str, files: &BTreeMap<String, String>) -> String {
     assert!(own.run > 0);
     assert!(!who.is_empty());
     let project = digest(&json!(own.project));

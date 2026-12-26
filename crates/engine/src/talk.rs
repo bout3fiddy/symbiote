@@ -67,6 +67,19 @@ impl Origin {
     }
 }
 
+impl Repo {
+    pub(crate) fn told_probe(&self, run: u64) -> Result<Option<String>> {
+        assert!(run > 0);
+        let sql = "SELECT json_quote(record ->> '$.messages[1].User') FROM talk WHERE run = ?1";
+        let told = self.read::<Option<String>>(sql, [run])?;
+        let told = told.iter().flatten();
+        let mut told = told.filter_map(|text| serde_json::from_str::<Value>(text).ok());
+        let path = told.find_map(|told| told["probe_path"].as_str().map(str::to_owned));
+        assert!(path.as_ref().is_none_or(|path| !path.is_empty()));
+        Ok(path)
+    }
+}
+
 pub fn open_runs(project: &str) -> Result<Vec<u64>> {
     assert!(!project.is_empty());
     let sql = "SELECT json(id) FROM run WHERE record ->> '$.outcome' IS NULL
