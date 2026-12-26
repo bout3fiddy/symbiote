@@ -144,13 +144,16 @@ fn report(db: &Saving<'_>, row: &Row) -> Result<Option<Row>> {
 }
 
 pub(super) fn tries(db: &Saving<'_>, row: &Row) -> Result<[u32; 2]> {
-    if row.bug().is_err() && report(db, row)?.is_none() {
+    let told = report(db, row)?;
+    if row.bug().is_err() && told.is_none() {
         return Ok([row.tries; 2]);
     }
     let answers = db.query_row(ANSWERS, [row.id], |row| row.get(0))?;
     assert_eq!(row.state, Progress::Taken);
     assert!(row.tries <= row.takes);
-    Ok([answers, row.tries.saturating_sub(answers)])
+    let is_idle = told.as_ref().unwrap_or(row).added_by == IDLE;
+    let enough = [answers, LOOKS_MAX][usize::from(is_idle)];
+    Ok([enough, row.tries.saturating_sub(answers)])
 }
 
 pub(super) fn ending(
@@ -188,7 +191,7 @@ fn close(db: &Saving<'_>, row: &Row, end: Outcome) -> Result<()> {
     let is_miss = run.run.bug.is_none() && run.outcome == Some(Outcome::NoFinding);
     assert!(end != Outcome::NoFinding || is_miss);
     let is_known = end == Outcome::Duplicate && report(db, row)?.is_some();
-    assert!(!is_refused(end, true) || is_miss || is_known || row.tries >= LOOKS_MAX);
+    assert!(!is_refused(end, true) || is_miss || is_known || tries(db, row)?[0] >= LOOKS_MAX);
     conclude(db, row, end)
 }
 

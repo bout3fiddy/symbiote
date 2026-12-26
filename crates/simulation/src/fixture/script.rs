@@ -179,6 +179,7 @@ impl Sandbox for Disposable {
             "other.ts",
             "third.ts",
             "helper.ts",
+            "inner/deep.ts",
             "spec/invariant.txt",
             "check_spec.py",
             "sim_runner.py",

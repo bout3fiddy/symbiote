@@ -64,6 +64,7 @@ limits() {
     checks_mb=$((memory_mb / 4))
     share checks "$checks_mb" 400
     share agents $((memory_mb - checks_mb - 1536)) 50
+    share idle 2048 1
     command -v oomctl >/dev/null || apt-get install -yqq systemd-oomd >/dev/null
     install -d /etc/systemd/oomd.conf.d
     cat >/etc/systemd/oomd.conf.d/symbiote.conf <<'UNIT'
@@ -97,6 +98,7 @@ table inet symbiote {
     chain output {
         type filter hook output priority filter; policy accept;
         meta skuid != "agent" accept
+        ct state established accept
         ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
         ip daddr $inner reject
         ip6 daddr != 2000::/3 reject

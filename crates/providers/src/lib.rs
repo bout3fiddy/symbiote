@@ -5,6 +5,7 @@ pub mod catalog;
 mod desk;
 pub mod factory;
 pub mod github;
+pub mod idle;
 mod inference;
 pub mod machine;
 pub mod model;
@@ -51,6 +52,7 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
             }
             Step::Simulate(slice) => seeds::simulate(&mut self.sandbox, slice, place),
             _ => {
+                assert!(step.action().is_some_and(|action| !action.is_free()));
                 let place = (plan, snapshot, self.sandbox.machine());
                 inference::ask(&mut self.model, step, place, sheet)
             }

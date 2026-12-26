@@ -74,13 +74,19 @@ impl Folders {
 
     fn change(&self, args: &[&str]) -> Result<()> {
         let name = args[args.len() - 1];
-        let folder = root().join(name);
+        let (folder, passing) = (root().join(name), format!(".{name}"));
         ensure!(folder.exists() == (args[0] == "drop"), "{args:?}");
         match args {
             ["new", _] => fs::create_dir_all(self.project(name)).map_err(Into::into),
             ["publish", old, _] => fs::rename(root().join(old), folder).map_err(Into::into),
-            ["from", base, _] => own(&root(), &["cp", "-R", base, name]),
-            ["drop", _] => fs::remove_dir_all(folder).map_err(Into::into),
+            ["from", base, _] => {
+                own(&root(), &["cp", "-R", base, &passing])?;
+                fs::rename(root().join(passing), folder).map_err(Into::into)
+            }
+            ["drop", _] => {
+                fs::rename(folder, root().join(&passing))?;
+                fs::remove_dir_all(root().join(passing)).map_err(Into::into)
+            }
             _ => bail!("unknown {args:?}"),
         }
     }
@@ -141,7 +147,13 @@ impl Machine for Folders {
         fs::create_dir_all(root())?;
         match args {
             ["run", _, "on", ..] => Ok(said(STARTED)),
-            [verb @ ("run" | "check"), name, "off", _, command @ ..] => {
+            [
+                verb @ ("run" | "check" | "idle"),
+                name,
+                "off",
+                _,
+                command @ ..,
+            ] => {
                 let is_check = command[command.len() - 1].ends_with(CHECK);
                 assert_eq!(*verb == "check", is_check, "another's share: {args:?}");
                 self.run(name, command, (input, kept, secs))

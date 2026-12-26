@@ -1,11 +1,12 @@
-use super::hunt::{Crew, files, found, nothing, one, told_otherwise, work};
-use super::intent::{commit, cut_off, ends, listed, quarters, revive};
+use super::hunt::{Crew, PASSING, files, found, nothing, one, told_otherwise, work};
+use super::intent::{commit, cut_off, ends, killed, listed, quarters, revive};
 use super::standings::{record, stage};
+use super::told::symbiote;
 use super::*;
 use symbiote_core::FINDS_MAX;
-use symbiote_core::line::Kind;
-use symbiote_engine::line::Progress;
-use symbiote_engine::{Task, now_ms};
+use symbiote_core::line::{Kind, Rank};
+use symbiote_engine::line::{Body, Progress};
+use symbiote_engine::{PROBE_BYTES_MAX, Task, now_ms};
 use symbiote_providers::catalog::ERGO;
 
 const ASKED: &str = "Is the same mistake anywhere else in this project";
@@ -17,6 +18,7 @@ type Hunters = Team<Crew<'static>, Disposable>;
 pub(super) fn replay() -> Result<()> {
     three_finds(false)?;
     three_finds(true)?;
+    from_its_copy()?;
     known_elsewhere()?;
     other_promises()?;
     cut_at_each_save()?;
@@ -33,6 +35,8 @@ pub(super) fn replay() -> Result<()> {
     all_stale()?;
     asked_by_a_person()?;
     asked_about_another()?;
+    proven_before_asked()?;
+    reported_beside_paused()?;
     side_by_side()?;
     refused_untried()
 }
@@ -189,6 +193,71 @@ fn three_finds(is_landed_first: bool) -> Result<()> {
     assert_eq!(files(&repo)?.parent, place.parent, "no look after a fix");
     let ended = quarters(&repo, "hunt")?;
     assert_eq!(ended, [0, 4, 4], "not judged find by find");
+    Ok(())
+}
+
+fn from_its_copy() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let deep = "inner/deep.ts";
+    commit(&repo, deep, Some("export const deep = 1\n"))?;
+    let place = |target| {
+        let found = repo.discover(Some(Runtime::Bun))?;
+        let plan = repo.plan_for_target(found, Runtime::Bun, target, None, None)?;
+        Ok::<_, anyhow::Error>(plan.recipe.probe_path)
+    };
+    let (near, far) = (place("range.ts")?, place(deep)?);
+    let run = |command: String| json!({"command":command});
+    let write = |path: &str, text: &str| run(format!("cat >{path} <<'END'\n{text}END\n"));
+    let bare = |title: &str, target: &str| {
+        let find = json!({"title":title,"target":target,"breaks_invariant":true});
+        json!({"finding":find})
+    };
+    let (first, other) = (bare("first way", "range.ts"), bare("second way", deep));
+    let away = probe("second way").replace("./range", "../range");
+    let away = away.replace('\n', ";") + "way.split(/\\n/)\n";
+    let size = PROBE_BYTES_MAX + 1;
+    let hunts = [
+        first.clone(),
+        run(format!("yes | head -c {size} >{near}")),
+        first.clone(),
+        write(&near, PASSING),
+        first.clone(),
+        bare("second way", "range.ts"),
+        write(&near, &away),
+        other.clone(),
+        write(&far, &away),
+        other,
+        bare("third way", "range.ts"),
+        nothing(),
+    ];
+    let mut hunters = team(&hunts, "")?;
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
+    let asked = &hunters.model.asked;
+    assert_eq!(asked.len(), hunts.len());
+    let none = [&near, &far].map(|path| format!("no file {path}"));
+    let (big, how) = (format!("has {size} bytes"), format!("bun test ./{far}"));
+    for (at, count, told) in [
+        (1, 1, &none[0]),
+        (3, 1, &big),
+        (6, 2, &none[0]),
+        (8, 1, &none[1]),
+        (8, 1, &how),
+        (11, 3, &none[0]),
+    ] {
+        assert_eq!(asked[at].messages.matches(told).count(), count, "{told}");
+    }
+    let mend = [write(&near, &probe("first way")), bare("first way", deep)];
+    for (hunts, own) in [(&mend[..], "range.ts"), (&[], deep)] {
+        let (end, crew) = work(&repo, hunts, "wrong_behavior")?;
+        assert_eq!(end, Outcome::Refuted, "{own}: {:?}", crew.steps());
+    }
+    let bugs = listed(&repo, Kind::Bug)?;
+    let targets = bugs.iter().map(|bug| match &bug.body {
+        Body::Bug(bug) => bug.target.as_deref(),
+        _ => None,
+    });
+    assert_eq!(targets.collect::<Vec<_>>(), [Some("range.ts"), Some(deep)]);
     Ok(())
 }
 
@@ -493,7 +562,11 @@ fn asked_by_a_person() -> Result<()> {
     ] {
         let first = &repo.offered(symbiote_engine::now_ms()?)?[0];
         assert_eq!(first.step, step);
-        assert!(first.is_reported, "{step:?} lost the place of the report");
+        assert_eq!(
+            first.rank,
+            Rank::Report,
+            "{step:?} lost the place of the report"
+        );
         if state == "landed" {
             landed(&repo, 2)?;
         } else {
@@ -505,7 +578,7 @@ fn asked_by_a_person() -> Result<()> {
     }
     let left = repo.offered(symbiote_engine::now_ms()?)?;
     assert!(
-        left.iter().all(|row| !row.is_reported),
+        left.iter().all(|row| row.rank == Rank::Own),
         "a second job for one report"
     );
     let steps = hunters.model.steps();
@@ -532,6 +605,62 @@ fn asked_about_another() -> Result<()> {
     assert_eq!(bugs[1].outcome, None, "a known bug answered for another");
     let place = files(&repo)?;
     assert_eq!((place.state, place.tries), (Progress::Waiting, 1));
+    Ok(())
+}
+
+fn proven_before_asked() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let mut crew = team(&[find("first way"), nothing()], "supported")?;
+    assert_eq!(hunted(&repo, &mut crew)?, Outcome::Written);
+    let mut held = Held::new();
+    let proof = pick(&repo, &mut held, &crew)?;
+    let run = proof.run;
+    assert_eq!(act(&repo, &mut held, proof, &mut crew)?, None);
+    let rest = "UPDATE line SET after_ms = ?1 WHERE kind = 'proof'";
+    assert_eq!(repo.write(rest, [now_ms()? + 3_600_000])?, 1);
+    for words in ["The text is never empty.", "The text is never cut."] {
+        symbiote(&repo, &["add", "invariant", words])?;
+    }
+    killed(&repo)?;
+    wake(&repo)?;
+    let begun = repo.unfinished()?;
+    let [_, begun] = begun[..] else {
+        bail!("no paused search")
+    };
+    let next = pick(&repo, &mut held, &crew)?;
+    assert_eq!(next.run, run, "a search somebody asked for came first");
+    let bug = report(&repo, "The limit is not kept.", None, None)?;
+    let next = pick(&repo, &mut held, &crew)?.run;
+    let row = "SELECT record -> '$.run.row' FROM run WHERE id = ?1";
+    let row = repo.read::<Value>(row, [next])?;
+    assert_eq!(row, [bug["id"].clone()], "the report waited");
+    let next = pick(&repo, &mut held, &crew)?;
+    assert_eq!(next.run, begun.id, "a search was left lying");
+    Ok(())
+}
+
+fn reported_beside_paused() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    killed(&repo)?;
+    wake(&repo)?;
+    let paused = files(&repo)?;
+    assert_eq!(paused.state, Progress::Taken);
+    let bug = report(&repo, "The limit is not kept.", None, None)?;
+    let mut crew = team(&[nothing()], "")?;
+    assert_eq!(hunted(&repo, &mut crew)?, Outcome::Written);
+    let place = files(&repo)?;
+    assert_eq!(json!(place.parent), bug["id"]);
+    let paths = [&paused, &place].map(|row| match &row.body {
+        Body::Files(files) => files.files[0].path.clone(),
+        _ => String::new(),
+    });
+    assert_eq!(paths[0], paths[1], "two files say nothing");
+    let task = pick(&repo, &mut Held::new(), &crew)?;
+    let row = "SELECT record -> '$.run.row' FROM run WHERE id = ?1";
+    let row = repo.read::<Value>(row, [task.run])?;
+    assert_eq!(row, [json!(place.id)], "a paused search held up a report");
     Ok(())
 }
 

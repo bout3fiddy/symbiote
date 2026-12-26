@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
 use symbiote_core::Severity::{self, Critical, High, Low};
-use symbiote_core::line::{Kind, Waiting, due_again, has_seat, is_quiet, line_up};
+use symbiote_core::line::{Kind, Rank, Waiting, due_again, has_seat, is_quiet, line_up};
 use symbiote_core::request::FLYING_MAX;
 use symbiote_engine::line::{
     AGENT, Body, Bug, Document, Draft, Files, Formula, Place, Progress, Row, SYMBIOTE, done,
@@ -23,6 +23,8 @@ const PROMISE: &str = "The total is the sum of the parts";
 
 pub(super) fn replay() -> Result<()> {
     in_order();
+    by_turns();
+    alternating()?;
     seated();
     mixed()?;
     piled_up()?;
@@ -55,7 +57,8 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
             .find(|seat| seat.0 == kind)
             .map_or(Action::Plan, |seat| seat.1),
         is_behind: false,
-        is_reported: false,
+        rank: Rank::Own,
+        is_idle: false,
         is_wide: false,
         is_changed: false,
         is_again: false,
@@ -65,7 +68,8 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
 
 fn ids(rows: Vec<Waiting>, working: &[Action]) -> Vec<u64> {
     let count = rows.len();
-    let ids: Vec<_> = line_up(rows, working).iter().map(|row| row.id).collect();
+    let ids = line_up(rows, working, false);
+    let ids: Vec<_> = ids.iter().map(|row| row.id).collect();
     assert!(ids.len() <= count);
     ids
 }
@@ -83,23 +87,100 @@ fn in_order() {
     ];
     let rows = (1..).zip(steps).map(|(id, kind)| waiting(id, kind));
     assert_eq!(ids(rows.collect(), &[]), [8, 7, 6, 5, 3, 2, 1, 4]);
-    let bug = |id, tries, is_reported, harm: Option<Severity>| Waiting {
+    let bug = |id, tries, rank, harm: Option<Severity>| Waiting {
         tries,
-        is_reported,
+        rank,
         harm,
         ..waiting(id, Kind::Bug)
     };
     let bugs = vec![
-        bug(1, 0, false, None),
-        bug(2, 1, false, Some(High)),
-        bug(3, 0, false, Some(Low)),
-        bug(5, 0, false, Some(High)),
-        bug(4, 0, false, Some(High)),
-        bug(6, 2, false, Some(Critical)),
-        bug(7, 1, true, None),
-        bug(8, 0, true, None),
+        bug(1, 0, Rank::Own, None),
+        bug(2, 1, Rank::Own, Some(High)),
+        bug(3, 0, Rank::Own, Some(Low)),
+        bug(5, 0, Rank::Own, Some(High)),
+        bug(4, 0, Rank::Own, Some(High)),
+        bug(6, 2, Rank::Own, Some(Critical)),
+        bug(7, 1, Rank::Report, None),
+        bug(8, 0, Rank::Report, None),
     ];
     assert_eq!(ids(bugs, &[]), [8, 7, 1, 6, 4, 5, 2, 3]);
+}
+
+fn by_turns() {
+    let idle = |id, kind| Waiting {
+        is_idle: true,
+        ..waiting(id, kind)
+    };
+    let told = Waiting {
+        rank: Rank::Report,
+        ..waiting(7, Kind::Invariant)
+    };
+    let own = [Kind::Bug, Kind::Files, Kind::Proof];
+    let own: Vec<_> = (1..).zip(own).map(|(id, kind)| waiting(id, kind)).collect();
+    let more = [Kind::Bug, Kind::Files, Kind::Proof];
+    let more = (4..).zip(more).map(|(id, kind)| idle(id, kind));
+    let rows: Vec<_> = own.into_iter().chain(more).chain([told]).collect();
+    for (was_idle, order) in [
+        (false, [7, 6, 4, 5, 3, 1, 2]),
+        (true, [7, 3, 1, 2, 6, 4, 5]),
+    ] {
+        let rows = line_up(rows.clone(), &[], was_idle);
+        let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
+        assert_eq!(ids, order, "{was_idle:?}");
+    }
+    for is_idle in [true, false] {
+        let bugs = (10..22).map(|id| Waiting {
+            is_idle,
+            ..waiting(id, Kind::Bug)
+        });
+        let hunts = [waiting(1, Kind::Files), idle(2, Kind::Bug)];
+        let rows = ids(bugs.chain(hunts).collect(), &[]);
+        assert_eq!(rows.contains(&1), is_idle, "whose places are they");
+        assert!(rows.contains(&2) && rows.len() > 12);
+    }
+    let fixes = (10..22).map(|id| idle(id, Kind::Fix));
+    let rows: Vec<_> = fixes.chain([waiting(1, Kind::Proof)]).collect();
+    assert_eq!(ids(rows, &[]).len(), 12, "more fixes than anyone reads");
+}
+
+fn alternating() -> Result<()> {
+    let dir = tempdir()?;
+    let mut queue = Queue::new(dir.path())?;
+    queue.add(1, Kind::Bug, &json!({}))?;
+    queue.add(6, Kind::Files, &json!({}))?;
+    for sql in [
+        "UPDATE line SET added_by = 'idle', state = 'done', outcome = 'written' WHERE id = 1",
+        "UPDATE line SET added_by = 'symbiote' WHERE id IN (2, 3, 4)",
+        "UPDATE line SET parent = 1 WHERE id IN (5, 6, 7)",
+    ] {
+        assert!(queue.0.write(sql, [])? > 0);
+    }
+    let mut taken = vec![];
+    while let Some(first) = queue.first()? {
+        taken.push(first.id);
+        let run = queue.begin(first.id, Some(first.step))?;
+        queue.end(run)?;
+    }
+    assert_eq!(taken, [5, 2, 6, 3, 7, 4], "one source took every turn");
+    one_turn()
+}
+
+fn one_turn() -> Result<()> {
+    let dir = tempdir()?;
+    let mut queue = Queue::new(dir.path())?;
+    queue.add(2, Kind::Invariant, &json!({}))?;
+    queue.add(2, Kind::Files, &json!({}))?;
+    queue
+        .0
+        .write("UPDATE line SET added_by = 'idle' WHERE id IN (1, 2)", [])?;
+    let mut taken = vec![];
+    while let Some(first) = queue.first()? {
+        taken.push(first.id);
+        let run = queue.begin(first.id, Some(first.step))?;
+        queue.end(run)?;
+    }
+    assert_eq!(taken, [1, 3, 2, 4], "a turn for each kind of row");
+    Ok(())
 }
 
 fn seated() {
@@ -140,7 +221,7 @@ fn rests() {
     ] {
         for (count, is_resting) in [(count - 1, false), (count, true)] {
             let told = Waiting {
-                is_reported: true,
+                rank: Rank::Asked,
                 ..waiting(2, kind)
             };
             let rows = (3..).take(count).map(|id| waiting(id, next));
@@ -187,7 +268,7 @@ impl Queue {
 
     fn begin(&mut self, row: u64, step: Option<Action>) -> Result<u64> {
         self.1 += 1;
-        keep(&self.0, &json!({"run":{"id":self.1}}))?;
+        keep(&self.0, &json!({"run":{"id":self.1,"row":row}}))?;
         let sql = "UPDATE line SET state = 'taken', run = ?1 WHERE id = ?2";
         assert_eq!(self.0.write(sql, (self.1, row))?, 1);
         if let Some(step) = step {
@@ -215,6 +296,7 @@ fn mixed() -> Result<()> {
             Kind::Project => json!({"path":"a.md"}),
             Kind::Bug => json!({"claim":{}}),
             Kind::Proof => json!({"step":{"repair":{}}}),
+            Kind::Fix => json!({"step":{"review":{}}}),
             _ => json!({}),
         };
         queue.add(5, kind, &body)?;
@@ -403,9 +485,9 @@ fn grown(repo: &Repo) -> Result<u64> {
     let offered = repo.offered(0)?;
     let row = offered.iter().find(|row| row.id == files);
     let row = row.context("the files are not offered")?;
-    assert_eq!((row.is_reported, row.harm), (true, Some(High)));
+    assert_eq!((row.rank, row.harm), (Rank::Asked, Some(High)));
     let row = offered.iter().find(|row| row.id == first);
-    assert!(!row.context("the document is not offered")?.is_reported);
+    assert_eq!(row.context("the document is not offered")?.rank, Rank::Own);
     assert_eq!(repo.rows(Some(Kind::Files), None)?.len(), 3);
     let older = repo.rows(None, Some(named))?;
     assert_eq!(older[0].id, promise);

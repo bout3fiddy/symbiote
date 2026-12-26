@@ -41,17 +41,30 @@ impl<H: Host> Service<'_, H> {
         if self.repo.is_paused()? {
             return Ok(("paused", Some(delay(DAY_SECS, active))));
         }
-        let pace = self.host.pace()?;
-        if pace.wait_ms > 0 {
-            let secs = pace.wait_ms.div_ceil(1000).min(DAY_SECS);
-            assert!(secs > 0);
-            return Ok(("provider_budget", Some(delay(secs, active))));
+        let (since, pace) = (Instant::now(), self.host.pace()?);
+        if pace.room == 0 {
+            return self.rest(&pace, since, active);
         }
         let pool = Pool {
             service: self,
             pace: &pace,
+            since,
         };
         pool.run(watch, active)
+    }
+
+    fn rest(&self, pace: &Pace, since: Instant, active: bool) -> Result<Next> {
+        assert!(pace.wait_ms > 0);
+        let now_ms = now_ms()?;
+        let left_ms = pace
+            .wait_ms
+            .saturating_sub(since.elapsed().as_millis() as u64);
+        let unfinished = self.repo.unfinished()?.into_iter();
+        let later = unfinished.filter(|run| !run.is_due(now_ms));
+        let wait_ms = later.fold(left_ms, |least, run| least.min(run.after_ms - now_ms));
+        let secs = wait_ms.div_ceil(1000).min(DAY_SECS);
+        assert!(secs > 0 || left_ms == 0);
+        Ok(("provider_budget", Some(delay(secs, active))))
     }
 
     fn sync(&self, watch: &mut Watch<H::Access>, active: bool) -> Result<()> {
@@ -126,6 +139,7 @@ impl<S: SignIn> Watch<S> {
 struct Pool<'a, H> {
     service: &'a Service<'a, H>,
     pace: &'a Pace,
+    since: Instant,
 }
 
 struct Flight {
@@ -156,14 +170,14 @@ impl Flight {
             self.last_ramp = Instant::now();
             self.is_due = true;
         }
-        assert!(width <= WORKERS_MAX);
+        assert!(width <= pool.pace.room);
         Ok(width)
     }
 }
 
 impl<H: Host> Pool<'_, H> {
     fn run(&self, watch: &mut Watch<H::Access>, active: bool) -> Result<Next> {
-        assert_eq!(self.pace.wait_ms, 0);
+        assert!(self.pace.room > 0);
         let Service {
             repo,
             settings,
@@ -188,7 +202,11 @@ impl<H: Host> Pool<'_, H> {
                 Err(error) => eprintln!("Left the fix in the queue: {error:#}"),
             }
         }
-        let (done, due_secs) = (result?, self.service.due_secs()?);
+        let done = result?;
+        if done.is_none() && self.pace.wait_ms > 0 {
+            return self.service.rest(self.pace, self.since, flight.delivery);
+        }
+        let due_secs = self.service.due_secs()?;
         assert!(due_secs <= DAY_SECS);
         let is_spent = self.service.hunts_left()? == 0 && due_secs > 0;
         let (reason, planned_secs) = if done.is_none() && is_spent {
@@ -208,12 +226,14 @@ impl<H: Host> Pool<'_, H> {
         flight: &mut Flight,
     ) -> Result<Option<Completion>> {
         let Service { settings, host, .. } = self.service;
+        let room = self.pace.room;
         self.service.mark("working", 0)?;
         let team = host.workers(self.pace)?;
         let hunters = team.models();
         let mut batch = Batch::new(settings.once || settings.auto_land);
         let (mut width, mut first_error) = (self.pace.width(), None);
-        ensure!((1..=WORKERS_MAX).contains(&width), "invalid allowance");
+        assert!((1..=WORKERS_MAX).contains(&room));
+        assert_eq!(width == 0, self.pace.wait_ms > 0);
         std::thread::scope(|scope| -> Result<()> {
             let (sender, receiver) = mpsc::sync_channel::<Message>(WORKERS_MAX);
             let spawn = |task: Task| {
@@ -227,7 +247,7 @@ impl<H: Host> Pool<'_, H> {
                 });
             };
             loop {
-                if flight.is_due && batch.has_room(width) {
+                if flight.is_due && batch.has_room(room) {
                     let task = self.pick(&mut watch.held, hunters, &batch, width);
                     let task = task.unwrap_or_else(|error| {
                         first_error.get_or_insert(error);
@@ -243,7 +263,7 @@ impl<H: Host> Pool<'_, H> {
                 if batch.active() == 0 {
                     return Ok(());
                 }
-                let is_next = flight.is_due && batch.has_room(width);
+                let is_next = flight.is_due && batch.has_room(room);
                 let wait_secs = if is_next { 0 } else { TICK_SECS };
                 let message = receiver.recv_timeout(Duration::from_secs(wait_secs));
                 flight.is_due |= message.is_ok();
@@ -276,10 +296,10 @@ impl<H: Host> Pool<'_, H> {
         batch: &Batch,
         width: usize,
     ) -> Result<Option<Task>> {
-        assert!(batch.has_room(width));
-        assert_eq!(self.pace.wait_ms, 0);
+        assert!(batch.has_room(self.pace.room));
         let elsewhere = self.pace.runs_elsewhere(&self.service.repo.project())?;
         self.control(|control| {
+            control.options.can_ask = batch.has_room(width);
             if !batch.leaves_room(width, elsewhere) {
                 control.options.hunts_per_day = 0;
             }
@@ -297,6 +317,7 @@ impl<H: Host> Pool<'_, H> {
         act(&mut Controller {
             repo,
             options: Options {
+                can_ask: false,
                 hunts_per_day: settings.hunts_per_day,
                 runtime: settings.runtime,
                 stop: settings.stop,
@@ -306,7 +327,7 @@ impl<H: Host> Pool<'_, H> {
     }
 
     fn worker(&self, task: Task) -> Result<Done> {
-        assert_eq!(self.pace.wait_ms, 0);
+        assert!(self.pace.room > 0);
         let mut team = self.service.host.workers(self.pace)?;
         let done = self.control(|control| control.work(task, &mut team))?;
         self.pace.enter(self.service.repo)?;

@@ -14,6 +14,7 @@ use symbiote_engine::{Origin, Plan, RUNNER, Snapshot, open_copies, open_runs, st
 const TOOL: &str = "/usr/local/sbin/copy";
 const STARTED: &[u8] = b"symbiote:started\n";
 const WAIT_SECS: u64 = 60;
+const BUSY: i32 = 75;
 const VERB_SECS: u64 = 120;
 const PREPARE_SECS: u64 = 1500;
 const CHECK_SECS: u64 = 3000;
@@ -36,11 +37,14 @@ const FAULTS: [(&str, Unavailable); 5] = [
 ];
 const FAULT: &str = "SYMBIOTE_FAULT=";
 const START: &str = "exec 2>&1; printf 'symbiote:started\\n'; eval \"$1\"";
-const UNPACK: &str = "set -e; tar -xzmf -; git init -q -b main; git add -Af .
-    git -c user.name=symbiote -c user.email=symbiote@localhost commit -qm project";
+const UNPACK: &str = "set -e; tar -xzmf -; git init -q -b main
+    git -c core.hooksPath=/dev/null add -Af .
+    git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
+    commit -qm project";
 const PREPARE: &str = "set -e; cat >.symbiote-run.py; python3 .symbiote-run.py
     git ls-files -o --exclude-standard --directory | sed 's|^|/|' >>.git/info/exclude
-    git -c user.name=symbiote -c user.email=symbiote@localhost commit -qam ready --allow-empty";
+    git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
+    commit -qam ready --allow-empty";
 const CHECK: &str = "set -e; git ls-files -z | xargs -0r rm -f --
     tar -xzmf -; exec python3 .symbiote-run.py";
 const _: () = {
@@ -81,7 +85,7 @@ pub(crate) struct Limits {
 pub(crate) struct Copy<'a> {
     machine: &'a dyn Machine,
     pub name: String,
-    verb: &'static str,
+    pub verb: &'static str,
 }
 
 pub(crate) fn digest(value: &Value) -> String {
@@ -99,7 +103,7 @@ pub(crate) fn passing() -> String {
     format!("temp-{}-{nr}", std::process::id())
 }
 
-pub(crate) fn kept(own: &Origin, who: &str, files: &BTreeMap<String, String>) -> String {
+pub fn kept(own: &Origin, who: &str, files: &BTreeMap<String, String>) -> String {
     assert!(own.run > 0);
     assert!(!who.is_empty());
     let project = digest(&json!(own.project));
@@ -180,6 +184,9 @@ impl<'a> Copy<'a> {
         let kept = [head + STARTED.len(), tail];
         let ran = self.machine.call(&args, input, kept, secs + WAIT_SECS);
         let mut ran = ran.context(MACHINE)?;
+        if self.verb == "idle" && ran.code == BUSY {
+            return Err(Unavailable::BUSY.into());
+        }
         ensure!(ran.head.starts_with(STARTED), MACHINE);
         ran.head.drain(..STARTED.len());
         ran.size -= STARTED.len();

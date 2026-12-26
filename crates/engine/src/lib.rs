@@ -2,6 +2,7 @@ pub mod acceptance;
 pub mod advisory;
 mod bill;
 mod bugs;
+pub mod callback;
 pub mod database;
 mod git;
 mod handover;
@@ -27,7 +28,8 @@ mod profile;
 mod project;
 pub use profile::{Choice, Overruled, Probe, Recipe, Runtime, keeps_tests, test_text};
 pub use project::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX, HARDENING_FILES_MAX};
-pub use project::{Inventory, SOURCE_BYTES_MAX};
+pub use project::{Inventory, SOURCE_BYTES_MAX, TEST_NAME_CHARS_MAX};
+pub use project::{PROD_NET_ADDED_LINES_MAX, PROD_NET_DELETED_LINES_MAX};
 pub const PROBE_BYTES_MAX: usize = 32 * 1024;
 pub const TITLE_BYTES_MAX: usize = 160;
 mod state;
@@ -126,6 +128,7 @@ pub trait Workers {
 }
 
 pub struct Options {
+    pub can_ask: bool,
     pub hunts_per_day: u32,
     pub runtime: Option<Runtime>,
     pub stop: fn() -> bool,

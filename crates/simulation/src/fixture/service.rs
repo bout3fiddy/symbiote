@@ -1,5 +1,5 @@
 use super::*;
-use crate::pace::Offer;
+use crate::pace::{Offer, fill};
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use symbiote_core::schedule::DELIVERY_WAIT_SECS;
 use symbiote_engine::acceptance::{Bundle, Policy, Remote, SignIn};
 use symbiote_engine::{Origin, Sheet};
 use symbiote_providers::budget::{Pace, store};
-use symbiote_providers::machine;
+use symbiote_providers::machine::{self, Machine};
 use symbiote_providers::sandbox::Unavailable;
 use symbiote_service::{DAY_SECS, Host, Settings, notify, notify_all};
 
@@ -21,15 +21,18 @@ const PATIENCE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(10);
 const POLLS_MAX: usize = 3_000;
 static STOP: AtomicBool = AtomicBool::new(false);
+static ROOM: idle::Room = idle::Room::new();
 
 pub(super) fn replay() -> Result<()> {
     let case = sample(Runtime::Python);
     woken().context("a notice")?;
     single(case).context("a single round")?;
     unattended(case).context("rounds without a code host")?;
+    beside(case).context("the idle command beside the loop")?;
     muddled(case).context("a round that breaks off")?;
     handed_in(case).context("a bug handed in during a long hunt")?;
     crowded(case).context("a jar with two places left")?;
+    out_of_money(case).context("steps without an allowance")?;
     delivered(case).context("rounds with a code host")
 }
 
@@ -45,6 +48,7 @@ struct Switches {
     is_fruitless: AtomicBool,
     is_held: AtomicBool,
     is_asked_on: AtomicBool,
+    is_costly: AtomicBool,
 }
 
 struct Stage {
@@ -76,6 +80,7 @@ impl Stage {
 
 impl Host for Stage {
     type Access = Door;
+    const MACHINE: &'static dyn Machine = &ROOM;
 
     fn access(&self) -> Door {
         Door(self.upstream.clone())
@@ -98,7 +103,8 @@ impl Host for Stage {
             model: resume::AnyStage(self.case, "supported"),
             sandbox: Checks(self.case),
         };
-        Ok(Shift(team, self.upstream.switches.clone(), pace))
+        let switches = self.upstream.switches.clone();
+        Ok(Shift(team, switches, self.home.clone(), pace))
     }
 
     fn tidy(&self, project: &str) -> Result<()> {
@@ -116,7 +122,7 @@ impl Host for Stage {
     }
 }
 
-struct Shift<'a, W>(W, Arc<Switches>, &'a Pace);
+struct Shift<'a, W>(W, Arc<Switches>, PathBuf, &'a Pace);
 
 impl<W: Workers> Workers for Shift<'_, W> {
     fn execute(
@@ -126,7 +132,7 @@ impl<W: Workers> Workers for Shift<'_, W> {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply> {
-        let Self(team, switches, pace) = self;
+        let Self(team, switches, home, pace) = self;
         if matches!(step, Step::Hunt) {
             let is_free = |_| {
                 std::thread::sleep(POLL);
@@ -134,9 +140,14 @@ impl<W: Workers> Workers for Shift<'_, W> {
             };
             ensure!((0..POLLS_MAX).any(is_free), "held too long");
         }
-        let sent = pace.send("any", sheet.origin.as_ref())?;
-        let sent = sent.ok().context("held back")?;
-        pace.settle(&sent, &Charge::Answered(1))?;
+        if step.action().is_some_and(|action| !action.is_free()) {
+            let sent = pace.send("any", sheet.origin.as_ref())?;
+            let sent = sent.ok().context("held back")?;
+            pace.settle(&sent, &Charge::Answered(1))?;
+        }
+        if switches.is_costly.load(Ordering::Relaxed) {
+            fill(home, 0.0)?;
+        }
         if matches!(step, Step::Hunt) && switches.is_fruitless.swap(false, Ordering::Relaxed) {
             return Ok(Reply::Hunt(None));
         }
@@ -266,6 +277,21 @@ impl Loop<'_> {
         let wait_secs = wait_secs.context("missing wait")?;
         assert!((1..=DAY_SECS).contains(&wait_secs));
         Ok(wait_secs > DELIVERY_WAIT_SECS)
+    }
+
+    fn steps(&self) -> Result<Vec<Value>> {
+        let mut steps = vec![];
+        for _ in 0..EVENTS_MAX {
+            let told = self.heard.recv_timeout(PATIENCE)?;
+            if told["event"] == "dispatch" {
+                steps.push(told["action"].clone());
+            } else if told["event"] == "provider_budget" {
+                let secs = told["wait_secs"].as_u64().context("missing wait")?;
+                assert!((1..=600).contains(&secs), "waits {secs} s");
+                return Ok(steps);
+            }
+        }
+        bail!("talked without end")
     }
 
     fn wake(&self) -> Result<()> {
@@ -443,7 +469,7 @@ fn unattended(case: Sample) -> Result<()> {
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
         assert_eq!(seen.until("provider_budget")?["wait_secs"], DAY_SECS);
-        assert!(!old.iter().any(|path| path.exists()), "kept {old:?}");
+        idle::until("old copies to go", || !old.iter().any(|path| path.exists()))?;
         assert!(of_another.path().exists(), "took what is not its own");
         assert_eq!(repo.last_run()?, 0, "worked without an allowance");
         seen.switches.is_spent.store(false, Ordering::Relaxed);
@@ -451,7 +477,7 @@ fn unattended(case: Sample) -> Result<()> {
         let old = left(seen.home)?;
         seen.wake()?;
         assert_eq!(seen.until("paused")?["wait_secs"], DAY_SECS);
-        assert!(!old.iter().any(|path| path.exists()), "kept {old:?}");
+        idle::until("old copies to go", || !old.iter().any(|path| path.exists()))?;
         assert_eq!(repo.last_run()?, 0, "worked in a pause");
         repo.pause(false)?;
         seen.wake()?;
@@ -471,6 +497,20 @@ fn unattended(case: Sample) -> Result<()> {
         assert_eq!(seen.until("complete")?["wait_secs"], DAY_SECS);
         assert_eq!(repo.last_run()?, 3, "no round on a new day");
         Ok(())
+    })
+}
+
+fn beside(case: Sample) -> Result<()> {
+    let (dir, folder) = (tempdir()?, tempdir()?);
+    let repo = Arc::new(init(dir.path(), case)?);
+    idle::prepare(&repo)?;
+    idle::says(folder.path(), "idle", "a sum", ("", "sh replay", 1))?;
+    idle::says(folder.path(), "replay", "a sum", ("", "true", 1))?;
+    idle::set(&repo, folder.path(), "sh idle")?;
+    attached(&repo, false, 1, |_| {
+        idle::until("a find", || {
+            idle::finds(&repo).is_ok_and(|finds| finds.len() == 1)
+        })
     })
 }
 
@@ -582,6 +622,39 @@ fn crowded(case: Sample) -> Result<()> {
         seen.wake()?;
         assert!(seen.rests()?);
         assert_eq!(repo.hunts_today()?, 2, "no hunt though nothing runs");
+        Ok(())
+    })
+}
+
+fn out_of_money(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = Arc::new(init(dir.path(), case)?);
+    attached(&repo, true, 1, |seen| {
+        seen.until("sandbox_unavailable")?;
+        seen.switches.is_costly.store(true, Ordering::Relaxed);
+        seen.switches.is_down.store(false, Ordering::Relaxed);
+        seen.wake()?;
+        assert_eq!(seen.steps()?, ["hunt", "prove"]);
+        for steps in [
+            &["judge"][..],
+            &["repair", "verify"],
+            &["review", "publish"],
+        ] {
+            fill(seen.home, 3.0)?;
+            seen.wake()?;
+            assert_eq!(seen.steps()?, steps);
+        }
+        assert_eq!(repo.approvals()?.len(), 1, "a finished fix lies about");
+        add(&repo, "other.py", case.source)?;
+        let probe = format!("{}\nother = 1\n", case.probe);
+        report(&repo, "a limit is off", None, None)?;
+        report(&repo, "another limit", Some("other.py"), Some(probe))?;
+        seen.wake()?;
+        assert_eq!(seen.steps()?, ["prove"], "a proof waited for money");
+        let waiting = open_bugs(&repo, false)?.len();
+        assert_eq!(waiting, 1, "a row was taken without money");
+        let next = seen.heard.recv_timeout(Duration::from_secs(2));
+        assert!(next.is_err(), "asks again without a pause: {next:?}");
         Ok(())
     })
 }

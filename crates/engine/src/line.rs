@@ -28,6 +28,7 @@ use told::unused;
 pub(crate) use told::{drop_bug, hand_over};
 
 pub const AGENT: &str = "agent";
+pub const IDLE: &str = "idle";
 pub const SYMBIOTE: &str = "symbiote";
 const WORDS_CHARS_MAX: usize = 2000;
 const ROW_BYTES_MAX: usize = PROOF_BYTES_MAX;
@@ -75,22 +76,31 @@ const DUE: &str = "SELECT id FROM line
         state = 'waiting' AND after_ms <= ?1)
     AND (kind NOT IN ('fix', 'approval') OR run IS NOT NULL) AND (kind <> 'files' OR parent NOT IN (
         SELECT id FROM line WHERE kind = 'invariant' AND outcome = 'disputed'))";
-const UP: &str = "up (id, is_reported, is_wide, harm, parent) AS (
-        SELECT id, added_by = 'agent', body ->> '$.spans' IS NOT NULL, harm, parent FROM line
+const UP: &str = "up (id, asked, is_idle, is_wide, harm, parent) AS (
+        SELECT id, iif(added_by = 'agent', 1 + (kind = 'bug'), 0), added_by = 'idle',
+            body ->> '$.spans' IS NOT NULL, harm, parent FROM line
         WHERE id IN (SELECT id FROM due)
         UNION ALL
-        SELECT up.id, iif(line.outcome = 'landed', nullif(is_reported, 0),
-                max(is_reported, added_by = 'agent')),
+        SELECT up.id, iif(line.outcome = 'landed', nullif(asked, 0),
+                max(asked, iif(added_by = 'agent', 1 + (line.kind = 'bug'), 0))),
+            is_idle OR added_by = 'idle' AND line.outcome IS NOT 'landed',
             is_wide OR line.body ->> '$.spans' IS NOT NULL, coalesce(up.harm, line.harm),
             line.parent
         FROM up JOIN line ON line.id = up.parent
     )";
 const TODAY: &str = "SELECT record ->> '$.run.row' FROM run WHERE record ->> '$.started_ms' >= ?1";
+const LAST: &str = "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run";
+const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
+        SELECT max(id) AS last, coalesce(record ->> '$.run.bug', record ->> '$.run.row') AS id
+        FROM run GROUP BY 2) USING (id)
+    WHERE up.parent IS NULL AND asked IS NOT 1 AND asked IS NOT 2
+    ORDER BY last DESC LIMIT 1";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
-    WHERE up.parent IS NULL AND kind = 'files' AND is_reported IS NOT TRUE";
+    WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
         'misses', misses,
-        'is_reported', json(iif(is_reported, 'true', 'false')),
+        'rank', CASE asked WHEN 2 THEN 'report' WHEN 1 THEN 'asked' ELSE 'own' END,
+        'is_idle', json(iif(is_idle, 'true', 'false')),
         'is_wide', json(iif(is_wide, 'true', 'false')),
         'is_changed', json(iif(was IS NULL, 'false', 'true')),
         'is_again', json(iif(kind = 'files' AND added_by = 'symbiote' AND (was IS NULL
@@ -108,7 +118,7 @@ const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 
             WHEN 'files' THEN 'hunt'
             WHEN 'bug' THEN iif(body ->> '$.claim' IS NULL, 'find', 'prove')
             WHEN 'proof' THEN iif(body ->> '$.step.repair' IS NULL, 'judge', 'repair')
-            WHEN 'fix' THEN 'review'
+            WHEN 'fix' THEN iif(body ->> '$.step.review' IS NULL, 'verify', 'review')
             ELSE 'land' END)
     FROM up JOIN line USING (id) LEFT JOIN (
         SELECT max(id) AS last, parent AS rule, same AS was, (SELECT group_concat(path) FROM (
@@ -198,6 +208,15 @@ pub struct Files {
     pub files: Vec<Place>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Find {
+    pub key: String,
+    pub words: String,
+    pub replay: String,
+    pub commit: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -371,6 +390,10 @@ impl Draft {
 }
 
 pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
+    add_as(db, draft, None)
+}
+
+pub(crate) fn add_as(db: &Saving<'_>, draft: &Draft, same: Option<&str>) -> Result<u64> {
     let is_said = !draft.words.trim().is_empty();
     ensure!(
         is_said && draft.words.chars().count() <= WORDS_CHARS_MAX,
@@ -386,7 +409,11 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
         "it needs the run that proved it"
     );
     let record = database::record(draft, ROW_BYTES_MAX)?;
-    let id = db.query_row(ADD, (record, draft.same()), |row| row.get(0))?;
+    let id = db.query_row(
+        ADD,
+        (record, same.map_or_else(|| draft.same(), str::to_owned)),
+        |row| row.get(0),
+    )?;
     if draft.added_by == AGENT {
         reopen(db, &[id])?;
     }
@@ -516,7 +543,12 @@ impl Repo {
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
         let waiting = self.waiting(now_ms)?;
         let count = waiting.len();
-        let offered = line_up(waiting, &self.steps()?);
+        let mut was_idle = false;
+        if waiting.iter().any(|row| row.is_idle) {
+            let last = self.read::<u8>(&climbing(LAST, WAS_IDLE), [])?;
+            was_idle = last.iter().any(|is_idle| *is_idle > 0);
+        }
+        let offered = line_up(waiting, &self.steps()?, was_idle);
         assert!(offered.len() <= count);
         Ok(offered)
     }

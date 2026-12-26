@@ -209,7 +209,7 @@ impl Repo {
         let (all, rows) = (rows, resting(rows));
         self.overrule(plan, all)?;
         let Some((row, step)) = rows.first().and_then(|row| Some((row, row.step()?))) else {
-            let request = told(all);
+            let request = self.told_of(all, all)?;
             plan.basis = (!request.is_empty()).then(|| Basis {
                 request: Value::Object(request),
                 ..Basis::default()
@@ -224,7 +224,7 @@ impl Repo {
             plan.basis = Some(basis);
             return Ok(true);
         }
-        let request = json!(told(&rows[usize::from(step == Step::Find)..]));
+        let request = json!(self.told_of(&rows[usize::from(step == Step::Find)..], all)?);
         let source = request["source"].as_str().map(str::to_owned);
         let source = source.filter(|path| plan.documents.contains_key(path));
         let version = source.as_ref().map(|path| plan.documents[path].as_str());
@@ -244,7 +244,7 @@ impl Repo {
             request,
             ..Basis::default()
         };
-        if basis.request.get("report").is_some() {
+        if basis.request["report"].is_string() || basis.request["automated"].is_object() {
             plan.advice.open_findings.clear();
         }
         if let Body::Files(place) = &row.body {
@@ -270,6 +270,16 @@ impl Repo {
         plan.basis = Some(basis);
         assert!(!plan.target.is_empty());
         Ok(true)
+    }
+
+    fn told_of(&self, rows: &[Row], all: &[Row]) -> Result<Map<String, Value>> {
+        assert!(rows.len() <= all.len());
+        assert!(all.len() <= ABOVE_MAX);
+        let mut told = told(rows);
+        if let Some(automated) = self.automated(all)? {
+            told.insert("automated".into(), automated);
+        }
+        Ok(told)
     }
 
     fn asks(&self, step: Step, basis: &mut Basis) -> Result<()> {

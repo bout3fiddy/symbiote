@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 use symbiote_core::FileEdit;
 use symbiote_engine::process::{KILLED, Ran, TIMED_OUT};
-use symbiote_engine::{Plan, Snapshot};
+use symbiote_engine::{PROBE_BYTES_MAX, Plan, Snapshot};
 
 const SECS: u64 = 120;
 const SECS_MAX: u64 = 900;
@@ -20,19 +20,22 @@ for path, text in json.load(sys.stdin).items():
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(text.encode())'
-git add -A
-git -c user.name=symbiote -c user.email=symbiote@localhost commit -qm symbiote --allow-empty
+git -c core.hooksPath=/dev/null add -A
+git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
+    commit -qm symbiote --allow-empty
 git rev-parse HEAD";
 const DIFF: &str = "set -e; given=(); while IFS= read -r line; do given+=(\"$line\"); done
-git add -A
+git -c core.hooksPath=/dev/null add -A
 git diff --cached --binary --no-renames --no-color --no-ext-diff --no-textconv \\
     --src-prefix=a/ --dst-prefix=b/ \"${given[0]}\" -- \"${given[@]:1}\"";
+const READ: &str = "IFS= read -r path; cat -- \"$path\"";
 const LOST: &str = "your copy has no usable Git history any more. Bring it back, the fix is the \
     difference between your files and the commit you started from";
 const _: () = {
     assert!(SECS <= SECS_MAX);
     assert!(HEAD_BYTES < TAIL_BYTES);
     assert!(TAIL_BYTES < DIFF_BYTES_MAX);
+    assert!(PROBE_BYTES_MAX < DIFF_BYTES_MAX);
 };
 
 pub(crate) struct Desk<'a> {
@@ -149,6 +152,27 @@ impl<'a> Desk<'a> {
         let own_files = self.files.keys();
         let own_files = own_files.map(|path| format!(":(exclude,top,literal){path}\n"));
         self.difference(format!("{original}\n.\n{}", own_files.collect::<String>()))
+    }
+
+    pub(crate) fn file(&mut self, path: &str) -> Result<Result<String, String>> {
+        assert!(!path.is_empty());
+        assert!(!path.starts_with('/'));
+        let copy = self.open()?;
+        let ran = copy.run(READ, format!("{path}\n").into(), own(PROBE_BYTES_MAX))?;
+        if let Some(fault) = copy.fault(&ran)? {
+            return Err(fault.into());
+        }
+        if ran.code != 0 {
+            return Ok(Err(format!("your copy has no file {path}")));
+        }
+        if ran.size > ran.head.len() {
+            let size = ran.size;
+            return Ok(Err(format!(
+                "{path} has {size} bytes, and {PROBE_BYTES_MAX} are the most"
+            )));
+        }
+        let text = String::from_utf8(ran.head);
+        Ok(text.map_err(|_| format!("{path} is not UTF-8")))
     }
 
     fn difference(&self, given: String) -> Result<Result<Vec<FileEdit>, String>> {

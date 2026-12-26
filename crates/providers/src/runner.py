@@ -552,7 +552,7 @@ def main():
             raise RuntimeError("git init")
         if not command(["git", "add", "-f", "."], SETUP_SECS):
             raise RuntimeError("git add")
-    elif not command(["git", "add", "-A"], SETUP_SECS):
+    elif not command(["git", "-c", "core.hooksPath=/dev/null", "add", "-A"], SETUP_SECS):
         raise RuntimeError("git add")
     probes = []
     if config["probe"] is not None:

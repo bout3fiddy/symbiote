@@ -30,11 +30,12 @@ const EDIT_BYTES_MAX: usize = SOURCE_BYTES_MAX;
 pub(crate) const MANIFEST_BYTES_MAX: usize = 1024 * 1024;
 const CHANGE_DIFF_BYTES_MAX: usize = 12 * 1024;
 const REPO_DOCS_BYTES_MAX: usize = 12 * 1024;
+pub const TEST_NAME_CHARS_MAX: usize = 80;
 pub const HARDENING_FILES_MAX: usize = 2;
 pub const HARDENING_ADDED_LINES_MAX: usize = 80;
 pub const HARDENING_ADDED_BYTES_MAX: usize = 6 * 1024;
-const PROD_NET_DELETED_LINES_MAX: usize = 40;
-const PROD_NET_ADDED_LINES_MAX: usize = 100;
+pub const PROD_NET_DELETED_LINES_MAX: usize = 40;
+pub const PROD_NET_ADDED_LINES_MAX: usize = 100;
 pub const RUNNER: &str = ".symbiote-run.py";
 const IMPORTS_MAX: usize = 8;
 const LINKS_MAX: usize = 64;
@@ -217,6 +218,19 @@ impl Plan {
         files_max.min(crate::learning::FILES_PER_REPAIR)
     }
 
+    pub fn beside(&self, target: Option<&str>) -> Result<Recipe> {
+        assert!(self.editable.contains_key(&self.target));
+        let is_other = |path: &&str| *path != self.target && self.editable.contains_key(*path);
+        let Some(target) = target.filter(is_other) else {
+            return Ok(self.recipe.clone());
+        };
+        let (config, package) = &self.config;
+        let paths: Vec<_> = self.files.iter().map(|file| file.path.as_str()).collect();
+        let recipe = config.recipe(self.recipe.runtime, target, package, &paths)?;
+        assert_eq!(recipe.runtime, self.recipe.runtime);
+        Ok(recipe)
+    }
+
     pub fn spare_test(&mut self, is_so: bool, why: &'static str) {
         assert!(!why.is_empty());
         if is_so && self.kept_test.is_ok() {
@@ -360,7 +374,8 @@ impl Repo {
         let working = self.working()?.into_iter();
         let working = working.filter(|run| is_held(run.action)).map(|run| run.id);
         let mut paused = self.paused(i64::MAX as u64)?;
-        paused.retain(|(_, step, _)| step.is_some_and(|step| !is_held(step)));
+        paused
+            .retain(|(_, step, _)| step.is_some_and(|step| step == Action::Hunt || !is_held(step)));
         let is_free = |id: &u64| paused.iter().any(|(run, ..)| run == id);
         let cut_off = self.unfinished()?.into_iter().map(|run| run.id);
         let cut_off = cut_off.filter(|id| !is_free(id));

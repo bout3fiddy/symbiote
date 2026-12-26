@@ -1,7 +1,7 @@
 use crate::Outcome;
 use serde::{Deserialize, Serialize};
 
-pub const HARNESS_EPOCH: u32 = 2;
+pub const HARNESS_EPOCH: u32 = 3;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, PartialEq, Ord, PartialOrd)]
 #[serde(rename_all = "snake_case")]
 pub enum Lens {

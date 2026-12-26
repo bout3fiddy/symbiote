@@ -3,18 +3,21 @@ mod delivery;
 mod notice;
 pub use notice::{notify, notify_all, status};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use delivery::Login;
 use notice::WORK;
 use serde_json::{Value, json};
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::schedule::Backoff;
 use symbiote_engine::acceptance::SignIn;
 use symbiote_engine::{Event, Held, Repo, Runtime, Workers, sweep};
 use symbiote_providers::budget::Pace;
+use symbiote_providers::idle;
+use symbiote_providers::machine::Machine;
 use symbiote_providers::sandbox;
 
 pub const DAY_SECS: u64 = DAY_MS / 1000;
@@ -37,6 +40,7 @@ pub struct Settings {
 
 pub trait Host: Sync {
     type Access: SignIn;
+    const MACHINE: &'static dyn Machine;
     fn access(&self) -> Self::Access;
     fn pace(&self) -> Result<Pace>;
     fn workers<'a>(&self, pace: &'a Pace) -> Result<impl Workers + 'a>;
@@ -59,7 +63,7 @@ struct Watch<S: SignIn> {
     held: Held,
 }
 
-pub fn run(repo: &Repo, settings: &Settings, host: &impl Host) -> Result<()> {
+pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
     assert!(settings.hunts_per_day > 0);
     assert!(settings.interval_secs <= DAY_SECS);
     assert!(!settings.auto_land || !repo.automatic()?);
@@ -70,7 +74,19 @@ pub fn run(repo: &Repo, settings: &Settings, host: &impl Host) -> Result<()> {
         host,
     };
     let socket = notice::socket(&settings.home, repo);
-    service.watch(notice::listen(&socket)?)?;
+    let signal = notice::listen(&socket)?;
+    let is_over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        if !settings.once {
+            scope.spawn(|| {
+                let is_over = || is_over.load(Ordering::Relaxed) || service.stopped();
+                idle::keep(H::MACHINE, (repo, settings.runtime), is_over);
+            });
+        }
+        let watched = service.watch(signal);
+        is_over.store(true, Ordering::Relaxed);
+        watched
+    })?;
     std::fs::remove_file(socket)?;
     service.mark("stopped", 0)
 }

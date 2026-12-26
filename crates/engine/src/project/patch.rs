@@ -3,7 +3,6 @@ use crate::keeps_tests;
 use std::collections::BTreeMap;
 use symbiote_core::Claim;
 
-const TEST_NAME_CHARS_MAX: usize = 80;
 const PLAIN: &str = "new file mode 100644";
 const ODD: [&str; 4] = [
     "old mode ",

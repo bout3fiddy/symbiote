@@ -104,7 +104,8 @@ impl Config {
     pub fn validate(&self) -> Result<()> {
         if let Some(policy) = &self.guidance {
             policy.validate()?;
-            ensure!(policy.after.is_empty(), "after needs a stored policy");
+            let is_plain = policy.after.is_empty() && policy.idle.is_none();
+            ensure!(is_plain, "after and idle need a stored policy");
         }
         if let Some(setup) = &self.setup {
             ensure!(
@@ -259,6 +260,17 @@ impl Recipe {
                     .any(|arg| { arg.strip_prefix("./") == Some(self.probe_path.as_str()) })
             );
         }
+    }
+
+    pub(crate) fn rename_probe(&mut self, path: String) {
+        assert!(!path.is_empty());
+        assert!(Path::new(&path).is_relative());
+        let known = format!("./{}", self.probe_path);
+        for arg in self.probe_command.iter_mut().filter(|arg| **arg == known) {
+            *arg = format!("./{path}");
+        }
+        self.probe_path = path;
+        self.assert_ready(self.runtime);
     }
 
     pub fn test_command(&self, path: &str, title: Option<&str>) -> Option<Vec<String>> {

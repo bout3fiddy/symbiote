@@ -25,6 +25,8 @@ const RULES_MAX: usize = 64;
 const EXPECTATIONS_MAX: usize = 8;
 const SEED_OVERVIEW_PATHS_MAX: usize = 20;
 
+const IDLE_POLICY: &str = "policy_idle.json";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
@@ -56,6 +58,8 @@ pub struct Guidance {
     pub hardening_paths: Vec<String>,
     pub mutation_verify: Option<Vec<String>>,
     pub after: BTreeMap<Action, Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle: Option<Vec<String>>,
     pub areas: Vec<AreaWeight>,
     pub rules: Vec<Rule>,
     pub groups: Vec<Vec<String>>,
@@ -74,6 +78,7 @@ impl Default for Guidance {
             hardening_paths: vec![],
             mutation_verify: None,
             after: BTreeMap::new(),
+            idle: None,
             areas: vec![],
             rules: vec![],
             groups: vec![],
@@ -124,7 +129,8 @@ impl Guidance {
                 && self.hardening_paths.iter().all(|p| valid(p)),
             "invalid hardening paths"
         );
-        let mut commands = self.mutation_verify.iter().chain(self.after.values());
+        let commands = self.mutation_verify.iter().chain(&self.idle);
+        let mut commands = commands.chain(self.after.values());
         ensure!(
             commands.all(|args| valid_arglist(args)),
             "invalid command in the policy"
@@ -346,6 +352,10 @@ impl Repo {
             return Ok(committed.cloned().unwrap_or_default());
         }
         let mut policy: Guidance = serde_json::from_slice(&bounded(&path, POLICY_BYTES_MAX)?)?;
+        let idle = self.state_dir.join(IDLE_POLICY);
+        if idle.try_exists()? {
+            policy.idle = serde_json::from_slice(&bounded(&idle, POLICY_BYTES_MAX)?)?;
+        }
         policy.validate()?;
         if let Some(base) = committed {
             policy.exclude.extend(base.exclude.clone());
@@ -363,11 +373,13 @@ impl Repo {
     pub fn policy(&self, source: Option<&Path>) -> Result<Guidance> {
         if let Some(path) = source {
             self.idle()?;
-            let policy: Guidance = serde_json::from_slice(&bounded(path, POLICY_BYTES_MAX)?)?;
+            let mut policy: Guidance = serde_json::from_slice(&bounded(path, POLICY_BYTES_MAX)?)?;
             policy.validate()?;
             assert!((1..=FILES_PER_REPAIR).contains(&policy.max_files));
+            let idle = serde_json::to_vec(&policy.idle.take())?;
             let data = serde_json::to_vec(&policy)?;
             ensure!(data.len() <= POLICY_BYTES_MAX, "policy too large");
+            atomic(&self.state_dir, IDLE_POLICY, &idle)?;
             atomic(&self.state_dir, "policy.json", &data)?;
         }
         Ok(self.discover(None)?.guidance)

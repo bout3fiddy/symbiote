@@ -5,7 +5,9 @@ failed=0
 secret=$(mktemp -p "$HOME")
 said=$(mktemp -p "$HOME")
 echo secret >"$secret"
-python3 -m http.server 18080 --bind 127.0.0.1 >/dev/null 2>&1 &
+served=$(mktemp -d)
+head -c 4M /dev/zero >"$served/large"
+python3 -m http.server 18080 --bind 127.0.0.1 --directory "$served" >/dev/null 2>&1 &
 server=$!
 site=https://github.com
 own=http://127.0.0.1:18080
@@ -22,7 +24,7 @@ drop() {
 
 end() {
     kill "$server" || :
-    rm -f "$secret" "$said"
+    rm -rf "$secret" "$said" "$served"
     drop
 }
 
@@ -90,7 +92,16 @@ rights() {
     expect blocked "no user namespace" check-a off "unshare --user true"
 }
 
+whole_answers() {
+    whole=0
+    for _ in $(seq 20); do
+        ! curl -sS -m 3 -o /dev/null "$own/large" 2>/dev/null || whole=$((whole + 1))
+    done
+    result "$whole" 20 "a server of the machine sends its large answers whole"
+}
+
 network() {
+    whole_answers
     expect blocked "no network of its own making" check-a off "ip link set lan down"
     expect blocked "no internet" check-a off "curl -sS -m 5 $site"
     expect blocked "no internet by address" check-a off "curl -sS -m 5 http://1.1.1.1"
@@ -136,8 +147,9 @@ told() {
     systemctl show --value --property "$2" "copy-$1.*.scope"
 }
 
+busy='for _ in $(seq $(nproc)); do while :; do :; done & done; wait'
+
 shares() {
-    busy='for _ in $(seq $(nproc)); do while :; do :; done & done; wait'
     copy run check-a off 60 sh -c "$busy" &
     one=$!
     copy check check-b off 60 sh -c "$busy" &
@@ -177,6 +189,101 @@ memory() {
     result "$left MB" "1536 MB" "the machine keeps memory for itself"
 }
 
+idle() {
+    code=0
+    copy idle "$@" 2>/dev/null || code=$?
+    echo "$code"
+}
+
+quiet() {
+    for _ in $(seq 60); do
+        code=$(idle "$@")
+        [ "$code" = 75 ] || break
+        sleep 1
+    done
+    echo "$code"
+}
+
+sleeping() {
+    for _ in $(seq 30); do
+        sh -c 'sudo -n /usr/local/sbin/copy idle check-a off 60 sleep "$0"; exit $?' "$1" \
+            </dev/null 2>/dev/null &
+        one=$!
+        sleep 8
+        [ "$(alive "$1")" = gone ] || break
+    done
+}
+
+short_of() {
+    : >"$said"
+    python3 -c 'import sys, time
+for line in open("/proc/meminfo"):
+    if line.startswith("MemAvailable"):
+        held = b"x" * ((int(line.split()[1]) - int(sys.argv[1]) * 1024) * 1024)
+        print(flush=True)
+        time.sleep(15)' "$1" >"$said" &
+    hog=$!
+    until [ -s "$said" ]; do sleep 1; done
+}
+
+answered() {
+    code=0
+    wait "$1" || code=$?
+    got="$code $(alive "$2")"
+}
+
+spares() {
+    sleeping 5553
+    result "$(told check-a Slice) $(cat /sys/fs/cgroup/idle.slice/memory.max)" \
+        "idle.slice 2147483648" "an idle command has a small share of its own"
+    result "$(cat "/proc/$(pgrep -xf 'sleep 5553')/oom_score_adj")" 1000 \
+        "the kernel takes it first when memory runs out"
+    result "$(idle check-b off 5 true)" 75 "a second one waits"
+    started=$(date +%s)
+    copy check check-b off 5 true
+    result "$(($(date +%s) - started < 4)) $(alive 5553)" "1 gone" \
+        "a check ends it before it starts"
+    answered "$one" 5553
+    result "$got" "75 gone" "and says that it was taken back"
+    result "$(quiet check-b off 5 true)" 0 "and another starts after the check"
+    copy check check-b off 30 sleep 5555 &
+    one=$!
+    sleep 2
+    result "$(idle check-a off 5 true)" 75 "none starts while a check runs"
+    copy end check-b
+    wait "$one" || :
+    quiet check-b off 5 true >/dev/null
+    sleeping 5556
+    before=$(alive 5556)
+    kill -9 "$one"
+    sleep 3
+    result "$before $(alive 5556)" "alive gone" "it dies with whoever asked for it"
+    short_of 2500
+    result "$(idle check-b off 5 true)" 75 "none starts without memory to spare"
+    kill "$hog"
+    wait "$hog" || :
+    sleeping 5557
+    short_of 1200
+    answered "$one" 5557
+    result "$got" "75 gone" "short memory ends it"
+    kill "$hog"
+    wait "$hog" || :
+    copy from check-base check-c
+    copy idle check-c off 60 sleep 5554 2>/dev/null &
+    one=$!
+    sleep 2
+    copy drop check-c
+    wait "$one" || :
+    result "$(alive 5554) $(copy list | grep -c '^check-c$')" "gone 0" \
+        "nothing starts in a copy that is dropped meanwhile"
+    copy run check-a off 60 sh -c "$busy" &
+    one=$!
+    sleep 2
+    result "$(idle check-b off 5 true)" 75 "none starts on a busy machine"
+    copy end check-a
+    wait "$one" || :
+}
+
 ends() {
     started=$(date +%s)
     code=0
@@ -189,6 +296,7 @@ ends() {
     pgrep -f "sleep 7777" >/dev/null && left=1 || left=0
     result "$left left" "0 left" "and does not outlive its command"
     side_by_side
+    spares
     shares
     memory
     copy end check-a

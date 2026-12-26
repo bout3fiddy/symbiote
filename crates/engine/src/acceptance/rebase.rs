@@ -53,12 +53,17 @@ impl Repo {
 
     pub fn is_recheck_due(&self, now_ms: u64) -> bool {
         assert!(now_ms > 0);
-        self.next_recheck(now_ms, &|_| false)
+        self.next_recheck(now_ms, true, &|_| false)
             .is_ok_and(|next| next.is_some())
     }
 
-    pub fn take_recheck(&self, now_ms: u64, is_out: &impl Fn(&u64) -> bool) -> Option<Recheck> {
-        let taken = self.next_recheck(now_ms, is_out).and_then(|next| {
+    pub fn take_recheck(
+        &self,
+        now_ms: u64,
+        can_ask: bool,
+        is_out: &impl Fn(&u64) -> bool,
+    ) -> Option<Recheck> {
+        let taken = self.next_recheck(now_ms, can_ask, is_out).and_then(|next| {
             let Some((ticket, until_ms)) = next else {
                 return Ok(None);
             };
@@ -75,6 +80,7 @@ impl Repo {
     fn next_recheck(
         &self,
         now_ms: u64,
+        can_ask: bool,
         is_out: &impl Fn(&u64) -> bool,
     ) -> Result<Option<(Ticket, u64)>> {
         let (open, real_ms) = (self.deliveries()?, crate::now_ms()?);
@@ -101,7 +107,8 @@ impl Repo {
         let trace = self.trace(id)?.context("missing trace")?;
         let step = self.recheck_step(&trace, job)?;
         assert_eq!(trace.run.id, id);
-        let is_open = step.is_some_and(|step| !matches!(step, Step::Stop(_) | Step::Publish(_)));
+        let is_open = |step: Action| step != Action::Publish && (can_ask || step.is_free());
+        let is_open = step.and_then(|step| step.action()).is_some_and(is_open);
         Ok(is_open.then_some((trace.run, now_ms.max(row.after_ms))))
     }
 

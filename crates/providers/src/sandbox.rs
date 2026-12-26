@@ -105,6 +105,15 @@ impl Availability {
         wait
     }
 
+    pub(crate) fn room(&self, account: Account, now: u64) -> usize {
+        let resume_ms = self.retry_at_ms.max(account.sandbox_resume_ms);
+        assert!(self.parallel_starts <= WORKERS_MAX);
+        if self.blocked.is_some() || resume_ms > now {
+            return 0;
+        }
+        self.parallel_starts
+    }
+
     fn validate(&self, now: u64) -> Result<()> {
         ensure!(self.details.is_object(), "invalid capacity metadata");
         ensure!(

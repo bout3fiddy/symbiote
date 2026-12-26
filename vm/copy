@@ -4,10 +4,17 @@ umask 022
 
 usage() {
     echo "copy new NAME | copy publish NAME BASE | copy from BASE NAME" >&2
-    echo "copy run|check NAME on|off SECONDS COMMAND... | copy end NAME | copy drop NAME" >&2
-    echo "copy list | copy free" >&2
+    echo "copy run|check|idle NAME on|off SECONDS COMMAND..." >&2
+    echo "copy end NAME | copy drop NAME | copy list | copy free" >&2
     exit 64
 }
+
+idle_mb=2048
+reserve_mb=1536
+ended=/run/copy-idle.ended
+checks=/run/copy-checks.lock
+guard='exec "$@"'
+owner=-
 
 at() {
     case $1 in
@@ -32,6 +39,19 @@ end() {
         ! (hold "$copy" --exclusive "$secs") || break
     done
     hold "$copy" --exclusive
+}
+
+available() {
+    awk '/^MemAvailable/ {print int($2 / 1024)}' /proc/meminfo
+}
+
+spare() {
+    exec 8>/run/copy-idle.lock
+    flock --nonblock --conflict-exit-code 75 8
+    look="head -n 1 /proc/stat"
+    { $look && sleep 5 && $look; } | awk -v ticks="$(getconf CLK_TCK)" \
+        'NR == 1 { was = $5 } END { exit ($5 - was) / ticks / 5 < 2 ? 75 : 0 }'
+    [ "$(available)" -ge $((idle_mb + reserve_mb)) ] || exit 75
 }
 
 is_base() {
@@ -67,6 +87,7 @@ run() {
     tools=$own:/opt/tools/bin:/opt/tools/node/bin:/usr/local/cargo/bin:/usr/local/go/bin
     exec systemd-run --quiet --scope --collect --slice="$slice" \
         --unit="copy-$name.$$" -p TimeoutStopSec=5 -p TasksMax=2048 -p OOMPolicy=kill -- \
+        /bin/sh -c "$guard" "$owner" \
         timeout --kill-after=5 "$secs" \
         bwrap --unshare-ipc --unshare-pid --unshare-uts --unshare-cgroup \
         --die-with-parent --new-session --hostname project --clearenv \
@@ -82,6 +103,20 @@ run() {
         "$lan && exec $drop "'"$@"' sh \
         /usr/bin/env "PATH=$tools:/usr/bin:/bin" "$@"
 }
+
+watch='exec 7<&-
+echo 1000 >/proc/self/oom_score_adj
+(
+    while kill -0 $$; do
+        left=$(awk "/^MemAvailable/ {print int(\$2 / 1024)}" /proc/meminfo)
+        if ! kill -0 "$0" || [ "$left" -lt '"$reserve_mb"' ]; then
+            touch '"$ended"'
+            echo 1 >/sys/fs/cgroup/idle.slice/cgroup.kill
+        fi
+        sleep 1
+    done
+) </dev/null >/dev/null 2>&1 8<&- 9<&- &
+exec "$@"'
 
 verb=${1-}
 [ $# -eq 0 ] || shift
@@ -120,15 +155,39 @@ case "$verb $#" in
             btrfs -q subvolume delete "$copy"
         fi
         ;;
-    run\ * | check\ *)
+    run\ * | check\ * | idle\ *)
         [ $# -ge 4 ] || usage
-        slice=agents.slice
-        [ "$verb" = run ] || slice=checks.slice
         name=$1
         copy=$(at "$name")
         shift
+        case $verb in
+            run) slice=agents.slice ;;
+            check)
+                slice=checks.slice
+                exec 7>>"$checks"
+                flock --shared 7
+                touch "$ended"
+                [ ! -e /sys/fs/cgroup/idle.slice/cgroup.kill ] ||
+                    echo 1 >/sys/fs/cgroup/idle.slice/cgroup.kill
+                ;;
+            idle)
+                slice=idle.slice
+                owner=$(ps -o ppid= -p "$PPID" | tr -d ' ')
+                spare
+                guard=$watch
+                ;;
+        esac
         hold "$copy" --exclusive
-        run "$slice" "$name" "$copy" "$@"
+        [ "$verb" = idle ] || run "$slice" "$name" "$copy" "$@"
+        code=0
+        (
+            exec 7>>"$checks"
+            flock --nonblock 7 || exit 75
+            rm -f "$ended"
+            run "$slice" "$name" "$copy" "$@"
+        ) || code=$?
+        [ ! -e "$ended" ] || exit 75
+        exit "$code"
         ;;
     "end 1")
         end "$1"

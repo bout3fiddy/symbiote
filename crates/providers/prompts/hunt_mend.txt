@@ -10,8 +10,8 @@ Inspect correction.prior.repair_probe, correction.review_summary, correction.pro
 - If the probe did not load, mend its syntax, imports, and setup while preserving the real caller path. Write its imports from the folder of path.
 - If judges refused the probe, take their reasons as leads and check them in the code. Write a probe that shows the same defect through a real caller, asserts what the person gets and not how the code does it, and passes with any correct fix. Being refused does not say that the claim is wrong.
 - If more than one test failed, keep the one that shows the defect. Correct each other test until it passes on unmodified code, or drop it.
-- The mended probe counts if it fails on an assertion, three times alike, on the unchanged code, for the reason the claim gives. In your copy, probe_command runs it at probe_path. This is the last try.
+- Write the complete mended probe to probe_path in your copy and run it there with probe_command. Right after your answer the file is taken from there as it is: nothing else you change in the copy goes with it. It counts if it fails on an assertion, three times alike, on the unchanged code, for the reason the claim gives. This is the last try.
 - Withdraw only if a probe that runs shows that the code does the right thing. A probe that is hard to mend is no reason.
 
 OUTPUT:
-Return raw double-quoted JSON only with no Markdown: {"finding":{"title":"short single line","kind":"security|bug","severity":"critical|high|medium|low","claim":"...","evidence":"...","probe":"complete mended probe source"}}, or {"finding":null} to withdraw.
+Return raw double-quoted JSON only with no Markdown: {"finding":{"title":"short single line","kind":"security|bug","severity":"critical|high|medium|low","claim":"...","evidence":"..."}}, or {"finding":null} to withdraw.
