@@ -5,7 +5,7 @@ use super::told::symbiote;
 use super::*;
 use symbiote_core::FINDS_MAX;
 use symbiote_core::line::{Kind, Rank};
-use symbiote_engine::line::Progress;
+use symbiote_engine::line::{Body, Progress};
 use symbiote_engine::{PROBE_BYTES_MAX, Task, now_ms};
 use symbiote_providers::catalog::ERGO;
 
@@ -36,6 +36,7 @@ pub(super) fn replay() -> Result<()> {
     asked_by_a_person()?;
     asked_about_another()?;
     proven_before_asked()?;
+    reported_beside_paused()?;
     side_by_side()?;
     refused_untried()
 }
@@ -636,6 +637,30 @@ fn proven_before_asked() -> Result<()> {
     assert_eq!(row, [bug["id"].clone()], "the report waited");
     let next = pick(&repo, &mut held, &crew)?;
     assert_eq!(next.run, begun.id, "a search was left lying");
+    Ok(())
+}
+
+fn reported_beside_paused() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    killed(&repo)?;
+    wake(&repo)?;
+    let paused = files(&repo)?;
+    assert_eq!(paused.state, Progress::Taken);
+    let bug = report(&repo, "The limit is not kept.", None, None)?;
+    let mut crew = team(&[nothing()], "")?;
+    assert_eq!(hunted(&repo, &mut crew)?, Outcome::Written);
+    let place = files(&repo)?;
+    assert_eq!(json!(place.parent), bug["id"]);
+    let paths = [&paused, &place].map(|row| match &row.body {
+        Body::Files(files) => files.files[0].path.clone(),
+        _ => String::new(),
+    });
+    assert_eq!(paths[0], paths[1], "two files say nothing");
+    let task = pick(&repo, &mut Held::new(), &crew)?;
+    let row = "SELECT record -> '$.run.row' FROM run WHERE id = ?1";
+    let row = repo.read::<Value>(row, [task.run])?;
+    assert_eq!(row, [json!(place.id)], "a paused search held up a report");
     Ok(())
 }
 

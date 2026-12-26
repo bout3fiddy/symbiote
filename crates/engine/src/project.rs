@@ -374,7 +374,8 @@ impl Repo {
         let working = self.working()?.into_iter();
         let working = working.filter(|run| is_held(run.action)).map(|run| run.id);
         let mut paused = self.paused(i64::MAX as u64)?;
-        paused.retain(|(_, step, _)| step.is_some_and(|step| !is_held(step)));
+        paused
+            .retain(|(_, step, _)| step.is_some_and(|step| step == Action::Hunt || !is_held(step)));
         let is_free = |id: &u64| paused.iter().any(|(run, ..)| run == id);
         let cut_off = self.unfinished()?.into_iter().map(|run| run.id);
         let cut_off = cut_off.filter(|id| !is_free(id));
