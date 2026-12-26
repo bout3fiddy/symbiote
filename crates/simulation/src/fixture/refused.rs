@@ -32,7 +32,41 @@ pub(super) fn replay() -> Result<()> {
     untried()?;
     searched()?;
     most_often()?;
+    as_told()?;
     promised()
+}
+
+fn as_told() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let hunt = found("upper bound", sample(Runtime::Bun).probe);
+    let (_, crew) = work(&repo, &[hunt], "supported")?;
+    let writer = crew.asked.iter().find(|call| call.step == "repair");
+    let rules = &writer.context("no writer")?.messages;
+    let limit = |words: &str| -> Result<usize> {
+        let (_, rest) = rules.split_once(words).context("no limit told")?;
+        let digits = rest.split(|c: char| !c.is_ascii_digit()).next();
+        Ok(digits.context("no number")?.parse()?)
+    };
+    let added = limit("grow by more than ")?;
+    let deleted = limit("shrinks by more than ")?;
+    let source = |lines| "export {}\n".to_owned() + &"export const copy = 1\n".repeat(lines);
+    let before = source(deleted + 1);
+    commit(&repo, "big.ts", Some(&before))?;
+    let found = repo.discover(None)?;
+    let plan = repo.plan_for_target(found, Runtime::Bun, "big.ts", None, None)?;
+    let snapshot = repo.snapshot(&plan)?;
+    for (lines, is_taken) in [
+        (1, true),
+        (0, false),
+        (deleted + 1 + added, true),
+        (deleted + 2 + added, false),
+    ] {
+        let edit = serde_json::from_value(edits(&[["big.ts", &before, &source(lines)]]))?;
+        let why = snapshot.try_patched(&plan, &edit).err();
+        assert_eq!(why.is_none(), is_taken, "{lines} lines, {why:?}");
+    }
+    Ok(())
 }
 
 fn most_often() -> Result<()> {

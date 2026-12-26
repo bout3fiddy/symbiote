@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use symbiote_core::standing::Seat;
 use symbiote_core::{Action, Lens, Step, clipped};
-use symbiote_engine::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX};
+use symbiote_engine::{HARDENING_ADDED_BYTES_MAX, HARDENING_ADDED_LINES_MAX, HARDENING_FILES_MAX};
+use symbiote_engine::{PROD_NET_ADDED_LINES_MAX, PROD_NET_DELETED_LINES_MAX, TEST_NAME_CHARS_MAX};
 use symbiote_engine::{Plan, SOURCE_BYTES_MAX, Sheet, Snapshot, bounded};
 
 const COMPANION_CHARS_MAX: usize = 64000;
@@ -113,10 +114,18 @@ fn hunting(plan: &Plan) -> String {
 
 fn repairing() -> String {
     let rules = include_str!("../../prompts/repair.txt");
-    let (lines, bytes) = (HARDENING_ADDED_LINES_MAX, HARDENING_ADDED_BYTES_MAX);
-    let told = rules.replace("{lines_max}", &lines.to_string());
-    let told = told.replace("{bytes_max}", &bytes.to_string());
-    assert!(told.contains(&format!("at most {lines} lines and {bytes} bytes")));
+    let limits = [
+        ("{title_max}", TEST_NAME_CHARS_MAX),
+        ("{files_max}", HARDENING_FILES_MAX),
+        ("{lines_max}", HARDENING_ADDED_LINES_MAX),
+        ("{bytes_max}", HARDENING_ADDED_BYTES_MAX),
+        ("{added_max}", PROD_NET_ADDED_LINES_MAX),
+        ("{deleted_max}", PROD_NET_DELETED_LINES_MAX),
+    ];
+    let told = limits.iter().fold(rules.to_owned(), |told, (name, max)| {
+        assert!(told.contains(name));
+        told.replace(name, &max.to_string())
+    });
     assert!(!told.contains("_max}"));
     told
 }
