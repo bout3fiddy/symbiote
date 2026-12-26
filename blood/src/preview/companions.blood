@@ -8,6 +8,7 @@ priv const SUFFIXES: [str; 14] = [
     ".py", "/__init__.py", ".rs", "/mod.rs", ".zig",
 ]
 
+@derive(Copy)
 priv struct Peer {
     rank: u8
     repairs: u64

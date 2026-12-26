@@ -1,0 +1,82 @@
+namespace symbiote
+
+priv const PROJECTS_MAX: u64 = 17
+priv const APP_PORT: u64 = 7420
+
+priv fn dashboard(cli: Cli, port: u16) -> str
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite,
+        std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio
+    }
+    fails { Error, std.sys.IoError, std.json.Bad, Invalid } {
+    let json = cli.flags.contains("--json")
+    if cli.operands.len() > 1 { fail Invalid { message: "too many paths" } }
+    if port != 0 && open_at(port) is .Some(url) {
+        if json { return "{\"url\":${std.json.encode(url)}}" }
+        return "Symbiote is already open at $url"
+    }
+    let root = std.path.join(storage_home()?, "repos")
+    let prior = attached_projects(root)?
+    let desk = Desk { assets: web_assets()? }
+    if prior.is_empty() || !cli.operands.is_empty() {
+        let path = cli.operands.get(0) ?? "."
+        let repo = if remote(path)? { managed(path, root, .Existing)? } else { open_repo(path)? }
+        desk.repos.push(move repo)
+    }
+    for repo in prior {
+        if (desk.repos.any { other => other.state == repo.state }) { continue }
+        desk.repos.push(repo.clone())
+    }
+    assert !desk.repos.is_empty()
+    assert desk.repos.len() <= PROJECTS_MAX
+    for repo in desk.repos { desk.keys.push(project_key(repo, desk.keys)?) }
+    serve(mut desk, port, json)?
+    ""
+}
+
+priv fn attached_projects(root: str) -> Vec<Repo> needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(root)? { return [] }
+    let dirs: Vec<str> = []
+    let limit = PROJECTS_MAX - 1
+    let entries = std.sys.Fs.list(root)?
+    for i in 0..std.num.min(entries.len(), limit * 4) {
+        let name = entries[i].name
+        if name.len() == 64 && entries[i].kind is .Dir {
+            dirs.push(std.path.join(root, name))
+        }
+    }
+    dirs.sort()
+    let found: Vec<Repo> = []
+    for dir in dirs {
+        if found.len() == limit { break }
+        let current: Option<Repo> = try open_repo(dir)
+        if current is .Some(repo) && repo.root == dir { found.push(repo.clone()) }
+    }
+    assert found.len() <= limit
+    found
+}
+
+priv fn project_key(repo: Repo, taken: Vec<str>) -> str needs { std.sys.Process } fails { Error } {
+    let origin: Option<str> = try git(repo.root, ["remote", "get-url", "origin"], GIT_BYTES_MAX)
+    let parts = (origin ?? repo.root.clone()).trim().replace(":", "/").split("/")
+    let plain = ""
+    for part in parts {
+        if !part.is_empty() { plain = part.clone() }
+    }
+    if plain.ends_with(".git") { plain = plain[..plain.len() - 4].clone() }
+    let key = ""
+    for ch in plain.chars() {
+        if std.text.is_alphanumeric(ch) || ch == '-' || ch == '_' || ch == '.' {
+            key.push_char(ch)
+        } else {
+            key.push("-")
+        }
+    }
+    if key.is_empty() { key = "project" }
+    if !taken.contains(key) { return move key }
+    for n in 2..=PROJECTS_MAX {
+        if !taken.contains("$key-$n") { return "$key-$n" }
+    }
+    fail Error { message: "too many projects" }
+}

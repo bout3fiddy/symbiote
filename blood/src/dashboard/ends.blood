@@ -1,0 +1,54 @@
+namespace symbiote
+
+priv const DISPUTED: str = "Two sources disagree"
+
+@derive(std.Json)
+priv struct DashboardEnd {
+    kind: str = "lost"
+    said: str
+    bug: Option<Vec<str>> = .None
+}
+
+priv fn bug_end(kind: str, said: str, state: str, word: str) -> DashboardEnd {
+    let bug: Option<Vec<str>> = .Some([state.clone(), word.clone()])
+    DashboardEnd { kind: kind.clone(), said: said.clone(), bug }
+}
+
+priv fn stopped(reason: str) -> DashboardEnd {
+    if reason == "provider_budget_paused" {
+        return DashboardEnd { kind: "paused", said: "Out of budget" }
+    }
+    let said = match reason {
+        "http_429" => "Out of budget"
+        "incomplete_inference" => "Reply cut off"
+        "expected_json" | "repeated_page" | "incomplete" => "Unusable reply"
+        _ => if reason.starts_with("invalid_") { "Unusable reply" } else { "Stopped early" }
+    }
+    DashboardEnd { said }
+}
+
+priv fn run_end(outcome: Option<decisions.Outcome>, reason: str) -> DashboardEnd {
+    let .Some(end) = outcome else { return stopped(reason) }
+    if end == .Written { return DashboardEnd { kind: "clean", said: "Written down" } }
+    if end == .NoFinding { return DashboardEnd { kind: "clean", said: "Nothing found" } }
+    if reason == "false-positive" || end == .Refuted {
+        return bug_end("alarm", "False alarm", "quiet", "Not a bug")
+    }
+    match end {
+        .Unproven => bug_end("aside", "Not proved", "quiet", "Not proved")
+        .Duplicate => bug_end("aside", "Known already", "quiet", "Known already")
+        .Disputed => bug_end("aside", "Unclear rule", "open", DISPUTED)
+        .NoRepair => bug_end("failed", "Fix failed", "open", "No fix yet")
+        .Regression => bug_end("failed", "Fix failed", "open", "Fix broke a test")
+        .Rejected => bug_end("failed", "Fix failed", "open", "Fix turned down")
+        .Stale => bug_end("failed", "Fix failed", "open", "Fix outdated")
+        .Ready => bug_end("ready", "Fix ready", "ready", "Fix ready")
+        .Landed => if reason == "regressed" {
+            bug_end("failed", "Fix had a gap", "open", "Fix had a gap")
+        } else {
+            bug_end("fixed", "Bug fixed", "fixed", "Fixed")
+        }
+        .Declined => bug_end("declined", "Fix declined", "quiet", "Declined")
+        _ => stopped(reason)
+    }
+}

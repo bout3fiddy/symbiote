@@ -91,7 +91,8 @@ pub fn Call.rejected(
         let delay = headers.retry_after.clone() ?? ""
         let seconds = std.num.parse_u64(delay.trim_view()) ?? 0
         let hints = symbiote.meter.parse_ratelimit(headers.policy, headers.limit)
-        let limited = hints.window_exhausted || !(headers.limit.clone() ?? "").trim_view().is_empty()
+        let limit = headers.limit.clone() ?? ""
+        let limited = hints.window_exhausted || !limit.trim_view().is_empty()
         let kind = symbiote.meter.refusal(seconds, limited, text)
         let wait = std.num.max(1, std.num.max(seconds, hints.reset_secs ?? 0))
         call.settle(mut account, .Refused, now)

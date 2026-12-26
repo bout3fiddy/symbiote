@@ -51,8 +51,8 @@ priv fn parse_entry(cli: Cli) -> Entry needs { std.sys.Fs }
         fail Error { message: "say it in 1 to $WORDS_MAX characters" }
     }
     let parent: Option<u64> = .None
-    if cli.options.contains("--parent") {
-        let id = std.num.parse_u64(cli.options.get("--parent") ?? "") ?? 0
+    if cli.options.lookup("--parent") is .Some(raw) {
+        let id = std.num.parse_u64(raw) ?? 0
         if id == 0 { fail Invalid { message: "invalid parent id" } }
         parent = .Some(id)
     }

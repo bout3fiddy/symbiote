@@ -1,0 +1,150 @@
+namespace symbiote
+
+priv const AREAS_MAX: u64 = 9
+priv const LINKS_MAX: u64 = 16 * 1024
+priv const TRACE_WEIGHT: f64 = 0.6
+priv const EDIT_WEIGHT: f64 = 6.0
+priv const IMPORT_REST: f64 = 4.0
+
+priv struct MapHistory {
+    traced: Map<u64, u32> = []
+    notes: Map<u64, Vec<str>> = []
+}
+
+priv fn file_name(path: str) -> str {
+    if (try path.rsplit_once("/")) is .Ok(parts) { return parts.after.clone() }
+    path.clone()
+}
+
+priv fn mentioned(note: str, names: Map<str, Vec<str>>) -> Set<str> {
+    let found: Set<str> = []
+    let word = ""
+    for ch in "${note} ".chars() {
+        if std.text.is_alphanumeric(ch) || ch is '_' | '.' | '/' | '-' {
+            word.push_scalar(ch)
+            continue
+        }
+        if word.is_empty() { continue }
+        let text = std.text.trim_bytes(word) { byte => byte == '.' || byte == '/' }
+        let choices = names.get(file_name(text)) ?? []
+        let unique: Option<str> = .None
+        for path in choices {
+            if !path.ends_with(text) { continue }
+            let left = path.len() - text.len()
+            if left > 0 && path.byte(left - 1) != '/' { continue }
+            if unique.is_some() {
+                unique = .None
+                break
+            }
+            unique = .Some(path.clone())
+        }
+        if unique is .Some(path) { found.insert(path.clone()) }
+        word = ""
+    }
+    assert found.len() <= note.len()
+    found
+}
+
+priv fn map_history(paths: Map<str, u64>, runs: Vec<DashboardRun>) -> MapHistory {
+    let names: Map<str, Vec<str>> = []
+    for path in paths.keys_view() {
+        let name = file_name(path)
+        let choices = names.get(name) ?? []
+        choices.push(path.clone())
+        names.insert(name, choices)
+    }
+    let out = MapHistory {}
+    for run in runs {
+        if run.view.finished_ms.is_none() { continue }
+        let .Some(first) = paths.lookup(run.view.file) else { continue }
+        let note = run.note ?? ""
+        let near = mentioned(note, names)
+        for path in run.near { near.insert(path.clone()) }
+        for path in near.items() {
+            let .Some(last) = paths.lookup(path) else { continue }
+            if first == last { continue }
+            let key = pair(first, last)
+            let count = out.traced.get(key) ?? 0
+            out.traced.insert(key, count + 1)
+        }
+        if !note.is_empty() {
+            let notes = out.notes.get(first) ?? []
+            notes.push(note.clone())
+            out.notes.insert(first, notes)
+        }
+    }
+    assert out.notes.len() <= paths.len()
+    out
+}
+
+priv fn pulls(count: u64, ties: Map<u64, Tie>, seen: MapHistory) -> Map<u64, f64> {
+    let imported: Vec<f64> = Vec.filled(count, 0.0)
+    let edited: Vec<f64> = Vec.filled(count, 0.0)
+    let keys = ties.keys()
+    keys.sort()
+    for key in keys {
+        let (a, b) = ends(key)
+        let tie = ties.get(key) ?? Tie {}
+        for at in [a, b] {
+            if tie.imports > 0 { imported[at] += 1.0 }
+            edited[at] += tie.closeness
+        }
+    }
+    let out: Map<u64, f64> = []
+    for key in keys {
+        let (a, b) = ends(key)
+        let tie = ties.get(key) ?? Tie {}
+        let busiest = if imported[a] > imported[b] { imported[a] } else { imported[b] }
+        let pull = 0.0
+        if tie.imports > 0 { pull = 1.0 / (1.0 + busiest / IMPORT_REST).sqrt() }
+        if tie.closeness > 0.0 {
+            pull += EDIT_WEIGHT * tie.closeness / (edited[a] * edited[b]).sqrt()
+        }
+        if pull > 0.0 { out.insert(key, pull) }
+    }
+    for (key, times) in seen.traced.entries() {
+        let weight = TRACE_WEIGHT * std.num.min(times, 3).to_f64()
+        let current = out.get(key) ?? 0.0
+        out.insert(key, current + weight)
+    }
+    assert out.values_view().all { pull => pull.is_finite() && pull > 0.0 }
+    out
+}
+
+priv fn draw_map(code: DashboardCode, runs: Vec<DashboardRun>) -> DashboardMap {
+    let count = code.files.len()
+    let paths: Map<str, u64> = []
+    let sizes: Vec<u64> = []
+    let every: Vec<str> = []
+    for i in 0..count {
+        let file = code.files[i]
+        paths.insert(file.path.clone(), i)
+        sizes.push(file.lines.to_u64())
+        every.push(file.path.clone())
+    }
+    assert paths.len() == count
+    let history = map_history(paths, runs)
+    let held = groups(sizes, pulls(count, code.ties, history), AREAS_MAX)
+    let of: Vec<u64> = Vec.filled(count, 0)
+    for i in 0..held.len() {
+        for file in held[i] { of[file] = i }
+    }
+    let keys: Set<u64> = []
+    for key in history.traced.keys_view() { keys.insert(key) }
+    for (key, tie) in code.ties.entries() {
+        if tie.imports > 0 || tie.edits >= 2 { keys.insert(key) }
+    }
+    let sorted = keys.items()
+    sorted.sort()
+    let links: Vec<Vec<u32>> = []
+    for key in sorted {
+        if links.len() >= LINKS_MAX { break }
+        let (a, b) = ends(key)
+        let tie = code.ties.get(key) ?? Tie {}
+        let traced = history.traced.get(key) ?? 0
+        links.push([a.to_u32(), b.to_u32(), tie.imports.to_u32(), tie.edits, traced])
+    }
+    assert held.len() <= AREAS_MAX
+    let areas = named(every, held, history.notes)
+    DashboardMap { areas, of, links, noted: history.notes.len() }
+}

@@ -16,7 +16,7 @@ pub struct Repair {
     pub paths: Vec<str>
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct Summary {
     pub commits: u64
     pub any_eligible: u64 = 0

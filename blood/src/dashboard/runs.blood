@@ -1,0 +1,220 @@
+namespace symbiote
+
+priv const DESK_STEPS_MAX: u64 = 128
+priv const SHORT_CHARS_MAX: u64 = 320
+priv const NOTE_CHARS_MAX: u64 = 2400
+priv const NEAR_MAX: u64 = 64
+
+@derive(std.Json)
+priv struct DashboardStep {
+    action: str
+    started_ms: u64
+    ms: Option<u64>
+    result: str
+    reason: Option<str>
+    model: Option<str>
+    usd: f64
+    tokens: u64
+}
+
+@derive(std.Json)
+priv struct RunView {
+    id: u64
+    row: Option<u64>
+    file: str
+    home: str
+    lens: str
+    started_ms: u64
+    finished_ms: Option<u64>
+    end: DashboardEnd
+    title: Option<str>
+    severity: Option<str>
+    story: Option<str>
+    r#test: Option<str>
+    steps: Vec<DashboardStep>
+    earlier: Vec<DashboardStep>
+    hunt_usd: f64
+    noted: bool
+}
+
+priv struct DashboardRun {
+    view: RunView
+    note: Option<str>
+    near: Vec<str>
+}
+
+priv fn clipped(value: std.json.Value, limit: u64) -> Option<str> {
+    let .Some(text) = value.as_str() else { return .None }
+    if text.is_empty() { return .None }
+    if text.len() <= limit { return .Some(move text) }
+    let out = ""
+    let count: u64 = 0
+    for ch in text.chars() {
+        if count == limit { break }
+        out.push_char(ch)
+        count += 1
+    }
+    assert out.len() <= 4 * limit
+    .Some(move out)
+}
+
+priv fn brief(value: std.json.Value, key: str) -> Option<str> {
+    clipped(value.get(key) ?? .Null, SHORT_CHARS_MAX)
+}
+
+priv fn step_usd(meter: std.json.Value) -> f64 {
+    let recorded = (meter.get("reported_usd") ?? .Null).as_f64()
+    let nano = (meter.get("estimated_nano_usd") ?? .Null).as_f64() ?? 0.0
+    recorded ?? (nano / 1e9)
+}
+
+priv fn step_tokens(meter: std.json.Value) -> u64 {
+    let input = (meter.get("input_tokens") ?? .Null).as_u64() ?? 0
+    let output = (meter.get("output_tokens") ?? .Null).as_u64() ?? 0
+    input.saturating_add(output)
+}
+
+priv fn near_paths(reads: std.json.Value, mut paths: Vec<str>) {
+    if reads is .List { items } {
+        for read in items.view_of() {
+            let .Some(raw) = read.as_str() else { continue }
+            let end = raw.find("@") ?? raw.len()
+            if end > 0 && !raw.starts_with("?") { paths.push(raw[..end].clone()) }
+        }
+    }
+}
+
+priv fn read_steps(list: std.json.Value, mut paths: Vec<str>) -> Vec<DashboardStep> {
+    let out: Vec<DashboardStep> = []
+    if list is .List { items } {
+        for stage in items.view_of() {
+            let meter = stage.get("meter") ?? .Null
+            let model = brief(meter, "model")
+            let tokens: u64 = 0
+            let usd = step_usd(meter)
+            near_paths(meter.get("reads") ?? .Null, mut paths)
+            if (meter.get("calls") ?? .Null) is .List { items: calls } {
+                if calls.len() > 0 { usd = 0.0 }
+                for call in calls.view_of() {
+                    if model.is_none() { model = brief(call, "model") }
+                    usd += step_usd(call)
+                    tokens = tokens.saturating_add(step_tokens(call))
+                    near_paths(call.get("reads") ?? .Null, mut paths)
+                }
+            }
+            if out.len() == DESK_STEPS_MAX { continue }
+            out.push(DashboardStep {
+                action: brief(stage, "action") ?? "",
+                started_ms: (stage.get("started_ms") ?? .Null).as_u64() ?? 0,
+                ms: (stage.get("duration_ms") ?? .Null).as_u64(),
+                result: brief(stage, "result") ?? "",
+                reason: brief(meter, "reason"), model, usd,
+                tokens: std.num.max(tokens, step_tokens(meter))
+            })
+        }
+    }
+    assert out.len() <= DESK_STEPS_MAX
+    move out
+}
+
+priv fn run_home(target: str, changed: Vec<str>, evidence: str) -> str {
+    let spaced = ""
+    for ch in evidence.chars() {
+        if std.text.is_alphanumeric(ch) || ch == '_' || ch == '.' || ch == '/' || ch == '-' {
+            spaced.push_char(ch)
+        } else {
+            spaced.push(" ")
+        }
+    }
+    let first = ""
+    let found = false
+    for part in spaced.split(" ") {
+        let n = part.len()
+        while n > 0 && part.byte(n - 1) == '.' { n -= 1 }
+        let word = part[..n]
+        if !word.contains("/") || !word.contains(".") { continue }
+        if changed.contains(word) { return word.clone() }
+        if word == target { found = true }
+        if first.is_empty() { first = word.clone() }
+    }
+    if found || first.is_empty() { target.clone() } else { first }
+}
+
+priv fn probe_name(probe: std.json.Value) -> Option<str> {
+    let .Some(text) = probe.as_str() else { return .None }
+    if text.is_empty() { return .None }
+    let bytes = web_bytes(text)
+    bytes.push(255)
+    let id = std.crypto.siphash13(0, 0, bytes.view_of())
+    let out = ""
+    for i in 0..16 {
+        let digit = (id >> ((15 - i) * 4)) & 15
+        if digit > 0 || !out.is_empty() || i == 15 {
+            out.push_scalar(std.enc.hex_digit_lower(digit).to_u32())
+        }
+    }
+    assert !out.is_empty() && out.len() <= 16
+    .Some(move out)
+}
+
+priv fn last_reason(steps: Vec<DashboardStep>) -> str {
+    for i in 0..steps.len() {
+        let step = steps[steps.len() - 1 - i]
+        if step.result == "error" || step.result == "interrupted" {
+            return (step.reason ?? "").clone()
+        }
+    }
+    if steps.is_empty() { return "" }
+    (steps[steps.len() - 1].reason ?? "").clone()
+}
+
+priv fn run_claim(proof: std.json.Value) -> std.json.Value {
+    let candidate = proof.get("candidate") ?? .Null
+    for record in [candidate.get("proof") ?? .Null, proof.get("proof") ?? .Null, proof.clone()] {
+        let claim = record.get("claim") ?? .Null
+        if claim.is_object() { return move claim }
+    }
+    .Null
+}
+
+priv fn run_summary(trace: std.json.Value, proof: std.json.Value, cost: u64)
+    -> DashboardRun fails { Error, std.json.Bad } {
+    let run = trace.get("run") ?? .Null
+    let .Some(id) = (run.get("id") ?? .Null).as_u64() else {
+        fail Error { message: "a run without a number" }
+    }
+    let file = (run.get("target") ?? .Null).as_str() ?? ""
+    if file.is_empty() { fail Error { message: "run without a file" } }
+    let claim = run_claim(proof)
+    let note = clipped(trace.get("covered") ?? .Null, NOTE_CHARS_MAX)
+    let evidence = (claim.get("evidence") ?? .Null).as_str() ?? ""
+    let changed = trace.get("changed") ?? .Null
+    let other: Vec<str> = []
+    let earlier = read_steps(trace.get("prior_attempts") ?? .Null, mut other)
+    let near: Vec<str> = []
+    let steps = read_steps(trace.get("stages") ?? .Null, mut near)
+    let updates: Vec<str> = []
+    if changed is .List { items } {
+        for path in items.view_of() {
+            if path.as_str() is .Some(name) { updates.push(move name) }
+        }
+    }
+    near_paths(changed, mut near)
+    near.sort()
+    near.dedup()
+    if near.len() > NEAR_MAX { near.truncate(NEAR_MAX) }
+    let reason = (trace.get("feedback") ?? .Null).as_str() ?? last_reason(steps)
+    let raw = trace.get("outcome") ?? .Null
+    let outcome = std.json.decode<Option<decisions.Outcome>>(raw.encode())?
+    let shown = RunView {
+        id, row: (run.get("bug") ?? .Null).as_u64(),
+        home: run_home(file, updates, evidence), file, lens: brief(trace, "lens") ?? "",
+        started_ms: (trace.get("started_ms") ?? .Null).as_u64() ?? 0,
+        finished_ms: (trace.get("finished_ms") ?? .Null).as_u64(),
+        end: run_end(outcome, reason), title: brief(trace, "title"),
+        severity: brief(claim, "severity"), story: brief(claim, "claim"),
+        r#test: probe_name(claim.get("probe") ?? .Null),
+        steps, earlier, hunt_usd: cost.to_f64() / 1e9, noted: note.is_some()
+    }
+    DashboardRun { view: shown, note, near }
+}

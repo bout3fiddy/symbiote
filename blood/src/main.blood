@@ -17,7 +17,10 @@ priv struct Cli {
 priv struct Invalid { message: str }
 
 pub fn main() -> u8
-    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    needs {
+        std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock,
+        std.sys.Net, std.sys.Poll, std.sys.Signals
+    }
     fails { std.sys.IoError } {
     let args = std.os.args()
     let output = provide { store.SQLite, Notice } { execute(args)? } catch {
@@ -45,7 +48,10 @@ pub fn main() -> u8
 }
 
 priv fn execute(args: Vec<str>) -> str
-    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite, Notice }
+    needs {
+        std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite, Notice,
+        std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio
+    }
     fails { Invalid, Error, std.json.Bad, std.sys.IoError } {
     if args.len() > ARGS_MAX { fail Invalid { message: "too many arguments" } }
     let cli = parse(args)?
@@ -55,6 +61,11 @@ priv fn execute(args: Vec<str>) -> str
         fail Invalid { message: "unrecognized subcommand '${cli.command}'\n\n$COMMANDS" }
     }
     let json = match cli.command {
+        "app" => {
+            let port = cli.number("--port", APP_PORT)?
+            if port > 65535 { fail bad_value("--port", "$port", "invalid port") }
+            return dashboard(cli, port.to_u16())?
+        }
         "simulate" => cli.simulation()?
         "login" | "budget" => {
             if !cli.operands.is_empty() { fail Invalid { message: "unexpected path" } }

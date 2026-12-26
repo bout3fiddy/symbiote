@@ -1,0 +1,189 @@
+namespace symbiote
+
+priv const HEAD_BEAT_MS: u64 = 20_000
+priv const BUDGET_BEAT_MS: u64 = 45_000
+
+priv struct DashboardState {
+    entries: Map<str, Yard> = []
+}
+
+@derive(Copy, Eq)
+priv struct DeskService {
+    running: bool = false
+    paused: bool = false
+    hunts: Option<u64> = .None
+    automatic: bool = false
+}
+
+priv struct Yard {
+    boot: u64
+    branch: str
+    version: u64 = 1
+    unread: Set<str> = []
+    service: DeskService = DeskService {}
+    runs: DashboardRuns = DashboardRuns {}
+    code: DashboardCode = DashboardCode {}
+    code_version: u64 = 0
+    map: DashboardMap = DashboardMap {}
+    map_version: u64 = 0
+    map_count: u64 = 0
+    line: Option<Vec<str>> = .None
+    line_version: u64 = 0
+    rows: Vec<std.json.Value> = []
+    disputes: Vec<std.json.Value> = []
+    budget_json: str = "null"
+    budget_at: u64 = 0
+    head_at: u64 = 0
+}
+
+@derive(std.Json)
+priv struct YardSheet {
+    boot: u64
+    version: u64
+    now_ms: u64
+    project: str
+    branch: str
+    reading: bool = false
+    unread: Vec<str>
+    running: bool
+    paused: bool
+    hunts: Option<u64>
+    automatic: bool
+    active: Vec<u64>
+    budget: std.json.Value
+    runs: Vec<RunView>
+    code: Option<DashboardStats>
+    map: Option<DashboardMap>
+    invariants: u64
+    disputes: Vec<std.json.Value>
+    rows: Vec<std.json.Value>
+}
+
+priv fn Yard.sheet(y: Yard, key: str, now_ms: u64, since: u64) -> str fails { std.json.Bad } {
+    assert y.version > 0
+    let ids = y.runs.kept.keys()
+    ids.sort()
+    let runs: Vec<RunView> = []
+    for id in ids {
+        if y.runs.kept.lookup(id) is .Some(item) && item.0 > since {
+            runs.push(item.1.view.clone())
+        }
+    }
+    let unread = y.unread.items()
+    unread.sort()
+    let code: Option<DashboardStats> = .None
+    if y.code_version > since { code = .Some(code_view(y.code)) }
+    let map: Option<DashboardMap> = .None
+    if y.map_version > since { map = .Some(y.map.clone()) }
+    std.json.encode(YardSheet {
+        boot: y.boot, version: y.version, now_ms, project: key.clone(), branch: y.branch.clone(),
+        unread, running: y.service.running, paused: y.service.paused, hunts: y.service.hunts,
+        automatic: y.service.automatic, active: y.runs.active.clone(),
+        budget: std.json.Value.parse(y.budget_json)?, runs, code, map,
+        invariants: y.line_version, disputes: y.disputes.clone(), rows: y.rows.clone()
+    })
+}
+
+priv fn Yard.redraw(mut y: Yard) {
+    if y.code.head.is_empty() { return }
+    let ids = y.runs.kept.keys()
+    let count: u64 = 0
+    for id in ids {
+        if y.runs.kept.lookup(id) is .Some(item) && item.1.view.finished_ms.is_some() {
+            count += 1
+        }
+    }
+    if count == y.map_count && y.map_version >= y.code_version { return }
+    ids.sort()
+    let ended: Vec<DashboardRun> = []
+    for id in ids {
+        if y.runs.kept.lookup(id) is .Some(item) && item.1.view.finished_ms.is_some() {
+            ended.push(item.1.clone())
+        }
+    }
+    y.map = draw_map(y.code, ended)
+    y.map_count = ended.len()
+    y.map_version = y.version + 1
+    assert y.map.of.len() == y.code.files.len()
+}
+
+priv fn Yard.heard(mut y: Yard, name: str, read: bool) {
+    let changed = if read { y.unread.remove(name) } else { y.unread.insert(name.clone()) }
+    if changed { y.version += 1 }
+}
+
+priv fn Yard.poll(mut y: Yard, repo: Repo, now: u64, watched: bool)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, store.SQLite } {
+    let moved: Option<bool> = try poll_runs(mut y.runs, repo, y.version + 1)
+    y.heard("runs", moved ?? false)
+    if y.runs.moved {
+        y.runs.moved = false
+        y.redraw()
+        y.version += 1
+    }
+    let lines: Option<bool> = try poll_line(mut y, repo)
+    y.heard("invariants", lines.is_some())
+    if lines.is_none() { y.line = .None }
+    if lines ?? false {
+        y.version += 1
+        y.line_version = y.version
+    }
+    if y.head_at == 0 || now.saturating_sub(y.head_at) >= HEAD_BEAT_MS {
+        y.head_at = now
+        let live: Option<DeskService> = try read_service(repo)
+        y.heard("settings", live.is_some())
+        if live is .Some(settings) && settings != y.service {
+            y.service = settings
+            y.version += 1
+        }
+        let code: Option<bool> = try poll_code(mut y.code, repo, now)
+        y.heard("code", code.is_some())
+        if code ?? false {
+            y.code_version = y.version + 1
+            y.redraw()
+            y.version += 1
+        }
+    }
+    let due = y.budget_at == 0 || (watched && now.saturating_sub(y.budget_at) >= BUDGET_BEAT_MS)
+    if !y.runs.kept.is_empty() && due {
+        y.budget_at = now
+        let result: Option<str> = try yard_budget(now)
+        if result is .Some(next) && next != y.budget_json {
+            y.budget_json = move next
+            y.version += 1
+        }
+    }
+    assert y.code_version <= y.version && y.map_version <= y.version
+}
+
+priv fn read_yard(repo: Repo, now: u64, watch: bool, mut state: DashboardState) -> Yard
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError } {
+    let saved = state.entries.remove(repo.root)
+    let y = if saved is .Some(known) {
+        move known
+    } else {
+        Yard { boot: now, branch: repo.base()?.branch }
+    }
+    y.poll(repo, now, watch)
+    move y
+}
+
+priv fn yard(repo: Repo, key: str, boot: u64, since: u64, mut state: DashboardState) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let now = time_ms()?
+    let y = read_yard(repo, now, false, mut state)?
+    let sheet = y.sheet(key, now, if boot == y.boot { since } else { 0 })?
+    state.entries.insert(repo.root.clone(), move y)
+    move sheet
+}
+
+priv fn dashboard_version(repo: Repo, mut state: DashboardState) -> u64
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError } {
+    let y = read_yard(repo, time_ms()?, true, mut state)?
+    let version = y.version
+    state.entries.insert(repo.root.clone(), move y)
+    version
+}

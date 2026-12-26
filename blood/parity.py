@@ -6,12 +6,13 @@ import subprocess
 import sys
 import tempfile
 
+import dashboard
 import handoff
 import history
 
 
-def run(root, *args, status=0):
-    env = {
+def environment(root):
+    return {
         "HOME": str(root.parent),
         "SYMBIOTE_HOME": str(root.parent / ".symbiote"),
         "PATH": os.environ["PATH"],
@@ -19,6 +20,10 @@ def run(root, *args, status=0):
         "GIT_TERMINAL_PROMPT": "0",
         "LC_ALL": "C",
     }
+
+
+def run(root, *args, status=0):
+    env = environment(root)
     result = subprocess.run(args, cwd=root, env=env, capture_output=True, timeout=180)
     if result.returncode != status:
         raise RuntimeError(args, result.returncode, result.stderr[:1000])
@@ -112,6 +117,7 @@ def repository(root, pair):
     (root / "policy").unlink()
     handoff.replay(root, pair, run, compare)
     history.replay(root, pair, run, compare)
+    dashboard.replay(root, pair, environment(root))
 
 
 def main():

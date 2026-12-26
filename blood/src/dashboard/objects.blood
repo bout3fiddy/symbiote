@@ -1,0 +1,67 @@
+namespace symbiote
+
+priv fn blobs(repo: Repo, ids: Vec<str>) -> Vec<str> needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    if ids.len() > DASHBOARD_FILES_MAX { fail Error { message: "too many files to read at once" } }
+    if ids.is_empty() { return [] }
+    for id in ids {
+        if id.len() < 7 || id.len() > 64 { fail Error { message: "invalid object id" } }
+        for i in 0..id.len() {
+            if !std.text.is_ascii_hexdigit(id.byte(i)) { fail Error { message: "invalid id" } }
+        }
+    }
+    let cmd = std.sys.command("git")
+    cmd.cwd = repo.root.clone()
+    cmd.env = .Some(["GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"])
+    cmd.args = ["--no-replace-objects", "-c", "core.hooksPath=/dev/null", "cat-file", "--batch"]
+    cmd.timeout_ns = GIT_TIMEOUT_NS
+    let child = std.sys.spawn_stdin(cmd)?
+    let data: Option<std.bytes.Bytes> = try batch_bytes(mut child, ids)
+    let .Some(bytes) = data else {
+        child.abort()
+        fail Error { message: "unable to read Git objects" }
+    }
+    let closed = child.close_exit()?
+    if !(closed is .Code { code: 0 }) { fail Error { message: "git cat-file failed" } }
+    unpack_blobs(ids, bytes)?
+}
+
+priv fn batch_bytes(mut child: std.sys.PipeChild, ids: Vec<str>) -> std.bytes.Bytes
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let input = std.text.join(ids, "\n")
+    input.push("\n")
+    child.write_all(input)?
+    child.close_stdin()
+    let bytes = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    while bytes.len() <= CODE_LOG_BYTES_MAX {
+        chunk.clear()
+        let n = child.read_within(mut chunk, GIT_TIMEOUT_NS)?
+        if n == 0 { return move bytes }
+        bytes.push_bytes(chunk.view_range(0, n))
+    }
+    fail Error { message: "git cat-file output too large" }
+}
+
+priv fn unpack_blobs(ids: Vec<str>, data: std.bytes.Bytes) -> Vec<str> fails { Error } {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    for id in ids {
+        let start = at
+        while at < data.len() && data.byte(at) != '\n' { at += 1 }
+        if at >= data.len() { fail Error { message: "cut object list" } }
+        let header = std.text.from_utf8_lossy(data.view_range(start, at))
+        if !header.starts_with(id) { fail Error { message: "objects out of order" } }
+        let .Ok(pair) = (try header.rsplit_once(" ")) else {
+            fail Error { message: "missing object size" }
+        }
+        let size = std.num.parse_u64(pair.after) ?? std.u64.MAX
+        at += 1
+        if size > data.len() - at { fail Error { message: "cut object" } }
+        out.push(std.text.from_utf8_lossy(data.view_range(at, at + size)))
+        at += size + 1
+    }
+    assert out.len() == ids.len()
+    assert at <= data.len() + 1
+    out
+}

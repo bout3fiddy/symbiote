@@ -1,0 +1,138 @@
+namespace symbiote
+
+priv const AREA_WORDS_MAX: u64 = 4
+priv const UNNOTED: f64 = 0.35
+
+priv fn area_words(text: str) -> Set<str> {
+    let spaced = ""
+    let small = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if small && std.text.is_ascii_upper(c) { spaced.push(" ") }
+        small = std.text.is_ascii_lower(c)
+        if std.text.is_ascii_alpha(c) {
+            spaced.push_scalar(std.text.ascii_lower(c).to_u32())
+        } else {
+            spaced.push(" ")
+        }
+    }
+    let out: Set<str> = []
+    for word in spaced.split(" ") {
+        let n = word.len()
+        if n < 3 || word is "index" | "main" | "mod" | "lib" | "init" | "the" { continue }
+        if word is "src" | "crates" | "packages" | "source" { continue }
+        if n > 4 && word.ends_with("ies") {
+            out.insert("${word[..n - 3]}y")
+        } else if n > 4 && word.ends_with("s") && !word.ends_with("ss") {
+            out.insert(word[..n - 1].clone())
+        } else {
+            out.insert(word.clone())
+        }
+    }
+    move out
+}
+
+priv struct Tally {
+    own: Map<str, f64> = []
+    around: Map<str, f64> = []
+    said: Map<str, f64> = []
+    files: u64 = 0
+    noted: u64 = 0
+}
+
+priv fn count_area(mut counts: Map<str, f64>, words: Set<str>) {
+    for word in words.items_view() {
+        let n = counts.get(word) ?? 0.0
+        counts.insert(word.clone(), n + 1.0)
+    }
+}
+
+priv fn Tally.add(
+    mut tally: Tally, own: Set<str>, around: Set<str>, said: Option<Set<str>>
+) {
+    tally.files += 1
+    count_area(mut tally.own, own)
+    count_area(mut tally.around, around)
+    if said is .Some(words) {
+        tally.noted += 1
+        count_area(mut tally.said, words)
+    }
+}
+
+priv fn word_share(word: str, here: Map<str, f64>, all: Map<str, f64>, of: u64) -> f64 {
+    let count = here.get(word) ?? 0.0
+    let whole = all.get(word) ?? 1.0
+    assert count <= whole
+    let weight = if count > 1.0 { 1.0 } else { 0.3 }
+    weight * count * count / whole / std.num.max(1, of).to_f64().sqrt()
+}
+
+priv fn area_name(word: str) -> str {
+    let initials = word is "api" | "cli" | "gui" | "sdk" | "url"
+    for vowel in ["a", "e", "i", "o", "u", "y"] {
+        if word.contains(vowel) && !initials {
+            return "${word[..1].upper()}${word[1..]}"
+        }
+    }
+    word.upper()
+}
+
+priv fn area_rank(here: Tally, all: Tally, mut taken: Set<str>) -> DashboardArea {
+    let words = here.own.keys()
+    words.append_move(here.around.keys())
+    words.sort()
+    words.dedup()
+    let ranked: Vec<(str, f64)> = []
+    for word in words {
+        let told = word_share(word, here.said, all.said, here.noted)
+        let own = word_share(word, here.own, all.own, here.files) * (UNNOTED + told)
+        let count = here.around.get(word) ?? 0.0
+        let only = count / (all.around.get(word) ?? 1.0)
+        let part = word_share(word, here.around, all.around, here.files)
+        ranked.push((word.clone(), own + part * only * UNNOTED))
+    }
+    ranked.sort_by { a, b =>
+        if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { std.text.cmp(a.0, b.0) }
+    }
+    let name = ""
+    let rest: Vec<str> = []
+    for item in ranked {
+        if name.is_empty() && !taken.contains(item.0) {
+            name = item.0.clone()
+        } else if rest.len() < AREA_WORDS_MAX {
+            rest.push(item.0.clone())
+        }
+    }
+    if name.is_empty() { name = "other" }
+    taken.insert(name.clone())
+    DashboardArea { name: area_name(name), words: rest }
+}
+
+priv fn named(paths: Vec<str>, held: Vec<Vec<u64>>, notes: Map<u64, Vec<str>>)
+    -> Vec<DashboardArea> {
+    let all = Tally {}
+    let areas: Vec<Tally> = []
+    for files in held {
+        let here = Tally {}
+        for file in files {
+            let path = paths[file]
+            let slash = path.rfind("/") ?? path.len()
+            let folder = if slash < path.len() { path[..slash].clone() } else { "" }
+            let name = if slash < path.len() { path[slash + 1..].clone() } else { path.clone() }
+            let own = area_words(name[..name.find(".") ?? name.len()])
+            let around = area_words(folder)
+            around.retain { word => !own.contains(word) }
+            let said: Option<Set<str>> = if notes.lookup(file) is .Some(texts) {
+                .Some(area_words(std.text.join(texts, " ")))
+            } else { .None }
+            all.add(own, around, said)
+            here.add(own, around, said)
+        }
+        areas.push(move here)
+    }
+    assert all.files == paths.len()
+    let out: Vec<DashboardArea> = []
+    let taken: Set<str> = []
+    for area in areas { out.push(area_rank(area, all, mut taken)) }
+    move out
+}

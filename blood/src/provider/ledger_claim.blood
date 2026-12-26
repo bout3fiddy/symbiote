@@ -1,0 +1,119 @@
+namespace symbiote.budget
+
+priv const SENT: str = """
+    SELECT json_object('id', id, 'model', model, 'refusals', refusals, 'at_ms', at_ms,
+        'closes_ms', closes_ms, 'ended_ms', ended_ms, 'charge', json(charge),
+        'is_cut', json(iif(ended_ms IS NULL AND next_ms IS NOT NULL, 'true', 'false')))
+    FROM request WHERE
+    """
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Bill {
+    pub id: u64
+    pub run: u64
+    pub attempt: u64
+    pub model: str
+    pub at_ms: u64
+    pub ended_ms: u64
+    pub charge: symbiote.meter.Charge
+}
+
+pub fn Books.runs_elsewhere(b: Books, project: str) -> u64
+    needs { symbiote.store.SQLite } fails { symbiote.Error } {
+    assert !project.is_empty()
+    let sql = """
+        SELECT max(id) FROM request WHERE charge IS NULL AND next_ms IS NULL
+            AND closes_ms > ?1 AND project <> ?2 GROUP BY project, run
+        """
+    let rows = b.tx.rows(sql, ["${b.now}", project.clone()])?
+    assert rows.len() <= symbiote.meter.OPEN_MAX
+    rows.len()
+}
+
+pub fn Books.cut_off(b: Books, project: str) -> u64
+    needs { symbiote.store.SQLite } fails { symbiote.Error } {
+    assert !project.is_empty()
+    let sql = """
+        UPDATE request SET next_ms = ?2
+        WHERE project = ?1 AND charge IS NULL AND next_ms IS NULL RETURNING id
+        """
+    let next = b.now + symbiote.meter.LISTED_MS
+    let rows = b.tx.rows(sql, [project.clone(), "$next"])?
+    assert rows.len() <= symbiote.meter.OPEN_MAX
+    rows.len()
+}
+
+priv fn Books.requests(b: Books, clause: str, args: Vec<str>) -> Vec<symbiote.meter.Sent>
+    needs { symbiote.store.SQLite } fails { symbiote.Error, std.json.Bad } {
+    let found: Vec<symbiote.meter.Sent> = []
+    for row in b.tx.rows("$SENT $clause", args)? {
+        found.push(std.json.decode<symbiote.meter.Sent>(row)?)
+    }
+    found
+}
+
+pub fn Books.due(b: Books) -> Vec<symbiote.meter.Sent>
+    needs { symbiote.store.SQLite } fails { symbiote.Error, std.json.Bad } {
+    let due = "charge IS NULL AND coalesce(next_ms, closes_ms) <= CAST(?1 AS INT) ORDER BY id"
+    let sent = b.requests(due, ["${b.now}"])?
+    assert sent.len() <= symbiote.meter.OPEN_MAX
+    for item in sent { assert item.charge.is_none() }
+    sent
+}
+
+pub fn Books.claim(
+    mut b: Books,
+    sent: symbiote.meter.Sent,
+    rows: Option<Vec<symbiote.meter.Listed>>,
+) -> Option<symbiote.meter.Charge> needs { symbiote.store.SQLite }
+    fails { symbiote.Error, std.json.Bad } {
+    let found = b.requests("id = ?1", ["${sent.id}"])?
+    if found.is_empty() { fail symbiote.Error { message: "missing request" } }
+    let own = found[0]
+    assert sent.id == own.id && sent.model == own.model
+    if own.charge.is_some() { return own.charge.clone() }
+    let range = symbiote.meter.GROUP_MS + symbiote.meter.LISTED_MS
+    let start = own.at_ms.saturating_sub(range)
+    let end = own.at_ms + range
+    let group = "model = ?1 AND id <> ?2 AND at_ms BETWEEN ?3 AND ?4"
+    let near = b.requests(group, [own.model.clone(), "${own.id}", "$start", "$end"])?
+    let charge = own.reconcile(rows, near, b.now)
+    if charge is .Some(value) {
+        b.settle(own, value)?
+    } else {
+        let next = own.next_look_ms(b.now)
+        assert next > b.now
+        let sql = "UPDATE request SET next_ms = ?2 WHERE id = ?1 RETURNING id"
+        let changed = b.tx.rows(sql, ["${own.id}", "$next"])?
+        assert changed.len() == 1
+    }
+    charge
+}
+
+pub fn Books.paid(b: Books, project: str) -> Vec<Bill>
+    needs { symbiote.store.SQLite } fails { symbiote.Error, std.json.Bad } {
+    assert !project.is_empty()
+    let sql = """
+        SELECT json_object('id', id, 'run', run, 'attempt', attempt, 'model', model,
+            'at_ms', at_ms, 'ended_ms', ended_ms, 'charge', json(charge))
+        FROM request WHERE project = ?1 AND charge IS NOT NULL AND NOT entered
+        ORDER BY run, id LIMIT ?2
+        """
+    let bills: Vec<Bill> = []
+    for row in b.tx.rows(sql, [project.clone(), "$BILLS_MAX"])? {
+        bills.push(std.json.decode<Bill>(row)?)
+    }
+    assert bills.len() <= BILLS_MAX
+    bills
+}
+
+pub fn Books.entered(b: Books, ids: Vec<u64>) needs { symbiote.store.SQLite }
+    fails { symbiote.Error } {
+    assert ids.len() <= BILLS_MAX
+    let sql = """
+        UPDATE request SET entered = 1 WHERE id IN (SELECT value FROM json_each(?1)) RETURNING id
+        """
+    let changed = b.tx.rows(sql, [std.json.encode(ids)])?
+    assert changed.len() <= ids.len()
+}

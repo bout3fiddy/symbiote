@@ -111,7 +111,8 @@ priv fn refresh(repo: Repo, reference: str)
     let start = std.sys.Clock.now()
     let branch = reference[TRACKING_PREFIX.len()..].clone()
     assert !branch.is_empty()
-    let fetch: Vec<str> = ["fetch", "--quiet", "--no-tags", "origin", "refs/heads/$branch:$reference"]
+    let source = "refs/heads/$branch:$reference"
+    let fetch: Vec<str> = ["fetch", "--quiet", "--no-tags", "origin", source]
     for i in 0..UPDATE_ATTEMPTS {
         let base = repo.base()?
         let status: Vec<str> = ["status", "--porcelain=v1", "--untracked-files=normal"]

@@ -42,8 +42,7 @@ pub fn Repo.status(repo: Repo) -> str needs { std.sys.Fs, store.SQLite }
     })
 }
 
-pub fn Repo.running(repo: Repo) -> bool needs { std.sys.Fs }
-    fails { Error, std.sys.IoError } {
+pub fn Repo.running(repo: Repo) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = std.path.join(repo.state, "controller.lock")
     if !std.sys.Fs.exists(path)? { return false }
     let file = std.sys.Fs.open(path, .WriteOnlyNoFollow)?

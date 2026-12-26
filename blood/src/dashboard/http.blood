@@ -1,0 +1,170 @@
+namespace symbiote
+
+priv fn content_policy() -> str {
+    let policy = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    policy.push("frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+    policy
+}
+
+priv const WEB_PATH_MAX: u64 = 1024
+priv const WEB_BYTES_MAX: u64 = 2 * 1024 * 1024
+priv const PARAMETERS_MAX: u64 = 8
+
+priv struct Desk {
+    keys: Vec<str> = []
+    repos: Vec<Repo> = []
+    state: DashboardState = DashboardState {}
+    assets: Map<str, Response> = []
+}
+
+priv struct Response {
+    status: str = "200 OK"
+    kind: str = "application/json"
+    headers: str = "Cache-Control: no-store\r\n"
+    body: Vec<u8> = []
+    live: bool = false
+}
+
+priv struct WebRequest {
+    path: str
+    method: str
+    host: str = ""
+    site: str = ""
+    params: Map<str, str> = []
+}
+
+priv fn web_request(head: str) -> WebRequest fails { Error } {
+    let bad = Error { message: "invalid request" }
+    let lines = head.split("\r\n")
+    if lines.is_empty() { fail bad }
+    let parts = lines[0].split(" ")
+    if parts.len() != 3 || !parts[1].starts_with("/") || parts[1].len() > WEB_PATH_MAX { fail bad }
+    let target = parts[1]
+    let end = target.find("?") ?? target.len()
+    let req = WebRequest { path: target[..end].clone(), method: parts[0].clone() }
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { break }
+        let .Ok(pair) = (try line.split_once(":")) else { fail bad }
+        match pair.before.lower() {
+            "host" => {
+                if !req.host.is_empty() { fail bad }
+                req.host = pair.after.trim().lower()
+            }
+            "sec-fetch-site" => req.site = pair.after.trim().lower()
+            _ => ()
+        }
+    }
+    if end == target.len() { return move req }
+    let query = target[end + 1..].clone()
+    let entries = query.split("&")
+    for i in 0..std.num.min(entries.len(), PARAMETERS_MAX) {
+        let .Ok(pair) = (try entries[i].split_once("=")) else { continue }
+        if req.params.contains(pair.before) { continue }
+        req.params.insert(pair.before.clone(), url_text(pair.after)?)
+    }
+    assert req.params.len() <= PARAMETERS_MAX
+    move req
+}
+
+priv fn url_text(raw: str) -> str fails { Error } {
+    let bad = Error { message: "invalid URL encoding" }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0
+    while i < raw.len() {
+        let b = raw.byte(i)
+        i += 1
+        if b == '%' {
+            if i + 2 > raw.len() { fail bad }
+            let .Some(a) = std.enc.hex_nibble(raw.byte(i)) else { fail bad }
+            let .Some(c) = std.enc.hex_nibble(raw.byte(i + 1)) else { fail bad }
+            out.push_byte(a * 16 + c)
+            i += 2
+        } else {
+            out.push_byte(if b == '+' { ' ' } else { b })
+        }
+    }
+    out.to_str() catch { Malformed {} => fail bad }
+}
+
+priv fn WebRequest.welcome(req: WebRequest) -> bool {
+    let name = req.host.split(":")[0].clone()
+    if name != "localhost" && name != "127.0.0.1" && !name.ends_with(".ts.net") { return false }
+    req.path == "/" || req.site.is_empty() || req.site == "same-origin" || req.site == "none"
+}
+
+priv fn web_bytes(text: str) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.with_capacity(text.len())
+    bytes.push_str(text)
+    bytes.into_vec()
+}
+
+priv fn dashboard_answer(mut desk: Desk, head: str) -> Response
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    fails { Error } {
+    let req = web_request(head)?
+    if !req.welcome() {
+        return Response { status: "403 Forbidden", kind: "text/plain", body: web_bytes("not here") }
+    }
+    if req.method != "GET" {
+        return Response { status: "405 Method Not Allowed", kind: "text/plain" }
+    }
+    if desk.assets.lookup(req.path) is .Some(asset) { return asset.clone() }
+    if req.path == "/api/live" { return Response { kind: "text/event-stream", live: true } }
+    let output: Option<str> = try web_data(mut desk, req)
+    match output {
+        .Some(json) => Response { body: web_bytes(json) }
+        .None => Response { status: "404 Not Found", body: web_bytes("null") }
+    }
+}
+
+priv fn web_data(mut desk: Desk, req: WebRequest) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert desk.keys.len() == desk.repos.len()
+    if req.path == "/api/projects" { return std.json.encode(desk.keys) }
+    let key = req.params.get("project") ?? ""
+    let path = req.params.get("path") ?? ""
+    for i in 0..desk.keys.len() {
+        if desk.keys[i] != key { continue }
+        let repo = desk.repos[i].clone()
+        return match req.path {
+            "/api/yard" => {
+                let boot = std.num.parse_u64(req.params.get("boot") ?? "") ?? 0
+                let since = std.num.parse_u64(req.params.get("since") ?? "") ?? 0
+                yard(repo, key, boot, since, mut desk.state)?
+            }
+            "/api/run" => {
+                let id = std.num.parse_u64(req.params.get("id") ?? "") ?? 0
+                if id == 0 { fail Error { message: "no such run" } }
+                let run = std.json.decode<Map<str, std.json.Value>>(repo.inspect(id, true)?)?
+                let proof = run.get("evidence") ?? .Null
+                run.insert("evidence", .Null)
+                "{\"run\":${std.json.encode(run)},\"proof\":${proof.encode()}}"
+            }
+            "/api/file" => file_history(repo, path)?
+            "/api/invariants" => invariants(repo)?
+            "/api/source" => web_source(repo, path, req.params.get("head") ?? "")?
+            _ => fail Error { message: "no such page" }
+        }
+    }
+    fail Error { message: "no such project" }
+}
+
+priv fn web_source(repo: Repo, path: str, head: str) -> str needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    if path.starts_with("-") || !learning.safe_path(path) || learning.secret_path(path)
+        || path.split("/").contains("") || path.split("/").contains(".") {
+        fail Error { message: "bad path" }
+    }
+    let named = head.len() >= 7 && head.len() <= 64
+    for i in 0..head.len() {
+        if !std.text.is_ascii_hexdigit(head.byte(i)) { named = false }
+    }
+    if named {
+        let data: Option<str> = try git(repo.root, ["show", "$head:$path"], WEB_BYTES_MAX)
+        if data is .Some(text) { return "{\"text\":${std.json.encode(text)}}" }
+    }
+    let text = git(repo.root, ["show", "HEAD:$path"], WEB_BYTES_MAX)?
+    "{\"text\":${std.json.encode(text)}}"
+}

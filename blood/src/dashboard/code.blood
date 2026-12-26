@@ -1,0 +1,206 @@
+namespace symbiote
+
+priv const DASHBOARD_FILES_MAX: u64 = 4096
+priv const CODE_LOG_BYTES_MAX: u64 = 256 * 1024 * 1024
+priv const CODE_MONTH_MS: u64 = 30 * 24 * 60 * 60 * 1000
+priv const CODE_DAYS_MAX: u64 = 2000
+priv const TOGETHER_MAX: u64 = 12
+
+@derive(std.Json)
+priv struct DashboardFile {
+    path: str
+    lines: u32
+    branches: u32
+    hardest: Option<DashboardFunction>
+    month: u32
+    edits: u32
+    fixes: u32
+    edited_ms: u64
+}
+
+@derive(std.Json)
+priv struct DashboardDay {
+    day: str
+    code: i64 = 0
+    tests: i64 = 0
+    commits: u32 = 0
+}
+
+@derive(Copy)
+priv struct Tie {
+    imports: u8 = 0
+    edits: u32 = 0
+    closeness: f64 = 0.0
+}
+
+priv struct DashboardCode {
+    head: str = ""
+    files: Vec<DashboardFile> = []
+    days: Vec<DashboardDay> = []
+    ties: Map<u64, Tie> = []
+}
+
+@derive(std.Json)
+priv struct DashboardStats {
+    head: str = ""
+    files: Vec<DashboardFile> = []
+    days: Vec<DashboardDay> = []
+}
+
+priv fn code_view(code: DashboardCode) -> DashboardStats {
+    DashboardStats { head: code.head.clone(), files: code.files.clone(), days: code.days.clone() }
+}
+
+@derive(std.Json)
+priv struct DashboardArea {
+    name: str
+    words: Vec<str>
+}
+
+@derive(std.Json)
+priv struct DashboardMap {
+    areas: Vec<DashboardArea> = []
+    of: Vec<u64> = []
+    links: Vec<Vec<u32>> = []
+    noted: u64 = 0
+}
+
+priv struct CodeScope {
+    files: Set<str> = []
+    excluded: Set<str> = []
+    folders: Set<str> = []
+}
+
+priv fn pair(a: u64, b: u64) -> u64 {
+    assert a != b
+    assert a < DASHBOARD_FILES_MAX && b < DASHBOARD_FILES_MAX
+    (std.num.min(a, b) << 32) | std.num.max(a, b)
+}
+
+priv fn ends(key: u64) -> (u64, u64) {
+    (key >> 32, key & 0xFFFFFFFF)
+}
+
+priv fn code_folder(path: str) -> str {
+    let slash = path.rfind("/") ?? 0
+    path[..slash].clone()
+}
+
+priv fn is_test(path: str) -> bool {
+    let name = if (try path.rsplit_once("/")) is .Ok(parts) { parts.after } else { path }
+    let stem = name[..name.rfind(".") ?? name.len()]
+    if name.contains(".test.") || name.contains(".spec.") || name.contains(".e2e.") { return true }
+    if stem.ends_with("_test") || stem.starts_with("test_") { return true }
+    path.split("/").any { part => part == "test" || part == "tests" }
+}
+
+priv fn is_source(path: str) -> bool {
+    if path.ends_with(".d.ts") || path.contains(".min.") || family(path).is_none() {
+        return false
+    }
+    for part in path.split("/") {
+        match part {
+            "node_modules" | "vendor" | "dist" | "target" | "build" => return false,
+            _ => (),
+        }
+    }
+    true
+}
+
+priv fn fixes_something(subject: str) -> bool {
+    let text = std.text.ascii_lower_str(subject)
+    let at: u64 = 0
+    while at < text.len() {
+        if !std.text.is_ascii_alpha(text.byte(at)) {
+            at += 1
+            continue
+        }
+        let start = at
+        while at < text.len() && std.text.is_ascii_alpha(text.byte(at)) { at += 1 }
+        for word in ["fix", "repair", "bug", "broke", "crash", "correct", "mend"] {
+            if text[start..at].starts_with(word) { return true }
+        }
+    }
+    false
+}
+
+priv fn code_scope(project: Project) -> CodeScope fails { Error } {
+    let tree = project.tree
+    let policy = project.guidance
+    let eligible: Vec<str> = []
+    for (path, size) in tree.files {
+        if learning.source(path, size) && policy.permits(path) { eligible.push(path.clone()) }
+    }
+    let config = project.config
+    let choices = profile.choices(config, tree.paths, project.package, config.runtime, eligible)?
+    let result = CodeScope {}
+    for (path, size) in tree.files {
+        let open = learning.source(path, size) && policy.selected(path) && is_source(path)
+        let fits = choices.any { choice => config.accepts(choice.runtime, path) }
+        if open && fits && !is_test(path) {
+            result.files.insert(path.clone())
+            result.folders.insert(code_folder(path))
+        } else {
+            result.excluded.insert(path.clone())
+        }
+    }
+    assert result.files.len() + result.excluded.len() == tree.files.len()
+    assert result.folders.len() <= result.files.len()
+    result
+}
+
+priv fn counts(kept: CodeScope, path: str) -> bool {
+    if !is_source(path) || !kept.folders.contains(code_folder(path)) { return false }
+    !kept.excluded.contains(path) || is_test(path)
+}
+
+priv fn read_code(repo: Repo, now_ms: u64) -> DashboardCode
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let project = repo.discover(.None)?
+    let kept = code_scope(project)?
+    let index: Map<str, u64> = []
+    let names: Vec<str> = []
+    let ids: Vec<str> = []
+    for path in project.tree.paths {
+        if !kept.files.contains(path) { continue }
+        if names.len() == DASHBOARD_FILES_MAX { break }
+        let .Some(id) = project.tree.versions.lookup(path) else {
+            fail Error { message: "missing blob id" }
+        }
+        index.insert(path.clone(), names.len())
+        names.push(path.clone())
+        ids.push(id.clone())
+    }
+    let head = project.base.head
+    let texts = blobs(repo, ids)?
+    let log = code_log(repo, head, kept, index, now_ms)?
+    let files: Vec<DashboardFile> = []
+    for i in 0..names.len() {
+        let path = names[i]
+        let stats = measure(path, texts[i])
+        let hardest: Option<DashboardFunction> = .None
+        for item in stats.functions {
+            if hardest is .Some(best) && best.branches > item.branches { continue }
+            hardest = .Some(item.clone())
+        }
+        let past = log.past.get(path) ?? Past {}
+        files.push(DashboardFile {
+            path: path.clone(), lines: stats.lines, branches: stats.branches, hardest,
+            month: past.month, edits: past.edits, fixes: past.fixes, edited_ms: past.edited_ms,
+        })
+        if texts[i].len() > learning.SOURCE_BYTES_MAX { continue }
+        for other in local_imports(path, texts[i], names, 64) {
+            let .Some(j) = index.lookup(other) else { continue }
+            if i == j { continue }
+            let key = pair(i, j)
+            let tie = log.ties.get(key) ?? Tie {}
+            let flag: u8 = if i < j { 1 } else { 2 }
+            tie.imports = tie.imports | flag
+            log.ties.insert(key, tie)
+        }
+    }
+    assert files.len() == index.len()
+    assert files.len() <= DASHBOARD_FILES_MAX
+    DashboardCode { head: head.clone(), files, days: log.days, ties: log.ties }
+}

@@ -1,0 +1,76 @@
+namespace symbiote
+
+priv fn yard_budget(now: u64) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError } {
+    if !std.sys.Fs.exists("/usr/local/sbin/copy")? { return "null" }
+    budget.status(storage_home()?, now)?
+}
+
+priv fn poll_code(mut code: DashboardCode, repo: Repo, now: u64) -> bool
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let head = git(repo.root, ["rev-parse", "HEAD"], GIT_BYTES_MAX)?.trim()
+    if head == code.head { return false }
+    code = read_code(repo, now)?
+    true
+}
+
+priv fn hunts_limit(repo: Repo) -> Option<u64> needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let service = repo.saved<std.json.Value>("service.json", 128 * 1024)? ?? .Null
+    let .Some(limit) = (service.get("hunts_per_day") ?? .Null).as_u64() else { return .None }
+    let used = std.json.decode<u64>(repo.query(HUNTS)?[0])?
+    if used >= limit { .Some(limit) } else { .None }
+}
+
+priv fn read_service(repo: Repo) -> DeskService needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let limit: Option<Option<u64>> = try hunts_limit(repo)
+    DeskService {
+        running: repo.running()?,
+        paused: std.sys.Fs.exists(std.path.join(repo.state, "paused"))?,
+        automatic: repo.automatic()?,
+        hunts: limit ?? .None
+    }
+}
+
+priv fn poll_line(mut y: Yard, repo: Repo) -> bool needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let mark = line_mark(repo)?
+    if y.line is .Some(known) && known == mark { return false }
+    let disputed: Vec<u64> = []
+    for item in y.runs.kept.values_view() {
+        let run = item.1.view
+        if run.row is .Some(row) && run.end.bug is .Some(bug) && bug[1] == DISPUTED {
+            disputed.push(row)
+        }
+    }
+    let ids = std.json.encode(disputed)
+    let sql = """
+        SELECT json_object('id', bug.id, 'after', iif(up.kind = 'fix', up.run, NULL),
+            'of', above.id, 'outcome', bug.outcome,
+            'is_over', json(iif(bug.state = 'done', 'true', 'false')))
+        FROM line AS bug LEFT JOIN line AS up ON up.id = bug.parent
+        LEFT JOIN line AS above
+            ON above.id = iif(up.kind = 'files', up.parent, up.id) AND above.kind = 'bug'
+        WHERE bug.kind = 'bug' AND (bug.state <> 'done' OR bug.outcome = 'disputed'
+            OR up.kind = 'fix' OR above.id IS NOT NULL
+            OR bug.id IN (SELECT value FROM json_each('$ids')))
+        """
+    let rows = repo.values(sql)?
+    let found = std.json.Value.parse(invariants(repo)?)?
+    let .List { items } = (found.get("invariants") ?? .Null) else {
+        fail Error { message: "no invariants" }
+    }
+    let disputes: Vec<std.json.Value> = []
+    for rule in items.view_of() {
+        if (rule.get("outcome") ?? .Null).as_str() == .Some("disputed") {
+            disputes.push(rule.clone())
+        }
+    }
+    y.rows = move rows
+    y.disputes = move disputes
+    y.line = .Some(move mark)
+    true
+}

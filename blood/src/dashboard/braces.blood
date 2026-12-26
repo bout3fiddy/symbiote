@@ -1,0 +1,126 @@
+namespace symbiote
+
+priv struct Walk {
+    line: u32 = 1
+    word: str = ""
+    before: str = ""
+    assigned: str = ""
+    called: Vec<str> = []
+    closed: Option<str> = .None
+    pending: Option<str> = .None
+    opened: Vec<Option<u64>> = []
+    out: Measurement = Measurement {}
+}
+
+priv fn name_byte(byte: u8) -> bool {
+    std.text.is_ascii_alnum(byte) || byte == '_' || byte == '$'
+}
+
+priv fn Walk.branch(mut walk: Walk) {
+    walk.out.branches += 1
+    for i in 0..walk.opened.len() {
+        let .Some(index) = walk.opened[walk.opened.len() - 1 - i] else { continue }
+        walk.out.functions[index].branches += 1
+        assert walk.out.functions[index].branches <= walk.out.branches + 1
+        break
+    }
+    assert walk.out.branches > 0
+}
+
+priv fn Walk.token(mut walk: Walk, word: str) {
+    assert !word.is_empty()
+    if branch_word(word) { walk.branch() }
+    if walk.word == "function" || walk.word == "fn" || walk.word == "func" {
+        walk.pending = .Some(word.clone())
+    } else if word == "function" {
+        walk.pending = .Some(walk.assigned.clone())
+    }
+    walk.before = walk.word.clone()
+    walk.word = word.clone()
+}
+
+priv fn method_name(name: str) -> bool {
+    if name.is_empty() || branch_word(name) { return false }
+    match name {
+        "switch" | "with" | "function" | "match" | "return" => false,
+        _ => true,
+    }
+}
+
+priv fn Walk.start(mut walk: Walk) {
+    let name = walk.pending.clone()
+    if name.is_none() && walk.closed is .Some(method) && method_name(method) {
+        name = .Some(method.clone())
+    }
+    walk.closed = .None
+    walk.pending = .None
+    let index: Option<u64> = .None
+    if name is .Some(label) && walk.out.functions.len() < FUNCTIONS_MAX {
+        index = .Some(walk.out.functions.len())
+        let short = decisions.clipped(label, FUNCTION_NAME_MAX)
+        walk.out.functions.push(DashboardFunction { name: short, line: walk.line })
+    }
+    if walk.opened.len() < BLOCK_DEPTH_MAX { walk.opened.push(index) }
+    assert walk.opened.len() <= BLOCK_DEPTH_MAX
+    assert walk.out.functions.len() <= FUNCTIONS_MAX
+}
+
+priv fn Walk.end(mut walk: Walk) {
+    let index = walk.opened.pop() ?? .None
+    if index is .Some(at) {
+        let start = walk.out.functions[at].line
+        assert walk.line >= start
+        walk.out.functions[at].lines = walk.line - start + 1
+    }
+    walk.closed = .None
+    walk.pending = .None
+}
+
+priv fn Walk.mark(mut walk: Walk, code: str, at: u64) {
+    let next = if at + 1 < code.len() { code.byte(at + 1) } else { 0 }
+    let last = if at > 0 { code.byte(at - 1) } else { ' ' }
+    match code.byte(at) {
+        '\n' => walk.line += 1,
+        '{' => walk.start(),
+        '}' => walk.end(),
+        '(' if walk.called.len() < BLOCK_DEPTH_MAX => {
+            let named = name_byte(last) || last == '>' || last == ' '
+            walk.called.push(if named { walk.word.clone() } else { "" })
+        },
+        ')' => walk.closed = try walk.called.pop(),
+        ';' | ',' => {
+            walk.closed = .None
+            walk.pending = .None
+        },
+        '=' if next == '>' => walk.pending = .Some(walk.assigned.clone()),
+        '=' if next != '=' => {
+            let op = last is '=' | '!' | '<' | '>' | '+' | '-' | '*' | '/' | '|' | '&' | '?'
+            let local = walk.before == "const" || walk.before == "let" || walk.before == "var"
+            if !op && local { walk.assigned = walk.word.clone() }
+        },
+        ':' if last != ')' && walk.called.is_empty() => walk.assigned = walk.word.clone(),
+        '&' if next == '&' => walk.branch(),
+        '|' if next == '|' && last != '(' => walk.branch(),
+        '?' if next == '?' || (next == ' ' && last == ' ') => walk.branch(),
+        _ => (),
+    }
+    assert walk.line > 0
+}
+
+priv fn braces(code: str) -> Measurement {
+    let walk = Walk {}
+    let at: u64 = 0
+    while at < code.len() {
+        if !name_byte(code.byte(at)) {
+            walk.mark(code, at)
+            at += 1
+            continue
+        }
+        let start = at
+        while at < code.len() && name_byte(code.byte(at)) { at += 1 }
+        assert at > start
+        walk.token(code[start..at].clone())
+    }
+    assert at == code.len()
+    walk.out
+}

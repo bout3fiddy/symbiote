@@ -1,0 +1,190 @@
+namespace symbiote.budget
+
+priv const START: u64 = 1_709_251_200_000
+priv const PRICE: u64 = 50_000_000
+
+pub fn ledger_replay(scratch: str) needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let own = Origin { project: "first", run: 7, attempt: 5 }
+    listed_late(scratch, own)?
+    cut_short(scratch, own)?
+    never_listed(scratch, own, .Some([]), symbiote.meter.CALL_MS_MAX)?
+    let over = symbiote.meter.CALL_MS_MAX + symbiote.meter.DAY_MS
+    never_listed(scratch, own, .None, over)?
+    no_answer(scratch)?
+    duplicate_receipt(scratch)?
+}
+
+priv fn Books.ask(mut b: Books, owner: Option<Origin>) -> symbiote.meter.Sent
+    needs { symbiote.store.SQLite } fails { symbiote.Error, std.json.Bad } {
+    let .Sent(sent) = b.send("model", owner)? else {
+        fail symbiote.Error { message: "unexpected hold" }
+    }
+    move sent
+}
+
+priv fn receipt(id: str, amount: u64) -> symbiote.meter.Listed {
+    symbiote.meter.Listed {
+        id: id.clone(), start_ms: START + 200, end_ms: START + 900, nano_usd: amount,
+    }
+}
+
+priv fn listed_late(scratch: str, own: Origin)
+    needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "late-")?
+    defer { temp.close_quiet() }
+    let home = temp.path()
+    let owner: Option<Origin> = .Some(own.clone())
+    let lost = change(home, START) { mut books =>
+        let lost = books.ask(owner)?
+        let beside = books.ask(owner)?
+        for _ in 0..2 { books.settle(beside, .Answered(PRICE))? }
+        books.ended(lost.id)?
+        assert books.account.today.metered_calls == 1
+        assert books.account.today.unconfirmed_calls == 1
+        move lost
+    }?
+    change(home, START + 1) { mut books =>
+        assert books.claim(lost, .None)?.is_none()
+        assert books.send("model", owner)? is .Wait(_)
+        assert books.due()?.is_empty()
+        let next = Origin { project: "first", run: 8, attempt: 5 }
+        let other = Origin { project: "second", run: 7, attempt: 5 }
+        for origin in [move next, move other] {
+            let sent = books.ask(.Some(origin.clone()))?
+            books.settle(sent, .Refused)?
+        }
+        let anon = books.ask(.None)?
+        books.settle(anon, .Refused)?
+    }?
+    let later = START + 60_000
+    let row = receipt("late", 3)
+    for _ in 0..2 {
+        change(home, later) { mut books =>
+            let foreign = receipt("beside", PRICE)
+            let seen = books.claim(lost, .Some([move foreign, row.clone()]))?
+            assert seen == .Some(.Listed(row.clone()))
+            assert books.account.today.unconfirmed_calls == 0
+            assert books.account.today.metered_calls == 2
+        }?
+    }
+    change(home, later) { mut books =>
+        let paid = books.paid(own.project)?
+        assert paid.len() == 2 && paid[0].id == lost.id
+        assert paid[0].charge == .Listed(row.clone())
+        books.entered([paid[0].id, paid[1].id])?
+        assert books.paid(own.project)?.is_empty()
+    }?
+    let today = account(home, later)?.today
+    assert (today.estimated_usd * 1e9).round().to_u64() == PRICE + 3
+}
+
+priv fn cut_short(scratch: str, own: Origin)
+    needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "cut-")?
+    defer { temp.close_quiet() }
+    let home = temp.path()
+    change(home, START) { mut books =>
+        let other = Origin { project: "second", run: 7, attempt: 5 }
+        let _ = books.ask(.Some(own.clone()))?
+        let _ = books.ask(.Some(other.clone()))?
+        assert books.runs_elsewhere(own.project)? == 1
+        assert books.cut_off(own.project)? == 1
+        assert books.runs_elsewhere(other.project)? == 0
+        assert books.send("model", .Some(own.clone()))? is .Wait(_)
+        assert books.due()?.is_empty()
+    }?
+    let due = START + symbiote.meter.LISTED_MS
+    change(home, due) { mut books =>
+        let cut = books.due()?
+        assert cut.len() == 1 && cut[0].is_cut
+        let rows: Option<Vec<symbiote.meter.Listed>> = .Some([receipt("cut", 9)])
+        assert books.claim(cut[0], rows)?.is_none()
+    }?
+    change(home, due + 60_000) { mut books =>
+        let cut = books.due()?
+        let rows: Option<Vec<symbiote.meter.Listed>> = .Some([receipt("cut", 9)])
+        assert books.claim(cut[0], rows)? is .Some(.Listed(_))
+        assert books.account.today.unconfirmed_calls == 1
+    }?
+}
+
+priv fn never_listed(
+    scratch: str, own: Origin, rows: Option<Vec<symbiote.meter.Listed>>, over: u64,
+) needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "unknown-")?
+    defer { temp.close_quiet() }
+    let home = temp.path()
+    let sent = change(home, START) { mut books =>
+        let first = books.ask(.Some(own.clone()))?
+        books.ended(first.id)?
+        move first
+    }?
+    let end = START + over
+    change(home, end - 1) { mut books =>
+        assert books.claim(sent, rows)?.is_none()
+        assert books.send("model", .Some(own.clone()))? is .Wait(_)
+    }?
+    change(home, end) { mut books =>
+        assert books.claim(sent, rows)? == .Some(.Unknown)
+        let amount = (books.account.today.estimated_usd * 1e9).round().to_u64()
+        assert amount == symbiote.meter.HOLD_NANO_USD
+        assert books.account.today.unconfirmed_calls == 0
+    }?
+    let held: Option<Admission> = try change(home, end) { mut books =>
+        books.send("model", .Some(own.clone()))?
+    }
+    assert held.is_none()
+}
+
+priv fn no_answer(scratch: str) needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "full-")?
+    defer { temp.close_quiet() }
+    let home = temp.path()
+    std.sys.write_text(temp.join("budget.json")?, r#"{"usd_per_day":72}"#)?
+    change(home, START) { mut books =>
+        for run in 1..=symbiote.meter.OPEN_MAX {
+            let origin = Origin { project: "first", run, attempt: 5 }
+            let sent = books.ask(.Some(move origin))?
+            if run >= symbiote.meter.FLYING_MAX {
+                assert books.send("model", .None)? is .Wait(1000)
+                books.ended(sent.id)?
+            }
+        }
+        assert books.account.today.unconfirmed_calls.to_u64() == symbiote.meter.OPEN_MAX
+    }?
+    let extra: Option<Admission> = try change(home, START) { mut books =>
+        books.send("model", .None)?
+    }
+    assert extra.is_none()
+}
+
+priv fn duplicate_receipt(scratch: str) needs { std.sys.Fs, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "rollback-")?
+    defer { temp.close_quiet() }
+    let home = temp.path()
+    let (a, b) = change(home, START) { mut books =>
+        let a = books.ask(.None)?
+        let b = books.ask(.None)?
+        (move a, move b)
+    }?
+    let row = receipt("same", PRICE)
+    let accepted: Option<()> = try change(home, START) { mut books =>
+        books.settle(a, .Listed(row.clone()))?
+        books.settle(b, .Listed(row.clone()))?
+    }
+    assert accepted.is_none()
+    let before = account(home, START)?.today
+    assert before.unconfirmed_calls == 2 && before.metered_calls == 0
+    change(home, START) { mut books =>
+        books.settle(a, .Listed(row.clone()))?
+        books.settle(b, .Refused)?
+    }?
+    let after = account(home, START)?.today
+    assert after.unconfirmed_calls == 0 && after.metered_calls == 1
+}

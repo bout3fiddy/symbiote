@@ -1,0 +1,38 @@
+namespace symbiote
+
+priv const FONT_KIND: str = "font/woff2"
+priv const ASSET_BYTES_MAX: u64 = 512 * 1024
+
+priv fn web_assets() -> Map<str, Response> needs { std.sys.Fs, std.sys.Env }
+    fails { Error, std.sys.IoError } {
+    let source = match std.sys.Env.var("SYMBIOTE_ASSETS") {
+        .Some(dir) => dir.clone()
+        .None => {
+            let bin = std.sys.Fs.resolve("/proc/self/exe")?
+            let parent = std.path.parent(bin) ?? ""
+            std.path.join(parent, "../crates/app/dist")
+        }
+    }
+    if !source.starts_with("/") { fail Error { message: "expected absolute assets path" } }
+    let files: Vec<(str, str, str)> = [
+        ("/", "index.html.gz", "text/html; charset=utf-8"),
+        ("/app.js", "app.js.gz", "text/javascript; charset=utf-8"),
+        ("/app.css", "app.css.gz", "text/css; charset=utf-8"),
+        ("/plate.woff2", "plate.woff2", FONT_KIND.clone()),
+        ("/read.woff2", "read.woff2", FONT_KIND.clone()),
+        ("/icon.svg", "icon.svg", "image/svg+xml"),
+        ("/icon.png", "icon.png", "image/png"),
+        ("/app.webmanifest", "app.webmanifest", "application/manifest+json")
+    ]
+    let output: Map<str, Response> = []
+    for (path, file, kind) in files {
+        let local = std.path.join(source, file)
+        let body = std.sys.Fs.read_regular_bounded_nofollow(local, ASSET_BYTES_MAX)?
+        let cache = if kind == FONT_KIND { "max-age=604800" } else { "no-cache" }
+        let headers = "Cache-Control: $cache\r\n"
+        if file.ends_with(".gz") { headers.push("Content-Encoding: gzip\r\n") }
+        output.insert(path.clone(), Response { headers, kind: kind.clone(), body: body.into_vec() })
+    }
+    assert output.len() == files.len()
+    output
+}

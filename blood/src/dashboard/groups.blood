@@ -1,0 +1,167 @@
+namespace symbiote
+
+priv const GROUP_PASSES_MAX: u64 = 32
+priv const GROUP_ROUNDS_MAX: u64 = 24
+priv const SHARE_LEAST: f64 = 0.03
+
+priv struct Web {
+    held: Vec<Vec<u64>>
+    near: Vec<Map<u64, f64>>
+    inner: Vec<f64>
+}
+
+priv fn web_of(n: u64) -> Web {
+    Web {
+        held: Vec.filled(n, []),
+        near: Vec.filled(n, Map.new()),
+        inner: Vec.filled(n, 0.0)
+    }
+}
+
+priv fn add_pull(mut pulls: Map<u64, f64>, to: u64, pull: f64) {
+    let old = pulls.get(to) ?? 0.0
+    pulls.insert(to, old + pull)
+}
+
+priv fn Web.settle(web: Web) -> Option<Vec<u64>> {
+    let weights: Vec<f64> = []
+    let home: Vec<u64> = []
+    let keys: Vec<Vec<u64>> = []
+    let all = 0.0
+    for at in 0..web.held.len() {
+        let own = 0.0
+        let others = web.near[at].keys()
+        others.sort()
+        for other in others { own += web.near[at].get(other) ?? 0.0 }
+        keys.push(move others)
+        own += web.inner[at]
+        all += own
+        weights.push(own)
+        home.push(at)
+    }
+    all = all.max(1.0)
+    let totals = weights.clone()
+    let moved = false
+    for pass in 0..GROUP_PASSES_MAX {
+        let calm = true
+        for at in 0..home.len() {
+            let pulls: Map<u64, f64> = []
+            for other in keys[at] {
+                add_pull(mut pulls, home[other], web.near[at].get(other) ?? 0.0)
+            }
+            let best = home[at]
+            totals[best] -= weights[at]
+            let gain = (pulls.get(best) ?? 0.0) - weights[at] * totals[best] / all
+            let candidates = pulls.keys()
+            candidates.sort()
+            for group in candidates {
+                let won = (pulls.get(group) ?? 0.0) - weights[at] * totals[group] / all
+                if won > gain + 1e-9 {
+                    best = group
+                    gain = won
+                }
+            }
+            totals[best] += weights[at]
+            if best != home[at] { calm = false }
+            home[at] = best
+        }
+        if calm { break }
+        moved = true
+    }
+    if moved { .Some(move home) } else { .None }
+}
+
+priv fn Web.fold(web: Web, home: Vec<u64>) -> Web {
+    assert home.len() == web.held.len()
+    let places = home.clone()
+    places.sort()
+    places.dedup()
+    let place: Vec<u64> = Vec.filled(home.len(), 0)
+    for i in 0..places.len() { place[places[i]] = i }
+    let out = web_of(places.len())
+    for at in 0..home.len() {
+        let to = place[home[at]]
+        out.held[to].append_copy(web.held[at])
+        out.inner[to] += web.inner[at]
+        let others = web.near[at].keys()
+        others.sort()
+        for other in others {
+            let far = place[home[other]]
+            let pull = web.near[at].get(other) ?? 0.0
+            if far == to {
+                out.inner[to] += pull
+            } else {
+                add_pull(mut out.near[to], far, pull)
+            }
+        }
+    }
+    assert out.held.len() <= web.held.len()
+    move out
+}
+
+priv fn area_size(files: Vec<u64>, sizes: Vec<u64>) -> u64 {
+    let count: u64 = 0
+    for file in files { count += sizes[file] }
+    count
+}
+
+priv fn Web.smallest(web: Web, sizes: Vec<u64>, most: u64) -> Option<Vec<u64>> {
+    let count = web.held.len()
+    if count <= 2 { return .None }
+    let size: Vec<f64> = []
+    let home: Vec<u64> = []
+    let least: u64 = 0
+    let all = 0.0
+    for at in 0..count {
+        size.push(area_size(web.held[at], sizes).to_f64())
+        all += size[at]
+        if size[at] < size[least] { least = at }
+        home.push(at)
+    }
+    if count <= most && size[least] >= all * SHARE_LEAST { return .None }
+    let into: u64 = 0
+    let best = -1.0
+    for at in 0..count {
+        if at == least { continue }
+        let pull = (web.near[least].get(at) ?? 0.0) / size[at].max(1.0).sqrt()
+        if pull > best || (pull == best && size[at] <= size[into]) {
+            best = pull
+            into = at
+        }
+    }
+    assert into != least
+    home[least] = into
+    .Some(move home)
+}
+
+priv fn groups(sizes: Vec<u64>, pairs: Map<u64, f64>, most: u64) -> Vec<Vec<u64>> {
+    assert most > 1
+    let web = web_of(sizes.len())
+    for at in 0..sizes.len() { web.held[at].push(at) }
+    for (key, pull) in pairs.entries() {
+        let (a, b) = ends(key)
+        assert a < b && b < sizes.len()
+        web.near[a].insert(b, pull)
+        web.near[b].insert(a, pull)
+    }
+    for round in 0..GROUP_ROUNDS_MAX {
+        let .Some(home) = web.settle() else { break }
+        web = web.fold(home)
+    }
+    for round in 0..sizes.len() {
+        let .Some(home) = web.smallest(sizes, most) else { break }
+        web = web.fold(home)
+    }
+    let count: u64 = 0
+    for at in 0..web.held.len() {
+        web.held[at].sort()
+        count += web.held[at].len()
+    }
+    web.held.sort_by { a, b =>
+        let left = area_size(a, sizes)
+        let right = area_size(b, sizes)
+        if left == right { a[0].cmp(b[0]) } else { right.cmp(left) }
+    }
+    assert count == sizes.len()
+    move web.held
+}

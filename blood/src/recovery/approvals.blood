@@ -1,7 +1,7 @@
 namespace symbiote
 
 priv fn take_back_approval(tx: store.Transaction, repo: Repo, row: HeldRow, now: u64)
-    needs { store.SQLite, std.sys.Process } fails { Error, std.sys.IoError, std.json.Bad } {
+    needs { store.SQLite, std.sys.Process } fails { Error, std.json.Bad } {
     let .Some(id) = row.run else { fail Error { message: "missing run" } }
     let job = checked_approval(id, row.body)?
     let trace = single_trace(tx.rows("SELECT record FROM trace WHERE id=$id", [])?, id)?

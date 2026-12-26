@@ -1,0 +1,173 @@
+namespace symbiote
+
+priv const FUNCTIONS_MAX: u64 = 4096
+priv const BLOCK_DEPTH_MAX: u64 = 512
+priv const MEASURE_BYTES_MAX: u64 = 4 * 1024 * 1024
+priv const FUNCTION_NAME_MAX: u64 = 80
+
+@derive(std.Json)
+priv struct DashboardFunction {
+    name: str
+    line: u32
+    lines: u32 = 1
+    branches: u32 = 1
+}
+
+@derive(std.Json)
+priv struct Measurement {
+    lines: u32 = 0
+    branches: u32 = 0
+    functions: Vec<DashboardFunction> = []
+}
+
+@derive(Copy, Eq)
+priv enum Family { Braces, Script, Indents }
+
+priv fn family(path: str) -> Option<Family> {
+    let .Ok(pair) = (try path.rsplit_once(".")) else { return .None }
+    match pair.after {
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "mts" => .Some(.Script),
+        "rs" | "go" | "zig" | "swift" | "c" | "h" | "cc" | "cpp" | "java" | "kt"
+        | "cs" => .Some(.Braces),
+        "py" => .Some(.Indents),
+        _ => .None,
+    }
+}
+
+@derive(Copy, Eq)
+priv enum Inside { Code, Line, Block, Quote(u8), Pattern(bool) }
+
+priv fn opens_pattern(code: Vec<u8>) -> bool {
+    let end = code.len()
+    while end > 0 && std.text.is_ascii_space(code[end - 1]) { end -= 1 }
+    if end == 0 { return true }
+    let byte = code[end - 1]
+    if byte is '(' | ',' | '=' | ':' | '[' | '!' | '&' | '|' | '?' | '{' | '}' | ';' | '>' | '+' {
+        return true
+    }
+    if end < 6 { return false }
+    for i in 0..6 {
+        if code[end - 6 + i] != "return".byte(i) { return false }
+    }
+    true
+}
+
+priv fn enter(text: str, at: u64, lang: Family, out: Vec<u8>) -> Inside {
+    let next = if at + 1 < text.len() { text.byte(at + 1) } else { 0 }
+    let quote = at + 2 < text.len() && text.byte(at + 2) == '\''
+    match text.byte(at) {
+        '#' if lang == .Indents => .Line,
+        '/' if next == '/' && lang != .Indents => .Line,
+        '/' if next == '*' && lang != .Indents => .Block,
+        '/' if lang == .Script && opens_pattern(out) => .Pattern(false),
+        '"' => .Quote('"'),
+        '`' if lang == .Script => .Quote('`'),
+        '\'' if lang != .Braces || quote || next == '\\' => .Quote('\''),
+        _ => .Code,
+    }
+}
+
+priv fn blanked(text: str, lang: Family) -> str {
+    let out: Vec<u8> = []
+    out.reserve_u8(text.len())
+    let state = Inside.Code
+    let at: u64 = 0
+    while at < text.len() {
+        let byte = text.byte(at)
+        let keep: u8 = if byte == '\n' { '\n' } else { ' ' }
+        if state == .Code {
+            state = enter(text, at, lang, out)
+            out.push(if state == .Code { byte } else { keep })
+            at += 1
+            continue
+        }
+        let escaped = byte == '\\' && state != .Line && state != .Block
+        state = match state {
+            .Line if byte == '\n' => .Code,
+            .Block if byte == '/' && text.byte(at - 1) == '*' => .Code,
+            .Quote(mark) if byte == mark || (byte == '\n' && mark == '\'') => .Code,
+            .Pattern(_) if byte == '\n' => .Code,
+            .Pattern(_) if byte == '[' => .Pattern(true),
+            .Pattern(_) if byte == ']' => .Pattern(false),
+            .Pattern(false) if byte == '/' => .Code,
+            _ => state,
+        }
+        out.push(keep)
+        at += 1
+        if escaped && at < text.len() {
+            out.push(if text.byte(at) == '\n' { '\n' } else { ' ' })
+            at += 1
+        }
+    }
+    assert at == text.len()
+    assert out.len() == text.len()
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn branch_word(word: str) -> bool {
+    match word {
+        "if" | "for" | "while" | "case" | "catch" | "elif" | "except" | "loop" | "guard" => true,
+        _ => false,
+    }
+}
+
+priv fn branch_count(body: str) -> u32 {
+    let count: u32 = 0
+    let first: u64 = 0
+    for (at, ch) in body.char_indices() {
+        if std.text.is_alphanumeric(ch) || ch == '_' { continue }
+        let word = body[first..at]
+        if branch_word(word) || word == "and" || word == "or" { count += 1 }
+        first = at + std.text.scalar_len(body.byte(at))
+    }
+    let last = body[first..]
+    if branch_word(last) || last == "and" || last == "or" { count += 1 }
+    count
+}
+
+priv fn indents(code: str) -> Measurement {
+    let out = Measurement {}
+    let opened: Vec<(u64, u64)> = []
+    let lines = code.lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let body = line.trim_start()
+        if body.is_empty() { continue }
+        let depth = line.len() - body.len()
+        while !opened.is_empty() && opened[opened.len() - 1].0 >= depth {
+            opened.truncate(opened.len() - 1)
+        }
+        let row = (i + 1).to_u32()
+        let plain = body.strip_prefix("async ") ?? body
+        if plain.starts_with("def ") && out.functions.len() < FUNCTIONS_MAX {
+            let rest = plain[4..]
+            let name = rest[..rest.find("(") ?? rest.len()].clone()
+            opened.push((depth, out.functions.len()))
+            out.functions.push(DashboardFunction { name, line: row })
+        }
+        let count = branch_count(body)
+        out.branches += count
+        for (_, index) in opened {
+            out.functions[index].lines = row - out.functions[index].line + 1
+        }
+        if !opened.is_empty() {
+            let index = opened[opened.len() - 1].1
+            out.functions[index].branches += count
+        }
+    }
+    assert out.functions.len() <= FUNCTIONS_MAX
+    out
+}
+
+priv fn measure(path: str, text: str) -> Measurement {
+    if text.len() > MEASURE_BYTES_MAX { return Measurement {} }
+    let .Some(lang) = family(path) else { return Measurement {} }
+    let code = blanked(text, lang)
+    let out = if lang == .Indents { indents(code) } else { braces(code) }
+    for line in code.lines() {
+        if !std.text.trim_bytes(line, std.text.is_ascii_space).is_empty() { out.lines += 1 }
+    }
+    assert out.lines.to_u64() <= text.len() + 1
+    assert out.functions.len() <= FUNCTIONS_MAX
+    out
+}

@@ -1,0 +1,109 @@
+namespace symbiote
+
+@derive(Copy)
+priv struct Past {
+    month: u32 = 0
+    edits: u32 = 0
+    fixes: u32 = 0
+    edited_ms: u64 = 0
+}
+
+priv struct CodeLog {
+    past: Map<str, Past> = []
+    days: Vec<DashboardDay> = []
+    ties: Map<u64, Tie> = []
+    changed: Vec<u64> = []
+    when: u64 = 0
+    fix: bool = false
+}
+
+priv fn CodeLog.close_commit(mut log: CodeLog) {
+    let n = log.changed.len()
+    if n > 1 && n <= TOGETHER_MAX {
+        let share = 1.0 / (n - 1).to_f64()
+        for i in 0..n {
+            for j in i + 1..n {
+                if log.changed[i] == log.changed[j] { continue }
+                let key = pair(log.changed[i], log.changed[j])
+                let tie = log.ties.get(key) ?? Tie {}
+                tie.edits += 1
+                tie.closeness += share
+                log.ties.insert(key, tie)
+            }
+        }
+    }
+    log.changed.clear()
+}
+
+priv fn CodeLog.commit(mut log: CodeLog, row: str) fails { Error } {
+    let bad = Error { message: "invalid Git log header" }
+    let .Ok(stamp) = (try row.split_once(" ")) else { fail bad }
+    let time = std.num.parse_u64(stamp.before) ?? std.u64.MAX
+    if time > std.u64.MAX / 1000 { fail bad }
+    let date = stamp.after[..stamp.after.find(" ") ?? stamp.after.len()].clone()
+    if date.is_empty() { fail bad }
+    log.close_commit()
+    log.when = time * 1000
+    log.fix = fixes_something(stamp.after[date.len()..])
+    let n = log.days.len()
+    if n == 0 || log.days[n - 1].day != date {
+        let day = DashboardDay { day: date.clone() }
+        if n > 0 {
+            day.code = log.days[n - 1].code
+            day.tests = log.days[n - 1].tests
+        }
+        log.days.push(move day)
+    }
+    let last = log.days.len() - 1
+    assert log.days[last].day == date
+    log.days[last].commits += 1
+}
+
+priv fn CodeLog.track(
+    mut log: CodeLog, row: str, kept: CodeScope, index: Map<str, u64>, now_ms: u64
+) {
+    let .Ok(first) = (try row.split_once("\t")) else { return }
+    let .Ok(next) = (try first.after.split_once("\t")) else { return }
+    let path = next.after
+    if log.days.is_empty() || path.is_empty() || !counts(kept, path) { return }
+    let added = std.num.parse_i64(first.before) ?? 0
+    let cut = std.num.parse_i64(next.before) ?? 0
+    let day = log.days.len() - 1
+    if is_test(path) {
+        log.days[day].tests += added - cut
+        return
+    }
+    log.days[day].code += added - cut
+    let .Some(at) = index.lookup(path) else { return }
+    if log.changed.len() <= TOGETHER_MAX { log.changed.push(at) }
+    let item = log.past.get(path) ?? Past {}
+    item.edits += 1
+    if now_ms.saturating_sub(log.when) < CODE_MONTH_MS { item.month += 1 }
+    if log.fix { item.fixes += 1 }
+    item.edited_ms = log.when
+    assert item.edits >= item.fixes && item.edits >= item.month
+    log.past.insert(path.clone(), item)
+}
+
+priv fn code_log(
+    repo: Repo, head: str, kept: CodeScope, index: Map<str, u64>, now_ms: u64
+) -> CodeLog needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let args: Vec<str> = [
+        "log", "--reverse", "--first-parent", "-m", "--numstat", "--no-renames",
+        "--date=format-local:%Y-%m-%d", "--format=%x01%ct %cd %s", head.clone(),
+    ]
+    let data = git_bytes(repo.root, args, CODE_LOG_BYTES_MAX, [])?
+    let log = CodeLog {}
+    for line in std.text.from_utf8_lossy(data).lines() {
+        if line.starts_with("\u{1}") {
+            log.commit(line[1..])?
+        } else {
+            log.track(line, kept, index, now_ms)
+        }
+    }
+    log.close_commit()
+    let count = log.days.len()
+    if count > CODE_DAYS_MAX { log.days = log.days.slice(count - CODE_DAYS_MAX, count) }
+    assert log.days.len() <= CODE_DAYS_MAX
+    log
+}

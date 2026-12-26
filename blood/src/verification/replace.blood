@@ -51,15 +51,13 @@ priv fn replace_lines(source: str, edit: symbiote.decisions.FileEdit)
     if before.is_empty() || before.len() >= starts.len() { fail invalid(missing) }
     let found: Option<u64> = .None
     for start in 0..(starts.len() - before.len()) {
-        let matches = true
-        for i in 0..before.len() {
+        let matches = for i in 0..before.len() {
             let at = start + i
             let line = source[starts[at]..starts[at + 1]]
             if line.trim_view() != before[i].trim_view() {
-                matches = false
-                break
+                break false
             }
-        }
+        } else { true }
         if !matches { continue }
         if found.is_some() {
             fail invalid("before substring matched multiple times in ${edit.path}")

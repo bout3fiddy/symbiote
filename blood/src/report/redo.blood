@@ -139,15 +139,16 @@ priv fn can_revert(repo: Repo, project: Project, targets: Vec<str>, commit: str)
         "diff", "--no-textconv", "--no-ext-diff", "--no-renames", "--binary",
         "$commit^", commit.clone(), "--"
     ]
-    for path in sources {
+    for path in move sources {
         assert learning.safe_path(path)
         assert !learning.secret_path(path)
         let file = std.path.join(tree, path)
-        std.sys.Fs.make_dir_all(std.path.parent(file) ?? tree.clone())?
+        let .Ok(parent) = (try std.path.parent(file)) else { fail blocked }
+        std.sys.Fs.make_dir_all(parent)?
         let blob: Vec<str> = ["cat-file", "blob", "${project.base.head}:$path"]
         let data = git_bytes(repo.root, blob, learning.SOURCE_BYTES_MAX, [])?
         std.sys.Fs.write(file, data)?
-        args.push(path.clone())
+        args.push(move path)
     }
     let patch = git_bytes(repo.root, args, REDO_DIFF_MAX, []) catch {
         Error { .. } => fail blocked

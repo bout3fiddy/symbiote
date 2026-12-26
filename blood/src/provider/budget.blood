@@ -99,6 +99,11 @@ pub fn account(home: str, now_ms: u64) -> symbiote.meter.Account
     needs { std.sys.Fs, symbiote.store.SQLite } fails { symbiote.Error, std.sys.IoError } {
     let path = std.path.join(home, "ledger.db")
     let rows = symbiote.store.rows_at_version(path, SNAPSHOT, VERSION)?
+    resume(rows, limit(home)?, now_ms)?
+}
+
+priv fn resume(rows: Vec<str>, usd: f64, now_ms: u64) -> symbiote.meter.Account
+    fails { symbiote.Error } {
     assert rows.len() <= 1
     let budget = if rows.is_empty() {
         Snapshot { record: .None, pending: 0 }
@@ -114,7 +119,7 @@ pub fn account(home: str, now_ms: u64) -> symbiote.meter.Account
     } else {
         symbiote.meter.Account.new(now_ms)
     }
-    a.day_usd = limit(home)?
+    a.day_usd = usd
     if budget.pending.to_u64() > symbiote.meter.OPEN_MAX {
         fail symbiote.Error { message: "too many open requests" }
     }

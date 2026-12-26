@@ -31,7 +31,7 @@ priv fn exec(db: u64, sql: str) needs { SQLite } fails { symbiote.Error } {
     }
 }
 
-priv fn create(path: str) needs { SQLite, std.sys.Fs }
+priv fn create(path: str, schema: str) needs { SQLite, std.sys.Fs }
     fails { symbiote.Error, std.sys.IoError } {
     let file = std.sys.AtomicFile.create(path, 0o600)?
     let (temp, fd) = file.into_parts()
@@ -39,7 +39,7 @@ priv fn create(path: str) needs { SQLite, std.sys.Fs }
     defer { let _ = try std.sys.Fs.remove_os(temp) }
     std.sys.Fs.close(move fd)?
     let db = open(temp_path, READ_WRITE)?
-    let result = try exec(db, SCHEMA)
+    let result = try exec(db, schema)
     let closed = SQLite.close(db)
     if result is .Err(err) { fail err }
     check(closed)?
@@ -62,11 +62,17 @@ pub fn Transaction.rows(tx: Transaction, sql: str, args: Vec<str>) -> Vec<str>
 pub fn change<T>(path: str, work: Transaction -> T fails E)
     -> T needs { SQLite, std.sys.Fs } fails { symbiote.Error, std.sys.IoError, E } {
     assert path.ends_with("/symbiote.db")
-    if !std.sys.Fs.exists(path)? { create(path)? }
+    change_at_version(path, 16, SCHEMA, work)?
+}
+
+pub fn change_at_version<T>(path: str, version: u32, schema: str, work: Transaction -> T fails E)
+    -> T needs { SQLite, std.sys.Fs } fails { symbiote.Error, std.sys.IoError, E } {
+    assert version > 0 && !schema.is_empty()
+    if !std.sys.Fs.exists(path)? { create(path, schema)? }
     let db = open(path, READ_WRITE)?
     defer { let _ = SQLite.close(db) }
     exec(db, "PRAGMA foreign_keys=ON; PRAGMA fullfsync=ON; BEGIN IMMEDIATE")?
-    validate(db, path, 16)?
+    validate(db, path, version)?
     let result = work(Transaction { db })?
     exec(db, "COMMIT")?
     move result

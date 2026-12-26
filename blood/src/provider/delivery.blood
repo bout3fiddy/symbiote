@@ -1,6 +1,6 @@
 namespace symbiote.provider
 
-@derive(std.Json, Eq)
+@derive(Copy, std.Json, Eq)
 pub struct DeliveryReplay {
     pub advanced_main_reconciled: bool
     pub failed_gate_blocked: bool

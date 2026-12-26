@@ -1,0 +1,98 @@
+namespace symbiote
+
+priv const FILE_LOG_BYTES_MAX: u64 = 4 * 1024 * 1024
+priv const HISTORY_DAYS_MAX: u64 = 120
+priv const HARD_MAX: u64 = 12
+
+priv struct FileEdits {
+    blob: str = ""
+    edits: u32 = 0
+    fixes: u32 = 0
+}
+
+@derive(std.Json)
+priv struct FileDay {
+    day: str
+    lines: u32
+    branches: u32
+    hardest: u32
+    edits: u32
+    fixes: u32
+}
+
+@derive(std.Json)
+priv struct FileHistory {
+    path: str
+    days: Vec<FileDay> = []
+    functions: Vec<DashboardFunction> = []
+}
+
+priv fn file_edits(text: str) -> Map<str, FileEdits> {
+    let days: Map<str, FileEdits> = []
+    let date = ""
+    let fix = false
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        if line.byte(0) == 1 {
+            let at = line.find(" ") ?? line.len()
+            date = line[1..at].clone()
+            fix = fixes_something(line[at..].trim())
+            continue
+        }
+        let parts = line.split(" ")
+        if parts.len() < 4 || parts[3].len() < 40 { continue }
+        if parts[3].replace("0", "").is_empty() { continue }
+        let day = days.remove(date) ?? FileEdits {}
+        day.blob = parts[3].clone()
+        day.edits += 1
+        if fix { day.fixes += 1 }
+        assert day.fixes <= day.edits
+        days.insert(date.clone(), move day)
+    }
+    move days
+}
+
+priv fn file_history(repo: Repo, path: str) -> str needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    let invalid = Error { message: "bad path" }
+    if path.len() > WEB_PATH_MAX || path.starts_with("-") || !is_source(path) { fail invalid }
+    for ch in path.chars() {
+        if ch < 32 || (ch >= 127 && ch < 160) { fail invalid }
+    }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." { fail invalid }
+    }
+    let args: Vec<str> = [
+        "log", "--reverse", "--raw", "--no-abbrev", "--no-renames",
+        "--date=format-local:%Y-%m-%d", "--format=%x01%cd %s", "HEAD", "--", path.clone()
+    ]
+    let bytes = git_bytes(repo.root, args, FILE_LOG_BYTES_MAX, [])?
+    let days = file_edits(std.text.from_utf8_lossy(bytes.view_of()))
+    let names = days.keys()
+    names.sort()
+    let skip = names.len().saturating_sub(HISTORY_DAYS_MAX)
+    let ids: Vec<str> = []
+    for i in skip..names.len() {
+        let day = days.get(names[i]) ?? FileEdits {}
+        ids.push(move day.blob)
+    }
+    let texts = blobs(repo, ids)?
+    assert texts.len() <= HISTORY_DAYS_MAX
+    let history = FileHistory { path: path.clone() }
+    for i in 0..texts.len() {
+        let name = names[skip + i]
+        let day = days.get(name) ?? FileEdits {}
+        let found = measure(path, texts[i])
+        let hardest: u32 = 0
+        for each in found.functions { hardest = std.num.max(hardest, each.branches) }
+        history.days.push(FileDay {
+            day: name.clone(), lines: found.lines, branches: found.branches,
+            hardest, edits: day.edits, fixes: day.fixes
+        })
+        if i + 1 == texts.len() { history.functions = move found.functions }
+    }
+    history.functions.retain { item => !item.name.is_empty() }
+    history.functions.sort_by { a, b => b.branches.cmp(a.branches) }
+    if history.functions.len() > HARD_MAX { history.functions.truncate(HARD_MAX) }
+    std.json.encode(history)
+}

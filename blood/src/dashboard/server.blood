@@ -1,0 +1,301 @@
+namespace symbiote
+
+priv const SEATS: u64 = 64
+priv const FOLLOWERS: u64 = 48
+priv const HEADER_LIMIT: u64 = 16 * 1024
+priv const READ_SIZE: u64 = 2048
+priv const SECOND_NS: u64 = 1_000_000_000
+priv const PATIENCE_NS: u64 = 10 * SECOND_NS
+priv const HEARTBEAT_NS: u64 = 15 * SECOND_NS
+priv const REFRESH_NS: u64 = 700_000_000
+
+priv fn open_at(port: u16) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    if port == 0 { return .None }
+    let .Ok(reply) = (try probe_dashboard(port)) else { return .None }
+    if !reply.starts_with("HTTP/1.1 200 ") || !reply.contains(content_policy()) { return .None }
+    .Some("http://127.0.0.1:$port")
+}
+
+priv fn probe_dashboard(port: u16) -> str
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let addr = std.sys.SocketAddr.localhost(port)
+    let socket = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 1, nsec: 0 }))?
+    defer { std.sys.Net.close_quiet(move socket) }
+    std.sys.Net.set_nonblocking(socket, true)?
+    let request = "GET /api/projects HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nConnection: close\r\n\r\n"
+    std.sys.Net.send(socket, request)?
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let token = std.sys.Token { raw: 1 }
+    std.sys.Poll.register_fd(mut poller, socket.borrow(), token, .of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let reply = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + SECOND_NS
+    while reply.len() < 4096 {
+        let wait = end.saturating_sub(std.sys.Clock.now())
+        if wait == 0 || std.sys.Poll.wait(mut poller, mut events, .Some(wait))? == 0 { return "" }
+        if std.sys.Net.recv_upto(socket, mut reply, 4096 - reply.len())? == 0 { break }
+    }
+    reply.to_str() catch { Malformed {} => return "" }
+}
+
+@derive(Copy, Eq)
+priv enum PageState { Reading, Sending, Following }
+
+priv linear struct Reader {
+    socket: std.os.Fd
+    id: u64
+    state: PageState = .Reading
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    offset: u64 = 0
+    deadline: u64
+    versions: Vec<u64> = []
+}
+
+priv fn Reader.close(move reader: Reader) needs { std.sys.Net } {
+    let Reader { socket, .. } = move reader
+    std.sys.Net.close_quiet(move socket)
+}
+
+priv fn close_readers(move readers: Vec<Reader>) needs { std.sys.Net } {
+    readers.drain_with() { move reader => reader.close() }
+}
+
+priv fn disconnect(mut readers: Vec<Reader>, i: u64, mut poller: std.sys.Poller)
+    needs { std.sys.Poll, std.sys.Net } {
+    let reader = readers.swap_remove(i) catch {
+        _ => {
+            assert false
+            return
+        }
+    }
+    let _ = try std.sys.Poll.deregister_fd(mut poller, reader.socket.borrow())
+    reader.close()
+}
+
+priv fn accept_reader(
+    listener: std.os.Fd,
+    mut poller: std.sys.Poller,
+    mut readers: Vec<Reader>,
+    id: u64,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let socket = std.sys.Net.accept_nonblocking(listener)?
+    if readers.len() >= SEATS {
+        std.sys.Net.close_quiet(move socket)
+        return
+    }
+    errdefer { std.sys.Net.close_quiet(move socket) }
+    std.sys.Net.set_nonblocking(socket, true)?
+    let token = std.sys.Token { raw: id }
+    std.sys.Poll.register_fd(mut poller, socket.borrow(), token, .of(.Readable))?
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    readers.push(Reader { id, socket: move socket, deadline })
+    assert readers.len() <= SEATS
+}
+
+priv fn Reader.interest(reader: Reader, mut poller: std.sys.Poller, mode: std.sys.InterestFlag)
+    needs { std.sys.Poll } fails { std.sys.IoError } {
+    let token = std.sys.Token { raw: reader.id }
+    std.sys.Poll.modify_fd(mut poller, reader.socket.borrow(), token, .of(mode))?
+}
+
+priv fn Reader.encode(mut reader: Reader, response: Response) {
+    reader.buffer.clear()
+    if response.live {
+        reader.state = .Following
+        reader.buffer.push_str("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n")
+        reader.buffer.push_str("Cache-Control: no-store\r\nConnection: close\r\n\r\n")
+        reader.buffer.push_str("retry: 2000\n\n")
+        return
+    }
+    assert response.status.len() >= 3
+    assert response.headers.is_empty() || response.headers.ends_with("\r\n")
+    reader.state = .Sending
+    let size = response.body.len()
+    reader.buffer.push_str("HTTP/1.1 ${response.status}\r\nContent-Type: ${response.kind}\r\n")
+    reader.buffer.push_str("Content-Length: $size\r\nConnection: close\r\n")
+    reader.buffer.push_str("X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n")
+    reader.buffer.push_str("Content-Security-Policy: ${content_policy()}\r\n")
+    reader.buffer.push_str("${response.headers}\r\n")
+    reader.buffer.push_bytes(response.body)
+}
+
+priv fn Reader.read_head(mut reader: Reader, mut poller: std.sys.Poller, mut desk: Desk) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.sys.Clock,
+        std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError } {
+    let count = std.sys.Net.recv_upto(reader.socket, mut reader.buffer, READ_SIZE)?
+    if count == 0 || reader.buffer.len() > HEADER_LIMIT { return false }
+    reader.deadline = std.sys.Clock.now() + PATIENCE_NS
+    let end = reader.buffer.len()
+    if end < 4 { return true }
+    let start = end.saturating_sub(count + 3)
+    for i in start..=end - 4 {
+        if reader.buffer.byte(i) != 13 || reader.buffer.byte(i + 1) != 10 { continue }
+        if reader.buffer.byte(i + 2) != 13 || reader.buffer.byte(i + 3) != 10 { continue }
+        let head = reader.buffer.to_str() catch { Malformed {} => return false }
+        reader.encode(dashboard_answer(mut desk, head)?)
+        reader.deadline = std.sys.Clock.now() + PATIENCE_NS
+        reader.interest(mut poller, .Writable)?
+        break
+    }
+    true
+}
+
+priv fn Reader.write_more(mut reader: Reader, mut poller: std.sys.Poller) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    if reader.buffer.len() == 0 { return false }
+    assert reader.offset < reader.buffer.len()
+    let count = std.sys.Net.send_from(reader.socket, reader.buffer, reader.offset)?
+    if count == 0 { return false }
+    reader.offset += count
+    reader.deadline = std.sys.Clock.now() + PATIENCE_NS
+    assert reader.offset <= reader.buffer.len()
+    if reader.offset < reader.buffer.len() { return true }
+    if reader.state != .Following { return false }
+    reader.offset = 0
+    reader.buffer.clear()
+    reader.deadline = std.sys.Clock.now() + HEARTBEAT_NS
+    reader.interest(mut poller, .Readable)?
+    true
+}
+
+priv fn Reader.ready(mut reader: Reader, mut poller: std.sys.Poller, mut desk: Desk) -> bool
+    needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.sys.Clock,
+        std.sys.Env, store.SQLite } {
+    let keep = try {
+        if reader.state == .Reading {
+            reader.read_head(mut poller, mut desk)?
+        } else {
+            reader.write_more(mut poller)?
+        }
+    } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => true
+        std.sys.IoError { .. } => false
+        Error { .. } => false
+    }
+    keep
+}
+
+priv fn Reader.notify(mut reader: Reader, desk: Desk, versions: [u64], now: u64) {
+    assert versions.len() == desk.keys.len()
+    if reader.buffer.len() > 0 { return }
+    for i in 0..versions.len() {
+        if reader.versions.len() == i { reader.versions.push(0) }
+        if reader.versions[i] == versions[i] { continue }
+        reader.versions[i] = versions[i]
+        reader.buffer.push_str("data: ${desk.keys[i]} ${versions[i]}\n\n")
+    }
+    if reader.buffer.len() == 0 && reader.deadline <= now {
+        reader.buffer.push_str(": here\n\n")
+    }
+}
+
+priv fn limit_followers(mut readers: Vec<Reader>, mut poller: std.sys.Poller)
+    needs { std.sys.Net, std.sys.Poll } {
+    let count: u64 = 0
+    let oldest = std.u64.MAX
+    let first: u64 = 0
+    for i in 0..readers.len() {
+        if readers[i].state != .Following { continue }
+        count += 1
+        if readers[i].id < oldest {
+            oldest = readers[i].id
+            first = i
+        }
+    }
+    if count > FOLLOWERS { disconnect(mut readers, first, mut poller) }
+}
+
+priv fn dashboard_tick(
+    mut desk: Desk,
+    mut poller: std.sys.Poller,
+    mut readers: Vec<Reader>,
+    mut versions: Vec<u64>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Fs, std.sys.Clock,
+    std.sys.Env, store.SQLite } {
+    let count: u64 = 0
+    for i in 0..readers.len() {
+        if readers[i].state != .Following { continue }
+        count += 1
+    }
+    assert count <= FOLLOWERS
+    if count > 0 {
+        for i in 0..desk.keys.len() {
+            if versions.len() == i { versions.push(1) }
+            let seen: Option<u64> = try dashboard_version(desk.repos[i], mut desk.state)
+            if seen is .Some(version) { versions[i] = version }
+        }
+    }
+    let now = std.sys.Clock.now()
+    let i = readers.len()
+    while i > 0 {
+        i -= 1
+        if readers[i].state == .Following && readers[i].buffer.len() == 0 {
+            readers[i].notify(desk, versions, now)
+            if readers[i].buffer.len() == 0 { continue }
+            readers[i].deadline = now + PATIENCE_NS
+            if (try readers[i].interest(mut poller, .Writable)).is_ok() { continue }
+        } else if readers[i].deadline > now { continue }
+        disconnect(mut readers, i, mut poller)
+    }
+}
+
+priv fn serve(mut desk: Desk, port: u16, json: bool)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock,
+        std.sys.Env, store.SQLite, std.sys.Signals }
+    fails { Error, std.sys.IoError } {
+    assert !desk.keys.is_empty() && desk.keys.len() == desk.repos.len()
+    assert FOLLOWERS < SEATS && READ_SIZE < HEADER_LIMIT
+    let addr = std.sys.SocketAddr.localhost(port)
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {}) catch {
+        _ => fail Error { message: "port $port is taken, choose another" }
+    }
+    defer { std.sys.Net.close_quiet(move listener) }
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let token = std.sys.Token { raw: 0 }
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), token, .of(.Readable))?
+    let stop = std.sys.Signals.open([.Int])?
+    defer { let _ = try std.sys.Signals.close(move stop) }
+    let readers = Vec.new_linear<Reader>()
+    defer { close_readers(move readers) }
+    let events: Vec<std.sys.PollEvent> = []
+    let versions: Vec<u64> = []
+    let id: u64 = 0
+    let bound = std.sys.Net.local_port(listener)?
+    assert bound > 0
+    let url = "http://127.0.0.1:$bound"
+    let line = if json { "{\"url\":\"$url\"}" } else {
+        "Symbiote is at $url, press Ctrl C to stop"
+    }
+    std.sys.Stdio.write_out("$line\n")?
+    let beat = std.sys.Clock.now() + REFRESH_NS
+    while std.sys.Signals.try_recv(stop)?.is_none() {
+        let wait = beat.saturating_sub(std.sys.Clock.now())
+        events.clear()
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(wait))?
+        for event in events {
+            if event.token.raw == 0 {
+                id += 1
+                let _ = try accept_reader(listener, mut poller, mut readers, id)
+                continue
+            }
+            for i in 0..readers.len() {
+                if readers[i].id != event.token.raw { continue }
+                let starting = readers[i].state == .Reading
+                if event.error || !readers[i].ready(mut poller, mut desk) {
+                    disconnect(mut readers, i, mut poller)
+                } else if starting && readers[i].state == .Following {
+                    limit_followers(mut readers, mut poller)
+                }
+                break
+            }
+        }
+        if std.sys.Clock.now() >= beat {
+            dashboard_tick(mut desk, mut poller, mut readers, mut versions)
+            beat = std.sys.Clock.now() + REFRESH_NS
+        }
+    }
+}

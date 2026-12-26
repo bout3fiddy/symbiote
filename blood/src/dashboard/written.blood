@@ -1,0 +1,92 @@
+namespace symbiote
+
+priv const DESK_BATCH_MAX: u64 = 64
+priv const DESK_RUNS_MAX: u64 = 16 * 1024
+
+priv struct DashboardRuns {
+    kept: Map<u64, (u64, DashboardRun)> = []
+    active: Vec<u64> = []
+    unreadable: Set<u64> = []
+    written: u64 = 0
+    moved: bool = false
+}
+
+@derive(std.Json)
+priv struct DeskRecord {
+    written: u64
+    trace: std.json.Value
+    proof: std.json.Value
+}
+
+@derive(std.Json)
+priv struct DeskHunt {
+    hunt: RunTrace
+    finds: u64
+}
+
+priv fn desk_share(repo: Repo, bug: u64) -> u64
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let sql = """
+        SELECT json_object('hunt', json(trace.record), 'finds', (
+            SELECT count(*) FROM line WHERE kind = 'bug' AND body ->> '$.hunt' = trace.id))
+        FROM line JOIN trace ON trace.id = body ->> '$.hunt'
+        WHERE line.id = $bug AND trace.record ->> '$.run.bug' IS NULL
+        """
+    let rows = repo.query(sql)?
+    if rows.is_empty() { return 0 }
+    let item = std.json.decode<DeskHunt>(rows[0])?
+    if item.finds == 0 { fail Error { message: "no bugs for hunt" } }
+    trace_nano(item.hunt) / item.finds
+}
+
+priv fn DashboardRuns.record(mut runs: DashboardRuns, repo: Repo, at: u64, row: DeskRecord)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert row.written > runs.written
+    let ticket = row.trace.get("run") ?? .Null
+    let .Some(id) = (ticket.get("id") ?? .Null).as_u64() else {
+        fail Error { message: "a run without a number" }
+    }
+    let cost: u64 = 0
+    if (ticket.get("bug") ?? .Null).as_u64() is .Some(bug) { cost = desk_share(repo, bug)? }
+    let found: Option<DashboardRun> = try run_summary(row.trace, row.proof, cost)
+    if found is .Some(run) {
+        runs.unreadable.remove(id)
+        runs.kept.insert(id, (at, move run))
+    } else {
+        runs.unreadable.insert(id)
+    }
+    runs.written = row.written
+    runs.moved = true
+}
+
+priv fn poll_runs(mut runs: DashboardRuns, repo: Repo, at: u64) -> bool
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    for batch in 0..DESK_RUNS_MAX {
+        let sql = """
+            SELECT json_object('written', written, 'trace', json(record), 'proof', json(proof))
+            FROM trace WHERE written > ${runs.written} ORDER BY written LIMIT $DESK_BATCH_MAX
+            """
+        let rows = repo.query(sql)?
+        if rows.is_empty() { break }
+        for raw in rows { runs.record(repo, at, std.json.decode<DeskRecord>(raw)?)? }
+        if runs.kept.len() > DESK_RUNS_MAX {
+            let ids = runs.kept.keys()
+            ids.sort()
+            for i in 0..ids.len() - DESK_RUNS_MAX { runs.kept.remove(ids[i]) }
+        }
+        if rows.len() < DESK_BATCH_MAX { break }
+    }
+    let active: Vec<u64> = []
+    for job in move repo.jobs()? {
+        let .Some(id) = (job.get("id") ?? .Null).as_u64() else { continue }
+        if runs.kept.lookup(id) is .Some(item) && item.1.view.finished_ms.is_some() { continue }
+        active.push(id)
+    }
+    assert active.len() <= DESK_STEPS_MAX
+    assert runs.kept.len() <= DESK_RUNS_MAX
+    if active != runs.active {
+        runs.active = move active
+        runs.moved = true
+    }
+    runs.unreadable.is_empty()
+}

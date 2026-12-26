@@ -8,6 +8,7 @@ priv fn bad_value(flag: str, raw: str, reason: str) -> Invalid {
 priv fn option_label(flag: str) -> str {
     match flag {
         "--runs" => "--runs <RUNS>"
+        "--port" => "--port <PORT>"
         "--seed" => "--seed <SEED>"
         "--runtime" => "--runtime <RUNTIME>"
         "--file" => "--file <FILE>"
@@ -29,13 +30,14 @@ priv fn option_label(flag: str) -> str {
 
 priv fn accepts(command: str, flag: str) -> bool {
     match flag {
+        "--port" => command == "app"
         "--seed" | "--runs" | "--restart" => command == "simulate"
         "--runtime" => match command {
             "simulate" | "attach" | "prepare" | "coverage" => true
             _ => false
         }
         "--last" => command == "inbox" || command == "report"
-        "--file" => command == "learn" || command == "policy" || command == "bug" || command == "add"
+        "--file" => command is "learn" | "policy" | "bug" | "add"
         "--parent" | "--test" | "--patch" | "--overrules" => command == "add" || command == "bug"
         "--because" => command == "refuse"
         "--claim" | "--merged" | "--declined" => command == "done"

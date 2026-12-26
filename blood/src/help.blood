@@ -27,6 +27,7 @@ priv fn commands() -> Vec<Command> {
         command("pause", path, "Stop starting new work and show active runs"),
         command("resume", path, "Go on after a pause"),
         command("notify", path, "Notify the running controller after a push or check event"),
+        command("app", "[--port <PORT>] $path", "Open the read-only local dashboard"),
         command("login", "", "Check the provider configuration and local copy service"),
         command("budget", "", "Show estimated model allowance and sandbox provider capacity"),
         command("verify", path, "Run the local delivery verifier on the committed default branch"),

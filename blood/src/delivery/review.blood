@@ -114,6 +114,7 @@ priv fn proposal_at(repo: Repo, ticket: Ticket) -> Proposal needs { std.sys.Proc
     move proposal
 }
 
+@derive(Copy)
 priv struct Permission {
     source: bool
     check: bool

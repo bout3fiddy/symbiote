@@ -247,7 +247,8 @@ priv fn exercise_pair(dir: str, repaired: bool) -> Vec<decisions.Observation>
     needs { std.sys.Process, std.sys.Env } fails { Error, std.sys.IoError } {
     let observations: Vec<decisions.Observation> = []
     for _ in 0..decisions.REPLAYS {
-        let result = run_sample(dir, ["python3", "-B", "-S", "-c", "$PAIR_PROBE\nprint('SYMBIOTE_PASS')"])?
+        let probe = "$PAIR_PROBE\nprint('SYMBIOTE_PASS')"
+        let result = run_sample(dir, ["python3", "-B", "-S", "-c", probe])?
         let observation = result.observe("python")
         if repaired {
             assert observation == .Pass

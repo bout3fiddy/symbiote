@@ -10,7 +10,8 @@ priv const ROW: i32 = 100
 priv const DONE: i32 = 101
 
 pub extern service SQLite {
-    fn open(path: std.ffi.CStr, @ptr mut out: [u64], flags: i32, vfs: u64) -> i32 = "sqlite3_open_v2"
+    fn open(path: std.ffi.CStr, @ptr mut out: [u64], flags: i32, vfs: u64) -> i32
+        = "sqlite3_open_v2"
     fn exec(db: u64, query: std.ffi.CStr, callback: u64, arg: u64, err: u64) -> i32 = "sqlite3_exec"
     fn bind(stmt: u64, i: i32, value: std.ffi.CStr, size: i32, copy: u64) -> i32
         = "sqlite3_bind_text"

@@ -90,7 +90,8 @@ priv fn check_parent(repo: Repo, base: Base, commit: str)
         let upstream = remote_result(repo.root, current)?
         let known = git(repo.root, ["rev-parse", reference.clone()], GIT_BYTES_MAX)?.trim()
         let args: Vec<str> = ["merge-base", known.clone(), "HEAD"]
-        if !upstream.starts_with("$known\t") || git(repo.root, args, GIT_BYTES_MAX)?.trim() != known {
+        let ancestor = git(repo.root, args, GIT_BYTES_MAX)?.trim()
+        if !upstream.starts_with("$known\t") || ancestor != known {
             fail Error { message: "remote branch changed" }
         }
     }

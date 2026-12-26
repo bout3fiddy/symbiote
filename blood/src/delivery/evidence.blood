@@ -95,6 +95,7 @@ priv fn checked_evidence(repo: Repo, trace: RunTrace) -> Evidence
     Evidence { proof, claim, clean: passed(before, after, failure)? }
 }
 
+@derive(Copy)
 priv struct Sequence {
     prove: u64
     repair: u64

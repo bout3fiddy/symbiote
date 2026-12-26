@@ -1,0 +1,149 @@
+namespace symbiote.budget
+
+priv const REQUESTS_MAX: u64 = 200_000
+priv const BLOCKED_MS: u64 = 1_000
+priv const BILLS_MAX: u64 = 10_000
+priv const RECORD_BYTES_MAX: u64 = 4_096
+
+pub struct Books {
+    priv tx: symbiote.store.Transaction
+    pub account: symbiote.meter.Account
+    pub now: u64
+}
+
+pub struct Origin {
+    pub project: str
+    pub run: u64
+    pub attempt: u64
+}
+
+pub enum Admission { Sent(symbiote.meter.Sent), Wait(u64) }
+
+pub fn change<T: std.Storable>(home: str, now: u64, work: (mut Books) -> T fails E) -> T
+    needs { std.sys.Fs, symbiote.store.SQLite } fails { symbiote.Error, std.sys.IoError, E } {
+    let path = std.path.join(home, "ledger.db")
+    let usd = limit(home)?
+    symbiote.store.change_at_version(path, VERSION, LEDGER_SCHEMA) { tx =>
+        let account = resume(tx.rows(SNAPSHOT, [])?, usd, now)?
+        let prior = account.record()
+        let at = account.jar.at_ms
+        let books = Books { tx: tx.clone(), account: move account, now }
+        let output = work(mut books)?
+        assert books.account.jar.at_ms >= at
+        assert books.account.valid()
+        let pending = tx.rows("SELECT count(*) FROM request WHERE charge IS NULL", [])?
+        let open = books.account.today.unconfirmed_calls
+        assert pending == ["$open"]
+        if books.account.record() != prior { books.save()? }
+        move output
+    }?
+}
+
+priv fn Books.save(b: Books) needs { symbiote.store.SQLite } fails { symbiote.Error } {
+    let sql = """
+        INSERT INTO account VALUES (1, ?1)
+        ON CONFLICT (id) DO UPDATE SET record = excluded.record RETURNING id
+        """
+    let record = b.account.record()
+    assert b.account.width() <= b.account.flights
+    if record.len() > RECORD_BYTES_MAX { fail symbiote.Error { message: "record too large" } }
+    let ids = b.tx.rows(sql, [move record])?
+    assert ids == ["1"]
+}
+
+@derive(std.Json)
+priv struct Holds {
+    unpriced: u64
+    next_ms: Option<u64>
+    flying: u64
+}
+
+priv fn Books.wait(b: Books, project: str, run: str) -> u64
+    needs { symbiote.store.SQLite } fails { symbiote.Error, std.json.Bad } {
+    let sql = """
+        SELECT json_object(
+            'unpriced', EXISTS(SELECT 1 FROM request WHERE charge = '"unknown"'
+                AND project = nullif(?1,'') AND run = nullif(?2,'')),
+            'next_ms', (SELECT max(next_ms) FROM request WHERE charge IS NULL
+                AND project IS nullif(?1,'') AND run IS nullif(?2,'')),
+            'flying', (SELECT count(*) FROM request WHERE charge IS NULL
+                AND next_ms IS NULL AND closes_ms > ?3))
+        """
+    let rows = b.tx.rows(sql, [project.clone(), run.clone(), "${b.now}"])?
+    let holds = std.json.decode<Holds>(rows[0])?
+    if holds.unpriced != 0 {
+        fail symbiote.Error { message: "an earlier request has no known price" }
+    }
+    assert holds.flying <= symbiote.meter.OPEN_MAX
+    let delay = b.account.call_wait_ms(b.now)
+    if holds.flying >= symbiote.meter.FLYING_MAX || holds.next_ms.is_some() {
+        delay = std.num.max(delay, BLOCKED_MS)
+    }
+    std.num.max(delay, (holds.next_ms ?? 0).saturating_sub(b.now))
+}
+
+pub fn Books.send(mut b: Books, model: str, origin: Option<Origin>) -> Admission
+    needs { symbiote.store.SQLite } fails { symbiote.Error, std.json.Bad } {
+    assert !model.is_empty()
+    let project = ""
+    let run = ""
+    let attempt = ""
+    if origin is .Some(from) {
+        assert from.run > 0 && from.attempt > 0 && !from.project.is_empty()
+        project = from.project.clone()
+        run = "${from.run}"
+        attempt = "${from.attempt}"
+    }
+    let wait = b.wait(project, run)?
+    if wait > 0 { return .Wait(wait) }
+    if b.account.today.unconfirmed_calls.to_u64() >= symbiote.meter.OPEN_MAX {
+        fail symbiote.Error { message: "too many requests without an answer" }
+    }
+    let sent = b.account.send(model, b.now)
+    let add = """
+        INSERT INTO request (project, run, attempt, model, refusals, at_ms, closes_ms)
+        VALUES (nullif(?1,''), nullif(?2,''), nullif(?3,''), ?4, ?5, ?6, ?7) RETURNING id
+        """
+    let rows = b.tx.rows(add, [
+        move project, move run, move attempt, model.clone(),
+        "${sent.refusals}", "${sent.at_ms}", "${sent.closes_ms}",
+    ])?
+    sent.id = std.json.decode<u64>(rows[0])?
+    assert sent.id > 0 && sent.at_ms == b.now
+    if sent.id > REQUESTS_MAX {
+        let old = sent.id - REQUESTS_MAX
+        let trim = """
+            DELETE FROM request WHERE id <= ?1 AND charge <> '"unknown"'
+                AND (entered OR run IS NULL) RETURNING id
+            """
+        let _ = b.tx.rows(trim, ["$old"])?
+    }
+    .Sent(move sent)
+}
+
+pub fn Books.ended(b: Books, id: u64) needs { symbiote.store.SQLite } fails { symbiote.Error } {
+    assert id > 0
+    let sql = """
+        UPDATE request SET ended_ms = ?2, next_ms = ?3
+        WHERE id = ?1 AND charge IS NULL RETURNING id
+        """
+    let next = b.now + symbiote.meter.LISTED_MS
+    let rows = b.tx.rows(sql, ["$id", "${b.now}", "$next"])?
+    assert rows.len() <= 1
+}
+
+pub fn Books.settle(mut b: Books, sent: symbiote.meter.Sent, charge: symbiote.meter.Charge)
+    needs { symbiote.store.SQLite } fails { symbiote.Error } {
+    assert sent.id > 0
+    let sql = """
+        UPDATE request SET charge = ?2, settled_ms = ?3, ended_ms = coalesce(ended_ms, ?3),
+            entered = ?4 WHERE id = ?1 AND charge IS NULL RETURNING id
+        """
+    let record = std.json.encode(charge)
+    if record.len() > RECORD_BYTES_MAX { fail symbiote.Error { message: "record too large" } }
+    let entered = if charge == .Refused { "1" } else { "0" }
+    let rows = b.tx.rows(sql, ["${sent.id}", move record, "${b.now}", move entered])?
+    assert rows.len() <= 1
+    if !rows.is_empty() { b.account.settle(sent, charge, b.now) }
+    assert b.account.valid()
+}
