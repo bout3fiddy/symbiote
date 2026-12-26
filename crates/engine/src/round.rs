@@ -180,8 +180,8 @@ impl Controller<'_> {
             Turn::Ended(run) => ControlFlow::Break(*run),
             Turn::Recheck(fix) => ControlFlow::Break(fix.work(self.repo, workers)),
         };
-        if let Err(error) = workers.tidy(&self.repo.project()) {
-            eprintln!("Left copies of the project behind: {error:#}");
+        if let Err(error) = workers.tidy(&self.repo.project(), id) {
+            eprintln!("Left copies of run {id} behind: {error:#}");
         }
         Ok(done)
     }

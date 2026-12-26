@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use symbiote_engine::process::{self, KILLED, Ran, is_gone};
-use symbiote_engine::{Origin, Plan, RUNNER, Snapshot, open_copies};
+use symbiote_engine::{Origin, Plan, RUNNER, Snapshot, open_copies, open_runs};
 
 const TOOL: &str = "/usr/local/sbin/copy";
 const STARTED: &[u8] = b"symbiote:started\n";
@@ -263,22 +263,31 @@ pub(crate) fn script(config: &Value) -> Result<String> {
     Ok(script)
 }
 
-pub fn tidy(machine: &dyn Machine, project: &str) -> Result<()> {
+pub fn tidy(machine: &dyn Machine, project: &str, run: Option<u64>) -> Result<()> {
     assert!(!project.is_empty());
     let own = format!("talk-{}-", digest(&json!(project)));
     let names = names(machine)?;
-    let open = open_copies(project)?;
+    let (open, runs) = (open_copies(project)?, open_runs(project)?);
     assert!(open.iter().all(|name| name.starts_with(&own)));
+    let is_of_another = |name: &str| {
+        let nr = name
+            .strip_prefix(&own)
+            .and_then(|name| name.split_once('-'));
+        let nr = nr.and_then(|(nr, _)| nr.parse().ok());
+        nr.is_none_or(|nr| run.is_some_and(|run| run != nr) && runs.contains(&nr))
+    };
     let is_left = |name: &&String| {
         let mut parts = name.split('-');
         let maker = parts
             .next()
             .filter(|kind| *kind == "temp")
             .and(parts.next());
-        name.starts_with(&own) && !open.contains(name) || maker.is_some_and(is_gone)
+        !is_of_another(name) && !open.contains(name) || maker.is_some_and(is_gone)
     };
     for name in names.iter().filter(is_left) {
-        Copy::known(machine, name.clone()).drop()?;
+        if let Err(error) = Copy::known(machine, name.clone()).drop() {
+            eprintln!("Left {name}: {error:#}");
+        }
     }
     Ok(())
 }

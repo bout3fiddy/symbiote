@@ -37,7 +37,7 @@ pub use git::{Base, Repo, command as git_command, sweep};
 pub use journal::now as now_ms;
 pub use project::{Basis, Patch, Plan, RUNNER, Snapshot, normalized_text};
 pub use state::{Proposal, Record, Ticket, Undo, atomic};
-pub use talk::open_copies;
+pub use talk::{open_copies, open_runs};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -95,8 +95,8 @@ pub trait Workers {
         snapshot: &Snapshot,
         sheet: &mut Sheet,
     ) -> Result<Reply>;
-    fn tidy(&self, project: &str) -> Result<()> {
-        assert!(!project.is_empty());
+    fn tidy(&self, project: &str, run: u64) -> Result<()> {
+        assert!(!project.is_empty() && run > 0);
         Ok(())
     }
 }

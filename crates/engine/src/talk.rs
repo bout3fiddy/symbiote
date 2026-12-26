@@ -67,6 +67,15 @@ impl Origin {
     }
 }
 
+pub fn open_runs(project: &str) -> Result<Vec<u64>> {
+    assert!(!project.is_empty());
+    let sql = "SELECT json(id) FROM run WHERE record ->> '$.outcome' IS NULL
+        OR id IN (SELECT run FROM line WHERE kind = 'approval' AND state <> 'done')";
+    let open = database::store(Path::new(project)).read::<u64>(sql, [])?;
+    assert!(open.iter().all(|run| *run > 0));
+    Ok(open)
+}
+
 pub fn open_copies(project: &str) -> Result<Vec<String>> {
     assert!(!project.is_empty());
     let store = database::store(Path::new(project));

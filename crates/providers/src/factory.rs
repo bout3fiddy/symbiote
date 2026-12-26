@@ -27,7 +27,7 @@ pub fn workers(pace: &Pace, stop: fn() -> bool) -> Result<impl Workers + '_> {
 }
 
 pub fn tidy(project: &str) -> Result<()> {
-    machine::tidy(&Vm, project)
+    machine::tidy(&Vm, project, None)
 }
 
 pub fn pace() -> Result<Pace> {

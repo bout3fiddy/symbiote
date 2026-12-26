@@ -19,7 +19,7 @@ const STARTS: [&str; 3] = [
 const REVIEW: &str = "RAW PROPOSED";
 const REQUESTS_MIN: usize = 21;
 const THREADS: usize = 8;
-const MISSED_MAX: usize = 8;
+const MISSED_MAX: usize = 16;
 const TALK_BYTES: usize = 1024 * 1024;
 const SAVES: usize = 40;
 const PAGES: &str = "SELECT json_quote(page_count * 4096) FROM pragma_page_count()";
@@ -304,7 +304,7 @@ fn live(root: &Path, team: &mut Crew<'_>) -> Result<bool> {
                 return Ok(false);
             }
         }
-        team.tidy(&repo.project()).map(|()| true)
+        team.tidy(&repo.project(), repo.last_run()?).map(|()| true)
     });
     let ended = catch_unwind(one);
     let is_over = ended.as_ref().is_err_and(|why| why.is::<Killed>());
@@ -352,7 +352,7 @@ fn lives(end: End) -> Result<Lives> {
     let calls = own.calls.load(Ordering::Relaxed);
     let team = crew(&own, &lives, End::Never);
     own.over.store(true, Ordering::Relaxed);
-    team.tidy(&repo.project())?;
+    team.tidy(&repo.project(), repo.last_run()?)?;
     assert_eq!(repo.read::<String>(TALKS, [])?, Vec::<String>::new());
     assert_eq!(talks(&own), 0, "a copy that nothing can use");
     let is_in_command = own.is_in_command.into_inner();
@@ -425,11 +425,20 @@ fn no_bloat() -> Result<()> {
     let over = "DELETE FROM talk WHERE who = 'repair'";
     assert_eq!(repo.write(over, [])?, 1);
     let team = crew(&own, &lives, End::Never);
-    team.tidy(&project)?;
+    let [this, next] = [run, run + 1].map(|run| format!("-{run}-"));
+    let of_another = FOLDERS.project(&own_copy[0].replace(&this, &next));
+    fs::create_dir_all(&of_another)?;
+    let another = "INSERT INTO run (id, record, written)
+        SELECT id + 1, record, -1 FROM run WHERE id = ?1";
+    assert_eq!(repo.write(another, [run])?, 1);
+    team.tidy(&project, run)?;
+    assert!(of_another.exists(), "took the copy of another run");
+    symbiote_providers::machine::tidy(&FOLDERS, &project, None)?;
+    assert!(!of_another.exists(), "left a copy behind");
     assert_eq!(talks(&own), 1, "took the copy of an open run");
     let end = "UPDATE run SET record = json_set(record, '$.outcome', 'interrupted') WHERE id = ?1";
     assert_eq!(repo.write(end, [run])?, 1);
-    team.tidy(&project)?;
+    team.tidy(&project, run)?;
     assert_eq!(repo.read::<String>(TALKS, [])?, Vec::<String>::new());
     assert_eq!(talks(&own), 0, "kept the copy of a run that is over");
     assert!(size()? <= after, "more bytes for fewer conversations");

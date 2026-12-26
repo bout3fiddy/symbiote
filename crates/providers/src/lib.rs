@@ -57,8 +57,8 @@ impl<M: ModelProvider, S: Sandbox> Workers for Team<M, S> {
         }
     }
 
-    fn tidy(&self, project: &str) -> Result<()> {
+    fn tidy(&self, project: &str, run: u64) -> Result<()> {
         assert!(!project.is_empty());
-        machine::tidy(self.sandbox.machine(), project)
+        machine::tidy(self.sandbox.machine(), project, Some(run))
     }
 }

@@ -102,7 +102,7 @@ impl Host for Stage {
     }
 
     fn tidy(&self, project: &str) -> Result<()> {
-        machine::tidy(&FOLDERS, project)
+        machine::tidy(&FOLDERS, project, None)
     }
 
     fn show(&self, event: Event) {
