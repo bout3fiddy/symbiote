@@ -208,6 +208,7 @@ static CHECKS: AtomicUsize = AtomicUsize::new(0);
 thread_local! {
     static NAMES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
     static FREE_GB: Cell<u64> = const { Cell::new(0) };
+    static CODE: Cell<i32> = const { Cell::new(0) };
 }
 
 impl Machine for Shelf {
@@ -236,7 +237,7 @@ impl Machine for Shelf {
             _ => assert_eq!(args[0], "from"),
         });
         Ok(process::Ran {
-            code: 0,
+            code: [0, CODE.get()][usize::from(args[0] == "check")],
             size: said.len(),
             head: said.into(),
             tail: vec![],
@@ -274,7 +275,12 @@ fn shelf(case: Sample) -> Result<()> {
         let others = [all.spawn(other), all.spawn(check), all.spawn(check)];
         let mut ended = others.into_iter().map(|one| one.join());
         ended.try_for_each(|one| one.expect("a worker beside others"))
-    })
+    })?;
+    CODE.set(process::TIMED_OUT);
+    let late = check().err().context("a check without an end")?;
+    let why = late.downcast_ref::<Unavailable>().context("a verdict")?;
+    assert_eq!(why.event(), "check_timed_out");
+    Ok(())
 }
 
 struct Broken {

@@ -8,7 +8,7 @@ use std::fs::File;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use symbiote_engine::process::{self, KILLED, Ran, is_gone};
+use symbiote_engine::process::{self, KILLED, Ran, TIMED_OUT, is_gone};
 use symbiote_engine::{Origin, Plan, RUNNER, Snapshot, open_copies, open_runs, storage_home};
 
 const TOOL: &str = "/usr/local/sbin/copy";
@@ -23,13 +23,16 @@ const NAME_CHARS: usize = 12;
 const LOCK_CHARS: usize = "base-00".len();
 const NOTE_BYTES_MAX: usize = 4 * 1024;
 const NAMES_BYTES_MAX: usize = 4 * 1024 * 1024;
-pub(crate) const MACHINE: Unavailable = Unavailable("machine_unavailable");
+const MACHINE: Unavailable = Unavailable("machine_unavailable");
 const FULL: Unavailable = Unavailable("machine_out_of_disk");
 const CROWDED: Unavailable = Unavailable("machine_out_of_memory");
+const LATE: Unavailable = Unavailable("check_timed_out");
+const IDLE: Unavailable = Unavailable("check_not_started");
+pub(crate) const NEVER_RAN: [Unavailable; 2] = [MACHINE, IDLE];
 const FAULTS: [(&str, Unavailable); 4] = [
-    ("timed_out", Unavailable("check_timed_out")),
+    ("timed_out", LATE),
     ("killed", CROWDED),
-    ("not_started", Unavailable("check_not_started")),
+    ("not_started", IDLE),
     ("disk_full", FULL),
 ];
 const FAULT: &str = "SYMBIOTE_FAULT=";
@@ -207,6 +210,7 @@ impl<'a> Copy<'a> {
         if let Some((_, fault)) = known.filter(|_| ran.code != 0) {
             return Err((*fault).into());
         }
+        ensure!(ran.code != TIMED_OUT || self.verb != "check", LATE);
         ensure!(ran.code == 0, "exited with {}: {said:.2000}", ran.code);
         ensure!(ran.size == ran.head.len(), "oversized output");
         Ok(ran.head)

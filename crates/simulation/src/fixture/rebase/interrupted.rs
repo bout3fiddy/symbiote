@@ -18,7 +18,9 @@ const DAMAGES: [&str; 4] = [
 pub(super) fn replay(case: Sample) -> Result<()> {
     lost(case)?;
     killed(case)?;
-    out_of_memory(case)?;
+    cut_by_machine(case, "machine_out_of_memory", true)?;
+    cut_by_machine(case, "check_timed_out", true)?;
+    cut_by_machine(case, "check_not_started", false)?;
     restarted(case)?;
     moved_again(case)?;
     skipped(case)?;
@@ -212,7 +214,7 @@ fn killed(case: Sample) -> Result<()> {
     reopened::check_reopened(&repo, id)
 }
 
-fn out_of_memory(case: Sample) -> Result<()> {
+fn cut_by_machine(case: Sample, why: &'static str, is_counted: bool) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
     let id = proposal(&repo, case, Change::Disjoint)?.ticket.id;
@@ -222,21 +224,35 @@ fn out_of_memory(case: Sample) -> Result<()> {
         ..Default::default()
     };
     let mut probe = RebaseProbe::new(case, Verdict::Approve)?;
-    probe.inner.sandbox.kills = usize::MAX;
-    let mut step = || deliver(&repo, id, &mut host, &mut probe);
+    probe.inner.sandbox.fault = Some(why);
     for _ in 0..2 {
-        step()?;
+        deliver(&repo, id, &mut host, &mut probe)?;
     }
     for cut_off in 1..=CUT_OFFS {
-        assert!(step().is_err(), "a killed check counted");
-        if cut_off < CUT_OFFS {
-            assert!(step()?["pending"].is_object(), "did not wait");
+        let cut = deliver(&repo, id, &mut host, &mut probe);
+        assert!(cut.is_err(), "{why} counted as a verdict");
+        if cut_off < CUT_OFFS || !is_counted {
+            let waits = deliver(&repo, id, &mut host, &mut probe)?;
+            assert!(waits["pending"].is_object(), "{why}: {waits}");
             assert_eq!(waited(&repo)?, 1, "how long to wait is unknown");
         }
     }
-    assert_eq!(step()?["outcome"], "stale", "checks for ever");
-    assert_eq!((probe.dispatches, host.merges), (CUT_OFFS, 0));
-    reopened::check_reopened(&repo, id)
+    probe.inner.sandbox.fault = None;
+    let mut last = Value::Null;
+    for _ in 0..SETTLE_STEPS_MAX {
+        last = deliver(&repo, id, &mut host, &mut probe)?;
+        if last["outcome"].is_string() {
+            break;
+        }
+    }
+    let end = ["landed", "stale"][usize::from(is_counted)];
+    assert_eq!(last["outcome"], end, "{why}");
+    assert_eq!(host.merges, u32::from(!is_counted));
+    if is_counted {
+        assert_eq!(probe.dispatches, CUT_OFFS);
+        reopened::check_reopened(&repo, id)?;
+    }
+    Ok(())
 }
 
 fn lost(case: Sample) -> Result<()> {
