@@ -15,8 +15,15 @@ pub(super) fn replay() -> Result<()> {
     let repo = init(dir.path(), case)?;
     verdicts(&repo, case)?;
     let mut team = script(case)?;
-    let landed = land(&repo, round(&repo, &mut team)?)?;
+    let fixed = round(&repo, &mut team)?;
+    let older = "UPDATE run SET record = json_set(record, '$.harness_epoch', 2)";
+    assert!(repo.write(older, [])? > 0);
+    let landed = land(&repo, fixed)?;
     assert_eq!(landed.outcome, Outcome::Landed);
+    let plan = repo.plan(repo.discover(None)?, case.runtime)?;
+    assert_eq!(plan.guards.len(), 1, "the test of an older run is lost");
+    let ranked = plan.standings.rows().next();
+    assert!(ranked.is_none(), "an older run is ranked: {ranked:?}");
     came_back(&repo, case, team.model.first)?;
     fell_silent(&repo, case)
 }
