@@ -347,7 +347,11 @@ pub(crate) fn check(machine: &dyn Machine, plan: &Plan, root: &Path) -> Result<V
     assert!(!files.is_empty());
     let turn = File::create(storage_home()?.join("check.lock"))?;
     turn.lock()?;
-    let mut copy = Copy::of(machine, plan, passing())?;
+    let name = format!("temp-{}-check", std::process::id());
+    if names(machine)?.contains(&name) {
+        Copy::known(machine, name.clone()).drop()?;
+    }
+    let mut copy = Copy::of(machine, plan, name)?;
     copy.verb = "check";
     let output = copy.must(CHECK, files, limits);
     copy.drop()?;

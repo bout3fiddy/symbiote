@@ -216,17 +216,21 @@ fn kept_replay() -> Result<()> {
 
 struct Shelf;
 
+const TAKEN: i32 = 75;
+
 static CHECKS: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static NAMES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
     static FREE_GB: Cell<u64> = const { Cell::new(0) };
-    static CODE: Cell<i32> = const { Cell::new(0) };
+    static FAILS: Cell<(&str, i32)> = const { Cell::new(("", 0)) };
 }
 
 impl Machine for Shelf {
     fn call(&self, args: &[&str], _: Vec<u8>, _: [usize; 2], _: u64) -> Result<process::Ran> {
         let mut said = String::new();
+        let (verb, code) = FAILS.get();
+        let code = [0, code][usize::from(args[0] == verb)];
         NAMES.with_borrow_mut(|names| match args {
             ["list"] => said = names.iter().map(|name| format!("{name}\n")).collect(),
             ["free"] => said = format!("{}000000000\n", FREE_GB.get()),
@@ -243,14 +247,19 @@ impl Machine for Shelf {
             }
             ["publish", _, base] => names.insert(0, (*base).into()),
             ["new", _] => assert!(FREE_GB.get() > 8, "prepares on a full disk"),
+            ["drop", _] if code != 0 => {}
             ["drop", name] => {
                 let freed = names.extract_if(.., |one| one == name).count() as u64;
                 FREE_GB.set(FREE_GB.get() + 3 * freed);
             }
-            _ => assert_eq!(args[0], "from"),
+            ["from", _, name] => {
+                assert!(!names.iter().any(|one| one == name), "made {name} twice");
+                names.insert(0, (*name).into());
+            }
+            _ => panic!("{args:?}"),
         });
         Ok(process::Ran {
-            code: [0, CODE.get()][usize::from(args[0] == "check")],
+            code,
             size: said.len(),
             head: said.into(),
             tail: vec![],
@@ -289,10 +298,16 @@ fn shelf(case: Sample) -> Result<()> {
         let mut ended = others.into_iter().map(|one| one.join());
         ended.try_for_each(|one| one.expect("a worker beside others"))
     })?;
-    CODE.set(process::TIMED_OUT);
+    FAILS.set(("drop", TAKEN));
+    for _ in 0..2 {
+        assert!(check().is_err(), "left a copy behind in silence");
+        assert_eq!(NAMES.with_borrow(Vec::len), 1, "copies pile up");
+    }
+    FAILS.set(("check", process::TIMED_OUT));
     let late = check().err().context("a check without an end")?;
     let why = late.downcast_ref::<Unavailable>().context("a verdict")?;
     assert_eq!(why.0, "check_timed_out");
+    assert_eq!(NAMES.take(), [""; 0]);
     Ok(())
 }
 
