@@ -469,7 +469,7 @@ fn unattended(case: Sample) -> Result<()> {
         seen.switches.is_down.store(false, Ordering::Relaxed);
         seen.wake()?;
         assert_eq!(seen.until("provider_budget")?["wait_secs"], DAY_SECS);
-        assert!(!old.iter().any(|path| path.exists()), "kept {old:?}");
+        idle::until("old copies to go", || !old.iter().any(|path| path.exists()))?;
         assert!(of_another.path().exists(), "took what is not its own");
         assert_eq!(repo.last_run()?, 0, "worked without an allowance");
         seen.switches.is_spent.store(false, Ordering::Relaxed);
@@ -477,7 +477,7 @@ fn unattended(case: Sample) -> Result<()> {
         let old = left(seen.home)?;
         seen.wake()?;
         assert_eq!(seen.until("paused")?["wait_secs"], DAY_SECS);
-        assert!(!old.iter().any(|path| path.exists()), "kept {old:?}");
+        idle::until("old copies to go", || !old.iter().any(|path| path.exists()))?;
         assert_eq!(repo.last_run()?, 0, "worked in a pause");
         repo.pause(false)?;
         seen.wake()?;

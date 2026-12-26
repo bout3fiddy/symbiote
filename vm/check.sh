@@ -215,6 +215,7 @@ sleeping() {
 }
 
 short_of() {
+    : >"$said"
     python3 -c 'import sys, time
 for line in open("/proc/meminfo"):
     if line.startswith("MemAvailable"):
