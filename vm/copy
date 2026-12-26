@@ -108,7 +108,9 @@ case "$verb $#" in
         hold "$copy" --exclusive
         if is_base "$copy"; then
             btrfs -q subvolume delete --commit-after "$copy"
-            btrfs subvolume sync /srv/copies >/dev/null
+            exec 9<&-
+            timeout 30 btrfs subvolume sync /srv/copies >/dev/null || :
+            btrfs filesystem sync /srv/copies
         else
             btrfs -q subvolume delete "$copy"
         fi
