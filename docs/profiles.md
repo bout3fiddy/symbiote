@@ -42,7 +42,7 @@ sudo -iu symbiote sh /path/to/vm/check.sh
 
 The second command proves that the walls hold: it reports everything that gets through.
 
-A project is prepared once for each commit and set of dependencies, with internet. Every model and every check then gets its own copy of that within a second, without internet. A copy takes only the space of what is changed in it. Prepared projects are kept; when less than 8 GB are free, each new one replaces the oldest.
+A project is prepared once for each commit and set of dependencies, with internet. Every model and every check then gets its own copy of that within a second, without internet. A copy takes only the space of what is changed in it. Prepared projects are kept; when less than 8 GB are free, the oldest that no step needs go first.
 
 A command of a model may take 2 minutes unless it asks for more, preparing a project 25, and a full check 50. Symbiote keeps 1.5 GB of the memory for itself, the checks have a quarter of the whole, and the models get the rest. Full checks run one at a time. A check also goes first at the processors, so busy models don't make a test miss its time limit. A check that runs out of time, memory or disk says nothing about a fix, so the step is tried again later.
 

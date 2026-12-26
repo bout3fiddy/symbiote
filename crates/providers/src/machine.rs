@@ -2,6 +2,7 @@ use crate::sandbox::{OUTPUT_BYTES_MAX, Unavailable, archive};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
@@ -19,6 +20,7 @@ const CHECK_SECS: u64 = 3000;
 const SPARE_BYTES: u64 = 512 * 1024 * 1024;
 const BASES_SPARE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const NAME_CHARS: usize = 12;
+const LOCK_CHARS: usize = "base-00".len();
 const NOTE_BYTES_MAX: usize = 4 * 1024;
 const NAMES_BYTES_MAX: usize = 4 * 1024 * 1024;
 pub(crate) const MACHINE: Unavailable = Unavailable("machine_unavailable");
@@ -48,6 +50,8 @@ const _: () = {
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+thread_local!(static NEEDED: Cell<Option<File>> = const { Cell::new(None) });
 
 pub trait Machine: Sync {
     fn call(&self, args: &[&str], input: Vec<u8>, kept: [usize; 2], secs: u64) -> Result<Ran>;
@@ -218,9 +222,41 @@ pub(crate) fn base(plan: &Plan) -> String {
     format!("base-{}", digest(&same))
 }
 
+fn lock_of(base: &str) -> Result<File> {
+    assert!(base.starts_with("base-"));
+    let few = base.get(..LOCK_CHARS).context("no base")?;
+    let locks = storage_home()?.join("bases");
+    std::fs::create_dir_all(&locks)?;
+    assert!(few.len() > "base-".len());
+    Ok(File::create(locks.join(few))?)
+}
+
+fn make_room(machine: &dyn Machine, names: &[String]) -> Result<()> {
+    assert!(names.len() <= NAMES_BYTES_MAX);
+    assert!(names.iter().all(|name| !name.is_empty()));
+    for base in names.iter().rev().filter(|name| name.starts_with("base-")) {
+        let free = free(machine).context(MACHINE)?;
+        if free >= BASES_SPARE_BYTES {
+            break;
+        }
+        let lock = lock_of(base)?;
+        if lock.try_lock().is_ok()
+            && let Err(error) = verb(machine, &["drop", base])
+        {
+            eprintln!("Left {base} with {free} bytes free: {error:#}");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -> Result<()> {
     let base = base(plan);
-    if names(machine)?.contains(&base) {
+    let lock = lock_of(&base)?;
+    lock.lock_shared()?;
+    NEEDED.set(Some(lock));
+    let bases = names(machine)?;
+    make_room(machine, &bases)?;
+    if bases.contains(&base) {
         return Ok(());
     }
     let draft = Copy::known(machine, passing());
@@ -254,11 +290,6 @@ pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -
             .context("no reason")?
             .context("sandbox preparation failed")
     );
-    let old = |name: &&String| name.starts_with("base-") && **name != base;
-    let is_short = free(machine)? < BASES_SPARE_BYTES;
-    if let Some(oldest) = bases.iter().rfind(old).filter(|_| is_short) {
-        verb(machine, &["drop", oldest])?;
-    }
     Ok(())
 }
 

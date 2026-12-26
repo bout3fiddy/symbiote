@@ -15,7 +15,7 @@ copy() {
 }
 
 drop() {
-    for name in check-made check-base check-a check-b check-c; do
+    for name in check-made check-base check-room check-a check-b check-c; do
         copy drop "$name" 2>/dev/null || true
     done
 }
@@ -66,6 +66,17 @@ files() {
     expect blocked "no file of Symbiote" check-a off "cat $secret || ls $HOME || ls /home/user"
     expect blocked "no such file by way of a process" check-a off "cat /proc/*/root$secret"
     expect blocked "no file left open" check-a off "ls /proc/self/fd/9 /proc/1/fd/9"
+}
+
+room() {
+    before=$(copy free)
+    copy new check-c
+    copy run check-c off 60 sh -c "head -c 400M /dev/urandom >file"
+    copy publish check-c check-room
+    [ $((before - $(copy free))) -ge 300000000 ] && taken=1 || taken=0
+    copy drop check-room
+    [ $((before - $(copy free))) -ge 100000000 ] && left=1 || left=0
+    result "$taken $left" "1 0" "a dropped base gives its room back at once"
 }
 
 rights() {
@@ -181,6 +192,7 @@ drop
 trap end EXIT
 copy new check-made
 files
+room
 rights
 network
 ends

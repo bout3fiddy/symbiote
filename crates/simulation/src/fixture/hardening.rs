@@ -11,7 +11,6 @@ use told::approve;
 
 const FIX: [&str; 3] = ["range.ts", "Math.max", "Math.min"];
 const TEST: &str = "range.test.ts";
-const BASES: usize = 9;
 const EQUAL: &str = "expect(clampToMaximum(5, 5)).toBe(5)";
 
 const NAME: &str = "a number never passes its limit";
@@ -208,7 +207,7 @@ static CHECKS: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     static NAMES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
-    static FREE: Cell<&'static str> = const { Cell::new("") };
+    static FREE_GB: Cell<u64> = const { Cell::new(0) };
 }
 
 impl Machine for Shelf {
@@ -216,7 +215,7 @@ impl Machine for Shelf {
         let mut said = String::new();
         NAMES.with_borrow_mut(|names| match args {
             ["list"] => said = names.iter().map(|name| format!("{name}\n")).collect(),
-            ["free"] => said += FREE.get(),
+            ["free"] => said = format!("{}000000000\n", FREE_GB.get()),
             ["run", ..] => said += "symbiote:started\n",
             ["check", ..] => {
                 assert_eq!(
@@ -229,8 +228,12 @@ impl Machine for Shelf {
                 said += "symbiote:started\n";
             }
             ["publish", _, base] => names.insert(0, (*base).into()),
-            ["drop", name] => names.retain(|one| one != name),
-            _ => assert!(["new", "from"].contains(&args[0])),
+            ["new", _] => assert!(FREE_GB.get() > 8, "prepares on a full disk"),
+            ["drop", name] => {
+                let freed = names.extract_if(.., |one| one == name).count() as u64;
+                FREE_GB.set(FREE_GB.get() + 3 * freed);
+            }
+            _ => assert_eq!(args[0], "from"),
         });
         Ok(process::Ran {
             code: 0,
@@ -241,30 +244,36 @@ impl Machine for Shelf {
     }
 }
 
-fn bases_kept(case: Sample) -> Result<()> {
+fn shelf(case: Sample) -> Result<()> {
     let dir = tempdir()?;
     let repo = init(dir.path(), case)?;
-    let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
+    let plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
     let snapshot = repo.snapshot(&plan)?;
-    NAMES.set((0..BASES).map(|nr| format!("base-{nr}")).collect());
-    for (setup, free, kept, oldest) in [
-        ("one", "99000000000", BASES + 1, BASES - 1),
-        ("two", "4000000000", BASES + 1, BASES - 2),
-        ("two", "4000000000", BASES + 1, BASES - 2),
-    ] {
+    let prepared = |setup: &str, names: &[String], free_gb: u64| -> Result<Vec<String>> {
+        let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
         plan.recipe.setup = vec![vec![setup.into()]];
-        FREE.set(free);
+        NAMES.set(names.to_vec());
+        FREE_GB.set(free_gb);
         Local(&Shelf).prepare(&plan, &snapshot)?;
-        let names = NAMES.with_borrow(Clone::clone);
-        assert_eq!(names.len(), kept, "{setup}: {names:?}");
-        assert_eq!(names.last(), Some(&format!("base-{oldest}")), "{setup}");
-    }
+        Ok(NAMES.take())
+    };
+    let old: Vec<_> = (10..19).map(|nr| format!("base-{nr}")).collect();
+    let mut names = prepared("one", &old, 99)?;
+    assert_eq!(names[1..], old, "took a base with enough room");
+    names.rotate_left(1);
+    let other = || -> Result<()> {
+        let left = prepared("two", &names, 1)?;
+        assert_eq!(left[1..], [&names[..6], &names[9..]].concat());
+        let again = prepared("two", &left, 1)?;
+        assert_eq!(again, [&left[..4], &left[7..]].concat());
+        Ok(())
+    };
     fs::write(snapshot.path().join(RUNNER), "")?;
     let check = || Local(&Shelf).run(&plan, snapshot.path()).map(|_| ());
     std::thread::scope(|all| {
-        let both = [(); 2].map(|()| all.spawn(check));
-        both.into_iter()
-            .try_for_each(|one| one.join().expect("one check at a time"))
+        let others = [all.spawn(other), all.spawn(check), all.spawn(check)];
+        let mut ended = others.into_iter().map(|one| one.join());
+        ended.try_for_each(|one| one.expect("a worker beside others"))
     })
 }
 
@@ -422,7 +431,7 @@ pub(super) fn hardening_replay() -> Result<()> {
     let repo = init(dir.path(), case)?;
     install_checks(&repo)?;
     reject_weakened(&repo)?;
-    bases_kept(case)?;
+    shelf(case)?;
     let mut team = Team {
         model: HardenModel {
             turn: 0,

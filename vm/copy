@@ -106,7 +106,12 @@ case "$verb $#" in
         copy=$(at "$1")
         end "$1"
         hold "$copy" --exclusive
-        btrfs -q subvolume delete "$copy"
+        if is_base "$copy"; then
+            btrfs -q subvolume delete --commit-after "$copy"
+            btrfs subvolume sync /srv/copies >/dev/null
+        else
+            btrfs -q subvolume delete "$copy"
+        fi
         ;;
     run\ * | check\ *)
         [ $# -ge 4 ] || usage
