@@ -429,11 +429,14 @@ pub(crate) fn hand_over(
 }
 
 impl Snapshot {
-    fn fits(&self, plan: &Plan, edit: &Edit) -> Result<(), String> {
-        assert!(!edit.edits.is_empty());
+    pub fn fitting(&self, plan: &Plan, mut edit: Edit) -> Result<Edit, String> {
         assert!(!plan.target.is_empty());
-        self.try_patched(plan, edit)?;
-        self.kept_tests(plan, edit).map(drop)
+        let patches = self.try_patched(plan, &edit)?;
+        assert!((1..=plan.files_max()).contains(&patches.len()));
+        self.kept_tests(plan, &edit)?;
+        edit.test = edit.test.filter(|_| plan.kept_test.is_ok());
+        assert!(edit.test.is_some() || plan.kept_test.is_err());
+        Ok(edit)
     }
 
     pub(crate) fn hand_in(&self, plan: &Plan, given: &Row, sheet: &mut Sheet) -> Result<Reply> {
@@ -445,10 +448,9 @@ impl Snapshot {
         };
         sheet.over.push("repair".into());
         let edit: Edit = serde_json::from_value(edit.clone())?;
-        let fits = self.fits(plan, &edit);
-        let is_fit = fits.is_ok();
-        sheet.correction = fits.err().map(|why| json!({"patch_error": why}));
-        Ok(Reply::Repair(is_fit.then_some(edit)))
+        let fits = self.fitting(plan, edit);
+        sheet.correction = fits.as_ref().err().map(|why| json!({"patch_error": why}));
+        Ok(Reply::Repair(fits.ok()))
     }
 }
 
@@ -622,9 +624,8 @@ impl Repo {
             edits: snapshot.edits(&plan, told.patch.as_deref().unwrap_or_default())?,
         };
         assert!(!edit.edits.is_empty());
-        let fits = snapshot.fits(&plan, &edit);
-        fits.map_err(|why| anyhow!("the patch does not fit: {why}"))?;
-        Ok(edit)
+        let fits = snapshot.fitting(&plan, edit);
+        fits.map_err(|why| anyhow!("the patch does not fit: {why}"))
     }
 
     pub(crate) fn given(&self, kind: Kind, above: Option<u64>) -> Result<Option<Row>> {

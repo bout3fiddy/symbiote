@@ -225,7 +225,8 @@ fn after(edit: Edit, task: Exchange<'_>, sheet: &mut Sheet) -> Result<Edit> {
         edits,
         ..edit.clone()
     });
-    let changed = edits.and_then(|edit| fitting(edit, desk.place).ok());
+    let (plan, snapshot) = desk.place;
+    let changed = edits.and_then(|edit| snapshot.fitting(plan, edit).ok());
     assert!(code == 0 || changed.is_none());
     let is_refused = code == 0 && changed.is_none();
     sheet.meter.checks.push(Check {
@@ -249,15 +250,8 @@ fn proposal(data: &Value, desk: &mut Desk<'_>) -> Result<Result<Edit, String>> {
         test: text("test"),
         invariant: clean_summary(text("invariant")),
     };
-    Ok(fitting(edit, desk.place))
-}
-
-fn fitting(edit: Edit, (plan, snapshot): (&Plan, &Snapshot)) -> Result<Edit, String> {
-    let patches = snapshot.try_patched(plan, &edit)?;
-    assert!(!patches.is_empty());
-    assert!(patches.len() <= plan.files_max());
-    snapshot.kept_tests(plan, &edit)?;
-    Ok(edit)
+    let (plan, snapshot) = desk.place;
+    Ok(snapshot.fitting(plan, edit))
 }
 
 fn clean_text(text: Option<String>, max: usize) -> Option<String> {

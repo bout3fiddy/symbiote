@@ -46,8 +46,11 @@ fn rechecks() {
         judge_reasons: vec![],
     };
     let lost = Step::Stop(Outcome::Stale);
-    let own = Some("limit test");
-    for (is_touched, test) in [(false, None), (true, None), (false, own), (true, own)] {
+    let tests = [None, Some(""), Some("limit test")];
+    let ways = tests
+        .into_iter()
+        .flat_map(|test| [(false, test), (true, test)]);
+    for (is_touched, test) in ways {
         let edit = Edit {
             invariant: None,
             test: test.map(str::to_owned),
@@ -60,7 +63,7 @@ fn rechecks() {
             false => Step::Publish(fix.clone()),
         };
         let first = match test {
-            None => Step::Prove(claim.clone()),
+            None | Some("") => Step::Prove(claim.clone()),
             Some(_) => checked.clone(),
         };
         for (done, next) in [

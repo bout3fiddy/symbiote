@@ -404,7 +404,11 @@ impl Step {
 
     pub fn after_recheck(known: Candidate, done: Option<(Action, bool)>, is_touched: bool) -> Self {
         use Action::{Prove, Review, Verify};
-        let has_test = known.edit.test.is_some();
+        let has_test = known
+            .edit
+            .test
+            .as_ref()
+            .is_some_and(|test| !test.is_empty());
         let next = match done {
             None if !has_test => Self::Prove(known.proof.claim),
             Some((Prove, true)) => Self::Verify(known),

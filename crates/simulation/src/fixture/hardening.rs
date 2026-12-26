@@ -387,7 +387,16 @@ fn out_of_reach(case: Sample) -> Result<()> {
     assert_eq!(place(false)?.kept_test, Ok(TEST.into()));
     std::os::unix::fs::symlink("gone.ts", &file)?;
     let none = Err("no test file here may be changed");
-    assert_eq!(place(true)?.kept_test, none, "a test instead of a link");
+    let plan = place(true)?;
+    assert_eq!(plan.kept_test, none, "a test instead of a link");
+    for test in ["", NAME] {
+        let mut fix = case.fix();
+        fix["test"] = json!(test);
+        let snapshot = repo.snapshot(&plan)?;
+        let fit = snapshot.fitting(&plan, serde_json::from_value(fix)?);
+        let fit = fit.map_err(anyhow::Error::msg)?;
+        assert_eq!(fit.test, None, "a test that nobody ran: {test:?}");
+    }
     let near = format!("{TEST}x");
     for path in ["a.test.ts", &near, "z.test.ts"] {
         fs::write(dir.path().join(path), IMPORTS)?;
