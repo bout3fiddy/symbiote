@@ -30,7 +30,8 @@ pub(super) fn replay() -> Result<()> {
     out_of_turns((&plan, &snapshot), case)?;
     checks_shown((&plan, &snapshot), case)?;
     machine_fails((&plan, &snapshot), case)?;
-    after_hand_in((&mut plan, &snapshot), case)
+    after_hand_in((&mut plan, &snapshot), case)?;
+    odd_hand_ins(&repo, case)
 }
 
 pub(super) struct Watched {
@@ -326,11 +327,17 @@ fn after_hand_in((plan, snapshot): (&mut Plan, &Snapshot), case: Sample) -> Resu
         json!({"invariant":"The limit holds."}),
     ];
     let tidy = format!("printf '{}' >>{path}", TIDY.replace('\n', "\\n"));
+    let (plain, odd) = ("git config diff.noprefix true", "printf '// \\377\\n'");
     let many = format!("yes '{}' | head -n 200 >>{path}", TIDY.trim());
     for (command, is_kept, noted) in [
-        (format!("{tidy}; echo x >{NOTE}"), true, ("after", 0)),
+        (
+            format!("{plain}; {tidy}; echo x >{NOTE}"),
+            true,
+            ("after", 0),
+        ),
         (format!("{tidy}; exit 3"), false, ("after", 3)),
         (many, false, ("after_refused", 0)),
+        (format!("{odd} >>{path}"), false, ("after_refused", 0)),
     ] {
         let command = ["bash", "-c", &command].map(str::to_owned);
         plan.after = [(Action::Repair, command.into())].into();
@@ -348,6 +355,52 @@ fn after_hand_in((plan, snapshot): (&mut Plan, &Snapshot), case: Sample) -> Resu
         let checks = sheet.meter.checks.iter();
         let seen: Vec<_> = checks.map(|check| (&*check.phase, check.code)).collect();
         assert_eq!(seen, [noted]);
+    }
+    Ok(())
+}
+
+fn odd_hand_ins(repo: &Repo, case: Sample) -> Result<()> {
+    let (path, fixed) = (case.path, case.source.replace(case.before, case.after));
+    let policy = repo.root.join(".git/policy.json");
+    let two = json!({"max_files":2,"hardening_paths":[NEARBY]});
+    fs::write(&policy, two.to_string())?;
+    repo.policy(Some(&policy))?;
+    let choices = repo.discover(Some(case.runtime))?;
+    let plan = repo.plan_for_target(choices, case.runtime, path, None, None)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let test = fixture_text(snapshot.path().join(NEARBY))?;
+    let write = format!("git config diff.noprefix true; cat >{path} <<'END'\n{fixed}END\n");
+    let done = json!({"invariant":"The limit holds."});
+    let odd = [
+        json!([format!("{write}printf '// \\377\\n' >>{path}")]),
+        done.clone(),
+        json!([format!(
+            "{write}printf '%s\\r// more\\n' \"$(cat {NEARBY})\" >{NEARBY}"
+        )]),
+        done.clone(),
+        json!([format!("git show HEAD:{NEARBY} >{NEARBY}")]),
+        done.clone(),
+    ];
+    let own = [json!([format!("{write}echo '// more' >>{NEARBY}")]), done];
+    let mut its_test = proven(case);
+    if let Step::Repair(Proof { claim, .. }) = &mut its_test {
+        (claim.existing, claim.probe) = (Some(NEARBY.into()), test);
+    }
+    let whys = ["not UTF-8", "must keep every line"];
+    for (step, says, whys) in [(proven(case), &odd[..], &whys[..]), (its_test, &own, &[])] {
+        let place = (&plan, &snapshot);
+        let (reply, heard, _) = talk(&step, place, says, Watched::new(None));
+        let Reply::Repair(Some(fix)) = reply? else {
+            bail!("no fix: {heard:?}")
+        };
+        let files = snapshot.try_patched(&plan, &fix);
+        let files = files.map_err(anyhow::Error::msg)?;
+        assert_eq!(files.len(), 1, "changed the test of the bug");
+        assert_eq!(files[0].contents, fixed);
+        for (at, why) in (2..).step_by(2).zip(whys) {
+            let said = heard[at].last().map_or("", String::as_str);
+            assert!(said.contains(why), "{said}");
+        }
     }
     Ok(())
 }

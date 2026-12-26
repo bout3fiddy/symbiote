@@ -283,7 +283,8 @@ fn check_hardening(file: &Patch, orig: &str, plan: &Plan) -> Result<(), String> 
         ));
     }
     let is_open = !plan.closed.contains(&file.path);
-    if !keeps_tests(&file.path, (orig, &file.contents), &plan.overruled, is_open) {
+    let is_added = added_lines > 0 || !plan.overruled.is_empty();
+    if !is_added || !keeps_tests(&file.path, (orig, &file.contents), &plan.overruled, is_open) {
         return Err(format!(
             "hardening edit in {} must keep every line and add new ones after the last line \
                      of code, where only closing brackets may follow. Only a test in overruled is \
@@ -291,7 +292,6 @@ fn check_hardening(file: &Patch, orig: &str, plan: &Plan) -> Result<(), String> 
             file.path
         ));
     }
-    assert!(added_lines > 0 || !plan.overruled.is_empty());
     let skip_tokens = [
         "test.skip(",
         "it.skip(",

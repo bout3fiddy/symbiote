@@ -25,8 +25,8 @@ git -c user.name=symbiote -c user.email=symbiote@localhost commit -qm symbiote -
 git rev-parse HEAD";
 const DIFF: &str = "set -e; given=(); while IFS= read -r line; do given+=(\"$line\"); done
 git add -A
-git diff --cached --binary --no-renames --no-color --no-ext-diff \"${given[0]}\" \\
-    -- \"${given[@]:1}\"";
+git diff --cached --binary --no-renames --no-color --no-ext-diff --no-textconv \\
+    --src-prefix=a/ --dst-prefix=b/ \"${given[0]}\" -- \"${given[@]:1}\"";
 const LOST: &str = "your copy has no usable Git history any more. Bring it back, the fix is the \
     difference between your files and the commit you started from";
 const _: () = {
@@ -127,6 +127,8 @@ impl<'a> Desk<'a> {
 
     pub(crate) fn after(&mut self, command: &str) -> Result<(i32, Option<Vec<FileEdit>>)> {
         assert!(!self.files.is_empty());
+        assert!(!command.is_empty());
+        assert!(!self.name.starts_with("talk-"), "a copy that is kept");
         let ran = self.open()?.run(command, vec![], own(HEAD_BYTES))?;
         if ran.code != 0 {
             return Ok((ran.code, None));
@@ -135,7 +137,9 @@ impl<'a> Desk<'a> {
         let own_files = self.files.keys();
         let own_files = own_files.map(|path| format!(":(top,literal){path}\n"));
         let given = format!("{original}^\n{}", own_files.collect::<String>());
-        Ok((0, self.difference(given)?.ok()))
+        let is_own = |edit: &FileEdit| self.files.contains_key(&edit.path);
+        let edits = self.difference(given)?.ok();
+        Ok((0, edits.filter(|edits| edits.iter().all(is_own))))
     }
 
     pub(crate) fn edits(&mut self) -> Result<Result<Vec<FileEdit>, String>> {
@@ -148,13 +152,14 @@ impl<'a> Desk<'a> {
 
     fn difference(&self, given: String) -> Result<Result<Vec<FileEdit>, String>> {
         assert!(self.original.is_some());
+        assert!(given.ends_with('\n'), "bash drops an open line");
         let copy = self.copy();
         let ran = copy.run(DIFF, given.into(), own(DIFF_BYTES_MAX))?;
         if let Some(fault) = copy.fault(&ran)? {
             return Err(fault.into());
         }
-        let said = String::from_utf8_lossy(&ran.head);
         if ran.code != 0 {
+            let said = String::from_utf8_lossy(&ran.head);
             return Ok(Err(format!("{LOST}. Git said: {said:.400}")));
         }
         if ran.size > ran.head.len() {
@@ -164,6 +169,9 @@ impl<'a> Desk<'a> {
             )));
         }
         assert_eq!(ran.size, ran.head.len());
+        let Ok(said) = String::from_utf8(ran.head) else {
+            return Ok(Err("the difference is not UTF-8: write text only".into()));
+        };
         if said.trim().is_empty() {
             return Ok(Err("your copy is unchanged: make the fix there".into()));
         }

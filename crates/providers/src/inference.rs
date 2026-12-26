@@ -105,10 +105,10 @@ fn standing(step: &Step, plan: &Plan, snapshot: &Snapshot) -> Result<BTreeMap<St
         files.extend(fixed.map(|file| (file.path, file.contents)));
         assert!(!files.is_empty());
     }
-    let claim = step.claim().filter(|claim| claim.existing.is_none());
-    if let Some(claim) = claim {
-        let before = files.insert(snapshot.probe_path.clone(), claim.probe.clone());
-        assert!(before.is_none());
+    if let Some(claim) = step.claim() {
+        let path = claim.existing.as_ref().unwrap_or(&snapshot.probe_path);
+        let before = files.insert(path.clone(), claim.probe.clone());
+        assert!(before.is_none() || claim.existing.is_some());
     }
     Ok(files)
 }
@@ -226,6 +226,7 @@ fn after(edit: Edit, task: Exchange<'_>, sheet: &mut Sheet) -> Result<Edit> {
         ..edit.clone()
     });
     let changed = edits.and_then(|edit| fitting(edit, desk.place).ok());
+    assert!(code == 0 || changed.is_none());
     let is_refused = code == 0 && changed.is_none();
     sheet.meter.checks.push(Check {
         phase: ["after", "after_refused"][usize::from(is_refused)].into(),
@@ -253,6 +254,7 @@ fn proposal(data: &Value, desk: &mut Desk<'_>) -> Result<Result<Edit, String>> {
 
 fn fitting(edit: Edit, (plan, snapshot): (&Plan, &Snapshot)) -> Result<Edit, String> {
     let patches = snapshot.try_patched(plan, &edit)?;
+    assert!(!patches.is_empty());
     assert!(patches.len() <= plan.files_max());
     snapshot.kept_tests(plan, &edit)?;
     Ok(edit)
