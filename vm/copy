@@ -109,6 +109,7 @@ case "$verb $#" in
         if is_base "$copy"; then
             btrfs -q subvolume delete --commit-after "$copy"
             exec 9<&-
+            btrfs filesystem sync /srv/copies
             timeout 30 btrfs subvolume sync /srv/copies >/dev/null || :
             btrfs filesystem sync /srv/copies
         else
