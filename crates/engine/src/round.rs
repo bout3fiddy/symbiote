@@ -110,10 +110,11 @@ impl Controller<'_> {
             return Ok(None);
         }
         let is_out = |run: &u64| held.get(run).is_some_and(Option::is_none);
-        if let Some(fix) = self.repo.take_recheck(now_ms()?, &is_out) {
+        let can_ask = self.options.can_ask;
+        if let Some(fix) = self.repo.take_recheck(now_ms()?, can_ask, &is_out) {
             return Ok(Some(Turn::Recheck(Box::new(fix))));
         }
-        let due = self.repo.due(self.options.can_ask, &is_out)?;
+        let due = self.repo.due(can_ask, &is_out)?;
         if due.is_none_or(|(_, is_told)| !is_told)
             && let Some(round) = self.start(hunters, true, tried)?
         {

@@ -25,6 +25,9 @@ fn beside(case: Sample) -> Result<()> {
     let other = queued::another(case, "other");
     queued::fill(&repo, &[other])?;
     let id = queued::propose(&repo, other)?;
+    let touched = format!("export const own = 1\n{}", other.source);
+    fs::write(repo.root.join(other.path), touched)?;
+    repo.git(&["add", other.path])?;
     advance(&repo, case, Change::Overlap)?;
     let mut host = MemHost {
         main: repo.base()?.head,
@@ -52,6 +55,18 @@ fn beside(case: Sample) -> Result<()> {
     assert_eq!((checked.ticket.id, probe.dispatches), (id, 1));
     let again = controller.pick(&mut held, models)?;
     assert!(again.is_none_or(|again| again.run != id));
+    held.remove(&id);
+    controller.options.can_ask = false;
+    let free = controller.pick(&mut held, models)?;
+    let free = free.context("a free check waits for money")?;
+    assert!(controller.work(free, &mut probe)?.is_break());
+    assert_eq!((probe.dispatches, probe.verify_calls), (2, 1));
+    held.remove(&id);
+    let paid = controller.pick(&mut held, models)?;
+    assert!(paid.is_none(), "a review without money");
+    controller.options.can_ask = true;
+    let paid = controller.pick(&mut held, models)?;
+    assert_eq!(paid.map(|paid| paid.run), Some(id), "no review at all");
     Ok(())
 }
 
@@ -69,7 +84,7 @@ fn outrun(case: Sample, is_paused: bool) -> Result<()> {
         deliver(&repo, id, &mut host, &mut probe)?;
     }
     let fix = repo
-        .take_recheck(ANY_TIME, &|_| false)
+        .take_recheck(ANY_TIME, true, &|_| false)
         .context("nothing to check")?;
     assert!(repo.pause(is_paused)?.is_empty());
     if !is_paused {

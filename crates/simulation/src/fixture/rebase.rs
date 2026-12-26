@@ -433,7 +433,7 @@ impl Workers for RebaseProbe {
 
 fn deliver(repo: &Repo, id: u64, host: &mut MemHost, workers: &mut impl Workers) -> Result<Value> {
     for _ in 0..RECHECKS_MAX {
-        let Some(fix) = repo.take_recheck(ANY_TIME, &|_| false) else {
+        let Some(fix) = repo.take_recheck(ANY_TIME, true, &|_| false) else {
             break;
         };
         fix.run(repo, workers)?;
