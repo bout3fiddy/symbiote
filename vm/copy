@@ -46,12 +46,12 @@ available() {
 }
 
 spare() {
-    [ "$(available)" -ge $((idle_mb + reserve_mb)) ] || exit 75
     exec 8>/run/copy-idle.lock
     flock --nonblock --conflict-exit-code 75 8
     look="head -n 1 /proc/stat"
     { $look && sleep 5 && $look; } | awk -v ticks="$(getconf CLK_TCK)" \
         'NR == 1 { was = $5 } END { exit ($5 - was) / ticks / 5 < 2 ? 75 : 0 }'
+    [ "$(available)" -ge $((idle_mb + reserve_mb)) ] || exit 75
 }
 
 is_base() {
