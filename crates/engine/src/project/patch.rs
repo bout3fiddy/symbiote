@@ -4,6 +4,13 @@ use std::collections::BTreeMap;
 use symbiote_core::Claim;
 
 const TEST_NAME_CHARS_MAX: usize = 80;
+const PLAIN: &str = "new file mode 100644";
+const ODD: [&str; 4] = [
+    "old mode ",
+    "new file mode ",
+    "GIT binary patch",
+    "Binary files ",
+];
 
 #[derive(Default)]
 struct Edits {
@@ -53,6 +60,7 @@ impl Snapshot {
     }
 
     pub fn edits(&self, plan: &Plan, patch: &str) -> Result<Vec<FileEdit>> {
+        only_text(patch)?;
         let patched = self.twin(plan)?;
         let apply = |how: &[&str]| {
             let mut git = git_command(patched.path());
@@ -119,6 +127,21 @@ impl Snapshot {
         tests.dedup();
         Ok(tests)
     }
+}
+
+fn only_text(patch: &str) -> Result<()> {
+    assert!(ODD.iter().all(|odd| !odd.is_empty()));
+    assert!(ODD.iter().any(|odd| PLAIN.starts_with(odd)));
+    let mut file = "";
+    for line in patch.lines() {
+        file = line.strip_prefix("diff --git ").unwrap_or(file);
+        let is_odd = ODD.iter().any(|odd| line.starts_with(odd)) && line != PLAIN;
+        ensure!(
+            !is_odd,
+            "{file:.200}: {line:.80}. A fix changes text in files and keeps their mode"
+        );
+    }
+    Ok(())
 }
 
 fn narrowed(path: &str, source: &str, patched: &str) -> FileEdit {

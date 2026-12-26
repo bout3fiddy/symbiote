@@ -540,5 +540,21 @@ fn patches() -> Result<()> {
     for wrong in ["", "no patch", &line[..line.len() / 2], &line, &outside] {
         assert!(snapshot.edits(&plan, wrong).is_err(), "took {wrong}");
     }
+    for (make, told) in [
+        ("chmod +x range.ts", "old mode 100644"),
+        ("ln -s range.ts link.ts", "new file mode 120000"),
+        ("echo >run.sh; chmod +x run.sh", "new file mode 100755"),
+        ("printf 'a\\0b' >wide.bin", "GIT binary patch"),
+    ] {
+        repo.git(&["reset", "-q", "--hard"])?;
+        let mut shell = Command::new("bash");
+        let shell = shell.args(["-c", make]).current_dir(&repo.root);
+        process::run(shell, vec![], OUTPUT_BYTES_MAX, 30)?;
+        repo.git(&["add", "-A"])?;
+        let patch = repo.bytes(&["diff", "--cached", "--binary"], vec![], OUTPUT_BYTES_MAX)?;
+        let why = snapshot.edits(&plan, &String::from_utf8(patch)?);
+        let why = why.err().context("took what is no text")?.to_string();
+        assert!(why.contains(told), "{make}: {why}");
+    }
     Ok(())
 }
