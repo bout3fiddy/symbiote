@@ -16,9 +16,10 @@ const VERB_SECS: u64 = 120;
 const PREPARE_SECS: u64 = 1500;
 const CHECK_SECS: u64 = 3000;
 const SPARE_BYTES: u64 = 512 * 1024 * 1024;
-const BASES_MAX: usize = 6;
+const BASES_SPARE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const NAME_CHARS: usize = 12;
 const NOTE_BYTES_MAX: usize = 4 * 1024;
+const NAMES_BYTES_MAX: usize = 4 * 1024 * 1024;
 const MACHINE: Unavailable = Unavailable("machine_unavailable");
 const FULL: Unavailable = Unavailable("machine_out_of_disk");
 const CROWDED: Unavailable = Unavailable("machine_out_of_memory");
@@ -41,8 +42,8 @@ const _: () = {
     assert!(RUNNER.len() == ".symbiote-run.py".len());
     assert!(WAIT_SECS < VERB_SECS);
     assert!(VERB_SECS < PREPARE_SECS);
-    assert!(BASES_MAX > 1);
     assert!(SPARE_BYTES > 0);
+    assert!(SPARE_BYTES < BASES_SPARE_BYTES);
 };
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -104,9 +105,9 @@ pub(crate) fn kept(own: &Origin, who: &str, files: &BTreeMap<String, String>) ->
 
 fn verb(machine: &dyn Machine, args: &[&str]) -> Result<String> {
     assert!(args.iter().all(|arg| !arg.is_empty()));
-    let ran = machine.call(args, vec![], [NOTE_BYTES_MAX * BASES_MAX, 0], VERB_SECS)?;
+    let ran = machine.call(args, vec![], [NAMES_BYTES_MAX, 0], VERB_SECS)?;
     ensure!(ran.code == 0, "copy {} exited with {}", args[0], ran.code);
-    assert_eq!(ran.head.len(), ran.size);
+    ensure!(ran.head.len() == ran.size, "too many copies");
     Ok(String::from_utf8(ran.head)?)
 }
 
@@ -116,6 +117,12 @@ pub(crate) fn names(machine: &dyn Machine) -> Result<Vec<String>> {
     assert!(names.iter().all(|name| !name.is_empty()));
     assert!(names.iter().all(|name| !name.contains('/')));
     Ok(names)
+}
+
+fn free(machine: &dyn Machine) -> Result<u64> {
+    let free = verb(machine, &["free"])?.trim().parse()?;
+    assert!(free < u64::MAX);
+    Ok(free)
 }
 
 impl<'a> Copy<'a> {
@@ -178,9 +185,8 @@ impl<'a> Copy<'a> {
         if ran.code == KILLED {
             return Ok(Some(CROWDED));
         }
-        let free: u64 = verb(self.machine, &["free"])?.trim().parse()?;
         assert!(ran.head.len() <= ran.size);
-        Ok((free < SPARE_BYTES).then_some(FULL))
+        Ok((free(self.machine)? < SPARE_BYTES).then_some(FULL))
     }
 
     pub(crate) fn must(&self, command: &str, input: Vec<u8>, limits: Limits) -> Result<Vec<u8>> {
@@ -247,9 +253,10 @@ pub(crate) fn prepare(machine: &dyn Machine, plan: &Plan, snapshot: &Snapshot) -
             .context("no reason")?
             .context("sandbox preparation failed")
     );
-    let old = bases.iter().filter(|name| name.starts_with("base-"));
-    for name in old.filter(|name| **name != base).skip(BASES_MAX - 1) {
-        verb(machine, &["drop", name])?;
+    let old = |name: &&String| name.starts_with("base-") && **name != base;
+    let is_short = free(machine)? < BASES_SPARE_BYTES;
+    if let Some(oldest) = bases.iter().rfind(old).filter(|_| is_short) {
+        verb(machine, &["drop", oldest])?;
     }
     Ok(())
 }

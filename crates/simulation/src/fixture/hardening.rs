@@ -1,4 +1,5 @@
 use super::*;
+use std::cell::{Cell, RefCell};
 use std::ops::ControlFlow;
 use symbiote_core::line::Kind;
 use symbiote_engine::{Held, SOURCE_BYTES_MAX};
@@ -8,6 +9,7 @@ use told::approve;
 
 const FIX: [&str; 3] = ["range.ts", "Math.max", "Math.min"];
 const TEST: &str = "range.test.ts";
+const BASES: usize = 9;
 const EQUAL: &str = "expect(clampToMaximum(5, 5)).toBe(5)";
 
 const NAME: &str = "a number never passes its limit";
@@ -198,6 +200,54 @@ fn kept_replay() -> Result<()> {
     Ok(())
 }
 
+struct Shelf;
+
+thread_local! {
+    static NAMES: RefCell<Vec<String>> = const { RefCell::new(vec![]) };
+    static FREE: Cell<&'static str> = const { Cell::new("") };
+}
+
+impl Machine for Shelf {
+    fn call(&self, args: &[&str], _: Vec<u8>, _: [usize; 2], _: u64) -> Result<process::Ran> {
+        let mut said = String::new();
+        NAMES.with_borrow_mut(|names| match args {
+            ["list"] => said = names.iter().map(|name| format!("{name}\n")).collect(),
+            ["free"] => said += FREE.get(),
+            ["run", ..] => said += "symbiote:started\n",
+            ["publish", _, base] => names.insert(0, (*base).into()),
+            ["drop", name] => names.retain(|one| one != name),
+            _ => assert_eq!(args[0], "new"),
+        });
+        Ok(process::Ran {
+            code: 0,
+            size: said.len(),
+            head: said.into(),
+            tail: vec![],
+        })
+    }
+}
+
+fn bases_kept(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
+    let snapshot = repo.snapshot(&plan)?;
+    NAMES.set((0..BASES).map(|nr| format!("base-{nr}")).collect());
+    for (setup, free, kept, oldest) in [
+        ("one", "99000000000", BASES + 1, BASES - 1),
+        ("two", "4000000000", BASES + 1, BASES - 2),
+        ("two", "4000000000", BASES + 1, BASES - 2),
+    ] {
+        plan.recipe.setup = vec![vec![setup.into()]];
+        FREE.set(free);
+        Local(&Shelf).prepare(&plan, &snapshot)?;
+        let names = NAMES.with_borrow(Clone::clone);
+        assert_eq!(names.len(), kept, "{setup}: {names:?}");
+        assert_eq!(names.last(), Some(&format!("base-{oldest}")), "{setup}");
+    }
+    Ok(())
+}
+
 struct Broken {
     own: Local,
     trips: usize,
@@ -352,6 +402,7 @@ pub(super) fn hardening_replay() -> Result<()> {
     let repo = init(dir.path(), case)?;
     install_checks(&repo)?;
     reject_weakened(&repo)?;
+    bases_kept(case)?;
     let mut team = Team {
         model: HardenModel {
             turn: 0,
