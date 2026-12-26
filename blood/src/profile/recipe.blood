@@ -1,0 +1,205 @@
+namespace symbiote.profile
+
+@derive(std.Json, Eq)
+pub struct Recipe {
+    pub runtime: str
+    pub setup: Vec<Vec<str>> = []
+    pub checks: Vec<Vec<str>> = []
+    pub probe_path: str = ""
+    pub probe_command: Vec<str> = []
+    pub probe_format: Option<str> = .None
+    pub package: Option<str> = .None
+}
+
+pub fn Config.recipe(
+    settings: Config,
+    runtime: str,
+    target: str,
+    package: str,
+    paths: Vec<str>,
+) -> Recipe fails { symbiote.Error } {
+    let .Ok(source) = (try target.rsplit_once(".")) else {
+        fail symbiote.Error { message: "source extension" }
+    }
+    if !settings.accepts(runtime, target) {
+        fail symbiote.Error { message: "invalid source target" }
+    }
+    let stem = source.before
+    let plan = Recipe { runtime: runtime.clone(), probe_format: settings.probe_format.clone() }
+    match runtime {
+        "rust" => rust(mut plan, target, paths)?,
+        "bun" | "node" => javascript(mut plan, stem, source.after, package, paths),
+        "python" => python(mut plan, stem, paths),
+        "go" => {
+            plan.probe_path = "${stem}_symbiote_test.go"
+            plan.setup.push(["go", "mod", "download"])
+            plan.checks.push(["go", "test", "-count=1", "./..."])
+            plan.probe_command = go_test(plan.probe_path, .Some("TestSymbiote"))
+        },
+        "zig" => zig(mut plan, stem, target, paths),
+        "custom" => custom(mut plan, stem, settings)?,
+        _ => fail symbiote.Error { message: "invalid source target" },
+    }
+    if settings.setup is .Some(setup) { plan.setup = setup.clone() }
+    if settings.checks is .Some(checks) { plan.checks = checks.clone() }
+    if plan.checks.is_empty() { fail symbiote.Error { message: "no verification command" } }
+    for arg in mut plan.probe_command {
+        if arg == "{probe}" { arg = "./${plan.probe_path}" }
+    }
+    if !valid_arglist(plan.probe_command) {
+        fail symbiote.Error { message: "invalid probe command" }
+    }
+    if !plan.checks.all(valid_arglist) { fail symbiote.Error { message: "invalid command" } }
+    if plan.probe_path == target { fail symbiote.Error { message: "probe would overwrite target" } }
+    assert plan.probe_path.starts_with(stem) || plan.package.is_some()
+    assert plan.package.is_some() == (runtime == "rust")
+    assert !plan.probe_path.is_empty() && !plan.probe_path.starts_with("/")
+    assert !plan.probe_command.contains("{probe}")
+    assert plan.setup.len() <= SETUP_COMMANDS_MAX
+    assert plan.checks.len() <= CHECK_COMMANDS_MAX
+    plan
+}
+
+priv fn custom(mut plan: Recipe, stem: str, settings: Config) fails { symbiote.Error } {
+    let .Some(suffix) = settings.probe_suffix else {
+        fail symbiote.Error { message: "missing custom suffix" }
+    }
+    let .Some(command) = settings.probe_command else {
+        fail symbiote.Error { message: "missing custom command" }
+    }
+    assert plan.runtime == "custom"
+    assert command.contains("{probe}")
+    plan.probe_path = "$stem$suffix"
+    plan.probe_command = command.clone()
+}
+
+priv fn rust(mut plan: Recipe, target: str, paths: Vec<str>) fails { symbiote.Error } {
+    let .Some(manifest) = package_for("rust", target, paths) else {
+        fail symbiote.Error { message: "missing Cargo.toml" }
+    }
+    let parent = manifest[..manifest.len() - "Cargo.toml".len()]
+    plan.probe_path = "${parent}tests/symbiote_probe.rs"
+    plan.package = .Some(manifest.clone())
+    let locked = paths.contains("Cargo.lock")
+    let fetch: Vec<str> = ["cargo", "fetch"]
+    if locked { fetch.push("--locked") }
+    plan.setup.push(fetch)
+    let command = cargo_test(locked)
+    let suite = command.clone()
+    suite.push("--workspace")
+    suite.push("--no-fail-fast")
+    plan.checks.push(suite)
+    command.push("--manifest-path")
+    command.push(manifest)
+    command.append_cloned(["--test", "symbiote_probe", "--", "--exact", "symbiote_probe"])
+    command.push("--nocapture")
+    assert command.contains("--locked") == locked
+    assert !command.contains("--workspace")
+    plan.probe_command = command
+}
+
+priv fn javascript(
+    mut plan: Recipe,
+    stem: str,
+    ext: str,
+    package: str,
+    paths: Vec<str>,
+) {
+    let bun = plan.runtime == "bun"
+    let manager = if bun {
+        if paths.contains("bun.lock") || paths.contains("bun.lockb") {
+            plan.setup.push(["bun", "install", "--frozen-lockfile"])
+        }
+        "bun"
+    } else if paths.contains("pnpm-lock.yaml") {
+        plan.setup.push(["corepack", "pnpm", "install", "--frozen-lockfile"])
+        "corepack pnpm"
+    } else if paths.contains("yarn.lock") {
+        plan.setup.push(["corepack", "yarn", "install", "--frozen-lockfile"])
+        "corepack yarn"
+    } else {
+        if paths.contains("package-lock.json") || paths.contains("npm-shrinkwrap.json") {
+            plan.setup.push(["npm", "ci", "--no-audit", "--no-fund"])
+        }
+        "npm"
+    }
+    if plan.setup.is_empty() && dependencies(package) {
+        plan.setup.push("$manager install".split(" "))
+    }
+    if (try script_text(package, "typecheck")).is_ok() {
+        plan.checks.push("$manager run typecheck".split(" "))
+    }
+    if (try script_text(package, "test")).is_ok() {
+        plan.checks.push("$manager run test".split(" "))
+    } else if bun {
+        plan.checks.push(["bun", "test"])
+    } else {
+        plan.checks.push(["node", "--test"])
+    }
+    let suffix = if bun { "ts" } else { node_suffix(ext) }
+    plan.probe_path = "$stem.symbiote.test.$suffix"
+    plan.probe_command = javascript_test(plan.runtime, plan.probe_path, true)
+    assert plan.setup.len() <= 1
+    assert is_test(plan.runtime, plan.probe_path)
+}
+
+priv fn dependencies(package: str) -> bool {
+    let root = std.json.Cursor.new(package)
+    for key in ["dependencies", "devDependencies", "optionalDependencies"] {
+        if (try root.field(key)) is .Ok(group) {
+            let fields = group
+            if (fields.next_field() ?? .None).is_some() { return true }
+        }
+    }
+    false
+}
+
+priv fn python(mut plan: Recipe, stem: str, paths: Vec<str>) {
+    let tests = paths.any { path => is_test("python", path) }
+    if paths.contains("uv.lock") {
+        plan.setup.push(["uv", "sync", "--frozen"])
+    } else {
+        if paths.contains("requirements.txt") {
+            plan.setup.push(["python3", "-m", "pip", "install", "-r", "requirements.txt"])
+        } else if paths.contains("pyproject.toml") || paths.contains("setup.py") {
+            plan.setup.push(["python3", "-m", "pip", "install", "."])
+        }
+        if paths.contains("requirements-dev.txt") {
+            plan.setup.push(["python3", "-m", "pip", "install", "-r", "requirements-dev.txt"])
+        }
+        if tests { plan.setup.push(["python3", "-m", "pip", "install", "pytest"]) }
+    }
+    if tests {
+        plan.checks.push(["python3", "-m", "pytest", "-q"])
+    } else {
+        plan.checks.push(["python3", "-m", "compileall", "-q", "-x", "/[.](venv|git)/", "."])
+    }
+    plan.probe_path = "$stem.symbiote.py"
+    plan.probe_command = ["python3", "{probe}"]
+    assert plan.checks.len() == 1
+    assert plan.checks[0].contains("pytest") == tests
+}
+
+priv fn zig(mut plan: Recipe, stem: str, target: str, paths: Vec<str>) {
+    plan.probe_path = "$stem.symbiote.zig"
+    if paths.contains("build.zig.zon") { plan.setup.push(["zig", "build", "--fetch"]) }
+    if paths.contains("build.zig") {
+        plan.checks.push(["zig", "build", "test"])
+    } else {
+        let entry = target.clone()
+        for path in ["src/root.zig", "src/main.zig", "root.zig", "main.zig"] {
+            if paths.contains(path) {
+                entry = path.clone()
+                break
+            }
+        }
+        plan.checks.push(["zig", "test", "./$entry"])
+    }
+    plan.probe_command = ["zig", "test", "./${plan.probe_path}", "--test-filter", "symbiote_probe"]
+    assert plan.checks.len() == 1
+    assert !plan.checks[0].contains("--test-filter")
+}
+
+pub fn Recipe.opening(plan: Recipe) -> str {
+    if plan.runtime == "python" { r#"export PYTHONPATH="$PWD:$PWD/src"; "# } else { "" }
+}

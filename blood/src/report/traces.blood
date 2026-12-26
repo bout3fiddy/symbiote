@@ -1,0 +1,179 @@
+namespace symbiote
+
+priv const REPORT_STATUS_BYTES_MAX: u64 = 16 * 1024 * 1024
+priv const TRACE_WINDOW_MAX: u64 = 4096
+priv const STAGES_MAX: u64 = 32
+priv const CALLS_MAX: u64 = 2048
+priv const STAGE_CHECKS_MAX: u64 = 48
+priv const GUARDS_MAX: u64 = 24
+priv const REPORT_DAY: u64 = 86_400_000
+
+@derive(std.Json)
+priv struct Ticket {
+    id: u64
+    base: Base
+    target: str
+    proposal: Option<std.json.Value> = .None
+    bug: Option<u64> = .None
+    row: Option<u64> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Receipt {
+    repository: str
+    merged: Option<str>
+    gate: str
+    @std.Json(omit_empty)
+    own: Option<str> = .None
+    @std.Json(omit_empty)
+    before: Option<str> = .None
+    outcome: str
+    @std.Json(omit_empty)
+    note: Option<str> = .None
+}
+
+priv fn broke_main(receipt: Receipt) -> bool {
+    let red = receipt.gate == "failed" && receipt.own != .Some("passed")
+    receipt.merged.is_some() && red && receipt.before != .Some("failed")
+}
+
+@derive(std.Json)
+priv struct CheckResult {
+    phase: str
+    index: u64
+    code: i32
+}
+
+@derive(std.Json)
+priv struct Reading {
+    model: Option<str>
+    instead_of: Option<str>
+    input_tokens: Option<u32>
+    cached_tokens: Option<u32>
+    output_tokens: Option<u32>
+    estimated_nano_usd: Option<u64>
+    reported_usd: Option<f64>
+    reason: Option<str>
+    finish_reason: Option<str>
+    rule_id: Option<str>
+    summary: Option<str>
+    differential_pass: bool = false
+    calls: Vec<Reading> = []
+    guards: Map<str, str> = []
+    checks: Vec<CheckResult> = []
+    replays: Vec<str> = []
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ReportStage {
+    action: str
+    started_ms: u64
+    result: str
+    duration_ms: Option<u64>
+    meter: Reading
+}
+
+@derive(std.Json)
+priv struct RunTrace {
+    version: u8
+    harness_epoch: u32 = 0
+    run: Ticket
+    started_ms: u64
+    finished_ms: Option<u64>
+    runtime: Option<str> = .None
+    lens: Option<str> = .None
+    also: Option<std.json.Value> = .None
+    knobs: Option<std.json.Value>
+    companions: Vec<str>
+    changed: Vec<str>
+    title: Option<str>
+    fingerprint: Option<str>
+    covered: Option<str>
+    stages: Vec<ReportStage>
+    prior_attempts: Vec<ReportStage> = []
+    outcome: Option<str>
+    feedback: Option<str>
+    delivery: Option<Receipt>
+    flaky: Vec<str> = []
+}
+
+priv fn traces(repo: Repo, last: u64) -> Vec<RunTrace> needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if last < 1 || last > TRACE_WINDOW_MAX { fail Error { message: "invalid window" } }
+    let sql = "SELECT record FROM trace WHERE id > (SELECT max(id) FROM run) - $last"
+    let runs: Vec<RunTrace> = []
+    let previous = std.u64.MAX
+    for raw in move repo.query("$sql ORDER BY id DESC")? {
+        let trace = std.json.decode<RunTrace>(raw)?
+        trace.validate()?
+        if trace.run.id >= previous { fail Error { message: "invalid trace order" } }
+        previous = trace.run.id
+        runs.push(move trace)
+    }
+    assert runs.len() <= last
+    assert previous > 0
+    runs
+}
+
+priv fn RunTrace.validate(trace: RunTrace) fails { Error } {
+    if trace.run.id == 0 || trace.version != 1 {
+        fail Error { message: "wrong trace id or version" }
+    }
+    if trace.changed.len() > learning.FILES_PER_REPAIR + 1
+        || trace.companions.len() >= learning.FILES_PER_REPAIR || trace.flaky.len() > 64
+        || (trace.covered is .Some(note) && note.len() > 2400) {
+        fail Error { message: "bad run limits" }
+    }
+    if trace.outcome.is_some() != trace.finished_ms.is_some() {
+        fail Error { message: "inconsistent trace" }
+    }
+    let head = trace.run.base.head
+    if head.len() != 40 && head.len() != 64 { fail Error { message: "invalid trace base" } }
+    for i in 0..head.len() {
+        if !std.text.is_ascii_hexdigit(head.byte(i)) {
+            fail Error { message: "invalid trace base" }
+        }
+    }
+    validate_stages(trace.stages, false)?
+    validate_stages(trace.prior_attempts, true)?
+}
+
+priv fn validate_stages(stages: Vec<ReportStage>, prior: bool) fails { Error } {
+    if stages.len() > STAGES_MAX { fail Error { message: "bad run limits" } }
+    let unresolved = false
+    for i in 0..stages.len() {
+        let step = stages[i]
+        if step.duration_ms.is_none() {
+            if unresolved || (!prior && i + 1 < stages.len()) {
+                fail Error { message: "unresolved prior stage" }
+            }
+            unresolved = true
+        }
+        let m = step.meter
+        if m.calls.len() > CALLS_MAX || m.checks.len() > STAGE_CHECKS_MAX
+            || m.replays.len() > decisions.REPLAYS || m.guards.len() > GUARDS_MAX
+            || !m.valid_usage() || step.result.len() > 64
+            || (m.summary is .Some(summary) && summary.len() > 4800) {
+            fail Error { message: "invalid stage" }
+        }
+        for call in m.calls {
+            if !call.calls.is_empty() || !call.valid_usage() {
+                fail Error { message: "invalid stage" }
+            }
+        }
+    }
+}
+
+priv fn Reading.valid_usage(value: Reading) -> bool {
+    if value.cached_tokens is .Some(cached) {
+        if value.input_tokens.is_none() || cached > (value.input_tokens ?? 0) { return false }
+    }
+    if value.estimated_nano_usd is .Some(paid) {
+        if paid > 2_000_000_000_000 { return false }
+        if value.input_tokens.is_some() != value.output_tokens.is_some() { return false }
+    }
+    let reported = value.reported_usd ?? 0.0
+    reported.is_finite() && reported >= 0.0 && reported <= 1_000_000.0
+}

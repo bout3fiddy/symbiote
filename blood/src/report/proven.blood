@@ -1,0 +1,126 @@
+namespace symbiote
+
+priv const PROOF_ROWS: str = r#"SELECT json_object(
+        'id', line.id, 'parent', line.parent, 'job', CASE
+            WHEN line.added_by IN ('agent', 'symbiote') THEN NULL
+            WHEN line.kind = 'behaviour' AND up.kind = 'project' THEN 'read'
+            WHEN line.kind = 'invariant' THEN 'derive'
+            WHEN line.kind = 'files' THEN 'find'
+            WHEN coalesce(line.outcome, '') NOT IN ('interrupted', 'stale')
+                AND hunt.id IS NOT NULL THEN 'hunt' END,
+        'writer', line.added_by, 'added_ms', line.added_ms, 'verdict', CASE
+            WHEN line.kind = 'invariant' AND line.outcome = 'disputed' THEN 'disputed'
+            WHEN line.body ->> '$.is_source_wrong' THEN 'right'
+            WHEN line.kind = 'bug' AND line.state = 'done' THEN iif(
+                line.outcome IN ('unproven', 'no_finding')
+                AND proof.record -> '$.run.base' = hunt.record -> '$.run.base', 'wrong', 'open')
+            WHEN line.body ->> '$.wrong' IS NOT NULL
+                THEN iif(line.outcome = 'declined', 'wrong', 'refused')
+            WHEN line.kind <> 'files' AND line.outcome = 'declined' THEN 'refused' END,
+        'run', iif(line.outcome IN ('written', 'stale'), line.run, NULL),
+        'fix', iif(up.kind = 'fix', up.run, NULL))
+    FROM line LEFT JOIN line AS up ON up.id = line.parent
+    LEFT JOIN run AS hunt ON hunt.id = line.body ->> '$.hunt'
+        AND hunt.record ->> '$.run.bug' IS NOT line.id
+    LEFT JOIN run AS proof ON proof.id = line.run
+    WHERE line.added_ms / 1000 >= "#
+
+priv const UNTESTED: f64 = 0.25
+priv const SECOND_READER: u64 = 4
+
+@derive(std.Json)
+priv struct Attribution {
+    id: u64
+    parent: Option<u64>
+    job: Option<decisions.Action>
+    writer: str
+    added_ms: u64
+    verdict: Option<str>
+    run: Option<u64>
+    fix: Option<u64>
+}
+
+priv struct Proven {
+    bugs: Set<u64> = []
+    flawed: Set<u64> = []
+    refuted: Set<u64> = []
+    right: Set<u64> = []
+    readings: Map<u64, str> = []
+    entries: Vec<Attribution> = []
+}
+
+priv fn proven(repo: Repo, traces: Vec<RunTrace>) -> Proven needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let known = Proven {}
+    let since = std.u64.MAX
+    for trace in traces {
+        if trace.run.bug is .Some(bug) {
+            if trace.feedback == .Some("false-positive") {
+                let _ = known.refuted.insert(bug)
+            } else if trace.outcome == .Some("landed") {
+                let _ = known.bugs.insert(bug)
+                let _ = known.right.insert(bug)
+            }
+        }
+        if trace.harness_epoch >= decisions.HARNESS_EPOCH {
+            since = std.num.min(since, trace.started_ms)
+        }
+        if trace.outcome != .Some("written") || trace.stages.is_empty() { continue }
+        let .Some(knobs) = trace.knobs else { continue }
+        let version = (knobs.get("find_version") ?? .Null).as_u64() ?? 0
+        if version < SECOND_READER || trace.stages[0].action != "find" { continue }
+        if trace.stages[0].meter.model is .Some(model) {
+            known.readings.insert(trace.run.id, decisions.model_family(model))
+        }
+    }
+    if since == std.u64.MAX { return move known }
+    let sql = "$PROOF_ROWS${since / 1000} ORDER BY line.id DESC"
+    let previous = std.u64.MAX
+    for raw in move repo.query(sql)? {
+        let row = std.json.decode<Attribution>(raw)?
+        if row.id >= previous || (row.parent ?? 0) >= row.id {
+            fail Error { message: "invalid line order" }
+        }
+        previous = row.id
+        if known.right.contains(row.id) {
+            if row.fix is .Some(fix) {
+                let _ = known.flawed.insert(fix)
+            } else if row.parent is .Some(parent) {
+                let _ = known.right.insert(parent)
+            }
+        }
+        if row.job.is_some() { known.entries.push(move row) }
+    }
+    assert known.flawed.len() <= known.right.len()
+    assert known.bugs.len() <= known.right.len()
+    known
+}
+
+priv fn judgment(known: Proven, row: Attribution) -> (queue.Truth, f64) {
+    match row.verdict {
+        .Some("disputed") => (.Open, UNTESTED),
+        .None | .Some("open") if known.right.contains(row.id) => (.Shown(true), 1.0),
+        .Some("open") if !known.refuted.contains(row.id) => (.Open, 1.0),
+        .Some("right") => (.Shown(true), 1.0),
+        .Some("refused") => (.Shown(false), UNTESTED),
+        .Some(_) => (.Shown(false), 1.0),
+        .None => {
+            let other = known.readings.lookup(row.run ?? 0)
+            let held = other is .Some(family) && family != decisions.model_family(row.writer)
+            if held { (.Shown(true), UNTESTED) } else { (.Open, UNTESTED) }
+        },
+    }
+}
+
+priv fn rate_entries(mut books: Books, known: Proven, now: u64) {
+    for row in known.entries {
+        let .Some(step) = row.job else { continue }
+        let (truth, share) = judgment(known, row)
+        assert step.is_front() || step == .Hunt
+        assert share >= UNTESTED && share <= 1.0
+        let factor = queue.weight(now.saturating_sub(row.added_ms))
+        let right = truth == .Shown(true)
+        books.all.tried(step, row.writer, truth, right, share)
+        books.recent.tried(step, row.writer, truth, right, factor * share)
+    }
+}

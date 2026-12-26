@@ -1,0 +1,159 @@
+namespace symbiote.provider
+
+pub const SSE_BYTES_MAX: u64 = 48 * 1024 * 1024
+pub const SSE_LINE_MAX: u64 = 256 * 1024
+
+pub struct StreamFailure { pub message: str }
+@derive(Copy)
+pub struct Cancelled {}
+
+pub struct Stream {
+    priv text: str = ""
+    priv reasoning: str = ""
+    priv reasoning_bytes: u64 = 0
+    priv calls: Vec<ToolCall> = []
+    priv indices: Set<u64> = Set.new()
+    priv arguments_bytes: u64 = 0
+    priv reason: Option<str> = .None
+    priv usage: Usage = Usage {}
+    priv total_bytes: u64 = 0
+    priv done: bool = false
+}
+
+pub fn parse_sse(
+    profile: symbiote.catalog.Profile,
+    source: str,
+    stop: u64 -> bool,
+) -> Response fails { symbiote.Error, StreamFailure, Cancelled } {
+    let stream = Stream {}
+    while !stream.done {
+        if stop(stream.bytes()) { fail Cancelled {} }
+        let start = stream.total_bytes
+        if start == source.len() { break }
+        let end = (source.find_from("\n", start) ?? source.len()) + 1
+        stream.feed(profile, source[start..std.num.min(end, source.len())])?
+        assert stream.total_bytes > start
+        assert stream.total_bytes <= SSE_BYTES_MAX
+    }
+    stream.build()?
+}
+
+pub fn Stream.bytes(s: Stream) -> u64 {
+    assert s.text.len() <= REPLY_BYTES_MAX
+    assert s.arguments_bytes == 0 || !s.calls.is_empty()
+    s.text.len() + s.reasoning_bytes + s.arguments_bytes
+}
+
+pub fn Stream.feed(
+    mut s: Stream,
+    profile: symbiote.catalog.Profile,
+    line: str,
+) fails { symbiote.Error, StreamFailure } {
+    assert !s.done
+    assert s.total_bytes <= SSE_BYTES_MAX
+    if line.len() > SSE_LINE_MAX || line.len() > SSE_BYTES_MAX - s.total_bytes {
+        fail problem("oversized SSE response")
+    }
+    s.total_bytes += line.len()
+    let trimmed = line.trim_view()
+    if !trimmed.starts_with("data:") { return }
+    let data = trimmed[5..].trim_view()
+    if data == "[DONE]" {
+        s.done = true
+        return
+    }
+    let doc = std.json.Doc.parse(data) catch { _ => fail problem("malformed SSE chunk") }
+    let chunk = doc.root()
+    if chunk.get("error") is .Some(error) && !error.is_null() {
+        fail StreamFailure { message: "Boundless stream error" }
+    }
+    if chunk.get("usage") is .Some(details) && details.is_object() {
+        s.usage = measure(profile, details)
+    }
+    let .Some(choices) = chunk.get("choices") else { return }
+    let .Some(choice) = choices.at(0) else { return }
+    if choice.get("delta") is .Some(delta) { s.append(delta)? }
+    if string(choice, "finish_reason") is .Some(reason) && !reason.is_empty() {
+        s.reason = .Some(move reason)
+    }
+}
+
+pub fn Stream.done(s: Stream) -> bool { s.done }
+
+priv fn Stream.append(mut s: Stream, delta: std.json.DocNode) fails { symbiote.Error } {
+    if string(delta, "content") is .Some(content) {
+        if s.text.len() + content.len() > REPLY_BYTES_MAX {
+            fail problem("oversized Boundless content")
+        }
+        s.text.push(content)
+    }
+    if raw_reasoning(delta) is .Some(thought) {
+        s.reasoning_bytes += thought.len()
+        if s.reasoning_bytes <= REASONING_ECHO_BYTES_MAX {
+            s.reasoning.push(thought)
+        } else {
+            s.reasoning.clear()
+        }
+    }
+    if delta.get("tool_calls") is .Some(fragments) && fragments.is_array() {
+        s.fragments(fragments)?
+    }
+    assert s.reasoning.len() <= REASONING_ECHO_BYTES_MAX
+    assert s.reasoning.len() <= s.reasoning_bytes
+}
+
+priv fn Stream.fragments(mut s: Stream, fragments: std.json.DocNode) fails { symbiote.Error } {
+    let items = fragments.elems()
+    let place: u64 = 0
+    while items.next(fragments) is .Some(item) {
+        let i = number(item, "index") ?? place
+        place += 1
+        if i >= TOOL_CALLS_MAX { fail problem("too many tool calls") }
+        let _ = s.indices.insert(i)
+        for _ in s.calls.len()..(i + 1) {
+            s.calls.push(ToolCall { id: "", name: "", arguments: "" })
+        }
+        if string(item, "id") is .Some(id) && !id.is_empty() {
+            if id.len() > TOOL_NAME_BYTES_MAX { fail problem("oversized tool call id") }
+            s.calls[i].id = move id
+        }
+        let .Some(function) = item.get("function") else { continue }
+        if string(function, "name") is .Some(name) && s.calls[i].name != name {
+            if s.calls[i].name.len() + name.len() > TOOL_NAME_BYTES_MAX {
+                fail problem("oversized tool name")
+            }
+            s.calls[i].name.push(name)
+        }
+        if string(function, "arguments") is .Some(args) {
+            s.arguments_bytes += args.len()
+            if s.arguments_bytes > TOOL_ARGS_BYTES_MAX { fail problem("oversized tool arguments") }
+            s.calls[i].arguments.push(args)
+        }
+    }
+    let bytes: u64 = 0
+    for call in s.calls { bytes += call.arguments.len() }
+    assert s.calls.len() <= TOOL_CALLS_MAX
+    assert s.arguments_bytes == bytes
+}
+
+pub fn Stream.build(s: Stream) -> Response fails { StreamFailure } {
+    if !s.done && s.reason.is_none() {
+        fail StreamFailure { message: "incomplete Boundless stream" }
+    }
+    let calls: Vec<ToolCall> = []
+    for i in 0..s.calls.len() {
+        if !s.indices.contains(i) { continue }
+        let call = s.calls[i].clone()
+        if call.id.is_empty() { call.id = "call_${calls.len()}" }
+        calls.push(move call)
+    }
+    assert calls.len() == s.indices.len()
+    assert s.text.len() <= REPLY_BYTES_MAX
+    Response {
+        text: s.text.clone(),
+        reasoning: if s.reasoning.is_empty() { .None } else { .Some(s.reasoning.clone()) },
+        calls: move calls,
+        finish: if s.reason.is_none() { .Stop } else { finish(s.reason) },
+        usage: s.usage.clone(),
+    }
+}

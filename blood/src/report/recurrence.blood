@@ -1,0 +1,77 @@
+namespace symbiote
+
+priv const RULE_WINDOW: u64 = 50
+priv const RULE_ALERT: u64 = 5
+
+@derive(std.Json)
+priv struct Recurrence {
+    window: u64 = 0
+    partial: bool = false
+    repeats: u64 = 0
+    by_rule: Map<str, Vec<str>> = []
+    attention: Vec<str> = []
+}
+
+priv fn recurrence(repo: Repo, runs: Vec<RunTrace>, partial: bool) -> Recurrence
+    needs { std.sys.Fs } fails { Error, std.sys.IoError, std.json.Bad } {
+    let latest: Vec<(u64, u64, str)> = []
+    for run in runs {
+        if run.outcome != .Some("landed") { continue }
+        let rule = ""
+        for stage in run.stages {
+            if stage.action == "review" && stage.result == "approved" {
+                rule = stage.meter.rule_id.clone() ?? ""
+            }
+        }
+        latest.push((run.finished_ms ?? 0, run.run.id, rule))
+    }
+    latest.sort_by { a, b => b.0.cmp(a.0) }
+    let result = Recurrence { partial: partial && latest.len() < RULE_WINDOW }
+    for (_, id, rule) in latest {
+        if result.window == RULE_WINDOW { break }
+        add_rule(mut result, "run-$id", rule)
+    }
+    if !result.partial && result.window < RULE_WINDOW {
+        let file: Option<Vec<Vec<std.json.Value>>> = repo.saved("rules.json", 16 * 1024)?
+        let older = file ?? []
+        if older.len() > RULE_WINDOW { fail Error { message: "invalid historical rule IDs" } }
+        older.reverse()
+        for entry in older {
+            if !valid_rule(entry) { fail Error { message: "invalid historical rule IDs" } }
+            if result.window == RULE_WINDOW { continue }
+            let id = entry[0].as_u64() ?? 0
+            add_rule(mut result, "import-$id", entry[1].as_str() ?? "")
+        }
+    }
+    for name in result.by_rule.keys_view() {
+        let ids = result.by_rule.get(name) ?? []
+        assert !ids.is_empty()
+        result.repeats += ids.len() - 1
+        if ids.len() >= RULE_ALERT { result.attention.push(name.clone()) }
+    }
+    result.attention.sort()
+    assert result.window <= RULE_WINDOW
+    assert result.repeats + result.by_rule.len() <= result.window
+    result
+}
+
+priv fn valid_rule(entry: Vec<std.json.Value>) -> bool {
+    if entry.len() != 2 || entry[0].as_u64().is_none() { return false }
+    let .Some(s) = entry[1].as_str() else { return false }
+    if s.len() > 64 { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b != '_' && !std.text.is_ascii_lower(b) && !std.text.is_ascii_digit(b) { return false }
+    }
+    true
+}
+
+priv fn add_rule(mut result: Recurrence, id: str, rule: str) {
+    assert result.window < RULE_WINDOW
+    result.window += 1
+    if rule == "" || rule == "unclassified" || rule == "one_off" { return }
+    let ids = result.by_rule.remove(rule) ?? []
+    ids.push(id.clone())
+    assert ids.len() <= result.window
+    result.by_rule.insert_str_view(rule, move ids)
+}

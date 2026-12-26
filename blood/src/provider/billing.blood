@@ -1,0 +1,151 @@
+namespace symbiote.provider
+
+priv const DAYS_TO_1970: u64 = 719_469
+
+pub struct Receipt {
+    pub row: symbiote.meter.Listed
+    pub usage: Usage
+}
+
+priv fn number(node: std.json.DocNode, key: str) -> Option<u64> {
+    let .Some(value) = node.get(key) else { return .None }
+    value.as_u64()
+}
+
+priv fn string(node: std.json.DocNode, key: str) -> Option<str> {
+    let .Some(value) = node.get(key) else { return .None }
+    value.as_str()
+}
+
+priv fn cost(node: std.json.DocNode, key: str) -> Option<f64> {
+    let .Some(value) = node.get(key) else { return .None }
+    value.as_f64()
+}
+
+priv fn tokens(node: std.json.DocNode, key: str) -> Option<u32> {
+    let count = number(node, key) ?? std.u64.MAX
+    if count > std.u32.MAX.to_u64() { return .None }
+    .Some(count.to_u32())
+}
+
+priv fn detail(node: std.json.DocNode, key: str, primary: str, fallback: str) -> Option<u64> {
+    for name in [primary.clone(), fallback.clone()] {
+        let .Some(details) = node.get(name) else { continue }
+        let .Some(value) = details.get(key) else { continue }
+        if !value.is_null() { return .Some(value.as_u64() ?? std.u64.MAX) }
+    }
+    .None
+}
+
+priv fn usage(profile: symbiote.catalog.Profile, reply: std.json.DocNode) -> Usage {
+    if reply.get("response") is .Some(response) {
+        if response.get("usage") is .Some(details) && !details.is_null() {
+            return measure(profile, details)
+        }
+    }
+    if reply.get("usage") is .Some(details) { return measure(profile, details) }
+    Usage {}
+}
+
+priv fn measure(profile: symbiote.catalog.Profile, node: std.json.DocNode) -> Usage {
+    let usage = Usage {
+        input_tokens: tokens(node, "input_tokens"),
+        output_tokens: tokens(node, "output_tokens"),
+    }
+    if usage.input_tokens.is_none() { usage.input_tokens = tokens(node, "prompt_tokens") }
+    if usage.output_tokens.is_none() { usage.output_tokens = tokens(node, "completion_tokens") }
+    let usd = cost(node, "cost_usd") ?? (cost(node, "cost") ?? -1.0)
+    if usd >= 0.0 && usd <= 1e6 { usage.reported_usd = .Some(usd) }
+    let reasoning = detail(
+        node, "reasoning_tokens", "output_tokens_details", "completion_tokens_details",
+    ) ?? std.u64.MAX
+    if reasoning <= std.u32.MAX.to_u64() { usage.reasoning_tokens = .Some(reasoning.to_u32()) }
+    let cached = detail(node, "cached_tokens", "input_tokens_details", "prompt_tokens_details")
+    usage.estimate(profile, cached ?? 0)
+    assert usage.cached_tokens.is_some() == usage.estimated_nano_usd.is_some()
+    assert usage.cached_tokens.is_none() || usage.output_tokens.is_some()
+    usage
+}
+
+priv fn Usage.estimate(mut usage: Usage, profile: symbiote.catalog.Profile, cached: u64) {
+    let .Some(input) = usage.input_tokens else { return }
+    let .Some(output) = usage.output_tokens else { return }
+    if cached > input.to_u64() { return }
+    let count = cached.to_u32()
+    assert count <= input
+    usage.cached_tokens = .Some(count)
+    usage.estimated_nano_usd = profile.estimate_nano_usd(input, count, output)
+    assert usage.estimated_nano_usd.is_some()
+}
+
+pub fn listed(
+    profile: symbiote.catalog.Profile,
+    list: str,
+) -> Vec<Receipt> fails { symbiote.Error } {
+    let bad = "unreadable request list"
+    if list.len() > LIST_BYTES_MAX { fail problem(bad) }
+    let doc = std.json.Doc.parse(list) catch { _ => fail problem(bad) }
+    let root = doc.root()
+    let .Some(more) = root.get("has_more") else { fail problem(bad) }
+    if more.as_bool() != .Some(false) { fail problem(bad) }
+    let .Some(rows) = root.get("data") else { fail problem(bad) }
+    if !rows.is_array() { fail problem(bad) }
+    let receipts: Vec<Receipt> = []
+    let items = rows.elems()
+    while items.next(rows) is .Some(row) {
+        if (string(row, "model") ?? "") != profile.id { continue }
+        let .Some(receipt) = read_row(profile, row) else { fail problem(bad) }
+        receipts.push(move receipt)
+    }
+    assert receipts.len() <= rows.len()
+    assert receipts.len() <= LIST_BYTES_MAX
+    receipts
+}
+
+priv fn read_row(profile: symbiote.catalog.Profile, row: std.json.DocNode) -> Option<Receipt> {
+    let .Some(input) = tokens(row, "input_tokens") else { return .None }
+    let .Some(output) = tokens(row, "output_tokens") else { return .None }
+    let cached = number(row, "cached_tokens")
+    if cached.is_none() && input != 0 { return .None }
+    let usage = Usage {
+        input_tokens: .Some(input),
+        output_tokens: .Some(output),
+        reasoning_tokens: tokens(row, "reasoning_tokens"),
+    }
+    usage.estimate(profile, cached ?? 0)
+    let .Some(nano_usd) = usage.estimated_nano_usd else { return .None }
+    let .Some(start_ms) = started_ms(string(row, "created_at") ?? "") else { return .None }
+    let .Some(duration) = number(row, "duration_ms") else { return .None }
+    if duration > std.u64.MAX - start_ms { return .None }
+    let id = string(row, "id") ?? ""
+    if id.is_empty() { return .None }
+    let end_ms = start_ms + duration
+    assert end_ms >= start_ms
+    assert usage.reported_usd.is_none()
+    let item = symbiote.meter.Listed { id: move id, start_ms, end_ms, nano_usd }
+    .Some(Receipt { row: move item, usage: move usage })
+}
+
+priv fn started_ms(stamp: str) -> Option<u64> {
+    if stamp.len() < 24 || !stamp.ends_with("Z") { return .None }
+    let fields = [(0u64, 4u64), (5, 7), (8, 10), (11, 13), (14, 16), (17, 19), (20, 23)]
+    let values: Vec<u64> = []
+    for (start, end) in fields {
+        if !stamp.is_char_boundary(start) || !stamp.is_char_boundary(end) { return .None }
+        let value: Option<u64> = try std.num.parse_u64(stamp[start..end])
+        let .Some(number) = value else { return .None }
+        values.push(number)
+    }
+    let year = values[0]
+    let month = values[1]
+    let day = values[2]
+    if year <= 1970 || month < 1 || month > 12 || day == 0 { return .None }
+    let months = (month + 9) % 12
+    let years = year - months / 10
+    let leap_days = years / 4 - years / 100 + years / 400
+    let days = 365 * years + leap_days + (153 * months + 2) / 5 + day - DAYS_TO_1970
+    assert months < 12
+    assert days >= 365
+    let seconds = ((days * 24 + values[3]) * 60 + values[4]) * 60 + values[5]
+    .Some(seconds * 1000 + values[6])
+}

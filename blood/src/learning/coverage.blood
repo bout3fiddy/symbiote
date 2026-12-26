@@ -1,0 +1,108 @@
+namespace symbiote.learning
+
+@derive(std.Json)
+pub struct Base { pub head: str, pub branch: str }
+
+@derive(std.Json)
+pub struct Scope { pub scope: str, pub repairs: u64 }
+
+@derive(std.Json)
+pub struct Repair {
+    pub commit: str
+    pub eligible: u64
+    pub hardening: u64
+    pub above_limit: bool
+    pub all_paths_fit: bool
+    pub paths: Vec<str>
+}
+
+@derive(std.Json)
+pub struct Summary {
+    pub commits: u64
+    pub any_eligible: u64 = 0
+    pub above_limit: u64 = 0
+    pub all_paths_fit: u64 = 0
+    pub eligible_sources: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Coverage {
+    pub base: Base
+    pub runtime: str
+    pub max_files: u64
+    pub proposals_only: bool
+    pub provider_calls: u64 = 0
+    pub summary: Summary
+    pub paths: Map<str, Scope>
+    pub repairs: Vec<Repair>
+}
+
+pub fn path_scope(
+    runtime: str, files: Vec<(str, u64)>, policy: Guidance, config: symbiote.profile.Config
+) -> Map<str, str> {
+    assert files.len() <= FILES_MAX
+    let scope: Map<str, str> = []
+    for (path, size) in files {
+        let reason = if !policy.selected(path) {
+            "excluded"
+        } else if !source(path, size) {
+            "not_source"
+        } else if !config.accepts(runtime, path) {
+            "runtime"
+        } else {
+            "eligible"
+        }
+        scope.insert(path.clone(), reason)
+    }
+    assert scope.len() == files.len()
+    scope
+}
+
+pub fn coverage(
+    head: str, branch: str, runtime: str, files: Vec<(str, u64)>,
+    policy: Guidance, config: symbiote.profile.Config, seed: Seed
+) -> Coverage {
+    let scope = path_scope(runtime, files, policy, config)
+    let summary = Summary { commits: seed.commits.len() }
+    for reason in scope.values_view() {
+        if reason == "eligible" { summary.eligible_sources += 1 }
+    }
+    let limit = policy.fix_files_max()
+    let repairs: Vec<Repair> = []
+    let paths: Map<str, Scope> = []
+    let commits = seed.commits.keys()
+    commits.sort()
+    for commit in commits {
+        let names = seed.commits.get(commit) ?? []
+        let eligible: u64 = 0
+        let hardening: u64 = 0
+        for path in names {
+            let reason = scope.get(path) ?? "missing"
+            if reason != "eligible" && policy.takes_checks(runtime, path) { reason = "hardening" }
+            if reason == "eligible" { eligible += 1 }
+            if reason == "hardening" { hardening += 1 }
+            let prior = paths.get(path) ?? Scope { scope: reason, repairs: 0 }
+            prior.repairs += 1
+            paths.insert(path.clone(), prior)
+        }
+        let covered = eligible + hardening
+        assert covered <= names.len()
+        let fits = eligible > 0 && covered == names.len() && covered <= limit
+        if fits { summary.all_paths_fit += 1 }
+        if eligible > 0 { summary.any_eligible += 1 }
+        if covered > limit { summary.above_limit += 1 }
+        repairs.push(Repair {
+            commit: commit.clone(), eligible, hardening, above_limit: covered > limit,
+            all_paths_fit: fits, paths: names,
+        })
+    }
+    assert repairs.len() == summary.commits
+    assert summary.all_paths_fit <= summary.any_eligible
+    assert summary.any_eligible <= summary.commits
+    assert summary.above_limit + summary.all_paths_fit <= summary.commits
+    assert paths.len() <= summary.commits * PATHS_MAX
+    Coverage {
+        base: Base { head: head.clone(), branch: branch.clone() }, runtime: runtime.clone(),
+        max_files: limit, proposals_only: policy.proposals_only, summary, paths, repairs,
+    }
+}

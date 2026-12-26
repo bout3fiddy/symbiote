@@ -1,0 +1,113 @@
+namespace symbiote.provider
+
+priv const JSON_TRIES_MAX: u64 = 64
+priv const JSON_BYTES_MAX: u64 = 2 * REPLY_BYTES_MAX
+priv const FENCE: str = "```"
+
+pub fn extract_json(raw: str) -> Option<std.json.Value> {
+    if raw.len() > JSON_BYTES_MAX { return .None }
+    let text = raw.trim_view()
+    if object(text) is .Some(doc) { return .Some(move doc) }
+    let spans: Vec<(u64, u64)> = []
+    let offset: u64 = 0
+    while offset < text.len() {
+        let start = text.find_from(FENCE, offset) ?? text.len()
+        if start == text.len() { break }
+        let body = start + FENCE.len()
+        let end = text.find_from(FENCE, body) ?? text.len()
+        if end == text.len() { break }
+        spans.push((body, end))
+        offset = end + FENCE.len()
+        assert offset > start
+        assert spans.len() <= text.len() / 6
+    }
+    for i in 0..spans.len() {
+        let (start, end) = spans[spans.len() - 1 - i]
+        let block = without_json(text[start..end]).trim()
+        if object(block) is .Some(doc) { return .Some(move doc) }
+        if scan(block) is .Some(doc) { return .Some(move doc) }
+    }
+    if scan(text) is .Some(doc) { return .Some(move doc) }
+    let start: u64 = 0
+    while start < text.len() && text.byte(start) == '`' { start += 1 }
+    let bare = without_json(text[start..]).trim()
+    if bare.starts_with("{") || !bare.ends_with("}") { return .None }
+    if bare.starts_with("\"") && bare.contains(":") { return scan("{$bare") }
+    if std.text.is_ascii_alpha(bare.byte(0)) && bare.contains("\":") {
+        return scan("{\"$bare")
+    }
+    .None
+}
+
+priv fn without_json(text: str) -> str {
+    if text.starts_with("json") || text.starts_with("JSON") { return text[4..] }
+    text.clone()
+}
+
+priv fn object(text: str) -> Option<std.json.Value> {
+    if !text.starts_with("{") || !text.ends_with("}") { return .None }
+    let doc = std.json.Value.parse(text) catch { std.json.Bad { .. } => return .None }
+    assert doc.is_object()
+    .Some(move doc)
+}
+
+priv fn scan(text: str) -> Option<std.json.Value> {
+    assert text.len() <= JSON_BYTES_MAX + 2
+    let end = text.len()
+    for _ in 0..JSON_TRIES_MAX {
+        if end == 0 { break }
+        let position = text[..end].rfind("}") ?? end
+        if position == end { break }
+        let quoted = false
+        let depth: u64 = 0
+        let i = position + 1
+        while i > 0 {
+            i -= 1
+            let byte = text.byte(i)
+            if byte == '"' && unescaped(text, i) {
+                quoted = !quoted
+                continue
+            }
+            if quoted { continue }
+            if byte == '}' { depth += 1 }
+            if byte != '{' { continue }
+            depth = depth.saturating_sub(1)
+            if depth == 0 {
+                assert i < position
+                let candidate = text[i..(position + 1)]
+                if object(candidate) is .Some(doc) { return .Some(move doc) }
+                break
+            }
+        }
+        end = position
+    }
+    .None
+}
+
+priv fn unescaped(text: str, i: u64) -> bool {
+    assert i < text.len()
+    assert text.byte(i) == '"'
+    let start = i
+    while start > 0 && text.byte(start - 1) == '\\' { start -= 1 }
+    (i - start) % 2 == 0
+}
+
+priv fn extraction() {
+    let prose = "Note {ignored} text\n"
+    prose.push(r#"{"finding":{"title":"ok","probe":"const x = '}'"}}"#)
+    let doc = extract_json(prose) ?? std.json.Value.Null
+    assert doc.is_object()
+    let found = doc.get("finding") ?? .Null
+    assert (found.get("title") ?? .Null).as_str() == .Some("ok")
+    assert (found.get("probe") ?? .Null).as_str() == .Some("const x = '}'")
+    let mixed = "```json\n{\"approve\":false}\n```\ntext\n```json\n"
+    mixed.push("{\"approve\":true,\"reason\":\"supported\"}\n```")
+    let last = extract_json(mixed) ?? std.json.Value.Null
+    assert last.is_object()
+    let valid = last.get("approve") ?? .Null
+    assert valid.as_bool() == .Some(true)
+    let truncated = extract_json("finding\":null}") ?? std.json.Value.Null
+    let quoted = extract_json("\"approve\":true}") ?? std.json.Value.Null
+    assert truncated.encode() == r#"{"finding":null}"#
+    assert quoted.encode() == r#"{"approve":true}"#
+}

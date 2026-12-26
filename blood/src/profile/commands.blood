@@ -1,0 +1,100 @@
+namespace symbiote.profile
+
+priv const TITLE_BYTES_MAX: u64 = 160
+
+pub fn Recipe.test_command(plan: Recipe, path: str, title: Option<str>) -> Option<Vec<str>> {
+    if !is_test(plan.runtime, path) || control(path) { return .None }
+    for part in path.split("/") {
+        if part == "" || part == "." || part == ".." { return .None }
+    }
+    if title is .Some(name) {
+        let invalid = name.starts_with("-") || control(name)
+        if name.is_empty() || name.len() > TITLE_BYTES_MAX || invalid {
+            return .None
+        }
+    }
+    let command: Vec<str> = match plan.runtime {
+        "node" | "bun" => javascript_test(plan.runtime, path, title.is_some()),
+        "python" => {
+            let pytest = plan.checks.any { args => args.contains("pytest") }
+            if title.is_some() && !pytest { return .None }
+            let module = if pytest { "pytest" } else { "compileall" }
+            let args: Vec<str> = ["python3", "-m", module, "-q", "./$path"]
+            if title is .Some(name) { args.append_cloned(["-k", name.clone()]) }
+            args
+        },
+        "go" => go_test(path, title),
+        "rust" => {
+            let args = cargo_test(plan.probe_command.contains("--locked"))
+            args.push("--workspace")
+            if title is .Some(name) { args.append_cloned([name.clone(), "--", "--exact"]) }
+            args
+        },
+        "zig" => {
+            let args: Vec<str> = ["zig", "test", "./$path"]
+            if title is .Some(name) { args.append_cloned(["--test-filter", name.clone()]) }
+            args
+        },
+        _ => return .None,
+    }
+    assert command.len() >= 2 && command.len() <= ARGUMENTS_MAX
+    assert !command[0].is_empty()
+    if valid_arglist(command) { .Some(command) } else { .None }
+}
+
+priv fn control(s: str) -> bool {
+    for ch in s.chars() {
+        if ch < 32 || (ch >= 127 && ch < 160) { return true }
+    }
+    false
+}
+
+priv fn javascript_test(runtime: str, path: str, named: bool) -> Vec<str> {
+    if runtime == "bun" { return ["bun", "test", "./$path"] }
+    assert runtime == "node"
+    let args: Vec<str> = ["node", "--test"]
+    if named { args.push("--test-reporter=tap") }
+    args.push("./$path")
+    args
+}
+
+priv fn go_test(path: str, title: Option<str>) -> Vec<str> {
+    let args: Vec<str> = ["go", "test", "-count=1"]
+    if title is .Some(name) {
+        let pattern = "^"
+        for ch in name.chars() {
+            for special in r"\.+*?()|[]{}^$".chars() {
+                if ch == special { pattern.push("\\") }
+            }
+            pattern.push_scalar(ch)
+        }
+        pattern.push(r"$")
+        assert pattern.len() <= 2 * TITLE_BYTES_MAX + 2
+        args.append_cloned(["-v", "-run", pattern])
+    }
+    let pkg = if (try path.rfind("/")) is .Ok(at) { "./${path[..at]}" } else { "." }
+    assert pkg.starts_with(".")
+    args.push(pkg)
+    args
+}
+
+priv fn cargo_test(locked: bool) -> Vec<str> {
+    let args: Vec<str> = ["cargo", "test", "--quiet"]
+    if locked { args.push("--locked") }
+    args
+}
+
+pub fn seed_command(
+    runtime: str,
+    package: str,
+    command: Option<Vec<str>>,
+) -> Vec<str> fails { symbiote.Error } {
+    if command is .Some(args) {
+        if !valid_arglist(args) { fail symbiote.Error { message: "invalid simulator command" } }
+        return args.clone()
+    }
+    if runtime == "bun" && (try script_text(package, "simulate")).is_err() {
+        fail symbiote.Error { message: "missing simulation" }
+    }
+    ["bun", "run", "simulate", "{start}", "{count}"]
+}

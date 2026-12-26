@@ -1,0 +1,132 @@
+namespace symbiote.profile
+
+@derive(std.Json, Eq)
+pub struct Choice {
+    pub runtime: str
+    pub manifest: str
+    pub sources: u64
+}
+
+pub fn choices(
+    settings: Config,
+    paths: Vec<str>,
+    package: str,
+    selected: Option<str>,
+    eligible: Vec<str>,
+) -> Vec<Choice> fails { symbiote.Error } {
+    let bun = uses_bun(paths, package)
+    let found: Vec<Choice> = []
+    for runtime in RUNTIMES {
+        if selected is .Some(name) {
+            if runtime != name { continue }
+        } else if runtime == "custom" || (runtime == "bun" && !bun) || (runtime == "node" && bun) {
+            continue
+        }
+        let manifest = find_manifest(runtime, paths)
+        if manifest.is_empty() && (runtime == "rust" || runtime == "go") { continue }
+        let sources: u64 = 0
+        for path in eligible {
+            if settings.accepts(runtime, path) { sources += 1 }
+        }
+        if sources > 0 { found.push(Choice { runtime: runtime.clone(), manifest, sources }) }
+    }
+    if (found.any { entry => !entry.manifest.is_empty() }) {
+        found.retain { entry => !entry.manifest.is_empty() }
+    }
+    if found.is_empty() {
+        let why = "no eligible source files for a detected runtime, check --runtime"
+        fail symbiote.Error { message: "$why or commit .symbiote.json" }
+    }
+    assert found.len() <= RUNTIMES.len()
+    assert selected.is_none() || found.len() == 1
+    assert (found.all { entry => entry.sources > 0 })
+    found
+}
+
+priv fn find_manifest(runtime: str, paths: Vec<str>) -> str {
+    let names: Vec<str> = match runtime {
+        "rust" => ["Cargo.toml"],
+        "go" => ["go.mod"],
+        "zig" => ["build.zig", "build.zig.zon"],
+        "python" => [
+            "pyproject.toml", "requirements.txt", "setup.py", "pytest.ini", "uv.lock", "setup.cfg",
+        ],
+        "bun" => ["bun.lock", "bun.lockb", "bunfig.toml", "package.json"],
+        "node" => [
+            "package.json", "package-lock.json", "tsconfig.json", "pnpm-lock.yaml", "yarn.lock",
+        ],
+        "custom" => [".symbiote.json"],
+        _ => [],
+    }
+    assert !names.is_empty()
+    for path in names {
+        if paths.contains(path) { return path.clone() }
+    }
+    ""
+}
+
+priv fn uses_bun(paths: Vec<str>, package: str) -> bool {
+    if paths.contains("bun.lock") || paths.contains("bun.lockb") || paths.contains("bunfig.toml") {
+        return true
+    }
+    let root = std.json.Cursor.new(package)
+    let manager = root.str_or("packageManager", "") ?? ""
+    let script = script_text(package, "test") ?? ""
+    manager.starts_with("bun@") || script.starts_with("bun test")
+}
+
+priv fn script_text(package: str, name: str) -> str fails { std.json.Bad } {
+    std.json.Cursor.new(package).field("scripts")?.field(name)?.as_str()?
+}
+
+priv fn supports(runtime: str, ext: str) -> bool {
+    match runtime {
+        "rust" => ext == "rs",
+        "go" => ext == "go",
+        "zig" => ext == "zig",
+        "python" => ext == "py",
+        "bun" | "node" => match ext {
+            "tsx" | "jsx" => runtime == "bun",
+            "ts" | "js" | "mjs" | "mts" | "cjs" | "cts" => true,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub fn Config.accepts(settings: Config, runtime: str, path: str) -> bool {
+    let .Ok(at) = (try path.rfind(".")) else { return false }
+    let ext = path[at + 1..]
+    if runtime == "custom" {
+        return settings.extensions is .Some(list) && list.contains(ext)
+    }
+    if !supports(runtime, ext) { return false }
+    let name = basename(path)
+    if runtime == "rust" && name == "build.rs" { return false }
+    if runtime == "zig" && name == "build.zig" { return false }
+    if runtime == "python" {
+        if name == "setup.py" || name == "conftest.py" || name == "__init__.py" { return false }
+    }
+    !test_path(runtime, path, name)
+}
+
+priv fn basename(path: str) -> view str {
+    if (try path.rfind("/")) is .Ok(at) { path[at + 1..] } else { path }
+}
+
+pub fn is_test(runtime: str, path: str) -> bool {
+    let .Ok(at) = (try path.rfind(".")) else { return false }
+    supports(runtime, path[at + 1..]) && test_path(runtime, path, basename(path))
+}
+
+priv fn test_path(runtime: str, path: str, name: str) -> bool {
+    let tests = path.starts_with("tests/") || path.contains("/tests/")
+    match runtime {
+        "rust" => name == "tests.rs" || tests,
+        "go" => name.ends_with("_test.go"),
+        "zig" => name == "test.zig" || name == "tests.zig" || name.ends_with("_test.zig"),
+        "python" => name.starts_with("test_") || name.ends_with("_test.py") || tests,
+        "bun" | "node" => name.contains(".test.") || name.contains(".spec.") || tests,
+        _ => false,
+    }
+}

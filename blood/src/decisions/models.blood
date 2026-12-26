@@ -76,7 +76,8 @@ pub enum Step {
     Stop(Outcome)
 }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
 pub enum Outcome {
     Written
     NoFinding
@@ -117,7 +118,8 @@ pub enum Reply {
     Publish(str, str)
 }
 
-@derive(Copy, Eq, Ord)
+@derive(Copy, Eq, Ord, std.Json)
+@std.Json(rename_all: "snake_case")
 pub enum Action {
     Plan
     Simulate
@@ -148,7 +150,8 @@ pub struct Retries {
 @derive(Copy, Eq, Ord)
 pub enum Lens { Break, Guards }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "kebab-case")
 pub enum Feedback { Useful, FalsePositive, Regressed }
 
 @derive(Eq)

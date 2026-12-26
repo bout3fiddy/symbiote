@@ -1,0 +1,168 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct Window {
+    requested: u64
+    traced: u64
+    untraced: u64
+    first_ms: Option<u64> = .None
+    latest_ms: Option<u64> = .None
+}
+
+@derive(std.Json)
+priv struct AdvisoryStatus { count: u64 = 0, reachable: u64 = 0 }
+
+@derive(std.Json)
+priv struct Summary {
+    north_star: NorthStar = NorthStar {}
+    health: Health = Health {}
+    today_utc: Period = Period {}
+    last_7_days: Period = Period {}
+    pending: Vec<u64> = []
+    ready: Vec<u64> = []
+    outcomes: Map<str, u64> = []
+    feedback: Map<str, u64> = []
+    reproduced: u64 = 0
+    distinct_probes_reproduced: u64 = 0
+    judge_approved: u64 = 0
+    proposals: u64 = 0
+    guard_replays: Map<str, u64> = []
+    same_probe_after_land: Vec<Repeat> = []
+    round_duration_ms: DurationReport = DurationReport {}
+    worker_errors: u64 = 0
+    sandbox_dispatches: u64 = 0
+    sandbox_wall_ms: u64 = 0
+    check_failures: Map<str, u64> = []
+    stages: Map<str, StageReport> = []
+    models: Map<str, ModelUsage> = []
+    targets: Map<str, FileReport> = []
+    standings: Map<str, Map<str, Standing>> = []
+    knobs: decisions.Knobs = decisions.KNOBS
+    knob_sources: Map<str, str> = []
+    recurrence: Recurrence
+    suggestions: Map<str, str> = []
+    advisories: AdvisoryStatus = AdvisoryStatus {}
+    partial_history: bool = false
+    attention: Vec<str> = []
+    simulation: std.json.Value
+    bugs: std.json.Value
+    jobs: Vec<std.json.Value>
+    approvals: Vec<std.json.Value>
+    targets_last_50_landings: Map<str, u64> = []
+    imported: learning.Overview
+    window: Window
+}
+
+pub fn report(repo: Repo, last: u64) -> str needs { std.sys.Clock, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let runs = traces(repo, last)?
+    let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000
+    let ids = repo.query("SELECT coalesce(max(id), 0) FROM run")?
+    let ever = std.json.decode<u64>(ids.get(0) ?? "0")?
+    let window = Window {
+        requested: last,
+        traced: runs.len(),
+        untraced: std.num.min(ever, last).saturating_sub(runs.len()),
+    }
+    let partial = false
+    if !runs.is_empty() {
+        let start = runs[runs.len() - 1].started_ms
+        window.first_ms = .Some(start)
+        window.latest_ms = .Some(runs[0].started_ms)
+        partial = ever > last && now.saturating_sub(start) < 7 * REPORT_DAY
+    }
+    let ledger: Option<std.json.Value> = repo.saved("simulation.json", REPORT_STATUS_BYTES_MAX)?
+    let totals = Summary {
+        window,
+        partial_history: partial,
+        imported: repo.seed()?.overview(),
+        recurrence: recurrence(repo, runs, ever > last)?,
+        simulation: ledger ?? .Null,
+        bugs: repo.bugs()?,
+        jobs: repo.jobs()?,
+        approvals: repo.approvals()?,
+    }
+    for (job, reason) in move decisions.sources() { totals.knob_sources.insert(job, reason) }
+    let history = aggregate(mut totals, runs, now)
+    attention(mut totals, history, runs, repo)?
+    assert totals.window.traced <= last
+    assert totals.attention.len() == totals.suggestions.len()
+    std.json.encode(totals)
+}
+
+priv fn attention(mut totals: Summary, history: History, runs: Vec<RunTrace>, repo: Repo)
+    needs { std.sys.Fs } fails { Error, std.sys.IoError, std.json.Bad } {
+    let ended: u64 = 0
+    let failed: u64 = 0
+    for run in runs {
+        if run.outcome.is_none() { continue }
+        ended += 1
+        if run.outcome == .Some("interrupted") { failed += 1 }
+        if ended == 10 { break }
+    }
+    assert failed <= ended
+    if failed >= 5 { totals.attention.push("five_worker_failures") }
+    if !totals.recurrence.attention.is_empty() { totals.attention.push("recurring_rule") }
+    if doubled(history.recent, history.previous) {
+        totals.attention.push("cost_per_confirmation_doubled")
+    }
+    if !repo.running()? && (!totals.jobs.is_empty() || repo.automatic()?) {
+        totals.attention.push("worker_stopped")
+    }
+    let seeds = totals.simulation
+    if (seeds.get("failure") ?? .Null).is_object() {
+        totals.attention.push("simulator_failure")
+    }
+    let escapes = (seeds.get("escapes") ?? .Null).as_u64() ?? 0
+    let seen = (seeds.get("escapes_seen") ?? .Null).as_u64() ?? 0
+    if escapes > seen { totals.attention.push("simulator_gap") }
+    let items = advisory_items(repo)?
+    if items.is_array() {
+        totals.advisories.count = items.len()
+        for i in 0..items.len() {
+            let item = items.at(i) ?? .Null
+            if (item.get("reachable") ?? .Null).as_bool() != .Some(false) {
+                totals.advisories.reachable += 1
+            }
+        }
+    }
+    assert totals.advisories.reachable <= totals.advisories.count
+    if totals.advisories.reachable > 0 { totals.attention.push("reachable_advisory") }
+    totals.attention.sort()
+    for code in totals.attention { totals.suggestions.insert(code.clone(), suggestion(code)) }
+}
+
+priv fn doubled(recent: Period, previous: Period) -> bool {
+    if recent.estimated_nano_usd < 10_000_000_000 || previous.confirmed < 10 { return false }
+    let left = recent.estimated_nano_usd.mul_wide(previous.confirmed)
+    let right = previous.estimated_nano_usd.mul_wide(2 * std.num.max(recent.confirmed, 1))
+    left.hi > right.hi || (left.hi == right.hi && left.lo >= right.lo)
+}
+
+priv fn suggestion(code: str) -> str {
+    match code {
+        "five_worker_failures" => "Replay the first failed stage with its recorded input.",
+        "cost_per_confirmation_doubled" => {
+            "Compare model and retry costs for the two reporting periods."
+        },
+        "simulator_failure" => "Repeat the saved seed at its shortest failing step count.",
+        "simulator_gap" => "Add a check for the surviving mutation and rerun it.",
+        "recurring_rule" => "Compare the repeated cases and propose one stronger regression check.",
+        "reachable_advisory" => {
+            "Upgrade locked dependencies with reachable or unverified published advisories."
+        },
+        _ => "Check the last controller event and outstanding work before restart.",
+    }
+}
+
+@derive(std.Json)
+priv struct Score { tries: f64, right: f64 }
+
+@derive(std.Json)
+priv struct Standing {
+    sound: Score
+    unsound: Score
+    open: f64
+    usd: f64
+    worth: f64
+}

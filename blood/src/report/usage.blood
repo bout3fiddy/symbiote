@@ -1,0 +1,151 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct StageReport {
+    attempts: u64 = 0
+    measured: u64 = 0
+    duration_ms: u64 = 0
+    outcomes: Map<str, u64> = []
+    reasons: Map<str, u64> = []
+    models: Map<str, Map<str, u64>> = []
+}
+
+@derive(std.Json)
+priv struct ModelUsage {
+    calls: u64 = 0
+    metered_calls: u64 = 0
+    input_tokens: u64 = 0
+    cached_tokens: u64 = 0
+    output_tokens: u64 = 0
+    estimated_calls: u64 = 0
+    estimated_usd: Option<f64> = .None
+    priced_calls: u64 = 0
+    known_usd: Option<f64> = .None
+}
+
+@derive(std.Json)
+priv struct Health {
+    explicit_no_finding: u64 = 0
+    no_call: u64 = 0
+    timeout: u64 = 0
+    silent_stream: u64 = 0
+    no_answer: u64 = 0
+    failed_duration_ms: u64 = 0
+    failed_by_model: Map<str, u64> = []
+}
+
+priv fn increment(mut counts: Map<str, u64>, key: str, amount: u64 = 1) {
+    let count = counts.get(key) ?? 0
+    let next = count.saturating_add(amount)
+    assert next >= count
+    counts.insert_str_view(key, next)
+}
+
+priv fn stage_health(mut totals: Summary, step: ReportStage) {
+    if step.action == "hunt" && step.result == "no_finding" {
+        totals.health.explicit_no_finding += 1
+    }
+    if step.result != "error" { return }
+    totals.worker_errors += 1
+    let ms = totals.health.failed_duration_ms
+    totals.health.failed_duration_ms = ms.saturating_add(step.duration_ms ?? 0)
+    let m = step.meter
+    let completed = m.calls.is_empty() && m.input_tokens.is_some()
+    let last: Option<str> = .None
+    for call in m.calls {
+        if call.reason == .Some("discarded") { continue }
+        if call.input_tokens.is_some() { completed = true }
+        last = call.model.clone()
+    }
+    if !completed { totals.health.no_call += 1 }
+    match m.reason {
+        .Some("timeout" | "timed_out") => totals.health.timeout += 1,
+        .Some("silent_stream") => totals.health.silent_stream += 1,
+        .Some("expected_json" | "incomplete_inference" | "missing_model_output") => {
+            totals.health.no_answer += 1
+        },
+        _ => (),
+    }
+    if m.model.is_some() { last = m.model.clone() }
+    if last is .Some(model) { increment(mut totals.health.failed_by_model, model) }
+    assert totals.health.no_call <= totals.worker_errors
+    assert totals.health.timeout <= totals.worker_errors
+}
+
+priv fn bill(mut usage: ModelUsage, mut counts: Map<str, u64>, m: Reading, result: str) -> f64 {
+    increment(mut counts, "calls")
+    increment(mut counts, m.reason.clone() ?? result.clone())
+    if m.finish_reason is .Some(why) { increment(mut counts, "finish_$why") }
+    if m.instead_of is .Some(other) { increment(mut counts, "instead_of_$other") }
+    usage.calls += 1
+    if m.input_tokens is .Some(input) && m.output_tokens is .Some(output) {
+        usage.metered_calls += 1
+        usage.input_tokens += input.to_u64()
+        usage.cached_tokens += (m.cached_tokens ?? 0).to_u64()
+        usage.output_tokens += output.to_u64()
+    }
+    let estimate = (m.estimated_nano_usd ?? 0).to_f64() / 1_000_000_000.0
+    if m.estimated_nano_usd is .Some(nano) {
+        increment(mut counts, "estimated_nano_usd", nano)
+        usage.estimated_calls += 1
+        usage.estimated_usd = .Some((usage.estimated_usd ?? 0.0) + estimate)
+    }
+    if m.reported_usd is .Some(usd) {
+        usage.priced_calls += 1
+        usage.known_usd = .Some((usage.known_usd ?? 0.0) + usd)
+    }
+    assert usage.metered_calls <= usage.calls
+    assert usage.estimated_calls <= usage.calls
+    assert usage.priced_calls <= usage.calls
+    m.reported_usd ?? estimate
+}
+
+priv fn record_bill(mut totals: Summary, mut part: StageReport, call: Reading, result: str) {
+    let .Some(model) = call.model else { return }
+    let usage = totals.models.remove(model) ?? ModelUsage {}
+    let counts = part.models.remove(model) ?? []
+    totals.north_star.total_usd += bill(mut usage, mut counts, call, result)
+    totals.models.insert_str_view(model, move usage)
+    part.models.insert_str_view(model, move counts)
+}
+
+priv fn record_usage(mut totals: Summary, step: ReportStage) -> u64 {
+    stage_health(mut totals, step)
+    let part = totals.stages.remove(step.action) ?? StageReport {}
+    part.attempts += 1
+    increment(mut part.outcomes, step.result)
+    if step.duration_ms is .Some(ms) {
+        part.measured += 1
+        part.duration_ms = part.duration_ms.saturating_add(ms)
+    }
+    match step.action {
+        "simulate" | "baseline" | "prove" | "verify" => {
+            totals.sandbox_dispatches += 1
+            totals.sandbox_wall_ms = totals.sandbox_wall_ms.saturating_add(step.duration_ms ?? 0)
+        },
+        _ => (),
+    }
+    let m = step.meter
+    for status in m.guards.values_view() { increment(mut totals.guard_replays, status) }
+    if m.reason is .Some(reason) { increment(mut part.reasons, reason) }
+    for check in m.checks {
+        if (check.phase == "setup" || check.phase == "check") && check.code != 0 {
+            let key = "${check.phase}[${check.index}] exit ${check.code}"
+            increment(mut totals.check_failures, key)
+        }
+    }
+    let nano: u64 = 0
+    if m.calls.is_empty() {
+        record_bill(mut totals, mut part, m, step.result)
+        nano = m.estimated_nano_usd ?? 0
+    } else {
+        for call in m.calls {
+            record_bill(mut totals, mut part, call, step.result)
+            nano = nano.saturating_add(call.estimated_nano_usd ?? 0)
+        }
+    }
+    assert part.measured <= part.attempts
+    assert part.attempts > 0
+    totals.stages.insert_str_view(step.action, move part)
+    nano
+}

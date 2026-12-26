@@ -104,9 +104,9 @@ priv fn Standings.slot(book: Standings, job: symbiote.decisions.Action, model: s
     lo
 }
 
-priv fn Standings.has(book: Standings, index: u64, job: symbiote.decisions.Action, id: str) -> bool {
-    if index == book.records.len() { return false }
-    let row = book.records[index]
+priv fn Standings.has(book: Standings, at: u64, job: symbiote.decisions.Action, id: str) -> bool {
+    if at == book.records.len() { return false }
+    let row = book.records[at]
     row.job == job && row.model == id
 }
 

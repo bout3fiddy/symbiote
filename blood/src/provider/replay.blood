@@ -1,0 +1,198 @@
+namespace symbiote.provider
+
+pub fn replay() {
+    assert REASONING_ECHO_BYTES_MAX < REPLY_BYTES_MAX
+    assert REASONING_ECHO_BYTES_MAX >= symbiote.catalog.TOKENS_MAX.to_u64() * 4
+    assert TOOL_ARGS_BYTES_MAX < REPLY_BYTES_MAX
+    assert TOOL_CALLS_MAX * TOOL_NAME_BYTES_MAX < TOOL_ARGS_BYTES_MAX
+    assert SSE_LINE_MAX < SSE_BYTES_MAX
+    assert SSE_BYTES_MAX / 256 >= symbiote.catalog.TOKENS_MAX.to_u64()
+    assert TOOL_ARGS_BYTES_MAX <= SSE_LINE_MAX
+    let result: Option<()> = try gateway()
+    assert result.is_some()
+}
+
+priv fn gateway() fails { symbiote.Error, StreamFailure, Cancelled, std.json.Bad } {
+    let .Some(glm) = symbiote.catalog.resolve(symbiote.catalog.GLM) else {
+        fail problem("missing model")
+    }
+    events(glm)?
+    parallel_tools(glm)?
+    request_policy()
+    context_policy()?
+    extraction()
+    lost_answer(glm)?
+    long_reasoning(glm)?
+}
+
+priv fn events(
+    profile: symbiote.catalog.Profile,
+) fails { symbiote.Error, StreamFailure, Cancelled } {
+    let sse = ": keepalive\n\n"
+    sse.push(r#"data: {"choices":[{"delta":{"content":"{\"approve\":"}}]}"#)
+    sse.push("\n\n")
+    sse.push(r#"data: {"choices":[{"delta":{"content":"true}"},"finish_reason":"stop"}]}"#)
+    sse.push("\n\n")
+    sse.push(r#"data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"#)
+    sse.push(r#""prompt_tokens_details":{"cached_tokens":80},"#)
+    sse.push(r#""output_tokens_details":{"reasoning_tokens":12}}}"#)
+    sse.push("\n\ndata: [DONE]\n")
+    let parsed = parse_sse(profile, sse) { _ => false }?
+    assert parsed.finish == .Stop
+    assert parsed.text == r#"{"approve":true}"#
+    assert parsed.usage.reasoning_tokens == .Some(12)
+    assert parsed.usage.cached_tokens == .Some(80)
+    let received: u64 = 0
+    let stopped = try {
+        let _ = parse_sse(profile, sse) { bytes =>
+            received = bytes
+            bytes >= 16
+        }?
+        false
+    } catch {
+        Cancelled {} => true,
+        StreamFailure { .. } => false,
+        symbiote.Error { .. } => false,
+    }
+    assert stopped
+    assert received == 16
+    let truncated = r#"data: {"choices":[{"delta":{"content":"{"}}]}"#
+    let errored = r#"data: {"error":{"message":"boom"}}"#
+    for body in [move truncated, move errored] {
+        let failure = try {
+            let _ = parse_sse(profile, body) { _ => false }?
+            false
+        } catch {
+            StreamFailure { .. } => true,
+            Cancelled {} => false,
+            symbiote.Error { .. } => false,
+        }
+        assert failure
+    }
+}
+
+priv fn parallel_tools(
+    profile: symbiote.catalog.Profile,
+) fails { symbiote.Error, StreamFailure, Cancelled } {
+    let sse = r#"data: {"choices":[{"delta":{"reasoning_content":"inspect caller "}}]}"#
+    sse.push("\n\n")
+    sse.push(r#"data: {"choices":[{"delta":{"reasoning_content":"and helper"}}]}"#)
+    sse.push("\n\n")
+    sse.push(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","#)
+    sse.push(r#""type":"function","function":{"name":"run","arguments":"{\"read\":0"}}]}}]}"#)
+    sse.push("\n\n")
+    sse.push(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"#)
+    sse.push(r#""function":{"arguments":",\"offset\":0}"}},{"index":1,"id":"call_b","#)
+    sse.push(r#""type":"function","function":{"name":"run","arguments":"{\"search\":"}}]}}]}"#)
+    sse.push("\n\n")
+    sse.push(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"#)
+    sse.push(r#""function":{"arguments":"\"clamp\"}"}}]},"finish_reason":"tool_calls"}]}"#)
+    sse.push("\n\n")
+    sse.push(r#"data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":40}}"#)
+    sse.push("\n\ndata: [DONE]\n")
+    let reply = parse_sse(profile, sse) { _ => false }?
+    assert reply.finish == .ToolCalls
+    assert reply.reasoning == .Some("inspect caller and helper")
+    assert reply.calls.len() == 2
+    assert reply.calls[0].id == "call_a"
+    assert reply.calls[0].name == "run"
+    assert reply.calls[0].arguments == r#"{"read":0,"offset":0}"#
+    assert reply.calls[1].id == "call_b"
+    assert reply.calls[1].name == "run"
+    assert reply.calls[1].arguments == r#"{"search":"clamp"}"#
+    assert reply.usage.output_tokens == .Some(40)
+}
+
+priv fn long_reasoning(
+    profile: symbiote.catalog.Profile,
+) fails { symbiote.Error, StreamFailure, Cancelled } {
+    let thought = "r".repeat(16_384)
+    let line = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"$thought\"}}]}\n\n"
+    let sse = line.repeat(31)
+    sse.push("data: [DONE]\n")
+    let reply = parse_sse(profile, sse) { _ => false }?
+    assert reply.reasoning.is_some()
+    assert (reply.reasoning ?? "").len() == 31 * 16_384
+    let over = line.repeat(33)
+    over.push("data: [DONE]\n")
+    let cleared = parse_sse(profile, over) { _ => false }?
+    assert cleared.reasoning.is_none()
+}
+
+priv fn request_policy() {
+    let cases: Vec<(str, str, bool)> = [
+        ("amazon/ergo", "high", true),
+        ("amazon/ergo", "xhigh", false),
+        ("amazon/ergo", "none", false),
+        ("glm-5.3", "none", false),
+        ("amazon/ergo-cyber", "high", false),
+        ("thinkingmachines/inkling-2-mini", "high", true),
+    ]
+    for (model, effort, allowed) in cases {
+        let request = "{\"model\":\"$model\",\"stream\":true,\"reasoning_effort\":\"$effort\"}"
+        assert request_allowed(request) == allowed
+    }
+    assert !request_allowed("{}")
+}
+
+priv fn context_policy() fails { symbiote.Error, std.json.Bad } {
+    let .Some(profile) = symbiote.catalog.resolve(symbiote.catalog.DEEPSEEK) else {
+        fail problem("missing discovery profile")
+    }
+    let request = Request {
+        profile: profile.clone(),
+        messages: [.User("small")],
+        effort: profile.effort(.High, false),
+        max_tokens: profile.tokens_max,
+        can_call: false,
+    }
+    let raw = encode(request, false)?
+    let encoded = std.json.Cursor.new(raw)
+    assert encoded.field("messages")?.index(0)?.field("content")?.as_str()? == "small"
+    assert encoded.field("max_tokens")?.as_u64()? == profile.tokens_max.to_u64()
+    assert encoded.field("tool_choice")?.as_str()? == "none"
+    let tools = encoded.field("tools")?
+    assert tools.next_elem()?.is_some()
+    assert tools.next_elem()?.is_none()
+    request.max_tokens += 1
+    assert (try encode(request, false)).is_err()
+    request.max_tokens -= 1
+    request.messages = [.User("\\".repeat(profile.context_bytes_max / 2))]
+    assert (try encode(request, false)).is_err()
+}
+
+priv fn lost_answer(profile: symbiote.catalog.Profile) fails { symbiote.Error } {
+    let start_ms: u64 = 1_709_251_199_200
+    let stamp = "2024-02-29T23:59:59.200Z"
+    let row = r#"{"id":"req_1","model":"glm-5.3","created_at":"2024-02-29T23:59:59.200Z","#
+    row.push(r#""duration_ms":5100,"cost":0,"input_tokens":1000,"cached_tokens":800,"#)
+    row.push(r#""output_tokens":7,"reasoning_tokens":3}"#)
+    let other = row.replace(profile.id, symbiote.catalog.DEEPSEEK)
+    let failed = row.replace(stamp, "2024-03-01T00:00:02.200Z")
+    failed = failed.replace(":1000", ":0").replace(":800", ":null")
+    failed = failed.replace(":7", ":0").replace(":3}", ":null}")
+    let list = "{\"data\":[$other,$row,$failed],\"has_more\":false}"
+    let receipts = listed(profile, list)?
+    assert receipts.len() == 2
+    let price = profile.estimate_nano_usd(1000, 800, 7)
+    assert receipts[0].row.start_ms == start_ms
+    assert receipts[0].row.end_ms == start_ms + 5100
+    assert price == .Some(receipts[0].row.nano_usd)
+    assert receipts[0].usage.estimated_nano_usd == price
+    assert receipts[0].usage.output_tokens == .Some(7)
+    assert receipts[0].usage.reported_usd.is_none()
+    assert receipts[1].row.start_ms == start_ms + 3000
+    assert receipts[1].row.nano_usd == 0
+    let one = "{\"data\":[$row],\"has_more\":false}"
+    for invalid in ["", "2024-02-29 23:59", "2024-00-29T23:59:59.200Z"] {
+        assert (try listed(profile, one.replace(stamp, invalid))).is_err()
+    }
+    for value in ["\"req_1\"", "5100", "1000", "800", ":7,"] {
+        let partial = one.replace(value, if value == ":7," { ":null," } else { "null" })
+        assert (try listed(profile, partial)).is_err()
+    }
+    for more in ["null", "true"] {
+        assert (try listed(profile, one.replace("false", more))).is_err()
+    }
+    assert (try listed(profile, r#"{"error":"busy"}"#)).is_err()
+}

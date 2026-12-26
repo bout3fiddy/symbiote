@@ -1,0 +1,86 @@
+namespace symbiote
+
+priv const GIT_TIMEOUT_NS: u64 = 90_000_000_000
+priv const GIT_BYTES_MAX: u64 = 2 * 1024 * 1024
+
+pub struct Repo {
+    pub root: str
+    pub state: str
+}
+
+priv fn open_repo(path: str) -> Repo needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    let output = git(path, ["rev-parse", "--show-toplevel", "--absolute-git-dir"], GIT_BYTES_MAX)?
+    let lines = output.lines()
+    if lines.len() != 2 || !lines[0].starts_with("/") || !lines[1].starts_with("/") {
+        fail Error { message: "expected a Git working tree" }
+    }
+    assert !lines[0].is_empty()
+    assert !lines[1].is_empty()
+    Repo { root: lines[0].clone(), state: std.path.join(lines[1], "symbiote") }
+}
+
+priv fn git(dir: str, args: Vec<str>, limit: u64) -> str needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    assert !args.is_empty()
+    assert limit > 0
+    let cmd = std.sys.command("git")
+    cmd.cwd = dir.clone()
+    cmd.env = .Some(["GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"])
+    cmd.args = [
+        "--no-replace-objects",
+        "-c", "core.hooksPath=/dev/null",
+        "-c", "core.fsmonitor=false",
+        "-c", "safe.bareRepository=explicit"
+    ]
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.timeout_ns = GIT_TIMEOUT_NS
+    let result = std.sys.run_bytes(cmd, limit)?
+    if result.timed_out { fail Error { message: "git timed out" } }
+    if result.truncated { fail Error { message: "git output exceeds $limit bytes" } }
+    if !(result.status is .Code { code: 0 }) {
+        if args[0] == "rev-parse" { fail Error { message: "expected a Git working tree" } }
+        fail Error { message: "git ${args[0]} failed" }
+    }
+    result.stdout.to_str() catch {
+        Malformed {} => fail Error { message: "invalid UTF-8 in Git output" }
+    }
+}
+
+pub fn Repo.query(repo: Repo, sql: str) -> Vec<str> needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError } {
+    let path = std.path.join(repo.state, "symbiote.db")
+    assert path.starts_with("/")
+    assert path.ends_with("/symbiote.db")
+    store.rows(path, sql)?
+}
+
+pub fn Repo.inspect(repo: Repo, id: u64, evidence: bool) -> str
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert id > 0
+    let field = if evidence {
+        r"json_set(record, '$.evidence', json(proof))"
+    } else {
+        r"json_remove(record, '$.evidence')"
+    }
+    let rows = repo.query("SELECT $field FROM trace WHERE id = $id")?
+    assert rows.len() <= 1
+    if rows.is_empty() { fail Error { message: "unknown run" } }
+    let saved = std.json.Cursor.new(rows[0]).field("run")?.field("id")?.as_u64()?
+    if saved != id { fail Error { message: "invalid run" } }
+    rows[0].clone()
+}
+
+priv fn storage_home() -> str needs { std.sys.Env } fails { Error } {
+    let path = match std.sys.Env.var("SYMBIOTE_HOME") {
+        .Some(dir) => dir.clone()
+        .None => {
+            let .Some(dir) = std.sys.Env.var("HOME") else {
+                fail Error { message: "set SYMBIOTE_HOME" }
+            }
+            std.path.join(dir, ".symbiote")
+        }
+    }
+    if !path.starts_with("/") { fail Error { message: "SYMBIOTE_HOME must be absolute" } }
+    path
+}

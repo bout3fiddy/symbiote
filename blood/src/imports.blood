@@ -1,0 +1,91 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct Learned {
+    base: Base
+    distinct_paths: u64
+    repairs: u64
+}
+
+pub fn Repo.learn(repo: Repo, file: str) -> str
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    repo.idle()?
+    let data = std.sys.Fs.read_regular_bounded(file, POLICY_BYTES_MAX)?
+    let text = data.to_str() catch {
+        Malformed {} => fail Error { message: "expected a text file of repair commits" }
+    }
+    let hashes = learning.hashes(text)?
+    let base = repo.base()?
+    let count = learning.ANCESTORS_MAX
+    let list: Vec<str> = ["rev-list", "--no-merges", "--max-count=$count", base.head.clone()]
+    let refs = git(repo.root, list, count * 65)?.lines()
+    let seed = learning.Seed {}
+    for hash in hashes {
+        let full = learning.resolve(hash, refs)?
+        let args: Vec<str> = [
+            "diff-tree", "--root", "--no-commit-id", "-r", "--no-renames",
+            "--name-only", "-z", full.clone()
+        ]
+        let changes = git(repo.root, args, GIT_BYTES_MAX)?
+        seed.add(hash, full, base.head, changes)?
+    }
+    assert seed.commits.len() <= hashes.len()
+    assert seed.commits.is_empty() == hashes.is_empty()
+    seed.validate()?
+    let encoded = std.json.encode(seed)
+    if encoded.len() > learning.SEED_BYTES_MAX { fail Error { message: "seed too large" } }
+    if repo.base()? != base { fail Error { message: "base changed" } }
+    repo.save("seed.json", encoded)?
+    std.json.encode(Learned {
+        base, distinct_paths: seed.distinct_paths(), repairs: seed.commits.len()
+    })
+}
+
+pub fn Repo.set_policy(repo: Repo, file: str)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    repo.idle()?
+    let bytes = std.sys.Fs.read_regular_bounded(file, POLICY_BYTES_MAX)?
+    let policy = std.json.decode_bytes<learning.Guidance>(bytes.view_of())?
+    policy.validate()?
+    let encoded = std.json.encode(policy)
+    if encoded.len() > POLICY_BYTES_MAX { fail Error { message: "policy too large" } }
+    assert !encoded.is_empty()
+    assert policy.max_files > 0
+    repo.save("policy.json", encoded)?
+}
+
+pub fn Repo.idle(repo: Repo) needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if !repo.jobs()?.is_empty() { fail Error { message: "work pending" } }
+    let sql = """
+        SELECT json_quote(run) FROM line WHERE kind = 'approval' AND state <> 'done'
+        AND run IS NOT NULL AND body ->> '$.policy' IS NOT NULL ORDER BY id LIMIT 1
+        """
+    let pending = repo.query(sql)?
+    assert pending.len() <= 1
+    if !pending.is_empty() {
+        let id = pending[0]
+        let why = "GitHub review $id pending, resume it with review --apply"
+        fail Error { message: why }
+    }
+}
+
+pub fn Repo.save(repo: Repo, name: str, data: str) needs { std.sys.Fs }
+    fails { Error, std.sys.IoError } {
+    assert repo.state.starts_with("/")
+    assert name == "policy.json" || name == "seed.json" || name == "paused"
+    if !std.sys.Fs.exists(repo.state)? { std.sys.Fs.create_dir_mode(repo.state, 0o700)? }
+    let folder = std.sys.Fs.stat(repo.state)?
+    if !(folder.kind is .Dir) || (folder.mode & 0o077) != 0 {
+        fail Error { message: "invalid state directory" }
+    }
+    let file = std.sys.AtomicFile.create(std.path.join(repo.state, name), 0o600)?
+    file.write_all(data) catch {
+        std.sys.IoError { kind, path } => {
+            file.abort()
+            fail std.sys.IoError { kind, path }
+        }
+    }
+    file.commit_durable(.Stable)?
+}

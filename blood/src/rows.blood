@@ -1,0 +1,63 @@
+namespace symbiote
+
+priv const LISTED_MAX: u64 = 100
+
+pub fn Repo.listed(repo: Repo, kind: Option<queue.Kind>, before: Option<u64>, all: bool) -> str
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    let predicate = if all { "1" } else { "added_by = 'agent'" }
+    if kind is .Some(filter) { predicate.push(" AND kind = '${filter.name()}'") }
+    if before is .Some(id) { predicate.push(" AND id < $id") }
+    let sql = """
+        WITH RECURSIVE page AS (
+            SELECT * FROM line WHERE $predicate ORDER BY id DESC LIMIT $LISTED_MAX
+        ), below(root, id) AS (
+            SELECT page.id, line.id FROM page JOIN line ON line.id = page.id
+                OR page.kind = 'files' AND line.kind = 'files' AND line.parent = page.parent
+            UNION SELECT root, line.id FROM below JOIN line ON line.parent = below.id
+                WHERE line.kind IN ('files', 'bug')
+        ), runs AS (
+            SELECT page.id AS root, run.id, run.record,
+                row_number() OVER (PARTITION BY page.id ORDER BY run.id DESC) AS position
+            FROM page JOIN run ON run.record ->> '$.run.row' IN
+                (SELECT id FROM below WHERE root = page.id)
+                OR run.record ->> '$.run.bug' IN (SELECT id FROM below WHERE root = page.id)
+                OR page.kind IN ('proof', 'fix', 'approval') AND run.id = page.run
+        )
+        SELECT json_object(
+            'added_by', p.added_by, 'added_ms', p.added_ms,
+            'answer', coalesce((
+                SELECT record ->> '$.meter.summary' FROM stage WHERE run = last.id
+                AND record ->> '$.meter.summary' IS NOT NULL ORDER BY nr DESC LIMIT 1
+            ), last.record ->> '$.covered'),
+            'below', json((SELECT json_group_array(json_object(
+                'id', id, 'kind', kind, 'state', coalesce(outcome, state), 'words', words))
+                FROM (SELECT * FROM line WHERE parent = p.id ORDER BY id DESC LIMIT $LISTED_MAX))),
+            'files', json(CASE
+                WHEN p.kind = 'bug' AND p.body ->> '$.target' IS NOT NULL
+                    THEN json_array(p.body ->> '$.target')
+                WHEN p.kind = 'files' THEN (
+                    SELECT json_group_array(value ->> '$.path') FROM json_each(p.body, '$.files'))
+                ELSE '[]' END),
+            'fix', json(last.record -> '$.run.proposal'), 'id', p.id, 'kind', p.kind,
+            'note', CASE p.kind WHEN 'files' THEN p.body ->> '$.how'
+                WHEN 'invariant' THEN p.body ->> '$.wrong' END,
+            'parent', p.parent,
+            'runs', json((SELECT json_group_array(id)
+                FROM (SELECT id FROM runs WHERE root = p.id AND position <= 32 ORDER BY id))),
+            'same_as', CASE WHEN p.kind = 'bug' AND p.outcome = 'duplicate' THEN (
+                SELECT id FROM line WHERE kind = 'bug' AND outcome IS NOT 'duplicate'
+                AND body ->> '$.claim.probe' = p.body ->> '$.claim.probe' ORDER BY id DESC LIMIT 1)
+                END,
+            'state', coalesce(p.outcome, CASE
+                WHEN last.record ->> '$.outcome' = 'ready' THEN 'ready'
+                WHEN last.id IS NOT NULL AND last.record ->> '$.outcome' IS NULL THEN 'working'
+                ELSE 'waiting' END),
+            'title', last.record ->> '$.title', 'words', p.words)
+        FROM page p LEFT JOIN runs last ON last.root = p.id AND last.position = 1
+        ORDER BY p.id DESC
+        """
+    let rows = repo.query(sql)?
+    assert rows.len() <= LISTED_MAX
+    let body = std.text.join(rows, ",")
+    "{\"rows\":[$body]}"
+}

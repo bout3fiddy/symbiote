@@ -8,6 +8,7 @@ priv const CUT_OFFS_MAX: u32 = 3
 priv const FIRST_RETRY_SECS: u64 = 60
 
 @derive(Copy, Eq, std.Json)
+@std.Json(deny_unknown_fields)
 pub struct Unfinished {
     pub id: u64
     pub cut_offs: u32 = 0
@@ -162,6 +163,7 @@ pub fn after_batch(done: Option<Completion>, interval_secs: u64) -> (str, Option
     pair
 }
 
+@derive(Copy)
 pub struct Backoff { priv next_secs: u64 = 0 }
 
 pub fn Backoff.delay(mut backoff: Backoff, planned_secs: Option<u64>) -> u64 {

@@ -1,0 +1,61 @@
+namespace symbiote
+
+priv const NAME_BYTES_MAX: u64 = 128
+priv const CHECKS_MAX: u64 = 64
+priv const BINDING_BYTES_MAX: u64 = 16384
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Binding {
+    repository: str
+    repository_id: u64
+    branch: str
+    app_id: u64
+    checks: Vec<str>
+    default_checks: Option<Vec<str>> = .None
+    verifier_sha256: Option<str> = .None
+    automatic: bool = false
+}
+
+pub fn Repo.automatic(repo: Repo) -> bool needs { std.sys.Fs }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let saved: Option<Binding> = repo.saved("github.json", BINDING_BYTES_MAX)?
+    let .Some(policy) = saved else { return false }
+    let names = policy.repository.split("/")
+    if names.len() != 2 || !valid_name(names[0]) || !valid_name(names[1])
+        || !valid_name(policy.branch) || policy.repository_id == 0 || policy.app_id == 0 {
+        fail Error { message: "invalid repository binding" }
+    }
+    validate_checks(policy.checks)?
+    if policy.default_checks is .Some(checks) { validate_checks(checks)? }
+    if policy.verifier_sha256 is .Some(digest) {
+        let invalid = Error { message: "invalid verifier fingerprint" }
+        if digest.len() != 64 { fail invalid }
+        for i in 0..digest.len() {
+            if !std.text.is_ascii_hexdigit(digest.byte(i)) { fail invalid }
+        }
+    }
+    assert policy.repository_id > 0
+    assert policy.app_id > 0
+    policy.automatic
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.is_empty() || name.len() > NAME_BYTES_MAX || name.starts_with(".") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn validate_checks(checks: Vec<str>) fails { Error } {
+    let bad = Error { message: "required checks missing or invalid" }
+    if checks.is_empty() || checks.len() > CHECKS_MAX { fail bad }
+    for name in checks {
+        if name.trim().is_empty() || name.len() > NAME_BYTES_MAX { fail bad }
+        for c in name.chars() {
+            if c < 32 || (c >= 127 && c <= 159) { fail bad }
+        }
+    }
+}

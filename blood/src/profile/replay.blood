@@ -1,0 +1,57 @@
+namespace symbiote.profile
+
+pub fn replay() {
+    assert (try replay_profiles()).is_ok()
+    assert (try config(r#"{"checks":[]}"#)).is_err()
+    assert (try config(r#"{"bogus":true}"#)).is_err()
+    assert (try config(r#"{"runtime":"go","runtime":"rust"}"#)).is_err()
+    assert (try config(r#"{"runtime":"custom"}"#)).is_err()
+    assert (try config(r#"{"extensions":["py"]}"#)).is_err()
+    assert (try config(r#"{"guidance":{"after":{"repair":["run"]}}}"#)).is_err()
+    assert is_test("rust", "nested/tests/case.rs")
+    assert is_test("python", "nested/tests/case.py")
+    assert is_test("zig", "nested/tests.zig")
+    assert is_test("zig", "src/example_test.zig")
+    assert !is_test("node", "src/view.test.tsx")
+    assert is_test("bun", "src/view.test.tsx")
+    assert neighbor_candidates("custom", "foo.py").is_empty()
+}
+
+priv fn replay_profiles() fails { symbiote.Error } {
+    let empty = config("{}")?
+    let examples = [
+        ("rust", "Cargo.toml", "src/lib.rs", "src/tests.rs", "cargo test --quiet --workspace"),
+        ("zig", "NOTICE", "src/root.zig", "src/test.zig", "zig test ./src/test.zig"),
+        ("go", "go.mod", "clamp.go", "clamp_test.go", "go test -count=1 ."),
+        ("bun", "package.json", "range.ts", "range.spec.ts", "bun test ./range.spec.ts"),
+        ("node", "package.json", "range.ts", "range.test.ts", "node --test ./range.test.ts"),
+        ("node", "package.json", "range.ts", "tests/range.ts", "node --test ./tests/range.ts"),
+        ("bun", "package.json", "range.ts", "tests/range.ts", "bun test ./tests/range.ts"),
+        ("python", "clamp.pyi", "clamp.py", "test_clamp.py", "python3 -m pytest -q ./test_clamp.py")
+    ]
+    for (runtime, manifest, file, path, command) in examples {
+        let paths: Vec<str> = [manifest.clone(), file.clone(), path.clone()]
+        let package = if runtime == "bun" { r#"{"packageManager":"bun@1.3.5"}"# } else { "{}" }
+        let found = choices(empty, paths, package, .None, paths)?
+        assert found.len() == 1
+        assert found[0].runtime == runtime
+        assert found[0].sources == 1
+        assert !is_test(runtime, file)
+        assert !neighbor_candidates(runtime, file).contains(file)
+        let plan = empty.recipe(runtime, file, package, paths)?
+        let focused = plan.test_command(path, .None) ?? []
+        assert std.text.join(focused, " ") == command
+        assert plan.test_command(file, .None).is_none()
+        assert plan.test_command("../$path", .None).is_none()
+        assert plan.test_command(path, .Some("")).is_none()
+        assert plan.test_command(path, .Some("x\ny")).is_none()
+        assert plan.test_command(path, .Some("test_limit")).is_some()
+    }
+    let raw = r#"{"runtime":"custom","extensions":["py"],"checks":[["python3","clamp.py"]],"#
+    raw.push(r#""probe_command":["python3","{probe}"],"probe_suffix":".demo.py","#)
+    raw.push(r#""probe_format":"python3"}"#)
+    let settings = config(raw)?
+    let plan = settings.recipe("custom", "clamp.py", "{}", ["clamp.py", ".symbiote.json"])?
+    assert plan.probe_command == ["python3", "./clamp.demo.py"]
+    assert plan.checks == [["python3", "clamp.py"]]
+}

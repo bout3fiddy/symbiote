@@ -1,0 +1,150 @@
+namespace symbiote
+
+priv const FILES_MAX: u64 = 25_000
+priv const TREE_BYTES_MAX: u64 = 8 * 1024 * 1024
+priv const SNAPSHOT_BYTES_MAX: u64 = 128 * 1024 * 1024
+priv const MANIFEST_BYTES_MAX: u64 = 1024 * 1024
+priv const POLICY_BYTES_MAX: u64 = 64 * 1024
+
+@derive(std.Json, Eq)
+pub struct Base {
+    pub branch: str
+    pub head: str
+}
+
+pub struct Tree {
+    pub files: Vec<(str, u64)> = []
+    pub paths: Vec<str> = []
+    pub kept: Vec<str> = []
+    pub bytes: u64 = 0
+}
+
+pub struct Project {
+    pub base: Base
+    pub tree: Tree
+    pub runtime: str
+    pub config: profile.Config
+    pub package: str
+    pub guidance: learning.Guidance
+}
+
+pub fn Repo.base(repo: Repo) -> Base needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let branch = git(repo.root, ["symbolic-ref", "--short", "HEAD"], GIT_BYTES_MAX)?.trim()
+    let head = git(repo.root, ["rev-parse", "--verify", "HEAD^{commit}"], GIT_BYTES_MAX)?.trim()
+    assert !branch.is_empty()
+    assert head.len() == 40 || head.len() == 64
+    Base { branch, head }
+}
+
+pub fn Repo.discover(repo: Repo, selected: Option<str>) -> Project
+    needs { std.sys.Fs, std.sys.Process } fails { Error, std.sys.IoError, std.json.Bad } {
+    let base = repo.base()?
+    let data = git(repo.root, ["ls-tree", "-rlz", base.head.clone()], TREE_BYTES_MAX)?
+    let tree = inventory(data)?
+    let manifest = repo.manifest(base, tree, ".symbiote.json", "{}")?
+    let config = profile.config(manifest)?
+    if selected.is_some() && config.runtime.is_some() && selected != config.runtime {
+        fail Error { message: "--runtime conflicts with .symbiote.json" }
+    }
+    let package = repo.manifest(base, tree, "package.json", "null")?
+    let _ = std.json.Value.parse(package)?
+    let local: Option<learning.Guidance> = repo.saved("policy.json", POLICY_BYTES_MAX)?
+    let guidance = learning.guidance(local, config.guidance)?
+    if tree.paths.contains("crates/engine/Cargo.toml")
+        && tree.paths.contains("crates/providers/Cargo.toml") {
+        let manifest = repo.manifest(base, tree, "Cargo.toml", "")?
+        if manifest.contains("symbiote-engine") { guidance.proposals_only = true }
+    }
+    let eligible: Vec<str> = []
+    for (path, bytes) in tree.files {
+        if learning.source(path, bytes) && guidance.permits(path) { eligible.push(path.clone()) }
+    }
+    let requested = if selected.is_some() { selected.clone() } else { config.runtime.clone() }
+    let found = profile.choices(config, tree.paths, package, requested, eligible)?
+    assert !found.is_empty()
+    let best: u64 = 0
+    for i in 1..found.len() {
+        if found[i].sources > found[best].sources { best = i }
+    }
+    assert found[best].sources <= eligible.len()
+    let runtime = found[best].runtime.clone()
+    Project { base, tree, runtime, config, package, guidance }
+}
+
+priv fn inventory(data: str) -> Tree fails { Error } {
+    assert data.len() <= TREE_BYTES_MAX
+    let tree = Tree {}
+    let start: u64 = 0
+    while start < data.len() {
+        let end = data.find_from("\0", start) ?? data.len()
+        let row = data[start..end]
+        let tab = row.find("\t") ?? row.len()
+        if tab == row.len() { fail Error { message: "invalid tree" } }
+        let path = row[tab + 1..].clone()
+        let details = row[0..tab].clone()
+        let meta = details.split(" ").filter { item => !item.is_empty() }
+        start = end + 1
+        if learning.secret_path(path) { tree.kept.push(path.clone()) }
+        if meta.is_empty() { fail Error { message: "missing mode" } }
+        if meta[0] == "120000" || meta[0] == "160000" || path.split("/").contains("node_modules") {
+            continue
+        }
+        if (meta[0] != "100644" && meta[0] != "100755") || meta.len() != 4 || meta[1] != "blob" {
+            fail Error { message: "unsupported Git entry ${std.json.encode(path)}" }
+        }
+        if !learning.safe_path(path) {
+            let why = "snapshot refused a reserved or invalid path"
+            fail Error { message: "$why ${std.json.encode(path)}" }
+        }
+        if learning.secret_path(path) { continue }
+        if tree.files.len() >= FILES_MAX {
+            fail Error { message: "snapshot exceeds $FILES_MAX files" }
+        }
+        let bytes = std.num.parse_u64(meta[3]) ?? std.u64.MAX
+        if bytes > SNAPSHOT_BYTES_MAX - tree.bytes {
+            fail Error { message: "snapshot exceeds $SNAPSHOT_BYTES_MAX bytes" }
+        }
+        tree.bytes += bytes
+        tree.paths.push(path.clone())
+        tree.files.push((move path, bytes))
+    }
+    assert tree.files.len() == tree.paths.len()
+    assert tree.bytes <= SNAPSHOT_BYTES_MAX
+    tree
+}
+
+priv fn Repo.manifest(repo: Repo, base: Base, tree: Tree, name: str, fallback: str) -> str
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    if !tree.paths.contains(name) { return fallback.clone() }
+    assert !name.contains("/")
+    assert !base.head.is_empty()
+    git(repo.root, ["show", "${base.head}:$name"], MANIFEST_BYTES_MAX)?
+}
+
+pub fn Repo.saved<T: std.Json>(repo: Repo, name: str, limit: u64) -> Option<T>
+    needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    assert !name.contains("/")
+    assert limit > 0
+    let path = std.path.join(repo.state, name)
+    if !std.sys.Fs.exists(path)? { return .None }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, limit)?
+    .Some(std.json.decode_bytes<T>(data.view_of())?)
+}
+
+pub fn Repo.seed(repo: Repo) -> learning.Seed
+    needs { std.sys.Fs } fails { Error, std.sys.IoError, std.json.Bad } {
+    let saved: Option<learning.Seed> = repo.saved("seed.json", learning.SEED_BYTES_MAX)?
+    let seed = saved ?? learning.Seed {}
+    seed.validate()?
+    return move seed
+}
+
+pub fn Project.coverage(project: Project, seed: learning.Seed) -> str {
+    let result = learning.coverage(
+        project.base.head, project.base.branch, project.runtime, project.tree.files,
+        project.guidance, project.config, seed
+    )
+    assert result.summary.commits == seed.commits.len()
+    assert result.provider_calls == 0
+    std.json.encode(result)
+}

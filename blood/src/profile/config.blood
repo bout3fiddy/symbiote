@@ -1,0 +1,104 @@
+namespace symbiote.profile
+
+pub const RUNTIMES: [str; 7] = ["rust", "go", "zig", "python", "bun", "node", "custom"]
+priv const SETUP_COMMANDS_MAX: u64 = 6
+priv const CHECK_COMMANDS_MAX: u64 = 8
+priv const ARGUMENTS_MAX: u64 = 64
+priv const ARGUMENT_BYTES_MAX: u64 = 1024
+priv const EXTENSIONS_MAX: u64 = 32
+priv const COMPONENT_BYTES_MAX: u64 = 48
+priv const FORMAT_BYTES_MAX: u64 = 2048
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Config {
+    pub guidance: Option<symbiote.learning.Guidance> = .None
+    pub runtime: Option<str> = .None
+    pub setup: Option<Vec<Vec<str>>> = .None
+    pub checks: Option<Vec<Vec<str>>> = .None
+    pub extensions: Option<Vec<str>> = .None
+    pub probe_suffix: Option<str> = .None
+    pub probe_command: Option<Vec<str>> = .None
+    pub probe_format: Option<str> = .None
+}
+
+pub fn config(text: str) -> Config fails { symbiote.Error } {
+    let bad = "invalid .symbiote.json"
+    let settings = std.json.decode<Config>(text) catch {
+        std.json.Bad { .. } => fail symbiote.Error { message: bad }
+    }
+    if settings.runtime is .Some(name) && !valid_runtime(name) {
+        fail symbiote.Error { message: bad }
+    }
+    settings.validate()?
+    settings
+}
+
+pub fn valid_runtime(name: str) -> bool {
+    for runtime in RUNTIMES {
+        if runtime == name { return true }
+    }
+    false
+}
+
+pub fn valid_arglist(args: Vec<str>) -> bool {
+    if args.is_empty() || args.len() > ARGUMENTS_MAX { return false }
+    args.all { arg => !arg.is_empty() && arg.len() <= ARGUMENT_BYTES_MAX && !arg.contains("\0") }
+}
+
+pub fn Config.validate(settings: Config) fails { symbiote.Error } {
+    if settings.guidance is .Some(policy) {
+        policy.validate()?
+        if !policy.after.is_empty() {
+            fail symbiote.Error { message: "after needs a stored policy" }
+        }
+    }
+    if settings.setup is .Some(setup) {
+        if setup.len() > SETUP_COMMANDS_MAX || !setup.all(valid_arglist) {
+            fail symbiote.Error { message: "invalid setup argument lists" }
+        }
+    }
+    if settings.checks is .Some(checks) {
+        if checks.is_empty() || checks.len() > CHECK_COMMANDS_MAX || !checks.all(valid_arglist) {
+            fail symbiote.Error { message: "invalid check argument lists" }
+        }
+    }
+    if settings.runtime == .Some("custom") {
+        validate_custom(settings)?
+    } else if settings.probe_suffix.is_some() || settings.probe_command.is_some()
+        || settings.probe_format.is_some() || settings.extensions.is_some() {
+        fail symbiote.Error { message: "extra probe fields require custom runtime" }
+    }
+}
+
+priv fn component(value: str) -> bool {
+    if value.is_empty() || value.len() > COMPONENT_BYTES_MAX { return false }
+    for i in 0..value.len() {
+        let byte = value.byte(i)
+        if !std.text.is_ascii_alnum(byte) && byte != '.' && byte != '_' && byte != '-' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn validate_custom(settings: Config) fails { symbiote.Error } {
+    if settings.checks.is_none() { fail symbiote.Error { message: "custom requires checks" } }
+    let exts = settings.extensions.clone() ?? []
+    let allowed = exts.all { ext => component(ext) && !ext.starts_with(".") }
+    if exts.is_empty() || exts.len() > EXTENSIONS_MAX || !allowed {
+        fail symbiote.Error { message: "custom requires file extensions" }
+    }
+    let suffix = settings.probe_suffix.clone() ?? ""
+    if !component(suffix) || !suffix.starts_with(".") {
+        fail symbiote.Error { message: "invalid probe_suffix" }
+    }
+    let cmd = settings.probe_command.clone() ?? []
+    if !valid_arglist(cmd) || !cmd.slice(1, cmd.len()).contains("{probe}") {
+        fail symbiote.Error { message: "custom requires a probe_command with a {probe} argument" }
+    }
+    let format = settings.probe_format.clone() ?? ""
+    if format.is_empty() || format.len() > FORMAT_BYTES_MAX {
+        fail symbiote.Error { message: "custom requires probe_format" }
+    }
+}

@@ -1,0 +1,92 @@
+namespace symbiote.learning
+
+pub const SOURCE_BYTES_MAX: u64 = 512 * 1024
+priv const IGNORED: [str; 14] = [
+    "test", "tests", "__tests__", "__fixtures__", "dist", "build", "vendor", "coverage",
+    "fixtures", "generated", "target", "zig-out", "venv", "__pycache__",
+]
+priv const SKIP: [str; 7] = [
+    ".test.", ".spec.", ".config.", ".e2e.", ".min.", ".d.ts", ".generated.",
+]
+
+pub fn source(path: str, bytes: u64) -> bool {
+    assert !path.is_empty()
+    if bytes == 0 || bytes > SOURCE_BYTES_MAX || !path.contains(".") { return false }
+    let parts = path.split("/")
+    assert !parts.is_empty()
+    let name = parts[parts.len() - 1]
+    if name.starts_with("test.") || name.starts_with("tests.") { return false }
+    for part in parts {
+        if part.starts_with(".") { return false }
+        for ignored in IGNORED {
+            if part == ignored { return false }
+        }
+    }
+    for skip in SKIP {
+        if path.contains(skip) { return false }
+    }
+    true
+}
+
+pub fn safe_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.starts_with("./") { return false }
+    if path == "." || path.contains("\\") || has_control(path) { return false }
+    if std.text.eq_ignore_ascii_case(path, ".symbiote-run.py") { return false }
+    for part in path.split("/") {
+        if part == ".." { return false }
+        let name = part.lower()
+        if name == ".git" || name == "node_modules" { return false }
+    }
+    true
+}
+
+priv const SECRET_ENDINGS: [str; 15] = [
+    ".pem", ".key", ".p12", ".pfx", ".ppk", ".jks", ".keystore", ".kdbx", ".tfstate",
+    ".tfstate.backup", ".tfvars", ".tfvars.json", ".env", ".p8", ".ovpn",
+]
+
+pub fn secret_path(path: str) -> bool {
+    if path.lower().ends_with(".docker/config.json") { return true }
+    let parts = path.split("/")
+    let last = parts.len()
+    while last > 0 && (parts[last - 1] == "" || parts[last - 1] == ".") { last -= 1 }
+    if last == 0 { return false }
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." { continue }
+        let name = part.lower()
+        match name {
+            ".ssh" | ".aws" | ".kube" | ".gnupg" | ".netrc" | ".npmrc" | ".pypirc"
+            | ".git-credentials" | "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519"
+            | ".dockercfg" | ".pgpass" | ".htpasswd" | "kubeconfig" => return true,
+            _ => (),
+        }
+        if name.starts_with(".env") || secret_data(name, parts[last - 1] == part) { return true }
+        for ending in SECRET_ENDINGS {
+            if name.ends_with(ending) { return true }
+        }
+    }
+    false
+}
+
+priv fn secret_data(name: str, is_file: bool) -> bool {
+    let at: u64 = 0
+    while at < name.len() && name.byte(at) == '.' { at += 1 }
+    let plain = name[at..]
+    let split = plain.rfind(".") ?? plain.len()
+    let stem = plain[..split]
+    let ending = if split == plain.len() { "" } else { plain[split + 1..] }
+    let first = stem[..stem.find(".") ?? stem.len()]
+    assert stem.len() <= name.len()
+    assert first.len() <= stem.len()
+    let named = first == "secret" || first == "secrets" || first == "credential"
+        || first == "credentials" || stem.contains("client_secret")
+        || stem.contains("service-account") || stem.contains("service_account")
+        || stem.contains("firebase-adminsdk")
+    if !named { return false }
+    match ending {
+        "" => is_file || at > 0,
+        "json" | "yaml" | "yml" | "toml" | "ini" | "txt" | "xml" | "conf" | "cfg"
+        | "properties" => true,
+        _ => false,
+    }
+}

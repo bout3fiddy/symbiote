@@ -1,0 +1,63 @@
+namespace symbiote
+
+pub extern service Notice {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn send(fd: i32, @ptr data: [u8], size: u64, flags: i32, @ptr path: [u8], len: u32) -> i64
+        = "sendto"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+pub fn notify(home: str, repo: Repo) needs { std.sys.Fs, Notice }
+    fails { Error, std.sys.IoError } {
+    if !repo.running()? { fail Error { message: "no active controller" } }
+    let path = notice_socket(home, repo.state)
+    send_work(path)?
+}
+
+pub fn notify_if_running(home: str, repo: Repo) -> bool needs { std.sys.Fs, Notice } {
+    let result: Option<()> = try notify(home, repo)
+    result.is_some()
+}
+
+pub fn notice_socket(home: str, state: str) -> str {
+    assert home.starts_with("/")
+    assert state.starts_with("/")
+    let bytes = std.bytes.Bytes.with_capacity(state.len() + 8)
+    let lengths: u64 = 0
+    for part in state.split("/") {
+        if part.is_empty() || part == "." { continue }
+        lengths = lengths.wrapping_add(part.len()).rotate_right(2)
+        bytes.push_str(part)
+    }
+    bytes.push_u64_le(lengths)
+    let hash = std.crypto.siphash13(0, 0, bytes)
+    let suffix = std.text.fmt_hex_u64(hash, 16)
+    assert suffix.len() == 16
+    std.path.join(home, "notice-$suffix.sock")
+}
+
+priv fn send_work(path: str) needs { Notice } fails { Error } {
+    let limit: u64 = if std.os.macos() { 104 } else { 108 }
+    if path.len() >= limit || path.contains("\0") {
+        fail Error { message: "invalid controller endpoint" }
+    }
+    let address = std.bytes.Bytes.with_capacity(limit + 2)
+    if std.os.macos() {
+        address.push_byte((path.len() + 2).to_u8())
+        address.push_byte(std.os.AF_UNIX.to_u8())
+    } else {
+        address.push_u16_le(std.os.AF_UNIX.to_u16())
+    }
+    address.push_str(path)
+    address.push_byte(0)
+    assert address.len() == path.len() + 3
+    assert address.len() <= limit + 2
+    let flags: i32 = if std.os.linux() { std.os.O_CLOEXEC | std.os.O_NONBLOCK } else { 0 }
+    let fd = Notice.socket(std.os.AF_UNIX, std.os.SOCK_DGRAM | flags, 0)
+    if fd < 0 { fail Error { message: "cannot open controller socket" } }
+    defer { let _ = Notice.close(fd) }
+    let work = "work"
+    let no_wait: i32 = if std.os.macos() { 0x80 } else { 0x40 }
+    let sent = Notice.send(fd, work, work.len(), no_wait, address, address.len().to_u32())
+    if sent != work.len().to_i64() { fail Error { message: "cannot notify controller" } }
+}

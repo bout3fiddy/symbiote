@@ -1,0 +1,105 @@
+namespace symbiote.profile
+
+priv const NEIGHBORS_MAX: u64 = 8
+
+priv fn node_suffix(ext: str) -> str {
+    if ext == "ts" || ext == "mts" || ext == "cts" { "mts" } else { "mjs" }
+}
+
+priv fn parent(path: str) -> view str {
+    if (try path.rfind("/")) is .Ok(at) { path[..at + 1] } else { path[..0] }
+}
+
+pub fn package_for(runtime: str, target: str, paths: Vec<str>) -> Option<str> {
+    if runtime != "rust" { return .None }
+    let dir = parent(target).to_owned()
+    loop {
+        let manifest = "${dir}Cargo.toml"
+        if paths.contains(manifest) { return .Some(manifest) }
+        if dir.is_empty() { return .None }
+        let length = dir.len()
+        dir = parent(dir[..length - 1]).to_owned()
+        assert dir.len() < length
+        assert target.starts_with(dir)
+    }
+}
+
+pub fn neighbor_candidates(runtime: str, path: str) -> Vec<str> {
+    let .Ok(split) = (try path.rsplit_once(".")) else { return [] }
+    let stem = split.before
+    let ext = split.after
+    let dir = parent(stem)
+    let name = basename(stem)
+    let out: Vec<str> = [
+        "$stem.test.$ext",
+        "$stem.spec.$ext",
+        "${stem}_test.$ext",
+        "${dir}test_$name.$ext",
+        "tests/test_$name.$ext",
+        "tests/$name.$ext",
+    ]
+    let other = match ext {
+        "tsx" => "ts",
+        "ts" => "tsx",
+        "jsx" => "js",
+        "js" => "jsx",
+        _ => "",
+    }
+    if !other.is_empty() {
+        out.push("$stem.test.$other")
+        out.push("$stem.spec.$other")
+    }
+    if runtime == "rust" { out.push("${dir}tests.rs") }
+    if runtime == "zig" {
+        out.push("${dir}test.zig")
+        out.push("${dir}tests.zig")
+    }
+    out.retain { file => file != path && is_test(runtime, file) }
+    assert out.len() <= NEIGHBORS_MAX
+    assert !out.contains(path)
+    out
+}
+
+pub fn own_test(runtime: str, target: str, package: Option<str>) -> Option<str> {
+    let at = target.rfind(".") ?? target.len()
+    let stem = target[..at]
+    let ext = if at < target.len() { target[at + 1..] } else { "" }
+    let dir = parent(stem)
+    let name = basename(stem)
+    let path = match runtime {
+        "bun" => "$stem.test.ts",
+        "node" => "$stem.test.${node_suffix(ext)}",
+        "python" => "${dir}test_$name.py",
+        "go" => "${stem}_test.go",
+        "rust" => {
+            let manifest = package.clone() ?? ""
+            let home = manifest.strip_suffix("Cargo.toml") ?? ""
+            "${home}tests/$name.rs"
+        },
+        "zig" => "${stem}_test.zig",
+        _ => return .None,
+    }
+    assert path != target
+    assert is_test(runtime, path)
+    .Some(path)
+}
+
+pub fn test_stem(runtime: str, path: str) -> Option<str> {
+    let .Ok(at) = (try path.rfind(".")) else { return .None }
+    let base = path[..at]
+    match runtime {
+        "bun" | "node" => {
+            if base.ends_with(".test") { return (try base.strip_suffix(".test")).ok() }
+            (try base.strip_suffix(".spec")).ok()
+        },
+        "python" => {
+            if base.ends_with("_test") { return (try base.strip_suffix("_test")).ok() }
+            let .Ok(name) = (try basename(base).strip_prefix("test_")) else { return .None }
+            let dir = parent(base)
+            if dir.is_empty() || dir == "tests/" { .Some(name) } else { .Some("$dir$name") }
+        },
+        "rust" => .Some(basename(base).to_owned()),
+        "go" | "zig" => (try base.strip_suffix("_test")).ok(),
+        _ => .None,
+    }
+}

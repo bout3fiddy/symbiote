@@ -1,9 +1,10 @@
 namespace symbiote.decisions
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "snake_case")
 pub enum Effort { None, Minimal, Low, Medium, High, ExtraHigh, Max }
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub struct Knobs {
     pub hunt: Effort = .High
     pub judge: Effort = .High
@@ -38,7 +39,7 @@ pub fn clean_suite(differential: bool, codes: Vec<i32>) -> bool {
 
 pub const HARNESS_EPOCH: u32 = 2
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub struct Signals {
     pub prior_fixes: u32 = 0
     pub visits: u32 = 0

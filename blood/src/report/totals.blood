@@ -1,0 +1,231 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct Period {
+    started: u64 = 0
+    confirmed: u64 = 0
+    completed: u64 = 0
+    landed: u64 = 0
+    came_back: u64 = 0
+    durable_fixes: u64 = 0
+    estimated_nano_usd: u64 = 0
+    outcomes: Map<str, u64> = []
+    confirmed_by_target: Map<str, u64> = []
+}
+
+@derive(std.Json)
+priv struct FileReport {
+    rounds: u64 = 0
+    proven: u64 = 0
+    proposed: u64 = 0
+    landed: u64 = 0
+    reported_regressions: u64 = 0
+    last_run: u64 = 0
+    outcomes: Map<str, u64> = []
+}
+
+@derive(std.Json)
+priv struct Repeat {
+    previous: u64
+    repeated: u64
+    target: str
+}
+
+@derive(std.Json)
+priv struct DurationReport {
+    p50: Option<u64> = .None
+    p95: Option<u64> = .None
+}
+
+@derive(std.Json)
+priv struct NorthStar {
+    total_usd: f64 = 0.0
+    landed: u64 = 0
+    ready: u64 = 0
+    differential_ready: u64 = 0
+    came_back: u64 = 0
+    durable_fixes: u64 = 0
+    verified_fixes: u64 = 0
+    stickiness_rate: Option<f64> = .None
+    durable_fixes_per_usd: Option<f64> = .None
+    usd_per_durable_fix: Option<f64> = .None
+    verified_fixes_per_usd: Option<f64> = .None
+    usd_per_verified_fix: Option<f64> = .None
+}
+
+priv struct History {
+    recent: Period = Period {}
+    previous: Period = Period {}
+    landed: Map<str, u64> = []
+    returned: Set<u64> = []
+    distinct: Set<str> = []
+    elapsed: Vec<u64> = []
+}
+
+priv fn record_period(mut period: Period, trace: RunTrace, confirmations: u64, nano: u64) {
+    period.started += 1
+    if trace.outcome is .Some(outcome) {
+        period.completed += 1
+        if outcome == "landed" { period.landed += 1 }
+        increment(mut period.outcomes, outcome)
+    }
+    if confirmations > 0 {
+        period.confirmed += confirmations
+        increment(mut period.confirmed_by_target, trace.run.target, confirmations)
+    }
+    period.estimated_nano_usd = period.estimated_nano_usd.saturating_add(nano)
+    assert period.completed <= period.started
+    assert period.landed <= period.completed
+}
+
+priv fn record_periods(
+    mut totals: Summary,
+    mut history: History,
+    trace: RunTrace,
+    now: u64,
+    confirmed: u64,
+    nano: u64,
+) {
+    let age = now.saturating_sub(trace.started_ms)
+    if trace.started_ms / REPORT_DAY == now / REPORT_DAY {
+        record_period(mut totals.today_utc, trace, confirmed, nano)
+    }
+    if age < 7 * REPORT_DAY { record_period(mut totals.last_7_days, trace, confirmed, nano) }
+    if age < REPORT_DAY {
+        record_period(mut history.recent, trace, confirmed, nano)
+    } else if age < 4 * REPORT_DAY {
+        record_period(mut history.previous, trace, confirmed, nano)
+    }
+    assert totals.today_utc.started <= history.recent.started
+    assert history.recent.started + history.previous.started <= totals.last_7_days.started
+}
+
+priv fn record_trace(mut totals: Summary, mut history: History, trace: RunTrace, now: u64) {
+    let id = trace.run.id
+    let target = trace.run.target
+    let file = totals.targets.remove(target) ?? FileReport {}
+    assert file.last_run < id
+    file.last_run = id
+    file.rounds += 1
+    let outcome = trace.outcome.clone() ?? "pending"
+    increment(mut totals.outcomes, outcome)
+    increment(mut file.outcomes, outcome)
+    if trace.finished_ms is .Some(end) {
+        history.elapsed.push(end.saturating_sub(trace.started_ms))
+    } else {
+        totals.pending.push(id)
+    }
+    if trace.run.proposal.is_some() {
+        totals.proposals += 1
+        file.proposed += 1
+    }
+    if trace.feedback is .Some(feedback) {
+        increment(mut totals.feedback, feedback)
+        if feedback == "regressed" { file.reported_regressions += 1 }
+    }
+    if outcome == "landed" {
+        file.landed += 1
+        totals.north_star.landed += 1
+        let red = trace.delivery is .Some(receipt) && broke_main(receipt)
+        if red || trace.feedback == .Some("regressed") { let _ = history.returned.insert(id) }
+    }
+    let nano: u64 = 0
+    let confirmed: u64 = 0
+    let published = false
+    let differential = false
+    for step in trace.stages {
+        nano = nano.saturating_add(record_usage(mut totals, step))
+        if step.action == "publish" { published = true }
+        if !published && step.action == "verify" { differential = step.meter.differential_pass }
+        if step.action == "judge" && step.result == "approved" {
+            confirmed += 1
+            totals.judge_approved += 1
+        }
+        if step.action == "prove" && step.result == "reproduced" {
+            totals.reproduced += 1
+            file.proven += 1
+            finding(mut totals, mut history, trace)
+        }
+    }
+    if outcome == "ready" {
+        totals.ready.push(id)
+        if differential { totals.north_star.differential_ready += 1 }
+    }
+    for step in trace.prior_attempts {
+        nano = nano.saturating_add(record_usage(mut totals, step))
+        if step.action == "judge" && step.result == "approved" { confirmed += 1 }
+    }
+    record_periods(mut totals, mut history, trace, now, confirmed, nano)
+    assert file.proposed <= file.rounds
+    assert file.landed <= file.rounds
+    totals.targets.insert_str_view(target, move file)
+}
+
+priv fn finding(mut totals: Summary, mut history: History, trace: RunTrace) {
+    let .Some(key) = trace.fingerprint else { return }
+    let _ = history.distinct.insert(key.clone())
+    let identity = "${trace.run.base.branch}\0$key"
+    if history.landed.lookup(identity) is .Some(previous) {
+        let _ = history.returned.insert(previous)
+        let repeat = Repeat { previous, repeated: trace.run.id, target: trace.run.target.clone() }
+        totals.same_probe_after_land.push(repeat)
+    }
+    if trace.outcome == .Some("landed") { history.landed.insert(identity, trace.run.id) }
+    assert history.distinct.len() <= totals.reproduced
+    assert totals.same_probe_after_land.len() <= totals.reproduced
+}
+
+priv fn ratio(a: f64, b: f64) -> Option<f64> {
+    if b > 0.0 { .Some(a / b) } else { .None }
+}
+
+priv fn durability(mut star: NorthStar, ready: u64, returned: u64) {
+    assert returned <= star.landed
+    assert star.differential_ready <= ready
+    star.ready = ready
+    star.came_back = returned
+    star.durable_fixes = star.landed - returned
+    star.verified_fixes = star.durable_fixes + ready - star.differential_ready
+    let durable = star.durable_fixes.to_f64()
+    let verified = star.verified_fixes.to_f64()
+    star.stickiness_rate = ratio(durable, star.landed.to_f64())
+    star.durable_fixes_per_usd = ratio(durable, star.total_usd)
+    star.usd_per_durable_fix = ratio(star.total_usd, durable)
+    star.verified_fixes_per_usd = ratio(verified, star.total_usd)
+    star.usd_per_verified_fix = ratio(star.total_usd, verified)
+    assert star.verified_fixes >= star.durable_fixes
+    assert star.usd_per_verified_fix.is_some() == (star.verified_fixes > 0)
+}
+
+priv fn aggregate(mut totals: Summary, runs: Vec<RunTrace>, now: u64) -> History {
+    let history = History {}
+    for i in 0..runs.len() {
+        record_trace(mut totals, mut history, runs[runs.len() - 1 - i], now)
+    }
+    totals.distinct_probes_reproduced = history.distinct.len()
+    history.elapsed.sort()
+    let count = history.elapsed.len()
+    assert count + totals.pending.len() == runs.len()
+    if count > 0 {
+        totals.round_duration_ms.p50 = .Some(history.elapsed[(50 * count - 1) / 100])
+        totals.round_duration_ms.p95 = .Some(history.elapsed[(95 * count - 1) / 100])
+    }
+    let landings: u64 = 0
+    for trace in runs {
+        if trace.outcome == .Some("landed") && landings < 50 {
+            increment(mut totals.targets_last_50_landings, trace.run.target)
+            landings += 1
+        }
+        if !history.returned.contains(trace.run.id) { continue }
+        if trace.started_ms / REPORT_DAY == now / REPORT_DAY { totals.today_utc.came_back += 1 }
+        if now.saturating_sub(trace.started_ms) < 7 * REPORT_DAY {
+            totals.last_7_days.came_back += 1
+        }
+    }
+    totals.today_utc.durable_fixes = totals.today_utc.landed - totals.today_utc.came_back
+    totals.last_7_days.durable_fixes = totals.last_7_days.landed - totals.last_7_days.came_back
+    durability(mut totals.north_star, totals.ready.len(), history.returned.len())
+    assert totals.today_utc.durable_fixes <= totals.last_7_days.durable_fixes
+    assert totals.proposals <= runs.len()
+    history
+}

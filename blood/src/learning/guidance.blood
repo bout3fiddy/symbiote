@@ -1,0 +1,257 @@
+namespace symbiote.learning
+
+pub const FILES_MAX: u64 = 25_000
+pub const POLICY_BYTES_MAX: u64 = 64 * 1024
+pub const FILES_PER_REPAIR: u64 = 64
+priv const PATH_BYTES_MAX: u64 = 512
+priv const RULE_BYTES_MAX: u64 = 320
+priv const RULES_MAX: u64 = 64
+priv const EXPECTATIONS_MAX: u64 = 8
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Rule {
+    pub path: str
+    pub expectation: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct AreaWeight {
+    pub path: str
+    pub weight: u8
+    @std.Json(omit_empty)
+    pub focus: Option<str> = .None
+    @std.Json(omit_empty)
+    pub files: Vec<str> = []
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Guidance {
+    pub learning: bool = true
+    pub proposals_only: bool = false
+    pub max_files: u64 = 1
+    pub retain_regression: bool = false
+    pub include: Vec<str> = []
+    pub references: Vec<str> = []
+    pub exclude: Vec<str> = []
+    pub hardening_paths: Vec<str> = []
+    pub mutation_verify: Option<Vec<str>> = .None
+    pub after: Map<str, Vec<str>> = []
+    pub areas: Vec<AreaWeight> = []
+    pub rules: Vec<Rule> = []
+    pub groups: Vec<Vec<str>> = []
+}
+
+priv fn invalid(message: str) -> symbiote.Error { symbiote.Error { message: message.clone() } }
+
+pub fn guidance(stored: Option<Guidance>, committed: Option<Guidance>)
+    -> Guidance fails { symbiote.Error } {
+    let .Some(local) = stored else { return committed.clone() ?? Guidance {} }
+    local.validate()?
+    let policy = local.clone()
+    if committed is .Some(base) {
+        for path in base.exclude { policy.exclude.push(path.clone()) }
+        for rule in base.rules { policy.rules.push(rule.clone()) }
+        policy.learning = policy.learning && base.learning
+        policy.proposals_only = policy.proposals_only || base.proposals_only
+        assert base.learning || !policy.learning
+        assert !base.proposals_only || policy.proposals_only
+        assert policy.rules.len() <= RULES_MAX * 2
+    }
+    policy
+}
+
+pub fn Guidance.validate(policy: Guidance) fails { symbiote.Error } {
+    if policy.max_files < 1 || policy.max_files > FILES_PER_REPAIR {
+        fail invalid("max_files outside the repair history format")
+    }
+    if !valid_paths(policy.include, FILES_MAX) || !valid_paths(policy.references, FILES_MAX) {
+        fail invalid("invalid scope")
+    }
+    if !valid_paths(policy.exclude, RULES_MAX) { fail invalid("invalid exclusions") }
+    if !valid_paths(policy.hardening_paths, RULES_MAX) { fail invalid("invalid hardening paths") }
+    if policy.mutation_verify is .Some(args) && !symbiote.profile.valid_arglist(args) {
+        fail invalid("invalid command in the policy")
+    }
+    for action in policy.after.keys_view() {
+        if !symbiote.profile.valid_arglist(policy.after.get(action) ?? []) {
+            fail invalid("invalid command in the policy")
+        }
+    }
+    for action in policy.after.keys_view() {
+        if action != "repair" { fail invalid("after takes only the step repair") }
+    }
+    if policy.areas.len() > RULES_MAX { fail invalid("invalid area weights") }
+    for area in policy.areas {
+        if !area.valid_area() { fail invalid("invalid area weights") }
+    }
+    if policy.rules.len() > RULES_MAX { fail invalid("invalid behavior rule") }
+    for rule in policy.rules {
+        if !valid(rule.path) || !valid_rule(rule.expectation) {
+            fail invalid("invalid behavior rule")
+        }
+    }
+    if policy.groups.len() > RULES_MAX { fail invalid("invalid file groups") }
+    for group in policy.groups {
+        if group.len() < 2 || !valid_files(group) { fail invalid("invalid file groups") }
+        let seen: Set<str> = []
+        for path in group {
+            if !seen.insert(path.clone()) { fail invalid("invalid file groups") }
+        }
+    }
+}
+
+priv fn AreaWeight.valid_area(area: AreaWeight) -> bool {
+    if !valid(area.path) || area.weight < 1 || area.weight > 5 { return false }
+    if area.focus is .Some(focus) && !valid_rule(focus) { return false }
+    valid_files(area.files)
+}
+
+priv fn valid_files(paths: Vec<str>) -> bool {
+    if !valid_paths(paths, FILES_PER_REPAIR) { return false }
+    for path in paths {
+        if path.ends_with("/") { return false }
+    }
+    true
+}
+
+priv fn valid_paths(paths: Vec<str>, limit: u64) -> bool {
+    if paths.len() > limit { return false }
+    for path in paths {
+        if !valid(path) { return false }
+    }
+    true
+}
+
+priv fn has_control(text: str) -> bool {
+    for ch in text.chars() {
+        if ch < 32 || (ch >= 127 && ch <= 159) { return true }
+    }
+    false
+}
+
+priv fn valid_rule(rule: str) -> bool {
+    !rule.trim().is_empty() && rule.len() <= RULE_BYTES_MAX && !has_control(rule)
+}
+
+priv fn valid(path: str) -> bool {
+    if path.is_empty() || path.len() > PATH_BYTES_MAX || has_control(path) { return false }
+    if path.contains("\\") || path.contains("*") || path.starts_with("/") { return false }
+    if path.contains("//") || path.contains("/./") || path == "." || path.starts_with("./") {
+        return false
+    }
+    !path.split("/").contains("..")
+}
+
+priv fn matches(path: str, rule: str) -> bool {
+    let size = rule.len()
+    while size > 0 && rule.byte(size - 1) == '/' { size -= 1 }
+    assert !path.is_empty()
+    assert size > 0
+    path.starts_with(rule[..size]) && (path.len() == size || path.byte(size) == '/')
+}
+
+priv fn nearest(path: str, rules: Vec<str>) -> u64 {
+    let longest: u64 = 0
+    for rule in rules {
+        if matches(path, rule) {
+            let size = if rule.ends_with("/") { rule.len() - 1 } else { rule.len() }
+            longest = std.num.max(longest, size)
+        }
+    }
+    assert longest <= path.len()
+    longest
+}
+
+pub fn Guidance.selected(policy: Guidance, path: str) -> bool {
+    policy.permits(path) && (policy.include.is_empty() || nearest(path, policy.include) > 0)
+}
+
+pub fn Guidance.is_hardening(policy: Guidance, path: str) -> bool {
+    nearest(path, policy.hardening_paths) > 0
+}
+
+pub fn Guidance.takes_checks(policy: Guidance, runtime: str, path: str) -> bool {
+    let open = policy.retain_regression || !policy.hardening_paths.is_empty()
+    policy.is_hardening(path) || (open && symbiote.profile.is_test(runtime, path)
+        && policy.readable(path))
+}
+
+pub fn Guidance.fix_files_max(policy: Guidance) -> u64 {
+    assert policy.max_files > 0
+    let extra: u64 = if policy.retain_regression { 1 } else { 0 }
+    std.num.min(policy.max_files + extra, FILES_PER_REPAIR)
+}
+
+pub fn Guidance.readable(policy: Guidance, path: str) -> bool {
+    policy.selected(path) || policy.is_hardening(path) || nearest(path, policy.references) > 0
+}
+
+pub fn Guidance.can_read(policy: Guidance, path: str) -> bool {
+    assert !path.is_empty()
+    let allowed = nearest(path, policy.references) >= nearest(path, policy.exclude)
+    assert allowed || !policy.permits(path)
+    allowed
+}
+
+pub fn Guidance.permits(policy: Guidance, path: str) -> bool {
+    nearest(path, policy.exclude) == 0
+}
+
+pub fn Guidance.area_weight(policy: Guidance, path: str) -> u8 {
+    assert !path.is_empty()
+    let weight: u8 = 1
+    for area in policy.areas {
+        if matches(path, area.path) { weight = std.num.max(weight, area.weight) }
+    }
+    assert weight >= 1 && weight <= 5
+    weight
+}
+
+pub fn Guidance.area_focus(policy: Guidance, path: str) -> Option<str> {
+    for area in policy.areas {
+        if !matches(path, area.path) && !area.files.contains(path) { continue }
+        if area.focus is .Some(focus) {
+            assert !focus.is_empty()
+            assert focus.len() <= RULE_BYTES_MAX
+            return .Some(focus.clone())
+        }
+    }
+    .None
+}
+
+pub fn Guidance.area_peers(policy: Guidance, path: str) -> Vec<str> {
+    let peers: Vec<str> = []
+    for area in policy.areas {
+        if !matches(path, area.path) && !area.files.contains(path) { continue }
+        for file in area.files {
+            if file != path { peers.push(file.clone()) }
+        }
+    }
+    assert peers.len() <= RULES_MAX * FILES_PER_REPAIR
+    assert !peers.contains(path)
+    peers
+}
+
+pub fn Guidance.related(policy: Guidance, first: str, other: str) -> bool {
+    assert first != other
+    for group in policy.groups {
+        if group.contains(first) && group.contains(other) { return true }
+    }
+    false
+}
+
+pub fn Guidance.expectations(policy: Guidance, path: str) -> Vec<str> {
+    let expectations: Vec<str> = []
+    for rule in policy.rules {
+        if matches(path, rule.path) {
+            assert rule.expectation.len() <= RULE_BYTES_MAX
+            expectations.push(rule.expectation.clone())
+        }
+        if expectations.len() == EXPECTATIONS_MAX { break }
+    }
+    assert expectations.len() <= EXPECTATIONS_MAX
+    expectations
+}

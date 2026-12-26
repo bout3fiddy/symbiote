@@ -1,6 +1,6 @@
 namespace symbiote
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Report {
     mutations_caught: u64
     provider_month: meter.MonthReport
@@ -31,6 +31,8 @@ priv fn simulate(seed: u64, runs: u64) -> Report {
     decisions.replay()
     queue.replay()
     meter.replay()
+    provider.replay()
+    profile.replay()
     decisions.device_replay()
     decisions.sweep()
     let cases: Vec<(Fault, decisions.Outcome)> = [

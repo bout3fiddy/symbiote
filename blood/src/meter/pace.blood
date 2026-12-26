@@ -123,11 +123,11 @@ pub fn Month.nap_ms(month: Month, now: u64, refill_ms: u64) -> Option<u64> {
 @derive(Copy, std.Json)
 @std.Json(deny_unknown_fields)
 pub struct Daily {
+    pub concurrency_refusals: u32
     pub estimated_usd: f64
-    pub unconfirmed_calls: u32
     pub metered_calls: u32
     pub refusals: u32
-    pub concurrency_refusals: u32
+    pub unconfirmed_calls: u32
 }
 
 priv fn Daily.start(unconfirmed_calls: u32) -> Daily {

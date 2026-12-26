@@ -1,0 +1,239 @@
+namespace symbiote.provider
+
+priv const EFFORTS: [(symbiote.decisions.Effort, str); 7] = [
+    (.None, "none"),
+    (.Minimal, "minimal"),
+    (.Low, "low"),
+    (.Medium, "medium"),
+    (.High, "high"),
+    (.ExtraHigh, "xhigh"),
+    (.Max, "max"),
+]
+
+pub fn request_allowed(request: str) -> bool {
+    let doc = std.json.Doc.parse(request) catch { std.json.Bad { .. } => return false }
+    let node = doc.root()
+    let .Some(model) = string(node, "model") else { return false }
+    let .Some(profile) = symbiote.catalog.resolve(model) else { return false }
+    let .Some(stream) = node.get("stream") else { return false }
+    if !stream.is_bool() { return false }
+    if node.get("background") is .Some(flag) && flag.as_bool() != .Some(false) { return false }
+    if node.get("max_tokens") is .Some(value) {
+        let tokens = value.as_u64() ?? 0
+        if tokens == 0 || tokens > profile.tokens_max.to_u64() { return false }
+    }
+    assert model == profile.id
+    if node.get("reasoning_effort") is .Some(value) && !value.is_null() {
+        let .Some(name) = value.as_str() else { return false }
+        for (effort, label) in EFFORTS {
+            if name == label { return profile.allows(effort) }
+        }
+        return false
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Payload {
+    max_tokens: u32
+    messages: Vec<WireMessage>
+    model: str
+    reasoning_effort: str
+    stream: bool
+    @std.Json(omit_empty)
+    stream_options: Option<StreamOptions>
+    @std.Json(omit_empty)
+    tool_choice: Option<str>
+    @std.Json(raw)
+    tools: str
+}
+
+@derive(Copy, std.Json)
+priv struct StreamOptions {
+    include_usage: bool
+}
+
+@derive(std.Json)
+priv struct WireMessage {
+    content: Option<str>
+    @std.Json(omit_empty)
+    reasoning_content: Option<str> = .None
+    role: str
+    @std.Json(omit_empty)
+    tool_call_id: Option<str> = .None
+    @std.Json(omit_empty)
+    tool_calls: Vec<WireCall> = []
+}
+
+@derive(std.Json)
+priv struct WireCall {
+    function: Function
+    id: str
+    @std.Json(rename: "type")
+    kind: str = "function"
+}
+
+@derive(std.Json)
+priv struct Function {
+    arguments: str
+    name: str
+}
+
+pub fn encode(request: Request, stream: bool) -> str fails { symbiote.Error } {
+    let profile = request.profile.clone()
+    if symbiote.catalog.resolve(profile.id) != .Some(profile.clone()) {
+        fail problem("unregistered model profile")
+    }
+    if request.messages.is_empty() { fail problem("empty inference request") }
+    let messages = encode_messages(request.messages, profile.context_bytes_max)?
+    let name = ""
+    for (effort, label) in EFFORTS {
+        if effort == request.effort { name = label.clone() }
+    }
+    if name.is_empty() { fail problem("invalid model effort") }
+    let payload = Payload {
+        max_tokens: request.max_tokens,
+        messages: move messages,
+        model: profile.id.clone(),
+        reasoning_effort: move name,
+        stream,
+        stream_options: if stream { .Some(StreamOptions { include_usage: true }) } else { .None },
+        tool_choice: if request.can_call { .None } else { .Some("none") },
+        tools: tools_schema(),
+    }
+    let encoded = std.json.encode(payload)
+    if !request_allowed(encoded) { fail problem("unpriced or unsupported inference request") }
+    if stream && encoded.len() > REQUEST_BYTES_MAX { fail problem("inference request too large") }
+    assert payload.messages.len() == request.messages.len()
+    assert payload.tool_choice.is_none() == request.can_call
+    assert payload.stream_options.is_some() == stream
+    encoded
+}
+
+pub fn context_bytes(messages: [Message]) -> u64 fails { symbiote.Error } {
+    std.json.encode(encode_messages(messages, std.u64.MAX)?).len()
+}
+
+priv fn encode_messages(
+    messages: [Message],
+    limit: u64,
+) -> Vec<WireMessage> fails { symbiote.Error } {
+    let bytes: u64 = 0
+    let encoded: Vec<WireMessage> = []
+    for message in messages {
+        bytes += message.payload_bytes()
+        if bytes > limit { fail problem("context full") }
+        encoded.push(message.encode())
+    }
+    let length = std.json.encode(encoded).len()
+    if length > limit { fail problem("context full") }
+    assert length >= bytes
+    assert encoded.len() == messages.len()
+    encoded
+}
+
+priv fn Message.encode(message: Message) -> WireMessage {
+    match message {
+        .System(text) => WireMessage { role: "system", content: .Some(text.clone()) },
+        .User(text) => WireMessage { role: "user", content: .Some(text.clone()) },
+        .Assistant(text) => WireMessage { role: "assistant", content: .Some(text.clone()) },
+        .Tool { id, content } => WireMessage {
+            role: "tool",
+            tool_call_id: .Some(id.clone()),
+            content: .Some(content.clone()),
+        },
+        .Calls { text, reasoning, calls } => {
+            let tools: Vec<WireCall> = []
+            for call in calls {
+                let function = Function {
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                }
+                tools.push(WireCall { id: call.id.clone(), function: move function })
+            }
+            WireMessage {
+                role: "assistant",
+                content: if text.is_empty() { .None } else { .Some(text.clone()) },
+                reasoning_content: reasoning.clone(),
+                tool_calls: move tools,
+            }
+        },
+    }
+}
+
+priv fn tools_schema() -> str {
+    let schema = r#"[{"function":{"description":"Run a command line in your own copy of the "#
+    schema.push("project, with bash, in its root. Returns the exit code and the output, ")
+    schema.push(r#"of a long one the beginning and the end.","name":"run","parameters":{"#)
+    schema.push(r#""additionalProperties":false,"properties":{"command":{"description":"#)
+    schema.push(r#""One command or a whole script.","type":"string"},"seconds":{"description":"#)
+    schema.push(r#""When to end it, 120 if left out.","maximum":900,"minimum":1,"type":"integer"}"#)
+    schema.push(r#"},"required":["command"],"type":"object"}},"type":"function"}]"#)
+    schema
+}
+
+pub fn decode(profile: symbiote.catalog.Profile, body: str) -> Response fails { symbiote.Error } {
+    if body.len() > REPLY_BYTES_MAX { fail problem("invalid or oversized Boundless response") }
+    let doc = std.json.Doc.parse(body) catch {
+        _ => fail problem("invalid or oversized Boundless response")
+    }
+    let root = doc.root()
+    let bad = "missing model output"
+    let .Some(choices) = root.get("choices") else { fail problem(bad) }
+    let .Some(choice) = choices.at(0) else { fail problem(bad) }
+    let .Some(message) = choice.get("message") else { fail problem(bad) }
+    let reply = Response {
+        text: string(message, "content") ?? "",
+        reasoning: reasoning(message),
+        finish: finish(string(choice, "finish_reason")),
+        usage: usage(profile, root),
+    }
+    if message.get("tool_calls") is .Some(raw) && raw.is_array() {
+        if raw.len() > TOOL_CALLS_MAX { fail problem("too many tool calls") }
+        let items = raw.elems()
+        while items.next(raw) is .Some(call) {
+            reply.calls.push(decode_call(call)?)
+        }
+        assert reply.calls.len() == raw.len()
+    }
+    reply.validate()?
+    assert reply.calls.len() <= TOOL_CALLS_MAX
+    reply
+}
+
+priv fn raw_reasoning(node: std.json.DocNode) -> Option<str> {
+    if string(node, "reasoning_content") is .Some(value) { return .Some(move value) }
+    string(node, "reasoning")
+}
+
+priv fn reasoning(node: std.json.DocNode) -> Option<str> {
+    let .Some(value) = raw_reasoning(node) else { return .None }
+    if value.is_empty() || value.len() > REASONING_ECHO_BYTES_MAX { return .None }
+    .Some(move value)
+}
+
+priv fn finish(reason: Option<str>) -> Finish {
+    let .Some(label) = reason else { return .Missing }
+    match label {
+        "stop" => .Stop,
+        "length" => .Length,
+        "tool_calls" => .ToolCalls,
+        _ if valid_label(label) => .Other(label.clone()),
+        _ => .Missing,
+    }
+}
+
+priv fn decode_call(call: std.json.DocNode) -> ToolCall fails { symbiote.Error } {
+    let id = string(call, "id") ?? ""
+    let args = ""
+    let name = ""
+    if call.get("function") is .Some(function) {
+        name = string(function, "name") ?? ""
+        if function.get("arguments") is .Some(value) {
+            args = if value.is_object() { value.encode() } else { value.as_str() ?? "" }
+        }
+    }
+    let tool = ToolCall { id: move id, name: move name, arguments: move args }
+    tool.validate()?
+    tool
+}

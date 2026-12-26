@@ -1,0 +1,261 @@
+namespace symbiote
+
+priv const PRIOR_RULES_MAX: u64 = 8
+priv const EPISODIC_MAX: u64 = 12
+priv const COVERED_NOTES_MAX: u64 = 6
+priv const OPEN_FINDINGS_MAX: u64 = 24
+
+@derive(std.Json)
+priv struct RefutedNote {
+    title: str
+    @std.Json(omit_empty)
+    reason: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct Advice {
+    learning: bool
+    signal: decisions.Signals = decisions.Signals {}
+    expectations: Vec<str>
+    @std.Json(omit_empty)
+    prior_rules: Vec<str> = []
+    @std.Json(omit_empty)
+    fixed_here: Vec<str> = []
+    @std.Json(omit_empty)
+    refuted_claims: Vec<RefutedNote> = []
+    @std.Json(omit_empty)
+    covered_rules: Vec<str> = []
+    @std.Json(omit_empty)
+    covered_notes: Vec<str> = []
+    @std.Json(omit_empty)
+    open_findings: Vec<str> = []
+}
+
+priv struct Notes {
+    advice: Advice
+    guards: Vec<u64> = []
+    groups: Vec<Vec<str>> = []
+}
+
+priv fn advice(repo: Repo, project: Project, primary: str) -> Notes
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let policy = project.guidance
+    let notes = Notes {
+        advice: Advice { learning: policy.learning, expectations: policy.expectations(primary) }
+    }
+    if !policy.learning { return move notes }
+    let seed = repo.seed()?
+    for paths in seed.commits.values_view() {
+        for path in paths {
+            if path == primary { notes.advice.signal.prior_fixes += 1 }
+        }
+        notes.groups.push(paths.clone())
+    }
+    let sql = "SELECT record FROM trace ORDER BY id DESC LIMIT $HISTORY_LIMIT"
+    let records = repo.query(sql)?
+    let landed: Vec<TraceNote> = []
+    let refuted: Vec<TraceNote> = []
+    for text in records {
+        let trace = std.json.decode<TraceNote>(text)?
+        if trace.run.base.branch != project.base.branch { continue }
+        let .Some(outcome) = trace.outcome else { continue }
+        let broken = trace.failed_merge() && trace.feedback.is_none()
+        if trace.run.target == primary {
+            let here = trace.run.base.head == project.base.head
+            let seen = if broken { decisions.Outcome.Rejected } else { outcome }
+            notes.advice.signal.record(here, seen, trace.feedback)
+        }
+        if broken { continue }
+        if same_area(primary, trace.run.target) { notes.advice.include_notes(trace) }
+        let mistake = trace.feedback == .Some(.FalsePositive)
+        if outcome == .Landed && !mistake {
+            notes.groups.push(trace.changed.clone())
+            landed.push(move trace)
+        } else if outcome == .Refuted || mistake || (outcome == .Declined && trace.has_note()) {
+            refuted.push(move trace)
+        }
+    }
+    assert landed.len() + refuted.len() <= records.len()
+    for nearby in [true, false] {
+        for trace in refuted {
+            if same_area(primary, trace.run.target) == nearby { notes.advice.refuted(trace) }
+        }
+        for trace in landed {
+            if same_area(primary, trace.run.target) == nearby {
+                notes.include_fix(repo, project, primary, trace)?
+            }
+        }
+    }
+    notes.advice.open_bugs(repo, primary)?
+    assert notes.guards.len() <= GUARDS_MAX
+    assert notes.advice.refuted_claims.len() <= EPISODIC_MAX
+    notes
+}
+
+priv fn same_area(a: str, b: str) -> bool {
+    a == b || a[..a.rfind("/") ?? 0] == b[..b.rfind("/") ?? 0]
+}
+
+@derive(std.Json)
+priv struct Previous {
+    id: u64
+    base: Base
+    target: str
+    proposal: Option<PreviousCommit> = .None
+}
+
+@derive(std.Json)
+priv struct PreviousCommit { commit: str }
+
+@derive(std.Json)
+priv struct PreviousGate {
+    merged: Option<str> = .None
+    gate: Option<str> = .None
+    own: Option<str> = .None
+    before: Option<str> = .None
+    note: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct PreviousMeter {
+    summary: Option<str> = .None
+    reason: Option<str> = .None
+    rule_id: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct PreviousStage {
+    action: str
+    result: str
+    meter: PreviousMeter
+}
+
+@derive(std.Json)
+priv struct TraceNote {
+    run: Previous
+    title: Option<str> = .None
+    feedback: Option<decisions.Feedback> = .None
+    outcome: Option<decisions.Outcome> = .None
+    delivery: Option<PreviousGate> = .None
+    changed: Vec<str> = []
+    stages: Vec<PreviousStage> = []
+    lens: Option<str> = .None
+    covered: Option<str> = .None
+    runtime: Option<str> = .None
+}
+
+priv fn TraceNote.failed_merge(trace: TraceNote) -> bool {
+    let .Some(delivery) = trace.delivery else { return false }
+    delivery.merged.is_some() && delivery.gate == .Some("failed")
+        && delivery.own != .Some("passed") && delivery.before != .Some("failed")
+}
+
+priv fn TraceNote.has_note(trace: TraceNote) -> bool {
+    trace.delivery is .Some(delivery) && delivery.note.is_some()
+}
+
+priv fn Advice.include_notes(mut advice: Advice, trace: TraceNote) {
+    if trace.lens.is_some() && trace.lens != .Some("break") { return }
+    if !trace.stages.is_empty() {
+        match trace.stages[0].action {
+            "simulate" | "read" | "derive" | "find" => return,
+            _ => (),
+        }
+    }
+    let .Some(note) = trace.covered else { return }
+    if note.trim().is_empty() || advice.covered_notes.contains(note) { return }
+    if advice.covered_notes.len() < COVERED_NOTES_MAX { advice.covered_notes.push(note.clone()) }
+}
+
+priv fn Advice.refuted(mut advice: Advice, trace: TraceNote) {
+    let .Some(title) = trace.title else { return }
+    if advice.refuted_claims.len() >= EPISODIC_MAX { return }
+    for old in advice.refuted_claims {
+        if old.title == title { return }
+    }
+    let reason: Option<str> = .None
+    if trace.delivery is .Some(delivery) { reason = delivery.note.clone() }
+    if reason.is_none() {
+        for at in 0..trace.stages.len() {
+            let stage = trace.stages[trace.stages.len() - 1 - at]
+            if stage.action != "judge" && stage.action != "review" { continue }
+            reason = stage.meter.summary.clone()
+            if reason.is_none() { reason = stage.meter.reason.clone() }
+            break
+        }
+    }
+    advice.refuted_claims.push(RefutedNote { title: title.clone(), reason })
+}
+
+priv fn Notes.include_fix(mut notes: Notes, repo: Repo, project: Project, path: str, trace: TraceNote)
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let here = path == trace.run.target
+    if here && notes.advice.prior_rules.len() < PRIOR_RULES_MAX {
+        for at in 0..trace.stages.len() {
+            let stage = trace.stages[trace.stages.len() - 1 - at]
+            if stage.action != "review" || stage.result != "approved" { continue }
+            if stage.meter.rule_id is .Some(id) && !notes.advice.prior_rules.contains(id) {
+                notes.advice.prior_rules.push(id.clone())
+            }
+            break
+        }
+    }
+    let remaining = notes.guards.len() < GUARDS_MAX && trace.runtime == .Some(project.runtime.clone())
+    let guard = here && remaining && trace.run.proposal.is_some()
+    if !guard && notes.advice.fixed_here.len() >= EPISODIC_MAX { return }
+    let sha: Option<str> = .None
+    if trace.delivery is .Some(delivery) { sha = delivery.merged.clone() }
+    if sha.is_none() && trace.run.proposal is .Some(made) { sha = .Some(made.commit.clone()) }
+    if sha is .Some(commit) {
+        let head = project.base.head
+        if commit.len() != head.len() { fail Error { message: "invalid repair commit" } }
+        for at in 0..commit.len() {
+            if !std.text.is_ascii_hexdigit(commit.byte(at)) {
+                fail Error { message: "invalid repair commit" }
+            }
+        }
+        let args: Vec<str> = ["merge-base", commit.clone(), head.clone()]
+        let ancestor = git(repo.root, args, GIT_BYTES_MAX) ?? ""
+        if ancestor.trim() != commit { return }
+    }
+    if trace.title is .Some(title) && !notes.advice.fixed_here.contains(title) {
+        if notes.advice.fixed_here.len() < EPISODIC_MAX {
+            notes.advice.fixed_here.push(title.clone())
+        }
+    }
+    if !guard { return }
+    let id = trace.run.id
+    let sql = r"SELECT proof -> '$.candidate.proof.claim' FROM run WHERE id = "
+    let rows = repo.query("$sql$id")?
+    if rows.len() != 1 { fail Error { message: "missing regression evidence" } }
+    let claim = std.json.Cursor.new(rows[0])
+    if claim.opt_str("existing")?.is_some() { return }
+    let title = claim.field("title")?.as_str()?
+    notes.guards.push(id)
+    if notes.advice.covered_rules.len() >= EPISODIC_MAX { return }
+    if !notes.advice.covered_rules.contains(title) { notes.advice.covered_rules.push(move title) }
+}
+
+priv fn Advice.open_bugs(mut advice: Advice, repo: Repo, primary: str)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let sql = r"SELECT json_array(body ->> '$.target', body ->> '$.claim.title') FROM line "
+    sql.push(r"WHERE kind='bug' AND state<>'done' AND body ->> '$.claim' IS NOT NULL ")
+    sql.push("ORDER BY id DESC")
+    let pairs = repo.query(sql)?
+    for nearby in [true, false] {
+        for pair in pairs {
+            let row = std.json.decode<Vec<str>>(pair)?
+            assert row.len() == 2
+            let target = row[0]
+            let title = row[1]
+            if same_area(primary, target) != nearby || advice.fixed_here.contains(title) { continue }
+            let entry = if target == primary { title.clone() } else { "$title ($target)" }
+            if advice.open_findings.contains(entry) { continue }
+            advice.open_findings.push(move entry)
+            if advice.open_findings.len() == OPEN_FINDINGS_MAX { return }
+        }
+    }
+    assert advice.open_findings.len() <= pairs.len()
+}

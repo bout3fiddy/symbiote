@@ -1,0 +1,120 @@
+namespace symbiote.learning
+
+pub const SEED_BYTES_MAX: u64 = 2 * 1024 * 1024
+pub const ANCESTORS_MAX: u64 = 100_000
+priv const FIXES_MAX: u64 = 512
+priv const PATHS_MAX: u64 = 64
+priv const OVERVIEW_PATHS_MAX: u64 = 20
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Seed {
+    pub commits: Map<str, Vec<str>> = []
+}
+
+@derive(std.Json)
+pub struct Overview {
+    pub commits: u64
+    pub distinct_paths: u64
+    pub most_changed: Vec<Vec<std.json.Value>>
+}
+
+pub fn hashes(text: str) -> Vec<str> fails { symbiote.Error } {
+    if text.len() > POLICY_BYTES_MAX { fail invalid("file exceeds $POLICY_BYTES_MAX bytes") }
+    let entries: Set<str> = []
+    for line in text.lines() {
+        let hash = line.trim()
+        if hash.is_empty() { continue }
+        if hash.len() < 8 || hash.len() > 64 || !hex(hash) {
+            fail invalid("expected up to $FIXES_MAX repair commit hashes")
+        }
+        let added = entries.insert(hash)
+        if added && entries.len() > FIXES_MAX {
+            fail invalid("expected up to $FIXES_MAX repair commit hashes")
+        }
+    }
+    let ordered = entries.items()
+    ordered.sort()
+    assert ordered.len() == entries.len()
+    assert ordered.len() <= FIXES_MAX
+    ordered
+}
+
+priv fn hex(hash: str) -> bool {
+    for index in 0..hash.len() {
+        if !std.text.is_ascii_hexdigit(hash.byte(index)) { return false }
+    }
+    true
+}
+
+pub fn resolve(hash: str, refs: Vec<str>) -> str fails { symbiote.Error } {
+    assert refs.len() <= ANCESTORS_MAX
+    let selected: Option<str> = .None
+    for full in refs {
+        if !full.starts_with(hash) { continue }
+        if selected.is_some() { fail invalid("ambiguous commit $hash") }
+        selected = .Some(full.clone())
+    }
+    let .Some(full) = selected else {
+        fail invalid("$hash is not a recent non-merge ancestor")
+    }
+    assert full.starts_with(hash)
+    full
+}
+
+pub fn Seed.add(mut seed: Seed, hash: str, full: str, head: str, changes: str)
+    fails { symbiote.Error } {
+    let paths = changes.split("\0")
+    if !paths.is_empty() && paths[paths.len() - 1].is_empty() {
+        paths.truncate(paths.len() - 1)
+    }
+    if !valid_paths(paths, PATHS_MAX) { fail invalid("unsupported paths in $hash") }
+    if full.len() != head.len() || !hex(full) { fail invalid("invalid repair revision") }
+    assert full.starts_with(hash)
+    seed.commits.insert(full.clone(), paths)
+    assert seed.commits.len() <= FIXES_MAX
+}
+
+pub fn Seed.validate(seed: Seed) fails { symbiote.Error } {
+    if seed.commits.len() > FIXES_MAX { fail invalid("invalid seed") }
+    for id in seed.commits.keys_view() {
+        if (id.len() != 40 && id.len() != 64) || !hex(id) { fail invalid("invalid seed") }
+    }
+    for paths in seed.commits.values_view() {
+        if !valid_paths(paths, PATHS_MAX) { fail invalid("invalid seed") }
+    }
+}
+
+priv fn Seed.counts(seed: Seed) -> Map<str, u64> {
+    let files: Map<str, u64> = []
+    for paths in seed.commits.values_view() {
+        for path in paths {
+            let count = files.get(path) ?? 0
+            files.insert(path.clone(), count + 1)
+        }
+    }
+    assert files.len() <= seed.commits.len() * PATHS_MAX
+    files
+}
+
+pub fn Seed.distinct_paths(seed: Seed) -> u64 { seed.counts().len() }
+
+pub fn Seed.overview(seed: Seed) -> Overview {
+    let files = seed.counts()
+    let entries: Vec<(str, u64)> = []
+    for path in files.keys_view() {
+        let count = files.get(path) ?? 0
+        assert count > 0
+        entries.push((path.clone(), count))
+    }
+    entries.sort_by { left, right =>
+        if left.1 == right.1 { left.0.cmp(right.0) } else { right.1.cmp(left.1) }
+    }
+    entries.truncate(std.num.min(entries.len(), OVERVIEW_PATHS_MAX))
+    assert entries.len() == std.num.min(files.len(), OVERVIEW_PATHS_MAX)
+    let most_changed: Vec<Vec<std.json.Value>> = []
+    for (name, count) in entries {
+        most_changed.push([.Str(name.clone()), std.json.Value.from_u64(count)])
+    }
+    Overview { commits: seed.commits.len(), distinct_paths: files.len(), most_changed }
+}

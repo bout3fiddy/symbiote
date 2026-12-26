@@ -1,0 +1,186 @@
+namespace symbiote.budget
+
+priv const VERSION: u32 = 2
+priv const DEFAULT_USD: f64 = 5.0
+priv const SETTINGS_BYTES_MAX: u64 = 4096
+priv const NAMES_BYTES_MAX: u64 = 4 * 1024 * 1024
+priv const LIST_TIMEOUT_NS: u64 = 120_000_000_000
+priv const SNAPSHOT: str = """
+    SELECT json_object('record', (SELECT record FROM account),
+        'pending', (SELECT count(*) FROM request WHERE charge IS NULL))
+    """
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Limit {
+    usd_per_day: Option<f64>
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    record: Option<str>
+    pending: u32
+}
+
+@derive(std.Json)
+priv struct Status {
+    boundless: Allowance
+    local: Local
+    provider_budget_ready: bool
+    wait_ms: u64
+}
+
+@derive(std.Json)
+priv struct Local {
+    blocked: Option<str>
+    copies: u64
+    resume_in_ms: u64
+}
+
+@derive(std.Json)
+priv struct Allowance {
+    admissible: u32
+    cap_usd: f64
+    daily_limit_usd: f64
+    estimated_left_usd: f64
+    flights: u32
+    full_in_ms: u64
+    last_refusal: Option<symbiote.meter.Refusal>
+    left_today_usd: f64
+    refill_usd_per_hour: f64
+    reserved_usd: f64
+    resting: bool
+    retry_in_ms: u64
+    run_usd: f64
+    source: str
+    today_utc: symbiote.meter.Daily
+}
+
+pub fn status(home: str, now_ms: u64) -> str
+    needs { std.sys.Fs, std.sys.Process, symbiote.store.SQLite }
+    fails { symbiote.Error, std.sys.IoError } {
+    let count = copies()?
+    let current = account(home, now_ms)?
+    assert current.valid()
+    assert now_ms <= current.jar.at_ms
+    report(current, count, now_ms)
+}
+
+pub fn copies() -> u64 needs { std.sys.Process } fails { symbiote.Error } {
+    let cmd = std.sys.command("sudo")
+    cmd.cwd = "/"
+    cmd.args = ["-n", "/usr/local/sbin/copy", "list"]
+    cmd.timeout_ns = LIST_TIMEOUT_NS
+    let bad = "sandbox_unavailable\n\nCaused by:\n    0: machine_unavailable"
+    let output = std.sys.run_bytes(cmd, NAMES_BYTES_MAX) catch {
+        std.sys.IoError { .. } => fail symbiote.Error { message: bad }
+    }
+    if output.timed_out { fail symbiote.Error { message: bad } }
+    if output.status is .Code { code } {
+        if code != 0 {
+            fail symbiote.Error { message: "$bad\n    1: copy list exited with $code" }
+        }
+    } else {
+        fail symbiote.Error { message: bad }
+    }
+    if output.truncated { fail symbiote.Error { message: "too many copies" } }
+    let text = output.stdout.to_str() catch {
+        Malformed {} => fail symbiote.Error { message: "invalid copy list" }
+    }
+    let names = text.lines()
+    for name in names {
+        assert !name.is_empty()
+        assert !name.contains("/")
+    }
+    names.len()
+}
+
+pub fn account(home: str, now_ms: u64) -> symbiote.meter.Account
+    needs { std.sys.Fs, symbiote.store.SQLite } fails { symbiote.Error, std.sys.IoError } {
+    let path = std.path.join(home, "ledger.db")
+    let rows = symbiote.store.rows_at_version(path, SNAPSHOT, VERSION)?
+    assert rows.len() <= 1
+    let budget = if rows.is_empty() {
+        Snapshot { record: .None, pending: 0 }
+    } else {
+        std.json.decode<Snapshot>(rows[0]) catch {
+            std.json.Bad { .. } => fail symbiote.Error { message: "invalid budget" }
+        }
+    }
+    let a = if budget.record is .Some(saved) {
+        symbiote.meter.Account.load(saved) catch {
+            std.json.Bad { .. } => fail symbiote.Error { message: "invalid budget" }
+        }
+    } else {
+        symbiote.meter.Account.new(now_ms)
+    }
+    a.day_usd = limit(home)?
+    if budget.pending.to_u64() > symbiote.meter.OPEN_MAX {
+        fail symbiote.Error { message: "too many open requests" }
+    }
+    a.today.unconfirmed_calls = budget.pending
+    if !a.valid() { fail symbiote.Error { message: "invalid budget state" } }
+    a.advance(now_ms)
+    assert a.valid()
+    assert a.resting || a.jar.left_usd >= symbiote.meter.RUN_USD
+    a
+}
+
+priv fn limit(home: str) -> f64 needs { std.sys.Fs } fails { symbiote.Error, std.sys.IoError } {
+    let path = std.path.join(home, "budget.json")
+    if !std.sys.Fs.exists(path)? { return DEFAULT_USD }
+    if std.sys.Fs.lstat(path)?.kind != .File {
+        fail symbiote.Error { message: "budget.json must be a file" }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, SETTINGS_BYTES_MAX) catch {
+        std.sys.IoError { .. } => fail symbiote.Error { message: "invalid budget.json" }
+    }
+    assert bytes.len() <= SETTINGS_BYTES_MAX
+    let settings = std.json.decode_bytes<Limit>(bytes) catch {
+        std.json.Bad { .. } => fail symbiote.Error { message: "invalid budget.json" }
+    }
+    let usd = settings.usd_per_day ?? DEFAULT_USD
+    if usd < symbiote.meter.RUN_USD || usd > symbiote.meter.USD_DAY {
+        fail symbiote.Error { message: "usd_per_day in budget.json must be 0.5 to 72" }
+    }
+    assert usd.is_finite()
+    usd
+}
+
+pub fn report(a: symbiote.meter.Account, count: u64, now: u64) -> str {
+    let wait = a.hunt_wait_ms(now)
+    let ready = wait == 0
+    if ready {
+        assert a.retry_ms <= now
+        assert a.sandbox_resume_ms <= now
+        assert a.width() > 0
+    }
+    let allowance = Allowance {
+        admissible: a.width(),
+        cap_usd: a.jar.cap_usd,
+        daily_limit_usd: a.day_usd,
+        estimated_left_usd: a.jar.left_usd,
+        flights: a.flights,
+        full_in_ms: a.jar.refill_ms(a.jar.cap_usd),
+        last_refusal: a.last_refusal,
+        left_today_usd: a.day_left_usd().max(0.0),
+        refill_usd_per_hour: symbiote.meter.USD_HOUR,
+        reserved_usd: a.today.reserved_usd(),
+        resting: a.resting,
+        retry_in_ms: a.retry_ms.saturating_sub(now),
+        run_usd: symbiote.meter.RUN_USD,
+        source: "local_rate_card",
+        today_utc: a.today,
+    }
+    let local = Local {
+        blocked: .None,
+        copies: count,
+        resume_in_ms: a.sandbox_resume_ms.saturating_sub(now),
+    }
+    std.json.encode(Status {
+        boundless: move allowance,
+        local: move local,
+        provider_budget_ready: ready,
+        wait_ms: wait,
+    })
+}

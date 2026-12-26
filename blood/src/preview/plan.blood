@@ -1,0 +1,203 @@
+namespace symbiote
+
+priv const PART_BYTES_MAX: u64 = 8 * 1024
+priv const HISTORY_LIMIT: u64 = 2048
+
+@derive(std.Json)
+priv struct First {
+    step: str
+    words: str
+}
+
+priv struct Choice {
+    target: str
+    primary: str
+    first: Option<First>
+}
+
+@derive(std.Json)
+priv struct Preview {
+    checkout: str
+    runtime: str
+    base: Base
+    target: str
+    first: Option<First>
+    sources: u64
+    snapshot_bytes: u64
+    kept_here: Vec<str>
+    neighbor: bool
+    proposals_only: bool
+    advice: Advice
+    companions: Vec<str>
+    verification: profile.Recipe
+    guard_runs: Vec<u64>
+    provider_calls: u64 = 0
+}
+
+pub fn preview(repo: Repo, project: Project, json: bool) -> str
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let targets: Vec<str> = []
+    let documents: Vec<str> = []
+    let runtime = project.runtime
+    let tree = project.tree
+    let policy = project.guidance
+    for (path, size) in tree.files {
+        if !learning.source(path, size) { continue }
+        if (path.ends_with(".md") || path.ends_with(".tla")) && policy.can_read(path) {
+            documents.push(path.clone())
+        }
+        if policy.selected(path) && project.config.accepts(runtime, path) {
+            targets.push(path.clone())
+        }
+    }
+    if targets.is_empty() { fail Error { message: "no eligible sources at HEAD" } }
+    let choice = choose_first(repo, project, targets, documents)?
+    let main = choice.primary
+    let recipe = project.config.recipe(runtime, main, project.package, tree.paths)?
+    assert recipe.runtime == runtime
+    let notes = advice(repo, project, main)?
+    let peers: Vec<str> = []
+    if targets.contains(choice.target) {
+        let source = repo.blob(project.base, main)?
+        if source.contains("\0") { fail Error { message: "binary source" } }
+        assert source.len() <= tree.bytes
+        peers = companions(policy, main, targets, source, notes.groups)
+    }
+    if tree.paths.contains(recipe.probe_path) { fail Error { message: "probe path already exists" } }
+    for peer in peers {
+        let source = repo.blob(project.base, peer)?
+        if source.contains("\0") { fail Error { message: "binary companion" } }
+    }
+    let neighbor = has_neighbor(repo, project, choice.target)
+    let report = Preview {
+        checkout: repo.root.clone(),
+        runtime: runtime.clone(),
+        base: project.base.clone(),
+        target: choice.target.clone(),
+        first: choice.first.clone(),
+        sources: targets.len(),
+        snapshot_bytes: tree.bytes,
+        kept_here: tree.kept.clone(),
+        neighbor,
+        proposals_only: policy.proposals_only,
+        advice: notes.advice,
+        companions: peers,
+        verification: recipe,
+        guard_runs: notes.guards,
+    }
+    assert report.provider_calls == 0
+    assert report.companions.len() < policy.max_files
+    if json { std.json.encode(report) } else { report.outline() }
+}
+
+priv fn Repo.blob(repo: Repo, base: Base, path: str) -> str needs { std.sys.Process }
+    fails { Error, std.sys.IoError } {
+    assert learning.safe_path(path)
+    assert !learning.secret_path(path)
+    git(repo.root, ["cat-file", "blob", "${base.head}:$path"], learning.SOURCE_BYTES_MAX)?
+}
+
+priv fn has_neighbor(repo: Repo, project: Project, target: str) -> bool needs { std.sys.Process } {
+    for name in profile.neighbor_candidates(project.runtime, target) {
+        if !project.tree.paths.contains(name) || !project.guidance.readable(name) { continue }
+        if (name.split("/").any { part => part.starts_with(".") }) { continue }
+        let data: Option<str> = try repo.blob(project.base, name)
+        if data.is_some() { return true }
+    }
+    false
+}
+
+priv fn choose_first(
+    repo: Repo, project: Project, targets: Vec<str>, documents: Vec<str>
+) -> Choice needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert !targets.is_empty()
+    assert targets.len() <= FILES_MAX
+    let document: Option<str> = .None
+    for path in documents {
+        if document is .Some(known) {
+            let spec = path.ends_with(".tla")
+            if !spec && known.ends_with(".tla") { continue }
+            if spec == known.ends_with(".tla") && path >= known { continue }
+        }
+        document = .Some(path.clone())
+    }
+    if document is .Some(target) {
+        let spec = target.ends_with(".tla")
+        let step = if spec { "derive" } else { "read" }
+        let words = target.clone()
+        if !spec && repo.blob(project.base, target)?.replace("\0", "").len() > PART_BYTES_MAX {
+            words.push(", part 1")
+        }
+        let first = First { step, words }
+        return Choice { target: target.clone(), primary: targets[0].clone(), first: .Some(first) }
+    }
+    let args: Vec<str> = ["log", "-n256", "--format=", "--name-only", project.base.head.clone()]
+    let log = git(repo.root, args, GIT_BYTES_MAX) ?? ""
+    let ages: Map<str, u64> = []
+    let lines = log.lines()
+    for i in 0..lines.len() {
+        if !ages.contains(lines[i]) { ages.insert(lines[i].clone(), i) }
+    }
+    let target = recent_target(targets, project.guidance, ages)
+    let first = First { step: "hunt", words: queue.standing()[0].1.clone() }
+    Choice { target: target.clone(), primary: target, first: .Some(first) }
+}
+
+priv fn recent_target(targets: Vec<str>, policy: learning.Guidance, ages: Map<str, u64>) -> str {
+    let best: u64 = 0
+    let weight: u8 = 0
+    let age = std.u64.MAX
+    for at in 0..targets.len() {
+        let path = targets[at]
+        let current = policy.area_weight(path)
+        if current < weight { continue }
+        let touched = ages.get(path) ?? std.u64.MAX
+        if current == weight && touched > age { continue }
+        if current == weight && touched == age && path >= targets[best] { continue }
+        weight = current
+        age = touched
+        best = at
+    }
+    assert best < targets.len()
+    assert weight > 0
+    targets[best].clone()
+}
+
+priv fn Preview.outline(report: Preview) -> str {
+    assert report.sources > 0
+    assert !report.target.is_empty()
+    let lines: Vec<str> = ["Files       ${report.sources}"]
+    if report.first is .Some(first) {
+        let step = std.text.ascii_upper_str(first.step[..1].clone())
+        step.push(first.step[1..])
+        lines.push("First       $step: ${first.words}")
+        if step != "Read" && step != "Derive" && step != "Find" && step != "Simulate" {
+            lines.push("In          ${report.target}")
+        }
+    } else {
+        lines.push("First       nothing waits that could start now")
+    }
+    lines.push("Runtime     ${report.runtime}")
+    lines.push("Setup       ${format_steps(report.verification.setup)}")
+    lines.push("Checks      ${format_steps(report.verification.checks)}")
+    let size = std.text.fmt_f64_fixed_ties_even(report.snapshot_bytes.to_f64() / 1000000.0, 2)
+    lines.push("Sandbox     gets $size MB of files")
+    let kept = report.kept_here
+    let rest = match kept.len() {
+        0 => "nothing, no file is named like a secret",
+        1 => "${kept[0]}, named like a secret",
+        _ => "${kept[0]} and ${kept.len() - 1} more named like secrets",
+    }
+    lines.push("Stays here  $rest")
+    lines.push("Nothing was sent or changed. Add --json for every detail.")
+    std.text.join(lines, "\n")
+}
+
+priv fn format_steps(commands: Vec<Vec<str>>) -> str {
+    if commands.is_empty() { return "none" }
+    let lines: Vec<str> = []
+    for command in commands { lines.push(std.text.join(command, " ")) }
+    std.text.join(lines, "\n            ")
+}

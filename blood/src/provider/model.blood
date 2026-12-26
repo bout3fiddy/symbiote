@@ -1,0 +1,130 @@
+namespace symbiote.provider
+
+pub const REPLY_BYTES_MAX: u64 = 1024 * 1024
+pub const REASONING_ECHO_BYTES_MAX: u64 = 512 * 1024
+pub const TOOL_CALLS_MAX: u64 = 16
+pub const TOOL_ARGS_BYTES_MAX: u64 = 64 * 1024
+pub const TOOL_NAME_BYTES_MAX: u64 = 128
+pub const FINISH_REASON_BYTES_MAX: u64 = 64
+pub const REQUEST_BYTES_MAX: u64 = 2 * 1024 * 1024
+pub const LIST_BYTES_MAX: u64 = 128 * 1024
+
+pub struct Request {
+    pub profile: symbiote.catalog.Profile
+    pub effort: symbiote.decisions.Effort
+    pub max_tokens: u32
+    pub messages: Vec<Message>
+    pub can_call: bool
+}
+
+pub enum Message {
+    System(str)
+    User(str)
+    Assistant(str)
+    Calls { text: str, reasoning: Option<str>, calls: Vec<ToolCall> }
+    Tool { id: str, content: str }
+}
+
+@derive(std.Json, Eq)
+pub struct ToolCall {
+    pub id: str
+    pub name: str
+    pub arguments: str
+}
+
+@derive(Eq)
+pub enum Finish {
+    Stop
+    Length
+    ToolCalls
+    Other(str)
+    Missing
+}
+
+pub struct Response {
+    pub text: str = ""
+    pub reasoning: Option<str> = .None
+    pub calls: Vec<ToolCall> = []
+    pub finish: Finish = .Missing
+    pub usage: Usage = Usage {}
+}
+
+@derive(std.Json)
+pub struct Usage {
+    pub input_tokens: Option<u32> = .None
+    pub output_tokens: Option<u32> = .None
+    pub cached_tokens: Option<u32> = .None
+    pub reasoning_tokens: Option<u32> = .None
+    pub reported_usd: Option<f64> = .None
+    pub estimated_nano_usd: Option<u64> = .None
+    pub wait_ms: Option<u64> = .None
+    pub first_ms: Option<u64> = .None
+    pub stalled: bool = false
+    pub request: Option<u64> = .None
+}
+
+pub fn Usage.nano_usd(usage: Usage) -> Option<u64> {
+    if usage.reported_usd is .Some(usd) {
+        assert usd >= 0.0
+        assert usd.is_finite()
+        let nano = (usd * 1e9).round()
+        if nano >= std.u64.MAX.to_f64() { return .Some(std.u64.MAX) }
+        return .Some(nano.to_u64())
+    }
+    usage.estimated_nano_usd
+}
+
+pub fn Response.validate(reply: Response) fails { symbiote.Error } {
+    if reply.text.len() > REPLY_BYTES_MAX { fail problem("oversized model reply") }
+    if reply.calls.len() > TOOL_CALLS_MAX { fail problem("too many tool calls") }
+    for call in reply.calls { call.validate()? }
+    if reply.reasoning is .Some(reason) && reason.len() > REASONING_ECHO_BYTES_MAX {
+        fail problem("oversized reasoning")
+    }
+}
+
+pub fn ToolCall.validate(call: ToolCall) fails { symbiote.Error } {
+    if call.name.len() > TOOL_NAME_BYTES_MAX { fail problem("oversized tool name") }
+    if call.id.len() > TOOL_NAME_BYTES_MAX { fail problem("oversized tool id") }
+    if call.arguments.len() > TOOL_ARGS_BYTES_MAX { fail problem("oversized tool arguments") }
+}
+
+pub fn Finish.label(finish: Finish) -> Option<str> {
+    match finish {
+        .Stop => .Some("stop"),
+        .Length => .Some("length"),
+        .ToolCalls => .Some("tool_calls"),
+        .Other(label) if valid_label(label) => .Some(label.clone()),
+        _ => .None,
+    }
+}
+
+priv fn valid_label(label: str) -> bool {
+    if label.len() > FINISH_REASON_BYTES_MAX { return false }
+    for i in 0..label.len() {
+        let c = label.byte(i)
+        if c != '_' && !std.text.is_ascii_alnum(c) { return false }
+    }
+    true
+}
+
+pub fn Message.payload_bytes(message: Message) -> u64 {
+    match message {
+        .System(text) | .User(text) | .Assistant(text) => text.len(),
+        .Tool { id, content } => id.len() + content.len(),
+        .Calls { text, reasoning, calls } => {
+            assert !calls.is_empty()
+            assert calls.len() <= TOOL_CALLS_MAX
+            let bytes = text.len()
+            if reasoning is .Some(value) { bytes += value.len() }
+            for call in calls {
+                bytes += call.id.len() + call.name.len() + call.arguments.len()
+            }
+            bytes
+        },
+    }
+}
+
+priv fn problem(message: str) -> symbiote.Error {
+    symbiote.Error { message: message.clone() }
+}

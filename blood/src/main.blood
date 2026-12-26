@@ -14,50 +14,154 @@ priv struct Cli {
 
 priv struct Invalid { message: str }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+pub fn main() -> u8
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock }
+    fails { std.sys.IoError } {
     let args = std.os.args()
-    let output = execute(args) catch {
+    let output = provide { store.SQLite, Notice } { execute(args)? } catch {
+        Error { message } => {
+            std.sys.Stdio.eprintln("Error: $message")
+            return 1
+        }
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("Error: invalid JSON")
+            return 1
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("Error: I/O failed at $path")
+            return 1
+        }
         Invalid { message } => {
             std.sys.Stdio.eprintln("error: $message\n\n$MORE")
             return 2
         }
     }
+    if output.is_empty() { return 0 }
     std.sys.Stdio.write_out(output)?
     std.sys.Stdio.write_out("\n")?
     0
 }
 
-priv fn execute(args: Vec<str>) -> str fails { Invalid } {
+priv fn execute(args: Vec<str>) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite, Notice }
+    fails { Invalid, Error, std.json.Bad, std.sys.IoError } {
     if args.len() > ARGS_MAX { fail Invalid { message: "too many arguments" } }
     let cli = parse(args)?
     if cli.flags.contains("--version") { return "symbiote 0.1.0" }
     if cli.flags.contains("--help") { return help(cli.command) }
-    match cli.command {
-        "simulate" => {
-            let seed = cli.number("--seed", 42)?
-            let runs = cli.number("--runs", 1000)?
-            if runs == 0 || runs > RUNS_MAX {
-                let reason = "$runs is not in 1..=$RUNS_MAX"
-                fail bad_value("--runs", "$runs", reason)
-            }
-            if cli.options.contains("--runtime") && !cli.flags.contains("--fixture") {
-                let usage = "Usage: symbiote simulate --fixture --runtime <RUNTIME>"
-                let why = "the following required arguments were not provided:\n  --fixture"
-                fail Invalid { message: "$why\n\n$usage" }
-            }
-            if cli.flags.contains("--fixture") || cli.options.contains("--restart") {
-                fail Invalid { message: "fixture replay is not available in this build" }
-            }
-            let report = simulate(seed, runs)
-            assert report.seed == seed
-            assert report.rejected + report.verified == runs
-            let json = std.json.encode(report)
-            if cli.flags.contains("--json") { return json }
-            std.json.format_pretty(json) ?? json
+    let json = match cli.command {
+        "simulate" => cli.simulation()?
+        "budget" => {
+            if !cli.operands.is_empty() { fail Invalid { message: "unexpected path" } }
+            let now = std.sys.Clock.wall().ns
+            if now < 0 { fail Error { message: "invalid clock" } }
+            budget.status(storage_home()?, now.to_u64() / 1_000_000)?
         }
         "" => fail Invalid { message: help("") }
+        _ => cli.project()?
+    }
+    if json.is_empty() || cli.flags.contains("--json") || cli.command == "attach"
+        || cli.command == "prepare" {
+        return move json
+    }
+    std.json.format_pretty(json)?
+}
+
+priv fn Cli.project(cli: Cli) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite, Notice }
+    fails { Invalid, Error, std.json.Bad, std.sys.IoError } {
+    let path_index: u64 = if cli.command == "inspect" { 1 } else { 0 }
+    let path = cli.path(path_index)?
+    let repo = open_repo(path)?
+    let file = cli.options.lookup("--file")
+    match cli.command {
+        "status" => repo.status()?
+        "notify" => {
+            notify(storage_home()?, repo)?
+            ""
+        }
+        "report" => report(repo, cli.window(50)?)?
+        "rows" => {
+            let kind: Option<queue.Kind> = .None
+            if cli.options.lookup("--kind") is .Some(name) {
+                kind = queue.Kind.parse(name)
+                if kind.is_none() { fail bad_value("--kind", name, "invalid kind") }
+            }
+            let before: Option<u64> = .None
+            if cli.options.contains("--before") { before = .Some(cli.number("--before", 0)?) }
+            repo.listed(kind, before, cli.flags.contains("--all"))?
+        }
+        "policy" => {
+            if file is .Some(name) { repo.set_policy(name)? }
+            std.json.encode(repo.discover(.None)?.guidance)
+        }
+        "coverage" => repo.discover(cli.runtime()?)?.coverage(repo.seed()?)
+        "learn" => {
+            let .Some(name) = file else { fail Invalid { message: "missing --file <FILE>" } }
+            repo.learn(name)?
+        }
+        "attach" | "prepare" => {
+            if cli.command == "prepare" {
+                repo.idle()?
+            } else if !cli.flags.contains("--dry-run") {
+                fail Invalid { message: "live attachment is unavailable in this build" }
+            }
+            preview(repo, repo.discover(cli.runtime()?)?, cli.flags.contains("--json"))?
+        }
+        "inbox" => inbox(repo, cli.window(256)?)?
+        "inspect" => {
+            if cli.operands.is_empty() { fail Invalid { message: "missing run id" } }
+            let id = std.num.parse_u64(cli.operands[0]) ?? 0
+            if id == 0 { fail Invalid { message: "invalid run id" } }
+            repo.inspect(id, cli.flags.contains("--evidence"))?
+        }
         _ => fail Invalid { message: "unrecognized subcommand '${cli.command}'" }
     }
+}
+
+priv fn Cli.window(cli: Cli, fallback: u64) -> u64 fails { Invalid } {
+    let count = cli.number("--last", fallback)?
+    if count == 0 || count > 4096 {
+        fail bad_value("--last", "$count", "$count is not in 1..=4096")
+    }
+    count
+}
+
+priv fn Cli.simulation(cli: Cli) -> str fails { Invalid } {
+    let seed = cli.number("--seed", 42)?
+    let runs = cli.number("--runs", 1000)?
+    if runs == 0 || runs > RUNS_MAX {
+        let reason = "$runs is not in 1..=$RUNS_MAX"
+        fail bad_value("--runs", "$runs", reason)
+    }
+    if cli.options.contains("--runtime") && !cli.flags.contains("--fixture") {
+        let usage = "Usage: symbiote simulate --fixture --runtime <RUNTIME>"
+        let why = "the following required arguments were not provided:\n  --fixture"
+        fail Invalid { message: "$why\n\n$usage" }
+    }
+    if cli.flags.contains("--fixture") || cli.options.contains("--restart") {
+        fail Invalid { message: "fixture replay is not available in this build" }
+    }
+    let report = simulate(seed, runs)
+    assert report.seed == seed
+    assert report.rejected + report.verified == runs
+    std.json.encode(report)
+}
+
+priv fn Cli.path(cli: Cli, index: u64) -> str fails { Invalid } {
+    if cli.operands.len() > index + 1 { fail Invalid { message: "too many paths" } }
+    cli.operands.get(index) ?? "."
+}
+
+priv fn Cli.runtime(cli: Cli) -> Option<str> fails { Invalid } {
+    let selected = cli.options.lookup("--runtime")
+    if selected is .Some(name) {
+        if !profile.valid_runtime(name) {
+            let names = "rust, go, zig, python, bun, node, custom"
+            fail bad_value("--runtime", name, "choose a runtime from $names")
+        }
+    }
+    selected
 }
 
 priv fn Cli.number(cli: Cli, flag: str, fallback: u64) -> u64 fails { Invalid } {
@@ -79,8 +183,26 @@ priv fn option_label(flag: str) -> str {
         "--runs" => "--runs <RUNS>"
         "--seed" => "--seed <SEED>"
         "--runtime" => "--runtime <RUNTIME>"
+        "--file" => "--file <FILE>"
+        "--kind" => "--kind <KIND>"
+        "--before" => "--before <ID>"
+        "--last" => "--last <LAST>"
         "--restart" => "--restart <RESTART>"
         _ => flag.clone()
+    }
+}
+
+priv fn accepts(command: str, flag: str) -> bool {
+    match flag {
+        "--seed" | "--runs" | "--restart" => command == "simulate"
+        "--runtime" => match command {
+            "simulate" | "attach" | "prepare" | "coverage" => true
+            _ => false
+        }
+        "--last" => command == "inbox" || command == "report"
+        "--file" => command == "learn" || command == "policy"
+        "--kind" | "--before" => command == "rows"
+        _ => false
     }
 }
 
@@ -111,9 +233,16 @@ priv fn parse(args: Vec<str>) -> Cli fails { Invalid } {
             let why = "the argument '$label' cannot be used multiple times"
             fail Invalid { message: "$why\n\n$SIM_USAGE" }
         }
-        if arg == "--json" || (cli.command == "simulate" && arg == "--fixture") {
+        let toggle = match cli.command {
+            "simulate" => arg == "--fixture"
+            "attach" => arg == "--dry-run"
+            "rows" => arg == "--all"
+            "inspect" => arg == "--evidence"
+            _ => false
+        }
+        if arg == "--json" || toggle {
             cli.flags.insert(move arg)
-        } else if cli.command == "simulate" && label != flag {
+        } else if accepts(cli.command, flag) {
             if split < arg.len() {
                 cli.options.insert(move flag, arg[split + 1..].clone())
             } else {
@@ -124,6 +253,8 @@ priv fn parse(args: Vec<str>) -> Cli fails { Invalid } {
                 cli.options.insert(move flag, args[i].clone())
                 i += 1
             }
+        } else if cli.command != "simulate" && !arg.starts_with("-") {
+            cli.operands.push(move arg)
         } else {
             fail Invalid { message: "unexpected argument '$arg' found\n\n$SIM_USAGE" }
         }

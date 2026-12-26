@@ -9,9 +9,8 @@ priv const SECOND_REST_MS: u64 = 2_400_000
 pub fn standing() -> Vec<(symbiote.decisions.Lens, str)> {
     let works = "What this program does keeps working for the people and programs that rely on it, "
     works.push("whatever the order of events.")
-    let guards = "Nobody gets at data or actions they have no right to, and nothing a stranger sends "
-    guards.push("can harm the program.")
-    assert works.len() > guards.len()
+    let guards = "Nobody gets at data or actions they have no right to, and nothing a stranger "
+    guards.push("sends can harm the program.")
     [(.Break, works), (.Guards, guards)]
 }
 
@@ -61,11 +60,14 @@ pub struct Waiting {
     pub harm: Option<symbiote.decisions.Severity> = .None
 }
 
-pub fn Waiting.starts(row: Waiting, is_told: bool, can_hunt: bool) -> bool {
+@derive(Copy)
+pub struct Start { pub is_told: bool, pub can_hunt: bool }
+
+pub fn Waiting.starts(row: Waiting, policy: Start) -> bool {
     assert row.id > 0
-    let held = !row.is_reported && (is_told || (!can_hunt && row.kind == .Files))
+    let held = !row.is_reported && (policy.is_told || (!policy.can_hunt && row.kind == .Files))
     let starts = row.kind <= .Bug && !held
-    assert !starts || row.is_reported || !is_told
+    assert !starts || row.is_reported || !policy.is_told
     starts
 }
 
@@ -96,20 +98,26 @@ pub fn is_refused(end: symbiote.decisions.Outcome, is_claimed: bool) -> bool {
     refused
 }
 
+@derive(Copy)
+pub struct Look { pub is_claimed: bool, pub is_told: bool }
+
 pub fn looked(
     end: symbiote.decisions.Outcome,
-    is_claimed: bool,
-    is_told: bool,
+    look: Look,
     tries: u32,
 ) -> Option<symbiote.decisions.Outcome> {
     assert tries > 0
     assert end != .Ready
     let real = symbiote.decisions.is_real(end)
-    assert is_claimed || (!real && end != .Interrupted)
-    let missed = if is_told { symbiote.decisions.is_miss(end) } else { is_refused(end, is_claimed) }
+    assert look.is_claimed || (!real && end != .Interrupted)
+    let missed = if look.is_told {
+        symbiote.decisions.is_miss(end)
+    } else {
+        is_refused(end, look.is_claimed)
+    }
     if (missed || end == .Stale) && tries < LOOKS_MAX { return .None }
     let answer: symbiote.decisions.Outcome = match end {
-        .NoFinding if is_claimed => .Unproven,
+        .NoFinding if look.is_claimed => .Unproven,
         _ if real => .Written,
         _ => end,
     }

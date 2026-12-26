@@ -1,0 +1,150 @@
+namespace symbiote
+
+priv const STATUS_BYTES_MAX: u64 = 128 * 1024
+priv const HISTORY_MAX: u64 = 50
+
+@derive(std.Json)
+priv struct Status {
+    approvals: Vec<std.json.Value>
+    automatic: bool
+    bugs: std.json.Value
+    checkout: str
+    controller: std.json.Value
+    hunts_today: u64
+    jobs: Vec<std.json.Value>
+    paused: bool
+    recent: Vec<std.json.Value>
+    running: bool
+    state_dir: str
+    unfinished: Vec<std.json.Value>
+}
+
+pub fn Repo.status(repo: Repo) -> str needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let approvals = repo.approvals()?
+    let controller = repo.controller(approvals)?
+    let recent = repo.values(RECENT)?
+    assert recent.len() <= HISTORY_MAX
+    let counts = repo.query(HUNTS)?
+    assert counts.len() <= 1
+    let hunts = std.json.decode<u64>(counts.get(0) ?? "0")?
+    std.json.encode(Status {
+        approvals, controller, recent,
+        automatic: repo.automatic()?,
+        bugs: repo.bugs()?,
+        checkout: repo.root.clone(),
+        hunts_today: hunts,
+        jobs: repo.jobs()?,
+        paused: std.sys.Fs.exists(std.path.join(repo.state, "paused"))?,
+        running: repo.running()?,
+        state_dir: repo.state.clone(),
+        unfinished: repo.values(UNFINISHED)?
+    })
+}
+
+pub fn Repo.running(repo: Repo) -> bool needs { std.sys.Fs }
+    fails { Error, std.sys.IoError } {
+    let path = std.path.join(repo.state, "controller.lock")
+    if !std.sys.Fs.exists(path)? { return false }
+    let file = std.sys.Fs.open(path, .WriteOnlyNoFollow)?
+    let attempt = try std.sys.Fs.lock(file, .ExclusiveNonBlocking)
+    std.sys.Fs.close(move file)?
+    match attempt {
+        .Ok(_) => false
+        .Err(reason) => {
+            if reason.kind is .WouldBlock { return true }
+            fail reason
+        }
+    }
+}
+
+pub fn Repo.values(repo: Repo, sql: str) -> Vec<std.json.Value>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let rows = repo.query(sql)?
+    let values: Vec<std.json.Value> = []
+    for row in rows { values.push(std.json.Value.parse(row)?) }
+    assert values.len() == rows.len()
+    assert values.len() <= 4096
+    values
+}
+
+pub fn Repo.bugs(repo: Repo) -> std.json.Value
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let sql = """
+        SELECT json_object('closed', count(outcome), 'open', count(*) - count(outcome),
+            'reported', count(*) FILTER (WHERE added_by = 'agent'))
+        FROM line WHERE kind = 'bug'
+        """
+    let counts = repo.values(sql)?
+    assert counts.len() <= 1
+    counts.get(0) ?? .Null
+}
+
+pub fn Repo.jobs(repo: Repo) -> Vec<std.json.Value>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let sql = """
+        SELECT json_object('action', action, 'id', run.id, 'lens', run.record ->> '$.lens',
+            'model', coalesce(next.record ->> '$.hunter', (
+                SELECT body ->> '$.hunter' FROM line WHERE run = run.id AND state = 'taken'
+                    AND kind IN ('proof', 'fix') ORDER BY id DESC LIMIT 1)),
+            'target', run.record ->> '$.run.target')
+        FROM working JOIN run USING (id) LEFT JOIN next ON next.run = run.id ORDER BY run.id
+        """
+    repo.values(sql)?
+}
+
+pub fn Repo.approvals(repo: Repo) -> Vec<std.json.Value>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let sql = """
+        SELECT record FROM line WHERE kind = 'approval' AND state <> 'done'
+            AND run IS NOT NULL ORDER BY id
+        """
+    repo.values(sql)?
+}
+
+priv fn Repo.controller(repo: Repo, approvals: Vec<std.json.Value>) -> std.json.Value
+    needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let current: Option<std.json.Value> = repo.saved("service.json", STATUS_BYTES_MAX)?
+    let notice: Option<std.json.Value> = repo.saved("review-state.json", STATUS_BYTES_MAX)?
+    let service = current ?? .Null
+    let .Some(review) = notice else { return move service }
+    let id = (review.get("id") ?? .Null).as_u64()
+    for row in approvals {
+        if id.is_none() || (row.get("run") ?? .Null).as_u64() != id { continue }
+        let body = row.get("body") ?? .Null
+        if (body.get("policy") ?? .Null).is_null() { continue }
+        let record: Map<str, std.json.Value> = std.json.decode(service.encode()) ?? []
+        record.insert("review", move review)
+        return std.json.Value.parse(std.json.encode(record))?
+    }
+    move service
+}
+
+priv const HUNTS: str = """
+    WITH RECURSIVE due(id) AS (
+        SELECT record ->> '$.run.row' FROM run
+        WHERE record ->> '$.started_ms' >= unixepoch('now', 'start of day') * 1000
+    ), up(id, reported, parent) AS (
+        SELECT id, added_by = 'agent', parent FROM line WHERE id IN (SELECT id FROM due)
+        UNION ALL
+        SELECT up.id, iif(line.outcome = 'landed', nullif(reported, 0),
+            max(reported, added_by = 'agent')), line.parent
+        FROM up JOIN line ON line.id = up.parent
+    )
+    SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
+    WHERE up.parent IS NULL AND kind = 'files' AND reported IS NOT TRUE
+    """
+
+priv const RECENT: str = """
+    SELECT json_set(record -> '$.run', '$.outcome', record ->> '$.outcome')
+    FROM run WHERE record ->> '$.outcome' IS NOT NULL ORDER BY written DESC LIMIT 50
+    """
+
+priv const UNFINISHED: str = """
+    SELECT json_object('after_ms', max(after_ms), 'cut_offs', max(cut_offs), 'id', id)
+    FROM (
+        SELECT id, cut_offs, after_ms FROM unfinished
+        UNION ALL SELECT run, tries, after_ms FROM line
+        WHERE state = 'waiting' AND kind IN ('proof', 'fix') AND run IS NOT NULL
+    ) GROUP BY id ORDER BY id
+    """
