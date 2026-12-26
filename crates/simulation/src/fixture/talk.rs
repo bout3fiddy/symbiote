@@ -249,8 +249,10 @@ impl Worker<'_> {
         };
         let shown = ["cat notes.txt clamp.py", "cat clamp.py"][usize::from(is_fix)];
         assert!(told.len() <= 4, "{told:?}");
+        let is_lost = told.iter().any(|one| one.contains("ModuleNotFoundError"));
+        assert!(!is_lost, "Python looks elsewhere than in a check: {told:?}");
         let Some(last) = told.last() else {
-            return Ok(json!([write, "true"]));
+            return Ok(json!([write, "cd /; python3 -B -c 'import clamp'"]));
         };
         let is_changed = is_fix && last.contains(TIDY);
         assert!(!is_changed, "changed the copy of the writer");

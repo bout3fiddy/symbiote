@@ -32,6 +32,8 @@ pub(super) const PROFILE: Profile = Profile {
     prepare,
 };
 
+const PATHS: &str = "export PYTHONPATH=\"$PWD:$PWD/src\"; ";
+
 fn test_command(recipe: &Recipe, path: &str, title: Option<&str>) -> Vec<String> {
     assert_eq!(recipe.runtime, Runtime::Python);
     let tested = recipe.checks.iter().flatten().any(|arg| arg == "pytest");
@@ -55,6 +57,14 @@ fn prepare(recipe: &mut Recipe, project: &Project<'_>) -> Result<Vec<String>> {
     Ok(argv("python3 {probe}"))
 }
 impl Recipe {
+    pub fn opening(&self) -> &'static str {
+        let is_python = self.runtime == Runtime::Python;
+        let opening = ["", PATHS][usize::from(is_python)];
+        assert!(opening.is_empty() || opening.ends_with("; "));
+        assert_eq!(opening.is_empty(), !is_python);
+        opening
+    }
+
     fn python(&mut self, paths: &[&str]) {
         assert_eq!(self.runtime, Runtime::Python);
         let has = |name| paths.contains(&name);

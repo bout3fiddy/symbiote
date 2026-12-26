@@ -112,7 +112,8 @@ impl<'a> Desk<'a> {
         };
         let copy = self.open()?;
         let started = Instant::now();
-        let ran = copy.run(COMMAND, command.into(), limits)?;
+        let shell = self.place.0.recipe.opening().to_owned() + COMMAND;
+        let ran = copy.run(&shell, command.into(), limits)?;
         let is_late = started.elapsed().as_secs() >= limits.secs;
         let is_full = ran.code != KILLED && copy.fault(&ran)?.is_some();
         let why = match ran.code {
