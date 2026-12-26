@@ -1,0 +1,112 @@
+namespace symbiote
+
+priv const GH_RESPONSE_MAX: u64 = 2 * 1024 * 1024
+priv const GH_TIMEOUT_NS: u64 = 21_000_000_000
+priv const CLIENT: str = "client_id=Iv23liCXMeNL1mQ90X8I"
+priv const DEVICE_URL: str = "https://github.com/login/device"
+priv const EXCHANGE_URL: str = "https://github.com/login/oauth/access_token"
+
+@derive(std.Json)
+priv struct Identity {
+    login: str
+    installations: u64
+    settings: Option<str> = .None
+    permissions: Map<str, str> = []
+}
+
+@derive(std.Json)
+priv struct Installation {
+    html_url: str
+    permissions: Map<str, str>
+}
+
+@derive(std.Json)
+priv struct Installations {
+    total_count: u64
+    installations: Vec<Installation>
+}
+
+priv fn form_value(value: str) -> str {
+    let encoded = ""
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '_' || c == '-' || c == '.' {
+            encoded.push_char(std.text.Char(c.to_u32()))
+        } else {
+            encoded.push("%")
+            encoded.push(std.text.fmt_hex_u64_upper(c.to_u64(), 2))
+        }
+    }
+    encoded
+}
+
+priv fn github_reply(url: str, data: str) -> str
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let get = url.starts_with("https://api.github.com/user")
+    assert get || url == "$DEVICE_URL/code" || url == EXCHANGE_URL
+    assert data.len() < 4096 && !data.contains("\n") && !data.contains("\r")
+    let cmd = std.sys.command("/usr/bin/curl")
+    cmd.env = .Some([])
+    cmd.stderr = .Null
+    cmd.timeout_ns = GH_TIMEOUT_NS
+    let accept = if get { "application/vnd.github+json" } else { "application/json" }
+    cmd.args = [
+        "--disable", "--silent", "--proto", "=https", "--max-time", "20",
+        "--max-filesize", "$GH_RESPONSE_MAX", "--user-agent", "Symbiote CLI",
+        "--write-out", "%{http_code}", "--header", "Accept: $accept",
+        if get { "--header" } else { "--data-binary" }, "@-", url.clone()
+    ]
+    let child = std.sys.spawn_stdin(cmd)?
+    let reply = std.bytes.Bytes.new()
+    let received = try {
+        child.write_all(data)?
+        child.close_stdin()
+        while reply.len() <= GH_RESPONSE_MAX + 3 {
+            if child.read_within(mut reply, GH_TIMEOUT_NS)? == 0 { break }
+        }
+    }
+    let bad = Error { message: "GitHub transport failed" }
+    if received.is_err() || reply.len() > GH_RESPONSE_MAX + 3 {
+        child.abort()
+        fail bad
+    }
+    let status = child.close_exit()?
+    if !(status is .Code { code: 0 }) || reply.len() < 3 { fail bad }
+    let offset = reply.len() - 3
+    let code = reply.to_str_range(offset, reply.len()) catch { Malformed {} => fail bad }
+    if code == "401" { fail Error { message: "GitHub authorization revoked, $RECONNECT" } }
+    if !code.starts_with("2") {
+        let http = std.num.parse_u64(code) ?? 0
+        if http < 100 { fail bad }
+        fail Error { message: "GitHub HTTP $http" }
+    }
+    reply.to_str_range(0, offset) catch { Malformed {} => fail bad }
+}
+
+priv fn identity(access: str) -> Identity
+    needs { std.sys.Process } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert access.starts_with("ghu_")
+    let header = "Authorization: Bearer $access"
+    let api = "https://api.github.com/user"
+    let user = std.json.Value.parse(github_reply(api, header)?)?
+    let login = (user.get("login") ?? .Null).as_str() ?? ""
+    let bad = Error { message: "invalid GitHub account name" }
+    if login.is_empty() { fail bad }
+    for i in 0..login.len() {
+        let c = login.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { fail bad }
+    }
+    let list = github_reply("$api/installations?per_page=1", header)?
+    let apps = std.json.decode<Installations>(list)?
+    if apps.total_count == 0 {
+        let why = "sign-in succeeded, install the GitHub App to grant repository access"
+        fail Error { message: why }
+    }
+    let result = Identity { login, installations: apps.total_count }
+    if apps.installations.len() > 1 { fail Error { message: "unexpected GitHub response" } }
+    if apps.installations.len() == 1 {
+        result.settings = .Some(apps.installations[0].html_url.clone())
+        result.permissions = apps.installations[0].permissions.clone()
+    }
+    result
+}

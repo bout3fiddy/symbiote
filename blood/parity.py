@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import sqlite3
 from pathlib import Path
 import subprocess
 import sys
@@ -74,9 +75,65 @@ def verifier(root, pair):
     policy.unlink()
 
 
+def github(root, pair):
+    directory = root.parent / ".symbiote"
+    lock = directory / "github.lock"
+    session = directory / "github-session.json"
+    compare(root, pair, "connect", "github", "--status", exact=True)
+    compare(root, pair, "connect", "github", "--status", "--json")
+    if directory.stat().st_mode & 0o077:
+        raise ValueError("expected private application state")
+    session.write_text('"Refreshing"')
+    session.chmod(0o600)
+    compare(root, pair, "connect", "github", "--status", "--json")
+    session.write_text("invalid")
+    compare(root, pair, "connect", "github", "--status", status=1)
+    session.chmod(0o644)
+    compare(root, pair, "connect", "github", "--status", status=1)
+    session.chmod(0o600)
+    for expected, binary in enumerate(pair, 1):
+        session.write_text('"Refreshing"')
+        run(root, binary, "connect", "github", "--forget")
+        if session.exists() or lock.read_bytes() != expected.to_bytes(8, "big"):
+            raise ValueError("failed to invalidate saved login")
+    compare(root, pair, "connect", "github", "--forget", exact=True)
+
+
+def documents(root, pair):
+    project = root.parent / "documents"
+    project.mkdir()
+    run(project, "git", "init", "-q", "-b", "main")
+    identity = ["git", "-c", "user.name=Replay", "-c", "user.email=local@example.org"]
+    (project / "unit.py").write_text("def answer(): return 42\n")
+    (project / "README.md").write_text("The answer is always a number.\n")
+    run(project, "git", "add", ".")
+    run(project, *identity, "commit", "-qm", "start")
+    run(project, pair[0], "add", "project", "README.md")
+    compare(project, pair, "prepare", "--json")
+    state = project / ".git/symbiote/symbiote.db"
+    if not state.is_file():
+        raise ValueError("missing project queue")
+    db = sqlite3.connect(state)
+    try:
+        with db:
+            result = db.execute("UPDATE line SET state='done',outcome='read' WHERE kind='project'")
+            if result.rowcount != 1:
+                raise ValueError("expected one document")
+    finally:
+        db.close()
+    run(project, "git", "mv", "README.md", "MANUAL.md")
+    run(project, *identity, "commit", "-qm", "rename")
+    compare(project, pair, "prepare", "--json")
+    (project / "MANUAL.md").write_text("The answer can also be empty.\n")
+    run(project, *identity, "commit", "-qam", "edit")
+    compare(project, pair, "prepare", "--json")
+
+
 def repository(root, pair):
     rust, blood = pair
     compare(root, pair, "login", status=1)
+    github(root, pair)
+    documents(root, pair)
     run(root, "git", "init", "-q", "-b", "main")
     (root / "unit.py").write_text("def answer(): return 42\n")
     run(root, "git", "add", "unit.py")

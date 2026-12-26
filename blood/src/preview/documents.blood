@@ -113,12 +113,13 @@ priv fn add_project(repo: Repo, words: str) -> u64
 @derive(std.Json)
 priv struct Promise {
     id: u64
+    source: Option<str> = .None
     quote: Option<str>
     name: Option<str>
     definition: Option<str>
 }
 
-priv fn Promise.still_said(promise: Promise, text: str) -> bool {
+priv fn still_said(promise: Promise, text: str) -> bool {
     if promise.quote is .Some(quote) {
         return quote.is_empty() || decisions.says(text, quote)
     }
@@ -137,7 +138,7 @@ priv fn refresh_document(tx: store.Transaction, path: str, oid: str, text: str)
     let rows = tx.rows(PROMISES, [path.clone()])?
     for row in rows {
         let promise = std.json.decode<Promise>(row)?
-        if promise.still_said(text) { said.push(promise.id) } else { lost.push(promise.id) }
+        if still_said(promise, text) { said.push(promise.id) } else { lost.push(promise.id) }
     }
     assert lost.len() + said.len() == rows.len()
     if !lost.is_empty() { let _ = tx.rows(LOSE_PROMISES, [std.json.encode(lost)])? }

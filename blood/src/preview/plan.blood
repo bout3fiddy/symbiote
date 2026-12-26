@@ -128,11 +128,11 @@ priv fn choose_first(
     fails { Error, std.sys.IoError, std.json.Bad } {
     assert !targets.is_empty()
     assert targets.len() <= FILES_MAX
-    let fresh = new_documents(repo, documents)?
-    let saved = saved_choice(repo, project, targets, documents, !fresh.is_empty())?
+    let changed = document_changes(repo, documents)?
+    let saved = saved_choice(repo, project, targets, documents, changed)?
     if saved is .Some(choice) { return choice }
     let document: Option<str> = .None
-    for path in fresh {
+    for path in changed.fresh {
         if document is .Some(known) {
             let spec = path.ends_with(".tla")
             if !spec && known.ends_with(".tla") { continue }

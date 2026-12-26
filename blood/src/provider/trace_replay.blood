@@ -1,0 +1,62 @@
+namespace symbiote
+
+priv fn replay_billing(scratch: str, repo: Repo, id: u64)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "bills-")?
+    defer { temp.close_quiet() }
+    let home = temp.path()
+    let sql = "SELECT record FROM trace WHERE id = $id"
+    let before = single_trace(repo.query(sql)?, id)?
+    let start = before.stages[0].started_ms
+    let from = budget.Origin { project: repo.state.clone(), run: id, attempt: start }
+    let sent = budget.change(home, start) { mut books =>
+        let .Sent(sent) = books.send("finder", .Some(from.clone()))? else {
+            fail Error { message: "unexpected hold" }
+        }
+        move sent
+    }?
+    let now = start + 300
+    budget.change(home, now) { mut books => books.settle(sent, .Answered(700))? }?
+    let pending = budget.change(home, now) { mut books => books.paid(repo.state)? }?
+    assert pending.len() == 1
+    replay_doubted(home, repo, before, pending[0])?
+    let count = enter_bills(home, repo, now) { _ => assert false }?
+    assert count == 1
+    assert (enter_bills(home, repo, now) { _ => assert false }?) == 0
+    let after = single_trace(repo.query(sql)?, id)?
+    assert after.seal.is_some() && after.seal != before.seal
+    let bill = pending[0]
+    assert enter_call(mut after, bill) == .Known
+    let prior = before
+    let stage = prior.stages[0].clone()
+    prior.stages.clear()
+    stage.duration_ms = .None
+    prior.prior_attempts.push(move stage)
+    assert enter_call(mut prior, bill) == .Pending
+    let recorded = blank_meter()
+    recorded.request = .Some(sent.id)
+    prior.prior_attempts[0].meter.calls.push(move recorded)
+    assert enter_call(mut prior, bill) == .Added
+    assert prior.prior_attempts[0].meter.calls[0].estimated_nano_usd == .Some(700)
+    assert enter_call(mut prior, bill) == .Known
+}
+
+priv fn replay_doubted(home: str, repo: Repo, trace: RunTrace, bill: budget.Bill)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(home, "symbiote.db")
+    let id = trace.run.id
+    let proof = repo.query("SELECT proof FROM run WHERE id=$id")?
+    let altered = trace.clone()
+    altered.changed = ["other.ts"]
+    store.change(path) { tx =>
+        let put = "INSERT INTO trace (record, proof) VALUES (?1, ?2) RETURNING 'ok'"
+        let _ = tx.rows(put, [std.json.encode(altered), proof[0].clone()])?
+        let result = enter_run(tx, id, [bill.clone()])?
+        assert result.ids == [bill.id]
+        let records = tx.rows("SELECT record FROM trace WHERE id=$id", [])?
+        let saved = single_trace(records, id)?
+        assert saved.seal == trace.seal
+        assert saved.seal != trace_seal(saved, tx)?
+        assert enter_call(mut saved, bill) == .Known
+    }?
+}

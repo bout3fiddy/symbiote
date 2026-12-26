@@ -1,0 +1,83 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct Prompt {
+    device_code: str
+    user_code: str
+    verification_uri: str
+    expires_in: u64
+    interval: u64
+}
+
+priv fn checked_code(prompt: Prompt) -> bool {
+    if prompt.device_code.is_empty() || prompt.device_code.len() > 512 { return false }
+    if prompt.verification_uri != DEVICE_URL || prompt.user_code.len() != 9 { return false }
+    for i in 0..9 {
+        let c = prompt.user_code.byte(i)
+        if i == 4 {
+            if c != '-' { return false }
+        } else if !std.text.is_ascii_upper(c) && !std.text.is_ascii_digit(c) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn github_error(reply: str) -> Option<str> fails { std.json.Bad } {
+    let value = std.json.Value.parse(reply)?
+    (value.get("error") ?? .Null).as_str()
+}
+
+priv fn request_device(open: bool) -> decisions.Session
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Clock }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let start = std.sys.Clock.now()
+    let text = github_reply("$DEVICE_URL/code", "$CLIENT&scope=offline_access")?
+    if github_error(text)? is .Some(reason) {
+        if reason == "device_flow_disabled" { fail authorization(.Disabled) }
+        fail Error { message: "GitHub refused device sign-in" }
+    }
+    let prompt = std.json.decode<Prompt>(text)?
+    if !checked_code(prompt) { fail Error { message: "invalid GitHub verification prompt" } }
+    let clock = decisions.Waiting.new(prompt.expires_in, prompt.interval) catch {
+        reason => fail authorization(reason)
+    }
+    std.sys.Stdio.eprintln("Enter ${prompt.user_code} at $DEVICE_URL to authorize Symbiote.")
+    if open && std.sys.Stdio.is_tty(2) {
+        let exe = if std.os.macos() { "/usr/bin/open" } else { "/usr/bin/xdg-open" }
+        let cmd = std.sys.command(exe)
+        cmd.args = [DEVICE_URL]
+        cmd.timeout_ns = 5 * SECOND_NS
+        let _ = try std.sys.run_bytes(cmd, 1024)
+    }
+    let request = "$CLIENT&grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"
+    request.push("&device_code=${form_value(prompt.device_code)}")
+    for _ in 0..prompt.expires_in {
+        let elapsed = (std.sys.Clock.now() - start) / SECOND_NS
+        let delay = clock.delay(elapsed) catch { reason => fail authorization(reason) }
+        std.sys.Clock.sleep(std.time.seconds(delay.to_i64()))
+        if (std.sys.Clock.now() - start) / SECOND_NS >= prompt.expires_in {
+            fail authorization(.Expired)
+        }
+        let issued = time_ms()? / 1000
+        let reply = github_reply(EXCHANGE_URL, request)?
+        if github_error(reply)? is .Some(reason) {
+            clock.advance(reason) catch { error => fail authorization(error) }
+        } else {
+            let grant = std.json.decode<decisions.Grant>(reply)?
+            return .Active { issued, grant }
+        }
+    }
+    fail authorization(.Expired)
+}
+
+priv fn refresh_device(token: str) -> decisions.Session
+    needs { std.sys.Process, std.sys.Clock } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert token.starts_with("ghr_")
+    let issued = time_ms()? / 1000
+    let body = "$CLIENT&grant_type=refresh_token&refresh_token=${form_value(token)}"
+    let reply = github_reply(EXCHANGE_URL, body)?
+    if github_error(reply)?.is_some() { fail authorization(.Reauthorize) }
+    let grant = std.json.decode<decisions.Grant>(reply)?
+    .Active { issued, grant }
+}

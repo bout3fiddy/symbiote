@@ -1,0 +1,90 @@
+namespace symbiote
+
+priv fn sign_in_mode(cli: Cli) -> SignIn fails { Invalid } {
+    if cli.operands.len() != 1 || cli.operands[0] != "github" {
+        fail Invalid { message: "expected connect github" }
+    }
+    let mode = SignIn.Connect
+    for name in ["--forget", "--reauthorize", "--status"] {
+        if !cli.flags.contains(name) { continue }
+        if mode != .Connect { fail Invalid { message: "choose one GitHub action" } }
+        mode = match name {
+            "--forget" => .Forget
+            "--reauthorize" => .Reauthorize
+            _ => .Status
+        }
+    }
+    mode
+}
+
+priv fn github_session(mode: SignIn, open: bool) -> Option<Identity>
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock,
+        std.os.Libc, std.sys.Process }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let dir = github_dir()?
+    let path = std.path.join(dir, "github-session.json")
+    let file = std.path.OsPath.from_str(std.path.join(dir, "github.lock"))
+    let lock = std.sys.Fs.open_mode_os(file, .ReadWriteCreateNoFollow, 0o600)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    let rev = revision(lock, mode != .Status)?
+    let saved = has_session(path)?
+    if mode == .Forget {
+        if saved { std.sys.Fs.remove(path)? }
+        return .None
+    }
+    let now = time_ms()? / 1000
+    let action = decisions.DeviceAction.SignIn
+    if mode != .Reauthorize && saved {
+        let session = load_session(path)?
+        action = session.action(now) catch { reason => fail authorization(reason) }
+    }
+    let session = match action {
+        .Access(token) => return .Some(identity(token)?)
+        .Refresh(token) => {
+            save_session(path, .Refreshing)?
+            refresh_device(token)?
+        }
+        .SignIn => {
+            if mode == .Status { return .None }
+            request_device(open)?
+        }
+    }
+    let at = time_ms()? / 1000
+    let window = session.window(at, rev) catch { reason => fail authorization(reason) }
+    assert window.reusable(at, rev)
+    let .Ok(.Access(access)) = session.action(at) else { fail authorization(.Invalid) }
+    if action is .Refresh(_) { save_session(path, session)? }
+    let user = identity(access)?
+    if action is .SignIn { save_session(path, session)? }
+    .Some(move user)
+}
+
+priv fn announce_sign_in() needs { std.sys.Env, std.sys.Fs, Notice }
+    fails { Error, std.sys.IoError } {
+    let home = storage_home()?
+    let items = std.sys.Fs.list(home)?
+    for i in 0..std.num.min(items.len(), 4096) {
+        let name = items[i].name
+        if items[i].kind is .Other && name.starts_with("notice-") && name.ends_with(".sock") {
+            let _ = try send_work(std.path.join(home, name))
+        }
+    }
+}
+
+priv fn connect(cli: Cli) -> str
+    needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock,
+        std.os.Libc, std.sys.Process, Notice }
+    fails { Invalid, Error, std.sys.IoError, std.json.Bad } {
+    let mode = sign_in_mode(cli)?
+    let json = cli.flags.contains("--json")
+    let user = github_session(mode, !json && !cli.flags.contains("--no-browser"))?
+    if mode != .Status {
+        let _quiet: Option<()> = try announce_sign_in()
+    }
+    if json {
+        return "{\"connected\":${user.is_some()},\"github\":${std.json.encode(user)}}"
+    }
+    if user is .Some(who) { return "Connected to GitHub as @${who.login}." }
+    if mode == .Forget { return "Local GitHub credentials removed." }
+    "Not connected. Run symbiote connect github."
+}

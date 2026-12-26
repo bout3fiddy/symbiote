@@ -85,6 +85,7 @@ priv struct Offer {
     target: Option<str>
     title: Option<str>
     source: Option<str>
+    promises: Vec<Promise>
     version: Option<str>
     files: Vec<str>
 }
@@ -111,6 +112,11 @@ priv fn offer(repo: Repo, row: queue.Waiting) -> Option<Offer>
             'target', body ->> '$.target', 'title', body ->> '$.claim.title',
             'source', (SELECT path FROM sources WHERE path IS NOT NULL ORDER BY id DESC LIMIT 1),
             'version', body ->> '$.oid',
+            'promises', (SELECT json_group_array(json_object(
+                'id', id, 'quote', body ->> '$.quote', 'name', body ->> '$.formula.name',
+                'definition', body ->> '$.formula.definition',
+                'source', coalesce(body ->> '$.source', body ->> '$.formula.file')
+            )) FROM above WHERE kind IN ('behaviour', 'invariant')),
             'files', (SELECT json_group_array(value ->> '$.path') FROM json_each(body, '$.files')))
         FROM line WHERE id = $id AND state = 'waiting'
         """
@@ -121,10 +127,12 @@ priv fn offer(repo: Repo, row: queue.Waiting) -> Option<Offer>
 }
 
 priv fn saved_choice(
-    repo: Repo, project: Project, targets: Vec<str>, documents: Map<str, str>, fresh: bool
-) -> Option<Choice> needs { std.sys.Fs, store.SQLite }
+    repo: Repo, project: Project, targets: Vec<str>,
+    documents: Map<str, str>, changed: DocumentChanges
+) -> Option<Choice> needs { std.sys.Fs, std.sys.Process, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let start = queue.Start { is_told: false, can_hunt: true }
+    let fresh = !changed.fresh.is_empty()
     for next in offered(repo)? {
         if !next.starts(start) { continue }
         if fresh && !next.is_reported && (next.kind == .Files || next.kind == .Invariant) {
@@ -133,8 +141,15 @@ priv fn saved_choice(
         let .Some(row) = offer(repo, next)? else { continue }
         if row.runtime is .Some(own) && own != project.runtime { continue }
         let step = std.json.decode<str>(std.json.encode(next.step))?
+        let previous = row.source ?? "."
+        let path = changed.renamed.get(previous) ?? previous
         let first = First { step, words: row.words.clone() }
-        let path = row.source ?? "."
+        if next.kind == .Project && previous != path {
+            first.words = path.clone()
+            if row.words.starts_with(previous) { first.words.push(row.words[previous.len()..]) }
+            first.step = if path.ends_with(".tla") { "derive" } else { "read" }
+        }
+        if next.kind != .Bug && !changed.keeps(repo, documents, row.promises)? { continue }
         let target = if documents.contains(path) { path.clone() } else { "." }
         let choice = Choice { target, primary: targets[0].clone(), first: .Some(first) }
         match next.step {
@@ -173,22 +188,61 @@ priv fn saved_choice(
     .None
 }
 
-priv fn new_documents(repo: Repo, documents: Map<str, str>) -> Vec<str>
+priv struct DocumentChanges {
+    fresh: Vec<str> = []
+    renamed: Map<str, str> = []
+}
+
+priv fn document_changes(repo: Repo, documents: Map<str, str>) -> DocumentChanges
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
-    if documents.is_empty() { return [] }
+    let changes = DocumentChanges {}
+    if documents.is_empty() { return changes }
     let sql = """
         SELECT DISTINCT json_array(body ->> '$.path', body ->> '$.oid') FROM line
         WHERE kind = 'project' AND outcome IS NOT 'stale' AND body ->> '$.path' <> '.'
+        ORDER BY body ->> '$.path', body ->> '$.oid'
         """
-    let known: Set<str> = []
+    let known: Map<str, str> = []
+    let gone: Map<str, str> = []
     for record in repo.query(sql)? {
         let version = std.json.decode<Vec<str>>(record)?
         if version.len() != 2 { fail Error { message: "invalid document row" } }
-        if (documents.get(version[0]) ?? "") == version[1] {
-            known.insert(version[0].clone())
+        if documents.contains(version[0]) {
+            known.insert(version[0].clone(), version[1].clone())
+        } else {
+            gone.insert(version[1].clone(), version[0].clone())
         }
     }
-    documents.keys().filter { path => !known.contains(path) }
+    let paths = documents.keys()
+    paths.sort()
+    for path in paths {
+        let oid = documents.get(path) ?? ""
+        if known.lookup(path) is .Some(saved) {
+            if saved == oid { continue }
+        } else if gone.lookup(oid) is .Some(old) && !changes.renamed.contains(old) {
+            changes.renamed.insert(old.clone(), path.clone())
+            continue
+        }
+        changes.fresh.push(path.clone())
+    }
+    assert changes.fresh.len() + changes.renamed.len() <= paths.len()
+    changes
+}
+
+priv fn DocumentChanges.keeps(
+    changes: DocumentChanges, repo: Repo, documents: Map<str, str>, promises: Vec<Promise>
+) -> bool needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    for promise in promises {
+        let .Some(path) = promise.source else { continue }
+        if path.is_empty() || changes.renamed.contains(path) { continue }
+        let text = ""
+        if documents.lookup(path) is .Some(oid) {
+            if !changes.fresh.contains(path) { continue }
+            text = document_text(repo, oid)?
+        }
+        if !still_said(promise, text) { return false }
+    }
+    true
 }
 
 priv fn enough_sources(repo: Repo, before: u64) -> bool needs { std.sys.Fs, store.SQLite }

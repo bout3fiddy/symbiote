@@ -23,7 +23,7 @@ pub fn main() -> u8
     }
     fails { std.sys.IoError } {
     let args = std.os.args()
-    let output = provide { store.SQLite, Notice } { execute(args)? } catch {
+    let output = provide { store.SQLite, Notice, std.os.Libc } { execute(args)? } catch {
         Error { message } => {
             std.sys.Stdio.eprintln("Error: $message")
             return 1
@@ -50,7 +50,7 @@ pub fn main() -> u8
 priv fn execute(args: Vec<str>) -> str
     needs {
         std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Env, store.SQLite, Notice,
-        std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio
+        std.os.Libc, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio
     }
     fails { Invalid, Error, std.json.Bad, std.sys.IoError } {
     if args.len() > ARGS_MAX { fail Invalid { message: "too many arguments" } }
@@ -61,6 +61,7 @@ priv fn execute(args: Vec<str>) -> str
         fail Invalid { message: "unrecognized subcommand '${cli.command}'\n\n$COMMANDS" }
     }
     let json = match cli.command {
+        "connect" => return connect(cli)?
         "app" => {
             let port = cli.number("--port", APP_PORT)?
             if port > 65535 { fail bad_value("--port", "$port", "invalid port") }

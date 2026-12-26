@@ -74,6 +74,7 @@ priv fn parse(args: Vec<str>) -> Cli fails { Invalid } {
             fail Invalid { message: "$why\n\n${usage(cli.command)}" }
         }
         let toggle = match cli.command {
+            "connect" => arg is "--status" | "--forget" | "--reauthorize" | "--no-browser"
             "simulate" => arg == "--fixture"
             "attach" => arg == "--dry-run"
             "rows" => arg == "--all"

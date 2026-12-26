@@ -141,7 +141,9 @@ priv fn probes(scratch: str, example: Sample, source: str) -> Vec<decisions.Obse
     let temp = std.r#test.TempDir.new_in(scratch, "probe-")?
     defer { temp.close_quiet() }
     let dir = temp.path()
-    for folder in ["src", "tests"] { std.sys.Fs.create_dir_mode(temp.join(folder)?, 0o700)? }
+    for folder in ["src", "tests", ".tmp"] {
+        std.sys.Fs.create_dir_mode(temp.join(folder)?, 0o700)?
+    }
     std.sys.write_text(temp.join(example.manifest)?, example.metadata)?
     std.sys.write_text(temp.join(example.path)?, source)?
     if fixed {
@@ -173,7 +175,7 @@ priv fn run_sample(dir: str, args: Vec<str>) -> verification.Probe
     cmd.stderr = .MergeStdout
     cmd.timeout_ns = 120_000_000_000
     cmd.env = .Some([
-        "PATH=$path", "HOME=$dir", "TMPDIR=$dir", "NO_COLOR=1", "LC_ALL=C",
+        "PATH=$path", "HOME=$dir", "TMPDIR=$dir/.tmp", "NO_COLOR=1", "LC_ALL=C",
         "CARGO_NET_OFFLINE=true", "CARGO_HOME=$dir/.cargo", "GOPROXY=off", "GOTOOLCHAIN=local",
         "npm_config_offline=true", "BUN_CONFIG_NO_INSTALL=1", "PYTHONDONTWRITEBYTECODE=1",
     ])

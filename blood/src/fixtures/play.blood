@@ -36,6 +36,7 @@ priv fn replay_fixture(runtime: str) -> str
     let dirty = std.path.join(repo.root, "unsaved")
     std.sys.write_text(dirty, "unrelated work")?
     let (id, source) = propose(repo, example, scratch, mut actions)?
+    replay_billing(scratch, repo, id)?
     assert repo.base()? == base
     let _ = review(repo, id)?
     let refused: Option<str> = try land(repo, id)

@@ -1,0 +1,108 @@
+namespace symbiote
+
+priv const RECONNECT: str = "run symbiote connect github --reauthorize"
+priv const VAULT_MAX: u64 = 4096
+
+@derive(Copy, Eq)
+priv enum SignIn { Connect, Status, Forget, Reauthorize }
+
+priv fn authorization(reason: decisions.Failure) -> Error {
+    let message = match reason {
+        .Invalid => "invalid GitHub data or clock, $RECONNECT"
+        .Expired => "GitHub device code expired, $RECONNECT"
+        .Denied => "GitHub authorization declined"
+        .Disabled => "enable Device Flow in GitHub App settings"
+        .Reauthorize => "GitHub authorization expired, $RECONNECT"
+        .Unexpected => "GitHub rejected authorization, $RECONNECT"
+    }
+    Error { message }
+}
+
+priv fn github_dir() -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { Error, std.sys.IoError } {
+    let .Some(home) = std.sys.Env.var("HOME") else { fail Error { message: "missing HOME" } }
+    if !home.starts_with("/") { fail Error { message: "expected an absolute home directory" } }
+    let dir = std.path.join(home, ".symbiote")
+    if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o700)? }
+    let invalid = Error { message: "invalid GitHub credential directory" }
+    if !(std.sys.Fs.lstat(dir)?.kind is .Dir) { fail invalid }
+    let file = std.sys.Fs.open(dir, .ReadNonBlockNoFollow)?
+    defer { std.sys.Fs.close_quiet(move file) }
+    let meta = std.sys.Fs.stat_fd(file)?
+    if !(meta.kind is .Dir) { fail invalid }
+    if (meta.mode & 0o777) != 0o700 {
+        let changed = try std.os.fchmod(file.borrow().raw_fd(), 0o700)
+        if changed.is_err() { fail invalid }
+    }
+    dir
+}
+
+priv fn revision(lock: std.os.Fd, change: bool) -> u64
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let meta = std.sys.Fs.stat_fd(lock)?
+    if !(meta.kind is .File) || meta.nlink != 1 || (meta.mode & 0o077) != 0 {
+        fail Error { message: "invalid GitHub lock" }
+    }
+    std.sys.Fs.lock(lock, .ExclusiveNonBlocking) catch {
+        std.sys.IoError { .. } => fail Error { message: "another GitHub sign-in is in progress" }
+    }
+    let size = std.sys.Fs.stat_fd(lock)?.len
+    let current: u64 = 0
+    if size != 0 {
+        if size != 8 { fail Error { message: "invalid GitHub sign-in revision" } }
+        let bytes = std.sys.Fs.read_exact_at(lock, 0, 8)?
+        current = std.bytes.load_u64_be(bytes, 0)
+    }
+    if !change { return current }
+    if current == std.u64.MAX { fail Error { message: "sign-in revision exhausted" } }
+    let bytes = std.bytes.Bytes.with_capacity(8)
+    bytes.push_u64_be(current + 1)
+    if std.sys.Fs.write_at(lock, 0, bytes)? != 8 {
+        fail Error { message: "invalid saved revision" }
+    }
+    std.sys.Fs.sync(lock, .Stable)?
+    current + 1
+}
+
+priv fn has_session(path: str) -> bool needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let meta = std.sys.Fs.lstat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false
+        _ => ?
+    }
+    if !(meta.kind is .File) || meta.nlink != 1 {
+        fail Error { message: "invalid GitHub credential path" }
+    }
+    true
+}
+
+priv fn load_session(path: str) -> decisions.Session
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer { std.sys.Fs.close_quiet(move file) }
+    let meta = std.sys.Fs.stat_fd(file)?
+    if !(meta.kind is .File) || (meta.mode & 0o077) != 0 || meta.nlink != 1 {
+        fail Error { message: "invalid GitHub credential permissions" }
+    }
+    if meta.len > VAULT_MAX { fail Error { message: "oversized GitHub credential" } }
+    let data = std.sys.Fs.read_regular_bounded_fd(file, VAULT_MAX)?
+    std.json.decode_bytes<decisions.Session>(data.view_of()) catch {
+        std.json.Bad { .. } => fail Error { message: "invalid GitHub credential, $RECONNECT" }
+    }
+}
+
+priv fn save_session(path: str, session: decisions.Session)
+    needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    let data = std.json.encode(session)
+    if data.len() > VAULT_MAX { fail Error { message: "oversized GitHub credential" } }
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    file.write_all(data) catch {
+        std.sys.IoError { kind, path: name } => {
+            file.abort()
+            fail std.sys.IoError { kind, path: name }
+        }
+    }
+    file.commit_durable(.Stable)?
+    if std.json.encode(load_session(path)?) != data {
+        fail Error { message: "GitHub credential not saved" }
+    }
+}
