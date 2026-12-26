@@ -166,6 +166,8 @@ pub fn after_batch(done: Option<Completion>, interval_secs: u64) -> (str, Option
 @derive(Copy)
 pub struct Backoff { priv next_secs: u64 = 0 }
 
+pub fn Backoff.new() -> Backoff { Backoff {} }
+
 pub fn Backoff.delay(mut backoff: Backoff, planned_secs: Option<u64>) -> u64 {
     if planned_secs is .Some(seconds) {
         backoff.next_secs = 0

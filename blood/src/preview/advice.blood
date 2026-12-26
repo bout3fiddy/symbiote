@@ -42,6 +42,13 @@ priv struct Notes {
 priv fn advice(repo: Repo, project: Project, primary: str) -> Notes
     needs { std.sys.Process, std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
+    focused_notes(repo, project, primary, .Break)?
+}
+
+priv fn focused_notes(repo: Repo, project: Project, primary: str, lens: decisions.Lens) -> Notes
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let selected = std.json.decode<str>(std.json.encode(lens))?
     let policy = project.guidance
     let notes = Notes {
         advice: Advice { learning: policy.learning, expectations: policy.expectations(primary) }
@@ -75,7 +82,7 @@ priv fn advice(repo: Repo, project: Project, primary: str) -> Notes
         if broken { continue }
         let row = trace.run.bug ?? trace.run.row ?? 0
         if !reported.contains(row) && same_area(primary, trace.run.target) {
-            notes.advice.include_notes(trace)
+            notes.advice.include_notes(trace, selected)
         }
         let mistake = trace.feedback == .Some("false-positive")
         if outcome == "landed" && !mistake {
@@ -110,19 +117,19 @@ priv fn has_note(trace: RunTrace) -> bool {
     trace.delivery is .Some(delivery) && delivery.note.is_some()
 }
 
-priv fn Advice.include_notes(mut advice: Advice, trace: RunTrace) {
+priv fn Advice.include_notes(mut advice: Advice, trace: RunTrace, selected: str) {
     if !trace.stages.is_empty() {
         match trace.stages[0].action {
             "simulate" | "read" | "derive" | "find" => return,
             _ => (),
         }
     }
-    if trace.lens.is_none() || trace.lens == .Some("break") {
+    if (trace.lens ?? "break") == selected {
         advice.cover(trace.covered)
     }
     if trace.also is .Some(also) {
         let lens = also.get("lens") ?? std.json.Value.Null
-        if lens.as_str() == .Some("break") {
+        if lens.as_str() == .Some(selected.clone()) {
             let note = also.get("covered") ?? std.json.Value.Null
             advice.cover(note.as_str())
         }
@@ -195,12 +202,7 @@ priv fn Notes.include_fix(
             }
         }
         let args: Vec<str> = ["merge-base", commit.clone(), head.clone()]
-        let ancestor = git(repo.root, args, GIT_BYTES_MAX) ?? ""
-        if guard && ancestor.is_empty() {
-            let reason = "sync the checkout with the merged revision before replaying repairs"
-            fail Error { message: reason }
-        }
-        if ancestor.trim() != commit { return }
+        if !includes_commit(repo, args, commit, guard)? { return }
     }
     if trace.title is .Some(title) && !notes.advice.fixed_here.contains(title) {
         if notes.advice.fixed_here.len() < EPISODIC_MAX {
@@ -226,10 +228,8 @@ priv fn Notes.add_guard(mut notes: Notes, repo: Repo, trace: RunTrace)
     let title = claim.field("title")?.as_str()?
     let existing = claim.opt_str("existing")?
     let probe = claim.field("probe")?.as_str()?
-    let key = "${trace.run.target}\0"
-    if existing is .Some(path) { key.push("$path\0$title\0") }
-    key.push(probe.trim())
-    if probe.len() > 32 * 1024 || saved != std.enc.hex_32(std.crypto.sha256(key)) {
+    let key = probe_key(trace.run.target, existing, title, probe)
+    if probe.len() > PROBE_BYTES_MAX || saved != key {
         fail Error { message: "changed regression evidence" }
     }
     if existing.is_some() { return }
@@ -279,10 +279,14 @@ priv fn Notes.listen(mut notes: Notes, stages: Vec<ReportStage>) {
 
 priv fn reported_bugs(repo: Repo) -> Set<u64> needs { std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
-    let sql = "WITH RECURSIVE below (id) AS ("
-    sql.push("SELECT id FROM line WHERE kind='bug' AND added_by='agent' UNION ")
-    sql.push("SELECT line.id FROM below JOIN line ON line.parent=below.id ")
-    sql.push("WHERE line.kind IN ('files','bug')) SELECT json_quote(id) FROM below")
+    let sql = """
+        WITH RECURSIVE below (id) AS (
+            SELECT id FROM line WHERE kind='bug' AND added_by='agent'
+            UNION SELECT line.id FROM below JOIN line INDEXED BY line_parent
+                ON line.parent=below.id WHERE line.kind IN ('files','bug')
+        )
+        SELECT json_quote(id) FROM below
+        """
     let ids: Set<u64> = []
     for row in repo.query(sql)? {
         let id = std.json.decode<u64>(row)?
@@ -291,4 +295,17 @@ priv fn reported_bugs(repo: Repo) -> Set<u64> needs { std.sys.Fs, store.SQLite }
         assert unique
     }
     ids
+}
+
+priv fn includes_commit(repo: Repo, args: Vec<str>, commit: str, guard: bool) -> bool
+    needs { std.sys.Process } fails { Error, std.sys.IoError } {
+    let ancestor = git(repo.root, args, GIT_BYTES_MAX) catch {
+        Error { message } => {
+            if !guard { return false }
+            let reason = "sync the checkout with the merged revision before replaying repairs"
+            fail Error { message: "$reason\n\nCaused by:\n    $message" }
+        }
+        _ => ?
+    }
+    ancestor.trim() == commit
 }

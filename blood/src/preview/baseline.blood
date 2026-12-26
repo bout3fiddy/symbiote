@@ -1,0 +1,81 @@
+namespace symbiote
+
+priv fn probe_key(target: str, existing: Option<str>, title: str, probe: str) -> str {
+    let key = "$target\0"
+    if existing is .Some(path) { key.push("$path\0$title\0") }
+    key.push(probe.trim())
+    std.enc.hex_32(std.crypto.sha256(key))
+}
+
+priv fn test_owner(project: Project, path: str, targets: Vec<str>) -> Option<str> {
+    let stem = profile.test_stem(project.runtime, path)
+    let owner: Option<str> = .None
+    for target in targets {
+        let matched = project.guidance.related(path, target)
+        if stem is .Some(name) && (try target.rfind(".")) is .Ok(at) {
+            let base = target[..at]
+            if base == name || (!name.contains("/") && base.ends_with("/$name")) {
+                matched = true
+            }
+        }
+        if !matched { continue }
+        if owner.is_some() { return .None }
+        owner = .Some(target.clone())
+    }
+    owner
+}
+
+priv fn same_failure(repo: Repo, head: str, key: str) -> bool
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert key.len() == 64
+    let sql = """
+        SELECT record FROM trace WHERE (record ->> '$.fingerprint') = '$key'
+        ORDER BY id DESC LIMIT 1
+        """
+    let rows = repo.query(sql)?
+    if rows.is_empty() { return false }
+    let prior = decode_trace(rows[0])?
+    let base = prior.run.base.head
+    if base == head { return true }
+    if !commit_id(base) { return false }
+    let args: Vec<str> = ["diff", "--name-only", "--no-renames", "-z", head.clone(), base.clone()]
+    let changed: Option<str> = try git(repo.root, args, GIT_BYTES_MAX)
+    let .Some(paths) = changed else { return false }
+    for path in paths.split("\0") {
+        if path == prior.run.target || prior.changed.contains(path) { return false }
+        if prior.companions.contains(path) { return false }
+    }
+    true
+}
+
+priv fn baseline_choice(repo: Repo, project: Project, targets: Vec<str>, held: HeldFiles)
+    -> Option<Choice> needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let head = project.base.head
+    let runtime = project.runtime
+    assert commit_id(head)
+    assert profile.valid_runtime(runtime)
+    let sql = "SELECT failures FROM baseline WHERE lower(key) = '$head:$runtime'"
+    let rows = repo.query(sql)?
+    if rows.is_empty() { return .None }
+    for row in move std.json.decode<Vec<Vec<str>>>(rows[0])? {
+        if row.len() != 2 { fail Error { message: "invalid baseline" } }
+        let path = row[0]
+        let title = row[1]
+        if !project.tree.paths.contains(path) || !project.guidance.readable(path) { continue }
+        if !learning.safe_path(path) || learning.secret_path(path) { continue }
+        if !profile.is_test(runtime, path) || title.is_empty() { continue }
+        let .Some(owner) = test_owner(project, path, targets) else { continue }
+        if held.occupied.contains(owner) { continue }
+        let probe = repo.blob(project.base, path) ?? ""
+        if probe.len() > PROBE_BYTES_MAX || !probe.contains(title) { continue }
+        let key = probe_key(owner, .Some(path.clone()), title, probe)
+        if same_failure(repo, head, key)? { continue }
+        let first = First { step: "prove", words: title.clone() }
+        return .Some(Choice {
+            target: owner.clone(), primary: owner, claim: .Some(title.clone()), first: .Some(first)
+        })
+    }
+    .None
+}

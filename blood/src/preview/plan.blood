@@ -12,8 +12,10 @@ priv struct First {
 priv struct Choice {
     target: str
     primary: str
+    lens: decisions.Lens = .Break
     others: Option<Vec<str>> = .None
     claim: Option<str> = .None
+    reported: bool = false
     first: Option<First>
 }
 
@@ -37,7 +39,7 @@ priv struct Preview {
 }
 
 pub fn preview(repo: Repo, project: Project, json: bool) -> str
-    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let targets = preview_targets(project)
     let documents = document_versions(project)
@@ -49,11 +51,11 @@ pub fn preview(repo: Repo, project: Project, json: bool) -> str
     let main = choice.primary
     let recipe = project.config.recipe(runtime, main, project.package, tree.paths)?
     assert recipe.runtime == runtime
-    let notes = advice(repo, project, main)?
+    let notes = focused_notes(repo, project, main, choice.lens)?
     if choice.claim is .Some(title) {
         notes.advice.fixed_here.retain { fixed => title != fixed }
-        notes.advice.open_findings.clear()
     }
+    if choice.reported || choice.claim.is_some() { notes.advice.open_findings.clear() }
     let peers: Vec<str> = []
     if targets.contains(choice.target) {
         let source = repo.blob(project.base, main)?
@@ -124,12 +126,15 @@ priv fn has_neighbor(repo: Repo, project: Project, target: str) -> bool needs { 
 
 priv fn choose_first(
     repo: Repo, project: Project, targets: Vec<str>, documents: Map<str, str>
-) -> Choice needs { std.sys.Process, std.sys.Fs, store.SQLite }
+) -> Choice needs { std.sys.Process, std.sys.Fs, std.sys.Env, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     assert !targets.is_empty()
     assert targets.len() <= FILES_MAX
+    check_preview_rows(repo)?
     let changed = document_changes(repo, documents)?
-    let saved = saved_choice(repo, project, targets, documents, changed)?
+    let _ = repo.approvals()?
+    let held = held_files(repo, project.base)?
+    let saved = saved_choice(repo, project, targets, documents, changed, held)?
     if saved is .Some(choice) { return choice }
     let document: Option<str> = .None
     for path in changed.fresh {
@@ -151,6 +156,22 @@ priv fn choose_first(
         let first = First { step, words }
         return Choice { target: target.clone(), primary: targets[0].clone(), first: .Some(first) }
     }
+    let again = revisits(repo, project, targets, held)?
+    if again.missing is .Some(choice) { return choice }
+    if again.updated is .Some(choice) { return choice }
+    let fresh: Vec<str> = []
+    for path in targets {
+        if !again.known.contains(path) && !file_busy(held, path) { fresh.push(path.clone()) }
+    }
+    if !fresh.is_empty() { return new_file(repo, project, fresh) }
+    if interrupted_choice(repo, targets[0])? is .Some(choice) { return choice }
+    if again.oldest is .Some(choice) { return choice }
+    Choice { target: targets[0].clone(), primary: targets[0].clone(), first: .None }
+}
+
+priv fn new_file(repo: Repo, project: Project, targets: Vec<str>) -> Choice
+    needs { std.sys.Process } {
+    assert !targets.is_empty()
     let args: Vec<str> = ["log", "-n256", "--format=", "--name-only", project.base.head.clone()]
     let log = git(repo.root, args, GIT_BYTES_MAX) ?? ""
     let ages: Map<str, u64> = []

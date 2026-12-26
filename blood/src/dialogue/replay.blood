@@ -1,0 +1,89 @@
+namespace symbiote
+
+priv fn conversation_replay(scratch: str)
+    needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    dialogue_storage(scratch)?
+    let whole = conversation_life(scratch, .Never)?
+    assert whole.requests.len() == 3 * SPEAKERS.len()
+    assert whole.commands == whole.requests.len()
+    assert whole.created == 7 && whole.calls == whole.commands + whole.created
+    assert whole.votes == [true, true, false, false, true, true]
+    for i in 1..=whole.requests.len() {
+        let early = conversation_life(scratch, .BeforeReply(i))?
+        assert early.requests.len() == whole.requests.len() + 1
+        assert early.requests[i] == early.requests[i - 1]
+        assert early.votes == whole.votes
+        let late = conversation_life(scratch, .AfterReply(i))?
+        assert late.requests == whole.requests
+        assert late.votes == whole.votes
+        if i % 3 == 0 {
+            let saved = conversation_life(scratch, .AfterAnswer(i))?
+            assert saved.requests == whole.requests
+            assert saved.votes == whole.votes
+        }
+    }
+    for i in 1..=whole.calls {
+        for cut in [Interruption.NoStart(i), Interruption.AtCall(i)] {
+            let ended = conversation_life(scratch, cut)?
+            assert ended.cut_off == 1 && ended.idle <= 1
+            assert ended.votes == whole.votes
+            assert ended.requests.len() >= whole.requests.len()
+            assert ended.requests.len() <= whole.requests.len() + 1
+            if ended.interrupted > 0 { assert ended.created == whole.created }
+        }
+    }
+}
+
+priv fn conversation_life(scratch: str, stop: Interruption) -> Trial
+    needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "dialogue-")?
+    defer { temp.close_quiet() }
+    let directory = temp.path()
+    setup_dialogue(temp.join("symbiote.db")?)?
+    let trial = Trial { stop }
+    let done = resume_dialogue(directory, mut trial)?
+    assert done == (stop == .Never)
+    if !done {
+        let resumed = resume_dialogue(directory, mut trial)?
+        assert resumed
+    }
+    let unique: Set<str> = []
+    for request in trial.requests { unique.insert(request.clone()) }
+    let repeated: u64 = if stop is .BeforeReply(_) { 1 } else { 0 }
+    assert unique.len() + repeated == trial.requests.len()
+    finish_dialogue(directory, mut trial)?
+    trial
+}
+
+priv fn pending_calls(chat: Conversation) -> u64 {
+    let ids: Vec<str> = []
+    let next: u64 = 0
+    for line in chat.messages {
+        if line.tool is .Some(tool) {
+            assert next < ids.len() && ids[next] == tool.id
+            next += 1
+            continue
+        }
+        assert next == ids.len()
+        if line.batch is .Some(batch) {
+            ids.clear()
+            for call in batch.calls { ids.push(call.id.clone()) }
+            next = 0
+        }
+    }
+    ids.len() - next
+}
+
+priv fn check_restart(job: DialogueTask, stop: Interruption) -> u64
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let .Some(saved) = read_talk(job)? else { fail Error { message: "lost checkpoint" } }
+    let chat = saved.chat
+    assert saved.step == job.step && chat.copy == job.copy
+    assert chat.answer.is_some() == (stop is .AfterAnswer(_))
+    assert chat.reply.is_some() == (stop is .AfterReply(_))
+    let pending = pending_calls(chat)
+    assert (pending > 0) == (stop is .AtCall(_) | .NoStart(_))
+    pending.saturating_sub(1)
+}

@@ -38,6 +38,13 @@ priv fn propose(repo: Repo, sample: Sample, scratch: str, mut actions: Vec<decis
     -> (u64, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
     let run = round_start(repo, repo.base()?, sample.runtime, sample.path, time_ms()?)?
+    finish_proposal(repo, sample, scratch, mut actions, mut run)?
+}
+
+priv fn finish_proposal(
+    repo: Repo, sample: Sample, scratch: str, mut actions: Vec<decisions.Action>, mut run: Round
+) -> (u64, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
     let plan = verification.Plan { recipe: sample_recipe(sample)?, target: sample.path.clone() }
     plan.editable.insert(sample.path.clone(), "100644")
     plan.context.insert(sample.path.clone(), sample.source.clone())

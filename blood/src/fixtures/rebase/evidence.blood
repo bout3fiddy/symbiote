@@ -1,0 +1,115 @@
+namespace symbiote
+
+priv fn rebase_replay(scratch: str) needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let dir = std.r#test.TempDir.new_in(scratch, "rebase-")?
+    defer { dir.close_quiet() }
+    let repo = Repo { root: dir.path().clone(), state: dir.path().clone() }
+    let example = sample("bun")?
+    let proof = decisions.Proof { claim: example.claim.clone(), failure: "upper bound" }
+    let fix = decisions.Candidate { proof, edit: example.edit.clone() }
+    let candidate = std.json.Value.parse(std.json.encode(fix))?
+    let trace = ready_to_merge(candidate, fix.proof)?
+    let proof_record = "{\"candidate\":${candidate.encode()}}"
+    let path = dir.join("symbiote.db")?
+    store.change(path) { tx =>
+        let put = "INSERT INTO trace (record, proof) VALUES (?1, ?2) RETURNING 'ok'"
+        let rows = tx.rows(put, [std.json.encode(trace), proof_record.clone()])?
+        assert rows.len() == 1
+    }?
+    let checked = checked_evidence(repo, trace)?
+    assert checked.clean
+    assert checked.claim == fix.proof.claim
+    decisions.sweep()
+    replay_evidence(repo, trace, candidate)?
+    replay_interrupted(repo, trace, fix)?
+    let plan = verification.Plan { recipe: sample_recipe(example)?, target: example.path.clone() }
+    plan.editable.insert(example.path.clone(), "100644")
+    plan.context.insert(example.path.clone(), example.source.clone())
+    provider.replay_rebases(plan, fix)?
+    let corrupt = "UPDATE run SET proof = '{}' WHERE id = 1 RETURNING id"
+    let _ = store.change(path) { tx => tx.rows(corrupt, [])? }?
+    let missing: Option<Evidence> = try checked_evidence(repo, trace)
+    assert missing.is_none()
+}
+
+priv fn ready_to_merge(candidate: std.json.Value, proof: decisions.Proof) -> RunTrace
+    fails { Error, std.json.Bad } {
+    let base = Base { branch: "main", head: "b".repeat(40) }
+    let proposal = Proposal {
+        title: proof.claim.title.clone(), branch: "symbiote/1-cccccccccccc", commit: "c".repeat(40),
+    }
+    let ticket = Ticket {
+        id: 1, base, target: "range.ts",
+        proposal: .Some(std.json.Value.parse(std.json.encode(proposal))?),
+    }
+    let key = digest("range.ts\0${proof.claim.probe.trim()}")
+    let trace = RunTrace {
+        version: 1, harness_epoch: .Some(decisions.HARNESS_EPOCH), run: ticket,
+        started_ms: 10, finished_ms: .Some(20), runtime: .Some("bun"),
+        knobs: .None, advice: .None, companions: [], changed: ["range.ts"],
+        title: .Some(proof.claim.title.clone()), fingerprint: .Some(key), covered: .None,
+        outcome: .Some("ready"), feedback: .None, seal: .None, delivery: .None, stages: [],
+    }
+    let hit = decisions.Observation.Assertion(proof.failure.clone())
+    let before = checks([hit.clone(), hit.clone(), move hit], 0)
+    let after = checks([.Pass, .Pass, .Pass], 1)
+    let stages: Vec<(str, str, Reading)> = [
+        ("hunt", "found", actor("finder")), ("prove", "reproduced", move before),
+        ("judge", "approved", panel(["judge"])), ("repair", "proposed", actor("glm-5.3")),
+        ("verify", "passed", move after), ("review", "approved", panel(["left", "right"])),
+        ("publish", "completed", blank_meter())
+    ]
+    for (action, result, meter) in stages {
+        let start = trace.started_ms + trace.stages.len()
+        trace.stages.push(ReportStage {
+            action: action.clone(), result: result.clone(), meter: meter.clone(),
+            started_ms: start, duration_ms: .Some(1),
+        })
+    }
+    trace.seal = .Some(seal(trace, candidate, trace.stages.len() - 1)?)
+    decode_trace(std.json.encode(trace))?
+}
+
+priv fn replay_evidence(repo: Repo, original: RunTrace, candidate: std.json.Value)
+    needs { store.SQLite, std.sys.Fs } fails { Error, std.sys.IoError, std.json.Bad } {
+    for fault in 0..8 {
+        let trace = original.clone()
+        match fault {
+            0 => trace.stages[5].meter.model = .Some("glm-5.3")
+            1 => trace.stages[1].meter.replays.clear()
+            2 => trace.stages[4].meter.checks.clear()
+            3 => trace.stages[5].meter = panel(["left"])
+            4 => trace.stages[5].meter = panel(["left", "left"])
+            5 => trace.stages[5].meter = panel(["left", "glm-5.3-flash"])
+            6 => trace.stages[5].meter = panel(["finder", "right"])
+            _ => trace.stages[2].meter = panel(["finder"])
+        }
+        let forged: Option<Evidence> = try checked_evidence(repo, trace)
+        assert forged.is_none()
+        if fault == 0 { continue }
+        trace.seal = .Some(seal(trace, candidate, trace.stages.len() - 1)?)
+        let incomplete: Option<Evidence> = try checked_evidence(repo, trace)
+        assert incomplete.is_none()
+    }
+    assert !repo.automatic()?
+    let config = Binding {
+        repository: "sample/project", repository_id: 1, branch: "main",
+        app_id: 123, checks: ["tests"],
+    }
+    let path = std.path.join(repo.state, "github.json")
+    std.sys.write_text(path, std.json.encode(config))?
+    assert !repo.automatic()?
+    config.automatic = true
+    config.default_checks = .Some(["default"])
+    std.sys.write_text(path, std.json.encode(config))?
+    assert repo.automatic()?
+    let .Some(policy) = binding(repo)? else { fail Error { message: "missing policy" } }
+    assert required_checks(policy, "main") == ["default"]
+    assert required_checks(policy, "proposal") == ["tests"]
+}
+
+priv fn required_checks(policy: Binding, branch: str) -> Vec<str> {
+    if branch == policy.branch && policy.default_checks is .Some(names) { return names.clone() }
+    policy.checks.clone()
+}

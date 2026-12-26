@@ -1,0 +1,65 @@
+namespace symbiote
+
+@derive(Copy, Eq)
+priv enum Connection { New, Waiting, In, Refused }
+
+@derive(Copy, Eq)
+priv enum Opening { Pending, Available, Denied }
+
+@derive(Copy)
+pub struct ServiceLogin {
+    state: Connection = .New
+    refused: Option<u64> = .None
+    attempts: u64 = 0
+}
+
+pub fn ServiceLogin.renew(mut access: ServiceLogin) {
+    if access.state == .In || access.state == .Refused {
+        access.state = .New
+        access.refused = .None
+    }
+}
+
+pub fn ServiceLogin.open(mut access: ServiceLogin, revision: Option<u64>, next: Opening) -> str {
+    if access.state == .In { return "delivery" }
+    if access.state == .Refused {
+        if revision.is_none() || revision == access.refused { return "github_attention" }
+        access.renew()
+    }
+    if access.state != .Waiting { access.attempts += 1 }
+    match next {
+        .Denied => {
+            access.state = .Refused
+            access.refused = revision
+            "github_attention"
+        }
+        .Pending => {
+            access.state = .Waiting
+            "github_login_pending"
+        }
+        .Available => {
+            access.state = .In
+            "delivery"
+        }
+    }
+}
+
+pub fn Controller.receive(mut c: Controller, signals: Vec<str>) -> u64 {
+    let count = std.num.min(signals.len(), SIGNALS_MAX)
+    for i in 0..count {
+        if signals[i] == "work" {
+            c.login.renew()
+            c.last_sync = .None
+        }
+        c.woken = true
+    }
+    count
+}
+
+pub fn Controller.sync(mut c: Controller, delivering: bool, now: u64) -> bool {
+    let age: Option<u64> = .None
+    if c.last_sync is .Some(at) { age = .Some(now.saturating_sub(at) / 1000) }
+    if !queue.sync_due(delivering, age) { return false }
+    c.last_sync = .Some(now)
+    true
+}

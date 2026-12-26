@@ -20,6 +20,11 @@ priv fn replay_fixture(runtime: str) -> str
     let scratch = temp.path()
     verification.replay_diff(scratch)?
     budget.ledger_replay(scratch)?
+    if runtime == "bun" {
+        service_replay(scratch)?
+        conversation_replay(scratch)?
+        rebase_replay(scratch)?
+    }
     let example = sample(runtime)?
     let repo = fixture_repo(temp.join("project")?, example)?
     let base = repo.base()?

@@ -1,0 +1,114 @@
+namespace symbiote
+
+priv fn recheck_after_job(
+    trace: RunTrace, job: Approval, candidate: decisions.Candidate, touched: bool,
+) -> Option<decisions.Step> {
+    let stale = decisions.Step.Stop(.Stale)
+    if trace.run.id != job.left.id || job.base != trace.run.base.head { return .Some(stale) }
+    if job.proven_on.is_none() || job.proven_on == .Some(job.base.clone()) { return .Some(stale) }
+    let fix = candidate.clone()
+    let last: Option<(decisions.Action, bool)> = .None
+    let proof: Option<ReportStage> = .None
+    let space = trace.prior_attempts.len() < STAGES_MAX
+    let waiting = false
+    for stage in trace.prior_attempts {
+        let checking = stage.action == "prove" || stage.action == "verify"
+        if checking && stage.meter.calls.is_empty() { space = true }
+        if stage.started_ms <= job.rechecked_after || stage.action == "hunt" { continue }
+        if stage.result is "pending" | "interrupted" | "error" { continue }
+        let action: decisions.Action = match stage.action {
+            "prove" => {
+                proof = .Some(stage.clone())
+                .Prove
+            }
+            "verify" => .Verify
+            "review" => .Review
+            _ => return .Some(stale)
+        }
+        let ok = stage.result is "reproduced" | "passed" | "approved"
+        waiting = (action == .Prove && (stage.result is "invalid_probe" | "inconsistent"))
+            || (action == .Verify && stage.result == "checks_failed")
+        last = .Some((action, ok))
+    }
+    if proof is .Some(stage) && stage.result == "reproduced" {
+        let .Some(words) = job.failure else { return .Some(stale) }
+        let expected = "assertion:${digest(words)}"
+        if stage.meter.replays.len() != decisions.REPLAYS { return .Some(stale) }
+        for item in stage.meter.replays { if item != expected { return .Some(stale) } }
+        fix.proof.failure = words.clone()
+    } else if job.failure.is_some() {
+        return .Some(stale)
+    }
+    if waiting { return .None }
+    let step = decisions.after_recheck(fix, last, touched)
+    if !(step is .Stop(_) | .Publish(_)) && (!space || job.left.is_given_up()) {
+        return .Some(stale)
+    }
+    .Some(move step)
+}
+
+priv fn replace_history(mut trace: RunTrace, after: u64) {
+    let count = trace.stages.len() + trace.prior_attempts.len()
+    for action in ["prove", "verify", "review"] {
+        let fresh = trace.prior_attempts.len()
+        for i in 0..trace.prior_attempts.len() {
+            let item = trace.prior_attempts[i]
+            if item.action != action || item.started_ms <= after { continue }
+            if !(item.result is "pending" | "error" | "interrupted") { fresh = i }
+        }
+        if fresh == trace.prior_attempts.len() { continue }
+        let index = trace.stages.len()
+        while index > 0 {
+            index -= 1
+            if trace.stages[index].action != action { continue }
+            let old = trace.stages[index].clone()
+            trace.stages[index] = trace.prior_attempts[fresh].clone()
+            trace.prior_attempts[fresh] = move old
+            break
+        }
+    }
+    assert trace.stages.len() + trace.prior_attempts.len() == count
+}
+
+priv fn replay_history(trace: RunTrace, job: Approval, fix: decisions.Candidate) {
+    let prior = trace.prior_attempts
+    assert prior.len() == 3 && prior[2].result == "interrupted"
+    assert recheck_after_job(trace, job, fix, true) is .Some(.Review(_))
+    assert recheck_after_job(trace, job, fix, false) is .Some(.Publish(_))
+    for fault in 0..4 {
+        let damaged = trace.clone()
+        let saved = job.clone()
+        match fault {
+            0 => saved.failure = .Some("other")
+            1 => saved.failure = .None
+            2 => damaged.prior_attempts[0].meter.replays[0] = "other"
+            _ => damaged.prior_attempts[0].result = "unproven"
+        }
+        assert recheck_after_job(damaged, saved, fix, true) is .Some(.Stop(.Stale))
+    }
+    let later = job.clone()
+    later.rechecked_after = prior[2].started_ms
+    later.failure = .None
+    assert recheck_after_job(trace, later, fix, true) is .Some(.Prove(_))
+    for step in [1u64, 5] {
+        let crowded = trace.clone()
+        crowded.prior_attempts.clear()
+        for _ in 0..STAGES_MAX {
+            crowded.prior_attempts.push(trace.stages[step].clone())
+        }
+        let next = recheck_after_job(crowded, later, fix, true)
+        assert (next is .Some(.Stop(.Stale))) == (step == 5)
+    }
+    let retry = job.clone()
+    for _ in 0..3 { retry.left = retry.left.cut_off(.Killed) }
+    assert recheck_after_job(trace, retry, fix, true) is .Some(.Stop(.Stale))
+    let repaired = trace.clone()
+    let vote = trace.stages[5].clone()
+    vote.started_ms = 80
+    repaired.prior_attempts.push(move vote)
+    assert recheck_after_job(repaired, job, fix, true) is .Some(.Publish(_))
+    replace_history(mut repaired, job.rechecked_after)
+    assert repaired.prior_attempts[0].started_ms == trace.stages[1].started_ms
+    assert repaired.prior_attempts[1].started_ms == trace.stages[4].started_ms
+    assert repaired.stages[5].started_ms == 80 && repaired.prior_attempts.len() == 4
+}

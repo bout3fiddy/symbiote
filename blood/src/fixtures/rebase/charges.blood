@@ -1,0 +1,79 @@
+namespace symbiote
+
+priv const BILL_START: u64 = 1_709_251_200_000
+
+priv fn issued(mut books: budget.Books, owner: budget.Origin) -> meter.Sent
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let .Sent(sent) = books.send("sample", .Some(owner.clone()))? else {
+        fail Error { message: "unexpected hold on synthetic charge" }
+    }
+    move sent
+}
+
+priv fn check_payments(repo: Repo, now: u64, expected: u64, left: Vec<u64>)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let home = repo.state
+    for _ in 0..2 {
+        let _ = enter_bills(home, repo, now) { message =>
+            assert message.ends_with("has no attempt")
+        }?
+    }
+    let paid = """
+        SELECT coalesce(sum(atom),0) FROM trace,json_tree(trace.record)
+        WHERE key='estimated_nano_usd'
+        """
+    assert repo.query(paid)? == ["$expected"]
+    let open = budget.change(home, now) { mut books => books.paid(home)? }?
+    assert open.len() == left.len()
+    for i in 0..open.len() { assert open[i].id == left[i] }
+}
+
+priv fn replay_charges(repo: Repo, trace: RunTrace)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let home = repo.state
+    let path = std.path.join(home, "symbiote.db")
+    let run = trace.run.id
+    let sql = "SELECT record FROM trace WHERE id = $run"
+    let pending = single_trace(repo.query(sql)?, run)?
+    let review = budget.Origin { project: home.clone(), run, attempt: trace.stages[5].started_ms }
+    let charges = budget.change(home, BILL_START) { mut books =>
+        let paid = issued(mut books, review)?
+        books.settle(paid, .Answered(7))?
+        let refused = issued(mut books, review)?
+        books.settle(refused, .Refused)?
+        let missing = issued(mut books, budget.Origin { project: home.clone(), run, attempt: 5 })?
+        books.settle(missing, .Answered(7))?
+        let attempt = pending.prior_attempts[2].started_ms
+        let live = issued(mut books, budget.Origin { project: home.clone(), run, attempt })?
+        books.settle(live, .Answered(7))?
+        (refused.id, missing.id, live.id)
+    }?
+    let (refused, missing, live) = charges
+    check_payments(repo, BILL_START, 7, [missing, live])?
+    let calls = "SELECT value FROM trace,json_tree(trace.record) WHERE key='request'"
+    assert repo.query("$calls AND value=$refused")?.is_empty()
+    store.change(path) { tx =>
+        let current = single_trace(tx.rows(sql, [])?, run)?
+        assert close_late_attempt(tx, current, 60)?
+    }?
+    check_payments(repo, BILL_START, 14, [missing])?
+    let lost = budget.change(home, BILL_START) { mut books =>
+        let sent = issued(mut books, review)?
+        books.ended(sent.id)?
+        move sent
+    }?
+    let later = BILL_START + meter.CALL_MS_MAX
+    budget.change(home, later) { mut books =>
+        assert books.claim(lost, .Some([]))? == .Some(.Unknown)
+    }?
+    for _ in 0..2 {
+        let blocked: Option<meter.Sent> = try budget.change(home, later) { mut books =>
+            issued(mut books, review)?
+        }
+        assert blocked.is_none()
+        check_payments(repo, later, 14 + meter.HOLD_NANO_USD, [missing])?
+    }
+    let revised = single_trace(repo.query(sql)?, run)?
+    assert revised.seal != trace.seal
+    assert checked_evidence(repo, revised)?.clean
+}

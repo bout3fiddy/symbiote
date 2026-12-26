@@ -1,0 +1,167 @@
+namespace symbiote.provider
+
+@derive(Copy, Eq)
+priv enum MergeStop { Unsent, Unanswered, Unseen, Unsaved }
+
+priv fn replay_writes(original: Host) fails { symbiote.Error } {
+    let stops: Vec<MergeStop> = [.Unsent, .Unanswered, .Unseen, .Unsaved]
+    for stop in stops {
+        for moved in [false, true] { merged_once(original, stop, moved)? }
+    }
+    let host = original.clone()
+    let job = Delivery { base: host.main.clone() }
+    host.outage = .SignIn
+    assert (try deliver_once(mut job, mut host)).is_err()
+    assert job.phase == .Preparing && host.publishes == 0
+    host.outage = .Publish
+    assert (try deliver_once(mut job, mut host)).is_err()
+    assert job.phase is .Publishing(_)
+    assert host.branch.is_none() && host.publishes == 0
+    host.outage = .None
+    assert deliver_once(mut job, mut host)? == .Retry
+    host.branch = .Some("d".repeat(40))
+    assert (try deliver_once(mut job, mut host)).is_err()
+    assert job.phase == .Preparing && host.publishes == 0
+    host.branch = .None
+    assert deliver_once(mut job, mut host)? == .Publish
+    host.branch = .Some("e".repeat(40))
+    assert deliver_once(mut job, mut host)? == .Stale
+    assert host.merges == 0
+    assert host.branch == .Some("e".repeat(40))
+}
+
+priv fn merged_once(original: Host, stop: MergeStop, moved: bool) fails { symbiote.Error } {
+    let host = original.clone()
+    let job = Delivery { base: host.main.clone() }
+    assert deliver_once(mut job, mut host)? == .Publish
+    host.gate = .Running
+    assert deliver_once(mut job, mut host)? == .Wait
+    host.gate = .Passed
+    let head = host.candidate.clone()
+    host.disconnect = stop is .Unanswered | .Unseen
+    if stop == .Unsent { host.outage = .Merge }
+    let result = try deliver_once(mut job, mut host)
+    if stop == .Unsaved {
+        assert result.is_ok()
+        job.phase = .Merging(head.clone())
+    } else {
+        assert result.is_err()
+    }
+    assert job.phase == .Merging(head.clone())
+    let sent = host.merges > 0
+    assert sent == (stop != .Unsent)
+    host.disconnect = false
+    host.outage = .None
+    if stop == .Unseen {
+        host.main = original.main.clone()
+        assert deliver_once(mut job, mut host)? == .Retry
+        assert job.phase == .Checking(head.clone())
+        host.main = head.clone()
+    }
+    if moved { host.main = "a".repeat(40) }
+    for _ in 0..SETTLE_STEPS {
+        let next = deliver_once(mut job, mut host)?
+        if next == .Rebase {
+            assert moved && !sent
+            job.base = host.main.clone()
+        }
+        if job.receipt.is_some() { break }
+    }
+    let .Some(receipt) = job.receipt.clone() else { fail problem("missing recovered merge") }
+    assert receipt.outcome == .Landed
+    assert receipt.merged == .Some(host.candidate.clone())
+    if sent { assert receipt.merged == .Some(head.clone()) }
+    host.outage = .SignIn
+    assert deliver_once(mut job, mut host)? == .Learn
+    assert job.receipt == .Some(receipt)
+    assert host.merges == 1 && host.branch.is_none()
+}
+
+pub fn replay_saves(
+    base: str, candidate: str, repository: str,
+    save: (symbiote.decisions.Phase, bool) -> symbiote.decisions.Phase fails E,
+) -> str fails { symbiote.Error, E } {
+    let last = ""
+    for cut in 0..=4 {
+        for rollback in [false, true] {
+            let host = Host { main: base.clone(), candidate: candidate.clone() }
+            let job = Delivery { base: base.clone() }
+            job.phase = save(.Preparing, false)?
+            let writes: u64 = 0
+            let interrupted = false
+            for _ in 0..SETTLE_STEPS {
+                if job.phase is .Preparing | .Checking(_) {
+                    let before = job.clone()
+                    let probe = host.clone()
+                    probe.outage = if job.phase == .Preparing { .Publish } else { .Merge }
+                    let halted = try deliver_once(mut before, mut probe)
+                    assert halted.is_err() && (before.phase is .Publishing(_) | .Merging(_))
+                    writes += 1
+                    let stopped = writes == cut
+                    let saved = save(before.phase, stopped && rollback)?
+                    if stopped {
+                        job.phase = move saved
+                        interrupted = true
+                        continue
+                    }
+                    assert saved == before.phase
+                }
+                if job.phase is .Monitoring(_) { host.gate = .Failed }
+                let step = deliver_once(mut job, mut host)?
+                if step == .Learn { break }
+                writes += 1
+                let stopped = writes == cut
+                let saved = save(job.phase, stopped && rollback)?
+                if stopped { interrupted = true }
+                job.phase = move saved
+            }
+            assert interrupted == (cut > 0)
+            let .Some(receipt) = job.receipt else { fail problem("save did not settle") }
+            assert receipt.outcome == .Landed && receipt.gate == .Failed
+            assert receipt.merged == .Some(host.candidate.clone())
+            receipt.repository = repository.clone()
+            last = std.json.encode(receipt)
+            assert host.merges == 1 && host.publishes == 1
+            assert host.main == host.candidate && host.branch.is_none()
+        }
+    }
+    assert !last.is_empty()
+    move last
+}
+
+priv fn replay_patient(fix: symbiote.decisions.Candidate) fails { symbiote.Error } {
+    let old = "a".repeat(40)
+    let moved = "b".repeat(40)
+    let host = Host { main: old.clone(), candidate: "c".repeat(40) }
+    let job = Delivery { base: old.clone() }
+    let run = Rechecked { host, job }
+    for head in [moved.clone(), old.clone(), moved.clone()] {
+        run.host.main = head.clone()
+        assert deliver_once(mut run.job, mut run.host)? == .Rebase
+        run.job.base = run.host.main.clone()
+        run.job.recheck = run.job.base != old
+    }
+    let writes: Vec<Outage> = [.LatePublish, .Publish]
+    for outage in writes {
+        run.host.outage = outage
+        assert (try deliver_once(mut run.job, mut run.host)).is_err()
+        run.errors += 1
+        assert run.job.phase is .Publishing(_)
+        assert deliver_once(mut run.job, mut run.host)? == .Retry
+        assert run.host.branch.is_some() == (outage == .LatePublish)
+        assert run.job.phase == .Preparing && run.job.tries == 0
+    }
+    run.host.outage = .None
+    assert deliver_once(mut run.job, mut run.host)? == .Publish
+    assert run.job.recheck && run.host.branch == run.job.phase.sha()
+    recheck(mut run, Move { source: "moved", outages: 60 }, fix, true)?
+    assert run.host.merges == 0 && run.reviews == 2 && run.errors == 62
+    run.host.outage = .Merge
+    assert (try deliver_once(mut run.job, mut run.host)).is_err()
+    run.errors += 1
+    run.host.outage = .None
+    assert deliver_once(mut run.job, mut run.host)? == .Retry
+    assert deliver_once(mut run.job, mut run.host)? == .Merge
+    assert deliver_once(mut run.job, mut run.host)? == .Learn
+    assert run.errors == 63 && run.host.merges == 1 && run.host.branch.is_none()
+}

@@ -1,0 +1,72 @@
+namespace symbiote
+
+priv fn dialogue_pages(tx: store.Transaction) -> u64 needs { store.SQLite } fails { Error } {
+    let rows = tx.rows("SELECT page_count * 4096 FROM pragma_page_count()", [])?
+    assert rows.len() == 1
+    let size = std.num.parse_u64(rows[0]) ?? 0
+    assert size > 0
+    size
+}
+
+priv fn bound_dialogue(job: DialogueTask, original: Conversation)
+    needs { store.SQLite } fails { Error, std.json.Bad } {
+    let before = dialogue_pages(job.tx)?
+    let large = original.clone()
+    let mib: u64 = 1024 * 1024
+    large.messages.push(Utterance { user: .Some("x".repeat(mib)) })
+    for at in 0..40 {
+        large.turns = at
+        save_talk(job, large)?
+    }
+    let after = dialogue_pages(job.tx)?
+    assert after < before + 3 * mib
+    let .Some(saved) = read_talk(job)? else { fail Error { message: "lost checkpoint" } }
+    assert saved.chat.turns == 39
+    large.partial = "x".repeat(3 * mib)
+    let too_large: Option<()> = try save_talk(job, large)
+    assert too_large.is_none()
+    save_talk(job, original)?
+    assert dialogue_pages(job.tx)? <= after
+}
+
+priv fn dialogue_storage(scratch: str)
+    needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "talk-")?
+    defer { temp.close_quiet() }
+    let directory = temp.path()
+    let db = temp.join("symbiote.db")?
+    setup_dialogue(db)?
+    let trial = Trial { stop: .BeforeReply(10) }
+    let done = resume_dialogue(directory, mut trial)?
+    assert !done && trial.created == 3
+    let copy = store.change(db) { tx =>
+        let writer = dialogue_task(tx, directory, 2)
+        let next = dialogue_task(tx, directory, 5)
+        let known = start_dialogue(writer)?
+        assert known.original.is_some() && known.answer.is_some()
+        let carried = start_dialogue(next)?
+        assert carried.messages.len() == known.messages.len() + 1
+        assert carried.original == known.original && carried.answer.is_none()
+        assert carried.base == known.base && carried.copy == known.copy
+        next.base = "other"
+        let stale = start_dialogue(next)?
+        assert stale.original.is_none() && stale.messages.len() == 3
+        bound_dialogue(writer, known)?
+        writer.copy.clone()
+    }?
+    let unclaimed = copy.replace("-1-", "-2-")
+    assert unclaimed != copy
+    std.sys.write_text(temp.join(unclaimed)?, "other run")?
+    trial.copies.insert(unclaimed.clone())
+    tidy_talks(directory, .Some(1), mut trial.copies)?
+    assert std.sys.Fs.exists(temp.join(unclaimed)?)?
+    tidy_talks(directory, .None, mut trial.copies)?
+    assert !std.sys.Fs.exists(temp.join(unclaimed)?)?
+    assert std.sys.Fs.exists(temp.join(copy)?)?
+    std.sys.Fs.remove(temp.join(copy)?)?
+    store.change(db) { tx =>
+        let missing = start_dialogue(dialogue_task(tx, directory, 2))?
+        assert missing.original.is_none() && missing.messages.len() == 3
+    }?
+}

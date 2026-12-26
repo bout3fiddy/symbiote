@@ -1,0 +1,60 @@
+namespace symbiote
+
+priv fn replay_interrupted(repo: Repo, trace: RunTrace, fix: decisions.Candidate)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let path = std.path.join(repo.state, "symbiote.db")
+    let id = trace.run.id
+    let delivery = Approval {
+        policy: .None, base: trace.run.base.head.clone(), branch: "symbiote/1-cccccccccccc",
+        commit: "c".repeat(40), tree: "d".repeat(40), proven_on: .Some("a".repeat(40)),
+        rechecked_after: 20, failure: .Some(fix.proof.failure.clone()),
+        left: queue.Unfinished { id },
+        verified_tree: .None, refused: .None, tries: 0, failed: [], merged_nr: .None,
+        phase: .Str { value: "preparing" },
+    }
+    store.change(path) { tx => enqueue(tx, trace, delivery)? }?
+    let .Some(first) = reserve(repo, 30)? else { fail Error { message: "no open approval" } }
+    assert reserve(repo, first.after_ms - 1)?.is_none()
+    let .Some(next) = reserve(repo, first.after_ms)? else {
+        fail Error { message: "expired lease did not reopen" }
+    }
+    assert first.id == next.id && next.takes == first.takes + 1
+    let policy = binding(repo)?
+    assert policy.is_some()
+    store.change(path) { tx =>
+        let old: Option<HeldRow> = try answers(tx, id, .Some(first.takes.to_u32()))
+        assert old.is_none()
+        let current = answers(tx, id, .Some(next.takes.to_u32()))?
+        assert current.takes == next.takes
+        assert (try finish_line(tx, first, .Landed)).is_err()
+        let job = checked_approval(id, current.body)?
+        job.policy = policy.clone()
+        job.phase = std.json.Value.parse("{\"checking\":\"${job.commit}\"}")?
+        update_held(tx, current, "body=?1,after_ms=0", [std.json.encode(job)])?
+        let local: Option<HeldRow> = try hold_fix(tx, id, next.after_ms)
+        assert local.is_none()
+        let attempts: Vec<ReportStage> = []
+        for i in [1u64, 4, 5] { attempts.push(trace.stages[i].clone()) }
+        for i in 0..attempts.len() { attempts[i].started_ms = 25 + i }
+        attempts[2].duration_ms = .None
+        attempts[2].result = "pending"
+        let changed = "'$.prior_attempts', json(?1)"
+        let _ = amend_trace(tx, id, changed, [std.json.encode(attempts)])?
+    }?
+    assert reserve(repo, next.after_ms)?.is_none()
+    let sql = "SELECT record FROM trace WHERE id = $id"
+    replay_charges(repo, trace)?
+    let restored = single_trace(repo.query(sql)?, id)?
+    let job = store.change(path) { tx =>
+        assert !close_late_attempt(tx, restored, 70)?
+        checked_approval(id, held_row(tx, first.id)?.body)?
+    }?
+    assert restored.prior_attempts[2].duration_ms == .Some(33)
+    assert job.policy.is_some() && phase_head(job.phase)? == .Some(job.commit.clone())
+    replay_history(restored, job, fix)
+    let .Some(config) = job.policy else { fail Error { message: "no recorded policy" } }
+    let record = provider.replay_saves(job.base, job.commit, config.repository) { phase, rollback =>
+        checkpoint(path, next, job, phase, rollback)?
+    }?
+    replay_landed(repo, next, record)?
+}

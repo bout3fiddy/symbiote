@@ -15,6 +15,7 @@ pub extern service SQLite {
     fn exec(db: u64, query: std.ffi.CStr, callback: u64, arg: u64, err: u64) -> i32 = "sqlite3_exec"
     fn bind(stmt: u64, i: i32, value: std.ffi.CStr, size: i32, copy: u64) -> i32
         = "sqlite3_bind_text"
+    fn message(db: u64) -> Option<std.ffi.CStr> = "sqlite3_errmsg"
     fn close(db: u64) -> i32 = "sqlite3_close"
     fn timeout(db: u64, ms: i32) -> i32 = "sqlite3_busy_timeout"
     fn prepare(db: u64, sql: std.ffi.CStr, n: i32, @ptr mut out: [u64], tail: u64) -> i32
@@ -47,7 +48,15 @@ priv fn records(db: u64, sql: str, args: Vec<str>, access: Access) -> Vec<str>
         let query = std.ffi.CStr.from_str(sql) catch {
             Malformed {} => fail symbiote.Error { message: "invalid SQL" }
         }
-        check(SQLite.prepare(db, query, -1, mut handle, 0))?
+        let code = SQLite.prepare(db, query, -1, mut handle, 0)
+        if code == 1 && SQLite.message(db) is .Some(reason) {
+            let message = reason.to_str() ?? ""
+            if message.starts_with("no such table: ") || message.starts_with("no such column: ") {
+                let why = "$message\n\nCaused by:\n    Error code 1: SQL logic error"
+                fail symbiote.Error { message: why }
+            }
+        }
+        check(code)?
     }
     let stmt = handle[0]
     assert stmt != 0

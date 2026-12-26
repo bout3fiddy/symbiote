@@ -1,0 +1,79 @@
+namespace symbiote.provider
+
+pub fn project_refusal(output: str) -> Option<str> fails { symbiote.Error } {
+    if output == "verified\n" { return .None }
+    if !output.starts_with("rejected\n") { fail problem("incomplete project verification") }
+    let reason = output[9..].trim()
+    if reason.is_empty() { fail problem("project verification gave no reason") }
+    .Some(move reason)
+}
+
+priv fn refused_tree(mut job: Delivery, mut host: Host, gate: symbiote.decisions.Gate)
+    -> bool fails { symbiote.Error } {
+    if job.verified_tree == .Some(host.tree.clone()) { return false }
+    if host.verifier is .Some(expected) {
+        let actual = std.enc.hex_32(std.crypto.sha256("echo verified"))
+        if actual != expected { fail problem("local verifier changed") }
+        let reply: Option<(bool, str)> = try host.answers.get(host.verifications.to_u64())
+        let .Some((ok, output)) = reply else { fail problem("no project verifier response") }
+        host.verifications += 1
+        if !ok { fail problem("project verification failed") }
+        if project_refusal(output)? is .Some(reason) {
+            host.branch = .None
+            job.summary = .Some(reason)
+            job.receipt = .Some(DeliveryReceipt { outcome: .Stale, gate })
+            return true
+        }
+    }
+    job.verified_tree = .Some(host.tree.clone())
+    false
+}
+
+priv fn replay_verifier(fix: symbiote.decisions.Candidate) fails { symbiote.Error } {
+    assert (try project_refusal("verified")).is_err()
+    assert (try project_refusal("rejected\n \n")).is_err()
+    let host = Host {
+        main: "b".repeat(40), candidate: "c".repeat(40),
+        verifier: .Some(std.enc.hex_32(std.crypto.sha256("echo verified"))),
+    }
+    for moved in [false, true] {
+        let job = Delivery { base: host.main.clone(), recheck: moved }
+        let run = Rechecked { host: host.clone(), job }
+        if moved {
+            run.host.main = "a".repeat(40)
+            assert deliver_once(mut run.job, mut run.host)? == .Rebase
+            run.job.base = run.host.main.clone()
+        }
+        let why = "1.99 of 2 assertions"
+        run.host.answers = [(false, ""), (true, "rejected\n$why\n")]
+        assert deliver_once(mut run.job, mut run.host)? == .Publish
+        if moved {
+            assert deliver_once(mut run.job, mut run.host)? == .Wait
+            recheck(mut run, Move { source: "" }, fix, false)?
+        }
+        assert run.history.len() == if moved { 2 } else { 0 }
+        assert run.host.verifications == 0
+        assert (try deliver_once(mut run.job, mut run.host)).is_err()
+        assert run.host.branch.is_some() && run.job.verified_tree.is_none()
+        assert deliver_once(mut run.job, mut run.host)? == .Stale
+        assert run.host.verifications == 2 && run.job.summary == .Some(why)
+        assert run.host.branch.is_none() && run.host.merges == 0
+        assert run.job.receipt is .Some(DeliveryReceipt { outcome: .Stale, .. })
+    }
+    let job = Delivery { base: host.main.clone() }
+    host.answers = [(true, "verified\n"), (true, "verified\n")]
+    assert deliver_once(mut job, mut host)? == .Publish
+    host.gate = .Running
+    for _ in 0..3 { assert deliver_once(mut job, mut host)? == .Wait }
+    assert host.verifications == 1
+    host.main = "a".repeat(40)
+    assert deliver_once(mut job, mut host)? == .Wait
+    host.gate = .Passed
+    assert deliver_once(mut job, mut host)? == .Rebase
+    job.base = host.main.clone()
+    host.tree = "new tree"
+    assert deliver_once(mut job, mut host)? == .Publish
+    host.gate = .Passed
+    assert deliver_once(mut job, mut host)? == .Merge
+    assert host.verifications == 2 && host.merges == 1
+}

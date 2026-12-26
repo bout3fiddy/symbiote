@@ -1,0 +1,198 @@
+namespace symbiote
+
+priv const DAY_SECS: u64 = meter.DAY_MS / 1000
+priv const RAMP_MS: u64 = 15_000
+priv const SIGNALS_MAX: u64 = 64
+
+pub struct Controller {
+    hunts_per_day: u64 = 1
+    interval_secs: u64 = DAY_SECS
+    once: bool = false
+    auto_land: bool = false
+    backoff: queue.Backoff = queue.Backoff.new()
+    login: ServiceLogin = ServiceLogin {}
+    last_sync: Option<u64> = .None
+    woken: bool = true
+}
+
+@derive(std.Json)
+priv struct ControllerNotice {
+    event: str
+    wait_secs: u64
+    since_ms: u64
+    pid: u32
+    hunts_per_day: u64
+    attention: Vec<str>
+}
+
+pub fn Controller.mark(c: Controller, repo: Repo, name: str, delay: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert delay <= DAY_SECS && !name.is_empty()
+    assert name != "stopped" || delay == 0
+    let report_json: Option<str> = try report(repo, HISTORY_MAX)
+    let latest = std.json.Value.parse(report_json ?? "{}")?
+    let alerts = latest.get("attention") ?? .Null
+    let notice = ControllerNotice {
+        event: name.clone(), wait_secs: delay, since_ms: time_ms()?,
+        pid: std.sys.Process.pid(), hunts_per_day: c.hunts_per_day,
+        attention: std.json.decode<Vec<str>>(alerts.encode()) ?? []
+    }
+    let text = std.json.encode(notice)
+    assert text.len() <= STATUS_BYTES_MAX
+    let file = std.sys.AtomicFile.create(std.path.join(repo.state, "service.json"), 0o600)?
+    file.write_all(text) catch {
+        std.sys.IoError { kind, path } => {
+            file.abort()
+            fail std.sys.IoError { kind, path }
+        }
+    }
+    file.commit_durable(.Stable)?
+}
+
+priv struct ServiceRecovery {
+    closed: Vec<u64>
+    cut: u64
+    entered: u64
+}
+
+priv fn recover_service(repo: Repo, home: str, now: u64) -> ServiceRecovery
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let lock = lease(repo)?
+    defer { std.sys.Fs.close_quiet(move lock) }
+    let cut = budget.change(home, now) { mut ledger => ledger.cut_off(repo.state)? }?
+    let closed = recover_workers(repo)?
+    let entered = enter_bills(home, repo, now) { _ => assert false }?
+    assert repo.jobs()?.is_empty()
+    ServiceRecovery { closed, cut, entered }
+}
+
+@derive(Copy, Eq)
+priv enum Allowance { Free, Down, Delayed(u64) }
+
+@derive(Copy)
+pub struct PendingWork {
+    pub delivering: bool = false
+    pub recheck: bool = false
+}
+
+pub fn Controller.blocked(
+    mut c: Controller, repo: Repo, allowance: Allowance, pending: PendingWork
+) -> Option<(str, u64)> needs { std.sys.Fs } fails { Error, std.sys.IoError } {
+    assert c.hunts_per_day > 0 && c.interval_secs <= DAY_SECS
+    if pending.delivering && c.once && !pending.recheck {
+        return .Some(("delivery", c.backoff.delay(.Some(0))))
+    }
+    if std.sys.Fs.exists(std.path.join(repo.state, "paused"))? {
+        let delay = queue.delay(DAY_SECS, pending.delivering)
+        return .Some(("paused", c.backoff.delay(.Some(delay))))
+    }
+    match allowance {
+        .Down => {
+            if c.once { fail Error { message: "sandbox_unavailable" } }
+            .Some(("sandbox_unavailable", c.backoff.delay(.None)))
+        }
+        .Delayed(ms) if ms > 0 => {
+            let delay = queue.delay(seconds_left(ms), pending.delivering)
+            .Some(("provider_budget", c.backoff.delay(.Some(delay))))
+        }
+        _ => .None
+    }
+}
+
+pub struct Flight {
+    batch: queue.Batch
+    held: Set<u64> = []
+    first_error: Option<str> = .None
+    baseline: meter.Account
+    last_ramp: u64
+    width: u64
+    is_due: bool = true
+}
+
+pub fn Controller.flight(c: Controller, funds: meter.Account, now: u64) -> Flight {
+    let width = std.num.min(queue.WORKERS_MAX, funds.width().to_u64())
+    assert width > 0
+    Flight {
+        batch: queue.Batch.new(c.once || c.auto_land),
+        baseline: funds.clone(), last_ramp: now, width
+    }
+}
+
+pub fn Flight.tick(mut f: Flight, mut account: meter.Account, now: u64, capacity: u64) {
+    if f.batch.draining() {
+        f.width = 0
+        return
+    }
+    let ramp = now.saturating_sub(f.last_ramp) >= RAMP_MS
+    let reduced = f.baseline.today.concurrency_refusals != account.today.concurrency_refusals
+    if reduced || (ramp && account.ramp_progress(f.baseline, now)) {
+        f.baseline = account.clone()
+    }
+    if ramp {
+        f.last_ramp = now
+        f.is_due = true
+    }
+    f.width = std.num.min(account.width().to_u64(), capacity)
+    assert f.width <= queue.WORKERS_MAX
+}
+
+pub fn Flight.pick(
+    mut f: Flight, repo: Repo, limit: u64, elsewhere: u64, now: u64, recheck: Option<u64>
+) -> Option<Assignment> needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    if !f.is_due || !f.batch.has_room(f.width) { return .None }
+    let hunts: u64 = if f.batch.leaves_room(f.width, elsewhere) { limit } else { 0 }
+    let task = assign(repo, f.held, now, hunts, recheck)?
+    f.is_due = task.is_some()
+    task
+}
+
+pub fn Flight.start(mut f: Flight, id: u64) {
+    assert f.is_due && f.batch.has_room(f.width)
+    assert id > 0
+    let new = f.held.insert(id)
+    assert new
+    f.batch.start()
+    assert f.held.len() == f.batch.active()
+}
+
+pub fn Flight.finish(
+    mut f: Flight, id: u64, outcome: Option<decisions.Outcome>, error: Option<str>
+) {
+    let sent = f.held.remove(id)
+    assert sent && f.batch.active() > 0
+    if error.is_some() {
+        assert outcome.is_none()
+        if f.first_error.is_none() { f.first_error = error.clone() }
+        f.batch.drain()
+    }
+    f.batch.finish(id, outcome)
+    f.is_due = true
+    assert f.held.len() == f.batch.active()
+}
+
+pub fn Controller.after(
+    mut c: Controller, f: Flight, repo: Repo, now: u64, pending: PendingWork
+) -> (str, u64) needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert f.held.is_empty()
+    let done = f.batch.completion()
+    if done.is_none() && f.first_error is .Some(error) {
+        if c.once { fail Error { message: error.clone() } }
+        let reason = if error.contains("GitHub") { "github_attention" } else { "controller_error" }
+        return (reason, c.backoff.delay(.None))
+    }
+    let due = due_secs(repo, now, pending.recheck)?
+    let spent = hunts_today(repo)? >= c.hunts_per_day
+    let rest = std.num.min(due, c.interval_secs)
+    let (name, plan): (str, Option<u64>) = if done.is_none() && spent && due > 0 {
+        ("daily_limit", .Some(std.num.min(due, queue.REMOTE_WAKE_SECS)))
+    } else {
+        queue.after_batch(done, rest)
+    }
+    let wait: Option<u64> = .None
+    if plan is .Some(secs) { wait = .Some(queue.delay(secs, pending.delivering)) }
+    (name, c.backoff.delay(wait))
+}

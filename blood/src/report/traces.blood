@@ -187,7 +187,12 @@ priv fn single_trace(rows: Vec<str>, id: u64) -> RunTrace fails { Error, std.jso
 }
 
 priv fn decode_trace(raw: str) -> RunTrace fails { Error, std.json.Bad } {
-    let trace = std.json.decode<RunTrace>(raw)?
+    let trace = std.json.decode<RunTrace>(raw) catch {
+        std.json.Bad { at, expected, found } => {
+            trace_fields(raw)?
+            fail std.json.Bad { at, expected, found }
+        }
+    }
     if trace.harness_epoch == .Some(0) { trace.harness_epoch = .None }
     trace.validate()?
     validate_stages(mut trace.stages, false)?

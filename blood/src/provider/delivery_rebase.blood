@@ -1,0 +1,194 @@
+namespace symbiote.provider
+
+priv struct Move {
+    source: str
+    proposals_only: bool = false
+    retain_regression: bool = false
+    manifest: str = "bun test"
+    probe: symbiote.decisions.Observation = .Assertion("upper bound")
+    checks: Vec<i32> = [0]
+    votes: Vec<bool> = [true, true]
+    outages: u32 = 0
+}
+
+priv struct Rechecked {
+    job: Delivery
+    host: Host
+    history: Vec<symbiote.decisions.Action> = []
+    errors: u32 = 0
+    reviews: u32 = 0
+    verified: u32 = 0
+    waits: u32 = 0
+}
+
+priv fn revision(source: str) -> str {
+    let digest = std.enc.hex_32(std.crypto.sha256(source))
+    digest[..40].clone()
+}
+
+priv fn close_move(mut run: Rechecked, outcome: symbiote.decisions.Outcome) {
+    assert run.host.merges == 0
+    run.host.branch = .None
+    run.job.receipt = .Some(DeliveryReceipt { outcome, gate: run.host.gate })
+}
+
+priv fn move_fix(
+    plan: symbiote.verification.Plan, fix: symbiote.decisions.Candidate, change: Move,
+) -> Rechecked fails { symbiote.Error } {
+    let original = plan.context.get(plan.target) ?? ""
+    let base = revision(original)
+    let main = revision("${change.source}\n${change.manifest}")
+    let host = Host { main, candidate: "" }
+    let job = Delivery { base, recheck: true }
+    let run = Rechecked { host, job }
+    assert deliver_once(mut run.job, mut run.host)? == .Rebase
+    let needs_test = change.retain_regression && (fix.edit.r#test.clone() ?? "").is_empty()
+    let moved = plan.clone()
+    moved.context.insert(plan.target.clone(), change.source.clone())
+    let candidate = try moved.try_patched(fix.edit)
+    if change.proposals_only || needs_test || candidate.is_err() {
+        close_move(mut run, .Stale)
+        return move run
+    }
+    let files = candidate.unwrap_or([])
+    assert files.len() == 1
+    run.job.base = run.host.main.clone()
+    run.host.candidate = revision("${run.job.base}\n${files[0].contents}")
+    assert deliver_once(mut run.job, mut run.host)? == .Publish
+    assert run.host.branch.is_some() && run.history.is_empty()
+    assert deliver_once(mut run.job, mut run.host)? == .Wait
+    assert run.host.merges == 0
+    recheck(mut run, change, fix, change.source != original)?
+    if run.job.receipt.is_none() {
+        assert deliver_once(mut run.job, mut run.host)? == .Merge
+        assert deliver_once(mut run.job, mut run.host)? == .Learn
+    }
+    move run
+}
+
+priv fn recheck(
+    mut run: Rechecked, change: Move, fix: symbiote.decisions.Candidate, touched: bool,
+) fails { symbiote.Error } {
+    let step = symbiote.decisions.after_recheck(fix, .None, touched)
+    let queued = symbiote.queue.Unfinished { id: 1 }
+    let now: u64 = 10
+    for _ in 0..change.outages {
+        queued = queued.cut_off(.Paused(now))
+        assert queued.after_ms > now && !queued.is_given_up()
+        now = queued.after_ms
+        run.errors += 1
+        assert deliver_once(mut run.job, mut run.host)? == .Wait
+    }
+    for _ in 0..SETTLE_STEPS {
+        if step is .Stop(outcome) {
+            close_move(mut run, outcome)
+            return
+        }
+        if step is .Publish(_) {
+            run.job.recheck = false
+            return
+        }
+        let .Some(action) = step.action() else { fail problem("missing recheck step") }
+        run.history.push(action)
+        let accepted = true
+        match action {
+            .Prove => {
+                let observations: Vec<symbiote.decisions.Observation> = []
+                for _ in 0..symbiote.decisions.REPLAYS { observations.push(change.probe.clone()) }
+                accepted = symbiote.decisions.reproduced(observations).is_some()
+            }
+            .Verify => {
+                let code = change.checks.get(run.verified.to_u64()) ?? 1
+                run.verified += 1
+                if code == 124 {
+                    run.errors += 1
+                    continue
+                }
+                if code != 0 && run.verified.to_u64() < change.checks.len() {
+                    broken_main(mut run)?
+                    step = symbiote.decisions.after_recheck(fix, .None, touched)
+                    continue
+                }
+                let reply = symbiote.decisions.Reply.Verify(code == 0, [.Pass, .Pass, .Pass])
+                accepted = !reply.repair_failed()
+            }
+            .Review => {
+                let yes: u64 = 0
+                for vote in change.votes {
+                    run.reviews += 1
+                    if vote { yes += 1 }
+                }
+                accepted = yes >= symbiote.decisions.MAJORITY
+            }
+            _ => fail problem("invalid recheck step")
+        }
+        step = symbiote.decisions.after_recheck(fix, .Some((action, accepted)), touched)
+    }
+    fail problem("recheck did not settle")
+}
+
+priv fn broken_main(mut run: Rechecked) fails { symbiote.Error } {
+    run.host.base_gate = .Failed
+    let gates: Vec<symbiote.decisions.Gate> = [.Running, .Passed, .Failed]
+    for gate in gates {
+        run.host.gate = gate
+        for _ in 0..SETTLE_STEPS {
+            assert deliver_once(mut run.job, mut run.host)? == .Wait
+            assert run.host.merges == 0 && run.job.tries == 0
+            run.waits += 1
+        }
+    }
+    assert run.host.rerun_head == .Some(run.host.main.clone())
+    run.host.main = revision("${run.host.main} repaired")
+    run.host.base_gate = .Passed
+    run.host.gate = .Passed
+    assert deliver_once(mut run.job, mut run.host)? == .Rebase
+    run.job.base = run.host.main.clone()
+    assert deliver_once(mut run.job, mut run.host)? == .Publish
+}
+
+pub fn replay_rebases(plan: symbiote.verification.Plan, fix: symbiote.decisions.Candidate)
+    fails { symbiote.Error } {
+    replay_verifier(fix)?
+    replay_patient(fix)?
+    let source = plan.context.get(plan.target) ?? ""
+    let overlap = "export const unrelated = 1\n$source"
+    let fixed = plan.try_patched(fix.edit)?[0].contents.clone()
+    let moot = "namespace old {\n$source}\n$fixed"
+    let cases: Vec<(Move, symbiote.decisions.Outcome, u32, u32)> = [
+        (Move { source: source.clone() }, .Landed, 1, 0),
+        (Move { source: source.clone(), manifest: "bun test --bail" }, .Landed, 1, 0),
+        (Move { source: overlap.clone() }, .Landed, 1, 2),
+        (Move { source: overlap.clone(), votes: [true, false] }, .Rejected, 1, 2),
+        (Move { source: overlap.clone(), checks: [1, 0] }, .Landed, 2, 2),
+        (Move { source: fixed }, .Stale, 0, 0),
+        (Move { source: "export const clamp = n => n > 9 ? n : 9" }, .Stale, 0, 0),
+        (Move { source: moot, probe: .Pass }, .Stale, 0, 0),
+        (Move { source: source.clone(), proposals_only: true }, .Stale, 0, 0),
+        (Move { source: source.clone(), retain_regression: true }, .Stale, 0, 0),
+        (Move { source: overlap.clone(), checks: [124, 0] }, .Landed, 2, 2),
+        (Move { source: overlap.clone(), probe: .Assertion("reworded") }, .Landed, 1, 2),
+        (Move { source: overlap.clone(), probe: .Other }, .Stale, 0, 0),
+    ]
+    for (change, end, verify, review) in cases {
+        let run = move_fix(plan, fix, change)?
+        let .Some(receipt) = run.job.receipt else { fail problem("no moved receipt") }
+        assert receipt.outcome == end
+        assert run.verified == verify && run.reviews == review
+        assert run.host.branch.is_none()
+        assert run.host.merges == if end == .Landed { 1 } else { 0 }
+        let late: u32 = if change.checks.contains(124) { 1 } else { 0 }
+        assert run.errors == change.outages + late
+        if change.checks.contains(1) { assert run.waits == 3 * SETTLE_STEPS.to_u32() }
+        if verify > 0 {
+            assert run.history[0] == .Prove && run.history[1] == .Verify
+            assert run.history.contains(.Review) == (review > 0)
+        }
+    }
+    let tested = fix.clone()
+    tested.edit.r#test = .Some(fix.proof.claim.probe.clone())
+    let disjoint = move_fix(plan, tested, Move { source })?
+    let touched = move_fix(plan, tested, Move { source: overlap })?
+    assert disjoint.history.is_empty() && disjoint.host.merges == 1
+    assert touched.history == [.Review] && touched.host.merges == 1
+}

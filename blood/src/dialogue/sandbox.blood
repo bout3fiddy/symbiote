@@ -1,0 +1,117 @@
+namespace symbiote
+
+priv const SPEAKERS: [str; 8] = [
+    "judge-a", "judge-b", "repair", "review-a", "review-b", "repair", "review-a", "review-b",
+]
+
+@derive(Copy, Eq)
+priv enum Interruption {
+    Never
+    BeforeReply(u64)
+    AfterReply(u64)
+    NoStart(u64)
+    AtCall(u64)
+    AfterAnswer(u64)
+}
+
+priv struct Trial {
+    stop: Interruption
+    requests: Vec<str> = []
+    copies: Set<str> = []
+    created: u64 = 0
+    calls: u64 = 0
+    commands: u64 = 0
+    interrupted: u64 = 0
+    cut_off: u64 = 0
+    idle: u64 = 0
+    votes: Vec<bool> = []
+}
+
+priv fn short_digest(text: str) -> str {
+    let digest = std.enc.hex_32(std.crypto.sha256(text))
+    assert digest.len() == 64
+    digest[..12].clone()
+}
+
+priv fn dialogue_task(tx: store.Transaction, directory: str, index: u64) -> DialogueTask {
+    assert directory.starts_with("/")
+    assert index < SPEAKERS.len()
+    let who = SPEAKERS[index]
+    let revision = index >= 5
+    let original = "clamp=old\n"
+    if who.starts_with("review") {
+        original = "clamp=fixed\n"
+        if !revision { original.push("spare\n") }
+        original.push("tidy\n")
+    }
+    let head = "1".repeat(40)
+    let step = std.enc.hex_32(std.crypto.sha256("[\"$who\",$index,\"$head\"]"))
+    let base = short_digest("[\"$head\",\"python\",[],null]")
+    let files = if who.starts_with("review") {
+        "{\"clamp.py\":${std.json.encode(original)}}"
+    } else {
+        "{}"
+    }
+    let project = short_digest(std.json.encode(directory))
+    let copy = short_digest("[\"$who\",$files]")
+    DialogueTask {
+        tx: tx.clone(), directory: directory.clone(),
+        run: 1, step, who: who.clone(), base: "base-$base", copy: "talk-$project-1-$copy",
+        original, revision,
+    }
+}
+
+priv fn fake_output(job: DialogueTask, action: str) -> str needs { std.sys.Fs }
+    fails { Error, std.sys.IoError } {
+    let path = std.path.join(job.directory, job.copy)
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 1024)?
+    let before = std.text.from_utf8_lossy(bytes)
+    if action == "check" { return "exit 0\n" }
+    if action != "write" && action != "reconcile" {
+        fail Error { message: "unscripted operation" }
+    }
+    let text = if job.who == "repair" {
+        assert !before.contains("tidy")
+        if job.revision { "clamp=fixed\n" } else { "clamp=fixed\nspare\n" }
+    } else {
+        "noted\n${job.original}"
+    }
+    if action == "write" { assert before != text }
+    if before != text { std.sys.write_text(path, text)? }
+    if action == "write" { return "exit 0\n" }
+    "exit 0\n$text"
+}
+
+priv fn fake_batch(
+    job: DialogueTask, mut chat: Conversation, calls: Vec<provider.ToolCall>, mut trial: Trial
+) -> bool needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert !calls.is_empty() && calls.len() <= 8
+    if chat.original.is_none() {
+        trial.calls += 1
+        if trial.stop == .NoStart(trial.calls) { return false }
+        let path = std.path.join(job.directory, job.copy)
+        std.sys.write_text(path, job.original)?
+        trial.copies.insert(job.copy.clone())
+        trial.created += 1
+        if trial.stop == .AtCall(trial.calls) { return false }
+        chat.original = .Some(std.enc.hex_32(std.crypto.sha256(job.original)))
+        save_talk(job, chat)?
+    }
+    for call in calls {
+        let request = std.json.decode<Map<str, str>>(call.arguments)?
+        let operation = request.get("command") ?? ""
+        if call.name != "run" || operation.is_empty() { fail Error { message: "bad tool call" } }
+        trial.calls += 1
+        if trial.stop == .NoStart(trial.calls) { return false }
+        let content = fake_output(job, operation)?
+        trial.commands += 1
+        if trial.stop == .AtCall(trial.calls) {
+            trial.interrupted += 1
+            return false
+        }
+        let tool = ToolResult { id: call.id.clone(), content }
+        chat.messages.push(Utterance { tool: .Some(move tool) })
+        save_talk(job, chat)?
+    }
+    true
+}

@@ -1,0 +1,58 @@
+namespace symbiote
+
+priv struct HeldFiles {
+    occupied: Set<str> = []
+    reading: Set<str> = []
+}
+
+@derive(std.Json)
+priv struct FileUse {
+    target: str
+    changed: Vec<str>
+    action: Option<str>
+    merged: Option<str>
+}
+
+priv fn held_files(repo: Repo, base: Base) -> HeldFiles
+    needs { std.sys.Process, std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let sql = """
+        WITH active(id, action, merged) AS (
+            SELECT id, action, NULL FROM working
+            UNION SELECT run, NULL, body ->> '$.phase.monitoring' FROM line
+                WHERE kind='approval' AND state<>'done' AND run IS NOT NULL
+            UNION SELECT run, NULL, NULL FROM line
+                WHERE state='waiting' AND kind IN ('proof','fix') AND run IS NOT NULL
+            UNION SELECT id, record ->> '$.step', NULL FROM unfinished
+        )
+        SELECT json_object('target', run.record ->> '$.run.target',
+            'changed', coalesce(run.record -> '$.changed', '[]') -> '$',
+            'action', action, 'merged', merged)
+        FROM active JOIN run USING (id)
+        """
+    let held = HeldFiles {}
+    for raw in repo.query(sql)? {
+        let item = std.json.decode<FileUse>(raw)?
+        if item.merged is .Some(commit) && commit_id(commit) {
+            let args: Vec<str> = ["merge-base", commit.clone(), base.head.clone()]
+            let ancestor = git(repo.root, args, GIT_BYTES_MAX) ?? ""
+            if ancestor.trim() == commit { continue }
+        }
+        let action = item.action ?? ""
+        if action is "simulate" | "read" | "derive" | "find" { continue }
+        let paths = item.changed
+        paths.push(item.target)
+        for path in move paths {
+            if action == "hunt" {
+                held.reading.insert(move path)
+            } else {
+                held.occupied.insert(move path)
+            }
+        }
+    }
+    held
+}
+
+priv fn file_busy(held: HeldFiles, path: str) -> bool {
+    held.occupied.contains(path) || held.reading.contains(path)
+}

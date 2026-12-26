@@ -43,7 +43,7 @@ priv fn Repo.page(repo: Repo, predicate: str) -> Vec<str>
                 OR run.record ->> '$.run.bug' IN (SELECT id FROM below WHERE root = page.id)
                 OR page.kind IN ('proof', 'fix', 'approval') AND run.id = page.run
         )
-        SELECT json_object(
+        SELECT json_array(json(p.record), json_object(
             'added_by', p.added_by, 'added_ms', p.added_ms,
             'answer', coalesce((
                 SELECT record ->> '$.meter.summary' FROM stage WHERE run = last.id
@@ -75,12 +75,30 @@ priv fn Repo.page(repo: Repo, predicate: str) -> Vec<str>
                 WHEN last.record ->> '$.outcome' = 'ready' THEN 'ready'
                 WHEN last.id IS NOT NULL AND last.record ->> '$.outcome' IS NULL THEN 'working'
                 ELSE 'waiting' END),
-            'title', last.record ->> '$.title', 'words', p.words)
+            'title', last.record ->> '$.title', 'words', p.words))
         FROM page p LEFT JOIN runs last ON last.root = p.id AND last.position = 1
         ORDER BY p.id DESC
         """
-    let rows = repo.query(sql)?
-    assert rows.len() <= LISTED_MAX
+    listed_rows(repo, repo.query(sql)?)?
+}
+
+priv fn listed_rows(repo: Repo, page: Vec<str>) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert page.len() <= LISTED_MAX
+    let rows: Vec<str> = []
+    let runs: Vec<u64> = []
+    let seen: Set<u64> = []
+    for record in page {
+        let pair = std.json.Cursor.new(record)
+        row_fields(std.text.from_utf8_lossy(pair.index(0)?.raw()?))?
+        let listed = pair.index(1)?
+        for id in listed.field("runs")?.decode<Vec<u64>>()? {
+            if seen.insert(id) { runs.push(id) }
+        }
+        rows.push(std.text.from_utf8_lossy(listed.raw()?))
+    }
+    check_row_traces(repo, runs)?
     for i in 0..rows.len() {
         if !rows[i].contains(r#""note":{"lapsed":"#) { continue }
         let row = std.json.decode<Map<str, std.json.Value>>(rows[i])?

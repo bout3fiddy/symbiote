@@ -47,7 +47,12 @@ priv fn validated_approvals(rows: Vec<std.json.Value>)
         let .Some(id) = (row.get("run") ?? .Null).as_u64() else {
             fail Error { message: "missing run" }
         }
-        let delivery = checked_approval(id, row.get("body") ?? .Null)?
+        let body = row.get("body") ?? std.json.Value.Null
+        if body.is_object() && body.len() == 0 {
+            let number = (row.get("id") ?? .Null).as_u64() ?? 0
+            fail Error { message: "row $number is no approval" }
+        }
+        let delivery = checked_approval(id, body)?
         let record = std.json.decode<Map<str, std.json.Value>>(row.encode())?
         record.insert("body", std.json.Value.parse(std.json.encode(delivery))?)
         checked.push(std.json.Value.parse(std.json.encode(record))?)

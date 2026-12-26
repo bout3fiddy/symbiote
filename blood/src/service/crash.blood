@@ -1,0 +1,102 @@
+namespace symbiote
+
+priv fn service_charge(home: str, repo: Repo, id: u64, now: u64)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let own = budget.Origin { project: repo.state.clone(), run: id, attempt: now }
+    budget.change(home, now) { mut ledger =>
+        let .Sent(paid) = ledger.send("finder", .Some(own.clone()))? else {
+            fail Error { message: "no allowance" }
+        }
+        ledger.settle(paid, .Answered(1))?
+        let missing = budget.Origin { project: repo.state.clone(), run: id + 100, attempt: now }
+        if !(ledger.send("finder", .Some(missing))? is .Sent(_)) {
+            fail Error { message: "no allowance" }
+        }
+        assert ledger.paid(repo.state)?.len() == 1
+    }?
+}
+
+priv fn retry_replay(repo: Repo, home: str, id: u64, now: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    for attempt in 1..=3 {
+        let recovery = recover_service(repo, home, now)?
+        assert recovery.closed == [id]
+        let expected: u64 = if attempt == 1 { 1 } else { 0 }
+        assert recovery.cut == expected && recovery.entered == expected
+        let sql = "SELECT record FROM trace WHERE id=$id"
+        let trace = single_trace(repo.query(sql)?, id)?
+        assert trace.prior_attempts[0].meter.calls.len() == 1
+        assert trace.prior_attempts[0].meter.calls[0].estimated_nano_usd == .Some(1)
+        let pending = repo.query(UNFINISHED)?
+        if attempt == 3 {
+            assert trace.outcome == .Some("interrupted")
+            assert trace.prior_attempts.len() == 2 && pending.is_empty()
+            let row = trace.run.row ?? 0
+            let waiting = "SELECT id FROM line WHERE id=$row AND state='waiting' AND after_ms>0"
+            assert repo.query(waiting)? == ["$row"]
+            break
+        }
+        assert trace.outcome.is_none() && pending.len() == 1
+        let left = std.json.decode<queue.Unfinished>(pending[0])?
+        assert left.id == id && left.cut_offs.to_u64() == attempt && left.after_ms == 0
+        assert due_secs(repo, now, false)? == 0
+        let again = if attempt == 1 { delayed_resume(repo, id, now)? } else { now }
+        let .Some(work) = assign(repo, [], again, 0, .None)? else {
+            fail Error { message: "missed interrupted hunt" }
+        }
+        assert work == .Resume(id)
+        let retry = service_resume(repo, work, again)?
+        assert retry.trace.prior_attempts.len() == attempt
+    }
+    let final = recover_service(repo, home, now)?
+    assert final.closed.is_empty() && final.cut == 0 && final.entered == 0
+    assert repo.jobs()?.is_empty() && repo.query(UNFINISHED)?.is_empty()
+}
+
+priv fn service_crashes(repo: Repo, home: str, example: Sample, now: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let c = Controller { hunts_per_day: 2 }
+    let funds = meter.Account.new(now)
+    let f = c.flight(funds, now)
+    let _ = service_place(repo, example.path)?
+    let .Some(task) = f.pick(repo, c.hunts_per_day, 0, now, .None)? else {
+        fail Error { message: "missing hunt" }
+    }
+    let run = service_begin(repo, task, now)?
+    let id = run.trace.run.id
+    f.start(id)
+    service_charge(home, repo, id, now)?
+    let wrong = try record_reply(mut run, .Judge(true), "approved", blank_meter(), now)
+    assert wrong.is_err()
+    f.finish(id, .None, .Some("invalid reply"))
+    assert c.after(f, repo, now, PendingWork {})? == ("controller_error", 1)
+    assert f.batch.draining() && repo.jobs()?.len() == 1
+    retry_replay(repo, home, id, now)?
+    assert hunts_today(repo)? == 1
+    let db = std.path.join(repo.state, "symbiote.db")
+    let yesterday = now - meter.DAY_MS
+    store.change(db) { tx =>
+        let _ = amend_trace(tx, id, "'$.started_ms', $yesterday", [])?
+    }?
+    assert hunts_today(repo)? == 0
+}
+
+priv fn delayed_resume(repo: Repo, id: u64, now: u64) -> u64
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let at = now + 1001
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        let saved = tx.rows("UPDATE next SET after_ms=$at WHERE run=$id RETURNING run", [])?
+        assert saved == ["$id"]
+    }?
+    assert due_secs(repo, now, false)? == 2
+    assert due_secs(repo, now, true)? == 0
+    assert assign(repo, [], at - 1, 0, .None)?.is_none()
+    let busy: Set<u64> = []
+    busy.insert(id)
+    assert assign(repo, busy, at, 0, .None)?.is_none()
+    assert assign(repo, [], at, 0, .Some(9))? == .Some(.Recheck(9))
+    at
+}

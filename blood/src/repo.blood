@@ -58,6 +58,10 @@ priv fn git_bytes(dir: str, args: Vec<str>, limit: u64, env: Vec<str>) -> Vec<u8
     if result.truncated { fail Error { message: "git output exceeds $limit bytes" } }
     if !(result.status is .Code { code: 0 }) {
         if args[0] == "rev-parse" { fail Error { message: "expected a Git working tree" } }
+        if args[0] == "merge-base" && result.status is .Code { code } {
+            let cause = "0: git merge-base\n    1: git failed\n    2: git exited with status $code"
+            fail Error { message: cause }
+        }
         fail Error { message: "git ${args[0]} failed" }
     }
     move result.stdout

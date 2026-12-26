@@ -10,8 +10,9 @@ pub struct DeliveryReplay {
     pub publishes: u32
 }
 
-@derive(Eq)
+@derive(Eq, std.Json)
 priv struct DeliveryReceipt {
+    repository: str = "sample/project"
     outcome: symbiote.decisions.Outcome
     gate: symbiote.decisions.Gate
     merged: Option<str> = .None
@@ -25,22 +26,42 @@ priv struct Delivery {
     tries: u32 = 0
     failed: Vec<str> = []
     refused: Option<str> = .None
+    flaky: Vec<str> = []
+    summary: Option<str> = .None
+    recheck: bool = false
+    verified_tree: Option<str> = .None
     receipt: Option<DeliveryReceipt> = .None
 }
+
+@derive(Copy, Eq)
+priv enum Outage { None, SignIn, Publish, LatePublish, Merge }
 
 priv struct Host {
     main: str
     candidate: str
     branch: Option<str> = .None
+    late: Option<str> = .None
     gate: symbiote.decisions.Gate = .Passed
     base_gate: symbiote.decisions.Gate = .Passed
     changes: bool = false
     disconnect: bool = false
+    outage: Outage = .None
+    names: Vec<str> = []
+    refusal: Option<str> = .None
+    latest: Option<symbiote.decisions.Gate> = .None
+    can_rerun: bool = false
+    rerun_head: Option<str> = .None
+    reruns: u32 = 0
     merge: symbiote.decisions.Merge = .Confirmed
     verifier: Option<str> = .None
+    tree: str = "fixture tree"
+    verifications: u32 = 0
+    answers: Vec<(bool, str)> = []
     publishes: u32 = 0
     merges: u32 = 0
     lost: u32 = 0
+    landed: Vec<str> = []
+    monitoring: Option<str> = .None
 }
 
 priv fn Host.lost_reply(mut host: Host, message: str) fails { symbiote.Error } {
@@ -50,21 +71,45 @@ priv fn Host.lost_reply(mut host: Host, message: str) fails { symbiote.Error } {
     fail problem(message)
 }
 
-priv fn Delivery.advance(mut job: Delivery, mut host: Host)
+priv fn observe(job: Delivery, mut host: Host, gate: symbiote.decisions.Gate)
+    -> symbiote.decisions.Next {
+    let checking = job.phase is .Checking(_)
+    let monitoring = job.phase is .Monitoring(_)
+    let contains = host.landed.contains(job.phase.sha() ?? "") && host.main != job.base
+    let visible = checking || (job.phase is .Publishing(_))
+    let branch: Option<str> = if visible { host.branch.clone() } else { .None }
+    if visible && host.late.is_some() {
+        host.branch = host.late.clone()
+        host.late = .None
+    }
+    if host.gate == .Running && (checking || monitoring) {
+        .Wait
+    } else {
+        job.phase.decide(job.base, host.main, branch, gate, contains)
+    }
+}
+
+priv fn deliver_once(mut job: Delivery, mut host: Host)
     -> symbiote.decisions.Next fails { symbiote.Error } {
     if job.receipt.is_some() { return .Learn }
+    if host.outage == .SignIn { fail problem("no sign-in") }
     let head = job.phase.sha() ?? ""
     let checking = job.phase is .Checking(_)
     let monitoring = job.phase is .Monitoring(_)
     let gate: symbiote.decisions.Gate = if checking || monitoring { host.gate } else { .Missing }
-    if gate == .Running { return .Wait }
-    let contains = host.merges > 0 && head == host.candidate && host.main != job.base
-    let visible = checking || (job.phase is .Publishing(_))
-    let branch: Option<str> = if visible { host.branch.clone() } else { .None }
-    let next = job.phase.decide(job.base, host.main, branch, gate, contains)
-    if checking && (next is .Wait | .Merge) && host.verifier is .Some(expected) {
-        let actual = std.enc.hex_32(std.crypto.sha256("echo verified"))
-        if actual != expected { fail problem("local verifier changed") }
+    if monitoring && gate != .Running && host.main != head { gate = host.latest ?? host.gate }
+    let next = observe(job, mut host, gate)
+    if checking && next == .Merge && job.recheck { return .Wait }
+    if checking && next == .Reject {
+        if host.base_gate == .Failed {
+            if host.monitoring.is_none() { let _ = try_rerun(mut host, job.base) }
+            return .Wait
+        }
+        let ours = host.monitoring == .Some(job.base.clone())
+        if host.base_gate == .Running && !ours { return .Wait }
+    }
+    if checking && (next is .Wait | .Merge) && !job.recheck {
+        if refused_tree(mut job, mut host, gate)? { return .Stale }
     }
     match next {
         .Publish => job.publish(mut host)?,
@@ -73,27 +118,38 @@ priv fn Delivery.advance(mut job: Delivery, mut host: Host)
         .Monitor => job.phase = .Monitoring(head.clone()),
         .Learn => {
             let before: Option<symbiote.decisions.Gate> = .None
-            if gate == .Failed { before = .Some(host.base_gate) }
-            if before == .Some(.Running) { return .Wait }
+            let current = host.main.clone()
+            if gate == .Failed && try_rerun(mut host, current) { return .Wait }
+            if gate == .Failed && host.gate != .Passed { before = .Some(host.base_gate) }
+            if before == .Some(.Running) || host.gate == .Running { return .Wait }
             job.receipt = .Some(DeliveryReceipt {
                 outcome: .Landed, gate, merged: .Some(head.clone()), own: .Some(host.gate), before,
             })
-            host.branch = .None
+            if host.branch == .Some(head.clone()) { host.branch = .None }
+            if host.monitoring == .Some(head.clone()) { host.monitoring = .None }
         },
         .Reject => job.refuse(mut host, head),
         .Retry => {
             if job.phase is .Merging(_) {
                 job.phase = .Checking(head.clone())
             } else {
+                job.refused = job.phase.sha()
                 job.phase = .Preparing
             }
         },
         .Stale => job.receipt = .Some(DeliveryReceipt { outcome: .Stale, gate }),
         .Rebase => {
-            host.branch = .None
+            if host.branch == .Some(head.clone()) { host.branch = .None }
+            if !head.is_empty() { job.refused = .Some(head.clone()) }
             job.phase = .Preparing
+            job.verified_tree = .None
         },
-        .Wait => (),
+        .Wait => {
+            if monitoring && gate == .Missing {
+                let current = host.main.clone()
+                let _ = try_rerun(mut host, current)
+            }
+        },
     }
     assert host.merges <= host.publishes
     assert job.tries < symbiote.decisions.TRIES_MAX
@@ -106,15 +162,18 @@ priv fn Delivery.publish(mut job: Delivery, mut host: Host) fails { symbiote.Err
     if host.main != job.base || host.branch.is_some() {
         fail problem("base moved or remote branch already exists")
     }
-    if host.publishes > 0 {
-        assert host.publishes < symbiote.decisions.TRIES_MAX
-        host.candidate = "0".repeat(39)
-        host.candidate.push("${host.publishes}")
+    if host.publishes > 0 || job.refused == .Some(host.candidate.clone()) {
+        host.candidate = revision("${host.candidate} retry ${host.publishes}")
     }
     let head = host.candidate.clone()
     if head == job.base || head.len() != 40 { fail problem("invalid staged revision") }
     if job.refused == .Some(head.clone()) { fail problem("same refused revision") }
     job.phase = .Publishing(head.clone())
+    if host.outage == .LatePublish {
+        host.late = .Some(head.clone())
+        fail problem("delayed publication")
+    }
+    if host.outage == .Publish { fail problem("publication never reached GitHub") }
     host.publishes += 1
     host.branch = .Some(head.clone())
     host.lost_reply("lost publication response")?
@@ -123,17 +182,25 @@ priv fn Delivery.publish(mut job: Delivery, mut host: Host) fails { symbiote.Err
 
 priv fn Delivery.merge(mut job: Delivery, mut host: Host, head: str) fails { symbiote.Error } {
     assert job.phase == .Checking(head.clone())
-    assert host.gate == .Passed
+    assert host.gate == .Passed && !job.recheck
+    assert job.verified_tree == .Some(host.tree.clone())
     if host.changes || host.main != job.base || host.candidate != head {
         fail problem("remote moved")
     }
     if host.branch != .Some(head.clone()) { fail problem("missing candidate") }
     job.phase = .Merging(head.clone())
+    for name in job.failed {
+        if !job.flaky.contains(name) { job.flaky.push(name.clone()) }
+    }
     job.failed = []
+    if host.outage == .Merge { fail problem("merge never reached GitHub") }
     if host.merge == .Refused {
         job.phase = .Checking(head.clone())
         fail problem("GitHub refused the merge")
     }
+    assert !host.landed.contains(head)
+    host.landed.push(head.clone())
+    host.monitoring = .Some(head.clone())
     host.merges += 1
     host.main = head.clone()
     host.lost_reply("lost merge response")?
@@ -144,40 +211,60 @@ priv fn Delivery.merge(mut job: Delivery, mut host: Host, head: str) fails { sym
 priv fn Delivery.refuse(mut job: Delivery, mut host: Host, head: str) {
     assert host.gate == .Failed
     assert job.phase is .Checking(_)
-    if symbiote.decisions.is_refused([], job.failed, [], job.tries) {
+    let done = symbiote.decisions.is_refused(host.names, job.failed, job.flaky, job.tries)
+    if !host.names.is_empty() {
+        for name in job.failed {
+            if !host.names.contains(name) && !job.flaky.contains(name) {
+                job.flaky.push(name.clone())
+            }
+        }
+        job.failed = host.names.clone()
+    }
+    if done {
+        job.summary = host.refusal.clone()
         job.receipt = .Some(DeliveryReceipt { outcome: .Rejected, gate: .Failed })
         host.branch = .None
         return
     }
     job.tries += 1
     job.refused = .Some(head.clone())
-    job.phase = .Preparing
+    if !try_rerun(mut host, head) { job.phase = .Preparing }
+}
+
+priv fn try_rerun(mut host: Host, head: str) -> bool {
+    host.reruns += 1
+    let repeated = host.rerun_head == .Some(head.clone())
+    host.rerun_head = .Some(head.clone())
+    host.can_rerun && !repeated
 }
 
 pub fn delivery_replay() -> DeliveryReplay fails { symbiote.Error } {
     let host = Host { main: "b".repeat(40), candidate: "c".repeat(40) }
+    replay_gates(host)?
+    replay_writes(host)?
+    replay_queued(host)?
     let blocked = failed_gate(host)?
     let reported = failed_after_merge(host)?
     let job = Delivery { base: host.main.clone() }
     let candidate = host.candidate.clone()
     host.disconnect = true
-    let publication = try job.advance(mut host)
+    let publication = try deliver_once(mut job, mut host)
     assert publication.is_err() && job.phase is .Publishing(_)
-    assert job.advance(mut host)? == .Check
+    assert deliver_once(mut job, mut host)? == .Check
     host.gate = .Running
-    assert job.advance(mut host)? == .Wait && host.merges == 0
+    assert deliver_once(mut job, mut host)? == .Wait && host.merges == 0
     host.gate = .Passed
-    let merged = try job.advance(mut host)
+    let merged = try deliver_once(mut job, mut host)
     assert merged.is_err() && job.phase is .Merging(_)
     assert host.merges == 1
     host.main = "a".repeat(40)
-    let resumed = job.advance(mut host)?
+    let resumed = deliver_once(mut job, mut host)?
     assert resumed == .Monitor
-    assert job.advance(mut host)? == .Learn
+    assert deliver_once(mut job, mut host)? == .Learn
     let .Some(receipt) = job.receipt.clone() else { fail problem("missing delivery receipt") }
     assert receipt.outcome == .Landed
     let reconciled = host.main != candidate && receipt.merged == .Some(candidate)
-    let _ = job.advance(mut host)?
+    let _ = deliver_once(mut job, mut host)?
     assert job.receipt == .Some(receipt.clone())
     assert host.publishes == 1 && host.merges == 1 && host.lost == 2
     assert reconciled && blocked && reported
@@ -194,11 +281,11 @@ pub fn delivery_replay() -> DeliveryReplay fails { symbiote.Error } {
 priv fn failed_gate(original: Host) -> bool fails { symbiote.Error } {
     let host = original.clone()
     let job = Delivery { base: host.main.clone() }
-    assert job.advance(mut host)? == .Publish
+    assert deliver_once(mut job, mut host)? == .Publish
     let sequence: Vec<symbiote.decisions.Gate> = [.Failed, .Passed, .Failed, .Passed, .Failed]
     for i in 0..sequence.len() {
         host.gate = sequence[i]
-        let step = job.advance(mut host)?
+        let step = deliver_once(mut job, mut host)?
         assert step == if host.gate == .Failed { .Reject } else { .Publish }
         assert job.receipt.is_some() == (i + 1 == sequence.len())
     }
@@ -209,20 +296,20 @@ priv fn failed_gate(original: Host) -> bool fails { symbiote.Error } {
 priv fn failed_after_merge(original: Host) -> bool fails { symbiote.Error } {
     let host = original.clone()
     let job = Delivery { base: host.main.clone() }
-    assert job.advance(mut host)? == .Publish
+    assert deliver_once(mut job, mut host)? == .Publish
     host.verifier = .Some("0".repeat(64))
-    assert (try job.advance(mut host)).is_err()
+    assert (try deliver_once(mut job, mut host)).is_err()
     host.verifier = .None
     host.changes = true
-    assert (try job.advance(mut host)).is_err()
+    assert (try deliver_once(mut job, mut host)).is_err()
     host.changes = false
     host.merge = .Refused
-    assert (try job.advance(mut host)).is_err()
+    assert (try deliver_once(mut job, mut host)).is_err()
     assert host.merges == 0 && job.phase is .Checking(_)
     host.merge = .Confirmed
-    assert job.advance(mut host)? == .Merge
+    assert deliver_once(mut job, mut host)? == .Merge
     host.gate = .Failed
-    assert job.advance(mut host)? == .Learn
+    assert deliver_once(mut job, mut host)? == .Learn
     let .Some(receipt) = job.receipt else { fail problem("missing post-merge check") }
     receipt.outcome == .Landed && receipt.merged.is_some() && receipt.gate == .Failed
         && receipt.own != .Some(.Passed) && receipt.before != .Some(.Failed)

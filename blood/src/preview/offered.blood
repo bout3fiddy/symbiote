@@ -61,7 +61,16 @@ priv const OFFERED: str = """
         WHERE up.parent IS NULL
     """
 
-pub fn offered(repo: Repo) -> Vec<queue.Waiting>
+priv fn workers(repo: Repo) -> Vec<decisions.Action>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let working: Vec<decisions.Action> = []
+    for row in repo.query("SELECT json_quote(action) FROM working")? {
+        working.push(std.json.decode<decisions.Action>(row)?)
+    }
+    move working
+}
+
+priv fn offered(repo: Repo, working: Vec<decisions.Action>) -> Vec<queue.Waiting>
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
     let waiting: Vec<queue.Waiting> = []
     for row in repo.query(OFFERED)? {
@@ -69,10 +78,6 @@ pub fn offered(repo: Repo) -> Vec<queue.Waiting>
     }
     let count = waiting.len()
     assert count / 8 <= queue.OPEN_MAX.to_u64()
-    let working: Vec<decisions.Action> = []
-    for row in repo.query("SELECT json_quote(action) FROM working")? {
-        working.push(std.json.decode<decisions.Action>(row)?)
-    }
     let ready = queue.line_up(move waiting, working)
     assert ready.len() <= count
     ready
@@ -84,21 +89,25 @@ priv struct Offer {
     runtime: Option<str>
     target: Option<str>
     title: Option<str>
+    undo: Option<Undo>
     source: Option<str>
     promises: Vec<Promise>
     version: Option<str>
     files: Vec<str>
+    reported: bool
 }
 
 priv fn offer(repo: Repo, row: queue.Waiting) -> Option<Offer>
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
     let id = row.id
     assert id > 0
+    check_saved_rows(repo, "SELECT record FROM line WHERE id=$id")?
     let sql = """
         WITH RECURSIVE above AS (
-            SELECT id, parent, kind, body FROM line WHERE id = $id
+            SELECT id, parent, kind, body, outcome FROM line WHERE id = $id
             UNION ALL
-            SELECT l.id, l.parent, l.kind, l.body FROM above JOIN line l ON l.id = above.parent
+            SELECT l.id, l.parent, l.kind, l.body, l.outcome
+            FROM above JOIN line l ON l.id = above.parent
             WHERE NOT (above.kind = 'bug' AND l.kind = 'fix') LIMIT 16
         ), sources AS (
             SELECT id, CASE kind
@@ -110,6 +119,7 @@ priv fn offer(repo: Repo, row: queue.Waiting) -> Option<Offer>
         )
         SELECT json_object('words', words, 'runtime', body ->> '$.runtime',
             'target', body ->> '$.target', 'title', body ->> '$.claim.title',
+            'undo', body -> '$.undo',
             'source', (SELECT path FROM sources WHERE path IS NOT NULL ORDER BY id DESC LIMIT 1),
             'version', body ->> '$.oid',
             'promises', (SELECT json_group_array(json_object(
@@ -117,7 +127,14 @@ priv fn offer(repo: Repo, row: queue.Waiting) -> Option<Offer>
                 'definition', body ->> '$.formula.definition',
                 'source', coalesce(body ->> '$.source', body ->> '$.formula.file')
             )) FROM above WHERE kind IN ('behaviour', 'invariant')),
-            'files', (SELECT json_group_array(value ->> '$.path') FROM json_each(body, '$.files')))
+            'reported', json(iif(EXISTS (SELECT 1 FROM above WHERE kind='bug'
+                AND body ->> '$.claim' IS NULL), 'true', 'false')),
+            'files', (SELECT json_group_array(value ->> '$.path')
+                FROM above, json_each(above.body, '$.files')
+                WHERE above.kind='files' AND above.id = (
+                    SELECT max(id) FROM above WHERE kind IN ('files','behaviour','invariant')
+                ) AND (line.kind <> 'bug' OR NOT EXISTS (
+                    SELECT 1 FROM above WHERE outcome='stale'))))
         FROM line WHERE id = $id AND state = 'waiting'
         """
     let records = repo.query(sql)?
@@ -128,48 +145,50 @@ priv fn offer(repo: Repo, row: queue.Waiting) -> Option<Offer>
 
 priv fn saved_choice(
     repo: Repo, project: Project, targets: Vec<str>,
-    documents: Map<str, str>, changed: DocumentChanges
-) -> Option<Choice> needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    documents: Map<str, str>, changed: DocumentChanges, held: HeldFiles
+) -> Option<Choice> needs { std.sys.Fs, std.sys.Process, std.sys.Env, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
-    let start = queue.Start { is_told: false, can_hunt: true }
     let fresh = !changed.fresh.is_empty()
-    for next in offered(repo)? {
-        if !next.starts(start) { continue }
-        if fresh && !next.is_reported && (next.kind == .Files || next.kind == .Invariant) {
+    let working = workers(repo)?
+    let rows = offered(repo, working)?
+    let proving = rows.any { row => row.step == .Prove || row.is_reported }
+    if !proving && queue.has_seat(.Prove, working) {
+        let baseline = baseline_choice(repo, project, targets, held)?
+        if baseline.is_some() { return baseline }
+    }
+    let whole = !fresh && queue.has_seat(.Derive, working) && whole_due(repo)?
+    for next in rows {
+        if next.kind > .Bug { continue }
+        let ordinary = !next.is_reported && (next.kind == .Files || next.kind == .Invariant)
+        if (fresh || whole) && ordinary {
             break
         }
         let .Some(row) = offer(repo, next)? else { continue }
         if row.runtime is .Some(own) && own != project.runtime { continue }
-        let step = std.json.decode<str>(std.json.encode(next.step))?
         let previous = row.source ?? "."
         let path = changed.renamed.get(previous) ?? previous
-        let first = First { step, words: row.words.clone() }
-        if next.kind == .Project && previous != path {
-            first.words = path.clone()
-            if row.words.starts_with(previous) { first.words.push(row.words[previous.len()..]) }
-            first.step = if path.ends_with(".tla") { "derive" } else { "read" }
-        }
+        let first = first_step(row, next, previous, path)?
         if next.kind != .Bug && !changed.keeps(repo, documents, row.promises)? { continue }
         let target = if documents.contains(path) { path.clone() } else { "." }
         let choice = Choice { target, primary: targets[0].clone(), first: .Some(first) }
         match next.step {
             .Hunt => {
-                if row.files.is_empty() { continue }
-                if (row.files.any { path => !targets.contains(path) }) { continue }
-                choice.target = row.files[0].clone()
-                choice.primary = row.files[0].clone()
-                let lenses = queue.standing()
-                if !(lenses.any { lens => lens.1 == row.words }) {
-                    let others = row.files.slice(1, row.files.len())
-                    choice.others = .Some(others)
+                if next.is_again && !next.is_changed && !next.is_reported {
+                    let again = revisits(repo, project, targets, held)?
+                    if again.missing.is_some() { return again.missing }
+                    if again.updated.is_some() { return again.updated }
                 }
+                let .Some(selected) = file_offer(row, targets, held) else { continue }
+                choice = selected
             },
             .Prove => {
                 let .Some(name) = row.target else { continue }
-                if !targets.contains(name) { continue }
+                if !targets.contains(name) || held.occupied.contains(name) { continue }
+                if row.undo is .Some(undo) { can_revert(repo, project, targets, undo.commit)? }
                 choice.target = name.clone()
                 choice.primary = name.clone()
                 choice.claim = row.title.clone()
+                choice.others = other_files(row.files, name, targets)
             },
             .Derive if next.kind == .Project && path == "." => {
                 if !enough_sources(repo, next.id)? { continue }
@@ -185,7 +204,9 @@ priv fn saved_choice(
         assert !choice.target.is_empty()
         return .Some(choice)
     }
-    .None
+    if !whole { return .None }
+    let first = First { step: "derive", words: "The application as a whole" }
+    .Some(Choice { target: ".", primary: targets[0].clone(), first: .Some(first) })
 }
 
 priv struct DocumentChanges {
@@ -196,7 +217,6 @@ priv struct DocumentChanges {
 priv fn document_changes(repo: Repo, documents: Map<str, str>) -> DocumentChanges
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
     let changes = DocumentChanges {}
-    if documents.is_empty() { return changes }
     let sql = """
         SELECT DISTINCT json_array(body ->> '$.path', body ->> '$.oid') FROM line
         WHERE kind = 'project' AND outcome IS NOT 'stale' AND body ->> '$.path' <> '.'
@@ -205,7 +225,12 @@ priv fn document_changes(repo: Repo, documents: Map<str, str>) -> DocumentChange
     let known: Map<str, str> = []
     let gone: Map<str, str> = []
     for record in repo.query(sql)? {
-        let version = std.json.decode<Vec<str>>(record)?
+        let version = std.json.decode<Vec<str>>(record) catch {
+            std.json.Bad { at, expected, found } => {
+                check_text_array(record)?
+                fail std.json.Bad { at, expected, found }
+            }
+        }
         if version.len() != 2 { fail Error { message: "invalid document row" } }
         if documents.contains(version[0]) {
             known.insert(version[0].clone(), version[1].clone())
@@ -254,4 +279,69 @@ priv fn enough_sources(repo: Repo, before: u64) -> bool needs { std.sys.Fs, stor
         LIMIT 2
         """
     repo.query(sql)?.len() >= 2
+}
+
+priv fn whole_due(repo: Repo) -> bool needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let sql = """
+        WITH said AS (
+            SELECT id, coalesce(body ->> '$.source', body ->> '$.formula.file') AS source
+            FROM line WHERE kind IN ('behaviour', 'invariant') AND source IS NOT NULL
+            AND coalesce(outcome, '') NOT IN ('stale', 'declined', 'disputed')
+        ), last AS (
+            SELECT coalesce(max(id), 0) AS previous FROM line
+            WHERE kind = 'project' AND body ->> '$.path' = '.'
+        )
+        SELECT json_object('open', (SELECT count(*) FROM line WHERE state <> 'done'
+            AND kind IN ('project', 'behaviour')), 'sources', count(DISTINCT source),
+            'sentences', count(*), 'fresh', count(*) FILTER (WHERE said.id > previous))
+        FROM said, last
+        """
+    let rows = repo.query(sql)?
+    !rows.is_empty() && queue.is_due(std.json.decode<queue.Known>(rows[0])?)
+}
+
+priv fn file_choice(files: Vec<str>, words: str) -> Choice {
+    assert !files.is_empty()
+    let first = First { step: "hunt", words: words.clone() }
+    let choice = Choice { target: files[0].clone(), primary: files[0].clone(), first: .Some(first) }
+    for (lens, rule) in queue.standing() {
+        if words == rule {
+            choice.lens = lens
+            return move choice
+        }
+    }
+    choice.others = .Some(files.slice(1, files.len()))
+    move choice
+}
+
+priv fn other_files(files: Vec<str>, primary: str, targets: Vec<str>) -> Option<Vec<str>> {
+    if files.is_empty() { return .None }
+    let others: Vec<str> = []
+    for path in files {
+        if path != primary && targets.contains(path) { others.push(path.clone()) }
+    }
+    assert others.len() <= files.len()
+    .Some(move others)
+}
+
+priv fn file_offer(row: Offer, targets: Vec<str>, held: HeldFiles) -> Option<Choice> {
+    if row.files.is_empty() || file_busy(held, row.files[0]) { return .None }
+    if (row.files.any { path => !targets.contains(path) }) { return .None }
+    let choice = file_choice(row.files, row.words)
+    choice.reported = row.reported
+    .Some(move choice)
+}
+
+
+priv fn first_step(row: Offer, next: queue.Waiting, previous: str, path: str) -> First
+    fails { std.json.Bad } {
+    let step = std.json.decode<str>(std.json.encode(next.step))?
+    let first = First { step, words: row.words.clone() }
+    if next.kind == .Project && previous != path {
+        first.words = path.clone()
+        if row.words.starts_with(previous) { first.words.push(row.words[previous.len()..]) }
+        first.step = if path.ends_with(".tla") { "derive" } else { "read" }
+    }
+    move first
 }

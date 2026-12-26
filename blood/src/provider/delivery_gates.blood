@@ -1,0 +1,111 @@
+namespace symbiote.provider
+
+priv const SETTLE_STEPS: u64 = 16
+priv const SHORT_LINES: str = "unit:\n(fail) short lines\nat /ci/work/other.test.ts:4:1"
+
+@derive(Copy, Eq)
+priv enum Naming { Same, Each, Nothing }
+
+priv fn replay_gates(original: Host) fails { symbiote.Error } {
+    let cases: Vec<(Naming, bool, u32, bool)> = [
+        (.Same, false, 1, true), (.Same, false, 2, false),
+        (.Same, true, 4, true), (.Same, true, 5, false),
+        (.Each, false, 4, true), (.Each, false, 5, false),
+        (.Nothing, false, 2, true), (.Nothing, false, 3, false),
+    ]
+    for denied in [false, true] {
+        for failures in [1u32, 2] {
+            let passed = !denied && failures == 1
+            flaky_gate(original, true, denied, failures, .Same, false, passed)?
+        }
+        for (naming, known, failures, passes) in cases {
+            flaky_gate(original, false, denied, failures, naming, known, passes)?
+        }
+    }
+    beside_main(original)?
+}
+
+priv fn flaky_gate(
+    original: Host, merged: bool, denied: bool, failures: u32,
+    naming: Naming, known: bool, passes: bool,
+) fails { symbiote.Error } {
+    let host = original.clone()
+    host.can_rerun = !denied
+    host.refusal = .Some(SHORT_LINES)
+    let job = Delivery { base: host.main.clone() }
+    if known { job.flaky.push("short lines") }
+    assert deliver_once(mut job, mut host)? == .Publish
+    if merged { assert deliver_once(mut job, mut host)? == .Merge }
+    let left = failures
+    let retries: u32 = 0
+    for _ in 0..SETTLE_STEPS {
+        let failing = left > 0 && merged == (host.merges > 0)
+        host.gate = if failing { .Failed } else { .Passed }
+        host.names = match naming {
+            .Same => ["short lines"]
+            .Each => ["slow $left"]
+            .Nothing => []
+        }
+        let attempts = host.reruns
+        let next = deliver_once(mut job, mut host)?
+        if job.receipt.is_some() { break }
+        if host.reruns > attempts {
+            retries += 1
+            if job.phase != .Preparing { left -= 1 }
+        } else if next == .Publish {
+            left -= 1
+        }
+    }
+    let .Some(receipt) = job.receipt else { fail problem("gates did not settle") }
+    let landed = merged || passes
+    assert receipt.outcome == if landed { .Landed } else { .Rejected }
+    assert host.merges == if landed { 1 } else { 0 }
+    let again: u32 = if merged {
+        if denied { 0 } else { 1 }
+    } else {
+        if passes { failures } else { failures - 1 }
+    }
+    assert retries == again
+    assert host.reruns == if merged && !passes { again + 1 } else { again }
+    let flaky: u64 = if merged || naming == .Nothing { 0 } else if naming == .Each {
+        4
+    } else if known || passes { 1 } else { 0 }
+    assert job.flaky.len() == flaky
+    assert host.branch.is_none()
+    assert receipt.gate == if passes { .Passed } else { .Failed }
+    if !landed { assert job.summary == .Some(SHORT_LINES) }
+}
+
+priv fn beside_main(original: Host) fails { symbiote.Error } {
+    let gates: Vec<(symbiote.decisions.Gate, symbiote.decisions.Gate)> = [
+        (.Failed, .Failed), (.Passed, .Failed), (.Passed, .Missing), (.Missing, .Failed)
+    ]
+    for (before, own) in gates {
+        let host = original.clone()
+        let first = Delivery { base: host.main.clone() }
+        assert deliver_once(mut first, mut host)? == .Publish
+        assert deliver_once(mut first, mut host)? == .Merge
+        host.gate = .Running
+        assert deliver_once(mut first, mut host)? == .Wait
+        let second = Delivery { base: host.main.clone() }
+        host.gate = .Passed
+        assert deliver_once(mut second, mut host)? == .Publish
+        assert deliver_once(mut second, mut host)? == .Merge
+        assert host.merges == 2
+        host.gate = .Failed
+        host.base_gate = .Running
+        assert deliver_once(mut second, mut host)? == .Wait
+        host.base_gate = if own == .Missing { before } else { own }
+        assert deliver_once(mut second, mut host)? == .Learn
+        host.gate = own
+        host.latest = .Some(.Failed)
+        host.base_gate = if before == .Missing { .Failed } else { before }
+        assert deliver_once(mut first, mut host)? == .Learn
+        let .Some(a) = first.receipt else { fail problem("first merge lost") }
+        let .Some(b) = second.receipt else { fail problem("second merge lost") }
+        assert a.own == .Some(own) && b.own == .Some(.Failed)
+        assert a.before == .Some(host.base_gate)
+        assert b.before == .Some(if own == .Missing { before } else { own })
+        assert a.merged != b.merged
+    }
+}

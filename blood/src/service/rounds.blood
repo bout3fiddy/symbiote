@@ -1,0 +1,136 @@
+namespace symbiote
+
+priv fn service_place(repo: Repo, path: str) -> u64
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let source = repo.discover(.None)?
+    let files = places(source, [path.clone()])?
+    let body = Places { how: "Check the limit", files }
+    let sql = """
+        INSERT INTO line (kind, words, body, same, added_by)
+        VALUES ('files', 'Check the limit', ?1, ?2, 'reader') RETURNING id
+        """
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        let saved = tx.rows(sql, [std.json.encode(body), path.clone()])?
+        assert saved.len() == 1
+        std.json.decode<u64>(saved[0])?
+    }?
+}
+
+priv fn service_begin(repo: Repo, work: Assignment, now: u64) -> Round
+    needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Begin(row) = work else { fail Error { message: "expected a new round" } }
+    let .Some(choice) = offer(repo, row)? else { fail Error { message: "missing offer" } }
+    assert row.step == .Hunt || row.step == .Find
+    let path = choice.files.get(0) ?? "."
+    let round = round_start(repo, repo.base()?, "python", path, now)?
+    let id = round.trace.run.id
+    if row.step == .Find { round.step = .Find }
+    round.trace.run.row = .Some(row.id)
+    let take = """
+        UPDATE line SET state='taken', tries=tries+1, takes=takes+1, misses=0, run=$id
+        WHERE id=${row.id} AND state='waiting' AND after_ms<=$now RETURNING id
+        """
+    let next = """
+        INSERT INTO next (run, record) VALUES ($id, json_object(
+            'step', json(?1), 'hunter', 'finder',
+            'attempts', json_object('retries', json(?2), 'failures', json_array(),
+                'failed_edit_hashes', json_array()))) RETURNING run
+        """
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        if tx.rows(take, [])?.is_empty() { fail Error { message: "row unavailable" } }
+        let _ = amend_trace(tx, id, "'$.run.row', ${row.id}", [])?
+        let retries = std.json.decode<decisions.Retries>("{}")?
+        let saved = tx.rows(next, [std.json.encode(round.step), std.json.encode(retries)])?
+        assert saved.len() == 1
+    }?
+    let action = begin_stage(mut round, repo, now)?
+    assert action == row.step
+    move round
+}
+
+priv fn service_resume(repo: Repo, work: Assignment, now: u64) -> Round
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let .Resume(id) = work else { fail Error { message: "expected a retry" } }
+    let sql = "SELECT record -> '$.step' FROM unfinished WHERE id=$id AND after_ms <= $now"
+    let rows = repo.query(sql)?
+    assert rows.len() == 1
+    let step = std.json.decode<decisions.Step>(rows[0])?
+    let trace = single_trace(repo.query("SELECT record FROM trace WHERE id=$id")?, id)?
+    let round = Round { trace, step }
+    let action = begin_stage(mut round, repo, now)?
+    assert action == .Hunt || action == .Find
+    move round
+}
+
+priv fn service_answer(
+    repo: Repo, mut round: Round, reply: decisions.Reply, now: u64,
+    finding: Option<decisions.Claim> = .None
+) -> decisions.Outcome needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert (reply is .Listed) == finding.is_some()
+    let label = if reply is .Listed { "found" } else { "no_finding" }
+    record_reply(mut round, reply, label, actor("finder"), now)?
+    let .Stop(end) = round.step else { fail Error { message: "unexpected next step" } }
+    let id = round.trace.run.id
+    let row = round.trace.run.row ?? 0
+    assert row > 0
+    round.trace.finished_ms = .Some(now)
+    round.trace.outcome = .Some(std.json.decode<str>(std.json.encode(end))?)
+    let raw = std.json.encode(round.trace)
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        let held = held_row(tx, row)?
+        assert held.run == .Some(id) && held.state == "taken"
+        let _ = tx.rows("INSERT INTO trace (record) VALUES (?1) RETURNING 'ok'", [raw.clone()])?
+        let _ = tx.rows("DELETE FROM next WHERE run=$id RETURNING run", [])?
+        if finding is .Some(claim) {
+            let bug = Bug {
+                target: .Some(round.trace.run.target.clone()), runtime: round.trace.runtime.clone(),
+                claim: .Some(claim.clone()), finder: .Some("finder"), hunt: .Some(id)
+            }
+            let insert = """
+                INSERT INTO line (kind, parent, words, body, same, added_by)
+                VALUES ('bug', $row, ?1, ?2, ?3, 'finder') RETURNING id
+                """
+            let args: Vec<str> = [claim.title.clone(), std.json.encode(bug), bug_key(bug, "")]
+            let saved = tx.rows(insert, args)?
+            assert saved.len() == 1
+        } else {
+            finish_line(tx, held, end)?
+        }
+    }?
+    end
+}
+
+priv fn service_proof(repo: Repo, job: queue.Waiting, example: Sample, now: u64)
+    -> Round needs { std.sys.Fs, std.sys.Process, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    assert job.kind == .Bug && job.step == .Prove
+    let row = job.id
+    let payload = repo.query("SELECT body FROM line WHERE id=$row AND state='waiting'")?
+    assert payload.len() == 1
+    let bug = std.json.decode<Bug>(payload[0])?
+    let .Some(claim) = bug.claim else { fail Error { message: "no claim" } }
+    assert claim == example.claim && bug.target == .Some(example.path.clone())
+    let proof = round_start(repo, repo.base()?, example.runtime, example.path, now)?
+    let run = proof.trace.run.id
+    proof.trace.run.bug = .Some(row)
+    proof.trace.title = .Some(claim.title.clone())
+    proof.trace.fingerprint = .Some(digest("${example.path}\0${claim.probe.trim()}"))
+    proof.step = .Prove(move claim)
+    let sql = """
+        UPDATE line SET state='taken', tries=tries+1, takes=takes+1, run=$run
+        WHERE id=$row AND state='waiting' AND after_ms<=$now RETURNING id
+        """
+    let db = std.path.join(repo.state, "symbiote.db")
+    store.change(db) { tx =>
+        if tx.rows(sql, [])?.is_empty() { fail Error { message: "bug unavailable" } }
+        let save = "INSERT INTO trace (record) VALUES (?1) RETURNING 'ok'"
+        let _ = tx.rows(save, [std.json.encode(proof.trace)])?
+    }?
+    move proof
+}

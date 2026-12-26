@@ -65,9 +65,7 @@ priv fn run_verifier(repo: Repo, tree: str, script: str)
         fail Error { message: "project verification failed" }
     }
     let text = result.stdout.to_str() ?? ""
-    if text == "verified\n" { return }
-    if !text.starts_with("rejected\n") { fail Error { message: "incomplete project verification" } }
-    let reason = text[9..].trim()
-    if reason.is_empty() { fail Error { message: "project verification gave no reason" } }
-    fail Error { message: "project verification failed: $reason" }
+    if provider.project_refusal(text)? is .Some(reason) {
+        fail Error { message: "project verification failed: $reason" }
+    }
 }

@@ -1,0 +1,94 @@
+namespace symbiote
+
+@derive(std.Json)
+priv struct PreviousFiles {
+    words: str
+    source: Option<str>
+    files: Vec<Place>
+    state: str
+    landed: bool
+    standard: bool
+}
+
+priv struct Revisit {
+    missing: Option<Choice> = .None
+    updated: Option<Choice> = .None
+    oldest: Option<Choice> = .None
+    known: Set<str> = []
+}
+
+priv fn revisits(repo: Repo, project: Project, targets: Vec<str>, held: HeldFiles)
+    -> Revisit needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let sql = """
+        SELECT json_object('words', p.record ->> '$.words',
+            'source', coalesce(rule.body ->> '$.formula.file', rule.body ->> '$.source'),
+            'files', p.body -> '$.files', 'state', p.state,
+            'standard', json(iif(rule.added_by = 'symbiote', 'true', 'false')),
+            'landed', json(iif(EXISTS (SELECT 1 FROM line AS bug WHERE bug.parent = p.id
+                AND bug.outcome = 'landed'), 'true', 'false')))
+        FROM place AS p JOIN line AS rule ON rule.id = p.parent
+        WHERE rule.outcome IN ('written', 'interrupted') AND p.outcome IS NOT 'stale'
+        ORDER BY p.outcome <> 'interrupted' AND p.id NOT IN (
+            SELECT id FROM miss WHERE NOT is_full
+        ), p.run, p.id
+        """
+    let again = Revisit {}
+    let scope: Set<str> = []
+    for path in targets { scope.insert(path.clone()) }
+    for raw in repo.query(sql)? {
+        let prior = std.json.decode<PreviousFiles>(raw)?
+        if prior.files.is_empty() { continue }
+        let target = prior.files[0].path
+        if prior.standard { again.known.insert(target.clone()) }
+        if prior.state == "taken" { continue }
+        let files: Vec<str> = []
+        let updated = false
+        for file in prior.files {
+            if !scope.contains(file.path) { break }
+            let oid = project.tree.versions.get(file.path) ?? ""
+            if oid != file.oid { updated = true }
+            files.push(file.path.clone())
+        }
+        if files.len() != prior.files.len() {
+            if !prior.standard && again.missing.is_none() {
+                let first = First { step: "find", words: prior.words.clone() }
+                let path = prior.source ?? "."
+                again.missing = .Some(Choice {
+                    target: path, primary: targets[0].clone(), first: .Some(first)
+                })
+            }
+            continue
+        }
+        if file_busy(held, target) || prior.state != "done" { continue }
+        if updated && !prior.landed && again.updated.is_none() {
+            again.updated = .Some(file_choice(files, prior.words))
+        } else if !prior.landed && again.oldest.is_none() {
+            again.oldest = .Some(file_choice(files, prior.words))
+        }
+    }
+    move again
+}
+
+priv fn interrupted_choice(repo: Repo, primary: str) -> Option<Choice>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let count = catalog.MODELS.len()
+    let sql = """
+        SELECT json_array(kind, words, coalesce(body ->> '$.source',
+            body ->> '$.formula.file', body ->> '$.path', '.'))
+        FROM line WHERE outcome='interrupted' AND takes < $count
+            AND kind IN ('project', 'behaviour', 'invariant') ORDER BY run, id LIMIT 1
+        """
+    let rows = repo.query(sql)?
+    if rows.is_empty() { return .None }
+    let item = std.json.decode<Vec<str>>(rows[0])?
+    assert item.len() == 3
+    let step = match item[0] {
+        "invariant" => "find",
+        "project" if item[2] != "." && !item[2].ends_with(".tla") => "read",
+        _ => "derive",
+    }
+    let first = First { step, words: item[1].clone() }
+    let target = if item[2] == "." { primary.clone() } else { item[2].clone() }
+    .Some(Choice { target, primary: primary.clone(), first: .Some(first) })
+}

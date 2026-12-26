@@ -1,0 +1,137 @@
+namespace symbiote
+
+priv fn saved_error(before: str, reason: str) -> Error {
+    let line = before.count("\n") + 1
+    let start = if (try before.rfind("\n")) is .Ok(at) { at + 1 } else { 0 }
+    let column = before.len() - start
+    Error { message: "$reason at line $line column $column" }
+}
+
+priv fn saved_fields(object: std.json.Cursor, before: str, allowed: Vec<str>, required: Vec<str>)
+    fails { Error, std.json.Bad } {
+    let fields = object
+    let seen: Set<str> = []
+    while fields.next_field()? is .Some(field) {
+        let key = field.key_str()?.clone()
+        if !allowed.is_empty() && !allowed.contains(key) {
+            let names = std.text.join(allowed, "`, `")
+            fail saved_error(before, "unknown field `$key`, expected one of `$names`")
+        }
+        seen.insert(key)
+    }
+    for key in required {
+        if !seen.contains(key) { fail saved_error(before, "missing field `$key`") }
+    }
+}
+
+priv fn trace_fields(raw: str) fails { Error, std.json.Bad } {
+    let root = std.json.Cursor.new(raw)
+    while root.next_field()? is .Some(field) {
+        if field.key_str()? != "run" { continue }
+        let ticket = std.text.from_utf8_lossy(field.value.raw()?)
+        let end = root.offset()
+        saved_fields(std.json.Cursor.new(ticket), raw[..end], [], ["id", "base", "target"])?
+    }
+    let required: Vec<str> = ["version", "run", "started_ms", "companions", "changed", "stages"]
+    saved_fields(std.json.Cursor.new(raw), raw, [], required)?
+}
+
+priv fn row_fields(raw: str) fails { Error, std.json.Bad } {
+    let row = std.json.Cursor.new(raw)
+    let name = row.field("kind")?.as_str()?
+    let .Some(kind) = queue.Kind.parse(name) else { fail saved_error(raw, "unknown row kind") }
+    let body = row.field("body")?
+    match kind {
+        .Project => saved_fields(body, raw, ["path", "oid", "part"], ["path", "oid", "part"])?,
+        .Behaviour => {
+            saved_fields(body, raw, ["source", "quote", "wrong"], ["source", "quote"])?
+            for key in ["source", "quote"] {
+                check_text(std.text.from_utf8_lossy(body.field(key)?.raw()?), raw)?
+            }
+        },
+        .Invariant => saved_fields(body, raw, [
+            "formula", "harm", "spans", "wrong", "is_source_wrong", "overruled"
+        ], ["harm"])?,
+        .Files => saved_fields(body, raw, ["how", "files", "read"], ["how", "files"])?,
+        .Bug => saved_fields(body, raw, [
+            "target", "runtime", "claim", "finder", "hunt", "undo", "overruled"
+        ], [])?,
+        .Approval => {
+            let item = body
+            if item.next_field()?.is_some() && (try body.decode<Approval>()).is_err() {
+                fail saved_error(raw, "data did not match any variant of untagged enum Approved")
+            }
+        },
+        .Proof | .Fix => (),
+    }
+}
+
+priv fn check_saved_rows(repo: Repo, sql: str) needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    for record in repo.query(sql)? { row_fields(record)? }
+}
+
+priv fn check_preview_rows(repo: Repo) needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let rules = "SELECT record FROM line WHERE kind='invariant' AND added_by='symbiote'"
+    check_saved_rows(repo, rules)?
+    let newest = """
+        SELECT place.record FROM place JOIN line AS rule ON rule.id = place.parent
+        WHERE iif(rule.kind = 'bug', place.state <> 'done',
+            rule.outcome NOT IN ('stale', 'declined', 'disputed'))
+            AND place.outcome IS NOT 'stale'
+        ORDER BY place.id
+        """
+    check_saved_rows(repo, newest)?
+}
+
+priv fn check_text(token: str, before: str) fails { Error } {
+    if token.starts_with("\"") { return }
+    let kind = if token == "null" {
+        "null"
+    } else if token == "true" || token == "false" {
+        "boolean `$token`"
+    } else if token.starts_with("[") {
+        "sequence"
+    } else if token.starts_with("{") {
+        "map"
+    } else if token.contains(".") || token.contains("e") || token.contains("E") {
+        "floating point `$token`"
+    } else {
+        "integer `$token`"
+    }
+    fail saved_error(before, "invalid type: $kind, expected a string")
+}
+
+priv fn check_text_field(raw: str, name: str) fails { Error, std.json.Bad } {
+    let cursor = std.json.Cursor.new(raw)
+    while cursor.next_field()? is .Some(field) {
+        if field.key_str()? != name { continue }
+        let token = std.text.from_utf8_lossy(field.value.raw()?)
+        check_text(token, raw[..cursor.offset()])?
+    }
+}
+
+priv fn check_text_array(raw: str) fails { Error, std.json.Bad } {
+    let cursor = std.json.Cursor.new(raw)
+    while cursor.next_elem()? is .Some(item) {
+        let token = std.text.from_utf8_lossy(item.raw()?)
+        check_text(token, raw[..cursor.offset()])?
+    }
+}
+
+priv fn check_row_traces(repo: Repo, runs: Vec<u64>)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    assert runs.len() <= LISTED_MAX * 32
+    let start: u64 = 0
+    while start < runs.len() {
+        let end = std.num.min(start + 32, runs.len())
+        let ids = std.json.encode(runs.slice(start, end))
+        let sql = """
+            SELECT trace.record FROM json_each('$ids') AS ids
+            JOIN trace ON trace.id = ids.value ORDER BY ids.key
+            """
+        for record in repo.query(sql)? { let _ = decode_trace(record)? }
+        start = end
+    }
+}

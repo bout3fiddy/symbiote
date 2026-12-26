@@ -1,0 +1,153 @@
+namespace symbiote
+
+priv fn request_turn(chat: Conversation, profile: catalog.Profile) -> str fails { Error } {
+    let messages: Vec<provider.Message> = []
+    for line in chat.messages {
+        if line.system is .Some(text) {
+            messages.push(.System(text.clone()))
+        } else if line.user is .Some(text) {
+            messages.push(.User(text.clone()))
+        } else if line.assistant is .Some(text) {
+            messages.push(.Assistant(text.clone()))
+        } else if line.batch is .Some(batch) {
+            messages.push(.Calls {
+                text: batch.text.clone(), reasoning: batch.reasoning.clone(),
+                calls: batch.calls.clone(),
+            })
+        } else if line.tool is .Some(tool) {
+            messages.push(.Tool { id: tool.id.clone(), content: tool.content.clone() })
+        } else {
+            fail Error { message: "missing conversation message" }
+        }
+    }
+    assert messages.len() == chat.messages.len()
+    assert profile.id == chat.model
+    provider.encode(provider.Request {
+        profile: profile.clone(), effort: .Medium, max_tokens: 1024, messages, can_call: true,
+    }, false)?
+}
+
+priv fn tool_reply(actions: Vec<str>) -> str {
+    let calls: Vec<str> = []
+    for action in actions {
+        let args = "{\"command\":\"${action}\"}"
+        let function = "{\"name\":\"run\",\"arguments\":$args}"
+        calls.push("{\"type\":\"function\",\"function\":$function}")
+    }
+    let body = std.text.join(calls, ",")
+    "{\"choices\":[{\"message\":{\"tool_calls\":[$body]},\"finish_reason\":\"tool_calls\"}]}"
+}
+
+priv fn scripted_reply(job: DialogueTask, chat: Conversation) -> str {
+    if chat.turns == 0 { return tool_reply(["write", "check"]) }
+    let tool = chat.messages[chat.messages.len() - 1].tool
+    let result = if tool is .Some(item) { item.content } else { "" }
+    if result == "exit 0\n" || result.starts_with("Symbiote stopped") {
+        return tool_reply(["reconcile"])
+    }
+    assert result.starts_with("exit 0\n")
+    let answer = "{}"
+    if job.who == "repair" {
+        assert result.contains("clamp=fixed") && !result.contains("tidy")
+        assert result.contains("spare") != job.revision
+    } else {
+        assert result.count("noted") == 1
+        if job.who.starts_with("review") {
+            assert result.contains("clamp=fixed") && result.count("tidy") == 1
+        }
+        let vote = !result.contains("spare")
+        answer = "{\"approve\":$vote}"
+    }
+    let message = "{\"content\":${std.json.encode(answer)}}"
+    "{\"choices\":[{\"message\":$message,\"finish_reason\":\"stop\"}]}"
+}
+
+priv fn ask_again(job: DialogueTask, mut chat: Conversation, mut trial: Trial) -> bool
+    needs { store.SQLite } fails { Error } {
+    if chat.reply.is_some() { return true }
+    let .Some(profile) = catalog.resolve(chat.model) else {
+        fail Error { message: "unknown replay model" }
+    }
+    save_talk(job, chat)?
+    let at = chat.messages.len()
+    let idle: u64 = 0
+    while at > 0 {
+        at -= 1
+        let .Some(tool) = chat.messages[at].tool else { break }
+        if tool.content.starts_with("Symbiote stopped before") {
+            idle += 1
+        } else if tool.content.starts_with("Symbiote stopped while") {
+            trial.cut_off += 1
+            trial.idle += idle
+            idle = 0
+        }
+    }
+    assert idle == 0
+    trial.requests.push(request_turn(chat, profile)?)
+    let request = trial.requests.len()
+    if trial.stop == .BeforeReply(request) { return false }
+    let reply = provider.decode(profile, scripted_reply(job, chat))?
+    let finish = if reply.finish == .Stop { "Stop" } else { "ToolCalls" }
+    chat.reply = .Some(SavedReply {
+        text: reply.text, reasoning: reply.reasoning, calls: reply.calls,
+        finish, usage: reply.usage,
+    })
+    save_talk(job, chat)?
+    trial.stop != .AfterReply(request)
+}
+
+priv fn start_dialogue(job: DialogueTask) -> Conversation
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    if read_talk(job)? is .Some(saved) {
+        if continuation(job, saved)? is .Some(chat) { return move chat }
+    }
+    let prompt = if job.revision { "revised" } else { "first" }
+    Conversation {
+        model: catalog.GLM, base: job.base.clone(), copy: job.copy.clone(),
+        messages: [
+            Utterance { system: .Some("Scripted fixture") },
+            Utterance { user: .Some("Clamp") },
+            Utterance { user: .Some("${job.who} $prompt") },
+        ],
+    }
+}
+
+priv fn dialogue_step(job: DialogueTask, mut trial: Trial) -> bool
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let chat = start_dialogue(job)?
+    while chat.answer.is_none() {
+        assert chat.turns <= 3
+        if !ask_again(job, mut chat, mut trial)? { return false }
+        let .Some(reply) = chat.reply.clone() else { fail Error { message: "missing reply" } }
+        chat.reply = .None
+        chat.turns += 1
+        if reply.calls.is_empty() {
+            assert reply.finish == "Stop"
+            chat.answer = provider.extract_json(reply.text)
+            assert chat.answer.is_some()
+            save_talk(job, chat)?
+            if trial.stop == .AfterAnswer(trial.requests.len()) { return false }
+        } else {
+            assert reply.finish == "ToolCalls"
+            let batch = ToolBatch {
+                text: reply.text.clone(), reasoning: reply.reasoning.clone(), calls: reply.calls,
+            }
+            for i in 0..batch.calls.len() {
+                if batch.calls[i].id.is_empty() { batch.calls[i].id = "call_${chat.turns}_$i" }
+            }
+            chat.messages.push(Utterance { batch: .Some(batch.clone()) })
+            save_talk(job, chat)?
+            if !fake_batch(job, mut chat, batch.calls, mut trial)? { return false }
+        }
+    }
+    let .Some(answer) = chat.answer.clone() else { fail Error { message: "missing answer" } }
+    let last = chat.messages.len() - 1
+    if chat.messages[last].assistant.is_none() {
+        chat.messages.push(Utterance { assistant: .Some(answer.encode()) })
+        save_talk(job, chat)?
+    }
+    if (try answer.get("approve")) is .Ok(vote) {
+        trial.votes.push(vote.as_bool() ?? false)
+    }
+    true
+}

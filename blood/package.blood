@@ -5,7 +5,8 @@ Package {
     entry: "symbiote.main"
     caps: [.Env, .Stdio, .Fs, .Process, .Clock, .Net]
     ffi: Ffi {
-        symbols: ["sqlite3_open_v2", "sqlite3_close", "sqlite3_busy_timeout", "sqlite3_step",
+        symbols: ["sqlite3_open_v2", "sqlite3_errmsg", "sqlite3_close", "sqlite3_busy_timeout",
+            "sqlite3_step",
             "sqlite3_column_bytes", "sqlite3_column_text", "sqlite3_prepare_v2",
             "sqlite3_stmt_readonly", "sqlite3_finalize", "sqlite3_column_count",
             "sqlite3_exec", "sqlite3_bind_text", "socket", "sendto", "close"]

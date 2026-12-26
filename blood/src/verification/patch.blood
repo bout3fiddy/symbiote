@@ -103,7 +103,7 @@ priv fn Plan.validate(plan: Plan, files: [Patch]) fails { symbiote.Error } {
     let limit = plan.files_max()
     if files.is_empty() { fail invalid("edit changed no files") }
     if files.len() > limit {
-        fail invalid("edit touches §{files.len()} files, exceeding max_files $limit")
+        fail invalid("edit touches ${files.len()} files, exceeding max_files $limit")
     }
     let fix = files.any { file => plan.editable.contains(file.path) }
     if fix && plan.undo {
@@ -133,7 +133,7 @@ priv fn Plan.validate(plan: Plan, files: [Patch]) fails { symbiote.Error } {
             let old = nonempty(original)
             let new = nonempty(file.contents)
             if old.saturating_sub(new) > PROD_NET_DELETED_LINES_MAX {
-                let reason = "edit deletes too many lines in §{file.path} (max "
+                let reason = "edit deletes too many lines in ${file.path} (max "
                 reason.push("$PROD_NET_DELETED_LINES_MAX net deleted lines); ")
                 reason.push("fix the root cause without removing features")
                 fail invalid(reason)

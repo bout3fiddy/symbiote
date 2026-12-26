@@ -1,0 +1,99 @@
+namespace symbiote
+
+priv fn competing(home: str, now: u64) -> Vec<meter.Sent>
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let owner = budget.Origin { project: "elsewhere", run: 1, attempt: now }
+    budget.change(home, now) { mut ledger =>
+        let open: Vec<meter.Sent> = []
+        for _ in 0..6 {
+            let .Sent(sent) = ledger.send("finder", .Some(owner.clone()))? else {
+                fail Error { message: "too few places" }
+            }
+            open.push(move sent)
+        }
+        assert ledger.runs_elsewhere("elsewhere")? == 0
+        move open
+    }?
+}
+
+priv fn service_crowded(repo: Repo, scratch: str, sample: Sample, now: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "crowded-")?
+    defer { temp.close_quiet() }
+    let home = temp.path()
+    std.sys.write_text(std.path.join(repo.root, "other.py"), sample.source)?
+    let _ = fixture_git(repo.root, ["add", "other.py"])?
+    let _ = fixture_git(repo.root, ["commit", "-qm", "Second target"])?
+    let one = service_place(repo, sample.path)?
+    let two = service_place(repo, "other.py")?
+    let c = Controller { hunts_per_day: 2 }
+    let f = c.flight(meter.Account.new(now), now)
+    let .Some(task) = f.pick(repo, 2, 0, now, .None)? else {
+        fail Error { message: "missing first hunt" }
+    }
+    let held = service_begin(repo, task, now)?
+    let id = held.trace.run.id
+    assert held.trace.run.row == .Some(one)
+    f.start(id)
+    let calls = competing(home, now)?
+    let elsewhere = budget.change(home, now) { mut b => b.runs_elsewhere(repo.state)? }?
+    let funds = budget.account(home, now)?
+    f.tick(mut funds, now, queue.WORKERS_MAX)
+    assert elsewhere == 1 && f.width == 3
+    assert f.pick(repo, 2, elsewhere, now, .None)?.is_none()
+    assert hunts_today(repo)? == 1
+    let row = add_entry(repo, Entry {
+        kind: .Bug, words: "Check another limit", files: ["other.py"],
+        parent: .None, probe: .None, patch: .None, overrules: []
+    })?
+    let at = now + RAMP_MS
+    f.tick(mut funds, at, queue.WORKERS_MAX)
+    let .Some(next) = f.pick(repo, 2, elsewhere, at, .None)? else {
+        fail Error { message: "a long hunt blocked a report" }
+    }
+    let search = service_begin(repo, next, at)?
+    let found = search.trace.run.id
+    assert search.trace.run.row == .Some(row) && search.trace.run.target == "."
+    f.start(found)
+    assert repo.jobs()?.len() == 2 && hunts_today(repo)? == 1
+    let answered = service_answer(repo, mut search, .Rows([]), at)?
+    f.finish(found, .Some(answered), .None)
+    f.finish(id, .None, .Some("invalid reply"))
+    assert c.after(f, repo, at, PendingWork {})? == ("complete", 0)
+    budget.change(home, at) { mut b =>
+        for sent in calls { b.settle(sent, .Refused)? }
+        assert b.runs_elsewhere(repo.state)? == 0
+    }?
+    service_continue(repo, home, id, two, at)?
+}
+
+priv fn service_continue(repo: Repo, home: str, id: u64, row: u64, at: u64)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let recovered = recover_service(repo, home, at)?
+    assert recovered.closed == [id]
+    let c = Controller { hunts_per_day: 2 }
+    let f = c.flight(budget.account(home, at)?, at)
+    let .Some(work) = f.pick(repo, 2, 0, at, .None)? else {
+        fail Error { message: "unclaimed pending round" }
+    }
+    assert work == .Resume(id)
+    let retry = service_resume(repo, work, at)?
+    f.start(id)
+    let end = service_answer(repo, mut retry, .Hunt(.None), at)?
+    f.finish(id, .Some(end), .None)
+    assert end == .NoFinding
+    let .Some(other) = f.pick(repo, 2, 0, at, .None)? else {
+        fail Error { message: "new allowance did not release a hunt" }
+    }
+    let last = service_begin(repo, other, at)?
+    let run = last.trace.run.id
+    f.start(run)
+    assert last.trace.run.row == .Some(row)
+    let answer = service_answer(repo, mut last, .Hunt(.None), at)?
+    f.finish(run, .Some(answer), .None)
+    assert c.after(f, repo, at, PendingWork {})? == ("complete", DAY_SECS)
+    assert hunts_today(repo)? == 2 && repo.jobs()?.is_empty()
+    assert repo.query(UNFINISHED)?.is_empty()
+}

@@ -21,9 +21,10 @@ priv struct Status {
 
 pub fn Repo.status(repo: Repo) -> str needs { std.sys.Fs, store.SQLite }
     fails { Error, std.sys.IoError, std.json.Bad } {
+    let jobs = repo.jobs()?
     let approvals = repo.approvals()?
     let controller = repo.controller(approvals)?
-    let recent = repo.values(RECENT)?
+    let recent = recent_runs(repo)?
     assert recent.len() <= HISTORY_MAX
     let counts = repo.query(HUNTS)?
     assert counts.len() <= 1
@@ -34,7 +35,7 @@ pub fn Repo.status(repo: Repo) -> str needs { std.sys.Fs, store.SQLite }
         bugs: repo.bugs()?,
         checkout: repo.root.clone(),
         hunts_today: hunts,
-        jobs: repo.jobs()?,
+        jobs,
         paused: std.sys.Fs.exists(std.path.join(repo.state, "paused"))?,
         running: repo.running()?,
         state_dir: repo.state.clone(),
@@ -82,14 +83,22 @@ pub fn Repo.bugs(repo: Repo) -> std.json.Value
 pub fn Repo.jobs(repo: Repo) -> Vec<std.json.Value>
     needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
     let sql = """
-        SELECT json_object('action', action, 'id', run.id, 'lens', run.record ->> '$.lens',
+        SELECT json_object('id', run.id, 'action', action,
+            'target', run.record ->> '$.run.target', 'lens', run.record ->> '$.lens',
             'model', coalesce(next.record ->> '$.hunter', (
                 SELECT body ->> '$.hunter' FROM line WHERE run = run.id AND state = 'taken'
-                    AND kind IN ('proof', 'fix') ORDER BY id DESC LIMIT 1)),
-            'target', run.record ->> '$.run.target')
+                    AND kind IN ('proof', 'fix') ORDER BY id DESC LIMIT 1)))
         FROM working JOIN run USING (id) LEFT JOIN next ON next.run = run.id ORDER BY run.id
         """
-    repo.values(sql)?
+    let jobs: Vec<std.json.Value> = []
+    for record in repo.query(sql)? {
+        let job = std.json.Value.parse(record)?
+        if (job.get("target") ?? .Null).as_str().is_none() {
+            check_text_field(record, "target")?
+        }
+        jobs.push(move job)
+    }
+    jobs
 }
 
 pub fn Repo.approvals(repo: Repo) -> Vec<std.json.Value>
@@ -98,7 +107,12 @@ pub fn Repo.approvals(repo: Repo) -> Vec<std.json.Value>
         SELECT record FROM line WHERE kind = 'approval' AND state <> 'done'
             AND run IS NOT NULL ORDER BY id
         """
-    validated_approvals(repo.values(sql)?)?
+    let rows: Vec<std.json.Value> = []
+    for record in repo.query(sql)? {
+        row_fields(record)?
+        rows.push(std.json.Value.parse(record)?)
+    }
+    validated_approvals(rows)?
 }
 
 priv fn Repo.controller(repo: Repo, approvals: Vec<std.json.Value>) -> std.json.Value
@@ -134,10 +148,22 @@ priv const HUNTS: str = """
     WHERE up.parent IS NULL AND kind = 'files' AND reported IS NOT TRUE
     """
 
-priv const RECENT: str = """
-    SELECT json_set(record -> '$.run', '$.outcome', record ->> '$.outcome')
-    FROM run WHERE record ->> '$.outcome' IS NOT NULL ORDER BY written DESC LIMIT 50
-    """
+priv fn recent_runs(repo: Repo) -> Vec<std.json.Value> needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let sql = """
+        SELECT json_object('run', record -> '$.run', 'outcome', record ->> '$.outcome')
+        FROM run WHERE record ->> '$.outcome' IS NOT NULL ORDER BY written DESC LIMIT $HISTORY_MAX
+        """
+    let recent: Vec<std.json.Value> = []
+    for raw in repo.query(sql)? {
+        let row = std.json.Cursor.new(raw)
+        let ticket = row.field("run")?.decode<Ticket>()?
+        let record = std.json.decode<Map<str, std.json.Value>>(std.json.encode(ticket))?
+        record.insert("outcome", row.field("outcome")?.decode<std.json.Value>()?)
+        recent.push(std.json.Value.parse(std.json.encode(record))?)
+    }
+    recent
+}
 
 priv const UNFINISHED: str = """
     SELECT json_object('after_ms', max(after_ms), 'cut_offs', max(cut_offs), 'id', id)

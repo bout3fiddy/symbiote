@@ -1,0 +1,113 @@
+namespace symbiote
+
+priv fn setup_dialogue(db: str) needs { std.sys.Fs, store.SQLite }
+    fails { Error, std.sys.IoError } {
+    let run = """
+        INSERT INTO run(id,record,written) VALUES(1,'{"outcome":null}',1),(2,'{}',2)
+        RETURNING id
+        """
+    let start = """
+        INSERT INTO next(run,record) VALUES(1,'{"stage":0}') RETURNING run
+        """
+    store.change(db) { tx =>
+        let runs = tx.rows(run, [])?
+        let rows = tx.rows(start, [])?
+        assert runs.len() == 2 && rows == ["1"]
+    }?
+}
+
+priv fn resume_dialogue(directory: str, mut trial: Trial) -> bool
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let db = std.path.join(directory, "symbiote.db")
+    let (done, after) = store.change(db) { tx =>
+        let attempt = trial.clone()
+        let done = dialogue_session(tx, directory, mut attempt)?
+        (done, move attempt)
+    }?
+    trial = move after
+    done
+}
+
+priv fn dialogue_session(tx: store.Transaction, directory: str, mut trial: Trial) -> bool
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError, std.json.Bad } {
+    let cursor = "SELECT record ->> '$.stage' FROM next WHERE run=1 AND cut_offs=0"
+    let stages = tx.rows(cursor, [])?
+    assert stages.len() == 1
+    let start = std.num.parse_u64(stages[0]) ?? std.u64.MAX
+    assert start < SPEAKERS.len()
+    let advance = """
+        UPDATE next SET record=json_set(record,'$.stage',CAST(?1 AS INTEGER)+1)
+        WHERE run=1 AND record ->> '$.stage'=CAST(?1 AS INTEGER) RETURNING run
+        """
+    let resumed = !trial.requests.is_empty()
+    for index in start..SPEAKERS.len() {
+        let job = dialogue_task(tx, directory, index)
+        let retry = resumed && index == start
+        let idle = if retry { check_restart(job, trial.stop)? } else { 0 }
+        if !dialogue_step(job, mut trial)? { return false }
+        if retry { assert trial.idle == idle }
+        let .Some(saved) = read_talk(job)? else { fail Error { message: "lost conversation" } }
+        let chat = saved.chat
+        assert saved.step == job.step && chat.answer.is_some()
+        assert chat.reply.is_none() && chat.original.is_some()
+        assert pending_calls(chat) == 0
+        assert chat.messages[chat.messages.len() - 1].assistant.is_some()
+        let rows = tx.rows(advance, ["$index"])?
+        assert rows == ["1"]
+    }
+    true
+}
+
+priv fn tidy_talks(directory: str, run: Option<u64>, mut copies: Set<str>)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    let db = std.path.join(directory, "symbiote.db")
+    let ended = """
+        DELETE FROM talk WHERE run IN (SELECT id FROM run WHERE record ->> '$.outcome' IS NOT NULL)
+        AND run NOT IN (SELECT run FROM line
+            WHERE kind='approval' AND state<>'done' AND run IS NOT NULL)
+        RETURNING run
+        """
+    let active = """
+        SELECT id FROM run WHERE record ->> '$.outcome' IS NULL
+        OR id IN (SELECT run FROM line WHERE kind='approval' AND state<>'done')
+        """
+    let (open, kept) = store.change(db) { tx =>
+        let _ = tx.rows(ended, [])?
+        let names = tx.rows("SELECT record ->> '$.copy' FROM talk ORDER BY run", [])?
+        (tx.rows(active, [])?, move names)
+    }?
+    let prefix = "talk-${short_digest(std.json.encode(directory))}-"
+    for name in copies.items() {
+        let .Ok(suffix) = (try name.strip_prefix(prefix)) else { continue }
+        let .Ok(split) = (try suffix.split_once("-")) else { continue }
+        let id = std.num.parse_u64(split.before) ?? 0
+        if id == 0 { continue }
+        if run.is_some() && run != .Some(id) && open.contains(split.before) { continue }
+        if kept.contains(name) { continue }
+        std.sys.Fs.remove(std.path.join(directory, name))?
+        let _ = copies.remove(name)
+    }
+}
+
+priv fn finish_dialogue(directory: str, mut trial: Trial)
+    needs { std.sys.Fs, store.SQLite } fails { Error, std.sys.IoError } {
+    let db = std.path.join(directory, "symbiote.db")
+    let pending = """
+        INSERT INTO line(kind,words,body,same,added_by,run)
+        VALUES('approval','scripted','{}','one','fixture',1) RETURNING run
+        """
+    let ready = "UPDATE run SET record=json_object('outcome','ready') WHERE id=1 RETURNING id"
+    store.change(db) { tx =>
+        let first = tx.rows(ready, [])?
+        let next = tx.rows(pending, [])?
+        assert first == ["1"] && next == first
+    }?
+    tidy_talks(directory, .Some(1), mut trial.copies)?
+    assert trial.copies.len() == 5
+    let done = "UPDATE line SET state='done', outcome='landed' WHERE run=1 RETURNING run"
+    let rows = store.change(db) { tx => tx.rows(done, [])? }?
+    assert rows == ["1"]
+    tidy_talks(directory, .Some(1), mut trial.copies)?
+    assert trial.copies.is_empty()
+    assert store.rows(db, "SELECT who FROM talk")?.is_empty()
+}

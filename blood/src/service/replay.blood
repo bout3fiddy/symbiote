@@ -1,0 +1,152 @@
+namespace symbiote
+
+priv fn service_replay(scratch: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let temp = std.r#test.TempDir.new_in(scratch, "service-")?
+    defer { temp.close_quiet() }
+    let example = sample("python")?
+    let home = temp.path()
+    let repo = fixture_repo(temp.join("single")?, example)?
+    repo.folder()?
+    let now = time_ms()?
+    service_signals(now)
+    service_ramp(now)
+    service_pauses(repo)?
+    service_single(repo, example, home, now)?
+    let interrupted = fixture_repo(temp.join("crash")?, example)?
+    interrupted.folder()?
+    service_crashes(interrupted, home, example, time_ms()?)?
+    let shared = fixture_repo(temp.join("busy")?, example)?
+    shared.folder()?
+    service_crowded(shared, home, example, time_ms()?)?
+}
+
+priv fn service_signals(now: u64) {
+    let c = Controller {}
+    assert c.login.open(.Some(0), .Denied) == "github_attention"
+    assert c.login.open(.Some(0), .Available) == "github_attention"
+    assert c.login.attempts == 1
+    assert c.sync(false, now)
+    c.woken = false
+    assert c.receive(["auth"]) == 1
+    assert c.woken && !c.sync(false, now)
+    assert c.login.open(.Some(0), .Denied) == "github_attention"
+    assert c.login.attempts == 1
+    assert c.receive(["work"]) == 1
+    assert c.login.open(.Some(0), .Denied) == "github_attention"
+    assert c.login.attempts == 2
+    assert c.login.open(.Some(1), .Available) == "delivery"
+    assert !c.sync(true, now)
+    c.login.renew()
+    assert c.login.open(.Some(1), .Pending) == "github_login_pending"
+    assert c.receive(["work", "auth"]) == 2
+    assert c.login.open(.Some(1), .Available) == "delivery"
+    assert c.login.attempts == 4
+    assert c.sync(false, now)
+    assert !c.sync(false, now + 1000)
+    assert c.sync(false, now + queue.REMOTE_WAKE_SECS * 1000)
+    assert c.receive(Vec.filled(SIGNALS_MAX + 1, "auth")) == SIGNALS_MAX
+}
+
+priv fn service_pauses(repo: Repo)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let delivery = PendingWork { delivering: true }
+    let c = Controller {}
+    for expected in [1u64, 2, 4] {
+        let event = c.blocked(repo, .Down, PendingWork {})? ?? ("missing", 0)
+        assert event.0 == "sandbox_unavailable" && event.1 == expected
+        c.mark(repo, event.0, event.1)?
+        let saved: Option<ControllerNotice> = repo.saved("service.json", STATUS_BYTES_MAX)?
+        let .Some(seen) = saved else { fail Error { message: "no controller notice" } }
+        assert seen.pid == std.sys.Process.pid() && seen.wait_secs == expected
+        assert seen.event == event.0 && seen.hunts_per_day == 1
+    }
+    let over = c.blocked(repo, .Delayed(meter.DAY_MS + 1), PendingWork {})?
+    assert over == .Some(("provider_budget", DAY_SECS))
+    assert c.blocked(repo, .Delayed(1001), PendingWork {})? == .Some(("provider_budget", 2))
+    let _ = repo.pause(true)?
+    assert c.blocked(repo, .Down, PendingWork {})? == .Some(("paused", DAY_SECS))
+    assert c.blocked(repo, .Free, delivery)? == .Some(("paused", queue.DELIVERY_WAIT_SECS))
+    assert repo.query("SELECT id FROM run")?.is_empty()
+    let _ = repo.pause(false)?
+    assert c.blocked(repo, .Free, PendingWork {})?.is_none()
+    assert c.blocked(repo, .Down, PendingWork {})? == .Some(("sandbox_unavailable", 1))
+}
+
+priv fn service_single(repo: Repo, example: Sample, home: str, now: u64)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, store.SQLite }
+    fails { Error, std.sys.IoError, std.json.Bad } {
+    let delivery = PendingWork { delivering: true }
+    let c = Controller { once: true, auto_land: true }
+    let base = repo.base()?
+    let blocked: Option<Option<(str, u64)>> = try c.blocked(repo, .Down, PendingWork {})
+    assert blocked.is_none() && base == repo.base()?
+    assert c.blocked(repo, .Free, delivery)? == .Some(("delivery", 0))
+    let row = service_place(repo, example.path)?
+    let funds = meter.Account.new(now)
+    let first = c.flight(funds, now)
+    let .Some(task) = first.pick(repo, 1, 0, now, .None)? else {
+        fail Error { message: "missing initial hunt" }
+    }
+    let run = service_begin(repo, task, now)?
+    let id = run.trace.run.id
+    first.start(id)
+    assert id == 1 && run.trace.run.row == .Some(row)
+    assert first.pick(repo, 1, 0, now, .None)?.is_none()
+    let end = service_answer(repo, mut run, .Listed, now, .Some(example.claim.clone()))?
+    first.finish(id, .Some(end), .None)
+    assert end == .Written && hunts_today(repo)? == 1
+    assert c.after(first, repo, now, PendingWork {})? == ("complete", DAY_SECS)
+    let second = c.flight(funds, now)
+    let .Some(.Begin(job)) = second.pick(repo, 1, 0, now, .None)? else {
+        fail Error { message: "no proof after a finding" }
+    }
+    let proof = service_proof(repo, job, example, now)?
+    second.start(proof.trace.run.id)
+    let steps: Vec<decisions.Action> = []
+    let (fix, source) = finish_proposal(repo, example, home, mut steps, mut proof)?
+    assert fix == 2 && repo.approvals()?.len() == 1
+    assert steps[0] == .Prove
+    second.finish(fix, .Some(.Ready), .None)
+    assert c.after(second, repo, now, PendingWork {})? == ("ready", 0)
+    let _ = land(repo, fix)?
+    let result = single_trace(repo.query("SELECT record FROM trace WHERE id=$fix")?, fix)?
+    assert result.outcome == .Some("landed") && repo.approvals()?.is_empty()
+    assert base != repo.base()? && source == repo.blob(repo.base()?, example.path)?
+    let query = "SELECT outcome FROM line WHERE id=$row OR id=${job.id} ORDER BY id"
+    assert repo.query(query)? == ["written", "landed"]
+    let idle = c.flight(funds, now)
+    let daily = c.after(idle, repo, now, PendingWork {})?
+    assert daily == ("daily_limit", queue.REMOTE_WAKE_SECS)
+    assert c.after(idle, repo, now, delivery)? == ("daily_limit", queue.DELIVERY_WAIT_SECS)
+    c.mark(repo, "stopped", 0)?
+    let status = std.json.decode<Status>(repo.status()?)?
+    assert (status.controller.get("event") ?? .Null).as_str() == .Some("stopped")
+    assert !status.running && status.jobs.is_empty()
+}
+
+priv fn service_ramp(now: u64) {
+    let c = Controller {}
+    let funds = meter.Account.new(now)
+    let f = c.flight(funds, now)
+    let width = f.width
+    for _ in 0..width {
+        let request = funds.send("finder", now)
+        funds.settle(request, .Answered(1), now)
+    }
+    f.tick(mut funds, now + RAMP_MS - 1, queue.WORKERS_MAX)
+    assert f.width == width
+    f.tick(mut funds, now + RAMP_MS, queue.WORKERS_MAX)
+    assert funds.flights.to_u64() == width + 1
+    funds.refused(.Concurrency, 0, now + RAMP_MS)
+    f.tick(mut funds, now + RAMP_MS, queue.WORKERS_MAX)
+    assert f.width == (width + 1) / 2
+    assert f.baseline.today.concurrency_refusals == 1
+    f.tick(mut funds, now + RAMP_MS, 1)
+    assert f.width == 1
+    f.batch.drain()
+    f.tick(mut funds, now + RAMP_MS, queue.WORKERS_MAX)
+    assert f.width == 0
+}

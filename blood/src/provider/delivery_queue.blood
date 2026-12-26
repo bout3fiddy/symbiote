@@ -1,0 +1,108 @@
+namespace symbiote.provider
+
+priv fn replay_queued(original: Host) fails { symbiote.Error } {
+    let host = original.clone()
+    host.can_rerun = true
+    let first = Delivery { base: host.main.clone() }
+    let next = Delivery { base: host.main.clone(), recheck: true }
+    assert deliver_once(mut first, mut host)? == .Publish
+    assert deliver_once(mut first, mut host)? == .Merge
+    assert deliver_once(mut next, mut host)? == .Rebase
+    next.base = host.main.clone()
+    assert deliver_once(mut next, mut host)? == .Publish
+    host.gate = .Running
+    host.base_gate = .Running
+    for _ in 0..2 {
+        assert deliver_once(mut next, mut host)? == .Wait
+        assert deliver_once(mut first, mut host)? == .Wait
+        assert host.branch.is_some() && host.merges == 1
+    }
+    next.recheck = false
+    for failure in [false, true] {
+        main_finishes_first(first, next, host, failure)?
+        main_finishes_last(first, next, host, failure)?
+    }
+    cancelled_check(first, host)?
+    host.gate = .Failed
+    host.names = ["short lines"]
+    for _ in 0..2 { assert deliver_once(mut next, mut host)? == .Reject }
+    assert next.receipt is .Some(DeliveryReceipt { outcome: .Rejected, .. })
+    assert host.reruns == 1 && host.merges == 1
+    assert first.receipt.is_none()
+}
+
+priv fn main_finishes_first(
+    before: Delivery, waiting: Delivery, original: Host, failure: bool,
+) fails { symbiote.Error } {
+    let first = before.clone()
+    let second = waiting.clone()
+    let host = original.clone()
+    host.gate = if failure { .Failed } else { .Passed }
+    if failure {
+        host.base_gate = .Failed
+        for _ in 0..10 {
+            assert deliver_once(mut second, mut host)? == .Wait
+            assert host.reruns == 0 && second.tries == 0
+        }
+        assert deliver_once(mut first, mut host)? == .Wait
+        assert host.rerun_head == .Some(first.phase.sha() ?? "")
+    }
+    host.base_gate = .Passed
+    assert deliver_once(mut first, mut host)? == .Learn
+    assert host.branch == second.phase.sha()
+    assert first.receipt is .Some(DeliveryReceipt { outcome: .Landed, .. })
+    let last = first.receipt.clone()
+    assert deliver_once(mut first, mut host)? == .Learn
+    assert first.receipt == last && host.branch.is_some()
+    host.gate = .Passed
+    assert deliver_once(mut second, mut host)? == .Merge
+    assert deliver_once(mut second, mut host)? == .Learn
+    assert host.merges == 2 && host.branch.is_none()
+}
+
+priv fn main_finishes_last(
+    before: Delivery, waiting: Delivery, original: Host, failure: bool,
+) fails { symbiote.Error } {
+    let first = before.clone()
+    let second = waiting.clone()
+    let host = original.clone()
+    host.gate = .Passed
+    assert deliver_once(mut second, mut host)? == .Merge
+    assert host.merges == 2 && first.receipt.is_none()
+    host.gate = .Running
+    assert deliver_once(mut second, mut host)? == .Wait
+    host.gate = if failure { .Failed } else { .Passed }
+    host.base_gate = .Passed
+    if failure { assert deliver_once(mut second, mut host)? == .Wait }
+    assert deliver_once(mut second, mut host)? == .Learn
+    host.latest = .Some(host.gate)
+    host.gate = .Passed
+    assert deliver_once(mut first, mut host)? == .Learn
+    let .Some(a) = first.receipt else { fail problem("lost earlier merge") }
+    let .Some(b) = second.receipt else { fail problem("lost later merge") }
+    assert a.own == .Some(.Passed) && a.before.is_none()
+    assert a.gate == b.gate && (b.gate == .Failed) == failure
+    assert a.merged != b.merged && b.merged == .Some(host.main.clone())
+    assert b.own == .Some(b.gate)
+}
+
+priv fn cancelled_check(before: Delivery, original: Host) fails { symbiote.Error } {
+    let job = before.clone()
+    let host = original.clone()
+    let ours = host.main.clone()
+    host.gate = .Missing
+    assert deliver_once(mut job, mut host)? == .Wait
+    assert host.rerun_head == .Some(ours.clone())
+    host.main = "a".repeat(40)
+    host.latest = .Some(.Running)
+    assert deliver_once(mut job, mut host)? == .Wait
+    assert host.reruns == 1
+    host.latest = .Some(.Failed)
+    assert deliver_once(mut job, mut host)? == .Wait
+    assert host.rerun_head == .Some(host.main.clone())
+    host.latest = .Some(.Passed)
+    assert deliver_once(mut job, mut host)? == .Learn
+    let .Some(receipt) = job.receipt else { fail problem("lost cancelled check") }
+    assert receipt.own == .Some(.Missing) && receipt.gate == .Passed
+    assert receipt.merged == .Some(ours)
+}

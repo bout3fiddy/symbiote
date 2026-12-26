@@ -1,0 +1,150 @@
+namespace symbiote
+
+priv const TALK_BYTES_MAX: u64 = 4 * 1024 * 1024
+priv const REUSED_BYTES_MAX: u64 = 1280 * 1024
+
+@derive(std.Json)
+priv struct ToolResult { id: str, content: str }
+
+@derive(std.Json)
+priv struct ToolBatch {
+    text: str
+    reasoning: Option<str>
+    calls: Vec<provider.ToolCall>
+}
+
+@derive(std.Json)
+priv struct Utterance {
+    @std.Json(rename: "System", omit_empty)
+    system: Option<str> = .None
+    @std.Json(rename: "User", omit_empty)
+    user: Option<str> = .None
+    @std.Json(rename: "Assistant", omit_empty)
+    assistant: Option<str> = .None
+    @std.Json(rename: "Calls", omit_empty)
+    batch: Option<ToolBatch> = .None
+    @std.Json(rename: "Tool", omit_empty)
+    tool: Option<ToolResult> = .None
+}
+
+@derive(std.Json)
+priv struct SavedReply {
+    text: str
+    reasoning: Option<str>
+    calls: Vec<provider.ToolCall>
+    finish: str
+    usage: provider.Usage
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Conversation {
+    model: str
+    line: Vec<str> = []
+    instead_of: Option<str> = .None
+    messages: Vec<Utterance> = []
+    partial: str = ""
+    slack: u64 = 0
+    turns: u64 = 0
+    corrections: decisions.Corrections = decisions.Corrections.new()
+    wrapping: bool = false
+    warned: bool = false
+    forced: bool = false
+    late: u64 = 0
+    base: str
+    copy: str
+    original: Option<str> = .None
+    reply: Option<SavedReply> = .None
+    answer: Option<std.json.Value> = .None
+}
+
+priv struct DialogueTask {
+    tx: store.Transaction
+    directory: str
+    run: u64
+    step: str
+    who: str
+    base: str
+    copy: str
+    original: str
+    revision: bool
+}
+
+priv fn save_talk(job: DialogueTask, chat: Conversation) needs { store.SQLite }
+    fails { Error } {
+    assert job.run > 0 && !job.who.is_empty()
+    assert job.copy == chat.copy && !chat.messages.is_empty()
+    let record = std.json.encode(chat)
+    if record.len() > TALK_BYTES_MAX { fail Error { message: "conversation too large" } }
+    let sql = """
+        INSERT INTO talk(run, who, step, record) VALUES (?1, ?2, ?3, ?4)
+        ON CONFLICT(run, who) DO UPDATE SET step = excluded.step, record = excluded.record
+        RETURNING run
+        """
+    let saved = job.tx.rows(sql, ["${job.run}", job.who.clone(), job.step.clone(), record])?
+    assert saved == ["${job.run}"]
+}
+
+@derive(std.Json)
+priv struct SavedTalk { step: str, chat: Conversation }
+
+priv fn read_talk(job: DialogueTask) -> Option<SavedTalk> needs { store.SQLite }
+    fails { Error, std.json.Bad } {
+    let sql = """
+        SELECT json_object('step', step, 'chat', json(record))
+        FROM talk WHERE run = ?1 AND who = ?2
+        """
+    let rows = job.tx.rows(sql, ["${job.run}", job.who.clone()])?
+    assert rows.len() <= 1
+    if rows.is_empty() { return .None }
+    .Some(std.json.decode<SavedTalk>(rows[0])?)
+}
+
+priv fn continuation(job: DialogueTask, saved: SavedTalk) -> Option<Conversation>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let chat = saved.chat.clone()
+    if chat.base != job.base || chat.messages.is_empty() { return .None }
+    if chat.copy != job.copy {
+        chat.original = .None
+    } else if chat.original.is_some() {
+        if !std.sys.Fs.exists(std.path.join(job.directory, job.copy))? { return .None }
+    }
+    if saved.step == job.step {
+        if chat.copy != job.copy { return .None }
+        if chat.answer.is_none() { restore_calls(mut chat) }
+        return .Some(move chat)
+    }
+    let size = std.json.encode(chat.messages).len()
+    if chat.answer.is_none() || size > REUSED_BYTES_MAX { return .None }
+    let reason = if job.who == "repair" {
+        "Your answer was checked. Remove the spare line."
+    } else {
+        "That patch was refused. Review the revised copy."
+    }
+    chat.messages.push(Utterance { user: .Some(reason) })
+    .Some(Conversation {
+        model: chat.model, line: chat.line, messages: chat.messages, base: chat.base,
+        copy: job.copy.clone(), original: chat.original, slack: size.saturating_sub(496 * 1024)
+    })
+}
+
+priv fn restore_calls(mut chat: Conversation) {
+    let cut = "Symbiote stopped while this command ran and has started again. The command "
+    cut.push("was ended and its output is lost, but it may have done part of its work: ")
+    cut.push("look before you repeat it.")
+    let idle = "Symbiote stopped before this command began, so nothing of it ran. "
+    idle.push("Call it again if you still need it.")
+    let end = chat.messages.len()
+    let start = end
+    while start > 0 && chat.messages[start - 1].tool.is_some() { start -= 1 }
+    if start == 0 { return }
+    let .Some(batch) = chat.messages[start - 1].batch.clone() else { return }
+    let done = end - start
+    assert done <= batch.calls.len() && batch.calls.len() <= provider.TOOL_CALLS_MAX
+    for i in done..batch.calls.len() {
+        let content = if i == done { cut.clone() } else { idle.clone() }
+        let tool = ToolResult { id: batch.calls[i].id.clone(), content }
+        chat.messages.push(Utterance { tool: .Some(move tool) })
+    }
+    assert chat.messages.len() == start + batch.calls.len()
+}
