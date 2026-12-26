@@ -659,6 +659,13 @@ impl Trace {
     pub(crate) fn begin(&mut self, action: Action) -> Result<()> {
         ensure!(!self.is_pending(), "a stage is running");
         assert!(self.outcome.is_none());
+        let is_unpaid = |stage: &Stage| stage.result == "error" && stage.meter.calls.is_empty();
+        let why = |stage: &Stage| (stage.action, stage.meter.reason.clone());
+        if let [.., one, two] = &self.prior_attempts[..]
+            && (is_unpaid(one) && is_unpaid(two) && why(one) == why(two))
+        {
+            self.prior_attempts.pop();
+        }
         self.stages.push(Stage::pending(action, self.begun_ms()?));
         assert!(self.is_pending());
         Ok(())

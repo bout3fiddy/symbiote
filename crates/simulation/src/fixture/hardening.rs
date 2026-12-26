@@ -393,6 +393,9 @@ fn checked_on(
         run = ctl.round(&mut team)?.context("missing run")?;
     }
     assert_eq!(run.outcome, Outcome::Ready, "{fault:?}");
+    let pauses = &repo.inspect(run.ticket.id, false)?["prior_attempts"];
+    let pauses = pauses.as_array().map_or(0, Vec::len);
+    assert!(pauses <= 2, "{pauses} pauses fill the history");
     let ends = "SELECT json_array(record -> '$.action', record -> '$.result') FROM stage
         ORDER BY run, nr";
     let stages = repo.read(ends, [])?;
