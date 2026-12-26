@@ -97,6 +97,7 @@ table inet symbiote {
     chain output {
         type filter hook output priority filter; policy accept;
         meta skuid != "agent" accept
+        ct state established accept
         ip daddr 127.0.0.53 meta l4proto { tcp, udp } th dport 53 accept
         ip daddr $inner reject
         ip6 daddr != 2000::/3 reject

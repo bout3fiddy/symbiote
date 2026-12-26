@@ -5,7 +5,9 @@ failed=0
 secret=$(mktemp -p "$HOME")
 said=$(mktemp -p "$HOME")
 echo secret >"$secret"
-python3 -m http.server 18080 --bind 127.0.0.1 >/dev/null 2>&1 &
+served=$(mktemp -d)
+head -c 4M /dev/zero >"$served/large"
+python3 -m http.server 18080 --bind 127.0.0.1 --directory "$served" >/dev/null 2>&1 &
 server=$!
 site=https://github.com
 own=http://127.0.0.1:18080
@@ -22,7 +24,7 @@ drop() {
 
 end() {
     kill "$server" || :
-    rm -f "$secret" "$said"
+    rm -rf "$secret" "$said" "$served"
     drop
 }
 
@@ -90,7 +92,16 @@ rights() {
     expect blocked "no user namespace" check-a off "unshare --user true"
 }
 
+whole_answers() {
+    whole=0
+    for _ in $(seq 20); do
+        ! curl -sS -m 3 -o /dev/null "$own/large" 2>/dev/null || whole=$((whole + 1))
+    done
+    result "$whole" 20 "a server of the machine sends its large answers whole"
+}
+
 network() {
+    whole_answers
     expect blocked "no network of its own making" check-a off "ip link set lan down"
     expect blocked "no internet" check-a off "curl -sS -m 5 $site"
     expect blocked "no internet by address" check-a off "curl -sS -m 5 http://1.1.1.1"
