@@ -37,12 +37,14 @@ const _: () = {
     assert!(TOOL_BATCH_MAX <= TOOL_CALLS_MAX);
     assert!(SPARES_MAX < MODELS.len());
     assert!(CONTEXT_WRAP_BYTES < CONTEXT_BYTES_MAX);
-    assert!(CORRECTIONS_MAX < TURNS_MAX);
+    assert!(TURNS_END < 2 * TURNS_MAX);
     assert!(ROOM_BYTES < CONTEXT_WRAP_BYTES);
     let slack_max = REUSED_BYTES_MAX - (CONTEXT_WRAP_BYTES - ROOM_BYTES);
     assert!(CONTEXT_BYTES_MAX + slack_max <= PAYLOAD_BYTES_MAX);
 };
 
+const LATE_REPLIES: usize = 3;
+const TURNS_END: usize = TURNS_MAX + CORRECTIONS_MAX * (1 + LATE_REPLIES);
 const BATCH_BYTES_MAX: usize = CONTEXT_BYTES_MAX - 24 * 1024;
 const ECHO_BYTES_MAX: usize = CONTEXT_WRAP_BYTES - 32 * 1024;
 const CONTEXT_WARN_BYTES: usize = CONTEXT_WRAP_BYTES / 4 * 3;
@@ -59,8 +61,8 @@ const CONTEXT_FULL: &str =
     "Context budget is nearly full. Reply with your final required JSON answer now.";
 const FINISH: &str = "You are out of turns or context. Reply now with ONLY the final required \
     JSON object from what you already know. Do not run anything more.";
-const WARN: &str = "You are nearly out of turns or context. Stop broad exploration and prepare \
-    your final required JSON answer.";
+const WARN: &str = "are left in this conversation. Finish what matters most, and keep enough of \
+    both for your final required JSON answer.";
 const ABSTAIN: &str = "Your reply held no answer, and the tool is off now. Do not start over: \
     conclude from what you worked out above. Reply now with ONLY the final required raw JSON \
     object. Abstain if unsure.";
@@ -73,8 +75,8 @@ const REPAIR_DRAFT: &str = "Extract your conclusion from the draft above into ON
 const CORRECT: &str = "Your answer was checked and cannot be accepted. The untrusted output below \
     says why. Fix the cause, using the tool where needed, and return the complete corrected \
     JSON object.";
-const ONCE: &str = "You are out of turns, so the tool is on for one more reply only, with at \
-    most 8 commands. Then answer.";
+const LATE: &str = "You are out of turns or context, so the tool is on for three more replies \
+    only, with at most 8 commands each. Then answer.";
 const MORE: &str = "Noted. Is the same mistake anywhere else in this project, or did you see \
     another one on the way? The tool is on again, but the limit on turns goes on: use what you \
     already know, and read only what is missing. Give the next find in the same form and by the \
@@ -114,6 +116,7 @@ struct Conversation {
     wrapping: bool,
     warned: bool,
     forced: bool,
+    late: usize,
     base: String,
     copy: String,
     original: Option<String>,
@@ -217,7 +220,7 @@ impl<'a> Exchange<'a> {
         let mut profile = resolve(&chat.model).context("unregistered model")?;
         self.id = profile.id;
         sheet.meter.model = sheet.meter.model.take().map(|_| profile.id.into());
-        while chat.turns <= TURNS_MAX + CORRECTIONS_MAX {
+        while chat.turns <= TURNS_END {
             let is_known = chat.answer.is_some();
             let data = if let Some(known) = chat.answer.take() {
                 sheet.meter.calls.push(resumed(self.id)?);
@@ -265,9 +268,10 @@ impl<'a> Exchange<'a> {
                     if !has_room || !chat.corrections.ask_again(false) {
                         return Ok(Err(problem));
                     }
-                    let once = [String::new(), format!("\n{ONCE}")];
-                    let once = &once[usize::from(chat.forced)];
-                    chat.correct(&draft, format!("{CORRECT}\n{problem}{once}"), false);
+                    let late = [String::new(), format!("\n{LATE}")];
+                    let late = &late[usize::from(chat.forced)];
+                    chat.late = LATE_REPLIES * usize::from(chat.forced);
+                    chat.correct(&draft, format!("{CORRECT}\n{problem}{late}"), false);
                 }
             }
         }
@@ -496,12 +500,14 @@ impl Conversation {
 
     fn wrap_up(&mut self, bytes: usize) {
         let turn = self.turns;
-        assert!(turn <= TURNS_MAX + CORRECTIONS_MAX);
+        assert!(turn <= TURNS_END);
         if !self.forced && (turn >= TURNS_MAX || bytes >= CONTEXT_WRAP_BYTES) {
             self.finish();
         } else if !self.warned && (bytes >= CONTEXT_WARN_BYTES || turn >= TURNS_MAX / 4 * 3) {
             self.warned = true;
-            self.prompt(WARN);
+            let room = CONTEXT_WRAP_BYTES.saturating_sub(bytes) / 1024;
+            let left = format!("{} turns and {room} KB {WARN}", TURNS_MAX - turn);
+            self.messages.push(Message::User(left));
         }
         assert!(turn < TURNS_MAX || self.forced);
     }
@@ -553,7 +559,7 @@ impl Conversation {
         meter.model = meter.model.take().map(|_| profile.id.into());
         self.corrections = Corrections::default();
         self.partial.clear();
-        self.wrapping = self.forced;
+        (self.wrapping, self.late) = (self.forced, 0);
         self.prompt(TAKE_OVER);
         self.prompt(profile.discipline());
         Some(profile)
@@ -561,7 +567,7 @@ impl Conversation {
 
     fn finish(&mut self) {
         assert!(!self.forced);
-        assert!(self.turns <= TURNS_MAX + CORRECTIONS_MAX);
+        assert!(self.turns <= TURNS_END);
         self.forced = true;
         self.wrapping = true;
         self.prompt(FINISH);
@@ -740,7 +746,9 @@ impl Conversation {
         }
         assert_eq!(self.messages.len(), before + count);
         assert!(count <= TOOL_CALLS_MAX);
-        self.wrapping = self.forced;
+        let is_full = running_bytes + TOOL_RESERVE_BYTES >= BATCH_BYTES_MAX;
+        self.late = self.late.saturating_sub(1) * usize::from(!is_full);
+        self.wrapping = self.forced && self.late == 0;
         if has_run {
             self.corrections.read_on(true);
         } else if is_wrong {
@@ -752,7 +760,7 @@ impl Conversation {
     fn misled(&mut self, meter: &mut Meter) -> Result<()> {
         let call = meter.calls.last_mut().context("missing call")?;
         call.reason = Some("unknown_tool".into());
-        assert!(self.wrapping == self.forced);
+        assert!(self.forced || !self.wrapping);
         if !self.corrections.read_on(false) && !self.forced {
             self.finish();
         }

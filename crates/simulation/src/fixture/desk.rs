@@ -8,8 +8,8 @@ const LOST: &str = "no usable Git history";
 const FULL: &str = "disk is full, which is no fault of the code";
 const KILLED: &str = "needed too much memory";
 const NEARBY: &str = "range.test.ts";
-const ONCE: &str = "with at most 8 commands. Then answer.";
-const TURNS: usize = 60;
+const LATE: &str = "with at most 8 commands each. Then answer.";
+const TURNS: usize = 120;
 const WIDE: usize = 3 * 1024 * 1024;
 
 pub(super) fn replay() -> Result<()> {
@@ -312,7 +312,14 @@ fn out_of_turns(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let done = json!({"invariant":"The limit holds."});
     let clean = json!([format!("rm {NOTE}")]);
     let mut says = vec![json!(["true"]); TURNS];
-    says.extend([done.clone(), json!([write]), clean.clone()]);
+    let look = json!(["true"]);
+    says.extend([
+        done.clone(),
+        look.clone(),
+        json!([write]),
+        look,
+        clean.clone(),
+    ]);
     says.extend([done.clone(), clean, done]);
     let (reply, heard, _) = talk(&proven(case), place, &says, Watched::new(None));
     let Reply::Repair(Some(fix)) = reply? else {
@@ -321,11 +328,12 @@ fn out_of_turns(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     assert_eq!(fix.edits.len(), 1, "more than the fix");
     let said = |after: usize| heard[TURNS + after].last().map_or("", String::as_str);
     assert!(said(0).starts_with("You are out of turns"), "{}", said(0));
-    for refused in [1, 4] {
-        assert!(said(refused).ends_with(ONCE), "{}", said(refused));
+    for refused in [1, 6] {
+        assert!(said(refused).ends_with(LATE), "{}", said(refused));
         assert_eq!(said(refused + 1), "exit 0\n");
     }
-    assert!(said(3).starts_with("You are out of turns"), "{}", said(3));
+    assert_eq!([said(3), said(4)], ["exit 0\n"; 2], "one reply, not three");
+    assert!(said(5).starts_with("You are out of turns"), "{}", said(5));
     Ok(())
 }
 

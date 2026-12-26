@@ -329,7 +329,7 @@ fn cut_at_each_save() -> Result<()> {
 fn out_of_turns() -> Result<()> {
     let dir = tempdir()?;
     let repo = one(dir.path())?;
-    let mut hunts: Vec<_> = (0..59)
+    let mut hunts: Vec<_> = (0..119)
         .map(|at| json!({"command":format!(": way {at}")}))
         .collect();
     hunts.insert(30, find("first way"));
@@ -341,7 +341,7 @@ fn out_of_turns() -> Result<()> {
     assert_eq!(asked.len(), hunts.len());
     assert_eq!(
         asked.iter().position(is_last),
-        Some(60),
+        Some(120),
         "more turns than a hunt has"
     );
     Ok(())

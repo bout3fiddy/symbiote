@@ -160,7 +160,7 @@ impl Model for LongThoughtModel {
             let is_warned = messages.iter().any(|m| {
                 m["content"]
                     .as_str()
-                    .is_some_and(|s| s.contains("nearly out of turns or context"))
+                    .is_some_and(|s| s.starts_with("114 turns and 1"))
             });
             assert_eq!(is_warned, self.calls >= 7, "call {}", self.calls);
             let is_forced = request["tool_choice"] == "none";

@@ -23,7 +23,7 @@ use symbiote_engine::{
     BudgetStop, Meter, PROBE_BYTES_MAX, Plan, Runtime, Sheet, Snapshot, TITLE_BYTES_MAX, now_ms,
 };
 
-const TURNS_MAX: usize = 60;
+const TURNS_MAX: usize = 120;
 const CLAIM_TEXT_CHARS_MAX: usize = 1024;
 const SUMMARY_CHARS_MAX: usize = 600;
 const DRAFT_PROJECTION_CHARS_MAX: usize = 16 * 1024;

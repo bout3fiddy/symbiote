@@ -605,7 +605,7 @@ impl Trace {
         );
         for s in self.stages.iter().chain(&self.prior_attempts) {
             ensure!(
-                s.meter.calls.len() <= 256
+                s.meter.calls.len() <= 512
                     && s.meter
                         .calls
                         .iter()

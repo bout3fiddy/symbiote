@@ -164,7 +164,7 @@ pub(super) fn mend_turns_and_patch_error_replay() -> Result<()> {
     .context("missing mend/turns run")?;
     assert!(run.outcome == Outcome::Ready);
     assert!(team.model.saw_mend);
-    assert_eq!(team.model.judge_turns, 60, "a judge got fewer turns");
+    assert_eq!(team.model.judge_turns, 120, "a judge got fewer turns");
     assert!(team.model.saw_patch_error);
     let trace = repo.inspect(run.ticket.id, false)?;
     let stages = trace["stages"].as_array().context("missing stages")?;
@@ -246,13 +246,9 @@ impl MendTurnsModel {
             texts.any(|s| s.contains(text))
         };
         let t = self.judge_turns;
-        assert_eq!(
-            told("You are nearly out of turns"),
-            t >= 45,
-            "warned at {t}"
-        );
-        assert_eq!(told("You are out of turns"), t >= 60, "stopped at {t}");
-        if t < 60 {
+        assert_eq!(told("30 turns and "), t >= 90, "warned at {t}");
+        assert_eq!(told("You are out of turns"), t >= 120, "stopped at {t}");
+        if t < 120 {
             self.judge_turns += 1;
             return Ok(response(json!({"command":format!(": {t}")})));
         }
