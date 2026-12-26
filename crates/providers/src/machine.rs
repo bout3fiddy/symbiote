@@ -36,8 +36,10 @@ const FAULTS: [(&str, Unavailable); 5] = [
 ];
 const FAULT: &str = "SYMBIOTE_FAULT=";
 const START: &str = "exec 2>&1; printf 'symbiote:started\\n'; eval \"$1\"";
-const UNPACK: &str = "set -e; tar -xzmf -; git init -q -b main; git add -Af .
-    git -c user.name=symbiote -c user.email=symbiote@localhost commit -qm project";
+const UNPACK: &str = "set -e; tar -xzmf -; git init -q -b main
+    git -c core.hooksPath=/dev/null add -Af .
+    git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\
+    commit -qm project";
 const PREPARE: &str = "set -e; cat >.symbiote-run.py; python3 .symbiote-run.py
     git ls-files -o --exclude-standard --directory | sed 's|^|/|' >>.git/info/exclude
     git -c core.hooksPath=/dev/null -c user.name=symbiote -c user.email=symbiote@localhost \\

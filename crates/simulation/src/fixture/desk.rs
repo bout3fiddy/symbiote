@@ -76,10 +76,12 @@ impl Machine for Watched {
         self.note(args);
         let last = args[args.len() - 1];
         if args[0] == "from" {
-            let hook = FOLDERS.project(last).join(".git/hooks/pre-commit");
-            fs::create_dir_all(hook.parent().context("no folder")?)?;
-            fs::write(&hook, "#!/bin/sh\necho a hook of the project\n")?;
-            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+            let hooks = FOLDERS.project(last).join(".git/hooks");
+            fs::create_dir_all(&hooks)?;
+            for hook in ["pre-commit", "post-index-change"].map(|name| hooks.join(name)) {
+                fs::write(&hook, "#!/bin/sh\necho a hook of the project\n")?;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+            }
         }
         if let Some((_, code)) = self.fails.filter(|(words, _)| {
             args[0] == "run" && (last.contains(words) || asked.contains(words))
@@ -503,7 +505,7 @@ fn machine_fails(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
         assert_eq!(reply?, Reply::Hunt(None));
         assert!(heard[1][0].contains(words), "{}", heard[1][0]);
         let fixed = json!([format!("echo >>{}", case.path)]);
-        for part in ["git diff --cached", "git add -A\ngit -c"] {
+        for part in ["git diff --cached", "add -A\ngit -c"] {
             let own = Watched::new(Some((part, code)));
             let says = [fixed.clone(), json!({})];
             let (reply, ..) = talk(&proven(case), place, &says, own);
