@@ -4,8 +4,9 @@ use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use symbiote_core::line::Kind;
-use symbiote_engine::{Held, SOURCE_BYTES_MAX};
+use symbiote_engine::{Held, SOURCE_BYTES_MAX, Sheet};
 use symbiote_providers::catalog::ERGO;
+use symbiote_providers::known_failures;
 use symbiote_providers::sandbox::{Local, Unavailable};
 use told::approve;
 
@@ -183,6 +184,7 @@ fn kept_replay() -> Result<()> {
     let good = fix(&file(&test(NAME, &red)));
     asked_again(case, &file(&test(NAME, &red)))?;
     out_of_reach(case)?;
+    endless_log(case)?;
     broken_machine(case, &good)?;
     let bare = case.fix();
     let unasked = "no fix without its test";
@@ -354,6 +356,31 @@ fn broken_machine(case: Sample, fix: &Value) -> Result<()> {
         (others + 1..others + trips).contains(&seen),
         "{seen} faults"
     );
+    Ok(())
+}
+
+fn endless_log(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), case)?;
+    let mut plan = repo.plan(repo.discover(Some(case.runtime))?, case.runtime)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let long = "head -c 8000000 /dev/zero && echo whole";
+    plan.recipe.checks = vec![["sh", "-c", long].map(str::to_owned).into()];
+    let limit = "FILE_BYTES_MAX = 4 * 1024 * 1024 * 1024\n";
+    for (most, is_whole) in [
+        ("FILE_BYTES_MAX = 16 * 1024 * 1024\n", true),
+        ("FILE_BYTES_MAX = 4 * 1024 * 1024\n", false),
+    ] {
+        let mut sandbox = Broken {
+            own: Local(&FOLDERS),
+            trips: 0,
+            fault: Some((1, [limit, most, ""])),
+            lost: vec![],
+        };
+        sandbox.prepare(&plan, &snapshot)?;
+        let seen = known_failures(&mut sandbox, &plan, &snapshot, &mut Sheet::default())?;
+        assert_eq!(seen.is_some(), is_whole, "{most}: {seen:?}");
+    }
     Ok(())
 }
 

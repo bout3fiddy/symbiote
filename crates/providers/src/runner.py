@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import resource
 import shutil
 import subprocess
 import tempfile
@@ -22,6 +23,7 @@ SETUP_SECS = 240
 CHECK_SECS = 720
 PROBE_SECS = 120
 SPARE_BYTES = 512 * 1024 * 1024
+FILE_BYTES_MAX = 4 * 1024 * 1024 * 1024
 KILLED = (-9, 137)
 BUSY = (errno.EAGAIN, errno.ENOMEM, errno.EMFILE, errno.ENFILE)
 FAULT = 75
@@ -530,6 +532,7 @@ def emit_results(checks, probes, guards):
 
 def main():
     Path(__file__).unlink()
+    resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_BYTES_MAX, FILE_BYTES_MAX))
     os.environ["NO_COLOR"] = "1"
     os.environ.pop("FORCE_COLOR", None)
     if "prepare" in config:
