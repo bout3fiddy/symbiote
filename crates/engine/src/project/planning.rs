@@ -227,14 +227,14 @@ impl Planning<'_> {
     }
 
     fn missed_tests(&self, context: &[String]) -> Vec<String> {
-        let named = |path: &&String| {
-            let refusals = &self.history.refusals;
-            self.runtime.is_test(path) && refusals.iter().any(|r| r.contains(*path))
-        };
-        let missed = context.iter().filter(named).take(MISSED_TESTS_MAX);
-        let missed: Vec<String> = missed.cloned().collect();
+        let refusals = &self.history.refusals;
+        let refused = |path: &String| refusals.iter().filter(|r| r.contains(path)).count();
+        let tests = context.iter().filter(|path| self.runtime.is_test(path));
+        let mut missed: Vec<_> = tests.filter(|path| refused(path) > 0).cloned().collect();
+        missed.sort_by_cached_key(|path| std::cmp::Reverse(refused(path)));
+        missed.truncate(MISSED_TESTS_MAX);
         assert!(missed.len() <= MISSED_TESTS_MAX);
-        assert!(missed.is_empty() || !self.history.refusals.is_empty());
+        assert!(missed.is_empty() || !refusals.is_empty());
         missed
     }
 

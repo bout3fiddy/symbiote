@@ -4,6 +4,7 @@ use super::told::symbiote;
 use super::*;
 use symbiote_core::bug::NANO_USD_MAX;
 use symbiote_engine::line::{AGENT, Progress, Told};
+use symbiote_providers::catalog::ERGO;
 
 const WHY: &str = "The limit itself has to go.";
 const PATCH: &str = r#"\"approved_patch\":"#;
@@ -30,7 +31,36 @@ pub(super) fn replay() -> Result<()> {
     merged()?;
     untried()?;
     searched()?;
+    most_often()?;
     promised()
+}
+
+fn most_often() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = init(dir.path(), sample(Runtime::Bun))?;
+    let tests = ["a", "b", "c", "d", "e"].map(|name| format!("tests/{name}.test.ts"));
+    for test in &tests {
+        commit(&repo, test, Some("export {}\n"))?;
+    }
+    let refusals = ["d", "a c e", "c b", "e", "b", "e"];
+    for (id, names) in (1..).zip(refusals) {
+        let named = tests.iter().filter(|test| names.contains(&test[6..7]));
+        let mut stage = standings::stage("review", "rejected", &[(ERGO, Some("rejected"), 1)]);
+        stage["meter"]["summary"] = json!(named.cloned().collect::<Vec<_>>().join("\n"));
+        standings::record(&repo, id, 0, Outcome::Rejected, json!([stage]))?;
+    }
+    let delivery = r#"{"repository":"own/fix","merged":null,"gate":"failed","outcome":"rejected"}"#;
+    let sent = "UPDATE run SET record = json_set(record, '$.fingerprint', 'x',
+        '$.delivery', json(?1))";
+    assert_eq!(repo.write(sent, [delivery])?, refusals.len());
+    let plan = repo.plan(repo.discover(None)?, Runtime::Bun)?;
+    let often = [4, 1, 2].map(|at: usize| &tests[at]);
+    assert!(
+        plan.missed_tests.iter().eq(often),
+        "{:?}",
+        plan.missed_tests
+    );
+    Ok(())
 }
 
 fn ready(root: &Path, kind: Kind) -> Result<(Repo, u64)> {
