@@ -204,21 +204,70 @@ quiet() {
     echo "$code"
 }
 
-spares() {
-    for _ in $(seq 60); do
-        copy idle check-a off 60 sleep 5553 2>/dev/null &
+sleeping() {
+    for _ in $(seq 30); do
+        copy idle check-a off 60 sleep "$1" 2>/dev/null &
         one=$!
         sleep 8
-        [ -z "$(told check-a Slice)" ] || break
+        [ "$(alive "$1")" = gone ] || break
     done
-    result "$(told check-a Slice) $(cat /sys/fs/cgroup/agents.slice/agents-idle.slice/memory.max)" \
-        "agents-idle.slice 2147483648" "an idle command has a small share of its own"
+}
+
+short_of() {
+    python3 -c 'import sys, time
+for line in open("/proc/meminfo"):
+    if line.startswith("MemAvailable"):
+        held = b"x" * ((int(line.split()[1]) - int(sys.argv[1]) * 1024) * 1024)
+        print(flush=True)
+        time.sleep(15)' "$1" >"$said" &
+    hog=$!
+    until [ -s "$said" ]; do sleep 1; done
+}
+
+answered() {
+    code=0
+    wait "$1" || code=$?
+    got="$code $(alive "$2")"
+}
+
+spares() {
+    sleeping 5553
+    result "$(told check-a Slice) $(cat /sys/fs/cgroup/idle.slice/memory.max)" \
+        "idle.slice 2147483648" "an idle command has a small share of its own"
+    result "$(cat "/proc/$(pgrep -xf 'sleep 5553')/oom_score_adj")" 1000 \
+        "the kernel takes it first when memory runs out"
+    result "$(idle check-b off 5 true)" 75 "a second one waits"
     started=$(date +%s)
-    code=$(idle check-b off 5 true)
-    result "$code $(($(date +%s) - started < 4))" "75 1" "a second one waits"
-    copy end check-a
+    copy check check-b off 5 true
+    result "$(($(date +%s) - started < 4)) $(alive 5553)" "1 gone" \
+        "a check ends it before it starts"
+    answered "$one" 5553
+    result "$got" "75 gone" "and says that it was taken back"
+    result "$(quiet check-b off 5 true)" 0 "and another starts after the check"
+    copy check check-b off 30 sleep 5555 &
+    one=$!
+    sleep 2
+    result "$(idle check-a off 5 true)" 75 "none starts while a check runs"
+    copy end check-b
     wait "$one" || :
-    result "$(quiet check-b off 5 true)" 0 "until the first is ended"
+    quiet check-b off 5 true >/dev/null
+    sh -c 'sudo -n /usr/local/sbin/copy idle check-a off 60 sleep 5556 </dev/null; :' &
+    one=$!
+    sleep 8
+    before=$(alive 5556)
+    kill -9 "$one"
+    sleep 3
+    result "$before $(alive 5556)" "alive gone" "it dies with whoever asked for it"
+    short_of 2500
+    result "$(idle check-b off 5 true)" 75 "none starts without memory to spare"
+    kill "$hog"
+    wait "$hog" || :
+    sleeping 5557
+    short_of 1200
+    answered "$one" 5557
+    result "$got" "75 gone" "short memory ends it"
+    kill "$hog"
+    wait "$hog" || :
     copy from check-base check-c
     copy idle check-c off 60 sleep 5554 2>/dev/null &
     one=$!
