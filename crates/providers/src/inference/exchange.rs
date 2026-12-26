@@ -240,7 +240,7 @@ impl<'a> Exchange<'a> {
         let mut profile = resolve(&chat.model).context("unregistered model")?;
         self.id = profile.id;
         sheet.meter.model = sheet.meter.model.take().map(|_| profile.id.into());
-        while chat.turns <= TURNS_END {
+        while chat.answer.is_some() || chat.turns <= TURNS_END {
             let is_known = chat.answer.is_some();
             let data = if let Some(known) = chat.answer.take() {
                 sheet.meter.calls.push(resumed(self.id)?);

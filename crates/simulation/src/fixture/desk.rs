@@ -457,6 +457,36 @@ pub(super) fn gives_up(repo: &Repo, origin: Origin, case: Sample) -> Result<()> 
     Ok(())
 }
 
+pub(super) fn answered_late(repo: &Repo, origin: &Origin, case: Sample) -> Result<()> {
+    let choices = repo.discover(Some(case.runtime))?;
+    let lens = Some(symbiote_core::Lens::Break);
+    let plan = repo.plan_for_target(choices, case.runtime, case.path, lens, None)?;
+    let snapshot = repo.snapshot(&plan)?;
+    let fixed = case.source.replace(case.before, case.after);
+    let write = json!([format!("cat >{} <<'END'\n{fixed}END\n", case.path)]);
+    let mut team = Team {
+        model: Typist {
+            says: vec![write, json!({"invariant":"The limit holds."})],
+            heard: vec![],
+        },
+        sandbox: Desk(Watched::new(None)),
+    };
+    team.sandbox.0.note(&["new", "talk-that-was-given-up"]);
+    let mut answer = || {
+        let mut sheet = Sheet {
+            origin: Some(origin.clone()),
+            ..Sheet::default()
+        };
+        team.execute(&proven(case), &plan, &snapshot, &mut sheet)
+    };
+    let first = answer()?;
+    let late = "UPDATE talk SET record = json_set(record, '$.turns', 1000) WHERE who = 'repair'";
+    assert_eq!(repo.write(late, [])?, 1);
+    assert_eq!(answer()?, first, "lost an answer that was saved");
+    assert!(matches!(first, Reply::Repair(Some(_))));
+    Ok(())
+}
+
 fn machine_fails(place: (&Plan, &Snapshot), case: Sample) -> Result<()> {
     let nothing = json!({"finding":null,"covered":"ok"});
     for (code, words) in [(1, FULL), (137, KILLED)] {

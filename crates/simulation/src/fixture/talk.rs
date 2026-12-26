@@ -483,9 +483,11 @@ fn no_bloat() -> Result<()> {
         "grew by {}",
         after - before
     );
-    desk::gives_up(&repo, hunt, sample(Runtime::Python))?;
-    own.own.note(&["new", "talk-of-the-writer"]);
     let over = "DELETE FROM talk WHERE who = 'repair'";
+    desk::gives_up(&repo, hunt.clone(), sample(Runtime::Python))?;
+    assert_eq!(repo.write(over, [])?, 1);
+    desk::answered_late(&repo, &hunt, sample(Runtime::Python))?;
+    own.own.note(&["new", "talk-of-the-writer"]);
     assert_eq!(repo.write(over, [])?, 1);
     let team = crew(&own, &lives, End::Never);
     let [this, next] = [run, run + 1].map(|run| format!("-{run}-"));
