@@ -102,7 +102,7 @@ impl Repo {
         Ok(runs)
     }
 
-    pub(crate) fn due(
+    pub(super) fn due(
         &self,
         can_ask: bool,
         is_out: &impl Fn(&u64) -> bool,

@@ -16,8 +16,6 @@ use symbiote_providers::machine::{self, Machine};
 use symbiote_providers::sandbox::Unavailable;
 use symbiote_service::{DAY_SECS, Host, Settings, notify, notify_all};
 
-const NANO: u64 = 1_000_000_000;
-const RUNS_MAX: u32 = 8;
 const EVENTS_MAX: usize = 512;
 const PATIENCE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(10);
@@ -30,11 +28,10 @@ pub(super) fn replay() -> Result<()> {
     woken().context("a notice")?;
     single(case).context("a single round")?;
     unattended(case).context("rounds without a code host")?;
-    spent(case).context("a wait for the allowance")?;
+    beside(case).context("the idle command beside the loop")?;
     muddled(case).context("a round that breaks off")?;
     handed_in(case).context("a bug handed in during a long hunt")?;
     crowded(case).context("a jar with two places left")?;
-    watched(case).context("a wait beside a delivery")?;
     out_of_money(case).context("steps without an allowance")?;
     delivered(case).context("rounds with a code host")
 }
@@ -52,7 +49,6 @@ struct Switches {
     is_held: AtomicBool,
     is_asked_on: AtomicBool,
     is_costly: AtomicBool,
-    is_checking: AtomicBool,
 }
 
 struct Stage {
@@ -137,7 +133,6 @@ impl<W: Workers> Workers for Shift<'_, W> {
         sheet: &mut Sheet,
     ) -> Result<Reply> {
         let Self(team, switches, home, pace) = self;
-        assert!(!ROOM.is_left(), "a step beside the idle command");
         if matches!(step, Step::Hunt) {
             let is_free = |_| {
                 std::thread::sleep(POLL);
@@ -235,8 +230,7 @@ impl Remote for Upstream {
         self.tip(branch)
     }
     fn checks(&mut self, _: &Policy, _: &str, _: &str) -> Result<Gate> {
-        let is_checking = self.switches.is_checking.load(Ordering::Relaxed);
-        Ok([Gate::Passed, Gate::Running][usize::from(is_checking)])
+        Ok(Gate::Passed)
     }
     fn verify(&mut self, _: &Policy, head: &str, tree: &str, base: &str) -> Result<()> {
         let made = [format!("{head}^{{tree}}"), format!("{head}^")];
@@ -293,7 +287,7 @@ impl Loop<'_> {
                 steps.push(told["action"].clone());
             } else if told["event"] == "provider_budget" {
                 let secs = told["wait_secs"].as_u64().context("missing wait")?;
-                assert!((1..=900).contains(&secs), "waits {secs} s");
+                assert!((1..=600).contains(&secs), "waits {secs} s");
                 return Ok(steps);
             }
         }
@@ -506,44 +500,17 @@ fn unattended(case: Sample) -> Result<()> {
     })
 }
 
-fn spent(case: Sample) -> Result<()> {
+fn beside(case: Sample) -> Result<()> {
     let (dir, folder) = (tempdir()?, tempdir()?);
     let repo = Arc::new(init(dir.path(), case)?);
-    report(&repo, "a limit is not kept", None, None)?;
-    let probe = Some(case.probe.into());
-    report(&repo, "another limit", Some(case.path), probe)?;
     idle::prepare(&repo)?;
     idle::says(folder.path(), "idle", "a sum", ("", "sh replay", 1))?;
-    idle::says(folder.path(), "replay", "a sum", (">ran; ", "true", 1))?;
+    idle::says(folder.path(), "replay", "a sum", ("", "true", 1))?;
     idle::set(&repo, folder.path(), "sh idle")?;
-    let ran = folder.path().join("ran");
-    attached(&repo, true, 1, |seen| {
-        seen.until("sandbox_unavailable")?;
-        idle::spent(seen.home, 3 * NANO)?;
-        store(seen.home).change(|db| {
-            Ok(db.execute(
-                "UPDATE request SET entered = 1 WHERE charge IS NOT NULL",
-                [],
-            )?)
-        })?;
-        seen.switches.is_down.store(false, Ordering::Relaxed);
-        seen.wake()?;
-        assert_eq!(seen.steps()?, ["prove"]);
-        idle::until("a run", || ran.exists())?;
-        std::thread::sleep(MOMENT);
-        let made = ROOM.made.load(Ordering::Relaxed);
-        assert_eq!(made, 2, "began before the last free step");
-        assert!(idle::finds(&repo)?.is_empty(), "added beside the loop");
-        for nr in 1..=RUNS_MAX {
-            seen.wake()?;
-            seen.until("provider_budget")?;
-            if !idle::finds(&repo)?.is_empty() {
-                break;
-            }
-            std::thread::sleep(MOMENT * nr);
-        }
-        assert_eq!(idle::finds(&repo)?.len(), 1, "lost a find");
-        Ok(())
+    attached(&repo, false, 1, |_| {
+        idle::until("a find", || {
+            idle::finds(&repo).is_ok_and(|finds| finds.len() == 1)
+        })
     })
 }
 
@@ -692,66 +659,6 @@ fn out_of_money(case: Sample) -> Result<()> {
     })
 }
 
-fn watched(case: Sample) -> Result<()> {
-    let (dir, folder) = (tempdir()?, tempdir()?);
-    let more = ["other.py", "third.py", "fourth.py", "more.py"];
-    let (_, connected) = hosted(case, dir.path(), &more)?;
-    let repo = Arc::new(connected.repo);
-    let wait = "while [ -e \"$HOME\" ]; do sleep 0.02; done";
-    idle::set(&repo, folder.path(), wait)?;
-    let begun = ROOM.made.load(Ordering::Relaxed);
-    let is_begun = |nr| {
-        let is_so = || ROOM.made.load(Ordering::Relaxed) == begun + nr;
-        idle::until("a beginning", is_so)
-    };
-    let is_sent = || {
-        let open = repo.deliveries().unwrap_or_default();
-        let mut sent = open.iter().filter_map(|fix| fix.approval().ok());
-        sent.any(|fix| fix.phase.sha().is_some())
-    };
-    let told = |path: &str| {
-        let probe = format!("{}\nother = '{path}'\n", case.probe);
-        report(&repo, path, Some(path), Some(probe))
-    };
-    attached(&repo, false, 1, |seen| {
-        seen.switches.revision.store(1, Ordering::Relaxed);
-        seen.switches.is_checking.store(true, Ordering::Relaxed);
-        seen.until("ready")?;
-        fill(seen.home, 0.0)?;
-        report(&repo, "a limit is off", None, None)?;
-        seen.wake()?;
-        is_begun(1)?;
-        for _ in 0..3 {
-            seen.wake()?;
-            seen.until("provider_budget")?;
-        }
-        assert!(!ROOM.is_left(), "went on beside a delivery");
-        seen.switches.is_reachable.store(true, Ordering::Relaxed);
-        idle::until("a push", is_sent)?;
-        for (nr, path) in (2..).zip(&more[..2]) {
-            told(path)?;
-            seen.wake()?;
-            is_begun(nr)?;
-            for _ in 0..4 {
-                seen.wake()?;
-                seen.until("provider_budget")?;
-            }
-            assert!(ROOM.is_left(), "ended while a delivery is watched");
-        }
-        is_begun(3)?;
-        let soon = "UPDATE line SET after_ms = ?1 WHERE kind = 'proof' AND state = 'waiting'";
-        repo.write(soon, [symbiote_engine::now_ms()? + 60_000])?;
-        seen.heard.try_iter().for_each(drop);
-        told(more[2])?;
-        seen.wake()?;
-        seen.until("dispatch")?;
-        seen.until("provider_budget")?;
-        std::thread::sleep(MOMENT);
-        assert!(!ROOM.is_left(), "began though work goes on in a minute");
-        Ok(())
-    })
-}
-
 fn signs_in(seen: &Loop<'_>) -> Result<()> {
     assert_eq!(seen.until("github_attention")?["wait_secs"], 1);
     seen.until("working")?;
@@ -776,26 +683,16 @@ fn signs_in(seen: &Loop<'_>) -> Result<()> {
     Ok(())
 }
 
-fn hosted(case: Sample, dir: &Path, more: &[&str]) -> Result<(Repo, symbiote_engine::Connection)> {
-    let origin = init(dir, case)?;
-    for name in more {
-        add(&origin, name, case.source)?;
-    }
+fn delivered(case: Sample) -> Result<()> {
+    let dir = tempdir()?;
+    let origin = init(dir.path(), case)?;
     origin.git(&["config", "receive.denyCurrentBranch", "ignore"])?;
     let url = format!("file://{}", origin.root.display());
     let connected = connect(Path::new(&url), Access::Preview)?;
-    crate::delivery::preflight(&connected.repo)?;
-    connected.repo.git(&["config", "user.name", "Host"])?;
-    connected
-        .repo
-        .git(&["config", "user.email", "host@localhost"])?;
-    Ok((origin, connected))
-}
-
-fn delivered(case: Sample) -> Result<()> {
-    let dir = tempdir()?;
-    let (origin, connected) = hosted(case, dir.path(), &[])?;
     let repo = Arc::new(connected.repo);
+    crate::delivery::preflight(&repo)?;
+    repo.git(&["config", "user.name", "Host"])?;
+    repo.git(&["config", "user.email", "host@localhost"])?;
     attached(&repo, false, 1, |seen| {
         signs_in(seen)?;
         assert!(!seen.rests()?, "forgot a finished fix");

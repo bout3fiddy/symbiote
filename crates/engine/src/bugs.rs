@@ -163,9 +163,8 @@ pub(crate) fn list(db: &Saving<'_>, plan: &Plan, bug: Bug, parent: Option<u64>) 
         line::add(db, &draft)?;
         return Ok(Reply::Listed);
     }
-    let request = plan.basis.as_ref().map(|basis| &basis.request);
-    let request = request.filter(|request| request["automated"].is_null());
-    let Some(words) = request.and_then(|request| request["report"].as_str()) else {
+    let basis = plan.basis.as_ref();
+    let Some(words) = basis.and_then(|basis| basis.request["report"].as_str()) else {
         return Ok(Reply::KnownFinding);
     };
     if parent.is_none() {

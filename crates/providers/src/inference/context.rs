@@ -169,6 +169,8 @@ fn message(step: &Step, plan: &Plan, system: &str, evidence: Value, sheet: &mut 
         let is_told = basis.request["report"].is_string();
         assert!(!is_told || basis.request["invariant"].is_null());
         let told = [INTENDED, REPORTED][usize::from(is_told)];
+        let is_automated = basis.request["automated"].is_object();
+        let told = [told, ""][usize::from(is_automated)];
         if plan.overruled.is_empty() {
             return format!("{told}\n{}", basis.request);
         }

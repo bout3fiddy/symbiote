@@ -181,7 +181,7 @@ pub fn is_quiet(waiting: &[Waiting]) -> bool {
     is_quiet
 }
 
-pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], was_idle: [bool; 2]) -> Vec<Waiting> {
+pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], was_idle: bool) -> Vec<Waiting> {
     let place = |row: &Waiting| PLACES.iter().position(|place| place.0 == row.kind);
     let open = PLACES.iter().map(|place| !is_resting(place.0, &waiting));
     let open: Vec<_> = open.collect();
@@ -202,7 +202,7 @@ pub fn line_up(mut waiting: Vec<Waiting>, working: &[Action], was_idle: [bool; 2
         let is_open = is_open || row.rank < Rank::Own || has_own_places(row);
         is_open && !row.is_behind && has_seat(row.step, working)
     });
-    let is_late = |row: &Waiting| row.is_idle == was_idle[usize::from(row.kind == Kind::Files)];
+    let is_late = |row: &Waiting| row.rank == Rank::Own && row.is_idle == was_idle;
     let turn = |row: &Waiting| (row.rank, is_late(row), row.is_again, place(row));
     waiting.sort_unstable_by_key(|row| {
         let is_tried = row.tries > 0;

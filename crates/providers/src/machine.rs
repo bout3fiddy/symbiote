@@ -14,6 +14,7 @@ use symbiote_engine::{Origin, Plan, RUNNER, Snapshot, open_copies, open_runs, st
 const TOOL: &str = "/usr/local/sbin/copy";
 const STARTED: &[u8] = b"symbiote:started\n";
 const WAIT_SECS: u64 = 60;
+const BUSY: i32 = 75;
 const VERB_SECS: u64 = 120;
 const PREPARE_SECS: u64 = 1500;
 const CHECK_SECS: u64 = 3000;
@@ -183,6 +184,9 @@ impl<'a> Copy<'a> {
         let kept = [head + STARTED.len(), tail];
         let ran = self.machine.call(&args, input, kept, secs + WAIT_SECS);
         let mut ran = ran.context(MACHINE)?;
+        if self.verb == "idle" && ran.code == BUSY {
+            return Err(Unavailable::BUSY.into());
+        }
         ensure!(ran.head.starts_with(STARTED), MACHINE);
         ran.head.drain(..STARTED.len());
         ran.size -= STARTED.len();

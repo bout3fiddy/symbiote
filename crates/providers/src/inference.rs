@@ -146,7 +146,8 @@ fn hunt(
     })?;
     let found = done?;
     let mut basis = task.plan.basis.iter();
-    let is_told = basis.any(|basis| basis.request["report"].is_string());
+    let is_told = basis
+        .any(|basis| basis.request["report"].is_string() || basis.request["automated"].is_object());
     if is_mend || is_told {
         sheet.over.push(task.who.to_owned());
     }

@@ -819,11 +819,19 @@ impl Model for Reporter<'_> {
             Some(words) => assert!(is_told(words), "worked without the report"),
             None => assert!(stage["request"].is_null(), "told of a closed report"),
         }
-        let is_noted = is_told("\"automated\":{\"name\":\"limit\",\"note\":\"Nobody saw this");
-        assert_eq!(is_noted, self.is_automated, "whose words are these");
-        let is_noted = request.to_string().contains("automated");
-        assert_eq!(is_noted, self.is_automated, "a longer prompt for all");
-        assert!(!is_told(REPLAY), "a command nobody checked");
+        let told = [
+            "Nobody saw this",
+            "\"name\":\"limit\"",
+            REPLAY,
+            "\"commit\":\"",
+        ];
+        for told in told {
+            assert_eq!(is_told(told), self.is_automated, "{told}");
+        }
+        assert!(
+            !is_told("\"report\":") || !self.is_automated,
+            "as a person's"
+        );
         let told = stage["instructions"].as_str().context("missing words")?;
         let is_search = told.contains("Find the code each of them rests on");
         let is_mend = told.contains("Your previous probe");

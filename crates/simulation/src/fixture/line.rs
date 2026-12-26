@@ -68,7 +68,7 @@ fn waiting(id: u64, kind: Kind) -> Waiting {
 
 fn ids(rows: Vec<Waiting>, working: &[Action]) -> Vec<u64> {
     let count = rows.len();
-    let ids = line_up(rows, working, [false; 2]);
+    let ids = line_up(rows, working, false);
     let ids: Vec<_> = ids.iter().map(|row| row.id).collect();
     assert!(ids.len() <= count);
     ids
@@ -121,10 +121,8 @@ fn by_turns() {
     let more = (4..).zip(more).map(|(id, kind)| idle(id, kind));
     let rows: Vec<_> = own.into_iter().chain(more).chain([told]).collect();
     for (was_idle, order) in [
-        ([false, false], [7, 6, 4, 5, 3, 1, 2]),
-        ([true, true], [7, 3, 1, 2, 6, 4, 5]),
-        ([true, false], [7, 3, 1, 5, 6, 4, 2]),
-        ([false, true], [7, 6, 4, 2, 3, 1, 5]),
+        (false, [7, 6, 4, 5, 3, 1, 2]),
+        (true, [7, 3, 1, 2, 6, 4, 5]),
     ] {
         let rows = line_up(rows.clone(), &[], was_idle);
         let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
@@ -164,6 +162,24 @@ fn alternating() -> Result<()> {
         queue.end(run)?;
     }
     assert_eq!(taken, [5, 2, 6, 3, 7, 4], "one source took every turn");
+    one_turn()
+}
+
+fn one_turn() -> Result<()> {
+    let dir = tempdir()?;
+    let mut queue = Queue::new(dir.path())?;
+    queue.add(2, Kind::Invariant, &json!({}))?;
+    queue.add(2, Kind::Files, &json!({}))?;
+    queue
+        .0
+        .write("UPDATE line SET added_by = 'idle' WHERE id IN (1, 2)", [])?;
+    let mut taken = vec![];
+    while let Some(first) = queue.first()? {
+        taken.push(first.id);
+        let run = queue.begin(first.id, Some(first.step))?;
+        queue.end(run)?;
+    }
+    assert_eq!(taken, [1, 3, 2, 4], "a turn for each kind of row");
     Ok(())
 }
 

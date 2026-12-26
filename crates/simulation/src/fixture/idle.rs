@@ -1,26 +1,21 @@
 use super::*;
-use crate::pace::Offer;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use symbiote_core::line::{IDLE_MAX, Rank};
-use symbiote_core::request::Charge;
 use symbiote_engine::callback::Answer;
-use symbiote_engine::line::Find;
+use symbiote_engine::line::{Body, Bug, Find};
 use symbiote_engine::now_ms;
 use symbiote_engine::process::Ran;
-use symbiote_providers::budget::Pace;
 use symbiote_providers::idle::{self, Idle};
 use symbiote_providers::sandbox::{Local, Unavailable};
 
 const WORDS: &str = "Two entries that are taken back at once leave a sum of 1";
-const LONG: u64 = 3_000_000_000;
-const SHORT: u64 = 2_600_000_000;
-const LEAST_MS: u64 = 150_000;
+const DEADLINE_SECS: usize = 240;
 const POLL: Duration = Duration::from_millis(20);
 const POLLS_MAX: usize = 1500;
 const POLLS_EMPTY: usize = 60;
-const ENDED_MAX: Duration = Duration::from_secs(2);
-const STUCK_MAX: Duration = Duration::from_secs(7);
+const ENDED_MAX: Duration = Duration::from_secs(1);
+const STUCK: Duration = Duration::from_secs(3);
 const SLOW: &str = "for _ in $(seq 1000); do [ -e ended ] && break; sleep 0.02; done; ";
 const FINDS: &str = "SELECT record FROM line
     WHERE kind = 'bug' AND added_by = 'idle' AND state <> 'done' ORDER BY id";
@@ -29,18 +24,19 @@ const CLOSE: &str = "UPDATE line SET state = 'done', outcome = ?1 WHERE added_by
 static ROOM: Room = Room::new();
 
 pub(super) fn replay() -> Result<()> {
-    let (dir, home, folder) = (tempdir()?, tempdir()?, tempdir()?);
+    let (dir, folder) = (tempdir()?, tempdir()?);
     let repo = init(dir.path(), sample(Runtime::Python))?;
     let seat = Seat {
         repo: &repo,
         folder: folder.path(),
-        pace: spent(home.path(), LONG)?,
     };
-    unasked(&seat).context("nothing to do")?;
+    unasked(&seat).context("no command, or a busy machine")?;
     found(&seat).context("a find")?;
-    ended(&seat).context("ended for a step")?;
+    in_time(&seat).context("one deadline")?;
+    ended(&seat).context("ended without a wait")?;
     stopped(&seat).context("stopped at a bad moment")?;
     answered(&seat).context("a find that was answered")?;
+    kept(&seat).context("one after another")?;
     crowded(&seat).context("no place left")?;
     broken(&seat).context("a broken command")?;
     moved(&seat).context("another commit")
@@ -51,6 +47,7 @@ pub(super) struct Room {
     calls: AtomicUsize,
     ended: AtomicUsize,
     copy: AtomicUsize,
+    given: [AtomicUsize; 2],
     is_busy: AtomicBool,
     is_slow: AtomicBool,
     is_stuck: AtomicBool,
@@ -63,6 +60,7 @@ impl Room {
             calls: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
             copy: AtomicUsize::new(usize::MAX),
+            given: [const { AtomicUsize::new(0) }; 2],
             is_busy: AtomicBool::new(false),
             is_slow: AtomicBool::new(false),
             is_stuck: AtomicBool::new(false),
@@ -97,8 +95,14 @@ impl Machine for Room {
         if ["from", "idle"].contains(&args[0]) && self.is_slow.load(Ordering::Relaxed) {
             std::thread::sleep(MOMENT * 2);
         }
-        let is_stuck = args[0] == "drop" && self.is_stuck.load(Ordering::Relaxed);
-        ensure!(!is_stuck, "it is in use");
+        if args[0] == "drop" && self.is_stuck.load(Ordering::Relaxed) {
+            std::thread::sleep(STUCK);
+            bail!("it is in use");
+        }
+        if args[0] == "idle" {
+            let turn = self.ended.load(Ordering::Relaxed).min(1);
+            self.given[turn].store(args[3].parse()?, Ordering::Relaxed);
+        }
         let is_busy = args[0] == "idle" && self.is_busy.load(Ordering::Relaxed);
         let ran = if is_busy {
             Ran {
@@ -124,13 +128,6 @@ pub(super) fn until(what: &str, is_so: impl Fn() -> bool) -> Result<()> {
     };
     ensure!((0..POLLS_MAX).any(is_so), "waited in vain: {what}");
     Ok(())
-}
-
-pub(super) fn spent(home: &Path, nano_usd: u64) -> Result<Pace> {
-    let pace = Pace::acquire_in(home, None)?;
-    let sent = pace.send("any", None)?.ok().context("held back")?;
-    pace.settle(&sent, &Charge::Answered(nano_usd))?;
-    Pace::acquire_in(home, Some(Box::new(Offer::Free)))
 }
 
 pub(super) fn prepare(repo: &Repo) -> Result<Plan> {
@@ -169,28 +166,26 @@ pub(super) fn finds(repo: &Repo) -> Result<Vec<Row>> {
 struct Seat<'a> {
     repo: &'a Repo,
     folder: &'a Path,
-    pace: Pace,
 }
 
 impl Seat<'_> {
     fn finds(&self, key: &str) -> Result<()> {
         says(self.folder, "idle", key, ("", "sh replay", 1))?;
-        says(self.folder, "replay", key, ("", "true", 7))
+        says(self.folder, "replay", key, ("", "true", 1))
     }
 
-    fn start(&self, pace: &Pace, wait_ms: u64) -> Result<Option<Idle>> {
+    fn start(&self) -> Result<Option<Idle>> {
         ROOM.ended.store(0, Ordering::Relaxed);
-        idle::start(&ROOM, (self.repo, None, 1), (pace, wait_ms))
+        idle::start(&ROOM, self.repo, None)
     }
 
     fn begin(&self) -> Result<Idle> {
-        let idle = self.start(&self.pace, LEAST_MS)?;
-        idle.context("never started")
+        self.start()?.context("never started")
     }
 
     fn rests(&self) -> Result<bool> {
         let calls = ROOM.calls.load(Ordering::Relaxed);
-        let is_resting = self.start(&self.pace, LEAST_MS)?.is_none();
+        let is_resting = self.start()?.is_none();
         assert!(!is_resting || calls == ROOM.calls.load(Ordering::Relaxed));
         Ok(is_resting)
     }
@@ -204,9 +199,10 @@ impl Seat<'_> {
             is_done && !ROOM.is_left() && ROOM.calls.load(Ordering::Relaxed) > calls
         })?;
         std::thread::sleep(MOMENT);
-        assert_eq!(finds(self.repo)?.len(), before, "added beside the loop");
+        assert_eq!(finds(self.repo)?.len(), before, "added beside its owner");
         ensure!(ROOM.ended.load(Ordering::Relaxed) == turns, "ran on");
-        idle.hear(self.repo)
+        ensure!(idle.hear(self.repo)?, "still at it");
+        Ok(())
     }
 
     fn status(&self) -> Result<Option<Value>> {
@@ -222,7 +218,7 @@ impl Seat<'_> {
 fn unasked(seat: &Seat<'_>) -> Result<()> {
     let repo = seat.repo;
     prepare(repo)?;
-    report(repo, "It says too much", None, None)?;
+    fs::create_dir_all(&repo.state_dir)?;
     fs::write(
         repo.state_dir.join("idle.json"),
         r#"{"commit":"0","command":[]}"#,
@@ -233,31 +229,13 @@ fn unasked(seat: &Seat<'_>) -> Result<()> {
     assert_eq!(policy.get("idle"), None, "a new field for everybody");
     seat.finds("a sum")?;
     set(repo, seat.folder, "sh idle")?;
-    let home = tempdir()?;
-    let later = Pace::acquire_in(home.path(), Some(Box::new(Offer::Delayed)))?;
-    let soon = spent(home.path(), SHORT)?;
-    assert!(later.wait_ms > soon.wait_ms && soon.wait_ms > 0);
-    for (pace, wait_ms, why) in [
-        (&later, later.wait_ms, "a wait for others"),
-        (&soon, soon.wait_ms, "a short wait"),
-        (&seat.pace, LEAST_MS - 1, "a short rest of a long wait"),
-    ] {
-        assert!(seat.start(pace, wait_ms)?.is_none(), "ran in {why}");
-    }
-    let later = "UPDATE line SET after_ms = ?1 WHERE state = 'waiting'";
-    repo.write(later, [now_ms()? + 3_600_000])?;
-    assert!(seat.rests()?, "ran though nothing waits");
-    let hunt = "INSERT INTO line (kind, words, body, same, added_by)
-        VALUES ('files', 'x', '{}', 'x', 'x')";
-    assert_eq!(repo.write(hunt, [])?, 1);
-    let is_due = |hunts| Ok::<_, anyhow::Error>(repo.errand(None, hunts)?.is_some());
-    assert_eq!((is_due(0)?, is_due(1)?), (false, true), "hunts of a day");
-    repo.write("DELETE FROM line WHERE kind = 'files'", [])?;
-    repo.write(later, [0])?;
-    assert_eq!(ROOM.calls.load(Ordering::Relaxed), 0);
+    assert!(json!(repo.policy(None)?)["idle"].is_array(), "not shown");
+    let stored = std::io::read_to_string(fs::File::open(repo.state_dir.join("policy.json"))?)?;
+    assert!(!stored.contains("idle"), "an older release cannot read it");
     ROOM.is_busy.store(true, Ordering::Relaxed);
     let busy = seat.once(1).expect_err("ran on a busy machine");
-    assert!(busy.is::<Unavailable>(), "{busy:#}");
+    let why = busy.downcast_ref::<Unavailable>();
+    assert_eq!(why, Some(&Unavailable::BUSY), "{busy:#}");
     ROOM.is_busy.store(false, Ordering::Relaxed);
     assert_eq!((seat.status()?, finds(repo)?.len()), (None, 0));
     Ok(())
@@ -267,21 +245,23 @@ fn found(seat: &Seat<'_>) -> Result<()> {
     let repo = seat.repo;
     seat.once(2)?;
     let first = finds(repo)?.remove(0);
-    let [key, commit, replay] = first.bug()?.idle.as_ref().context("whose find is it")?;
+    let claim = "SELECT same FROM line WHERE id = ?1";
+    let same = repo.read::<Vec<String>>(claim, [first.id])?.remove(0);
+    let [_, key, commit, replay] = &same[..] else {
+        bail!("whose find is it: {same:?}");
+    };
     assert_eq!((&**key, commit), ("a sum", &repo.base()?.head));
     assert!(replay.ends_with("&& sh replay"), "nobody can run it again");
+    assert_eq!(
+        json!(first.body)["body"],
+        json!(Body::Bug(Bug::default()))["body"]
+    );
     let offered = repo.offered(now_ms()?)?;
     let row = offered.iter().find(|row| row.id == first.id);
     let row = row.context("not offered")?;
-    assert!(row.is_idle && row.rank == Rank::Own && offered[0].rank == Rank::Report);
-    let test = "UPDATE line SET body = json_set(body, '$.target', 'by hand') WHERE id = ?1";
-    assert_eq!(repo.write(test, [first.id])?, 1);
+    assert!(row.is_idle && row.rank == Rank::Own);
     seat.once(2)?;
-    let [again] = &finds(repo)?[..] else {
-        bail!("the same find twice");
-    };
-    let target = again.bug()?.target.as_deref();
-    assert_eq!((again.id, target), (first.id, Some("by hand")));
+    assert_eq!(finds(repo)?.len(), 1, "the same find twice");
     seat.finds("another sum")?;
     for (key, code) in [("a sum", 1), ("another sum", 0)] {
         says(seat.folder, "replay", key, ("", "true", code))?;
@@ -292,28 +272,40 @@ fn found(seat: &Seat<'_>) -> Result<()> {
     Ok(())
 }
 
+fn in_time(seat: &Seat<'_>) -> Result<()> {
+    seat.finds("a sum")?;
+    says(
+        seat.folder,
+        "idle",
+        "a sum",
+        ("sleep 1.1; ", "sh replay", 1),
+    )?;
+    seat.once(2)?;
+    let [first, again] = [0, 1].map(|turn| ROOM.given[turn].load(Ordering::Relaxed));
+    assert!(first <= DEADLINE_SECS && again < first, "{first}, {again}");
+    Ok(())
+}
+
 fn ended(seat: &Seat<'_>) -> Result<()> {
     let before = finds(seat.repo)?.len();
-    seat.finds("a late sum")?;
     says(seat.folder, "idle", "a late sum", (SLOW, "sh replay", 1))?;
-    for (is_stuck, limit) in [(false, ENDED_MAX), (true, STUCK_MAX)] {
-        let mut idle = seat.begin()?;
+    for is_stuck in [false, true] {
+        let idle = seat.begin()?;
         until("a copy", || ROOM.is_left())?;
         std::thread::sleep(MOMENT);
         ROOM.is_stuck.store(is_stuck, Ordering::Relaxed);
         let started = Instant::now();
-        idle.end();
-        assert!(started.elapsed() < limit, "a step waited for it");
-        assert!(is_stuck || ROOM.stays_empty(), "left a copy");
-        assert_eq!(ROOM.ended.load(Ordering::Relaxed), 0);
-        ROOM.is_stuck.store(false, Ordering::Relaxed);
+        drop(idle);
+        assert!(started.elapsed() < ENDED_MAX, "somebody waited for it");
+        if !is_stuck {
+            until("no copy", || !ROOM.is_left())?;
+            assert_eq!(ROOM.ended.load(Ordering::Relaxed), 0);
+        }
         fs::write(seat.folder.join("ended"), "")?;
-        let turns = 1 + usize::from(is_stuck);
-        until("its end", || {
-            ROOM.ended.load(Ordering::Relaxed) == turns && !ROOM.is_left()
-        })?;
+        until("its end", || ROOM.ended.load(Ordering::Relaxed) == 1)?;
+        std::thread::sleep(if is_stuck { STUCK + MOMENT } else { MOMENT });
+        ROOM.is_stuck.store(false, Ordering::Relaxed);
         fs::remove_file(seat.folder.join("ended"))?;
-        std::thread::sleep(MOMENT);
         assert_eq!(finds(seat.repo)?.len(), before, "nobody waits for this");
     }
     Ok(())
@@ -330,6 +322,7 @@ fn stopped(seat: &Seat<'_>) -> Result<()> {
             is_after == is_between && ROOM.is_left() != is_between
         })?;
         drop(idle);
+        std::thread::sleep(MOMENT * 4);
         assert!(ROOM.stays_empty(), "left a copy");
         let ran = ["ran", "again"].map(|name| folder.join(name).exists());
         assert_eq!(ran, [is_between, false], "started after a stop");
@@ -340,20 +333,48 @@ fn stopped(seat: &Seat<'_>) -> Result<()> {
 
 fn answered(seat: &Seat<'_>) -> Result<()> {
     seat.finds("a sum")?;
-    for (outcome, count) in [("stale", 1), ("landed", 1), ("refuted", 0)] {
+    for outcome in ["stale", "landed", "refuted"] {
         assert!(seat.repo.write(CLOSE, [outcome])? > 0);
-        seat.once(2)?;
-        assert_eq!(finds(seat.repo)?.len(), 0, "{outcome}, and the same commit");
         another(seat.repo, outcome)?;
         prepare(seat.repo)?;
         seat.once(2)?;
-        assert_eq!(
-            finds(seat.repo)?.len(),
-            count,
-            "{outcome}, and a new commit"
-        );
+        assert_eq!(finds(seat.repo)?.len(), 0, "{outcome}, and it is back");
     }
     Ok(())
+}
+
+fn kept(seat: &Seat<'_>) -> Result<()> {
+    let ran = seat.folder.join("runs");
+    fs::write(seat.folder.join("idle"), "echo >>runs\n")?;
+    let is_over = AtomicBool::new(false);
+    let runs = || fs::metadata(&ran).map_or(0, |runs| runs.len());
+    std::thread::scope(|scope| {
+        let keeper = scope.spawn(|| {
+            let is_over = || is_over.load(Ordering::Relaxed);
+            idle::keep(&ROOM, (seat.repo, None), is_over);
+        });
+        let kept = (|| -> Result<()> {
+            until("a second run", || runs() > 1)?;
+            fs::write(seat.folder.join("idle"), format!("{SLOW}\n"))?;
+            std::thread::sleep(MOMENT);
+            until("a copy", || ROOM.is_left())?;
+            let paused = Instant::now();
+            seat.repo.pause(true)?;
+            until("no copy", || !ROOM.is_left())?;
+            assert!(paused.elapsed() < ENDED_MAX, "a pause did not end it");
+            assert!(ROOM.stays_empty(), "ran while paused");
+            seat.repo.pause(false)?;
+            until("a copy again", || ROOM.is_left())
+        })();
+        let started = Instant::now();
+        is_over.store(true, Ordering::Relaxed);
+        keeper.join().expect("the keeper panicked");
+        assert!(started.elapsed() < ENDED_MAX, "a stop waited for it");
+        kept?;
+        fs::write(seat.folder.join("ended"), "")?;
+        until("no copy", || !ROOM.is_left())?;
+        fs::remove_file(seat.folder.join("ended")).map_err(Into::into)
+    })
 }
 
 fn another(repo: &Repo, name: &str) -> Result<()> {
@@ -366,7 +387,7 @@ fn another(repo: &Repo, name: &str) -> Result<()> {
 fn crowded(seat: &Seat<'_>) -> Result<()> {
     let repo = seat.repo;
     let plan = repo.plan(repo.discover(None)?, Runtime::Python)?;
-    for nr in 1..IDLE_MAX {
+    for nr in 0..IDLE_MAX {
         let find = Find {
             key: nr.to_string(),
             words: WORDS.into(),
@@ -375,8 +396,6 @@ fn crowded(seat: &Seat<'_>) -> Result<()> {
         };
         heard(repo, &plan, find)?;
     }
-    seat.finds("the last")?;
-    seat.once(2)?;
     assert_eq!(finds(repo)?.len(), IDLE_MAX as usize);
     assert!(seat.rests()?, "ran with every place taken");
     repo.write(CLOSE, ["refuted"]).map(drop)
@@ -396,12 +415,14 @@ fn broken(seat: &Seat<'_>) -> Result<()> {
     .concat();
     for (nr, (last, code, turns)) in [
         (b"no such script".to_vec(), "exit 3", 1),
+        (b"nothing to say".to_vec(), "exit 1", 1),
         (list.to_string().into(), "exit 1", 1),
         (more.to_string().into(), "exit 1", 1),
         (empty.to_string().into(), "exit 1", 1),
         (nul.to_string().into(), "exit 1", 1),
         (odd, "exit 1", 1),
         (format!("{line}\nbye").into(), "exit 1", 1),
+        (line.to_string().into(), "exit 2", 1),
         (line.to_string().into(), "exit 124", 1),
         (line.to_string().into(), "exit 137", 1),
         (line.to_string().into(), "exit 1", 2),
@@ -423,11 +444,18 @@ fn broken(seat: &Seat<'_>) -> Result<()> {
         assert!(seat.rests()?, "ran a broken command again");
     }
     assert!(finds(seat.repo)?.is_empty());
+    let path = seat.repo.state_dir.join("idle.json");
+    let mut old: Value = serde_json::from_reader(fs::File::open(&path)?)?;
+    old["at_ms"] = json!(now_ms()? - 3_600_000);
+    fs::write(&path, old.to_string())?;
+    assert_eq!(seat.status()?, None, "rests for more than an hour");
+    assert!(!seat.rests()?, "rests for more than an hour");
     Ok(())
 }
 
 fn moved(seat: &Seat<'_>) -> Result<()> {
     let repo = seat.repo;
+    seat.once(2)?;
     another(repo, "more")?;
     assert_eq!(seat.status()?, None, "told of an old commit");
     assert!(seat.once(0).is_err(), "another commit's copy");

@@ -112,12 +112,6 @@ impl<H: Host> Service<'_, H> {
             };
             assert!(now_ms > 0);
             assert!(nr == 0 || !self.settings.once);
-            let mut open = self.repo.deliveries()?.into_iter();
-            let fix = open.find(|fix| fix.run == Some(id)).context("no fix")?;
-            if !fix.approval().is_ok_and(|fix| fix.phase.sha().is_some()) {
-                self.hear(watch);
-                watch.idle.iter_mut().for_each(Idle::end);
-            }
             match self.attempt((id, now_ms), &mut watch.access, is_alone) {
                 Ok(answer) => self.host.report(answer),
                 Err(error) => {

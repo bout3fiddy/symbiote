@@ -25,6 +25,8 @@ const RULES_MAX: usize = 64;
 const EXPECTATIONS_MAX: usize = 8;
 const SEED_OVERVIEW_PATHS_MAX: usize = 20;
 
+const IDLE_POLICY: &str = "policy_idle.json";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
@@ -350,6 +352,10 @@ impl Repo {
             return Ok(committed.cloned().unwrap_or_default());
         }
         let mut policy: Guidance = serde_json::from_slice(&bounded(&path, POLICY_BYTES_MAX)?)?;
+        let idle = self.state_dir.join(IDLE_POLICY);
+        if idle.try_exists()? {
+            policy.idle = serde_json::from_slice(&bounded(&idle, POLICY_BYTES_MAX)?)?;
+        }
         policy.validate()?;
         if let Some(base) = committed {
             policy.exclude.extend(base.exclude.clone());
@@ -367,11 +373,13 @@ impl Repo {
     pub fn policy(&self, source: Option<&Path>) -> Result<Guidance> {
         if let Some(path) = source {
             self.idle()?;
-            let policy: Guidance = serde_json::from_slice(&bounded(path, POLICY_BYTES_MAX)?)?;
+            let mut policy: Guidance = serde_json::from_slice(&bounded(path, POLICY_BYTES_MAX)?)?;
             policy.validate()?;
             assert!((1..=FILES_PER_REPAIR).contains(&policy.max_files));
+            let idle = serde_json::to_vec(&policy.idle.take())?;
             let data = serde_json::to_vec(&policy)?;
             ensure!(data.len() <= POLICY_BYTES_MAX, "policy too large");
+            atomic(&self.state_dir, IDLE_POLICY, &idle)?;
             atomic(&self.state_dir, "policy.json", &data)?;
         }
         Ok(self.discover(None)?.guidance)

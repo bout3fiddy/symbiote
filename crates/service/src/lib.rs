@@ -9,13 +9,14 @@ use notice::WORK;
 use serde_json::{Value, json};
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use symbiote_core::pace::DAY_MS;
 use symbiote_core::schedule::Backoff;
 use symbiote_engine::acceptance::SignIn;
 use symbiote_engine::{Event, Held, Repo, Runtime, Workers, sweep};
 use symbiote_providers::budget::Pace;
-use symbiote_providers::idle::Idle;
+use symbiote_providers::idle;
 use symbiote_providers::machine::Machine;
 use symbiote_providers::sandbox;
 
@@ -60,10 +61,9 @@ struct Watch<S: SignIn> {
     is_woken: bool,
     last_sync: Option<Instant>,
     held: Held,
-    idle: Option<Idle>,
 }
 
-pub fn run(repo: &Repo, settings: &Settings, host: &impl Host) -> Result<()> {
+pub fn run<H: Host>(repo: &Repo, settings: &Settings, host: &H) -> Result<()> {
     assert!(settings.hunts_per_day > 0);
     assert!(settings.interval_secs <= DAY_SECS);
     assert!(!settings.auto_land || !repo.automatic()?);
@@ -74,7 +74,19 @@ pub fn run(repo: &Repo, settings: &Settings, host: &impl Host) -> Result<()> {
         host,
     };
     let socket = notice::socket(&settings.home, repo);
-    service.watch(notice::listen(&socket)?)?;
+    let signal = notice::listen(&socket)?;
+    let is_over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        if !settings.once {
+            scope.spawn(|| {
+                let is_over = || is_over.load(Ordering::Relaxed) || service.stopped();
+                idle::keep(H::MACHINE, (repo, settings.runtime), is_over);
+            });
+        }
+        let watched = service.watch(signal);
+        is_over.store(true, Ordering::Relaxed);
+        watched
+    })?;
     std::fs::remove_file(socket)?;
     service.mark("stopped", 0)
 }
@@ -87,7 +99,6 @@ impl<H: Host> Service<'_, H> {
             is_woken: true,
             last_sync: None,
             held: Held::new(),
-            idle: None,
         };
         let mut backoff = Backoff::default();
         while !self.stopped() {
@@ -111,18 +122,9 @@ impl<H: Host> Service<'_, H> {
                 let wait = Some(Duration::from_secs(delay_secs));
                 watch.signal.set_read_timeout(wait)?;
                 watch.receive()?;
-                self.hear(&mut watch);
             }
         }
         Ok(())
-    }
-
-    fn hear(&self, watch: &mut Watch<H::Access>) {
-        assert!(watch.idle.is_none() || !self.settings.once);
-        let told = watch.idle.as_mut().map(|idle| idle.hear(self.repo));
-        if let Some(Err(error)) = told {
-            eprintln!("Left the idle command: {error:#}");
-        }
     }
 
     fn stopped(&self) -> bool {

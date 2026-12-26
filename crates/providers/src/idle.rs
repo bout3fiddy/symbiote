@@ -1,23 +1,23 @@
-use crate::budget::Pace;
 use crate::inference::shown;
 use crate::machine::{Copy, Limits, Machine, passing};
+use crate::sandbox::Unavailable;
 use anyhow::{Result, anyhow};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
-use symbiote_core::pace::RUN_USD;
 use symbiote_engine::callback::Answer;
 use symbiote_engine::line::Find;
-use symbiote_engine::process::TIMED_OUT;
+use symbiote_engine::process::{KILLED, TIMED_OUT};
 use symbiote_engine::{Repo, Runtime};
 
-const SECS: u64 = 120;
-const WAIT_MS: u64 = 150_000;
-const PAUSE: Duration = Duration::from_millis(200);
-const ENDING_MAX: Duration = Duration::from_secs(5);
+const DEADLINE: Duration = Duration::from_secs(240);
+const TICK: Duration = Duration::from_millis(200);
+const RETRY: Duration = Duration::from_secs(30);
 const SAID_BYTES_MAX: usize = 16 * 1024;
 const TEXT_BYTES_MAX: usize = 2000;
 const _: () = {
-    assert!(SECS * 1000 < WAIT_MS);
+    assert!(TICK.as_secs() < 1);
     assert!(3 * TEXT_BYTES_MAX < SAID_BYTES_MAX);
 };
 
@@ -26,35 +26,96 @@ pub struct Idle {
     name: String,
     command: Vec<String>,
     commit: String,
+    is_ended: Arc<AtomicBool>,
     worker: Option<JoinHandle<Result<Answer>>>,
+}
+
+pub fn keep(
+    machine: &'static dyn Machine,
+    (repo, runtime): (&Repo, Option<Runtime>),
+    is_over: impl Fn() -> bool,
+) {
+    let (mut idle, mut after, mut said) = (None::<Idle>, Instant::now(), String::new());
+    while !is_over() {
+        let turn = (|| -> Result<()> {
+            if repo.is_paused()? {
+                idle = None;
+            } else if let Some(run) = &mut idle {
+                if run.hear(repo)? {
+                    idle = None;
+                }
+            } else if Instant::now() >= after {
+                idle = start(machine, repo, runtime)?;
+                after = Instant::now() + [RETRY, Duration::ZERO][usize::from(idle.is_some())];
+            }
+            Ok(())
+        })();
+        if let Err(error) = turn {
+            (idle, after) = (None, Instant::now() + RETRY);
+            let is_busy = error.downcast_ref() == Some(&Unavailable::BUSY);
+            let why = format!("{error:#}");
+            if !is_busy && why != said {
+                eprintln!("Left the idle command: {why}");
+                said = why;
+            }
+        }
+        thread::sleep(TICK);
+    }
 }
 
 pub fn start(
     machine: &'static dyn Machine,
-    (repo, runtime, hunts_per_day): (&Repo, Option<Runtime>, u32),
-    (pace, wait_ms): (&Pace, u64),
+    repo: &Repo,
+    runtime: Option<Runtime>,
 ) -> Result<Option<Idle>> {
-    let refill_ms = pace.account_snapshot().jar.refill_ms(RUN_USD);
-    assert!(wait_ms <= pace.wait_ms);
-    if refill_ms < pace.wait_ms || wait_ms < WAIT_MS {
-        return Ok(None);
-    }
-    let Some((command, plan)) = repo.errand(runtime, hunts_per_day)? else {
+    let Some((command, plan)) = repo.errand(runtime)? else {
         return Ok(None);
     };
     let (name, commit) = (passing(), plan.base.head.clone());
-    let (own, first) = (name.clone(), shown(&command));
+    let is_ended = Arc::new(AtomicBool::new(false));
+    let (own, first, ended) = (name.clone(), shown(&command), is_ended.clone());
     let worker = thread::spawn(move || {
-        let answer = |command: &str| answer(Copy::of(machine, &plan, own.clone())?, command);
-        let told = answer(&first)?;
-        let Answer::Found(find) = told else {
-            return Ok(told);
+        let deadline = Instant::now() + DEADLINE;
+        let ran = |command: &str| {
+            let mut copy = Copy::of(machine, &plan, own.clone())?;
+            copy.verb = "idle";
+            let secs = deadline.saturating_duration_since(Instant::now()).as_secs();
+            if secs == 0 || ended.load(Ordering::SeqCst) {
+                return copy.drop().map(|()| None);
+            }
+            let limits = Limits {
+                kept: [0, SAID_BYTES_MAX],
+                secs,
+                is_online: false,
+            };
+            let ran = copy.run(command, vec![], limits);
+            copy.drop()?;
+            ran.map(Some)
         };
-        Ok(match answer(&find.replay)? {
-            Answer::Found(again) if again.key == find.key => Answer::Found(find),
-            Answer::Found(_) => Answer::Passed,
-            other => other,
-        })
+        let Some(one) = ran(&first)? else {
+            return Ok(Answer::Passed);
+        };
+        let (code, find) = (one.code, find(&one.tail));
+        let (1, Some(find)) = (code, find) else {
+            let said = String::from_utf8_lossy(&one.tail).into_owned();
+            let broken = Answer::Broken { code, said };
+            return Ok(if code == 0 { Answer::Passed } else { broken });
+        };
+        let Some(two) = ran(&find.replay)? else {
+            return Ok(Answer::Passed);
+        };
+        let is_late = [TIMED_OUT, KILLED].contains(&two.code) && Instant::now() >= deadline;
+        let again = self::find(&two.tail).filter(|_| two.code == 1);
+        if again.is_some_and(|again| again.key == find.key) {
+            return Ok(Answer::Found(find));
+        }
+        let said = String::from_utf8_lossy(&two.tail).into_owned();
+        let broken = Answer::Broken {
+            code: two.code,
+            said,
+        };
+        let is_answer = is_late || [0, 1].contains(&two.code);
+        Ok(if is_answer { Answer::Passed } else { broken })
     });
     assert!(!commit.is_empty());
     Ok(Some(Idle {
@@ -62,30 +123,9 @@ pub fn start(
         name,
         command,
         commit,
+        is_ended,
         worker: Some(worker),
     }))
-}
-
-fn answer(mut copy: Copy<'_>, command: &str) -> Result<Answer> {
-    copy.verb = "idle";
-    let limits = Limits {
-        kept: [0, SAID_BYTES_MAX],
-        secs: SECS,
-        is_online: false,
-    };
-    let ran = copy.run(command, vec![], limits);
-    copy.drop()?;
-    let ran = ran?;
-    assert!(ran.head.is_empty());
-    assert!(ran.tail.len() <= SAID_BYTES_MAX);
-    Ok(match (ran.code, find(&ran.tail)) {
-        (0, _) => Answer::Passed,
-        (1..TIMED_OUT, Some(find)) => Answer::Found(find),
-        (code, _) => {
-            let said = String::from_utf8_lossy(&ran.tail).into_owned();
-            Answer::Broken { code, said }
-        }
-    })
 }
 
 fn find(said: &[u8]) -> Option<Find> {
@@ -100,33 +140,28 @@ fn find(said: &[u8]) -> Option<Find> {
 }
 
 impl Idle {
-    pub fn hear(&mut self, repo: &Repo) -> Result<()> {
+    pub fn hear(&mut self, repo: &Repo) -> Result<bool> {
         assert!(!self.commit.is_empty());
         assert!(repo.state_dir.is_absolute());
         let done = self.worker.take_if(|worker| worker.is_finished());
         let Some(worker) = done else {
-            return Ok(());
+            return Ok(self.worker.is_none());
         };
         let answer = worker.join().map_err(|_| anyhow!("it panicked"))??;
-        repo.heard((&self.command, &self.commit), answer)
-    }
-
-    pub fn end(&mut self) {
-        let started = Instant::now();
-        let is_done = || self.worker.as_ref().is_none_or(JoinHandle::is_finished);
-        assert!(self.name.starts_with("temp-"));
-        while !is_done() && started.elapsed() < ENDING_MAX {
-            if Copy::known(self.machine, self.name.clone()).drop().is_ok() {
-                break;
-            }
-            thread::sleep(PAUSE);
-        }
-        self.worker = None;
+        repo.heard((&self.command, &self.commit), answer)?;
+        Ok(true)
     }
 }
 
 impl Drop for Idle {
     fn drop(&mut self) {
-        self.end();
+        assert!(self.name.starts_with("temp-"));
+        let worker = self.worker.take();
+        if worker.is_none_or(|worker| worker.is_finished()) {
+            return;
+        }
+        self.is_ended.store(true, Ordering::SeqCst);
+        let (machine, name) = (self.machine, self.name.clone());
+        thread::spawn(move || Copy::known(machine, name).drop());
     }
 }

@@ -61,7 +61,7 @@ fn in_turn() {
         row(8, (true, true), Low),
         row(9, again, Low),
     ];
-    let ids = line_up(rows.to_vec(), &[], [false; 2])
+    let ids = line_up(rows.to_vec(), &[], false)
         .into_iter()
         .map(|row| row.id);
     assert_eq!(ids.collect::<Vec<_>>(), [9, 6, 2, 7, 1, 8, 4, 3, 5]);
@@ -73,9 +73,7 @@ fn in_turn() {
             step: Action::Find,
             ..row(1, first, High)
         });
-        let is_open = line_up(rows, &[], [false; 2])
-            .iter()
-            .any(|row| row.kind == kind);
+        let is_open = line_up(rows, &[], false).iter().any(|row| row.kind == kind);
         assert_eq!(is_open, look != first, "repeated looks held up find");
     }
 }

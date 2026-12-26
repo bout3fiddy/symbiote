@@ -8,7 +8,6 @@ use symbiote_core::schedule::{
     sync_due,
 };
 use symbiote_engine::{Controller, Options, Record, Round, Task, now_ms};
-use symbiote_providers::idle;
 
 pub(super) const TICK_SECS: u64 = 1;
 const RAMP_SECS: u64 = 15;
@@ -40,12 +39,11 @@ impl<H: Host> Service<'_, H> {
             watch.last_sync = Some(Instant::now());
         }
         if self.repo.is_paused()? {
-            watch.idle = None;
             return Ok(("paused", Some(delay(DAY_SECS, active))));
         }
         let (since, pace) = (Instant::now(), self.host.pace()?);
         if pace.room == 0 {
-            return self.rest(watch, (&pace, since), active);
+            return self.rest(&pace, since, active);
         }
         let pool = Pool {
             service: self,
@@ -55,12 +53,7 @@ impl<H: Host> Service<'_, H> {
         pool.run(watch, active)
     }
 
-    fn rest(
-        &self,
-        watch: &mut Watch<H::Access>,
-        (pace, since): (&Pace, Instant),
-        active: bool,
-    ) -> Result<Next> {
+    fn rest(&self, pace: &Pace, since: Instant, active: bool) -> Result<Next> {
         assert!(pace.wait_ms > 0);
         let now_ms = now_ms()?;
         let left_ms = pace
@@ -71,16 +64,6 @@ impl<H: Host> Service<'_, H> {
         let wait_ms = later.fold(left_ms, |least, run| least.min(run.after_ms - now_ms));
         let secs = wait_ms.div_ceil(1000).min(DAY_SECS);
         assert!(secs > 0 || left_ms == 0);
-        assert!(wait_ms <= left_ms);
-        if pace.room > 0 && watch.idle.is_none() && !self.settings.once {
-            let settings = self.settings;
-            let place = (self.repo, settings.runtime, settings.hunts_per_day);
-            let idle = idle::start(H::MACHINE, place, (pace, wait_ms));
-            watch.idle = idle.unwrap_or_else(|error| {
-                eprintln!("Left the idle command: {error:#}");
-                None
-            });
-        }
         Ok(("provider_budget", Some(delay(secs, active))))
     }
 
@@ -221,8 +204,7 @@ impl<H: Host> Pool<'_, H> {
         }
         let done = result?;
         if done.is_none() && self.pace.wait_ms > 0 {
-            let place = (self.pace, self.since);
-            return self.service.rest(watch, place, flight.delivery);
+            return self.service.rest(self.pace, self.since, flight.delivery);
         }
         let due_secs = self.service.due_secs()?;
         assert!(due_secs <= DAY_SECS);
@@ -274,8 +256,6 @@ impl<H: Host> Pool<'_, H> {
                     });
                     flight.is_due = task.is_some();
                     if let Some(task) = task {
-                        self.service.hear(watch);
-                        watch.idle = None;
                         batch.start();
                         spawn(task);
                     }

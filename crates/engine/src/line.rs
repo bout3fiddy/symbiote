@@ -89,12 +89,12 @@ const UP: &str = "up (id, asked, is_idle, is_wide, harm, parent) AS (
         FROM up JOIN line ON line.id = up.parent
     )";
 const TODAY: &str = "SELECT record ->> '$.run.row' FROM run WHERE record ->> '$.started_ms' >= ?1";
-const LAST: &str = "SELECT id FROM (
-        SELECT line.id, max(run.id) FROM run JOIN line
-            ON line.id = coalesce(run.record ->> '$.run.bug', run.record ->> '$.run.row')
-        GROUP BY kind = 'files')";
-const WAS_IDLE: &str = "SELECT json_array(kind = 'files', is_idle) FROM up JOIN line USING (id)
-    WHERE up.parent IS NULL";
+const LAST: &str = "SELECT coalesce(record ->> '$.run.bug', record ->> '$.run.row') FROM run";
+const WAS_IDLE: &str = "SELECT json_quote(is_idle) FROM up JOIN (
+        SELECT max(id) AS last, coalesce(record ->> '$.run.bug', record ->> '$.run.row') AS id
+        FROM run GROUP BY 2) USING (id)
+    WHERE up.parent IS NULL AND asked IS NOT 1 AND asked IS NOT 2
+    ORDER BY last DESC LIMIT 1";
 const HUNTS: &str = "SELECT json_quote(count(*)) FROM due JOIN up USING (id) JOIN line USING (id)
     WHERE up.parent IS NULL AND kind = 'files' AND asked IS NOT TRUE";
 const OFFERED: &str = "SELECT json_object('id', id, 'run', run, 'tries', tries, 'harm', up.harm,
@@ -228,8 +228,6 @@ pub struct Bug {
     pub finder: Option<String>,
     pub hunt: Option<u64>,
     pub undo: Option<Undo>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub idle: Option<[String; 3]>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub overruled: Vec<Overruled>,
 }
@@ -347,8 +345,7 @@ impl Row {
             .bug()
             .is_ok_and(|bug| bug.undo.is_none() && is_own(bug));
         assert!(!self.words.is_empty());
-        let is_told = [AGENT, IDLE].contains(&self.added_by.as_str());
-        (is_new && is_told).then_some(&self.words)
+        (is_new && self.added_by == AGENT).then_some(&self.words)
     }
 }
 
@@ -370,10 +367,6 @@ impl Draft {
                 let files = place.files.iter().map(|file| (&file.path, &file.oid));
                 json!([self.parent, files.collect::<BTreeSet<_>>()])
             }
-            Body::Bug(Bug {
-                idle: Some([key, ..]),
-                ..
-            }) => json!([IDLE, key]),
             Body::Bug(bug) => {
                 let claim = bug.claim.as_ref();
                 let title = claim.filter(|claim| claim.existing.is_some());
@@ -397,6 +390,10 @@ impl Draft {
 }
 
 pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
+    add_as(db, draft, None)
+}
+
+pub(crate) fn add_as(db: &Saving<'_>, draft: &Draft, same: Option<&str>) -> Result<u64> {
     let is_said = !draft.words.trim().is_empty();
     ensure!(
         is_said && draft.words.chars().count() <= WORDS_CHARS_MAX,
@@ -412,7 +409,11 @@ pub fn add(db: &Saving<'_>, draft: &Draft) -> Result<u64> {
         "it needs the run that proved it"
     );
     let record = database::record(draft, ROW_BYTES_MAX)?;
-    let id = db.query_row(ADD, (record, draft.same()), |row| row.get(0))?;
+    let id = db.query_row(
+        ADD,
+        (record, same.map_or_else(|| draft.same(), str::to_owned)),
+        |row| row.get(0),
+    )?;
     if draft.added_by == AGENT {
         reopen(db, &[id])?;
     }
@@ -542,11 +543,10 @@ impl Repo {
     pub fn offered(&self, now_ms: u64) -> Result<Vec<Waiting>> {
         let waiting = self.waiting(now_ms)?;
         let count = waiting.len();
-        let mut was_idle = [false; 2];
+        let mut was_idle = false;
         if waiting.iter().any(|row| row.is_idle) {
-            for (kind, is_idle) in self.read::<(usize, u8)>(&climbing(LAST, WAS_IDLE), [])? {
-                was_idle[kind] = is_idle > 0;
-            }
+            let last = self.read::<u8>(&climbing(LAST, WAS_IDLE), [])?;
+            was_idle = last.iter().any(|is_idle| *is_idle > 0);
         }
         let offered = line_up(waiting, &self.steps()?, was_idle);
         assert!(offered.len() <= count);
