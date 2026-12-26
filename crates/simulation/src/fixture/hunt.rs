@@ -26,7 +26,7 @@ const STUCK: &str = "CREATE TRIGGER stuck BEFORE INSERT ON stage
     WHEN new.record ->> '$.action' = 'judge' BEGIN SELECT raise(ABORT, 'stuck'); END";
 const TWICE: &str = r#"\"patch_error\":\"proposed edit matches a prior failed attempt"#;
 const SECOND_TEST: &str = "export const way = 'second'";
-const PASSING: &str = "import { test, expect } from 'bun:test'\n\
+pub(super) const PASSING: &str = "import { test, expect } from 'bun:test'\n\
     test('upper bound', () => { expect(1).toBe(1) })\n";
 
 pub(super) fn replay() -> Result<()> {

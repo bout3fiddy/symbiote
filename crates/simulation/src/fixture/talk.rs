@@ -215,7 +215,9 @@ impl Model for Worker<'_> {
             assert!(lost <= 1, "one of two never began: {last:?}");
             lives.cut_off += usize::from(is_cut_off);
             let asked = messages[begin]["content"].as_str().unwrap_or_default();
-            let answer = self.answer((stage, asked), &told)?;
+            let payload = merge_payload(&request)?;
+            let place = payload["probe_path"].as_str().context("no place")?;
+            let answer = self.answer((stage, asked, place), &told)?;
             lives.votes += usize::from(answer["approve"].is_boolean());
             let Value::Array(commands) = &answer else {
                 return Ok(response(answer));
@@ -239,7 +241,7 @@ fn is_hunt(stage: &str) -> bool {
 }
 
 impl Worker<'_> {
-    fn answer(&self, (stage, asked): (&str, &str), told: &[&str]) -> Result<Value> {
+    fn answer(&self, (stage, asked, place): (&str, &str, &str), told: &[&str]) -> Result<Value> {
         let case = self.case;
         let fixed = case.source.replace(case.before, case.after);
         let is_fix = !is_hunt(stage) && !is_vote(stage);
@@ -249,7 +251,8 @@ impl Worker<'_> {
             let path = case.path;
             format!("! grep '{TIDY}' {path} && cat >{path} <<'END'\n{fixed}{spare}END\n")
         } else {
-            format!("echo noted >>{NOTE}\n")
+            let probe = case.probe;
+            format!("cat >{place} <<'END'\n{probe}\nEND\necho noted >>{NOTE}\n")
         };
         let is_done = match (is_fix, is_again) {
             (false, _) => format!("grep -qs noted {NOTE}"),
@@ -288,7 +291,7 @@ impl Worker<'_> {
         } else if is_vote(stage) {
             json!({"approve":true,"reason":"supported"})
         } else {
-            json!({"finding":{"title":"upper bound","probe":case.probe}})
+            json!({"finding":{"title":"upper bound"}})
         })
     }
 }

@@ -218,6 +218,19 @@ impl Plan {
         files_max.min(crate::learning::FILES_PER_REPAIR)
     }
 
+    pub fn beside(&self, target: Option<&str>) -> Result<Recipe> {
+        assert!(self.editable.contains_key(&self.target));
+        let is_other = |path: &&str| *path != self.target && self.editable.contains_key(*path);
+        let Some(target) = target.filter(is_other) else {
+            return Ok(self.recipe.clone());
+        };
+        let (config, package) = &self.config;
+        let paths: Vec<_> = self.files.iter().map(|file| file.path.as_str()).collect();
+        let recipe = config.recipe(self.recipe.runtime, target, package, &paths)?;
+        assert_eq!(recipe.runtime, self.recipe.runtime);
+        Ok(recipe)
+    }
+
     pub fn spare_test(&mut self, is_so: bool, why: &'static str) {
         assert!(!why.is_empty());
         if is_so && self.kept_test.is_ok() {

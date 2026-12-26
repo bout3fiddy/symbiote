@@ -1,11 +1,11 @@
-use super::hunt::{Crew, files, found, nothing, one, told_otherwise, work};
+use super::hunt::{Crew, PASSING, files, found, nothing, one, told_otherwise, work};
 use super::intent::{commit, cut_off, ends, listed, quarters, revive};
 use super::standings::{record, stage};
 use super::*;
 use symbiote_core::FINDS_MAX;
 use symbiote_core::line::Kind;
 use symbiote_engine::line::Progress;
-use symbiote_engine::{Task, now_ms};
+use symbiote_engine::{PROBE_BYTES_MAX, Task, now_ms};
 use symbiote_providers::catalog::ERGO;
 
 const ASKED: &str = "Is the same mistake anywhere else in this project";
@@ -17,6 +17,7 @@ type Hunters = Team<Crew<'static>, Disposable>;
 pub(super) fn replay() -> Result<()> {
     three_finds(false)?;
     three_finds(true)?;
+    from_its_copy()?;
     known_elsewhere()?;
     other_promises()?;
     cut_at_each_save()?;
@@ -189,6 +190,68 @@ fn three_finds(is_landed_first: bool) -> Result<()> {
     assert_eq!(files(&repo)?.parent, place.parent, "no look after a fix");
     let ended = quarters(&repo, "hunt")?;
     assert_eq!(ended, [0, 4, 4], "not judged find by find");
+    Ok(())
+}
+
+fn from_its_copy() -> Result<()> {
+    let dir = tempdir()?;
+    let repo = one(dir.path())?;
+    let deep = "inner/deep.ts";
+    commit(&repo, deep, Some("export const deep = 1\n"))?;
+    let place = |target| {
+        let found = repo.discover(Some(Runtime::Bun))?;
+        let plan = repo.plan_for_target(found, Runtime::Bun, target, None, None)?;
+        Ok::<_, anyhow::Error>(plan.recipe.probe_path)
+    };
+    let (near, far) = (place("range.ts")?, place(deep)?);
+    let run = |command: String| json!({"command":command});
+    let write = |path: &str, text: &str| run(format!("cat >{path} <<'END'\n{text}END\n"));
+    let bare = |title: &str, target: &str| {
+        let find = json!({"title":title,"target":target,"breaks_invariant":true});
+        json!({"finding":find})
+    };
+    let (first, other) = (bare("first way", "range.ts"), bare("second way", deep));
+    let away = probe("second way").replace("./range", "../range");
+    let size = PROBE_BYTES_MAX + 1;
+    let hunts = [
+        first.clone(),
+        run(format!("yes | head -c {size} >{near}")),
+        first.clone(),
+        write(&near, PASSING),
+        first.clone(),
+        bare("second way", "range.ts"),
+        write(&near, &away),
+        other.clone(),
+        write(&far, &away),
+        other,
+        nothing(),
+    ];
+    let mut hunters = team(&hunts, "")?;
+    assert_eq!(hunted(&repo, &mut hunters)?, Outcome::Written);
+    let asked = &hunters.model.asked;
+    assert_eq!(asked.len(), hunts.len());
+    let none = [&near, &far].map(|path| format!("no file {path}"));
+    let (big, how) = (format!("has {size} bytes"), format!("bun test ./{far}"));
+    for (at, count, told) in [
+        (1, 1, &none[0]),
+        (3, 1, &big),
+        (6, 2, &none[0]),
+        (8, 1, &none[1]),
+        (8, 1, &how),
+    ] {
+        assert_eq!(asked[at].messages.matches(told).count(), count, "{told}");
+    }
+    let mend = [write(&near, &probe("first way")), bare("first way", deep)];
+    for (hunts, own) in [(&mend[..], "range.ts"), (&[], deep)] {
+        let (end, crew) = work(&repo, hunts, "wrong_behavior")?;
+        assert_eq!(end, Outcome::Refuted, "{own}: {:?}", crew.steps());
+    }
+    let bugs = listed(&repo, Kind::Bug)?;
+    let targets = bugs.iter().map(|bug| match &bug.body {
+        Body::Bug(bug) => bug.target.as_deref(),
+        _ => None,
+    });
+    assert_eq!(targets.collect::<Vec<_>>(), [Some("range.ts"), Some(deep)]);
     Ok(())
 }
 

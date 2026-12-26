@@ -126,7 +126,10 @@ fn hunt(
         sheet.over.push(task.who.to_owned());
         return Ok(None);
     }
-    let done = task.checked(model, stage, sheet, |data, sheet, _| {
+    let done = task.checked(model, stage, sheet, |mut data, sheet, desk| {
+        if let Err(why) = take_probe(&mut data, is_mend, desk)? {
+            return Ok(Err(anyhow::anyhow!("invalid probe: {why}")));
+        }
         let note = clean_summary(data["covered"].as_str().map(str::to_owned));
         sheet.covered = note.or(sheet.covered.take());
         let is_own = data["finding"]["breaks_invariant"].as_bool();
@@ -151,9 +154,33 @@ fn hunt(
         sheet.read = Some(1 + task.plan.basis.as_ref().map_or(0, |_| count));
     }
     let (target, claim) = found.unzip();
-    sheet.target = target.filter(|path| !is_mend && *path != task.plan.target);
+    sheet.target = target.filter(|path| *path != task.plan.target);
     assert!(sheet.target.is_none() || claim.is_some());
     Ok(claim)
+}
+
+fn take_probe(data: &mut Value, is_mend: bool, desk: &mut Desk<'_>) -> Result<Result<(), String>> {
+    let found = data.get_mut("finding").and_then(Value::as_object_mut);
+    let Some(found) = found else {
+        return Ok(Ok(()));
+    };
+    if is_mend {
+        found.remove("target");
+    }
+    if found.contains_key("probe") {
+        return Ok(Ok(()));
+    }
+    let target = found.get("target").and_then(Value::as_str);
+    let recipe = desk.place.0.beside(target)?;
+    let probe = match desk.file(&recipe.probe_path)? {
+        Ok(probe) => probe,
+        Err(why) => {
+            let command = context::shown(&recipe.probe_command);
+            return Ok(Err(format!("{why}. Put the probe there and run {command}")));
+        }
+    };
+    found.insert("probe".into(), json!(probe));
+    Ok(Ok(()))
 }
 
 fn lead(plan: &Plan, mut data: Value) -> Result<Option<(String, Claim)>> {
