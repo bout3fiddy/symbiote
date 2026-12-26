@@ -206,7 +206,8 @@ quiet() {
 
 sleeping() {
     for _ in $(seq 30); do
-        copy idle check-a off 60 sleep "$1" 2>/dev/null &
+        sh -c 'sudo -n /usr/local/sbin/copy idle check-a off 60 sleep "$0"; exit $?' "$1" \
+            </dev/null 2>/dev/null &
         one=$!
         sleep 8
         [ "$(alive "$1")" = gone ] || break
@@ -251,9 +252,7 @@ spares() {
     copy end check-b
     wait "$one" || :
     quiet check-b off 5 true >/dev/null
-    sh -c 'sudo -n /usr/local/sbin/copy idle check-a off 60 sleep 5556 </dev/null; :' &
-    one=$!
-    sleep 8
+    sleeping 5556
     before=$(alive 5556)
     kill -9 "$one"
     sleep 3
