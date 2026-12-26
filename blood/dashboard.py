@@ -1,5 +1,6 @@
 import http.client
 import json
+import os
 from pathlib import Path
 import select
 import shutil
@@ -43,6 +44,16 @@ def yard(port, key):
         raise ValueError("yard did not finish loading")
     if full["unread"] or not full["runs"] or full["project"] != key:
         raise ValueError("incomplete yard", full["unread"])
+    proposals = []
+    for run in full["runs"]:
+        stages = run["earlier"] + run["steps"]
+        writers = [s["model"] for s in stages
+                   if s["action"] == "repair" and s["result"] == "proposed"]
+        if writers:
+            proposals.append((run["end"]["kind"], writers))
+    expected = [(kind, ["first", "last"]) for kind in ("fixed", "failed", "lost")]
+    if proposals != expected:
+        raise ValueError("unexpected repair history", proposals)
     since = f'&since={full["version"]}'
     delta = sheet(since + f'&boot={full["boot"]}')
     if delta != dict(full, runs=[], code=None, map=None):
@@ -95,8 +106,9 @@ def replay(root, pair, environment):
     paths = root.parent / "tools"
     paths.mkdir()
     (paths / "git").symlink_to(shutil.which("git"))
-    assets = Path(__file__).resolve().parents[1] / "crates/app/dist"
-    env = dict(environment, PATH=str(paths), SYMBIOTE_ASSETS=str(assets))
+    bundled = Path(__file__).resolve().parents[1] / "crates/app/dist"
+    assets = os.environ.get("SYMBIOTE_ASSETS", str(bundled))
+    env = dict(environment, PATH=str(paths), SYMBIOTE_ASSETS=assets)
     rust, blood = (snapshot(root, binary, env) for binary in pair)
     for endpoint in rust:
         if rust[endpoint] != blood[endpoint]:

@@ -5,10 +5,13 @@ import sqlite3
 
 def seed(db, head):
     base = dict(branch="main", head=head)
-    for number, end in enumerate(("landed", "ready", "no_repair"), 1):
-        commit = head if number == 1 else str(number) * 40
+    outcomes = ("landed", "ready", "no_repair", "landed", "rejected", "interrupted")
+    for number, end in enumerate(outcomes, 1):
+        commit = head if end == "landed" else str(number) * 40
         branch = f"symbiote/{number}-{commit[:12]}"
-        proposal = dict(title="Range", branch=branch, commit=commit) if number < 3 else None
+        proposal = None
+        if end in ("landed", "ready"):
+            proposal = dict(title="Range", branch=branch, commit=commit)
         ticket = dict(id=number, base=base, target="unit.py", proposal=proposal)
         if number == 2:
             ticket["bug"] = 4
@@ -20,6 +23,10 @@ def seed(db, head):
         stage = dict(action="hunt", started_ms=number, duration_ms=1, result="found", meter=meter)
         trace["stages"] = [stage]
         trace["prior_attempts"] = [dict(stage, result="error")]
+        if number >= 4:
+            repair = dict(stage, action="repair", result="proposed")
+            trace["prior_attempts"].append(dict(repair, meter=dict(meter, model="first")))
+            trace["stages"].append(dict(repair, meter=dict(meter, model="last")))
         claim = dict(title="Range", probe=f"assert answer() == {42 + number}")
         trace["fingerprint"] = hashlib.sha256(("unit.py\0" + claim["probe"]).encode()).hexdigest()
         candidate = dict(proof=dict(claim=claim), edit=dict(invariant="Stay in range"))
